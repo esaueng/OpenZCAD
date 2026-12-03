@@ -3915,16 +3915,22 @@ committed WASM package, Worker route, migration or flag.
      between 17 and 51 leaves.
    - **Options for the amendment** (a reviewed step either way):
      - raise `MAX_WELCOME_BYTES` and `MAX_MLS_MESSAGE_BYTES` (about 1 MiB
-       covers 100 leaves), and with them the 256 KiB default field limit
-       the MLS authority record's decoder applies to every GroupInfo it
-       holds (`mls-authority.ts` `binary`, ~78): a root's, a checkpoint's
-       and `latestGroupInfo` (~352). A 100-leaf GroupInfo (508,155 bytes)
-       exceeds each. The whole authority record
-       is capped too (`MAX_MLS_AUTHORITY_BYTES`, 768 KiB, ~26). It carries
-       at least two base64-encoded GroupInfos (a root's or checkpoint's,
-       and `latestGroupInfo`), well over 1 MiB at 100 leaves. So this option
-       also raises that cap, or stores GroupInfos by hash outside the
-       record;
+       covers 100 leaves). That alone does not cover the MLS authority
+       record, which holds several GroupInfos at once: each root's, a
+       reset root's `previousGroupInfo`, the checkpoint's and
+       `latestGroupInfo`. At 100 leaves (508,155 bytes each) these limits
+       on its path bind:
+       - the decoder's per-field limit, 256 KiB by default
+         (`mls-authority.ts` `binary`, ~78, applied at ~145 and ~352);
+       - the record cap `MAX_MLS_AUTHORITY_BYTES`, 768 KiB (~26);
+       - the D1 `record` column's `CHECK`, 1,048,576 characters
+         (migration `0044_e2ee_project_authority.sql`);
+       - the Worker's request-body limit `MAX_BODY_CHARS`, 2,400,000
+         characters (`e2eeProjects.ts` ~88), once three such GroupInfos
+         travel together, as after a reset.
+       The spike's recommendation for the authority record is to store
+       GroupInfos by hash outside it rather than raise those limits. Either
+       way, the amendment audits every size limit on this path;
      - send the ratchet tree out of band, as an encrypted blob the Welcome
        names by hash, dropping the ratchet-tree extension;
      - carry the ML-DSA-65 certification outside the leaf credential, for
