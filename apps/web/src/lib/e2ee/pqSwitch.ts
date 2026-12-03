@@ -1249,9 +1249,10 @@ export async function commitPqSwitch(
 ): Promise<CommittedPqSwitch> {
   const { ctx, account } = options;
   const markers = options.markers ?? pqFloorMarkers();
-  // A sign-out or lock while the commit runs (here or in another tab)
-  // must not leave K₂ cached on this page afterwards.
-  const requireSession = keyOperationGuard(ctx.userId);
+  // A sign-out, a lock or closing the view that started it, while the
+  // commit runs (here or in another tab), must not leave K₂ cached on this
+  // page afterwards.
+  const requireSession = keyOperationGuard(ctx.userId, ctx.readScope);
   await requirePqSwitchEnabled(ctx.api);
   if (account.userId !== ctx.userId) {
     throw new EncryptionFlowError(
@@ -1343,13 +1344,22 @@ export async function commitPqSwitch(
         keys,
         markers
       );
+      // The floor has landed, so K₁ is no longer the account's key: a
+      // session that ended meanwhile keeps neither key, and the next
+      // unlock adopts the floor from the Worker.
+      const requireSessionAfterFloor = () => {
+        try {
+          requireSession();
+        } catch (error) {
+          clearCachedAccountKeys(ctx.userId);
+          throw error;
+        }
+      };
       const encryptionPrivateKey = await importEncryptionPrivateKey(
         await exportPrivateKey(keys.encryption.privateKey),
         false
       );
-      // The floor has landed; a session that ended meanwhile keeps
-      // nothing, and the next unlock adopts the floor from the Worker.
-      requireSession();
+      requireSessionAfterFloor();
       // This page holds K₂ now; K₁ is no longer current anywhere.
       rememberUnlockedAccount(ctx.userId, {
         generation: account.generation,
@@ -1367,11 +1377,21 @@ export async function commitPqSwitch(
         options.preferences
       );
       const summary = summaryOf(account, keys, staged);
+      // The reload reopens K₂ from this device's Seal 2 record: only while
+      // the session that started the commit still holds.
+      requireSessionAfterFloor();
+      const state = await loadEncryption({
+        ...ctx,
+        assertActive: () => {
+          ctx.assertActive?.();
+          requireSessionAfterFloor();
+        }
+      });
       return {
         floorSequence: staged.entry.sequence,
         floorEntryHash: toHex(staged.entryHash),
         summary,
-        state: await loadEncryption(ctx)
+        state
       };
     } finally {
       zeroKeys(keys);
@@ -1656,6 +1676,9 @@ export async function migratePqCredential(
   options: MigratePqCredentialOptions
 ): Promise<EncryptionState> {
   const { ctx, account } = options;
+  // The reload at the end reopens the account key: only while the session
+  // and view that started the migration still hold.
+  const requireSession = keyOperationGuard(ctx.userId, ctx.readScope);
   await requirePqSwitchEnabled(ctx.api);
   const list = account.list;
   if (!isSwitchedList(list) || !list.floor || !list.identityMlDsaKeyHash) {
@@ -1828,7 +1851,14 @@ export async function migratePqCredential(
         );
       }
       await ctx.store.savePin(ctx.userId, accepted);
-      return loadEncryption(ctx);
+      requireSession();
+      return await loadEncryption({
+        ...ctx,
+        assertActive: () => {
+          ctx.assertActive?.();
+          requireSession();
+        }
+      });
     } finally {
       secret.fill(0);
       ecdhPkcs8?.fill(0);
@@ -1974,7 +2004,8 @@ export async function openHistoricalAccount(
   account: AccountView,
   credential: Extract<PqCredential, { kind: 'passkey' }>
 ): Promise<HistoricalAccount> {
-  const requireSession = keyOperationGuard(ctx.userId);
+  // Closing the view that asked, a lock or a sign-out ends the unlock.
+  const requireSession = keyOperationGuard(ctx.userId, ctx.readScope);
   const list = account.list;
   if (!isSwitchedList(list) || !list.floor?.preFloor) {
     throw new PqSwitchError(

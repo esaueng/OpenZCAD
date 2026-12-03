@@ -114,7 +114,11 @@ import {
   olderAccountKeys,
   type ProjectPreferenceApi
 } from '../apps/web/src/lib/e2ee/projectPreferences';
-import { unlockedAccount } from '../apps/web/src/lib/e2ee/unlockedKeys';
+import {
+  invalidateAccountKeyReads,
+  rememberUnlockedAccount,
+  unlockedAccount
+} from '../apps/web/src/lib/e2ee/unlockedKeys';
 import { d1Database, migratedDatabase } from './d1-sqlite';
 
 const USER = 'user_alice';
@@ -1086,7 +1090,186 @@ describe('a co-member reading a switched account', () => {
   });
 });
 
+type Preference = {
+  record: string;
+  recordMac: string;
+  encryptNewProjects: boolean;
+  sequence: number;
+  updatedAt: string;
+};
+
+/** The preference route: keeps the last record, refuses a lower one. */
+function preferenceServer() {
+  let preference: Preference | null = null;
+  const api = {
+    load: async () => ({ preference }),
+    save: async (body: { record: string; recordMac: string }) => {
+      const decoded = decodeProjectPreferences(fromBase64Url(body.record));
+      if (preference && decoded.sequence <= preference.sequence)
+        throw new Error('sequence not above the stored one');
+      preference = {
+        ...body,
+        encryptNewProjects: decoded.encryptNewProjects,
+        sequence: decoded.sequence,
+        updatedAt: '2026-12-03T00:00:00.000Z'
+      };
+      return { preference };
+    }
+  } as unknown as ProjectPreferenceApi;
+  return { api, stored: () => preference };
+}
+
+/** The opt-in as this browser saves it, under the current account key. */
+async function choose(
+  srv: ReturnType<typeof preferenceServer>,
+  encryptNewProjects: boolean
+) {
+  const { saveProjectPreference } =
+    await import('../apps/web/src/lib/e2ee/projectPreferences');
+  return saveProjectPreference(
+    {
+      userId: USER,
+      accountKey: unlockedAccount(USER)!.accountKey,
+      api: srv.api,
+      pins: memoryPreferencePins()
+    },
+    encryptNewProjects,
+    0
+  );
+}
+
 describe('a key session that ends while unlocking', () => {
+  /** The laptop's Seal 2 recipient: its ECDH unlock key and announced ML-KEM key. */
+  function laptopRecipient(f: Fixture): E2eeContext['pqDeviceRecipient'] {
+    return async () => ({
+      ecdhPrivateKey: f.device.unlock.privateKey,
+      ecdhPublicKey: f.device.unlockPublicKey,
+      mlKemSeed: f.laptopPq!.mlKem.seed.slice(),
+      mlKemPublicKey: f.laptopPq!.mlKem.publicKey
+    });
+  }
+
+  it('reopens K₂ on reload with the device’s post-quantum keys (the recipient these tests use)', async () => {
+    const f = await switched();
+    lockAccount(USER);
+    const account = ready(
+      await loadEncryption({
+        ...f.laptop,
+        pqDeviceRecipient: laptopRecipient(f)
+      })
+    );
+    expect(account.unlocked).toBe(true);
+    expect(unlockedAccount(USER)?.commitment).toBe(
+      toHex(account.list.head.accountKeyCommitment)
+    );
+  });
+
+  it('keeps no K₂ when the account locks while the preference is resealed', async () => {
+    const f = await fixture();
+    const prefs = preferenceServer();
+    await choose(prefs, false);
+    const ctx: E2eeContext = {
+      ...f.laptop,
+      pqDeviceRecipient: laptopRecipient(f)
+    };
+    const api: ProjectPreferenceApi = {
+      ...prefs.api,
+      load: async () => {
+        // Locked (or signed out here) after the floor landed.
+        lockAccount(USER);
+        return prefs.api.load();
+      }
+    };
+    await expect(
+      commit(f, { ctx, preferences: { api, pins: memoryPreferencePins() } })
+    ).rejects.toHaveProperty('name', 'AbortError');
+    expect(unlockedAccount(USER)).toBeUndefined();
+  });
+
+  it('keeps no K₂ when the account locks during a credential migration', async () => {
+    const f = await switched();
+    lockAccount(USER);
+    const ctx: E2eeContext = {
+      ...f.laptop,
+      pqDeviceRecipient: laptopRecipient(f),
+      api: {
+        ...f.laptop.api,
+        appendDeviceList: async (input) => {
+          const response = await f.laptop.api.appendDeviceList(input);
+          confirmKeySessionEnded();
+          allowKeySession(getKeySessionRevision());
+          return response;
+        }
+      }
+    };
+    await expect(
+      migratePqCredential({
+        ctx,
+        account: f.account,
+        migrated: f.recoveryCredential(),
+        credential: {
+          kind: 'passkey',
+          targetId: OLD,
+          secret: passkeySecret(OLD)
+        }
+      })
+    ).rejects.toHaveProperty('name', 'AbortError');
+    expect(unlockedAccount(USER)).toBeUndefined();
+  });
+
+  it('keeps no K₂ when the settings view closes during the commit', async () => {
+    const f = await fixture();
+    const scope = {};
+    const ctx: E2eeContext = {
+      ...f.laptop,
+      readScope: scope,
+      api: {
+        ...f.laptop.api,
+        appendDeviceList: async (input) => {
+          const response = await f.laptop.api.appendDeviceList(input);
+          invalidateAccountKeyReads(USER, scope);
+          return response;
+        }
+      }
+    };
+    await expect(commit(f, { ctx })).rejects.toHaveProperty(
+      'name',
+      'AbortError'
+    );
+    expect(unlockedAccount(USER)).toBeUndefined();
+  });
+
+  it('holds no K₁ when the settings view closes during a historical unlock', async () => {
+    const f = await switched();
+    const scope = {};
+    const work = openHistoricalAccount(
+      { ...f.laptop, readScope: scope },
+      f.account,
+      {
+        kind: 'passkey',
+        targetId: OLD,
+        secret: passkeySecret(OLD)
+      }
+    );
+    invalidateAccountKeyReads(USER, scope);
+    await expect(work).rejects.toHaveProperty('name', 'AbortError');
+    expect(heldHistoricalKey(USER)).toBeUndefined();
+  });
+
+  it('drops a K₁ this tab cached before another tab’s switch on the next reload', async () => {
+    const f = await fixture();
+    const k1 = unlockedAccount(USER)!;
+    const stale = { ...k1, accountKey: k1.accountKey.slice() };
+    await commit(f);
+    // This tab never saw the commit: it still caches K₁.
+    rememberUnlockedAccount(USER, stale);
+    const account = ready(await loadEncryption({ ...f.laptop }));
+    expect(unlockedAccount(USER)?.commitment ?? null).not.toBe(
+      stale.commitment
+    );
+    expect(isSwitchedList(account.list)).toBe(true);
+  });
+
   it('keeps no K₂ when the session ends during the commit, though the floor lands', async () => {
     const f = await fixture();
     const ctx: E2eeContext = {
@@ -1360,54 +1543,6 @@ describe('downgrade replay on the recovery path', () => {
 });
 
 describe('the "Encrypt new projects" record across key rotations', () => {
-  type Preference = {
-    record: string;
-    recordMac: string;
-    encryptNewProjects: boolean;
-    sequence: number;
-    updatedAt: string;
-  };
-
-  /** The preference route: keeps the last record, refuses a lower one. */
-  function preferenceServer() {
-    let preference: Preference | null = null;
-    const api = {
-      load: async () => ({ preference }),
-      save: async (body: { record: string; recordMac: string }) => {
-        const decoded = decodeProjectPreferences(fromBase64Url(body.record));
-        if (preference && decoded.sequence <= preference.sequence)
-          throw new Error('sequence not above the stored one');
-        preference = {
-          ...body,
-          encryptNewProjects: decoded.encryptNewProjects,
-          sequence: decoded.sequence,
-          updatedAt: '2026-12-03T00:00:00.000Z'
-        };
-        return { preference };
-      }
-    } as unknown as ProjectPreferenceApi;
-    return { api, stored: () => preference };
-  }
-
-  /** The opt-in as this browser saves it, under the current account key. */
-  async function choose(
-    srv: ReturnType<typeof preferenceServer>,
-    encryptNewProjects: boolean
-  ) {
-    const { saveProjectPreference } =
-      await import('../apps/web/src/lib/e2ee/projectPreferences');
-    return saveProjectPreference(
-      {
-        userId: USER,
-        accountKey: unlockedAccount(USER)!.accountKey,
-        api: srv.api,
-        pins: memoryPreferencePins()
-      },
-      encryptNewProjects,
-      0
-    );
-  }
-
   /** A fresh browser's load (no pin), through the real account-key history. */
   const freshLoad = (f: Fixture, srv: ReturnType<typeof preferenceServer>) =>
     loadProjectPreference({
