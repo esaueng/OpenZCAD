@@ -4,6 +4,8 @@ import {
   advanceWheelZoom,
   applyAnchoredZoom,
   createZoomProjectionScratch,
+  PinchDecoder,
+  pinchEncodingFor,
   targetPlanePoint,
   wheelDeltaToLogScale,
   type ZoomInput
@@ -225,5 +227,58 @@ describe('wheel zoom', () => {
       createZoomProjectionScratch()
     );
     expect(target.toArray()).toEqual(before.toArray());
+  });
+});
+
+describe('pinch decoding', () => {
+  const FIREFOX_WINDOWS =
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:150.0) Gecko/20100101 Firefox/150.0';
+  const FIREFOX_LINUX =
+    'Mozilla/5.0 (X11; Linux x86_64; rv:150.0) Gecko/20100101 Firefox/150.0';
+  const FIREFOX_MAC =
+    'Mozilla/5.0 (Macintosh; Intel Mac OS X 15.6; rv:150.0) Gecko/20100101 Firefox/150.0';
+  const CHROME_WINDOWS =
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36';
+
+  it('reads Gecko outside macOS as span-encoded and the rest as log', () => {
+    expect(pinchEncodingFor(FIREFOX_WINDOWS)).toBe('span');
+    expect(pinchEncodingFor(FIREFOX_LINUX)).toBe('span');
+    expect(pinchEncodingFor(FIREFOX_MAC)).toBe('log');
+    expect(pinchEncodingFor(CHROME_WINDOWS)).toBe('log');
+    expect(pinchEncodingFor(undefined)).toBe('log');
+  });
+
+  it('decodes a log-encoded packet without state', () => {
+    const decoder = new PinchDecoder('log');
+    expect(decoder.decode(-2, 0)).toBeCloseTo(-0.02, 12);
+    expect(decoder.decode(-2, 10_000)).toBeCloseTo(-0.02, 12);
+  });
+
+  it('tracks a span-encoded gesture to its true spread and back', () => {
+    const decoder = new PinchDecoder('span');
+    let total = 0;
+    let at = 0;
+    // Gecko: deltaY = 100 x (previous - current) absolute scale, 1 to 2.
+    for (let packet = 0; packet < 10; packet += 1) {
+      at += 16;
+      total += decoder.decode(-10, at);
+    }
+    expect(total).toBeCloseTo(-Math.log(2), 12);
+    for (let packet = 0; packet < 10; packet += 1) {
+      at += 16;
+      total += decoder.decode(10, at);
+    }
+    expect(total).toBeCloseTo(0, 12);
+  });
+
+  it('starts a span gesture over after its end packet or a long silence', () => {
+    const decoder = new PinchDecoder('span');
+    decoder.decode(-100, 0); // 1 to 2
+    expect(decoder.decode(0, 16)).toBe(0);
+    // A new gesture: its first packet is read against a scale of 1.
+    expect(decoder.decode(-50, 32)).toBeCloseTo(-Math.log(1.5), 12);
+    expect(decoder.decode(-50, 2_000)).toBeCloseTo(-Math.log(1.5), 12);
+    // A packet the running scale cannot hold falls back to a small step.
+    expect(decoder.decode(150, 2_016)).toBeCloseTo(1.5, 12);
   });
 });

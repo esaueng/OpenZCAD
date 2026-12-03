@@ -4,12 +4,20 @@ import { normalizedWheelDelta } from './zoomDynamics';
 const THREE_WHEEL_ZOOM_BASE = 0.95;
 const WHEEL_DELTA_SCALE = 0.01;
 /**
- * Browsers deliver a trackpad pinch as ctrl-flagged wheel packets whose
- * `deltaY` is -100 x ln(spread ratio); Chromium encodes it exactly so, and
- * the page's own pinch zoom decodes it with the same constant. Dividing by
- * 100 turns a packet back into the spread, so the model tracks the fingers.
+ * Browsers deliver a trackpad pinch as ctrl-flagged wheel packets. Chromium
+ * (every platform) and Gecko on macOS encode each packet's change in spread
+ * as -100 x ln(ratio), so dividing by 100 turns it back into the spread and
+ * the model tracks the fingers. Gecko elsewhere encodes a linear difference
+ * of the gesture's absolute scale instead; see `PinchDecoder`.
  */
 const PINCH_LOG_PER_DELTA = 0.01;
+/**
+ * Silence that ends a span-encoded pinch gesture when its end packet (a
+ * zero delta) never arrives. Fingers resting longer than this mid-pinch
+ * restart the scale at 1, an approximation that only mis-scales the rest of
+ * that one gesture.
+ */
+export const PINCH_GESTURE_GAP_MS = 500;
 const ZOOM_TIME_CONSTANT_MS = 45;
 /**
  * Bounds a wheel's eased approach. High enough that a fast accelerated spin
@@ -102,6 +110,63 @@ export function wheelDeltaToLogScale(input: WheelZoomDelta): number {
     WHEEL_DELTA_SCALE *
     input.zoomSpeed
   );
+}
+
+/**
+ * How a browser encodes a pinch's spread in `deltaY`. `log`: -100 ln(ratio)
+ * per packet. `span`: 100 x (previous - current) absolute gesture scale,
+ * which Gecko uses outside macOS (`PinchGestureInput::ComputeDeltaY`).
+ */
+export type PinchEncoding = 'log' | 'span';
+
+export function pinchEncodingFor(userAgent: string | undefined): PinchEncoding {
+  return userAgent !== undefined &&
+    /\bFirefox\//.test(userAgent) &&
+    !/\bMac OS X\b|\bMacintosh\b/.test(userAgent)
+    ? 'span'
+    : 'log';
+}
+
+/**
+ * Turns pinch packets back into the log distance change of the spread they
+ * encode. A span-encoded packet is only exact against the gesture's running
+ * scale, so that is tracked here; a log-encoded one needs no state.
+ */
+export class PinchDecoder {
+  private scale = 1;
+  private lastAt = Number.NEGATIVE_INFINITY;
+
+  constructor(
+    private readonly encoding: PinchEncoding,
+    private readonly gestureGapMs = PINCH_GESTURE_GAP_MS
+  ) {}
+
+  /** `delta` is the packet's pixel-normalised `deltaY`. */
+  decode(delta: number, now: number): number {
+    if (!Number.isFinite(delta)) {
+      return 0;
+    }
+    if (this.encoding === 'log') {
+      return delta * PINCH_LOG_PER_DELTA;
+    }
+    const gap = now - this.lastAt;
+    this.lastAt = now;
+    if (delta === 0 || !(gap >= 0 && gap <= this.gestureGapMs)) {
+      // Gecko's end packet carries no delta; a long silence is a new gesture.
+      this.scale = 1;
+      if (delta === 0) return 0;
+    }
+    const next = this.scale - delta * PINCH_LOG_PER_DELTA;
+    if (!(next > 0) || !Number.isFinite(next)) {
+      // Out of step with the browser's gesture: fall back to the small-step
+      // reading and start the running scale over.
+      this.scale = 1;
+      return delta * PINCH_LOG_PER_DELTA;
+    }
+    const logScale = Math.log(this.scale / next);
+    this.scale = next;
+    return logScale;
+  }
 }
 
 /** Browsers flag a trackpad pinch with ctrl, without the key being down. */

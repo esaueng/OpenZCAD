@@ -1257,6 +1257,68 @@ describe('CameraController wheel zoom', () => {
     controller.dispose();
   });
 
+  it('keeps a wheel burst bounded when a pinch lands beside it', () => {
+    const clock = isolatedNotchClock();
+    const { controller, wheel } = createController(true);
+    const start = orbitDistance(controller);
+    clock.next();
+    wheel();
+    clock.next();
+    wheel();
+    // The pinch arrives last, before any frame has drawn the notches.
+    wheel({ ctrlKey: true, deltaY: -2 });
+    const frameMs = 1000 / 60;
+    const distances = drainZoom(controller, frameMs);
+    // First frame: the whole pinch, but the notches only at their own
+    // reduced-motion ramp, never the pinch's.
+    expect(Math.log(start / distances[0]!)).toBeCloseTo(
+      0.02 + 6 * (frameMs / 1000),
+      9
+    );
+    expect(distances.length).toBeGreaterThan(1);
+    expect(distances.at(-1)).toBeCloseTo(
+      start * Math.exp(-2 * NOTCH_LOG_SCALE - 0.02),
+      8
+    );
+    clock.restore();
+    controller.dispose();
+  });
+
+  it.each([
+    [120, -15, 2],
+    [20, -25, 1]
+  ])(
+    'bounds a pinch by the measured %d Hz frame after one settles',
+    (hz, deltaY, frames) => {
+      const { controller, wheel } = createController(false);
+      const frameMs = 1000 / hz;
+      let now = 1_000;
+      wheel({ ctrlKey: true, deltaY: -5 });
+      expect(controller.stepZoom(now)).toBe(false);
+      // A frame with nothing queued still keeps the clock.
+      now += frameMs;
+      expect(controller.stepZoom(now)).toBe(false);
+      const before = orbitDistance(controller);
+      wheel({ ctrlKey: true, deltaY });
+      const steps: number[] = [];
+      let previous = before;
+      for (let frame = 0; frame < 10; frame += 1) {
+        now += frameMs;
+        const zooming = controller.stepZoom(now);
+        const distance = orbitDistance(controller);
+        steps.push(Math.log(previous / distance));
+        previous = distance;
+        if (!zooming) break;
+      }
+      expect(steps).toHaveLength(frames);
+      for (const step of steps) {
+        expect(step).toBeLessThanOrEqual(12 * (frameMs / 1000) + 1e-9);
+      }
+      expect(Math.log(before / previous)).toBeCloseTo(-deltaY / 100, 9);
+      controller.dispose();
+    }
+  );
+
   it('drops the remainder on a projection switch and zooms the new camera', () => {
     const clock = isolatedNotchClock();
     const { controller, wheel } = createController(false);
