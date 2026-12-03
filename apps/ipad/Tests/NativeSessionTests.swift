@@ -74,11 +74,12 @@ final class NativeSessionTests: XCTestCase {
             {"attemptId":"\(attempt)","browserUrl":"https://zcad.app/?desktopAuth=\(attempt)&nativeApp=ios","expiresInSeconds":600,"userCode":"ABCD1234"}
             """)
         StubCloud.respond("/api/auth/desktop/exchange", 200, Self.tokens("a"))
+        StubCloud.scriptAppAttest()
         let store = MemoryRefreshTokenStore()
         let session = session(store: store)
         let pending = try await session.start()
         XCTAssertTrue(NativeSignIn.isOneTapPage(pending.browserURL))
-        XCTAssertEqual(StubCloud.bodies.first?["approval"], "callback")
+        XCTAssertEqual(StubCloud.body(of: "/api/auth/desktop/start")?["approval"], "callback")
         let proof = String(repeating: "p", count: 43)
         let exchanged = try await session.exchange(pending, proof: proof)
         XCTAssertTrue(exchanged)
@@ -230,7 +231,8 @@ final class NativeSessionTests: XCTestCase {
                          clock: @escaping () -> TimeInterval = { 1_000 }) -> NativeSession {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [StubCloud.self]
-        return NativeSession(store: store, http: NativeHTTP(configuration: configuration), now: clock)
+        return NativeSession(store: store, http: NativeHTTP(configuration: configuration),
+                             appAttestDevice: StubAppAttestDevice(), appAttestKeys: MemoryAppAttestKeyStore(), now: clock)
     }
 
     private static func tokens(_ seed: Character, access: Double = 2_000) -> Data {
@@ -249,11 +251,12 @@ final class NativeSessionTests: XCTestCase {
             """)
         StubCloud.respond("/api/auth/desktop/exchange", 202, #"{"status":"pending"}"#)
         StubCloud.respond("/api/auth/desktop/exchange", 200, Self.tokens("a"))
+        StubCloud.scriptAppAttest()
         let store = MemoryRefreshTokenStore()
         let session = session(store: store)
         let pending = try await session.start()
         XCTAssertEqual(pending.userCode, "ABCD1234")
-        let start = try XCTUnwrap(StubCloud.bodies.first)
+        let start = try XCTUnwrap(StubCloud.body(of: "/api/auth/desktop/start"))
         XCTAssertEqual(start["clientId"], "openzcad-ios")
         XCTAssertEqual(start["codeChallenge"], NativeSession.pkceChallenge(pending.verifier))
         XCTAssertNil(start["verifier"])
@@ -348,10 +351,27 @@ final class StubCloud: URLProtocol {
     private static var scripted: [String: [(Int, Data, TimeInterval)]] = [:]
     private(set) static var requests: [String] = []
     private(set) static var bodies: [[String: String]] = []
+    /// Every request's JSON body object, nested members included, aligned
+    /// with `requests` (empty when the body is not a JSON object).
+    private(set) static var objects: [[String: Any]] = []
     private(set) static var headers: [[String: String]] = []
 
     static func reset() {
-        lock.withLock { scripted = [:]; requests = []; bodies = []; headers = []; extraHeaders = [:] }
+        lock.withLock { scripted = [:]; requests = []; bodies = []; objects = []; headers = []; extraHeaders = [:] }
+    }
+
+    /// The string members of the last request to `path`.
+    static func body(of path: String) -> [String: String]? {
+        lock.withLock {
+            requests.lastIndex(of: path).map { objects[$0].compactMapValues { $0 as? String } }
+        }
+    }
+
+    /// A server that registers any key and hands out a challenge per request.
+    static func scriptAppAttest() {
+        respond(AppAttestProtocol.challengePath, 201,
+                #"{"challenge":"\#(String(repeating: "c", count: 43))","expiresInSeconds":300}"#)
+        respond(AppAttestProtocol.attestPath, 201, #"{"ok":true}"#)
     }
 
     static func respond(_ path: String, _ status: Int, _ body: String, delay: TimeInterval = 0) {
@@ -382,7 +402,9 @@ final class StubCloud: URLProtocol {
             Self.requests.append(path)
             Self.headers.append(Dictionary(uniqueKeysWithValues: (request.allHTTPHeaderFields ?? [:]).map {
                 ($0.key.lowercased(), $0.value) }))
-            if let json = try? JSONSerialization.jsonObject(with: body) as? [String: String] { Self.bodies.append(json) }
+            let object = (try? JSONSerialization.jsonObject(with: body) as? [String: Any]) ?? [:]
+            Self.objects.append(object)
+            if !object.isEmpty { Self.bodies.append(object.compactMapValues { $0 as? String }) }
             guard var queue = Self.scripted[path], !queue.isEmpty else { return nil }
             let first = queue.removeFirst()
             Self.scripted[path] = queue.isEmpty ? [first] : queue
@@ -432,7 +454,8 @@ final class ApiProxyIntegrationTests: XCTestCase {
                  "refreshToken":"\(String(repeating: "B", count: 43))","refreshExpiresAt":99999999999}
                 """)
         }
-        let session = NativeSession(store: store, http: NativeHTTP(configuration: cloud.copy() as! URLSessionConfiguration))
+        let session = NativeSession(store: store, http: NativeHTTP(configuration: cloud.copy() as! URLSessionConfiguration),
+                                    appAttestDevice: StubAppAttestDevice(), appAttestKeys: MemoryAppAttestKeyStore())
         let proxy = ApiProxy(session: session, configuration: cloud)
         proxy.admits = { _ in admitted }
         let server = BundleServer(root: root)
@@ -510,9 +533,11 @@ final class ApiProxyIntegrationTests: XCTestCase {
     @MainActor
     func testTheSignInLifecycleIsUnreachableFromThePage() async throws {
         let web = try await workspace()
-        let seen = try await fetch(web, "return String((await fetch('/api/auth/desktop/refresh', {method: 'POST', body: '{}'})).status);")
-        XCTAssertEqual(seen, "rejected:TypeError")
-        XCTAssertFalse(StubCloud.requests.contains("/api/auth/desktop/refresh"))
+        for path in ["/api/auth/desktop/refresh", "/api/auth/desktop/attest/challenge", "/api/auth/desktop/attest"] {
+            let seen = try await fetch(web, "return String((await fetch('\(path)', {method: 'POST', body: '{}'})).status);")
+            XCTAssertEqual(seen, "rejected:TypeError", path)
+            XCTAssertFalse(StubCloud.requests.contains(path), path)
+        }
     }
 
     @MainActor

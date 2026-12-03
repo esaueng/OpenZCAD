@@ -31,13 +31,16 @@ protocol RefreshTokenStore: AnyObject {
 }
 
 /// A generic-password item for this bundle, `ios-refresh`, readable after the
-/// first unlock and never synchronised or restored to another device.
+/// first unlock and never synchronised or restored to another device. The
+/// App Attest key identifier is the same kind of item under its own account
+/// (`KeychainAppAttestKeyStore`).
 final class KeychainRefreshTokenStore: RefreshTokenStore {
     private let service: String
-    private let account = "ios-refresh"
+    private let account: String
 
-    init(service: String = Bundle.main.bundleIdentifier ?? "app.esau.openzcad.ios") {
+    init(service: String = Bundle.main.bundleIdentifier ?? "app.esau.openzcad.ios", account: String = "ios-refresh") {
         self.service = service
+        self.account = account
     }
 
     private var query: [String: Any] {
@@ -85,6 +88,17 @@ final class KeychainRefreshTokenStore: RefreshTokenStore {
         try? store.delete()
         defaults.set(true, forKey: marker)
     }
+
+    /// The same for the App Attest key identifier: an App Attest key does
+    /// not survive a reinstall, so an earlier install's identifier would
+    /// only fail. Its own marker, so installs from before App Attest drop
+    /// nothing else.
+    static func removeLeftoverAfterInstall(defaults: UserDefaults = .standard, appAttestKeys: AppAttestKeyStore) {
+        let marker = "openzcad.app-attest.installed:v1"
+        guard !defaults.bool(forKey: marker) else { return }
+        try? appAttestKeys.delete()
+        defaults.set(true, forKey: marker)
+    }
 }
 
 /// A refresh token held in memory only: UI tests and unit tests.
@@ -113,6 +127,8 @@ final class NativeSession {
 
     let store: RefreshTokenStore
     let http: NativeHTTP
+    /// Proves each start comes from this app (`AppAttest.swift`).
+    let appAttest: NativeAppAttest
     private let now: () -> TimeInterval
     /// Each sign-in and each sign-out starts a new generation. A refresh or
     /// a readied credential from an earlier one never touches the current.
@@ -122,10 +138,11 @@ final class NativeSession {
     private var prepared: [String: Prepared] = [:]
     private var issued = 0
 
-    init(store: RefreshTokenStore, http: NativeHTTP = NativeHTTP(),
-         now: @escaping () -> TimeInterval = { Date().timeIntervalSince1970 }) {
+    init(store: RefreshTokenStore, http: NativeHTTP = NativeHTTP(), appAttestDevice: AppAttestDevice,
+         appAttestKeys: AppAttestKeyStore, now: @escaping () -> TimeInterval = { Date().timeIntervalSince1970 }) {
         self.store = store
         self.http = http
+        appAttest = NativeAppAttest(device: appAttestDevice, keys: appAttestKeys, http: http)
         self.now = now
     }
 
@@ -153,14 +170,7 @@ final class NativeSession {
     func start() async throws -> PendingSignIn {
         let verifier = Self.randomSecret()
         let state = Self.randomSecret()
-        let (data, response) = try await http.postJSON("/api/auth/desktop/start", [
-            "clientId": NativeAPI.clientId, "state": state, "codeChallenge": Self.pkceChallenge(verifier),
-            // This build takes the one-tap approval's callback (NativeSignIn).
-            "approval": "callback"
-        ])
-        guard (200..<300).contains(response.statusCode) else {
-            throw NativeHTTP.serverError(data, fallback: "Sign-in is unavailable.")
-        }
+        let data = try await attestedStart(state: state, codeChallenge: Self.pkceChallenge(verifier))
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let attemptId = object["attemptId"] as? String,
               let browser = object["browserUrl"] as? String,
@@ -170,6 +180,41 @@ final class NativeSession {
         else { throw NativeSessionError.invalidResponse }
         return PendingSignIn(attemptId: attemptId, state: state, verifier: verifier, userCode: userCode,
                              browserURL: browserURL, expiresAt: now() + expiresIn)
+    }
+
+    /// Starts an attempt with this app's App Attest assertion over its state
+    /// and PKCE challenge, and returns the server's answer. Without App
+    /// Attest nothing is sent. A key the server does not know is attested
+    /// again, or a spent challenge replaced, once per start; any other
+    /// refusal ends it.
+    private func attestedStart(state: String, codeChallenge: String) async throws -> Data {
+        var retried = false
+        while true {
+            let proof = try await appAttest.startProof(clientId: NativeAPI.clientId, state: state,
+                                                       codeChallenge: codeChallenge)
+            let (data, response) = try await http.postJSON("/api/auth/desktop/start", [
+                "clientId": NativeAPI.clientId, "state": state, "codeChallenge": codeChallenge,
+                // This build takes the one-tap approval's callback (NativeSignIn).
+                "approval": "callback",
+                "appAttest": proof.body
+            ])
+            if (200..<300).contains(response.statusCode) { return data }
+            let code = NativeHTTP.errorCode(data)
+            // The server refuses before it creates an attempt, so the same
+            // state and verifier start again.
+            if !retried, code == AppAttestCode.keyUnknown {
+                retried = true
+                appAttest.forgetKey(proof.keyId)
+                continue
+            }
+            if !retried, code == AppAttestCode.challengeInvalid {
+                retried = true
+                continue
+            }
+            // A key the server refuses outright is replaced on the next try.
+            if code == AppAttestCode.invalid { appAttest.forgetKey(proof.keyId) }
+            throw AppAttestCode.error(for: code) ?? NativeHTTP.serverError(data, fallback: "Sign-in is unavailable.")
+        }
     }
 
     /// One exchange attempt: false while the browser has not approved yet,
@@ -340,7 +385,7 @@ final class NativeHTTP: NSObject {
         super.init()
     }
 
-    func postJSON(_ path: String, _ body: [String: String]) async throws -> (Data, HTTPURLResponse) {
+    func postJSON(_ path: String, _ body: [String: Any]) async throws -> (Data, HTTPURLResponse) {
         var request = URLRequest(url: NativeAPI.origin.appendingPathComponent(String(path.dropFirst())))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "content-type")
@@ -358,6 +403,11 @@ final class NativeHTTP: NSObject {
         } catch {
             throw NativeSessionError.unreachable
         }
+    }
+
+    /// The `code` of a JSON error body (`{ error, code }`), if any.
+    static func errorCode(_ data: Data) -> String? {
+        (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["code"] as? String
     }
 
     static func serverError(_ data: Data, fallback: String) -> NativeSessionError {
