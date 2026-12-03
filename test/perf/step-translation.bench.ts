@@ -176,6 +176,11 @@ describe.skipIf(!RUN)(
             ...(store ? { source, translations: store } : {})
           });
         });
+        // The inspection answers without waiting for its write; the import
+        // run then waits for it (bounded) before validating, as here.
+        await measure('inspection writes', async () => {
+          await store?.settled();
+        });
         // `each`: one body per accepted solid, as an ordinary import lays
         // them out. `one` (default): every solid in one body, which keeps the
         // synthetic file's hundreds of tiled brackets from turning each sync
@@ -206,7 +211,13 @@ describe.skipIf(!RUN)(
         const rebuild = async (settle: boolean) => {
           const adapter = await createExactKernelAdapter({
             resolveSourceBytes: () => Promise.resolve(bytes),
-            ...(store ? { stepTranslations: store } : {})
+            // The source is in this device's blob store, as after an import.
+            ...(store
+              ? {
+                  stepTranslations: store,
+                  sourceAvailable: () => Promise.resolve(true)
+                }
+              : {})
           });
           try {
             const derived = await adapter.syncDocument(document);

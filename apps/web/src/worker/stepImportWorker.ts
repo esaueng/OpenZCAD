@@ -17,6 +17,11 @@ export type StepImportInspectionResult =
   | { ok: false; error: string };
 
 /** What the import asks: the file, and whether to read its product structure. */
+/** Sent after an ok result once its translation writes have settled. */
+export interface StepImportInspectionStored {
+  stored: true;
+}
+
 export interface StepImportInspectionRequest {
   file: File;
   structure: boolean;
@@ -52,6 +57,15 @@ self.onmessage = async (
     );
     const result: StepImportInspectionResult = { ok: true, ...layout };
     self.postMessage(result);
+    // W01: the answer is out, so a slow write never costs the inspection
+    // its time limit. The translation this inspection ran is still being
+    // kept; the client holds this worker, on its own write budget, until
+    // it hears that the writes settled (`stepImportWorkerClient.ts`).
+    if (request.source) {
+      await translations?.settled();
+      const stored: StepImportInspectionStored = { stored: true };
+      self.postMessage(stored);
+    }
   } catch (error) {
     const result: StepImportInspectionResult = {
       ok: false,

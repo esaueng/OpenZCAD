@@ -9,7 +9,12 @@ import type {
 } from '@openzcad/shared';
 
 import { encryptedBlobSource } from './e2ee/blobReferences';
-import { loadSourceBlob, putSourceBlob, sha256Hex } from './localProjectStore';
+import {
+  hasSourceBlob,
+  loadSourceBlob,
+  putSourceBlob,
+  sha256Hex
+} from './localProjectStore';
 import {
   sharedImportSourcePath,
   shareTokenHeaders
@@ -299,4 +304,58 @@ export async function resolveExactSourceBytes(
     ),
     { permanent }
   );
+}
+
+/** How long the access check behind a stored translation may take. */
+export const SOURCE_AVAILABILITY_CHECK_MS = 15_000;
+
+/**
+ * Whether {@link resolveExactSourceBytes} would serve this source right now,
+ * answered without reading it: what lets a rebuild adopt this device's
+ * stored STEP translation instead of reading and translating the source
+ * (W01), without the translation ever building a body the source could not.
+ *
+ * - A local blob is served as is: the store is content-addressed and checks
+ *   every write, so its presence is enough, and its bytes are not re-hashed.
+ * - A device-only source that is not here can never arrive.
+ * - Otherwise the source comes from the account archive under this
+ *   session's access. Its metadata route runs the same access check as the
+ *   download (project read, and an encrypted project's plaintext refusal),
+ *   so it answers for the download without transferring the file; the
+ *   recorded size must match the reference. It cannot see the stored
+ *   object's SHA-256, which only a download can check, nor an object
+ *   missing from storage under a row that remains. Anything else — a
+ *   denial, an error, no network, no answer in time — is false, and the
+ *   rebuild reads the source exactly as it would without the translation.
+ */
+export async function confirmExactSourceAvailable(
+  ref: ImportedSourceReference,
+  context: { artifactId: ArtifactId; signal?: AbortSignal },
+  fetcher: typeof fetch = fetch
+): Promise<boolean> {
+  try {
+    if (await hasSourceBlob(ref.checksumSha256)) return true;
+    if (context.artifactId.startsWith('artifact_local_')) return false;
+    const timeout = AbortSignal.timeout(SOURCE_AVAILABILITY_CHECK_MS);
+    const response = await fetcher(
+      `/api/artifacts/${encodeURIComponent(context.artifactId)}`,
+      {
+        signal: context.signal
+          ? AbortSignal.any([context.signal, timeout])
+          : timeout
+      }
+    );
+    if (!response.ok) return false;
+    const body = (await response.json()) as {
+      artifact?: { artifactId?: unknown; bytes?: unknown } | null;
+    };
+    const artifact = body.artifact;
+    return (
+      !!artifact &&
+      artifact.artifactId === context.artifactId &&
+      artifact.bytes === ref.logicalBytes
+    );
+  } catch {
+    return false;
+  }
 }

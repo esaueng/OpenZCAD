@@ -86,7 +86,10 @@ import {
   derivedMeshTransferables,
   unpackWorkerRequest
 } from '../lib/meshTransport';
-import { resolveExactSourceBytes } from '../lib/exactSourceResolver';
+import {
+  confirmExactSourceAvailable,
+  resolveExactSourceBytes
+} from '../lib/exactSourceResolver';
 import { workerRefusalOf, type WorkerRefusal } from '../lib/workerRefusal';
 import { documentFontsArrived, preloadDocumentFonts } from '../lib/textFonts';
 import { KERNEL_BUILD } from '../lib/kernelBuild';
@@ -983,8 +986,11 @@ function loadExactKernel(): Promise<ExactKernel | null> {
     return module.createExactKernelAdapter({
       resolveSourceBytes: resolveExactSourceBytes,
       // W01: an import's STEP translation is read from this device's store
-      // instead of translating its source again on every reopen.
-      ...(stepTranslations ? { stepTranslations } : {}),
+      // instead of translating its source again on every reopen, for a
+      // source the resolver would serve right now.
+      ...(stepTranslations
+        ? { stepTranslations, sourceAvailable: confirmExactSourceAvailable }
+        : {}),
       // F06 (#2464): every build of another configuration row (an export's
       // named or pinned rows, an interference check's pinned rows) solves
       // the sketches that row's values drive, as Assemble's viewport builds

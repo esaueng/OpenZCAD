@@ -29,11 +29,19 @@ export class ImportedStepCache implements ImportedStepStore {
   /** Keys whose held translation refused to adopt; see `trustsStoredTranslation`. */
   private readonly distrusted = new Set<string>();
 
+  /**
+   * Keys this adapter has asked the store to save: one save per key, however
+   * many bodies or builds translate it before the first save lands.
+   */
+  private readonly saved = new Set<string>();
+
   constructor(
     private readonly maxBytes: number,
     readonly meshes?: ImportedMeshCache,
     /** The device-local translation store, when the host provides one. */
-    readonly translations?: StepTranslationStore
+    readonly translations?: StepTranslationStore,
+    /** Reads a source the prefetch skipped; see `recoverSource`. */
+    private readonly readSource?: ImportedStepStore['recoverSource']
   ) {}
 
   /** Offer a translation the store held to the build that uses `sources`. */
@@ -54,17 +62,43 @@ export class ImportedStepCache implements ImportedStepStore {
     sources: ReadonlyMap<string, Uint8Array>,
     key: StepTranslationKey
   ): StepTranslation | undefined {
-    return this.held.get(sources)?.get(stepTranslationKeyString(key));
+    const id = stepTranslationKeyString(key);
+    // One that refused is never offered again, even to the build it was
+    // held for: that build reads the source instead (`recoverSource`).
+    return this.distrusted.has(id)
+      ? undefined
+      : this.held.get(sources)?.get(id);
   }
 
-  translated(key: StepTranslationKey, translation: StepTranslation): void {
+  translated(
+    sources: ReadonlyMap<string, Uint8Array>,
+    key: StepTranslationKey,
+    translation: StepTranslation
+  ): void {
+    // The rest of this build adopts it: a multi-body import names one
+    // source from every body, and an arena over the in-memory budget is not
+    // kept by `store`, so each body used to translate the same bytes again.
+    this.holdTranslation(sources, key, translation);
+    const id = stepTranslationKeyString(key);
+    if (this.saved.has(id)) return;
+    this.saved.add(id);
     // Write-behind: the store never rejects, and a lost write is a miss.
     void this.translations?.save(key, translation);
   }
 
   rejectedTranslation(key: StepTranslationKey): void {
-    this.distrusted.add(stepTranslationKeyString(key));
+    const id = stepTranslationKeyString(key);
+    this.distrusted.add(id);
+    this.saved.delete(id);
     void this.translations?.discard(key);
+  }
+
+  recoverSource(
+    ...args: Parameters<NonNullable<ImportedStepStore['recoverSource']>>
+  ): Promise<Uint8Array | undefined> {
+    return this.readSource
+      ? this.readSource(...args).catch(() => undefined)
+      : Promise.resolve(undefined);
   }
 
   /**

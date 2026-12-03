@@ -28,6 +28,13 @@
  *   first out. Documents are gzip-compressed when that saves space (about
  *   3x for a real assembly: 49.9 MB to 15.9 MB).
  *
+ * - It never crowds out project data. It shares the origin's storage quota
+ *   with projects and source blobs, so a write leaves
+ *   {@link stepTranslationQuotaHeadroom} free by `navigator.storage.estimate()`,
+ *   evicting its own entries first and skipping the write when that is not
+ *   enough; and a project save or source write that still runs out of quota
+ *   deletes the whole cache and retries (`stepTranslationEviction.ts`).
+ *
  * Every operation is best effort and never rejects: storage that is missing,
  * blocked, full or damaged only means the next reader translates.
  *
@@ -42,8 +49,9 @@ import type {
 } from '@openzcad/kernel-adapter/exact';
 
 import { KERNEL_BUILD } from './kernelBuild';
+import { STEP_TRANSLATION_DATABASE_NAME } from './stepTranslationEviction';
 
-export const STEP_TRANSLATION_DATABASE_NAME = 'openzcad-step-translations';
+export { STEP_TRANSLATION_DATABASE_NAME };
 const DATABASE_VERSION = 1;
 /** Small rows: what eviction and matching read without the document bytes. */
 const INDEX_STORE = 'translationIndex';
@@ -60,6 +68,60 @@ export const MAX_STEP_TRANSLATIONS = 16;
  * barely shrinks is stored as is and restores without decoding.
  */
 const MIN_COMPRESSION_SAVING = 0.1;
+/** The least origin quota a translation write leaves free for project data. */
+export const MIN_STEP_TRANSLATION_QUOTA_HEADROOM_BYTES = 256 * 1024 * 1024;
+/** ...or this share of the quota, when that is more. */
+const QUOTA_HEADROOM_FRACTION = 0.2;
+
+/** Free origin quota a translation write must leave for project data. */
+export function stepTranslationQuotaHeadroom(quota: number): number {
+  return Math.max(
+    MIN_STEP_TRANSLATION_QUOTA_HEADROOM_BYTES,
+    quota * QUOTA_HEADROOM_FRACTION
+  );
+}
+
+export interface StorageEstimateLike {
+  usage?: number;
+  quota?: number;
+}
+
+function browserStorageEstimate(): Promise<StorageEstimateLike | undefined> {
+  const storage =
+    typeof navigator === 'undefined'
+      ? undefined
+      : (navigator as { storage?: StorageManager }).storage;
+  return typeof storage?.estimate === 'function'
+    ? storage.estimate()
+    : Promise.resolve(undefined);
+}
+
+/**
+ * Bytes this write may add to the origin before it eats into the headroom
+ * (negative: the origin is already inside it). Infinite when the browser
+ * gives no estimate, as before the bound existed.
+ */
+async function originRoom(
+  estimate: () => Promise<StorageEstimateLike | undefined>
+): Promise<number> {
+  let measured: StorageEstimateLike | undefined;
+  try {
+    measured = await estimate();
+  } catch {
+    return Infinity;
+  }
+  const quota = measured?.quota;
+  const usage = measured?.usage;
+  if (
+    typeof quota !== 'number' ||
+    typeof usage !== 'number' ||
+    !Number.isFinite(quota) ||
+    !Number.isFinite(usage) ||
+    quota <= 0
+  )
+    return Infinity;
+  return quota - stepTranslationQuotaHeadroom(quota) - usage;
+}
 
 export interface StepTranslationIndexRecord {
   key: string;
@@ -247,6 +309,8 @@ export interface StepTranslationStoreOptions {
   }>;
   /** Observes each outcome, for tests and the profiling harness. */
   report?: (event: StepTranslationStoreEvent) => void;
+  /** The origin's storage estimate; `navigator.storage.estimate` by default. */
+  estimate?: () => Promise<StorageEstimateLike | undefined>;
 }
 
 export type StepTranslationStoreEvent =
@@ -266,7 +330,13 @@ export type StepTranslationStoreEvent =
   | {
       kind: 'refused';
       key: StepTranslationKey;
-      reason: 'empty' | 'too-large';
+      /**
+       * `present`: this build already holds an entry for the key, and a
+       * translation is a pure function of it. `quota`: the origin is too
+       * close to its quota to take it, even after evicting this cache.
+       */
+      reason: 'empty' | 'too-large' | 'present' | 'quota';
+      evicted?: number;
     }
   | { kind: 'unavailable'; operation: 'load' | 'save' | 'discard' };
 
@@ -293,7 +363,10 @@ export function createStepTranslationStore(
   const maxTotalBytes =
     options.limits?.totalBytes ?? MAX_STEP_TRANSLATION_TOTAL_BYTES;
   const maxEntries = options.limits?.entries ?? MAX_STEP_TRANSLATIONS;
+  const estimate = options.estimate ?? browserStorageEstimate;
   const pending = new Set<Promise<void>>();
+  /** Saves under way, by entry key: a second save of one joins the first. */
+  const saving = new Map<string, Promise<void>>();
   const track = (work: Promise<void>): Promise<void> => {
     pending.add(work);
     void work.finally(() => pending.delete(work));
@@ -413,12 +486,29 @@ export function createStepTranslationStore(
     }
     const id = entryKey(identity, key);
     try {
+      // Before any encoding: an entry this build already holds is the same
+      // translation (a pure function of its key), so a second body, build
+      // or worker that translated it has nothing to add.
+      const present = await withDatabase(async (database) => {
+        const transaction = database.transaction(INDEX_STORE, 'readonly');
+        const completed = done(transaction);
+        const row = (await request(
+          transaction.objectStore(INDEX_STORE).get(id)
+        )) as StepTranslationIndexRecord | undefined;
+        await completed;
+        return row?.identity === identity;
+      });
+      if (present) {
+        report({ kind: 'refused', key, reason: 'present' });
+        return;
+      }
       // Everything that is not IndexedDB happens before the transaction
       // opens: a transaction left waiting on other work commits early.
-      const [encoded, documentDigest, reportDigest] = await Promise.all([
+      const [encoded, documentDigest, reportDigest, room] = await Promise.all([
         encode(document),
         sha256Hex(document),
-        sha256Hex(reportBytes(translation.report))
+        sha256Hex(reportBytes(translation.report)),
+        originRoom(estimate)
       ]);
       const storedBytes =
         encoded.payload.byteLength + translation.report.length * 2;
@@ -427,7 +517,7 @@ export function createStepTranslationStore(
         return;
       }
       const time = now();
-      const evicted = await withDatabase(async (database) => {
+      const outcome = await withDatabase(async (database) => {
         const transaction = database.transaction(
           [INDEX_STORE, ENTRY_STORE],
           'readwrite'
@@ -441,11 +531,21 @@ export function createStepTranslationStore(
         const others = rows
           .filter((row) => row.key !== id)
           .sort((a, b) => b.usedAt - a.usedAt);
-        let total = storedBytes;
-        let kept = 1;
+        // The origin's room counts this cache as used: what the cache may
+        // hold after this write is what it holds now plus that room.
+        const held = others.reduce((sum, row) => sum + row.storedBytes, 0);
+        const originCap = held + room;
+        const fits = storedBytes <= Math.min(maxTotalBytes, originCap);
+        // Refused for quota, the cache still shrinks back out of the
+        // headroom, which is project data's.
+        const cap = fits
+          ? Math.min(maxTotalBytes, originCap)
+          : Math.max(0, Math.min(held, originCap));
+        let total = fits ? storedBytes : 0;
+        let kept = fits ? 1 : 0;
         let evictedCount = 0;
         for (const row of others) {
-          if (kept < maxEntries && total + row.storedBytes <= maxTotalBytes) {
+          if (kept < maxEntries && total + row.storedBytes <= cap) {
             kept += 1;
             total += row.storedBytes;
           } else {
@@ -453,6 +553,10 @@ export function createStepTranslationStore(
             entryStore.delete(row.key);
             evictedCount += 1;
           }
+        }
+        if (!fits) {
+          await completed;
+          return { saved: false, evicted: evictedCount };
         }
         entryStore.put({
           key: id,
@@ -474,17 +578,34 @@ export function createStepTranslationStore(
           usedAt: time
         } satisfies StepTranslationIndexRecord);
         await completed;
-        return evictedCount;
+        return { saved: true, evicted: evictedCount };
       });
-      report({ kind: 'saved', key, storedBytes, evicted });
+      report(
+        outcome.saved
+          ? { kind: 'saved', key, storedBytes, evicted: outcome.evicted }
+          : { kind: 'refused', key, reason: 'quota', evicted: outcome.evicted }
+      );
     } catch {
       report({ kind: 'unavailable', operation: 'save' });
     }
   };
 
+  /** One save per entry key at a time; a second joins the first. */
+  const saveOnce = (
+    key: StepTranslationKey,
+    translation: StepTranslation
+  ): Promise<void> => {
+    const id = entryKey(identity, key);
+    const running = saving.get(id);
+    if (running) return running;
+    const work = save(key, translation).finally(() => saving.delete(id));
+    saving.set(id, work);
+    return work;
+  };
+
   return {
     load,
-    save: (key, translation) => track(save(key, translation)),
+    save: (key, translation) => track(saveOnce(key, translation)),
     discard: (key) => discard(key, 'rejected'),
     async settled() {
       while (pending.size > 0) {

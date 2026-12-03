@@ -1,7 +1,10 @@
 import type { ProjectDocument } from '@openzcad/shared';
 import type { ExactKernelAdapter } from '@openzcad/kernel-adapter/exact';
 
-import { resolveExactSourceBytes } from '../lib/exactSourceResolver';
+import {
+  confirmExactSourceAvailable,
+  resolveExactSourceBytes
+} from '../lib/exactSourceResolver';
 import { preloadDocumentFonts } from '../lib/textFonts';
 import { solvedConfigurationRow } from '../lib/sketch/parameterResolve';
 import {
@@ -30,6 +33,9 @@ export type ImportRebuildWorkerResult =
       error: string;
     };
 
+/** How long a finished validation waits on its translation writes (W01). */
+const VALIDATION_WRITE_BUDGET_MS = 30_000;
+
 /**
  * One exact import validation lives for exactly one request. The main thread
  * can terminate this worker while synchronous wasm is rebuilding, releasing
@@ -51,7 +57,12 @@ self.onmessage = async (event: MessageEvent<ImportRebuildWorkerRequest>) => {
       resolveSourceBytes: resolveExactSourceBytes,
       // W01: reuse the translation the import's inspection kept, and keep
       // any this validation has to run for the geometry worker that follows.
-      ...(translations ? { stepTranslations: translations } : {}),
+      ...(translations
+        ? {
+            stepTranslations: translations,
+            sourceAvailable: confirmExactSourceAvailable
+          }
+        : {}),
       // F06 (#2464): any build of another configuration row solves its
       // sketches; an adapter without it builds no other row.
       solveConfigurationRowSketches: solvedConfigurationRow
@@ -63,8 +74,18 @@ self.onmessage = async (event: MessageEvent<ImportRebuildWorkerRequest>) => {
       derived: await exact.syncDocument(request.document)
     };
     // The main thread terminates this worker on the result: a translation
-    // still being written would be lost to the geometry worker.
-    await translations?.settled();
+    // still being written would be lost to the geometry worker. Bounded, so
+    // a stalled write delays the verdict, never withholds it.
+    if (translations) {
+      let budget: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        translations.settled(),
+        new Promise<void>((resolve) => {
+          budget = setTimeout(resolve, VALIDATION_WRITE_BUDGET_MS);
+        })
+      ]);
+      clearTimeout(budget);
+    }
     self.postMessage(result);
   } catch (error) {
     const result: ImportRebuildWorkerResult = {

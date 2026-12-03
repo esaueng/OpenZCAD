@@ -1577,3 +1577,64 @@ describe('project thumbnails', () => {
     });
   });
 });
+
+describe('room for project data beside the STEP translation cache (W01)', () => {
+  /** Fails the next put into `storeName` as an origin out of quota. */
+  function quotaOnce(storeName: string) {
+    const put = IDBObjectStore.prototype.put;
+    let failed = false;
+    return vi
+      .spyOn(IDBObjectStore.prototype, 'put')
+      .mockImplementation(function (
+        this: IDBObjectStore,
+        ...args: Parameters<IDBObjectStore['put']>
+      ) {
+        if (!failed && this.name === storeName) {
+          failed = true;
+          throw new DOMException('Quota exceeded.', 'QuotaExceededError');
+        }
+        return put.apply(this, args);
+      });
+  }
+
+  async function cacheExists(): Promise<boolean> {
+    const { STEP_TRANSLATION_DATABASE_NAME } =
+      await import('./stepTranslationEviction');
+    return (await indexedDB.databases()).some(
+      (entry) => entry.name === STEP_TRANSLATION_DATABASE_NAME
+    );
+  }
+
+  beforeEach(async () => {
+    const { createStepTranslationStore } =
+      await import('./stepTranslationStore');
+    await createStepTranslationStore({ identity: 'identity' }).save(
+      { checksumSha256: 'b'.repeat(64), logicalBytes: 10, reader: 'flat' },
+      { document: new TextEncoder().encode('x'.repeat(4096)), report: '{}' }
+    );
+    expect(await cacheExists()).toBe(true);
+  });
+
+  afterEach(() => vi.restoreAllMocks());
+
+  it('drops the translation cache and saves the project when the origin is full', async () => {
+    const spy = quotaOnce(DOCUMENT_STORE);
+    const document = projectDocument('Imported part', 'project_quota');
+    await saveLocalProject(document);
+    spy.mockRestore();
+    expect((await loadLocalProject(document.projectId))?.name).toBe(
+      'Imported part'
+    );
+    expect(await cacheExists()).toBe(false);
+  });
+
+  it('does the same for a source blob', async () => {
+    const spy = quotaOnce('sourceBlobs');
+    const bytes = new TextEncoder().encode('ISO-10303-21;');
+    const stored = await putSourceBlobIfAbsent(bytes);
+    spy.mockRestore();
+    expect(stored.created).toBe(true);
+    expect(await hasSourceBlob(stored.ref.checksumSha256)).toBe(true);
+    expect(await cacheExists()).toBe(false);
+  });
+});

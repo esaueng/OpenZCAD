@@ -52,6 +52,7 @@ import { stepImportRefusal } from './refusalLanguage';
 import {
   inspectStepInWorker,
   inspectStepSolidsInWorker,
+  stepInspectionWritesSettled,
   type StepInspection
 } from './stepImportWorkerClient';
 import { stepStructureLayout } from './stepStructureLayout';
@@ -797,6 +798,15 @@ export async function runStepImport(
     // fallback. So a candidate validated against a provisional local id
     // rebuilds identically once the finalized id replaces it.
     const localArtifactId = `artifact_local_${deps.newId()}`;
+    // W01: the inspection answered without waiting for the translation it
+    // is keeping. The validation below reads it, so give that write its own
+    // bounded budget (`STEP_INSPECTION_WRITE_BUDGET_MS`) here, outside the
+    // inspection's time limit. Never rejects: a lost write only means the
+    // validation translates.
+    if (inspected) {
+      await stepInspectionWritesSettled();
+      stopIfCancelled();
+    }
     if (deps.stillCurrent && !deps.stillCurrent()) {
       throw new Error(
         `${file.name} was not imported: the project changed before it could land.`

@@ -1,5 +1,9 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { inspectStepSolidsInWorker } from './stepImportWorkerClient';
+import {
+  STEP_INSPECTION_WRITE_BUDGET_MS,
+  inspectStepSolidsInWorker,
+  stepInspectionWritesSettled
+} from './stepImportWorkerClient';
 import type { StepImportInspectionResult } from '../worker/stepImportWorker';
 
 class FakeWorker {
@@ -70,10 +74,66 @@ it('names the stored source so the worker can keep its translation (W01)', async
     data: { ok: true, solidIndices: [0] }
   } as MessageEvent<StepImportInspectionResult>);
   await expect(pending).resolves.toEqual([0]);
+  FakeWorker.latest.onmessage?.({
+    data: { stored: true }
+  } as unknown as MessageEvent<StepImportInspectionResult>);
   // Without a stored source (an embedded import) nothing is named.
   void inspectStepSolidsInWorker(file);
   expect(FakeWorker.latest.postMessage).toHaveBeenCalledWith({
     file,
     structure: false
   });
+});
+
+it('answers when the inspection does, and keeps the worker only to finish its translation writes (W01)', async () => {
+  vi.stubGlobal('Worker', FakeWorker);
+  const source = { checksumSha256: 'c'.repeat(64), logicalBytes: 4 };
+  const pending = inspectStepSolidsInWorker(
+    new File(['step'], 'two.step'),
+    undefined,
+    source
+  );
+  const worker = FakeWorker.latest;
+  worker.onmessage?.({
+    data: { ok: true, solidIndices: [0] }
+  } as MessageEvent<StepImportInspectionResult>);
+  // The answer does not wait for the write.
+  await expect(pending).resolves.toEqual([0]);
+  expect(worker.terminate).not.toHaveBeenCalled();
+  let settled = false;
+  const writes = stepInspectionWritesSettled().then(() => {
+    settled = true;
+  });
+  await Promise.resolve();
+  expect(settled).toBe(false);
+  worker.onmessage?.({
+    data: { stored: true }
+  } as unknown as MessageEvent<StepImportInspectionResult>);
+  await writes;
+  expect(worker.terminate).toHaveBeenCalledOnce();
+});
+
+it('gives a write that never settles its own budget, outside the inspection deadline', async () => {
+  vi.useFakeTimers();
+  try {
+    vi.stubGlobal('Worker', FakeWorker);
+    const pending = inspectStepSolidsInWorker(
+      new File(['step'], 'two.step'),
+      undefined,
+      { checksumSha256: 'c'.repeat(64), logicalBytes: 4 }
+    );
+    const worker = FakeWorker.latest;
+    // Answered at 119 s: inside the inspection's limit, so it stands.
+    await vi.advanceTimersByTimeAsync(119_000);
+    worker.onmessage?.({
+      data: { ok: true, solidIndices: [0, 1] }
+    } as MessageEvent<StepImportInspectionResult>);
+    await expect(pending).resolves.toEqual([0, 1]);
+    const writes = stepInspectionWritesSettled();
+    await vi.advanceTimersByTimeAsync(STEP_INSPECTION_WRITE_BUDGET_MS);
+    await writes;
+    expect(worker.terminate).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
 });

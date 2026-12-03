@@ -24,6 +24,7 @@ import {
 } from '@openzcad/document-core';
 import type { StoredMeasurementRecord } from './measurementRecord';
 import type { SourceBlobClaim } from './sourceBlobClaims';
+import { withQuotaRelief } from './stepTranslationEviction';
 import { retireKernelSession } from './kernelSessionStore';
 import { demoWorkingProjectId } from './demoDefinitions';
 import {
@@ -807,26 +808,30 @@ export async function putSourceBlobIfAbsent(
     logicalBytes: bytes.byteLength,
     createdAt
   };
-  const created = await scopedTransaction(
-    'readwrite',
-    [BLOB_STORE_NAME, CLAIM_STORE_NAME],
-    async (store) => {
-      if (options.claimId !== undefined) {
-        const claim: SourceBlobClaimRecord = {
-          claimKey: sourceBlobClaimKey(checksumSha256, options.claimId),
-          checksumSha256,
-          claimId: options.claimId,
-          createdAt
-        };
-        await settled(store(CLAIM_STORE_NAME).put(claim));
+  // The STEP translation cache shares this origin's quota and is always
+  // disposable: a source this device must keep comes first (W01).
+  const created = await withQuotaRelief(() =>
+    scopedTransaction(
+      'readwrite',
+      [BLOB_STORE_NAME, CLAIM_STORE_NAME],
+      async (store) => {
+        if (options.claimId !== undefined) {
+          const claim: SourceBlobClaimRecord = {
+            claimKey: sourceBlobClaimKey(checksumSha256, options.claimId),
+            checksumSha256,
+            claimId: options.claimId,
+            createdAt
+          };
+          await settled(store(CLAIM_STORE_NAME).put(claim));
+        }
+        const blobs = store(BLOB_STORE_NAME);
+        if ((await settled(blobs.count(checksumSha256))) > 0) {
+          return false;
+        }
+        await settled(blobs.put(record));
+        return true;
       }
-      const blobs = store(BLOB_STORE_NAME);
-      if ((await settled(blobs.count(checksumSha256))) > 0) {
-        return false;
-      }
-      await settled(blobs.put(record));
-      return true;
-    }
+    )
   );
   return {
     ref: {
@@ -1060,41 +1065,49 @@ export function saveLocalProject(
     inheritedSaveStates?: readonly ProjectDocument[];
   } = {}
 ): Promise<void> {
-  return scopedTransaction(
-    'readwrite',
-    [STORE_NAME, SUMMARY_STORE_NAME, CHECKPOINT_STORE_NAME, ALIAS_STORE_NAME],
-    async (store) => {
-      if (options.fence && !options.fence()) {
-        throw new LocalProjectWriteFencedError(document.projectId);
-      }
-      assertSafeLocalDocument(document, 'saved');
-      await assertCurrentProjectId(store(ALIAS_STORE_NAME), document.projectId);
-      store(STORE_NAME).put(document);
-      store(SUMMARY_STORE_NAME).put(summarizeProjectDocument(document));
-      for (const snapshot of options.inheritedSaveStates ?? []) {
-        if (snapshot.projectId !== document.projectId) {
-          throw new Error('A save state must belong to the stored project.');
+  // A project save outranks the disposable STEP translation cache that
+  // shares this origin's quota (W01): out of room, the cache goes and the
+  // save runs once more. The transaction that failed wrote nothing.
+  return withQuotaRelief(() =>
+    scopedTransaction(
+      'readwrite',
+      [STORE_NAME, SUMMARY_STORE_NAME, CHECKPOINT_STORE_NAME, ALIAS_STORE_NAME],
+      async (store) => {
+        if (options.fence && !options.fence()) {
+          throw new LocalProjectWriteFencedError(document.projectId);
         }
-        assertSafeLocalDocument(snapshot, 'saved');
-        const checkpoint = unstoredSaveState(snapshot);
-        if (checkpoint)
-          await putSaveState(
-            store(CHECKPOINT_STORE_NAME),
-            snapshot,
-            checkpoint
-          );
+        assertSafeLocalDocument(document, 'saved');
+        await assertCurrentProjectId(
+          store(ALIAS_STORE_NAME),
+          document.projectId
+        );
+        store(STORE_NAME).put(document);
+        store(SUMMARY_STORE_NAME).put(summarizeProjectDocument(document));
+        for (const snapshot of options.inheritedSaveStates ?? []) {
+          if (snapshot.projectId !== document.projectId) {
+            throw new Error('A save state must belong to the stored project.');
+          }
+          assertSafeLocalDocument(snapshot, 'saved');
+          const checkpoint = unstoredSaveState(snapshot);
+          if (checkpoint)
+            await putSaveState(
+              store(CHECKPOINT_STORE_NAME),
+              snapshot,
+              checkpoint
+            );
+        }
+        // Inspected here rather than before the transaction opens, so a document
+        // this function cannot make sense of still fails where it always did —
+        // inside, with the writes above rolled back — instead of throwing early
+        // and leaving the store's rollback contract untested. The checkpoint
+        // store is in scope on every save for the same reason: the decision is
+        // made after the scope is fixed.
+        const saveState = unstoredSaveState(document);
+        if (saveState) {
+          await putSaveState(store(CHECKPOINT_STORE_NAME), document, saveState);
+        }
       }
-      // Inspected here rather than before the transaction opens, so a document
-      // this function cannot make sense of still fails where it always did —
-      // inside, with the writes above rolled back — instead of throwing early
-      // and leaving the store's rollback contract untested. The checkpoint
-      // store is in scope on every save for the same reason: the decision is
-      // made after the scope is fixed.
-      const saveState = unstoredSaveState(document);
-      if (saveState) {
-        await putSaveState(store(CHECKPOINT_STORE_NAME), document, saveState);
-      }
-    }
+    )
   );
 }
 

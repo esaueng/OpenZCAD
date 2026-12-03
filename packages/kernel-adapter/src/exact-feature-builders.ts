@@ -566,8 +566,13 @@ function buildDirectEditFeature(
 function buildImportedStepFeature(
   ctx: FeatureBuildContext,
   feature: FeatureNode,
-  data: FeatureDataOf<'imported-step'>
-): void {
+  data: FeatureDataOf<'imported-step'>,
+  /**
+   * Set on the second pass, after a held translation refused: the source
+   * the prefetch skipped, as `recoverSource` read it (or could not).
+   */
+  recovered?: { bytes?: Uint8Array }
+): PendingPattern | void {
   const {
     kernel,
     document,
@@ -622,7 +627,7 @@ function buildImportedStepFeature(
           imported = adopt(held);
         } catch {
           // Never trusted further than it adopts: forget it, and translate
-          // from the source if this build has it (see the refusal below).
+          // from the source instead (read below if this build skipped it).
           importedSteps?.rejectedTranslation?.(translationKey!);
         }
       }
@@ -632,17 +637,37 @@ function buildImportedStepFeature(
           sourceBytes = new TextEncoder().encode(data.stepText);
         } else {
           const resolved = ref
-            ? importSources.get(ref.checksumSha256)
+            ? (importSources.get(ref.checksumSha256) ?? recovered?.bytes)
             : undefined;
           if (!resolved) {
+            // The prefetch skipped this source because the store held its
+            // translation, which then refused: read the source now and
+            // build from it in this same build. The build loop awaits
+            // `ready` between features, as it does a pattern's workers.
+            if (held && ref && !recovered && importedSteps?.recoverSource) {
+              const read: { bytes?: Uint8Array } = {};
+              return {
+                ready: importedSteps
+                  .recoverSource(ref, {
+                    artifactId: data.artifactId,
+                    sourceName: data.sourceName,
+                    ...(ctx.cancellation
+                      ? { cancellation: ctx.cancellation.signal }
+                      : {})
+                  })
+                  .then(
+                    (bytes) => {
+                      if (bytes) read.bytes = bytes;
+                    },
+                    () => undefined
+                  ),
+                finish: () => {
+                  buildImportedStepFeature(ctx, feature, data, read);
+                }
+              };
+            }
             throw new Error(
-              held
-                ? // Only a stored translation that refused to adopt lands
-                  // here: its source was not read, because the store had
-                  // vouched for it. It is forgotten, so the next build
-                  // reads and translates the source.
-                  `The stored translation of "${data.sourceName}" could not be restored; it will be read again from its source.`
-                : `Import source for "${data.sourceName}" is not available on this device.`
+              `Import source for "${data.sourceName}" is not available on this device.`
             );
           }
           sourceBytes = resolved;
@@ -653,7 +678,11 @@ function buildImportedStepFeature(
         );
         imported = adopt(translation);
         if (translationKey && translation.document.length > 0) {
-          importedSteps?.translated?.(translationKey, translation);
+          importedSteps?.translated?.(
+            importSources,
+            translationKey,
+            translation
+          );
         }
       }
       const declared = Array.from(imported.solids);
@@ -5669,8 +5698,7 @@ function buildFeatureByKind(
       buildDirectEditFeature(ctx, feature, feature.data);
       break;
     case 'imported-step':
-      buildImportedStepFeature(ctx, feature, feature.data);
-      break;
+      return buildImportedStepFeature(ctx, feature, feature.data);
     case 'primitive':
       buildPrimitiveFeature(ctx, feature);
       break;

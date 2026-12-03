@@ -9,6 +9,8 @@ import {
   createStepTranslationStore,
   listStepTranslations,
   stepTranslationIdentity,
+  stepTranslationQuotaHeadroom,
+  type StorageEstimateLike,
   type StepTranslationStoreEvent
 } from './stepTranslationStore';
 import { visitLocalProjectData } from './localProjectStore';
@@ -288,6 +290,108 @@ describe('the STEP translation store', () => {
       { kind: 'refused', key: key(1), reason: 'empty' },
       { kind: 'refused', key: key(2), reason: 'too-large' }
     ]);
+  });
+
+  it('saves one key once, however many callers translated it', async () => {
+    const events: StepTranslationStoreEvent[] = [];
+    const translations = store(IDENTITY, events);
+    const translation = { document: document(1), report: REPORT };
+    // Every body of a cold multi-body import, or two workers, at once.
+    const first = translations.save(key(1), translation);
+    const second = translations.save(key(1), translation);
+    expect(second).toBe(first);
+    await Promise.all([first, second]);
+    // And once one is stored, a later save does not encode it again.
+    await translations.save(key(1), translation);
+    expect(events.map((event) => event.kind)).toEqual(['saved', 'refused']);
+    expect(events.at(-1)).toEqual({
+      kind: 'refused',
+      key: key(1),
+      reason: 'present'
+    });
+    expect(await listStepTranslations()).toHaveLength(1);
+  });
+
+  describe('beside project data in the origin quota', () => {
+    const QUOTA = 2 * 1024 * 1024 * 1024;
+    /** An estimate whose room for this write is exactly `room` bytes. */
+    const near = (room: number): StorageEstimateLike => ({
+      quota: QUOTA,
+      usage: QUOTA - stepTranslationQuotaHeadroom(QUOTA) - room
+    });
+
+    async function filled(
+      estimate: { current: StorageEstimateLike | undefined },
+      events: StepTranslationStoreEvent[]
+    ) {
+      let clock = 0;
+      const translations = createStepTranslationStore({
+        identity: IDENTITY,
+        now: () => (clock += 1),
+        report: (event) => events.push(event),
+        estimate: () => Promise.resolve(estimate.current)
+      });
+      for (let index = 0; index < 3; index += 1) {
+        await translations.save(key(index), {
+          document: noise(39_000),
+          report: REPORT
+        });
+      }
+      expect(await listStepTranslations()).toHaveLength(3);
+      return translations;
+    }
+
+    it('evicts its own oldest entries to leave the headroom free', async () => {
+      const estimate = {
+        current: undefined as StorageEstimateLike | undefined
+      };
+      const events: StepTranslationStoreEvent[] = [];
+      const translations = await filled(estimate, events);
+      // Room for a little, not for a fourth entry on top of three.
+      estimate.current = near(10_000);
+      await translations.save(key(3), {
+        document: noise(39_000),
+        report: REPORT
+      });
+      expect(events.at(-1)).toMatchObject({ kind: 'saved', evicted: 1 });
+      expect(
+        (await listStepTranslations()).map((row) => row.logicalBytes).sort()
+      ).toEqual([1, 2, 3].map((index) => key(index).logicalBytes));
+    });
+
+    it('skips the write, and gives back its space, when the origin is already inside the headroom', async () => {
+      const estimate = {
+        current: undefined as StorageEstimateLike | undefined
+      };
+      const events: StepTranslationStoreEvent[] = [];
+      const translations = await filled(estimate, events);
+      estimate.current = near(-1024 * 1024);
+      await translations.save(key(3), {
+        document: noise(39_000),
+        report: REPORT
+      });
+      expect(events.at(-1)).toEqual({
+        kind: 'refused',
+        key: key(3),
+        reason: 'quota',
+        evicted: 3
+      });
+      expect(await listStepTranslations()).toEqual([]);
+    });
+
+    it('stores as before when the browser gives no estimate', async () => {
+      const events: StepTranslationStoreEvent[] = [];
+      const translations = createStepTranslationStore({
+        identity: IDENTITY,
+        report: (event) => events.push(event),
+        estimate: () => Promise.reject(new Error('no estimate'))
+      });
+      await translations.save(key(1), {
+        document: document(1),
+        report: REPORT
+      });
+      expect(events.at(-1)).toMatchObject({ kind: 'saved' });
+    });
   });
 
   it('settles writes begun so far', async () => {

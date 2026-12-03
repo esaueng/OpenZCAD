@@ -1498,9 +1498,25 @@ export interface ExactKernelAdapterOptions {
    * reads a reference-form import's source, the prefetch asks it for that
    * source's translation; a hit skips both the source read and the
    * translator, and a translation the rebuild had to run is saved to it.
-   * Absent, or any miss, translates exactly as before.
+   * Absent, or any miss, translates exactly as before. A rebuild asks it
+   * only for a source {@link sourceAvailable} confirms.
    */
   stepTranslations?: StepTranslationStore;
+  /**
+   * Whether {@link resolveSourceBytes} would serve this source right now,
+   * answered without reading it. A rebuild adopts a stored translation only
+   * for a source this confirms, so a translation never makes a body
+   * buildable that reading its source could not (W01). Absent, a rebuild
+   * never reads the translation store. Never rejects; false on any doubt.
+   */
+  sourceAvailable?: (
+    ref: ImportedSourceReference,
+    context: {
+      artifactId: ArtifactId;
+      sourceName: string;
+      signal?: AbortSignal;
+    }
+  ) => Promise<boolean>;
   /**
    * Overrides {@link MAX_IMPORTED_MESH_CACHE_BYTES}. Zero disables mesh
    * conversion caching; nothing in the app sets it.
@@ -3689,8 +3705,48 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       new ImportedMeshCache(
         options.importedMeshCacheBytes ?? MAX_IMPORTED_MESH_CACHE_BYTES
       ),
-      options.stepTranslations
+      options.stepTranslations,
+      (ref, context) => this.recoverSkippedSource(ref, context)
     );
+  }
+
+  /**
+   * The source of an import whose stored translation the prefetch held and
+   * which then refused to adopt (W01): read now, so the build that held it
+   * translates the source rather than failing the body. A miss this device
+   * may recover from joins this build's unresolved sources, so the build
+   * reports it as waiting and checkpoints nothing from it on.
+   */
+  private async recoverSkippedSource(
+    ref: ImportedSourceReference,
+    context: {
+      artifactId: ArtifactId;
+      sourceName: string;
+      cancellation?: BuildCancellationSignal;
+    }
+  ): Promise<Uint8Array | undefined> {
+    const resolveSourceBytes = this.options.resolveSourceBytes;
+    if (!resolveSourceBytes) return undefined;
+    const unresolved = this.unresolvedSources;
+    try {
+      return await raceBuildCancellation(
+        (signal) =>
+          resolveSourceBytes(ref, {
+            artifactId: context.artifactId,
+            sourceName: context.sourceName,
+            signal
+          }),
+        context.cancellation
+      );
+    } catch (error) {
+      // A cancelled build stops at the loop's next cancellation check.
+      if (
+        !isBuildCancelled(error) &&
+        !(error as { permanent?: unknown } | null)?.permanent
+      )
+        unresolved.add(ref.checksumSha256);
+      return undefined;
+    }
   }
 
   /**
@@ -5399,6 +5455,18 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         solverFault = true;
         waited = true;
       }
+      // W01: a source this build found it needed only while building (a
+      // stored translation that refused, whose source then could not be
+      // read) is this moment's failure too, like a solver fault.
+      if (
+        !solverFault &&
+        unresolvedSources.size > 0 &&
+        (transientFrom < 0 || index < transientFrom) &&
+        awaitsEnvironment(features[index]!)
+      ) {
+        solverFault = true;
+        waited = true;
+      }
       nextBuildIndex = index + 1;
       if (index <= checkpointIndices.at(-1)!)
         axialExtent.observe(index, result);
@@ -5848,14 +5916,28 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         if (this.importedSteps.heldTranslation(sources, translationKey)) {
           continue;
         }
+        // Only for a source the resolver would serve right now (a present
+        // local blob, or an account artifact this session may read), so a
+        // stored translation never builds a body a miss could not: one
+        // whose source is gone or forbidden fails here exactly as before.
+        const sourceAvailable = this.options.sourceAvailable;
         if (
           translations &&
+          sourceAvailable &&
           this.importedSteps.trustsStoredTranslation(translationKey)
         ) {
+          const { artifactId, sourceName } = data;
           let held: StepTranslation | undefined;
           try {
             held = await raceBuildCancellation(
-              () => translations.load(translationKey),
+              async (signal) =>
+                (await sourceAvailable(ref, {
+                  artifactId,
+                  sourceName,
+                  signal
+                }))
+                  ? translations.load(translationKey)
+                  : undefined,
               cancellation
             );
           } catch (error) {
@@ -10883,9 +10965,10 @@ function documentNeedsTranslators(document: ProjectDocument): boolean {
  *
  * W01: given `source` (the bytes' checksum and length) and a translation
  * store, a translation this device already holds is adopted instead of
- * running the translator, and a translation this inspection runs is saved
- * before it returns, so the validation and geometry rebuilds that follow
- * read it instead of translating the same bytes again. */
+ * running the translator, and saving a translation this inspection runs is
+ * begun before it returns (not awaited), so the validation and geometry
+ * rebuilds that follow can read it instead of translating the same bytes
+ * again. */
 export async function discoverStepLayout(
   data: ArrayBuffer,
   structure: boolean,
@@ -10968,13 +11051,14 @@ export async function discoverStepLayout(
     };
   } finally {
     kernel.free();
-    // Awaited, not left behind: the validation rebuild starts the moment
-    // this resolves and must find the entry. The store never rejects.
+    // Begun, not awaited: the inspection's answer never waits on a
+    // best-effort write, so a slow or failing one cannot turn a finished
+    // inspection into a timeout. The host keeps the writes alive and lets
+    // the validation rebuild wait for them on its own bounded budget
+    // (`stepImportWorker.ts`). The store never rejects.
     if (store) {
-      await Promise.allSettled([
-        ...rejected.map((key) => store.discard(key)),
-        ...fresh.map(([key, translation]) => store.save(key, translation))
-      ]);
+      for (const key of rejected) void store.discard(key);
+      for (const [key, translation] of fresh) void store.save(key, translation);
     }
   }
 }

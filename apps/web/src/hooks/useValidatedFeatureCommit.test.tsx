@@ -65,7 +65,10 @@ import { inspectStepInWorker } from '../lib/stepImportWorkerClient';
 vi.mock('../lib/stepImportWorkerClient', () => ({
   inspectStepSolidsInWorker: vi.fn(async () => [0]),
   // I02: an ordinary import discovers its solids through the structure reader.
-  inspectStepInWorker: vi.fn(async () => ({ solidIndices: [0] }))
+  inspectStepInWorker: vi.fn(async () => ({ solidIndices: [0] })),
+  // W01: the run waits for the inspection's translation writes before
+  // validating; no worker kept any here.
+  stepInspectionWritesSettled: vi.fn(async () => undefined)
 }));
 
 const TANGENT_BOSS_DIAGNOSTIC =

@@ -136,6 +136,13 @@ describe('disposable exact import rebuild worker', () => {
     expect(createExactKernelAdapter.mock.calls[0]![0].stepTranslations).toBe(
       store
     );
+    // A stored translation stands in only for a source the resolver would
+    // serve (finding: a warm cache must not outrank source access).
+    const { confirmExactSourceAvailable } =
+      await import('../lib/exactSourceResolver');
+    expect(createExactKernelAdapter.mock.calls[0]![0].sourceAvailable).toBe(
+      confirmExactSourceAvailable
+    );
     // The main thread terminates the worker on the result: a write still
     // in flight would be lost, so nothing is posted until it settles.
     expect(scope.postMessage).not.toHaveBeenCalled();
@@ -148,5 +155,57 @@ describe('disposable exact import rebuild worker', () => {
         derived
       })
     );
+  });
+  it('answers after a bounded wait when a translation write never settles (W01)', async () => {
+    vi.useFakeTimers();
+    try {
+      const scope: FakeWorkerScope = { postMessage: vi.fn(), onmessage: null };
+      const document = createProjectDocument(
+        'Exact import',
+        toUserId('user_exact_import')
+      );
+      const derived = {
+        bodyRepresentations: {},
+        exportableBodyIds: [],
+        warnings: [],
+        updatedAt: document.derived.updatedAt
+      };
+      const store = {
+        load: vi.fn(async () => undefined),
+        save: vi.fn(async () => undefined),
+        discard: vi.fn(async () => undefined),
+        settled: vi.fn(() => new Promise<void>(() => undefined))
+      };
+      vi.stubGlobal('self', scope);
+      vi.doMock('@openzcad/kernel-adapter/exact', () => ({
+        createExactKernelAdapter: vi.fn(async () => ({
+          syncDocument: vi.fn(async () => derived),
+          dispose: vi.fn()
+        })),
+        STEP_TRANSLATION_FORMAT: 'step-translation/test'
+      }));
+      vi.doMock('../lib/textFonts', () => ({
+        preloadDocumentFonts: vi.fn(async () => undefined)
+      }));
+      vi.doMock('../lib/stepTranslationStore', async (importOriginal) => ({
+        ...(await importOriginal<StepTranslationStoreModule>()),
+        deviceStepTranslationStore: vi.fn(() => store)
+      }));
+      await import('./importRebuildWorker');
+      scope.onmessage?.({
+        data: { type: 'rebuild', requestId: 'rebuild-3', document }
+      } as MessageEvent<ImportRebuildWorkerRequest>);
+      await vi.waitFor(() => expect(store.settled).toHaveBeenCalledOnce());
+      expect(scope.postMessage).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(scope.postMessage).toHaveBeenCalledWith({
+        type: 'result',
+        requestId: 'rebuild-3',
+        ok: true,
+        derived
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
