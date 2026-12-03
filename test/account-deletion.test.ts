@@ -384,6 +384,18 @@ describe('account cloud-data deletion', () => {
                  '2026-12-02T00:00:00.000Z', 'deleted', 2)`
       )
       .run(owner);
+    raw
+      .prepare(
+        `INSERT INTO projects
+           (id, user_id, name, document_json, updated_at, status, storage_format)
+         VALUES (?, ?, 'Trashed plaintext', ?, '2026-12-02T00:00:00.000Z',
+                 'deleted', 1)`
+      )
+      .run(
+        'project_preview_plaintext_trashed',
+        owner,
+        JSON.stringify(createProjectDocument('Trashed plaintext', owner))
+      );
     const db = sqliteD1(raw);
     const preview = await accountDeletionPreview(
       {
@@ -398,8 +410,8 @@ describe('account cloud-data deletion', () => {
     );
 
     expect(preview).toMatchObject({
-      projectCount: 1,
-      plaintextProjectCount: 1,
+      projectCount: 3,
+      plaintextProjectCount: 2,
       encryptedProjectCount: 1
     });
   });

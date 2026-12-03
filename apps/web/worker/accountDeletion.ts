@@ -251,21 +251,25 @@ export async function accountDeletionPreview(
     )
     .bind(session.userId)
     .first<{ collaborator_count: number }>();
+  const [plaintextProjectCount, encryptedProjectCount] = await Promise.all([
+    ownedPlaintextProjectCount(env.DB!, session.userId),
+    ownedEncryptedProjectCount(env.DB!, session.userId)
+  ]);
   return {
     ...confirmationFor(session, scope),
-    projectCount: usage.projectCount,
+    // Storage usage omits projects in Trash. Profile deletion retains those
+    // too, so its headline must use the same all-status inventory as the
+    // plaintext and encrypted impact details below.
+    projectCount:
+      scope === 'profile'
+        ? plaintextProjectCount + encryptedProjectCount
+        : usage.projectCount,
     documentBytes: usage.documentBytes,
     revisionBytes: usage.revisionBytes,
     revisionCount: usage.revisionCount,
     collaboratorCount: collaborators?.collaborator_count ?? 0,
-    plaintextProjectCount: await ownedPlaintextProjectCount(
-      env.DB!,
-      session.userId
-    ),
-    encryptedProjectCount: await ownedEncryptedProjectCount(
-      env.DB!,
-      session.userId
-    )
+    plaintextProjectCount,
+    encryptedProjectCount
   };
 }
 

@@ -7696,6 +7696,11 @@ export type AccountDeletionScope = 'profile' | 'projects' | 'all';
 export interface AccountDeletionPreview {
   confirmationKind: 'email' | 'phrase';
   confirmationText: string;
+  /**
+   * Projects affected by the selected scope. For profile deletion this is
+   * every retained owned project, including projects in Trash; deletion
+   * scopes keep the storage-usage count used for the erased inventory.
+   */
   projectCount: number;
   documentBytes: number;
   revisionBytes: number;

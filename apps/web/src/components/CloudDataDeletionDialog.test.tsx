@@ -91,7 +91,7 @@ describe('CloudDataDeletionDialog', () => {
   it('explains which retained projects lose or keep collaborator access', async () => {
     vi.spyOn(api, 'accountDeletionPreview').mockResolvedValue({
       ...preview,
-      projectCount: 1,
+      projectCount: 2,
       collaboratorCount: 2,
       plaintextProjectCount: 1,
       encryptedProjectCount: 1
@@ -133,6 +133,41 @@ describe('CloudDataDeletionDialog', () => {
     expect(
       await screen.findByText(
         /Sharing on retained unencrypted projects will be revoked: collaborators lose access, and the projects’ share links and invitations stop working\./
+      )
+    ).toBeVisible();
+    expect(
+      screen.getByText(
+        'Your owned cloud projects, including any in Trash, will be retained under a minimal anonymous ownership record.'
+      )
+    ).toBeVisible();
+  });
+
+  it('uses the all-status project total when retained projects include Trash', async () => {
+    vi.spyOn(api, 'accountDeletionPreview').mockResolvedValue({
+      ...preview,
+      projectCount: 2,
+      plaintextProjectCount: 1,
+      encryptedProjectCount: 1
+    });
+    render(
+      <CloudDataDeletionDialog
+        scope="profile"
+        onConfirm={vi.fn()}
+        onClose={vi.fn()}
+      />
+    );
+
+    expect(
+      await screen.findByText(
+        '2 owned cloud projects will be retained under a minimal anonymous ownership record.'
+      )
+    ).toBeVisible();
+    expect(
+      screen.getByText(/Sharing for 1 retained unencrypted project/)
+    ).toBeVisible();
+    expect(
+      screen.getByText(
+        /Profile deletion does not revoke collaborator access to 1 retained end-to-end encrypted project\./
       )
     ).toBeVisible();
   });

@@ -74,6 +74,12 @@ function inventory(
 ): string {
   const totalBytes = preview.documentBytes + preview.revisionBytes;
   if (scope === 'profile') {
+    if (
+      preview.plaintextProjectCount === undefined ||
+      preview.encryptedProjectCount === undefined
+    ) {
+      return 'Your owned cloud projects, including any in Trash, will be retained under a minimal anonymous ownership record.';
+    }
     return `${countLabel(preview.projectCount, 'owned cloud project', 'owned cloud projects')} will be retained under a minimal anonymous ownership record.`;
   }
   return `${countLabel(preview.projectCount, 'owned cloud project', 'owned cloud projects')}, ${countLabel(preview.revisionCount, 'saved revision', 'saved revisions')}, and at least ${formatBytes(totalBytes, 'iec')} of document and revision data will be deleted.`;
