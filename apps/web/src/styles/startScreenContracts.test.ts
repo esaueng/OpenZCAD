@@ -579,6 +579,20 @@ describe('compact library head', () => {
     ).toMatch(/flex:\s*none/);
   });
 
+  // Each engine inset a native select's text by its own amount, so on a
+  // portrait phone "Custom order" started ~9px right of the tabs above it.
+  it("draws the phone order picker so its text starts on the tabs' line", () => {
+    const select = rule(
+      compact,
+      ".start-screen[data-shell='compact'] .start-sort select"
+    );
+    expect(select).toMatch(/appearance:\s*none/);
+    expect(select).toMatch(/padding:\s*0 22px 0 0/);
+    expect(
+      rule(compact, ".start-screen[data-shell='compact'] .start-sort::after")
+    ).toMatch(/mask:/);
+  });
+
   // Preview review: WebKit keeps every select's 30px height under a
   // min-height, so in Safari the order picker drew 30px beside 44px tabs.
   it('sizes the phone pickers by height, which WebKit honours', () => {

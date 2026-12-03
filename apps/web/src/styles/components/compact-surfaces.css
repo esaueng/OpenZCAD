@@ -279,6 +279,37 @@
   min-height: var(--compact-target);
 }
 
+/* Drawn, not native, like the units picker beside the name: each engine
+   inset a native select's text by its own amount (9px in WebKit, 8px and
+   a border in Chromium), so "Custom order" never started on the tabs'
+   line above it. The text starts at the box's edge, and the chevron is the
+   label's, the units picker's own. */
+.start-screen[data-shell='compact'] .start-sort {
+  position: relative;
+  display: inline-grid;
+}
+
+.start-screen[data-shell='compact'] .start-sort select {
+  appearance: none;
+  padding: 0 22px 0 0;
+  background-color: transparent;
+}
+
+.start-screen[data-shell='compact'] .start-sort::after {
+  content: '';
+  position: absolute;
+  right: 4px;
+  top: calc(50% - 3px);
+  width: 10px;
+  height: 6px;
+  background: var(--color-text-muted);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")
+    center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")
+    center / contain no-repeat;
+  pointer-events: none;
+}
+
 /* WebKit's native select keeps the 30px height every select is given
    (primitives) and puts its own floor under min-height, so in Safari the
    order and units pickers drew 30px high beside 44px tabs. A height says
