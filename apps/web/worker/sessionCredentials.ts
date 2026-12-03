@@ -6,6 +6,8 @@ export const SESSION_COOKIE_NAME = '__Host-openzcad_session';
  * iPhone and iPad app. Every layer that checks a native client reads this one
  * list (the request parser, the access-token validator, the refresh path and
  * the E2EE write guard), so a client admitted at one is admitted at all.
+ * An id is public, so it proves nothing about the caller: `openzcad-ios`
+ * additionally needs Apple App Attest at every layer (`auth.ts`).
  */
 export const NATIVE_CLIENT_IDS = ['openzcad-macos', 'openzcad-ios'] as const;
 

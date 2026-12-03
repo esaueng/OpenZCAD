@@ -940,16 +940,32 @@ describe('removing a device', () => {
         session: string,
         client = 'openzcad-macos'
       ) => {
+        // An iOS session is only good bound to an App Attest key (0073).
+        const key = client === 'openzcad-ios' ? 'attested-key' : null;
         srv.db
           .prepare(
-            'INSERT INTO desktop_access_tokens VALUES (?, ?, ?, ?, ?, ?, NULL)'
+            `INSERT INTO desktop_access_tokens
+               (token_hash, session_id, user_id, client_id, created_at,
+                expires_at, revoked_at, app_attest_key_id)
+             VALUES (?, ?, ?, ?, ?, ?, NULL, ?)`
           )
-          .run(tokenHash, session, USER, client, 0, 9_999_999_999);
+          .run(tokenHash, session, USER, client, 0, 9_999_999_999, key);
         srv.db
           .prepare(
-            'INSERT INTO desktop_refresh_tokens VALUES (?, ?, ?, ?, ?, ?, NULL, NULL)'
+            `INSERT INTO desktop_refresh_tokens
+               (token_hash, session_id, user_id, client_id, created_at,
+                expires_at, rotated_at, revoked_at, app_attest_key_id)
+             VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?)`
           )
-          .run(`refresh-${session}`, session, USER, client, 0, 9_999_999_999);
+          .run(
+            `refresh-${session}`,
+            session,
+            USER,
+            client,
+            0,
+            9_999_999_999,
+            key
+          );
       };
       if (backend === 'browser') browser(await hash(token));
       else desktop(await hash(token), 'remover-session', removerClient);
@@ -5710,7 +5726,10 @@ describe.each(['development', 'browser', 'desktop'] as const)(
             } else {
               srv.db
                 .prepare(
-                  'INSERT INTO desktop_access_tokens VALUES (?, ?, ?, ?, ?, ?, NULL)'
+                  `INSERT INTO desktop_access_tokens
+                   (token_hash, session_id, user_id, client_id, created_at,
+                    expires_at, revoked_at)
+                 VALUES (?, ?, ?, ?, ?, ?, NULL)`
                 )
                 .run(
                   tokenHash,
@@ -5874,7 +5893,10 @@ describe.each(['development', 'browser', 'desktop'] as const)(
           else
             srv.db
               .prepare(
-                'INSERT INTO desktop_access_tokens VALUES (?, ?, ?, ?, ?, ?, NULL)'
+                `INSERT INTO desktop_access_tokens
+                   (token_hash, session_id, user_id, client_id, created_at,
+                    expires_at, revoked_at)
+                 VALUES (?, ?, ?, ?, ?, ?, NULL)`
               )
               .run(
                 hash,
