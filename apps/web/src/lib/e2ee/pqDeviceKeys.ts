@@ -69,6 +69,33 @@ export interface DevicePqPublicKeys {
   readonly mlDsaPublicKey: Bytes;
 }
 
+/**
+ * Whether this page can hold and use this device's PQ keys: always in a
+ * browser; on a Keychain-backed Mac only when the host can make,
+ * decapsulate and sign with them (wave 6C). The bundled web app ships
+ * with its host, so an older host is a stand-in, and stays fail-closed.
+ */
+export function pqKeysUsableOn(
+  device: StoredDevice,
+  ctx: Pick<PqDeviceContext, 'keychainHost'> = {}
+): boolean {
+  if (keychainKeyIdOf(device) === null) return true;
+  const host = ctx.keychainHost ?? tauriKeychainHost;
+  return !!(
+    host.createPq &&
+    host.decapsulate &&
+    host.signPq &&
+    host.pqPublicKeys
+  );
+}
+
+/** A Keychain-backed device on a host without PQ commands. */
+function keychainUnsupported(): PqDeviceKeysError {
+  return new PqDeviceKeysError(
+    'This Mac keeps its keys in the Keychain, and this version of the OpenZCAD app cannot use post-quantum keys there. Update the app, or unlock it with your recovery key or a passkey.'
+  );
+}
+
 export class PqDeviceKeysError extends Error {
   constructor(message: string) {
     super(message);
@@ -313,15 +340,15 @@ async function createRecord(
     announcedFor: null,
     createdAt: (ctx.now ?? Date.now)()
   };
+  // Fail closed on a host that cannot use Keychain PQ keys: a desktop
+  // device certified with keys this page cannot reopen would lose K₂ after
+  // the switch. It unlocks by recovery key or passkey instead.
+  if (!pqKeysUsableOn(device, ctx)) throw keychainUnsupported();
   const keyId = keychainKeyIdOf(device);
   if (keyId !== null) {
-    const host = ctx.keychainHost ?? tauriKeychainHost;
-    if (!host.createPq)
-      throw new PqDeviceKeysError(
-        'Update the OpenZCAD app to add post-quantum keys to this device.'
-      );
-    // The host keeps seeds it already has, so a retry returns the same keys.
-    const keys = await host.createPq(keyId);
+    // The seeds stay in the Keychain under the device's key id; only the
+    // public halves reach the WebView.
+    const keys = await (ctx.keychainHost ?? tauriKeychainHost).createPq!(keyId);
     return {
       ...base,
       mlKemPublicKey: new Uint8Array(keys.mlKemPublicKey),
@@ -425,7 +452,12 @@ export type PqAnnouncementOutcome =
   | { readonly kind: 'unavailable'; readonly record: PqDeviceKeyRecord };
 
 export type PqAnnouncementSkip =
-  'no-device' | 'not-certified' | 'switched' | 'identity-changed';
+  | 'no-device'
+  | 'not-certified'
+  | 'switched'
+  | 'identity-changed'
+  /** A Keychain-backed desktop device on a host without PQ commands. */
+  | 'keychain';
 
 /**
  * Makes this device's PQ keys if needed and announces them (stage a). Only
@@ -468,6 +500,8 @@ export async function ensurePqDeviceKeys(
       toHex(current.signingPublicKey) !== toHex(device.signingPublicKey)
     )
       return { kind: 'skipped', reason: 'no-device' } as const;
+    if (!pqKeysUsableOn(current, ctx))
+      return { kind: 'skipped', reason: 'keychain' } as const;
     const record = await getOrCreatePqDeviceKeys(ctx, current);
     const identity = toHex(account.list.identityKeyHash);
     if (record.announcedFor === identity)

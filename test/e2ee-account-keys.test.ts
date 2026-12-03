@@ -101,7 +101,8 @@ import * as mlsStores from '../apps/web/src/lib/e2ee/mls/sessionStore';
 import {
   allowKeySession,
   confirmKeySessionEnded,
-  getKeySessionRevision
+  getKeySessionRevision,
+  isKeySessionActive
 } from '../apps/web/src/lib/e2ee/keySession';
 
 /**
@@ -1992,7 +1993,7 @@ describe('replacing the recovery key', () => {
       .run('user_other', new Date().toISOString());
     srv.db
       .prepare(
-        `INSERT INTO e2ee_identities SELECT 'user_other', generation, identity_key, transition_statement, transition_signature, created_at FROM e2ee_identities WHERE user_id = ?`
+        `INSERT INTO e2ee_identities (user_id, generation, identity_key, transition_statement, transition_signature, created_at) SELECT 'user_other', generation, identity_key, transition_statement, transition_signature, created_at FROM e2ee_identities WHERE user_id = ?`
       )
       .run(USER);
     srv.db
@@ -5355,6 +5356,11 @@ describe('profile deletion', () => {
       expect(await loadEncryption(laptop)).toMatchObject({
         kind: 'not-set-up'
       });
+      // Erasure ended the key session; the app reopens it only on the next
+      // sign-in (Encryption settings show nothing until then), and no key
+      // enters the page's cache before it.
+      expect(isKeySessionActive()).toBe(false);
+      allowKeySession(getKeySessionRevision());
       const recovery = await generateRecoveryKey();
       expect(
         ready(

@@ -233,11 +233,20 @@ describe('content blobs', () => {
     const blobId = await laptop.blobs.archive(projectId, stepInput(step));
     expect(blobId).toMatch(/^[0-9a-f]{32}$/);
     const [row] = blobRows(srv, projectId);
+    const ciphertext = new Uint8Array(
+      srv.bucket.objects.get(`e2ee/${projectId}/${blobId}`)!
+    );
+    expect(parseEnvelope(ciphertext).header).toMatchObject({
+      compression: 'gzip',
+      plaintextLength: step.byteLength
+    });
+    expect(ciphertext.byteLength).toBeLessThan(step.byteLength);
     expect(row).toMatchObject({
       blob_id: blobId,
       kind: 'import-source',
       object_key: `e2ee/${projectId}/${blobId}`,
-      state: 'committed'
+      state: 'committed',
+      ciphertext_bytes: ciphertext.byteLength
     });
     expect(row!.dedupe_tag).toMatch(/^[0-9a-f]{64}$/);
     // Nothing became an artifact, and the session is gone.

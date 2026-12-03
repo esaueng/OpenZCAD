@@ -124,30 +124,54 @@ interface DeserializingKernel {
 }
 
 /**
- * Read a STEP file under the hostile-input budgets, keeping the report.
- *
- * The translator parses in its own scratch topology and hands back an arena
- * document; a file with no solids hands back no bytes, which is the empty
- * handle list rather than a document to restore. The `StepImportResult` owns
- * WASM memory, so it is released once its two payloads have been read.
+ * What the translator itself produced for one file and reader, before any
+ * kernel adopts it: the exact arena document and the reader's raw JSON
+ * report. This is the expensive half of an import (tens of seconds for a
+ * large assembly), and it is a pure function of the source bytes, the reader
+ * and the translator build, so it is what a device-local cache can keep
+ * (`step-translation-cache.ts`). Adopting it into a kernel is cheap.
  */
-export function importStepWithOwnBudget(
-  kernel: DeserializingKernel,
-  bytes: Uint8Array
-): StepImportOutcome {
-  const result = remusTranslators().importStepWithReport(
-    bytes,
-    MAX_INPUT_BYTES,
-    MAX_ENTITIES
-  );
-  let document: Uint8Array;
-  let report: StepImportReport;
+export interface StepTranslation {
+  /** Exact arena bytes; empty when the file declared no solid roots. */
+  document: Uint8Array;
+  /** The reader's report exactly as the translator returned it. */
+  report: string;
+}
+
+/** Which reader numbers the solids: the I02 structure reader or the flat one. */
+export type StepReaderKind = 'structure' | 'flat';
+
+/**
+ * Run the translator under the hostile-input budgets. The `StepImportResult`
+ * owns WASM memory, so it is released once its two payloads have been read.
+ */
+export function translateStepWithOwnBudget(
+  bytes: Uint8Array,
+  reader: StepReaderKind
+): StepTranslation {
+  const translators = remusTranslators();
+  const result =
+    reader === 'structure'
+      ? translators.importStepStructure(bytes, MAX_INPUT_BYTES, MAX_ENTITIES)
+      : translators.importStepWithReport(bytes, MAX_INPUT_BYTES, MAX_ENTITIES);
   try {
-    document = result.solids;
-    report = readStepImportReport(result.report);
+    return { document: result.solids, report: result.report };
   } finally {
     result.free();
   }
+}
+
+/**
+ * Adopt a flat-reader translation into `kernel`: read the report and restore
+ * the document. A file with no solids hands back no bytes, which is the empty
+ * handle list rather than a document to restore.
+ */
+export function adoptStepTranslation(
+  kernel: DeserializingKernel,
+  translation: StepTranslation
+): StepImportOutcome {
+  const report = readStepImportReport(translation.report);
+  const { document } = translation;
   return {
     document,
     solids:
@@ -156,6 +180,23 @@ export function importStepWithOwnBudget(
         : kernel.deserializeSolids(document),
     report
   };
+}
+
+/**
+ * Read a STEP file under the hostile-input budgets, keeping the report.
+ *
+ * The translator parses in its own scratch topology and hands back an arena
+ * document; see {@link translateStepWithOwnBudget} and
+ * {@link adoptStepTranslation}.
+ */
+export function importStepWithOwnBudget(
+  kernel: DeserializingKernel,
+  bytes: Uint8Array
+): StepImportOutcome {
+  return adoptStepTranslation(
+    kernel,
+    translateStepWithOwnBudget(bytes, 'flat')
+  );
 }
 
 /**
@@ -288,31 +329,16 @@ export function readStepStructure(
 }
 
 /**
- * Read a STEP file with its product structure (I02): every placed
- * occurrence is its own solid, in product-tree order, with its product node,
- * name and colour. Same budgets and document contract as
- * {@link importStepWithOwnBudget}; the solid order differs from it whenever
- * the file has an assembly.
+ * Adopt a structure-reader translation: its report must also describe a
+ * consistent product structure, or the whole adoption refuses.
  */
-export function importStepStructureWithOwnBudget(
+export function adoptStepStructureTranslation(
   kernel: DeserializingKernel,
-  bytes: Uint8Array
+  translation: StepTranslation
 ): StepStructureImportOutcome {
-  const result = remusTranslators().importStepStructure(
-    bytes,
-    MAX_INPUT_BYTES,
-    MAX_ENTITIES
-  );
-  let document: Uint8Array;
-  let report: StepImportReport;
-  let structure: StepStructure;
-  try {
-    document = result.solids;
-    report = readStepImportReport(result.report);
-    structure = readStepStructure(result.report, report.solidCount);
-  } finally {
-    result.free();
-  }
+  const report = readStepImportReport(translation.report);
+  const structure = readStepStructure(translation.report, report.solidCount);
+  const { document } = translation;
   return {
     document,
     solids:
@@ -324,11 +350,99 @@ export function importStepStructureWithOwnBudget(
   };
 }
 
+/**
+ * Read a STEP file with its product structure (I02): every placed
+ * occurrence is its own solid, in product-tree order, with its product node,
+ * name and colour. Same budgets and document contract as
+ * {@link importStepWithOwnBudget}; the solid order differs from it whenever
+ * the file has an assembly.
+ */
+export function importStepStructureWithOwnBudget(
+  kernel: DeserializingKernel,
+  bytes: Uint8Array
+): StepStructureImportOutcome {
+  return adoptStepStructureTranslation(
+    kernel,
+    translateStepWithOwnBudget(bytes, 'structure')
+  );
+}
+
+/**
+ * Where one translator build is cached, the key of an entry (see
+ * {@link StepTranslationStore}). The budgets are part of the format: a cached
+ * success must not outlive a tighter budget that would refuse the file.
+ */
+export const STEP_TRANSLATION_FORMAT = `step-translation/1;maxInputBytes=${MAX_INPUT_BYTES};maxEntities=${MAX_ENTITIES}`;
+
+/** What a translation depends on besides the translator build. */
+export interface StepTranslationKey {
+  /** Lowercase hex SHA-256 of the exact source bytes. */
+  checksumSha256: string;
+  /** Byte length of those bytes. */
+  logicalBytes: number;
+  reader: StepReaderKind;
+}
+
+/**
+ * A device-local store of {@link StepTranslation}s, so a large file is
+ * translated once per device rather than once per worker, build and reload.
+ * It holds derived state only, and its owner scopes it to one exact
+ * translator build. Every method is best effort: `load` resolves undefined
+ * for a miss and for anything it cannot vouch for (a damaged or mismatched
+ * entry, an unavailable database), and `save` and `discard` never reject. A
+ * miss simply translates, so a store can never fail an import or a build.
+ */
+export interface StepTranslationStore {
+  load(key: StepTranslationKey): Promise<StepTranslation | undefined>;
+  save(key: StepTranslationKey, translation: StepTranslation): Promise<void>;
+  /** A held entry refused to adopt: forget it so the next read translates. */
+  discard(key: StepTranslationKey): Promise<void>;
+}
+
+/**
+ * Translations the caller already holds for this file, and where to report
+ * what happened to them. A held translation that refuses to adopt is
+ * reported and replaced by a fresh translation; it never fails the read.
+ */
+export interface HeldStepTranslations {
+  held: Partial<Record<StepReaderKind, StepTranslation>>;
+  /** The translator ran for `reader` and its result adopted. */
+  translated?(reader: StepReaderKind, translation: StepTranslation): void;
+  /** The held translation for `reader` failed to adopt. */
+  rejected?(reader: StepReaderKind): void;
+}
+
+/**
+ * Adopt the held translation for `reader` when there is one, otherwise (or
+ * when it refuses) translate `bytes` afresh. Either way the outcome is the
+ * one a fresh translation would have produced.
+ */
+function adoptHeldOrTranslate<T>(
+  bytes: Uint8Array,
+  reader: StepReaderKind,
+  adopt: (translation: StepTranslation) => T,
+  translations: HeldStepTranslations | undefined
+): T {
+  const held = translations?.held[reader];
+  if (held) {
+    try {
+      return adopt(held);
+    } catch {
+      translations?.rejected?.(reader);
+    }
+  }
+  const translation = translateStepWithOwnBudget(bytes, reader);
+  const outcome = adopt(translation);
+  translations?.translated?.(reader, translation);
+  return outcome;
+}
+
 /** Discovery and full inspection must agree on both reader and solid order. */
 export function readStepForInspection(
   kernel: DeserializingKernel,
   bytes: Uint8Array,
-  structure: boolean
+  structure: boolean,
+  translations?: HeldStepTranslations
 ): Pick<StepImportOutcome, 'solids' | 'report'> & {
   structure?: StepStructure;
   structureRefusal?: string;
@@ -336,7 +450,12 @@ export function readStepForInspection(
   let structureRefusal: string | undefined;
   if (structure) {
     try {
-      const result = importStepStructureWithOwnBudget(kernel, bytes);
+      const result = adoptHeldOrTranslate(
+        bytes,
+        'structure',
+        (translation) => adoptStepStructureTranslation(kernel, translation),
+        translations
+      );
       return {
         solids: result.solids,
         report: result.report,
@@ -346,6 +465,11 @@ export function readStepForInspection(
       structureRefusal = error instanceof Error ? error.message : String(error);
     }
   }
-  const { solids, report } = importStepWithOwnBudget(kernel, bytes);
+  const { solids, report } = adoptHeldOrTranslate(
+    bytes,
+    'flat',
+    (translation) => adoptStepTranslation(kernel, translation),
+    translations
+  );
   return { solids, report, structureRefusal };
 }

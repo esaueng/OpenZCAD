@@ -42,7 +42,13 @@ export function messageFor(error: unknown): string {
   }
   if (
     error instanceof Error &&
-    (error.name === 'DeviceRemovalError' || error.name === 'ProjectGroupError')
+    (error.name === 'DeviceRemovalError' ||
+      error.name === 'ProjectGroupError' ||
+      // ADR-024 stage (b): the post-quantum switch's own refusals (an
+      // un-migrated credential, a downgrade) say what to do instead.
+      error.name === 'PqSwitchError' ||
+      error.name === 'PqDowngradeError' ||
+      error.name === 'HistoricalUnlock')
   ) {
     return error.message;
   }

@@ -191,4 +191,92 @@ describe('workflow runner policy', () => {
     const upload = cloudflare.slice(cloudflare.indexOf('\n  upload:'));
     expect(upload).not.toContain('cache: pnpm');
   });
+
+  it('keeps Cloudflare credentials out of install and build execution', () => {
+    const workflow = readFileSync('.github/workflows/cloudflare.yml', 'utf8');
+    const verifyStart = workflow.indexOf('\n  verify:');
+    const uploadStart = workflow.indexOf('\n  upload:');
+    expect(verifyStart).toBeGreaterThan(0);
+    expect(uploadStart).toBeGreaterThan(verifyStart);
+    const verify = workflow.slice(verifyStart, uploadStart);
+    const upload = workflow.slice(uploadStart);
+
+    expect(verify).toContain('pnpm install --frozen-lockfile');
+    expect(verify).toContain('pnpm build');
+    expect(verify).not.toMatch(/CLOUDFLARE_(?:API_TOKEN|ACCOUNT_ID)/);
+    expect(verify).toContain('actions/upload-artifact@');
+
+    expect(upload).toContain('actions/download-artifact@');
+    expect(upload).toContain('npm ci --ignore-scripts');
+    expect(upload).toContain('tools/cloudflare-uploader/boundary.mjs');
+    expect(upload).toContain('--no-bundle');
+    expect(upload).not.toMatch(/pnpm install|pnpm build|cache: pnpm/);
+    expect(upload).not.toMatch(/^ {4}env:/m);
+    const credentialStep = upload.indexOf('CLOUDFLARE_API_TOKEN');
+    expect(credentialStep).toBeGreaterThan(0);
+    expect(upload.slice(0, credentialStep)).not.toMatch(
+      /CLOUDFLARE_(?:API_TOKEN|ACCOUNT_ID)/
+    );
+    expect(upload.indexOf('Verify the inert upload boundary')).toBeLessThan(
+      credentialStep
+    );
+
+    const rootPackage = JSON.parse(readFileSync('package.json', 'utf8')) as {
+      devDependencies: { wrangler: string };
+    };
+    const uploaderPackage = JSON.parse(
+      readFileSync('tools/cloudflare-uploader/package.json', 'utf8')
+    ) as { dependencies: { wrangler: string } };
+    expect(uploaderPackage.dependencies.wrangler).toBe(
+      rootPackage.devDependencies.wrangler
+    );
+    expect(upload).toContain(
+      `if [[ "$version" != '${rootPackage.devDependencies.wrangler}' ]]`
+    );
+  });
+
+  it('keeps the uploader lockfile clear of every root security override range', () => {
+    const rootOverrides = (
+      JSON.parse(readFileSync('package.json', 'utf8')) as {
+        pnpm: { overrides: Record<string, string> };
+      }
+    ).pnpm.overrides;
+    const uploaderLock = JSON.parse(
+      readFileSync('tools/cloudflare-uploader/package-lock.json', 'utf8')
+    ) as { packages: Record<string, { version?: string }> };
+    const parse = (version: string) =>
+      (version.split('-')[0] ?? '').split('.').map(Number);
+    const compare = (left: string, right: string) => {
+      const [a, b] = [parse(left), parse(right)];
+      for (let index = 0; index < 3; index += 1) {
+        const difference = (a[index] ?? 0) - (b[index] ?? 0);
+        if (difference !== 0) return difference;
+      }
+      return 0;
+    };
+    const satisfies = (version: string, range: string) =>
+      range.split(/\s+/).every((comparator) => {
+        const match = /^(>=|<)(\d+\.\d+\.\d+)$/.exec(comparator);
+        if (!match) throw new Error(`Unsupported override range: ${range}`);
+        const order = compare(version, match[2] ?? '');
+        return match[1] === '>=' ? order >= 0 : order < 0;
+      });
+
+    const vulnerable: string[] = [];
+    let checkedOverrides = 0;
+    for (const selector of Object.keys(rootOverrides)) {
+      const at = selector.lastIndexOf('@');
+      const name = selector.slice(0, at);
+      const range = selector.slice(at + 1);
+      for (const [path, entry] of Object.entries(uploaderLock.packages)) {
+        if (!path.endsWith(`node_modules/${name}`) || !entry.version) continue;
+        checkedOverrides += 1;
+        if (satisfies(entry.version, range)) {
+          vulnerable.push(`${path}@${entry.version} matches ${selector}`);
+        }
+      }
+    }
+    expect(checkedOverrides).toBeGreaterThan(0);
+    expect(vulnerable).toEqual([]);
+  });
 });

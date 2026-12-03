@@ -52,6 +52,7 @@ import { stepImportRefusal } from './refusalLanguage';
 import {
   inspectStepInWorker,
   inspectStepSolidsInWorker,
+  stepInspectionWritesSettled,
   type StepInspection
 } from './stepImportWorkerClient';
 import { stepStructureLayout } from './stepStructureLayout';
@@ -524,6 +525,26 @@ export async function runCadFileImport(
   }
 }
 
+/**
+ * Waits for `settled`, or until `signal` aborts, whichever comes first.
+ * Never rejects; the caller checks the signal afterwards.
+ */
+export function settledOrAborted(
+  settled: Promise<void>,
+  signal?: AbortSignal
+): Promise<void> {
+  if (!signal) return settled.catch(() => undefined);
+  if (signal.aborted) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    const done = () => {
+      signal.removeEventListener('abort', done);
+      resolve();
+    };
+    signal.addEventListener('abort', done, { once: true });
+    settled.then(done, done);
+  });
+}
+
 export async function runStepImport(
   deps: StepImportRunDeps
 ): Promise<StepImportResult> {
@@ -724,18 +745,33 @@ export async function runStepImport(
       !deps.commandFactory && !deps.layout && !deps.inspectSolids;
     let solidIndices: number[] = [];
     let structureInspection: StepInspection | null = null;
+    // W01: naming the stored source lets the inspection keep its
+    // translation on this device, so the validation and geometry rebuilds
+    // below adopt it instead of translating the same bytes again. An
+    // embedded (storage-denied) import has no reference and keeps nothing.
+    const inspected = sourceRef
+      ? {
+          checksumSha256: sourceRef.checksumSha256,
+          logicalBytes: sourceRef.logicalBytes
+        }
+      : undefined;
     if (readsStructure) {
       structureInspection = await (
         deps.inspectStructure ??
         ((source: File, abort?: AbortSignal) =>
-          inspectStepInWorker(source, { structure: true }, abort))
+          inspectStepInWorker(
+            source,
+            { structure: true, ...(inspected ? { source: inspected } : {}) },
+            abort
+          ))
       )(file, signal);
       solidIndices = structureInspection.solidIndices;
     } else if (!deps.commandFactory) {
-      solidIndices = await (deps.inspectSolids ?? inspectStepSolidsInWorker)(
-        file,
-        signal
-      );
+      solidIndices = await (
+        deps.inspectSolids ??
+        ((source: File, abort?: AbortSignal) =>
+          inspectStepSolidsInWorker(source, abort, inspected))
+      )(file, signal);
     }
     const structure = structureInspection?.structure;
     const structureRefusal = structureInspection?.structureRefusal;
@@ -793,6 +829,16 @@ export async function runStepImport(
     // fallback. So a candidate validated against a provisional local id
     // rebuilds identically once the finalized id replaces it.
     const localArtifactId = `artifact_local_${deps.newId()}`;
+    // W01: the inspection answered without waiting for the translation it
+    // is keeping. The validation below reads it, so give that write its own
+    // bounded budget (`STEP_INSPECTION_WRITE_BUDGET_MS`) here, outside the
+    // inspection's time limit. Never rejects: a lost write only means the
+    // validation translates. A cancel stops the wait at once rather than
+    // holding the commit lock through the rest of that budget.
+    if (inspected) {
+      await settledOrAborted(stepInspectionWritesSettled(), signal);
+      stopIfCancelled();
+    }
     if (deps.stillCurrent && !deps.stillCurrent()) {
       throw new Error(
         `${file.name} was not imported: the project changed before it could land.`

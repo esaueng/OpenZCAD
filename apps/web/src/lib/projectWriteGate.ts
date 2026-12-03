@@ -26,7 +26,9 @@
  * is refused while any of them is held as encrypted, as for the project
  * itself),
  * whether it is an assistant request about that project and the consent
- * it was sent under (`assistantProjectRequest`), and whether it is one of this device's own
+ * it was sent under (`assistantProjectRequest`), what a plaintext create,
+ * adoption or copy decided of its account's post-quantum floor
+ * (`newPlaintextProject`), and whether it is one of this device's own
  * migration requests, bound to the run's project and routes and to the run
  * still working on that project when the request leaves (`migrationRun`).
  * It is attached to the request itself, never kept in module state that
@@ -104,8 +106,26 @@ export interface AssistantSendConsent {
   readonly grant: string;
 }
 
+/**
+ * What the sender of a plaintext create, adoption or copy decided of its
+ * account's post-quantum floor (ADR-024 stage (b), #2618). The gate asks
+ * the floor again at the send: another tab may record it during any await
+ * after the decision (storage preparation, the library preference).
+ */
+export interface NewPlaintextProject {
+  /** The account decided for; null when the session could not be read. */
+  readonly userId: string | null;
+  /**
+   * The plaintext answer was that account's "off" verified under a
+   * post-floor key, so the floor was known when it was made.
+   */
+  readonly afterFloor: boolean;
+}
+
 interface RequestContext {
   readonly project?: ProjectRequestContext;
+  /** A plaintext create, adoption or copy's decision (`newPlaintextProject`). */
+  readonly newProject?: NewPlaintextProject;
   /** An assistant request's consent (`assistantProjectRequest`). */
   readonly assistantConsent?: AssistantSendConsent;
   readonly migration?: MigrationContext;
@@ -143,6 +163,12 @@ export interface ResolvedProjectRequest {
   readonly assistantConsent?: AssistantSendConsent;
   /** The other projects its content came from, as declared. */
   readonly sources?: readonly string[];
+  /**
+   * Set for a request that creates a plaintext project (a create, an
+   * adoption or a copy): its sender's decision, or null when it declared
+   * none. The account's floor is checked again at the send.
+   */
+  readonly newProject?: NewPlaintextProject | null;
 }
 
 /**
@@ -161,6 +187,19 @@ let check: ProjectWriteCheck | null = null;
 
 export function installProjectWriteGate(gate: ProjectWriteCheck | null): void {
   check = gate;
+}
+
+/**
+ * Throws to refuse a plaintext create, adoption or copy, given what its
+ * sender decided (null for nothing declared). Installed by `api.ts`, which
+ * knows the account's post-quantum floor.
+ */
+export type NewProjectCheck = (decided: NewPlaintextProject | null) => void;
+
+let newProjectCheck: NewProjectCheck | null = null;
+
+export function installNewProjectGate(gate: NewProjectCheck | null): void {
+  newProjectCheck = gate;
 }
 
 /**
@@ -233,6 +272,18 @@ export function contentFreeCreate(init: RequestInit = {}): ProjectRequestInit {
   return withContext(init, { contentFree: true });
 }
 
+/**
+ * `init` (copied) declared as a create, adoption or copy that stores a new
+ * plaintext project, with what its sender decided of the account's floor.
+ * Combine with `projectRequest` or `contentFreeCreate` as the body needs.
+ */
+export function newPlaintextProject(
+  decided: NewPlaintextProject,
+  init: RequestInit = {}
+): ProjectRequestInit {
+  return withContext(init, { newProject: decided });
+}
+
 /** The project context `init` declares, if it declares one. */
 export function declaredProjectContext(
   init: RequestInit | undefined
@@ -268,6 +319,8 @@ const ASSISTANT_ROUTE = /^\/api\/assistant\/(?:consented-)?proposals$/;
  * Project subroutes whose writes are the project's content. L08 review
  * comments count: their text and pins describe the model.
  */
+/** A plaintext copy: it stores a new plaintext project. */
+const DUPLICATE_SUBROUTE = /^\/duplicate\/?$/;
 const CONTENT_SUBROUTES =
   /^\/(?:document|revisions|duplicate|measurements|workspace-sessions|collaboration|comments)(?:\/|$)/;
 /** Of those, the ones that only ever carry plaintext. */
@@ -386,6 +439,8 @@ interface RouteClass {
   readonly upload: boolean;
   /** A create or adoption (`contentFreeCreate`). */
   readonly create: boolean;
+  /** Stores a new plaintext project: a create, adoption or copy. */
+  readonly newPlaintext: boolean;
   /** An assistant request (`assistantProjectRequest`). */
   readonly assistant: boolean;
 }
@@ -396,6 +451,7 @@ const NO_CONTENT: RouteClass = {
   plaintext: false,
   upload: false,
   create: false,
+  newPlaintext: false,
   assistant: false
 };
 
@@ -415,7 +471,13 @@ function routeOf(path: string | null): RouteClass {
     return { ...NO_CONTENT, content: true, plaintext: true };
   }
   if (CREATE_ROUTE.test(path)) {
-    return { ...NO_CONTENT, content: true, plaintext: true, create: true };
+    return {
+      ...NO_CONTENT,
+      content: true,
+      plaintext: true,
+      create: true,
+      newPlaintext: true
+    };
   }
   if (ENCRYPTED_CREATE_ROUTE.test(path)) {
     return { ...NO_CONTENT, content: true };
@@ -436,7 +498,8 @@ function routeOf(path: string | null): RouteClass {
     ...NO_CONTENT,
     project: decode(project[2]),
     content: plaintext || (!encryptedRoute && CONTENT_SUBROUTES.test(rest)),
-    plaintext
+    plaintext,
+    newPlaintext: !encryptedRoute && DUPLICATE_SUBROUTE.test(rest)
   };
 }
 
@@ -530,6 +593,10 @@ export function resolveProjectRequest(
     );
   }
   const projectId = declared?.projectId ?? named;
+  // A new plaintext project: its account's floor is asked again at the send.
+  const newProject = route.newPlaintext
+    ? { newProject: context?.newProject ?? null }
+    : {};
   const migration = boundMigration(context?.migration, method, path, projectId);
   const migrationLive = migration ? context?.migration?.live : undefined;
   // This device's decrypt run declares, for each request, that it stages
@@ -550,7 +617,8 @@ export function resolveProjectRequest(
         projectId: null,
         payload: 'none',
         migration: null,
-        assistant: false
+        assistant: false,
+        ...newProject
       };
     }
     throw new UndeclaredProjectRequestError(
@@ -566,7 +634,8 @@ export function resolveProjectRequest(
     ...(route.assistant && context?.assistantConsent
       ? { assistantConsent: context.assistantConsent }
       : {}),
-    ...(declared?.sources?.length ? { sources: declared.sources } : {})
+    ...(declared?.sources?.length ? { sources: declared.sources } : {}),
+    ...newProject
   };
 }
 
@@ -599,6 +668,8 @@ export function checkProjectRequest(request: ResolvedProjectRequest): void {
       ? request.migration
       : null;
   checkSources(request.payload, request.sources);
+  // Before the exemptions below: no migration run creates a project.
+  if (request.newProject !== undefined) newProjectCheck?.(request.newProject);
   if (!check || migration === 'encrypt' || !request.projectId) return;
   check({
     projectId: request.projectId,

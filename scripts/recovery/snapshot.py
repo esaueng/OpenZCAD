@@ -110,6 +110,7 @@ def load_sql(data: bytes):
 REVIEWED_AFTER_0050 = frozenset({
     53, 54, 55, 56, 57, 58, 59, 60, 61, 64,
     65, 66, 67, 68, 69, 70, 71, 72, 73, 74,
+    75,
 })
 
 
@@ -182,6 +183,13 @@ def required_objects(db):
     # signatures) and adds e2ee_pq_public_keys (ML-DSA-65 and ML-KEM-768
     # public key records, base64url text in the row) and
     # e2ee_pq_key_announcements (signed public statements): all inline in
+    # D1 rows, no stored objects or keys.
+    # 0075 rebuilds e2ee_key_wraps (its purpose check admits
+    # 'identity-pq-key', the identity's ML-DSA seed sealed in the row) and
+    # e2ee_device_approvals (adds ml_kem_key and ml_dsa_key, public keys as
+    # base64url text, and widens the grant checks), rows and columns
+    # otherwise unchanged, and adds e2ee_identities.pq_transition_statement
+    # and pq_transition_signature (a signed public statement): all inline in
     # D1 rows, no stored objects or keys.
     # 0051-0052 are intentionally unused.
     if any(int(name[:4]) > 50 and int(name[:4]) not in REVIEWED_AFTER_0050

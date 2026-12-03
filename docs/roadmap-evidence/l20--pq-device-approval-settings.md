@@ -17,6 +17,9 @@ the floor and today's flow unchanged before it
 Post-quantum protection with status, the ADR's text for a switched account,
 the switch (prepare, coverage, recovery test, commit), per-passkey upgrades
 and pending devices
-(`apps/web/src/components/encryption/PostQuantumSettings.tsx`). The Worker
-routes it needs (relayed approval PQ keys, stored announcements, version 3
-grants) are wave 3; until they land a hybrid request fails closed.
+(`apps/web/src/components/encryption/PostQuantumSettings.tsx`). A device
+unlocks K₂ after a reload through its own stored PQ keys, closing the
+device-side part of the reload lockout in #2618 (`test/e2ee-pq-switch.test.ts`,
+through Settings' page actions over the real Worker); a device left pending
+by the switch upgrades itself in place with a migrated credential, or opens
+the read-only K₁ view with an un-migrated passkey.

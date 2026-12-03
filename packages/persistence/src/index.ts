@@ -15,6 +15,20 @@ import {
   normalizedForLoad
 } from './stored-document';
 import { ProjectObjectStorageError } from './project-storage-snapshot';
+import {
+  artifactLogicalBytes,
+  logicalArtifactDownload,
+  stepSourceArchiveMetadataProblem
+} from './step-source-archive';
+export {
+  artifactLogicalBytes,
+  compressStepSource,
+  gunzipStepSource,
+  logicalArtifactDownload,
+  MAX_STEP_SOURCE_BYTES,
+  STEP_SOURCE_GZIP_ENCODING,
+  stepSourceArchiveMetadataProblem
+} from './step-source-archive';
 export {
   assertImportSourceCopyRefsComplete,
   copyImportedSources,
@@ -385,6 +399,7 @@ export {
   EncryptedProjectSharingError,
   EncryptedProjectsRequiredError,
   PlaintextProjectFrozenError,
+  PqEncryptionRequiredError,
   isPlaintextStorageFormat,
   ProjectFormatUnsupportedError,
   ProjectMigratingError
@@ -485,6 +500,18 @@ export class ProjectStorageCleanupPendingError extends Error {
   constructor() {
     super('Freeing space from earlier saves. Try again in a moment.');
     this.name = 'ProjectStorageCleanupPendingError';
+  }
+}
+
+/**
+ * The account a write was admitted for no longer exists: a full erasure
+ * finished after the request was authenticated (#2622). Nothing was
+ * stored; the session is gone with the account.
+ */
+export class ProjectOwnerGoneError extends Error {
+  constructor() {
+    super('Sign in again to save this project.');
+    this.name = 'ProjectOwnerGoneError';
   }
 }
 
@@ -607,6 +634,14 @@ export interface ProjectWriteOptions {
    * source. Read by `duplicateProject` only.
    */
   sealedShelfState?: boolean;
+  /**
+   * A condition the plaintext project insert carries in its own statement
+   * (ADR-024 stage (b), #2618): when it does not hold as the row is
+   * written, the insert aborts with everything written beside it and the
+   * store throws `PqEncryptionRequiredError`. Read by `createProject` and
+   * `duplicateProject` on a database with migration 0031.
+   */
+  plaintextInsertGuard?: { sql: string; bindings: readonly unknown[] };
 }
 
 /** A project as a caller listed it: its id and its instance (migration 0056). */
@@ -1493,9 +1528,7 @@ export class InMemoryPersistenceService implements PersistenceService {
       return null;
     }
     const body = this.uploadBodies.get(artifact.objectKey);
-    return body
-      ? { contentType: artifact.contentType, bytes: artifact.bytes, body }
-      : null;
+    return body ? logicalArtifactDownload(artifact, body) : null;
   }
 
   async listProjects(userId: UserId): Promise<ListProjectsResponse> {
@@ -1857,7 +1890,7 @@ export class InMemoryPersistenceService implements PersistenceService {
         return (
           artifact?.projectId === projectId &&
           artifact.kind === entry.kind &&
-          artifact.bytes === entry.logicalBytes &&
+          artifactLogicalBytes(artifact) === entry.logicalBytes &&
           !this.discardedMeshArtifacts.has(entry.artifactId)
         );
       }
@@ -2606,6 +2639,12 @@ export class InMemoryPersistenceService implements PersistenceService {
         'Reference image artifact is not a PNG or JPEG within the size limit.'
       );
     }
+    const encodingProblem = stepSourceArchiveMetadataProblem(
+      artifact.kind,
+      artifact.metadata,
+      body.byteLength
+    );
+    if (encodingProblem) throw new ArtifactStorageError(encodingProblem);
     if (artifact.kind === 'thumbnail') {
       for (const [artifactId, existing] of this.artifacts) {
         if (

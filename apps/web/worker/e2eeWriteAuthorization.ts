@@ -30,6 +30,40 @@ export interface E2eeWriteAuthorization {
  */
 const admittedDevelopmentWrites = new WeakMap<object, E2eeWriteAuthorization>();
 
+/**
+ * Development authentication's users row, as an email sign-in writes one
+ * (#2622): a plaintext create records its uploads against it (migration
+ * 0055) and its insert refuses an account that has none. Never for an
+ * account whose erasure is pending; once an erasure has finished and
+ * cleared its marker, a later development create recreates the row, as a
+ * new development sign-in would. Development only: the create handlers
+ * call it only under development authentication (`AUTH_MODE` and
+ * `ENVIRONMENT` both `development`), never in a deployed Worker.
+ */
+export async function ensureDevelopmentUser(
+  db: D1Database,
+  userId: string
+): Promise<void> {
+  await db
+    .prepare(
+      `INSERT INTO users
+        (id, email, created_at, artifact_limit_bytes, project_limit,
+         project_storage_limit_bytes)
+      SELECT ?, NULL, ?, ?, ?, ?
+      WHERE NOT EXISTS (SELECT 1 FROM account_erasure_requests WHERE user_id = ?)
+      ON CONFLICT(id) DO NOTHING`
+    )
+    .bind(
+      userId,
+      new Date().toISOString(),
+      MAX_ACCOUNT_STORAGE_BYTES,
+      MAX_ACCOUNT_PROJECTS,
+      MAX_ACCOUNT_STORAGE_BYTES,
+      userId
+    )
+    .run();
+}
+
 export async function admitDevelopmentE2eeWrite(
   db: D1Database,
   session: { userId: string }

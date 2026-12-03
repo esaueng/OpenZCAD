@@ -50,6 +50,7 @@ import {
   loadPqDeviceKeys,
   openPqDevicePrivateKeys,
   openPqDeviceSeeds,
+  pqKeysUsableOn,
   storedPqDeviceRecipient,
   PqDeviceKeysError,
   type PqDeviceContext
@@ -230,10 +231,9 @@ describe('per-device post-quantum keys', () => {
     ).rejects.toThrow(PqDeviceKeysError);
   });
 
-  it('asks the Keychain for a desktop device’s keys and keeps no seed in the WebView', async () => {
-    const keychain = fakeKeychain();
-    const store = keychainDeviceStore(memoryDeviceStore(), keychain.host);
-    const pairs = await createKeychainDeviceKeys(keychain.host)();
+  async function keychainSetup(host: KeychainHost) {
+    const store = keychainDeviceStore(memoryDeviceStore(), host);
+    const pairs = await createKeychainDeviceKeys(host)();
     const device: StoredDevice = {
       userId: USER,
       deviceId: 'dev_mac',
@@ -245,8 +245,33 @@ describe('per-device post-quantum keys', () => {
       approval: null
     };
     await store.saveDevice(device);
-    const ctx = context({ store, keychainHost: keychain.host });
     const loaded = (await store.loadDevice(USER))!;
+    // Listed and certified (what the announcement checks first).
+    const account = {
+      userId: USER,
+      generation: 1,
+      device: loaded,
+      deviceStatus: 'certified',
+      list: {
+        identityKeyHash: new Uint8Array(32),
+        devices: [
+          { deviceId: loaded.deviceId, signingKey: loaded.signingPublicKey }
+        ]
+      }
+    } as unknown as AccountView;
+    return { store, loaded, account };
+  }
+
+  it('asks the Keychain for a desktop device’s keys, keeps no seed in the WebView and announces them', async () => {
+    const keychain = fakeKeychain();
+    const { store, loaded, account } = await keychainSetup(keychain.host);
+    const publish = vi.fn(async () => ({}));
+    const ctx = context({
+      store,
+      keychainHost: keychain.host,
+      api: { publishPqKeyAnnouncement: publish }
+    });
+    expect(pqKeysUsableOn(loaded, ctx)).toBe(true);
     const record = await getOrCreatePqDeviceKeys(ctx, loaded);
     expect(record.secret).toEqual({
       kind: 'keychain',
@@ -255,17 +280,41 @@ describe('per-device post-quantum keys', () => {
     expect(JSON.stringify(record.secret)).not.toMatch(/seed/);
     expect(keychain.calls.createPq).toBe(1);
     await expect(openPqDeviceSeeds(record)).rejects.toThrow(/Keychain/);
-    // An older host without the post-quantum commands.
-    const old = { ...keychain.host };
+    const outcome = await ensurePqDeviceKeys(ctx, account, {
+      switched: false
+    });
+    expect(outcome.kind).toBe('announced');
+    expect(publish).toHaveBeenCalledTimes(1);
+    // The stored record is reused, not made again.
+    expect(keychain.calls.createPq).toBe(1);
+  });
+
+  it('fails closed on a Keychain-backed device whose host lacks the post-quantum commands: no keys it could not reopen, no announcement (#2619 review 3)', async () => {
+    // Certified with PQ keys this page could not reopen, the device would
+    // lose K₂ after the switch.
+    const keychain = fakeKeychain();
+    const old: KeychainHost = { ...keychain.host };
     delete old.createPq;
     delete old.decapsulate;
     delete old.signPq;
-    await expect(
-      getOrCreatePqDeviceKeys(
-        context({ store, keychainHost: old, pqKeys: memoryPqKeyStore() }),
-        loaded
-      )
-    ).rejects.toThrow(/Update the OpenZCAD app/);
+    delete old.pqPublicKeys;
+    const { store, loaded, account } = await keychainSetup(old);
+    const publish = vi.fn(async () => ({}));
+    const ctx = context({
+      store,
+      keychainHost: old,
+      api: { publishPqKeyAnnouncement: publish }
+    });
+    expect(pqKeysUsableOn(loaded, ctx)).toBe(false);
+    await expect(getOrCreatePqDeviceKeys(ctx, loaded)).rejects.toThrow(
+      /Keychain/
+    );
+    expect(await ctx.pqKeys!.loadKeys(USER)).toBeNull();
+    expect(await ensurePqDeviceKeys(ctx, account, { switched: false })).toEqual(
+      { kind: 'skipped', reason: 'keychain' }
+    );
+    expect(publish).not.toHaveBeenCalled();
+    expect(keychain.calls.createPq).toBe(0);
   });
 });
 

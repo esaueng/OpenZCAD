@@ -7,6 +7,10 @@ import type {
   FinalizeArtifactRequest,
   ProjectId
 } from '@openzcad/shared';
+import {
+  compressStepSource,
+  STEP_SOURCE_GZIP_ENCODING
+} from '@openzcad/persistence';
 import { isEncryptedProject } from './api';
 import {
   uploadArtifactBody,
@@ -69,6 +73,24 @@ export interface ArchiveArtifactInput extends ArtifactSources {
   onCleanupFailure?(error: unknown): void;
 }
 
+export async function preparePlaintextArchive(
+  input: ArchiveArtifactInput
+): Promise<ArchiveArtifactInput> {
+  if (input.kind !== 'step-import') return input;
+  const body = await compressStepSource(input.body, input.signal);
+  input.signal?.throwIfAborted();
+  if (body === input.body) return input;
+  return {
+    ...input,
+    body,
+    metadata: {
+      ...input.metadata,
+      stepSourceEncoding: STEP_SOURCE_GZIP_ENCODING,
+      logicalBytes: input.body.size
+    }
+  };
+}
+
 /**
  * Uploads one artifact body and returns the finalized artifact id.
  *
@@ -101,13 +123,14 @@ export async function archiveArtifact(
   const sources: ArtifactSources = input.sources?.length
     ? { sources: input.sources }
     : {};
+  const { body, metadata } = await preparePlaintextArchive(input);
   const { session: upload } = await transport.createUploadSession(
     {
       projectId,
       fileName: input.fileName,
       contentType: input.contentType,
       kind: input.kind,
-      ...(input.metadata ? { metadata: input.metadata } : {})
+      ...(metadata ? { metadata } : {})
     },
     sources
   );
@@ -128,7 +151,7 @@ export async function archiveArtifact(
         uploadSessionId: upload.uploadSessionId,
         uploadUrl: upload.uploadUrl
       },
-      input.body,
+      body,
       {
         ...(input.onUploadProgress
           ? { onProgress: input.onUploadProgress }

@@ -241,6 +241,49 @@ test.describe('the compact workspace keeps the regular gates', () => {
     }
   );
 
+  // Held landscape with the sheet at half, a delete's Undo stood over the
+  // sheet, cut to 16px: the notice lane's centring read the stage's lanes
+  // from outside the stage (re-check on #2605). The compact notice keeps its
+  // own place, whole.
+  test('a delete’s Undo stays whole over a half sheet held landscape', async ({
+    page
+  }) => {
+    test.setTimeout(150_000);
+    await page.setViewportSize({ width: 667, height: 375 });
+    await openCompactDocument(page, twoStepDocument('Landscape undo'));
+    await searchAndTap(page, 'History', /^History/);
+    const rows = sheet(page).locator('.compact-row');
+    await expect(rows).toHaveCount(2);
+    await expect(sheet(page)).toHaveAttribute('data-detent', 'half');
+    await rows
+      .nth(1)
+      .getByRole('button', { name: 'More actions for Placement' })
+      .tap();
+    await page
+      .locator(
+        '.compact-action-sheet-scrim:not(.closing) .compact-action-sheet'
+      )
+      .getByRole('menuitem', { name: 'Delete', exact: true })
+      .tap();
+    await expect(rows).toHaveCount(1);
+    const toast = page.locator('.compact-notice-host .toast:not(.closing)');
+    await expect(toast).toBeVisible();
+    await expect(toast).toContainText('Placement');
+    const box = (await toast.boundingBox())!;
+    expect(box.width).toBeGreaterThanOrEqual(160);
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(667);
+    // Its words are not cut, and its Undo takes the tap.
+    expect(
+      await toast.evaluate((element) =>
+        [...element.querySelectorAll<HTMLElement>('*')].every(
+          (child) => child.scrollWidth <= child.clientWidth + 1
+        )
+      )
+    ).toBe(true);
+    await expectReachable(toast.getByRole('button', { name: /^Undo/ }));
+  });
+
   test(
     'Ctrl+\\ shuts and opens the panel sheet at full height',
     { tag: '@ci-smoke' },

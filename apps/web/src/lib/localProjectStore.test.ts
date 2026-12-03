@@ -41,6 +41,7 @@ import {
   loadLocalProject,
   putSourceBlobIfAbsent,
   releaseSourceBlobClaim,
+  LocalProjectSaveSupersededError,
   LocalProjectWriteFencedError,
   saveLocalProject,
   saveLocalProjectOrganization,
@@ -1575,5 +1576,159 @@ describe('project thumbnails', () => {
       ).resolves.toBe(false);
       expect(await loadProjectThumbnail('project_card')).toBeNull();
     });
+  });
+});
+
+describe('room for project data beside the STEP translation cache (W01)', () => {
+  /** Fails the next put into `storeName` as an origin out of quota. */
+  function quotaOnce(storeName: string) {
+    const put = IDBObjectStore.prototype.put;
+    let failed = false;
+    return vi
+      .spyOn(IDBObjectStore.prototype, 'put')
+      .mockImplementation(function (
+        this: IDBObjectStore,
+        ...args: Parameters<IDBObjectStore['put']>
+      ) {
+        if (!failed && this.name === storeName) {
+          failed = true;
+          throw new DOMException('Quota exceeded.', 'QuotaExceededError');
+        }
+        return put.apply(this, args);
+      });
+  }
+
+  async function cacheExists(): Promise<boolean> {
+    const { STEP_TRANSLATION_DATABASE_NAME } =
+      await import('./stepTranslationEviction');
+    return (await indexedDB.databases()).some(
+      (entry) => entry.name === STEP_TRANSLATION_DATABASE_NAME
+    );
+  }
+
+  beforeEach(async () => {
+    const { createStepTranslationStore } =
+      await import('./stepTranslationStore');
+    await createStepTranslationStore({ identity: 'identity' }).save(
+      { checksumSha256: 'b'.repeat(64), logicalBytes: 10, reader: 'flat' },
+      { document: new TextEncoder().encode('x'.repeat(4096)), report: '{}' }
+    );
+    expect(await cacheExists()).toBe(true);
+  });
+
+  afterEach(() => vi.restoreAllMocks());
+
+  it('drops the translation cache and saves the project when the origin is full', async () => {
+    const spy = quotaOnce(DOCUMENT_STORE);
+    const document = projectDocument('Imported part', 'project_quota');
+    await saveLocalProject(document);
+    spy.mockRestore();
+    expect((await loadLocalProject(document.projectId))?.name).toBe(
+      'Imported part'
+    );
+    expect(await cacheExists()).toBe(false);
+  });
+
+  /** Fails puts of documents named `names` as an origin out of quota. */
+  function quotaFor(names: Map<string, number>) {
+    const put = IDBObjectStore.prototype.put;
+    return vi
+      .spyOn(IDBObjectStore.prototype, 'put')
+      .mockImplementation(function (
+        this: IDBObjectStore,
+        ...args: Parameters<IDBObjectStore['put']>
+      ) {
+        const name = (args[0] as { name?: unknown }).name;
+        const left = typeof name === 'string' ? names.get(name) : undefined;
+        if (this.name === DOCUMENT_STORE && left) {
+          names.set(name as string, left - 1);
+          throw new DOMException('Quota exceeded.', 'QuotaExceededError');
+        }
+        return put.apply(this, args);
+      });
+  }
+
+  it('does not retry a save over a later one that committed while the cache was released', async () => {
+    const { STEP_TRANSLATION_DATABASE_NAME } =
+      await import('./stepTranslationEviction');
+    // A connection that ignores `versionchange` holds the cache's delete
+    // open, as another tab's would, until it closes.
+    const holder = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open(STEP_TRANSLATION_DATABASE_NAME);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () =>
+        reject(request.error ?? new Error('Could not open the cache.'));
+    });
+    const failures = new Map([['Older', 1]]);
+    quotaFor(failures);
+    const older = projectDocument('Older', 'project_quota_order');
+    const newer = { ...older, name: 'Newer', version: older.version + 1 };
+    const first = saveLocalProject(older).then(
+      () => 'saved',
+      (error: unknown) => error
+    );
+    await vi.waitFor(() => expect(failures.get('Older')).toBe(0));
+    // The older save is waiting on the release; the newer one commits.
+    await saveLocalProject(newer);
+    holder.close();
+    expect(await first).toBeInstanceOf(LocalProjectSaveSupersededError);
+    expect((await loadLocalProject(older.projectId))?.name).toBe('Newer');
+  });
+
+  it('does not retry a save over a later one queued ahead of the retry', async () => {
+    const { STEP_TRANSLATION_DATABASE_NAME } =
+      await import('./stepTranslationEviction');
+    const holder = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open(STEP_TRANSLATION_DATABASE_NAME);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () =>
+        reject(request.error ?? new Error('Could not open the cache.'));
+    });
+    const failures = new Map([['Older', 1]]);
+    quotaFor(failures);
+    const older = projectDocument('Older', 'project_quota_queued');
+    const newer = { ...older, name: 'Newer', version: older.version + 1 };
+    const first = saveLocalProject(older).then(
+      () => 'saved',
+      (error: unknown) => error
+    );
+    await vi.waitFor(() => expect(failures.get('Older')).toBe(0));
+    // The newer save is queued, not yet committed, when the release ends
+    // and the older save's retry opens its transaction behind it.
+    const second = saveLocalProject(newer);
+    holder.close();
+    await second;
+    expect(await first).toBeInstanceOf(LocalProjectSaveSupersededError);
+    expect((await loadLocalProject(older.projectId))?.name).toBe('Newer');
+  });
+
+  it('still retries a save when a later one did not commit', async () => {
+    const failures = new Map([
+      ['Older', 1],
+      ['Newer', 2]
+    ]);
+    quotaFor(failures);
+    const older = projectDocument('Older', 'project_quota_unfit');
+    const newer = { ...older, name: 'Newer', version: older.version + 1 };
+    const first = saveLocalProject(older);
+    const second = saveLocalProject(newer).then(
+      () => 'saved',
+      (error: unknown) => error
+    );
+    // The newer document never fits; the older one does once the cache
+    // is gone, and is what the project keeps.
+    await first;
+    expect(await second).toMatchObject({ name: 'QuotaExceededError' });
+    expect((await loadLocalProject(older.projectId))?.name).toBe('Older');
+  });
+
+  it('does the same for a source blob', async () => {
+    const spy = quotaOnce('sourceBlobs');
+    const bytes = new TextEncoder().encode('ISO-10303-21;');
+    const stored = await putSourceBlobIfAbsent(bytes);
+    spy.mockRestore();
+    expect(stored.created).toBe(true);
+    expect(await hasSourceBlob(stored.ref.checksumSha256)).toBe(true);
+    expect(await cacheExists()).toBe(false);
   });
 });

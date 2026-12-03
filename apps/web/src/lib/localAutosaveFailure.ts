@@ -1,5 +1,7 @@
 import type { ProjectDocument } from '@openzcad/shared';
 
+import { isQuotaExceededError } from './stepTranslationEviction';
+
 export const LOCAL_AUTOSAVE_FAILED_STATUS =
   'Local autosave failed. Export your model before closing.';
 
@@ -15,21 +17,9 @@ export const LOCAL_AUTOSAVE_QUOTA_STATUS =
  * is not there.
  */
 export function localAutosaveFailedStatus(error: unknown): string {
-  return isQuotaExceeded(error)
+  return isQuotaExceededError(error)
     ? LOCAL_AUTOSAVE_QUOTA_STATUS
     : LOCAL_AUTOSAVE_FAILED_STATUS;
-}
-
-function isQuotaExceeded(error: unknown): boolean {
-  if (typeof DOMException !== 'undefined' && error instanceof DOMException) {
-    // Safari reports the legacy numeric code and no matching name.
-    return error.name === 'QuotaExceededError' || error.code === 22;
-  }
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    (error as { name?: unknown }).name === 'QuotaExceededError'
-  );
 }
 
 export interface LocalAutosaveFailure {

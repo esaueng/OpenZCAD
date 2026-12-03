@@ -28,6 +28,7 @@ import {
   createProjectPreferenceApi,
   loadProjectPreference,
   localStoragePreferencePins,
+  olderAccountKeys,
   preferenceFloor,
   saveProjectPreference
 } from '../../lib/e2ee/projectPreferences';
@@ -681,7 +682,8 @@ export function SetupDialog({
           userId,
           accountKey: unlocked.accountKey,
           api: preferenceApi,
-          pins: localStoragePreferencePins()
+          pins: localStoragePreferencePins(),
+          olderAccountKeys: () => olderAccountKeys(userId)
         };
         const stored = await loadProjectPreference(preferences);
         const current =

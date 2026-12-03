@@ -1182,3 +1182,58 @@ describe('desktop bridge', () => {
     await Promise.all(later.map((each) => each.arrayBuffer()));
   });
 });
+
+describe('a credential write whose key session ends while the bridge prepares (#2619 final 2b)', () => {
+  it('re-checks the operation guard immediately before the native send', async () => {
+    markDesktopRuntime();
+    vi.mocked(invoke).mockResolvedValue({
+      status: 200,
+      contentType: 'application/json',
+      body: Array.from(new TextEncoder().encode('{}'))
+    });
+    const { writeRequest } = await import('./e2ee/accountKeys');
+    const { createE2eeApi } = await import('./e2ee/e2eeApi');
+    const api = createE2eeApi(desktopFetch);
+    let active = true;
+    const ctx = {
+      userId: 'user_bridge',
+      assertActive: () => {
+        if (!active)
+          throw new DOMException('The encryption session ended.', 'AbortError');
+      }
+    } as unknown as Parameters<typeof writeRequest>[0];
+    // The check at `writeRequest` passes; the account locks while the
+    // bridge loads Tauri and reads the body.
+    const sent = writeRequest(ctx, () =>
+      api.completeApproval('approval_1', {
+        grant: { statement: 'AA', signature: 'AA' }
+      })
+    );
+    active = false;
+    await expect(sent).rejects.toHaveProperty('name', 'AbortError');
+    expect(nativeCommands()).not.toContain('desktop_api_request');
+  });
+
+  it('re-checks the switch reseal’s guard immediately before its native send', async () => {
+    markDesktopRuntime();
+    vi.mocked(invoke).mockResolvedValue({
+      status: 200,
+      contentType: 'application/json',
+      body: Array.from(new TextEncoder().encode('{}'))
+    });
+    const { sendingWith } = await import('./sendChecks');
+    const { createProjectPreferenceApi } =
+      await import('./e2ee/projectPreferences');
+    const api = createProjectPreferenceApi(desktopFetch);
+    let active = true;
+    const sent = sendingWith(
+      () => {
+        if (!active) throw new DOMException('ended', 'AbortError');
+      },
+      () => api.save({ record: 'AA', recordMac: 'AA' })
+    );
+    active = false;
+    await expect(sent).rejects.toHaveProperty('name', 'AbortError');
+    expect(nativeCommands()).not.toContain('desktop_api_request');
+  });
+});

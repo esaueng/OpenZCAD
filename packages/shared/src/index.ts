@@ -5657,6 +5657,12 @@ export const ENCRYPTED_PROJECT_SHARING_UNAVAILABLE_CODE =
 /** An account that opted in to encryption may not store new plaintext projects. */
 export const ENCRYPTED_PROJECTS_REQUIRED_CODE = 'ENCRYPTED_PROJECTS_REQUIRED';
 /**
+ * ADR-024 stage (b): an account past its post-quantum floor may not store a
+ * new plaintext project (create, adopt or copy) unless its "Encrypt new
+ * projects" record says off and was stored after the floor. 409.
+ */
+export const E2EE_PQ_ENCRYPTION_REQUIRED_CODE = 'E2EE_PQ_ENCRYPTION_REQUIRED';
+/**
  * End-to-end encryption is the default for this account (E2EE_DEFAULT_ON,
  * ADR-024 Phase 8): a plaintext share link or invitation, or turning
  * "Encrypt new projects" off, is refused with 409 and this code.
@@ -6164,6 +6170,11 @@ export type E2eeWrapPurpose =
   | 'account-key'
   | 'account-key-approval'
   | 'identity-key'
+  /**
+   * The identity's 32-byte ML-DSA-65 seed, sealed by Seal 2 to a migrated
+   * recovery-key or passkey target (ADR-024 stage b, migration 0075).
+   */
+  | 'identity-pq-key'
   | 'unlock-target-key'
   | 'encryption-key';
 
@@ -6206,6 +6217,42 @@ export interface E2eeIdentityRecord {
    * Absent from an older Worker or before the migration.
    */
   pq?: E2eePqKeysRecord;
+  /**
+   * The identity this one replaced, when the replacement was proven by a
+   * version 2 (hybrid) identity transition: its full signed chain and the
+   * post-quantum key records its check needs, which a client holding the account's
+   * PQ floor marker needs to check the transition and its signer
+   * (`checkPqIdentityReplacement`). Absent otherwise, from an older Worker
+   * and before migration 0075.
+   */
+  replaced?: E2eeReplacedIdentityRecord;
+  /**
+   * Every retained identity from which version 2 transitions alone lead to
+   * this one, oldest first, each with the transition that replaced it
+   * (`replacedBy`); the newest is `replaced`. A client marked at an older
+   * identity (offline through several replacements) checks one transition
+   * per step. Present exactly when `replaced` is.
+   */
+  replacements?: E2eeReplacedIdentityRecord[];
+}
+
+/** The replaced identity a version 2 transition is checked against. */
+export interface E2eeReplacedIdentityRecord {
+  generation: number;
+  identityKey: string;
+  /** Oldest first, starting at sequence 0. */
+  entries: E2eeDeviceListEntryRecord[];
+  /**
+   * The key records its check needs: the identity's ML-DSA key and the
+   * ML-DSA key that signed the transition replacing it (at most two).
+   */
+  pqKeys: E2eePqPublicKeyRecord[];
+  /**
+   * In `replacements` only: the version 2 transition by which the next
+   * generation replaced this one (the newest's is the current identity's
+   * `transition`).
+   */
+  replacedBy?: E2eeSignedStatementRecord;
 }
 
 /**
@@ -6347,6 +6394,11 @@ export interface E2eeSetupRequest {
   entry: string;
   signature: string;
   wraps: E2eeWrapInput[];
+  /**
+   * A version 4 genesis only (ADR-024 stage b): base64url
+   * `encodePqPublicKeyRecord` of every post-quantum key the entry certifies.
+   */
+  pqKeys?: string[];
 }
 
 /**

@@ -30,6 +30,7 @@ import type { E2eeProjectLeavesResponse } from '@openzcad/shared';
 import type { AccountView } from './accountKeys';
 import {
   inspectContact,
+  inspectContactReadOnly,
   loadContacts,
   type ContactsContext,
   type ContactView
@@ -40,7 +41,8 @@ import type { ProjectMemberLists } from './projectGroups';
 export interface ContactMemberListsOptions {
   readonly contacts: ContactsContext;
   /** The account the directory reads for; its own list is never looked up. */
-  readonly account: Pick<AccountView, 'userId' | 'generation' | 'list'>;
+  readonly account: Pick<AccountView, 'userId' | 'generation' | 'list'> &
+    Partial<Pick<AccountView, 'unlocked' | 'historical'>>;
   /** The project's leaf registry (`ProjectGroupsApi.leaves`). */
   readonly leaves: (projectId: string) => Promise<E2eeProjectLeavesResponse>;
   /** Every contact as inspected, for callers that show trust levels. */
@@ -69,6 +71,22 @@ export function contactMemberLists(
         )
       ].sort();
       if (others.length === 0) return [];
+      // A read-only historical unlock (ADR-024 stage (b)) holds K₁ only and
+      // cannot open the sealed contacts list: each list is checked against
+      // this browser's pins instead, and nothing is written.
+      if (options.account.historical && !options.account.unlocked) {
+        const lists: VerifiedDeviceList[] = [];
+        for (const userId of others) {
+          try {
+            const list = await inspectContactReadOnly(options.contacts, userId);
+            if (list) lists.push(list);
+          } catch (error) {
+            if (error instanceof E2eeApiError && error.status === 404) continue;
+            throw error;
+          }
+        }
+        return lists;
+      }
       const book = await loadContacts(
         options.contacts,
         options.account as AccountView

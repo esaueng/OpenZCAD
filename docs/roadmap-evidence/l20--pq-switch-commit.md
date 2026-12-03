@@ -12,11 +12,22 @@ to each migrated credential), restaging on a contacts conflict without a new
 ceremony. `migratePqCredential` migrates a passkey after the floor;
 `openHistoricalAccount` and `historicalProjectKeys` give an un-migrated one a
 read-only K₁ unlock whose reach is stated by K₁ reachability (ADR-024 open
-issue 4 resolved). The per-account PQ floor marker
+issue 4 resolved), which "Unlock with passkey" now reaches and the project
+store reads through. The "Encrypt new projects" record verifies under older
+account keys through the account-key history and is MAC'd again under the
+current key (fixing the pre-existing refusal after a device or passkey
+removal); the switch carries it over to K₂, and after the floor a record
+only a pre-floor key verifies is trusted to say "on" only, an "off" failing
+safe to encrypted until the user chooses again. The per-account PQ floor marker
 (`apps/web/src/lib/e2ee/pqFloorMarker.ts`) is kept apart from the pin and
 refuses replayed pre-floor lists, Seal 1 records and classical
-account-scoped writes; `wrapEpochKeys` refuses a key with a Seal 1 copy and
-epoch material is kept across the stale-key refusal until a wrap is stored.
+account-scoped writes; `requireEpochWrapKey` refuses a key with a Seal 1 copy
+before anything is uploaded or cached, and catch-up settles that refusal like
+the Worker's. Covered: an interrupted switch (lost network, a lost answer
+after the append, a racing device), version 1 project records and a mixed
+pre/post-switch log verifying as one chain, and a downgrade replay on the
+recovery path.
 Tests: `test/e2ee-pq-switch.test.ts`,
 `apps/web/src/lib/e2ee/projectGroupsPqFence.test.ts`,
-`apps/web/src/lib/e2ee/pqFloorMarker.test.ts`.
+`apps/web/src/lib/e2ee/pqFloorMarker.test.ts`,
+`apps/web/src/lib/e2ee/projectPreferences.test.ts`.

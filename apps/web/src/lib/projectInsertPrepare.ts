@@ -17,7 +17,7 @@ import type {
 } from '@openzcad/kernel-adapter/exact';
 
 import {
-  backupFileBytes,
+  backupSourceBytes,
   importProjectCopy,
   parseProjectBackup,
   readProjectBackupText
@@ -70,12 +70,10 @@ export async function prepareProjectInsert(
   const sourceProjectId: string = parsed.document.projectId;
   const backup = importProjectCopy(parsed, ownerUserId);
   const document = backup.document;
-  const sources = new Map(
-    (backup.sources ?? []).map((source) => [
-      source.sha256,
-      backupFileBytes(source)
-    ])
-  );
+  const sources = new Map<string, Uint8Array>();
+  for (const source of backup.sources ?? []) {
+    sources.set(source.sha256, await backupSourceBytes(source));
+  }
   await preloadDocumentFonts(document);
   const { createExactKernelAdapter } =
     await import('@openzcad/kernel-adapter/exact');

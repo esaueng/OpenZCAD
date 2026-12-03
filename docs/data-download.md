@@ -45,7 +45,9 @@ on this device independently of the project-backup option. The manifest records
 both choices (`originalImportFilesInBackups` and `deviceSnapshotRequested`),
 and the README explains them.
 
-The existing 256 MiB project-backup bound remains. The ZIP is capped at
+The project-backup file limit is 256 MiB. Version 2 also limits the combined
+decoded rebuild sources to 256 MiB and each gzip STEP source to 128 MiB. The
+ZIP is capped at
 512 MiB, including duplicate local/cloud copies and the raw device snapshot.
 Projects can be downloaded individually with File → Export project after
 opening them, subject to the same per-project bound.
@@ -62,7 +64,8 @@ Capacity checks budget both staged bytes and their ZIP output alongside the
 existing archive. Before each project or retained revision is built, its
 remaining byte budget also leaves conservative headroom for source/base64
 data, JSON serialization/validation and UTF-8 encoding. The builder checks
-source sizes before reading their bytes. Bulk downloads can therefore omit a
+raw source sizes before reading their bytes. For a STEP source eligible for
+gzip, it checks the encoded size after compression. Bulk downloads can therefore omit a
 project or raw snapshot even when its payload alone would fit the ZIP; an
 individual project export keeps its existing 256 MiB bound. Staged input
 references are released as entries are written, and completed backup strings
@@ -99,3 +102,25 @@ source and export bytes. `DataDownload.test.tsx` covers progress and retry.
 scoping, secret exclusion, authentication, origin checks and cache headers.
 `test/e2e/data-download.spec.ts` downloads the actual ZIP at desktop and mobile
 widths. Live production verification remains separate.
+
+## STEP source formats
+
+Plaintext cloud archives keep the `step-import` kind, STEP file name, and
+content type. New writes that save space with gzip set `metadata.stepSourceEncoding`
+to `gzip-v1` and `metadata.logicalBytes` to the original byte count. The
+object body is one gzip stream. Missing encoding selects the legacy raw body.
+The stored size in `ArtifactRecord.bytes` counts toward account storage.
+Authenticated and share-link downloads stream the decoded STEP, and project
+copies retain the stored representation after verifying the decoded length and
+SHA-256. Workers serving these archives need support for `gzip-v1`, including
+when rolling back a deployment. Encrypted imports keep using the existing
+encrypted envelope with its own gzip marker and decoded length.
+
+Portable backups use the JSON `openzcad-project` format. Backups containing
+compressed STEP sources use `version: 2`. An entry in `sources` with
+`encoding: "gzip"` stores a gzip stream in `base64`. An entry with no encoding
+stores raw bytes. A source's `sha256` and `logicalBytes`, like its document's
+`stepSourceRef`, always describe decoded bytes. Other embedded files keep their
+existing raw base64 representation. Backups without compressed sources still
+use version 1, and current readers support both versions. Readers released
+before version 2 need an update to open a backup that contains gzip sources.

@@ -11,6 +11,7 @@ import { shareWorkStore } from './shareWorkStore';
 import { signOutAfterSaving } from './signOut';
 import { SHELF_NAMES_PREFIX } from '../projectShelfNames';
 import { accountRowsKey, shelfEditsKey } from '../sealedShelfState';
+import { allowKeySession, getKeySessionRevision } from './keySession';
 import {
   keyOperationGuard,
   lockAccountsExcept,
@@ -40,6 +41,9 @@ async function fixture() {
     approval: null
   });
   const accountKey = new Uint8Array(32).fill(0x71);
+  // A signed-in page: an earlier test's sign-out ended the key session, and
+  // no key enters the cache until the next sign-in reopens it.
+  allowKeySession(getKeySessionRevision());
   rememberUnlockedAccount(userId, {
     generation: 1,
     commitment: 'test',

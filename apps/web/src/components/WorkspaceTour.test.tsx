@@ -17,21 +17,19 @@ describe('WorkspaceTour', () => {
       screen.getByRole('button', { name: 'Minimize modeling guide' })
     );
     expect(
-      screen.queryByRole('heading', { name: 'Create your first feature' })
+      screen.queryByRole('heading', { name: 'Make a shape' })
     ).not.toBeInTheDocument();
     expect(onDismiss).not.toHaveBeenCalled();
     fireEvent.click(
       screen.getByRole('button', { name: 'Expand modeling guide' })
     );
-    expect(
-      screen.getByRole('heading', { name: 'Create your first feature' })
-    ).toBeVisible();
+    expect(screen.getByRole('heading', { name: 'Make a shape' })).toBeVisible();
   });
   it('folds for a phone command card and opens again when it goes (#1945)', () => {
     const onMinimizedChange = vi.fn();
     const props = { ...idle, onDismiss: vi.fn(), onMinimizedChange };
     const heading = () =>
-      screen.queryByRole('heading', { name: 'Create your first feature' });
+      screen.queryByRole('heading', { name: 'Make a shape' });
     const { rerender } = render(<WorkspaceTour {...props} yieldTo="measure" />);
     expect(heading()).not.toBeInTheDocument();
     expect(
@@ -80,7 +78,7 @@ describe('WorkspaceTour', () => {
       onMinimizedChange
     };
     const heading = () =>
-      screen.queryByRole('heading', { name: 'Create your first feature' });
+      screen.queryByRole('heading', { name: 'Make a shape' });
     const { rerender } = render(
       <WorkspaceTour {...props} yieldTo="prompt:sketch" />
     );
@@ -109,7 +107,7 @@ describe('WorkspaceTour', () => {
     const { rerender } = render(
       <WorkspaceTour {...idle} onDismiss={vi.fn()} />
     );
-    expect(screen.getByText('Create your first feature')).toBeTruthy();
+    expect(screen.getByText('Make a shape')).toBeTruthy();
 
     rerender(<WorkspaceTour {...idle} featureCount={1} onDismiss={vi.fn()} />);
     expect(screen.getByText('Select to edit')).toBeTruthy();
@@ -207,9 +205,11 @@ describe('WorkspaceTour', () => {
       expect(button).toHaveClass('tour-target');
       rerender(<WorkspaceTour {...props} historyOpen onDismiss={vi.fn()} />);
       expect(screen.getByText('The history is the model')).toBeTruthy();
-      expect(screen.getByText(/Drag the grip to reorder/)).toBeTruthy();
-      await waitFor(() => expect(panel).toHaveClass('tour-target'));
-      expect(button).not.toHaveClass('tour-target');
+      expect(screen.getByText(/Drag a grip to reorder/)).toBeTruthy();
+      // The panel that opened is the lesson; it takes no ring, and the
+      // button that opened it gives its ring up.
+      await waitFor(() => expect(button).not.toHaveClass('tour-target'));
+      expect(panel).not.toHaveClass('tour-target');
       fireEvent.click(screen.getByRole('button', { name: 'Next' }));
       expect(screen.getByText('Take it with you')).toBeTruthy();
       expect(panel).not.toHaveClass('tour-target');
@@ -223,7 +223,9 @@ describe('WorkspaceTour', () => {
     }
   });
 
-  it('outlines the rail and the More tools button at its foot (I16)', async () => {
+  it('rings neither the rail nor its More tools button (owner review)', () => {
+    // The dashed ring round the whole rail and the ⋯ at its foot read as a
+    // drop zone; the first step points at the stage's own invitation.
     const palette = document.createElement('nav');
     palette.className = 'tool-palette';
     const more = document.createElement('button');
@@ -234,14 +236,72 @@ describe('WorkspaceTour', () => {
       const { unmount } = render(
         <WorkspaceTour {...idle} onDismiss={vi.fn()} />
       );
-      expect(palette).toHaveClass('tour-target');
-      expect(more).toHaveClass('tour-target');
-      unmount();
+      expect(screen.getByText(/Start in the middle of the stage/)).toBeTruthy();
       expect(palette).not.toHaveClass('tour-target');
       expect(more).not.toHaveClass('tour-target');
+      unmount();
     } finally {
       palette.remove();
     }
+  });
+
+  it('names the step on its folded line, and the guide when open', () => {
+    const props = { ...idle, featureCount: 1, onDismiss: vi.fn() };
+    const { rerender, container } = render(
+      <WorkspaceTour {...props} minimized />
+    );
+    const label = () =>
+      container.querySelector('.workspace-tour-label')?.textContent;
+    expect(label()).toBe('Select to edit');
+    expect(container.querySelector('.workspace-tour-count')).toHaveTextContent(
+      '2/4'
+    );
+    rerender(<WorkspaceTour {...props} minimized={false} />);
+    expect(label()).toBe('Modeling guide');
+    // The section keeps its name either way, for whoever looks for it.
+    expect(
+      screen.getByRole('region', { name: 'Modeling guide' })
+    ).toBeInTheDocument();
+  });
+
+  it('tells its ending apart: closed part way, or finished', () => {
+    const onDismiss = vi.fn();
+    const { unmount } = render(
+      <WorkspaceTour {...idle} featureCount={1} onDismiss={onDismiss} />
+    );
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Close modeling guide' })
+    );
+    expect(onDismiss).toHaveBeenLastCalledWith('closed');
+    unmount();
+    render(
+      <WorkspaceTour
+        {...idle}
+        featureCount={1}
+        hasSelection
+        startIndex={3}
+        onDismiss={onDismiss}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Finish' }));
+    expect(onDismiss).toHaveBeenLastCalledWith('finished');
+  });
+
+  it('finishes by itself once the last step is done', () => {
+    const onDismiss = vi.fn();
+    const props = { ...idle, featureCount: 1, hasSelection: true };
+    const { rerender } = render(
+      <WorkspaceTour {...props} startIndex={3} onDismiss={onDismiss} />
+    );
+    rerender(
+      <WorkspaceTour
+        {...props}
+        exportSeen
+        startIndex={3}
+        onDismiss={onDismiss}
+      />
+    );
+    expect(onDismiss).toHaveBeenCalledWith('finished');
   });
 
   it('still teaches the history step when History was already open', () => {
@@ -276,11 +336,12 @@ describe('WorkspaceTour', () => {
       </>
     );
     const origin = screen.getByRole('button', { name: 'Origin' });
-    const skip = screen.getByRole('button', { name: 'Skip the tour' });
+    const skip = screen.getByRole('button', { name: 'Close modeling guide' });
     skip.focus();
     fireEvent.focus(skip, { relatedTarget: origin });
     fireEvent.click(skip);
     expect(onDismiss).toHaveBeenCalledTimes(1);
+    expect(onDismiss).toHaveBeenCalledWith('closed');
     expect(origin).toHaveFocus();
   });
 
@@ -313,7 +374,7 @@ describe('WorkspaceTour', () => {
         <WorkspaceTour {...idle} onDismiss={vi.fn()} />
       </>
     );
-    const skip = screen.getByRole('button', { name: 'Skip the tour' });
+    const skip = screen.getByRole('button', { name: 'Close modeling guide' });
     skip.focus();
     fireEvent.click(skip);
     expect(screen.getByRole('textbox', { name: 'Command' })).not.toHaveFocus();
@@ -325,7 +386,7 @@ describe('WorkspaceTour', () => {
       <WorkspaceTour {...idle} onDismiss={vi.fn()} />
     );
     const title = screen.getByRole('heading', {
-      name: 'Create your first feature'
+      name: 'Make a shape'
     });
     expect(title.closest('[aria-live="polite"]')).not.toBeNull();
     rerender(<WorkspaceTour {...idle} featureCount={1} onDismiss={vi.fn()} />);
@@ -354,24 +415,36 @@ describe('WorkspaceTour', () => {
   it('skips on the close control without walking anywhere', () => {
     const onDismiss = vi.fn();
     render(<WorkspaceTour {...idle} onDismiss={onDismiss} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Skip the tour' }));
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Close modeling guide' })
+    );
     expect(onDismiss).toHaveBeenCalledTimes(1);
   });
 
-  it('outlines a target that mounts after the step starts', async () => {
-    // The tool palette is a lazy chunk: it lands a moment after the tour.
-    const { unmount } = render(<WorkspaceTour {...idle} onDismiss={vi.fn()} />);
-    const palette = document.createElement('nav');
-    palette.className = 'tool-palette';
-    document.body.appendChild(palette);
+  it('marks a target that mounts after the step starts', async () => {
+    // The top bar's File menu can land a moment after the card.
+    const { unmount } = render(
+      <WorkspaceTour
+        {...idle}
+        featureCount={1}
+        hasSelection
+        startIndex={3}
+        onDismiss={vi.fn()}
+      />
+    );
+    const file = document.createElement('details');
+    file.className = 'file-menu';
+    const summary = document.createElement('summary');
+    file.appendChild(summary);
+    document.body.appendChild(file);
     try {
       await waitFor(() =>
-        expect(palette.classList.contains('tour-target')).toBe(true)
+        expect(summary.classList.contains('tour-target')).toBe(true)
       );
       unmount();
-      expect(palette.classList.contains('tour-target')).toBe(false);
+      expect(summary.classList.contains('tour-target')).toBe(false);
     } finally {
-      palette.remove();
+      file.remove();
     }
   });
 
@@ -396,31 +469,13 @@ describe('WorkspaceTour', () => {
     document.body.appendChild(rail);
     try {
       await waitFor(() => expect(history).toHaveClass('tour-target'));
-      expect(
-        screen.getByText(/in build order; open it from the rail/)
-      ).toBeTruthy();
+      expect(screen.getByText(/in build order/)).toBeTruthy();
       fireEvent.click(screen.getByRole('button', { name: 'Next' }));
       expect(screen.getByText('Take it with you')).toBeTruthy();
       expect(history).not.toHaveClass('tour-target');
     } finally {
       unmount();
       rail.remove();
-    }
-  });
-
-  it('outlines the chrome region the current step points at', () => {
-    const palette = document.createElement('nav');
-    palette.className = 'tool-palette';
-    document.body.appendChild(palette);
-    try {
-      const { unmount } = render(
-        <WorkspaceTour {...idle} onDismiss={vi.fn()} />
-      );
-      expect(palette.classList.contains('tour-target')).toBe(true);
-      unmount();
-      expect(palette.classList.contains('tour-target')).toBe(false);
-    } finally {
-      palette.remove();
     }
   });
 });

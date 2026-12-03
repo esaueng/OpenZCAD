@@ -6,7 +6,12 @@ import {
 } from '@openzcad/shared';
 import type { StoredMeasurementRecord } from './measurementRecord';
 import { withoutDerivedProjection } from '@openzcad/document-core';
-import { importArtifactIds } from '@openzcad/persistence';
+import {
+  artifactLogicalBytes,
+  compressStepSource,
+  importArtifactIds,
+  MAX_STEP_SOURCE_BYTES
+} from '@openzcad/persistence';
 import type { ArtifactRecord, ProjectDocument } from '@openzcad/shared';
 import {
   api,
@@ -31,6 +36,7 @@ import {
 } from './localProjectStore';
 import {
   MAX_PROJECT_BACKUP_BYTES,
+  backupBase64,
   backupFileBytes,
   checksum,
   packBackupFile,
@@ -188,10 +194,17 @@ export async function createProjectBackup(
         (await api.listArtifacts(snapshot.projectId)).artifacts)
       : [];
   const sourceChecksums = new Set<string>();
+  let decodedSourceBytes = 0;
   async function archiveSource(source: ProjectSource): Promise<string> {
     const { ref, artifactId } = source;
     if (sourceChecksums.has(ref.checksumSha256)) return artifactId;
-    ensureSpace(4 * Math.ceil(ref.logicalBytes / 3));
+    const mayCompress =
+      source.kind === 'step-import' &&
+      ref.logicalBytes <= MAX_STEP_SOURCE_BYTES;
+    if (!mayCompress) ensureSpace(4 * Math.ceil(ref.logicalBytes / 3));
+    decodedSourceBytes += ref.logicalBytes;
+    if (decodedSourceBytes > MAX_PROJECT_BACKUP_BYTES)
+      throw new Error('Decoded project sources exceed the 256 MB limit.');
     let bytes = source.bytes ?? (await loadSourceBlob(ref.checksumSha256));
     if (!bytes) {
       const archived = storedFiles.find(
@@ -201,10 +214,7 @@ export async function createProjectBackup(
         ? backupFileBytes(archived)
         : options.localOnly
           ? null
-          : await archivedBytes(
-              artifactId,
-              Math.max(0, Math.floor(((maxBytes - bytesUsed) * 3) / 4))
-            );
+          : await archivedBytes(artifactId, ref.logicalBytes);
     }
     if (
       !bytes ||
@@ -214,13 +224,18 @@ export async function createProjectBackup(
       throw new Error(
         `Missing or damaged ${source.kind === 'mesh-payload' ? 'mesh data' : source.kind === 'reference-image' ? 'image' : 'STEP source'}: ${source.name}`
       );
-    let binary = '';
-    for (let offset = 0; offset < bytes.length; offset += 32768)
-      binary += String.fromCharCode(...bytes.subarray(offset, offset + 32768));
+    const input = mayCompress ? new Blob([bytes]) : null;
+    const stored = input && (await compressStepSource(input));
+    const compressed = stored !== null && stored !== input;
+    const storedBytes = compressed ? stored.size : bytes.length;
+    ensureSpace(4 * Math.ceil(storedBytes / 3));
     const packed: BackupSource = {
       sha256: ref.checksumSha256,
       logicalBytes: bytes.length,
-      base64: btoa(binary),
+      base64: backupBase64(
+        compressed ? new Uint8Array(await stored.arrayBuffer()) : bytes
+      ),
+      ...(compressed ? { encoding: 'gzip' as const } : {}),
       contentType: source.contentType,
       // The bytes are STEP whatever the import's name says; an IGES
       // import's original file is not stored, so the backup says it holds
@@ -233,6 +248,7 @@ export async function createProjectBackup(
         : {})
     };
     reserve(new Blob([JSON.stringify(packed)]).size);
+    if (compressed) backup.version = 2;
     backup.sources!.push(packed);
     sourceChecksums.add(ref.checksumSha256);
     return artifactId;
@@ -362,11 +378,21 @@ export async function createProjectBackup(
         files.some((file) => file.artifact.artifactId === artifact.artifactId)
       )
         continue;
-      if (artifact.bytes !== undefined)
-        ensureSpace(4 * Math.ceil(artifact.bytes / 3));
+      const logicalBytes = artifactLogicalBytes(artifact);
+      // A requested STEP original can match a canonical source that already
+      // fits. Only charge it if its verified bytes actually differ.
+      const mayDeduplicate =
+        artifact.kind === 'step-import' &&
+        sourceChecksums.size > 0 &&
+        logicalBytes !== undefined &&
+        logicalBytes <= MAX_STEP_SOURCE_BYTES;
+      if (!mayDeduplicate && logicalBytes !== undefined)
+        ensureSpace(4 * Math.ceil(logicalBytes / 3));
       const body = await archivedBytes(
         artifact.artifactId,
-        Math.max(0, Math.floor(((maxBytes - bytesUsed) * 3) / 4))
+        mayDeduplicate
+          ? logicalBytes
+          : Math.max(0, Math.floor(((maxBytes - bytesUsed) * 3) / 4))
       );
       addFile(await packBackupFile(artifact, body.buffer));
     }

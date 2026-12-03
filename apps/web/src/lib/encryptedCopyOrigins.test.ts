@@ -47,13 +47,20 @@ vi.mock('./e2ee/encryptedProjects', () => ({
   copyEncryptedProject: vi.fn()
 }));
 
-/** Every request that left the page; the account answers 200. */
+/**
+ * Every request that left the page; the account answers 200.
+ * The session names its account: without one nothing new is created in
+ * plaintext (#2618).
+ */
 const network = vi.fn(
   async (_input: RequestInfo | URL, _init?: RequestInit) =>
-    new Response(JSON.stringify({ enabled: false }), {
-      status: 200,
-      headers: { 'content-type': 'application/json' }
-    })
+    new Response(
+      JSON.stringify({ enabled: false, userId: 'user_copy_origins' }),
+      {
+        status: 200,
+        headers: { 'content-type': 'application/json' }
+      }
+    )
 );
 const writes = () =>
   network.mock.calls.filter(

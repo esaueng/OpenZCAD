@@ -249,8 +249,11 @@ for (const colorScheme of ['light', 'dark'] as const) {
           name: 'Modeling guide',
           exact: true
         });
+        // It waits for the first shape; the empty stage invites that.
+        await expect(guide).toHaveCount(0);
+        await createPrimitiveInPlace(page, 'box');
         await expect(
-          guide.getByRole('heading', { name: 'Create your first feature' })
+          guide.getByRole('heading', { name: 'Select to edit' })
         ).toBeVisible();
         await capture(page, testInfo, 'guide-expanded');
         await guide

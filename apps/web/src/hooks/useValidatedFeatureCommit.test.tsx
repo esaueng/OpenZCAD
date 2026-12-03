@@ -65,7 +65,10 @@ import { inspectStepInWorker } from '../lib/stepImportWorkerClient';
 vi.mock('../lib/stepImportWorkerClient', () => ({
   inspectStepSolidsInWorker: vi.fn(async () => [0]),
   // I02: an ordinary import discovers its solids through the structure reader.
-  inspectStepInWorker: vi.fn(async () => ({ solidIndices: [0] }))
+  inspectStepInWorker: vi.fn(async () => ({ solidIndices: [0] })),
+  // W01: the run waits for the inspection's translation writes before
+  // validating; no worker kept any here.
+  stepInspectionWritesSettled: vi.fn(async () => undefined)
 }));
 
 const TANGENT_BOSS_DIAGNOSTIC =
@@ -4063,6 +4066,37 @@ describe('what an import reports while it runs', () => {
     expect(listFeaturesInOrder(manager.document)).toHaveLength(0);
     expect(manager.document.bodyOrder).toHaveLength(0);
     expect(manager.canUndo).toBe(false);
+  });
+
+  it('names the stored source to the inspection so its translation is kept for the rebuilds (W01)', async () => {
+    vi.mocked(inspectStepInWorker).mockClear();
+    const device = createDevice();
+    const { session, result, manager } = oneTab(device);
+
+    await act(async () => {
+      await importOnce(file, {
+        ...session,
+        run: (command, options) => result.current.run(command, options)
+      });
+    });
+
+    const [feature] = listFeaturesInOrder(manager.document);
+    const ref =
+      feature?.data.featureKind === 'imported-step'
+        ? feature.data.stepSourceRef
+        : undefined;
+    expect(ref).toBeDefined();
+    expect(vi.mocked(inspectStepInWorker)).toHaveBeenCalledWith(
+      expect.objectContaining({ name: file.name }),
+      {
+        structure: true,
+        source: {
+          checksumSha256: ref!.checksumSha256,
+          logicalBytes: ref!.logicalBytes
+        }
+      },
+      undefined
+    );
   });
 
   /**

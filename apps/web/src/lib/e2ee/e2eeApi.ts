@@ -6,9 +6,11 @@ import type {
   E2eeCompleteApprovalRequest,
   E2eeConfigResponse,
   E2eeCreateApprovalRequest,
+  E2eePqKeyAnnouncementRequest,
   E2eeReplaceIdentityRequest,
   E2eeSetupRequest
 } from '@openzcad/shared';
+import { attachSendCheck } from '../sendChecks';
 import { desktopFetch } from '../desktopBridge';
 import { retryAfterMs } from '../rateLimit';
 
@@ -77,21 +79,11 @@ export interface E2eeApi {
 }
 
 /**
- * `POST /api/e2ee/pq-key-announcements` (wave 3A, migration 0074), base64url
- * throughout: the signed announcement (`encodePqKeyAnnouncement`, a version
- * 1 signature by the device's ECDSA key) and the `encodePqPublicKeyRecord`
- * records of its ML-KEM-768 and ML-DSA-65 keys, which the Worker stores
- * content-addressed. Answered 201 with the account; 409
- * `E2EE_PQ_SWITCHED` after the floor; 503 `E2EE_UNAVAILABLE` before the
- * migration. The same shape as `@openzcad/shared`'s request once 3A lands.
+ * `POST /api/e2ee/pq-key-announcements` (migration 0074): answered 201 with
+ * the account; 409 `E2EE_PQ_SWITCHED` after the floor; 503
+ * `E2EE_UNAVAILABLE` before the migration.
  */
-export interface E2eePqKeyAnnouncementRequest {
-  readonly generation: number;
-  readonly statement: string;
-  readonly signature: string;
-  readonly mlKemKey: string;
-  readonly mlDsaKey: string;
-}
+export type { E2eePqKeyAnnouncementRequest };
 
 type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -101,12 +93,14 @@ async function call<T>(
   method = 'GET',
   body?: unknown
 ): Promise<T> {
-  const response = await fetcher(path, {
+  // Built before the first await: a send check in effect goes with it.
+  const init = attachSendCheck<RequestInit>({
     method,
     credentials: 'same-origin',
     headers: { 'content-type': 'application/json' },
     ...(body === undefined ? {} : { body: JSON.stringify(body) })
   });
+  const response = await fetcher(path, init);
   const text = await response.text();
   let payload: unknown = null;
   try {

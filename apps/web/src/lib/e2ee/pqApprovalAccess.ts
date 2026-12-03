@@ -8,9 +8,10 @@ import type { AccountView, UnlockAuthorization } from './accountKeys';
 
 /**
  * What a version 3 device approval needs from a switched account (ADR-024,
- * Per-account switch and the PQ floor, After the floor), supplied by the
- * page's post-quantum account code while `E2EE_PQ_SWITCH_ENABLED` is on.
- * Types only: nothing here loads ML-KEM or ML-DSA.
+ * Per-account switch and the PQ floor, After the floor). `E2eeContext`
+ * may supply one; otherwise the approval loads the page's own
+ * (`pqApprovalPage.ts`, over the real Worker). Types only: nothing here
+ * loads ML-KEM or ML-DSA.
  *
  * The approval flow never reads a version 4 list or opens the identity's
  * ML-DSA half itself; it asks for them here, so the floor rule, the marker
@@ -20,10 +21,19 @@ export interface PqApprovalAccess {
   /**
    * The account's device list as the server holds it now, verified under
    * the floor rule (`verifyPqDeviceList`) from this device's pin and with
-   * its floor marker, and persisted as both. A list that has not switched
+   * its floor marker (the marker is kept; the pin is the caller's to
+   * persist). A list that has not switched
    * comes back with `floor: null`.
    */
-  verifiedList(): Promise<VerifiedPqDeviceList>;
+  verifiedList(options?: {
+    /**
+     * Verify without this browser's pin: only after the pin refused the
+     * list as another identity, and only for a comparison whose six digits
+     * authenticated the approver (the grant then authorizes the
+     * replacement, as a classical approval's does).
+     */
+    readonly withoutPin?: boolean;
+  }): Promise<VerifiedPqDeviceList>;
   /** A certified post-quantum public key: fetched and checked by hash. */
   publicKey(algorithm: PqKeyAlgorithm, keyHash: Uint8Array): Promise<Bytes>;
   /**

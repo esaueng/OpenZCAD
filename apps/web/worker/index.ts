@@ -1,4 +1,7 @@
-import { releaseDevelopmentE2eeWrite } from './e2eeWriteAuthorization';
+import {
+  ensureDevelopmentUser,
+  releaseDevelopmentE2eeWrite
+} from './e2eeWriteAuthorization';
 import { accountConsent, publishCensus } from './glimpseCensus';
 import { publishAdoption } from './glimpseAdoption';
 import {
@@ -26,8 +29,10 @@ import { withEncryptedProjectInfo } from './e2eeProjectDocuments';
 import { withProjectSharing } from './projectSharingListing';
 import {
   accountRequiresEncryptedLibrary,
-  accountRequiresEncryptedProjects
+  accountRequiresEncryptedProjects,
+  isE2eeProjectPreferenceStorageReady
 } from './e2eeProjectPreferences';
+import { plaintextCreationFloor } from './e2eePqAccountKeys';
 import {
   isE2eeAssistantConsentStorageReady,
   liveAssistantConsent
@@ -115,12 +120,16 @@ import {
   ArtifactQuotaError,
   ArtifactStorageError,
   UploadSessionExpiredError,
+  logicalArtifactDownload,
   assertPlaintextProject,
   assertShareableProject,
   DocumentTooLargeError,
   EncryptedProjectSharingError,
   EncryptedProjectsRequiredError,
+  PqEncryptionRequiredError,
+  ProjectOwnerGoneError,
   PlaintextProjectFrozenError,
+  type ProjectWriteOptions,
   ProjectFormatUnsupportedError,
   ProjectMigratingError,
   ProjectAdoptionError,
@@ -969,11 +978,20 @@ function emailDeliveryErrorCode(error: unknown): string {
  *
  * ADR-024 slice 8-1: where encryption is the default (`isE2eeDefaultOn`),
  * none is stored whatever the account's preference.
+ *
+ * ADR-024 stage (b), #2618: none is stored for an account past its
+ * post-quantum floor either, unless its stored "off" names its current
+ * post-floor account key (`plaintextCreationFloor`), whatever the rollout
+ * flags say now: a browser that could not read the session or the config,
+ * decided before another tab recorded the floor, or holds a stale key
+ * would otherwise store plaintext. The answer is the guard the insert
+ * carries, so a floor committed after this check still refuses it.
+ * Classical accounts are untouched.
  */
 async function assertPlaintextCreationAllowed(
   env: Env,
   session: { userId: string; email?: string | null }
-): Promise<void> {
+): Promise<Pick<ProjectWriteOptions, 'plaintextInsertGuard'>> {
   if (isE2eeDefaultOn(env, session.email ?? undefined)) {
     throw new EncryptedProjectsRequiredError(
       'New projects are end-to-end encrypted. Update OpenZCAD to create encrypted projects.'
@@ -985,6 +1003,17 @@ async function assertPlaintextCreationAllowed(
   ) {
     throw new EncryptedProjectsRequiredError();
   }
+  if (!env.DB || !(await isE2eeProjectPreferenceStorageReady(env.DB))) {
+    return {};
+  }
+  // The insert's guard requires the owner's users row, which an email
+  // sign-in writes (#2622); development authentication writes it here.
+  if (env.AUTH_MODE === 'development' && env.ENVIRONMENT === 'development') {
+    await ensureDevelopmentUser(env.DB, session.userId);
+  }
+  const floor = await plaintextCreationFloor(env.DB, session.userId);
+  if (floor.closed) throw new PqEncryptionRequiredError();
+  return { plaintextInsertGuard: floor.guard };
 }
 
 /**
@@ -2776,7 +2805,7 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
   }
 
   if (request.method === 'POST' && pathname === '/api/projects') {
-    await assertPlaintextCreationAllowed(env, session);
+    const guarded = await assertPlaintextCreationAllowed(env, session);
     const opened = await openProjectStorageRequest(
       await readJsonBody(request, MAX_CLOUD_PROJECT_WRITE_BYTES)
     );
@@ -2796,7 +2825,8 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     }
     return json(
       await persistence.createProject(userId, payload, {
-        storage: opened.storage
+        storage: opened.storage,
+        ...guarded
       }),
       201
     );
@@ -3120,7 +3150,7 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
 
   const duplicateMatch = PROJECT_DUPLICATE_ROUTE.exec(pathname);
   if (request.method === 'POST' && duplicateMatch) {
-    await assertPlaintextCreationAllowed(env, session);
+    const guarded = await assertPlaintextCreationAllowed(env, session);
     const opened = await openProjectStorageRequest(
       await readJsonBody(request, MAX_CLOUD_PROJECT_WRITE_BYTES)
     );
@@ -3131,7 +3161,8 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     return json(
       await persistence.duplicateProject(userId, payload, {
         storage: opened.storage,
-        sealedShelfState: await accountSealsShelfState(env, session)
+        sealedShelfState: await accountSealsShelfState(env, session),
+        ...guarded
       }),
       201
     );
@@ -3622,18 +3653,14 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     if (!download) {
       return json({ error: 'Artifact not found.' }, 404);
     }
-    // Streamed bodies carry no byteLength; the recorded size stands in so the
-    // client still gets a content-length for progress and integrity checks.
-    const contentLength =
-      download.body instanceof ArrayBuffer
-        ? download.body.byteLength
-        : download.artifact.bytes;
-    return new Response(download.body, {
+    const { body, bytes, contentType } = logicalArtifactDownload(
+      download.artifact,
+      download.body
+    );
+    return new Response(body, {
       headers: {
-        'content-type': download.artifact.contentType,
-        ...(contentLength !== undefined
-          ? { 'content-length': String(contentLength) }
-          : {}),
+        'content-type': contentType,
+        ...(bytes !== undefined ? { 'content-length': String(bytes) } : {}),
         'content-disposition': `attachment; filename="${download.artifact.name.replace(/["\\\r\n]/g, '_')}"`,
         'x-content-type-options': 'nosniff'
       }
@@ -3861,6 +3888,10 @@ async function dispatchApiRequest(
         clearing ? { 'set-cookie': clearing } : undefined
       );
     }
+    if (error instanceof ProjectOwnerGoneError) {
+      // Erased while the request ran: its session went with the account.
+      return json({ error: error.message, code: 'AUTH_REQUIRED' }, 401);
+    }
     if (error instanceof AccountDeletionError) {
       return json({ error: error.message, code: error.code }, error.status);
     }
@@ -3871,6 +3902,7 @@ async function dispatchApiRequest(
       error instanceof ProjectFormatUnsupportedError ||
       error instanceof EncryptedProjectSharingError ||
       error instanceof EncryptedProjectsRequiredError ||
+      error instanceof PqEncryptionRequiredError ||
       error instanceof PlaintextProjectFrozenError ||
       error instanceof ProjectMigratingError
     ) {

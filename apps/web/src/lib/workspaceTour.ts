@@ -1,17 +1,29 @@
 /**
- * The first-model guided tour.
+ * The modeling guide: a first-model tour over the live workspace.
  *
- * Four coach-mark steps over the live workspace, shown once per device the
- * first time a project opens EMPTY. The step reached is kept per device, so
- * a second empty project picks up where the first left off rather than at
- * 1/4 again (13 November review I16). Each step names one leg of the modeling
- * loop and, where the app can observe it, completes itself the moment the
- * user actually does the thing — a tour that advances on real actions teaches
- * the workspace; one that only pages through text teaches the tour. Next
- * moves on from any step by hand.
+ * Four steps, one per leg of the modeling loop: make a shape, select to
+ * edit, the history, export. It is offered once per device, in a project
+ * that OPENS empty, and the step reached is kept per device, so a second
+ * empty project picks up where the first left off (13 November review I16).
+ *
+ * The empty stage already invites the first step (WorkspaceEmptyState:
+ * Box, Sketch, Import), so the guide's card never shares the stage with
+ * it: it waits for the first shape, made or imported, and opens on the step
+ * after it, with the first already ticked (`showsWorkspaceTour`). Its first
+ * card used to say "click Box" over an invitation saying the same thing,
+ * stood over that invitation's Box on a short stage, and kept saying it
+ * while a STEP file was coming in (owner review, December 2026). The first
+ * step stays in the list (Help's copy of it, the progress) as the one the
+ * user has done by the time the card arrives.
+ *
+ * Every step completes itself the moment the user does the thing, and a
+ * step already done is passed over: a tour that advances on real actions
+ * teaches the workspace; one that only pages through text teaches the
+ * tour. Next moves on from any step by hand.
  *
  * Kept pure: the component owns rendering and the index; App owns the
- * signals; this module owns what the steps are and when one is done.
+ * signals; this module owns what the steps are, when one is done and when
+ * the guide shows at all.
  */
 
 export type WorkspaceTourStepId = 'create' | 'inspect' | 'history' | 'export';
@@ -51,13 +63,15 @@ export interface WorkspaceTourStep {
   id: WorkspaceTourStepId;
   title: string;
   /**
-   * A body that names a key takes the live label (`useKeymap`), so a remap
-   * is what the tour teaches; read it through `tourStepBody`.
+   * One or two short sentences: the card stands over the stage, and every
+   * word of it is read instead of the model. A body that names a key takes
+   * the live label (`useKeymap`), so a remap is what the guide teaches; read
+   * it through `tourStepBody`.
    */
   body: string | ((keyLabel: TourKeyLabel) => string);
   /**
-   * The same lesson for a finger: tap rather than click, the card's Done
-   * rather than Enter, a held row rather than a right-click (I12).
+   * The same lesson for a finger: tap rather than click, a held row rather
+   * than a right-click (I12).
    */
   touchBody: string;
   /**
@@ -66,20 +80,29 @@ export interface WorkspaceTourStep {
    */
   compactBody?: string;
   /**
-   * Chrome the step points at, outlined while the step is up. A selector
-   * list outlines every part it names: the rail and the button at its foot.
+   * The one control the step needs, marked while the step is up (null for
+   * none). A control, never a region: ringing the whole tool rail and its
+   * More tools button read as a drop zone round half the screen (owner
+   * review), and the panel History opens needs no ring to be seen.
    */
   targetSelector: string | null;
   /**
+   * The same control in the compact workspace (U12), where the desktop's
+   * History button and File menu are not drawn: ringing those hidden ones
+   * gave the visible History tab and More no cue (preview check on #2605).
+   * Absent where the step marks nothing there either.
+   */
+  compactTargetSelector?: string;
+  /**
    * For a step whose action reveals what it talks about: once the signals
-   * show that action done (`done`), the step stays up with its tips and
-   * points at what was revealed (`targetSelector`) instead, until Next.
-   * Advancing the moment History opened took its tips away with it, as the
-   * panel was still arriving (13 November review I16).
+   * show that action done (`done`), the step stays up with its tips, until
+   * Next, and marks `targetSelector` (null for nothing) instead. Advancing
+   * the moment History opened took its tips away with it, as the panel was
+   * still arriving (13 November review I16).
    */
   holdAfter?: {
     done(signals: WorkspaceTourSignals): boolean;
-    targetSelector: string;
+    targetSelector: string | null;
   };
   /** True when the signals show the user already did this step's action. */
   isComplete(signals: WorkspaceTourSignals): boolean;
@@ -98,54 +121,63 @@ export interface WorkspaceTourStep {
 export const WORKSPACE_TOUR_STEPS: readonly WorkspaceTourStep[] = [
   {
     id: 'create',
-    title: 'Create your first feature',
+    title: 'Make a shape',
+    // Done before the card can show (it waits for a shape); Help lists it,
+    // and it names the invitation in the middle of the stage, not the rail.
     body: (keyLabel) => {
-      const boxKey = keyLabel('tool-box');
-      return `In the rail on the left, click Box (the cube)${boxKey ? `, or press ${boxKey},` : ''} then press Enter to create it. Select a face, edge or body to see its tools; More tools (⋯) at its foot opens the rest.`;
+      const key = (id: string, name: string) => {
+        const chord = keyLabel(id);
+        return chord ? `${name} (${chord})` : name;
+      };
+      return `Start in the middle of the stage: ${key('tool-box', 'Box')}, ${key('tool-sketch', 'Sketch')}, or import a file.`;
     },
     touchBody:
-      'Tap Box (the cube) in the rail on the left, then Done on its card. Tap a face, edge or body to see its tools; More tools (⋯) at its foot opens the rest.',
-    // The foot's button is an unlabelled ⋯, so the step names it as its
-    // tooltip does and outlines it too (I16).
-    targetSelector: '.tool-palette, .command-more-toggle',
+      'Start in the middle of the stage: Box, Sketch, or import a file.',
+    targetSelector: null,
     isComplete: (signals) => signals.featureCount > 0
   },
   {
     id: 'inspect',
     title: 'Select to edit',
-    body: 'Click a face or an edge. Its tool card offers exact edits: drag the handle, or click the value to type.',
+    body: 'Click a face or an edge. Its card edits it exactly: drag the handle, or click a value to type one.',
     touchBody:
-      'Tap a face or an edge. Its tool card offers exact edits: drag the handle, or tap the value to type it.',
+      'Tap a face or an edge. Its card edits it exactly: drag the handle, or tap a value to type one.',
     targetSelector: null,
     isComplete: (signals) => signals.hasSelection
   },
   {
     id: 'history',
     title: 'The history is the model',
-    body: 'History on the right lists every feature in build order; open it from the rail. Drag the grip to reorder, right-click a row for actions, and roll back with the clock on a row.',
+    body: 'History lists every feature in build order. Drag a grip to reorder, right-click a row for actions, or roll back with its clock.',
     touchBody:
-      'History on the right lists every feature in build order. If it is closed, tap History in the rail. Drag the grip to reorder, touch and hold a row for its actions, and roll back with the clock on a row.',
+      'History lists every feature in build order. Drag a grip to reorder, touch and hold a row for actions, or roll back with its clock.',
     compactBody:
-      'History, on the bottom bar, lists every feature in build order. Tap a step to edit, swipe for Suppress, Delete or Roll back, drag the grip to reorder, and touch and hold for the rest.',
+      'History, on the bottom bar, lists every feature in build order. Tap a step to edit it, swipe it for more, drag its grip to reorder.',
+    // History's button in the rail, while the panel is closed; the compact
+    // workspace's History tab on its panel bar.
     targetSelector: '.rail-panels [aria-label="History panel"]',
+    compactTargetSelector: '.compact-tabs [aria-label="History"]',
     // Never done ahead of time: the step is how the user learns the history
     // is the model, so it is always shown. The tips stay over the open panel
     // until Next, whether it opened by default or through the rail.
     isComplete: () => false,
     holdAfter: {
       done: (signals) => signals.historyOpen,
-      targetSelector: '.model-panel-history'
+      targetSelector: null
     }
   },
   {
     id: 'export',
     title: 'Take it with you',
-    body: 'File › Export writes STEP for CAD, STL and 3MF for printing, and DXF from a planar face. Your project autosaves on this device.',
+    body: 'File › Export writes STEP, STL, 3MF and DXF. Your project autosaves on this device.',
     touchBody:
-      'File › Export writes STEP for CAD, STL and 3MF for printing, and DXF from a planar face. Your project autosaves on this device.',
+      'File › Export writes STEP, STL, 3MF and DXF. Your project autosaves on this device.',
+    compactBody:
+      'More › File › Export writes STEP, STL, 3MF and DXF. Your project autosaves on this device.',
     // File, at the top bar's start: the step named Export but showed where
-    // to find it nowhere (I16).
+    // to find it nowhere (I16). The compact header keeps File under More.
     targetSelector: '.file-menu > summary',
+    compactTargetSelector: '.compact-header > [aria-label="More"]',
     isComplete: (signals) => signals.exportSeen
   }
 ];
@@ -185,16 +217,56 @@ export function advanceOnSignals(
 }
 
 /**
- * What the step at `index` points at under these signals: what its action
- * revealed once that is done, otherwise its own target.
+ * What the step at `index` marks under these signals: what its action
+ * revealed once that is done, otherwise its own target — the compact
+ * workspace's own control there (`compact`), never a hidden desktop one.
  */
 export function tourStepTarget(
   index: number,
-  signals: WorkspaceTourSignals
+  signals: WorkspaceTourSignals,
+  compact = false
 ): string | null {
   const step = WORKSPACE_TOUR_STEPS[index];
   if (!step) return null;
-  return step.holdAfter?.done(signals)
-    ? step.holdAfter.targetSelector
-    : step.targetSelector;
+  if (step.holdAfter?.done(signals)) return step.holdAfter.targetSelector;
+  return compact ? (step.compactTargetSelector ?? null) : step.targetSelector;
+}
+
+/** What decides whether the guide's card is on the stage at all. */
+export interface WorkspaceTourGate {
+  /** The project opened empty on this device, or the guide was asked for. */
+  eligible: boolean;
+  /** Finished or closed on this device. */
+  dismissed: boolean;
+  /**
+   * Bodies on the stage: the first shape, made or imported. Not features:
+   * a finished sketch is a History step with no face or edge to select,
+   * and the guide opened on "Select to edit" over it (review on #2605).
+   */
+  bodyCount: number;
+  /** A file is on its way into this project (an import or a restore). */
+  incoming: boolean;
+  /** Editing is locked (a viewer, a read-only revision). */
+  locked: boolean;
+  /** A sketch is open: the guide's lessons are about the solid. */
+  sketching: boolean;
+}
+
+/**
+ * Whether the guide's card shows. Only once the project has a body: until
+ * then the empty stage's invitation is the first step, and a card repeating
+ * it, covering it, or contradicting a file on its way in is noise. Opened
+ * by hand on an empty project, it waits for that shape the same way (App
+ * says so). A file coming in hides it whatever the step: the import is the
+ * user's task then, and its progress has the stage's foot.
+ */
+export function showsWorkspaceTour(gate: WorkspaceTourGate): boolean {
+  return (
+    gate.eligible &&
+    !gate.dismissed &&
+    !gate.locked &&
+    !gate.sketching &&
+    !gate.incoming &&
+    gate.bodyCount > 0
+  );
 }

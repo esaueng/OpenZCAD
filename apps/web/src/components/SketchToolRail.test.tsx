@@ -1151,6 +1151,11 @@ describe('SketchRelationsRail', () => {
     expect(
       flyout.getAllByRole('button').map((b) => b.getAttribute('aria-label'))
     ).toEqual(['Symmetric', 'Point on curve', 'Lock', 'Disconnect']);
+    // A rail flyout: the toggle's help, opening on the flyout's side, drops
+    // its description instead of covering the first row.
+    expect(
+      screen.getByRole('group', { name: 'Point relations' })
+    ).toHaveAttribute('data-rail-flyout');
     await user.click(flyout.getByRole('button', { name: 'Lock' }));
     expect(onConstraintTool).toHaveBeenLastCalledWith('lock');
     // Arming closes the flyout; the slot reads armed while a point
