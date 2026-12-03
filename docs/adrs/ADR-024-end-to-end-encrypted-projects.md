@@ -2700,6 +2700,41 @@ from here to Per-credential migration are the stage (b) working design.
 1. **The contacts fence predicate.** The floor append's check must compare
    the stored row count to the named head's `sequence + 1`, check the
    stored head row's hash, and define the case of an empty contacts list.
+   **Resolved by the Worker's floor append (stage (b) wave 3A,
+   PR #2611).**
+   - **Predicate.** The floor append's own insert in its D1 batch
+     (`contactsFenceSql`, `e2ee.ts`) holds only while, for the account's
+     generation, `COUNT(*)` of `e2ee_contact_entries` equals the floor's
+     `contactsHead.sequence + 1`. It also requires the row at sequence
+     `contactsHead.sequence` to have an `entry_hash` equal to the
+     `contactsRecordHash` the request names: the hex hash of the stored
+     outer record whose inner entry the floor names. That is
+     `sealedContactsRecordHash` for a sealed record, and the
+     `contactsEntryHash` an older build stored for a plaintext one.
+   - **Empty list.** When `contactsHead` is null, the request names no
+     record, and the predicate is that the generation stores no contacts
+     row at all.
+   - **Conflict.** A contacts append or reseal that lands between staging
+     and the floor append changes the count or the head row's hash. The
+     floor insert then writes nothing, and nothing else in the batch lands.
+     The Worker answers 409 `E2EE_CONTACTS_CONFLICT`, and the browser
+     re-reads the list and restages the floor on its new head. A cheaper
+     pre-check refuses the same way before the batch. The existing
+     reciprocal guard still applies: a contacts write is fenced on the
+     device-list head it read, so a floor landing first makes that write
+     conflict.
+   - **After the floor.** The contacts routes take only hybrid-signed
+     records after the floor's head. A version 1 append is refused with 400
+     `E2EE_PQ_FLOOR_HYBRID_REQUIRED`. A reseal after the floor replaces
+     every record, so the write boundary requires all of them to be hybrid
+     signed, even those up to the floor's head. That is stricter than the
+     library verifier, which reads classical records there.
+   - **Regression tests:** `test/e2ee-contacts.test.ts` ("the contacts list
+     at the post-quantum floor", including "a classical contacts append
+     that lands between staging and the floor append makes the floor
+     append conflict; the restaged floor names the new inner head, and a
+     version 1 append after the floor is refused") and
+     `test/e2ee-pq-floor.test.ts`.
 2. **The epoch-wrap fence on every path.** The current-key fence must gate
    the Commit sequencer's wrap path too (`e2eeProjects.ts` ~1216), not
    only the standalone `/keys` route. It must also define recovery for a

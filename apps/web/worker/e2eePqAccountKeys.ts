@@ -67,6 +67,13 @@ export const PQ_UPGRADE_REQUIRED_CODE = 'E2EE_PQ_UPGRADE_REQUIRED';
 export const PQ_SEAL_REQUIRED_CODE = 'E2EE_PQ_SEAL_REQUIRED';
 
 /**
+ * 400: a Seal 2 record for an account with no floor, outside the gated
+ * version 4 write that creates it. Classical clients cannot open one, and
+ * the anti-downgrade upsert would keep it over their Seal 1 repairs.
+ */
+export const PQ_SEAL_BEFORE_FLOOR_CODE = 'E2EE_PQ_SEAL_BEFORE_FLOOR';
+
+/**
  * 409: a historical wrap the floor names is not the stored record (it
  * changed or went after the client staged the floor). Re-read and restage.
  */
@@ -232,6 +239,42 @@ export const SEALED_ACCOUNT_KEY_PURPOSES_SQL = `(${Object.keys(
 export const SEAL_2_TEXT_SQL = (column: string): string =>
   `(substr(${column}, 1, 2) BETWEEN 'Ag' AND 'Av')`;
 
+/**
+ * Before the floor (an account with no version 4 entry in any generation,
+ * outside its own gated floor write): refuses a Seal 2 record of a sealed
+ * purpose, exactly what `SEAL_2_TEXT_SQL` would read as one. Other
+ * purposes are not seals, so their first byte means nothing here.
+ */
+export function checkNoSeal2Delivery(
+  purpose: string,
+  wrapped: string,
+  what: string
+): void {
+  if (!isSealedPurpose(purpose)) return;
+  let record: Uint8Array;
+  try {
+    record = fromBase64Url(wrapped);
+  } catch {
+    invalid(`${what} is not base64url`);
+  }
+  if (record[0] === SEAL_VERSION_2) {
+    refuse(
+      400,
+      PQ_SEAL_BEFORE_FLOOR_CODE,
+      'This account does not use post-quantum keys yet: its keys are delivered only by Seal 1.'
+    );
+  }
+}
+
+/** `checkNoSeal2Delivery` for each wrap a request carries. */
+export function checkNoSeal2Deliveries(
+  wraps: readonly { purpose: string; targetId: string; wrapped: string }[]
+): void {
+  wraps.forEach((wrap, index) =>
+    checkNoSeal2Delivery(wrap.purpose, wrap.wrapped, `wraps[${index}].wrapped`)
+  );
+}
+
 /** `checkSeal2Delivery` for each wrap a request carries. */
 export function checkSeal2Deliveries(
   wraps: readonly { purpose: string; targetId: string; wrapped: string }[]
@@ -370,8 +413,7 @@ export async function historicalRetention(
 ): Promise<HistoricalRetention | null> {
   if (isPqDeviceListEntry(head) && head.floor !== null) {
     const named = head.floor.historicalWraps;
-    const guards: string[] = [];
-    const binds: unknown[] = [];
+    const held: [string, string][] = [];
     for (const wrap of named) {
       const row = await db
         .prepare(
@@ -393,23 +435,28 @@ export async function historicalRetention(
           `The account key record of ${wrap.targetId} is not the one the floor names. Reload and try again.`
         );
       }
-      guards.push(
-        `EXISTS (SELECT 1 FROM e2ee_key_wraps
-                 WHERE user_id = ? AND generation = ? AND purpose = 'account-key'
-                   AND target_id = ? AND wrapped = ? AND key_sequence < ?)`
-      );
-      binds.push(
-        userId,
-        generation,
-        wrap.targetId,
-        row!.wrapped,
-        head.sequence
-      );
+      held.push([wrap.targetId, row!.wrapped]);
     }
+    // One JSON-array parameter for every named record, never binds per
+    // record: D1 binds at most 100 parameters per statement, and this
+    // guard sits in the floor's insert beside its other fences.
     return {
       floorSequence: head.sequence,
       targetIds: named.map((wrap) => wrap.targetId),
-      guard: guards.length ? { sql: guards.join(' AND '), binds } : NO_GUARD
+      guard: held.length
+        ? {
+            sql: `NOT EXISTS (
+                    SELECT 1 FROM json_each(?) AS named
+                    WHERE NOT EXISTS (
+                      SELECT 1 FROM e2ee_key_wraps
+                      WHERE user_id = ? AND generation = ?
+                        AND purpose = 'account-key'
+                        AND target_id = json_extract(named.value, '$[0]')
+                        AND wrapped = json_extract(named.value, '$[1]')
+                        AND key_sequence < ?))`,
+            binds: [JSON.stringify(held), userId, generation, head.sequence]
+          }
+        : NO_GUARD
     };
   }
   const floor = await storedFloorEntry(db, userId, generation);

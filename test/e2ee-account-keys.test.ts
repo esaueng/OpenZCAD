@@ -5109,11 +5109,12 @@ describe('the Worker refuses malformed device-list writes', () => {
     const srv = server();
     const { laptop } = await setUp(srv);
     // Past the body limit, which leaves room for a revocation's cutoff
-    // statement naming every project (e2eeDeviceRemoval.ts).
+    // statement naming every project (e2eeDeviceRemoval.ts) and for the
+    // post-quantum key records a version 4 entry certifies (e2eePqKeys.ts).
     const huge = await refusal(
       laptop.api.appendDeviceList({
         generation: 1,
-        entry: 'A'.repeat(1600 * 1024),
+        entry: 'A'.repeat(2048 * 1024),
         signature: '',
         wraps: []
       })
