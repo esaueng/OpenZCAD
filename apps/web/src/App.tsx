@@ -668,6 +668,7 @@ import {
 } from './lib/importArchival';
 import {
   coalesceImportProgress,
+  incomingJob,
   type ImportProgressSink,
   type ImportRunState
 } from './lib/importProgress';
@@ -4769,6 +4770,8 @@ export function App() {
    * not on every tick.
    */
   const [importRun, setImportRun] = useState<ImportRunState | null>(null);
+  /** What the run is bringing in, for the empty stage and panels to name. */
+  const incoming = useMemo(() => incomingJob(importRun), [importRun]);
   /**
    * Stable for the card's benefit: it holds the auto-dismiss timer for a
    * successful import in an effect keyed on this, so an identity that changed
@@ -42609,6 +42612,7 @@ export function App() {
     geometryPending: panelGeometryPending,
     geometryPendingShown: panelGeometryPendingShown,
     previewPending: !currentGeometrySnapshot,
+    incoming,
     relatedFeatureIds: historyRelatedFeatureIds,
     selectedFeatureNodeId,
     localAppend:
@@ -45219,6 +45223,7 @@ export function App() {
               onBox={() => launchTool('box')}
               onSketch={() => launchTool('sketch')}
               onImport={() => importInputRef.current?.click()}
+              incoming={incoming}
             />
           )}
           {pinResetDialog}

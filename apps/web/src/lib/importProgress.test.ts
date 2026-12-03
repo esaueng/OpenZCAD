@@ -3,8 +3,10 @@ import {
   coalesceImportProgress,
   importOverallFraction,
   importPhaseSpans,
+  incomingJob,
   type ImportPhase,
-  type ImportRunProgress
+  type ImportRunProgress,
+  type ImportRunState
 } from './importProgress';
 
 const ALL_PHASES: readonly ImportPhase[] = [
@@ -196,5 +198,40 @@ describe('coalesceImportProgress', () => {
       phase: 'archiving',
       fraction: 1
     });
+  });
+});
+
+describe('incomingJob', () => {
+  const run = (overrides: Partial<ImportRunState> = {}): ImportRunState => ({
+    id: 'run',
+    kind: 'import',
+    fileName: 'Fixture.step',
+    cancellable: true,
+    phases: ['reading', 'building'],
+    progress: { phase: 'building', fraction: null },
+    cancelRequested: false,
+    outcome: null,
+    ...overrides
+  });
+
+  it('names the file an import or a restore is bringing in', () => {
+    expect(incomingJob(run())).toEqual({
+      verb: 'Importing',
+      fileName: 'Fixture.step'
+    });
+    expect(
+      incomingJob(run({ kind: 'restore', fileName: 'Bracket.openzcad' }))
+    ).toEqual({ verb: 'Restoring', fileName: 'Bracket.openzcad' });
+  });
+
+  it('names nothing once the run ends, unwinds a cancel, or only reads', () => {
+    expect(incomingJob(null)).toBeNull();
+    expect(
+      incomingJob(run({ outcome: { tone: 'error', message: 'No.' } }))
+    ).toBeNull();
+    expect(incomingJob(run({ cancelRequested: true }))).toBeNull();
+    expect(incomingJob(run({ kind: 'export' }))).toBeNull();
+    expect(incomingJob(run({ kind: 'backup' }))).toBeNull();
+    expect(incomingJob(run({ fileName: '' }))).toBeNull();
   });
 });

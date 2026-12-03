@@ -296,3 +296,32 @@ export interface ImportProgressSink {
   /** Terminal. Nothing is emitted for this run afterwards. */
   finish(outcome: ImportRunOutcome): void;
 }
+
+/** A file on its way into the project: the pill's verb and the file's name. */
+export interface IncomingJob {
+  /** "Importing" or "Restoring": the pill's own word for the run. */
+  verb: string;
+  fileName: string;
+}
+
+/**
+ * What a running job is bringing into the project, or null when nothing is.
+ *
+ * An import or a restore still under way is content on its way: the empty
+ * stage and the empty Objects and History lists say so rather than invite
+ * a first step the user has already taken. Export and backup only read the
+ * project, and a run that has ended or is unwinding a cancel is no longer
+ * bringing anything in.
+ */
+export function incomingJob(run: ImportRunState | null): IncomingJob | null {
+  if (
+    !run ||
+    run.outcome ||
+    run.cancelRequested ||
+    !run.fileName ||
+    (run.kind !== 'import' && run.kind !== 'restore')
+  ) {
+    return null;
+  }
+  return { verb: JOB_WORDS[run.kind].running, fileName: run.fileName };
+}

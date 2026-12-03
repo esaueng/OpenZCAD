@@ -69,4 +69,21 @@ describe('WorkspaceEmptyState', () => {
     expect(sketch).toHaveAttribute('title', 'Sketch');
     expect(sketch.querySelector('kbd')).toBeNull();
   });
+
+  it('waits for a file already coming in instead of inviting one', () => {
+    // Importing into an empty project left "Nothing here yet" and its three
+    // buttons up for the whole run, Import among them.
+    renderEmptyState({
+      incoming: { verb: 'Importing', fileName: 'Silicon Disk Fixture v6.step' }
+    });
+    expect(
+      screen.queryByRole('region', { name: 'Start modeling' })
+    ).not.toBeInTheDocument();
+    const region = screen.getByRole('region', {
+      name: 'Importing Silicon Disk Fixture v6.step'
+    });
+    expect(region).toHaveTextContent('Importing Silicon Disk Fixture v6.step');
+    expect(region).toHaveTextContent(/appears here once it’s built/);
+    expect(screen.queryAllByRole('button')).toHaveLength(0);
+  });
 });
