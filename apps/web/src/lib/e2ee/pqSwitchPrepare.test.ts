@@ -99,6 +99,8 @@ async function wrapOf(
 interface Fixture {
   keyEpochBase: number;
   epoch: number;
+  /** The group's reset generation; 0 by default. */
+  generation?: number;
   wraps: E2eeProjectKeyWrap[];
   /** This device's session: null for none. */
   session: {
@@ -133,15 +135,37 @@ let handedOut: Uint8Array[] = [];
 /** The fixture `epochAuthority` answers for. */
 let fixture: Fixture;
 
+/** Calls to `sessions.exclusive`, and whether one is open. */
+let exclusive: { calls: number; open: boolean };
+
 function groups(fx: Fixture): ProjectGroupContext {
   fixture = fx;
+  const sessions = {
+    exclusive: async (
+      _ref: unknown,
+      run: (view: unknown) => Promise<unknown>
+    ) => {
+      exclusive.calls++;
+      exclusive.open = true;
+      try {
+        return await run(sessions);
+      } finally {
+        exclusive.open = false;
+      }
+    }
+  };
   return {
     api: {
       group: async () => {
         if (fx.groupError) throw fx.groupError;
         const epoch = fx.groupEpochs?.shift() ?? fx.epoch;
         return {
-          group: { keyEpochBase: fx.keyEpochBase, epoch }
+          group: {
+            groupId: 'grp_pq',
+            generation: fx.generation ?? 0,
+            keyEpochBase: fx.keyEpochBase,
+            epoch
+          }
         } as never;
       },
       keys: async (_projectId: string, query: KeyQuery = {}) => {
@@ -156,7 +180,7 @@ function groups(fx: Fixture): ProjectGroupContext {
         };
       }
     } as unknown as ProjectGroupContext['api'],
-    sessions: {
+    sessions: Object.assign(sessions, {
       leaf: async () => (fx.session ? { leaf: true } : null),
       status: async () => ({
         removed: false,
@@ -180,7 +204,7 @@ function groups(fx: Fixture): ProjectGroupContext {
           epochAuthenticator: new Uint8Array(32).fill(epoch)
         };
       }
-    } as unknown as MlsProjectSessions,
+    }) as unknown as MlsProjectSessions,
     account: {
       userId: USER,
       list: list as never,
@@ -239,7 +263,16 @@ const refusal = async (
 
 beforeEach(() => {
   handedOut = [];
-  vi.mocked(catchUpProjectGroup).mockResolvedValue({ epoch: 0, keyEpoch: 0 });
+  exclusive = { calls: 0, open: false };
+  // Catch-up takes the session to the group's position, inside the lock.
+  vi.mocked(catchUpProjectGroup).mockImplementation(async () => {
+    expect(exclusive.open).toBe(true);
+    if (fixture.session?.inGroup) {
+      fixture.session = { ...fixture.session, epoch: fixture.epoch };
+    }
+    const epoch = fixture.session?.epoch ?? fixture.epoch;
+    return { epoch, keyEpoch: fixture.keyEpochBase + epoch };
+  });
   vi.mocked(joinProjectByWelcome).mockResolvedValue(null);
   vi.mocked(postOwnEpochKeys).mockResolvedValue(undefined);
   vi.mocked(archivedProjectKeys).mockImplementation(
@@ -876,14 +909,13 @@ describe('preparePqSwitch: re-check findings (gpt-6.2-sol, PR #2592)', () => {
   });
 
   it('refuses a readback below any position seen, not only catch-up’s (finding 3)', async () => {
-    // Catch-up stops at 1; another tab takes the session (and the group)
-    // to 2 before the first readback. The repair of 2 fails, and the
-    // second readback reports 1, where every wrap is stored.
-    vi.mocked(catchUpProjectGroup).mockResolvedValue({ epoch: 1, keyEpoch: 1 });
+    // Catch-up and the first readback put the group and the session at 2;
+    // the repair of 2 fails, and the second readback reports 1, where every
+    // wrap is stored.
     vi.mocked(postOwnEpochKeys).mockRejectedValue(new TypeError('offline'));
     const prepared = await prepare({
       keyEpochBase: 0,
-      epoch: 1,
+      epoch: 2,
       groupEpochs: [2, 1],
       wraps: [await wrapOf(0), await wrapOf(1)],
       session: { inGroup: true, epoch: 2 }
@@ -898,7 +930,11 @@ describe('preparePqSwitch: re-check findings (gpt-6.2-sol, PR #2592)', () => {
       ) as string
     });
     expect(prepared.ready).toBe(false);
-    // A session ahead of the server's position is refused the same way.
+    // A session ahead of the server's position (catch-up refused) is
+    // refused the same way.
+    vi.mocked(catchUpProjectGroup).mockRejectedValueOnce(
+      new ProjectGroupError('server-mismatch', 'behind')
+    );
     const ahead = await prepare({
       keyEpochBase: 0,
       epoch: 1,
@@ -1010,6 +1046,104 @@ describe('preparePqSwitch: re-check findings (gpt-6.2-sol, PR #2592)', () => {
     });
     expect(vi.mocked(epochAuthority).mock.calls.at(-1)![2]).toBe(6);
     expect(prepared.ready).toBe(true);
+  });
+});
+
+describe('preparePqSwitch: third re-check (gpt-6.2-sol, PR #2592)', () => {
+  it('runs each project’s whole sequence inside the session’s exclusive hold (finding 1)', async () => {
+    vi.mocked(postOwnEpochKeys).mockImplementation(async () => {
+      expect(exclusive.open).toBe(true);
+    });
+    const prepared = await prepare(
+      {
+        keyEpochBase: 0,
+        epoch: 1,
+        wraps: [await wrapOf(0)],
+        session: { inGroup: true, epoch: 1 }
+      },
+      { projects: async () => [PROJECT, 'proj_other'] }
+    );
+    expect(exclusive).toEqual({ calls: 2, open: false });
+    expect(prepared.projects).toHaveLength(2);
+    expect(postOwnEpochKeys).toHaveBeenCalled();
+  });
+
+  it('catches up again when the group moves on after catch-up, and repairs the epoch it reaches (finding 1)', async () => {
+    // Catch-up stopped at 1; another device then committed to 3. Epoch 2's
+    // wrap is missing. Before, the session (behind the group) skipped the
+    // repair and the gap was listed as not covered.
+    const fx: Fixture = {
+      keyEpochBase: 0,
+      epoch: 3,
+      wraps: [await wrapOf(0), await wrapOf(1)],
+      session: { inGroup: true, epoch: 1 }
+    };
+    vi.mocked(catchUpProjectGroup).mockResolvedValueOnce({
+      epoch: 1,
+      keyEpoch: 1
+    });
+    vi.mocked(postOwnEpochKeys).mockImplementation(
+      async (_ctx: unknown, _projectId: string, keyEpoch: number) => {
+        fx.wraps.push(await wrapOf(keyEpoch));
+      }
+    );
+    const prepared = await prepare(fx);
+    expect(catchUpProjectGroup).toHaveBeenCalledTimes(2);
+    expect(one(prepared)).toMatchObject({
+      outcome: 'repaired',
+      repairedKeyEpochs: [3],
+      caughtUpKeyEpoch: 3
+    });
+    // When the repair does not store, the epoch it holds blocks.
+    vi.mocked(postOwnEpochKeys).mockResolvedValue(undefined);
+    vi.mocked(catchUpProjectGroup).mockResolvedValueOnce({
+      epoch: 1,
+      keyEpoch: 1
+    });
+    const blocked = await prepare({
+      keyEpochBase: 0,
+      epoch: 3,
+      wraps: [await wrapOf(0), await wrapOf(1)],
+      session: { inGroup: true, epoch: 1 }
+    });
+    expect(one(blocked)).toMatchObject({
+      outcome: 'gap',
+      reason: 'upload-failed',
+      missingKeyEpochs: [2, 3]
+    });
+  });
+
+  it('a session from before a reset contributes no position and does not block proven coverage (finding 2)', async () => {
+    // The group was reset at key epoch 4 (new group at MLS epoch 0); this
+    // device still holds the old group's MLS epoch 3, which base + 3 would
+    // misread as key epoch 7. Every key is stored.
+    vi.mocked(catchUpProjectGroup).mockRejectedValue(
+      new ProjectGroupError(
+        'no-session',
+        'This device’s encryption state is from before the project’s group was reset.'
+      )
+    );
+    const fx = async (): Promise<Fixture> => ({
+      keyEpochBase: 4,
+      epoch: 0,
+      generation: 1,
+      wraps: await Promise.all([0, 1, 2, 3, 4].map((e) => wrapOf(e))),
+      session: { inGroup: true, epoch: 3 }
+    });
+    const prepared = await prepare(await fx());
+    expect(one(prepared)).toEqual({
+      projectId: PROJECT,
+      outcome: 'covered',
+      firstKeyEpoch: 0,
+      caughtUpKeyEpoch: 4,
+      rejoinNeeded: true
+    });
+    expect(prepared.ready).toBe(true);
+    // Every retry agrees.
+    expect(one(await prepare(await fx()))).toMatchObject({
+      outcome: 'covered'
+    });
+    expect(postOwnEpochKeys).not.toHaveBeenCalled();
   });
 });
 

@@ -51,6 +51,7 @@ import {
   type PqSwitchProjectCoverage
 } from '../apps/web/src/lib/e2ee/pqSwitchPrepare';
 import { forgetAllProjectKeys } from '../apps/web/src/lib/e2ee/unlockedProjectKeys';
+import { MlsProjectSessions } from '../apps/web/src/lib/e2ee/mls/projectSessions';
 import {
   OTHER,
   OWNER,
@@ -553,17 +554,25 @@ describe('review findings (gpt-6.2-sol, PR #2592)', () => {
       }
     };
     // Between the readback (which saw the session at N) and the material
-    // read, another caller processes the owner's next Commit.
-    const sessions = member.sessions;
-    const material = sessions.epochMaterial.bind(sessions);
-    sessions.epochMaterial = async (ref) => {
+    // read, the owner's next Commit is processed. Preparation holds the
+    // project's MLS lock, so no other caller can; this one goes through the
+    // holder's own view, as a caller the lock failed to stop would: the
+    // material check is the backstop for that.
+    const material = MlsProjectSessions.prototype.epochMaterial;
+    member.sessions.epochMaterial = async function (
+      this: MlsProjectSessions,
+      ref
+    ) {
       if (armed && !fired) {
         fired = true;
         armed = false;
         await commitProjectGroup(laptop.groups, projectId);
-        await catchUpProjectGroup(member.groups, projectId);
+        await catchUpProjectGroup(
+          { ...member.groups, sessions: this },
+          projectId
+        );
       }
-      return material(ref);
+      return material.call(this, ref);
     };
     const prepared = await preparePqSwitch(
       deps(member, [projectId]),
@@ -757,6 +766,118 @@ describe('re-check findings (gpt-6.2-sol, PR #2592)', () => {
     expect(keyReads.length).toBeGreaterThan(0);
     expect(keyReads.length).toBeLessThanOrEqual(2);
     expect(requests.filter((r) => r.includes('/archives'))).toEqual([]);
+  });
+});
+
+describe('third re-check (gpt-6.2-sol, PR #2592)', () => {
+  const sleep = (ms: number) =>
+    new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+  it('another tab cannot process the project while preparation holds it, and a group that moves on is caught up again (finding 1)', async () => {
+    const { srv, laptop, desktop, projectId, latest } = await ownerBehind();
+    // A second tab of the desktop: the same MLS store, so the same locks.
+    const tab = device(srv, owner, 'owner_desktop', { mls: desktop.mls });
+    tab.before = async (path, init) => {
+      if ((init.method ?? 'GET') === 'POST' && path.endsWith('/keys')) {
+        throw new TypeError('network down');
+      }
+    };
+    const order: string[] = [];
+    let other = null as Promise<unknown> | null;
+    // Catch-up is over once the Worker answers it an empty page of Commits.
+    let caughtUp = false;
+    desktop.answer = async (path, init, response) => {
+      if ((init.method ?? 'GET') === 'GET' && path.includes('/mls/commits')) {
+        const body = (await response.clone().json()) as {
+          commits: unknown[];
+        };
+        if (body.commits.length === 0) caughtUp = true;
+      }
+      return response;
+    };
+    desktop.before = async (path, init) => {
+      // After catch-up returned at the latest epoch N, before the readback
+      // reads the group.
+      if (
+        caughtUp &&
+        other === null &&
+        (init.method ?? 'GET') === 'GET' &&
+        path.endsWith('/mls/group-info')
+      ) {
+        // The owner commits N + 1; the other tab tries to process it (its
+        // upload would fail); the owner commits N + 2.
+        await commitProjectGroup(laptop.groups, projectId);
+        other = catchUpProjectGroup(tab.groups, projectId).then(
+          () => order.push('other tab'),
+          () => order.push('other tab')
+        );
+        await Promise.race([other, sleep(150)]);
+        await commitProjectGroup(laptop.groups, projectId);
+      }
+    };
+    const prepared = await preparePqSwitch(
+      deps(desktop, [projectId]),
+      new Uint8Array(32)
+    );
+    order.push('prepare');
+    await other;
+    // The other tab waited for the whole preparation.
+    expect(order).toEqual(['prepare', 'other tab']);
+    // Preparation processed N + 1 and N + 2 itself, under the lock, and
+    // their wraps read back: nothing is left to a later device.
+    expect(only(prepared.projects)).toMatchObject({
+      outcome: 'covered',
+      caughtUpKeyEpoch: latest.keyEpoch + 2
+    });
+    expect(wrapRows(srv, OWNER, projectId).map((r) => r.key_epoch)).toEqual(
+      expect.arrayContaining([latest.keyEpoch + 1, latest.keyEpoch + 2])
+    );
+  });
+
+  it('a reader prefers the stored wrap, and checks a session export is the epoch it asked for (finding 3)', async () => {
+    const { srv, laptop, desktop, projectId, latest } = await ownerBehind();
+    const l = latest.keyEpoch;
+    await commitProjectGroup(laptop.groups, projectId);
+    await commitProjectGroup(laptop.groups, projectId);
+    await catchUpProjectGroup(desktop.groups, projectId);
+    const truth = new Map<number, Uint8Array>();
+    for (const e of [l, l + 1, l + 2]) {
+      truth.set(e, await projectKeyForEpoch(laptop.groups, projectId, e));
+    }
+    forgetAllProjectKeys();
+    // The desktop's status read lags its session by one epoch: another tab
+    // processed L + 2 between the status read and the key export.
+    const status = MlsProjectSessions.prototype.status;
+    desktop.sessions.status = async function (this: MlsProjectSessions, ref) {
+      const real = await status.call(this, ref);
+      return real.epoch === null ? real : { ...real, epoch: real.epoch - 1 };
+    };
+    const dropWrap = (keyEpoch: number) =>
+      srv.db
+        .prepare(
+          `DELETE FROM e2ee_project_keys WHERE user_id = ? AND project_id = ?
+             AND key_epoch = ? AND purpose = 'project-key'`
+        )
+        .run(OWNER, projectId, keyEpoch);
+    // L has no wrap, and only L + 1's archive is left to carry it.
+    dropWrap(l);
+    srv.db
+      .prepare(
+        'DELETE FROM e2ee_key_archives WHERE project_id = ? AND key_epoch = ?'
+      )
+      .run(projectId, l + 2);
+    expect(await projectKeyForEpoch(desktop.groups, projectId, l)).toEqual(
+      truth.get(l)
+    );
+    forgetAllProjectKeys();
+
+    // L + 1 without a wrap: the session (status says L + 1, really L + 2)
+    // must not stand in for it. Nothing else reaches L + 1 now.
+    dropWrap(l + 1);
+    await expect(
+      projectKeyForEpoch(desktop.groups, projectId, l + 1)
+    ).rejects.toMatchObject({ code: 'key-missing' });
+    forgetAllProjectKeys();
   });
 });
 

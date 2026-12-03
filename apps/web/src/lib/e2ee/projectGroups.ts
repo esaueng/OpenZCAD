@@ -1222,6 +1222,66 @@ export async function openProjectKeyWrap(
   }
 }
 
+/**
+ * This device's own session's project key for `keyEpoch`, from one read of
+ * its material, or null unless that material is exactly `keyEpoch`'s in the
+ * server's current group. A status read before it is only a hint: another
+ * tab may process a Commit in between, and its newer key must not stand in
+ * for the epoch asked. After a reset (generation > 0) the material must
+ * also open `keyEpoch`'s verified archive to the same epoch authenticator,
+ * since a session from the replaced group counts its epochs from another
+ * base.
+ */
+async function sessionKeyAt(
+  ctx: ProjectGroupContext,
+  ref: MlsProjectRef,
+  group: E2eeProjectGroupRecord,
+  keyEpoch: number
+): Promise<Uint8Array | null> {
+  const material = await ctx.sessions.epochMaterial(ref);
+  const exact =
+    group.keyEpochBase + material.epoch === keyEpoch &&
+    (group.generation === 0 ||
+      (await epochMaterialMatches(ctx, ref.projectId, keyEpoch, material)));
+  if (exact) return material.projectKey;
+  material.projectKey.fill(0);
+  return null;
+}
+
+/**
+ * The key epoch this device's own session is at in `group`, the server's
+ * current group: null without a session in it (or with a Commit of its own
+ * pending), `'stale'` for a session from a group a reset replaced, whose
+ * MLS epoch says nothing about the current group's position. After a reset
+ * the session's material must open its epoch's verified archive to the
+ * same authenticator (as `requireCurrentGeneration` checks before
+ * processing); transport failures are thrown.
+ */
+export async function ownSessionKeyEpoch(
+  ctx: ProjectGroupContext,
+  projectId: string,
+  group: E2eeProjectGroupRecord
+): Promise<number | 'stale' | null> {
+  if (!ctx.device) return null;
+  const ref = refOf(ctx, ctx.device, projectId);
+  if (!(await ctx.sessions.leaf(ref))) return null;
+  const status = await ctx.sessions.status(ref);
+  if (!status.inGroup || status.epoch === null || status.pendingCommit) {
+    return null;
+  }
+  if (group.generation === 0) return group.keyEpochBase + status.epoch;
+  if (status.epoch > group.epoch) return 'stale';
+  const material = await ctx.sessions.epochMaterial(ref);
+  try {
+    const keyEpoch = group.keyEpochBase + material.epoch;
+    return (await epochMaterialMatches(ctx, projectId, keyEpoch, material))
+      ? keyEpoch
+      : 'stale';
+  } finally {
+    material.projectKey.fill(0);
+  }
+}
+
 /** This account's `project-key` wraps above `keyEpoch`, ascending. */
 async function wrapsAbove(
   ctx: ProjectGroupContext,
@@ -1262,11 +1322,17 @@ export interface ProjectKeyResolverOptions {
     readonly keySequence: number;
   }) => Promise<Uint8Array>;
   /**
-   * A key known without the Worker (the page cache, this device's own
-   * session at that epoch), tried before the epoch's wrap: a copy the
-   * resolver owns and zeroes with its own.
+   * A key already verified for the epoch (the page cache), tried before
+   * its wrap: a copy the resolver owns and zeroes with its own.
    */
-  readonly known?: (keyEpoch: number) => Promise<Uint8Array | null>;
+  readonly cached?: (keyEpoch: number) => Uint8Array | null | undefined;
+  /**
+   * A key exported from this device's own session, tried only when the
+   * epoch's stored wrap does not open, and only as `sessionKeyAt` proves
+   * it (one read of the material, at exactly that epoch): a copy the
+   * resolver owns.
+   */
+  readonly session?: (keyEpoch: number) => Promise<Uint8Array | null>;
   /** `archivedProjectKeys` by default (injectable for unit tests). */
   readonly archive?: ProjectKeyArchiveOpener;
 }
@@ -1352,11 +1418,12 @@ export class ProjectKeyResolver {
   }
 
   private async resolve(keyEpoch: number): Promise<Uint8Array | null> {
-    const known = await this.options.known?.(keyEpoch);
-    if (known) {
-      this.owned.push(known);
-      return known;
-    }
+    const own = (key: Uint8Array) => {
+      this.owned.push(key);
+      return key;
+    };
+    const cached = this.options.cached?.(keyEpoch);
+    if (cached) return own(cached);
     const wrap = this.wraps.get(keyEpoch);
     if (wrap) {
       const opened = await openProjectKeyWrap(
@@ -1365,12 +1432,11 @@ export class ProjectKeyResolver {
         wrap,
         this.options.accountKey
       );
-      if (opened) {
-        this.owned.push(opened);
-        return opened;
-      }
+      if (opened) return own(opened);
       this.unopened.add(keyEpoch);
     }
+    const session = await this.options.session?.(keyEpoch);
+    if (session) return own(session);
     return this.fromArchives(keyEpoch);
   }
 
@@ -1447,11 +1513,14 @@ export async function projectKeyForEpoch(
     const again = await wrapped();
     if (again) return remember(again);
   }
-  // This device's own session: its key when it is at `keyEpoch`, and as a
-  // source of its epoch's key for the archives below.
+  // This device's own session, after the stored wrap: its key when it is
+  // at `keyEpoch`, and a source of its epoch's key for the archives below.
+  // The status read is only a hint of where the session is; the key comes
+  // from one read of its material, checked to be that epoch's.
   let session: {
     readonly keyEpoch: number;
     readonly ref: MlsProjectRef;
+    readonly group: E2eeProjectGroupRecord;
   } | null = null;
   if (ctx.device) {
     const ref = refOf(ctx, ctx.device, projectId);
@@ -1459,9 +1528,10 @@ export async function projectKeyForEpoch(
       const status = await ctx.sessions.status(ref);
       const group = await fetchGroup(ctx, projectId);
       if (status.inGroup && status.epoch !== null) {
-        session = { keyEpoch: group.keyEpochBase + status.epoch, ref };
+        session = { keyEpoch: group.keyEpochBase + status.epoch, ref, group };
         if (session.keyEpoch === keyEpoch) {
-          return remember(await ctx.sessions.projectKey(ref));
+          const own = await sessionKeyAt(ctx, ref, group, keyEpoch);
+          if (own) return remember(own);
         }
       }
     }
@@ -1475,11 +1545,11 @@ export async function projectKeyForEpoch(
     projectId,
     await wrapsAbove(ctx, projectId, keyEpoch),
     {
-      known: async (epoch) =>
-        unlockedProjectKey(userId, projectId, epoch) ??
-        (session?.keyEpoch === epoch
-          ? await ctx.sessions.projectKey(session.ref)
-          : null)
+      cached: (epoch) => unlockedProjectKey(userId, projectId, epoch),
+      session: async (epoch) =>
+        session && session.keyEpoch === epoch
+          ? sessionKeyAt(ctx, session.ref, session.group, epoch)
+          : null
     }
   );
   try {

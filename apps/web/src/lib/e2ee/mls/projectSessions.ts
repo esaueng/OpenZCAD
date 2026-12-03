@@ -194,6 +194,12 @@ export class MlsProjectSessions {
   private readonly sessions = new Map<string, Entry>();
   private readonly stateKeys = new Map<string, CryptoKey>();
   private generation = 0;
+  /**
+   * Set only on the view `exclusive` hands its caller: the project whose
+   * locks that caller already holds, so the view's operations on it run
+   * inside them instead of queueing behind them.
+   */
+  private holding: string | null = null;
 
   constructor(
     private readonly store: MlsSessionStore,
@@ -624,29 +630,27 @@ export class MlsProjectSessions {
     const { current, guard } = this.sessionGuard();
     guard();
     const id = JSON.stringify([ref.userId, ref.projectId]);
-    return this.store.withAccountLock(ref.userId, 'shared', () =>
-      this.store.withProjectLock(ref.userId, ref.projectId, async () => {
-        guard();
-        const stored = await this.store.loadSession(ref.userId, ref.projectId);
-        guard();
-        if (!stored) return false;
-        if (stored.deviceId !== ref.deviceId)
-          throw new Error(
-            'This project’s encryption state belongs to another device.'
-          );
-        if (leafKey && !sameBytes(stored.leaf.signatureKey, leafKey))
-          return false;
-        this.drop(id);
-        const deleted = await this.store.deleteSessionIfCurrent(
-          ref.userId,
-          ref.projectId,
-          stored.revision,
-          current
+    return this.locked(ref, async () => {
+      guard();
+      const stored = await this.store.loadSession(ref.userId, ref.projectId);
+      guard();
+      if (!stored) return false;
+      if (stored.deviceId !== ref.deviceId)
+        throw new Error(
+          'This project’s encryption state belongs to another device.'
         );
-        guard();
-        return deleted;
-      })
-    );
+      if (leafKey && !sameBytes(stored.leaf.signatureKey, leafKey))
+        return false;
+      this.drop(id);
+      const deleted = await this.store.deleteSessionIfCurrent(
+        ref.userId,
+        ref.projectId,
+        stored.revision,
+        current
+      );
+      guard();
+      return deleted;
+    });
   }
 
   /** This device's stored leaf for the project, or null without a session. */
@@ -705,6 +709,39 @@ export class MlsProjectSessions {
     return result;
   }
 
+  /**
+   * Runs `run` holding the project's cross-tab lock (and its account's
+   * lock, shared) for its whole duration: the lock every operation on the
+   * project's MLS state takes, so no other caller, in this tab or another,
+   * processes a Commit, joins, rejoins or reads the project's session until
+   * `run` settles. `run` receives a view of these sessions whose operations
+   * on that project run inside the held lock (the locks are not reentrant:
+   * the original object would wait for them) and pass it on in place of
+   * this object; the view queues normally again once `run` settles.
+   */
+  exclusive<T>(
+    ref: MlsProjectRef,
+    run: (sessions: MlsProjectSessions) => Promise<T>
+  ): Promise<T> {
+    const { guard } = this.sessionGuard();
+    guard();
+    const id = JSON.stringify([ref.userId, ref.projectId]);
+    if (this.holding === id) return run(this);
+    return this.locked(ref, async () => {
+      guard();
+      // Shares every field of this object (its session cache, state keys
+      // and teardown generation) through the prototype; only `holding` is
+      // its own.
+      const view = Object.create(this) as MlsProjectSessions;
+      view.holding = id;
+      try {
+        return await run(view);
+      } finally {
+        view.holding = null;
+      }
+    });
+  }
+
   /** Sessions held in this page's memory (tests and diagnostics). */
   get cachedSessions(): number {
     return this.sessions.size;
@@ -761,108 +798,117 @@ export class MlsProjectSessions {
   private async operate<T>(ref: MlsProjectRef, op: Operation<T>): Promise<T> {
     const { current, guard } = this.sessionGuard();
     guard();
-    // Shared with every other operation on the account; account deletion
-    // (destructive sign-out, erasure) takes it exclusively.
+    return this.locked(ref, () => this.operateLocked(ref, op, current, guard));
+  }
+
+  /**
+   * Runs `run` under the account lock (shared with every other operation on
+   * the account; account deletion takes it exclusively) and then the
+   * project's lock, unless this is the view of an `exclusive` caller that
+   * already holds both for the project.
+   */
+  private locked<T>(ref: MlsProjectRef, run: () => Promise<T>): Promise<T> {
+    if (this.holding === JSON.stringify([ref.userId, ref.projectId])) {
+      return run();
+    }
     return this.store.withAccountLock(ref.userId, 'shared', () =>
-      this.operateLocked(ref, op, current, guard)
+      this.store.withProjectLock(ref.userId, ref.projectId, run)
     );
   }
 
-  private operateLocked<T>(
+  private async operateLocked<T>(
     ref: MlsProjectRef,
     op: Operation<T>,
     current: () => boolean,
     guard: () => void
   ): Promise<T> {
     const id = JSON.stringify([ref.userId, ref.projectId]);
-    return this.store.withProjectLock(ref.userId, ref.projectId, async () => {
+    guard();
+    try {
+      const mls = await this.loader.get();
+      const stored = await this.store.loadSession(ref.userId, ref.projectId);
       guard();
-      try {
-        const mls = await this.loader.get();
-        const stored = await this.store.loadSession(ref.userId, ref.projectId);
-        guard();
-        if (stored && stored.deviceId !== ref.deviceId)
-          throw new Error(
-            'This project’s encryption state belongs to another device.'
-          );
-        let entry = this.sessions.get(id);
-        if (op.fresh && entry) {
-          this.drop(id);
-          entry = undefined;
-        }
-        if (
-          entry &&
-          (entry.revision !== (stored?.revision ?? 0) ||
-            (stored !== null &&
-              !sameBytes(entry.leafKey, stored.leaf.signatureKey)))
-        ) {
-          // Another tab moved the state on, or replaced it: reopen from
-          // storage.
-          this.drop(id);
-          entry = undefined;
-        }
-        let leaf = stored?.leaf;
-        if (!entry) {
-          const opened = op.fresh
-            ? await this.openOrCreate(mls, ref, null, op.fresh)
-            : await this.openOrCreate(mls, ref, stored, op.create);
-          guard();
-          leaf = opened.leaf;
-          entry = {
-            session: opened.session,
-            revision: stored?.revision ?? 0,
-            leafKey: new Uint8Array(opened.leaf.signatureKey)
-          };
-          this.sessions.set(id, entry);
-        }
-        let directory: DeviceDirectory | null = null;
-        if (op.directory) {
-          directory = await buildDeviceDirectory(
-            mls,
-            ref.projectId,
-            withOwnLeaf(op.directory, ref, leaf!)
-          );
-          guard();
-          await entry.session.setDirectory(directory);
-        }
-        const result = await op.run(entry.session, stored, mls, directory);
-        guard();
-        if (op.mutate) {
-          const key = await this.stateKey(ref.userId, true);
-          const sealed = await entry.session.seal(key);
-          guard();
-          const written = await this.store.writeSessionIfCurrent(
-            entry.revision,
-            {
-              userId: ref.userId,
-              projectId: ref.projectId,
-              deviceId: ref.deviceId,
-              sealed,
-              leaf: leaf!,
-              pendingCommit:
-                result.pendingCommit === undefined
-                  ? op.fresh
-                    ? null
-                    : (stored?.pendingCommit ?? null)
-                  : result.pendingCommit
-            },
-            current
-          );
-          // A teardown after the write committed still fails the operation:
-          // the caller must not act on (or send) its result.
-          guard();
-          if (!written) throw new MlsSessionConflict();
-          entry.revision = written.revision;
-        }
-        return result.value;
-      } catch (error) {
-        // The in-memory session may be ahead of storage; start over from it.
+      if (stored && stored.deviceId !== ref.deviceId)
+        throw new Error(
+          'This project’s encryption state belongs to another device.'
+        );
+      let entry = this.sessions.get(id);
+      if (op.fresh && entry) {
         this.drop(id);
-        if (isWorkerFailure(error)) this.clearWorker();
-        if (!current()) throw aborted();
-        throw error;
+        entry = undefined;
       }
-    });
+      if (
+        entry &&
+        (entry.revision !== (stored?.revision ?? 0) ||
+          (stored !== null &&
+            !sameBytes(entry.leafKey, stored.leaf.signatureKey)))
+      ) {
+        // Another tab moved the state on, or replaced it: reopen from
+        // storage.
+        this.drop(id);
+        entry = undefined;
+      }
+      let leaf = stored?.leaf;
+      if (!entry) {
+        const opened = op.fresh
+          ? await this.openOrCreate(mls, ref, null, op.fresh)
+          : await this.openOrCreate(mls, ref, stored, op.create);
+        guard();
+        leaf = opened.leaf;
+        entry = {
+          session: opened.session,
+          revision: stored?.revision ?? 0,
+          leafKey: new Uint8Array(opened.leaf.signatureKey)
+        };
+        this.sessions.set(id, entry);
+      }
+      let directory: DeviceDirectory | null = null;
+      if (op.directory) {
+        directory = await buildDeviceDirectory(
+          mls,
+          ref.projectId,
+          withOwnLeaf(op.directory, ref, leaf!)
+        );
+        guard();
+        await entry.session.setDirectory(directory);
+      }
+      const result = await op.run(entry.session, stored, mls, directory);
+      guard();
+      if (op.mutate) {
+        const key = await this.stateKey(ref.userId, true);
+        const sealed = await entry.session.seal(key);
+        guard();
+        const written = await this.store.writeSessionIfCurrent(
+          entry.revision,
+          {
+            userId: ref.userId,
+            projectId: ref.projectId,
+            deviceId: ref.deviceId,
+            sealed,
+            leaf: leaf!,
+            pendingCommit:
+              result.pendingCommit === undefined
+                ? op.fresh
+                  ? null
+                  : (stored?.pendingCommit ?? null)
+                : result.pendingCommit
+          },
+          current
+        );
+        // A teardown after the write committed still fails the operation:
+        // the caller must not act on (or send) its result.
+        guard();
+        if (!written) throw new MlsSessionConflict();
+        entry.revision = written.revision;
+      }
+      return result.value;
+    } catch (error) {
+      // The in-memory session may be ahead of storage; start over from it.
+      this.drop(id);
+      if (isWorkerFailure(error)) this.clearWorker();
+      if (!current()) throw aborted();
+      throw error;
+    }
   }
 
   private async openOrCreate(

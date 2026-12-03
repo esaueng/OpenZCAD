@@ -9,10 +9,17 @@
  *    key opens its target end to end (`verifyRecoveryKey`) before anything
  *    else: an account without a working recovery key processes no Commit
  *    and changes no project state.
+ * Steps 2 to 4 run for each project holding its cross-tab MLS lock
+ * (`MlsProjectSessions.exclusive`, the lock every session operation takes),
+ * so no other tab or caller processes a Commit, joins or exports keys from
+ * the session until the final readback: only this sequence moves it.
+ *
  * 2. **Catch-up** of every project of the account: this device processes
  *    every pending Commit (each epoch it reaches gets its key wrapped under
  *    the pre-switch account key K₁), or joins by a pending Welcome when it
- *    holds no session.
+ *    holds no session. When the group moves on again (another device
+ *    commits), it catches up again before repairing, a bounded number of
+ *    times.
  * 3. **Confirmed readback** (open issue 3). The account's stored
  *    `project-key` wraps are read back from the Worker and opened through
  *    the account-key chain from K₁, which is what a historical credential
@@ -26,17 +33,19 @@
  *    processing are best effort (`afterProcessed` in `projectGroups.ts`),
  *    so nothing here trusts them, and a Worker that reports a position
  *    below any preparation already saw (catch-up, a readback, this
- *    device's session) is a gap.
- * 4. **Repair.** A gap at the caught-up epoch, when this device's session
- *    is at that epoch, is uploaded again and re-read. The session's
+ *    device's session) is a gap. A session from a group a reset replaced
+ *    gives no position (`ownSessionKeyEpoch`); the project is marked
+ *    `rejoinNeeded` and judged from the stored wraps alone.
+ * 4. **Repair.** The epoch this device's session is at, when the Worker
+ *    lacks its wrap, is uploaded again and re-read. The session's
  *    material is read once and posted only when it is exactly that epoch's
  *    (its own epoch, and the key and authenticator that epoch's archive
- *    records), so a session another caller moved on meanwhile never posts
- *    newer keys under it; a session that moved during preparation makes
- *    the project a gap. No other gap can be filled: a wrap carries its
- *    epoch's rejoin PSK, which only a session at that epoch holds, the
- *    Worker refuses a wrap below the current group's key-epoch base (after
- *    a reset) and keeps a stored wrap it is sent again.
+ *    records), and a session that moved during preparation anyway makes the
+ *    project a gap (a backstop for the lock). No other gap can be filled:
+ *    a wrap carries its epoch's rejoin PSK, which only a session at that
+ *    epoch holds, the Worker refuses a wrap below the current group's
+ *    key-epoch base (after a reset) and keeps a stored wrap it is sent
+ *    again.
  *
  * Each project ends `covered`, `repaired`, `not-covered` (each run of missing
  * epochs with its own reason and continuation) or `gap` (blocking; run
@@ -48,7 +57,10 @@
  * entry point refuses while the deployment does not report it on.
  */
 import { accountKeySequences } from '@openzcad/crypto';
-import type { E2eeProjectKeyWrap } from '@openzcad/shared';
+import type {
+  E2eeProjectGroupRecord,
+  E2eeProjectKeyWrap
+} from '@openzcad/shared';
 import { desktopFetch } from '../desktopBridge';
 import {
   EncryptionFlowError,
@@ -64,6 +76,7 @@ import {
   ProjectKeyResolver,
   epochMaterialMatches,
   joinProjectByWelcome,
+  ownSessionKeyEpoch,
   postOwnEpochKeys,
   type ProjectGroupContext
 } from './projectGroups';
@@ -239,6 +252,12 @@ interface CoverageBase {
    */
   readonly firstKeyEpoch: number | null;
   readonly caughtUpKeyEpoch: number | null;
+  /**
+   * This device's session is from a group a reset replaced: it contributes
+   * no position and repairs nothing, and the project page rejoins it on its
+   * next open. Coverage is judged from the stored wraps alone.
+   */
+  readonly rejoinNeeded?: true;
 }
 
 export type PqSwitchProjectCoverage =
@@ -495,7 +514,17 @@ export async function preparePqSwitch(
         index,
         total: projectIds.length
       });
-      coverage.push(await prepareProject(groups, keyring, projectId));
+      // The whole sequence holds the project's cross-tab MLS lock: no other
+      // tab (or caller in this one) processes a Commit, joins or uploads
+      // from the session until the final readback.
+      const device = groups.device;
+      coverage.push(
+        await groups.sessions.exclusive(
+          { userId: account.userId, deviceId: device.deviceId, projectId },
+          (sessions) =>
+            prepareProject({ ...groups, sessions }, keyring, projectId)
+        )
+      );
     }
   } finally {
     keyring.forget();
@@ -565,6 +594,7 @@ interface Readback {
   readonly first: number;
   readonly caughtUp: number;
   readonly keyEpochBase: number;
+  readonly group: E2eeProjectGroupRecord;
   readonly reached: ReadonlySet<number>;
   readonly unopenable: ReadonlySet<number>;
   readonly missing: readonly number[];
@@ -600,6 +630,14 @@ class SessionMoved extends Error {
   }
 }
 
+/** Readbacks per project: catch-ups after the group moved, and a repair. */
+const MAX_READBACKS = 4;
+
+/**
+ * One project, called holding its cross-tab MLS lock (`exclusive`), so
+ * only this sequence moves this device's session. The checks for a moved
+ * session stay as a backstop.
+ */
 async function prepareProject(
   groups: ProjectGroupContext,
   keyring: AccountKeyring,
@@ -623,19 +661,30 @@ async function prepareProject(
       seen = keyEpoch;
     }
   };
+  /** Where this preparation itself left the session; undefined at first. */
+  let expected: number | null | undefined;
   // Catch up: process every pending Commit, or join by a pending Welcome.
   let catchUpError: unknown = null;
+  const catchUp = async () => {
+    try {
+      const reached = (await catchUpProjectGroup(groups, projectId)).keyEpoch;
+      see(reached);
+      expected = reached;
+    } catch (error) {
+      catchUpError = error;
+    }
+  };
   try {
     // A device without a leaf published no KeyPackage: no Welcome can wait.
     if (await groups.sessions.leaf(ref)) {
       const status = await groups.sessions.status(ref);
       if (status.inGroup || status.pendingRejoin) {
-        see((await catchUpProjectGroup(groups, projectId)).keyEpoch);
+        await catchUp();
       } else if (!status.removed) {
         const joined = await joinProjectByWelcome(groups, projectId);
         if (joined) {
           see(joined.keyEpoch);
-          see((await catchUpProjectGroup(groups, projectId)).keyEpoch);
+          await catchUp();
         }
       }
     }
@@ -644,12 +693,12 @@ async function prepareProject(
   }
 
   const repaired: number[] = [];
+  const attempted = new Set<number>();
   let uploadError: unknown = null;
-  /** This device's session at the first readback, and whether it moved. */
-  let sessionStart: number | null | undefined;
   let moved: SessionMoved | null = null;
-  /** This device's session is at the caught-up epoch: it can repair it. */
-  let holdsNewest: boolean;
+  /** The key epoch this device's session is at in the current group. */
+  let position: number | null;
+  let stale = false;
   let readback: Readback;
   const blocked = (
     reason: PqSwitchGapReason,
@@ -665,12 +714,13 @@ async function prepareProject(
     missingKeyEpochs: missing,
     detail: messageOf(error)
   });
-  for (let attempt = 0; ; attempt++) {
-    let position: number | null;
+  for (let round = 1; ; round++) {
     try {
       readback = await readBack(groups, keyring, projectId, seen);
       see(readback.caughtUp);
-      position = await sessionPosition(groups, ref, readback.keyEpochBase);
+      const own = await ownSessionKeyEpoch(groups, projectId, readback.group);
+      stale = own === 'stale';
+      position = typeof own === 'number' ? own : null;
       if (position !== null && position > readback.caughtUp) {
         throw new ServerBehind(readback.caughtUp, position);
       }
@@ -697,38 +747,48 @@ async function prepareProject(
       });
     }
     see(position);
-    if (sessionStart === undefined) sessionStart = position;
-    else if (position !== sessionStart && moved === null) {
-      moved = new SessionMoved(sessionStart ?? readback.caughtUp);
+    // Only this sequence moves the session while it holds the lock: any
+    // other move means the lock did not hold (a backstop).
+    if (expected !== undefined && position !== expected && moved === null) {
+      moved = new SessionMoved(expected ?? readback.caughtUp);
     }
+    expected = position;
     const { caughtUp, missing, unopenable } = readback;
-    holdsNewest = position === caughtUp;
-    // Only the caught-up epoch can be repaired, from a session at it; a
-    // stored wrap is kept, so an unopenable one cannot be replaced.
+    if (round >= MAX_READBACKS || moved !== null) break;
+    // The group moved on since catch-up (another device committed):
+    // process those Commits too, so the epochs this device can reach are
+    // its own to wrap and repair.
+    if (position !== null && position < caughtUp && catchUpError === null) {
+      await catchUp();
+      continue;
+    }
+    // Repair the epoch this device's session is at, when the Worker lacks
+    // it: a stored wrap is kept, so an unopenable one cannot be replaced.
     if (
-      attempt > 0 ||
-      !missing.includes(caughtUp) ||
-      unopenable.has(caughtUp) ||
-      !holdsNewest
+      position === null ||
+      !missing.includes(position) ||
+      unopenable.has(position) ||
+      attempted.has(position)
     ) {
       break;
     }
+    attempted.add(position);
     try {
       // One read of the session's material, checked to be exactly this
       // epoch's (its own epoch, and the key and authenticator the epoch's
-      // archive records): another tab may have moved the session on.
+      // archive records).
       const material = await groups.sessions.epochMaterial(ref);
       const materialAt = readback.keyEpochBase + material.epoch;
       see(materialAt);
       if (
-        materialAt !== caughtUp ||
-        !(await epochMaterialMatches(groups, projectId, caughtUp, material))
+        materialAt !== position ||
+        !(await epochMaterialMatches(groups, projectId, position, material))
       ) {
-        moved = new SessionMoved(caughtUp);
+        moved = new SessionMoved(position);
         throw moved;
       }
-      await postOwnEpochKeys(groups, projectId, caughtUp, material);
-      repaired.push(caughtUp);
+      await postOwnEpochKeys(groups, projectId, position, material);
+      repaired.push(position);
     } catch (error) {
       uploadError = error;
     }
@@ -737,7 +797,8 @@ async function prepareProject(
   const range = {
     projectId,
     firstKeyEpoch: readback.first,
-    caughtUpKeyEpoch: readback.caughtUp
+    caughtUpKeyEpoch: readback.caughtUp,
+    ...(stale ? { rejoinNeeded: true as const } : {})
   };
   const { caughtUp, missing, unopenable, reached, keyEpochBase } = readback;
   if (missing.length === 0) {
@@ -746,28 +807,42 @@ async function prepareProject(
       : { ...range, outcome: 'covered' };
   }
   const bounds = { first: readback.first, caughtUp };
-  // A session that moved during preparation leaves the readback describing
-  // a device that no longer exists: what it holds now is unknown, so the
-  // project blocks until preparation runs again, never not-covered.
-  if (moved !== null) {
-    return blocked('upload-failed', moved, bounds, missing);
+  const gap = (reason: PqSwitchGapReason, error: unknown) => ({
+    ...blocked(reason, error, bounds, missing),
+    ...(stale ? { rejoinNeeded: true as const } : {})
+  });
+  // A session that moved under preparation leaves the readback describing
+  // a device that no longer exists: the project blocks until it runs again.
+  if (moved !== null) return gap('upload-failed', moved);
+  // An epoch this device holds and the Worker lacks blocks until stored.
+  if (
+    position !== null &&
+    missing.includes(position) &&
+    !unopenable.has(position)
+  ) {
+    return gap(
+      'upload-failed',
+      uploadError ??
+        new Error(
+          'The server did not return the wrap this device stored again.'
+        )
+    );
   }
-  if (missing.includes(caughtUp)) {
-    // A gap this device could fill blocks the commit until it is stored.
-    if (holdsNewest && !unopenable.has(caughtUp)) {
-      return blocked(
-        'upload-failed',
-        uploadError ??
-          new Error(
-            'The server did not return the wrap this device stored again.'
-          ),
-        bounds,
-        missing
-      );
-    }
-    if (catchUpError !== null && isTransport(catchUpError)) {
-      return blocked('catch-up-failed', catchUpError, bounds, missing);
-    }
+  if (position !== null && position < caughtUp && catchUpError === null) {
+    // Commits arrived faster than this device processed them.
+    return gap(
+      'readback-failed',
+      new Error(
+        `The project moved on to key epoch ${caughtUp} during preparation. Prepare again.`
+      )
+    );
+  }
+  if (
+    missing.includes(caughtUp) &&
+    catchUpError !== null &&
+    isTransport(catchUpError)
+  ) {
+    return gap('catch-up-failed', catchUpError);
   }
   const reachableThrough =
     [...reached].filter((e) => e <= caughtUp).sort((a, b) => b - a)[0] ?? null;
@@ -798,7 +873,7 @@ async function prepareProject(
         reason,
         keyEpochs: run,
         continuation: await continuationOf(groups, projectId, verifiedAt, {
-          selfHolds: newest && holdsNewest,
+          selfHolds: position !== null && run.includes(position),
           byMemberAdd: newest
         })
       });
@@ -806,7 +881,7 @@ async function prepareProject(
   } catch (error) {
     if (error instanceof PqSwitchPrepareError) throw error;
     // Without verified membership no continuation is proven.
-    return blocked('readback-failed', error, bounds, missing);
+    return gap('readback-failed', error);
   }
   const detail =
     catchUpError !== null
@@ -840,24 +915,6 @@ function runsOf(epochs: readonly number[], keyEpochBase: number): number[][] {
     else runs.push([epoch]);
   }
   return runs;
-}
-
-/**
- * The key epoch this device's own session is at, or null when it holds
- * none (not in the group, or a Commit of its own is pending). Errors are
- * thrown: a position that cannot be read cannot be trusted either.
- */
-async function sessionPosition(
-  groups: ProjectGroupContext,
-  ref: { userId: string; deviceId: string; projectId: string },
-  keyEpochBase: number
-): Promise<number | null> {
-  if (!(await groups.sessions.leaf(ref))) return null;
-  const status = await groups.sessions.status(ref);
-  if (!status.inGroup || status.epoch === null || status.pendingCommit) {
-    return null;
-  }
-  return keyEpochBase + status.epoch;
 }
 
 /**
@@ -936,6 +993,7 @@ async function readBack(
       first,
       caughtUp,
       keyEpochBase: group.keyEpochBase,
+      group,
       reached,
       unopenable: new Set(resolver.unopenable),
       missing
