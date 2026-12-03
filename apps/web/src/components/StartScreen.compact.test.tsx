@@ -485,9 +485,27 @@ describe('the compact storage card', () => {
     fireEvent.pointerDown(tileOf('Bracket'));
     expect(screen.getByRole('region', { name: 'Storage' })).toBe(details);
 
+    // Design review: it folds back into the readout rather than vanishing
+    // in a frame, and takes no input on the way out.
     fireEvent.click(opener);
-    expect(screen.queryByRole('region', { name: 'Storage' })).toBeNull();
     expect(opener).toHaveAttribute('aria-expanded', 'false');
+    const fold = details.closest('.storage-fold')!;
+    expect(fold).toHaveClass('is-closing');
+    expect(fold).toHaveAttribute('inert');
+    await waitFor(() =>
+      expect(screen.queryByRole('region', { name: 'Storage' })).toBeNull()
+    );
+  });
+
+  it('unfolds again when reopened while it folds away', async () => {
+    const { opener, details } = await openStorage();
+    fireEvent.click(opener);
+    fireEvent.click(opener);
+    const fold = details.closest('.storage-fold')!;
+    expect(fold).not.toHaveClass('is-closing');
+    expect(fold).not.toHaveAttribute('inert');
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(screen.getByRole('region', { name: 'Storage' })).toBe(details);
   });
 
   // PR review: with a project still to save, the readout's line action
@@ -526,7 +544,10 @@ describe('the compact storage card', () => {
 
     opener.focus();
     fireEvent.keyDown(opener, { key: 'Escape' });
-    expect(screen.queryByRole('region', { name: 'Storage' })).toBeNull();
+    expect(opener).toHaveAttribute('aria-expanded', 'false');
     expect(opener).toHaveFocus();
+    await waitFor(() =>
+      expect(screen.queryByRole('region', { name: 'Storage' })).toBeNull()
+    );
   });
 });

@@ -532,12 +532,35 @@ describe('compact library head', () => {
   // Design review: the open shape keyed on the opener's state drew a card
   // cut open with nothing under it while the details' code loaded.
   it('draws the open card only once the details are there', () => {
+    // (The details' fold is the card's lower half.)
     expect(compact).toMatch(
-      /\.start-cloud:has\(> \.storage-panel\.is-inline\)\s*\.start-account \{[^}]*border-bottom-color:\s*transparent/
+      /\.start-cloud:has\(> \.storage-fold\)\s*\.start-account \{[^}]*border-bottom-color:\s*transparent/
     );
     expect(compact).not.toMatch(
       /\.start-account\.is-open \{[^}]*border-bottom-color/
     );
+  });
+
+  // Design review: closing unmounted the details in a frame, and at the
+  // page's end the readout jumped ~470px under the finger. The card folds
+  // back into the readout instead, over the same span it unfolds.
+  it('folds the details back into the readout instead of cutting them', () => {
+    const fold = rule(
+      compact,
+      ".start-screen[data-shell='compact'] .storage-fold"
+    );
+    expect(fold).toMatch(/grid-template-rows:\s*1fr/);
+    expect(fold).toMatch(/transition:\s*grid-template-rows var\(--dur-base\)/);
+    expect(fold).toMatch(/animation:\s*oz-storage-unfold var\(--dur-base\)/);
+    expect(
+      rule(
+        compact,
+        ".start-screen[data-shell='compact'] .storage-fold.is-closing"
+      )
+    ).toMatch(/grid-template-rows:\s*0fr/);
+    expect(
+      rule(compact, ".start-screen[data-shell='compact'] .storage-fold-body")
+    ).toMatch(/min-height:\s*0/);
   });
 
   // Design review: the saved tone's green won over the chevron, so the

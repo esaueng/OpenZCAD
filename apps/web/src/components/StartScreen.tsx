@@ -124,6 +124,7 @@ import { DemoModelIcon } from './DemoModelIcon';
 import { PartThumbnail } from './PartThumbnail';
 import type { ProjectProperties } from '../lib/projectProperties';
 import { formatBytes } from '../lib/formatBytes';
+import { useDelayedUnmount } from '../hooks/useDelayedUnmount';
 import {
   StorageBar,
   storageFigure,
@@ -136,6 +137,8 @@ import { storageLevel, storageLimitOf, storedBytes } from '../lib/storageUsage';
 const ProjectPropertiesDialog = lazyWithStaleChunkNotice(async () => ({
   default: (await import('./ProjectPropertiesDialog')).ProjectPropertiesDialog
 }));
+/** The compact storage card's fold, in and out; matches `--dur-base`. */
+const STORAGE_FOLD_MS = 200;
 /** Opened from the storage readout; the readout itself stays eager. */
 const StorageUsagePanel = lazyWithStaleChunkNotice(async () => ({
   default: (await import('./StorageUsagePanel')).StorageUsagePanel
@@ -3512,6 +3515,12 @@ export function StartScreen({
   // what the account holds changes — not during a save run, only once it ends.
   const [storageOpen, setStorageOpen] = useState(false);
   const storageButtonRef = useRef<HTMLButtonElement>(null);
+  // On a phone the details fold back into the readout instead of vanishing
+  // in a frame: kept mounted for the collapse (--dur-base).
+  const storageFold = useDelayedUnmount(
+    compact && storageOpen ? true : null,
+    STORAGE_FOLD_MS
+  );
   const storagePanelId = useId();
   const storage = useAccountStorageUsage(
     signedIn ? loadStorageUsage : undefined,
@@ -4932,9 +4941,10 @@ export function StartScreen({
               </div>
             )}
           </div>
-          {storageOpen && (
+          {(storageOpen || storageFold.closing) && (
             <Suspense fallback={null}>
               <StorageUsagePanel
+                closing={storageFold.closing}
                 id={storagePanelId}
                 signedIn={signedIn}
                 usage={storage.usage}

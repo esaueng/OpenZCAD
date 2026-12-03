@@ -63,6 +63,12 @@ interface StorageUsagePanelProps {
    * details never draw a second meter.
    */
   usageInReadout?: boolean;
+  /**
+   * Inline only: folding away. The card stays mounted while it collapses
+   * into the readout, so the page glides back instead of jumping, and takes
+   * no input on the way out.
+   */
+  closing?: boolean;
   onClose(): void;
   onShowTrash?(): void;
   onOpenAccountSettings?(): void;
@@ -88,6 +94,7 @@ export function StorageUsagePanel({
   anchorRef,
   inline = false,
   usageInReadout = false,
+  closing = false,
   onClose,
   onShowTrash,
   onOpenAccountSettings,
@@ -100,22 +107,7 @@ export function StorageUsagePanel({
   useEffect(() => {
     const panel = panelRef.current;
     const anchor = anchorRef.current;
-    if (inline) {
-      // Focus stays on the readout, the disclosure's own button; the page
-      // brings the whole card, readout and details, into view instead, so
-      // the way to fold it stays on screen. The scroller's scroll-padding
-      // keeps it clear of the pinned shelves and the home indicator.
-      (panel?.parentElement ?? panel)?.scrollIntoView?.({
-        block: 'nearest',
-        behavior: reducesMotion(
-          Boolean(
-            globalThis.document?.querySelector("[data-reduced-motion='true']")
-          )
-        )
-          ? 'auto'
-          : 'smooth'
-      });
-    } else {
+    if (!inline) {
       panel?.focus();
     }
     const onKeyDown = (event: KeyboardEvent) => {
@@ -165,7 +157,7 @@ export function StorageUsagePanel({
   const segments = usage ? storageSegments(usage) : [];
   const trashed = usage?.trashedProjectCount ?? 0;
 
-  return (
+  const details = (
     <div
       ref={panelRef}
       id={id}
@@ -419,6 +411,34 @@ export function StorageUsagePanel({
               <ChevronRight size={14} aria-hidden="true" />
             </button>
           )}
+    </div>
+  );
+
+  if (!inline) return details;
+  return (
+    // The card's lower half: it unfolds from the readout and folds back
+    // into it (compact-surfaces.css). Once open, the page brings the whole
+    // card into view; focus stays on the readout, the disclosure's own
+    // button, and the scroller's scroll-padding keeps the card clear of the
+    // pinned shelves and the home indicator.
+    <div
+      className={`storage-fold${closing ? ' is-closing' : ''}`}
+      inert={closing}
+      onAnimationEnd={(event) => {
+        if (event.target !== event.currentTarget || closing) return;
+        event.currentTarget.parentElement?.scrollIntoView?.({
+          block: 'nearest',
+          behavior: reducesMotion(
+            Boolean(
+              globalThis.document?.querySelector("[data-reduced-motion='true']")
+            )
+          )
+            ? 'auto'
+            : 'smooth'
+        });
+      }}
+    >
+      <div className="storage-fold-body">{details}</div>
     </div>
   );
 }

@@ -599,10 +599,14 @@
    the details are there, so a first tap that waits on their code never
    shows a card cut open with nothing under it. */
 .start-screen[data-shell='compact']
-  .start-cloud:has(> .storage-panel.is-inline)
+  .start-cloud:has(> .storage-fold)
   .start-account {
   border-bottom-color: transparent;
   border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  /* The column's gap would part the details from their readout. Taken
+     here, not as the fold's negative margin: a grid row cannot shrink
+     below nothing, so the folded card kept the gap and snapped shut. */
+  margin-bottom: calc(-1 * var(--sp-2));
 }
 
 .start-screen[data-shell='compact'] .start-account.is-open .start-account-open {
@@ -616,25 +620,61 @@
   background: var(--color-surface-hover);
 }
 
+/* The card's lower half. It unfolds from the readout and folds back into
+   it: its row grows from nothing and shrinks back, so the page below (and
+   the page's end, when the card is there) glides instead of jumping. It
+   carries the card's frame, so the rounded bottom holds while it moves.
+   Reduce motion cuts both to a frame (tokens.css). */
+.start-screen[data-shell='compact'] .storage-fold {
+  display: grid;
+  grid-template-rows: 1fr;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  /* The readout's own bottom border is the seam. */
+  border-top: 0;
+  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+  transition: grid-template-rows var(--dur-base) var(--ease-out);
+  animation: oz-storage-unfold var(--dur-base) var(--ease-out);
+}
+
+.start-screen[data-shell='compact'] .storage-fold.is-closing {
+  grid-template-rows: 0fr;
+}
+
+.start-screen[data-shell='compact'] .storage-fold-body {
+  min-height: 0;
+  overflow: hidden;
+}
+
+@keyframes oz-storage-unfold {
+  from {
+    grid-template-rows: 0fr;
+  }
+}
+
 .start-screen[data-shell='compact'] .storage-panel.is-inline {
   position: static;
   /* The popover's stacking order would lift the card over the pinned
-     shelves and take their taps (z-index applies to a grid item even
-     unpositioned). */
+     shelves and take their taps. */
   z-index: auto;
   width: auto;
   max-height: none;
-  /* The column's gap would part the details from their readout. */
-  margin-top: calc(-1 * var(--sp-2));
   gap: var(--sp-3);
   padding: var(--sp-3);
   overflow: visible;
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-top-color: transparent;
-  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+  background: none;
+  border: 0;
+  border-radius: 0;
   box-shadow: none;
-  animation: oz-drop var(--dur-fast) var(--ease-out);
+  animation: oz-drop var(--dur-base) var(--ease-out);
+}
+
+/* Its words fade a step ahead of the fold closing over them. */
+.start-screen[data-shell='compact']
+  .storage-fold.is-closing
+  .storage-panel.is-inline {
+  opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease-out);
 }
 
 /* The hairline between the readout and its details, inset like the rows. */
@@ -678,7 +718,7 @@
   padding: 0 var(--sp-3);
   color: var(--color-text);
   border-top: 1px solid var(--color-border);
-  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+  border-radius: 0 0 calc(var(--radius-lg) - 1px) calc(var(--radius-lg) - 1px);
 }
 
 .start-screen[data-shell='compact']
