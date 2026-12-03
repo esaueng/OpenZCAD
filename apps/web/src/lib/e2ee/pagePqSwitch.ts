@@ -10,7 +10,7 @@
  */
 import { identityFingerprintV2FromHashes } from '@openzcad/crypto/post-quantum';
 import type { AccountView, E2eeContext, EncryptionState } from './accountKeys';
-import { contactsContext, loadContacts } from './contacts';
+import { contactsContext, createContactsApi, loadContacts } from './contacts';
 import { createRevocationCutoffsApi } from './deviceRemoval';
 import { pageGroups } from './pageDeviceRemoval';
 import { browserPasskeys, type PasskeySecret } from './passkeys';
@@ -19,6 +19,7 @@ import {
   isSwitchedList,
   migratePqCredential,
   readPqAccountStatus,
+  readPqContactsFence,
   type PqAccountStatus,
   type PqCredential,
   type StagedPqSwitchSummary
@@ -91,7 +92,12 @@ export function pagePqSwitchActions(
               (project) => project.projectId
             ),
           contacts: async () =>
-            (await loadContacts(contactsContext(ctx), account)).list,
+            (
+              await loadContacts(
+                contactsContext(ctx, createContactsApi(fetcher)),
+                account
+              )
+            ).list,
           enabled: () => pqSwitchOpen(ctx),
           signal,
           onProgress
@@ -105,7 +111,9 @@ export function pagePqSwitchActions(
           account,
           credentials: options.credentials,
           recoveryTest: options.recoveryTest,
-          acknowledgedNotCovered: options.acknowledgedNotCovered
+          acknowledgedNotCovered: options.acknowledgedNotCovered,
+          readContactsFence: () =>
+            readPqContactsFence(ctx, account, createContactsApi(fetcher))
         })
       ).state,
     migrate: (account, migrated, credential) =>

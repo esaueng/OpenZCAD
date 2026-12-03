@@ -109,6 +109,8 @@ import {
 } from '../apps/web/src/lib/e2ee/pqSwitch';
 import type { PreparedPqSwitch } from '../apps/web/src/lib/e2ee/pqSwitchPrepare';
 import { memoryPqKeyStore } from '../apps/web/src/lib/e2ee/pqKeyStore';
+import { ensurePqDeviceKeys } from '../apps/web/src/lib/e2ee/pqDeviceKeys';
+import { pagePqSwitchActions } from '../apps/web/src/lib/e2ee/pagePqSwitch';
 import type { PasskeySecret } from '../apps/web/src/lib/e2ee/passkeys';
 import {
   openProjectKeyWrap,
@@ -1881,5 +1883,107 @@ describe('a pending device returning after the switch (wave 4C)', () => {
     expect(upgraded.unlocked).toBe(true);
     expect(isPqPendingDevice(upgraded)).toBe(false);
     expect(listedPq(upgraded, f.device.deviceId)).not.toBeNull();
+  });
+});
+
+describe('reloading after the switch, through the page actions (#2618 item 1)', () => {
+  /**
+   * The laptop announces its own stored PQ keys (`ensurePqDeviceKeys`, as
+   * Settings does in passing), then switches through Settings' page
+   * actions: prepare over the real Worker's routes, then commit.
+   */
+  async function switchedByPage() {
+    const f = await fixture({ announce: false });
+    const laptop: E2eeContext = { ...f.laptop, pqKeys: memoryPqKeyStore() };
+    expect(
+      await ensurePqDeviceKeys(laptop, f.account, { switched: false })
+    ).toMatchObject({ kind: 'announced' });
+    // The same Worker and database, with encrypted projects on, as a
+    // deployment that offers the switch has them.
+    const DB = d1Database(f.srv.db);
+    const env = { DB, AUTH_MODE: 'development', ENVIRONMENT: 'development' };
+    const pageFetcher = async (
+      input: URL | RequestInfo,
+      init?: RequestInit
+    ) => {
+      const path =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url;
+      const session = { userId: USER };
+      if (!['GET', 'HEAD', 'OPTIONS'].includes(init?.method ?? 'GET'))
+        await admitDevelopmentE2eeWrite(DB, session);
+      return handleE2eeRequest(
+        new Request(`https://zcad.test${path}`, init),
+        env,
+        session,
+        true,
+        true,
+        undefined,
+        false,
+        false,
+        false,
+        false,
+        false,
+        f.srv.pqEnabled
+      );
+    };
+    const actions = pagePqSwitchActions(laptop, pageFetcher);
+    const prepared = await actions.prepare(
+      f.account,
+      new Uint8Array(f.recovery.secret),
+      { onProgress: () => {}, signal: new AbortController().signal }
+    );
+    const state = await actions.commit(f.account, prepared, {
+      credentials: [f.recoveryCredential(), f.keepCredential()],
+      recoveryTest: async () => f.recoveryCredential(),
+      acknowledgedNotCovered: false
+    });
+    const account = ready(state);
+    expect(isSwitchedList(account.list)).toBe(true);
+    expect(readPqAccountStatus(account, markers).devices).toEqual([
+      { deviceId: f.device.deviceId, postQuantum: true }
+    ]);
+    return { ...f, laptop, account };
+  }
+
+  /** A new page on the same browser: nothing held in memory. */
+  const reload = (ctx: E2eeContext) => {
+    lockAccount(USER);
+    return { ...ctx };
+  };
+
+  it('the committing laptop reloads unlocked, by device through Seal 2', async () => {
+    const f = await switchedByPage();
+    const page = reload(f.laptop);
+    const reloaded = ready(await loadEncryption(page));
+    expect(reloaded.unlockError).toBeNull();
+    expect(reloaded.unlocked).toBe(true);
+  });
+
+  it('the laptop unlocks with its migrated passkey after a reload', async () => {
+    const f = await switchedByPage();
+    const page = reload(f.laptop);
+    (page.passkeys as ReturnType<typeof fakePasskeys>).use(KEEP);
+    const locked = ready(await loadEncryption(page));
+    const after = ready(await enrollWithPasskey(page, locked, 'Laptop'));
+    expect(after.unlocked).toBe(true);
+  });
+
+  it('the laptop unlocks with the recovery key after a reload', async () => {
+    const f = await switchedByPage();
+    const page = reload(f.laptop);
+    const locked = ready(await loadEncryption(page));
+    const after = ready(
+      await enrollWithRecoveryKey(
+        page,
+        locked,
+        new Uint8Array(f.recovery.secret),
+        'Laptop'
+      )
+    );
+    expect(after.unlocked).toBe(true);
   });
 });
