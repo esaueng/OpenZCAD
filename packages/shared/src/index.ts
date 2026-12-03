@@ -7551,6 +7551,14 @@ export type CollaborationErrorCode =
   | 'blob-unknown';
 
 /**
+ * The room's close code when the session a socket was admitted under ended
+ * (signed out, expired, a desktop or iOS token revoked, or the account
+ * erased). Unlike a dropped connection it is not retried: the browser asks
+ * the person to sign in again.
+ */
+export const COLLABORATION_SESSION_ENDED_CLOSE_CODE = 4401;
+
+/**
  * Longest accepted project name, measured after trimming. Shared so the client
  * can block an over-long name before submitting it rather than discovering the
  * limit from a rejected request.

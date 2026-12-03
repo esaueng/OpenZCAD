@@ -85,6 +85,7 @@
     "test/cloud-project-autosave.test.ts",
     "test/cloudflare-adapters.test.ts",
     "test/collaboration-checkpoint.test.ts",
+    "test/collaboration-session-revocation.test.ts",
     "test/combination-matrix.test.ts",
     "test/command-system.test.ts",
     "test/configuration-export.test.ts",

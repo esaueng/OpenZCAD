@@ -6,6 +6,7 @@ import {
   useState
 } from 'react';
 import {
+  COLLABORATION_SESSION_ENDED_CLOSE_CODE,
   PROJECT_DOCUMENT_SCHEMA_VERSION,
   type AuthSession,
   type CollaborationMember,
@@ -25,6 +26,7 @@ import {
   type ProjectConflict
 } from './conflictRecovery';
 import {
+  NativeSignInRequiredError,
   desktopCollaborationUrl,
   desktopFetch,
   isDesktopApp
@@ -149,6 +151,22 @@ const ROOM_CHANGED_MESSAGE = 'The room changed.';
  * encrypted storage (`acceptInternalMigration`, cloudflare-adapters).
  */
 export const ROOM_MIGRATING_CLOSE_CODE = 4003;
+/**
+ * Shown when the room ended the connection because the session it was
+ * opened under ended (signed out elsewhere, expired, token revoked) and
+ * renewing it was refused. The room is then not retried on its own: a new
+ * connection would only be refused.
+ */
+export const ROOM_SESSION_ENDED_MESSAGE =
+  'Your session ended. Sign in again to keep collaborating.';
+/**
+ * The wait before renewing a connection the room ended with
+ * {@link COLLABORATION_SESSION_ENDED_CLOSE_CODE}. The native apps' access
+ * tokens last 15 minutes and are refreshed on demand, so the room ends
+ * their sockets routinely; the renewal fetches a fresh ticket (or, in a
+ * browser, confirms the session cookie) before reconnecting.
+ */
+const SESSION_RENEW_DELAY_MS = 1_000;
 
 export function useCollaboration({
   enabled,
@@ -397,6 +415,9 @@ export function useCollaboration({
     let reconnectTimer: number | undefined;
     let leaseRetryTimer: number | undefined;
     let reconnectAttempt = 0;
+    // One renewal per ended session: set when the room ends a socket's
+    // session, cleared once a renewed connection is admitted (its state).
+    let sessionRenewing = false;
     let pendingDocument: ProjectDocument | null = null;
     let acknowledgedDocument: ProjectDocument | null = null;
     let conflictMerges = 0;
@@ -912,8 +933,12 @@ export function useCollaboration({
       }
       setStatus('offline');
       reconnectAttempt += 1;
+      if (reconnectTimer !== undefined) window.clearTimeout(reconnectTimer);
+      // While a session the room ended is unresolved, every retry renews it
+      // (a browser re-checks its session before any upgrade) until it is
+      // admitted again or refused for authentication.
       reconnectTimer = window.setTimeout(
-        connect,
+        sessionRenewing ? renewSession : connect,
         Math.min(10_000, 750 * 2 ** reconnectAttempt)
       );
     };
@@ -982,6 +1007,7 @@ export function useCollaboration({
           return;
         }
         if (message.type === 'state') {
+          sessionRenewing = false;
           setMembers(message.members);
           roleRef.current = message.role;
           setRole(message.role);
@@ -1333,6 +1359,8 @@ export function useCollaboration({
         if (event.code === ROOM_MIGRATING_CLOSE_CODE && !encrypted) {
           noteProjectMigrating(projectId);
         }
+        const sessionEnded =
+          event.code === COLLABORATION_SESSION_ENDED_CLOSE_CODE;
         if (socketRef.current === socket) {
           settleCheckpointDrain(
             new Error('The room disconnected before confirmation.')
@@ -1347,10 +1375,60 @@ export function useCollaboration({
           );
           socketRef.current = null;
         }
+        if (sessionEnded) {
+          // The credential the socket was opened with ended. A native token
+          // that merely expired renews; anything else would only be refused
+          // again, so after one renewal that is not admitted the room stays
+          // local until the session changes (signing out and in again
+          // restarts this effect) or the person retries.
+          if (sessionRenewing) {
+            sessionSignInRequired();
+            return;
+          }
+          sessionRenewing = true;
+          setStatus('connecting');
+          reconnectTimer = window.setTimeout(
+            renewSession,
+            SESSION_RENEW_DELAY_MS
+          );
+          return;
+        }
         scheduleReconnect();
       });
       socket.addEventListener('error', () => socket.close());
     };
+
+    function sessionSignInRequired() {
+      if (isCurrentRoom()) setStatus('rejected', ROOM_SESSION_ENDED_MESSAGE);
+    }
+
+    /**
+     * After the room ended the socket's session: a fresh ticket from the
+     * native app (which refreshes an expired access token), or in a browser
+     * a check that the session cookie is still signed in. Only a refusal
+     * for authentication asks the person to sign in; any other failure is
+     * an ordinary reconnect.
+     */
+    function renewSession() {
+      if (!isCurrentRoom()) return;
+      // The native ticket request refreshes the access token itself.
+      if (isDesktopApp() || isIosShell()) {
+        connect();
+        return;
+      }
+      void desktopFetch('/api/session', {
+        credentials: 'same-origin',
+        cache: 'no-store'
+      }).then(
+        (response) => {
+          if (!isCurrentRoom()) return;
+          if (response.status === 401) sessionSignInRequired();
+          else if (response.ok) connect();
+          else scheduleReconnect();
+        },
+        () => scheduleReconnect()
+      );
+    }
 
     function connect() {
       if (!isCurrentRoom()) {
@@ -1360,7 +1438,14 @@ export function useCollaboration({
       if (isDesktopApp() || isIosShell()) {
         void desktopCollaborationUrl(projectId!)
           .then(connectToUrl)
-          .catch(scheduleReconnect);
+          .catch((error: unknown) => {
+            // No credential left to refresh: retrying cannot succeed.
+            if (error instanceof NativeSignInRequiredError) {
+              sessionSignInRequired();
+            } else {
+              scheduleReconnect();
+            }
+          });
         return;
       }
       const url = new URL(

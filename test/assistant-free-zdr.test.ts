@@ -774,6 +774,7 @@ describe('the built-in assistant’s opt-in, on the server', () => {
           route.env.DB,
           toUserId(USER),
           { table: 'auth_sessions', tokenHash: tokenHash(TOKEN) },
+          null,
           {
             consent: 'allowed',
             version: BUILT_IN_ASSISTANT_CONSENT_VERSION,
@@ -1333,6 +1334,7 @@ describe('review round 5: a decline always applies on the server', () => {
         route.env.DB,
         toUserId(USER),
         { table: 'auth_sessions', tokenHash: tokenHash(TOKEN) },
+        null,
         {
           consent: 'declined',
           version: BUILT_IN_ASSISTANT_CONSENT_VERSION,
