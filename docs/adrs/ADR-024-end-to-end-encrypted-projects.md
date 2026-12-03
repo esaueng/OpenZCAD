@@ -4481,7 +4481,13 @@ exceeds 262,144.
      - When the owner revokes a device, the identity-signed revocation
        cutoffs (`e2ee_revocation_cutoffs`, hybrid after the floor) also
        name, per project, the hash of every transition root that device
-       signed which the owner's own client has accepted.
+       signed.
+     - Before signing them, the revoking client fetches and verifies every
+       transition root the device signed in the account's projects,
+       catching each project up to its transition if needed. If it cannot
+       verify one yet, it waits and retries. It never signs a revocation
+       that leaves out a genuine root, which would make that project's new
+       generation unreadable to every device that syncs later.
      - After the revocation, a transition root signed by that device is
        admitted only if a revocation statement names its hash. Any other
        root by it is refused, as a checkpoint by a revoked signer is today
@@ -4496,8 +4502,17 @@ exceeds 262,144.
      and former. A former project still needs a boundary: a member catching
      up there must accept the account's pre-floor Commits and departure
      classically. The leaf registry keeps a row for every leaf ever
-     certified (`e2ee_project_leaves`; only account deletion removes
-     them), so the Worker can check the list.
+     certified (`e2ee_project_leaves`), so the Worker can check the list.
+     Leaving or removal deletes no row. Rows go only with the account
+     (`e2eeProjects.ts` ~1773), with the project (`ON DELETE CASCADE`), or
+     when an abandoned staged migration is dropped (`e2eeProjectMigrations.ts`
+     `dropStaged`). The fence compares the sets as they stand at the
+     append.
+     - Each floor position names its group id, as in the working design,
+       and applies only to that group. A later group of the same project,
+       after a reset, a dropped and re-staged migration or a transition,
+       counts as unlisted under the next rule. Its key epochs therefore
+       cannot be judged against a floor key epoch from a different group.
      - For a current project the floor key epoch is as in the working
        design. For a former one it is that project's latest key epoch
        plus 1 at the append. The account can no longer act there, so the
@@ -4529,12 +4544,22 @@ exceeds 262,144.
        and, for a floored account, whose attestation verifies.
 
      A wiped device's fresh KeyPackage sits in `e2ee_key_packages`, not in
-     the leaf registry, until it is added. So the evidence is that
-     KeyPackage itself: the Remove's hybrid commit submission names its
-     reference, and the Worker keeps that KeyPackage while any stored
-     Commit names it. Members, and replay later, fetch it by that
-     reference and run the same check. Such a Commit carries no Add (the
-     cutoff rule already refuses a remove and re-add in one Commit).
+     the leaf registry, until it is added, and that table cannot hold it as
+     evidence. Its key is `(project_id, user_id, device_id)`, so the
+     device's next KeyPackage overwrites the row, and revoking an
+     invitation deletes it. The evidence therefore gets its own store:
+     - The committer submits a copy of the KeyPackage with the Remove. The
+       Worker checks it against the current `e2ee_key_packages` row by its
+       SHA-256 hash (`key_package_hash`) and, in the same D1 batch as the
+       Commit, writes it to a new append-only table
+       `e2ee_leaf_supersessions` (project, user, device, KeyPackage hash,
+       KeyPackage, attestation, epoch).
+     - The Remove's hybrid commit submission names that hash. Members, and
+       replay later, fetch the evidence by hash from the new table and run
+       the check above. The table keeps its rows for the project's
+       lifetime.
+     - Such a Commit carries no Add (the cutoff rule already refuses a
+       remove and re-add in one Commit).
 
    - **A fresh leaf, not only a fresh KeyPackage.** A device's stored
      session keeps its leaf key and that leaf's certification
@@ -4579,8 +4604,8 @@ accept until step 7.
 8. The transition: statement, authority manifest roots, replay anchor,
    Worker routes, first-key-epoch lookups, per-project state and UI.
 
-Steps 4, 5, 6 and 8 add D1 columns or tables and need migration
-authorization.
+Steps 4, 5, 6, 7 and 8 add D1 columns or tables (step 7:
+`e2ee_leaf_supersessions`) and need migration authorization.
 
 ### Required tests (additions)
 
@@ -4617,8 +4642,9 @@ These add to the working design's Required tests.
   transition root the revocation statement names, and refuses a different
   epoch-1 root signed by the revoked device.
 - **Recovery**: an editor's Remove of another member's leaf, naming the
-  same device's newer KeyPackage, is accepted by members and by replay;
-  one of a current leaf, or naming an older KeyPackage, is refused. A
+  same device's newer KeyPackage, is accepted by members and by replay,
+  including after the device has published a further KeyPackage. One of a
+  current leaf, or naming an older KeyPackage, is refused. A
   device whose stored leaf predates the cutoff generates a new leaf.
 
 ### Review
