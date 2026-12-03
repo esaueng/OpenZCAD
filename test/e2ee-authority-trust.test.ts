@@ -18,7 +18,13 @@ import {
   commitProjectGroup,
   epochAuthority
 } from '../apps/web/src/lib/e2ee/projectGroups';
-import { confirmKeySessionEnded } from '../apps/web/src/lib/e2ee/keySession';
+import {
+  allowKeySession,
+  confirmKeySessionEnded,
+  getKeySessionRevision
+} from '../apps/web/src/lib/e2ee/keySession';
+import { EncryptionFlowError } from '../apps/web/src/lib/e2ee/accountKeys';
+import type { ProjectGroupContext } from '../apps/web/src/lib/e2ee/projectGroups';
 import {
   createEncrypted,
   device,
@@ -317,5 +323,86 @@ it('does not persist authority returned after key-session teardown', async () =>
   ).rejects.toMatchObject({ name: 'AbortError' });
   expect(
     (await reader.groups.authorityStore!.read(OWNER, projectId)).accepted
+  ).toBeNull();
+});
+
+/**
+ * ADR-024 stage (b): a read-only historical unlock holds K₁ only. Once the
+ * account republishes a project's authority under K₂, K₁ cannot check its
+ * MAC; the epochs K₁ reaches must stay readable where owner intent is
+ * already pinned, and owner intent is still never bootstrapped without it.
+ */
+function historicalReader(groups: ProjectGroupContext, unreachable: number) {
+  const account = groups.account;
+  return {
+    ...groups,
+    device: null,
+    account: {
+      ...account,
+      historical: true,
+      openAccountKey: async (generation: number, keySequence: number) => {
+        if (keySequence >= unreachable)
+          throw new EncryptionFlowError(
+            'missing-wrap',
+            'That key was made after the post-quantum upgrade: re-enroll this passkey to read it.'
+          );
+        return account.openAccountKey(generation, keySequence);
+      }
+    }
+  } satisfies ProjectGroupContext;
+}
+
+it('lets a historical reader with pinned owner intent check epochs K₁ reaches past authority republished under K₂', async () => {
+  allowKeySession(getKeySessionRevision());
+  const { srv, projectId, record } = await setup();
+  const reader = device(srv, account, null);
+  // This browser verified the project's authority before the switch.
+  await loadProjectAuthority(reader.groups, projectId);
+  const k2 =
+    decodeMlsAuthorityTrust(fromBase64Url(record.record)).accountKeySequence +
+    1;
+  const republished = await reseal(record, {
+    sequence: 2,
+    accountKeySequence: k2
+  });
+  reader.answer = async (path, _init, response) =>
+    path.endsWith('/authority')
+      ? Response.json({ authority: republished })
+      : response;
+  const authority = await epochAuthority(
+    historicalReader(reader.groups, k2),
+    projectId,
+    0
+  );
+  expect(authority.roles.users).toEqual([
+    { userId: OWNER, role: 'owner', since: 0 }
+  ]);
+  // Nothing the historical reader could not check was pinned.
+  expect(
+    (await reader.groups.authorityStore!.read(OWNER, projectId)).accepted
+      ?.authority.record
+  ).toBe(record.record);
+});
+
+it('does not bootstrap owner intent for a historical reader from authority it cannot MAC-check', async () => {
+  allowKeySession(getKeySessionRevision());
+  const { srv, projectId, record } = await setup();
+  const reader = device(srv, account, null);
+  const k2 =
+    decodeMlsAuthorityTrust(fromBase64Url(record.record)).accountKeySequence +
+    1;
+  const republished = await reseal(record, {
+    sequence: 2,
+    accountKeySequence: k2
+  });
+  reader.answer = async (path, _init, response) =>
+    path.endsWith('/authority')
+      ? Response.json({ authority: republished })
+      : response;
+  await expect(
+    epochAuthority(historicalReader(reader.groups, k2), projectId, 0)
+  ).rejects.toMatchObject({ code: 'missing-wrap' });
+  expect(
+    (await reader.groups.authorityStore!.read(OWNER, projectId)).owner
   ).toBeNull();
 });
