@@ -1,0 +1,1251 @@
+/**
+ * ADR-024 stage (b), wave 6B: the account flows after a switched account's
+ * PQ floor that were refused before (account-key rotation on removal, a
+ * new passkey, a new recovery key, the approver's access for a version 3
+ * approval, the contacts list under the floor rule). A classical account
+ * is set up against the real Worker and switched by `commitPqSwitch`; the
+ * version 4 writes then go to a thin in-memory layer that stores what the
+ * stage (b) Worker would (waves 3A, 3B and 6A own the real routes), so
+ * these tests exercise exactly what the client writes and accepts.
+ */
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { DatabaseSync } from 'node:sqlite';
+import {
+  accountKeyCommitment,
+  accountKeySequences,
+  fromBase64Url,
+  generateRecoveryKey,
+  generateSymmetricKey,
+  nextContactsEntry,
+  publicKeyHash,
+  sealContactsEntries,
+  toBase64Url,
+  toHex
+} from '@openzcad/crypto';
+import {
+  SEAL_VERSION_2,
+  decodeHybridIdentityTransition,
+  decodePqDeviceListEntry,
+  encodePqPublicKeyRecord,
+  generateMlDsa65KeyPair,
+  generateMlKem768KeyPair,
+  openSealedKeyV2,
+  pqPublicKeyHash,
+  sealContactsEntriesHybrid,
+  signPqKeyAnnouncement,
+  type VerifiedPqDeviceList
+} from '@openzcad/crypto/post-quantum';
+import type {
+  E2eeAccountKeyHistoryRecord,
+  E2eeAccountResponse,
+  E2eeAppendDeviceListRequest,
+  E2eeContactsEntryRecord,
+  E2eeReplacedIdentityRecord,
+  E2eeReplaceIdentityRequest
+} from '@openzcad/shared';
+import { admitDevelopmentE2eeWrite } from '../apps/web/worker/e2eeWriteAuthorization';
+import { handleE2eeRequest } from '../apps/web/worker/e2ee';
+import {
+  addPasskey,
+  enrollWithRecoveryKey,
+  loadEncryption,
+  lockAccount,
+  openHybridIdentity,
+  removeDevice,
+  removePasskey,
+  replaceRecoveryKey,
+  setUpEncryption,
+  type AccountView,
+  type E2eeContext,
+  type EncryptionState,
+  type RemovalParticipantStep
+} from '../apps/web/src/lib/e2ee/accountKeys';
+import {
+  createE2eeApi,
+  E2eeApiError,
+  type E2eeApi
+} from '../apps/web/src/lib/e2ee/e2eeApi';
+import { memoryDeviceStore } from '../apps/web/src/lib/e2ee/deviceStore';
+import {
+  allowKeySession,
+  getKeySessionRevision
+} from '../apps/web/src/lib/e2ee/keySession';
+import {
+  localStoragePqFloorMarkers,
+  setPqFloorMarkersForTesting,
+  type PqFloorMarkerStore
+} from '../apps/web/src/lib/e2ee/pqFloorMarker';
+import { memoryPqKeyStore } from '../apps/web/src/lib/e2ee/pqKeyStore';
+import { getOrCreatePqDeviceKeys } from '../apps/web/src/lib/e2ee/pqDeviceKeys';
+import {
+  commitPqSwitch,
+  markerText,
+  openTargetIdentityPq,
+  PqSwitchError,
+  type E2eePqDeviceListAppendRequest,
+  type PqCredential
+} from '../apps/web/src/lib/e2ee/pqSwitch';
+import {
+  createPqApprovalAccess,
+  grantNamesOtherIdentity,
+  pageApprovalAccess
+} from '../apps/web/src/lib/e2ee/pqPostFloor';
+import {
+  hybridCertification,
+  signHybridApprovalGrant,
+  signHybridCertification
+} from '../apps/web/src/lib/e2ee/pqDeviceApproval';
+import {
+  contactsContext,
+  ContactsError,
+  loadContacts,
+  untrustContact,
+  type ContactsApi
+} from '../apps/web/src/lib/e2ee/contacts';
+import { memoryContactPins } from '../apps/web/src/lib/e2ee/contactPins';
+import { unlockedAccount } from '../apps/web/src/lib/e2ee/unlockedKeys';
+import type { PreparedPqSwitch } from '../apps/web/src/lib/e2ee/pqSwitchPrepare';
+import type { PasskeySecret } from '../apps/web/src/lib/e2ee/passkeys';
+import { d1Database, migratedDatabase } from './d1-sqlite';
+
+const USER = 'user_alice';
+const NOW = 1_760_000_000_000;
+const KEEP = 'pk_keep';
+const OLD = 'pk_old';
+const NEW = 'pk_new';
+const THIRD = 'pk_third';
+const passkeySecret = (id: string) =>
+  new Uint8Array(32).fill(id === KEEP ? 0x72 : id === NEW ? 0x73 : 0x71);
+
+let markers: PqFloorMarkerStore;
+
+beforeEach(() => {
+  allowKeySession(getKeySessionRevision());
+  markers = localStoragePqFloorMarkers(null);
+  setPqFloorMarkersForTesting(markers);
+});
+
+function realFetcher(db: DatabaseSync) {
+  const DB = d1Database(db);
+  const env = { DB, AUTH_MODE: 'development', ENVIRONMENT: 'development' };
+  return async (path: string, init?: RequestInit) => {
+    const session = { userId: USER };
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(init?.method ?? 'GET'))
+      await admitDevelopmentE2eeWrite(DB, session);
+    return handleE2eeRequest(
+      new Request(`https://zcad.test${path}`, init),
+      env,
+      session,
+      true
+    );
+  };
+}
+
+/** What the stage (b) Worker stores for one account, after the floor. */
+interface PqServer {
+  real: E2eeApi;
+  pqEnabled: boolean;
+  snapshot: E2eeAccountResponse | null;
+  history: E2eeAccountKeyHistoryRecord[];
+  announcements: { deviceId: string; statement: string; signature: string }[];
+  keys: { keyHash: string; record: string }[];
+  appends: E2eePqDeviceListAppendRequest[];
+  replacements: (E2eeReplaceIdentityRequest & { pqKeys: string[] })[];
+  /** What the fake keeps for `replacements`: one per replacement. */
+  replacementChain: E2eeReplacedIdentityRecord[];
+  /** Serve the replaced generation beside a version 2 transition (6A). */
+  serveReplaced: boolean;
+  /** Serve every retained replaced generation (`replacements`, #2614). */
+  serveReplacements: boolean;
+  /** A Worker before migration 0075: a seed repair is unavailable (503). */
+  refuseSeedRepairs: boolean;
+}
+
+const isVersion4 = (entry: string) => fromBase64Url(entry)[3] === 4;
+
+async function keyRecord(record: string) {
+  const bytes = fromBase64Url(record);
+  const algorithm = bytes[4] === 1 ? 'ML-DSA-65' : 'ML-KEM-768';
+  return {
+    keyHash: toHex(await pqPublicKeyHash(algorithm, bytes.slice(5))),
+    record
+  };
+}
+
+function pqApi(srv: PqServer): E2eeApi {
+  const withPq = (response: E2eeAccountResponse): E2eeAccountResponse => {
+    const copy = structuredClone(response);
+    if (copy.current) {
+      Object.assign(copy.current, {
+        pq: { announcements: srv.announcements, keys: srv.keys }
+      });
+    }
+    return copy;
+  };
+  return {
+    ...srv.real,
+    config: async () => ({
+      ...(await srv.real.config()),
+      ...(srv.pqEnabled ? { pqSwitchEnabled: true } : {})
+    }),
+    account: async () => withPq(srv.snapshot ?? (await srv.real.account())),
+    accountKeyHistory: async () =>
+      srv.snapshot
+        ? { history: structuredClone(srv.history) }
+        : srv.real.accountKeyHistory(),
+    appendDeviceList: async (input: E2eeAppendDeviceListRequest) => {
+      const request = input as E2eePqDeviceListAppendRequest;
+      if (!isVersion4(request.entry) && !srv.snapshot) {
+        return srv.real.appendDeviceList(input);
+      }
+      srv.snapshot ??= await srv.real.account();
+      if (srv.history.length === 0) {
+        srv.history = (await srv.real.accountKeyHistory()).history;
+      }
+      const current = srv.snapshot.current!;
+      if (request.generation !== current.generation) {
+        throw new E2eeApiError(409, 'Stale generation.', 'E2EE_CONFLICT');
+      }
+      const repairing = request.wraps.some(
+        (w) =>
+          w.purpose === 'identity-pq-key' &&
+          current.wraps.some(
+            (held) =>
+              held.purpose === 'unlock-target-key' &&
+              held.targetId === w.targetId
+          )
+      );
+      if (repairing && srv.refuseSeedRepairs) {
+        throw new E2eeApiError(
+          503,
+          'Encryption is temporarily unavailable.',
+          'E2EE_UNAVAILABLE'
+        );
+      }
+      srv.appends.push(structuredClone(request));
+      const sequence = current.entries.length;
+      current.entries.push({
+        sequence,
+        entry: request.entry,
+        signature: request.signature
+      });
+      if (request.history) {
+        // A rotation deletes every current account-key wrap first.
+        current.wraps = current.wraps.filter(
+          (w) => w.purpose !== 'account-key' && w.purpose !== 'encryption-key'
+        );
+      }
+      for (const wrap of request.wraps) {
+        current.wraps = current.wraps.filter(
+          (w) => !(w.purpose === wrap.purpose && w.targetId === wrap.targetId)
+        );
+        current.wraps.push({ ...wrap, keySequence: sequence });
+      }
+      if (request.history) {
+        srv.history.push({ ...request.history, createdAt: 'now' });
+      }
+      for (const record of request.pqKeys ?? []) {
+        srv.keys.push(await keyRecord(record));
+      }
+      return withPq(srv.snapshot);
+    },
+    replaceIdentity: async (input) => {
+      const request = input as E2eeReplaceIdentityRequest & {
+        pqKeys: string[];
+      };
+      if (!isVersion4(request.entry)) return srv.real.replaceIdentity(input);
+      srv.replacements.push(structuredClone(request));
+      const previous = srv.snapshot?.current;
+      if (!previous) throw new Error('No identity to replace.');
+      // 6A's shape: the replaced generation beside a version 2 transition.
+      // Only the records the check needs (#2614): the replaced identity's
+      // ML-DSA key and the one that signed the transition replacing it.
+      const floor = previous.entries
+        .map((row) => fromBase64Url(row.entry))
+        .find((entry) => entry[3] === 4)!;
+      const needed = new Set([
+        toHex(decodePqDeviceListEntry(floor).identityMlDsaKeyHash),
+        toHex(
+          decodeHybridIdentityTransition(
+            fromBase64Url(request.transition.statement)
+          ).signerMlDsaKeyHash
+        )
+      ]);
+      const replaced: E2eeReplacedIdentityRecord = {
+        generation: previous.generation,
+        identityKey: previous.identityKey,
+        entries: structuredClone(previous.entries),
+        pqKeys: structuredClone(srv.keys.filter((k) => needed.has(k.keyHash)))
+      };
+      // Every generation version 2 transitions lead here from, oldest
+      // first, each with the transition that replaced it.
+      const replacements = [
+        ...structuredClone(srv.replacementChain),
+        { ...replaced, replacedBy: request.transition }
+      ];
+      srv.replacementChain = replacements;
+      srv.keys = await Promise.all(request.pqKeys.map(keyRecord));
+      srv.announcements = [];
+      srv.history.push({ ...request.history, createdAt: 'now' });
+      const snapshot: E2eeAccountResponse = {
+        current: {
+          generation: request.generation,
+          identityKey: request.identityKey,
+          createdAt: 'now',
+          entries: [
+            { sequence: 0, entry: request.entry, signature: request.signature }
+          ],
+          transition: request.transition,
+          wraps: request.wraps.map((w) => ({ ...w, keySequence: 0 })),
+          ...(srv.serveReplaced ? { replaced } : {}),
+          ...(srv.serveReplaced && srv.serveReplacements
+            ? { replacements: structuredClone(replacements) }
+            : {})
+        },
+        previous: []
+      };
+      srv.snapshot = snapshot;
+      return withPq(snapshot);
+    }
+  };
+}
+
+function fakePasskeys() {
+  const select = async (id: string): Promise<PasskeySecret> => ({
+    targetId: id,
+    secret: passkeySecret(id),
+    enrollmentLabel: `OpenZCAD encryption ${id}`
+  });
+  let next = OLD;
+  return {
+    create: vi.fn(async () => select(next)),
+    get: vi.fn(async () => select(next)),
+    use(id: string) {
+      next = id;
+    }
+  };
+}
+
+function ready(state: EncryptionState): AccountView {
+  if (state.kind !== 'ready')
+    throw new Error(`Expected ready, got ${state.kind}`);
+  return state.account;
+}
+
+/**
+ * A classical account (recovery key, passkeys `OLD` and `KEEP`, a laptop
+ * with stored PQ keys it announced, a tablet that never did), switched:
+ * the recovery key and `KEEP` migrated, `OLD` left un-migrated, the tablet
+ * pending.
+ */
+async function switched() {
+  const db = migratedDatabase();
+  db.prepare(`INSERT INTO users (id, email, created_at) VALUES (?, ?, ?)`).run(
+    USER,
+    'alice@example.com',
+    '2026-10-20T00:00:00.000Z'
+  );
+  const srv: PqServer = {
+    real: createE2eeApi(realFetcher(db)),
+    pqEnabled: true,
+    snapshot: null,
+    history: [],
+    announcements: [],
+    keys: [],
+    appends: [],
+    replacements: [],
+    replacementChain: [],
+    serveReplaced: true,
+    serveReplacements: true,
+    refuseSeedRepairs: false
+  };
+  const recovery = await generateRecoveryKey();
+  const passkeys = fakePasskeys();
+  const laptop: E2eeContext = {
+    userId: USER,
+    api: pqApi(srv),
+    store: memoryDeviceStore(),
+    now: () => NOW,
+    passkeys,
+    pqKeys: memoryPqKeyStore()
+  };
+  let account = ready(
+    await setUpEncryption(laptop, {
+      recoverySecret: recovery.secret,
+      label: 'Laptop'
+    })
+  );
+  passkeys.use(OLD);
+  account = ready(await addPasskey(laptop, account, recovery.secret));
+  passkeys.use(KEEP);
+  ready(await addPasskey(laptop, account, recovery.secret));
+  const tablet: E2eeContext = {
+    userId: USER,
+    api: pqApi(srv),
+    store: memoryDeviceStore(),
+    now: () => NOW
+  };
+  const tabletView = (await loadEncryption(tablet)) as {
+    account: AccountView;
+  };
+  ready(
+    await enrollWithRecoveryKey(
+      tablet,
+      tabletView.account,
+      recovery.secret,
+      'Tablet'
+    )
+  );
+  account = ready(await loadEncryption(laptop));
+  const device = (await laptop.store.loadDevice(USER))!;
+  const tabletId = (await tablet.store.loadDevice(USER))!.deviceId;
+  const laptopPq = await getOrCreatePqDeviceKeys(
+    { ...laptop, api: laptop.api },
+    device
+  );
+  const announcement = await signPqKeyAnnouncement(device.signing.privateKey, {
+    userId: USER,
+    identityKeyHash: account.list.identityKeyHash,
+    deviceId: device.deviceId,
+    signingKeyHash: await publicKeyHash(device.signingPublicKey),
+    mlDsaKeyHash: await pqPublicKeyHash('ML-DSA-65', laptopPq.mlDsaPublicKey),
+    mlKemKeyHash: await pqPublicKeyHash('ML-KEM-768', laptopPq.mlKemPublicKey),
+    issuedAt: NOW
+  });
+  srv.announcements.push({
+    deviceId: device.deviceId,
+    statement: toBase64Url(announcement.statement),
+    signature: toBase64Url(announcement.signature)
+  });
+  srv.keys.push(
+    await keyRecord(
+      toBase64Url(encodePqPublicKeyRecord('ML-DSA-65', laptopPq.mlDsaPublicKey))
+    ),
+    await keyRecord(
+      toBase64Url(
+        encodePqPublicKeyRecord('ML-KEM-768', laptopPq.mlKemPublicKey)
+      )
+    )
+  );
+  const head = account.list.entries.at(-1)!;
+  const prepared: PreparedPqSwitch = {
+    version: 1,
+    userId: USER,
+    generation: account.generation,
+    preparedAt: NOW,
+    recovery: {
+      verified: true,
+      targetId: account.list.unlockTargets.find(
+        (t) => t.kind === 'recovery-key'
+      )!.targetId
+    },
+    preSwitchKey: {
+      generation: account.generation,
+      keySequence: accountKeySequences(account.list).at(-1)!,
+      commitment: account.list.head.accountKeyCommitment
+    },
+    deviceListHead: {
+      identityKeyHash: account.list.identityKeyHash,
+      sequence: head.entry.sequence,
+      entryHash: head.hash
+    },
+    contactsHead: null,
+    projects: [],
+    ready: true
+  };
+  const recoveryCredential = (): PqCredential => ({
+    kind: 'recovery-key',
+    secret: new Uint8Array(recovery.secret)
+  });
+  const committed = await commitPqSwitch(prepared, {
+    ctx: laptop,
+    account,
+    credentials: [
+      recoveryCredential(),
+      { kind: 'passkey', targetId: KEEP, secret: passkeySecret(KEEP) }
+    ],
+    recoveryTest: async () => recoveryCredential(),
+    readContactsFence: async () => ({ head: null, recordHash: null }),
+    markers
+  });
+  srv.appends.length = 0;
+  return {
+    srv,
+    laptop,
+    passkeys,
+    recovery,
+    device,
+    tabletId,
+    laptopPq,
+    tablet,
+    account: ready(committed.state)
+  };
+}
+
+type Switched = Awaited<ReturnType<typeof switched>>;
+
+const recoveryTargetOf = (account: AccountView) =>
+  account.list.unlockTargets.find((t) => t.kind === 'recovery-key')!;
+
+const accountKeyWraps = (request: E2eePqDeviceListAppendRequest) =>
+  request.wraps.filter((w) => w.purpose === 'account-key');
+
+/** K as the page holds it, checked against the list's commitment. */
+async function pageKeyMatches(account: AccountView): Promise<boolean> {
+  const cached = unlockedAccount(USER);
+  if (!cached) return false;
+  return (
+    toHex(await accountKeyCommitment(cached.accountKey)) ===
+    toHex(account.list.head.accountKeyCommitment)
+  );
+}
+
+describe('account-key rotation after the floor', () => {
+  it('removes an un-migrated passkey: hybrid entry, the new key by Seal 2 only to certified keys, old under new', async () => {
+    const f = await switched();
+    const before = f.account.list.head.accountKeyCommitment;
+    const account = ready(
+      await removePasskey(f.laptop, f.account, OLD, f.recovery.secret)
+    );
+    const append = f.srv.appends.at(-1)!;
+    expect(fromBase64Url(append.entry)[3]).toBe(4);
+    // Seal 2 only, to the laptop and the migrated targets; the pending
+    // tablet and the removed passkey receive nothing.
+    const targets = accountKeyWraps(append)
+      .map((w) => w.targetId)
+      .sort();
+    expect(targets).toEqual(
+      [f.device.deviceId, recoveryTargetOf(account).targetId, KEEP].sort()
+    );
+    for (const wrap of accountKeyWraps(append)) {
+      expect(fromBase64Url(wrap.wrapped)[0]).toBe(SEAL_VERSION_2);
+    }
+    expect(append.wraps.some((w) => w.targetId === f.tabletId)).toBe(false);
+    expect(append.history).toBeDefined();
+    expect(account.list.unlockTargets.some((t) => t.targetId === OLD)).toBe(
+      false
+    );
+    expect(toHex(account.list.head.accountKeyCommitment)).not.toBe(
+      toHex(before)
+    );
+    // The page wraps every later epoch under the new key.
+    expect(await pageKeyMatches(account)).toBe(true);
+    expect(account.unlocked).toBe(true);
+    // A migrated credential opens the new key from its own records.
+    const opened = await openTargetIdentityPq(
+      f.laptop,
+      account,
+      recoveryTargetOf(account),
+      f.recovery.secret
+    );
+    expect(toHex(await accountKeyCommitment(opened.accountKey))).toBe(
+      toHex(account.list.head.accountKeyCommitment)
+    );
+  });
+
+  it('removes the pending device and hands the participant the ML-DSA seed for hybrid cutoffs', async () => {
+    const f = await switched();
+    const seeds: number[] = [];
+    const participant: RemovalParticipantStep = {
+      prepare: async () => undefined,
+      cutoffsFor: async (step) => {
+        seeds.push(step.identityMlDsaSeed?.byteLength ?? 0);
+        return undefined;
+      },
+      complete: async (step) => {
+        seeds.push(step.identityMlDsaSeed?.byteLength ?? 0);
+      }
+    };
+    const account = ready(
+      await removeDevice(
+        f.laptop,
+        f.account,
+        f.tabletId,
+        f.recovery.secret,
+        participant
+      )
+    );
+    expect(seeds).toEqual([32, 32]);
+    expect(account.list.devices.map((d) => d.deviceId)).toEqual([
+      f.device.deviceId
+    ]);
+    const entry = decodePqDeviceListEntry(
+      fromBase64Url(f.srv.appends.at(-1)!.entry)
+    );
+    expect(entry.revoked).toEqual([
+      expect.objectContaining({ id: f.tabletId, replacedBy: f.device.deviceId })
+    ]);
+    expect(await pageKeyMatches(account)).toBe(true);
+  });
+
+  it('refuses while E2EE_PQ_SWITCH_ENABLED is off and appends nothing', async () => {
+    const f = await switched();
+    f.srv.pqEnabled = false;
+    await expect(
+      removePasskey(f.laptop, f.account, OLD, f.recovery.secret)
+    ).rejects.toSatisfy(
+      (e: unknown) => e instanceof PqSwitchError && e.code === 'disabled'
+    );
+    expect(f.srv.appends).toHaveLength(0);
+  });
+
+  it('refuses an un-migrated passkey as the authorization', async () => {
+    const f = await switched();
+    f.passkeys.use(OLD);
+    await expect(
+      removeDevice(f.laptop, f.account, f.tabletId, 'passkey')
+    ).rejects.toSatisfy(
+      (e: unknown) => e instanceof PqSwitchError && e.code === 'historical-only'
+    );
+    expect(f.srv.appends).toHaveLength(0);
+  });
+});
+
+describe('enrolling a device by credential after the floor', () => {
+  it('certifies a new browser with its own PQ keys and delivers K by Seal 2 only', async () => {
+    const f = await switched();
+    const phone: E2eeContext = {
+      ...f.laptop,
+      store: memoryDeviceStore(),
+      pqKeys: memoryPqKeyStore()
+    };
+    lockAccount(USER);
+    const view = await loadEncryption(phone);
+    if (view.kind !== 'ready') throw new Error(view.kind);
+    const account = ready(
+      await enrollWithRecoveryKey(
+        phone,
+        view.account,
+        f.recovery.secret,
+        'Phone'
+      )
+    );
+    const append = f.srv.appends.at(-1)!;
+    expect(fromBase64Url(append.entry)[3]).toBe(4);
+    expect(append.history).toBeUndefined();
+    expect(append.pqKeys).toHaveLength(2);
+    const id = (await phone.store.loadDevice(USER))!.deviceId;
+    expect(append.wraps).toEqual([
+      expect.objectContaining({ purpose: 'account-key', targetId: id })
+    ]);
+    expect(fromBase64Url(append.wraps[0]!.wrapped)[0]).toBe(SEAL_VERSION_2);
+    const listed = (account.list as VerifiedPqDeviceList).devices.find(
+      (d) => d.deviceId === id
+    )!;
+    expect(listed.pq).not.toBeNull();
+    expect(account.deviceStatus).toBe('certified');
+    expect(account.unlocked).toBe(true);
+  });
+
+  it('upgrades the pending device in its own row by its own recovery-key unlock', async () => {
+    const f = await switched();
+    const tablet: E2eeContext = { ...f.tablet, pqKeys: memoryPqKeyStore() };
+    // Another browser: none of the laptop's unlocked keys.
+    lockAccount(USER);
+    const view = await loadEncryption(tablet);
+    if (view.kind !== 'ready') throw new Error(view.kind);
+    expect(view.account.unlocked).toBe(false);
+    const account = ready(
+      await enrollWithRecoveryKey(
+        tablet,
+        view.account,
+        f.recovery.secret,
+        'Tablet'
+      )
+    );
+    const devices = (account.list as VerifiedPqDeviceList).devices;
+    expect(devices).toHaveLength(2);
+    expect(devices.find((d) => d.deviceId === f.tabletId)?.pq).not.toBeNull();
+    expect(account.unlocked).toBe(true);
+  });
+});
+
+describe('the identity seed of a target migrated without it', () => {
+  it('is sealed by the next version 4 append, once, and left out where the Worker cannot store it', async () => {
+    const f = await switched();
+    const lacksSeed = () => {
+      const current = f.srv.snapshot!.current!;
+      current.wraps = current.wraps.filter(
+        (w) => !(w.purpose === 'identity-pq-key' && w.targetId === KEEP)
+      );
+    };
+    // A floor accepted before the Worker stored ML-DSA seeds kept none.
+    lacksSeed();
+    f.srv.refuseSeedRepairs = true;
+    let account = ready(
+      await removePasskey(f.laptop, f.account, OLD, f.recovery.secret)
+    );
+    // Refused once (503), then appended without the repair.
+    expect(
+      f.srv.appends.at(-1)!.wraps.some((w) => w.purpose === 'identity-pq-key')
+    ).toBe(false);
+    f.srv.refuseSeedRepairs = false;
+    f.passkeys.use(NEW);
+    account = ready(await addPasskey(f.laptop, account, f.recovery.secret));
+    const repaired = f.srv.appends
+      .at(-1)!
+      .wraps.filter((w) => w.purpose === 'identity-pq-key')
+      .map((w) => w.targetId)
+      .sort();
+    expect(repaired).toEqual([KEEP, NEW].sort());
+    // The repaired passkey opens the identity's ML-DSA seed, the same one
+    // the recovery key opens.
+    const keep = account.list.unlockTargets.find((t) => t.targetId === KEEP)!;
+    const byPasskey = await openTargetIdentityPq(
+      f.laptop,
+      account,
+      keep,
+      passkeySecret(KEEP)
+    );
+    const byRecovery = await openTargetIdentityPq(
+      f.laptop,
+      account,
+      recoveryTargetOf(account),
+      f.recovery.secret
+    );
+    expect(toHex(byPasskey.identityMlDsaSeed)).toBe(
+      toHex(byRecovery.identityMlDsaSeed)
+    );
+    // Held now: the next append seals it to the new passkey alone.
+    f.passkeys.use(THIRD);
+    ready(await addPasskey(f.laptop, account, f.recovery.secret));
+    expect(
+      f.srv.appends
+        .at(-1)!
+        .wraps.filter((w) => w.purpose === 'identity-pq-key')
+        .map((w) => w.targetId)
+    ).toEqual([THIRD]);
+  });
+});
+
+describe('a new passkey after the floor', () => {
+  it('certifies an ML-KEM target key and seals K, the identity and its ML-DSA seed by Seal 2', async () => {
+    const f = await switched();
+    f.passkeys.use(NEW);
+    const account = ready(
+      await addPasskey(f.laptop, f.account, f.recovery.secret)
+    );
+    const append = f.srv.appends.at(-1)!;
+    expect(fromBase64Url(append.entry)[3]).toBe(4);
+    expect(append.history).toBeUndefined();
+    const purposes = append.wraps
+      .filter((w) => w.targetId === NEW)
+      .map((w) => w.purpose as string)
+      .sort();
+    expect(purposes).toEqual([
+      'account-key',
+      'identity-key',
+      'identity-pq-key',
+      'unlock-target-key'
+    ]);
+    for (const wrap of append.wraps.filter(
+      (w) => w.purpose !== 'unlock-target-key'
+    )) {
+      expect(fromBase64Url(wrap.wrapped)[0]).toBe(SEAL_VERSION_2);
+    }
+    expect(append.pqKeys).toHaveLength(1);
+    const target = (account.list as VerifiedPqDeviceList).unlockTargets.find(
+      (t) => t.targetId === NEW
+    )!;
+    expect(target.mlKemKeyHash).not.toBeNull();
+    // The new passkey alone opens both identity halves and the current key.
+    const opened = await openTargetIdentityPq(
+      f.laptop,
+      account,
+      target,
+      passkeySecret(NEW)
+    );
+    expect(toHex(await accountKeyCommitment(opened.accountKey))).toBe(
+      toHex(account.list.head.accountKeyCommitment)
+    );
+    expect(opened.identityMlDsaSeed.byteLength).toBe(32);
+  });
+});
+
+/** Another browser that saw the switched identity: its own pin and marker. */
+async function observer(f: Switched) {
+  const ctx: E2eeContext = {
+    userId: USER,
+    api: pqApi(f.srv),
+    store: memoryDeviceStore(),
+    now: () => NOW
+  };
+  await ctx.store.savePin(USER, f.account.list);
+  const own = localStoragePqFloorMarkers(null);
+  own.save(markerText((f.account.list as VerifiedPqDeviceList).marker!));
+  return {
+    ctx,
+    markers: own,
+    async load(): Promise<EncryptionState> {
+      setPqFloorMarkersForTesting(own);
+      try {
+        return await loadEncryption(ctx);
+      } finally {
+        setPqFloorMarkersForTesting(markers);
+      }
+    }
+  };
+}
+
+describe('a new recovery key after the floor (identity replacement)', () => {
+  it('starts the new identity at its own version 4 floor, with a version 2 transition by the old identity pair', async () => {
+    const f = await switched();
+    const other = await observer(f);
+    const fresh = await generateRecoveryKey();
+    const account = ready(
+      await replaceRecoveryKey(
+        f.laptop,
+        f.account,
+        fresh.secret,
+        f.recovery.secret
+      )
+    );
+    const request = f.srv.replacements.at(-1)!;
+    const genesis = decodePqDeviceListEntry(fromBase64Url(request.entry));
+    expect(genesis.sequence).toBe(0);
+    expect(genesis.floor).toEqual({ contactsHead: null, historicalWraps: [] });
+    expect(genesis.devices.map((d) => d.pq !== null)).toEqual([true]);
+    expect(genesis.unlockTargets[0]!.mlKemKeyHash).not.toBeNull();
+    const transition = decodeHybridIdentityTransition(
+      fromBase64Url(request.transition.statement)
+    );
+    expect(transition.signer).toBe('identity');
+    expect(request.pqKeys).toHaveLength(4);
+    for (const wrap of request.wraps.filter(
+      (w) => w.purpose !== 'unlock-target-key' && w.purpose !== 'encryption-key'
+    )) {
+      expect(fromBase64Url(wrap.wrapped)[0]).toBe(SEAL_VERSION_2);
+    }
+    // This browser moved its marker to the new floor.
+    expect(markers.load(USER)?.identityKeyHash).toBe(
+      toHex(account.list.identityKeyHash)
+    );
+    expect(markers.load(USER)?.floorSequence).toBe(0);
+    expect(account.generation).toBe(f.account.generation + 1);
+    expect(await pageKeyMatches(account)).toBe(true);
+    // The new recovery key opens the new identity's records.
+    const opened = await openTargetIdentityPq(
+      f.laptop,
+      account,
+      recoveryTargetOf(account),
+      fresh.secret
+    );
+    expect(toHex(await accountKeyCommitment(opened.accountKey))).toBe(
+      toHex(account.list.head.accountKeyCommitment)
+    );
+    // Another marked browser accepts it as an identity change, not a fork.
+    expect((await other.load()).kind).toBe('identity-changed');
+  });
+
+  it('accepts a device-signed transition on a marked browser only through its pin', async () => {
+    const f = await switched();
+    const other = await observer(f);
+    const fresh = await generateRecoveryKey();
+    ready(await replaceRecoveryKey(f.laptop, f.account, fresh.secret, null));
+    const request = f.srv.replacements.at(-1)!;
+    expect(
+      decodeHybridIdentityTransition(
+        fromBase64Url(request.transition.statement)
+      ).signer
+    ).toBe('device');
+    expect((await other.load()).kind).toBe('identity-changed');
+  });
+
+  it('is a fork for a marked browser when the replaced generation is not served', async () => {
+    const f = await switched();
+    const other = await observer(f);
+    f.srv.serveReplaced = false;
+    const fresh = await generateRecoveryKey();
+    ready(
+      await replaceRecoveryKey(
+        f.laptop,
+        f.account,
+        fresh.secret,
+        f.recovery.secret
+      )
+    );
+    expect((await other.load()).kind).toBe('fork');
+  });
+
+  it('is a fork for marked browsers when a pre-floor list or the replaced identity is replayed', async () => {
+    const f = await switched();
+    const other = await observer(f);
+    const floored = structuredClone(f.srv.snapshot);
+    const flooredPq = structuredClone({
+      keys: f.srv.keys,
+      announcements: f.srv.announcements
+    });
+    // The pre-floor classical account, as the server held it before the
+    // switch (the stage (b) layer never wrote it to the real Worker).
+    f.srv.snapshot = null;
+    lockAccount(USER);
+    expect((await loadEncryption(f.laptop)).kind).toBe('fork');
+    expect((await other.load()).kind).toBe('fork');
+    // A recovery-key replacement from the last good view writes nothing.
+    const fresh = await generateRecoveryKey();
+    await expect(
+      replaceRecoveryKey(f.laptop, f.account, fresh.secret, f.recovery.secret)
+    ).rejects.toThrow();
+    expect(f.srv.replacements).toHaveLength(0);
+
+    // After a replacement both browsers accepted, the replaced identity
+    // served again (its own floor and all) is a fork too.
+    f.srv.snapshot = floored;
+    ready(
+      await replaceRecoveryKey(
+        f.laptop,
+        ready(await loadEncryption(f.laptop)),
+        fresh.secret,
+        f.recovery.secret
+      )
+    );
+    expect((await other.load()).kind).toBe('identity-changed');
+    // The replaced identity's own record, PQ keys included.
+    f.srv.snapshot = floored;
+    f.srv.keys = flooredPq.keys;
+    f.srv.announcements = flooredPq.announcements;
+    lockAccount(USER);
+    expect((await loadEncryption(f.laptop)).kind).toBe('fork');
+    expect((await other.load()).kind).toBe('fork');
+  });
+
+  it('catches a marker two replacements behind up one transition at a time', async () => {
+    const f = await switched();
+    const other = await observer(f);
+    const stale = await observer(f);
+    // Two device-signed replacements: the second step's signer is checked
+    // through the head of the list the first step verified.
+    const first = await generateRecoveryKey();
+    const middle = ready(
+      await replaceRecoveryKey(f.laptop, f.account, first.secret, null)
+    );
+    const second = await generateRecoveryKey();
+    const account = ready(
+      await replaceRecoveryKey(f.laptop, middle, second.secret, null)
+    );
+    const current = f.srv.snapshot!.current!;
+    expect(current.replacements?.map((r) => r.generation)).toEqual([
+      f.account.generation,
+      middle.generation
+    ]);
+    expect((await other.load()).kind).toBe('identity-changed');
+    expect(other.markers.load(USER)?.identityKeyHash).toBe(
+      toHex(account.list.identityKeyHash)
+    );
+    // Shown only the last transition, the same browser state cannot tell
+    // the replacement from a fork.
+    expect(current.replacements?.every((r) => r.pqKeys.length <= 2)).toBe(true);
+    f.srv.serveReplacements = false;
+    current.replacements = undefined;
+    expect((await stale.load()).kind).toBe('fork');
+    expect(stale.markers.load(USER)?.identityKeyHash).toBe(
+      toHex(f.account.list.identityKeyHash)
+    );
+  });
+
+  it('asks for a reload, not a fork, when a replaced generation’s needed record is missing', async () => {
+    const f = await switched();
+    const other = await observer(f);
+    const first = await generateRecoveryKey();
+    const middle = ready(
+      await replaceRecoveryKey(f.laptop, f.account, first.secret, null)
+    );
+    const second = await generateRecoveryKey();
+    const account = ready(
+      await replaceRecoveryKey(f.laptop, middle, second.secret, null)
+    );
+    const current = f.srv.snapshot!.current!;
+    // A concurrent replacement pruned the oldest step's records between
+    // the Worker's reads.
+    const kept = current.replacements![0]!.pqKeys;
+    current.replacements![0]!.pqKeys = [];
+    await expect(other.load()).rejects.toThrow(/Reload this page/);
+    expect(other.markers.load(USER)?.identityKeyHash).toBe(
+      toHex(f.account.list.identityKeyHash)
+    );
+    // The middle step's record missing is the same.
+    current.replacements![0]!.pqKeys = kept;
+    const middleKeys = current.replacements![1]!.pqKeys;
+    current.replacements![1]!.pqKeys = [];
+    await expect(other.load()).rejects.toThrow(/Reload this page/);
+    // The reload reads a consistent answer and catches up.
+    current.replacements![1]!.pqKeys = middleKeys;
+    expect((await other.load()).kind).toBe('identity-changed');
+    expect(other.markers.load(USER)?.identityKeyHash).toBe(
+      toHex(account.list.identityKeyHash)
+    );
+  });
+
+  it('refuses on a pending device, which a new floor cannot list', async () => {
+    const f = await switched();
+    const bare: E2eeContext = { ...f.laptop, pqKeys: memoryPqKeyStore() };
+    const fresh = await generateRecoveryKey();
+    await expect(
+      replaceRecoveryKey(bare, f.account, fresh.secret, f.recovery.secret)
+    ).rejects.toThrow(/post-quantum upgrade/);
+    expect(f.srv.replacements).toHaveLength(0);
+  });
+});
+
+describe('the approver’s post-quantum access', () => {
+  it('is absent while E2EE_PQ_SWITCH_ENABLED is off', async () => {
+    const f = await switched();
+    f.srv.pqEnabled = false;
+    expect(await pageApprovalAccess(f.laptop)).toBeNull();
+    f.srv.pqEnabled = true;
+    expect(await pageApprovalAccess(f.laptop)).not.toBeNull();
+  });
+
+  it('certifies a new device in a hybrid entry and delivers K by Seal 2 the device opens', async () => {
+    const f = await switched();
+    const access = createPqApprovalAccess(f.laptop);
+    const list = await access.verifiedList();
+    expect(list.floor).not.toBeNull();
+    // A certified key comes back checked against its hash.
+    const laptopListed = list.devices.find(
+      (d) => d.deviceId === f.device.deviceId
+    )!;
+    expect(
+      toHex(await access.publicKey('ML-DSA-65', laptopListed.pq!.mlDsaKeyHash))
+    ).toBe(toHex(f.laptopPq.mlDsaPublicKey));
+    const phone = {
+      signing: await crypto.subtle.generateKey(
+        { name: 'ECDSA', namedCurve: 'P-256' },
+        true,
+        ['sign', 'verify']
+      ),
+      unlock: await crypto.subtle.generateKey(
+        { name: 'ECDH', namedCurve: 'P-256' },
+        true,
+        ['deriveBits']
+      ),
+      mlKem: await generateMlKem768KeyPair(),
+      mlDsa: await generateMlDsa65KeyPair()
+    };
+    const raw = async (key: CryptoKey) =>
+      new Uint8Array(await crypto.subtle.exportKey('raw', key));
+    const request = {
+      deviceId: 'dev_phone',
+      label: 'Phone',
+      keys: {
+        signingKey: await raw(phone.signing.publicKey),
+        unlockKey: await raw(phone.unlock.publicKey),
+        pq: {
+          mlKemPublicKey: phone.mlKem.publicKey,
+          mlDsaPublicKey: phone.mlDsa.publicKey
+        }
+      }
+    };
+    const certification = await hybridCertification(list, request, NOW + 5);
+    if (certification.kind !== 'append') throw new Error('Expected an append');
+    const opened = await access.openHybridIdentity(
+      f.account,
+      f.recovery.secret
+    );
+    const { signed, wrapped } = await signHybridCertification(
+      USER,
+      request,
+      certification.entry,
+      opened.identity,
+      opened.accountKey
+    );
+    // A Seal 1 delivery never goes out.
+    await expect(
+      access.appendHybrid({
+        generation: f.account.generation,
+        signed,
+        wraps: [
+          {
+            purpose: 'account-key',
+            targetId: 'dev_phone',
+            wrapped: new Uint8Array([1, ...wrapped.slice(1)])
+          }
+        ],
+        records: certification.records
+      })
+    ).rejects.toThrow(/Seal 2/);
+    const after = await access.appendHybrid({
+      generation: f.account.generation,
+      signed,
+      wraps: [{ purpose: 'account-key', targetId: 'dev_phone', wrapped }],
+      records: certification.records
+    });
+    expect(
+      after.devices.find((d) => d.deviceId === 'dev_phone')?.pq
+    ).not.toBeNull();
+    const k = await openSealedKeyV2(
+      {
+        ecdhPrivateKey: phone.unlock.privateKey,
+        ecdhPublicKey: request.keys.unlockKey,
+        mlKemSeed: phone.mlKem.seed,
+        mlKemPublicKey: phone.mlKem.publicKey
+      },
+      fromBase64Url(
+        f.srv.appends.at(-1)!.wraps.find((w) => w.targetId === 'dev_phone')!
+          .wrapped
+      ),
+      {
+        purpose: 'account-key',
+        userId: USER,
+        method: 'device',
+        unlockId: 'dev_phone'
+      }
+    );
+    expect(toHex(await accountKeyCommitment(k))).toBe(
+      toHex(after.head.accountKeyCommitment)
+    );
+    opened.accountKey.fill(0);
+    opened.identity.mlDsaSeed.fill(0);
+
+    // An identity replacement that lands before the new device finishes:
+    // its grant names the replaced identity, which it refuses.
+    const seeds = await (
+      await import('../apps/web/src/lib/e2ee/pqDeviceKeys')
+    ).openPqDeviceSeeds(f.laptopPq);
+    const grant = await signHybridApprovalGrant(
+      USER,
+      after,
+      request,
+      {
+        signingPublicKey: f.device.signingPublicKey,
+        mlDsaPublicKey: f.laptopPq.mlDsaPublicKey,
+        signer: {
+          ecdsaPrivateKey: f.device.signing.privateKey,
+          mlDsaSeed: seeds.mlDsaSeed
+        }
+      },
+      { head: null, confirmed: false },
+      NOW + 6
+    );
+    expect(grantNamesOtherIdentity(grant.statement, after)).toBe(false);
+    const fresh = await generateRecoveryKey();
+    const replaced = ready(
+      await replaceRecoveryKey(
+        f.laptop,
+        ready(await loadEncryption(f.laptop)),
+        fresh.secret,
+        f.recovery.secret
+      )
+    );
+    expect(
+      grantNamesOtherIdentity(
+        grant.statement,
+        replaced.list as VerifiedPqDeviceList
+      )
+    ).toBe(true);
+    // The approver's stale view is told the identity changed.
+    await expect(
+      access.appendHybrid({
+        generation: f.account.generation,
+        signed,
+        wraps: [{ purpose: 'account-key', targetId: 'dev_phone', wrapped }],
+        records: certification.records
+      })
+    ).rejects.toThrow(/identity changed/);
+  });
+});
+
+/** The account's contacts list in memory, as the Worker stores it. */
+function memoryContacts(generation: number) {
+  const entries: E2eeContactsEntryRecord[] = [];
+  const response = () => ({
+    generation,
+    entries: structuredClone(entries),
+    people: []
+  });
+  const api: ContactsApi = {
+    contacts: async () => response(),
+    appendContacts: async (request) => {
+      entries.push({
+        sequence: entries.length,
+        entry: request.entry,
+        signature: request.signature
+      });
+      return response();
+    },
+    resealContacts: async () => {
+      throw new Error('No reseal after the floor');
+    },
+    deviceList: async (userId) => ({ userId, identity: null })
+  };
+  return { api, entries };
+}
+
+describe('the contacts list after the floor', () => {
+  it('accepts hybrid records, refuses a classical one, and signs new entries hybrid', async () => {
+    const f = await switched();
+    const bob = 'user_bob';
+    const bobKey = generateSymmetricKey();
+    const memory = memoryContacts(f.account.generation);
+    const ctx = contactsContext(f.laptop, memory.api, memoryContactPins());
+    const opened = await openHybridIdentity(
+      f.laptop,
+      f.account,
+      f.recovery.secret
+    );
+    const entry = nextContactsEntry(null, USER, {
+      issuedAt: NOW,
+      action: 'verify',
+      contactUserId: bob,
+      identityKeyHash: bobKey,
+      deviceListHead: { sequence: 0, entryHash: generateSymmetricKey() }
+    });
+    const keySequence = accountKeySequences(f.account.list).at(-1)!;
+    const [hybrid] = await sealContactsEntriesHybrid(
+      opened.identity,
+      opened.accountKey,
+      {
+        userId: USER,
+        accountKeySequence: keySequence,
+        previous: null,
+        entries: [entry]
+      }
+    );
+    const [classical] = await sealContactsEntries(
+      opened.identityPrivateKey,
+      opened.accountKey,
+      {
+        userId: USER,
+        accountKeySequence: keySequence,
+        previous: null,
+        entries: [entry]
+      }
+    );
+    opened.accountKey.fill(0);
+    opened.identityPkcs8.fill(0);
+    opened.identity.mlDsaSeed.fill(0);
+
+    // A classical record after a floor naming no head: refused.
+    memory.entries.push({
+      sequence: 0,
+      entry: toBase64Url(classical!.entry),
+      signature: toBase64Url(classical!.signature)
+    });
+    const refusal: unknown = await loadContacts(ctx, f.account).catch(
+      (e: unknown) => e
+    );
+    expect(refusal).toBeInstanceOf(ContactsError);
+    expect((refusal as Error).message).toMatch(/version 1 signature/);
+
+    memory.entries.length = 0;
+    memory.entries.push({
+      sequence: 0,
+      entry: toBase64Url(hybrid!.entry),
+      signature: toBase64Url(hybrid!.signature)
+    });
+    const book = await loadContacts(ctx, f.account);
+    expect(book.list?.contacts.get(bob)?.status).toBe('verified');
+
+    // A change is sealed and hybrid signed, and verifies coming back.
+    const after = await untrustContact(
+      ctx,
+      f.account,
+      book,
+      bob,
+      f.recovery.secret
+    );
+    expect(memory.entries).toHaveLength(2);
+    expect(fromBase64Url(memory.entries[1]!.signature)[0]).toBe(2);
+    expect(after.list?.contacts.get(bob)?.status).not.toBe('verified');
+  });
+});
