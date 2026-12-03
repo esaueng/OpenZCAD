@@ -2700,6 +2700,75 @@ from here to Per-credential migration are the stage (b) working design.
    only the standalone `/keys` route. It must also define recovery for a
    pending device that cannot open K₂, and keep its epoch material until
    an upload succeeds.
+   **Resolved by the Worker's epoch-wrap fence (stage (b) wave 3B,
+   PR #2599).**
+   - **Rule.** Once the user has a floor in any identity generation, the
+     Worker stores a `project-key` or `rejoin-psk` wrap only under the
+     current account key. That key must be in the current generation,
+     introduced at or after that generation's floor (so it has no Seal 1
+     copy), and not replaced since. Wraps stored before the floor are
+     unaffected, and an account without a floor keeps today's rule.
+   - **Every path.** Five paths store these wraps: the Commit sequencer,
+     group creation, encrypted-project creation
+     (`e2eeProjectDocuments.ts`), a group reset (`e2eeDeviceRemoval.ts`)
+     and `POST …/keys`. Each one checks the key before writing
+     (`requireEpochWrapKey`, `e2eePqAccountKeys.ts`). It also fences its
+     batch's **first** statement on the same rule (`epochWrapFence`): no
+     `e2ee_account_key_history` row for the key, the generation still
+     current, and the key sequence at or after the floor. A rotation, or
+     the floor itself, that lands between the check and the batch
+     therefore refuses the whole write. A source test keeps the list of
+     paths complete.
+   - **Refusals.** Both are 409s and both are retryable.
+     - `E2EE_ACCOUNT_KEY_STALE`: a wrap under K₁, under a replaced key, or
+       under an identity generation a replacement superseded (before the
+       floor too). It carries the current key's generation and, after the
+       floor, its sequence.
+     - `E2EE_PQ_UPGRADE_REQUIRED`: any wrap, Commit, group creation or
+       reset from a **pending** device.
+     - `POST …/keys` instead answers with the account's stored wraps when
+       its other devices already stored both for that epoch, since then
+       nothing is left to keep. This holds for a superseded generation
+       too.
+   - **A pending device never obtains K₂ through Seal 1.** After the
+     floor, every `account-key`, read-only approval and `identity-key`
+     delivery must be a Seal 2 record of its purpose's exact length. None
+     may go to a pending device or to an un-migrated credential. The device
+     recovers only by upgrading, through approval with its PQ keys or its
+     own passkey or recovery-key unlock. The append that replaces its
+     pending row with PQ key hashes must deliver K₂ to it by Seal 2 in the
+     same batch. Until then it stores no epoch wraps. Likewise an append
+     that marks a credential migrated (its target gains an ML-KEM key
+     hash) carries its Seal 2 `account-key` delivery.
+   - **No Seal 1 copy overwrites K₂.** Every write of a device-list
+     append lands only with that request's own entry row, and an append
+     checked before the floor lands nothing once the floor has landed. Its
+     wraps also land only while the account key it was checked against is
+     unreplaced (no history row for it, the generation still current), so
+     a late copy never delivers a superseded key. A stored Seal 2
+     account-key record is never replaced by a Seal 1 one.
+   - **Epoch material is kept.** A client whose wrap upload is refused with
+     either code stops catch-up at that epoch, where the MLS session still
+     holds the epoch's keys (`account-key-stale`, `projectGroups.ts`).
+     Before anything moves the session on (the next Commit it processes,
+     or a local Commit, which catches up first), it posts the wraps again
+     under its reloaded account key and moves on only once they are
+     stored. The marker lives in the page; after a reload, the first
+     catch-up asks the server for the account's wraps of the session's
+     epoch once and, when there are none, posts them, so a refusal
+     brings the marker back. Until the wraps are settled the epoch stays
+     outstanding: a failed lookup or upload stops catch-up there too. The
+     client posts an epoch's keys only when the session's exports are still
+     that epoch's, since another tab may have moved the shared session on
+     meanwhile, or reset the group into a replacement whose MLS epoch
+     numbers and group id repeat. So the exported project key must open the
+     server's key archive of that key epoch. It enters the page's key cache
+     only once the server holds a wrap that opens to it.
+   - **Regression tests:** `test/e2ee-project-groups.test.ts` ("after the
+     post-quantum floor": the sequencer under K₁ and K₂, a racing
+     rotation, a pending device, the kept epoch, a refused epoch at the
+     head before a local Commit, and a reload) and
+     `test/e2ee-pq-epoch-fence.test.ts`.
 3. **Gaps the readback cannot repair.**
    - Wrap readback finds gaps the repair cannot fill. One example is
      backfill below the current epoch base after a group reset. The check
@@ -3068,6 +3137,17 @@ own device that was offline at the switch, or to a contact.
     entry names it. The Worker keeps historical wraps through later
     rotations, which delete only current wraps, until stage (d) or until
     the credential is migrated or retired.
+    - **Storage (wave 3B).** The record stays where it is, as the
+      un-migrated target's `account-key` row at its pre-floor sequence, so
+      no schema change is needed. The floor append hashes each named
+      record and fences its batch on the stored bytes, and refuses with
+      `E2EE_HISTORICAL_WRAP_CONFLICT` if they changed. Every rotation's
+      delete spares the rows the floor names below the floor's sequence.
+      Nothing else writes them: after the floor, deliveries are Seal 2 and
+      un-migrated targets receive none.
+    - **When it goes.** A migration's Seal 2 delivery replaces the record.
+      A removal of its target (retirement) deletes it, and so does an
+      identity replacement, which retires the old generation's targets.
   - The opened K₁ is checked against the `accountKeyCommitment` of that
     signed last pre-floor entry, in the verified chain up to the floor. It
     is not checked against the current head's commitment: today's check

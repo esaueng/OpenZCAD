@@ -159,7 +159,11 @@ import {
   projectGroupId
 } from './mls/epochRoles';
 import type { DirectoryInput, LeafCertification } from './mls/directory';
-import type { MlsProjectRef, MlsProjectSessions } from './mls/projectSessions';
+import type {
+  EpochMaterial,
+  MlsProjectRef,
+  MlsProjectSessions
+} from './mls/projectSessions';
 import type { ProjectAuthorityStore } from './projectAuthorityStore';
 import type {
   E2eeProjectAuthorityResponse,
@@ -509,6 +513,15 @@ export function projectGroupAccount(
 
 export type ProjectGroupErrorCode =
   | 'device-not-certified'
+  /**
+   * The Worker refused this account's wraps of an epoch it processed: they
+   * were under an account key the account replaced at its post-quantum
+   * floor or later (409 `E2EE_ACCOUNT_KEY_STALE`), or this device is
+   * pending and cannot open the current key (409
+   * `E2EE_PQ_UPGRADE_REQUIRED`). Catch-up stops at that epoch, so its
+   * keys stay in the device's MLS session until a later upload succeeds.
+   */
+  | 'account-key-stale'
   | 'no-group'
   | 'no-session'
   | 'server-mismatch'
@@ -581,6 +594,135 @@ function refOf(
 
 const isApiError = (error: unknown, code: string) =>
   error instanceof E2eeApiError && error.code === code;
+
+/** The Worker's retryable refusals of an epoch's wraps (ADR-024). */
+const isEpochWrapRefusal = (error: unknown) =>
+  isApiError(error, 'E2EE_ACCOUNT_KEY_STALE') ||
+  isApiError(error, 'E2EE_PQ_UPGRADE_REQUIRED');
+
+/**
+ * Key epochs whose own wraps the Worker refused (`isEpochWrapRefusal`), by
+ * account, device and project. Catch-up processes no further Commit while one is
+ * here, since processing the next would drop the epoch's keys, and posts
+ * the wraps again before it continues.
+ */
+const unstoredEpochWraps = new Map<string, number>();
+const unstoredKey = (ctx: ProjectGroupContext, projectId: string) =>
+  JSON.stringify([ctx.account.userId, ctx.device?.deviceId ?? null, projectId]);
+
+function refuseUnstoredEpoch(keyEpoch: number): never {
+  throw new ProjectGroupError(
+    'account-key-stale',
+    `This account's keys for epoch ${keyEpoch} were not stored: its account key changed. Reload, then try again.`
+  );
+}
+
+/**
+ * The session's exports for MLS epoch `epoch`, as key epoch `keyEpoch`, or
+ * null when they are another epoch's: another tab of this device moved the
+ * shared session on, or into a reset's replacement group, since its status
+ * was read. Neither the MLS epoch number nor the group id tells a
+ * replacement group apart (the id derives from the project), so the key
+ * must open the server's key archive of `keyEpoch`, which that epoch's
+ * committer sealed under that epoch's project key. Throws when the archive
+ * cannot be read, leaving the epoch to the next try.
+ */
+async function ownEpochMaterial(
+  ctx: ProjectGroupContext,
+  ref: MlsProjectRef,
+  projectId: string,
+  keyEpoch: number,
+  epoch: number
+): Promise<EpochMaterial | null> {
+  const material = await ctx.sessions.epochMaterial(ref);
+  if (material.epoch !== epoch) return null;
+  const archive = await fetchArchive(ctx, projectId, keyEpoch);
+  try {
+    const versionKey = await unwrapKey(
+      material.projectKey,
+      bytes(archive.wrappedVersionKey),
+      {
+        purpose: 'version-key',
+        projectId,
+        keyEpoch,
+        kind: 'key-archive',
+        versionId: archiveVersionId(keyEpoch)
+      }
+    );
+    versionKey.fill(0);
+  } catch {
+    return null;
+  }
+  return material;
+}
+
+/**
+ * The (account, device, project) whose own wraps for the session's epoch
+ * this page has settled: found stored, or stored by this page. The marker
+ * above lives in the page; a reload re-derives it once from what the
+ * server holds.
+ */
+const checkedEpochWraps = new Set<string>();
+
+/** Forgets both, as a page reload does. */
+export function resetEpochWrapMarkersForTests(): void {
+  unstoredEpochWraps.clear();
+  checkedEpochWraps.clear();
+}
+
+/**
+ * Settles the own wraps of the epoch this session is at before anything
+ * moves the session on (catch-up's next Commit, or a local Commit, which
+ * catches up first): posts them again when the Worker refused them, and
+ * once per page, when the server holds none for that epoch (a refusal the
+ * reload forgot), posts them then.
+ *
+ * Until they are settled the epoch is outstanding: any failure (the
+ * lookup, a refusal, a failed upload) throws, so nothing moves the
+ * session past it, and the next catch-up tries again. A refusal throws
+ * `account-key-stale`. Resolves false, posting nothing, when the session
+ * is no longer at `epoch` of `group` (`ownEpochMaterial`).
+ */
+async function settleEpochWraps(
+  ctx: ProjectGroupContext,
+  ref: MlsProjectRef,
+  projectId: string,
+  group: E2eeProjectGroupRecord,
+  epoch: number
+): Promise<boolean> {
+  const keyEpoch = group.keyEpochBase + epoch;
+  const key = unstoredKey(ctx, projectId);
+  const unstored = unstoredEpochWraps.get(key);
+  if (unstored !== undefined && unstored !== keyEpoch) {
+    // The session moved on elsewhere (another tab); nothing here to keep.
+    unstoredEpochWraps.delete(key);
+  }
+  if (!unstoredEpochWraps.has(key)) {
+    if (!ctx.api.postKeys || checkedEpochWraps.has(key)) return true;
+    const stored = await ctx.api.keys(projectId, { keyEpoch });
+    const purposes = new Set(
+      stored.wraps
+        .filter((wrap) => wrap.keyEpoch === keyEpoch)
+        .map((wrap) => wrap.purpose)
+    );
+    if (purposes.has('project-key') && purposes.has('rejoin-psk')) {
+      checkedEpochWraps.add(key);
+      return true;
+    }
+    unstoredEpochWraps.set(key, keyEpoch);
+  }
+  const material = await ownEpochMaterial(ctx, ref, projectId, keyEpoch, epoch);
+  if (!material) return false;
+  try {
+    await postOwnEpochKeys(ctx, projectId, keyEpoch, material);
+  } catch (error) {
+    if (isEpochWrapRefusal(error)) refuseUnstoredEpoch(keyEpoch);
+    throw error;
+  }
+  unstoredEpochWraps.delete(key);
+  checkedEpochWraps.add(key);
+  return true;
+}
 
 async function fetchGroup(
   ctx: ProjectGroupContext,
@@ -2072,11 +2214,17 @@ async function submitPending(
         winner: (winner as E2eeMlsCommitRecord | undefined) ?? null
       };
     }
-    if (!next.external && isApiError(error, 'E2EE_DEVICE_LIST_CHANGED')) {
+    if (
+      !next.external &&
+      (isApiError(error, 'E2EE_DEVICE_LIST_CHANGED') ||
+        isApiError(error, 'E2EE_ACCOUNT_KEY_STALE'))
+    ) {
       // Built from a device list the account moved past, it did not land
       // and must not be sent again: a removal it misses stays undone. The
       // page reloads its account view, and the Commit built from that
-      // carries any rotation the removal made due.
+      // carries any rotation the removal made due. Wraps under an account
+      // key the account replaced (ADR-024, after its post-quantum floor)
+      // are refused the same way, and the reload brings the current key.
       await ctx.sessions.discardCommit(ref).catch(() => undefined);
       try {
         await ctx.onDeviceListChanged?.();
@@ -2343,9 +2491,13 @@ async function joinByWelcomeOnce(
   if (ctx.api.postKeys) {
     try {
       await postOwnEpochKeys(ctx, projectId, keyEpoch, material);
-    } catch {
+    } catch (error) {
       // Best effort, as after processing a Commit: the next processed
-      // Commit posts that epoch's wraps.
+      // Commit posts that epoch's wraps. A refusal under a replaced
+      // account key keeps the epoch until they are stored.
+      if (isEpochWrapRefusal(error)) {
+        unstoredEpochWraps.set(unstoredKey(ctx, projectId), keyEpoch);
+      }
     }
   }
   return await catchUpProjectGroup(ctx, projectId);
@@ -3599,6 +3751,8 @@ export async function catchUpProjectGroup(
   }
   await recoverProjectGroup(ctx, projectId);
   let group = await fetchGroup(ctx, projectId);
+  const attempts = ctx.attempts ?? DEFAULT_ATTEMPTS;
+  let moved = 0;
   for (;;) {
     const status = await ctx.sessions.status(ref);
     if (!status.inGroup || status.epoch === null) {
@@ -3609,6 +3763,20 @@ export async function catchUpProjectGroup(
     }
     let epoch = status.epoch;
     await requireCurrentGeneration(ctx, ref, group, epoch);
+    // Wraps the Worker refused for the epoch this session is at go first,
+    // even with no Commit to process: the caller may be about to commit,
+    // and the next Commit either way would drop that epoch's keys.
+    if (!(await settleEpochWraps(ctx, ref, projectId, group, epoch))) {
+      // Another tab moved the session on since its status was read.
+      if (++moved >= attempts) {
+        throw new ProjectGroupError(
+          'epoch-lost',
+          'The project kept changing while this device caught up. Try again.'
+        );
+      }
+      group = await fetchGroup(ctx, projectId);
+      continue;
+    }
     const page = await ctx.api.commits(projectId, epoch);
     if (page.commits.length === 0) {
       if (group.epoch > epoch) {
@@ -3647,6 +3815,8 @@ export async function catchUpProjectGroup(
         );
       }
       epoch = next;
+      const unstored = unstoredEpochWraps.get(unstoredKey(ctx, projectId));
+      if (unstored !== undefined) refuseUnstoredEpoch(unstored);
     }
     if (!page.more) group = await fetchGroup(ctx, projectId);
   }
@@ -3770,21 +3940,32 @@ async function afterProcessed(
   }
   if (commit.senderUserId === ctx.account.userId || !ctx.api.postKeys) return;
   try {
-    await postOwnEpochKeys(
+    // Another tab moved the session on since (or reset the group): these
+    // are not this epoch's keys. That tab posts its own epoch's.
+    const material = await ownEpochMaterial(
       ctx,
+      ref,
       projectId,
       keyEpoch,
-      await ctx.sessions.epochMaterial(ref)
+      status.epoch
     );
-  } catch {
-    // Best effort, as above.
+    if (!material) return;
+    await postOwnEpochKeys(ctx, projectId, keyEpoch, material);
+  } catch (error) {
+    // Best effort, as above, except a refusal under a replaced account
+    // key: catch-up then stops here, keeping this epoch's keys.
+    if (isEpochWrapRefusal(error)) {
+      unstoredEpochWraps.set(unstoredKey(ctx, projectId), keyEpoch);
+    }
   }
 }
 
 /**
  * Wraps `keyEpoch`'s project key and rejoin PSK under this account's
  * current account key and posts them as its own (`POST …/keys`, slice
- * 5-2). The server keeps a wrap already stored for that epoch.
+ * 5-2). The server keeps a wrap already stored for that epoch. The key
+ * goes into the page's cache only once the server holds it for that
+ * epoch: the stored wrap is the one posted, or opens to the same key.
  */
 export async function postOwnEpochKeys(
   ctx: ProjectGroupContext,
@@ -3806,17 +3987,32 @@ export async function postOwnEpochKeys(
     material.projectKey,
     material.rejoinPsk
   );
+  const { wraps: stored } = await ctx.api.postKeys(projectId, {
+    deviceId: device.deviceId,
+    keyEpoch,
+    wraps
+  });
+  const posted = wraps.find((wrap) => wrap.purpose === 'project-key')!;
+  const kept = stored.find(
+    (wrap) => wrap.purpose === 'project-key' && wrap.keyEpoch === keyEpoch
+  );
+  if (!kept) return;
+  if (kept.wrapped !== posted.wrapped) {
+    const opened = await openWrap(
+      ctx,
+      kept,
+      projectKeyContext(ctx.account.userId, projectId, keyEpoch)
+    ).catch(() => null);
+    const same = opened !== null && sameBytes(opened, material.projectKey);
+    opened?.fill(0);
+    if (!same) return;
+  }
   rememberProjectKey(
     ctx.account.userId,
     projectId,
     keyEpoch,
     material.projectKey
   );
-  await ctx.api.postKeys(projectId, {
-    deviceId: device.deviceId,
-    keyEpoch,
-    wraps
-  });
 }
 
 // --- Roles of an epoch (slice 5-2) ------------------------------------------
