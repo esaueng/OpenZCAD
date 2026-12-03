@@ -1,0 +1,56 @@
+import type { Bytes, SignedDeviceListEntry } from '@openzcad/crypto';
+import type {
+  HybridSigningKey,
+  PqKeyAlgorithm,
+  VerifiedPqDeviceList
+} from '@openzcad/crypto/post-quantum';
+import type { AccountView, UnlockAuthorization } from './accountKeys';
+
+/**
+ * What a version 3 device approval needs from a switched account (ADR-024,
+ * Per-account switch and the PQ floor, After the floor), supplied by the
+ * page's post-quantum account code while `E2EE_PQ_SWITCH_ENABLED` is on.
+ * Types only: nothing here loads ML-KEM or ML-DSA.
+ *
+ * The approval flow never reads a version 4 list or opens the identity's
+ * ML-DSA half itself; it asks for them here, so the floor rule, the marker
+ * check and the PQ key-record fetches live in one place.
+ */
+export interface PqApprovalAccess {
+  /**
+   * The account's device list as the server holds it now, verified under
+   * the floor rule (`verifyPqDeviceList`) from this device's pin and with
+   * its floor marker, and persisted as both. A list that has not switched
+   * comes back with `floor: null`.
+   */
+  verifiedList(): Promise<VerifiedPqDeviceList>;
+  /** A certified post-quantum public key: fetched and checked by hash. */
+  publicKey(algorithm: PqKeyAlgorithm, keyHash: Uint8Array): Promise<Bytes>;
+  /**
+   * Opens the identity pair (ECDSA `identity-key` and the ML-DSA seed of
+   * `identity-pq-key`) and the current account key K₂, through a migrated
+   * credential. The caller zeroes `accountKey` and the seed when done.
+   */
+  openHybridIdentity(
+    account: AccountView,
+    authorization: UnlockAuthorization
+  ): Promise<{
+    readonly identity: HybridSigningKey;
+    readonly accountKey: Bytes;
+  }>;
+  /**
+   * Appends a hybrid-signed version 4 entry with its Seal 2 wraps and the
+   * `encodePqPublicKeyRecord` records it certifies, then returns the list
+   * re-verified from the server.
+   */
+  appendHybrid(request: {
+    readonly generation: number;
+    readonly signed: SignedDeviceListEntry;
+    readonly wraps: readonly {
+      readonly purpose: 'account-key';
+      readonly targetId: string;
+      readonly wrapped: Bytes;
+    }[];
+    readonly records: readonly Bytes[];
+  }): Promise<VerifiedPqDeviceList>;
+}
