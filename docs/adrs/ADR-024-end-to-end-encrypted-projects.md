@@ -2769,7 +2769,10 @@ from here to Per-credential migration are the stage (b) working design.
      rotation, a pending device, the kept epoch, a refused epoch at the
      head before a local Commit, and a reload) and
      `test/e2ee-pq-epoch-fence.test.ts`.
-3. **Gaps the readback cannot repair.**
+3. **Gaps the readback cannot repair.** **Resolved** in the prepare
+   phase (`apps/web/src/lib/e2ee/pqSwitchPrepare.ts`, PR #2592); the
+   rules are under
+   [Prepare: readback outcomes](#prepare-readback-outcomes).
    - Wrap readback finds gaps the repair cannot fill. One example is
      backfill below the current epoch base after a group reset. The check
      must also verify reachability through archives.
@@ -2780,7 +2783,14 @@ from here to Per-credential migration are the stage (b) working design.
    reachable archives, not by floor time.
 5. **Recovery key first.** The switch must verify the recovery key
    **before** catch-up, so an account without it changes no project
-   state.
+   state. **Resolved** in the prepare phase (PR #2592):
+   `preparePqSwitch` opens the recovery target
+   end to end (`verifyRecoveryKey`: the target key under the secret, the
+   identity key and the current account key, each checked against the
+   verified list) before it lists or touches any project, and refuses with
+   `wrong-recovery-key` otherwise. Regression test:
+   `test/e2ee-pq-switch-prepare.test.ts`, "an account whose recovery key
+   fails changes no project state and processes no Commit".
 
 ### Hybrid signatures
 
@@ -3079,7 +3089,7 @@ own device that was offline at the switch, or to a contact.
       project's epochs after its last stored K₁ wrap are processed after
       the switch, so only migrated credentials read them. That is no access
       loss, since the switch requires a migrated credential.
-    - **Regression test:** `test/e2ee-account-keys.test.ts`, "a failed
+    - **Regression test:** `test/e2ee-pq-switch-prepare.test.ts`, "a failed
       epoch-wrap upload during catch-up blocks the floor commit until the
       wrap is stored".
 
@@ -3088,6 +3098,195 @@ own device that was offline at the switch, or to a contact.
     presented, and stages the floor entry, the Seal 2 records of K₂ and the
     identity, and the new target wraps. Nothing is committed yet.
 
+  - <a id="prepare-readback-outcomes"></a>**Prepare: readback outcomes**
+    (resolves open issues 3 and 5; `pqSwitchPrepare.ts`, PR #2592).
+    - **Order.** The deployment flag (`E2EE_PQ_SWITCH_ENABLED`), then the
+      recovery key, then each project. Preparation writes no Seal 2 record,
+      changes no account key and appends nothing to the device list. It may
+      be abandoned and run again: catch-up and Welcome joins are the
+      ordinary paths, and a wrap sent again is kept by the Worker.
+    - **Required range.** For each project, the key epochs from the
+      account's lowest stored `project-key` wrap (or the caught-up epoch
+      when it has none) through the group's caught-up key epoch, read from
+      the Worker after catch-up.
+    - **One project at a time, under its lock.** Catch-up, readback,
+      repair and the final readback of each project run holding that
+      project's cross-tab MLS lock (`MlsProjectSessions.exclusive`), the
+      lock every operation on the project's session takes. No other tab or
+      caller processes a Commit, joins or exports a key from the session
+      meanwhile, so only preparation moves it; the checks for a moved
+      session below remain as a backstop. Another device may still commit:
+      when the group moves past this device's session, preparation catches
+      up again (a bounded number of readbacks) before repairing.
+    - **Nothing under the lock waits for the lock.** The locks are not
+      reentrant, so a wait under them for work that needs them never ends.
+      A Welcome join of the project already running on the page (the
+      invitation sweep, a read) is waited for before taking the lock. A
+      join that starts once it is held is refused to the holder
+      (`ProjectJoinBusy`) instead of shared, and the project is a `busy`
+      gap, released at once. Every request made under the lock (the group
+      routes, the account-key history, the member lists, the revocation
+      statements and the account recheck, which the page builds over its
+      own API) is bound to an abort signal that fires on the caller's
+      cancel or after two minutes (`PQ_SWITCH_PROJECT_TIMEOUT_MS`): a
+      stalled request then releases the lock, and preparation is
+      `cancelled` or the project a `timed-out` gap. The hold itself ends on
+      the same signal once no session operation runs, whatever else the
+      sequence awaits (another lock, local storage, a page callback); a
+      session operation it starts afterwards takes the lock like any other
+      caller's. Session operations are local and are never split by the
+      release. Catch-up progress persists, so a project that needs longer
+      resumes on the next run.
+    - **Reachable from K₁, by the reader's own resolution.** Every
+      required epoch is resolved by the function a historical read uses
+      after its page cache and session (`ProjectKeyResolver`, called by
+      `projectKeyForEpoch`), with the account keys opened through the
+      chain from K₁, the chain a historical credential opens. An epoch
+      resolves from its page cache, its own wrap, then (for a reader with
+      a session) this device's session only when one read of its material
+      is proven to be that epoch's (its epoch in the current group, and its
+      key opening that epoch's verified archive to the same authenticator,
+      in every generation), else from the later
+      wrapped epochs
+      nearest first, each through its own resolved key and its verified
+      key archive: each archive carries every earlier key, across group
+      resets. A direct wrap that is missing or does not authenticate and
+      an archive that is missing or does not verify (`archive-invalid`)
+      are passed over; any other failure (a transport error, a server
+      mismatch, an account-level refusal) is thrown by the reader and
+      blocks preparation (`gap`), so an epoch counted as covered is one a
+      fresh session reads. The reader does not continue past a transient
+      failure to the next archive: a 503 says nothing about what the
+      archive carries, and a result that depended on which request failed
+      would not be one preparation could promise. Each epoch and archive
+      resolves at most once per resolution, failures included, so a read
+      costs O(epochs) requests however many wraps fail. A wrap under a key
+      newer than K₁ means the account rotated or switched meanwhile;
+      preparation refuses (`account-changed`) and runs again.
+    - **Repair.** Only the epoch this device's session is at can be
+      repaired: a wrap upload carries the epoch's rejoin PSK, which no
+      other source holds, the Worker refuses an epoch below the current
+      group's base (`E2EE_EPOCH_UNKNOWN`), and it keeps a stored wrap it is
+      sent again. The material is read once and uploaded only when it is
+      that epoch itself: its key epoch must equal the session's position
+      and its key must open that epoch's archive to the same epoch
+      authenticator. A session that moved anyway makes it a `gap`, never an
+      upload of a newer key under the older epoch. Each epoch is repaired
+      at most once per run and read back again.
+    - **A moved session blocks.** When this device's session moves during
+      preparation (another tab processed a Commit), the readback no longer
+      describes what the device holds: a project with missing epochs is
+      then a `gap`, never `not covered`, whatever position the group has
+      reached since.
+    - **Server position.** Preparation keeps the highest position it has
+      seen from any source: catch-up, every readback, this device's
+      session and its material. A readback below it is a `gap`: a group
+      that reports an earlier epoch would otherwise shorten the required
+      range past a failed upload. A session counts only when it is proven
+      to belong to the server's current group: its material must open its
+      epoch's archive to the same authenticator. One from a group a reset
+      replaced, one from a solo owner's reset the Worker has not accepted
+      yet (the replacement group's session is stored, at its epoch 0,
+      before the reset request), and one holding a provisional Welcome
+      join a closed page left (`beginJoin` stored it before the history
+      was verified; it can neither process nor export) give no position,
+      repair nothing and mark the project `rejoinNeeded`, without blocking
+      coverage the stored wraps prove.
+    - **Outcomes,** one per project:
+      - `covered`: every required epoch was reachable as stored.
+      - `repaired`: reachable after the repair was stored and read back.
+      - `gap` (blocks the commit; run preparation again): the epoch this
+        device's session is at is missing (the upload failed or did not
+        read back), the session moved, the group kept moving past every
+        catch-up, catch-up failed on a transport or server error, or the
+        readback could not complete (including a server position below one
+        already seen and a failed membership lookup), a Welcome join of the
+        project ran on the page (`busy`), or the locked sequence ran past
+        its bound (`timed-out`).
+      - `not covered` (listed to the user; does not block). Each run of
+        consecutive missing epochs, split at the group's base, carries its
+        own reason and continuation (`missingRanges`, newest first; the
+        project's `reason` and `continuation` are the newest run's), so a
+        gap below a reset's base does not hide a later gap a device can
+        still fill:
+        - `newest-epoch-unreached`: no device of the account at the newest
+          epoch stored a wrap of it, and this device can neither reach it
+          (no session and no pending Welcome) nor process the Commits up to
+          it. Continuation: those epochs are processed after the switch and
+          wrapped under K₂ only. The holders are this account's listed
+          devices with a leaf in the verified membership (`epochAuthority`)
+          of the newest reachable epoch below the first missing one: any
+          one, on its return (upgraded first if the floor lists it as
+          pending), processes them. `byMemberAdd` is set only when another
+          user holds the owner role there: that owner's Add of an account
+          device brings a Welcome whose archive carries every earlier key.
+          No access is lost, because the switch requires a migrated
+          credential. With neither holders nor such an owner the
+          continuation is `unchanged-by-switch`.
+        - `wrap-unopenable`: a stored wrap does not open from K₁ and no
+          reachable archive carries it. For the newest epoch the
+          continuation is the same; this device counts as a holder when its
+          session is at the unopenable epoch.
+        - `archive-unreachable`: an earlier epoch inside the range that no
+          reachable archive carries. A holder at an epoch below the gap can
+          still fill it before the commit by processing forward, so the
+          continuation names those holders (`process-after-switch`); after
+          the commit they process it under K₂. It does not block: the
+          device preparing may be past the gap with no way back, and
+          blocking would hold the switch on a device that may never
+          return. With no reachable epoch below the gap, or no listed
+          device with a leaf there, nothing of the account reaches it and
+          the continuation is `unchanged-by-switch`.
+        - `below-group-base`: earlier epochs below the current group's
+          base. Continuation: none needed (`unchanged-by-switch`); the
+          Worker refuses their wraps and nothing of the account reaches
+          them through K₁ or any session today.
+        - `no-access`: the server no longer lets the account read the
+          project; the switch changes nothing for it.
+      - **A rejoin by external Commit is not attempted.** It needs the
+        current epoch's key (`loadHistory`), which the account holds only
+        when the readback already finds that epoch reachable; the Commit
+        would change project state for no coverage.
+    - **Hand-off.** `PreparedPqSwitch` records the verified recovery
+      target (not its secret: the commit phase asks again, and the
+      recovery test opens the staged records from scratch), K₁'s
+      generation, sequence and commitment, the device-list head, the
+      contacts inner head and every project's outcome. The commit phase
+      refuses one with a `gap` (`assertPreparedForCommit`) and fences its
+      floor append on those heads.
+    - **Regression tests:** `test/e2ee-pq-switch-prepare.test.ts` (real
+      Worker and MLS: recovery key first, covered, repaired, a failed
+      upload blocking until stored, a shared project whose only joined
+      device is offline with its continuation carried out under K₂, an
+      idempotent rerun, a session advanced by another tab during the
+      repair, an unopenable middle wrap read from a fresh session through
+      the archive, a server position below catch-up's, and a fresh reader
+      whose later wraps all fail giving up after O(epochs) requests),
+      `apps/web/src/lib/e2ee/pqSwitchPrepare.test.ts` (below the group
+      base, archive reachability and its failure, an unopenable wrap, the
+      Welcome path, transport and protocol catch-up failures, refusals,
+      holders from verified membership, a failed membership lookup, an
+      interior archive gap naming its holders, a session moved during the
+      repair while the group went further, a readback below a position
+      the session showed, an archive the reader fails on, and a below-base
+      gap beside an interior one) and
+      `apps/web/src/lib/e2ee/projectGroups.test.ts` (each later epoch
+      resolved once, a missing archive passed over while a server mismatch
+      and a 503 are thrown). The lock is tested on the real Worker: another
+      tab's catch-up waits for the whole preparation while the group moves
+      on, and a reader whose status read lags its session uses the stored
+      wrap and refuses the session's newer key. The lock's waits are tested
+      too: an invitation sweep's join paused on its Welcome request while
+      preparation starts (it waits outside the lock, no deadlock), a join
+      that starts while the lock is held (refused to the holder), a
+      provisional join a closed page left (`rejoinNeeded`, never a failed
+      readback; `test/e2ee-invitations-browser.test.ts`), a sibling tab
+      reading the old epoch 0 while a reset's replacement session waits for
+      the Worker (the true key through a later archive, else `key-missing`,
+      never the replacement's), a request stalled under the lock (cancel
+      releases it at once; the bound reports `timed-out` and the next run
+      completes), and a member-list lookup whose own `/mls/leaves` request
+      stalls (cancel and the bound both release the lock).
   - **Recovery test.** At least one migrated credential that **survives
     device loss** must pass: the recovery key typed again, or a synced
     passkey or a passkey on another authenticator, in a new ceremony. The
@@ -3312,11 +3511,12 @@ own device that was offline at the switch, or to a contact.
   identity.
 - **Recovery key at the switch** (`test/e2ee-account-keys.test.ts`): the
   switch refuses to start without the existing recovery key, and nothing
-  is staged.
+  is staged. Its prepare half, nothing caught up or processed, is in
+  `test/e2ee-pq-switch-prepare.test.ts`.
 - **Contacts fence** (`test/e2ee-contacts.test.ts`): a concurrent classical
   contacts append makes the floor append conflict and restage.
-- **Catch-up confirmed** (`test/e2ee-account-keys.test.ts`): a failed
-  epoch-wrap upload blocks the floor commit.
+- **Catch-up confirmed** (`test/e2ee-pq-switch-prepare.test.ts`): a failed
+  epoch-wrap upload blocks the floor commit until the wrap is stored.
 - **Stale wrap after the floor** (`test/e2ee-project-groups.test.ts`): a
   stale device's K₁ wrap is refused, and its retry under K₂ is stored.
 - **Epochs after the switch** (`test/e2ee-account-keys.test.ts`): the

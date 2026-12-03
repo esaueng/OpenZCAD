@@ -429,3 +429,113 @@ describe('MLS project sessions', () => {
     });
   });
 });
+
+describe('an exclusive hold with a signal (PR #2592, fourth re-check)', () => {
+  const tick = () => new Promise<void>((resolve) => setTimeout(resolve, 10));
+
+  it('releases the lock once the signal aborts, though the holder still awaits something else', async () => {
+    const store = memoryMlsSessionStore();
+    const project = ref();
+    const other = tab(store).sessions;
+    await other.createGroup(project, device(alice, 'alice_laptop'), directory);
+    const { sessions } = tab(store);
+    const controller = new AbortController();
+    let held = null as MlsProjectSessions | null;
+    const hold = sessions.exclusive(
+      project,
+      async (view) => {
+        held = view;
+        await view.status(project);
+        // A wait no signal reaches: another lock, a page callback.
+        await new Promise(() => {});
+      },
+      { signal: controller.signal }
+    );
+    await tick();
+    let read = false;
+    const waiting = other.status(project).then(() => {
+      read = true;
+    });
+    await tick();
+    expect(read).toBe(false);
+    controller.abort(new Error('stop'));
+    await expect(hold).rejects.toThrow('stop');
+    await waiting;
+    expect(read).toBe(true);
+    // The abandoned holder's next operation takes the lock like any other.
+    expect(held!.holdsLock(project)).toBe(false);
+    expect(await held!.status(project)).toMatchObject({ inGroup: true });
+  });
+
+  it('never releases the lock in the middle of an operation of the holder', async () => {
+    const store = memoryMlsSessionStore();
+    const project = ref();
+    const other = tab(store).sessions;
+    await other.createGroup(project, device(alice, 'alice_laptop'), directory);
+    // This tab's engine starts only when told: its first operation stays
+    // in flight inside the hold until then.
+    let start!: () => void;
+    const started = new Promise<void>((resolve) => {
+      start = resolve;
+    });
+    const sessions = new MlsProjectSessions(
+      store,
+      createMlsLoader(async () => {
+        await started;
+        return inProcessMls();
+      })
+    );
+    const controller = new AbortController();
+    let finished = false;
+    const hold = sessions.exclusive(
+      project,
+      async (view) => {
+        await view.status(project);
+        finished = true;
+        await new Promise(() => {});
+      },
+      { signal: controller.signal }
+    );
+    let settled = false;
+    hold
+      .catch(() => undefined)
+      .finally(() => {
+        settled = true;
+      });
+    await tick();
+    controller.abort(new Error('stop'));
+    await tick();
+    // The operation in flight keeps the lock until it completes.
+    expect(settled).toBe(false);
+    let read = false;
+    const waiting = other.status(project).then(() => {
+      read = true;
+    });
+    await tick();
+    expect(read).toBe(false);
+    start();
+    await expect(hold).rejects.toThrow('stop');
+    expect(finished).toBe(true);
+    await waiting;
+    expect(read).toBe(true);
+  });
+
+  it('runs nothing when the signal aborted before the lock was taken', async () => {
+    const store = memoryMlsSessionStore();
+    const project = ref();
+    const { sessions } = tab(store);
+    const controller = new AbortController();
+    controller.abort(new Error('stop'));
+    let ran = false;
+    await expect(
+      sessions.exclusive(
+        project,
+        async () => {
+          ran = true;
+        },
+        { signal: controller.signal }
+      )
+    ).rejects.toThrow('stop');
+    expect(ran).toBe(false);
+  });
+});

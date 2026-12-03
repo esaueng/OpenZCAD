@@ -26,7 +26,10 @@ import {
   unwrapKey,
   wrapKey
 } from '@openzcad/crypto';
-import type { AccountView } from '../apps/web/src/lib/e2ee/accountKeys';
+import type {
+  AccountView,
+  E2eeContext
+} from '../apps/web/src/lib/e2ee/accountKeys';
 import { ownVerificationCode } from '../apps/web/src/lib/e2ee/contacts';
 import { handleE2eeRequest } from '../apps/web/worker/e2ee';
 import type { E2eeInvitationHost } from '../apps/web/worker/e2eeInvitations';
@@ -73,8 +76,14 @@ import {
   postOwnEpochKeys,
   projectKeyForEpoch,
   removeMember,
-  ProjectGroupError
+  ProjectGroupError,
+  ProjectJoinBusy
 } from '../apps/web/src/lib/e2ee/projectGroups';
+import {
+  preparePqSwitch,
+  type PqSwitchPrepareDeps,
+  type PreparedPqSwitch
+} from '../apps/web/src/lib/e2ee/pqSwitchPrepare';
 import { EncryptedProjectIntegrityError } from '../apps/web/src/lib/e2ee/encryptedProjectStore';
 import { forgetAllProjectKeys } from '../apps/web/src/lib/e2ee/unlockedProjectKeys';
 import { rememberExpectedProjectOwner } from '../apps/web/src/lib/e2ee/projectAuthority';
@@ -2145,5 +2154,139 @@ describe('the owner’s and invitee’s lists on the Worker (slice 5-3b)', () =>
     expect(
       (await invitationsOf(w, thirdDevice).api.sent()).invitations
     ).toEqual([]);
+  });
+});
+
+describe('the post-quantum switch’s prepare phase and Welcome joins (PR #2592, fourth re-check)', () => {
+  const sleep = (ms: number) =>
+    new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+  const prepareDeps = (d: Device, projectId: string): PqSwitchPrepareDeps => ({
+    keys: { userId: d.account.userId } as E2eeContext,
+    account: {
+      userId: d.account.userId,
+      generation: 1,
+      list: d.account.list,
+      unlocked: true,
+      deviceStatus: 'certified'
+    } as unknown as AccountView,
+    groups: d.groups,
+    projects: async () => [projectId],
+    contacts: async () => null,
+    enabled: async () => true,
+    verifyRecovery: async () => ({ targetId: 'rk_invitee' }),
+    now: () => 1_765_000_000_000
+  });
+
+  const onlyProject = (prepared: PreparedPqSwitch) => {
+    expect(prepared.projects).toHaveLength(1);
+    return prepared.projects[0]!;
+  };
+
+  /** The invitee's laptop, added by the owner: its Welcome waits. */
+  async function welcomeWaiting() {
+    const w = world();
+    const { projectId, ownerCtx, invitee, inviteeCtx } = await invited(w);
+    verify(w, OTHER, OWNER);
+    verify(w, OWNER, OTHER);
+    await publishInvitationKeyPackages(inviteeCtx);
+    expect((await syncInvitations(ownerCtx)).added).toHaveLength(1);
+    const ref = { userId: OTHER, deviceId: 'other_laptop', projectId };
+    return { w, projectId, invitee, inviteeCtx, ref };
+  }
+
+  it('a sweep’s join paused on its Welcome request neither deadlocks preparation nor is waited for under the lock (finding 1)', async () => {
+    const { projectId, invitee, inviteeCtx } = await welcomeWaiting();
+    let reached!: () => void;
+    const atWelcome = new Promise<void>((resolve) => {
+      reached = resolve;
+    });
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    invitee.before = async (path, init) => {
+      if ((init.method ?? 'GET') === 'GET' && path.includes('/welcome')) {
+        invitee.before = undefined;
+        reached();
+        await held;
+      }
+    };
+    // The invitation sweep starts the join and pauses on the Welcome.
+    const sweep = joinWelcomedProjects(inviteeCtx);
+    await atWelcome;
+    const prepared = preparePqSwitch(
+      prepareDeps(invitee, projectId),
+      new Uint8Array(32)
+    );
+    await sleep(50);
+    release();
+    const settled = await Promise.race([
+      Promise.all([sweep, prepared]),
+      sleep(5_000).then(() => 'deadlocked' as const)
+    ]);
+    expect(settled).not.toBe('deadlocked');
+    const [joined, result] = settled as [string[], PreparedPqSwitch];
+    // The sweep's join finished first (preparation waited for it outside
+    // the lock), and preparation read back the epoch it joined.
+    expect(joined).toEqual([projectId]);
+    expect(onlyProject(result)).toMatchObject({
+      outcome: 'covered',
+      caughtUpKeyEpoch: 2
+    });
+  });
+
+  it('a caller holding the project refuses a join that starts meanwhile instead of waiting on it (finding 1)', async () => {
+    const { projectId, invitee, inviteeCtx, ref } = await welcomeWaiting();
+    let sweep = null as Promise<string[]> | null;
+    const refused = await invitee.sessions.exclusive(ref, async (held) => {
+      // The sweep's join starts outside the lock and queues behind it.
+      sweep = joinWelcomedProjects(inviteeCtx);
+      await sleep(20);
+      return joinProjectByWelcome(
+        { ...invitee.groups, sessions: held },
+        projectId
+      ).catch((error: unknown) => error);
+    });
+    expect(refused).toBeInstanceOf(ProjectJoinBusy);
+    // Released, the sweep's join completes.
+    expect(await sweep).toEqual([projectId]);
+  });
+
+  it('a provisional join a closed page left gives no position and never fails the readback (finding 4)', async () => {
+    const { w, projectId, invitee, ref } = await welcomeWaiting();
+    // The page closes once beginJoin has stored the provisional join: its
+    // history read never comes back and nothing discards the join.
+    const begin = invitee.sessions.beginJoin.bind(invitee.sessions);
+    let begun = false;
+    invitee.sessions.beginJoin = async (...args) => {
+      await begin(...args);
+      begun = true;
+    };
+    invitee.sessions.discardJoin = async () => {
+      throw new Error('page closed');
+    };
+    invitee.before = async () => {
+      if (begun) throw new TypeError('page closed');
+    };
+    await expect(
+      joinProjectByWelcome(invitee.groups, projectId)
+    ).rejects.toThrow('page closed');
+    // The next page of the same browser.
+    const page = emailDevice(w, other, 'other_laptop', {
+      members: [owner],
+      mls: invitee.mls
+    });
+    expect(await page.sessions.status(ref)).toMatchObject({
+      inGroup: true,
+      pendingJoin: true
+    });
+    for (let run = 0; run < 2; run++) {
+      const coverage = onlyProject(
+        await preparePqSwitch(prepareDeps(page, projectId), new Uint8Array(32))
+      );
+      expect(coverage).toMatchObject({ rejoinNeeded: true });
+      expect(coverage.outcome).not.toBe('gap');
+    }
   });
 });
