@@ -5,5 +5,8 @@
   "description": "Minimal pinned deployment client for the credentialed Cloudflare version-upload job.",
   "dependencies": {
     "wrangler": "4.155.0"
+  },
+  "overrides": {
+    "ws": "8.23.1"
   }
 }

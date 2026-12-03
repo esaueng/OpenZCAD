@@ -131,4 +131,49 @@ describe('workflow runner policy', () => {
       `if [[ "$version" != '${rootPackage.devDependencies.wrangler}' ]]`
     );
   });
+
+  it('keeps the uploader lockfile clear of every root security override range', () => {
+    const rootOverrides = (
+      JSON.parse(readFileSync('package.json', 'utf8')) as {
+        pnpm: { overrides: Record<string, string> };
+      }
+    ).pnpm.overrides;
+    const uploaderLock = JSON.parse(
+      readFileSync('tools/cloudflare-uploader/package-lock.json', 'utf8')
+    ) as { packages: Record<string, { version?: string }> };
+    const parse = (version: string) =>
+      (version.split('-')[0] ?? '').split('.').map(Number);
+    const compare = (left: string, right: string) => {
+      const [a, b] = [parse(left), parse(right)];
+      for (let index = 0; index < 3; index += 1) {
+        const difference = (a[index] ?? 0) - (b[index] ?? 0);
+        if (difference !== 0) return difference;
+      }
+      return 0;
+    };
+    const satisfies = (version: string, range: string) =>
+      range.split(/\s+/).every((comparator) => {
+        const match = /^(>=|<)(\d+\.\d+\.\d+)$/.exec(comparator);
+        if (!match) throw new Error(`Unsupported override range: ${range}`);
+        const order = compare(version, match[2] ?? '');
+        return match[1] === '>=' ? order >= 0 : order < 0;
+      });
+
+    const vulnerable: string[] = [];
+    let checkedOverrides = 0;
+    for (const selector of Object.keys(rootOverrides)) {
+      const at = selector.lastIndexOf('@');
+      const name = selector.slice(0, at);
+      const range = selector.slice(at + 1);
+      for (const [path, entry] of Object.entries(uploaderLock.packages)) {
+        if (!path.endsWith(`node_modules/${name}`) || !entry.version) continue;
+        checkedOverrides += 1;
+        if (satisfies(entry.version, range)) {
+          vulnerable.push(`${path}@${entry.version} matches ${selector}`);
+        }
+      }
+    }
+    expect(checkedOverrides).toBeGreaterThan(0);
+    expect(vulnerable).toEqual([]);
+  });
 });
