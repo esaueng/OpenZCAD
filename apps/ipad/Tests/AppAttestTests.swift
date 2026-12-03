@@ -301,6 +301,7 @@ final class AppAttestTests: XCTestCase {
         })
         let registrations = StubCloud.objects.enumerated().filter { StubCloud.requests[$0.offset] == AppAttestProtocol.attestPath }
         XCTAssertEqual(registrations.map { $0.element["challenge"] as? String }, [Self.challenge("k"), Self.challenge("l")])
+        XCTAssertEqual(registrations.map { $0.element["keyId"] as? String }, device.generatedKeys)
         XCTAssertEqual(try keys.load(), device.generatedKeys[1])
         XCTAssertEqual(device.assertions.map(\.keyId), [device.generatedKeys[1]])
 
