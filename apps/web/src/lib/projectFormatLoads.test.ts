@@ -715,9 +715,32 @@ describe('a switched account without its keys (ADR-024 stage (b))', () => {
   it.each([
     ['no record (unset)', { kind: 'unset', pinned: null }, true],
     [
-      'a verified "off"',
-      { kind: 'verified', encryptNewProjects: false, sequence: 4 },
+      'a verified "off" naming the current key',
+      {
+        kind: 'verified',
+        encryptNewProjects: false,
+        sequence: 4,
+        accountKey: { generation: 1, keySequence: 5 }
+      },
       false
+    ],
+    // #2618: the Worker stores a plaintext project after the floor only for
+    // an "off" naming the current key, so nothing else sends plaintext.
+    [
+      'a verified "off" naming no key (version 1)',
+      { kind: 'verified', encryptNewProjects: false, sequence: 4 },
+      true
+    ],
+    [
+      'a verified "off" only an older key verified',
+      {
+        kind: 'verified',
+        encryptNewProjects: false,
+        sequence: 4,
+        accountKey: { generation: 1, keySequence: 5 },
+        olderKey: true
+      },
+      true
     ],
     [
       'a verified "on"',
@@ -871,14 +894,43 @@ describe('a switched account without its keys (ADR-024 stage (b))', () => {
     }
   );
 
-  it('keeps a classical browser’s plaintext create when both reads fail', async () => {
-    // No account on this browser has switched: the decision is as before,
-    // and the Worker refuses the create if the account has switched since.
+  it('refuses a classical browser’s create too when both reads fail', async () => {
+    // Deliberate (review finding 3): without the session nothing names the
+    // account, so nothing says whether it switched. No browser-held state
+    // can stand in: a fresh browser holds none for a switched account, and
+    // another account's floor says nothing about this one.
     setPqFloorMarkersForTesting(localStoragePqFloorMarkers(null));
     vi.mocked(desktopFetch).mockImplementation(async (input) => {
       if (input === '/api/session' || input === '/api/e2ee/config') {
         return new Response('down', { status: 503 });
       }
+      return json({ project: { projectId: 'proj_plain' } }, 201);
+    });
+    const refused = { code: 'E2EE_PREFERENCE_UNVERIFIED' };
+    await expect(encryptsNewProjects()).rejects.toMatchObject(refused);
+    await expect(
+      api.createProject({
+        name: 'Plain',
+        initialDocument: createProjectDocument('Plain', 'user_1' as never)
+      })
+    ).rejects.toMatchObject(refused);
+    expect(sentPlaintextTo('/api/projects')).toBe(false);
+  });
+
+  it('keeps a classical account’s plaintext create when its session reads', async () => {
+    // Another account on this browser has switched; this one has not.
+    const markers = localStoragePqFloorMarkers(null);
+    markers.save({
+      userId: 'user_switched_elsewhere',
+      floorSequence: 5,
+      floorEntryHash: 'ab'.repeat(32),
+      identityKeyHash: 'ab'.repeat(32),
+      identityMlDsaKeyHash: 'ab'.repeat(32)
+    });
+    setPqFloorMarkersForTesting(markers);
+    vi.mocked(desktopFetch).mockImplementation(async (input) => {
+      if (input === '/api/session') return json({ userId: 'user_1' });
+      if (input === '/api/e2ee/config') return json({ enabled: false });
       return json({ project: { projectId: 'proj_plain' } }, 201);
     });
     await expect(encryptsNewProjects()).resolves.toBe(false);

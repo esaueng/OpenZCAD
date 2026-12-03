@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import {
   decodeProjectPreferences,
   encodeProjectPreferences,
@@ -9,10 +9,16 @@ import {
 import {
   loadProjectPreference,
   memoryPreferencePins,
+  PQ_PREFERENCE_KEY_STALE_CODE,
   resealProjectPreference,
+  saveProjectPreference,
   type PreferencePinStore,
   type ProjectPreferenceApi
 } from './projectPreferences';
+import {
+  localStoragePqFloorMarkers,
+  setPqFloorMarkersForTesting
+} from './pqFloorMarker';
 
 const USER = 'user_1';
 
@@ -271,5 +277,155 @@ describe('a preference record MAC’d before an account-key rotation', () => {
       kind: 'verified',
       encryptNewProjects: false
     });
+  });
+});
+
+describe('after the floor, a record names the key it is MAC’d under (#2618)', () => {
+  type Stored = Awaited<ReturnType<typeof stored>>;
+  const K2 = { generation: 1, keySequence: 5 };
+  const key = () => crypto.getRandomValues(new Uint8Array(32));
+
+  afterEach(() => setPqFloorMarkersForTesting(null));
+
+  function switched() {
+    const markers = localStoragePqFloorMarkers(null);
+    markers.save({
+      userId: USER,
+      floorSequence: 5,
+      floorEntryHash: 'ab'.repeat(32),
+      identityKeyHash: 'ab'.repeat(32),
+      identityMlDsaKeyHash: 'ab'.repeat(32)
+    });
+    setPqFloorMarkersForTesting(markers);
+  }
+
+  function server(initial: Stored | null) {
+    let preference = initial;
+    const saves: ReturnType<typeof decodeProjectPreferences>[] = [];
+    const api = {
+      load: async () => ({ preference }),
+      save: async (body: { record: string; recordMac: string }) => {
+        const decoded = decodeProjectPreferences(fromBase64Url(body.record));
+        saves.push(decoded);
+        preference = {
+          ...body,
+          encryptNewProjects: decoded.encryptNewProjects,
+          sequence: decoded.sequence,
+          updatedAt: '2026-12-03T00:00:00.000Z'
+        };
+        return { preference };
+      }
+    } as unknown as ProjectPreferenceApi;
+    return { api, saves };
+  }
+
+  it('carries the record over to K₂ at the switch, naming K₂', async () => {
+    switched();
+    const [k1, k2] = [key(), key()];
+    const srv = server(await stored(k1, 4, false));
+    const state = await resealProjectPreference(
+      {
+        userId: USER,
+        accountKey: k2,
+        accountKeyId: async () => K2,
+        api: srv.api,
+        pins: memoryPreferencePins()
+      },
+      k1
+    );
+    expect(srv.saves).toEqual([
+      {
+        userId: USER,
+        encryptNewProjects: false,
+        sequence: 5,
+        accountKey: K2
+      }
+    ]);
+    expect(state).toEqual({
+      kind: 'verified',
+      encryptNewProjects: false,
+      sequence: 5,
+      accountKey: K2
+    });
+  });
+
+  it('refuses to write from a page whose key is not the current one', async () => {
+    // A tab still holding K₁ after another tab's switch: nothing is sent.
+    switched();
+    const srv = server(null);
+    await expect(
+      saveProjectPreference(
+        {
+          userId: USER,
+          accountKey: key(),
+          accountKeyId: async () => null,
+          api: srv.api,
+          pins: memoryPreferencePins()
+        },
+        false,
+        0
+      )
+    ).rejects.toMatchObject({ code: PQ_PREFERENCE_KEY_STALE_CODE });
+    expect(srv.saves).toEqual([]);
+  });
+
+  it('MACs a version 1 record found after the floor again, naming the key', async () => {
+    switched();
+    const k2 = key();
+    const srv = server(await stored(k2, 4, false));
+    const state = await loadProjectPreference({
+      userId: USER,
+      accountKey: k2,
+      accountKeyId: async () => K2,
+      api: srv.api,
+      pins: memoryPreferencePins()
+    });
+    expect(srv.saves).toHaveLength(1);
+    expect(srv.saves[0]?.accountKey).toEqual(K2);
+    expect(state).toMatchObject({ kind: 'verified', accountKey: K2 });
+    expect(state).not.toHaveProperty('olderKey');
+  });
+
+  it('says when only an older key verified it and the reseal failed', async () => {
+    switched();
+    const [k2, k3] = [key(), key()];
+    const failing = {
+      load: async () => ({ preference: await stored(k2, 4, false) }),
+      save: async () => {
+        throw new Error('offline');
+      }
+    } as unknown as ProjectPreferenceApi;
+    const state = await loadProjectPreference({
+      userId: USER,
+      accountKey: k3,
+      accountKeyId: async () => ({ generation: 1, keySequence: 7 }),
+      api: failing,
+      pins: memoryPreferencePins(),
+      olderAccountKeys: async function* () {
+        yield { key: k2.slice(), preFloor: false };
+      }
+    });
+    expect(state).toMatchObject({
+      kind: 'verified',
+      encryptNewProjects: false,
+      olderKey: true
+    });
+  });
+
+  it('keeps a classical account’s records version 1', async () => {
+    const srv = server(null);
+    await saveProjectPreference(
+      {
+        userId: USER,
+        accountKey: key(),
+        api: srv.api,
+        pins: memoryPreferencePins()
+      },
+      false,
+      0
+    );
+    expect(srv.saves).toEqual([
+      { userId: USER, encryptNewProjects: false, sequence: 1 }
+    ]);
   });
 });

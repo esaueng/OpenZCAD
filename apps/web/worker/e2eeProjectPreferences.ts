@@ -23,6 +23,7 @@ import {
   type E2eeProjectPreferenceResponse
 } from '@openzcad/shared';
 import { cachedSchemaProbe } from '@openzcad/cloudflare-adapters';
+import { preferenceRecordRefusal } from './e2eePqAccountKeys';
 
 export const PROJECT_PREFERENCES_ROUTE = '/api/e2ee/project-preferences';
 
@@ -221,6 +222,11 @@ export async function handleProjectPreferenceRequest(
       'The preference record names another account.'
     );
   }
+  // ADR-024 stage (b), #2618: after the floor a record names the current
+  // post-floor account key, so a tab still holding K₁ (or a key a rotation
+  // replaced) cannot store an "off" new projects would be created under.
+  const stale = await preferenceRecordRefusal(db, userId, decoded.accountKey);
+  if (stale) return refusal(stale.status, stale.code, stale.message);
   if (defaultOn && !decoded.encryptNewProjects) {
     return refusal(
       409,

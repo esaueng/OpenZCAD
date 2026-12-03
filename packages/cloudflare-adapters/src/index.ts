@@ -50,6 +50,7 @@ import {
   PROJECT_INVITATION_RATE_WINDOW_SECONDS,
   PROJECT_MEMBER_CAP,
   EncryptedProjectsRequiredError,
+  PqEncryptionRequiredError,
   PlaintextProjectFrozenError,
   ProjectMigratingError,
   ProjectNotFoundError,
@@ -3275,7 +3276,8 @@ export class D1R2PersistenceService implements PersistenceService {
           undefined,
           request.document,
           request.sourceArtifactIds,
-          options?.storage
+          options?.storage,
+          options?.plaintextInsertGuard
         ),
         document
       };
@@ -3458,7 +3460,8 @@ export class D1R2PersistenceService implements PersistenceService {
       },
       undefined,
       undefined,
-      request.document ? options?.storage : undefined
+      request.document ? options?.storage : undefined,
+      options?.plaintextInsertGuard
     );
     if (!initialHead.value)
       throw new ArtifactStorageError('The project copy could not be created.');
@@ -8692,9 +8695,22 @@ export class D1R2PersistenceService implements PersistenceService {
     captureInitialHead?: (head: ProjectCopyStoredHead) => void,
     adoptionSource?: ProjectDocument,
     adoptionSourceArtifactIds: readonly string[] = [],
-    storage?: ClientProjectStorage
+    storage?: ClientProjectStorage,
+    plaintextGuard?: { sql: string; bindings: readonly unknown[] }
   ): Promise<ProjectSummary> {
     this.assertDocumentCanBeStored(document);
+    // ADR-024 stage (b), #2618: the caller's condition rides in the insert
+    // itself. When it fails the row's storage format is 0, which its CHECK
+    // refuses, so the statement and its whole batch abort
+    // (`projectQuotaError` names it); a plain WHERE would insert nothing
+    // and leave the batch's other rows behind.
+    const format = plaintextGuard
+      ? {
+          column: ', storage_format',
+          value: `, CASE WHEN (${plaintextGuard.sql}) THEN 1 ELSE 0 END`,
+          bindings: plaintextGuard.bindings
+        }
+      : { column: '', value: '', bindings: [] as readonly unknown[] };
     // Keep the pre-localization IDs in the atomic insert guard: a discard may
     // win while R2 stores this adoption's new account document. A browser
     // that localized them itself lists them alongside.
@@ -8734,8 +8750,8 @@ export class D1R2PersistenceService implements PersistenceService {
               `INSERT INTO projects
                (id, user_id, name, document_json, document_object_id,
                 document_version, document_bytes, updated_at, status, pinned,
-                sort_order, last_revision_id, revision_count)
-             ${insertGuard ? 'SELECT' : 'VALUES'} ${insertGuard ? '' : '('}?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${insertGuard ? '' : ')'}${insertGuard}`
+                sort_order, last_revision_id, revision_count${format.column})
+             ${insertGuard ? 'SELECT' : 'VALUES'} ${insertGuard ? '' : '('}?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${format.value}${insertGuard ? '' : ')'}${insertGuard}`
             )
             .bind(
               document.projectId,
@@ -8751,6 +8767,7 @@ export class D1R2PersistenceService implements PersistenceService {
               organization.sortOrder,
               document.revisions.at(-1)?.revisionId ?? null,
               document.revisions.length,
+              ...format.bindings,
               ...discardGuard.bindings
             ),
           this.documentObjectInsert(document.projectId, write, 'committed'),
@@ -8799,7 +8816,7 @@ export class D1R2PersistenceService implements PersistenceService {
     try {
       const insert = this.env
         .DB!.prepare(
-          `INSERT INTO projects (id, user_id, name, document_json, document_version, document_bytes, updated_at, status, pinned, sort_order) ${insertGuard ? 'SELECT' : 'VALUES'} ${insertGuard ? '' : '('}?, ?, ?, ?, ?, ?, ?, ?, ?, ?${insertGuard ? '' : ')'}${insertGuard}`
+          `INSERT INTO projects (id, user_id, name, document_json, document_version, document_bytes, updated_at, status, pinned, sort_order${format.column}) ${insertGuard ? 'SELECT' : 'VALUES'} ${insertGuard ? '' : '('}?, ?, ?, ?, ?, ?, ?, ?, ?, ?${format.value}${insertGuard ? '' : ')'}${insertGuard}`
         )
         .bind(
           document.projectId,
@@ -8812,6 +8829,7 @@ export class D1R2PersistenceService implements PersistenceService {
           organization.status,
           organization.pinned ? 1 : 0,
           organization.sortOrder,
+          ...format.bindings,
           ...discardGuard.bindings
         );
       if (adoptionStatements.length) {
@@ -9559,6 +9577,11 @@ function projectQuotaError(
   // Decision D2, enforced by 0031's trigger inside the insert itself.
   if (message.includes('ENCRYPTED_PROJECTS_REQUIRED')) {
     return new EncryptedProjectsRequiredError();
+  }
+  // #2618: the insert's plaintext guard failed, so it wrote storage format
+  // 0, which no other write does (`insertProject`).
+  if (/CHECK constraint failed:[^\n]*storage_format/.test(message)) {
+    return new PqEncryptionRequiredError();
   }
   if (message.includes('project_account_count_quota')) {
     return new ProjectQuotaError(

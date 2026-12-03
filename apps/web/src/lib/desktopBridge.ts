@@ -624,10 +624,13 @@ async function sendCloudRequest(
   let result: NativeApiResponse;
   // Only a request that names no project and carries none of a project's
   // content may be refreshed and replayed by Rust; every request with a
-  // project, declared or named, is readied, checked and sent once.
+  // project, declared or named, is readied, checked and sent once. So is a
+  // new plaintext project, a name-only create included: the account's
+  // post-quantum floor is checked after its credential is readied (#2618).
   if (
     request.projectId === null &&
-    declaredProjectContext(init) === undefined
+    declaredProjectContext(init) === undefined &&
+    request.newProject === undefined
   ) {
     // Immediately before the native send, after loading Tauri and reading
     // the body. Nothing is awaited between this check and the invoke.
@@ -703,7 +706,8 @@ async function sendShellRequest(
   let response: Response;
   if (
     request.projectId === null &&
-    declaredProjectContext(init) === undefined
+    declaredProjectContext(init) === undefined &&
+    request.newProject === undefined
   ) {
     // Immediately before the send: nothing is awaited in between.
     checkProjectRequest(request);

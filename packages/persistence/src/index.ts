@@ -385,6 +385,7 @@ export {
   EncryptedProjectSharingError,
   EncryptedProjectsRequiredError,
   PlaintextProjectFrozenError,
+  PqEncryptionRequiredError,
   isPlaintextStorageFormat,
   ProjectFormatUnsupportedError,
   ProjectMigratingError
@@ -607,6 +608,14 @@ export interface ProjectWriteOptions {
    * source. Read by `duplicateProject` only.
    */
   sealedShelfState?: boolean;
+  /**
+   * A condition the plaintext project insert carries in its own statement
+   * (ADR-024 stage (b), #2618): when it does not hold as the row is
+   * written, the insert aborts with everything written beside it and the
+   * store throws `PqEncryptionRequiredError`. Read by `createProject` and
+   * `duplicateProject` on a database with migration 0031.
+   */
+  plaintextInsertGuard?: { sql: string; bindings: readonly unknown[] };
 }
 
 /** A project as a caller listed it: its id and its instance (migration 0056). */

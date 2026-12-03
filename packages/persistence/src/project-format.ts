@@ -2,6 +2,7 @@ import {
   ENCRYPTED_PROJECT_SHARING_UNAVAILABLE_CODE,
   ENCRYPTED_PROJECTS_REQUIRED_CODE,
   E2EE_PLAINTEXT_FROZEN_CODE,
+  E2EE_PQ_ENCRYPTION_REQUIRED_CODE,
   PROJECT_FORMAT_UNSUPPORTED_CODE,
   PROJECT_FORMAT_UNSUPPORTED_MESSAGE,
   PROJECT_MIGRATING_CODE,
@@ -43,6 +44,22 @@ export class EncryptedProjectsRequiredError extends Error {
   ) {
     super(message);
     this.name = 'EncryptedProjectsRequiredError';
+  }
+}
+
+/**
+ * ADR-024 stage (b), #2618: an account past its post-quantum floor stores
+ * no new plaintext project (create, adoption or copy) unless its stored
+ * "off" names its current account key. Thrown by the Worker's check and by
+ * the insert's own guard (`ProjectWriteOptions.plaintextInsertGuard`).
+ */
+export class PqEncryptionRequiredError extends Error {
+  readonly code = E2EE_PQ_ENCRYPTION_REQUIRED_CODE;
+  constructor() {
+    super(
+      'This account uses post-quantum end-to-end encryption, so new projects are encrypted. Nothing was stored. Unlock encryption in Settings › Encryption and try again.'
+    );
+    this.name = 'PqEncryptionRequiredError';
   }
 }
 

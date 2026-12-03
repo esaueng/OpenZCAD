@@ -17,15 +17,53 @@ export const PROJECT_PREFERENCES_MAC_INFO =
   'OpenZCAD E2EE v1 project preferences mac';
 
 export const PROJECT_PREFERENCES_VERSION_1 = 1;
+/**
+ * Version 2 (ADR-024 stage (b), #2618): version 1 plus the account key the
+ * record is MAC'd under, `{generation, keySequence}`. Written only for an
+ * account past its post-quantum floor, so the Worker can tell structurally
+ * that a stored "off" comes from the current post-floor key: it refuses a
+ * post-floor record that names another, and honours only an "off" naming
+ * the current one. Version 1 records stay as they are.
+ */
+export const PROJECT_PREFERENCES_VERSION_2 = 2;
 export const ACCOUNT_RECORD_MAC_BYTES = 32;
 /** Longest encoded preference record accepted; user ids are at most 128. */
 export const MAX_PROJECT_PREFERENCES_BYTES = 512;
+
+/** Which account key a version 2 record names: its generation and sequence. */
+export interface ProjectPreferencesAccountKey {
+  readonly generation: number;
+  readonly keySequence: number;
+}
 
 export interface ProjectPreferences {
   readonly userId: string;
   readonly encryptNewProjects: boolean;
   /** Strictly increases with every write; a reader refuses a lower one. */
   readonly sequence: number;
+  /**
+   * The account key the record is MAC'd under (version 2); absent in a
+   * version 1 record. The MAC covers it, so it is the writer's claim, which
+   * a reader checks against the key that verified the record.
+   */
+  readonly accountKey?: ProjectPreferencesAccountKey;
+}
+
+function validKeyId(value: unknown): value is ProjectPreferencesAccountKey {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return false;
+  }
+  const { generation, keySequence } = value as Record<string, unknown>;
+  return (
+    typeof generation === 'number' &&
+    Number.isSafeInteger(generation) &&
+    generation >= 0 &&
+    generation <= 0xffffffff &&
+    typeof keySequence === 'number' &&
+    Number.isSafeInteger(keySequence) &&
+    keySequence >= 0 &&
+    keySequence <= 0xffffffff
+  );
 }
 
 function validUserId(value: unknown): value is string {
@@ -51,21 +89,35 @@ export function encodeProjectPreferences(record: ProjectPreferences): Bytes {
   if (
     !validUserId(record?.userId) ||
     typeof record.encryptNewProjects !== 'boolean' ||
-    !validSequence(record.sequence)
+    !validSequence(record.sequence) ||
+    (record.accountKey !== undefined && !validKeyId(record.accountKey))
   ) {
     throw new E2eeError(
       'invalid-argument',
       'A project preference record needs a user id, a boolean and a sequence from 1'
     );
   }
+  const base = {
+    v: record.accountKey
+      ? PROJECT_PREFERENCES_VERSION_2
+      : PROJECT_PREFERENCES_VERSION_1,
+    kind: 'project-preferences',
+    userId: record.userId,
+    encryptNewProjects: record.encryptNewProjects,
+    sequence: record.sequence
+  };
   return utf8(
-    JSON.stringify({
-      v: PROJECT_PREFERENCES_VERSION_1,
-      kind: 'project-preferences',
-      userId: record.userId,
-      encryptNewProjects: record.encryptNewProjects,
-      sequence: record.sequence
-    })
+    JSON.stringify(
+      record.accountKey
+        ? {
+            ...base,
+            accountKey: {
+              generation: record.accountKey.generation,
+              keySequence: record.accountKey.keySequence
+            }
+          }
+        : base
+    )
   );
 }
 
@@ -102,7 +154,10 @@ export function decodeProjectPreferences(
       'A project preference record is malformed'
     );
   }
-  if (value.v !== PROJECT_PREFERENCES_VERSION_1) {
+  if (
+    value.v !== PROJECT_PREFERENCES_VERSION_1 &&
+    value.v !== PROJECT_PREFERENCES_VERSION_2
+  ) {
     throw new E2eeError(
       'unsupported-version',
       'A project preference record has a version this build does not know'
@@ -116,8 +171,17 @@ export function decodeProjectPreferences(
     record = {
       userId: value.userId as string,
       encryptNewProjects: value.encryptNewProjects as boolean,
-      sequence: value.sequence as number
+      sequence: value.sequence as number,
+      ...(value.v === PROJECT_PREFERENCES_VERSION_2
+        ? { accountKey: value.accountKey as ProjectPreferencesAccountKey }
+        : {})
     };
+    if (
+      value.v === PROJECT_PREFERENCES_VERSION_2 &&
+      !validKeyId(value.accountKey)
+    ) {
+      throw new Error();
+    }
     if (!equalBytes(encodeProjectPreferences(record), bytes)) throw new Error();
   } catch {
     throw new E2eeError(

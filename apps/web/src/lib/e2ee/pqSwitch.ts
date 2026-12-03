@@ -1379,7 +1379,11 @@ export async function commitPqSwitch(
         ctx.userId,
         keys.previousKey,
         keys.accountKey,
-        options.preferences
+        options.preferences,
+        {
+          generation: account.generation,
+          keySequence: accountKeySequences(list).at(-1)!
+        }
       );
       const summary = summaryOf(account, keys, staged);
       // The reload reopens K₂ from this device's Seal 2 record: only while
@@ -1453,12 +1457,16 @@ async function seedRepairs(
   return repairs;
 }
 
-/** `resealProjectPreference` from K₁ to K₂; never throws. */
+/**
+ * `resealProjectPreference` from K₁ to K₂; never throws. The record names
+ * K₂ (`accountKeyId`, #2618): the floor entry introduces it.
+ */
 async function resealPreferenceAtFloor(
   userId: string,
   previousKey: Bytes,
   accountKey: Bytes,
-  preferences: CommitPqSwitchOptions['preferences']
+  preferences: CommitPqSwitchOptions['preferences'],
+  accountKeyId: { generation: number; keySequence: number }
 ): Promise<void> {
   if (preferences === null) return;
   try {
@@ -1467,6 +1475,7 @@ async function resealPreferenceAtFloor(
       {
         userId,
         accountKey,
+        accountKeyId: async () => accountKeyId,
         api: preferences?.api ?? module.createProjectPreferenceApi(),
         pins: preferences?.pins ?? module.localStoragePreferencePins()
       },

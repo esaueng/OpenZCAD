@@ -790,17 +790,16 @@ export function pqEncryptionRequiredError(): ApiError {
  * in this tab or another, after its sender decided (during storage
  * preparation, or the library preference read). Only a decision that
  * already knew the floor and verified the account's post-floor "off" sends
- * plaintext then. A request whose sender could not name the account (the
- * session could not be read) or declared nothing is refused while this
- * browser has seen any account switch: it cannot tell which one it is.
+ * plaintext then. A request whose sender did not name its account (the
+ * session could not be read) or declared nothing is refused outright:
+ * nothing says which account's floor applies.
  */
 const checkNewPlaintextProject: NewProjectCheck = (decided) => {
-  if (decided?.afterFloor === true && decided.userId !== null) return;
-  const markers = pqFloorMarkers();
-  const switched = decided?.userId
-    ? markers.load(decided.userId) !== null
-    : markers.any();
-  if (switched) throw pqEncryptionRequiredError();
+  if (!decided?.userId) throw preferenceUnverified();
+  if (decided.afterFloor) return;
+  if (pqFloorMarkers().load(decided.userId) !== null) {
+    throw pqEncryptionRequiredError();
+  }
 };
 
 installNewProjectGate(checkNewPlaintextProject);
@@ -1248,12 +1247,10 @@ async function newProjectsAnswer(): Promise<{
   // immediately before a plaintext create leaves, and the Worker refuses
   // one for a switched account whatever this browser decided (#2618).
   if (decision.userId === null) {
-    // Without the session there is no account to ask: any account this
-    // browser has seen switch may be the one signed in.
-    if (!decision.encrypt && pqFloorMarkers().any()) {
-      throw preferenceUnverified();
-    }
-    return { encrypt: decision.encrypt, decided };
+    // Without the session there is no account whose floor to ask (#2618):
+    // no plaintext for any account.
+    if (!decision.encrypt) throw preferenceUnverified();
+    return { encrypt: true, decided };
   }
   const switchedNow = decision.switched || isPqSwitchedAccount(decision.userId);
   if (switchedNow && !decided.afterFloor) return { encrypt: true, decided };
@@ -1294,10 +1291,9 @@ async function newProjectsDecision(): Promise<{
   if (config?.enabled !== true || config.projectsEnabled !== true) {
     // Unreadable or unavailable is not an answer for a switched account:
     // refuse to create rather than create it in plaintext. Neither is it
-    // when the session could not be read either (#2618) and this browser
-    // has seen any account switch: the signed-in one may be among them.
-    if (pinnedOptIn || switched) throw preferenceUnverified();
-    if (userId === null && pqFloorMarkers().any()) {
+    // without the session (#2618): nothing names the account, so nothing
+    // says whether it switched, and any account may be signed in.
+    if (pinnedOptIn || switched || userId === null) {
       throw preferenceUnverified();
     }
     return answer(false);
@@ -1331,6 +1327,18 @@ async function newProjectsDecision(): Promise<{
       if (state.kind === 'verified') {
         verified = state.encryptNewProjects;
         verifiedOff = !state.encryptNewProjects;
+        // After the floor an "off" counts only when it names its key and
+        // verified under the current one (#2618): the Worker stores a
+        // plaintext project only for that one, and nothing is sent for it
+        // to refuse. Any other encrypts until it is MAC'd again.
+        if (
+          switched &&
+          verifiedOff &&
+          (state.accountKey === undefined || state.olderKey === true)
+        ) {
+          verified = true;
+          verifiedOff = false;
+        }
       }
       // No record anywhere, and none pinned (that would be a rollback).
       else if (state.kind === 'unset') verified = false;
@@ -2326,17 +2334,12 @@ export const api = {
     // copy of an encrypted one ("Keep both", recovery), which must not reach
     // the account as plaintext because the account never opted in. Null
     // encrypts; otherwise the plaintext decision, which the send gate checks
-    // against the account's floor again (#2618), for the account this
-    // browser adopts to when the session could not be read.
+    // against the account's floor again (#2618).
     const decide = async (): Promise<NewPlaintextProject | null> => {
       requireProjectWritable(prepared.projectId);
       if (encryptionRequired(prepared.projectId)) return null;
       const answer = await accountLibraryAnswer();
-      if (answer.encrypt) return null;
-      return {
-        ...answer.decided,
-        userId: answer.decided.userId ?? ownerUserId
-      };
+      return answer.encrypt ? null : answer.decided;
     };
     return decide().then((decided) => adopt(decided));
   },

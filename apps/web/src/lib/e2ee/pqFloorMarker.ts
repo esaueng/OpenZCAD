@@ -34,12 +34,6 @@ export interface StoredPqFloorMarker {
 export interface PqFloorMarkerStore {
   load(userId: string): StoredPqFloorMarker | null;
   /**
-   * Whether this browser holds a marker for any account: what a decision
-   * that cannot tell which account is signed in asks (#2618). Storage that
-   * throws while it is listed reads as yes, so the caller fails closed.
-   */
-  any(): boolean;
-  /**
    * Keeps `marker`. The caller has checked it against a verified list
    * (`checkPqFloorMarker`), which only accepts the same floor or the floor
    * of a replacement identity, so a save never moves an account back to
@@ -88,32 +82,13 @@ function parseMarker(
  * rollback.
  */
 export function localStoragePqFloorMarkers(
-  storage:
-    | (Pick<Storage, 'getItem' | 'setItem'> &
-        Partial<Pick<Storage, 'key' | 'length'>>)
-    | null = typeof window === 'undefined' ? null : window.localStorage
+  storage: Pick<Storage, 'getItem' | 'setItem'> | null = typeof window ===
+  'undefined'
+    ? null
+    : window.localStorage
 ): PqFloorMarkerStore {
   const memory = new Map<string, StoredPqFloorMarker>();
   return {
-    any() {
-      if (memory.size > 0) return true;
-      // A store that cannot list its keys holds only what it was given.
-      if (!storage || typeof storage.key !== 'function') return false;
-      try {
-        const length = storage.length ?? 0;
-        for (let index = 0; index < length; index += 1) {
-          const key = storage.key(index);
-          if (key?.startsWith(`${MARKER_PREFIX}:`)) {
-            const userId = key.slice(MARKER_PREFIX.length + 1);
-            if (parseMarker(userId, storage.getItem(key))) return true;
-          }
-        }
-        return false;
-      } catch {
-        // Blocked storage cannot say no.
-        return true;
-      }
-    },
     load(userId) {
       try {
         const stored = parseMarker(

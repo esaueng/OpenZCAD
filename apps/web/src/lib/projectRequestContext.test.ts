@@ -59,12 +59,16 @@ import { expectDeclaredProjectContext } from '../test/projectRequestContext';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 
-/** Every request the page sends; each answers success. */
+/**
+ * Every request the page sends; each answers success. The session names
+ * its account: without one nothing new is created in plaintext (#2618).
+ */
 const network = vi.fn(
   async (_input: RequestInfo | URL, _init?: RequestInit) =>
     new Response(
       JSON.stringify({
         ok: true,
+        userId: 'user_ctx',
         uploadId: 'mp_1',
         artifactId: 'artifact_ctx',
         artifact: null,
@@ -1242,12 +1246,11 @@ describe('a plaintext create after the account’s post-quantum floor (#2618)', 
     expect(plaintextCreates()).toEqual([]);
   });
 
-  it('refuses one that could not name its account while any account here switched', async () => {
-    floorRecorded('user_pq_other');
+  it('refuses one that names no account, whatever this browser has seen', async () => {
+    // Review finding 3: without the session nothing says which account's
+    // floor applies; no account on this browser has switched here.
     for (const [label, send] of sends({ userId: null, afterFloor: false })) {
-      expect(await codeOf(send()), label).toBe(
-        E2EE_PQ_ENCRYPTION_REQUIRED_CODE
-      );
+      expect(await codeOf(send()), label).toBe('E2EE_PREFERENCE_UNVERIFIED');
     }
     // Declaring nothing is no way around it.
     expect(
@@ -1257,8 +1260,56 @@ describe('a plaintext create after the account’s post-quantum floor (#2618)', 
           contentFreeCreate({ method: 'POST', body: '{}' })
         )
       )
-    ).toBe(E2EE_PQ_ENCRYPTION_REQUIRED_CODE);
+    ).toBe('E2EE_PREFERENCE_UNVERIFIED');
     expect(plaintextCreates()).toEqual([]);
+  });
+
+  it('checks a desktop name-only create after its credential is readied', async () => {
+    // Review finding 4: a create that names no project used to go to Rust
+    // as a request it may refresh and replay, after the last floor check.
+    (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ =
+      {};
+    let readying = () => undefined as void;
+    vi.mocked(invoke).mockImplementation(async (command: string) => {
+      if (command === 'desktop_prepare_access') {
+        readying();
+        return 'handle-1';
+      }
+      return {
+        status: 201,
+        body: Array.from(new TextEncoder().encode('{}')),
+        contentType: 'application/json'
+      };
+    });
+    const nameOnly = () =>
+      desktopFetch(
+        '/api/projects',
+        contentFreeCreate(
+          newPlaintextProject(
+            { userId: 'user_pq_desktop', afterFloor: false },
+            { method: 'POST', body: '{"name":"Part"}' }
+          )
+        )
+      );
+    const commands = () =>
+      vi
+        .mocked(invoke)
+        .mock.calls.map(([command, args]) =>
+          command === 'desktop_api_request' &&
+          (args as { request: { prepared?: string } }).request.prepared
+            ? `${command} prepared`
+            : command
+        );
+    expect((await nameOnly()).status).toBe(201);
+    expect(commands()).toEqual([
+      'desktop_prepare_access',
+      'desktop_api_request prepared'
+    ]);
+    vi.mocked(invoke).mockClear();
+    // The floor lands while the credential is readied.
+    readying = () => floorRecorded('user_pq_desktop');
+    expect(await codeOf(nameOnly())).toBe(E2EE_PQ_ENCRYPTION_REQUIRED_CODE);
+    expect(commands()).toEqual(['desktop_prepare_access']);
   });
 
   it('sends a verified post-floor “off”, and a classical account’s creates, as before', async () => {

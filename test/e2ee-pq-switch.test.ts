@@ -114,6 +114,7 @@ import {
   type ProjectGroupContext
 } from '../apps/web/src/lib/e2ee/projectGroups';
 import {
+  currentAccountKeyId,
   loadProjectPreference,
   memoryPreferencePins,
   olderAccountKeys,
@@ -1694,7 +1695,10 @@ describe('the "Encrypt new projects" record across key rotations', () => {
       accountKey: unlockedAccount(USER)!.accountKey,
       api: srv.api,
       pins: memoryPreferencePins(),
-      olderAccountKeys: () => olderAccountKeys(USER, f.laptop)
+      olderAccountKeys: () => olderAccountKeys(USER, f.laptop),
+      // After the floor a reseal names the current key (#2618).
+      accountKeyId: () =>
+        currentAccountKeyId(USER, unlockedAccount(USER)!.accountKey, f.laptop)
     });
 
   it('is MAC’d again under K₂ by the switch itself, "off" included', async () => {

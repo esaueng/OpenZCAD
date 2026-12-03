@@ -1,11 +1,13 @@
 /**
  * ADR-024 stage (b), #2618: once an account has a post-quantum floor (the
  * first version 4 entry of its device list), the Worker stores no new
- * plaintext project for it — create, adopt or copy — unless the account's
- * stored "Encrypt new projects" record says off and was written after the
- * floor (the switch MACs it again under K₂). The browser's decision can be
- * wrong when it cannot read the session and the config, or when another tab
- * records the floor after it decided; the Worker is the guarantee.
+ * plaintext project for it — create, adopt or copy — unless its stored
+ * "Encrypt new projects" record is an "off" that names the current
+ * post-floor account key (version 2 of the record). The browser's decision
+ * can be wrong (the session and config unreadable, another tab recording
+ * the floor after it decided, a tab still holding K₁); the Worker is the
+ * guarantee, and the insert carries the check so a floor committed after
+ * it still refuses.
  *
  * Over the real Worker and SQLite; a classical account keeps its plaintext
  * creates whatever its preference.
@@ -17,12 +19,17 @@ import {
   reidentifyProjectDocument,
   withoutDerivedProjection
 } from '@openzcad/document-core';
+import { encodeProjectPreferences, toBase64Url } from '@openzcad/crypto';
 import {
   E2EE_PQ_ENCRYPTION_REQUIRED_CODE,
   ENCRYPTED_PROJECTS_REQUIRED_CODE,
   toProjectId,
   toUserId
 } from '@openzcad/shared';
+import {
+  PQ_PREFERENCE_KEY_STALE_CODE,
+  pqAccountKeyState
+} from '../apps/web/worker/e2eePqAccountKeys';
 import { newServer, type Server } from './support/e2ee-documents';
 import {
   announcementBody,
@@ -35,6 +42,7 @@ import {
 
 const USER = 'user_pq_create';
 const ANNOUNCE = '/api/e2ee/pq-key-announcements';
+const PREFERENCES = '/api/e2ee/project-preferences';
 
 async function classical(extraEnv: Record<string, unknown> = {}) {
   const srv = newServer([], undefined, {
@@ -63,33 +71,62 @@ async function recordFloor(
   expect(floor.status, await floor.clone().text()).toBe(200);
 }
 
-const floorAt = (srv: Server): string =>
-  (
-    srv.db
-      .prepare(
-        `SELECT MIN(created_at) AS at FROM e2ee_device_list_entries
-         WHERE user_id = ? AND substr(entry, 1, 5) = 'T1pEB'`
-      )
-      .get(USER) as { at: string }
-  ).at;
+/** The current post-floor account key, as the Worker reads it. */
+async function currentKey(
+  srv: Server
+): Promise<{ generation: number; keySequence: number }> {
+  const state = await pqAccountKeyState(srv.env.DB as D1Database, USER);
+  expect(state?.keySequence).not.toBeNull();
+  return { generation: state!.generation, keySequence: state!.keySequence! };
+}
 
-/** The account's stored opt-in, as written at `updatedAt`. */
-function storePreference(
-  srv: Server,
+/** A preference write as a browser sends it; the Worker cannot check the MAC. */
+const preferenceBody = (
+  sequence: number,
   encryptNewProjects: boolean,
+  accountKey?: { generation: number; keySequence: number }
+) => ({
+  record: toBase64Url(
+    encodeProjectPreferences({
+      userId: USER,
+      encryptNewProjects,
+      sequence,
+      ...(accountKey ? { accountKey } : {})
+    })
+  ),
+  recordMac: 'A'.repeat(43)
+});
+
+/**
+ * Stores a record directly, bypassing the write route (as an older Worker
+ * would have), at `updatedAt`.
+ */
+function storeRecord(
+  srv: Server,
+  body: { record: string; recordMac: string },
+  encryptNewProjects: boolean,
+  sequence: number,
   updatedAt: string
 ): void {
   srv.db
     .prepare(
       `INSERT INTO e2ee_project_preferences
          (user_id, encrypt_new_projects, record, record_mac, sequence, updated_at)
-       VALUES (?, ?, 'cmVjb3Jk', ?, 1, ?)
+       VALUES (?, ?, ?, ?, ?, ?)
        ON CONFLICT(user_id) DO UPDATE SET
          encrypt_new_projects = excluded.encrypt_new_projects,
-         sequence = e2ee_project_preferences.sequence + 1,
+         record = excluded.record,
+         sequence = excluded.sequence,
          updated_at = excluded.updated_at`
     )
-    .run(USER, encryptNewProjects ? 1 : 0, 'A'.repeat(43), updatedAt);
+    .run(
+      USER,
+      encryptNewProjects ? 1 : 0,
+      body.record,
+      body.recordMac,
+      sequence,
+      updatedAt
+    );
 }
 
 const projectCount = (srv: Server): number =>
@@ -141,27 +178,45 @@ const plaintextCreates = (sourceId: string) =>
     ['copy', `/api/projects/${sourceId}/duplicate`, {}]
   ] as const;
 
+async function expectAll(
+  srv: Server,
+  sourceId: string,
+  status: number,
+  code?: string
+): Promise<void> {
+  const before = projectCount(srv);
+  for (const [label, path, body] of plaintextCreates(sourceId)) {
+    const response = await srv.call('POST', path, { user: USER, body });
+    const text = await response.text();
+    expect(response.status, `${label}: ${text}`).toBe(status);
+    if (code) expect(JSON.parse(text), label).toMatchObject({ code });
+  }
+  if (status !== 201) expect(projectCount(srv)).toBe(before);
+}
+
 describe('plaintext project creates after the post-quantum floor (#2618)', () => {
   it('still creates, adopts and copies in plaintext for a classical account', async () => {
     const { srv } = await classical();
-    const sourceId = await plaintextSource(srv);
-    for (const [label, path, body] of plaintextCreates(sourceId)) {
-      const response = await srv.call('POST', path, { user: USER, body });
-      expect(
-        response.status,
-        `${label}: ${await response.clone().text()}`
-      ).toBe(201);
-    }
+    await expectAll(srv, await plaintextSource(srv), 201);
   });
 
   it('still creates in plaintext for a classical account that opted out', async () => {
     const { srv } = await classical();
-    storePreference(srv, false, '2026-10-24T00:00:00.000Z');
-    const sourceId = await plaintextSource(srv);
-    for (const [label, path, body] of plaintextCreates(sourceId)) {
-      const response = await srv.call('POST', path, { user: USER, body });
-      expect(response.status, label).toBe(201);
-    }
+    const off = await srv.call('PUT', PREFERENCES, {
+      user: USER,
+      body: preferenceBody(1, false)
+    });
+    expect(off.status, await off.clone().text()).toBe(200);
+    await expectAll(srv, await plaintextSource(srv), 201);
+  });
+
+  it('keeps classical records version 1: one naming a key is refused before the floor', async () => {
+    const { srv } = await classical();
+    const named = await srv.call('PUT', PREFERENCES, {
+      user: USER,
+      body: preferenceBody(1, false, { generation: 1, keySequence: 0 })
+    });
+    expect(named.status).toBe(400);
   });
 
   it('refuses plaintext create, adopt and copy for a switched account with no stored preference', async () => {
@@ -170,62 +225,94 @@ describe('plaintext project creates after the post-quantum floor (#2618)', () =>
     const { srv, account } = await classical();
     const sourceId = await plaintextSource(srv);
     await recordFloor(srv, account);
-    const before = projectCount(srv);
-    for (const [label, path, body] of plaintextCreates(sourceId)) {
-      const response = await srv.call('POST', path, { user: USER, body });
-      const text = await response.text();
-      expect(response.status, `${label}: ${text}`).toBe(409);
-      expect(JSON.parse(text), label).toMatchObject({
-        code: E2EE_PQ_ENCRYPTION_REQUIRED_CODE
-      });
-    }
-    expect(projectCount(srv)).toBe(before);
+    await expectAll(srv, sourceId, 409, E2EE_PQ_ENCRYPTION_REQUIRED_CODE);
   });
 
   it('refuses when the stored "off" predates the floor', async () => {
-    // A K₁-era "off" the switch never carried over to K₂ (the browser
-    // reads it as unverified and encrypts): not an answer here either.
+    // A K₁-era "off" the switch never carried over to K₂.
     const { srv, account } = await classical();
-    storePreference(srv, false, '2026-10-24T00:00:00.000Z');
+    const off = await srv.call('PUT', PREFERENCES, {
+      user: USER,
+      body: preferenceBody(1, false)
+    });
+    expect(off.status).toBe(200);
     const sourceId = await plaintextSource(srv);
     await recordFloor(srv, account);
-    expect('2026-10-24T00:00:00.000Z' < floorAt(srv)).toBe(true);
-    for (const [label, path, body] of plaintextCreates(sourceId)) {
-      const response = await srv.call('POST', path, { user: USER, body });
-      expect(response.status, label).toBe(409);
-      expect(await response.json(), label).toMatchObject({
-        code: E2EE_PQ_ENCRYPTION_REQUIRED_CODE
-      });
-    }
+    await expectAll(srv, sourceId, 409, E2EE_PQ_ENCRYPTION_REQUIRED_CODE);
   });
 
-  it('keeps plaintext creates for a switched account whose "off" was written after the floor', async () => {
+  it('refuses an "off" a stale tab writes after the floor without naming the current key', async () => {
+    // Review finding 1: a tab still holding K₁ saves a newer "off" after
+    // another tab switched. Its time of storage proves nothing.
     const { srv, account } = await classical();
     const sourceId = await plaintextSource(srv);
     await recordFloor(srv, account);
-    storePreference(
-      srv,
-      false,
-      new Date(Date.parse(floorAt(srv)) + 1000).toISOString()
-    );
-    for (const [label, path, body] of plaintextCreates(sourceId)) {
-      const response = await srv.call('POST', path, { user: USER, body });
-      expect(response.status, label).toBe(201);
+    const key = await currentKey(srv);
+    for (const body of [
+      preferenceBody(2, false),
+      preferenceBody(2, false, { ...key, keySequence: key.keySequence - 1 }),
+      preferenceBody(2, false, { ...key, generation: key.generation + 1 })
+    ]) {
+      const write = await srv.call('PUT', PREFERENCES, { user: USER, body });
+      expect(write.status).toBe(409);
+      expect(await write.json()).toMatchObject({
+        code: PQ_PREFERENCE_KEY_STALE_CODE
+      });
     }
+    // Stored anyway (an older Worker took it), after the floor: still no
+    // answer for a plaintext create.
+    storeRecord(
+      srv,
+      preferenceBody(3, false),
+      false,
+      3,
+      new Date(Date.now() + 60_000).toISOString()
+    );
+    await expectAll(srv, sourceId, 409, E2EE_PQ_ENCRYPTION_REQUIRED_CODE);
+  });
+
+  it('keeps plaintext creates for a switched account whose "off" names the current key', async () => {
+    const { srv, account } = await classical();
+    const sourceId = await plaintextSource(srv);
+    await recordFloor(srv, account);
+    const write = await srv.call('PUT', PREFERENCES, {
+      user: USER,
+      body: preferenceBody(1, false, await currentKey(srv))
+    });
+    expect(write.status, await write.clone().text()).toBe(200);
+    await expectAll(srv, sourceId, 201);
+  });
+
+  it('does not tie the answer to when the device list was stored (pruned or rewritten rows)', async () => {
+    // Review finding 5: pruning a replaced identity moves the earliest
+    // stored entry later than the "off"; the key it names still decides.
+    const { srv, account } = await classical();
+    const sourceId = await plaintextSource(srv);
+    await recordFloor(srv, account);
+    const write = await srv.call('PUT', PREFERENCES, {
+      user: USER,
+      body: preferenceBody(1, false, await currentKey(srv))
+    });
+    expect(write.status).toBe(200);
+    srv.db
+      .prepare(
+        `UPDATE e2ee_device_list_entries SET created_at = '2999-01-01T00:00:00.000Z'
+         WHERE user_id = ?`
+      )
+      .run(USER);
+    await expectAll(srv, sourceId, 201);
   });
 
   it('answers an opted-in switched account with the opt-in refusal, as before', async () => {
     const { srv, account } = await classical();
     const sourceId = await plaintextSource(srv);
     await recordFloor(srv, account);
-    storePreference(srv, true, new Date().toISOString());
-    for (const [label, path, body] of plaintextCreates(sourceId)) {
-      const response = await srv.call('POST', path, { user: USER, body });
-      expect(response.status, label).toBe(409);
-      expect(await response.json(), label).toMatchObject({
-        code: ENCRYPTED_PROJECTS_REQUIRED_CODE
-      });
-    }
+    const on = await srv.call('PUT', PREFERENCES, {
+      user: USER,
+      body: preferenceBody(1, true, await currentKey(srv))
+    });
+    expect(on.status).toBe(200);
+    await expectAll(srv, sourceId, 409, ENCRYPTED_PROJECTS_REQUIRED_CODE);
   });
 
   it('refuses whatever the rollout flags say once the floor exists', async () => {
@@ -237,9 +324,78 @@ describe('plaintext project creates after the post-quantum floor (#2618)', () =>
     await recordFloor(srv, account);
     srv.env.E2EE_PQ_SWITCH_ENABLED = 'false';
     srv.env.E2EE_PROJECTS_ENABLED = 'false';
+    await expectAll(srv, sourceId, 409, E2EE_PQ_ENCRYPTION_REQUIRED_CODE);
+  });
+
+  it('refuses in the insert itself when the floor commits after the check', async () => {
+    // Review finding 2: the create passes the Worker's check, then the
+    // switch commits while the body is parsed and stored.
+    const { srv, account } = await classical();
+    const sourceId = await plaintextSource(srv);
+    await recordFloor(srv, account);
+    const floor = srv.db
+      .prepare(
+        `SELECT * FROM e2ee_device_list_entries
+         WHERE user_id = ? AND substr(entry, 1, 5) = 'T1pEB'`
+      )
+      .all(USER) as Record<string, string | number>[];
+    expect(floor.length).toBeGreaterThan(0);
+    const restore = () => {
+      for (const row of floor) {
+        srv.db
+          .prepare(
+            `INSERT INTO e2ee_device_list_entries
+               (user_id, generation, sequence, entry, signature, entry_hash, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`
+          )
+          .run(
+            row.user_id!,
+            row.generation!,
+            row.sequence!,
+            row.entry!,
+            row.signature!,
+            row.entry_hash!,
+            row.created_at!
+          );
+      }
+    };
     for (const [label, path, body] of plaintextCreates(sourceId)) {
-      const response = await srv.call('POST', path, { user: USER, body });
-      expect(response.status, label).toBe(409);
+      // Not switched as the check reads it.
+      srv.db
+        .prepare(
+          `DELETE FROM e2ee_device_list_entries
+           WHERE user_id = ? AND substr(entry, 1, 5) = 'T1pEB'`
+        )
+        .run(USER);
+      // The floor lands once the check has passed: the project count is
+      // read on the way to the insert.
+      const push = srv.statements.push.bind(srv.statements);
+      let armed = true;
+      srv.statements.push = (...sql: string[]) => {
+        if (
+          armed &&
+          sql.some((text) =>
+            text.includes('SELECT COUNT(*) AS project_count FROM projects')
+          )
+        ) {
+          armed = false;
+          restore();
+        }
+        return push(...sql);
+      };
+      const before = projectCount(srv);
+      try {
+        const response = await srv.call('POST', path, { user: USER, body });
+        const text = await response.text();
+        expect(armed, `${label}: the floor landed mid-request`).toBe(false);
+        expect(response.status, `${label}: ${text}`).toBe(409);
+        expect(JSON.parse(text), label).toMatchObject({
+          code: E2EE_PQ_ENCRYPTION_REQUIRED_CODE
+        });
+      } finally {
+        srv.statements.push = push;
+      }
+      expect(projectCount(srv), label).toBe(before);
     }
   });
 });

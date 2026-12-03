@@ -67,54 +67,9 @@ describe('PQ floor markers', () => {
 
   it('has no way to delete a marker', () => {
     expect(Object.keys(localStoragePqFloorMarkers(null)).sort()).toEqual([
-      'any',
       'load',
       'save'
     ]);
-  });
-
-  it('says whether any account on this browser has switched (#2618)', () => {
-    const storage = memoryStorage();
-    const listable = {
-      ...storage,
-      get length() {
-        return storage.items.size;
-      },
-      key: (index: number) => [...storage.items.keys()][index] ?? null
-    };
-    storage.items.set('openzcad:something-else', '{}');
-    expect(localStoragePqFloorMarkers(listable).any()).toBe(false);
-    // Another tab's marker, seen by this one.
-    localStoragePqFloorMarkers(listable).save(marker('user_a'));
-    expect(localStoragePqFloorMarkers(listable).any()).toBe(true);
-    // A marker that does not parse names no floor.
-    const garbled = memoryStorage();
-    const garbledListable = {
-      ...garbled,
-      length: 1,
-      key: () => [...garbled.items.keys()][0] ?? null
-    };
-    localStoragePqFloorMarkers(garbledListable).save(marker('user_b'));
-    const [name] = [...garbled.items.keys()];
-    garbled.items.set(name!, 'not json');
-    expect(localStoragePqFloorMarkers(garbledListable).any()).toBe(false);
-    // This page's own copy counts without storage.
-    const memory = localStoragePqFloorMarkers(null);
-    expect(memory.any()).toBe(false);
-    memory.save(marker('user_c'));
-    expect(memory.any()).toBe(true);
-  });
-
-  it('reads storage that throws while listed as an account that switched', () => {
-    const blocked = {
-      getItem: () => null,
-      setItem: () => undefined,
-      get length(): number {
-        throw new DOMException('blocked', 'SecurityError');
-      },
-      key: () => null
-    };
-    expect(localStoragePqFloorMarkers(blocked).any()).toBe(true);
   });
 
   it('gives the floor from the list, or from the marker for a stale view', () => {

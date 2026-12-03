@@ -29,7 +29,7 @@ import {
   accountRequiresEncryptedProjects,
   isE2eeProjectPreferenceStorageReady
 } from './e2eeProjectPreferences';
-import { plaintextProjectsClosedByFloor } from './e2eePqAccountKeys';
+import { plaintextCreationFloor } from './e2eePqAccountKeys';
 import {
   isE2eeAssistantConsentStorageReady,
   liveAssistantConsent
@@ -122,7 +122,9 @@ import {
   DocumentTooLargeError,
   EncryptedProjectSharingError,
   EncryptedProjectsRequiredError,
+  PqEncryptionRequiredError,
   PlaintextProjectFrozenError,
+  type ProjectWriteOptions,
   ProjectFormatUnsupportedError,
   ProjectMigratingError,
   ProjectAdoptionError,
@@ -317,7 +319,6 @@ import {
   assistantConsentRoute,
   type AssistantConsentVersion,
   E2EE_DEFAULT_ON_CODE,
-  E2EE_PQ_ENCRYPTION_REQUIRED_CODE,
   PROJECT_SHELF_STATE_SEALED_CODE,
   E2EE_MIGRATION_CODES,
   ASSISTANT_DATA_CONSENT_REQUIRED_CODE,
@@ -974,16 +975,18 @@ function emailDeliveryErrorCode(error: unknown): string {
  * none is stored whatever the account's preference.
  *
  * ADR-024 stage (b), #2618: none is stored for an account past its
- * post-quantum floor either, unless its "off" was stored after the floor
- * (`plaintextProjectsClosedByFloor`), whatever the rollout flags say now: a
- * browser that could not read the session or the config, or decided before
- * another tab recorded the floor, would otherwise send plaintext. Classical
- * accounts are untouched.
+ * post-quantum floor either, unless its stored "off" names its current
+ * post-floor account key (`plaintextCreationFloor`), whatever the rollout
+ * flags say now: a browser that could not read the session or the config,
+ * decided before another tab recorded the floor, or holds a stale key
+ * would otherwise store plaintext. The answer is the guard the insert
+ * carries, so a floor committed after this check still refuses it.
+ * Classical accounts are untouched.
  */
 async function assertPlaintextCreationAllowed(
   env: Env,
   session: { userId: string; email?: string | null }
-): Promise<void> {
+): Promise<Pick<ProjectWriteOptions, 'plaintextInsertGuard'>> {
   if (isE2eeDefaultOn(env, session.email ?? undefined)) {
     throw new EncryptedProjectsRequiredError(
       'New projects are end-to-end encrypted. Update OpenZCAD to create encrypted projects.'
@@ -995,17 +998,12 @@ async function assertPlaintextCreationAllowed(
   ) {
     throw new EncryptedProjectsRequiredError();
   }
-  if (
-    env.DB &&
-    (await isE2eeProjectPreferenceStorageReady(env.DB)) &&
-    (await plaintextProjectsClosedByFloor(env.DB, session.userId))
-  ) {
-    throw new SharingRequestError(
-      409,
-      E2EE_PQ_ENCRYPTION_REQUIRED_CODE,
-      'This account uses post-quantum end-to-end encryption, so new projects are encrypted. Nothing was stored. Unlock encryption in Settings › Encryption and try again.'
-    );
+  if (!env.DB || !(await isE2eeProjectPreferenceStorageReady(env.DB))) {
+    return {};
   }
+  const floor = await plaintextCreationFloor(env.DB, session.userId);
+  if (floor.closed) throw new PqEncryptionRequiredError();
+  return { plaintextInsertGuard: floor.guard };
 }
 
 /**
@@ -2797,7 +2795,7 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
   }
 
   if (request.method === 'POST' && pathname === '/api/projects') {
-    await assertPlaintextCreationAllowed(env, session);
+    const guarded = await assertPlaintextCreationAllowed(env, session);
     const opened = await openProjectStorageRequest(
       await readJsonBody(request, MAX_CLOUD_PROJECT_WRITE_BYTES)
     );
@@ -2817,7 +2815,8 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     }
     return json(
       await persistence.createProject(userId, payload, {
-        storage: opened.storage
+        storage: opened.storage,
+        ...guarded
       }),
       201
     );
@@ -3141,7 +3140,7 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
 
   const duplicateMatch = PROJECT_DUPLICATE_ROUTE.exec(pathname);
   if (request.method === 'POST' && duplicateMatch) {
-    await assertPlaintextCreationAllowed(env, session);
+    const guarded = await assertPlaintextCreationAllowed(env, session);
     const opened = await openProjectStorageRequest(
       await readJsonBody(request, MAX_CLOUD_PROJECT_WRITE_BYTES)
     );
@@ -3152,7 +3151,8 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     return json(
       await persistence.duplicateProject(userId, payload, {
         storage: opened.storage,
-        sealedShelfState: await accountSealsShelfState(env, session)
+        sealedShelfState: await accountSealsShelfState(env, session),
+        ...guarded
       }),
       201
     );
@@ -3892,6 +3892,7 @@ async function dispatchApiRequest(
       error instanceof ProjectFormatUnsupportedError ||
       error instanceof EncryptedProjectSharingError ||
       error instanceof EncryptedProjectsRequiredError ||
+      error instanceof PqEncryptionRequiredError ||
       error instanceof PlaintextProjectFrozenError ||
       error instanceof ProjectMigratingError
     ) {
