@@ -3915,7 +3915,13 @@ committed WASM package, Worker route, migration or flag.
      between 17 and 51 leaves.
    - **Options for the amendment** (a reviewed step either way):
      - raise `MAX_WELCOME_BYTES` and `MAX_MLS_MESSAGE_BYTES` (about 1 MiB
-       covers 100 leaves). That alone does not cover the MLS authority
+       covers 100 leaves). D1 mirrors those limits as `CHECK` constraints
+       of 349,526 base64url characters (256 KiB) on the stored GroupInfo,
+       initial GroupInfo and Commit columns (migration
+       `0032_e2ee_project_groups.sql`) and on the Welcome column
+       (`0038_e2ee_invitations.sql`), so raising them is also a schema
+       migration (a table rebuild in D1). A 100-leaf GroupInfo is 677,540
+       characters. Neither change covers the MLS authority
        record, which holds several GroupInfos at once: each root's, a
        reset root's `previousGroupInfo`, the checkpoint's and
        `latestGroupInfo`. At 100 leaves (508,155 bytes each) these limits
