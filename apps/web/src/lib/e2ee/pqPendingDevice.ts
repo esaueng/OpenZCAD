@@ -15,6 +15,7 @@
  * Loaded by `accountKeys.ts` through a dynamic import only, like
  * `pqSwitch.ts`.
  */
+import type { Bytes } from '@openzcad/crypto';
 import { isPqDeviceListEntry } from '@openzcad/crypto/post-quantum';
 import {
   EncryptionFlowError,
@@ -29,7 +30,11 @@ import {
   hybridCertification,
   signHybridCertification
 } from './pqDeviceApproval';
-import { devicePqPublicKeys, getOrCreatePqDeviceKeys } from './pqDeviceKeys';
+import {
+  devicePqPublicKeys,
+  getOrCreatePqDeviceKeys,
+  pqKeysUsableOn
+} from './pqDeviceKeys';
 import {
   isSwitchedList,
   PqSwitchError,
@@ -37,25 +42,28 @@ import {
 } from './pqSwitch';
 
 /**
- * Unlocks this pending device with `authorization` and upgrades it in
- * place, or, for an un-migrated passkey, holds K₁ read-only and throws
- * `HistoricalUnlock`. Runs under the device lock.
+ * Unlocks a certified device of a switched account that cannot open K₂ by
+ * device, with `authorization` (`needsPqCredentialUnlock`). A pending
+ * device whose keys this page can hold upgrades in place. Any other (a
+ * Keychain-backed Mac until the desktop bridge opens Seal 2, or a device
+ * certified with keys this page cannot open) gets K₂ for this page only,
+ * through `remember`, and nothing is written. An un-migrated passkey holds
+ * K₁ read-only and throws `HistoricalUnlock`. Runs under the device lock.
  */
-export async function unlockPendingDevice(
+export async function unlockSwitchedDevice(
   ctx: E2eeContext,
   account: AccountView,
-  authorization: UnlockAuthorization
+  authorization: UnlockAuthorization,
+  remember: (accountKey: Bytes) => Promise<void>
 ): Promise<EncryptionState> {
   const list = account.list;
   const device = account.device;
-  if (
-    !isSwitchedList(list) ||
-    !device ||
-    list.devices.find((d) => d.deviceId === device.deviceId)?.pq !== null
-  ) {
+  const listed =
+    device && list.devices.find((d) => d.deviceId === device.deviceId);
+  if (!isSwitchedList(list) || !device || !listed) {
     throw new EncryptionFlowError(
       'invalid-request',
-      'This device is not waiting for its post-quantum keys.'
+      'This device is not listed in a post-quantum account.'
     );
   }
   const stored = await ctx.store.loadDevice(ctx.userId);
@@ -65,6 +73,8 @@ export async function unlockPendingDevice(
       'The device changed in another tab. Refresh and try again.'
     );
   }
+  const upgrade =
+    (listed as { readonly pq?: unknown }).pq === null && pqKeysUsableOn(stored);
   // No rollout-flag check: the flag gates starting the switch, and the
   // Worker keeps a switched account's version 4 writes when it closes
   // again (`requirePqSwitchOpen`). Refusing here would strand this device.
@@ -72,7 +82,17 @@ export async function unlockPendingDevice(
     historicalFallback: true
   });
   try {
-    return await upgradeInPlace(ctx, account, opened);
+    if (upgrade) return await upgradeInPlace(ctx, account, opened);
+    // K₂ for this page only: `remember` checks it against the list's
+    // commitment and keeps it until the account locks.
+    const accountKey = opened.accountKey.slice();
+    try {
+      await remember(accountKey);
+    } catch (error) {
+      accountKey.fill(0);
+      throw error;
+    }
+    return loadEncryption(ctx);
   } finally {
     opened.identityPkcs8.fill(0);
     opened.identityMlDsaSeed.fill(0);

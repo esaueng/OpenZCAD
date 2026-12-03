@@ -12,7 +12,7 @@ vi.mock('../lib/e2ee/accountKeys', async (original) => ({
   ...(await original<typeof KeysModule>()),
   advanceApprovalAsNewDevice: advance
 }));
-const { EncryptionFlowError, isPqPendingDevice } =
+const { EncryptionFlowError, isPqPendingDevice, needsPqCredentialUnlock } =
   await import('../lib/e2ee/accountKeys');
 const {
   EnrollPanel,
@@ -211,5 +211,43 @@ describe('a pending device after the post-quantum switch', () => {
       true
     );
     expect(historical.title).toBe('Older projects only');
+  });
+});
+
+describe('a device that cannot open Seal 2 itself (#2619 re-check 1)', () => {
+  it('shows the unlock panel for a PQ-certified device whose own unlock failed', () => {
+    const account = {
+      device: { deviceId: 'dev_mac', label: 'Mac' },
+      deviceStatus: 'certified',
+      unlocked: false,
+      historical: null,
+      unlockError: 'This device has no post-quantum keys yet.',
+      list: {
+        floor: { sequence: 4 },
+        devices: [{ deviceId: 'dev_mac', pq: { mlKemKeyHash: 'x' } }]
+      }
+    } as unknown as AccountView;
+    expect(isPqPendingDevice(account)).toBe(false);
+    expect(needsPqCredentialUnlock(account)).toBe(true);
+    render(
+      <EnrollPanel
+        account={account}
+        ctx={{ userId: 'user_alice' } as E2eeContext}
+        busy={false}
+        run={vi.fn()}
+        setStep={vi.fn()}
+        passkey
+        pqCredential
+        onUnlock={vi.fn()}
+        step={null}
+      />
+    );
+    expect(
+      screen.getByRole('heading', { name: 'Unlock this device' })
+    ).toBeVisible();
+    expect(
+      screen.getByRole('button', { name: 'Enter recovery key' })
+    ).toBeVisible();
+    expect(needsPqCredentialUnlock({ ...account, unlocked: true })).toBe(false);
   });
 });

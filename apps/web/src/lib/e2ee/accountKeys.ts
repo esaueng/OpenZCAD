@@ -1193,6 +1193,24 @@ export async function reportDeviceUse(
 export type UnlockAuthorization = Uint8Array | 'passkey';
 
 /**
+ * A certified device of a switched account that has not unlocked by
+ * device: pending (`isPqPendingDevice`), or certified with PQ keys this page
+ * cannot open (a Keychain record, keys since lost). It unlocks by recovery
+ * key or passkey instead, which opens K₂ for this page; only a pending
+ * device whose keys this page can hold also upgrades. Reads the verified
+ * list only; loads no post-quantum code.
+ */
+export function needsPqCredentialUnlock(
+  account: Pick<AccountView, 'list' | 'device' | 'deviceStatus' | 'unlocked'>
+): boolean {
+  if (account.unlocked || account.deviceStatus !== 'certified') return false;
+  const device = account.device;
+  if (!device || !(account.list as { readonly floor?: unknown }).floor)
+    return false;
+  return account.list.devices.some((d) => d.deviceId === device.deviceId);
+}
+
+/**
  * This device is listed in a switched account's list without post-quantum
  * keys (pending, ADR-024 Offline and un-upgraded devices): K₂ never reaches
  * it by device, so it unlocks by recovery key or passkey, which upgrades it.
@@ -1897,14 +1915,28 @@ async function enrollWithUnlockMethodLocked(
       account.list.identityKeyHash
     )
   ) {
-    if (!account.unlocked && isPqPendingDevice(account)) {
-      // Listed without post-quantum keys when the account switched: a
-      // migrated credential upgrades it in place, an un-migrated passkey
+    if (needsPqCredentialUnlock(account)) {
+      // After the switch this device cannot open K₂ by device: the
+      // credential opens it for this page, and a pending device whose keys
+      // this page can hold also upgrades in place. An un-migrated passkey
       // opens the read-only K₁ view (ADR-024, Offline and un-upgraded
       // devices).
-      const { unlockPendingDevice } = await import('./pqPendingDevice');
+      const { unlockSwitchedDevice } = await import('./pqPendingDevice');
       try {
-        return await unlockPendingDevice(ctx, account, authorization);
+        return await unlockSwitchedDevice(
+          ctx,
+          account,
+          authorization,
+          (accountKey) =>
+            rememberAccountKey(
+              ctx.userId,
+              account.generation,
+              account.list,
+              account.wraps,
+              accountKey,
+              () => requireActiveKeyContext(ctx)
+            )
+        );
       } catch (error) {
         if (error instanceof HistoricalUnlock) return loadEncryption(ctx);
         throw error;

@@ -19,10 +19,7 @@ import type { AccountView, E2eeContext } from './accountKeys';
 import type { E2eeApi } from './e2eeApi';
 import type { StoredDevice } from './deviceStore';
 import type { PqDeviceRecipient } from './pqSwitch';
-import {
-  keychainKeyIdOf,
-  type KeychainHost
-} from './keychainDeviceKeys';
+import { keychainKeyIdOf, type KeychainHost } from './keychainDeviceKeys';
 import {
   pqKeyStore,
   type PqDeviceKeyRecord,
@@ -61,6 +58,14 @@ export type PqDeviceContext = Pick<
 export interface DevicePqPublicKeys {
   readonly mlKemPublicKey: Bytes;
   readonly mlDsaPublicKey: Bytes;
+}
+
+/**
+ * Whether this page can hold and use this device's PQ keys: not for a
+ * Keychain-backed Mac until the host opens Seal 2 itself (wave 6C).
+ */
+export function pqKeysUsableOn(device: StoredDevice): boolean {
+  return keychainKeyIdOf(device) === null;
 }
 
 /** A Keychain-backed device asked for PQ keys (see `createRecord`). */
@@ -236,7 +241,7 @@ async function createRecord(
   // Fail closed on the Keychain until the host opens Seal 2 itself (wave
   // 6C): a desktop device certified with PQ keys this page cannot reopen
   // would lose K₂ after the switch. It unlocks by recovery key or passkey.
-  if (keychainKeyIdOf(device) !== null) throw keychainUnsupported();
+  if (!pqKeysUsableOn(device)) throw keychainUnsupported();
   const kem = await generateMlKem768KeyPair();
   const dsa = await generateMlDsa65KeyPair();
   try {

@@ -28,6 +28,7 @@ import {
   forgetThisDevice,
   isPqPendingDevice,
   loadEncryption,
+  needsPqCredentialUnlock,
   removeDevice,
   removeDevices,
   removePasskey,
@@ -602,9 +603,12 @@ function AccountPanel({
         }
       : statusLine(account, identityChanged, encryptNew);
   const pqPending = !account.unlocked && isPqPendingDevice(account);
+  // Pending, or certified with PQ keys this page cannot open (a Keychain
+  // Mac): its credential still unlocks it.
+  const pqCredential = needsPqCredentialUnlock(account);
   const showUnlock =
     identityChanged ||
-    pqPending ||
+    pqCredential ||
     !enrolled ||
     waiting ||
     account.deviceStatus === 'approved';
@@ -654,6 +658,7 @@ function AccountPanel({
           account={account}
           identityChanged={identityChanged}
           pqPending={pqPending}
+          pqCredential={pqCredential}
           step={request}
           setStep={setRequest}
           passkey={canUsePasskey}
@@ -973,6 +978,7 @@ function EnrollPanel({
   account,
   identityChanged = false,
   pqPending = false,
+  pqCredential = pqPending,
   step,
   setStep,
   passkey,
@@ -983,6 +989,8 @@ function EnrollPanel({
   identityChanged?: boolean;
   /** Listed without post-quantum keys after the switch (`isPqPendingDevice`). */
   pqPending?: boolean;
+  /** Unlocks only by credential after the switch (`needsPqCredentialUnlock`). */
+  pqCredential?: boolean;
   step: NewDeviceApprovalStep | null;
   setStep(step: NewDeviceApprovalStep | null): void;
   /** The account has a passkey this browser can use. */
@@ -1113,7 +1121,7 @@ function EnrollPanel({
   }
   // A certified device here is only asking another to confirm its contacts,
   // unless it is pending after the switch and needs a credential.
-  if (account.deviceStatus === 'certified' && !identityChanged && !pqPending)
+  if (account.deviceStatus === 'certified' && !identityChanged && !pqCredential)
     return null;
   return (
     <Group

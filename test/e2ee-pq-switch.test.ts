@@ -20,7 +20,10 @@ import {
   verifyVersionLog,
   versionHash,
   versionLogRecord,
+  exportPublicKey,
   fromBase64Url,
+  generateEncryptionKeyPair,
+  generateSigningKeyPair,
   generateRecoveryKey,
   generateSymmetricKey,
   publicKeyHash,
@@ -50,6 +53,7 @@ import {
   enrollWithRecoveryKey,
   isPqPendingDevice,
   loadEncryption,
+  needsPqCredentialUnlock,
   lockAccount,
   removePasskey,
   requestApproval,
@@ -112,6 +116,11 @@ import {
 } from '../apps/web/src/lib/e2ee/pqSwitch';
 import type { PreparedPqSwitch } from '../apps/web/src/lib/e2ee/pqSwitchPrepare';
 import { memoryPqKeyStore } from '../apps/web/src/lib/e2ee/pqKeyStore';
+import {
+  createKeychainDeviceKeys,
+  keychainDeviceStore,
+  type KeychainHost
+} from '../apps/web/src/lib/e2ee/keychainDeviceKeys';
 import { ensurePqDeviceKeys } from '../apps/web/src/lib/e2ee/pqDeviceKeys';
 import { pagePqSwitchActions } from '../apps/web/src/lib/e2ee/pagePqSwitch';
 import type { PasskeySecret } from '../apps/web/src/lib/e2ee/passkeys';
@@ -295,7 +304,9 @@ function ready(state: EncryptionState): AccountView {
  * A classical account with a recovery key and two passkeys, whose laptop
  * announced post-quantum keys; the switch layer in front of it.
  */
-async function fixture(options: { announce?: boolean } = {}) {
+async function fixture(
+  options: { announce?: boolean; keychain?: KeychainHost } = {}
+) {
   const db = migratedDatabase();
   db.prepare(`INSERT INTO users (id, email, created_at) VALUES (?, ?, ?)`).run(
     USER,
@@ -308,7 +319,13 @@ async function fixture(options: { announce?: boolean } = {}) {
   const laptop: E2eeContext = {
     userId: USER,
     api: pqApi(srv),
-    store: memoryDeviceStore(),
+    // A Mac keeps its device keys in the Keychain (`keychainDeviceKeys.ts`).
+    store: options.keychain
+      ? keychainDeviceStore(memoryDeviceStore(), options.keychain)
+      : memoryDeviceStore(),
+    ...(options.keychain
+      ? { createDeviceKeys: createKeychainDeviceKeys(options.keychain) }
+      : {}),
     now: () => NOW,
     passkeys
   };
@@ -2096,5 +2113,135 @@ describe('a lock while a credential write is in flight (#2619 review 1)', () => 
       )
     ).rejects.toThrow(/session ended/);
     expect(unlockedAccount(USER)).toBeUndefined();
+  });
+});
+
+/**
+ * A stand-in for the desktop host, as in `e2ee-account-keys.test.ts`: it
+ * holds non-extractable WebCrypto keys and hands back only public keys,
+ * signatures and shared secrets. It can make PQ keys, as the host from
+ * PR #2585 can, but this page cannot open Seal 2 with them.
+ */
+function fakeKeychainHost() {
+  const keys = new Map<string, { signing: CryptoKey; unlock: CryptoKey }>();
+  const calls = { createPq: 0 };
+  let next = 0;
+  const host: KeychainHost = {
+    create: async () => {
+      const signing = await generateSigningKeyPair(false);
+      const unlock = await generateEncryptionKeyPair(false);
+      const keyId = `dk_${(++next).toString(16).padStart(32, '0')}`;
+      keys.set(keyId, {
+        signing: signing.privateKey,
+        unlock: unlock.privateKey
+      });
+      return {
+        keyId,
+        signingPublicKey: await exportPublicKey(signing.publicKey),
+        unlockPublicKey: await exportPublicKey(unlock.publicKey)
+      };
+    },
+    sign: async (keyId, message) =>
+      new Uint8Array(
+        await crypto.subtle.sign(
+          { name: 'ECDSA', hash: 'SHA-256' },
+          keys.get(keyId)!.signing,
+          new Uint8Array(message)
+        )
+      ),
+    derive: async (keyId, peer) => {
+      const peerKey = await crypto.subtle.importKey(
+        'raw',
+        new Uint8Array(peer),
+        { name: 'ECDH', namedCurve: 'P-256' },
+        false,
+        []
+      );
+      return new Uint8Array(
+        await crypto.subtle.deriveBits(
+          { name: 'ECDH', public: peerKey },
+          keys.get(keyId)!.unlock,
+          256
+        )
+      );
+    },
+    remove: async (keyId) => {
+      keys.delete(keyId);
+    },
+    createPq: async () => {
+      calls.createPq++;
+      return {
+        mlKemPublicKey: (await generateMlKem768KeyPair()).publicKey,
+        mlDsaPublicKey: (await generateMlDsa65KeyPair()).publicKey
+      };
+    }
+  };
+  return { host, calls };
+}
+
+describe('a device that cannot open Seal 2 itself, after the switch (#2619 re-check 1)', () => {
+  it('a Keychain Mac left pending unlocks K₂ with the recovery key, and makes no PQ keys', async () => {
+    const keychain = fakeKeychainHost();
+    const f = await fixture({ announce: false, keychain: keychain.host });
+    await commit(f);
+    lockAccount(USER);
+    const mac: E2eeContext = { ...f.laptop, pqKeys: memoryPqKeyStore() };
+    const locked = ready(await loadEncryption(mac));
+    expect(isPqPendingDevice(locked)).toBe(true);
+    const appends = f.srv.appends.length;
+    const after = ready(
+      await enrollWithRecoveryKey(
+        mac,
+        locked,
+        new Uint8Array(f.recovery.secret),
+        'Mac'
+      )
+    );
+    expect(after.unlocked).toBe(true);
+    expect(unlockedAccount(USER)).toBeDefined();
+    // Nothing written and no PQ keys made: it stays pending until the
+    // desktop bridge lets the host open Seal 2.
+    expect(f.srv.appends).toHaveLength(appends);
+    expect(keychain.calls.createPq).toBe(0);
+    expect(await mac.pqKeys!.loadKeys(USER)).toBeNull();
+    expect(isPqPendingDevice(after)).toBe(true);
+  });
+
+  it('a Keychain Mac left pending unlocks K₂ with a migrated passkey', async () => {
+    const keychain = fakeKeychainHost();
+    const f = await fixture({ announce: false, keychain: keychain.host });
+    await commit(f);
+    lockAccount(USER);
+    const mac: E2eeContext = { ...f.laptop, pqKeys: memoryPqKeyStore() };
+    (mac.passkeys as ReturnType<typeof fakePasskeys>).use(KEEP);
+    const locked = ready(await loadEncryption(mac));
+    const after = ready(await enrollWithPasskey(mac, locked, 'Mac'));
+    expect(after.unlocked).toBe(true);
+    expect(keychain.calls.createPq).toBe(0);
+  });
+
+  it('a device certified at the floor from keys it cannot open falls through to its credential', async () => {
+    // Announced from keys this page does not hold (a Keychain record from
+    // before this fix, or browser keys since lost): certified with PQ
+    // keys, so its own Seal 2 open fails after a reload.
+    const f = await fixture();
+    await commit(f);
+    lockAccount(USER);
+    const laptop: E2eeContext = { ...f.laptop, pqKeys: memoryPqKeyStore() };
+    const locked = ready(await loadEncryption(laptop));
+    expect(locked.unlocked).toBe(false);
+    expect(isPqPendingDevice(locked)).toBe(false);
+    expect(needsPqCredentialUnlock(locked)).toBe(true);
+    const appends = f.srv.appends.length;
+    const after = ready(
+      await enrollWithRecoveryKey(
+        laptop,
+        locked,
+        new Uint8Array(f.recovery.secret),
+        'Laptop'
+      )
+    );
+    expect(after.unlocked).toBe(true);
+    expect(f.srv.appends).toHaveLength(appends);
   });
 });
