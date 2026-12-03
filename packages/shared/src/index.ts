@@ -6213,8 +6213,8 @@ export interface E2eeIdentityRecord {
   pq?: E2eePqKeysRecord;
   /**
    * The identity this one replaced, when the replacement was proven by a
-   * version 2 (hybrid) identity transition: its full signed chain and its
-   * stored post-quantum key records, which a client holding the account's
+   * version 2 (hybrid) identity transition: its full signed chain and the
+   * post-quantum key records its check needs, which a client holding the account's
    * PQ floor marker needs to check the transition and its signer
    * (`checkPqIdentityReplacement`). Absent otherwise, from an older Worker
    * and before migration 0075.
@@ -6236,6 +6236,10 @@ export interface E2eeReplacedIdentityRecord {
   identityKey: string;
   /** Oldest first, starting at sequence 0. */
   entries: E2eeDeviceListEntryRecord[];
+  /**
+   * The key records its check needs: the identity's ML-DSA key and the
+   * ML-DSA key that signed the transition replacing it (at most two).
+   */
   pqKeys: E2eePqPublicKeyRecord[];
   /**
    * In `replacements` only: the version 2 transition by which the next

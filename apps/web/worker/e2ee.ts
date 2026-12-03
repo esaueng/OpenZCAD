@@ -36,6 +36,7 @@ import {
 } from '@openzcad/crypto';
 import {
   DEVICE_APPROVAL_GRANT_VERSION_3,
+  decodeHybridIdentityTransition,
   HYBRID_SIGNATURE_BYTES,
   HYBRID_SIGNATURE_VERSION,
   IDENTITY_TRANSITION_VERSION_2,
@@ -630,8 +631,33 @@ export function insertWrap(
   keySequence: number,
   wrap: E2eeWrapInput,
   now: string,
-  guard: { sql: string; binds: unknown[] }
+  guard: { sql: string; binds: unknown[] },
+  /**
+   * A new generation's wraps: the first request to write a row keeps it,
+   * so a concurrent copy of the same setup or replacement (one that passes
+   * the same guard within the same millisecond) changes nothing.
+   */
+  ifAbsent = false
 ): D1PreparedStatement {
+  if (ifAbsent) {
+    return db
+      .prepare(
+        `INSERT INTO e2ee_key_wraps
+           (user_id, generation, purpose, target_id, key_sequence, wrapped, updated_at)
+         SELECT ?, ?, ?, ?, ?, ?, ? WHERE ${guard.sql}
+         ON CONFLICT (user_id, generation, purpose, target_id) DO NOTHING`
+      )
+      .bind(
+        userId,
+        generation,
+        wrap.purpose,
+        wrap.targetId,
+        keySequence,
+        wrap.wrapped,
+        now,
+        ...guard.binds
+      );
+  }
   const past = pastFloorSql(userId);
   return db
     .prepare(
@@ -790,9 +816,74 @@ function currentDeviceIds(account: E2eeAccountResponse): Set<string> | null {
   }
 }
 
+/**
+ * The key records a check of each replaced identity needs, and no others:
+ * its identity's ML-DSA key (to verify its chain) and the ML-DSA key that
+ * signed the transition replacing it (the identity's own, or a device's).
+ * A generation may keep the records of many devices since removed, so
+ * serving all of them could exceed D1's result limit; these are at most
+ * two per generation. Read after the batch, as the hashes come from the
+ * entries and transitions it returned; a record pruned meanwhile is simply
+ * absent, and the client reloads.
+ */
+async function attachReplacementKeys(
+  db: D1Database,
+  userId: string,
+  replacements: E2eeReplacedIdentityRecord[]
+): Promise<void> {
+  const wanted = new Map<number, Set<string>>();
+  for (const replaced of replacements) {
+    const hashes = new Set<string>();
+    try {
+      const head = replaced.entries.at(-1);
+      if (head) {
+        const entry = decodeStoredEntry(fromBase64Url(head.entry));
+        if (isPqDeviceListEntry(entry)) {
+          hashes.add(toHex(entry.identityMlDsaKeyHash));
+        }
+      }
+      if (replaced.replacedBy) {
+        hashes.add(
+          toHex(
+            decodeHybridIdentityTransition(
+              fromBase64Url(replaced.replacedBy.statement)
+            ).signerMlDsaKeyHash
+          )
+        );
+      }
+    } catch {
+      // Stored data was verified when written; serve what decodes.
+    }
+    wanted.set(replaced.generation, hashes);
+  }
+  const allHashes = [...new Set([...wanted.values()].flatMap((h) => [...h]))];
+  if (allHashes.length === 0) return;
+  const { results } = await db
+    .prepare(
+      `SELECT generation, key_hash, record FROM e2ee_pq_public_keys
+       WHERE user_id = ?
+         AND generation IN (SELECT value FROM json_each(?))
+         AND key_hash IN (SELECT value FROM json_each(?))
+       ORDER BY generation, key_hash`
+    )
+    .bind(userId, JSON.stringify([...wanted.keys()]), JSON.stringify(allHashes))
+    .all<{ generation: number; key_hash: string; record: string }>();
+  for (const replaced of replacements) {
+    const hashes = wanted.get(replaced.generation)!;
+    replaced.pqKeys = (results ?? [])
+      .filter(
+        (row) =>
+          row.generation === replaced.generation && hashes.has(row.key_hash)
+      )
+      .map((row) => ({ keyHash: row.key_hash, record: row.record }));
+  }
+}
+
 async function loadAccount(
   db: D1Database,
-  userId: string
+  userId: string,
+  /** Whether to serve the identities v2 transitions replaced (default). */
+  options: { replacements?: boolean } = {}
 ): Promise<E2eeAccountResponse> {
   // Every response carrier comes from one D1 transaction: a rotation or
   // identity replacement cannot split the chain from the keys it commits.
@@ -802,6 +893,7 @@ async function loadAccount(
   const pqReady = await isE2eePqKeyStorageReady(db);
   // And a version 2 transition with the identity it replaced, once 0075 is.
   const pqIdentity = pqReady && (await isE2eePqIdentityColumnsReady(db));
+  const withReplacements = pqIdentity && options.replacements !== false;
   // Every retained generation the current one is reached from by version 2
   // transitions alone (none when the current one has no such transition):
   // a client marked at any of them walks those transitions, one per
@@ -820,8 +912,7 @@ async function loadAccount(
     previousResult,
     announcementResult,
     pqKeyResult,
-    replacedEntryResult,
-    replacedKeyResult
+    ...replacedEntryResults
   ] = await db.batch([
     db
       .prepare(
@@ -879,24 +970,22 @@ async function loadAccount(
     ...(pqReady
       ? pqKeysStatements(db, userId, currentGeneration, [userId])
       : []),
-    ...(pqIdentity
-      ? [
+    // One statement per replaced generation (newest first): D1 bounds
+    // each statement's result (50 MB), and each of these returns one
+    // generation's chain, no more than the current one's read above.
+    ...(withReplacements
+      ? Array.from({ length: PREVIOUS_GENERATIONS }, (_, offset) =>
           db
             .prepare(
               `SELECT generation, sequence, entry, signature
                FROM e2ee_device_list_entries
-               WHERE user_id = ? AND generation IN ${replacedGenerations}
-               ORDER BY generation, sequence`
-            )
-            .bind(userId, userId, userId),
-          db
-            .prepare(
-              `SELECT generation, key_hash, record FROM e2ee_pq_public_keys
-               WHERE user_id = ? AND generation IN ${replacedGenerations}
-               ORDER BY generation, key_hash`
+               WHERE user_id = ? AND generation = (
+                 SELECT r.generation FROM ${replacedGenerations} AS r
+                 ORDER BY r.generation DESC LIMIT 1 OFFSET ${offset})
+               ORDER BY sequence`
             )
             .bind(userId, userId, userId)
-        ]
+        )
       : [])
   ]);
   if (
@@ -942,17 +1031,15 @@ async function loadAccount(
   // The identities version 2 transitions replaced, for a marked client's
   // `checkPqIdentityReplacement`: each one's full chain and PQ key records,
   // and the transition that replaced it (stored on the next generation).
-  const replacedEntries = (replacedEntryResult?.results ?? []) as {
-    generation: number;
-    sequence: number;
-    entry: string;
-    signature: string;
-  }[];
-  const replacedKeys = (replacedKeyResult?.results ?? []) as {
-    generation: number;
-    key_hash: string;
-    record: string;
-  }[];
+  const replacedEntries = replacedEntryResults.flatMap(
+    (result) =>
+      (result?.results ?? []) as {
+        generation: number;
+        sequence: number;
+        entry: string;
+        signature: string;
+      }[]
+  );
   const replacedRecord = (row: IdentityRow): E2eeReplacedIdentityRecord => ({
     generation: row.generation,
     identityKey: row.identity_key,
@@ -963,13 +1050,11 @@ async function loadAccount(
         entry: entry.entry,
         signature: entry.signature
       })),
-    pqKeys: replacedKeys
-      .filter((key) => key.generation === row.generation)
-      .map((key) => ({ keyHash: key.key_hash, record: key.record }))
+    pqKeys: []
   });
   const rows = [current, ...previous];
   const replacements: E2eeReplacedIdentityRecord[] = [];
-  if (current.pq_transition_signature && replacedEntryResult) {
+  if (current.pq_transition_signature && withReplacements) {
     // Newest first: stop at the first generation not reached by a v2
     // transition (or one no longer retained).
     for (let generation = current.generation - 1; ; generation -= 1) {
@@ -992,6 +1077,7 @@ async function loadAccount(
       });
     }
   }
+  await attachReplacementKeys(db, userId, replacements);
   const replacedIdentity = replacements.at(-1);
   const replaced: E2eeReplacedIdentityRecord | null = replacedIdentity
     ? {
@@ -1193,7 +1279,7 @@ async function writeGeneration(
       insertPqKey(db, userId, input.generation, key, now, guard)
     ),
     ...input.wraps.map((wrap) =>
-      insertWrap(db, userId, input.generation, 0, wrap, now, guard)
+      insertWrap(db, userId, input.generation, 0, wrap, now, guard, true)
     ),
     ...(input.history
       ? [insertHistory(db, userId, input.history, now, guard)]
@@ -1229,7 +1315,20 @@ async function writeGeneration(
       guard
     ))
   ];
-  const results = await batchWithWraps(db, statements);
+  let results: Awaited<ReturnType<D1Database['batch']>>;
+  try {
+    results = await batchWithWraps(db, statements);
+  } catch (error) {
+    // A concurrent copy of the same replacement that passed the same guard
+    // (within the same millisecond) reaches the history row the first one
+    // stored: its whole batch rolls back, and it lost the race.
+    if (
+      /UNIQUE constraint failed: e2ee_account_key_history\./.test(String(error))
+    ) {
+      return false;
+    }
+    throw error;
+  }
   return (results[0]?.meta?.changes ?? 0) === 1;
 }
 
@@ -1525,7 +1624,13 @@ async function handleReplaceIdentity(
       'The encryption identity changed meanwhile. Reload and try again.'
     );
   }
-  return loadAccount(db, userId);
+  // The replacement has committed: its answer must not fail on the chains
+  // it replaced, which the replacing client does not need.
+  try {
+    return await loadAccount(db, userId);
+  } catch {
+    return loadAccount(db, userId, { replacements: false });
+  }
 }
 
 /** A version 1 transition's statement, as stored before migration 0075. */

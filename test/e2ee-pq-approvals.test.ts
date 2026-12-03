@@ -12,7 +12,7 @@
  *   a marked client checks it against.
  * - `identity-pq-key` wraps, and migration 0075's deploy order.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   MAX_LISTED_DEVICES,
   MAX_UNLOCK_TARGETS,
@@ -1762,5 +1762,193 @@ describe('review round 1', () => {
       ),
       201
     );
+  });
+});
+
+// --- Re-check of review round 1 -----------------------------------------------------
+
+/** Runs `run` with `Date` frozen: every timestamp it takes is the same. */
+async function atOneInstant<T>(run: () => Promise<T>): Promise<T> {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-12-03T12:00:00.000Z'));
+  try {
+    return await run();
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
+/** `wraps` with every Seal 2 account-key record changed (another sealing). */
+const resealed = (
+  wraps: { purpose: string; targetId: string; wrapped: string }[]
+) =>
+  wraps.map((w) => {
+    if (w.purpose !== 'account-key') return w;
+    const bytes = fromBase64Url(w.wrapped);
+    bytes[100] = 11;
+    return { ...w, wrapped: toBase64Url(bytes) };
+  });
+
+const storedWraps = (srv: Server, userId: string) =>
+  srv.db
+    .prepare(
+      `SELECT generation, purpose, target_id, key_sequence, wrapped
+       FROM e2ee_key_wraps WHERE user_id = ?
+       ORDER BY generation, purpose, target_id`
+    )
+    .all(userId);
+
+describe('re-check of review round 1', () => {
+  it('keeps the first of two same-millisecond setups, and refuses the other', async () => {
+    const { srv, hook } = hookedServer();
+    srv.db
+      .prepare('INSERT INTO users (id, email, created_at) VALUES (?, NULL, ?)')
+      .run('user_fresh', '2026-12-01T00:00:00.000Z');
+    const genesis = await pqGenesis('user_fresh');
+    const first = genesisBody(genesis);
+    // The same signed genesis, its keys sealed again.
+    const second = genesisBody(genesis, { wraps: resealed(genesis.wraps) });
+    const setup = (body: Record<string, unknown>) =>
+      srv.call('POST', '/api/e2ee/setup', { user: 'user_fresh', body });
+    let afterFirst: unknown[] = [];
+    await atOneInstant(async () => {
+      hook.beforeWrite = async (sql) => {
+        if (!sql.includes('INSERT INTO e2ee_identities')) return;
+        hook.beforeWrite = undefined;
+        await expectOk(await setup(first), 201);
+        afterFirst = storedWraps(srv, 'user_fresh');
+      };
+      // Checked before the first landed; written in the same millisecond.
+      await expectRefused(await setup(second), 409, 'E2EE_ALREADY_SET_UP');
+    });
+    expect(hook.beforeWrite).toBeUndefined();
+    expect(afterFirst).toHaveLength(genesis.wraps.length);
+    expect(storedWraps(srv, 'user_fresh')).toEqual(afterFirst);
+    expect(
+      (afterFirst as { purpose: string; wrapped: string }[])
+        .filter((w) => w.purpose === 'account-key')
+        .every((w) => w.wrapped === seal2Placeholder())
+    ).toBe(true);
+  });
+
+  it('keeps the first of two same-millisecond replacements, and answers the other 409', async () => {
+    const { srv, hook } = hookedServer();
+    srv.db
+      .prepare('INSERT INTO users (id, email, created_at) VALUES (?, NULL, ?)')
+      .run(USER, '2026-12-01T00:00:00.000Z');
+    const { pq } = await switched(['dev_a'], { srv });
+    const genesis = await pqGenesis(USER, {
+      replaces: pq.identityRaw,
+      device: pq.devices.get('dev_a')
+    });
+    const transition = await hybridTransition(pq, genesis, 'identity');
+    const first = await replacementBody(pq, genesis, transition);
+    const second = await replacementBody(pq, genesis, transition, {
+      wraps: resealed(genesis.wraps)
+    });
+    const replace = (body: Record<string, unknown>) =>
+      srv.call('POST', '/api/e2ee/identity', { user: USER, body });
+    let afterFirst: unknown[] = [];
+    await atOneInstant(async () => {
+      hook.beforeWrite = async (sql) => {
+        if (!sql.includes('INSERT INTO e2ee_identities')) return;
+        hook.beforeWrite = undefined;
+        await expectOk(await replace(first));
+        afterFirst = storedWraps(srv, USER);
+      };
+      await expectRefused(
+        await replace(second),
+        409,
+        'E2EE_GENERATION_CONFLICT'
+      );
+    });
+    expect(hook.beforeWrite).toBeUndefined();
+    expect(afterFirst.length).toBeGreaterThan(0);
+    expect(storedWraps(srv, USER)).toEqual(afterFirst);
+    expect((await account(srv)).current?.generation).toBe(2);
+  });
+
+  it('serves a replaced identity only the key records its check needs', async () => {
+    const { srv, pq } = await switched(['dev_a', 'dev_b']);
+    // Records of many devices since removed, kept by the generation.
+    const spare = mlDsaRecord(pq.devices.get('dev_b')!.mlDsa);
+    const insert = srv.db.prepare(
+      `INSERT INTO e2ee_pq_public_keys
+         (user_id, generation, key_hash, algorithm, record, created_at)
+       VALUES (?, 1, ?, 'ML-DSA-65', ?, '2026-12-01T00:00:00.000Z')`
+    );
+    for (let i = 0; i < 200; i++) {
+      insert.run(USER, i.toString(16).padStart(64, '0'), spare);
+    }
+    const signer = pq.devices.get('dev_a')!;
+    const genesis = await pqGenesis(USER, {
+      replaces: pq.identityRaw,
+      device: signer
+    });
+    await expectOk(
+      await srv.call('POST', '/api/e2ee/identity', {
+        user: USER,
+        body: await replacementBody(
+          pq,
+          genesis,
+          await hybridTransition(pq, genesis, {
+            pair: hybridOf(signer),
+            ecdsaRaw: signer.signingRaw,
+            mlDsa: signer.mlDsa.publicKey
+          })
+        )
+      })
+    );
+    const current = (await account(srv)).current!;
+    const hex = async (key: Uint8Array) =>
+      Buffer.from(await pqPublicKeyHash('ML-DSA-65', key)).toString('hex');
+    // The identity's ML-DSA key and the signing device's: at most two
+    // records per replaced generation, whatever the generation stored.
+    const expected = [
+      await hex(pq.identityMlDsa.publicKey),
+      await hex(signer.mlDsa.publicKey)
+    ].sort();
+    expect(current.replaced?.pqKeys.map((k) => k.keyHash).sort()).toEqual(
+      expected
+    );
+    for (const step of current.replacements ?? []) {
+      expect(step.pqKeys.length).toBeLessThanOrEqual(2);
+    }
+  });
+
+  it('answers a committed replacement even if reading the replaced chains fails', async () => {
+    const { srv, hook } = hookedServer();
+    srv.db
+      .prepare('INSERT INTO users (id, email, created_at) VALUES (?, NULL, ?)')
+      .run(USER, '2026-12-01T00:00:00.000Z');
+    const { pq } = await switched(['dev_a'], { srv });
+    const genesis = await pqGenesis(USER, {
+      replaces: pq.identityRaw,
+      device: pq.devices.get('dev_a')
+    });
+    hook.beforeWrite = (sql) => {
+      if (!sql.includes('SELECT r.generation FROM')) return Promise.resolve();
+      hook.beforeWrite = undefined;
+      return Promise.reject(
+        new Error(
+          'D1 query result exceeded the maximum response size limit of 50 MB'
+        )
+      );
+    };
+    const served = (await expectOk(
+      await srv.call('POST', '/api/e2ee/identity', {
+        user: USER,
+        body: await replacementBody(
+          pq,
+          genesis,
+          await hybridTransition(pq, genesis, 'identity')
+        )
+      })
+    )) as E2eeAccountResponse;
+    expect(hook.beforeWrite).toBeUndefined();
+    expect(served.current?.generation).toBe(2);
+    expect(served.current?.replaced).toBeUndefined();
+    // A later read serves them.
+    expect((await account(srv)).current?.replaced?.generation).toBe(1);
   });
 });
