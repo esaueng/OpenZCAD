@@ -507,12 +507,24 @@ describe('iPhone and iPad sign-in requires App Attest', () => {
   it('never approves, exchanges or refreshes an iOS row without a key, and turns off with the App ID', async () => {
     const { sqlite, env } = fixture();
     const device = await registered(env);
-    // An attempt as a Worker from before this change created it.
+    // An attempt as a Worker from before this change created it. The
+    // database now refuses one outright (migration 0073); the Worker's own
+    // checks are tested on a row from before that trigger existed.
     const legacy = {
       attemptId: crypto.randomUUID(),
       state: 'l'.repeat(43),
       verifier: 'm'.repeat(43)
     };
+    expect(() =>
+      sqlite
+        .prepare(
+          `INSERT INTO desktop_auth_attempts
+             (id, state_hash, code_challenge, client_id, created_at, expires_at)
+           VALUES (?, 'h', 'c', ?, 0, 9999999999)`
+        )
+        .run(crypto.randomUUID(), IOS)
+    ).toThrow('openzcad-ios requires an App Attest key');
+    sqlite.exec('DROP TRIGGER require_ios_attest_attempt');
     sqlite
       .prepare(
         `INSERT INTO desktop_auth_attempts
@@ -561,6 +573,27 @@ describe('iPhone and iPad sign-in requires App Attest', () => {
       await attestedStart(env, device)
     );
     if (attested.issued.status !== 'authorized') throw new Error('tokens');
+    // An older Worker cannot issue a keyless iOS token any more.
+    for (const table of ['desktop_access_tokens', 'desktop_refresh_tokens']) {
+      expect(() =>
+        sqlite
+          .prepare(
+            `INSERT INTO ${table}
+               (token_hash, session_id, user_id, client_id, created_at,
+                expires_at)
+             VALUES (?, 's', ?, ?, 0, 9999999999)`
+          )
+          .run(`old-worker-${table}`, user.userId, IOS)
+      ).toThrow('openzcad-ios requires an App Attest key');
+      sqlite
+        .prepare(
+          `INSERT INTO ${table}
+             (token_hash, session_id, user_id, client_id, created_at,
+              expires_at)
+           VALUES (?, 's', ?, 'openzcad-macos', 0, 9999999999)`
+        )
+        .run(`old-worker-mac-${table}`, user.userId);
+    }
     sqlite.exec(
       `UPDATE desktop_access_tokens SET app_attest_key_id = NULL;
        UPDATE desktop_refresh_tokens SET app_attest_key_id = NULL;`

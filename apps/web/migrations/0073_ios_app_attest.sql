@@ -59,3 +59,30 @@ UPDATE desktop_refresh_tokens
   WHERE client_id = 'openzcad-ios' AND app_attest_key_id IS NULL;
 DELETE FROM desktop_auth_attempts
   WHERE client_id = 'openzcad-ios' AND app_attest_key_id IS NULL;
+
+-- From here on the database itself refuses an `openzcad-ios` attempt or
+-- token without a key. A Worker from before this change (still serving
+-- while this migration lands, or after a failed publish or a rollback)
+-- would otherwise start unattested attempts and issue tokens its own
+-- checks accept, and an encrypted room still running that code would take
+-- their writes. The macOS app never carries a key and is untouched.
+CREATE TRIGGER IF NOT EXISTS require_ios_attest_attempt
+BEFORE INSERT ON desktop_auth_attempts
+WHEN NEW.client_id = 'openzcad-ios' AND NEW.app_attest_key_id IS NULL
+BEGIN
+  SELECT RAISE(ABORT, 'openzcad-ios requires an App Attest key');
+END;
+
+CREATE TRIGGER IF NOT EXISTS require_ios_attest_access_token
+BEFORE INSERT ON desktop_access_tokens
+WHEN NEW.client_id = 'openzcad-ios' AND NEW.app_attest_key_id IS NULL
+BEGIN
+  SELECT RAISE(ABORT, 'openzcad-ios requires an App Attest key');
+END;
+
+CREATE TRIGGER IF NOT EXISTS require_ios_attest_refresh_token
+BEFORE INSERT ON desktop_refresh_tokens
+WHEN NEW.client_id = 'openzcad-ios' AND NEW.app_attest_key_id IS NULL
+BEGIN
+  SELECT RAISE(ABORT, 'openzcad-ios requires an App Attest key');
+END;
