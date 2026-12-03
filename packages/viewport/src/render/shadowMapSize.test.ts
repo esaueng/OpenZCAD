@@ -67,6 +67,11 @@ describe('fitShadowRig', () => {
         .distanceTo(mm.light.position)
     ).toBeCloseTo(0, 6);
     expect(m.catcher.position.z * scale).toBeCloseTo(mm.catcher.position.z, 9);
+    // The floor too: a 1400-unit minimum left a metre part's catcher
+    // thousands of shadow texels across, and the interpolated shadow
+    // coordinates lost more precision than a texel (preview review of #2600).
+    expect(m.catcher.scale.x * scale).toBeCloseTo(mm.catcher.scale.x, 6);
+    expect(m.catcher.position.x * scale).toBeCloseTo(mm.catcher.position.x, 6);
   });
 
   /**
@@ -194,5 +199,26 @@ describe('shadowCasterBounds', () => {
     expect(box.min.toArray()).toEqual([20, -5, 0]);
     expect(box.max.toArray()).toEqual([30, 5, 10]);
     expect(shadowCasterBounds(new THREE.Group()).isEmpty()).toBe(true);
+  });
+});
+
+describe('the shadow catcher', () => {
+  it('stays within a few shadow-frustum widths of a tiny part', () => {
+    // A 3 cm box in a metre project: the catcher's corners feed every
+    // fragment's interpolated shadow coordinate, so they must stay near
+    // the frustum, not 1400 units out.
+    const light = new THREE.DirectionalLight();
+    const catcher = createShadowCatcher();
+    fitShadowRig(
+      light,
+      catcher,
+      new THREE.Box3(
+        new THREE.Vector3(0, 0, 0),
+        new THREE.Vector3(0.03, 0.018, 0.024)
+      ),
+      3072
+    );
+    const halfWidth = (1400 * catcher.scale.x) / 2;
+    expect(halfWidth / light.shadow.camera.right).toBeLessThan(10);
   });
 });

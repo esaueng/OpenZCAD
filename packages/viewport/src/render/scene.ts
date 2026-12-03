@@ -2088,9 +2088,13 @@ export function fitShadowRig(
   const reach = footprint.getSize(new THREE.Vector2());
   const middle = footprint.getCenter(new THREE.Vector2());
   catcher.position.set(middle.x, middle.y, -extent * 5e-4);
+  // Sized to the footprint both ways, never floored at its own 1400 units:
+  // each fragment's shadow coordinate is interpolated from the catcher's
+  // corners, and corners thousands of extents out (a 1400-unit floor under
+  // a 5 cm part) cost that interpolation more float precision than a
+  // texel is wide, which detached and broke up a small part's shadow.
   catcher.scale.setScalar(
-    Math.max(SHADOW_CATCHER_SIZE, Math.max(reach.x, reach.y) * 1.5) /
-      SHADOW_CATCHER_SIZE
+    Math.max(Math.max(reach.x, reach.y) * 1.5, extent * 4) / SHADOW_CATCHER_SIZE
   );
 }
 
