@@ -1,10 +1,10 @@
 /**
  * Real-browser scenarios for `@openzcad/crypto`: envelopes (including
- * chunked and streamed content blobs), key wrap, seal and open, signatures
- * over project envelopes and device statements, the project data formats
- * (the project-info and key-archive kinds and their bodies, the epoch
- * binding, the version log and its authorship check), the external-key seam,
- * and fixed vectors that must come out byte-identical in every engine. Test
+ * chunked and streamed content blobs), key wrap, seal and open (Seal 1
+ * and the hybrid Seal 2), signatures over project envelopes and device
+ * statements, the project data formats (the project-info and key-archive
+ * kinds and their bodies, the epoch binding, the version log and its
+ * authorship check), the external-key seam, and fixed vectors that must come out byte-identical in every engine. Test
  * code only (not exported from the package): `run.mjs` runs it on a page in
  * Chromium, WebKit and Firefox, and `test/crypto-browser-scenarios.test.ts`
  * runs the same steps in Node so they cannot rot unnoticed in CI. No test
@@ -120,6 +120,8 @@ import {
   patternBytes,
   queuedRandom
 } from '../src/test-support';
+import { generateMlKem768KeyPair, mlKem768PublicKey } from '../src/ml-kem';
+import { openSealedKeyV2, sealKeyV2, sealKeyV2With } from '../src/seal-v2';
 import {
   encodeWrapContext,
   openSealedKey,
@@ -1154,6 +1156,75 @@ const wrapSteps: CryptoScenario[] = [
           SEAL_CONTEXT
         ),
         'authentication-failed'
+      );
+      return `${sealed.byteLength} B seal`;
+    }
+  },
+  {
+    suite: 'wrap',
+    name: 'a hybrid Seal 2 opens only for its recipient and context, and needs both halves',
+    async run() {
+      const ecdh = await generateEncryptionKeyPair(false);
+      const mlKem = await generateMlKem768KeyPair();
+      const recipient = {
+        ecdhPrivateKey: ecdh.privateKey,
+        ecdhPublicKey: await exportPublicKey(ecdh.publicKey),
+        mlKemSeed: mlKem.seed,
+        mlKemPublicKey: mlKem.publicKey
+      };
+      const projectKey = generateSymmetricKey();
+      const sealed = await sealKeyV2(recipient, projectKey, SEAL_CONTEXT);
+      assertBytes(
+        await openSealedKeyV2(recipient, sealed, SEAL_CONTEXT),
+        projectKey,
+        'opened project key'
+      );
+      await refused(
+        openSealedKeyV2(recipient, sealed, { ...SEAL_CONTEXT, keyEpoch: 3 }),
+        'authentication-failed'
+      );
+      const other = await generateEncryptionKeyPair(false);
+      const otherKem = await generateMlKem768KeyPair();
+      // The right ML-KEM pair with a wrong ECDH key, and the reverse.
+      await refused(
+        openSealedKeyV2(
+          { ...recipient, ecdhPrivateKey: other.privateKey },
+          sealed,
+          SEAL_CONTEXT
+        ),
+        'authentication-failed'
+      );
+      await refused(
+        openSealedKeyV2(
+          {
+            ...recipient,
+            mlKemSeed: otherKem.seed,
+            mlKemPublicKey: otherKem.publicKey
+          },
+          sealed,
+          SEAL_CONTEXT
+        ),
+        'authentication-failed'
+      );
+      // ML-KEM ciphertext, IV and tag.
+      for (const at of [66 + 100, 66 + 1088, sealed.byteLength - 1]) {
+        const forged = new Uint8Array(sealed);
+        forged[at]! ^= 0x01;
+        await refused(
+          openSealedKeyV2(recipient, forged, SEAL_CONTEXT),
+          'authentication-failed'
+        );
+      }
+      // Each reader refuses the other version.
+      const v1 = await sealKey(ecdh.publicKey, projectKey, SEAL_CONTEXT);
+      await refused(openSealedKeyV2(recipient, v1, SEAL_CONTEXT), 'malformed');
+      await refused(
+        openSealedKey(
+          { privateKey: ecdh.privateKey, publicKey: ecdh.publicKey },
+          sealed,
+          SEAL_CONTEXT
+        ),
+        'unsupported-version'
       );
       return `${sealed.byteLength} B seal`;
     }
@@ -2314,6 +2385,49 @@ const vectorSteps: CryptoScenario[] = [
         await openSealedKey(recipient, sealed, context),
         VECTOR_SECRET,
         'opened seal'
+      );
+      return `${sealed.byteLength} B`;
+    }
+  },
+  {
+    suite: 'vectors',
+    name: 'the Seal 2 for a fixed ephemeral key and ML-KEM randomness is fixed',
+    async run() {
+      const context: SealContext = {
+        purpose: 'project-key',
+        userId: 'usr_1',
+        projectId: 'prj_1',
+        keyEpoch: 1
+      };
+      const recipient = await importFixedPair(TEST_RECIPIENT_JWK, 'ECDH');
+      const mlKemSeed = patternBytes(64, 0x80);
+      const mlKemPublicKey = await mlKem768PublicKey(mlKemSeed);
+      const sealed = await sealKeyV2With(
+        { ecdhPublicKey: recipient.publicKey, mlKemPublicKey },
+        VECTOR_SECRET,
+        context,
+        await importFixedPair(TEST_EPHEMERAL_JWK, 'ECDH'),
+        queuedRandom(patternBytes(32, 0xe0), patternBytes(12, 0xd0))
+      );
+      // The full record is pinned in vectors.test.ts; this is its SHA-256.
+      assertHex(
+        new Uint8Array(await crypto.subtle.digest('SHA-256', sealed)),
+        'edfab739e0575c8603306a7b441d4bf9b0d5abd4aa5e9de401a9aa2e5d2d68b8',
+        'Seal 2 digest'
+      );
+      assertBytes(
+        await openSealedKeyV2(
+          {
+            ecdhPrivateKey: recipient.privateKey,
+            ecdhPublicKey: recipient.publicKey,
+            mlKemSeed,
+            mlKemPublicKey
+          },
+          sealed,
+          context
+        ),
+        VECTOR_SECRET,
+        'opened Seal 2'
       );
       return `${sealed.byteLength} B`;
     }

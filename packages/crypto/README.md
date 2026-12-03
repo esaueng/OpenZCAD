@@ -2,12 +2,17 @@
 
 End-to-end encryption primitives for
 [ADR-024](../../docs/adrs/ADR-024-end-to-end-encrypted-projects.md),
-end-to-end encrypted projects (roadmap L11). WebCrypto and web streams only, with no
-dependencies, so the same code runs in browsers, Web Workers, the Tauri
-WKWebView and Node 20+. Phase 3's account keys (device lists, unlock targets,
-device approval) are its first application use; Phase 4 adds the project
-data formats below (new envelope kinds, the version log, epoch bindings and
-bodies), and Phase 5 sharing (contacts lists, share links and invitations).
+end-to-end encrypted projects (roadmap L11). WebCrypto and web streams, so
+the same code runs in browsers, Web Workers, the Tauri WKWebView and Node
+20+. Its one dependency, `@noble/post-quantum` (pinned exactly, with the
+`@noble/hashes`, `@noble/curves` and `@noble/ciphers` versions it pins),
+supplies ML-KEM-768 for Seal 2 until engines ship it in WebCrypto; it sits
+behind an internal interface (`mlKem768` in `ml-kem.ts`) so a WebCrypto
+implementation can replace it without a format change. Phase 3's account
+keys (device lists, unlock targets, device approval) are its first
+application use; Phase 4 adds the project data formats below (new envelope
+kinds, the version log, epoch bindings and bodies), and Phase 5 sharing
+(contacts lists, share links and invitations).
 
 All integers are big-endian. Every label below is UTF-8 and prefixed with
 `OpenZCAD E2EE `, so `v1 wrap version-key` means the bytes of
@@ -287,11 +292,12 @@ roster and epochs.
 
 ## Key wrapping
 
-| Format       | Bytes                                                                  | Key                                                                                         | Binding                                       |
-| ------------ | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- | --------------------------------------------- |
-| Wrap 2 (KW)  | `u8 2 \| 40-byte AES-KW output`                                        | AES-256-KW, KEK = HKDF-SHA256(parent key, empty salt, `v1 kw <purpose>` ‖ context)          | context in the KEK; RFC 3394 integrity        |
-| Wrap 1 (GCM) | `u8 1 \| 12-byte random IV \| ciphertext+tag`                          | AES-256-GCM, KEK = HKDF-SHA256(parent key, empty salt, `v1 wrap <purpose>`)                 | AAD `u8 1 \| context`                         |
-| Seal 1       | `u8 1 \| 65-byte ephemeral public key \| 12-byte IV \| ciphertext+tag` | HKDF-SHA256(ECDH(ephemeral, recipient), ephemeral key ‖ recipient key, `v1 seal <purpose>`) | AAD `u8 1 \| ephemeral public key \| context` |
+| Format       | Bytes                                                                                                     | Key                                                                                                                                                                             | Binding                                                            |
+| ------------ | --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| Wrap 2 (KW)  | `u8 2 \| 40-byte AES-KW output`                                                                           | AES-256-KW, KEK = HKDF-SHA256(parent key, empty salt, `v1 kw <purpose>` ‖ context)                                                                                              | context in the KEK; RFC 3394 integrity                             |
+| Wrap 1 (GCM) | `u8 1 \| 12-byte random IV \| ciphertext+tag`                                                             | AES-256-GCM, KEK = HKDF-SHA256(parent key, empty salt, `v1 wrap <purpose>`)                                                                                                     | AAD `u8 1 \| context`                                              |
+| Seal 1       | `u8 1 \| 65-byte ephemeral public key \| 12-byte IV \| ciphertext+tag`                                    | HKDF-SHA256(ECDH(ephemeral, recipient), ephemeral key ‖ recipient key, `v1 seal <purpose>`)                                                                                     | AAD `u8 1 \| ephemeral public key \| context`                      |
+| Seal 2       | `u8 2 \| 65-byte ephemeral public key \| 1088-byte ML-KEM-768 ciphertext \| 12-byte IV \| ciphertext+tag` | HKDF-SHA256(ECDH(ephemeral, recipient) ‖ ML-KEM-768 shared secret, ephemeral key ‖ recipient ECDH key ‖ SHA-256(recipient ML-KEM key) ‖ ML-KEM ciphertext, `v2 seal <purpose>`) | AAD `u8 2 \| ephemeral public key \| ML-KEM ciphertext \| context` |
 
 Symmetric 32-byte keys are wrapped with AES-KW, which takes no nonce. The
 context is bound by deriving the KEK from it, so a wrap opens only for the
@@ -341,6 +347,27 @@ half is wrapped under the method's secret as `unlock-target-key`, whose
 context binds the identity key hash, so a server cannot pair a genuine
 target with an identity of its own.
 
+Seal 2 (`sealKeyV2`, `openSealedKeyV2`) is the hybrid post-quantum seal for
+the same three purposes, with the same context checks and secret sizes. Its
+recipient has two key pairs: a P-256 ECDH pair, as for Seal 1, and an
+ML-KEM-768 (FIPS 203) pair from `generateMlKem768KeyPair`. The ML-KEM
+private key is stored and handled as its 64-byte seed `d ‖ z`
+(`ML-KEM.KeyGen_internal`), from which the decapsulation key is expanded
+for each use; `mlKem768PublicKey(seed)` recomputes the 1184-byte public
+key. Sealing takes both public keys; opening takes the ECDH private key (a
+`CryptoKey` or an external host key, as for Seal 1), the seed and both
+public keys, and refuses an ML-KEM public key the seed does not produce
+(`invalid-argument`). An ML-KEM public key of the wrong size, or one that
+fails FIPS 203's modulus check, is `malformed`. A record is at most 1088
+bytes longer than Seal 1's limit. A reader picks the opener from the
+version byte: `openSealedKey` refuses a Seal 2 as an unknown version
+(`unsupported-version`, unchanged), and `openSealedKeyV2` refuses a Seal 1
+as a known format given to the wrong reader (`malformed`). No application
+code writes Seal 2 yet; it is a library primitive awaiting ADR-024's hybrid
+amendment. Until then it is exported from `@openzcad/crypto/post-quantum`,
+not the package index, so the web app does not bundle ML-KEM before it
+uses it.
+
 `wrapShareSnapshotKey` wraps a share snapshot's fresh version key twice:
 under the project key for members (`version-key`, kind `share-snapshot`) and
 under the share key for link visitors. Both wraps bind the snapshot's key
@@ -357,6 +384,21 @@ HKDF keys, so a device key in IndexedDB never exposes its bytes. The passkey
 PRF input is `passkeyPrfInput()`, a fresh copy on each call.
 
 ### Security notes
+
+- **Seal 2 is a hybrid: it holds while either half holds.** ECDH P-256
+  falls to a large quantum computer, and ML-KEM-768 is young. Seal 2's KEK
+  is HKDF-SHA256 over both shared secrets (ECDH first), so recovering the
+  key needs both: a quantum attacker who breaks ECDH still faces ML-KEM,
+  and a flaw in ML-KEM or its JavaScript implementation still leaves ECDH.
+  Every public input is bound: the ephemeral key, both recipient keys (the
+  ML-KEM key as its SHA-256) and the ML-KEM ciphertext form the HKDF salt,
+  and the ephemeral key, the ML-KEM ciphertext and the context are also in
+  the AAD, so neither half can be swapped, re-targeted or replayed. ML-KEM
+  decapsulation never fails: a tampered ciphertext yields the implicit-
+  rejection secret, and AES-GCM then refuses it (`authentication-failed`).
+  The ML-KEM implementation is pure JavaScript and does not claim
+  constant-time execution; its secret operations run only on the recipient's
+  own device, on keys that never leave it.
 
 - **AES-KW integrity does not rely on the engine.** Playwright's Windows
   WebKit build skips RFC 3394's integrity check: an AES-KW unwrap under the
@@ -698,6 +740,14 @@ checked by raw WebCrypto, a version 2 document body, and the `share-key` and
 recorded signature. It also re-derives the nonce layout, both envelope classes, the content
 blob hash, the wrap and the epoch binding with raw WebCrypto. A
 change to a vector is a format change and needs a new version byte.
+`vectors.test.ts` also pins a Seal 2 record (fixed ephemeral key, ML-KEM
+seed, ML-KEM randomness and IV) and opens it with raw WebCrypto and the
+FIPS 203 functions. `ml-kem.test.ts` checks the ML-KEM-768 dependency
+against NIST ACVP known answers (key generation from the seed,
+encapsulation with fixed randomness, decapsulation including implicit
+rejection, and the encapsulation-key check), trimmed from the ACVP-Server
+`ML-KEM-keyGen-FIPS203` and `ML-KEM-encapDecap-FIPS203` files into
+`ml-kem-768-acvp.json`.
 `fuzz.test.ts` mutates valid inputs, version log records, contacts entries,
 share-link statements and bodies (version 2 included) and invitation
 statements, and requires every parser to fail only with `E2eeError`. Functions that inject keys or randomness (`…With`,
@@ -712,9 +762,9 @@ project envelopes and content blobs over many chunks (one-shot, incremental
 writer and reader, and streams, with and without gzip), tampering, truncation
 and a gzip bomb; AES-KW and AES-GCM wraps, including a PKCS #8 private key
 and a non-extractable unlock key, and the refusals of every AES-KW purpose;
-sealing and opening; project-envelope, version-chain, device-list,
-approval-grant and identity-transition signatures; the project data formats
-(`project-info` and `key-archive` envelopes with their bodies, the epoch
+sealing and opening, Seal 1 and the hybrid Seal 2; project-envelope,
+version-chain, device-list, approval-grant and identity-transition
+signatures; the project data formats (`project-info` and `key-archive` envelopes with their bodies, the epoch
 binding, the document body's revision hashes, the `rejoin-psk`,
 `archived-project-key` and `previous-account-key` wraps, and
 `verifyVersionLog` and `verifyAuthoredLogRecord` with their refusals); the

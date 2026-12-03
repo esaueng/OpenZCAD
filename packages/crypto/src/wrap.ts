@@ -255,7 +255,8 @@ const SEAL_PURPOSES: readonly WrapPurpose[] = [
   'project-key'
 ];
 
-function checkSealContext(context: WrapContext): void {
+/** @internal Shared with Seal 2 (`seal-v2.ts`). */
+export function checkSealContext(context: WrapContext): void {
   if (!SEAL_PURPOSES.includes(context?.purpose)) {
     throw new E2eeError(
       'invalid-argument',
@@ -382,7 +383,8 @@ export function encodeWrapContext(context: WrapContext): Bytes {
   return writer.finish();
 }
 
-const MAX_PRIVATE_KEY_BYTES = 4096;
+/** @internal */
+export const MAX_PRIVATE_KEY_BYTES = 4096;
 
 /** Smallest and largest secret a purpose wraps: a PKCS#8 key or 32 bytes. */
 function secretBounds(context: WrapContext): [min: number, max: number] {
@@ -391,7 +393,11 @@ function secretBounds(context: WrapContext): [min: number, max: number] {
     : [KEY_BYTES, KEY_BYTES];
 }
 
-function checkSecretLength(secret: Uint8Array, context: WrapContext): void {
+/** @internal */
+export function checkSecretLength(
+  secret: Uint8Array,
+  context: WrapContext
+): void {
   const [min, max] = secretBounds(context);
   if (secret.byteLength < min || secret.byteLength > max) {
     throw new E2eeError(
@@ -408,7 +414,7 @@ function checkSecretLength(secret: Uint8Array, context: WrapContext): void {
  * purpose before WebCrypto decrypts it, so an oversized record from the
  * server costs nothing to reject.
  */
-function checkCiphertextLength(
+export function checkCiphertextLength(
   length: number,
   context: WrapContext,
   what: string
@@ -471,14 +477,16 @@ function snapshotKek(kek: KeyMaterial): KeyMaterial {
 /** Largest wrapped or sealed record any purpose produces. */
 const MAX_WRAP_RECORD_BYTES =
   1 + GCM_IV_BYTES + GCM_TAG_BYTES + MAX_PRIVATE_KEY_BYTES;
-const MAX_SEAL_RECORD_BYTES =
+/** @internal */
+export const MAX_SEAL_RECORD_BYTES =
   1 +
   P256_PUBLIC_KEY_BYTES +
   GCM_IV_BYTES +
   GCM_TAG_BYTES +
   MAX_PRIVATE_KEY_BYTES;
 
-function snapshotContext<C extends WrapContext>(context: C): C {
+/** @internal */
+export function snapshotContext<C extends WrapContext>(context: C): C {
   return context !== null && typeof context === 'object'
     ? { ...context }
     : context;
@@ -545,7 +553,12 @@ export async function wrapKey(
   return wrapKeyWith(kek, secret, context, systemRandom);
 }
 
-function readVersion(bytes: Uint8Array, expected: number, what: string): void {
+/** @internal */
+export function readVersion(
+  bytes: Uint8Array,
+  expected: number,
+  what: string
+): void {
   if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0) {
     throw new E2eeError('malformed', `${what} is empty`);
   }
