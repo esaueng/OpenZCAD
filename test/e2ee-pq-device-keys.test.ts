@@ -16,6 +16,8 @@ import {
   verifyPqKeyAnnouncement,
   verifyPqPublicKeyRecord,
   decodePqKeyAnnouncement,
+  openSealedKeyV2,
+  sealKeyV2,
   type VerifiedPqDeviceList
 } from '@openzcad/crypto/post-quantum';
 import {
@@ -44,6 +46,7 @@ import {
   loadPqDeviceKeys,
   openPqDeviceSeeds,
   PqDeviceKeysError,
+  storedPqDeviceRecipient,
   type PqDeviceContext
 } from '../apps/web/src/lib/e2ee/pqDeviceKeys';
 import { memoryPqKeyStore } from '../apps/web/src/lib/e2ee/pqKeyStore';
@@ -209,6 +212,39 @@ describe('per-device post-quantum keys', () => {
         loaded
       )
     ).rejects.toThrow(/Update the OpenZCAD app/);
+  });
+});
+
+describe('the Seal 2 recipient over stored keys', () => {
+  it('opens this device’s Seal 2 and zeroes the seed it opened once wiped', async () => {
+    const device = await browserDevice();
+    const ctx = context();
+    const record = await getOrCreatePqDeviceKeys(ctx, device);
+    const accountKey = crypto.getRandomValues(new Uint8Array(32));
+    const sealContext = {
+      purpose: 'account-key',
+      userId: USER,
+      method: 'device',
+      unlockId: device.deviceId
+    } as const;
+    const sealed = await sealKeyV2(
+      {
+        ecdhPublicKey: device.unlockPublicKey,
+        mlKemPublicKey: record.mlKemPublicKey
+      },
+      accountKey,
+      sealContext
+    );
+    const stored = storedPqDeviceRecipient(ctx);
+    const recipient = (await stored.recipient(device))!;
+    expect(recipient.mlKemSeed.some((byte) => byte !== 0)).toBe(true);
+    expect(await openSealedKeyV2(recipient, sealed, sealContext)).toEqual(
+      accountKey
+    );
+    stored.wipe();
+    expect(recipient.mlKemSeed.every((byte) => byte === 0)).toBe(true);
+    // Another device's view has no keys here: nothing is opened.
+    expect(await stored.recipient(await browserDevice('dev_other'))).toBeNull();
   });
 });
 

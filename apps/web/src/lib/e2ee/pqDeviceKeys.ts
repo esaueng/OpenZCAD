@@ -263,24 +263,38 @@ async function createRecord(
   }
 }
 
+/** A Seal 2 recipient over stored keys, and the wipe of what it opened. */
+export interface StoredPqDeviceRecipient {
+  readonly recipient: PqDeviceRecipient;
+  /** Zeroes every seed `recipient` opened. Call it once the open is done. */
+  wipe(): void;
+}
+
 /**
  * `E2eeContext.pqDeviceRecipient` over this browser's stored keys (the
- * Seal 2 unlock after the floor): null for a device without them. Keychain
- * seeds never leave the macOS host, and the Seal 2 library takes the raw
- * seed, so a desktop device is null here too until the host can open Seal 2
- * itself; it then unlocks by recovery key or passkey.
+ * Seal 2 unlock after the floor): null for a device without them. The
+ * ML-DSA seed is zeroed at once (opening Seal 2 never needs it), the ML-KEM
+ * seed by `wipe`. Keychain seeds never leave the macOS host, and the Seal 2
+ * library takes the raw seed, so a desktop device is null here too until
+ * the host can open Seal 2 itself; it then unlocks by recovery key or
+ * passkey.
  */
 export function storedPqDeviceRecipient(
   ctx: Pick<PqDeviceContext, 'pqKeys'>
-): PqDeviceRecipient {
-  return async (device) => {
-    const record = await loadPqDeviceKeys(ctx, device);
-    if (!record || record.secret.kind !== 'sealed') return null;
-    return sealV2DeviceRecipient(
-      device,
-      record,
-      await openPqDeviceSeeds(record)
-    );
+): StoredPqDeviceRecipient {
+  const opened: Bytes[] = [];
+  return {
+    recipient: async (device) => {
+      const record = await loadPqDeviceKeys(ctx, device);
+      if (!record || record.secret.kind !== 'sealed') return null;
+      const seeds = await openPqDeviceSeeds(record);
+      seeds.mlDsaSeed.fill(0);
+      opened.push(seeds.mlKemSeed);
+      return sealV2DeviceRecipient(device, record, seeds);
+    },
+    wipe: () => {
+      for (const seed of opened.splice(0)) seed.fill(0);
+    }
   };
 }
 
