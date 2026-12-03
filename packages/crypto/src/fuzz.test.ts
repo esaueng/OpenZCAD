@@ -1,7 +1,8 @@
 /**
  * Seeded fuzzing of every parser that reads bytes the server hands back:
  * both envelope classes (structure and decryption, one-shot and
- * incremental), wrapped and sealed keys, version signatures, version log
+ * incremental), wrapped and sealed keys (Seal 1 and the hybrid Seal 2),
+ * version signatures, version log
  * records, device-list entries, revocation cutoffs, contacts entries,
  * share delegations, share-authority statements, link grants and
  * tombstones, and the document (versions 1 and 2),
@@ -79,6 +80,8 @@ import {
   verifyVersionLog,
   versionLogRecord
 } from './version-log';
+import { generateMlKem768KeyPair } from './ml-kem';
+import { openSealedKeyV2, sealKeyV2 } from './seal-v2';
 import {
   openSealedKey,
   sealKey,
@@ -559,6 +562,14 @@ describe('parser fuzzing', () => {
       patternBytes(32),
       SEAL_CONTEXT
     );
+    const mlKem = await generateMlKem768KeyPair();
+    const hybrid = {
+      ecdhPrivateKey: recipient.privateKey,
+      ecdhPublicKey: recipient.publicKey,
+      mlKemSeed: mlKem.seed,
+      mlKemPublicKey: mlKem.publicKey
+    };
+    const sealedV2 = await sealKeyV2(hybrid, patternBytes(32), SEAL_CONTEXT);
     const envelope = await encryptProjectEnvelope(
       EnvelopeKey.generate(),
       {
@@ -586,6 +597,24 @@ describe('parser fuzzing', () => {
       );
       await onlyTypedErrors(() =>
         openSealedKey(recipient, mutate(seed, sealed), SEAL_CONTEXT)
+      );
+      await onlyTypedErrors(() =>
+        openSealedKeyV2(hybrid, mutate(seed, sealedV2), SEAL_CONTEXT)
+      );
+      // Either reader may be handed the other version's bytes.
+      await onlyTypedErrors(() =>
+        openSealedKey(recipient, mutate(seed, sealedV2), SEAL_CONTEXT)
+      );
+      await onlyTypedErrors(() =>
+        openSealedKeyV2(hybrid, mutate(seed, sealed), SEAL_CONTEXT)
+      );
+      // A recipient's published ML-KEM key comes from the server.
+      await onlyTypedErrors(() =>
+        sealKeyV2(
+          { ...hybrid, mlKemPublicKey: mutate(seed, mlKem.publicKey) },
+          patternBytes(32),
+          SEAL_CONTEXT
+        )
       );
       await onlyTypedErrors(() =>
         verifyProjectEnvelopeSignature(

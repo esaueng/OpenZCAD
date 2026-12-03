@@ -4,8 +4,14 @@
   "private": true,
   "license": "Apache-2.0",
   "type": "module",
-  "exports": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./post-quantum": "./src/post-quantum.ts"
+  },
   "scripts": {
     "test:browser": "node browser/run.mjs"
+  },
+  "dependencies": {
+    "@noble/post-quantum": "0.7.1"
   }
 }

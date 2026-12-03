@@ -42,7 +42,9 @@ describe('crypto browser scenarios (in Node)', () => {
       /^project data › a key-archive envelope/,
       /^version log › a signed version log verifies/,
       /^vectors › the rejoin-psk, archived-project-key and previous-account-key wraps are fixed/,
-      /^vectors › the version log record/
+      /^vectors › the version log record/,
+      /^wrap › a hybrid Seal 2 opens only for its recipient/,
+      /^vectors › the Seal 2 for a fixed ephemeral key/
     ]) {
       expect(
         names.some((name) => pattern.test(name)),
