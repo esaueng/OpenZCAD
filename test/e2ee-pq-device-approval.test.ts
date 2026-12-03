@@ -899,9 +899,23 @@ describe('device approval with post-quantum keys', () => {
     const requester = await flowFixture();
     seen(marker);
     await flowError(
-      requestApproval(requester.newDevice, null, 'Phone'),
+      requestApproval(requester.newDevice, null, 'Phone', null),
       'invalid-request'
     );
+    // By default it asks with version 3 and this device's own stored PQ
+    // keys, the ones that later open its Seal 2 account key.
+    const asking = await requestApproval(requester.newDevice, null, 'Phone');
+    if (asking.step !== 'waiting') throw new Error('waiting');
+    expect(asking.scanCode.startsWith('OZD2:')).toBe(true);
+    const asked = (await requester.newDevice.store.loadDevice(USER))!;
+    const own = (await requester.newDevice.pqKeys!.loadKeys(USER))!;
+    expect(own.deviceId).toBe(asked.deviceId);
+    expect(asked.approval?.pq).toEqual({
+      mlKemKey: toBase64Url(own.mlKemPublicKey),
+      mlDsaKey: toBase64Url(own.mlDsaPublicKey)
+    });
+    const record = await onlyApproval(requester.laptop);
+    expect(record.mlKemKey).toBe(toBase64Url(own.mlKemPublicKey));
     setPqFloorMarkersForTesting(null);
 
     const approver = await flowFixture();
