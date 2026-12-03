@@ -678,11 +678,12 @@ describe('plaintext project creates after the post-quantum floor (#2618)', () =>
     expect(untracked(srv, before)).toEqual([]);
   });
 
-  it('commits nothing once the sweep reclaimed its upload, and the sweep never deletes a committed object (#2622)', async () => {
-    // Re-check 2, finding 2: the request stalls between its upload and
-    // its batch for longer than the sweep's grace; the sweep reclaims the
-    // document. The batch must then fail rather than commit a head on
-    // missing bytes.
+  it('commits nothing once the sweep has settled its upload, and the sweep never deletes a committed object (#2622)', async () => {
+    // Re-check 2, finding 2, as far as this PR goes: the commit requires
+    // its pending records, so once a sweep has reclaimed the upload and
+    // settled its record the stalled request commits nothing. A commit
+    // landing between the sweep's delete and its settle is the stalled-
+    // over-grace race shared with encrypted writers, tracked in #2628.
     const { drainPendingObjects } =
       await import('@openzcad/cloudflare-adapters');
     const { srv } = await classical();
@@ -881,5 +882,128 @@ describe('plaintext project creates after the post-quantum floor (#2618)', () =>
           .get(USER) as { sequence: number }
       ).sequence
     ).toBe(1);
+  });
+
+  it('creates nothing inline for an account erased while its create was in flight, without object storage (#2622)', async () => {
+    // Re-check 3, finding 2: a deployment with neither bucket stores the
+    // document in D1 and records no pending objects; the insert itself
+    // must refuse an owner whose users row is gone.
+    const { srv } = await classical();
+    srv.env.PROJECT_STORAGE = undefined;
+    srv.env.ARTIFACTS = undefined;
+    const push = srv.statements.push.bind(srv.statements);
+    let armed = true;
+    srv.statements.push = (...sql: string[]) => {
+      if (
+        armed &&
+        sql.some((text) =>
+          text.includes('SELECT COUNT(*) AS project_count FROM projects')
+        )
+      ) {
+        armed = false;
+        srv.db.exec('PRAGMA foreign_keys = OFF');
+        srv.db.prepare('DELETE FROM users WHERE id = ?').run(USER);
+        srv.db.exec('PRAGMA foreign_keys = ON');
+      }
+      return push(...sql);
+    };
+    try {
+      const response = await srv.call('POST', '/api/projects', {
+        user: USER,
+        body: createBody()
+      });
+      const text = await response.text();
+      expect(armed).toBe(false);
+      expect(response.status, text).toBe(401);
+      expect(JSON.parse(text)).toMatchObject({ code: 'AUTH_REQUIRED' });
+    } finally {
+      srv.statements.push = push;
+    }
+    expect(projectCount(srv)).toBe(0);
+  });
+
+  it('answers the retryable cleanup code when an asset key is being removed as the insert commits (#2622)', async () => {
+    // Re-check 3, finding 3: migration 0050's asset guard refuses the
+    // insert while a cleanup claims one of its keys; the client retries
+    // PROJECT_STORAGE_CLEANUP_PENDING, not PROJECT_DOCUMENT_UNAVAILABLE.
+    const { srv } = await classical();
+    const before = new Set(srv.bucket.objects.keys());
+    const push = srv.statements.push.bind(srv.statements);
+    let armed = true;
+    srv.statements.push = (...sql: string[]) => {
+      if (
+        armed &&
+        sql.some((text) => /^\s*INSERT INTO projects\b/.test(text))
+      ) {
+        armed = false;
+        for (const key of srv.bucket.objects.keys()) {
+          if (before.has(key) || !key.includes('/assets/')) continue;
+          srv.db
+            .prepare(
+              `INSERT INTO r2_key_tombstones (object_key, token, created_at)
+               VALUES (?, 'cleanup_elsewhere', ?)`
+            )
+            .run(key, Date.now());
+        }
+      }
+      return push(...sql);
+    };
+    try {
+      const response = await srv.call('POST', '/api/projects', {
+        user: USER,
+        body: importedCreateBody()
+      });
+      const text = await response.text();
+      expect(armed).toBe(false);
+      expect(response.status, text).toBe(503);
+      expect(JSON.parse(text)).toMatchObject({
+        code: 'PROJECT_STORAGE_CLEANUP_PENDING'
+      });
+    } finally {
+      srv.statements.push = push;
+    }
+    expect(projectCount(srv)).toBe(0);
+  });
+});
+
+describe('the shared pending-object sweep (#2622)', () => {
+  it('retries a project-scoped purge whose delete failed, and reports it unfinished until the object is gone', async () => {
+    // Re-check 3: a project's purge drains its pending records young and
+    // old. A delete that fails must leave the record where the next pass
+    // of the same purge finds it, so the purge never reports complete
+    // while the bytes remain.
+    const { drainPendingObjects, recordPendingObject } =
+      await import('@openzcad/cloudflare-adapters');
+    const { srv } = await classical();
+    const db = srv.env.DB as D1Database;
+    const projectId = `proj_${crypto.randomUUID()}`;
+    const key = `e2ee/${projectId}/v/blob.${crypto.randomUUID()}`;
+    expect(
+      await recordPendingObject(db, {
+        key,
+        attempt: 'attempt_purge',
+        projectId,
+        ownerUserId: USER,
+        bytes: 4,
+        bucket: 'artifacts'
+      })
+    ).toBe('recorded');
+    srv.bucket.objects.set(key, new Uint8Array(4).buffer);
+    const buckets = { artifacts: srv.bucket as never };
+    const { delete: remove } = srv.bucket;
+    srv.bucket.delete = vi.fn(async () => {
+      throw new Error('R2 is down');
+    });
+    try {
+      expect(
+        await drainPendingObjects(db, buckets, projectId, { olderThanMs: 0 })
+      ).toBe(true);
+    } finally {
+      srv.bucket.delete = remove;
+    }
+    expect(srv.bucket.objects.has(key)).toBe(true);
+    // The same purge, once R2 recovers.
+    await drainPendingObjects(db, buckets, projectId, { olderThanMs: 0 });
+    expect(srv.bucket.objects.has(key)).toBe(false);
   });
 });

@@ -930,25 +930,6 @@ export async function drainPendingObjects(
     }>();
   const rows = (results ?? []).slice(0, limit);
   if (!rows.length) return false;
-  // Before anything is claimed or deleted, the aged records of these keys
-  // lose their authority to commit (#2622): a write stalled past the
-  // grace whose commit requires its record attached (the view below, the
-  // version body trigger) then fails rather than commit a row on bytes
-  // this drain deletes. One that committed first named the key in a row,
-  // which the claim below refuses.
-  await db
-    .prepare(
-      `UPDATE r2_pending_objects SET project_id = ?
-       WHERE object_key IN (SELECT value FROM json_each(?))
-         AND created_at <= ?${options.fence ? ` AND ${options.fence.sql}` : ''}`
-    )
-    .bind(
-      DETACHED_PENDING_PROJECT,
-      JSON.stringify([...new Set(rows.map((row) => row.object_key))]),
-      cutoff,
-      ...(options.fence?.binds ?? [])
-    )
-    .run();
   // Every attempt abandoned as long as these on the same keys (two failed
   // rollbacks of one copy each left a record, and each blocked the other's
   // claim): none of them keeps a key alive against this drain.
@@ -8827,6 +8808,37 @@ export class D1R2PersistenceService implements PersistenceService {
     };
   }
 
+  /**
+   * What a refused `insertProject` answers. Its plaintext guard writes
+   * storage format 0 for a missing owner as for a closed floor: an account
+   * with no users row was erased meanwhile (401, as its session is gone).
+   * A cleanup claiming one of its asset keys (migration 0050) is the
+   * retryable cleanup answer the client waits out (#2622).
+   */
+  private async insertRefusal(
+    error: unknown,
+    userId: UserId
+  ): Promise<unknown> {
+    const message = error instanceof Error ? error.message : String(error);
+    if (message.includes('r2_key_deleting')) {
+      return new ProjectStorageCleanupPendingError();
+    }
+    const mapped = projectQuotaError(
+      error,
+      await this.ownerEntitlements(userId)
+    );
+    if (
+      mapped instanceof PqEncryptionRequiredError &&
+      !(await this.env
+        .DB!.prepare('SELECT 1 AS present FROM users WHERE id = ?')
+        .bind(userId)
+        .first<{ present: number }>())
+    ) {
+      return new ProjectOwnerGoneError();
+    }
+    return mapped;
+  }
+
   /** Writes a freshly built document into `projects` and summarizes the row. */
   private async insertProject(
     userId: UserId,
@@ -8848,8 +8860,12 @@ export class D1R2PersistenceService implements PersistenceService {
     const format = plaintextGuard
       ? {
           column: ', storage_format',
-          value: `, CASE WHEN (${plaintextGuard.sql}) THEN 1 ELSE 0 END`,
-          bindings: plaintextGuard.bindings
+          // The owner still exists too (#2622): an erasure that finished
+          // after the request authenticated stores nothing, on every path.
+          value: `, CASE WHEN (${plaintextGuard.sql})
+                   AND EXISTS (SELECT 1 FROM users WHERE id = ?)
+                 THEN 1 ELSE 0 END`,
+          bindings: [...plaintextGuard.bindings, userId]
         }
       : { column: '', value: '', bindings: [] as readonly unknown[] };
     // Keep the pre-localization IDs in the atomic insert guard: a discard may
@@ -8951,7 +8967,7 @@ export class D1R2PersistenceService implements PersistenceService {
               'Cloud project save outcome could not be verified.'
             );
           }
-          throw projectQuotaError(error, await this.ownerEntitlements(userId));
+          throw await this.insertRefusal(error, userId);
         }
       }
       await this.ensureWrittenAssets(write);
@@ -9008,7 +9024,7 @@ export class D1R2PersistenceService implements PersistenceService {
           );
       }
     } catch (error) {
-      throw projectQuotaError(error, await this.ownerEntitlements(userId));
+      throw await this.insertRefusal(error, userId);
     }
     return {
       projectId: document.projectId,

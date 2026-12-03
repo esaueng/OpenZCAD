@@ -1,4 +1,7 @@
-import { releaseDevelopmentE2eeWrite } from './e2eeWriteAuthorization';
+import {
+  ensureDevelopmentUser,
+  releaseDevelopmentE2eeWrite
+} from './e2eeWriteAuthorization';
 import { accountConsent, publishCensus } from './glimpseCensus';
 import { publishAdoption } from './glimpseAdoption';
 import {
@@ -1001,6 +1004,11 @@ async function assertPlaintextCreationAllowed(
   }
   if (!env.DB || !(await isE2eeProjectPreferenceStorageReady(env.DB))) {
     return {};
+  }
+  // The insert's guard requires the owner's users row, which an email
+  // sign-in writes (#2622); development authentication writes it here.
+  if (env.AUTH_MODE === 'development' && env.ENVIRONMENT === 'development') {
+    await ensureDevelopmentUser(env.DB, session.userId);
   }
   const floor = await plaintextCreationFloor(env.DB, session.userId);
   if (floor.closed) throw new PqEncryptionRequiredError();
