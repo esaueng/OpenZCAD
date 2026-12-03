@@ -277,7 +277,7 @@ describe('announcing a device’s post-quantum keys (stage a)', () => {
     expect(sent).toHaveLength(1);
 
     const request = sent[0]!;
-    expect(request.deviceId).toBe(account.device!.deviceId);
+    expect(request.generation).toBe(account.generation);
     const list = { ...account.list, floor: null } as VerifiedPqDeviceList;
     const announcement = await verifyPqKeyAnnouncement(
       {
@@ -292,7 +292,7 @@ describe('announcing a device’s post-quantum keys (stage a)', () => {
     const record = (await loadPqDeviceKeys(ctx, account.device!))!;
     expect(record.announcedFor).not.toBeNull();
     expect(
-      await verifyPqPublicKeyRecord(fromBase64Url(request.mlKemRecord), {
+      await verifyPqPublicKeyRecord(fromBase64Url(request.mlKemKey), {
         algorithm: 'ML-KEM-768',
         keyHash: announcement.mlKemKeyHash
       })
@@ -330,6 +330,32 @@ describe('announcing a device’s post-quantum keys (stage a)', () => {
       )
     ).toEqual({ kind: 'skipped', reason: 'not-certified' });
     expect(published).toEqual([]);
+    const refusing = (error: E2eeApiError) => ({
+      ...ctx,
+      api: {
+        publishPqKeyAnnouncement: async () => {
+          throw error;
+        }
+      }
+    });
+    // Switched meanwhile (409 E2EE_PQ_SWITCHED): nothing left to announce.
+    expect(
+      await ensurePqDeviceKeys(
+        refusing(new E2eeApiError(409, 'switched', 'E2EE_PQ_SWITCHED')),
+        account,
+        { switched: false }
+      )
+    ).toEqual({ kind: 'skipped', reason: 'switched' });
+    // The database not migrated yet (503 E2EE_UNAVAILABLE): later.
+    expect(
+      (
+        await ensurePqDeviceKeys(
+          refusing(new E2eeApiError(503, 'not yet', 'E2EE_UNAVAILABLE')),
+          account,
+          { switched: false }
+        )
+      ).kind
+    ).toBe('unavailable');
     // Any other refusal surfaces.
     await expect(
       ensurePqDeviceKeys(

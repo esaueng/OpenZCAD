@@ -377,20 +377,29 @@ export async function ensurePqDeviceKeys(
     requireCurrent(ctx);
     try {
       await ctx.api.publishPqKeyAnnouncement({
-        deviceId: current.deviceId,
+        generation: account.generation,
         statement: toBase64Url(signed.statement),
         signature: toBase64Url(signed.signature),
-        mlKemRecord: toBase64Url(
+        mlKemKey: toBase64Url(
           encodePqPublicKeyRecord('ML-KEM-768', record.mlKemPublicKey)
         ),
-        mlDsaRecord: toBase64Url(
+        mlDsaKey: toBase64Url(
           encodePqPublicKeyRecord('ML-DSA-65', record.mlDsaPublicKey)
         )
       });
     } catch (error) {
-      const status = (error as { status?: number }).status;
-      // An older Worker, or one with the switch closed: try again later.
-      if (status === 404 || status === 405 || status === 501)
+      const { status, code } = error as { status?: number; code?: string };
+      // The account switched meanwhile: its devices get PQ keys by
+      // approval or their credential instead.
+      if (status === 409 && code === 'E2EE_PQ_SWITCHED')
+        return { kind: 'skipped', reason: 'switched' } as const;
+      // An older Worker, or its database not migrated yet: try again later.
+      if (
+        status === 404 ||
+        status === 405 ||
+        status === 501 ||
+        (status === 503 && code === 'E2EE_UNAVAILABLE')
+      )
         return { kind: 'unavailable', record } as const;
       throw error;
     }
