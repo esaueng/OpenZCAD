@@ -2696,7 +2696,7 @@ from here to Per-credential migration are the stage (b) working design.
    the stored row count to the named head's `sequence + 1`, check the
    stored head row's hash, and define the case of an empty contacts list.
    **Resolved by the Worker's floor append (stage (b) wave 3A,
-   PR #PR_NUMBER).**
+   PR #2611).**
    - **Predicate.** The floor append's own insert in its D1 batch
      (`contactsFenceSql`, `e2ee.ts`) holds only while, for the account's
      generation, `COUNT(*)` of `e2ee_contact_entries` equals the floor's
