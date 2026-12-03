@@ -648,6 +648,17 @@ async function rememberNewKeys(
   }
 }
 
+/**
+ * Starts one signature of the operation: its guard is checked synchronously
+ * right before the signing call begins, so nothing is signed once the
+ * account locked or its session ended, even when a lock and an unlock both
+ * landed during the step before.
+ */
+function signing<T>(ctx: E2eeContext, sign: () => Promise<T>): Promise<T> {
+  requireActiveKeyContext(ctx);
+  return sign();
+}
+
 // --- Account-key rotation -------------------------------------------------------
 
 /**
@@ -703,7 +714,9 @@ export async function rotateAccountKeysPq(
       accountKeyCommitment: await accountKeyCommitment(accountKey)
     });
     const entry = pqEntry(switched, base);
-    const signed = await signPqDeviceListEntry(opened.identity, entry);
+    const signed = await signing(ctx, () =>
+      signPqDeviceListEntry(opened.identity, entry)
+    );
     const record = await currentRecord(ctx, account);
     const wraps = await rotationWraps(
       ctx.userId,
@@ -832,12 +845,14 @@ export async function certifyOwnDevicePq(
   };
   const certification = await hybridCertification(list, request, now(ctx));
   if (certification.kind === 'append') {
-    const { signed, wrapped } = await signHybridCertification(
-      ctx.userId,
-      request,
-      certification.entry,
-      opened.identity,
-      opened.accountKey
+    const { signed, wrapped } = await signing(ctx, () =>
+      signHybridCertification(
+        ctx.userId,
+        request,
+        certification.entry,
+        opened.identity,
+        opened.accountKey
+      )
     );
     await appendHybrid(
       ctx,
@@ -889,6 +904,7 @@ export async function addPasskeyPq(
 ): Promise<EncryptionState> {
   const switched = requireSwitched(account);
   const { list } = switched;
+  requireActiveKeyContext(ctx);
   const opened = await openHybridIdentity(ctx, account, authorization);
   let secret: Bytes | undefined;
   let targetPkcs8: Bytes | undefined;
@@ -920,7 +936,9 @@ export async function addPasskeyPq(
       ]
     });
     const entry = pqEntry(switched, base, new Map([[targetId, mlKemKeyHash]]));
-    const signed = await signPqDeviceListEntry(opened.identity, entry);
+    const signed = await signing(ctx, () =>
+      signPqDeviceListEntry(opened.identity, entry)
+    );
     const wraps = await targetRecords(
       ctx.userId,
       { kind: 'passkey', targetId, publicKey },
@@ -1016,6 +1034,9 @@ async function currentAccountKeyPq(
   device: NonNullable<AccountView['device']>
 ): Promise<Bytes> {
   const commitment = toHex(account.list.head.accountKeyCommitment);
+  // Before the page's copy is read or the stored seed opened: after a lock
+  // and an unlock, the cache holds a key this operation never had.
+  requireActiveKeyContext(ctx);
   const cached = unlockedAccount(ctx.userId);
   if (
     cached?.generation === account.generation &&
@@ -1085,6 +1106,8 @@ export async function replaceRecoveryKeyPq(
   newRecoverySecret: Uint8Array,
   oldRecoverySecret: Uint8Array | null
 ): Promise<EncryptionState> {
+  // After the wait for the device lock: a lock meanwhile opens nothing.
+  requireActiveKeyContext(ctx);
   const { list, identityMlDsaKeyHash } = requireSwitched(account);
   const device = account.device!;
   const userId = ctx.userId;
@@ -1100,6 +1123,7 @@ export async function replaceRecoveryKeyPq(
     let signerKind: 'identity' | 'device';
     let oldAccountKey: Bytes;
     if (oldRecoverySecret) {
+      requireActiveKeyContext(ctx);
       const opened = await openHybridIdentity(ctx, account, oldRecoverySecret);
       cleanup.push(
         opened.identityPkcs8,
@@ -1112,6 +1136,8 @@ export async function replaceRecoveryKeyPq(
       signerKind = 'identity';
       oldAccountKey = opened.accountKey;
     } else {
+      // Checked right before the stored seeds are opened.
+      requireActiveKeyContext(ctx);
       deviceKeys = await openPqDeviceSeeds(own);
       signer = hybridDeviceSigningKey(device, deviceKeys);
       signerKey = device.signingPublicKey;
@@ -1189,7 +1215,9 @@ export async function replaceRecoveryKeyPq(
       ecdsaPrivateKey: identity.privateKey,
       mlDsaSeed: identityMlDsa.seed
     };
-    const signed = await signPqDeviceListEntry(newIdentity, entry);
+    const signed = await signing(ctx, () =>
+      signPqDeviceListEntry(newIdentity, entry)
+    );
     const genesisHash = await deviceListEntryHash(signed.entry);
     const wraps: E2eeWrapInput[] = [
       ...(await targetRecords(
@@ -1236,17 +1264,20 @@ export async function replaceRecoveryKeyPq(
       oldAccountKey,
       accountKey
     );
-    const transition = await signHybridIdentityTransition(signer, {
-      userId,
-      oldIdentityKeyHash: list.identityKeyHash,
-      newIdentityKey: identityKey,
-      newGenesisHash: genesisHash,
-      signer: signerKind,
-      signerKeyHash: await publicKeyHash(signerKey),
-      signedAt: issuedAt,
-      newIdentityMlDsaKeyHash: newMlDsaKeyHash,
-      signerMlDsaKeyHash
-    });
+    const signerKeyHash = await publicKeyHash(signerKey);
+    const transition = await signing(ctx, () =>
+      signHybridIdentityTransition(signer, {
+        userId,
+        oldIdentityKeyHash: list.identityKeyHash,
+        newIdentityKey: identityKey,
+        newGenesisHash: genesisHash,
+        signer: signerKind,
+        signerKeyHash,
+        signedAt: issuedAt,
+        newIdentityMlDsaKeyHash: newMlDsaKeyHash,
+        signerMlDsaKeyHash
+      })
+    );
     const transitionRecord: E2eeSignedStatementRecord = {
       statement: b64(transition.statement),
       signature: b64(transition.signature)

@@ -41,7 +41,8 @@ import type {
   E2eeAppendDeviceListRequest,
   E2eeContactsEntryRecord,
   E2eeReplacedIdentityRecord,
-  E2eeReplaceIdentityRequest
+  E2eeReplaceIdentityRequest,
+  E2eeRevocationCutoffsResponse
 } from '@openzcad/shared';
 import { admitDevelopmentE2eeWrite } from '../apps/web/worker/e2eeWriteAuthorization';
 import { handleE2eeRequest } from '../apps/web/worker/e2ee';
@@ -66,6 +67,10 @@ import {
   type E2eeApi
 } from '../apps/web/src/lib/e2ee/e2eeApi';
 import { memoryDeviceStore } from '../apps/web/src/lib/e2ee/deviceStore';
+import {
+  memoryPendingCutoffs,
+  removalParticipant
+} from '../apps/web/src/lib/e2ee/deviceRemoval';
 import {
   allowKeySession,
   getKeySessionRevision
@@ -1287,36 +1292,119 @@ describe('a lock or a race during a post-floor write (#2632 review)', () => {
     expect((await loadEncryption(f.laptop)).kind).toBe('identity-changed');
   });
 
-  it('stops a replacement when the account locks while it waits for the device lock', async () => {
-    const f = await switched();
-    let release!: () => void;
-    let held!: Promise<void>;
-    await new Promise<void>((started) => {
-      held = f.laptop.store.withDeviceLock(
-        USER,
-        () =>
-          new Promise<void>((resolve) => {
-            release = resolve;
-            started();
-          })
+  it.each([
+    ['the old recovery key', true],
+    ['this device’s stored keys', false]
+  ])(
+    'opens and signs nothing once the account locks while a replacement by %s waits for the device lock',
+    async (_signer, withOldKey) => {
+      const f = await switched();
+      let release!: () => void;
+      let held!: Promise<void>;
+      await new Promise<void>((started) => {
+        held = f.laptop.store.withDeviceLock(
+          USER,
+          () =>
+            new Promise<void>((resolve) => {
+              release = resolve;
+              started();
+            })
+        );
+      });
+      const fresh = await generateRecoveryKey();
+      const replacing = replaceRecoveryKey(
+        f.laptop,
+        f.account,
+        fresh.secret,
+        withOldKey ? f.recovery.secret : null
+      ).then(
+        () => null,
+        (e: unknown) => e
       );
-    });
-    const fresh = await generateRecoveryKey();
-    const replacing = replaceRecoveryKey(
+      lockAccount(USER);
+      // From the lock on: no stored seed opened (AES-GCM), no signature.
+      const decrypts = vi.spyOn(crypto.subtle, 'decrypt');
+      const signs = vi.spyOn(crypto.subtle, 'sign');
+      try {
+        release();
+        await held;
+        const error = await replacing;
+        expect(f.srv.replacements).toHaveLength(0);
+        expect(decrypts).not.toHaveBeenCalled();
+        expect(signs).not.toHaveBeenCalled();
+        expect((error as Error | null)?.message).toMatch(/session ended/);
+      } finally {
+        decrypts.mockRestore();
+        signs.mockRestore();
+      }
+    }
+  );
+
+  it('signs no revocation cutoffs once the removal locks while the hybrid signer loads', async () => {
+    const f = await switched();
+    const opened = await openHybridIdentity(
       f.laptop,
       f.account,
-      fresh.secret,
       f.recovery.secret
-    ).then(
-      () => null,
-      (e: unknown) => e
     );
-    lockAccount(USER);
-    release();
-    await held;
-    const error = await replacing;
-    expect(f.srv.replacements).toHaveLength(0);
-    expect((error as Error | null)?.message).toMatch(/session ended/);
+    opened.accountKey.fill(0);
+    opened.identityPkcs8.fill(0);
+    let listing = 0;
+    const participant = removalParticipant({
+      api: {
+        list: async () =>
+          ({
+            projects:
+              listing++ === 0
+                ? []
+                : [
+                    {
+                      projectId: 'prj_a',
+                      groupGeneration: 1,
+                      keyEpochBase: 0,
+                      epoch: 1,
+                      head: null
+                    }
+                  ]
+          }) as unknown as E2eeRevocationCutoffsResponse,
+        store: async () => {
+          throw new Error('Nothing is stored here.');
+        },
+        ownsEncryptedProjects: async () => false
+      },
+      // No project is rotated here: prepare lists none.
+      groups: () => ({}) as never,
+      pending: memoryPendingCutoffs()
+    });
+    await participant.prepare(f.account);
+    let checks = 0;
+    const signs = vi.spyOn(crypto.subtle, 'sign');
+    try {
+      const statement = await participant.cutoffsFor!({
+        kind: 'device',
+        identityPrivateKey: opened.identityPrivateKey,
+        identityMlDsaSeed: opened.identity.mlDsaSeed,
+        userId: USER,
+        generation: f.account.generation,
+        written: { sequence: 9, hash: new Uint8Array(32) },
+        // The account locks while the hybrid signer's module loads: every
+        // check after the first fails.
+        assertActive: () => {
+          if (++checks > 1) {
+            throw new DOMException(
+              'The encryption session ended. Sign in again.',
+              'AbortError'
+            );
+          }
+        }
+      });
+      expect(checks).toBe(2);
+      expect(statement).toBeUndefined();
+      expect(signs).not.toHaveBeenCalled();
+    } finally {
+      signs.mockRestore();
+      opened.identity.mlDsaSeed.fill(0);
+    }
   });
 
   it('keeps the pin and marker of a replacement committed just before a lock, and caches no key', async () => {
@@ -1523,6 +1611,38 @@ describe('the contacts list after the floor', () => {
     expect(memory.entries).toHaveLength(1);
     expect((afterCopy as Error | null)?.message).toMatch(/session ended/);
     ready(await loadEncryption(f.laptop));
+
+    // A lock and an unlock while the change's first step (the hybrid
+    // module) loads: the change began before both, so it copies no key,
+    // signs nothing and appends nothing (#2632 re-check 2).
+    const unlocked = unlockedAccount(USER)!;
+    const relocked = {
+      generation: unlocked.generation,
+      commitment: unlocked.commitment,
+      accountKey: new Uint8Array(unlocked.accountKey),
+      encryptionPrivateKey: unlocked.encryptionPrivateKey
+    };
+    const signs = vi.spyOn(crypto.subtle, 'sign');
+    try {
+      const pending = untrustContact(
+        ctx,
+        f.account,
+        book,
+        bob,
+        f.recovery.secret
+      ).then(
+        () => null,
+        (e: unknown) => e
+      );
+      lockAccount(USER);
+      rememberUnlockedAccount(USER, relocked);
+      const duringImport = await pending;
+      expect(memory.entries).toHaveLength(1);
+      expect(signs).not.toHaveBeenCalled();
+      expect((duringImport as Error | null)?.message).toMatch(/session ended/);
+    } finally {
+      signs.mockRestore();
+    }
 
     // A change is sealed and hybrid signed, and verifies coming back.
     const after = await untrustContact(

@@ -1114,6 +1114,12 @@ async function signEntriesHybrid(
   changes: readonly Omit<ContactsChange, 'issuedAt'>[],
   authorization: UnlockAuthorization
 ): Promise<ContactsBook> {
+  // One key operation from its first statement, before any await (the
+  // import included): a lock meanwhile, even one an unlock follows, stops
+  // the change before the list key is copied, the identity is asked for or
+  // anything is signed. `withHybridIdentityKey` chains this guard, and the
+  // seal and the send check it.
+  const keyOperation = operationContext(ctx.keys);
   const pq = await import('@openzcad/crypto/post-quantum');
   if (
     book.generation !== account.generation ||
@@ -1129,10 +1135,6 @@ async function signEntriesHybrid(
   }
   const userId = ctx.keys.userId;
   const keySequence = accountKeySequence(account.list);
-  // One key operation from before the list key is copied: a lock between
-  // the copy and the identity prompt stops the change (`withHybridIdentityKey`
-  // checks this guard too, and the send carries it).
-  const keyOperation = operationContext(ctx.keys);
   const accountKey = await openListKey(
     { ...ctx, keys: keyOperation },
     account,
@@ -1150,6 +1152,8 @@ async function signEntriesHybrid(
             issuedAt: now(ctx),
             ...change
           });
+          // Right before the signature: a lock meanwhile signs nothing.
+          operation.assertActive?.();
           const [signed] = await pq.sealContactsEntriesHybrid(
             identity,
             accountKey,

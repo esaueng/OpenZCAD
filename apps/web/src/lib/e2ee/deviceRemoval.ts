@@ -266,11 +266,15 @@ async function signCutoffs(
     readonly identityMlDsaSeed?: Uint8Array;
   },
   userId: string,
-  value: RevocationCutoffs
+  value: RevocationCutoffs,
+  /** The removal's lock guard, run right before the signature starts. */
+  guard: () => void
 ): Promise<SignedStatement> {
   if (step.identityMlDsaSeed) {
     const { signHybridRevocationCutoffs } =
       await import('@openzcad/crypto/post-quantum');
+    // After the import's await: a lock meanwhile signs nothing.
+    guard();
     return signHybridRevocationCutoffs(
       {
         ecdsaPrivateKey: step.identityPrivateKey,
@@ -280,6 +284,7 @@ async function signCutoffs(
     );
   }
   refuseClassicalAfterFloor(userId, 'revocation cutoffs');
+  guard();
   return signRevocationCutoffs(step.identityPrivateKey, value);
 }
 
@@ -519,14 +524,19 @@ export function removalParticipant(
     }
     // After the listing and the pin reads: a lock meanwhile signs nothing.
     step.assertActive?.();
-    const signed = await signCutoffs(step, step.userId, {
-      userId: step.userId,
-      generation: step.generation,
-      entrySequence: step.written.sequence,
-      entryHash: step.written.hash,
-      issuedAt: now(),
-      cutoffs
-    });
+    const signed = await signCutoffs(
+      step,
+      step.userId,
+      {
+        userId: step.userId,
+        generation: step.generation,
+        entrySequence: step.written.sequence,
+        entryHash: step.written.hash,
+        issuedAt: now(),
+        cutoffs
+      },
+      () => step.assertActive?.()
+    );
     return {
       generation: step.generation,
       entrySequence: step.written.sequence,
@@ -650,14 +660,19 @@ export function removalParticipant(
       const predicted = new Map<string, ProjectRevocationCutoff>();
       const store = async (cutoffs: ProjectRevocationCutoff[]) => {
         guard();
-        const signed = await signCutoffs(step, step.account.userId, {
-          userId: step.account.userId,
-          generation: step.account.generation,
-          entrySequence: revoking.entry.sequence,
-          entryHash: revoking.hash,
-          issuedAt: now(),
-          cutoffs
-        });
+        const signed = await signCutoffs(
+          step,
+          step.account.userId,
+          {
+            userId: step.account.userId,
+            generation: step.account.generation,
+            entrySequence: revoking.entry.sequence,
+            entryHash: revoking.hash,
+            issuedAt: now(),
+            cutoffs
+          },
+          guard
+        );
         const request = {
           generation: step.account.generation,
           entrySequence: revoking.entry.sequence,
