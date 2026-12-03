@@ -60,14 +60,18 @@ export const DEVICE_LIST_VERSION_2 = 2;
 export const DEVICE_LIST_VERSION_3 = 3;
 /** Longest realm name: lowercase ASCII letters, digits and hyphens. */
 export const MAX_DEVICE_LIST_REALM_BYTES = 32;
-const DEVICE_LIST_MAGIC = Uint8Array.of(0x4f, 0x5a, 0x44); // "OZD"
-const TRANSITION_MAGIC = Uint8Array.of(0x4f, 0x5a, 0x54); // "OZT"
-const GRANT_MAGIC = Uint8Array.of(0x4f, 0x5a, 0x47); // "OZG"
+/** @internal */
+export const DEVICE_LIST_MAGIC = Uint8Array.of(0x4f, 0x5a, 0x44); // "OZD"
+/** @internal */
+export const TRANSITION_MAGIC = Uint8Array.of(0x4f, 0x5a, 0x54); // "OZT"
+/** @internal */
+export const GRANT_MAGIC = Uint8Array.of(0x4f, 0x5a, 0x47); // "OZG"
 const CUTOFFS_MAGIC = Uint8Array.of(0x4f, 0x5a, 0x52); // "OZR"
 const RESET_MAGIC = Uint8Array.of(0x4f, 0x5a, 0x58); // "OZX"
 const STATEMENT_VERSION_1 = 1;
 const SIGNATURE_BYTES = 1 + 64;
-const MAX_U32 = 0xffffffff;
+/** @internal */
+export const MAX_U32 = 0xffffffff;
 
 export const MAX_LISTED_DEVICES = 64;
 export const MAX_UNLOCK_TARGETS = 16;
@@ -160,11 +164,13 @@ export interface DeviceListPin {
   readonly entryHash: Uint8Array;
 }
 
-const TARGET_CODES: Record<UnlockTargetKind, number> = {
+/** @internal */
+export const TARGET_CODES: Record<UnlockTargetKind, number> = {
   'recovery-key': 1,
   passkey: 2
 };
-const REVOCATION_CODES: Record<RevocationKind, number> = {
+/** @internal */
+export const REVOCATION_CODES: Record<RevocationKind, number> = {
   device: 1,
   'unlock-target': 2
 };
@@ -173,11 +179,13 @@ const ascii = new TextEncoder();
 const asciiDecoder = new TextDecoder();
 const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
 
-function isHash(value: unknown): value is Uint8Array {
+/** @internal */
+export function isHash(value: unknown): value is Uint8Array {
   return value instanceof Uint8Array && value.byteLength === HASH_BYTES;
 }
 
-function isRawPublicKey(value: unknown): value is Uint8Array {
+/** @internal */
+export function isRawPublicKey(value: unknown): value is Uint8Array {
   return (
     value instanceof Uint8Array &&
     value.byteLength === P256_PUBLIC_KEY_BYTES &&
@@ -199,7 +207,9 @@ function isDeviceLabel(value: unknown): value is string {
   return bytes.byteLength <= MAX_DEVICE_LABEL_BYTES;
 }
 
-const byId = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+/** @internal */
+export const byId = (a: string, b: string): number =>
+  a < b ? -1 : a > b ? 1 : 0;
 
 /**
  * A realm name: 1–32 bytes, a lowercase letter first, then lowercase
@@ -213,7 +223,8 @@ export function isDeviceListRealm(value: unknown): value is string {
   );
 }
 
-function checkEntry(entry: DeviceListEntry, code: E2eeErrorCode): void {
+/** @internal The classical rules every entry format shares. */
+export function checkEntry(entry: DeviceListEntry, code: E2eeErrorCode): void {
   const fail = (message: string): never => {
     throw new E2eeError(code, message);
   };
@@ -347,20 +358,27 @@ function entryVersion(entry: DeviceListEntry): number {
     : DEVICE_LIST_VERSION_1;
 }
 
-function writeId(writer: ByteWriter, id: string): void {
+/** @internal */
+export function writeId(writer: ByteWriter, id: string): void {
   writer.u8(id.length).bytes(ascii.encode(id));
 }
 
-function readId(reader: ByteReader): string {
+/** @internal */
+export function readId(reader: ByteReader): string {
   return asciiDecoder.decode(reader.bytes(reader.u8()));
 }
 
-function writeOptionalHash(writer: ByteWriter, hash: Uint8Array | null): void {
+/** @internal */
+export function writeOptionalHash(
+  writer: ByteWriter,
+  hash: Uint8Array | null
+): void {
   writer.u8(hash?.byteLength ?? 0);
   if (hash) writer.bytes(hash);
 }
 
-function readOptionalHash(reader: ByteReader): Bytes | null {
+/** @internal */
+export function readOptionalHash(reader: ByteReader): Bytes | null {
   const length = reader.u8();
   return length === 0 ? null : copyBytes(reader.bytes(length));
 }
@@ -383,6 +401,13 @@ function readOptionalHash(reader: ByteReader): Bytes | null {
  */
 export function encodeDeviceListEntry(entry: DeviceListEntry): Bytes {
   checkEntry(entry, 'invalid-argument');
+  // A version 4 entry would lose its post-quantum fields and its floor.
+  if (Object.hasOwn(entry, 'identityMlDsaKeyHash')) {
+    throw new E2eeError(
+      'invalid-argument',
+      'A version 4 entry is encoded by encodePqDeviceListEntry'
+    );
+  }
   const version = entryVersion(entry);
   const writer = new ByteWriter()
     .bytes(DEVICE_LIST_MAGIC)
@@ -438,7 +463,8 @@ export function encodeDeviceListEntry(entry: DeviceListEntry): Bytes {
   return bytes;
 }
 
-function kindFor<K extends string>(
+/** @internal */
+export function kindFor<K extends string>(
   codes: Record<K, number>,
   value: number,
   what: string
@@ -446,6 +472,16 @@ function kindFor<K extends string>(
   const kind = (Object.keys(codes) as K[]).find((key) => codes[key] === value);
   if (!kind) throw new E2eeError('malformed', `Unknown ${what} kind ${value}`);
   return kind;
+}
+
+/** @internal `u8 length + UTF-8 label`; text that is not UTF-8 is `malformed`. */
+export function readDeviceLabel(reader: ByteReader): string {
+  try {
+    return utf8Decoder.decode(reader.bytes(reader.u8()));
+  } catch (cause) {
+    if (cause instanceof E2eeError) throw cause;
+    throw new E2eeError('malformed', 'Device label is not UTF-8', { cause });
+  }
 }
 
 /** Decodes canonical entry bytes; anything else is `malformed`. */
@@ -482,13 +518,7 @@ export function decodeDeviceListEntry(bytes: Uint8Array): DeviceListEntry {
   const devices: ListedDevice[] = [];
   for (let count = reader.u16(); count > 0; count -= 1) {
     const deviceId = readId(reader);
-    let deviceLabel: string;
-    try {
-      deviceLabel = utf8Decoder.decode(reader.bytes(reader.u8()));
-    } catch (cause) {
-      if (cause instanceof E2eeError) throw cause;
-      throw new E2eeError('malformed', 'Device label is not UTF-8', { cause });
-    }
+    const deviceLabel = readDeviceLabel(reader);
     devices.push({
       deviceId,
       label: deviceLabel,
@@ -583,7 +613,8 @@ export type StatementKind =
   | 'invitation acceptance'
   | 'MLS authority manifest'
   | 'MLS authority trust'
-  | 'MLS commit submission';
+  | 'MLS commit submission'
+  | 'PQ key announcement';
 
 /** @internal `u8 1 | r || s` over `label "v1 <kind> signature" | statement`. */
 export async function signStatement(
@@ -731,7 +762,8 @@ function sameTarget(a: UnlockTarget, b: UnlockTarget): boolean {
   );
 }
 
-function broken(message: string): never {
+/** @internal */
+export function broken(message: string): never {
   throw new E2eeError('chain-broken', message);
 }
 
@@ -845,7 +877,8 @@ function noteEntry(
   seen.rotated.add(toHex(entry.accountKeyCommitment));
 }
 
-function checkPin(pin: DeviceListPin): void {
+/** @internal */
+export function checkPin(pin: DeviceListPin): void {
   if (
     pin === null ||
     typeof pin !== 'object' ||
@@ -878,6 +911,49 @@ export async function verifyDeviceList(
   identityPublicKey: Uint8Array | CryptoKey,
   chain: readonly SignedDeviceListEntry[],
   options: { readonly pin?: DeviceListPin; readonly realm?: string } = {}
+): Promise<VerifiedDeviceList> {
+  return verifyDeviceListChain(
+    identityPublicKey,
+    chain,
+    options,
+    CLASSICAL_DEVICE_LIST
+  );
+}
+
+/**
+ * @internal How a chain's entries are read and authenticated. The classical
+ * format reads versions 1–3 with version 1 signatures; the post-quantum
+ * verifier (`devices-pq.ts`) adds version 4 and hybrid signatures.
+ */
+export interface DeviceListChainFormat {
+  /** Canonical bytes to an entry; anything else throws. */
+  decode(bytes: Bytes): DeviceListEntry;
+  /** Whether `signature` is the identity's over `bytes`. */
+  signatureValid(
+    entry: DeviceListEntry,
+    bytes: Bytes,
+    signature: Bytes,
+    identityKey: CryptoKey
+  ): Promise<boolean>;
+  /**
+   * Extra rules for each entry after the shared ones; `previous` is
+   * undefined for the first entry. Throws to refuse the chain.
+   */
+  step?(previous: DeviceListEntry | undefined, next: DeviceListEntry): void;
+}
+
+const CLASSICAL_DEVICE_LIST: DeviceListChainFormat = {
+  decode: decodeDeviceListEntry,
+  signatureValid: (_entry, bytes, signature, identityKey) =>
+    statementValid(identityKey, 'device list', bytes, signature)
+};
+
+/** @internal `verifyDeviceList` for a given entry format. */
+export async function verifyDeviceListChain(
+  identityPublicKey: Uint8Array | CryptoKey,
+  chain: readonly SignedDeviceListEntry[],
+  options: { readonly pin?: DeviceListPin; readonly realm?: string },
+  format: DeviceListChainFormat
 ): Promise<VerifiedDeviceList> {
   if (!Array.isArray(chain) || chain.length === 0) {
     broken('Device list is empty');
@@ -933,14 +1009,9 @@ export async function verifyDeviceList(
   };
   const pointsChecked = new Set<string>();
   for (const signed of captured) {
-    const entry = decodeDeviceListEntry(signed.entry);
+    const entry = format.decode(signed.entry);
     if (
-      !(await statementValid(
-        key,
-        'device list',
-        signed.entry,
-        signed.signature
-      ))
+      !(await format.signatureValid(entry, signed.entry, signed.signature, key))
     ) {
       throw new E2eeError(
         'authentication-failed',
@@ -1022,6 +1093,7 @@ export async function verifyDeviceList(
         pointsChecked.add(hex);
       }
     }
+    format.step?.(before?.entry, entry);
     for (const device of entry.devices) {
       if (!certifiedAt.has(device.deviceId)) {
         certifiedAt.set(device.deviceId, entry.sequence);
@@ -1841,6 +1913,19 @@ export async function verifyRevocationCutoffs(
       'Revocation cutoffs are not signed by the identity key'
     );
   }
+  checkRevocationCutoffsContext(value, list, expected);
+  return value;
+}
+
+/**
+ * @internal What `verifyRevocationCutoffs` checks after the signature: the
+ * list's user and generation, and a revoking entry the list holds.
+ */
+export function checkRevocationCutoffsContext(
+  value: RevocationCutoffs,
+  list: VerifiedDeviceList,
+  expected: { readonly generation: number }
+): void {
   if (value.userId !== list.userId) {
     throw new E2eeError('context-mismatch', 'The cutoffs are for another user');
   }
@@ -1863,7 +1948,6 @@ export async function verifyRevocationCutoffs(
       'The cutoffs name an entry that revokes no device'
     );
   }
-  return value;
 }
 
 // --- Solo group resets (decision D9) ---------------------------------------

@@ -1,6 +1,9 @@
 /**
  * `@openzcad/crypto/post-quantum`: the hybrid Seal 2 and its ML-KEM-768
- * keys, and hybrid signatures and their ML-DSA-65 keys. A separate entry,
+ * keys, hybrid signatures and their ML-DSA-65 keys, and the stage (b)
+ * account records built on them (device-list version 4 and the PQ floor,
+ * post-quantum key records and announcements, and the hybrid identity
+ * transition, device approval grant and revocation cutoffs). A separate entry,
  * not the package index, because no application code writes Seal 2 or a
  * hybrid signature yet and the web app imports the index as a whole
  * namespace in places, which would bundle the ML-KEM and ML-DSA
@@ -40,3 +43,55 @@ export {
   type SealV2PublicKeys,
   type SealV2Recipient
 } from './seal-v2';
+export {
+  DEVICE_APPROVAL_GRANT_VERSION_3,
+  DEVICE_LIST_VERSION_4,
+  IDENTITY_TRANSITION_VERSION_2,
+  PQ_KEY_ANNOUNCEMENT_VERSION_1,
+  PQ_PUBLIC_KEY_RECORD_VERSION_1,
+  certifiedPqDevice,
+  checkPqFloorMarker,
+  decodeHybridDeviceApprovalGrant,
+  decodeHybridIdentityTransition,
+  decodePqDeviceListEntry,
+  decodePqKeyAnnouncement,
+  deviceKeysHashV2,
+  encodeHybridDeviceApprovalGrant,
+  encodeHybridIdentityTransition,
+  encodePqDeviceListEntry,
+  encodePqKeyAnnouncement,
+  encodePqPublicKeyRecord,
+  historicalWrapHash,
+  isPqDeviceListEntry,
+  pqFloorMarkerFromGrant,
+  pqPublicKeyHash,
+  signHybridDeviceApprovalGrant,
+  signHybridIdentityTransition,
+  signHybridRevocationCutoffs,
+  signPqDeviceListEntry,
+  signPqKeyAnnouncement,
+  verifyDeviceApprovalGrantForFloor,
+  verifyHistoricalWrap,
+  verifyIdentityTransitionForFloor,
+  verifyPqDeviceList,
+  verifyPqKeyAnnouncement,
+  verifyPqPublicKeyRecord,
+  verifyRevocationCutoffsForFloor,
+  type GrantFloor,
+  type HistoricalWrap,
+  type HybridDeviceApprovalGrant,
+  type HybridIdentityTransition,
+  type PqContactsHead,
+  type PqDeviceKeyHashes,
+  type PqDeviceListEntry,
+  type PqDeviceRecord,
+  type PqFloor,
+  type PqFloorFields,
+  type PqFloorMarker,
+  type PqKeyAlgorithm,
+  type PqKeyAnnouncement,
+  type PqListedDevice,
+  type PqUnlockTarget,
+  type VerifiedPqDeviceList,
+  type VerifyPqDeviceListOptions
+} from './devices-pq';
