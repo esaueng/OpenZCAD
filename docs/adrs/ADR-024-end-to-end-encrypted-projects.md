@@ -4478,20 +4478,22 @@ exceeds 262,144.
      at F + 1" is not enough: a thief holding the device could sign a
      different epoch-1 root after the revocation and claim the same
      position. So:
-     - When the owner revokes a device, the identity-signed revocation
-       cutoffs (`e2ee_revocation_cutoffs`, hybrid after the floor) also
-       name, per project, the hash of every transition root that device
-       signed.
-     - Before signing them, the revoking client fetches and verifies every
-       transition root the device signed in the account's projects,
-       catching each project up to its transition if needed. If it cannot
-       verify one yet, it waits and retries. It never signs a revocation
-       that leaves out a genuine root, which would make that project's new
-       generation unreadable to every device that syncs later.
+     - The revocation is published at once, as today, so finding the roots
+       never delays it.
+     - The roots are named separately: an identity-signed **transition-root
+       attestation** (hybrid after the floor) names, per project, the hash
+       of every transition root the revoked device signed. The revoking
+       client publishes it after it has fetched and verified those roots,
+       catching each project up to its transition if needed. It is
+       appended beside the revocation cutoffs, and a later one may add
+       roots that an earlier one could not yet verify.
      - After the revocation, a transition root signed by that device is
-       admitted only if a revocation statement names its hash. Any other
-       root by it is refused, as a checkpoint by a revoked signer is today
-       (`archive.rs` ~180, ~279).
+       admitted only if such an attestation names its hash. Any other root
+       by it is refused, as a checkpoint by a revoked signer is today
+       (`archive.rs` ~180, ~279). Until the attestation that names a
+       genuine root is published, a device syncing that project for the
+       first time cannot open its new generation and retries later. That
+       is a delay, never an acceptance of a forged root.
      - TypeScript manifest verification (`projectAuthority.ts` ~499)
        applies the same rule. Today it refuses every root not signed by a
        currently unrevoked owner device, before Rust replay runs.
@@ -4517,12 +4519,18 @@ exceeds 262,144.
        design. For a former one it is that project's latest key epoch
        plus 1 at the append. The account can no longer act there, so the
        boundary only orders its history.
-     - The floor append is fenced, in the same D1 batch, on the set of
-       projects with a registry leaf of the account being exactly the
-       listed set. It binds them as one JSON array (`json_each`), counts
-       both sides, and requires no unlisted project. A leaf registered
-       between building the statement and the append fails the append, and
-       the client rebuilds it and retries.
+     - The floor append is fenced, in the same D1 batch, on two things:
+       - the set of projects with a registry leaf of the account is exactly
+         the listed set. It binds them as one JSON array (`json_each`),
+         counts both sides, and requires no unlisted project;
+       - each listed project's current group id in `e2ee_project_groups`
+         is the one its position names.
+
+       A leaf registered, or a group replaced by a reset, migration or
+       transition, between building the statement and the append fails the
+       append. The client then rebuilds the statement and retries. Without
+       the second check, a reset in that interval would leave the account's
+       pre-floor Commits in the new group judged as unlisted, and refused.
    - **Projects joined later.** With the fence, a project the statement
      does not list got its first leaf of the account after the floor. A
      verifier therefore treats every Commit and departure by a floored
@@ -4558,6 +4566,11 @@ exceeds 262,144.
        replay later, fetch the evidence by hash from the new table and run
        the check above. The table keeps its rows for the project's
        lifetime.
+     - **Account erasure.** When the evidence's account is erased, its rows
+       stay but their user and device ids are nulled, as `e2ee_mls_commits`
+       rows are for an `all`-scope deletion (`e2eeProjects.ts` ~1779). Replay then treats that Remove
+       as it treats the erased account's other historical Commits, and
+       accepts it on the record the deletion left.
      - Such a Commit carries no Add (the cutoff rule already refuses a
        remove and re-add in one Commit).
 
@@ -4627,8 +4640,8 @@ These add to the working design's Required tests.
   replay from the transition root needs none.
 - **Leaf cap**: an Add, external Commit or transition past 128 leaves in a
   0xF002 group is refused, and sizes measured at 128 fit their limits.
-- **Floor fence**: an invitation completed between building and appending
-  the floor fails the append; a Commit by the floored account in a project
+- **Floor fence**: an invitation completed, or a group reset, between
+  building and appending the floor fails the append; a Commit by the floored account in a project
   joined after the floor needs the hybrid submission; a member catching up
   in a project the account left before its floor accepts the account's
   classical history there.
@@ -4639,8 +4652,9 @@ These add to the working design's Required tests.
 - **Carried authority**: after a transition, a member whose role changed
   at old MLS epoch 20 passes replay at the new group's epoch 1. A device
   first syncing after the transition signer's revocation accepts the
-  transition root the revocation statement names, and refuses a different
-  epoch-1 root signed by the revoked device.
+  transition root a transition-root attestation names, and refuses a
+  different epoch-1 root signed by the revoked device. The revocation is
+  published before that attestation.
 - **Recovery**: an editor's Remove of another member's leaf, naming the
   same device's newer KeyPackage, is accepted by members and by replay,
   including after the device has published a further KeyPackage. One of a
