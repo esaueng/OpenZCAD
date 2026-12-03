@@ -2719,8 +2719,10 @@ from here to Per-credential migration are the stage (b) working design.
      therefore refuses the whole write. A source test keeps the list of
      paths complete.
    - **Refusals.** Both are 409s and both are retryable.
-     - `E2EE_ACCOUNT_KEY_STALE`: a wrap under K₁ or under a replaced key.
-       It carries the current key's generation and sequence.
+     - `E2EE_ACCOUNT_KEY_STALE`: a wrap under K₁, under a replaced key, or
+       under an identity generation a replacement superseded (before the
+       floor too). It carries the current key's generation and, after the
+       floor, its sequence.
      - `E2EE_PQ_UPGRADE_REQUIRED`: any wrap, Commit, group creation or
        reset from a **pending** device.
      - `POST …/keys` instead answers with the account's stored wraps when
@@ -2733,17 +2735,27 @@ from here to Per-credential migration are the stage (b) working design.
      recovers only by upgrading, through approval with its PQ keys or its
      own passkey or recovery-key unlock. The append that replaces its
      pending row with PQ key hashes must deliver K₂ to it by Seal 2 in the
-     same batch. Until then it stores no epoch wraps.
+     same batch. Until then it stores no epoch wraps. Likewise an append
+     that marks a credential migrated (its target gains an ML-KEM key
+     hash) carries its Seal 2 `account-key` delivery.
+   - **No Seal 1 copy overwrites K₂.** Every write of a device-list
+     append lands only with that request's own entry row, and an append
+     checked before the floor lands nothing once the floor has landed. A
+     stored Seal 2 account-key record is never replaced by a Seal 1 one.
    - **Epoch material is kept.** A client whose wrap upload is refused with
      either code stops catch-up at that epoch, where the MLS session still
      holds the epoch's keys (`account-key-stale`, `projectGroups.ts`).
-     Before it processes the next Commit, it posts the wraps again under
-     its reloaded account key. The marker lives in the page. After a
-     reload, that epoch stays reachable from the next stored epoch through
-     its key archive.
+     Before anything moves the session on (the next Commit it processes,
+     or a local Commit, which catches up first), it posts the wraps again
+     under its reloaded account key and moves on only once they are
+     stored. The marker lives in the page; after a reload, the first
+     catch-up asks the server for the account's wraps of the session's
+     epoch once and, when there are none, posts them, so a refusal
+     brings the marker back.
    - **Regression tests:** `test/e2ee-project-groups.test.ts` ("after the
      post-quantum floor": the sequencer under K₁ and K₂, a racing
-     rotation, a pending device, the kept epoch) and
+     rotation, a pending device, the kept epoch, a refused epoch at the
+     head before a local Commit, and a reload) and
      `test/e2ee-pq-epoch-fence.test.ts`.
 3. **Gaps the readback cannot repair.**
    - Wrap readback finds gaps the repair cannot fill. One example is

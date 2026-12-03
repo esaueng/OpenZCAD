@@ -645,6 +645,68 @@ async function postUnstoredEpochWraps(
   unstoredEpochWraps.delete(key);
 }
 
+/**
+ * The (account, device, project) whose own wraps for the session's epoch
+ * this page has looked up on the server. The marker above lives in the
+ * page; a reload re-derives it once from what the server holds.
+ */
+const checkedEpochWraps = new Set<string>();
+
+/** Forgets both, as a page reload does. */
+export function resetEpochWrapMarkersForTests(): void {
+  unstoredEpochWraps.clear();
+  checkedEpochWraps.clear();
+}
+
+/**
+ * Settles the own wraps of the epoch this session is at before anything
+ * moves the session on (catch-up's next Commit, or a local Commit, which
+ * catches up first): posts them again when the Worker refused them, and
+ * once per page, when the server holds none for that epoch (a refusal the
+ * reload forgot), posts them then. Throws `account-key-stale` while the
+ * Worker still refuses them, so the epoch's keys are kept.
+ */
+async function settleEpochWraps(
+  ctx: ProjectGroupContext,
+  ref: MlsProjectRef,
+  projectId: string,
+  keyEpoch: number
+): Promise<void> {
+  const key = unstoredKey(ctx, projectId);
+  if (unstoredEpochWraps.has(key)) {
+    await postUnstoredEpochWraps(ctx, ref, projectId, keyEpoch);
+    return;
+  }
+  if (!ctx.api.postKeys || checkedEpochWraps.has(key)) return;
+  let stored: E2eeProjectKeysResponse;
+  try {
+    stored = await ctx.api.keys(projectId, { keyEpoch });
+  } catch {
+    // Looked up again by the next catch-up.
+    return;
+  }
+  checkedEpochWraps.add(key);
+  const purposes = new Set(
+    stored.wraps
+      .filter((wrap) => wrap.keyEpoch === keyEpoch)
+      .map((wrap) => wrap.purpose)
+  );
+  if (purposes.has('project-key') && purposes.has('rejoin-psk')) return;
+  try {
+    await postOwnEpochKeys(
+      ctx,
+      projectId,
+      keyEpoch,
+      await ctx.sessions.epochMaterial(ref)
+    );
+  } catch (error) {
+    // Best effort, as after processing a Commit, except a refusal.
+    if (!isEpochWrapRefusal(error)) return;
+    unstoredEpochWraps.set(key, keyEpoch);
+    refuseUnstoredEpoch(keyEpoch);
+  }
+}
+
 async function fetchGroup(
   ctx: ProjectGroupContext,
   projectId: string
@@ -3682,6 +3744,10 @@ export async function catchUpProjectGroup(
     }
     let epoch = status.epoch;
     await requireCurrentGeneration(ctx, ref, group, epoch);
+    // Wraps the Worker refused for the epoch this session is at go first,
+    // even with no Commit to process: the caller may be about to commit,
+    // and the next Commit either way would drop that epoch's keys.
+    await settleEpochWraps(ctx, ref, projectId, group.keyEpochBase + epoch);
     const page = await ctx.api.commits(projectId, epoch);
     if (page.commits.length === 0) {
       if (group.epoch > epoch) {
@@ -3693,14 +3759,6 @@ export async function catchUpProjectGroup(
       await publishSessionAuthority(ctx, projectId, group.keyEpochBase);
       return { epoch, keyEpoch: group.keyEpochBase + epoch };
     }
-    // Wraps the Worker refused for the epoch this session is at go first:
-    // the next Commit would drop that epoch's keys.
-    await postUnstoredEpochWraps(
-      ctx,
-      ref,
-      projectId,
-      group.keyEpochBase + epoch
-    );
     // Leaves are stored with the Commit that adds them, so reading them
     // after the Commits covers every leaf those Commits name.
     const directory = await directoryFor(ctx, projectId, group);

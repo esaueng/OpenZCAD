@@ -37,6 +37,7 @@ import {
   commitProjectGroup,
   createProjectGroup,
   ProjectGroupError,
+  resetEpochWrapMarkersForTests,
   createProjectGroupsApi,
   joinProjectGroup,
   projectKeyForEpoch,
@@ -2086,6 +2087,116 @@ describe('after the post-quantum floor', () => {
       expect(apiCode(refused)).toBe('E2EE_PQ_UPGRADE_REQUIRED');
     }
     expect(groupEpoch(srv, projectId)).toBe(1);
+  });
+
+  /**
+   * The owner's laptop commits key epoch 2 after the floor; as the desktop
+   * sees it, a co-member sent that Commit and stored no wraps of this
+   * account, so only the desktop can wrap key epoch 2 for it, and the
+   * desktop still holds K₁ as its current key.
+   */
+  async function refusedEpochTwo() {
+    const srv = newServer();
+    const projectId = seedProject(srv);
+    const laptop = device(srv, owner, 'owner_laptop');
+    const desktop = device(srv, owner, 'owner_desktop');
+    await createProjectGroup(laptop.ctx, projectId);
+    await joinProjectGroup(desktop.ctx, projectId);
+    await catchUpProjectGroup(laptop.ctx, projectId);
+    seedFloor(srv, owner);
+    laptop.before = asOfFloor(1);
+    expect(await commitProjectGroup(laptop.ctx, projectId)).toEqual({
+      epoch: 2,
+      keyEpoch: 2
+    });
+    desktop.rewrite = async (path, response) => {
+      if (!/\/mls\/commits(\?|$)/.test(path)) return response;
+      const page = (await response.json()) as {
+        commits: { epoch: number; senderUserId: string | null }[];
+      };
+      for (const commit of page.commits ?? []) {
+        if (commit.epoch === 1) commit.senderUserId = OTHER;
+      }
+      return new Response(JSON.stringify(page), {
+        status: response.status,
+        headers: { 'content-type': 'application/json' }
+      });
+    };
+    srv.db
+      .prepare(
+        'DELETE FROM e2ee_project_keys WHERE user_id = ? AND project_id = ? AND key_epoch = 2'
+      )
+      .run(OWNER, projectId);
+    const desktopRef = ref(owner, 'owner_desktop', projectId);
+    /** Refused as stale, the desktop still at epoch 2 and none stored. */
+    const expectKept = async (attempt: Promise<unknown>) => {
+      const stopped = await attempt.catch((error: unknown) => error);
+      expect(stopped).toBeInstanceOf(ProjectGroupError);
+      expect((stopped as ProjectGroupError).code).toBe('account-key-stale');
+      expect((await desktop.sessions.status(desktopRef)).epoch).toBe(2);
+      expect(keySequences(srv, projectId, 2)).toEqual([]);
+    };
+    /** The desktop reloads its account key (K₂) and the floor's head. */
+    const reloadKey = () => {
+      desktop.before = asOfFloor(1);
+      desktop.ctx = {
+        ...desktop.ctx,
+        account: {
+          ...desktop.ctx.account,
+          currentAccountKey: async () => ({
+            key: new Uint8Array(owner.accountKey),
+            generation: 1,
+            keySequence: 1
+          }),
+          openAccountKey: async () => new Uint8Array(owner.accountKey)
+        }
+      };
+    };
+    return { srv, projectId, laptop, desktop, expectKept, reloadKey };
+  }
+
+  it('commits nothing locally while an epoch at the head keeps its wraps unstored', async () => {
+    const { srv, projectId, desktop, expectKept, reloadKey } =
+      await refusedEpochTwo();
+    // Epoch 2 is the server's latest: catch-up processes it, is refused,
+    // and stops there.
+    await expectKept(catchUpProjectGroup(desktop.ctx, projectId));
+    // A local Commit retries the wraps first and sends nothing while they
+    // are refused (the page of Commits after epoch 2 is empty).
+    await expectKept(commitProjectGroup(desktop.ctx, projectId));
+    expect(
+      srv.db
+        .prepare(
+          'SELECT MAX(epoch) AS e FROM e2ee_mls_commits WHERE project_id = ?'
+        )
+        .get(projectId)
+    ).toEqual({ e: 1 });
+    // Under the reloaded key the wraps go first, then the Commit.
+    reloadKey();
+    expect(await commitProjectGroup(desktop.ctx, projectId)).toEqual({
+      epoch: 3,
+      keyEpoch: 3
+    });
+    expect(keySequences(srv, projectId, 2)).toEqual([1, 1]);
+  });
+
+  it('finds a refused epoch again after a reload forgot it', async () => {
+    const { srv, projectId, desktop, expectKept, reloadKey } =
+      await refusedEpochTwo();
+    await expectKept(catchUpProjectGroup(desktop.ctx, projectId));
+    // A reload forgets the page's marker; the server holding no wraps for
+    // the session's epoch brings it back before anything moves on.
+    resetEpochWrapMarkersForTests();
+    await expectKept(commitProjectGroup(desktop.ctx, projectId));
+    resetEpochWrapMarkersForTests();
+    await expectKept(catchUpProjectGroup(desktop.ctx, projectId));
+    resetEpochWrapMarkersForTests();
+    reloadKey();
+    expect(await catchUpProjectGroup(desktop.ctx, projectId)).toEqual({
+      epoch: 2,
+      keyEpoch: 2
+    });
+    expect(keySequences(srv, projectId, 2)).toEqual([1, 1]);
   });
 
   it('keeps an epoch whose wraps were refused until a later upload stores them', async () => {
