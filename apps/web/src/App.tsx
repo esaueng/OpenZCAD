@@ -22983,7 +22983,13 @@ export function App() {
     sink.finish({ tone: 'error', message });
   }
 
-  function createImportProgressSink(): ImportProgressSink {
+  /**
+   * `projectId` names the project the run brings content into, for a caller
+   * that fixed its destination before an await (Insert project holds its
+   * manager across the chunk load); otherwise it is the project open when
+   * the run starts.
+   */
+  function createImportProgressSink(projectId?: string): ImportProgressSink {
     // New per run, so a second import replaces the card rather than being
     // merged into the first one's phases.
     const importRunId = crypto.randomUUID();
@@ -23000,7 +23006,7 @@ export function App() {
           id: importRunId,
           kind: kind ?? 'import',
           fileName,
-          projectId: managerRef.current?.document.projectId,
+          projectId: projectId ?? managerRef.current?.document.projectId,
           cancellable: cancellable ?? true,
           phases,
           progress: { phase: phases[0] ?? 'building', fraction: null },
@@ -23735,7 +23741,7 @@ export function App() {
         file,
         ownerUserId: session?.userId ?? localUserId,
         signal: abort.signal,
-        progress: createImportProgressSink(),
+        progress: createImportProgressSink(importManager.document.projectId),
         setStatus,
         stillCurrent: () => managerRef.current === importManager,
         destination: () => {
