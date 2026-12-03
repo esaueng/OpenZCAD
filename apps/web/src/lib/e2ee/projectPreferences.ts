@@ -5,8 +5,15 @@
  * Worker, and pinned on this device: a server copy whose MAC does not verify,
  * that names another account, or whose sequence is older than the pin is
  * refused, and the setting is shown as unknown rather than as off.
+ *
+ * The record names no account key. One MAC'd before an account-key rotation
+ * (a device or passkey removal, or the post-quantum switch's K₂) verifies
+ * under the older key, opened through the account-key history like any
+ * account record (ADR-024, Account-key rotation), and the next write MACs
+ * it under the current key.
  */
 import {
+  accountKeySequences,
   encodeProjectPreferences,
   fromBase64Url,
   macProjectPreferences,
@@ -88,6 +95,98 @@ export interface ProjectPreferenceContext {
   readonly accountKey: Uint8Array;
   readonly api: ProjectPreferenceApi;
   readonly pins: PreferencePinStore;
+  /**
+   * Account keys older than `accountKey`, newest first, each a copy the
+   * caller of `next` zeroes: tried only when the record does not verify
+   * under `accountKey`. `olderAccountKeys` gives this page's. Without it a
+   * record MAC'd before a rotation is refused.
+   */
+  readonly olderAccountKeys?: () => AsyncIterable<Uint8Array>;
+}
+
+/**
+ * This page's account keys older than the current one, newest first,
+ * through the account-key history: the current identity's earlier keys,
+ * then those of identities a recovery-key replacement retired. Each is
+ * opened only when asked for, and nothing when keys are locked or the
+ * history cannot be read.
+ */
+export async function* olderAccountKeys(
+  userId: string
+): AsyncGenerator<Uint8Array> {
+  let opened: {
+    open: (keySequence: number, generation?: number) => Promise<Uint8Array>;
+    ids: { generation: number; keySequence: number }[];
+  };
+  try {
+    const [accountKeys, { createE2eeApi }, { deviceKeyStore }, keySession] =
+      await Promise.all([
+        import('./accountKeys'),
+        import('./e2eeApi'),
+        import('./keychainDeviceKeys'),
+        import('./keySession')
+      ]);
+    const revision = keySession.getKeySessionRevision();
+    const ctx = {
+      userId,
+      api: createE2eeApi(),
+      store: deviceKeyStore(),
+      isCurrent: () => keySession.getKeySessionRevision() === revision
+    };
+    const state = await accountKeys.loadEncryption(ctx);
+    if (state.kind !== 'ready' || !state.account.unlocked) return;
+    const account = state.account;
+    const own = accountKeySequences(account.list)
+      .slice(0, -1)
+      .reverse()
+      .map((keySequence) => ({ generation: account.generation, keySequence }));
+    const retired = (await ctx.api.accountKeyHistory()).history
+      .filter((row) => row.generation < account.generation)
+      .sort(
+        (a, b) => b.generation - a.generation || b.keySequence - a.keySequence
+      )
+      .map(({ generation, keySequence }) => ({ generation, keySequence }));
+    opened = {
+      open: (keySequence, generation) =>
+        accountKeys.openAccountKeyChain(ctx, account, keySequence, generation),
+      ids: [...own, ...retired]
+    };
+  } catch {
+    return;
+  }
+  for (const id of opened.ids) {
+    let key: Uint8Array;
+    try {
+      key = await opened.open(id.keySequence, id.generation);
+    } catch {
+      continue; // Not reachable from here: the next older key may be.
+    }
+    yield key;
+  }
+}
+
+/** Opens the record under the current key, else under an older one. */
+async function openUnderAnyKey(
+  ctx: ProjectPreferenceContext,
+  stored: E2eeProjectPreferenceRecord
+): Promise<Awaited<ReturnType<typeof openProjectPreferences>>> {
+  const record = fromBase64Url(stored.record);
+  const mac = fromBase64Url(stored.recordMac);
+  try {
+    return await openProjectPreferences(ctx.accountKey, record, mac);
+  } catch (error) {
+    if (!ctx.olderAccountKeys) throw error;
+    for await (const key of ctx.olderAccountKeys()) {
+      try {
+        return await openProjectPreferences(key, record, mac);
+      } catch {
+        // Not this key.
+      } finally {
+        key.fill(0);
+      }
+    }
+    throw error;
+  }
 }
 
 export type ProjectPreferenceRefusal =
@@ -129,11 +228,7 @@ async function verify(
   );
   let opened;
   try {
-    opened = await openProjectPreferences(
-      ctx.accountKey,
-      fromBase64Url(stored.record),
-      fromBase64Url(stored.recordMac)
-    );
+    opened = await openUnderAnyKey(ctx, stored);
   } catch {
     // A wrong key, altered bytes or a malformed record: none is trusted.
     return {

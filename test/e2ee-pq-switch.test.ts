@@ -13,7 +13,9 @@ import {
   accountKeySequences,
   fromBase64Url,
   generateRecoveryKey,
+  encodeProjectPreferences,
   generateSymmetricKey,
+  macProjectPreferences,
   publicKeyHash,
   toBase64Url,
   toHex,
@@ -36,7 +38,10 @@ import { admitDevelopmentE2eeWrite } from '../apps/web/worker/e2eeWriteAuthoriza
 import { handleE2eeRequest } from '../apps/web/worker/e2ee';
 import {
   addPasskey,
+  enrollWithPasskey,
   loadEncryption,
+  lockAccount,
+  openAccountKeyChain,
   setUpEncryption,
   type AccountView,
   type E2eeContext,
@@ -64,6 +69,9 @@ import {
 } from '../apps/web/src/lib/e2ee/pqFloorMarker';
 import {
   commitPqSwitch,
+  forgetHistoricalAccount,
+  heldHistoricalAccount,
+  historicalProjectGroupAccount,
   historicalProjectKeys,
   migratePqCredential,
   openHistoricalAccount,
@@ -79,6 +87,17 @@ import {
 } from '../apps/web/src/lib/e2ee/pqSwitch';
 import type { PreparedPqSwitch } from '../apps/web/src/lib/e2ee/pqSwitchPrepare';
 import type { PasskeySecret } from '../apps/web/src/lib/e2ee/passkeys';
+import {
+  openProjectKeyWrap,
+  requireEpochWrapKey,
+  type ProjectGroupContext
+} from '../apps/web/src/lib/e2ee/projectGroups';
+import {
+  loadProjectPreference,
+  memoryPreferencePins,
+  type ProjectPreferenceApi
+} from '../apps/web/src/lib/e2ee/projectPreferences';
+import { unlockedAccount } from '../apps/web/src/lib/e2ee/unlockedKeys';
 import { d1Database, migratedDatabase } from './d1-sqlite';
 
 const USER = 'user_alice';
@@ -92,6 +111,7 @@ let markers: PqFloorMarkerStore;
 
 beforeEach(() => {
   allowKeySession(getKeySessionRevision());
+  forgetHistoricalAccount(USER);
   markers = localStoragePqFloorMarkers(null);
   setPqFloorMarkersForTesting(markers);
 });
@@ -697,6 +717,149 @@ describe('after the floor', () => {
         secret: passkeySecret(KEEP)
       })
     ).rejects.toMatchObject({ code: 'no-historical-unlock' });
+  });
+
+  it('unlocks an un-migrated passkey read-only from "Unlock with passkey", and offers re-enrollment', async () => {
+    const f = await switched();
+    const headBefore = (await f.srv.real.account()).current!.entries.length;
+    // A fresh browser (no device, no pin), unlocking with the old passkey.
+    const passkeys = fakePasskeys();
+    passkeys.use(OLD);
+    const phone: E2eeContext = {
+      ...f.laptop,
+      store: memoryDeviceStore(),
+      passkeys
+    };
+    const locked = ready(await loadEncryption(phone));
+    expect(locked.unlocked).toBe(false);
+    expect(locked.historical ?? null).toBeNull();
+    const after = ready(await enrollWithPasskey(phone, locked, 'Phone'));
+    // Not a failure and not an enrollment: K₁, read-only.
+    expect(after.unlocked).toBe(false);
+    expect(after.device).toBeNull();
+    expect(after.historical).toMatchObject({
+      userId: USER,
+      targetId: OLD,
+      keySequence: f.prepared.preSwitchKey.keySequence
+    });
+    expect((await f.srv.real.account()).current!.entries.length).toBe(
+      headBefore
+    );
+    expect(passkeys.get).toHaveBeenCalledTimes(1);
+    // The re-enrollment offer is the error's own text where one is shown.
+    await expect(
+      openTargetIdentityPq(
+        phone,
+        after,
+        after.list.unlockTargets.find((t) => t.targetId === OLD)!,
+        passkeySecret(OLD)
+      )
+    ).rejects.toThrow(/re-enrolled/);
+
+    // The project store's view: K₁'s wraps open, K₂'s read as unreachable,
+    // and nothing is ever wrapped.
+    const historical = heldHistoricalAccount(USER)!;
+    expect(historical).toBe(after.historical);
+    const account = historicalProjectGroupAccount(phone, historical);
+    const k1 = await openHistoricalAccountKey(phone, historical, historical);
+    const projectKey = new Uint8Array(32).fill(0x44);
+    const wrapUnder = async (
+      key: Uint8Array,
+      id: { generation: number; keySequence: number }
+    ) =>
+      ({
+        purpose: 'project-key',
+        keyEpoch: 2,
+        accountKeyGeneration: id.generation,
+        accountKeySequence: id.keySequence,
+        wrapped: toBase64Url(
+          await wrapKey(key, projectKey, {
+            purpose: 'project-key',
+            userId: USER,
+            projectId: 'p1',
+            keyEpoch: 2
+          })
+        )
+      }) as Parameters<typeof openProjectKeyWrap>[2];
+    const groups = { account } as ProjectGroupContext;
+    expect(
+      toHex(
+        (await openProjectKeyWrap(
+          groups,
+          'p1',
+          await wrapUnder(k1, historical)
+        ))!
+      )
+    ).toBe(toHex(projectKey));
+    const k2Id = {
+      generation: f.account.generation,
+      keySequence: f.committed.floorSequence
+    };
+    expect(
+      await openProjectKeyWrap(
+        groups,
+        'p1',
+        await wrapUnder(generateSymmetricKey(), k2Id)
+      )
+    ).toBeNull();
+    expect(() => requireEpochWrapKey(account, k2Id)).toThrow(
+      expect.objectContaining({ code: 'account-key-stale' })
+    );
+
+    // Locking forgets K₁.
+    lockAccount(USER);
+    expect(ready(await loadEncryption(phone)).historical ?? null).toBeNull();
+    expect(heldHistoricalAccount(USER)).toBeNull();
+  });
+
+  it('verifies the "Encrypt new projects" record MAC’d under K₁ after the switch', async () => {
+    const f = await fixture();
+    const k1 = unlockedAccount(USER)!.accountKey.slice();
+    const record = encodeProjectPreferences({
+      userId: USER,
+      encryptNewProjects: true,
+      sequence: 2
+    });
+    const preference = {
+      record: toBase64Url(record),
+      recordMac: toBase64Url(await macProjectPreferences(k1, record)),
+      encryptNewProjects: true,
+      sequence: 2,
+      updatedAt: '2026-11-01T00:00:00.000Z'
+    };
+    const account = ready((await commit(f)).state);
+    const k2 = unlockedAccount(USER)!.accountKey;
+    expect(toHex(k2)).not.toBe(toHex(k1));
+    const ctx = {
+      userId: USER,
+      accountKey: k2,
+      api: {
+        load: async () => ({ preference })
+      } as unknown as ProjectPreferenceApi,
+      pins: memoryPreferencePins()
+    };
+    // The current key alone refuses it: what the settings row showed.
+    expect(await loadProjectPreference(ctx)).toMatchObject({
+      kind: 'refused',
+      reason: 'unverified'
+    });
+    // Through the account-key history (K₁ wrapped under K₂ at the floor).
+    expect(
+      await loadProjectPreference({
+        ...ctx,
+        olderAccountKeys: async function* () {
+          for (const keySequence of accountKeySequences(account.list)
+            .slice(0, -1)
+            .reverse()) {
+            yield await openAccountKeyChain(f.laptop, account, keySequence);
+          }
+        }
+      })
+    ).toMatchObject({
+      kind: 'verified',
+      encryptNewProjects: true,
+      sequence: 2
+    });
   });
 
   it('reaches epochs by K₁ reachability, including an archive reachable only through K₁', async () => {
