@@ -2429,6 +2429,63 @@ describe('a removal follow-up that a lock ends (#2619 final 3)', () => {
     }
   });
 
+  it.each([
+    ['its own delegation read', 1],
+    ['the renewal’s delegation read', 2]
+  ] as const)(
+    'signs and keeps nothing in the committed-write callback once the account locks during %s (#2619 final round 2, 1)',
+    async (_, lockOnRead) => {
+      const { srv, laptop } = await linkedProject();
+      await delegate(laptop);
+      await owner.revoke(srv.db, 'owner_desktop');
+      const signs = vi.spyOn(crypto.subtle, 'sign');
+      try {
+        const { lock, assertActive } = lockable();
+        let reads = 0;
+        let puts = 0;
+        const api = {
+          ...laptop.shareLinks.api,
+          delegation: async () => {
+            const answer = await laptop.shareLinks.api.delegation();
+            if (++reads === lockOnRead) lock.locked = true;
+            return answer;
+          },
+          putDelegation: async (
+            d: Parameters<typeof laptop.shareLinks.api.putDelegation>[0]
+          ) => {
+            puts++;
+            return laptop.shareLinks.api.putDelegation(d);
+          }
+        };
+        const pending = memoryPendingShareDelegations();
+        signs.mockClear();
+        await expect(
+          keepShareDelegationRenewal(
+            {
+              identityPrivateKey: owner.identityPrivateKey,
+              userId: OWNER,
+              generation: 1,
+              list: owner.list,
+              assertActive
+            },
+            api,
+            pending
+          )
+        ).rejects.toHaveProperty('name', 'AbortError');
+        expect(reads).toBe(lockOnRead);
+        expect(signs).not.toHaveBeenCalled();
+        expect(puts).toBe(0);
+        expect(pending.read(OWNER)).toBeNull();
+        expect((await shareDelegationState(laptop.shareLinks)).status).toBe(
+          'stale-devices'
+        );
+      } finally {
+        signs.mockRestore();
+        owner = await makeAccount(OWNER, ['owner_laptop', 'owner_desktop']);
+      }
+    }
+  );
+
   it('keeps the renewal the removal signed, and the next page open stores it', async () => {
     const { srv, laptop } = await linkedProject();
     await delegate(laptop);
@@ -2442,7 +2499,8 @@ describe('a removal follow-up that a lock ends (#2619 final 3)', () => {
             identityPrivateKey: owner.identityPrivateKey,
             userId: OWNER,
             generation: 1,
-            list: owner.list
+            list: owner.list,
+            assertActive: () => undefined
           },
           laptop.shareLinks.api,
           pending

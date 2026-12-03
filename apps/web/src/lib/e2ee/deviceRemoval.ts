@@ -323,6 +323,8 @@ export interface WrittenRemovalStep {
   readonly written: { readonly sequence: number; readonly hash: Uint8Array };
   /** The device list the removal's write returned, once it is accepted. */
   readonly list?: VerifiedDeviceList;
+  /** The removal's lock guard, immediately before the cutoff signature. */
+  readonly assertActive?: () => void;
 }
 
 export interface RemovalStep {
@@ -483,6 +485,8 @@ export function removalParticipant(
       });
     }
     refuseClassicalAfterFloor(step.userId, 'revocation cutoffs');
+    // After the listing and the pin reads: a lock meanwhile signs nothing.
+    step.assertActive?.();
     const signed = await signRevocationCutoffs(step.identityPrivateKey, {
       userId: step.userId,
       generation: step.generation,

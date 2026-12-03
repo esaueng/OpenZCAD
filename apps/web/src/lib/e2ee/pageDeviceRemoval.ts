@@ -128,10 +128,16 @@ export function pageRemovalParticipant(
     written: async (step) => {
       if (!(await projectsOpen())) return;
       await participant.written?.(step);
-      if (step.kind === 'device' && step.list) {
-        await keepShareDelegationRenewal({ ...step, list: step.list }).catch(
-          () => undefined
-        );
+      // Only under the removal's lock guard: without one, nothing is
+      // signed here and the follow-up renews it instead.
+      if (step.kind === 'device' && step.list && step.assertActive) {
+        await keepShareDelegationRenewal({
+          identityPrivateKey: step.identityPrivateKey,
+          userId: step.userId,
+          generation: step.generation,
+          list: step.list,
+          assertActive: step.assertActive
+        }).catch(() => undefined);
       }
     },
     complete: async (step) => {
@@ -156,11 +162,13 @@ export function pageRemovalParticipant(
 }
 
 /**
- * The removal's committed-write bookkeeping (`written`, before anything a
- * lock can end): when the account has a share delegation, the replacement
- * that names only the devices left is signed now, with the identity key the
- * removal holds, and kept (`pendingShareDelegation.ts`). The follow-up
- * sends it, or the next page open or removal does. True when one was kept.
+ * The removal's committed-write bookkeeping (`written`, before the reload):
+ * when the account has a share delegation, the replacement that names only
+ * the devices left is signed now, with the identity key the removal holds,
+ * and kept (`pendingShareDelegation.ts`). The follow-up sends it, or the
+ * next page open or removal does. True when one was kept. The removal's
+ * lock guard (`assertActive`) runs after every await and immediately before
+ * the signature: a lock while a delegation read is pending signs nothing.
  */
 export async function keepShareDelegationRenewal(
   step: {
@@ -168,27 +176,35 @@ export async function keepShareDelegationRenewal(
     readonly userId: string;
     readonly generation: number;
     readonly list: VerifiedDeviceList;
+    readonly assertActive: () => void;
   },
-  api = createE2eeShareLinksApi(desktopFetch),
+  api = createE2eeShareLinksApi(checkedFetch(step.assertActive, desktopFetch)),
   pending: PendingShareDelegationStore = localPendingShareDelegations()
 ): Promise<boolean> {
+  const guard = step.assertActive;
+  guard();
   const { delegation } = await api.delegation();
+  guard();
   if (!delegation) return false;
   const { signedShareDelegationRenewal, signWithIdentityKey } =
     await import('./shareLinks');
-  pending.save(
-    step.userId,
-    await signedShareDelegationRenewal(
-      {
-        groups: {
-          account: { list: step.list, generation: step.generation },
-          device: null
-        },
-        api
+  guard();
+  const sign = signWithIdentityKey(step.identityPrivateKey);
+  const signed = await signedShareDelegationRenewal(
+    {
+      groups: {
+        account: { list: step.list, generation: step.generation },
+        device: null
       },
-      signWithIdentityKey(step.identityPrivateKey)
-    )
+      api
+    },
+    // After the renewal's own delegation read.
+    (value) => {
+      guard();
+      return sign(value);
+    }
   );
+  pending.save(step.userId, signed);
   return true;
 }
 

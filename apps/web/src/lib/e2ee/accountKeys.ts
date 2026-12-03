@@ -2223,6 +2223,11 @@ export interface SignedRemovalStep {
   readonly written: { readonly sequence: number; readonly hash: Bytes };
   /** The device list the write returned, once accepted (`written` only). */
   readonly list?: VerifiedDeviceList;
+  /**
+   * The removal's lock guard, checked after every await and immediately
+   * before each signature in `cutoffsFor` and `written`.
+   */
+  readonly assertActive: () => void;
 }
 
 /**
@@ -2389,7 +2394,8 @@ async function rotateAccountKeysLocked(
       identityPrivateKey,
       userId: ctx.userId,
       generation: account.generation,
-      written
+      written,
+      assertActive: () => requireActiveKeyContext(ctx)
     };
     const append = async () => {
       const cutoffs =
