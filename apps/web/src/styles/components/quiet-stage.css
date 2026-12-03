@@ -1407,27 +1407,15 @@
 }
 
 /* The first-run tour card sits in the lane's bottom-left corner, 296px wide,
-   and hid the status toast and the Undo toast's start behind it. Where the
-   viewport has the room, the notice rows start after the card; where it
-   does not, the card lifts above the tallest stack the lane can build (56
-   base + 70 activity pill + 34 toast, and 20 to spare). */
-@container viewer-area (min-width: 1240px) {
-  .workspace.column-layout
-    .viewer-area:has(.workspace-tour)
-    :is(.workspace-toast, .activity-lane, .toast) {
-    --notice-start: max(
-      var(--lane-inset),
-      calc(var(--tour-left) + 296px + 12px)
-    );
-  }
-}
+   and hid the status toast and the Undo toast's start behind it. It lifts
+   above the tallest stack the lane can build (56 base + 70 activity pill +
+   34 toast, and 20 to spare) at every width. Wide viewports used to start
+   the notice rows after the card instead, which pushed every toast and the
+   activity pill off the search bar's centre line while the guide was up. */
+.workspace.column-layout .workspace-tour {
+  --tour-bottom: 180px;
 
-@container viewer-area (max-width: 1239px) {
-  .workspace.column-layout .workspace-tour {
-    --tour-bottom: 180px;
-
-    bottom: var(--tour-bottom);
-  }
+  bottom: var(--tour-bottom);
 }
 
 .workspace.column-layout .sketch-grid-indicator {

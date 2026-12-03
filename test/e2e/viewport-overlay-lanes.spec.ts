@@ -88,6 +88,16 @@ for (const width of [1440, 1024]) {
       statusBox!.y < card.y + card.height &&
       card.y < statusBox!.y + statusBox!.height;
     expect(overlaps).toBe(false);
+
+    // And the lane stays on the search bar's centre line. Wide viewports
+    // used to start the notice rows after the card, so with the guide up
+    // every toast sat off to the right of the bar it reports over.
+    const bar = (await page.locator('.command-bar').boundingBox())!;
+    expect(
+      Math.abs(
+        statusBox!.x + statusBox!.width / 2 - (bar.x + bar.width / 2)
+      )
+    ).toBeLessThanOrEqual(2);
   });
 }
 
