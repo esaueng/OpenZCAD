@@ -4176,7 +4176,9 @@ async function approveHybridDevice(
       });
     } finally {
       opened.accountKey.fill(0);
-      opened.identity.mlDsaSeed.fill(0);
+      // A host-held key (desktop) has no seed here to zero.
+      if (opened.identity.mlDsaSeed instanceof Uint8Array)
+        opened.identity.mlDsaSeed.fill(0);
     }
   }
   const contacts = await approverContactsHead(ctx, current);
