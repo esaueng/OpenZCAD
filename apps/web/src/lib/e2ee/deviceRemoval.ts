@@ -64,6 +64,7 @@ import {
 } from './projectGroups';
 import type { VersionPinStore } from './versionPins';
 import { realmStorageName } from '../deploymentRealm';
+import { refuseClassicalAfterFloor } from './pqFloorMarker';
 
 type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -104,8 +105,10 @@ const sameEntry = (
 
 /** In localStorage: the statements name projects and hashes, no secrets. */
 export function localPendingCutoffs(
-  storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null =
-    typeof window === 'undefined' ? null : window.localStorage
+  storage: Pick<
+    Storage,
+    'getItem' | 'setItem' | 'removeItem'
+  > | null = typeof window === 'undefined' ? null : window.localStorage
 ): PendingCutoffStore {
   const read = (userId: string): E2eeRevocationCutoffRequest[] => {
     try {
@@ -460,6 +463,7 @@ export function removalParticipant(
         ...(head ? { head } : {})
       });
     }
+    refuseClassicalAfterFloor(step.userId, 'revocation cutoffs');
     const signed = await signRevocationCutoffs(step.identityPrivateKey, {
       userId: step.userId,
       generation: step.generation,
@@ -587,6 +591,7 @@ export function removalParticipant(
         revoking.entry.revoked.some((r) => r.kind === 'device');
       const predicted = new Map<string, ProjectRevocationCutoff>();
       const store = async (cutoffs: ProjectRevocationCutoff[]) => {
+        refuseClassicalAfterFloor(step.account.userId, 'revocation cutoffs');
         const signed = await signRevocationCutoffs(step.identityPrivateKey, {
           userId: step.account.userId,
           generation: step.account.generation,

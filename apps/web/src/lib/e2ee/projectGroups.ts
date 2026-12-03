@@ -146,6 +146,7 @@ import type {
 import { desktopFetch } from '../desktopBridge';
 import { retryAfterMs } from '../rateLimit';
 import {
+  loadEncryption,
   openAccountKeyChain,
   type AccountView,
   type E2eeContext
@@ -177,7 +178,8 @@ import {
   ProjectAuthorityError
 } from './projectAuthority';
 import { projectAuthorityStore } from './projectAuthorityStore';
-import { getKeySessionRevision } from './keySession';
+import { getKeySessionRevision, subscribeKeySession } from './keySession';
+import { floorSequenceOf } from './pqFloorMarker';
 
 // --- API -------------------------------------------------------------------
 
@@ -372,6 +374,17 @@ export interface ProjectGroupAccount {
   currentAccountKey(): Promise<AccountKeyRef>;
   /** An older account key, through the account-key history (a copy). */
   openAccountKey(generation: number, keySequence: number): Promise<Uint8Array>;
+  /**
+   * ADR-024 stage (b): a read-only historical account (an un-migrated
+   * credential's K₁). It opens project keys and never wraps one.
+   */
+  readonly historical?: boolean;
+  /**
+   * Reloads the account and returns its current key, for a wrap the Worker
+   * refused as made under a stale key (`E2EE_ACCOUNT_KEY_STALE`, the
+   * epoch-wrap fence). Absent: the wrap waits for the next attempt.
+   */
+  reloadCurrentAccountKey?(): Promise<AccountKeyRef>;
 }
 
 export interface ProjectGroupContext {
@@ -503,7 +516,22 @@ export function projectGroupAccount(
       };
     },
     openAccountKey: (generation, keySequence) =>
-      openAccountKeyChain(ctx, account, keySequence, generation)
+      openAccountKeyChain(ctx, account, keySequence, generation),
+    async reloadCurrentAccountKey() {
+      const state = await loadEncryption(ctx);
+      if (state.kind !== 'ready' || !state.account.unlocked) {
+        throw new ProjectGroupError(
+          'account-key-stale',
+          'Unlock this device again to store this project’s keys.'
+        );
+      }
+      const keySequence = accountKeySequences(state.account.list).at(-1)!;
+      return {
+        key: await openAccountKeyChain(ctx, state.account, keySequence),
+        generation: state.account.generation,
+        keySequence
+      };
+    }
   };
 }
 
@@ -519,6 +547,12 @@ export type ProjectGroupErrorCode =
   | 'removed-device'
   /** A reset refused: someone else is in the group, or no confirmation. */
   | 'reset-refused'
+  /**
+   * ADR-024 stage (b), the epoch-wrap fence: the account has switched and
+   * the key at hand has a Seal 1 copy (K₁ or older), or is a historical
+   * key. Nothing is wrapped under it; reload the account and wrap under K₂.
+   */
+  | 'account-key-stale'
   /**
    * A membership change refused before it is sent (slice 5-4): not the
    * owner, not a member, or an ownership transfer.
@@ -1043,16 +1077,52 @@ const rejoinPskContext = (
   keyEpoch: number
 ): WrapContext => ({ purpose: 'rejoin-psk', userId, projectId, keyEpoch });
 
+/**
+ * Refuses to wrap an epoch key or rejoin PSK under `account` when it has a
+ * Seal 1 copy (ADR-024, Per-account switch step 3): once the account has
+ * switched, as its verified list or this browser's floor marker says, only
+ * a key the floor or a later rotation introduced (K₂ on) may wrap one. A
+ * historical key never wraps anything. Before the switch every key is a
+ * Seal 1 key and wraps as before.
+ */
+export function requireEpochWrapKey(
+  account: ProjectGroupAccount,
+  key: Pick<AccountKeyRef, 'generation' | 'keySequence'>
+): void {
+  if (account.historical) {
+    throw new ProjectGroupError(
+      'account-key-stale',
+      'A key opened by a credential set up before the post-quantum upgrade only reads.'
+    );
+  }
+  const list = account.list as VerifiedDeviceList & {
+    readonly floor?: { readonly sequence: number } | null;
+  };
+  const floor = floorSequenceOf(account.userId, list);
+  if (floor === null) return;
+  // The marker is per user: a replacement identity starts at a floor of
+  // its own (sequence 0), so a key of an older generation is stale too.
+  const generation = account.generation ?? 1;
+  if (key.generation < generation || key.keySequence < floor) {
+    throw new ProjectGroupError(
+      'account-key-stale',
+      'This account switched to post-quantum keys; reload it before storing project keys.'
+    );
+  }
+}
+
 /** The project key and rejoin PSK of `keyEpoch` under the current account key. */
 async function wrapEpochKeys(
   ctx: ProjectGroupContext,
   projectId: string,
   keyEpoch: number,
   projectKey: Uint8Array,
-  psk: RejoinPsk
+  psk: RejoinPsk,
+  current?: AccountKeyRef
 ): Promise<E2eeProjectKeyWrap[]> {
-  const account = await ctx.account.currentAccountKey();
+  const account = current ?? (await ctx.account.currentAccountKey());
   try {
+    requireEpochWrapKey(ctx.account, account);
     const userId = ctx.account.userId;
     const common = {
       keyEpoch,
@@ -3781,10 +3851,108 @@ async function afterProcessed(
   }
 }
 
+/** Wrap refusals that keep the epoch's material for another attempt. */
+const RETRYABLE_WRAP_CODES = new Set([
+  // ADR-024 epoch-wrap fence: the wrap named K₁ or a replaced key.
+  'E2EE_ACCOUNT_KEY_STALE',
+  // A pending device: it can store the wrap once it has upgraded.
+  'E2EE_PQ_UPGRADE_REQUIRED'
+]);
+
+function retryableWrapRefusal(error: unknown): boolean {
+  if (error instanceof ProjectGroupError) {
+    return error.code === 'account-key-stale';
+  }
+  return (
+    error instanceof E2eeApiError &&
+    error.code !== undefined &&
+    RETRYABLE_WRAP_CODES.has(error.code)
+  );
+}
+
+interface PendingEpochWrap {
+  readonly projectKey: Uint8Array;
+  readonly rejoinPsk: RejoinPsk;
+}
+
+/**
+ * Epoch material whose wrap upload the Worker has not stored yet, by
+ * account, project and key epoch (ADR-024 open issue 2: keep the epoch
+ * material until an upload succeeds). Copies, held for this page's life
+ * and dropped only once a wrap of that epoch is stored; the MLS session
+ * stays the durable source while its epoch is current.
+ */
+const pendingEpochWraps = new Map<string, PendingEpochWrap>();
+const pendingId = (userId: string, projectId: string, keyEpoch: number) =>
+  JSON.stringify([userId, projectId, keyEpoch]);
+
+function keepPendingEpochWrap(
+  userId: string,
+  projectId: string,
+  keyEpoch: number,
+  material: PendingEpochWrap
+): void {
+  const id = pendingId(userId, projectId, keyEpoch);
+  if (pendingEpochWraps.has(id)) return;
+  pendingEpochWraps.set(id, {
+    projectKey: new Uint8Array(material.projectKey),
+    rejoinPsk: {
+      ...material.rejoinPsk,
+      secret: new Uint8Array(material.rejoinPsk.secret)
+    }
+  });
+}
+
+function dropPendingEpochWrap(
+  userId: string,
+  projectId: string,
+  keyEpoch: number
+): void {
+  const id = pendingId(userId, projectId, keyEpoch);
+  const pending = pendingEpochWraps.get(id);
+  if (!pending) return;
+  pending.projectKey.fill(0);
+  pending.rejoinPsk.secret.fill(0);
+  pendingEpochWraps.delete(id);
+}
+
+// Key material never outlives the key session: sign-out, expiry or a lock
+// in another tab ends what this page may hold, as for its project keys.
+subscribeKeySession((event) => {
+  if (event.phase === 'ready') return;
+  for (const id of [...pendingEpochWraps.keys()]) {
+    const [userId, projectId, keyEpoch] = JSON.parse(id) as [
+      string,
+      string,
+      number
+    ];
+    dropPendingEpochWrap(userId, projectId, keyEpoch);
+  }
+});
+
+/** Key epochs of `projectId` whose wraps still wait to be stored. */
+export function pendingEpochWrapEpochs(
+  userId: string,
+  projectId: string
+): number[] {
+  return [...pendingEpochWraps.keys()]
+    .map((id) => JSON.parse(id) as [string, string, number])
+    .filter(([user, project]) => user === userId && project === projectId)
+    .map(([, , keyEpoch]) => keyEpoch)
+    .sort((a, b) => a - b);
+}
+
 /**
  * Wraps `keyEpoch`'s project key and rejoin PSK under this account's
  * current account key and posts them as its own (`POST …/keys`, slice
  * 5-2). The server keeps a wrap already stored for that epoch.
+ *
+ * ADR-024 stage (b): when the wrap is refused as made under a stale key
+ * (the epoch-wrap fence's retryable `E2EE_ACCOUNT_KEY_STALE`, or the local
+ * Seal 1 refusal), the material is kept, the account is reloaded and the
+ * wrap is retried once under the new key (K₂). A refusal that still stands
+ * keeps the material for `retryPendingEpochWraps` and is rethrown; the
+ * material is never dropped before a wrap of that epoch is stored.
  */
 export async function postOwnEpochKeys(
   ctx: ProjectGroupContext,
@@ -3793,30 +3961,67 @@ export async function postOwnEpochKeys(
   material: { readonly projectKey: Uint8Array; readonly rejoinPsk: RejoinPsk }
 ): Promise<void> {
   const device = requireDevice(ctx);
-  if (!ctx.api.postKeys) {
+  const postKeys = ctx.api.postKeys;
+  if (!postKeys) {
     throw new ProjectGroupError(
       'server-mismatch',
       'This server cannot store a member’s own keys.'
     );
   }
-  const wraps = await wrapEpochKeys(
-    ctx,
-    projectId,
-    keyEpoch,
-    material.projectKey,
-    material.rejoinPsk
-  );
-  rememberProjectKey(
-    ctx.account.userId,
-    projectId,
-    keyEpoch,
-    material.projectKey
-  );
-  await ctx.api.postKeys(projectId, {
-    deviceId: device.deviceId,
-    keyEpoch,
-    wraps
-  });
+  const userId = ctx.account.userId;
+  rememberProjectKey(userId, projectId, keyEpoch, material.projectKey);
+  const upload = async (current?: AccountKeyRef) => {
+    const wraps = await wrapEpochKeys(
+      ctx,
+      projectId,
+      keyEpoch,
+      material.projectKey,
+      material.rejoinPsk,
+      current
+    );
+    await postKeys.call(ctx.api, projectId, {
+      deviceId: device.deviceId,
+      keyEpoch,
+      wraps
+    });
+  };
+  try {
+    await upload();
+  } catch (error) {
+    if (!retryableWrapRefusal(error)) throw error;
+    keepPendingEpochWrap(userId, projectId, keyEpoch, material);
+    if (!ctx.account.reloadCurrentAccountKey) throw error;
+    await upload(await ctx.account.reloadCurrentAccountKey());
+  }
+  dropPendingEpochWrap(userId, projectId, keyEpoch);
+}
+
+/**
+ * Retries every kept wrap of `projectId` (or of every project) under the
+ * account's current key. Returns the key epochs stored; those still
+ * refused stay kept.
+ */
+export async function retryPendingEpochWraps(
+  ctx: ProjectGroupContext,
+  projectId?: string
+): Promise<{ projectId: string; keyEpoch: number }[]> {
+  const userId = ctx.account.userId;
+  const stored: { projectId: string; keyEpoch: number }[] = [];
+  for (const [id, pending] of [...pendingEpochWraps]) {
+    const [user, project, keyEpoch] = JSON.parse(id) as [
+      string,
+      string,
+      number
+    ];
+    if (user !== userId || (projectId && project !== projectId)) continue;
+    try {
+      await postOwnEpochKeys(ctx, project, keyEpoch, pending);
+      stored.push({ projectId: project, keyEpoch });
+    } catch {
+      // Still refused or offline: kept for the next attempt.
+    }
+  }
+  return stored;
 }
 
 // --- Roles of an epoch (slice 5-2) ------------------------------------------
