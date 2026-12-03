@@ -2471,8 +2471,11 @@ label for that reason.
     - the two-phase switch with its recovery test;
     - account-key rotation with Seal-2-only delivery;
     - the historical passkey unlock;
-    - hybrid signatures on device-list entries, identity statements and
-      the other non-MLS signed statements (Hybrid signatures, below).
+    - hybrid signatures on **account-scoped** statements: device-list
+      entries, identity statements, device-approval grants, revocation
+      cutoffs and contacts lists. Project-scoped signed records stay
+      version 1 until stage (c) (the statement partition under Hybrid
+      signatures, below).
 
   Every approved item stands without anything from stage (c). None of them
   needs a PQ MLS suite, a group transition or a change to how members
@@ -2482,6 +2485,8 @@ label for that reason.
   is in
   [Stage (c): post-quantum MLS — proposed, NOT approved](#stage-c-post-quantum-mls--proposed-not-approved).
   That includes:
+  - hybrid forms of every project-scoped signed record (the statement
+    partition, below);
   - the per-signer signature floor inside MLS groups;
   - the PQ suite, the group transition and ReInit;
   - the epoch boundary;
@@ -2494,7 +2499,7 @@ label for that reason.
   before any implementation.
 
 - **Stages (d) and (e)**, the account-level deletion of Seal 1 records and
-  the retirement of version 1 writes for stage (b) formats, are specified
+  the retirement of version 1 writes for account-scoped formats, are specified
   here. They depend on nothing in stage (c), but they are outside the
   approved scope until approved separately. Their MLS parts belong to
   stage (c).
@@ -2655,8 +2660,8 @@ exist.
 
 ### Hybrid signatures
 
-Every signed statement outside MLS group processing moves to a hybrid form
-in stage (b). Both signatures must verify, and neither alone is accepted:
+In stage (b), every **account-scoped** signed statement moves to a hybrid
+form. Both signatures must verify, and neither alone is accepted:
 
 ```
 u8 2 | 64-byte ECDSA P-256 r ‖ s | 3309-byte ML-DSA-65 signature
@@ -2671,44 +2676,58 @@ u8 2 | 64-byte ECDSA P-256 r ‖ s | 3309-byte ML-DSA-65 signature
   RFC defines X.509 algorithms, not this format.
 
 A signing identity becomes a pair: the identity key gains an ML-DSA-65
-half, and so does each device signing key. In stage (b), these statement
-kinds from `devices.ts` `StatementKind` move:
+half, and so does each device signing key. A statement is signed by
+whichever pair signed it before. The identity signs device-list entries;
+an approving **device** signs the device-approval grant. That grant is
+hybrid-signed by the approving device's key pair, and the certification
+in the device list stays hybrid-signed by the identity.
 
-- device list, identity transition, device approval grant, revocation
-  cutoffs, group reset (all signed by the identity key);
-- contacts list, sealed contacts list;
-- share delegation, share authority, share link grant, share link
-  tombstone, share key wrap, share link forget, share link registration,
-  share comment grant;
-- project invitation, invitation acceptance.
+**The statement partition.** Stage (b) can enforce hybrid-only only where
+the signature's order relative to the account's floor is authenticated.
 
-The new PQ key announcement (stage a) is the one new kind in the approved
-scope. It is signed classically by design, before the floor (Per-account
-switch, below). The other new kinds (floor positions, group transition and
-departure) belong to stage (c).
+- **Account-scoped** statements have that order. Each is either an entry of
+  the account's own device-list chain or names an entry or head of a
+  chain the floor entry fixes. These are hybrid-only after the floor.
+- **Project-scoped** records have no authenticated order against an
+  account's floor. A reader cannot tell a switched author's pre-floor
+  record from a new one, and some are embedded in records whose size is
+  capped for a version 1 signature. They stay **version 1 in stage (b)**,
+  including for accounts past their floor. Their hybrid forms move to
+  stage (c).
 
-The following also move in stage (b):
+I audited every statement kind in `packages/crypto/src` against this rule:
 
-- **Project-envelope and version-log signatures** (`signing.ts`): version
-  2 is `u8 2 | u64 signedAt | 64-byte r ‖ s | 3309-byte ML-DSA-65`, over
-  `v2 version hybrid signature`. This includes the share-snapshot
-  signatures `shareLinks.ts` makes.
+| Statement                                                                                            | Signer                                     | What orders it                                                                                                           | Stage (b)            |
+| ---------------------------------------------------------------------------------------------------- | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------ | -------------------- |
+| device list entry (`devices.ts`)                                                                     | identity                                   | the chain itself                                                                                                         | hybrid               |
+| identity transition                                                                                  | old identity, or a device key it certified | names the new identity's genesis entry                                                                                   | hybrid               |
+| device approval grant (`devices.ts` ~1393)                                                           | the approving device                       | names the device-list head it was issued at                                                                              | hybrid (device pair) |
+| revocation cutoffs                                                                                   | identity                                   | names the revoking device-list entry; stored on its own (`e2ee_revocation_cutoffs`), not inside a capped record          | hybrid               |
+| contacts list, sealed contacts list (`contacts.ts`)                                                  | identity                                   | the contacts chain; the floor entry names that chain's head at the switch, and every later contacts entry must be hybrid | hybrid               |
+| PQ key announcement (new)                                                                            | device                                     | before the floor by definition                                                                                           | classical by design  |
+| group reset (`devices.ts` ~1871)                                                                     | identity                                   | embedded in an authority manifest root, whose `resetAuthority` signature is capped at 65 bytes (`mls-authority.ts` ~148) | version 1, stage (c) |
+| MLS authority manifest, MLS authority trust (`mls-authority.ts`)                                     | device                                     | project generation                                                                                                       | version 1, stage (c) |
+| MLS commit submission (`mls-commit.ts`)                                                              | device                                     | project epoch                                                                                                            | version 1, stage (c) |
+| MLS leaf certification (`mls/certify.ts`), MLS framing                                               | device, leaf                               | project epoch                                                                                                            | version 1, stage (c) |
+| project envelopes and the version log, including key archives and share snapshots (`signing.ts` ~80) | device                                     | the project's version chain                                                                                              | version 1, stage (c) |
+| share delegation (`share-links.ts`)                                                                  | identity                                   | its own sequence. Anonymous visitors check it with no device list, so they cannot know a floor                           | version 1, stage (c) |
+| share authority, share link grant, tombstone, key wrap, forget, registration, comment grant          | owner or member device                     | project and share id                                                                                                     | version 1, stage (c) |
+| project invitation, invitation acceptance (`invitations.ts`)                                         | device                                     | project and invitation id                                                                                                | version 1, stage (c) |
 
-**Signatures that stay classical until stage (c).** These are processed as
-part of MLS groups: MLS leaf certifications (`mls/certify.ts`), MLS
-framing signatures, MLS commit submissions, MLS authority manifests and
-MLS authority trust statements.
+Assistant consent, account records and library folders use HMAC under
+symmetric keys, not signatures. They need no change.
 
-- They keep version 1 in stage (b), including for accounts past their
-  floor.
-- Members keep checking them as today.
-- Their hybrid forms and the rules for checking them are stage (c)
-  proposals.
+**Why project records wait.** A switched author's version log and key
+archives mix pre-floor and post-floor records. Nothing authenticated says
+which version of a project came after its author's floor, so a reader
+cannot refuse a version 1 signature on a new record without also refusing
+valid history. Stage (c) has to supply that boundary, as it does for
+Commits.
 
 The Worker's validators accept the new lengths. Today they check exact
 signature sizes, for example `STATEMENT_SIGNATURE_BYTES` in
 `e2eeDeviceRemoval.ts`. The Worker verifies both halves wherever it verifies
-a signature today. For the stage (b) kinds, readers accept version 1
+a signature today. For the account-scoped kinds, readers accept version 1
 signatures only for data that predates the account's PQ floor (below). The
 Worker enforces the same rule on writes.
 
@@ -2749,7 +2768,9 @@ append it does the following:
    entry is hybrid signed by the identity key, and the ECDSA half alone
    could not have produced it. It certifies the hashes of the identity's
    ML-DSA key, of every announced device's PQ keys, and of the PQ target
-   key of each credential migrated in this ceremony.
+   key of each credential migrated in this ceremony. It also names the
+   account's contacts-list head at the switch. Every later contacts entry
+   must be hybrid.
    - The identity is **extended, not replaced**. Its P-256 key, its
      `identityKeyHash` and every fingerprint contacts have verified stay
      valid.
@@ -2782,27 +2803,29 @@ append it does the following:
   ~3536). After the floor that request carries the new device's ML-KEM and
   ML-DSA public keys, and both are bound into the comparison code: a
   version 2 `deviceKeysHash` covers all four public keys.
-- Every new signature of a stage (b) kind is hybrid. MLS-group signatures
-  keep version 1 (Hybrid signatures, above).
-- New version 1 writes of stage (b) formats (Seal 1 and the stage (b)
-  signature kinds) are refused, by the client and by the Worker.
+- Every new account-scoped signature is hybrid. Project-scoped records
+  keep version 1 (the statement partition, above).
+- New version 1 writes of account-scoped formats (Seal 1 and the
+  account-scoped signature kinds) are refused, by the client and by the
+  Worker.
 
 **What the switch protects, and what it does not.**
 
 - After stage (b), the account-level guarantee covers **account-key
-  delivery**, which is Seal 2 only, and **non-MLS signatures**, which are
-  hybrid only.
+  delivery**, which is Seal 2 only, and **account-scoped signatures**,
+  which are hybrid only.
 - It does **not** cover project content or MLS membership changes.
   - Project epoch keys are still exporter secrets of P-256 MLS groups.
     Someone who harvested a group's Commits and Welcomes can derive them,
     even though their wraps under K₂ are quantum-safe.
   - Commits, SelfRemoves, leaf certifications and authority statements
-    stay classically signed.
+    stay classically signed, and so do all project-scoped records:
+    versions, key archives, share-link and invitation statements.
   - Both stay classical until stage (c), which is proposed and not
     approved.
 - Settings › Encryption says exactly this for a switched account: account
-  keys and signatures are post-quantum, and project content and membership
-  changes are not yet. No project is shown as post-quantum.
+  keys and the account's own signed records are post-quantum, and project
+  content, project records and membership changes are not yet. No project is shown as post-quantum.
 
 **Anti-downgrade.**
 
@@ -2819,8 +2842,8 @@ append it does the following:
   - any Seal 1 record, with one exception: the read-only **historical
     unlock** of an un-migrated credential (Per-credential migration,
     below);
-  - any version 1 signature of a stage (b) kind over data the floor does
-    not predate,
+  - any version 1 signature of an account-scoped kind over data the floor
+    does not predate,
   - any device list that does not extend the floor.
 - This holds through enrollment, recovery and identity replacement:
   - The device approval grant carries the approver's floor, as it already
@@ -2860,7 +2883,8 @@ own device that was offline at the switch, or to a contact.
   in the floor entry:
   - It stays listed and keeps what it already holds.
   - It receives nothing new.
-  - Its classical signatures of stage (b) kinds are refused for new data.
+  - Its classical signatures of account-scoped kinds are refused for new
+    data.
   - It makes no MLS Commit, because it holds no current account key to
     wrap a new epoch's keys under. `wrapEpochKeys` refuses an account key
     that has a Seal 1 copy.
@@ -2882,8 +2906,11 @@ own device that was offline at the switch, or to a contact.
   entry.
 - **The switch has two phases and is gated on a recovery test.** No
   account can end up switched while holding only un-migrated credentials.
-  - **Prepare.** The client asks for every passkey the user still has, and
-    for the recovery key. It generates the keys, migrates each credential
+  - **Prepare.** The client first **catches up every project** of the
+    account. It processes every pending Commit, so that each epoch it has
+    not yet seen has its key wrapped under the pre-switch account key K₁.
+    It then asks for every passkey the user still has, and for the
+    recovery key. It generates the keys, migrates each credential
     presented, and stages the floor entry, the Seal 2 records of K₂ and the
     identity, and the new target wraps. Nothing is committed yet.
   - **Recovery test.** At least one migrated credential that **survives
@@ -2892,6 +2919,24 @@ own device that was offline at the switch, or to a contact.
     test opens the staged Seal 2 records from scratch, with no secret cached
     from the preparation. It then checks K₂ against the staged commitment
     and both identity halves against the staged keys.
+  - **The recovery key itself is covered.** A synced passkey can pass the
+    recovery test while the existing recovery key is never migrated, and
+    an un-migrated recovery key could then not open K₂, with no
+    historical path either. Before the floor commits, one of two things
+    must therefore hold:
+    - **The existing recovery key is migrated.** The user enters it in the
+      preparation phase. This is the default, and the switch asks for it
+      first.
+    - **Or a new recovery key is issued and confirmed, and the old one
+      retired.** The recovery-key target is fixed for the life of an
+      identity (`devices.ts`: replacing the recovery key replaces the
+      identity), so this path is an identity replacement, with its
+      consequences ([Identity replacement](#identity-replacement)). It is
+      offered only to a user who no longer has the recovery key, and says
+      so before they choose it.
+  - **Regression test:** `test/e2ee-account-keys.test.ts`, "the switch
+    does not commit when only a synced passkey passed the recovery test
+    and the recovery key was neither entered nor replaced".
   - **Commit.** Only after the test passes is the floor entry appended. If
     the test fails or is abandoned, nothing is committed, the staged
     records are discarded and the account stays unswitched.
@@ -2934,6 +2979,19 @@ own device that was offline at the switch, or to a contact.
     PQ target for the passkey takes both identity halves. Without one, the
     user keeps the historical read and is told which of their credentials
     still work.
+  - **Epochs processed after the switch.** Epoch keys are wrapped under the
+    account key current when the epoch is processed (`projectGroups.ts`
+    ~3771, `postOwnEpochKeys`). A Commit made before the switch but
+    processed after it is wrapped only under K₂. The historical unlock
+    cannot read it, nor any version under that epoch.
+    - Preparation's catch-up keeps this to Commits that land between the
+      catch-up and the floor append.
+    - No K₁ wrap is ever added for an epoch processed after the switch.
+    - It loses no access: the recovery test guarantees a migrated
+      credential, which reads every epoch through K₂.
+    - **Regression test:** `test/e2ee-account-keys.test.ts`, "a historical
+      unlock reads every epoch processed before the floor and none
+      processed after, and a migrated credential reads both".
   - This is the only Seal 1 record the floor admits on receive.
   - Settings lists each credential as migrated, pending or retired.
 - **No pre-switch record is deleted** until two conditions hold:
@@ -2948,10 +3006,10 @@ own device that was offline at the switch, or to a contact.
 | Stage | What ships                                                                                                                                                                                                                                                                              | Who it affects                                                                                       |
 | ----- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
 | a     | Approved. Primitives behind the interface, Seal 2 reader and writer (writer used only by switched accounts), hybrid-signature verifiers, device-list version 4 reader, PQ key announcements, test vectors                                                                               | All clients; no format is written that a current client must read                                    |
-| b     | Approved. Per-account switch: PQ keys on every device and on each migrated credential, the PQ floor, identity extension and account-key rotation, Seal-2-only delivery, the historical passkey unlock, hybrid-only new non-MLS signatures                                               | Each account, when its owner unlocks with a credential                                               |
+| b     | Approved. Per-account switch: PQ keys on every device and on each migrated credential, the PQ floor, identity extension and account-key rotation, Seal-2-only delivery, the historical passkey unlock, hybrid-only new account-scoped signatures                                        | Each account, when its owner unlocks with a credential                                               |
 | c     | **Proposed, not approved.** MLS-group signatures, the shared-group PQ MLS transition by ReInit, and share-key rotation; needs the spike and a follow-up amendment with its own review                                                                                                   | Each project, once all its members switched, its cut-off passed or its owner moved it early          |
 | d     | Specified, not yet approved. Per-account deletion of Seal 1 records; deleting P-256 MLS state (old groups, KeyPackages, leaf records) waits for stage (c). Symmetric archive chains (`previous-account-key`, `archived-project-key`, project-key wraps under old account keys) are kept | Each account, after its credential and recovery-test conditions and a grace period (default 30 days) |
-| e     | Specified, not yet approved. Clients and the Worker refuse version 1 writes of stage (b) formats for every account; MLS formats follow stage (c)                                                                                                                                        | Released once the switch has shipped long enough; reading old data is unaffected                     |
+| e     | Specified, not yet approved. Clients and the Worker refuse version 1 writes of account-scoped formats for every account; project-scoped and MLS formats follow stage (c)                                                                                                                | Released once the switch has shipped long enough; reading old data is unaffected                     |
 
 ### Access preservation and limits
 
@@ -2961,12 +3019,18 @@ own device that was offline at the switch, or to a contact.
 - **Deletion is per account** and has a grace period. Accounts that never
   sign in stay on their old keys, and nothing of theirs is deleted.
 - **Limits.**
-  - **After stage (b)**, account keys (their delivery) and non-MLS
-    signatures are post-quantum protected. **MLS membership changes and
-    project content remain classical** until stage (c), which is proposed
-    and not approved. A harvester of MLS handshakes can derive every
-    project's epoch keys, and a future quantum forger could sign Commits,
-    SelfRemoves and leaf certifications as a member.
+  - **After stage (b)**, account keys (their delivery) and account-scoped
+    signatures (device lists, identity statements, approval grants,
+    revocation cutoffs, contacts) are post-quantum protected. **Project
+    content, project-scoped signed records and MLS membership changes
+    remain classical** until stage (c), which is proposed and not approved.
+    - A harvester of MLS handshakes can derive every project's epoch keys.
+    - A future quantum forger could sign, as a member: versions, key
+      archives, share-link and invitation statements, Commits,
+      SelfRemoves and leaf certifications.
+  - **A historical unlock reads only epochs processed before the floor**
+    (Per-credential migration). This loses no access, because the switch
+    requires a migrated credential.
   - Ciphertext and handshakes already harvested stay breakable, and so does
     everything written before an account switches. Deleting Seal 1 records
     protects only against a later compromise of the server's store.
@@ -3002,12 +3066,27 @@ own device that was offline at the switch, or to a contact.
   a passkey certified before a device removal, and left un-migrated,
   opens the last pre-floor key K₁ by historical unlock after the floor,
   and the Worker keeps that wrap through a later rotation.
-- **Scope after the switch** (`test/e2ee-account-keys.test.ts`,
-  `projectGroups.test.ts`): a switched account's Commits, leaf
-  certifications and authority statements still verify as version 1. Its
-  stage (b) statements and envelopes verify only as hybrid. A pending
-  device makes no Commit. Settings shows project content as not yet
-  post-quantum.
+- **Scope after the switch and mixed history** (`test/e2ee-account-keys.test.ts`,
+  `projectGroups.test.ts`):
+  - a switched account's device-list entries, identity transitions,
+    approval grants, revocation cutoffs and contacts entries after the
+    floor verify only as hybrid;
+  - its project envelopes, version log, key archives, share-link and
+    invitation statements, group resets, Commits, leaf certifications and
+    authority statements are still written and verified as version 1;
+  - a project history mixing that author's pre-switch and post-switch
+    versions verifies as one version 1 chain;
+  - a pending device makes no Commit;
+  - Settings shows project content and records as not yet post-quantum.
+- **Approval grant signer** (`test/e2ee-account-keys.test.ts`): after the
+  floor, a device-approval grant is accepted only with a hybrid signature
+  by the approving device's key pair, never with one by the identity alone.
+  The approved device's certification in the list is hybrid-signed by the
+  identity.
+- **Recovery key at the switch** (`test/e2ee-account-keys.test.ts`): the
+  floor does not commit until the recovery key is migrated or replaced.
+- **Epochs after the switch** (`test/e2ee-account-keys.test.ts`): the
+  historical unlock reads only epochs processed before the floor.
 - The cross-implementation Seal 2 and hybrid-signature vectors, and ACVP
   vectors for both backends.
 
@@ -3085,8 +3164,18 @@ datatracker and IANA):
 - The aws-lc provider is not adopted. Its native C build for this WASM
   target is unqualified, and its only hybrid uses X25519.
 
-**MLS-group signatures (proposed).** These were drafted with Hybrid
-signatures above and moved here:
+**Project-scoped and MLS-group signatures (proposed).** These were
+drafted with Hybrid signatures above and moved here. Each needs an
+authenticated boundary against its signer's floor before it can be made
+hybrid-only:
+
+- **Project-envelope and version-log signatures** (`signing.ts`): version
+  2 is `u8 2 | u64 signedAt | 64-byte r ‖ s | 3309-byte ML-DSA-65`, over
+  `v2 version hybrid signature`. This includes key archives and the
+  share-snapshot signatures `shareLinks.ts` makes.
+- **Group reset**, **share-link** and **invitation** statements, and the
+  authority manifest's `resetAuthority` slot. The slot needs a larger cap
+  than 65 bytes.
 
 - **MLS leaf certifications** (`mls/certify.ts`): version 3 is
   `u8 3 | u64 certifiedEpoch | 64-byte r ‖ s | 3309-byte ML-DSA-65`, over
