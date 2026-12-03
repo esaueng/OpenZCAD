@@ -8,9 +8,11 @@
   "main": "./apps/web/worker/index.ts",
   "compatibility_date": "2026-04-12",
   "compatibility_flags": ["nodejs_compat"],
-  // Wrangler runs this before every deploy and version upload. It refuses an
-  // apps/web/dist that did not pass the Remus package gate or that came from
-  // local (+local) Remus packages: scripts/check-release-build.mjs.
+  // Wrangler runs this before normal deploys and version uploads. The
+  // protected Cloudflare workflow checks the same build stamp before its
+  // deliberately no-build upload. It refuses an apps/web/dist that did not
+  // pass the Remus package gate or that came from local (+local) Remus
+  // packages: scripts/check-release-build.mjs.
   "build": { "command": "pnpm -w run check:release-build" },
   // Domains. Every deploy replaces the dashboard's routes and workers.dev
   // toggles with these, so change them here, not in the dashboard.

@@ -1,0 +1,9 @@
+{
+  "name": "@openzcad/cloudflare-uploader",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Minimal pinned deployment client for the credentialed Cloudflare version-upload job.",
+  "dependencies": {
+    "wrangler": "4.155.0"
+  }
+}

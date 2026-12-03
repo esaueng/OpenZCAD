@@ -88,4 +88,47 @@ describe('workflow runner policy', () => {
       }
     }
   });
+
+  it('keeps Cloudflare credentials out of install and build execution', () => {
+    const workflow = readFileSync('.github/workflows/cloudflare.yml', 'utf8');
+    const verifyStart = workflow.indexOf('\n  verify:');
+    const uploadStart = workflow.indexOf('\n  upload:');
+    expect(verifyStart).toBeGreaterThan(0);
+    expect(uploadStart).toBeGreaterThan(verifyStart);
+    const verify = workflow.slice(verifyStart, uploadStart);
+    const upload = workflow.slice(uploadStart);
+
+    expect(verify).toContain('pnpm install --frozen-lockfile');
+    expect(verify).toContain('pnpm build');
+    expect(verify).not.toMatch(/CLOUDFLARE_(?:API_TOKEN|ACCOUNT_ID)/);
+    expect(verify).toContain('actions/upload-artifact@');
+
+    expect(upload).toContain('actions/download-artifact@');
+    expect(upload).toContain('npm ci --ignore-scripts');
+    expect(upload).toContain('tools/cloudflare-uploader/boundary.mjs');
+    expect(upload).toContain('--no-bundle');
+    expect(upload).not.toMatch(/pnpm install|pnpm build|cache: pnpm/);
+    expect(upload).not.toMatch(/^ {4}env:/m);
+    const credentialStep = upload.indexOf('CLOUDFLARE_API_TOKEN');
+    expect(credentialStep).toBeGreaterThan(0);
+    expect(upload.slice(0, credentialStep)).not.toMatch(
+      /CLOUDFLARE_(?:API_TOKEN|ACCOUNT_ID)/
+    );
+    expect(upload.indexOf('Verify the inert upload boundary')).toBeLessThan(
+      credentialStep
+    );
+
+    const rootPackage = JSON.parse(readFileSync('package.json', 'utf8')) as {
+      devDependencies: { wrangler: string };
+    };
+    const uploaderPackage = JSON.parse(
+      readFileSync('tools/cloudflare-uploader/package.json', 'utf8')
+    ) as { dependencies: { wrangler: string } };
+    expect(uploaderPackage.dependencies.wrangler).toBe(
+      rootPackage.devDependencies.wrangler
+    );
+    expect(upload).toContain(
+      `if [[ "$version" != '${rootPackage.devDependencies.wrangler}' ]]`
+    );
+  });
 });
