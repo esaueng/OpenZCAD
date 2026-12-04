@@ -205,6 +205,15 @@ export class AssemblyViewport {
     this.deps.requestRender();
   }
 
+  visibleComponentBodies(): Map<string, BodyId> {
+    const bodies = new Map<string, BodyId>();
+    for (const [id, body] of this.view?.bodyByComponent ?? []) {
+      if (body && this.deps.objectsByBodyId.get(body)?.visible)
+        bodies.set(id, body);
+    }
+    return bodies;
+  }
+
   /** Per drawn frame, before rendering: keeps the glyphs screen-sized. */
   beforeRender(): void {
     if (this.view) this.glyphs.scaleToScreen(this.deps.worldPerPixelAt);

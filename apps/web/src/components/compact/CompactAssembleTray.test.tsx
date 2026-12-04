@@ -67,6 +67,10 @@ function mount(fixture = scissorsManager({ joint: true })) {
   const recorder = recordingExecute(fixture.manager);
   const onStatus = vi.fn();
   const props = (): CompactAssembleTrayProps => ({
+    animationExport: {
+      projectName: fixture.live().name,
+      source: { current: null }
+    },
     measure: { on: false, toggle: vi.fn(), dock: null },
     panel: {
       document: fixture.live(),

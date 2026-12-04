@@ -4456,59 +4456,81 @@ export function ModelViewer({
       sampling.supersampled
         ? displayPixelRatio(window.devicePixelRatio)
         : fullPixelRatio;
-    const viewportImage: ViewportImageSource = {
-      capture: (request) => {
-        // A supersampled view draws at 2× on any display; the picture's
-        // screen-pixel styling follows the display, as it always has.
-        const image = withReportedPixelRatio(renderer, exportPixelRatio(), () =>
-          renderViewportImage(
-            {
-              renderer,
-              scene,
-              camera: cameraRig.activeCamera,
-              backdrop: gradientBackdrop,
-              grid: [grid, axes],
-              content: [
-                skyLight,
-                cameraKey,
+    const captureView = (
+      request: Parameters<ViewportImageSource['capture']>[0],
+      camera = cameraRig.activeCamera
+    ) => {
+      // A supersampled view draws at 2× on any display; the picture's
+      // screen-pixel styling follows the display, as it always has.
+      const image = withReportedPixelRatio(renderer, exportPixelRatio(), () =>
+        renderViewportImage(
+          {
+            renderer,
+            scene,
+            camera,
+            backdrop: gradientBackdrop,
+            grid: [grid, axes],
+            content: [
+              skyLight,
+              cameraKey,
+              keyLight,
+              keyLight.target,
+              shadowCatcher,
+              bodyGroup,
+              regionGroup,
+              sketchGroup
+            ],
+            sketches: [regionGroup, sketchGroup],
+            objectsByBodyId,
+            refreshShadowMap,
+            fitShadows: () =>
+              fitShadowRig(
                 keyLight,
-                keyLight.target,
                 shadowCatcher,
-                bodyGroup,
-                regionGroup,
-                sketchGroup
-              ],
-              sketches: [regionGroup, sketchGroup],
-              objectsByBodyId,
-              refreshShadowMap,
-              fitShadows: () =>
-                fitShadowRig(
-                  keyLight,
-                  shadowCatcher,
-                  shadowCasterBounds(scene),
-                  keyLight.shadow.mapSize.x
-                ),
-              emphasizeBodyColors: () => {
-                const restores: Array<() => void> = [];
-                for (const body of context.renderedBodies ?? []) {
-                  const object = objectsByBodyId.get(body.bodyId);
-                  if (!object) continue;
-                  forEachMesh(object, (mesh) => {
-                    const was = mesh.material.color.clone();
-                    contextBodyColor(body.color, true, mesh.material.color);
-                    restores.push(() => mesh.material.color.copy(was));
-                  });
-                }
-                return () => {
-                  for (const restore of restores) restore();
-                };
+                shadowCasterBounds(scene),
+                keyLight.shadow.mapSize.x
+              ),
+            emphasizeBodyColors: () => {
+              const restores: Array<() => void> = [];
+              for (const body of context.renderedBodies ?? []) {
+                const object = objectsByBodyId.get(body.bodyId);
+                if (!object) continue;
+                forEachMesh(object, (mesh) => {
+                  const was = mesh.material.color.clone();
+                  contextBodyColor(body.color, true, mesh.material.color);
+                  restores.push(() => mesh.material.color.copy(was));
+                });
               }
-            },
-            request
-          )
-        );
-        requestRender();
-        return image;
+              return () => {
+                for (const restore of restores) restore();
+              };
+            }
+          },
+          request
+        )
+      );
+      requestRender();
+      return image;
+    };
+    const viewportImage: ViewportImageSource = {
+      capture: captureView,
+      motionView: () => {
+        const bodyByComponent =
+          assemblyViewportRef.current?.visibleComponentBodies();
+        if (!bodyByComponent) return null;
+        const camera = cameraRig.activeCamera.clone();
+        const showGrid = showGridRef.current;
+        return {
+          bodyByComponent,
+          capture(request) {
+            if (
+              contextRef.current !== context ||
+              renderer.getContext().isContextLost()
+            )
+              throw new Error('The assembly viewport is no longer available.');
+            return captureView({ ...request, showGrid }, camera);
+          }
+        };
       },
       // The default export size is the view at the display's ratio, not the
       // supersampled backing store a 1× display would otherwise double.

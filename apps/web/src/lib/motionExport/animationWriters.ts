@@ -1,0 +1,186 @@
+import type { GifReply, GifRequest } from './gif.worker';
+
+interface AnimationWriter {
+  add(
+    rgba: Uint8Array,
+    frame: { delayCs: number; holdMs: number }
+  ): Promise<void>;
+  finish(): Promise<Blob>;
+  dispose(): void;
+}
+
+export function frameScheduleYield(
+  ms: number,
+  signal: AbortSignal
+): Promise<void> {
+  signal.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      signal.removeEventListener('abort', abort);
+      resolve();
+    }, ms);
+    function abort() {
+      window.clearTimeout(timer);
+      reject(signal.reason);
+    }
+    signal.addEventListener('abort', abort, { once: true });
+  });
+}
+
+export function gifWriter(
+  width: number,
+  height: number,
+  signal: AbortSignal
+): AnimationWriter {
+  const worker = new Worker(new URL('./gif.worker.ts', import.meta.url), {
+    type: 'module'
+  });
+  function send(
+    request: GifRequest,
+    transfer: Transferable[] = []
+  ): Promise<GifReply> {
+    signal.throwIfAborted();
+    return new Promise((resolve, reject) => {
+      function cleanup() {
+        signal.removeEventListener('abort', abort);
+        worker.onmessage = null;
+        worker.onerror = null;
+        worker.onmessageerror = null;
+      }
+      function abort() {
+        cleanup();
+        reject(signal.reason);
+      }
+      function fail(error: unknown) {
+        cleanup();
+        reject(error);
+      }
+      signal.addEventListener('abort', abort, { once: true });
+      worker.onmessage = (event: MessageEvent<GifReply>) => {
+        cleanup();
+        if (event.data.kind === 'error') reject(new Error(event.data.message));
+        else resolve(event.data);
+      };
+      worker.onerror = worker.onmessageerror = () =>
+        fail(new Error('The GIF worker could not encode this animation.'));
+      try {
+        worker.postMessage(request, transfer);
+      } catch (error) {
+        fail(error);
+      }
+    });
+  }
+  let started = false;
+  return {
+    async add(rgba, frame) {
+      if (!started) {
+        await send({ kind: 'start', width, height });
+        started = true;
+      }
+      await send({ kind: 'frame', rgba, delayCs: frame.delayCs }, [
+        rgba.buffer
+      ]);
+    },
+    async finish() {
+      const reply = await send({ kind: 'finish' });
+      if (reply.kind !== 'done')
+        throw new Error('The GIF worker returned no file.');
+      return reply.blob;
+    },
+    dispose: () => worker.terminate()
+  };
+}
+
+export function webmType(): string | undefined {
+  if (
+    typeof MediaRecorder !== 'function' ||
+    typeof HTMLCanvasElement.prototype.captureStream !== 'function' ||
+    typeof CanvasCaptureMediaStreamTrack === 'undefined' ||
+    typeof CanvasCaptureMediaStreamTrack.prototype.requestFrame !== 'function'
+  )
+    return undefined;
+  return ['video/webm;codecs=vp8', 'video/webm;codecs=vp9', 'video/webm'].find(
+    (mime) => MediaRecorder.isTypeSupported(mime)
+  );
+}
+
+export function webmWriter(
+  width: number,
+  height: number,
+  signal: AbortSignal
+): AnimationWriter {
+  const mimeType = webmType();
+  if (!mimeType)
+    throw new Error(
+      'This browser does not support WebM recording. Choose GIF.'
+    );
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext('2d');
+  if (!context)
+    throw new Error('This browser could not create a recording canvas.');
+  const stream = canvas.captureStream(0);
+  const track = stream.getVideoTracks()[0] as
+    CanvasCaptureMediaStreamTrack | undefined;
+  const stopTracks = () => stream.getTracks().forEach((entry) => entry.stop());
+  let recorder: MediaRecorder;
+  try {
+    recorder = new MediaRecorder(stream, { mimeType });
+    if (!track?.requestFrame)
+      throw new Error(
+        'This browser does not support manual recording frames. Choose GIF.'
+      );
+  } catch (error) {
+    stopTracks();
+    throw error;
+  }
+  const chunks: Blob[] = [];
+  let failure: Error | undefined;
+  recorder.ondataavailable = ({ data }) => {
+    if (data.size) chunks.push(data);
+  };
+  recorder.onerror = () => {
+    failure = new Error(
+      'The browser could not finish recording WebM. Try GIF.'
+    );
+  };
+  return {
+    async add(rgba, frame) {
+      if (failure) throw failure;
+      if (recorder.state === 'inactive') recorder.start();
+      track.requestFrame();
+      context.putImageData(
+        new ImageData(new Uint8ClampedArray(rgba), width, height),
+        0,
+        0
+      );
+      // MediaRecorder clocks the stream itself. Give each requested frame
+      // its own paint and hold period, even if the previous render was slow.
+      await frameScheduleYield(frame.holdMs, signal);
+    },
+    async finish() {
+      signal.throwIfAborted();
+      if (failure) throw failure;
+      await new Promise<void>((resolve, reject) => {
+        const abort = () => reject(signal.reason);
+        signal.addEventListener('abort', abort, { once: true });
+        recorder.onstop = () => {
+          signal.removeEventListener('abort', abort);
+          resolve();
+        };
+        recorder.stop();
+      });
+      if (failure || !chunks.length)
+        throw (
+          failure ?? new Error('The browser recorded no WebM frames. Try GIF.')
+        );
+      return new Blob(chunks, { type: 'video/webm' });
+    },
+    dispose() {
+      recorder.ondataavailable = recorder.onerror = recorder.onstop = null;
+      if (recorder.state !== 'inactive') recorder.stop();
+      stopTracks();
+    }
+  };
+}
