@@ -275,10 +275,13 @@ describe('collaboration room socket handling', () => {
     const writer = await openSocket(room, 'proj_control_limit');
     await writer.receive(hello(null, 'writer'));
     const nonDocument = JSON.stringify({
-      type: 'presence',
       clientId: 'writer',
+      extra: {
+        type: 'document',
+        text: 'Quoted "type" and brace } in a string. '.repeat(120)
+      },
       status: 'active',
-      extra: 'p'.repeat(4096)
+      type: 'presence'
     });
     const viewerDocument = JSON.stringify({
       type: 'document',

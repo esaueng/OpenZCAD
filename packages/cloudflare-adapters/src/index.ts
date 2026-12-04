@@ -10308,6 +10308,56 @@ const ROOM_FRAME_TYPES = new Set([
   'lease-release'
 ]);
 
+/**
+ * Inspect only the top-level type of a size-bounded frame. Skip strings and
+ * nested values in place so a document may precede its type without parsing
+ * the document just to decide whether it is admissible.
+ */
+function largeRoomFrameType(raw: string): unknown {
+  const value = /\s*:\s*("(?:[^"\\]|\\.){1,78}")/y;
+  let depth = 0;
+  let readKey = false;
+  for (let index = 0; index < raw.length; index++) {
+    const char = raw[index];
+    if (char === '"') {
+      const start = index;
+      while (++index < raw.length) {
+        if (raw[index] === '\\') index++;
+        else if (raw[index] === '"') break;
+      }
+      if (index >= raw.length) return undefined;
+      if (depth !== 1 || !readKey) continue;
+      readKey = false;
+      // A four-character key needs at most 24 characters when escaped.
+      if (index - start > 25) continue;
+      const key = raw.slice(start, index + 1);
+      try {
+        if (
+          key !== '"type"' &&
+          (!key.includes('\\') || JSON.parse(key) !== 'type')
+        )
+          continue;
+        value.lastIndex = index + 1;
+        const tag = value.exec(raw)?.[1];
+        return tag === undefined ? undefined : (JSON.parse(tag) as unknown);
+      } catch {
+        return undefined;
+      }
+    } else if (char === '{' || char === '[') {
+      depth++;
+      if (depth === 1) {
+        if (char !== '{') return undefined;
+        readKey = true;
+      }
+    } else if (char === '}' || char === ']') {
+      if (--depth <= 0) return undefined;
+    } else if (char === ',' && depth === 1) {
+      readKey = true;
+    }
+  }
+  return undefined;
+}
+
 /** Sessions whose last live verdict the room remembers, at most. */
 const MAX_SOCKET_SESSION_VERDICTS = 256;
 
@@ -11712,24 +11762,19 @@ export class ProjectCollaborationRoom extends DurableObject {
       socket.close(4001, 'Cloud project was permanently deleted.');
       return;
     }
-    let largeType: string | undefined;
+    let largeType: unknown;
     if (raw.length > MAX_ROOM_CONTROL_CHARS) {
-      // Existing clients serialize type first. Limit the prefix inspection
-      // even when the rest of the frame contains an oversized value.
-      largeType = /^\s*\{\s*"type"\s*:\s*"(hello|document|e2ee-document)"/.exec(
-        raw.slice(0, 128)
-      )?.[1];
+      if (role !== 'viewer') largeType = largeRoomFrameType(raw);
       const permittedType =
         encrypted.format === 2
           ? largeType === 'e2ee-document'
           : largeType === 'document' || largeType === 'hello';
       const connection = this.sockets.get(socket);
-      const currentRole =
-        permittedType && role !== 'viewer'
-          ? await this.currentConnectionRole(
-              connection ?? { userId, role, email }
-            )
-          : null;
+      const currentRole = permittedType
+        ? await this.currentConnectionRole(
+            connection ?? { userId, role, email }
+          )
+        : null;
       if (!currentRole || currentRole === 'viewer') {
         socket.close(1009, 'Collaboration message is too large.');
         this.removeSocket(socket);
