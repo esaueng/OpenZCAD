@@ -1,6 +1,8 @@
-import { commandFactories } from '@openzcad/command-system';
+import { commandFactories, type AnyCommand } from '@openzcad/command-system';
 import {
+  findSketch,
   numberedFeatureName,
+  type createBodyFeatureIds,
   type ExtrudeInput
 } from '@openzcad/document-core';
 import {
@@ -21,7 +23,12 @@ import type {
 } from '@openzcad/shared';
 import { refusingWarning } from './featureValidation';
 
-export { profileTravelDirection } from './inPlace/profileTravelDirection';
+import { profileTravelDirection } from './inPlace/profileTravelDirection';
+import type {
+  InPlaceContext,
+  InPlaceRequest,
+  InPlaceSlots
+} from './inPlace/tools';
 
 type DerivedState = ProjectDocument['derived'];
 type ExtrudeCommand = ReturnType<typeof commandFactories.extrudeSketch>;
@@ -300,6 +307,75 @@ export async function resolveExtrudeOperation(
   });
 }
 
+type InPlaceProfileRequest = Extract<
+  InPlaceRequest,
+  { tool: 'revolve' | 'sweep' | 'loft' }
+>;
+type ProfileResultIds = ReturnType<typeof createBodyFeatureIds>;
+
+/** Publish the automatic card preview with the exact command that built it. */
+export async function resolveInPlaceProfileOperation(options: {
+  base: ProjectDocument;
+  request: InPlaceProfileRequest;
+  inputs: { slots: InPlaceSlots; context: InPlaceContext };
+  command: AnyCommand;
+  commandFor(
+    request: InPlaceProfileRequest,
+    name: string,
+    ids: ProfileResultIds
+  ): AnyCommand;
+  name: string;
+  derive(document: ProjectDocument): Promise<DerivedState>;
+  signal?: AbortSignal;
+}) {
+  const { base, request, inputs, command, name, derive, signal } = options;
+  signal?.throwIfAborted();
+  const leaf = command.commands?.at(-1) ?? command;
+  const ids = (leaf.payload as { ids?: ProfileResultIds }).ids;
+  if (!ids) throw new Error('The profile could not reserve a result body.');
+  const start =
+    request.tool === 'revolve'
+      ? request.sketchId
+      : request.tool === 'sweep'
+        ? request.profile.sketchId
+        : request.sections[0]?.sketchId;
+  const plane = start ? findSketch(base, start)?.planeRef : undefined;
+  const resolved = await inferProfileOperation({
+    base,
+    result: { ...ids, name },
+    toolName: request.tool,
+    commandFor: (operation, targetBodyId) =>
+      operation === 'new-body'
+        ? command
+        : options.commandFor(
+            { ...request, profileOperation: { operation, targetBodyId } },
+            name,
+            ids
+          ),
+    derive,
+    signal,
+    faceAttachment:
+      plane?.type === 'face'
+        ? {
+            bodyId: plane.bodyId,
+            direction: profileTravelDirection(
+              request,
+              inputs.slots,
+              inputs.context
+            )
+          }
+        : undefined
+  });
+  const { operation, targetBodyId } = resolved.inference;
+  return {
+    ...resolved,
+    profileOperation: {
+      operation: operation === 'intersect' ? ('new-body' as const) : operation,
+      targetBodyId
+    }
+  };
+}
+
 interface ProfileCommand {
   validate(base: ProjectDocument): void;
   apply(base: ProjectDocument): ProjectDocument;
@@ -347,7 +423,10 @@ export async function inferProfileOperation<
   const liveTargets = base.bodyOrder.flatMap((bodyId) => {
     const body = inferenceBody(bodyId, newBodyDerived);
     const rendered = ownEntry(newBodyDerived.bodyRepresentations, bodyId);
-    return body && rendered && !rendered.consumed && !rendered.meshReference
+    return body &&
+      rendered &&
+      !rendered.consumed &&
+      (toolName === 'extrusion' || !rendered.meshReference)
       ? [body]
       : [];
   });

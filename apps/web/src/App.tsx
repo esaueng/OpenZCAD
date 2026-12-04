@@ -31680,86 +31680,15 @@ export function App() {
           }
         };
       }
-      if (
+      const profileTool =
         request.tool === 'revolve' ||
         request.tool === 'sweep' ||
-        request.tool === 'loft'
-      ) {
-        const name = newFeatureName(title);
-        const ids = createBodyFeatureIds();
-        const command = inPlaceCommandFor(request, name, ids);
-        const base = managerRef.current?.document;
-        const startSketchId =
-          request.tool === 'revolve'
-            ? request.sketchId
-            : request.tool === 'sweep'
-              ? request.profile.sketchId
-              : request.sections[0]?.sketchId;
-        const plane =
-          base && startSketchId
-            ? findSketch(base, startSketchId)?.planeRef
-            : null;
-        return {
-          command,
-          validate: command.validate,
-          apply: command.apply,
-          resultBodyId: ids.bodyId,
-          ...(!request.profileOperation && base
-            ? {
-                resolvePreview: async (signal?: AbortSignal) => {
-                  const { inferProfileOperation, profileTravelDirection } =
-                    await extrudeInference();
-                  signal?.throwIfAborted();
-                  const resolved = await inferProfileOperation({
-                    base,
-                    result: { ...ids, name },
-                    toolName: request.tool,
-                    commandFor: (operation, targetBodyId) =>
-                      operation === 'new-body'
-                        ? command
-                        : inPlaceCommandFor(
-                            {
-                              ...request,
-                              profileOperation: { operation, targetBodyId }
-                            },
-                            name,
-                            ids
-                          ),
-                    derive: (document) =>
-                      syncCandidate(document, undefined, undefined, { signal }),
-                    faceAttachment:
-                      plane?.type === 'face'
-                        ? {
-                            bodyId: plane.bodyId,
-                            direction: profileTravelDirection(
-                              request,
-                              inputs.slots,
-                              inputs.context
-                            )
-                          }
-                        : undefined,
-                    signal
-                  });
-                  const { operation, targetBodyId } = resolved.inference;
-                  return {
-                    ...resolved,
-                    profileOperation: {
-                      operation:
-                        operation === 'intersect' ? 'new-body' : operation,
-                      targetBodyId
-                    }
-                  };
-                }
-              }
-            : {})
-        };
-      }
-      // A pattern's frame is named as its commit names it, so Done can land
-      // this very command and keep the rebuild the frame already made.
-      const command = inPlaceCommandFor(
-        request,
-        request.tool === 'pattern' ? newFeatureName(title) : title
-      );
+        request.tool === 'loft';
+      const name =
+        profileTool || request.tool === 'pattern'
+          ? newFeatureName(title)
+          : title;
+      const command = inPlaceCommandFor(request, name);
       const datum = inPlaceDatum(request, command);
       const base = managerRef.current?.document;
       return {
@@ -31767,6 +31696,25 @@ export function App() {
         validate: (document) => command.validate(document),
         apply: (document) => command.apply(document),
         resultBodyId: inPlaceResultBodyId(request, command),
+        ...(profileTool && !request.profileOperation && base
+          ? {
+              resolvePreview: async (signal?: AbortSignal) => {
+                const { resolveInPlaceProfileOperation } =
+                  await extrudeInference();
+                return resolveInPlaceProfileOperation({
+                  base,
+                  request,
+                  inputs,
+                  command,
+                  commandFor: inPlaceCommandFor,
+                  name,
+                  derive: (document) =>
+                    syncCandidate(document, undefined, undefined, { signal }),
+                  signal
+                });
+              }
+            }
+          : {}),
         ...(datum
           ? {
               check: (derived: ProjectDocument['derived']) =>
