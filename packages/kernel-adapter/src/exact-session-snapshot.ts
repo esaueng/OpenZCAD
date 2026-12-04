@@ -17,7 +17,7 @@
  * only once that body matches its part of the {@link projectionSignature}
  * recorded when the session was captured (`CapturedProjection`), and
  * completes only once its whole projection does (`projectionMatches`; both
- * in `exact-session-restore.ts`, loaded only by a restore).
+ * in `exact-session-restore.ts`, loaded only by a restore or a capture).
  * Any refusal, throw or mismatch drops the restored kernel, withdraws what
  * was shown and replays the history as before.
  *
@@ -37,9 +37,9 @@ import {
   denseEvery,
   isObject,
   signatureReplacer,
-  structuredDigest,
-  MEASUREMENT_TOPOLOGY_KEYS
+  structuredDigest
 } from './exact-session-values';
+import type { MEASUREMENT_TOPOLOGY_KEYS } from './exact-session-values';
 export {
   measurementsDigest,
   MEASUREMENT_TOPOLOGY_KEYS
@@ -111,7 +111,8 @@ export interface PersistedHistorySession {
   /** {@link measurementsDigest} of `measurements`; present exactly with it. */
   measurementsDigest?: string;
   /**
-   * {@link referenceMeshesDigest} of the build's mesh references. Those
+   * `referenceMeshesDigest` (`exact-session-restore.ts`) of the build's
+   * mesh references. Those
    * meshes are shown as stored, live outside the kernel bytes and are not
    * in the projection signature, so a session whose build holds one is
    * restored only when this digest holds.
@@ -141,18 +142,6 @@ export interface PersistedBodyMeasurement {
   topology: BodyMeasurementTopology;
 }
 
-/** The measurement fields of a body's topology, cloned. */
-export function measurementTopologyOf(
-  topology: BodyTopology | undefined
-): BodyMeasurementTopology {
-  const picked: Record<string, unknown> = {};
-  for (const key of MEASUREMENT_TOPOLOGY_KEYS) {
-    if (topology?.[key] !== undefined)
-      picked[key] = structuredClone(topology[key]);
-  }
-  return picked;
-}
-
 /**
  * The digest a session stores beside its reuse tables: two independent
  * 53-bit string hashes of their canonical JSON. It detects storage damage,
@@ -161,84 +150,6 @@ export function measurementTopologyOf(
  */
 export function reuseStateDigest(state: PrimitiveReuseState): string | null {
   return structuredDigest(state);
-}
-
-/**
- * Whether every shape a stored build lists is an object and every mesh
- * reference has the arrays {@link referenceMeshesDigest} reads, of the
- * types it is used as. A stored session's shape check does not read inside
- * these, so storage damage there (a lost shape, a missing array) is found
- * here, before anything reads them.
- */
-export function buildShapesWellFormed(
-  build: Pick<ExactBuildResult, 'shapes'>
-): boolean {
-  if (!(build.shapes instanceof Map)) return false;
-  for (const entry of build.shapes.values()) {
-    const shape: unknown = entry;
-    if (!isObject(shape)) return false;
-    const mesh = shape.referenceMesh;
-    if (mesh === undefined || mesh === null) continue;
-    if (
-      !isObject(mesh) ||
-      !(mesh.vertices instanceof Float64Array) ||
-      !(mesh.indices instanceof Uint32Array)
-    )
-      return false;
-  }
-  return true;
-}
-
-/**
- * A digest of every mesh reference in a build (body id, vertices and
- * indices, bit for bit, with their element types and counts), or null when
- * the build holds none. The element type is part of it: the same bytes read
- * back as other numbers are another mesh.
- */
-export function referenceMeshesDigest(
-  build: Pick<ExactBuildResult, 'shapes'>
-): string | null {
-  let h1 = 0xdeadbeef;
-  let h2 = 0x41c6ce57;
-  let length = 0;
-  let found = false;
-  const mix = (word: number) => {
-    h1 = Math.imul(h1 ^ word, 2654435761);
-    h2 = Math.imul(h2 ^ word, 1597334677);
-    length += 1;
-  };
-  const words = (view: Float64Array | Uint32Array) => {
-    mix(view instanceof Float64Array ? 1 : view instanceof Uint32Array ? 2 : 0);
-    mix(view.length);
-    const bytes = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
-    const whole = bytes.byteLength >>> 2;
-    const aligned =
-      bytes.byteOffset % 4 === 0
-        ? new Uint32Array(bytes.buffer, bytes.byteOffset, whole)
-        : new Uint32Array(bytes.slice(0, whole * 4).buffer);
-    mix(bytes.byteLength);
-    for (let index = 0; index < aligned.length; index += 1)
-      mix(aligned[index]!);
-    for (let index = whole * 4; index < bytes.byteLength; index += 1)
-      mix(bytes[index]!);
-  };
-  for (const [bodyId, shape] of build.shapes) {
-    const mesh = shape.referenceMesh;
-    if (!mesh) continue;
-    found = true;
-    for (let index = 0; index < bodyId.length; index += 1)
-      mix(bodyId.charCodeAt(index));
-    words(mesh.vertices);
-    words(mesh.indices);
-  }
-  if (!found) return null;
-  h1 =
-    Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^
-    Math.imul(h2 ^ (h2 >>> 13), 3266489909);
-  h2 =
-    Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^
-    Math.imul(h1 ^ (h1 >>> 13), 3266489909);
-  return `m${length.toString(36)}-${(h1 >>> 0).toString(36)}-${(h2 >>> 0).toString(36)}`;
 }
 
 const isHandleList = (value: unknown): value is number[] =>

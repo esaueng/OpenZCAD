@@ -1,9 +1,21 @@
 /**
  * Matching a restored session against the projection it was captured with
- * (`exact-session-snapshot.ts`). Only a reopen that restores a session needs
- * it, so the adapter loads it on demand and it stays out of the exact chunk.
+ * (`exact-session-snapshot.ts`), and the tables a capture stores for that
+ * match. Only a reopen that restores a session or an idle capture needs
+ * them, so the adapter loads this on demand and it stays out of the exact
+ * chunk.
  */
+import {
+  nowIso,
+  type BodyId,
+  type BodyTopology,
+  type DerivedState,
+  type GeometryBodyRepresentation,
+  type GeometryReadyState
+} from '@openzcad/shared';
+import type { ExactBuildResult } from './exact-types';
 import type {
+  BodyMeasurementTopology,
   PersistedBodyMeasurement,
   PersistedHistorySession
 } from './exact-session-snapshot';
@@ -211,4 +223,244 @@ export function readPersistedMeasurements(
   }
   for (const bodyId of repeated) byBody.delete(bodyId);
   return byBody;
+}
+
+/** The measurement fields of a body's topology, cloned. */
+export function measurementTopologyOf(
+  topology: BodyTopology | undefined
+): BodyMeasurementTopology {
+  const picked: Record<string, unknown> = {};
+  for (const key of MEASUREMENT_TOPOLOGY_KEYS) {
+    if (topology?.[key] !== undefined)
+      picked[key] = structuredClone(topology[key]);
+  }
+  return picked;
+}
+
+/**
+ * Whether every shape a stored build lists is an object and every mesh
+ * reference has the arrays {@link referenceMeshesDigest} reads, of the
+ * types it is used as. A stored session's shape check does not read inside
+ * these, so storage damage there (a lost shape, a missing array) is found
+ * here, before anything reads them.
+ */
+export function buildShapesWellFormed(
+  build: Pick<ExactBuildResult, 'shapes'>
+): boolean {
+  if (!(build.shapes instanceof Map)) return false;
+  for (const entry of build.shapes.values()) {
+    const shape: unknown = entry;
+    if (!isObject(shape)) return false;
+    const mesh = shape.referenceMesh;
+    if (mesh === undefined || mesh === null) continue;
+    if (
+      !isObject(mesh) ||
+      !(mesh.vertices instanceof Float64Array) ||
+      !(mesh.indices instanceof Uint32Array)
+    )
+      return false;
+  }
+  return true;
+}
+
+/**
+ * A digest of every mesh reference in a build (body id, vertices and
+ * indices, bit for bit, with their element types and counts), or null when
+ * the build holds none. The element type is part of it: the same bytes read
+ * back as other numbers are another mesh.
+ */
+export function referenceMeshesDigest(
+  build: Pick<ExactBuildResult, 'shapes'>
+): string | null {
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  let length = 0;
+  let found = false;
+  const mix = (word: number) => {
+    h1 = Math.imul(h1 ^ word, 2654435761);
+    h2 = Math.imul(h2 ^ word, 1597334677);
+    length += 1;
+  };
+  const words = (view: Float64Array | Uint32Array) => {
+    mix(view instanceof Float64Array ? 1 : view instanceof Uint32Array ? 2 : 0);
+    mix(view.length);
+    const bytes = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
+    const whole = bytes.byteLength >>> 2;
+    const aligned =
+      bytes.byteOffset % 4 === 0
+        ? new Uint32Array(bytes.buffer, bytes.byteOffset, whole)
+        : new Uint32Array(bytes.slice(0, whole * 4).buffer);
+    mix(bytes.byteLength);
+    for (let index = 0; index < aligned.length; index += 1)
+      mix(aligned[index]!);
+    for (let index = whole * 4; index < bytes.byteLength; index += 1)
+      mix(bytes[index]!);
+  };
+  for (const [bodyId, shape] of build.shapes) {
+    const mesh = shape.referenceMesh;
+    if (!mesh) continue;
+    found = true;
+    for (let index = 0; index < bodyId.length; index += 1)
+      mix(bodyId.charCodeAt(index));
+    words(mesh.vertices);
+    words(mesh.indices);
+  }
+  if (!found) return null;
+  h1 =
+    Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^
+    Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 =
+    Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^
+    Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return `m${length.toString(36)}-${(h1 >>> 0).toString(36)}-${(h2 >>> 0).toString(36)}`;
+}
+
+/**
+ * The measurements a complete projection published, for the bodies whose
+ * analysis inputs the sync recorded, with their digest; or nothing.
+ */
+export function sessionMeasurements(
+  derived: DerivedState,
+  inputKeys: ReadonlyMap<BodyId, string> | undefined
+): Pick<PersistedHistorySession, 'measurements' | 'measurementsDigest'> {
+  if (!inputKeys) return {};
+  const measurements: PersistedBodyMeasurement[] = [];
+  for (const [bodyId, inputKey] of inputKeys) {
+    const body = derived.bodyRepresentations[bodyId];
+    if (!body || typeof body.volume !== 'number') continue;
+    measurements.push({
+      bodyId,
+      inputKey,
+      volume: body.volume,
+      topology: measurementTopologyOf(body.topology)
+    });
+  }
+  const digest = measurementsDigest(measurements);
+  return digest === null || measurements.length === 0
+    ? {}
+    : { measurements, measurementsDigest: digest };
+}
+
+/** The digest of a build's mesh references, when it holds any. */
+export function referenceMeshTables(
+  build: ExactBuildResult
+): Pick<PersistedHistorySession, 'referenceMeshDigest'> {
+  const digest = referenceMeshesDigest(build);
+  return digest === null ? {} : { referenceMeshDigest: digest };
+}
+
+/**
+ * How often a restored session republishes the display geometry measured
+ * so far. The first body is shown at once; later ones are gathered so the
+ * viewer is not handed a publication per small body.
+ */
+const RESTORE_PUBLICATION_INTERVAL_MS = 400;
+
+/**
+ * Display geometry of a restored session, shown body by body as each is
+ * measured and found to be the captured body (`syncMeasuredDocument`, only
+ * when asked with `progressiveRestore`); copies the analysis cannot change.
+ */
+export class RestorePublication {
+  /** Whether any of it was shown. */
+  private published = false;
+  private publishedAt = Number.NEGATIVE_INFINITY;
+  /** What the last publication showed: its bodies and warnings. */
+  private publishedKey = '';
+  private meshBytes = 0;
+  private readonly shown = new Map<string, GeometryBodyRepresentation>();
+
+  constructor(
+    /** The build being restored; its warnings are read when published. */
+    private readonly build: Pick<
+      ExactBuildResult,
+      'warnings' | 'featureWarnings'
+    >,
+    /** The sync's display geometry by body, in document body order. */
+    private readonly geometry: Record<string, GeometryBodyRepresentation>,
+    private readonly onGeometryReady: (geometry: GeometryReadyState) => void,
+    /**
+     * Display mesh shown body by body (`RESTORE_PUBLICATION_MESH_BYTES` in
+     * the adapter); past it the rest waits for the end of the display pass.
+     */
+    private readonly meshBudget: number
+  ) {}
+
+  private key(): string {
+    return JSON.stringify([
+      this.shown.size,
+      this.build.warnings,
+      this.build.featureWarnings
+    ]);
+  }
+
+  private publish(): void {
+    const bodyRepresentations: Record<string, GeometryBodyRepresentation> = {};
+    for (const bodyId of Object.keys(this.geometry)) {
+      const body = this.shown.get(bodyId);
+      if (body) bodyRepresentations[bodyId] = body;
+    }
+    this.onGeometryReady({
+      bodyRepresentations,
+      warnings: [...this.build.warnings],
+      featureWarnings: structuredClone(this.build.featureWarnings),
+      updatedAt: nowIso(),
+      analysis: 'pending'
+    });
+    this.published = true;
+    this.publishedAt = performance.now();
+    this.publishedKey = this.key();
+  }
+
+  /** Adds a matched body, and shows what is gathered when it is due. */
+  admit(bodyId: string): void {
+    const body = structuredClone(this.geometry[bodyId]!);
+    this.shown.set(bodyId, body);
+    this.meshBytes +=
+      body.mesh.vertices.byteLength + body.mesh.indices.byteLength;
+    // The first body at once, whatever its size; later ones while the
+    // stream can still send them as deltas.
+    if (
+      !this.published ||
+      (this.meshBytes <= this.meshBudget &&
+        performance.now() - this.publishedAt >= RESTORE_PUBLICATION_INTERVAL_MS)
+    )
+      this.publish();
+  }
+
+  /**
+   * At the end of the display pass, shows what is not shown yet and says
+   * whether it did. Past the stream's delta base and with nothing left to
+   * analyse, it leaves the rest to the complete projection that follows at
+   * once: one full send, not two. Nor is what was last shown sent again.
+   */
+  publishRest(analysisPending: boolean): boolean {
+    if (
+      (!analysisPending && this.meshBytes > this.meshBudget) ||
+      this.key() === this.publishedKey
+    )
+      return false;
+    this.publish();
+    return true;
+  }
+
+  /**
+   * Withdraws everything shown, after the sync failed (refused, threw or
+   * was superseded): whatever comes next, the replay or a newer sync,
+   * replaces an empty model rather than one that was never matched.
+   */
+  withdraw(): void {
+    if (!this.published) return;
+    try {
+      this.onGeometryReady({
+        bodyRepresentations: {},
+        warnings: [],
+        featureWarnings: [],
+        updatedAt: nowIso(),
+        analysis: 'pending'
+      });
+    } catch {
+      // The listener's failure must not mask the sync's own.
+    }
+  }
 }

@@ -485,20 +485,15 @@ import {
   type CheckpointMemoryStats,
   type RebuildCacheEvent
 } from './exact-history-cache';
-// Types only: the module itself loads on demand (`syncMeasuredDocument`).
+// Types only: the module itself loads on demand (a restore or a capture).
 import type * as RestoreMatching from './exact-session-restore';
 import {
   kernelSnapshotSupport,
-  measurementsDigest,
-  measurementTopologyOf,
   projectionSignature,
-  referenceMeshesDigest,
-  buildShapesWellFormed,
   restoreKernelSnapshot,
   reuseStateDigest,
   snapshotKernel,
   PERSISTED_HISTORY_SESSION_FORMAT,
-  type PersistedBodyMeasurement,
   type PersistedHistorySession
 } from './exact-session-snapshot';
 export {
@@ -528,40 +523,6 @@ function reuseTables(
 }
 
 /**
- * The measurements a complete projection published, for the bodies whose
- * analysis inputs the sync recorded, with their digest; or nothing.
- */
-function sessionMeasurements(
-  derived: DerivedState,
-  inputKeys: ReadonlyMap<BodyId, string> | undefined
-): Pick<PersistedHistorySession, 'measurements' | 'measurementsDigest'> {
-  if (!inputKeys) return {};
-  const measurements: PersistedBodyMeasurement[] = [];
-  for (const [bodyId, inputKey] of inputKeys) {
-    const body = derived.bodyRepresentations[bodyId];
-    if (!body || typeof body.volume !== 'number') continue;
-    measurements.push({
-      bodyId,
-      inputKey,
-      volume: body.volume,
-      topology: measurementTopologyOf(body.topology)
-    });
-  }
-  const digest = measurementsDigest(measurements);
-  return digest === null || measurements.length === 0
-    ? {}
-    : { measurements, measurementsDigest: digest };
-}
-
-/** The digest of a build's mesh references, when it holds any. */
-function referenceMeshTables(
-  build: ExactBuildResult
-): Pick<PersistedHistorySession, 'referenceMeshDigest'> {
-  const digest = referenceMeshesDigest(build);
-  return digest === null ? {} : { referenceMeshDigest: digest };
-}
-
-/**
  * Everything a body's analysis jobs read besides its exact shape (see
  * `prepareShapeMeasurement`): a stored measurement taken with other inputs
  * is not this sync's measurement.
@@ -588,13 +549,6 @@ function measurementInputKey(
     volumeScreens
   ]);
 }
-
-/**
- * How often a restored session republishes the display geometry measured
- * so far. The first body is shown at once; later ones are gathered so the
- * viewer is not handed a publication per small body.
- */
-const RESTORE_PUBLICATION_INTERVAL_MS = 400;
 
 /**
  * Display mesh a restored session shows body by body. Past it the worker's
@@ -5054,13 +5008,24 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     ) {
       let restored: RemusKernel | null = null;
       try {
+        // Only a restore loads the matching code. A failed load (a
+        // transient fetch failure of its chunk) replays without seeding
+        // and says nothing about the session: it is reported `unavailable`,
+        // never `rejected`, so the stored session stays for the next reopen.
+        let restoreMatching: typeof RestoreMatching;
+        try {
+          restoreMatching = await import('./exact-session-restore');
+        } catch (error) {
+          this.sessionRestoreOutcome = 'unavailable';
+          throw error;
+        }
         // The stored shapes are read below and mesh references are shown as
         // stored: refused unless they are well formed and the digest
         // captured with the meshes holds (see `referenceMeshDigest`). The
         // session matched this document, so its refusal is a rejected
         // restore.
-        const meshDigest = buildShapesWellFormed(offered.build)
-          ? referenceMeshesDigest(offered.build)
+        const meshDigest = restoreMatching.buildShapesWellFormed(offered.build)
+          ? restoreMatching.referenceMeshesDigest(offered.build)
           : undefined;
         if (
           meshDigest === undefined ||
@@ -6842,6 +6807,9 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       )
         return null;
       try {
+        // The tables a restore matches against load with its code; a
+        // failed load only means this state is not persisted.
+        const tables = await import('./exact-session-restore');
         const kernelBytes = snapshotKernel(kernel);
         const build = cloneBuildState(live.build);
         return {
@@ -6859,8 +6827,11 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           projectionSignature: projectionSignature(live.derived),
           replayWork: this.historyReplayWork,
           ...reuseTables(this.primitiveBuildCache),
-          ...sessionMeasurements(live.derived, live.measurementInputKeys),
-          ...referenceMeshTables(build)
+          ...tables.sessionMeasurements(
+            live.derived,
+            live.measurementInputKeys
+          ),
+          ...tables.referenceMeshTables(build)
         };
       } catch {
         // A refusal (`snapshot:poisoned`, `transient_state`, a limit) only
@@ -7118,9 +7089,9 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     // A newer edit may have arrived while the awaits above yielded: stop a
     // superseded rebuild before it burns worker time, with the typed cancel.
     throwIfBuildCancelled(cancellation);
-    // Whether a restored session showed any of its geometry: if the sync
-    // then fails, what it showed is withdrawn (see the catch below).
-    let restorePublished = false;
+    // A restored session's progressive display: if the sync fails after
+    // it showed anything, that is withdrawn (see the catch below).
+    let restoredGeometry: RestoreMatching.RestorePublication | null = null;
     // The history kernel outlives this call on purpose — its checkpoints are
     // what the next sync restores. On ANY throw the whole cache is dropped:
     // a failed sync must never leave a table the next sync would trust.
@@ -7288,26 +7259,19 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       // is measured and found to be the captured body; copies the analysis
       // below cannot change. Only when asked (`progressiveRestore`):
       // otherwise the restore publishes its complete projection alone.
-      const restoredGeometry =
-        seededSession &&
+      if (
+        restoreMatching &&
         onGeometryReady &&
         !geometryOnly &&
         this.offeredProgressively
-          ? new Map<BodyId, GeometryBodyRepresentation>()
-          : null;
-      let restorePublishedAt = Number.NEGATIVE_INFINITY;
-      // What the last restored publication showed: its bodies and warnings.
-      let restorePublishedKey = '';
-      const restorePublicationKey = () =>
-        JSON.stringify([
-          restoredGeometry?.size ?? 0,
-          build.warnings,
-          build.featureWarnings
-        ]);
-      let restoredMeshBytes = 0;
-      const restoreMeshBudget =
-        this.options.restorePublicationMeshBytes ??
-        RESTORE_PUBLICATION_MESH_BYTES;
+      )
+        restoredGeometry = new restoreMatching.RestorePublication(
+          build,
+          geometryRepresentations,
+          onGeometryReady,
+          this.options.restorePublicationMeshBytes ??
+            RESTORE_PUBLICATION_MESH_BYTES
+        );
       // Bodies whose analysis still has to run after the display pass.
       let analysisPending = 0;
       const buildRefused = () =>
@@ -7315,25 +7279,6 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           (warning) =>
             warning.kind === 'build-failed' || warning.kind === 'refusal'
         );
-      const publishRestoredGeometry = () => {
-        if (!restoredGeometry || !onGeometryReady) return;
-        const bodyRepresentations: Record<BodyId, GeometryBodyRepresentation> =
-          {};
-        for (const bodyId of Object.keys(geometryRepresentations) as BodyId[]) {
-          const body = restoredGeometry.get(bodyId);
-          if (body) bodyRepresentations[bodyId] = body;
-        }
-        onGeometryReady({
-          bodyRepresentations,
-          warnings: [...build.warnings],
-          featureWarnings: structuredClone(build.featureWarnings),
-          updatedAt: nowIso(),
-          analysis: 'pending'
-        });
-        restorePublished = true;
-        restorePublishedAt = performance.now();
-        restorePublishedKey = restorePublicationKey();
-      };
       /**
        * A restored body is the captured one, or the session is refused
        * before anything of it is shown; then it is shown when due.
@@ -7344,20 +7289,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           throw this.rejectSessionRestore(
             'A restored body disagrees with its captured projection.'
           );
-        if (!restoredGeometry || !geometryValid || buildRefused()) return;
-        const body = structuredClone(geometryRepresentations[bodyId]!);
-        restoredGeometry.set(bodyId, body);
-        restoredMeshBytes +=
-          body.mesh.vertices.byteLength + body.mesh.indices.byteLength;
-        // The first body at once, whatever its size; later ones while the
-        // stream can still send them as deltas.
-        if (
-          !restorePublished ||
-          (restoredMeshBytes <= restoreMeshBudget &&
-            performance.now() - restorePublishedAt >=
-              RESTORE_PUBLICATION_INTERVAL_MS)
-        )
-          publishRestoredGeometry();
+        if (restoredGeometry && geometryValid && !buildRefused())
+          restoredGeometry.admit(bodyId);
       };
 
       for (const bodyId of document.bodyOrder) {
@@ -8168,15 +8101,10 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         restoredGeometry &&
         geometryValid &&
         !buildRefused() &&
-        // Past the stream's delta base and with nothing left to analyse,
-        // the complete projection follows at once: one full send, not two.
-        (analysisPending > 0 || restoredMeshBytes <= restoreMeshBudget) &&
-        // Nor is what was last shown sent again.
-        restorePublicationKey() !== restorePublishedKey
+        // Every body was admitted above; this shows the rest with the
+        // build's final warnings. The projection is still matched below.
+        restoredGeometry.publishRest(analysisPending > 0)
       ) {
-        // Every body was admitted above; this one has the build's final
-        // warnings. The projection is still matched below.
-        publishRestoredGeometry();
         await scheduling.checkpoint(true);
         throwIfBuildCancelled(cancellation);
       } else if (
@@ -8364,19 +8292,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       // (refused, threw or was superseded) withdraws all of it: whatever
       // comes next, the replay below or a newer sync, replaces an empty
       // model rather than one that was never matched.
-      if (restorePublished && onGeometryReady) {
-        try {
-          onGeometryReady({
-            bodyRepresentations: {},
-            warnings: [],
-            featureWarnings: [],
-            updatedAt: nowIso(),
-            analysis: 'pending'
-          });
-        } catch {
-          // The listener's failure must not mask the sync's own.
-        }
-      }
+      restoredGeometry?.withdraw();
       // Cancellation is not a failure to recover from: it commits nothing —
       // no measured shapes, no mass snapshot, no cache event — and rethrows
       // typed, so the last valid model stays and a stale result can never
