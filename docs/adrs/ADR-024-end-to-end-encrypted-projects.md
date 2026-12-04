@@ -3068,6 +3068,31 @@ append it does the following:
   - It is keyed by **user id, not identity**. An identity replacement's
     new genesis entry must therefore itself be version 4 and hybrid
     signed. A marked client refuses a replacement list without that.
+  - Only the user removes it, on each browser that holds it, with an
+    explicit **reset** in Settings after a confirmation: "forget the keys
+    this browser remembers from an earlier version of this account". It
+    clears that browser's floor marker, device-list pin and device keys for
+    the account. Nothing a server answers triggers it, an erasure answer
+    included.
+    - The reset is offered only while the stored trust cannot be
+      satisfied: a list the pin or marker refuses (including no list
+      while a pin remains), or no account on the server while the marker
+      remains. User ids are stable per email, so after an erasure a new
+      setup in that browser is otherwise refused as a downgrade.
+    - An erasure answer retires neither the pin nor the marker, so a false
+      one leaves the live account verifiable, and recoverable with the
+      recovery key, when the server serves its list again.
+    - The reset clears exactly the pin and marker the offer was shown for,
+      read from storage (never one page's memory). It re-reads them before
+      and under the device lock and refuses if another tab changed them.
+      Under the lock it cancels this device's approval request (a failure
+      keeps it), deletes the device keys, then removes the marker and last
+      the pin, each compared and removed in one step. A failure leaves the
+      offer standing for a retry. If the pin moved after the marker went,
+      the reset puts the marker back unless another tab recorded one, and
+      refuses.
+    - Afterwards that browser trusts the next list on first sight, as a new
+      browser does. The user accepts this by confirming.
 - From then on, for that account, the client refuses on **send and
   receive**:
   - any Seal 1 record, with one exception: the read-only **historical
