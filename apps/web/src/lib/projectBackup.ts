@@ -280,38 +280,84 @@ export async function readProjectBackupText(file: Blob): Promise<string> {
   if (file.size > MAX_PROJECT_BACKUP_BYTES)
     throw new Error('Project backup exceeds the 256 MB limit.');
   const reader = file.stream().getReader();
-  const decoder = new TextDecoder();
-  const structure = new JsonComplexityGuard(72, 2_000_000);
-  const chunks: string[] = [];
-  let bytes = 0;
-  try {
-    while (true) {
-      const chunk = await reader.read();
-      if (chunk.done) break;
-      bytes += chunk.value.byteLength;
-      if (bytes > MAX_PROJECT_BACKUP_BYTES)
-        throw new Error('Project backup exceeds the 256 MB limit.');
-      const text = decoder.decode(chunk.value, { stream: true });
-      structure.consume(text);
-      chunks.push(text);
+  async function* chunks(): AsyncGenerator<Uint8Array> {
+    try {
+      for (;;) {
+        const chunk = await reader.read();
+        if (chunk.done) return;
+        yield chunk.value;
+      }
+    } finally {
+      await reader.cancel();
+      reader.releaseLock();
     }
-  } finally {
-    await reader.cancel();
-    reader.releaseLock();
   }
-  chunks.push(decoder.decode());
-  return chunks.join('');
+  return readProjectBackupChunks(chunks());
 }
 
+const backupStructureGuard = () => new JsonComplexityGuard(72, 2_000_000);
+
+/** Shared by browser and native file readers. Guard each chunk before retaining it. */
+export async function readProjectBackupChunks(
+  chunks: AsyncIterable<Uint8Array>
+): Promise<string> {
+  const decoder = new TextDecoder();
+  const structure = backupStructureGuard();
+  const parts: string[] = [];
+  let bytes = 0;
+  for await (const chunk of chunks) {
+    bytes += chunk.byteLength;
+    if (bytes > MAX_PROJECT_BACKUP_BYTES)
+      throw new Error('Project backup exceeds the 256 MB limit.');
+    const text = decoder.decode(chunk, { stream: true });
+    structure.consume(text);
+    parts.push(text);
+  }
+  parts.push(decoder.decode());
+  return parts.join('');
+}
+
+const BACKUP_KEYS = new Set([
+  'format',
+  'version',
+  'document',
+  'files',
+  'sources',
+  'saveStates',
+  'measurements'
+]);
+
 export async function parseProjectBackup(text: string): Promise<ProjectBackup> {
-  if (new Blob([text]).size > MAX_PROJECT_BACKUP_BYTES)
+  if (text.length > MAX_PROJECT_BACKUP_BYTES)
     throw new Error('Project backup exceeds the 256 MB limit.');
+  backupStructureGuard().consume(text);
+  // Count in bounded slices to avoid a second backup-sized byte allocation.
+  // Text can end a slice in a surrogate pair, so keep those pairs together.
+  let bytes = 0;
+  for (let start = 0; start < text.length;) {
+    let end = Math.min(start + 65536, text.length);
+    const next = text.charCodeAt(end);
+    const previous = text.charCodeAt(end - 1);
+    if (
+      previous >= 0xd800 &&
+      previous <= 0xdbff &&
+      next >= 0xdc00 &&
+      next <= 0xdfff
+    )
+      end += 1;
+    bytes += new Blob([text.slice(start, end)]).size;
+    if (bytes > MAX_PROJECT_BACKUP_BYTES)
+      throw new Error('Project backup exceeds the 256 MB limit.');
+    start = end;
+  }
   const parsed = record(JSON.parse(text));
   if (
     parsed.format !== 'openzcad-project' ||
     (parsed.version !== 1 && parsed.version !== 2)
   )
     throw new Error('Not a supported OpenZCAD project backup.');
+  if (Object.keys(parsed).some((key) => !BACKUP_KEYS.has(key)))
+    throw new Error('Project backup contains an unknown field.');
   validateDocument(parsed.document);
   if (!Array.isArray(parsed.files) || parsed.files.length > 1_000)
     throw new Error('Project backup is missing its files.');
@@ -346,6 +392,8 @@ export async function parseProjectBackup(text: string): Promise<ProjectBackup> {
   // A damaged entry is named only once the documents are validated: what
   // the user can act on is the import that reads it, not its position (#2098).
   const damagedSources: { sha256: string; index: number }[] = [];
+  // Raw archived files are bounded by the serialized backup size. Gzip
+  // sources can expand beyond it, so also cap their cumulative logical size.
   let decodedSourceBytes = 0;
   for (const [index, value] of (
     (parsed.sources ?? []) as unknown[]

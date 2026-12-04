@@ -23,11 +23,16 @@
  * metres by any other tool comes in at its real size and the right way up.
  */
 
+import { JsonComplexityGuard, MAX_GLB_JSON_BYTES } from '@openzcad/shared';
+
 /** Millimetres per glTF unit. */
 const MILLIMETRES_PER_METRE = 1000;
 
 const GLB_MAGIC = 0x46546c67; // "glTF"
 const CHUNK_JSON = 0x4e4f534a; // "JSON"
+const MAX_SCENE_NODES = 100_000;
+// Allow room for mesh primitives, accessors and buffer views beside the scene graph.
+const MAX_GLB_JSON_SEPARATORS = MAX_SCENE_NODES * 24;
 
 /** The writer's extra root: millimetres to metres, then Z-up to Y-up. */
 export const GLTF_ROOT_NAME = 'OpenZCAD millimetres, Z up';
@@ -36,7 +41,6 @@ export const GLTF_ROOT_NAME = 'OpenZCAD millimetres, Z up';
 const Z_UP_TO_Y_UP: readonly number[] = [-Math.SQRT1_2, 0, 0, Math.SQRT1_2];
 
 interface GlbChunks {
-  readonly version: number;
   readonly jsonBytes: Uint8Array;
   /** Everything after the JSON chunk, byte for byte (the BIN chunk). */
   readonly rest: Uint8Array;
@@ -77,17 +81,26 @@ function readGlbChunks(data: Uint8Array): GlbChunks {
   }
   const end = 20 + jsonLength;
   return {
-    version: view.getUint32(4, true),
     jsonBytes: data.subarray(20, end),
     rest: data.subarray(end)
   };
 }
 
 function decodeGlbJson(jsonBytes: Uint8Array): string {
-  return new TextDecoder('utf-8', {
+  if (jsonBytes.byteLength > MAX_GLB_JSON_BYTES)
+    throw new Error('GLB metadata exceeds the JSON chunk size limit.');
+  const text = new TextDecoder('utf-8', {
     fatal: true,
     ignoreBOM: true
   }).decode(jsonBytes);
+  // Separators bound the aggregate number of entries, including unused extensions.
+  // A single name or extension string has no reason to use the whole metadata budget.
+  new JsonComplexityGuard(
+    64,
+    MAX_GLB_JSON_SEPARATORS,
+    MAX_GLB_JSON_BYTES / 16
+  ).consume(text);
+  return text;
 }
 
 function readGlb(data: Uint8Array) {
@@ -312,7 +325,6 @@ export function glbPlacement(data: Uint8Array): readonly number[] {
     index,
     parent: IDENTITY
   }));
-  const MAX_SCENE_NODES = 100_000;
   if (nodes.length > MAX_SCENE_NODES || pending.length > MAX_SCENE_NODES) {
     throw new Error('This GLB exceeds the scene node limit.');
   }
@@ -467,21 +479,22 @@ function identityNodeJson(source: string): string | null {
  * the authored geometry rather than to wherever a scene scale puts it.
  *
  * Only numeric transform values change. The reader still parses the original
- * header, property names, all other values, and BIN chunk. A file this cannot
- * read as a version-2 GLB is returned unchanged, for the reader's own named
- * refusal. A second JSON chunk is
+ * header, property names, all other values, and BIN chunk. A second JSON chunk is
  * refused here: the reader takes the last JSON chunk and this the first, so
  * the two would otherwise disagree about what the scene is.
  */
 export function glbWithIdentityNodes(data: Uint8Array): Uint8Array {
-  let chunks: GlbChunks;
-  try {
-    chunks = readGlbChunks(data);
-  } catch {
-    return data;
+  // The reader diagnoses unsupported versions from its header, before
+  // interpreting chunks (which have a different layout in GLB 1).
+  if (data.byteLength >= 12) {
+    const header = new DataView(data.buffer, data.byteOffset, data.byteLength);
+    if (
+      header.getUint32(0, true) === GLB_MAGIC &&
+      header.getUint32(4, true) !== 2
+    )
+      return data;
   }
-  const { version, jsonBytes, rest } = chunks;
-  if (version !== 2) return data;
+  const { jsonBytes, rest } = readGlbChunks(data);
   const trailing = new DataView(rest.buffer, rest.byteOffset, rest.byteLength);
   for (let offset = 0; offset + 8 <= rest.byteLength;) {
     const length = trailing.getUint32(offset, true);
@@ -490,12 +503,12 @@ export function glbWithIdentityNodes(data: Uint8Array): Uint8Array {
     }
     offset += 8 + length;
   }
+  const text = decodeGlbJson(jsonBytes);
   let identitySource: string | null;
   try {
-    identitySource = identityNodeJson(decodeGlbJson(jsonBytes));
+    identitySource = identityNodeJson(text);
   } catch {
-    // Leave invalid UTF-8 or JSON tokens to the reader's diagnostics.
-    return data;
+    return data; // A malformed property name is diagnosed by the reader.
   }
   if (identitySource === null) return data;
   const identityGlb = new Uint8Array(data);

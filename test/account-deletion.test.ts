@@ -358,6 +358,87 @@ describe('account cloud-data deletion', () => {
     expect(queries).not.toContain('DELETE FROM users WHERE id');
   });
 
+  it('anonymises only monthly assistant costs when deleting profiles', async () => {
+    using raw = migratedDatabase();
+    const db = sqliteD1(raw);
+    const month = '2026-11';
+    for (const [name, cost] of [
+      ['one', 7_000],
+      ['two', 11_000]
+    ] as const) {
+      const userId = toUserId(`user_profile_ai_${name}`);
+      const email = `${name}@example.com`;
+      const requestId = `request-${name}`;
+      raw
+        .prepare('INSERT INTO users (id, email, created_at) VALUES (?, ?, ?)')
+        .run(userId, email, '2026-11-02T00:00:00.000Z');
+      raw
+        .prepare(
+          `INSERT INTO ai_credit_usage
+         (user_id, period, credits_used, capped_refunds, cost_microusd, last_request_id, last_refund_id)
+         VALUES (?, ?, 3, 1, ?, ?, ?)`
+        )
+        .run(userId, month, cost, requestId, requestId);
+      raw
+        .prepare(
+          `INSERT INTO ai_credit_requests
+         (request_id, user_id, period, credits, created_at, fingerprint, cost_microusd)
+         VALUES (?, ?, ?, 3, 1, ?, ?)`
+        )
+        .run(requestId, userId, month, 'a'.repeat(64), cost);
+      raw
+        .prepare(
+          `INSERT INTO ai_rate_limits (user_id, window_start, request_count, cost_units)
+         VALUES (?, 1, 1, 1)`
+        )
+        .run(`account:${userId}`);
+      raw
+        .prepare(
+          `INSERT INTO ai_concurrency_leases (lease_id, account_bucket, ip_bucket, expires_at)
+         VALUES (?, ?, 'ip:old-pseudonym', 1000)`
+        )
+        .run(requestId, `account:${userId}`);
+
+      await expect(
+        deleteAccountData(
+          { userId, email, displayName: name, mode: 'email-code' },
+          { scope: 'profile', confirmation: email },
+          { DB: db },
+          persistence()
+        )
+      ).resolves.toMatchObject({ ok: true, signedOut: true });
+      expect(
+        raw.prepare('SELECT email FROM users WHERE id = ?').get(userId)
+      ).toEqual({ email: null });
+      expect(
+        raw
+          .prepare('SELECT * FROM ai_credit_usage WHERE user_id = ?')
+          .all(userId)
+      ).toEqual([]);
+    }
+
+    expect(raw.prepare('SELECT * FROM ai_credit_usage').all()).toEqual([
+      {
+        user_id: '',
+        period: month,
+        credits_used: 0,
+        capped_refunds: 0,
+        cost_microusd: 18_000,
+        last_request_id: null,
+        last_refund_id: null
+      }
+    ]);
+    for (const table of [
+      'ai_credit_requests',
+      'ai_rate_limits',
+      'ai_concurrency_leases'
+    ]) {
+      expect(raw.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get()).toEqual({
+        n: 0
+      });
+    }
+  });
+
   it('counts trashed projects with the same format boundary as sharing revocation', async () => {
     const raw = migratedDatabase();
     const owner = toUserId('user_profile_preview_owner');

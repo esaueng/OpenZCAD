@@ -25,6 +25,7 @@
  * here from their prefixes would be the same English matching this work
  * exists to remove, moved to a new address and dressed as a category.
  */
+import { MAX_SOURCE_IMPORT_BYTES } from '@openzcad/shared';
 import { remusTranslators } from './remus-runtime';
 import { kernelPayloadCount, readKernelPayload } from './kernel-refusal';
 
@@ -32,7 +33,7 @@ import { kernelPayloadCount, readKernelPayload } from './kernel-refusal';
  * Remus's hostile-input budgets for every source. A locally selected file can
  * later be shared or restored, so its origin does not make it trusted.
  */
-const MAX_INPUT_BYTES = 128 * 1024 * 1024;
+const MAX_INPUT_BYTES = MAX_SOURCE_IMPORT_BYTES;
 const MAX_ENTITIES = 2_000_000;
 
 /** The same hostile-input budgets, for the other exact translators (IGES). */

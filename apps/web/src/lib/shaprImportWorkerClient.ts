@@ -1,5 +1,8 @@
 import { observeWorker } from './diagnosticSignal';
-import type { ShaprImportIR } from '@openzcad/io-shapr';
+import {
+  SHAPR_INSPECTION_TIMEOUT_MS,
+  type ShaprImportIR
+} from '@openzcad/io-shapr';
 
 import type {
   ShaprImportWorkerRequest,
@@ -43,10 +46,20 @@ export function inspectShaprPair(
         return;
       }
       settled = true;
+      clearTimeout(deadline);
       options.signal?.removeEventListener('abort', onAbort);
       worker.terminate();
       callback();
     };
+    const deadline = setTimeout(
+      () =>
+        finish(() =>
+          reject(
+            new Error('Shapr3D inspection exceeded the 120 second time limit.')
+          )
+        ),
+      SHAPR_INSPECTION_TIMEOUT_MS
+    );
     const onAbort = () => finish(() => reject(abortError()));
     options.signal?.addEventListener('abort', onAbort, { once: true });
     worker.onerror = () => {

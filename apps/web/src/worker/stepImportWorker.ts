@@ -1,3 +1,7 @@
+import {
+  assertStepImportBodyBudget,
+  MAX_SOURCE_IMPORT_BYTES
+} from '@openzcad/shared';
 import type { StepStructure } from '@openzcad/kernel-adapter/exact';
 
 import {
@@ -42,6 +46,8 @@ self.onmessage = async (
       ? { file: event.data, structure: false }
       : event.data;
   try {
+    if (request.file.size > MAX_SOURCE_IMPORT_BYTES)
+      throw new Error('STEP source exceeds the import size limit.');
     // Named exports only: handing the module namespace on keeps every
     // adapter export in this worker's chunk (the `exact` bundle budget).
     const { discoverStepLayout, STEP_TRANSLATION_FORMAT } =
@@ -59,6 +65,7 @@ self.onmessage = async (
         ...(translations ? { translations } : {})
       }
     );
+    assertStepImportBodyBudget(layout.solidIndices.length);
     const result: StepImportInspectionResult = { ok: true, ...layout };
     self.postMessage(result);
     // W01: the answer is out, so a slow write never costs the inspection

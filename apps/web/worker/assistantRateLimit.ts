@@ -6,11 +6,16 @@ import {
   type CloudflareEnv
 } from '@openzcad/cloudflare-adapters';
 import type { UserId } from '@openzcad/shared';
+import { credentialIsLive, liveCredentialSql } from './e2eeWriteAuthorization';
+import {
+  iosAppAttestPolicy,
+  sessionWriteCredential
+} from './sessionCredentials';
 import {
   assistantSpendCeilingReached,
   creditChargeStatements,
   creditPeriod,
-  creditRetryStatement,
+  creditRetryStatements,
   creditsExhaustedResponse,
   isAssistantCreditStorageReady,
   pruneCreditRequests,
@@ -44,11 +49,12 @@ export interface AssistantCharge {
   spendPeriod: string;
   /** This attempt is the message's one free retry. */
   isRetry: boolean;
+  reservedCostMicroUsd: number;
 }
 
 export interface AssistantPermit {
   allowed: true;
-  /** Absent for self-funded requests and before migration 0070. */
+  /** Absent for self-funded requests and development. */
   charge?: AssistantCharge;
   release(): Promise<void>;
   /**
@@ -139,38 +145,24 @@ export function creditAllowance(
   };
 }
 
-/** Databases known to hold the credit tables (migration 0070). */
-const creditStorage = new WeakMap<D1Database, Promise<boolean>>();
-
-/**
- * Whether the ledger can be used. A deployment whose database predates
- * migration 0070 keeps its burst guards and runs without credits instead
- * of refusing every request; it looks again a minute later.
- */
+/** Whether admission can enforce credits with migration 0070. */
 export function creditStorageReady(db: D1Database): Promise<boolean> {
-  const cached = creditStorage.get(db);
-  if (cached) return cached;
-  const check = isAssistantCreditStorageReady(db)
-    .catch(() => false)
-    .then((ready) => {
-      if (!ready) setTimeout(() => creditStorage.delete(db), 60_000);
-      return ready;
-    });
-  creditStorage.set(db, check);
-  return check;
+  return isAssistantCreditStorageReady(db).catch(() => false);
 }
 
 function usageBucketStatement(
   db: D1Database,
   bucket: string,
   windowStart: number,
-  cost: number
+  cost: number,
+  leaseId: string
 ): D1PreparedStatement {
   return db
     .prepare(
       `INSERT INTO ai_rate_limits
          (user_id, window_start, request_count, cost_units)
-       VALUES (?, ?, 1, ?)
+       SELECT ?, ?, 1, ?
+       WHERE EXISTS (SELECT 1 FROM ai_concurrency_leases WHERE lease_id = ?)
        ON CONFLICT(user_id) DO UPDATE SET
          window_start = excluded.window_start,
          request_count = CASE
@@ -185,16 +177,23 @@ function usageBucketStatement(
          END
        RETURNING request_count, cost_units`
     )
-    .bind(bucket, windowStart, cost);
+    .bind(bucket, windowStart, cost, leaseId);
 }
 
 async function consumeUsageBucket(
   db: D1Database,
   bucket: string,
   windowStart: number,
-  cost: number
+  cost: number,
+  leaseId: string
 ): Promise<UsageRow | null> {
-  return usageBucketStatement(db, bucket, windowStart, cost).first<UsageRow>();
+  return usageBucketStatement(
+    db,
+    bucket,
+    windowStart,
+    cost,
+    leaseId
+  ).first<UsageRow>();
 }
 
 function overUsageLimit(
@@ -257,7 +256,7 @@ function trackedResponse(
 }
 
 export async function acquireAssistantPermit(
-  _request: Request,
+  request: Request,
   userId: UserId,
   env: CloudflareEnv,
   options: {
@@ -277,6 +276,7 @@ export async function acquireAssistantPermit(
       requestId: string;
       cost: number;
       fingerprint: string;
+      reservedCostMicroUsd?: number;
       retryOf?: string;
     };
   }
@@ -295,6 +295,16 @@ export async function acquireAssistantPermit(
       503,
       'The modeling assistant usage guard is unavailable.',
       'AI_GUARD_UNAVAILABLE'
+    );
+  }
+  if (
+    options.deploymentFunded === true &&
+    (!options.credits || !(await creditStorageReady(env.DB)))
+  ) {
+    return jsonError(
+      503,
+      'Assistant credits are not available on this deployment.',
+      'AI_CREDITS_UNAVAILABLE'
     );
   }
   const settings = accountAiLimits(env, options.email);
@@ -316,6 +326,7 @@ export async function acquireAssistantPermit(
       ? Math.min(options.cost, MAX_COST_LIMIT)
       : 1;
 
+  let releaseOnError: (() => Promise<void>) | undefined;
   try {
     await env.DB.prepare(
       `DELETE FROM ai_concurrency_leases
@@ -328,6 +339,24 @@ export async function acquireAssistantPermit(
     )
       .bind(nowSeconds)
       .run();
+    // Profile deletion removes the admitting credential and its leases.
+    // A previously authenticated request can resume after the erasure
+    // fence is gone, so the lease insert checks the original credential.
+    const credential =
+      env.AUTH_MODE === 'email-code'
+        ? await sessionWriteCredential(request)
+        : null;
+    if (env.AUTH_MODE === 'email-code' && !credential) {
+      return jsonError(
+        401,
+        'Your session ended. Sign in again.',
+        'AUTH_REQUIRED'
+      );
+    }
+    const iosPolicy = iosAppAttestPolicy(env);
+    const live = credential
+      ? liveCredentialSql(credential, userId, iosPolicy)
+      : null;
     // The old schema requires ip_bucket; use the account bucket because
     // concurrency is now limited by account only.
     const lease = await env.DB.prepare(
@@ -338,7 +367,7 @@ export async function acquireAssistantPermit(
          SELECT COUNT(*)
          FROM ai_concurrency_leases
          WHERE account_bucket = ? AND expires_at > ?
-       ) < ?
+       ) < ? AND (${live?.sql ?? '1'})
        RETURNING lease_id`
     )
       .bind(
@@ -348,10 +377,21 @@ export async function acquireAssistantPermit(
         expiresAt,
         accountBucket,
         nowSeconds,
-        settings.accountConcurrencyLimit
+        settings.accountConcurrencyLimit,
+        ...(live?.binds ?? [])
       )
       .first<{ lease_id: string }>();
     if (!lease) {
+      if (
+        credential &&
+        !(await credentialIsLive(env.DB, credential, userId, iosPolicy))
+      ) {
+        return jsonError(
+          401,
+          'Your session ended. Sign in again.',
+          'AUTH_REQUIRED'
+        );
+      }
       return jsonError(
         429,
         'Too many modeling assistant requests are already in progress.',
@@ -374,16 +414,16 @@ export async function acquireAssistantPermit(
       return releasePromise;
     };
 
+    releaseOnError = release;
     // Per-account window quotas bound deployment-funded usage.
     // Self-funded requests (a personal provider credential) pay with the
     // user's own key, so only account concurrency and payload caps apply.
     let charge: AssistantCharge | undefined;
     if (options.deploymentFunded !== false) {
-      const credits =
-        options.credits && (await creditStorageReady(env.DB))
-          ? options.credits
-          : undefined;
+      const credits = options.credits;
+      const reservedCostMicroUsd = credits?.reservedCostMicroUsd ?? 0;
       const burst = {
+        leaseId,
         bucket: accountBucket,
         requestLimit: settings.accountRequestLimit,
         costLimit: settings.accountCostLimit
@@ -422,19 +462,24 @@ export async function acquireAssistantPermit(
         // One batch, one transaction: the burst guard's upsert, then the
         // charge (or the retry's binding), which repeats its condition.
         const [burstResult, creditResult] = await env.DB.batch([
-          usageBucketStatement(env.DB, accountBucket, windowStart, safeCost),
+          usageBucketStatement(
+            env.DB,
+            accountBucket,
+            windowStart,
+            safeCost,
+            leaseId
+          ),
           ...(credits.retryOf
-            ? [
-                creditRetryStatement(env.DB, {
-                  userId,
-                  retryOf: credits.retryOf,
-                  requestId: credits.requestId,
-                  fingerprint: credits.fingerprint,
-                  allowance,
-                  burst,
-                  now
-                })
-              ]
+            ? creditRetryStatements(env.DB, {
+                userId,
+                retryOf: credits.retryOf,
+                requestId: credits.requestId,
+                fingerprint: credits.fingerprint,
+                allowance,
+                burst,
+                now,
+                reservedCostMicroUsd
+              })
             : creditChargeStatements(env.DB, {
                 userId,
                 requestId: credits.requestId,
@@ -442,7 +487,8 @@ export async function acquireAssistantPermit(
                 fingerprint: credits.fingerprint,
                 allowance,
                 burst,
-                now
+                now,
+                reservedCostMicroUsd
               }))
         ]);
         accountUsage =
@@ -455,7 +501,8 @@ export async function acquireAssistantPermit(
             requestId: credits.retryOf ?? credits.requestId,
             period: creditRow?.period ?? creditPeriod(now),
             spendPeriod: creditPeriod(now),
-            isRetry: credits.retryOf !== undefined
+            isRetry: credits.retryOf !== undefined,
+            reservedCostMicroUsd
           };
         }
         void pruneCreditRequests(env.DB, now).catch(() => undefined);
@@ -464,7 +511,8 @@ export async function acquireAssistantPermit(
           env.DB,
           accountBucket,
           windowStart,
-          safeCost
+          safeCost,
+          leaseId
         );
       }
       const accountLimited = overUsageLimit(
@@ -474,19 +522,28 @@ export async function acquireAssistantPermit(
       );
       if (credits && !accountLimited && !charged) {
         await release();
-        // A retry the plan's spend ceiling refused is the month running out,
-        // said as such; any other unbound retry has no retry left.
-        const exhausted =
-          !credits.retryOf ||
-          (await assistantSpendCeilingReached(env.DB, userId, allowance, now));
+        const outOfSpend = await assistantSpendCeilingReached(
+          env.DB,
+          userId,
+          allowance,
+          now,
+          reservedCostMicroUsd
+        );
+        if (credits.retryOf && !outOfSpend) {
+          return { allowed: false, response: retryNotAllowedResponse() };
+        }
+        const balance = await readAssistantCredits(
+          env.DB,
+          userId,
+          allowance,
+          now
+        );
         return {
           allowed: false,
-          response: exhausted
-            ? creditsExhaustedResponse(
-                await readAssistantCredits(env.DB, userId, allowance, now),
-                now
-              )
-            : retryNotAllowedResponse()
+          response: creditsExhaustedResponse(
+            outOfSpend ? { ...balance, remaining: 0 } : balance,
+            now
+          )
         };
       }
       if (accountLimited) {
@@ -515,6 +572,7 @@ export async function acquireAssistantPermit(
       }
     };
   } catch {
+    await releaseOnError?.();
     console.error('AI usage guard failed.');
     return jsonError(
       503,
