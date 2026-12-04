@@ -1568,6 +1568,29 @@ export const isE2eeProjectVersionStorageReady = cachedSchemaProbe(
   (row) => row?.ready === E2EE_PROJECT_VERSION_TABLES.length
 );
 
+/** Detects collaborator accounting without hiding an incomplete migration. */
+const isUploadSessionAdmissionReady = cachedSchemaProbe(
+  `SELECT (SELECT COUNT(*) FROM pragma_table_info('upload_sessions')
+     WHERE name IN ('initiator_user_id', 'initiator_membership_event_id'))
+   + (SELECT COUNT(*) FROM sqlite_schema WHERE type = 'trigger'
+      AND name IN ('artifact_upload_collaborator_before_insert',
+        'artifact_upload_capture_membership'))
+   + (SELECT COUNT(*) FROM sqlite_schema WHERE type = 'view'
+      AND name IN ('artifact_upload_membership_events',
+        'revoked_collaborator_upload_sessions')) AS ready`,
+  (row) => {
+    if (row && row.ready !== 0 && row.ready !== 6) {
+      throw new ArtifactStorageError(
+        'Upload session admission schema is incomplete.'
+      );
+    }
+    return row?.ready === 6;
+  },
+  // Keep legacy uploads available until 0083 lands. Only cache readiness
+  // once present so the new caps apply as soon as the migration is visible.
+  0
+);
+
 /** The tables migration 0034 adds (encrypted content blobs), children first. */
 export const E2EE_CONTENT_BLOB_TABLES = Object.freeze([
   'e2ee_version_blobs',
@@ -1791,6 +1814,40 @@ export function projectNotMigratingSql(projectIdSql: string): string {
           AND migrating.state IN ('cutover', 'purging'))))`;
 }
 
+// Match the edit access resolver at the write boundary so a membership or
+// sharing change after the pre-read cannot advance the upload.
+const UPLOAD_PROJECT_EDIT_SQL = `(projects.user_id = ? OR (
+  projects.status != 'deleted'
+  AND ${projectSharingPreferenceEnabledSql('projects')}
+  AND EXISTS (
+    SELECT 1 FROM project_members
+    WHERE project_id = projects.id AND user_id = ? AND role = 'editor'
+  )
+))`;
+
+// The initiating editor's grant is independent of the caller's current
+// access. A re-added editor, or the owner, cannot finish a revoked session.
+const UPLOAD_GRANT_LIVE_SQL = `NOT EXISTS (
+  SELECT 1 FROM revoked_collaborator_upload_sessions r WHERE r.id = upload_sessions.id
+)`;
+
+function uploadGrantFence(session: DurableUploadSession): string {
+  return session.collaboratorInitiated ? ` AND ${UPLOAD_GRANT_LIVE_SQL}` : '';
+}
+
+const UPLOAD_SESSION_EDIT_SQL = `
+  AND EXISTS (
+    SELECT 1 FROM projects
+    WHERE id = upload_sessions.project_id AND user_id = upload_sessions.owner_user_id
+      AND ${UPLOAD_PROJECT_EDIT_SQL}
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM project_copy_cleanup_claims WHERE project_id = upload_sessions.project_id
+  )`;
+
+const LIVE_UPLOAD_SESSION_EDIT_SQL = `
+  AND upload_sessions.expires_at >= ?${UPLOAD_SESSION_EDIT_SQL}`;
+
 /**
  * The upload-session metadata key that names the decrypt lease a decrypt
  * staging's file session was opened under (slice 7-3). Only the server
@@ -1955,6 +2012,8 @@ interface DurableUploadSession {
   uploadProtocolVersion: number;
   completionStartedAt: number | null;
   expiresAt: string;
+  collaboratorInitiated: boolean;
+  grantRevoked: boolean;
   /**
    * Migration 0034: the content blob kind of an encrypted blob's session,
    * null for an ordinary artifact upload (and for every session before it).
@@ -5867,8 +5926,11 @@ export class D1R2PersistenceService implements PersistenceService {
     // takes: it carries the decrypt lease instead of the not-migrating
     // fence, which would refuse it.
     if (!staging) await this.refuseIfMigrating(request.projectId);
-    // Expired cross-account uploads are reclaimed by the scheduled sweeper.
-    await this.purgeExpiredUploadSessionsForOwner(userId);
+    const initiator = (await isUploadSessionAdmissionReady(this.env.DB))
+      ? [userId]
+      : [];
+    // Admission is charged to the project owner, including cleanup.
+    await this.purgeExpiredUploadSessionsForOwner(access.ownerUserId);
     await this.refreshAccountQuota(access.ownerUserId);
     if (staging) {
       await this.assertDecryptStagingFileCapacity(
@@ -5894,11 +5956,12 @@ export class D1R2PersistenceService implements PersistenceService {
          (id, artifact_id, project_id, object_key, file_name, content_type,
           kind, metadata_json, expires_at, owner_user_id, reserved_bytes,
           reservation_state, multipart_upload_id, completion_started_at,
-          upload_protocol_version)
-         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'open', NULL, NULL, 1
+          upload_protocol_version${initiator.length ? ', initiator_user_id' : ''})
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'open', NULL, NULL, 1${initiator.length ? ', ?' : ''}
          WHERE EXISTS (
            SELECT 1 FROM projects
-           WHERE id = ? AND (user_id = ? OR status != 'deleted')
+           WHERE id = ? AND user_id = ?
+             AND ${UPLOAD_PROJECT_EDIT_SQL}
              AND NOT EXISTS (SELECT 1 FROM project_copy_cleanup_claims WHERE project_id = projects.id)${notMigrating}
          )${staging ? ` AND ${staging.sql}` : ''}`
       )
@@ -5913,7 +5976,10 @@ export class D1R2PersistenceService implements PersistenceService {
           JSON.stringify(storedMetadata),
           session.expiresAt,
           access.ownerUserId,
+          ...initiator,
           request.projectId,
+          access.ownerUserId,
+          userId,
           userId,
           ...(staging?.binds ?? [])
         )
@@ -5932,6 +5998,49 @@ export class D1R2PersistenceService implements PersistenceService {
     return { session };
   }
 
+  async preflightUploadBody(
+    userId: UserId,
+    uploadSessionId: string,
+    part?: { uploadId: string; partNumber: number }
+  ): Promise<void> {
+    if (!this.env.DB) {
+      return getInMemoryPersistence().preflightUploadBody(
+        userId,
+        uploadSessionId,
+        part
+      );
+    }
+    const upload = await this.requireUploadSession(
+      userId,
+      uploadSessionId,
+      false
+    );
+    if (part) {
+      this.assertUploadPartTarget(
+        upload,
+        part.uploadId,
+        part.partNumber,
+        false
+      );
+    } else {
+      this.assertSingleUploadTarget(upload);
+    }
+  }
+
+  private assertSingleUploadTarget(upload: CheckedUploadSession): void {
+    if (
+      upload.reservationState !== 'open' &&
+      !(
+        upload.singlePart &&
+        ['uploading', 'completing', 'completed'].includes(
+          upload.reservationState
+        )
+      )
+    ) {
+      throw new ArtifactStorageError('Upload session is already in use.');
+    }
+  }
+
   async putUpload(
     userId: UserId,
     uploadSessionId: string,
@@ -5945,6 +6054,7 @@ export class D1R2PersistenceService implements PersistenceService {
       throw new ArtifactStorageError('Artifact is empty or too large.');
     }
     const upload = await this.requireUploadSession(userId, uploadSessionId);
+    this.assertSingleUploadTarget(upload);
     if (
       upload.reservationState === 'completed' &&
       upload.singlePart &&
@@ -6018,9 +6128,9 @@ export class D1R2PersistenceService implements PersistenceService {
          WHERE id = ? AND reservation_state = 'open'
            AND multipart_upload_id IS NULL AND reserved_bytes = 0
            AND single_part = 0
-           AND NOT EXISTS (SELECT 1 FROM project_copy_cleanup_claims WHERE project_id = upload_sessions.project_id)${notMigrating}${this.stagingLeaseFence(upload)}`
+           ${LIVE_UPLOAD_SESSION_EDIT_SQL}${uploadGrantFence(upload)}${notMigrating}${this.stagingLeaseFence(upload)}`
         )
-          .bind(multipart.uploadId, uploadSessionId)
+          .bind(multipart.uploadId, uploadSessionId, nowIso(), userId, userId)
           .run();
         claimed = result.meta?.changes;
       } catch (error) {
@@ -6066,13 +6176,17 @@ export class D1R2PersistenceService implements PersistenceService {
     const blobKind = (await isE2eeContentBlobStorageReady(this.env.DB))
       ? ', e2ee_blob_kind'
       : '';
+    const initiator = (await isUploadSessionAdmissionReady(this.env.DB))
+      ? `, COALESCE(initiator_user_id <> owner_user_id, 0) AS collaborator_initiated,
+          NOT (${UPLOAD_GRANT_LIVE_SQL}) AS grant_revoked`
+      : '';
     const upload = await this.env
       .DB!.prepare(
         `SELECT id, artifact_id, project_id, object_key, file_name,
                 content_type, kind, metadata_json, expires_at, owner_user_id,
                 reserved_bytes, reservation_state, multipart_upload_id,
                 single_part, upload_protocol_version,
-                completion_started_at${blobKind}
+                completion_started_at${blobKind}${initiator}
          FROM upload_sessions WHERE id = ?`
       )
       .bind(uploadSessionId)
@@ -6094,6 +6208,8 @@ export class D1R2PersistenceService implements PersistenceService {
         upload_protocol_version: number;
         completion_started_at: number | null;
         e2ee_blob_kind?: string | null;
+        collaborator_initiated?: number;
+        grant_revoked?: number;
       }>();
     if (!upload) return null;
     if (
@@ -6148,6 +6264,8 @@ export class D1R2PersistenceService implements PersistenceService {
       uploadProtocolVersion: upload.upload_protocol_version,
       completionStartedAt: upload.completion_started_at,
       expiresAt: upload.expires_at,
+      collaboratorInitiated: upload.collaborator_initiated === 1,
+      grantRevoked: upload.grant_revoked === 1,
       e2eeBlobKind: upload.e2ee_blob_kind ?? null,
       stagingLease: typeof stagingLease === 'string' ? stagingLease : null,
       decryptLease: typeof decryptLease === 'string' ? decryptLease : null
@@ -6156,12 +6274,18 @@ export class D1R2PersistenceService implements PersistenceService {
 
   private async requireUploadSession(
     userId: UserId,
-    uploadSessionId: string
+    uploadSessionId: string,
+    refreshQuota = true
   ): Promise<CheckedUploadSession> {
     const upload = await this.loadUploadSession(uploadSessionId);
     if (!upload?.e2eeBlobKind) assertPlaintextWritesAllowed(this.env);
     const expiresAt = upload ? Date.parse(upload.expiresAt) : Number.NaN;
-    if (!upload || !Number.isFinite(expiresAt) || expiresAt < Date.now()) {
+    if (
+      !upload ||
+      upload.grantRevoked ||
+      !Number.isFinite(expiresAt) ||
+      expiresAt < Date.now()
+    ) {
       throw new UploadSessionExpiredError();
     }
     const access = await this.requireProjectEdit(userId, upload.projectId);
@@ -6212,7 +6336,7 @@ export class D1R2PersistenceService implements PersistenceService {
         'Upload session predates the current upload protocol; start a new upload.'
       );
     }
-    await this.refreshAccountQuota(access.ownerUserId);
+    if (refreshQuota) await this.refreshAccountQuota(access.ownerUserId);
     return { ...upload, decryptStaged };
   }
 
@@ -6662,9 +6786,9 @@ export class D1R2PersistenceService implements PersistenceService {
              completion_started_at = NULL
          WHERE id = ? AND reservation_state = 'open'
            AND multipart_upload_id IS NULL AND reserved_bytes = 0
-           AND NOT EXISTS (SELECT 1 FROM project_copy_cleanup_claims WHERE project_id = upload_sessions.project_id)${notMigrating}${this.stagingLeaseFence(session)}`
+           ${LIVE_UPLOAD_SESSION_EDIT_SQL}${uploadGrantFence(session)}${notMigrating}${this.stagingLeaseFence(session)}`
       )
-        .bind(upload.uploadId, uploadSessionId)
+        .bind(upload.uploadId, uploadSessionId, nowIso(), userId, userId)
         .run();
       changes = result.meta?.changes;
     } catch (error) {
@@ -6709,24 +6833,12 @@ export class D1R2PersistenceService implements PersistenceService {
     );
   }
 
-  private async putUploadPartInternal(
-    userId: UserId,
-    uploadSessionId: string,
+  private assertUploadPartTarget(
+    session: CheckedUploadSession,
     uploadId: string,
     partNumber: number,
-    body: ArrayBuffer,
     allowSingle: boolean
-  ): Promise<UploadedArtifactPart> {
-    if (!this.env.DB) {
-      return getInMemoryPersistence().putUploadPart(
-        userId,
-        uploadSessionId,
-        uploadId,
-        partNumber,
-        body
-      );
-    }
-    const session = await this.requireUploadSession(userId, uploadSessionId);
+  ): void {
     if (
       (session.singlePart && !allowSingle) ||
       session.multipartUploadId !== uploadId
@@ -6753,6 +6865,27 @@ export class D1R2PersistenceService implements PersistenceService {
     ) {
       throw new ArtifactStorageError('Upload part number is out of range.');
     }
+  }
+
+  private async putUploadPartInternal(
+    userId: UserId,
+    uploadSessionId: string,
+    uploadId: string,
+    partNumber: number,
+    body: ArrayBuffer,
+    allowSingle: boolean
+  ): Promise<UploadedArtifactPart> {
+    if (!this.env.DB) {
+      return getInMemoryPersistence().putUploadPart(
+        userId,
+        uploadSessionId,
+        uploadId,
+        partNumber,
+        body
+      );
+    }
+    const session = await this.requireUploadSession(userId, uploadSessionId);
+    this.assertUploadPartTarget(session, uploadId, partNumber, allowSingle);
     if (body.byteLength < 1 || body.byteLength > MAX_ARTIFACT_PART_BYTES) {
       throw new ArtifactStorageError('Upload part is invalid or too large.');
     }
@@ -6760,18 +6893,19 @@ export class D1R2PersistenceService implements PersistenceService {
     // A staged session reserves the part only under its live lease, of
     // either direction (#925 follow-up: a decrypt staging's session too).
     const leaseFence = this.uploadLeaseFence(session);
+    const notMigrating = await this.plaintextUploadFence(
+      'upload_sessions.project_id',
+      session
+    );
     let reserved: string | undefined;
     try {
       const result = await this.env.DB.prepare(
         `INSERT INTO artifact_upload_parts
          (upload_session_id, part_number, bytes, etag, reservation_token)
-         ${
-           leaseFence
-             ? `SELECT ?, ?, ?, NULL, ?
+         SELECT ?, ?, ?, NULL, ?
          WHERE EXISTS (SELECT 1 FROM upload_sessions
-                       WHERE id = ?${leaseFence})`
-             : 'VALUES (?, ?, ?, NULL, ?)'
-         }
+                       WHERE id = ? AND reservation_state = 'uploading'
+                         AND multipart_upload_id = ?${LIVE_UPLOAD_SESSION_EDIT_SQL}${uploadGrantFence(session)}${notMigrating}${leaseFence})
          ON CONFLICT(upload_session_id, part_number) DO UPDATE SET
            bytes = excluded.bytes,
            etag = NULL,
@@ -6783,7 +6917,11 @@ export class D1R2PersistenceService implements PersistenceService {
           partNumber,
           body.byteLength,
           reservationToken,
-          ...(leaseFence ? [uploadSessionId] : [])
+          uploadSessionId,
+          uploadId,
+          nowIso(),
+          userId,
+          userId
         )
         .first<{ reservation_token: string }>();
       // Reservation triggers also update the session and account totals.
@@ -6795,8 +6933,8 @@ export class D1R2PersistenceService implements PersistenceService {
         (await this.ownerEntitlements(session.ownerUserId)).storageLimitBytes
       );
     }
-    if (leaseFence && reserved !== reservationToken) {
-      await this.refuseIfUploadLeaseLost(session);
+    if (reserved !== reservationToken) {
+      await this.requireUploadSession(userId, uploadSessionId, false);
       throw new ArtifactStorageError('Upload part could not be reserved.');
     }
     const upload = this.env.ARTIFACTS!.resumeMultipartUpload(
@@ -6805,10 +6943,6 @@ export class D1R2PersistenceService implements PersistenceService {
     );
     const part = await upload.uploadPart(partNumber, body);
     let recorded: number | undefined;
-    const notMigrating = await this.plaintextUploadFence(
-      'upload_sessions.project_id',
-      session
-    );
     try {
       const result = await this.env.DB.prepare(
         `UPDATE artifact_upload_parts
@@ -6818,7 +6952,7 @@ export class D1R2PersistenceService implements PersistenceService {
            AND EXISTS (
              SELECT 1 FROM upload_sessions
              WHERE id = ? AND reservation_state = 'uploading'
-               AND multipart_upload_id = ?${notMigrating}${this.stagingLeaseFence(session)}
+               AND multipart_upload_id = ?${LIVE_UPLOAD_SESSION_EDIT_SQL}${uploadGrantFence(session)}${notMigrating}${this.uploadLeaseFence(session)}
            )`
       )
         .bind(
@@ -6828,7 +6962,10 @@ export class D1R2PersistenceService implements PersistenceService {
           body.byteLength,
           reservationToken,
           uploadSessionId,
-          uploadId
+          uploadId,
+          nowIso(),
+          userId,
+          userId
         )
         .run();
       recorded = result.meta?.changes;
@@ -6839,8 +6976,7 @@ export class D1R2PersistenceService implements PersistenceService {
       );
     }
     if (recorded !== 1) {
-      await this.refuseIfMigrating(session.projectId, session);
-      await this.refuseIfStagingLeaseLost(session);
+      await this.requireUploadSession(userId, uploadSessionId, false);
       throw new ArtifactStorageError(
         'Upload part was replaced concurrently; retry the part.'
       );
@@ -6900,9 +7036,16 @@ export class D1R2PersistenceService implements PersistenceService {
          SET reservation_state = 'completing', completion_started_at = ?
          WHERE id = ? AND reservation_state = 'uploading'
            AND multipart_upload_id = ?
-           AND NOT EXISTS (SELECT 1 FROM project_copy_cleanup_claims WHERE project_id = upload_sessions.project_id)${notMigrating}${this.stagingLeaseFence(session)}`
+           ${LIVE_UPLOAD_SESSION_EDIT_SQL}${uploadGrantFence(session)}${notMigrating}${this.stagingLeaseFence(session)}`
       )
-        .bind(Date.now(), uploadSessionId, request.uploadId)
+        .bind(
+          Date.now(),
+          uploadSessionId,
+          request.uploadId,
+          nowIso(),
+          userId,
+          userId
+        )
         .run();
       frozeCompletion = frozen.meta?.changes === 1;
       session = await this.requireUploadSession(userId, uploadSessionId);
@@ -6922,12 +7065,19 @@ export class D1R2PersistenceService implements PersistenceService {
           `UPDATE upload_sessions
            SET reservation_state = 'completed', completion_started_at = NULL
            WHERE id = ? AND reservation_state = 'completing'
-             AND multipart_upload_id = ? AND reserved_bytes = ?${this.uploadLeaseFence(session)}`
+             AND multipart_upload_id = ? AND reserved_bytes = ?${UPLOAD_SESSION_EDIT_SQL}${uploadGrantFence(session)}${this.uploadLeaseFence(session)}`
         )
-          .bind(uploadSessionId, request.uploadId, session.reservedBytes)
+          .bind(
+            uploadSessionId,
+            request.uploadId,
+            session.reservedBytes,
+            userId,
+            userId
+          )
           .run();
         if (reconciled.meta?.changes !== 1) {
           await this.refuseIfCompletionLeaseLost(uploadSessionId, session);
+          await this.requireUploadSession(userId, uploadSessionId, false);
         }
         await this.cleanupClaimedUpload(uploadSessionId, session);
         return;
@@ -7012,16 +7162,23 @@ export class D1R2PersistenceService implements PersistenceService {
         throw error;
       }
     }
-    // The last move carries the lease fence too (#918 follow-up): a
-    // takeover while R2 completed the object lets the stale holder finish
-    // nothing, and releases the session for the new holder.
+    // Record the settled R2 object so the sweeper can reclaim its index
+    // and reservation even if the session expired during R2 completion.
+    // Project access and the staging lease still fence this transition.
+    // Publishing the artifact or retrying the upload requires a live session.
     const completed = await this.env.DB.prepare(
       `UPDATE upload_sessions
        SET reservation_state = 'completed', completion_started_at = NULL
        WHERE id = ? AND reservation_state = 'completing'
-         AND multipart_upload_id = ? AND reserved_bytes = ?${this.uploadLeaseFence(session)}`
+         AND multipart_upload_id = ? AND reserved_bytes = ?${UPLOAD_SESSION_EDIT_SQL}${uploadGrantFence(session)}${this.uploadLeaseFence(session)}`
     )
-      .bind(uploadSessionId, request.uploadId, session.reservedBytes)
+      .bind(
+        uploadSessionId,
+        request.uploadId,
+        session.reservedBytes,
+        userId,
+        userId
+      )
       .run();
     if (completed.meta?.changes !== 1) {
       await this.refuseIfCompletionLeaseLost(uploadSessionId, session);
@@ -7271,7 +7428,10 @@ export class D1R2PersistenceService implements PersistenceService {
       // lapsed or moved here, or a staging since cut over) can no longer
       // advance; its upload and reservation are dropped and this caller
       // starts afresh (#914 review).
-      if (session.stagingLease !== (staging?.leaseId ?? null)) {
+      if (
+        session.grantRevoked ||
+        session.stagingLease !== (staging?.leaseId ?? null)
+      ) {
         if (!(await this.cleanupUploadSession(session))) {
           throw new ArtifactStorageError(
             'An earlier upload of this file is still finishing. Try again shortly.'
@@ -7291,6 +7451,9 @@ export class D1R2PersistenceService implements PersistenceService {
     };
     const existing = await reuse();
     if (existing) return existing;
+    const initiator = (await isUploadSessionAdmissionReady(this.env.DB))
+      ? [userId]
+      : [];
     await this.purgeExpiredUploadSessionsForOwner(access.ownerUserId);
     await this.refreshAccountQuota(access.ownerUserId);
     const uploadSessionId = toUploadSessionId(`upload_${crypto.randomUUID()}`);
@@ -7304,9 +7467,9 @@ export class D1R2PersistenceService implements PersistenceService {
          (id, artifact_id, project_id, object_key, file_name, content_type,
           kind, metadata_json, expires_at, owner_user_id, reserved_bytes,
           reservation_state, multipart_upload_id, completion_started_at,
-          upload_protocol_version, e2ee_blob_kind)
+          upload_protocol_version, e2ee_blob_kind${initiator.length ? ', initiator_user_id' : ''})
          SELECT ?, ?, ?, ?, ?, 'application/octet-stream', 'e2ee-blob', ?,
-                ?, ?, 0, 'open', NULL, NULL, 1, ?
+                ?, ?, 0, 'open', NULL, NULL, 1, ?${initiator.length ? ', ?' : ''}
          WHERE ${authorization.sql}
            AND EXISTS (
              SELECT 1 FROM projects
@@ -7335,6 +7498,7 @@ export class D1R2PersistenceService implements PersistenceService {
           expiresAt,
           access.ownerUserId,
           request.kind,
+          ...initiator,
           ...authorization.binds,
           request.projectId,
           access.ownerUserId,
@@ -7469,11 +7633,11 @@ export class D1R2PersistenceService implements PersistenceService {
     const sessionFence = `EXISTS (
       SELECT 1 FROM upload_sessions
       WHERE id = ? AND artifact_id = ? AND project_id = ?
-        AND owner_user_id = ? AND e2ee_blob_kind = ?
+        AND owner_user_id = ? AND e2ee_blob_kind = ? AND expires_at >= ?
         AND reservation_state = 'completed' AND reserved_bytes = ?
         AND multipart_upload_id IS NOT NULL
         AND completion_started_at IS NULL
-        AND json_extract(metadata_json, '$.${STAGING_LEASE_METADATA_KEY}') IS ?
+        AND json_extract(metadata_json, '$.${STAGING_LEASE_METADATA_KEY}') IS ?${uploadGrantFence(upload)}
     ) AND EXISTS (
       SELECT 1 FROM projects
       WHERE id = ? AND user_id = ? AND ${format.sql}
@@ -7492,6 +7656,7 @@ export class D1R2PersistenceService implements PersistenceService {
       request.projectId,
       access.ownerUserId,
       kind,
+      nowIso(),
       stored.size,
       staging?.leaseId ?? null,
       request.projectId,
@@ -7729,7 +7894,7 @@ export class D1R2PersistenceService implements PersistenceService {
         AND owner_user_id = ?
         AND reservation_state = 'completed' AND reserved_bytes = ?
         AND multipart_upload_id IS NOT NULL
-        AND completion_started_at IS NULL${notMigrating}
+        AND completion_started_at IS NULL${LIVE_UPLOAD_SESSION_EDIT_SQL}${uploadGrantFence(upload)}${notMigrating}
     )`;
     const statements =
       artifact.kind === 'thumbnail'
@@ -7737,11 +7902,7 @@ export class D1R2PersistenceService implements PersistenceService {
             this.env.DB.prepare(
               `DELETE FROM artifacts
              WHERE project_id = ? AND kind = 'thumbnail'
-               AND ${validSessionSql}
-               AND EXISTS (
-                 SELECT 1 FROM projects
-                 WHERE id = ? AND (user_id = ? OR status != 'deleted')
-               )`
+               AND ${validSessionSql}`
             ).bind(
               artifact.projectId,
               request.uploadSessionId,
@@ -7749,7 +7910,8 @@ export class D1R2PersistenceService implements PersistenceService {
               request.projectId,
               upload.ownerUserId,
               artifact.bytes,
-              request.projectId,
+              artifact.createdAt,
+              userId,
               userId
             )
           ]
@@ -7768,13 +7930,7 @@ export class D1R2PersistenceService implements PersistenceService {
          WHERE id = ? AND artifact_id = ? AND project_id = ?
            AND owner_user_id = ?
            AND reservation_state = 'completed' AND reserved_bytes = ?
-           AND multipart_upload_id IS NOT NULL${notMigrating}
-           AND EXISTS (
-             SELECT 1 FROM projects
-             WHERE id = upload_sessions.project_id
-               AND (user_id = ? OR status != 'deleted')
-               AND NOT EXISTS (SELECT 1 FROM project_copy_cleanup_claims WHERE project_id = projects.id)
-           )${discardGuard}`
+           AND multipart_upload_id IS NOT NULL${LIVE_UPLOAD_SESSION_EDIT_SQL}${uploadGrantFence(upload)}${notMigrating}${discardGuard}`
       ).bind(
         artifact.artifactId,
         artifact.kind,
@@ -7787,6 +7943,8 @@ export class D1R2PersistenceService implements PersistenceService {
         request.projectId,
         upload.ownerUserId,
         artifact.bytes,
+        artifact.createdAt,
+        userId,
         userId,
         ...(discardGuard ? [artifact.artifactId] : [])
       ),
@@ -9690,13 +9848,18 @@ export class D1R2PersistenceService implements PersistenceService {
     if (!this.env.ARTIFACTS) {
       return 0;
     }
+    // Revoked grants cannot advance. Use the same R2-first cleanup as
+    // expiry, so reservation accounting survives a partial cleanup.
+    const revoked = (await isUploadSessionAdmissionReady(this.env.DB))
+      ? ` OR NOT (${UPLOAD_GRANT_LIVE_SQL})`
+      : '';
     const expired = await this.env.DB.prepare(
       `SELECT id FROM upload_sessions
        WHERE (expires_at < ? OR EXISTS (
          SELECT 1 FROM artifact_mesh_discards WHERE artifact_id = upload_sessions.artifact_id
        ) OR EXISTS (
          SELECT 1 FROM project_copy_cleanup_claims WHERE project_id = upload_sessions.project_id
-       ))${ownerUserId === undefined ? '' : ' AND owner_user_id = ?'}
+       )${revoked})${ownerUserId === undefined ? '' : ' AND owner_user_id = ?'}
        ORDER BY expires_at LIMIT ${ownerUserId === undefined ? 100 : MAX_ACTIVE_ARTIFACT_UPLOAD_SESSIONS}`
     )
       .bind(
@@ -9884,6 +10047,11 @@ function artifactAccountingError(
     message.includes('artifact_reserved_byte_limit')
   ) {
     return new ArtifactQuotaError(limitBytes);
+  }
+  if (message.includes('artifact_upload_collaborator_limit')) {
+    return new ArtifactStorageError(
+      'Too many active collaborator uploads. Finish an upload or try again later.'
+    );
   }
   if (message.includes('artifact_upload_session_limit')) {
     return new ArtifactStorageError(
@@ -10300,7 +10468,17 @@ const ROOM_SOURCE_ARCHIVES_KEY = 'room:source-archives';
 const LEGACY_ROOM_STATE_KEY = 'room-state';
 const ROOM_STORAGE_SCHEMA = 1;
 const MAX_ROOM_HISTORY = 20;
+/**
+ * The room-wide ceiling on pending socket tickets. Tickets are partitioned
+ * by the identity they were issued to: one identity's requests only ever
+ * replace that identity's own oldest tickets
+ * ({@link MAX_PENDING_SOCKET_TICKETS_PER_USER}), never another member's,
+ * and a room full of other identities' tickets refuses the issue (429)
+ * rather than evicting one.
+ */
 const MAX_PENDING_SOCKET_TICKETS = 32;
+/** Pending tickets one identity holds in a room (tabs, retries). */
+const MAX_PENDING_SOCKET_TICKETS_PER_USER = 4;
 const SOCKET_TICKET_TTL_MS = 30_000;
 /**
  * How long an open socket's session stays trusted before the room asks the
@@ -11446,12 +11624,37 @@ export class ProjectCollaborationRoom extends DurableObject {
         (await this.roomContext.storage.get<CollaborationSocketTickets>(
           ROOM_SOCKET_TICKETS_KEY
         )) ?? {};
-      const pending = Object.fromEntries(
-        Object.entries(stored)
-          .filter(([, claim]) => claim.expiresAt > now)
-          .sort((left, right) => right[1].expiresAt - left[1].expiresAt)
-          .slice(0, MAX_PENDING_SOCKET_TICKETS - 1)
+      const live = Object.entries(stored).filter(
+        ([, claim]) => claim.expiresAt > now
       );
+      // Another member's pending ticket is never evicted for this one: a
+      // viewer issuing in a burst would otherwise make an editor's or the
+      // owner's upgrade fail. Only this identity's own oldest tickets make
+      // room, within its own cap and what the room has left.
+      const others = live.filter(([, claim]) => claim.userId !== userId);
+      const room = MAX_PENDING_SOCKET_TICKETS - 1 - others.length;
+      if (room < 0) {
+        return new Response(
+          'Too many collaboration tickets are pending. Try again shortly.',
+          {
+            status: 429,
+            headers: {
+              'cache-control': 'no-store',
+              'retry-after': String(Math.ceil(SOCKET_TICKET_TTL_MS / 1000))
+            }
+          }
+        );
+      }
+      // Oldest first: by expiry, and among equal expiries (tickets issued
+      // within one clock tick) by issue order, which the stored map keeps
+      // as its insertion order. The newest `keep` stay.
+      const keep = Math.min(MAX_PENDING_SOCKET_TICKETS_PER_USER - 1, room);
+      const ownOldestFirst = live
+        .filter(([, claim]) => claim.userId === userId)
+        .sort((left, right) => left[1].expiresAt - right[1].expiresAt);
+      const own =
+        keep > 0 ? ownOldestFirst.slice(-keep) : ([] as typeof ownOldestFirst);
+      const pending = Object.fromEntries([...others, ...own]);
       const expiresAt = now + SOCKET_TICKET_TTL_MS;
       pending[ticketHash] = {
         projectId,

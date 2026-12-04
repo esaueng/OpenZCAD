@@ -56,7 +56,9 @@ vi.mock('./e2ee/projectPreferences', () => preferences);
 
 // The account-key history: older keys this device can reach, by commitment.
 const history = vi.hoisted(() => ({
-  older: [] as { commitment: Uint8Array; key: Uint8Array }[]
+  older: [] as { commitment: Uint8Array; key: Uint8Array }[],
+  /** The history cannot be fetched (a dropped request, a 503). */
+  unreachable: false
 }));
 vi.mock('./e2ee/accountKeys', () => ({
   loadEncryption: async () => ({
@@ -74,7 +76,10 @@ vi.mock('./e2ee/accountKeys', () => ({
     _ctx: unknown,
     _account: unknown,
     sequence: number
-  ) => new Uint8Array(history.older[sequence]!.key)
+  ) => {
+    if (history.unreachable) throw new Error('The key history is unavailable.');
+    return new Uint8Array(history.older[sequence]!.key);
+  }
 }));
 vi.mock('./e2ee/keychainDeviceKeys', () => ({ deviceKeyStore: () => ({}) }));
 
@@ -159,6 +164,7 @@ beforeEach(() => {
 
 afterEach(() => {
   history.older = [];
+  history.unreachable = false;
   vi.clearAllMocks();
   state.optedIn = false;
   state.libraryEncrypted = false;
@@ -825,6 +831,72 @@ describe('settings of an account whose library is encrypted', () => {
     expect(stored?.assistant.customInstructions).toBe(SECRET);
     expect(stored?.general.defaultUnits).toBe('cm');
   });
+
+  it.each([
+    ['no key opens (forged at the top of the range)', 'forged'],
+    ['the key history cannot be fetched', 'unreachable']
+  ] as const)(
+    'leaves a record under a retired key untouched when %s, and still saves the readable part (review of audit csf_6a502f01)',
+    async (_, kind) => {
+      const { accountKeyCommitment, toBase64Url } =
+        await import('@openzcad/crypto');
+      // The account rotated from `formerKey` to the key this device holds;
+      // the stored record names the former key.
+      const formerKey = Uint8Array.from(
+        { length: 32 },
+        (_, index) => 70 + index
+      );
+      const former = await accountKeyCommitment(formerKey);
+      history.older = [
+        { commitment: former, key: formerKey },
+        {
+          commitment: await accountKeyCommitment(ACCOUNT_KEY),
+          key: ACCOUNT_KEY
+        }
+      ];
+      let record: string;
+      if (kind === 'forged') {
+        const forged = new Uint8Array(1 + 32 + 4 + 12 + 64).fill(9);
+        forged[0] = 1;
+        forged.set(former, 1);
+        new DataView(forged.buffer).setUint32(33, 0xffffffff);
+        record = toBase64Url(forged);
+      } else {
+        // An authentic record a device with the history would open.
+        record = (
+          await sealSettings(
+            {
+              accountKey: formerKey,
+              userId: state.userId,
+              pins: { read: () => 0, write: () => undefined }
+            },
+            privateSettings()
+          )
+        ).record;
+        history.unreachable = true;
+      }
+      state.libraryEncrypted = true;
+      state.account = { accountKey: ACCOUNT_KEY };
+      const patches = worker(() =>
+        response(accountServerSettings(privateSettings()), {
+          sealedSettings: record
+        })
+      );
+      const read = await api.getSettings();
+      const edited = structuredClone(read.settings);
+      edited.collaboration.enabled = !edited.collaboration.enabled;
+      await expect(
+        api.updateSettings({ settings: edited, expectedRevision: 1 })
+      ).rejects.toMatchObject({ code: 'SETTINGS_SEAL_DEFERRED' });
+      // The readable part went out; the record was neither replaced nor
+      // dropped.
+      expect(patches).toHaveLength(1);
+      expect(patches[0]).not.toHaveProperty('sealedSettings');
+      expect((patches[0]!.settings as AppSettings).collaboration.enabled).toBe(
+        edited.collaboration.enabled
+      );
+    }
+  );
 
   it('reads the account again before saving at a revision it did not open', async () => {
     const keys = (accountKey: Uint8Array, pin = 0) => ({

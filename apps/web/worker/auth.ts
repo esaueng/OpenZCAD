@@ -26,6 +26,7 @@ import {
   type NativeClientId,
   readCookie,
   readBearerToken,
+  readSessionCookie,
   sha256
 } from './sessionCredentials';
 
@@ -469,7 +470,7 @@ function emailAuthConfigured(env: CloudflareEnv): boolean {
   );
 }
 
-function desktopAuthFlagEnabled(env: CloudflareEnv): boolean {
+export function desktopAuthFlagEnabled(env: CloudflareEnv): boolean {
   return (
     emailAuthConfigured(env) &&
     isCloudflareFeatureEnabled(env, 'DESKTOP_AUTH_ENABLED')
@@ -1912,7 +1913,7 @@ export async function approveDesktopAuthorization(
   if (input.userCode === undefined || input.userCode === null) {
     return approveIosAuthorization(db, env, attemptId, session);
   }
-  const userCode = normalizeDesktopUserCode(input.userCode);
+  const userCodeHash = await sha256(normalizeDesktopUserCode(input.userCode));
   const timestamp = nowSeconds();
   const result = await db
     .prepare(
@@ -1923,7 +1924,7 @@ export async function approveDesktopAuthorization(
          AND user_code_hash = ?
          AND expires_at >= ?
          AND exchanged_at IS NULL
-         AND (user_id IS NULL OR user_id = ?)`
+         AND approved_at IS NULL AND user_id IS NULL`
     )
     .bind(
       session.userId,
@@ -1931,12 +1932,22 @@ export async function approveDesktopAuthorization(
       attemptId,
       // An iOS attempt is approved only by its one-time proof, below.
       IOS_CLIENT_ID,
-      await sha256(userCode),
-      timestamp,
-      session.userId
+      userCodeHash,
+      timestamp
     )
     .run();
   if (result.meta?.changes !== 1) {
+    // The same browser can retry after losing a successful response.
+    const approved = await db
+      .prepare(
+        `SELECT 1 AS approved FROM desktop_auth_attempts
+       WHERE id = ? AND client_id != ? AND user_code_hash = ?
+         AND user_id = ? AND approved_at IS NOT NULL
+         AND expires_at >= ? AND exchanged_at IS NULL`
+      )
+      .bind(attemptId, IOS_CLIENT_ID, userCodeHash, session.userId, timestamp)
+      .first<{ approved: number }>();
+    if (approved) return { ok: true };
     throw new AuthFlowError(
       400,
       'DESKTOP_AUTH_INVALID',
@@ -2137,18 +2148,19 @@ export async function exchangeDesktopAuthorization(
       .prepare(
         `UPDATE desktop_auth_attempts
          SET exchanged_at = ?
-         WHERE id = ? AND exchanged_at IS NULL
+         WHERE id = ? AND exchanged_at IS NULL AND expires_at >= ?
            AND user_id = ? AND user_code_hash IS ?
            AND (approved_at IS NOT NULL OR user_code_hash LIKE 'proof:%')`
       )
       // Consumes only the approval this exchange checked.
-      .bind(timestamp, attemptId, row.user_id, row.user_code_hash),
+      .bind(timestamp, attemptId, timestamp, row.user_id, row.user_code_hash),
+    // Chain both inserts to the single winning consume in this transaction.
     db
       .prepare(
         `INSERT INTO desktop_access_tokens
            (token_hash, session_id, user_id, client_id,
             created_at, expires_at, revoked_at, app_attest_key_id)
-         VALUES (?, ?, ?, ?, ?, ?, NULL, ?)`
+         SELECT ?, ?, ?, ?, ?, ?, NULL, ? WHERE changes() = 1`
       )
       .bind(
         accessHash,
@@ -2165,7 +2177,7 @@ export async function exchangeDesktopAuthorization(
            (token_hash, session_id, user_id, client_id,
             created_at, expires_at, rotated_at, revoked_at,
             app_attest_key_id)
-         VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?)`
+         SELECT ?, ?, ?, ?, ?, ?, NULL, NULL, ? WHERE changes() = 1`
       )
       .bind(
         refreshHash,
@@ -2191,24 +2203,38 @@ export async function exchangeDesktopAuthorization(
 async function revokeDesktopSession(
   db: D1Database,
   sessionId: string,
-  timestamp: number
+  timestamp: number,
+  accessTokenHash?: string
 ): Promise<void> {
-  await db.batch([
+  // A logout carries its live access token into the transaction. Revoke
+  // refresh tokens first so that the second statement can check it too.
+  const liveCredential = accessTokenHash
+    ? `AND EXISTS (
+         SELECT 1 FROM desktop_access_tokens credential
+         JOIN users ON users.id = credential.user_id
+         WHERE credential.token_hash = ? AND credential.session_id = ?
+           AND credential.expires_at >= ? AND credential.revoked_at IS NULL
+           AND users.email IS NOT NULL
+       )`
+    : '';
+  const binds = accessTokenHash ? [accessTokenHash, sessionId, timestamp] : [];
+  const results = await db.batch([
     db
       .prepare(
-        `UPDATE desktop_access_tokens
-         SET revoked_at = COALESCE(revoked_at, ?)
-         WHERE session_id = ?`
+        `UPDATE desktop_refresh_tokens SET revoked_at = ?
+       WHERE session_id = ? AND revoked_at IS NULL ${liveCredential}`
       )
-      .bind(timestamp, sessionId),
+      .bind(timestamp, sessionId, ...binds),
     db
       .prepare(
-        `UPDATE desktop_refresh_tokens
-         SET revoked_at = COALESCE(revoked_at, ?)
-         WHERE session_id = ?`
+        `UPDATE desktop_access_tokens SET revoked_at = ?
+       WHERE session_id = ? AND revoked_at IS NULL ${liveCredential}`
       )
-      .bind(timestamp, sessionId)
+      .bind(timestamp, sessionId, ...binds)
   ]);
+  if (accessTokenHash && !results[1]?.meta?.changes) {
+    throw new AuthenticationError();
+  }
 }
 
 export async function refreshDesktopAuthorization(
@@ -2271,7 +2297,7 @@ export async function refreshDesktopAuthorization(
         `INSERT INTO desktop_access_tokens
            (token_hash, session_id, user_id, client_id,
             created_at, expires_at, revoked_at, app_attest_key_id)
-         VALUES (?, ?, ?, ?, ?, ?, NULL, ?)`
+         SELECT ?, ?, ?, ?, ?, ?, NULL, ? WHERE changes() = 1`
       )
       .bind(
         await sha256(issued.accessToken),
@@ -2288,7 +2314,7 @@ export async function refreshDesktopAuthorization(
            (token_hash, session_id, user_id, client_id,
             created_at, expires_at, rotated_at, revoked_at,
             app_attest_key_id)
-         VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?)`
+         SELECT ?, ?, ?, ?, ?, ?, NULL, NULL, ? WHERE changes() = 1`
       )
       .bind(
         await sha256(issued.refreshToken),
@@ -2311,13 +2337,12 @@ export async function refreshDesktopAuthorization(
   return response;
 }
 
-async function authenticateDesktopBearer(
-  token: string,
-  env: CloudflareEnv
-): Promise<AuthSession> {
-  const db = await requireDesktopAuth(env);
-  const tokenHash = await sha256(token);
-  const timestamp = nowSeconds();
+async function liveDesktopToken(
+  db: D1Database,
+  env: CloudflareEnv,
+  tokenHash: string,
+  timestamp: number
+): Promise<(DesktopTokenRow & { email: string }) | null> {
   const row = await db
     .prepare(
       `SELECT t.session_id, t.user_id, t.client_id, t.expires_at,
@@ -2332,16 +2357,27 @@ async function authenticateDesktopBearer(
     !row ||
     !row.email ||
     !isNativeClientId(row.client_id) ||
-    !(await nativeRowAttested(db, env, row.client_id, row.app_attest_key_id)) ||
     row.expires_at < timestamp ||
-    row.revoked_at !== null
+    row.revoked_at !== null ||
+    !(await nativeRowAttested(db, env, row.client_id, row.app_attest_key_id))
   ) {
-    if (row && row.expires_at < timestamp) {
-      await db
-        .prepare(`DELETE FROM desktop_access_tokens WHERE token_hash = ?`)
-        .bind(tokenHash)
-        .run();
-    }
+    return null;
+  }
+  return { ...row, email: row.email };
+}
+
+async function authenticateDesktopBearer(
+  token: string,
+  env: CloudflareEnv
+): Promise<AuthSession> {
+  const db = await requireDesktopAuth(env);
+  const row = await liveDesktopToken(
+    db,
+    env,
+    await sha256(token),
+    nowSeconds()
+  );
+  if (!row) {
     throw new AuthenticationError(
       'Your desktop session expired. Sign in again.',
       'invalid'
@@ -2355,20 +2391,13 @@ export async function destroyDesktopAuthorization(
   env: CloudflareEnv
 ): Promise<void> {
   const token = readBearerToken(request);
-  if (!token) {
-    throw new AuthenticationError();
-  }
+  if (!token) throw new AuthenticationError();
   const db = await requireDesktopAuth(env);
-  const row = await db
-    .prepare(
-      `SELECT session_id FROM desktop_access_tokens WHERE token_hash = ?`
-    )
-    .bind(await sha256(token))
-    .first<{ session_id: string }>();
-  if (!row) {
-    throw new AuthenticationError();
-  }
-  await revokeDesktopSession(db, row.session_id, nowSeconds());
+  const tokenHash = await sha256(token);
+  const timestamp = nowSeconds();
+  const row = await liveDesktopToken(db, env, tokenHash, timestamp);
+  if (!row) throw new AuthenticationError();
+  await revokeDesktopSession(db, row.session_id, nowSeconds(), tokenHash);
 }
 
 async function deleteExpiredBrowserSession(
@@ -2394,7 +2423,7 @@ export async function clearRejectedEmailSession(
   request: Request,
   env: CloudflareEnv
 ): Promise<string | null> {
-  const token = readCookie(request, SESSION_COOKIE_NAME);
+  const token = readSessionCookie(request);
   if (token && env.DB) {
     const tokenHash = await sha256(token);
     const timestamp = nowSeconds();
@@ -2414,10 +2443,12 @@ export async function destroyEmailSession(
   request: Request,
   env: CloudflareEnv
 ): Promise<string> {
-  const token = readCookie(request, SESSION_COOKIE_NAME);
+  const token = readSessionCookie(request);
   if (token && env.DB) {
-    await env.DB.prepare(`DELETE FROM auth_sessions WHERE token_hash = ?`)
-      .bind(await sha256(token))
+    await env.DB.prepare(
+      `DELETE FROM auth_sessions WHERE token_hash = ? AND expires_at >= ?`
+    )
+      .bind(await sha256(token), nowSeconds())
       .run();
   }
   return clearSessionCookie();
@@ -2479,8 +2510,14 @@ export async function authenticateBrowserSession(
       'configuration'
     );
   }
-  const token = readCookie(request, SESSION_COOKIE_NAME);
+  const token = readSessionCookie(request);
   if (!token) {
+    if (readCookie(request, SESSION_COOKIE_NAME)) {
+      throw new AuthenticationError(
+        'Your session expired. Sign in again.',
+        'invalid'
+      );
+    }
     throw new AuthenticationError();
   }
   const tokenHash = await sha256(token);

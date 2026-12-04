@@ -10,12 +10,27 @@ import { linkCommentsApi, projectCommentsApi } from './projectCommentsApi';
 
 export { linkCommentsApi };
 
-/** The project and member a comment change acts for. */
+/**
+ * The member a comment change acts for. An encrypted project's owner is
+ * not part of it: the comments client reads it from the project's MLS
+ * roles, never from the document, which any editor writes (#2618).
+ */
 export interface MemberCommentContext {
-  /** The project owner's user id, which roots its member logs. */
-  ownerUserId: string;
   /** The name the member's encrypted comments carry. */
   authorName: string;
+}
+
+/** A member's comments, as the panel shows them. */
+export interface MemberCommentList {
+  comments: ProjectComment[];
+  /** Said when a member's log or the owner could not be verified. */
+  warning: string | null;
+  /**
+   * An encrypted project's owner by its verified roles, null while it
+   * cannot be read; undefined for a plaintext project, whose role the
+   * account states.
+   */
+  verifiedOwnerUserId?: string | null;
 }
 
 const encrypted = async () =>
@@ -58,10 +73,7 @@ async function sharedLinkComments(
  */
 export const memberComments = {
   /** The comments, and a warning when a member's log was left out. */
-  async list(
-    projectId: string,
-    context: MemberCommentContext
-  ): Promise<{ comments: ProjectComment[]; warning: string | null }> {
+  async list(projectId: string): Promise<MemberCommentList> {
     if (!isEncryptedProject(projectId))
       return {
         comments: await projectCommentsApi.list(projectId),
@@ -70,10 +82,14 @@ export const memberComments = {
     const visitors = await sharedLinkComments(projectId);
     const members = await (
       await encrypted()
-    ).list(projectId, context.ownerUserId, visitors.comments);
+    ).list(projectId, visitors.comments);
     const warning =
       [members.warning, visitors.warning].filter(Boolean).join(' ') || null;
-    return { comments: members.comments, warning };
+    return {
+      comments: members.comments,
+      warning,
+      verifiedOwnerUserId: members.ownerUserId
+    };
   },
   async create(
     projectId: string,
@@ -82,9 +98,7 @@ export const memberComments = {
   ): Promise<ProjectComment | null> {
     if (!isEncryptedProject(projectId))
       return projectCommentsApi.create(projectId, input);
-    await (
-      await encrypted()
-    ).create(projectId, context.ownerUserId, context.authorName, input);
+    await (await encrypted()).create(projectId, context.authorName, input);
     return null;
   },
   async resolve(
@@ -99,13 +113,7 @@ export const memberComments = {
     }
     await (
       await encrypted()
-    ).resolve(
-      projectId,
-      context.ownerUserId,
-      context.authorName,
-      threadId,
-      resolved
-    );
+    ).resolve(projectId, context.authorName, threadId, resolved);
   },
   async remove(
     projectId: string,
@@ -114,9 +122,7 @@ export const memberComments = {
   ): Promise<void> {
     if (!isEncryptedProject(projectId))
       return projectCommentsApi.remove(projectId, commentId);
-    await (
-      await encrypted()
-    ).remove(projectId, context.ownerUserId, context.authorName, commentId);
+    await (await encrypted()).remove(projectId, context.authorName, commentId);
     // A link visitor's comment the owner hid in their log is deleted from
     // the link too, so its visitors no longer see it.
     if (commentId.startsWith('lcm_'))

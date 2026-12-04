@@ -25,6 +25,7 @@
 import type { ProjectAccessRole } from '@openzcad/shared';
 import { encryptedInvitations } from './encryptedProjects';
 import { recordRemovedMembers } from './invitations';
+import { pinnedProjectOwner, storedProjectOwner } from './projectAuthority';
 import {
   ProjectGroupApiError,
   catchUpProjectGroup,
@@ -77,11 +78,42 @@ export async function ownProjectRole(
   );
 }
 
-/** This page's account's role in an encrypted project (`ownProjectRole`). */
-export async function encryptedMemberRole(
+/**
+ * This account's role in an encrypted project, owner included: `owner` at
+ * once, with no request, when this device pinned this account as the
+ * project's owner (`pinnedProjectOwner`; ownership never moves, so an owner
+ * offline keeps editing), else `ownProjectRole`. Never a document's
+ * `ownerUserId`, which any editor writes (#2618).
+ */
+export async function accountProjectRole(
+  ctx: ProjectGroupContext,
   projectId: string
 ): Promise<ProjectAccessRole | null> {
-  return ownProjectRole((await encryptedInvitations()).groups, projectId);
+  const pinned = await pinnedProjectOwner(ctx, projectId).catch(() => null);
+  if (pinned === ctx.account.userId) return 'owner';
+  return ownProjectRole(ctx, projectId);
+}
+
+/**
+ * This page's account's role in an encrypted project (`accountProjectRole`),
+ * for the account `userId` the page read it for. The owner this device
+ * pinned answers first, from its own store and before any request, so an
+ * owner offline keeps editing. Anything else is read only while the page's
+ * session is still `userId`: a read that outlives an account switch is
+ * refused rather than answered for the account now signed in.
+ */
+export async function encryptedMemberRole(
+  projectId: string,
+  userId?: string
+): Promise<ProjectAccessRole | null> {
+  if (userId !== undefined) {
+    const pinned = await storedProjectOwner(userId, projectId).catch(
+      () => null
+    );
+    if (pinned === userId) return 'owner';
+  }
+  const ctx = (await encryptedInvitations(userId)).groups;
+  return accountProjectRole(ctx, projectId);
 }
 
 /** The owner changes a member's role from this page (slice 5-4). */
