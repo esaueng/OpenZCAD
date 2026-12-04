@@ -39,6 +39,7 @@ import {
   bytesField,
   deviceListMoved,
   deviceListUnchanged,
+  executionAuthorization,
   idField,
   invalid,
   json,
@@ -105,13 +106,6 @@ async function readJson(request: Request): Promise<Record<string, unknown>> {
     invalid('body must be JSON');
   }
 }
-
-/**
- * The write authorization for a single-statement write, judged as that
- * statement executes (session expiry included), never at admission.
- */
-const atExecution = (authorization: Authorization) =>
-  authorization.statement ?? authorization;
 
 const sessionRequired: () => never = () =>
   refuse(
@@ -214,7 +208,7 @@ export async function putShareCommentGrant(
   // expiry meanwhile takes nothing), the owner's
   // live encrypted project, and the device list the signer was certified in.
   const signerList = deviceListUnchanged(userId, signer);
-  const admitted = atExecution(authorization);
+  const admitted = executionAuthorization(authorization);
   const stored = await db
     .prepare(
       `INSERT INTO e2ee_share_comment_grants
@@ -328,7 +322,7 @@ export async function handleE2eeShareCommentsRequest(
       idField(commentId, 'commentId');
       // Still the owner's live project, under a session that is still
       // signed in, as the delete lands.
-      const admitted = atExecution(authorization);
+      const admitted = executionAuthorization(authorization);
       const deleted = await db
         .prepare(
           `DELETE FROM e2ee_share_comments

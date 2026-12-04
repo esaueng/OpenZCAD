@@ -850,6 +850,22 @@ export interface Authorization {
   statement?: { readonly sql: string; readonly binds: readonly unknown[] };
 }
 
+/**
+ * `authorization` judged as the statement it is placed in executes (session
+ * expiry by the database's clock, `liveCredentialSql`), where the
+ * authorization carries that form; otherwise unchanged. For a write that is
+ * one statement, or the one statement that gates a batch whose other
+ * statements are chained on it (`CHAINED`): a request that stalls past its
+ * session's expiry then writes nothing, and the batch still cannot land in
+ * part. A batch of independently fenced statements keeps the admission-time
+ * `sql`, so its statements agree on one instant.
+ */
+export function executionAuthorization(
+  authorization: Authorization
+): Authorization {
+  return authorization.statement ?? authorization;
+}
+
 /** Each later statement lands only if the one before it changed one row. */
 export const CHAINED = 'changes() = 1';
 
@@ -1009,6 +1025,8 @@ async function createGroup(
   // A device removed meanwhile cannot still create the group.
   const signerList = deviceListUnchanged(userId, account);
   const wrapFence = epochWrapFence(userId, wraps);
+  // The group row gates the chained leaf, wraps and archive.
+  const admitted = executionAuthorization(authorization);
   const results = await runBatch(db, [
     db
       .prepare(
@@ -1016,7 +1034,7 @@ async function createGroup(
            (project_id, group_id, generation, key_epoch_base, epoch,
             initial_group_info, group_info, group_info_epoch, updated_at)
          SELECT ?, ?, 0, 0, 0, ?, ?, 0, ?
-         WHERE ${authorization.sql} AND ${fence.sql}
+         WHERE ${admitted.sql} AND ${fence.sql}
            AND NOT EXISTS (SELECT 1 FROM e2ee_project_groups WHERE project_id = ?)
            AND ${signerList.sql} AND ${wrapFence.sql}`
       )
@@ -1026,7 +1044,7 @@ async function createGroup(
         groupInfo,
         groupInfo,
         now,
-        ...authorization.binds,
+        ...admitted.binds,
         ...fence.binds,
         projectId,
         ...signerList.binds,
@@ -1212,7 +1230,10 @@ async function submitCommit(
     gateInputs.push(...binds);
     return result;
   };
-  const authorizationSql = packed(authorization.sql, authorization.binds);
+  // The sequencer gates every chained statement after it, so it judges the
+  // session as it executes.
+  const admitted = executionAuthorization(authorization);
+  const authorizationSql = packed(admitted.sql, admitted.binds);
   const fenceSql = packed(fence.sql, fence.binds);
   const signerSql = packed(signerList.sql, signerList.binds);
   const wrapFence = epochWrapFence(userId, wraps);

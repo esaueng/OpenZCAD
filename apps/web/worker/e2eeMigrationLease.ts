@@ -78,13 +78,7 @@ export async function checkStagingLease(
          AND m.direction = ? AND m.state = 'staging'
          AND p.storage_format = ? AND p.status <> 'deleted'`
     )
-    .bind(
-      projectId,
-      userId,
-      userId,
-      direction,
-      direction === 'encrypt' ? 1 : 2
-    )
+    .bind(projectId, userId, userId, direction, direction === 'encrypt' ? 1 : 2)
     .first<{
       lease_id: string | null;
       lease_expires_at: number | null;

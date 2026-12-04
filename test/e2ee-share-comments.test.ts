@@ -63,6 +63,7 @@ import {
   type Server
 } from './support/e2ee-documents';
 import { sharedProject } from './support/e2ee-members';
+import { expireOwnerSessions, racingDb, withDb } from './support/e2ee-races';
 
 const THIRD = 'user_third';
 let owner: Account;
@@ -564,76 +565,9 @@ function setSharing(srv: Server, enabled: boolean) {
     );
 }
 
-/**
- * The server's database, running `before` once just as the first
- * statement containing `marker` is prepared: something that lands while a
- * request that was already let in is still on its way.
- */
-function racingDb(
-  srv: Server,
-  marker: string | ((sql: string) => boolean),
-  before: () => void
-) {
-  const db = srv.env.DB as D1Database;
-  const matches =
-    typeof marker === 'string' ? (sql: string) => sql.includes(marker) : marker;
-  let raced = false;
-  return new Proxy(db, {
-    get(target, key, receiver) {
-      if (key !== 'prepare')
-        return Reflect.get(target, key, receiver) as unknown;
-      return (sql: string) => {
-        if (!raced && matches(sql)) {
-          raced = true;
-          before();
-        }
-        return target.prepare(sql);
-      };
-    }
-  });
-}
-
 /** The visitor's read of the link's comments, not the insert. */
 const commentRead = (sql: string) =>
   sql.includes('wrapped_version_key') && !sql.includes('INSERT');
-
-/**
- * The owner's sessions expire now, and the database clock moves past them
- * before this returns: a request let in earlier is still within the second
- * it was admitted in, but its statement runs after the expiry.
- */
-function expireOwnerSessions(srv: Server) {
-  const { second } = srv.db.prepare('SELECT unixepoch() AS second').get() as {
-    second: number;
-  };
-  srv.db
-    .prepare('UPDATE auth_sessions SET expires_at = ? WHERE user_id = ?')
-    .run(second, OWNER);
-  const pause = new Int32Array(new SharedArrayBuffer(4));
-  while (
-    (
-      srv.db.prepare('SELECT unixepoch() > ? AS past').get(second) as {
-        past: number;
-      }
-    ).past !== 1
-  ) {
-    Atomics.wait(pause, 0, 0, 20);
-  }
-}
-
-async function withDb<T>(
-  srv: Server,
-  db: D1Database,
-  run: () => Promise<T>
-): Promise<T> {
-  const original = srv.env.DB;
-  srv.env.DB = db;
-  try {
-    return await run();
-  } finally {
-    srv.env.DB = original;
-  }
-}
 
 describe(
   'encrypted commenter links end with the owner’s authority',

@@ -104,6 +104,7 @@ import {
   bytesField,
   deviceListMoved,
   deviceListUnchanged,
+  executionAuthorization,
   fenceBinds,
   idField,
   invalid,
@@ -564,7 +565,7 @@ async function putDelegation(
              (user_id, generation, sequence, statement, signature, expires_at,
               updated_at)
            SELECT ?, ?, ?, ?, ?, ?, ?
-           WHERE ${ctx.authorization.sql} AND ${fence.sql}
+           WHERE ${executionAuthorization(ctx.authorization).sql} AND ${fence.sql}
            ON CONFLICT (user_id) DO UPDATE SET
              generation = excluded.generation, sequence = excluded.sequence,
              statement = excluded.statement, signature = excluded.signature,
@@ -578,7 +579,7 @@ async function putDelegation(
           signed.text.signature,
           delegation.expiresAt,
           now,
-          ...ctx.authorization.binds,
+          ...executionAuthorization(ctx.authorization).binds,
           ...fence.binds
         )
     ]);
@@ -715,7 +716,7 @@ async function createLink(
               frozen ? ', history' : ''
             })
          SELECT ?, ?, ?, ?, ?, ?, ?, ?${frozen ? ', 0' : ''}
-         WHERE ${ctx.authorization.sql} AND ${PROJECT_FENCE}
+         WHERE ${executionAuthorization(ctx.authorization).sql} AND ${PROJECT_FENCE}
            AND EXISTS (SELECT 1 FROM e2ee_project_groups
              WHERE project_id = ? AND key_epoch_base + epoch = ?)
            AND (SELECT COUNT(*) FROM e2ee_share_links
@@ -731,7 +732,7 @@ async function createLink(
         ownerIdentityHash,
         ctx.userId,
         now,
-        ...ctx.authorization.binds,
+        ...executionAuthorization(ctx.authorization).binds,
         projectId,
         ctx.userId,
         projectId,
@@ -816,7 +817,7 @@ async function forgetLink(
          SET revoked_at = ?, authority = NULL, authority_signature = NULL,
              authority_sequence = NULL, authority_expires_at = NULL
          WHERE project_id = ? AND share_id = ? AND revoked_at IS NULL
-           AND ${ctx.authorization.sql} AND ${PROJECT_FENCE}
+           AND ${executionAuthorization(ctx.authorization).sql} AND ${PROJECT_FENCE}
            AND EXISTS (SELECT 1 FROM e2ee_project_groups
              WHERE project_id = ? AND key_epoch_base + epoch = ?)
            AND ${signerList.sql}`
@@ -825,7 +826,7 @@ async function forgetLink(
         now,
         projectId,
         shareId,
-        ...ctx.authorization.binds,
+        ...executionAuthorization(ctx.authorization).binds,
         projectId,
         ctx.userId,
         projectId,
@@ -909,7 +910,7 @@ async function postKey(
            (project_id, share_id, key_epoch, wrapped, created_by_user_id,
             created_at)
          SELECT ?, ?, ?, ?, ?, ?
-         WHERE ${ctx.authorization.sql} AND ${WRITER_FENCE}
+         WHERE ${executionAuthorization(ctx.authorization).sql} AND ${WRITER_FENCE}
            AND EXISTS (SELECT 1 FROM e2ee_share_links
              WHERE project_id = ? AND share_id = ? AND revoked_at IS NULL)
            AND EXISTS (SELECT 1 FROM e2ee_project_groups
@@ -924,7 +925,7 @@ async function postKey(
         wrapped,
         ctx.userId,
         new Date().toISOString(),
-        ...ctx.authorization.binds,
+        ...executionAuthorization(ctx.authorization).binds,
         ...fenceBinds(projectId, ctx.userId),
         projectId,
         shareId,
@@ -1049,7 +1050,7 @@ async function putAuthority(
                authority_expires_at = ?
            WHERE project_id = ? AND share_id = ? AND revoked_at IS NULL
              AND (authority_sequence IS NULL OR authority_sequence < ?)
-             AND ${ctx.authorization.sql} AND ${PROJECT_FENCE}
+             AND ${executionAuthorization(ctx.authorization).sql} AND ${PROJECT_FENCE}
              AND ${signerList.sql}`
         )
         .bind(
@@ -1060,7 +1061,7 @@ async function putAuthority(
           projectId,
           shareId,
           statement.sequence,
-          ...ctx.authorization.binds,
+          ...executionAuthorization(ctx.authorization).binds,
           projectId,
           ctx.userId,
           ...signerList.binds
@@ -1273,7 +1274,7 @@ async function putSnapshot(
               wrapped_for_link_visitors, wrapped_for_members, author_key,
               signer_user_id, signer_device_id, updated_at)
            SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-           WHERE ${ctx.authorization.sql} AND ${WRITER_FENCE}
+           WHERE ${executionAuthorization(ctx.authorization).sql} AND ${WRITER_FENCE}
              AND EXISTS (SELECT 1 FROM e2ee_share_links fl
                WHERE fl.project_id = ? AND fl.share_id = ?
                  AND fl.revoked_at IS NULL${
@@ -1326,7 +1327,7 @@ async function putSnapshot(
           ctx.userId,
           signerDeviceId,
           now,
-          ...ctx.authorization.binds,
+          ...executionAuthorization(ctx.authorization).binds,
           ...fenceBinds(projectId, ctx.userId),
           projectId,
           shareId,
