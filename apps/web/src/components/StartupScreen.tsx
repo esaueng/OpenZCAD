@@ -2,6 +2,11 @@ import prismFold from '../assets/prism-fold.json';
 import { useEffect, useState, type CSSProperties } from 'react';
 import { useOnline } from '../hooks/useOnline';
 import { useWorkspaceShell } from '../hooks/useWorkspaceShell';
+import type { RebuildProgress } from '@openzcad/kernel-adapter/exact';
+import {
+  formatElapsed,
+  startupProgressDetail
+} from '../lib/rebuildProgressLabel';
 
 /**
  * The real handoffs a part goes through before the workspace appears: App
@@ -32,6 +37,16 @@ const BUILD_CYCLE_MS = 3200;
 
 /** Long enough that an ordinary rebuild never shows it. */
 const SLOW_MODEL_MS = 6000;
+
+/**
+ * The worker's stage replaces "Building the model" only after this long, so
+ * an ordinary open never flashes through its stages (or the sources stage,
+ * which every rebuild reports, imported files or not).
+ */
+const PROGRESS_DETAIL_MS = 1000;
+
+/** The elapsed time shown beside the slow-build hint counts whole seconds. */
+const ELAPSED_TICK_MS = 1000;
 
 /**
  * The mark builds itself the way a part is made: the outline is sketched,
@@ -82,13 +97,16 @@ export function StartupScreen({
   loadingChunks = false,
   projectName,
   stage = projectName ? 'opening' : 'restoring',
-  backLabel = 'Back to projects'
+  backLabel = 'Back to projects',
+  progress
 }: {
   onBack?(): void;
   loadingChunks?: boolean;
   projectName?: string;
   stage?: StartupStage;
   backLabel?: string;
+  /** The geometry worker's latest rebuild step, while the model builds. */
+  progress?: RebuildProgress;
 }) {
   const online = useOnline();
   // App draws the opening screen before the workspace shell exists, and
@@ -96,17 +114,30 @@ export function StartupScreen({
   // mark the first took the regular type sizes and the phone shell's larger
   // ones snapped in at the handoff, so the whole card jumped.
   const compact = useWorkspaceShell().shell === 'compact';
-  const [slowStage, setSlowStage] = useState<StartupStage | null>(null);
+  // How long the model has been building, in whole ticks; null outside it.
+  const [modelElapsed, setModelElapsed] = useState<number | null>(null);
   useEffect(() => {
     if (stage !== 'model') return;
-    const timer = window.setTimeout(() => setSlowStage(stage), SLOW_MODEL_MS);
-    return () => window.clearTimeout(timer);
+    const started = Date.now();
+    const timer = window.setInterval(
+      () => setModelElapsed(Date.now() - started),
+      ELAPSED_TICK_MS
+    );
+    return () => {
+      window.clearInterval(timer);
+      setModelElapsed(null);
+    };
   }, [stage]);
-  const slow = slowStage === stage;
+  const slow =
+    stage === 'model' && modelElapsed !== null && modelElapsed >= SLOW_MODEL_MS;
   const offline = !online && loadingChunks;
   const detail = offline
     ? 'You’re offline. Connect to finish loading the workspace.'
-    : DETAIL[stage];
+    : ((stage === 'model' &&
+      modelElapsed !== null &&
+      modelElapsed >= PROGRESS_DETAIL_MS
+        ? startupProgressDetail(progress)
+        : null) ?? DETAIL[stage]);
   const step = STEP[stage];
   return (
     <div
@@ -131,8 +162,10 @@ export function StartupScreen({
           <span className="startup-title" title={projectName}>
             {projectName ?? 'Restoring workspace'}
           </span>
+          {/* Keyed by stage, not text: a new body count must not replay
+              the entrance animation every time the worker reports. */}
           <span
-            key={detail}
+            key={offline ? 'offline' : stage}
             className={`startup-detail${offline ? ' is-offline' : ''}`}
           >
             {detail}
@@ -149,7 +182,10 @@ export function StartupScreen({
           ))}
         </ol>
         {slow && !offline && (
-          <p className="startup-hint">Complex models take longer to rebuild.</p>
+          <p className="startup-hint">
+            Complex models take longer to rebuild.{' '}
+            {formatElapsed(modelElapsed ?? 0)} elapsed.
+          </p>
         )}
         {/* A secondary button, not grey text: it is the only way out of an
             open that is taking too long. */}

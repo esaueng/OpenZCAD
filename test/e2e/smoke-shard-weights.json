@@ -155,6 +155,7 @@
   "mirror-pattern.spec.ts": 12,
   "mirror-several-bodies.spec.ts": 15,
   "path-pattern.spec.ts": 12,
+  "pattern-orientation-third-axis.spec.ts": 30,
   "pattern-total-length.spec.ts": 12,
   "point-pattern.spec.ts": 12,
   "pattern-blends.spec.ts": 12,

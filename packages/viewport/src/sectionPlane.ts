@@ -1,4 +1,8 @@
-import type { SectionViewSettings } from './types';
+import type {
+  SectionPlaneId,
+  SectionVector3,
+  SectionViewSettings
+} from './types';
 
 /**
  * Where a section view's cutting plane sits, without three.js: the viewport
@@ -10,7 +14,7 @@ import type { SectionViewSettings } from './types';
  * module can read it without bringing the viewport (and three) along.
  */
 
-export type SectionVector3 = readonly [number, number, number];
+export type { SectionVector3 };
 
 /**
  * A section plane before its offset: the cut sits at
@@ -35,13 +39,92 @@ const AXIS_PLANES: Record<SectionViewSettings['plane'], SectionPlaneGeometry> =
     YZ: { origin: [0, 0, 0], normal: [1, 0, 0] }
   };
 
-/** The plane a section setting cuts on, before its offset. */
+/**
+ * The plane a section setting cuts on, before its offset: the stored
+ * `basis` of a cut on a face, datum or sketch, else the `plane` axis. A
+ * basis that is not a plane (a non-finite origin, a degenerate or
+ * non-finite normal, or one whose cut lands at a non-finite point or
+ * clipping constant, at `offset` when given) falls back to the axis rather
+ * than cutting on nothing.
+ */
 export function sectionPlaneGeometry(
-  section: SectionPlaneSelection
+  section: SectionPlaneSelection & { offset?: number }
 ): SectionPlaneGeometry {
+  const stored = sectionBasisGeometry(section);
+  if (stored) return stored;
   const { origin, normal } = AXIS_PLANES[section.plane];
   // A copy, so a caller holding one cannot move the plane under another.
   return { origin: [...origin], normal: [...normal] };
+}
+
+/**
+ * The plane a non-axis section source's stored basis describes, with a unit
+ * normal; null for an axis cut, a missing basis, or one that is not a plane.
+ * With `offset`, also null when the cut there is not a finite plane (see
+ * {@link isFiniteSectionPlane}). {@link sectionPlaneGeometry} cuts on it
+ * whenever it is not null.
+ */
+export function sectionBasisGeometry(
+  section: SectionPlaneSelection & { offset?: number }
+): SectionPlaneGeometry | null {
+  const { source, basis } = section;
+  if (!source || source.kind === 'axis' || !basis) return null;
+  const origin = basis.origin;
+  if (
+    !Array.isArray(origin) ||
+    origin.length !== 3 ||
+    !origin.every((value) => Number.isFinite(value)) ||
+    !Array.isArray(basis.normal) ||
+    basis.normal.length !== 3
+  ) {
+    return null;
+  }
+  let geometry: SectionPlaneGeometry;
+  try {
+    geometry = sectionPlaneThrough(
+      [origin[0], origin[1], origin[2]],
+      basis.normal
+    );
+  } catch {
+    // The same refusal the exact section gives a degenerate normal.
+    return null;
+  }
+  return isFiniteSectionPlane(geometry, section.offset) ? geometry : null;
+}
+
+/**
+ * Whether `geometry` cuts at a finite place: its own constant
+ * (`normal . origin`) is finite and, with a finite `offset`, so are the cut
+ * point and the clipping constant there. Finite components can still
+ * overflow (an origin near `Number.MAX_VALUE` moved further along the
+ * normal), and a plane at infinity clips everything or nothing.
+ */
+export function isFiniteSectionPlane(
+  geometry: SectionPlaneGeometry,
+  offset?: number
+): boolean {
+  if (!Number.isFinite(sectionPlaneConstant(geometry, 0))) return false;
+  if (offset === undefined || !Number.isFinite(offset)) return true;
+  return (
+    Number.isFinite(sectionPlaneConstant(geometry, offset)) &&
+    sectionCutPoint(geometry, offset).every((value) => Number.isFinite(value))
+  );
+}
+
+/**
+ * The canonical plane whose axis lies nearest `normal`: what a cut on a
+ * face, datum or sketch stores as its `plane`, so a client that reads only
+ * the axis still cuts across the same direction. Ties keep the order
+ * XY, XZ, YZ.
+ */
+export function nearestSectionAxis(normal: SectionVector3): SectionPlaneId {
+  const size = (value: number) =>
+    Number.isFinite(value) ? Math.abs(value) : 0;
+  const x = size(normal[0]);
+  const y = size(normal[1]);
+  const z = size(normal[2]);
+  if (z >= y && z >= x) return 'XY';
+  return y >= x ? 'XZ' : 'YZ';
 }
 
 /**

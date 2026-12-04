@@ -26,7 +26,7 @@ import {
 } from '../apps/web/src/lib/sketch/constraints';
 
 /**
- * S07 arc tangency and the diameter dimension (schema v162), solved by the
+ * S07 arc tangency and the diameter dimension (schema v164), solved by the
  * pinned kernel and checked against closed form: a line held tangent to an
  * arc's circle, two curves touching from outside (centres rA + rB apart) and
  * from inside (|rA − rB|), the side chosen from the geometry as it is and
@@ -498,7 +498,7 @@ describe('S07 diameter dimension on the pinned kernel', () => {
   });
 });
 
-describe('S07 v162 validation and schema boundary', () => {
+describe('S07 v164 validation and schema boundary', () => {
   it('refuses a point-free curve pair without a side and a side on a line', () => {
     const { ids, constrain } = sketchWith([
       { objectKind: 'circle', centerX: 0, centerY: 0, radius: 4 },
@@ -527,7 +527,7 @@ describe('S07 v162 validation and schema boundary', () => {
     ).toThrow(/side/);
   });
 
-  it('refuses a replayed point-free line–arc tangent below v162 when the arc is known', () => {
+  it('refuses a replayed point-free line–arc tangent below v164 when the arc is known', () => {
     const { manager, ids, constrain } = sketchWith([
       quarterArc(0, 0, 5),
       { objectKind: 'line', x1: -5, y1: 6, x2: 5, y2: 6 }
@@ -535,7 +535,7 @@ describe('S07 v162 validation and schema boundary', () => {
     const [arc, line] = ids;
     constrain({ constraintKind: 'tangent', a: line!, b: arc! });
     const carrier = {
-      schemaVersion: 161 as ProjectDocument['schemaVersion'],
+      schemaVersion: 163 as ProjectDocument['schemaVersion'],
       commandLog: manager.document.commandLog
     };
     expect(() =>
@@ -546,7 +546,7 @@ describe('S07 v162 validation and schema boundary', () => {
     ).toThrow(/Arc tangency and diameter dimensions/);
   });
 
-  it('round-trips v162 relations and refuses them below v162', () => {
+  it('round-trips v164 relations and refuses them below v164', () => {
     const { manager, ids, constrain } = sketchWith([
       { objectKind: 'circle', centerX: 0, centerY: 0, radius: 4 },
       quarterArc(9, 0, 3, 100, 260),
@@ -569,7 +569,7 @@ describe('S07 v162 validation and schema boundary', () => {
     const saved = JSON.parse(
       JSON.stringify(manager.document)
     ) as ProjectDocument;
-    expect(PROJECT_DOCUMENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(162);
+    expect(PROJECT_DOCUMENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(164);
     expect(saved.schemaVersion).toBe(PROJECT_DOCUMENT_SCHEMA_VERSION);
     expect(normalizeDocument(saved)).toEqual(manager.document);
     const below = (constraints: number[]) => {
@@ -580,10 +580,10 @@ describe('S07 v162 validation and schema boundary', () => {
       );
       legacy.commandLog = [];
       delete legacy.editHistory;
-      legacy.schemaVersion = 161 as typeof legacy.schemaVersion;
+      legacy.schemaVersion = 163 as typeof legacy.schemaVersion;
       return () => normalizeDocument(legacy);
     };
-    // Each v162 relation alone needs v162.
+    // Each v164 relation alone needs v164.
     for (const index of [0, 1, 2]) {
       expect(below([index])).toThrow(/Arc tangency and diameter dimensions/);
     }

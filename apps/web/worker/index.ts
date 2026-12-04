@@ -4,6 +4,7 @@ import {
   ensureDevelopmentUser,
   releaseDevelopmentE2eeWrite
 } from './e2eeWriteAuthorization';
+import { admittedSession, sessionEnded, sessionStillLive } from './liveSession';
 import { accountConsent, publishCensus } from './glimpseCensus';
 import { publishAdoption } from './glimpseAdoption';
 import {
@@ -118,7 +119,9 @@ import {
   isE2eePqSwitchEnabled,
   isProjectStorageFormatReady,
   projectCollaborationRollout,
+  projectLiveAccessExistsSql,
   type ProjectCollaborationRollout,
+  type ProjectLiveAccessNeed,
   type CloudflareEnv
 } from '@openzcad/cloudflare-adapters';
 import {
@@ -297,7 +300,7 @@ import {
   listLinkComments,
   parseLinkCommentRequest,
   isProjectCommentStorageReady,
-  listProjectComments,
+  listMemberComments,
   parseCreateProjectCommentRequest,
   parseResolveProjectCommentRequest,
   ProjectCommentRequestError,
@@ -2467,9 +2470,40 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     return accountConsent(request, env, userId);
   }
   const collaborationRollout = projectCollaborationRollout(env, session.email);
-  const persistence = createPersistenceService(
-    envForCollaborationRollout(env, collaborationRollout)
-  );
+  const rolloutEnv = envForCollaborationRollout(env, collaborationRollout);
+  const persistence = createPersistenceService(rolloutEnv);
+  // The live form of the route's access check, for the final statement of a
+  // write the caller can pace (see `projectLiveAccessSql`).
+  // `plaintext` also requires the project still be stored in plaintext; it
+  // names the storage-format column, so only once migration 0031 is in.
+  const liveProjectAccess = (
+    projectId: string,
+    need: ProjectLiveAccessNeed,
+    plaintext = false
+  ) =>
+    projectLiveAccessExistsSql(rolloutEnv, projectId, userId, need, {
+      plaintext
+    });
+  // A project write's final statement also requires the session that
+  // admitted it (`admittedSession`): signing out, revoking the desktop
+  // token or deleting the profile while the body is paced stops the write,
+  // and the write answers 401 as a request begun then would.
+  const sessionGuardedWrite = async <T>(
+    write: (sessionGuard: ProjectWriteOptions['sessionGuard']) => Promise<T>
+  ): Promise<T> => {
+    const liveSession = await admittedSession(request, session, env);
+    try {
+      return await write(
+        liveSession
+          ? { sql: liveSession.sql, bindings: liveSession.binds }
+          : undefined
+      );
+    } catch (error) {
+      if (liveSession && !(await sessionStillLive(env.DB!, liveSession)))
+        throw sessionEnded();
+      throw error;
+    }
+  };
   const requiresActorSharingPreference =
     (request.method === 'POST' && Boolean(invitationsMatch)) ||
     (request.method === 'POST' && Boolean(shareLinksMatch)) ||
@@ -2665,7 +2699,8 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
         keepStoredReferenceDisplayUnit:
           !libraryEncrypted && settingsRequestOmitsReferenceDisplayUnit(body),
         keepStoredViewportFields,
-        libraryEncrypted
+        libraryEncrypted,
+        liveSession: await admittedSession(request, session, env)
       }
     );
     // Only the switch turning off is news to the rooms. Settings save on every
@@ -2819,7 +2854,13 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     if (request.method === 'PUT') {
       const credential = parseAssistantCredential(await readJsonBody(request));
       return json(
-        await saveAssistantCredential(userId, credential, env, session.email)
+        await saveAssistantCredential(
+          userId,
+          credential,
+          env,
+          session.email,
+          await admittedSession(request, session, env)
+        )
       );
     }
     if (request.method === 'DELETE') {
@@ -3390,7 +3431,17 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     assertPlaintextProject(
       await persistence.requireProjectRead(userId, projectId)
     );
-    return json(await loadProjectMeasurements(env.DB!, projectId, userId));
+    return json(
+      await loadProjectMeasurements(
+        env.DB!,
+        projectId,
+        liveProjectAccess(
+          projectId,
+          'read',
+          await isProjectStorageFormatReady(env.DB)
+        )
+      )
+    );
   }
 
   if (request.method === 'PUT' && measurementsMatch) {
@@ -3403,7 +3454,17 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
       projectId
     );
     return json(
-      await saveProjectMeasurements(env.DB!, projectId, userId, input)
+      await saveProjectMeasurements(
+        env.DB!,
+        projectId,
+        liveProjectAccess(
+          projectId,
+          'edit',
+          await isProjectStorageFormatReady(env.DB)
+        ),
+        input,
+        await admittedSession(request, session, env)
+      )
     );
   }
 
@@ -3418,8 +3479,13 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     await deleteProjectMeasurements(
       env.DB!,
       projectId,
-      userId,
-      expectedRevision
+      liveProjectAccess(
+        projectId,
+        'edit',
+        await isProjectStorageFormatReady(env.DB)
+      ),
+      expectedRevision,
+      await admittedSession(request, session, env)
     );
     return new Response(null, { status: 204 });
   }
@@ -3447,10 +3513,15 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     const actor: CommentActor = {
       userId,
       name: session.displayName,
-      role: access.role
+      role: access.role,
+      liveAccess: (need) => liveProjectAccess(projectId, need),
+      // Reads check it too, after their last read (`listMemberComments`).
+      liveSession: await admittedSession(request, session, env)
     };
     if (request.method === 'GET' && !commentId)
-      return json({ comments: await listProjectComments(env.DB!, projectId) });
+      return json({
+        comments: await listMemberComments(env.DB!, projectId, actor)
+      });
     if (request.method === 'POST' && !commentId)
       return json(
         {
@@ -3556,9 +3627,12 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
       );
     }
     return json(
-      await persistence.saveRevision(userId, payload, {
-        storage: opened.storage
-      })
+      await sessionGuardedWrite((sessionGuard) =>
+        persistence.saveRevision(userId, payload, {
+          storage: opened.storage,
+          sessionGuard
+        })
+      )
     );
   }
 
@@ -3617,9 +3691,12 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
       );
     }
     return json(
-      await persistence.saveDocument(userId, payload, {
-        storage: opened.storage
-      })
+      await sessionGuardedWrite((sessionGuard) =>
+        persistence.saveDocument(userId, payload, {
+          storage: opened.storage,
+          sessionGuard
+        })
+      )
     );
   }
 

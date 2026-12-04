@@ -51,13 +51,35 @@ export function scaledCameraPose(
 /**
  * A section cut for a model whose stored numbers were multiplied by
  * `factor`: the same plane through the same part. The offset is a length
- * along the plane's axis; the plane and its direction are unit-free.
+ * along the plane's normal and a stored basis's origin is a point, so both
+ * scale; the plane, its normal and its direction are unit-free.
+ *
+ * The source is left as it was. A face, datum or sketch is found again in
+ * the converted document, and a face's topology identity is a quantized
+ * witness no factor can scale arithmetically (see the document's reference
+ * re-capture); one that no longer resolves keeps the cut on the scaled basis.
  */
 export function scaledSectionView(
   section: SectionViewSettings,
   factor: number
 ): SectionViewSettings {
-  return { ...section, offset: section.offset * factor };
+  const { basis } = section;
+  return {
+    ...section,
+    offset: section.offset * factor,
+    ...(basis
+      ? {
+          basis: {
+            origin: [
+              basis.origin[0] * factor,
+              basis.origin[1] * factor,
+              basis.origin[2] * factor
+            ],
+            normal: [...basis.normal]
+          }
+        }
+      : {})
+  };
 }
 
 /**
