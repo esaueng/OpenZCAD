@@ -32,14 +32,16 @@ export function gifWriter(
   height: number,
   signal: AbortSignal
 ): AnimationWriter {
-  const worker = new Worker(new URL('./gif.worker.ts', import.meta.url), {
-    type: 'module'
-  });
+  let activeWorker: Worker | undefined;
   function send(
     request: GifRequest,
     transfer: Transferable[] = []
   ): Promise<GifReply> {
     signal.throwIfAborted();
+    const worker = (activeWorker ??= new Worker(
+      new URL('./gif.worker.ts', import.meta.url),
+      { type: 'module' }
+    ));
     return new Promise((resolve, reject) => {
       function cleanup() {
         signal.removeEventListener('abort', abort);
@@ -87,7 +89,7 @@ export function gifWriter(
         throw new Error('The GIF worker returned no file.');
       return reply.blob;
     },
-    dispose: () => worker.terminate()
+    dispose: () => activeWorker?.terminate()
   };
 }
 

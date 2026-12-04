@@ -136,6 +136,7 @@ function MotionExportDialog({
       ref={dialog}
       className="save-revision-dialog motion-export-dialog"
       aria-labelledby={title}
+      onKeyDown={(event) => event.stopPropagation()}
       onCancel={(event) => {
         event.preventDefault();
         cancel();

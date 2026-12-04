@@ -744,3 +744,7 @@
 .motion-export-progress progress {
   inline-size: 100%;
 }
+
+.motion-export-dialog:not([open]) {
+  display: none;
+}

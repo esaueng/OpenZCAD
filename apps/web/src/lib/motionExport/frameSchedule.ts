@@ -7,7 +7,8 @@ export function motionFrameSchedule(durationS: number, fps: number) {
     count,
     frame(index: number) {
       return {
-        timeS: (index * durationS) / (count - 1),
+        timeS:
+          index === count - 1 ? durationS : (index * durationS) / (count - 1),
         holdMs: (durationS * 1000) / count,
         delayCs:
           Math.round(((index + 1) * durationCs) / count) -

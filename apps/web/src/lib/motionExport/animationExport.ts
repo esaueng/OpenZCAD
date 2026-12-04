@@ -75,37 +75,53 @@ export async function encodeStudy(
 
   const schedule = motionFrameSchedule(study.durationS, options.fps);
   const drivers = motionStudyDrivers(study);
+  const matricesAt = (timeS: number) => {
+    const { poses } = solveAssembly(
+      set,
+      motionStudyValues(set, study, timeS),
+      drivers
+    );
+    const matrices = new Map<BodyId, number[]>();
+    for (const [id, bodyId] of view.bodyByComponent) {
+      const pose = poses.get(id);
+      if (pose) matrices.set(bodyId, transformToMatrix4(pose));
+    }
+    return matrices;
+  };
+
+  // Constant tracks, a grounded part or a joint clamped at its limit can
+  // otherwise produce a large, unusable file before the refusal.
+  onProgress(0, schedule.count);
+  const first = matricesAt(0);
+  let moves = false;
+  for (let i = 1; i < schedule.count && !moves; i++) {
+    if (i % 32 === 0) await frameScheduleYield(0, signal);
+    for (const [bodyId, matrix] of matricesAt(schedule.frame(i).timeS)) {
+      const previous = first.get(bodyId);
+      if (
+        previous &&
+        matrix.some(
+          (value, index) => Math.abs(value - previous[index]!) > 1e-12
+        )
+      ) {
+        moves = true;
+        break;
+      }
+    }
+  }
+  if (!moves) throw noMotion;
+
   const writer =
     options.format === 'gif'
       ? gifWriter(width, height, signal)
       : webmWriter(width, height, signal);
-  let first: Map<BodyId, number[]> | undefined;
-  let moves = false;
   try {
-    onProgress(0, schedule.count);
     for (let i = 0; i < schedule.count; i++) {
       // Yield before each expensive readback so Cancel can run even on a
       // slow GPU. The schedule is independent of the time a draw takes.
       await frameScheduleYield(0, signal);
       const frame = schedule.frame(i);
-      const { poses } = solveAssembly(
-        set,
-        motionStudyValues(set, study, frame.timeS),
-        drivers
-      );
-      const bodyMatrices = new Map<BodyId, number[]>();
-      for (const [id, bodyId] of view.bodyByComponent) {
-        const pose = poses.get(id);
-        if (!pose) continue;
-        const matrix = transformToMatrix4(pose);
-        const previous = first?.get(bodyId);
-        if (!moves && previous)
-          moves = matrix.some(
-            (value, index) => Math.abs(value - previous[index]!) > 1e-12
-          );
-        bodyMatrices.set(bodyId, matrix);
-      }
-      first ??= bodyMatrices;
+      const bodyMatrices = i === 0 ? first : matricesAt(frame.timeS);
       const pixels = view.capture({
         width,
         height,
@@ -116,7 +132,6 @@ export async function encodeStudy(
       await writer.add(pixels.rgba, frame);
       onProgress(i + 1, schedule.count);
     }
-    if (!moves) throw noMotion;
     return await writer.finish();
   } finally {
     writer.dispose();
