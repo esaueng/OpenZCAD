@@ -117,6 +117,8 @@ vi.mock('three', async (importOriginal) => {
 const rigEvents = vi.hoisted(() => [] as string[]);
 /** Every label element the viewer made, in order, to find the pick chip. */
 const madeLabels = vi.hoisted(() => [] as HTMLElement[]);
+/** The section overlap passes the viewer ran, by when (fake-clock ms). */
+const overlapPasses = vi.hoisted(() => [] as number[]);
 vi.mock('@openzcad/viewport', async (importOriginal) => {
   const actual = await importOriginal<typeof Viewport>();
   const track = (rig: ReturnType<typeof actual.buildOffsetFaceHandle>) => {
@@ -134,6 +136,12 @@ vi.mock('@openzcad/viewport', async (importOriginal) => {
   };
   return {
     ...actual,
+    applySectionOverlaps: (
+      ...args: Parameters<typeof actual.applySectionOverlaps>
+    ) => {
+      overlapPasses.push(Date.now());
+      return actual.applySectionOverlaps(...args);
+    },
     makeLabel: (...args: Parameters<typeof actual.makeLabel>) => {
       const label = actual.makeLabel(...args);
       madeLabels.push(label.element);
@@ -354,6 +362,7 @@ afterAll(() => {
 afterEach(() => {
   vi.unstubAllGlobals();
   madeLabels.length = 0;
+  overlapPasses.length = 0;
   rigEvents.length = 0;
   gl.state.created = 0;
   gl.state.disposed = 0;
@@ -871,6 +880,81 @@ describe('ModelViewer lifecycle', () => {
       } else {
         delete (window as { devicePixelRatio?: number }).devicePixelRatio;
       }
+    }
+  });
+
+  it('finds the section overlap once the plane rests, and not while a gesture still moves it', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const props = idleProps();
+    // One settings object per position, as the app keeps it: ending a
+    // gesture changes whether it moves, not the cut.
+    const settings = new Map<number, ModelViewerProps['settings']>();
+    const at = (offset: number, sectionMoving: boolean) => {
+      if (!settings.has(offset)) {
+        settings.set(offset, {
+          ...props.settings,
+          sectionView: { plane: 'XY', offset }
+        });
+      }
+      return createElement(ModelViewer, {
+        ...props,
+        settings: settings.get(offset)!,
+        sectionMoving
+      });
+    };
+    const view = render(at(0, false));
+    const start = Date.now();
+    const passes = () => overlapPasses.map((time) => time - start);
+    try {
+      // A plane let go of rests SECTION_OVERLAP_SETTLE_MS (150 ms).
+      act(() => {
+        vi.advanceTimersByTime(149);
+      });
+      expect(passes()).toEqual([]);
+      act(() => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(passes()).toEqual([150]);
+      // Mid-drag: a pause past the settle time is not the plane at rest.
+      view.rerender(at(1, true));
+      act(() => {
+        vi.advanceTimersByTime(500);
+      });
+      view.rerender(at(2, true));
+      act(() => {
+        vi.advanceTimersByTime(900);
+      });
+      expect(passes()).toEqual([150]);
+      // The slider let go: the plane rests from now.
+      view.rerender(at(2, false));
+      act(() => {
+        vi.advanceTimersByTime(149);
+      });
+      expect(passes()).toEqual([150]);
+      act(() => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(passes()).toEqual([150, 1700]);
+      // A gesture that never ends (the panel closed under the pointer) still
+      // settles, after SECTION_OVERLAP_HELD_MS (1 s) without a move.
+      view.rerender(at(3, true));
+      act(() => {
+        vi.advanceTimersByTime(999);
+      });
+      expect(passes()).toEqual([150, 1700]);
+      act(() => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(passes()).toEqual([150, 1700, 2700]);
+      // A gesture ending with no pass waiting starts none.
+      view.rerender(at(3, false));
+      act(() => {
+        vi.advanceTimersByTime(2000);
+      });
+      expect(passes()).toEqual([150, 1700, 2700]);
+    } finally {
+      view.unmount();
+      vi.useRealTimers();
     }
   });
 

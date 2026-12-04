@@ -1052,6 +1052,14 @@ const OPENING_FOLLOW_MS = 15_000;
  * is found: past one slider step, short enough to read as immediate.
  */
 const SECTION_OVERLAP_SETTLE_MS = 150;
+/**
+ * How long a plane held mid-gesture (the slider still grabbed, a key still
+ * down) rests before the overlap is found anyway. A pause in a drag is not
+ * the plane at rest: on a large model the overlap pass and the occlusion
+ * that follows it cost several frames, and a slow drag paused past
+ * {@link SECTION_OVERLAP_SETTLE_MS} over and over.
+ */
+const SECTION_OVERLAP_HELD_MS = 1000;
 /** How far inside the canvas edge a command chip is kept, in CSS pixels. */
 const COMMAND_CHIP_MARGIN_PX = 12;
 /** How far an axis name tag sits along its line from the line's origin. */
@@ -1447,6 +1455,13 @@ export interface ModelViewerProps {
    * Display evidence from the tessellation, never an exact clash answer.
    */
   onSectionOverlap?(pairs: SectionOverlapPair[]): void;
+  /**
+   * The section plane is being moved by a gesture that has not ended: the
+   * slider is still held, or a key is still down. The cut follows it; the
+   * overlap between bodies and the settled ambient occlusion wait for the
+   * gesture to end (or for {@link SECTION_OVERLAP_HELD_MS} without a move).
+   */
+  sectionMoving?: boolean;
   /**
    * M09 analysis overlay: per-body meshes coloured from the exact kernel's
    * samples, drawn over the bodies they analyse. Null draws none.
@@ -2870,6 +2885,7 @@ export function ModelViewer({
   geometryTrace: incomingGeometryTrace,
   onBodiesDrawnElsewhere,
   onSectionOverlap,
+  sectionMoving = false,
   analysisOverlay = null,
   onWheelDeviceLearned,
   orientationRef,
@@ -3252,6 +3268,48 @@ export function ModelViewer({
   const sectionOverlapKeyRef = useRef('[]');
   /** The plane the section effect last cut at, as normal and constant. */
   const sectionOverlapPlaneRef = useRef('');
+  const sectionMovingRef = useRef(sectionMoving);
+  sectionMovingRef.current = sectionMoving;
+  /**
+   * The deferred overlap pass, while one is pending. Ambient occlusion waits
+   * on it too, so the two settle passes land in separate frames rather than
+   * stacking on one, and neither runs while the plane is still moving.
+   */
+  const sectionOverlapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null
+  );
+  const cancelSectionOverlap = () => {
+    if (sectionOverlapTimerRef.current === null) return;
+    clearTimeout(sectionOverlapTimerRef.current);
+    sectionOverlapTimerRef.current = null;
+  };
+  const scheduleSectionOverlap = (delayMs: number) => {
+    cancelSectionOverlap();
+    sectionOverlapTimerRef.current = setTimeout(() => {
+      sectionOverlapTimerRef.current = null;
+      const live = contextRef.current;
+      if (!live) return;
+      const view = sectionViewRef.current;
+      reportSectionOverlap(
+        applySectionOverlaps(
+          live.bodyGroup,
+          view ? sectionClippingPlane(view) : null
+        )
+      );
+      // Also wakes the occlusion that waited on this pass.
+      live.requestRender();
+    }, delayMs);
+  };
+  // Read by the section effects below, which run on the cut, not on every
+  // render that made these.
+  const sectionOverlapTimingRef = useRef({
+    schedule: scheduleSectionOverlap,
+    cancel: cancelSectionOverlap
+  });
+  sectionOverlapTimingRef.current = {
+    schedule: scheduleSectionOverlap,
+    cancel: cancelSectionOverlap
+  };
   const analysisOverlayRef = useRef(analysisOverlay);
   analysisOverlayRef.current = analysisOverlay;
   // Null until the first analysis loads it; nothing to draw or clear before.
@@ -15155,7 +15213,11 @@ export function ModelViewer({
         now,
         camera: context.activeCamera,
         roots: [bodyGroup],
-        enabled: !xrayRef.current && displayModeRef.current !== 'wireframe',
+        enabled:
+          !xrayRef.current &&
+          displayModeRef.current !== 'wireframe' &&
+          // A moved section plane: after its overlap pass, not with it.
+          sectionOverlapTimerRef.current === null,
         reducedMotion: reducesMotion(reducedMotionRef.current)
       });
       if (occlusion) {
@@ -16520,7 +16582,10 @@ export function ModelViewer({
               displayMode: displayModeRef.current,
               xray: xrayRef.current
             }
-          : null
+          : null,
+        // An overlap pass still waiting for the plane to rest finds it then,
+        // from the caps this pass builds.
+        { overlaps: sectionOverlapTimerRef.current === null }
       )
     );
 
@@ -19712,24 +19777,33 @@ export function ModelViewer({
       { overlaps: !deferOverlap }
     );
     reportSectionOverlap(pairs);
-    let overlapTimer: ReturnType<typeof setTimeout> | undefined;
+    // A gesture still under way waits for its end (the effect below), or
+    // for a longer rest than a plane let go of.
     if (deferOverlap) {
-      overlapTimer = setTimeout(() => {
-        const live = contextRef.current;
-        if (!live) return;
-        reportSectionOverlap(
-          applySectionOverlaps(live.bodyGroup, sectionPlane)
-        );
-        live.requestRender();
-      }, SECTION_OVERLAP_SETTLE_MS);
+      sectionOverlapTimingRef.current.schedule(
+        sectionMovingRef.current
+          ? SECTION_OVERLAP_HELD_MS
+          : SECTION_OVERLAP_SETTLE_MS
+      );
+    } else {
+      sectionOverlapTimingRef.current.cancel();
     }
     // The frozen ground shadow must follow the cut, not the uncut silhouette.
     context.refreshShadowMap();
     context.requestRender();
     // A radius proxy held through the change: say again what it draws.
     cylinderRadiusProxyReportRef.current?.();
-    return () => clearTimeout(overlapTimer);
   }, [settings.sectionView, exactSection]);
+
+  // The gesture ended (the slider let go, the key up): the plane is at rest
+  // now, so an overlap still waiting on it settles as for any rest.
+  useEffect(() => {
+    if (!sectionMoving && sectionOverlapTimerRef.current !== null) {
+      sectionOverlapTimingRef.current.schedule(SECTION_OVERLAP_SETTLE_MS);
+    }
+  }, [sectionMoving]);
+
+  useEffect(() => () => sectionOverlapTimingRef.current.cancel(), []);
 
   useEffect(() => {
     let live = true;

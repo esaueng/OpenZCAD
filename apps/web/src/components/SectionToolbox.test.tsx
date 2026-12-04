@@ -323,6 +323,91 @@ describe('inline in the compact sheet (U12 slice 7)', () => {
   });
 });
 
+describe('placement beside the rail', () => {
+  it('places itself again from the layout it has when only its content resizes', async () => {
+    const observers: { callback: ResizeObserverCallback }[] = [];
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(readonly callback: ResizeObserverCallback) {
+          observers.push(this);
+        }
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      }
+    );
+    const { container, unmount } = render(
+      <div className="viewer-area">
+        <SectionToolbox
+          section={{ plane: 'XZ', offset: 5 }}
+          range={{ min: 0, max: 10 }}
+          outline={{ kind: 'clipping' }}
+          units="mm"
+          onSwitch={vi.fn()}
+          onPlane={vi.fn()}
+          onOffset={vi.fn()}
+          onCommit={vi.fn()}
+          onExport={vi.fn()}
+        />
+      </div>
+    );
+    const stage = container.querySelector<HTMLElement>('.viewer-area')!;
+    const panel = container.querySelector<HTMLElement>('.rail-section-panel')!;
+    // Layout puts the controls at (500, 600), height `natural`; the painted
+    // box moves with their own translate, as a browser's does.
+    let natural = 200;
+    const shift = () =>
+      (panel.style.translate || '0px 0px')
+        .split(' ')
+        .map((part) => Number.parseFloat(part));
+    panel.getBoundingClientRect = () => {
+      const [x = 0, y = 0] = shift();
+      return new DOMRect(500 + x, 600 + y, 300, natural);
+    };
+    const resize = (target: Element) =>
+      act(() =>
+        observers[0]!.callback(
+          [{ target } as ResizeObserverEntry],
+          observers[0] as unknown as ResizeObserver
+        )
+      );
+    try {
+      // Mounted before the box was stubbed: place again against it.
+      resize(stage);
+      await act(() => new Promise((done) => requestAnimationFrame(done)));
+      const bottom = window.innerHeight;
+      // Clear of the footer: the bottom edge 48 px above the window's.
+      expect(shift()).toEqual([0, bottom - 48 - 200 - 600]);
+      const probes = vi.spyOn(stage, 'appendChild');
+      const writes: MutationRecord[] = [];
+      const watch = new MutationObserver((records) => writes.push(...records));
+      watch.observe(panel, { attributes: true, attributeFilter: ['style'] });
+      // A note under the slider comes and goes mid-drag: the controls'
+      // own size changes, nothing they are placed against does. No probe
+      // in the stage, and no style written back and forth to measure.
+      resize(panel);
+      await Promise.resolve();
+      expect(probes).not.toHaveBeenCalled();
+      expect(writes).toEqual([]);
+      expect(shift()).toEqual([0, bottom - 48 - 200 - 600]);
+      natural = 260;
+      resize(panel);
+      await Promise.resolve();
+      expect(probes).not.toHaveBeenCalled();
+      expect(writes).toHaveLength(1);
+      expect(shift()).toEqual([0, bottom - 48 - 260 - 600]);
+      // The stage itself moving reads its clearance again.
+      resize(stage);
+      expect(probes).toHaveBeenCalled();
+      watch.disconnect();
+    } finally {
+      unmount();
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
 describe('the state label during a quick exact section', () => {
   function toolbox(outline: SectionOutlineState) {
     return (

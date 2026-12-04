@@ -4914,6 +4914,10 @@ export function App() {
   const [sectionOverlapNote, setSectionOverlapNote] = useState<string | null>(
     null
   );
+  // The section offset has moved and the gesture moving it (a slider drag, a
+  // held key) has not committed yet. The viewport cuts at every position but
+  // leaves its settle passes (the overlap, the occlusion) for the rest.
+  const [sectionMoving, setSectionMoving] = useState(false);
   const pendingSectionRestoreRef = useRef<string | null>(null);
   const restoredSectionRequestTokenRef = useRef<number | null>(null);
   // Key by membership so an unrelated dimension edit keeps the viewport's
@@ -16947,6 +16951,7 @@ export function App() {
     setViewerSettings(({ sectionView: _cleared, ...rest }) => rest);
     persistSectionView(undefined);
     clearSectionOutline();
+    setSectionMoving(false);
     setStatus('Section view off.', { immediate: true });
   }
 
@@ -17017,6 +17022,7 @@ export function App() {
     const section = sectionToProject({ plane, offset });
     // The previous plane's exact section describes a cut that is gone.
     clearSectionOutline();
+    setSectionMoving(false);
     setViewerSettings((current) => ({
       ...current,
       sectionView: section
@@ -17059,6 +17065,7 @@ export function App() {
     // this one rather than the offset still on screen.
     viewerSettingsRef.current = moved(shown);
     setViewerSettings(moved);
+    setSectionMoving(true);
   }
 
   function flipSectionDirection() {
@@ -43343,6 +43350,7 @@ export function App() {
         ? sectionToProject({ ...sectionToViewport(section), offset })
         : section;
     persistSectionView(next);
+    setSectionMoving(false);
     void requestExactSection(next);
   };
   const toggleGrid = () =>
@@ -45181,6 +45189,7 @@ export function App() {
             nothingToSection={!viewerBodies.some((body) => !body.consumed)}
             sectionPanelOpen={panelState.sectionPanelOpen}
             onSectionOverlapNote={setSectionOverlapNote}
+            sectionMoving={sectionMoving}
             onSectionPanelOpenChange={(open) =>
               setPanelState((current) =>
                 current.sectionPanelOpen === open
