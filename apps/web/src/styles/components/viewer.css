@@ -598,16 +598,22 @@
 }
 
 /* Pick: a flat face of the model becomes the plane. A plain square-cornered
-   button in the row's own style; pressed while the pick is armed. */
+   button in the plane segments' height; pressed while the pick is armed. */
+.rail-section-source-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
 .rail-section-pick {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
+  gap: 5px;
   flex-shrink: 0;
-  height: 34px;
-  min-height: 0;
-  padding: 0 8px;
+  min-height: 28px;
+  padding: 0 10px;
   color: var(--color-text-muted);
   background: var(--color-bg);
   border: var(--border-thin);

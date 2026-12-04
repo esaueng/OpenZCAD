@@ -563,27 +563,6 @@ export function SectionToolbox({
             </button>
           ))}
         </div>
-        {onPick ? (
-          <Tooltip
-            label={picking ? 'Cancel the pick' : 'Pick a plane'}
-            description={
-              picking
-                ? 'Esc also cancels'
-                : 'Click a flat face of the model to cut on'
-            }
-          >
-            <button
-              type="button"
-              className="rail-section-pick"
-              aria-label="Pick a face to cut on"
-              aria-pressed={picking}
-              onClick={onPick}
-            >
-              <MousePointerClick size={14} aria-hidden="true" />
-              <span>Pick</span>
-            </button>
-          </Tooltip>
-        ) : null}
         <Tooltip
           label="Flip cut direction"
           description="Show the other side of the plane"
@@ -600,15 +579,45 @@ export function SectionToolbox({
           </button>
         </Tooltip>
       </div>
-      {picking ? (
-        <p className="rail-section-source is-picking" role="status">
-          Click a flat face · Esc cancels
-        </p>
-      ) : pickedLabel !== null ? (
-        <p className="rail-section-source">
-          <span>Cut on</span>
-          <strong>{pickedLabel}</strong>
-        </p>
+      {onPick || pickedLabel !== null ? (
+        // What the cut lies on beyond the three axes: Pick arms a face pick,
+        // and beside it the prompt while armed, or the picked face's label.
+        // A row of its own: beside the axes it squeezed their names.
+        <div className="rail-section-source-row">
+          {onPick ? (
+            <Tooltip
+              label={picking ? 'Cancel the pick' : 'Pick a plane'}
+              description={
+                picking
+                  ? 'Esc also cancels'
+                  : 'Click a flat face of the model to cut on'
+              }
+            >
+              <button
+                type="button"
+                className="rail-section-pick"
+                aria-label="Pick a face to cut on"
+                aria-pressed={picking}
+                onClick={onPick}
+              >
+                <MousePointerClick size={14} aria-hidden="true" />
+                <span>Pick</span>
+              </button>
+            </Tooltip>
+          ) : null}
+          {picking ? (
+            <p className="rail-section-source is-picking" role="status">
+              Click a flat face · Esc cancels
+            </p>
+          ) : pickedLabel !== null ? (
+            <p className="rail-section-source">
+              <span>Cut on</span>
+              <strong>{pickedLabel}</strong>
+            </p>
+          ) : (
+            <p className="rail-section-source">a flat face to cut on</p>
+          )}
+        </div>
       ) : null}
       <div className="rail-section-position">
         <label htmlFor={positionId}>Cut position</label>
