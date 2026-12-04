@@ -1280,6 +1280,72 @@ describe('device removal across shared encrypted projects (slice 5-7)', () => {
     }
   );
 
+  it('is not blocked by a shared project the owner put in the recycle bin after the member last read it', async () => {
+    const { srv, alice, bob, bobRecovery, bobPhone } = await people();
+    const projectId = await createEncrypted(alice, 'Binned');
+    await share(alice, projectId, bob, 'editor');
+    await catchUpProjectGroup(bob.groups, projectId);
+    await joinProjectGroup(bobPhone.groups, projectId);
+    await bob.store.loadProject(projectId);
+    // The phone saves a version Bob's laptop never loads, then the owner
+    // bins the project: the server's head is above the laptop's pin, and a
+    // member cannot load a binned project to verify it.
+    await saveEdit(bobPhone, projectId, 'Phone edit');
+    const head = headRow(srv, projectId);
+    expect(head.signer_device_id).toBe(deviceIdOf(bobPhone));
+    expect((await bob.pins.read(BOB, projectId))!.documentVersion).toBeLessThan(
+      head.document_version
+    );
+    expect(
+      (
+        await srv.call('PATCH', `/api/projects/${projectId}`, {
+          user: ALICE,
+          body: { status: 'deleted' }
+        })
+      ).status
+    ).toBe(200);
+    const listed = (await (
+      await srv.call('GET', '/api/e2ee/revocation-cutoffs', { user: BOB })
+    ).json()) as E2eeRevocationCutoffsResponse;
+    expect(listed.projects).toMatchObject([
+      { projectId, trashed: true, member: true }
+    ]);
+
+    const { participant, seen } = participantFor(bob);
+    use(
+      bob,
+      ready(
+        await removeDevice(
+          bob.e2ee,
+          bob.account,
+          deviceIdOf(bobPhone),
+          bobRecovery,
+          participant
+        )
+      )
+    );
+    expect(seen.outcome).toMatchObject({ cutoffsStored: true });
+    expect(seen.outcome?.left.map((item) => item.projectId)).toEqual([
+      projectId
+    ]);
+    // The statement names the head the server reported for it.
+    const { statements } = (await (
+      await srv.call('GET', '/api/e2ee/revocation-cutoffs', { user: BOB })
+    ).json()) as E2eeRevocationCutoffsResponse;
+    const statement = await verifyRevocationCutoffs(
+      {
+        statement: fromBase64Url(statements.at(-1)!.statement),
+        signature: fromBase64Url(statements.at(-1)!.signature)
+      },
+      bob.account.list,
+      { generation: 1 }
+    );
+    expect(
+      statement.cutoffs.find((c) => c.projectId === projectId)?.head
+        ?.documentVersion
+    ).toBe(head.document_version);
+  });
+
   it('lets another of the member’s devices finish a removal that went offline part-way, in owned and shared projects', async () => {
     const { srv, alice, bob, bobRecovery, bobDesktop, bobPhone } =
       await people();
