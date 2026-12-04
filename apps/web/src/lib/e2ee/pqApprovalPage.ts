@@ -76,15 +76,25 @@ export function pagePqApprovalAccess(ctx: E2eeContext): PqApprovalAccess {
         keyHash
       });
     },
-    openHybridIdentity: async (account, authorization) => {
-      const opened = await openCredentialPq(ctx, account, authorization, {
-        historicalFallback: false
-      });
+    openHybridIdentity: async (account, authorization, assertActive) => {
+      // The caller's guard joins the page's own: checked before each key
+      // the credential opens, and by every signature with the pair.
+      const guard = () => {
+        ctx.assertActive?.();
+        assertActive?.();
+      };
+      const opened = await openCredentialPq(
+        { ...ctx, assertActive: guard },
+        account,
+        authorization,
+        { historicalFallback: false }
+      );
       opened.identityPkcs8.fill(0);
       return {
         identity: {
           ecdsaPrivateKey: opened.identityPrivateKey,
-          mlDsaSeed: opened.identityMlDsaSeed
+          mlDsaSeed: opened.identityMlDsaSeed,
+          assertActive: guard
         },
         accountKey: opened.accountKey
       };

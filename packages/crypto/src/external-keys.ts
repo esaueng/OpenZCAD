@@ -1,4 +1,8 @@
-import { subtle } from './primitives';
+import {
+  isOperationStop,
+  primitivesFor,
+  type GuardOptions
+} from './primitives';
 import { E2eeError } from './errors';
 import { isP256Key } from './keys';
 import type { Bytes } from './bytes';
@@ -10,10 +14,19 @@ import type { Bytes } from './bytes';
  * devices). Browsers keep non-extractable `CryptoKey`s; every function that
  * uses a device private key takes either form.
  */
+/**
+ * The calling operation's guard, handed to a host key with each call: it
+ * throws once the operation ended. A host calls it immediately before it
+ * dispatches the command to the native side, after any await of its own
+ * (loading the bridge, say), so an operation that ends meanwhile sends the
+ * Keychain nothing. Undefined when the operation has no guard.
+ */
+export type HostGuard = (() => void) | undefined;
+
 export interface ExternalSigningKey {
   readonly external: 'ecdsa-p256-sha256';
   /** ECDSA P-256 over SHA-256(message), as the 64-byte IEEE P1363 r || s. */
-  sign(message: Bytes): Promise<Bytes>;
+  sign(message: Bytes, guard?: HostGuard): Promise<Bytes>;
 }
 
 export interface ExternalAgreementKey {
@@ -22,7 +35,7 @@ export interface ExternalAgreementKey {
    * The 32-byte ECDH shared secret (the x-coordinate) with the 65-byte
    * uncompressed P-256 public key `peer`, as WebCrypto's `deriveBits` returns.
    */
-  deriveBits(peer: Bytes): Promise<Bytes>;
+  deriveBits(peer: Bytes, guard?: HostGuard): Promise<Bytes>;
 }
 
 export type SigningPrivateKey = CryptoKey | ExternalSigningKey;
@@ -49,7 +62,7 @@ export interface ExternalDecapsulationKey {
    * ML-KEM-768.Decaps (FIPS 203) of a 1088-byte ciphertext: the 32-byte
    * shared secret, or the implicit-rejection secret for a foreign ciphertext.
    */
-  decapsulate(ciphertext: Bytes): Promise<Bytes>;
+  decapsulate(ciphertext: Bytes, guard?: HostGuard): Promise<Bytes>;
 }
 
 export interface ExternalMlDsaSigningKey {
@@ -60,7 +73,7 @@ export interface ExternalMlDsaSigningKey {
    * The 3309-byte ML-DSA-65 signature (FIPS 204, pure, hedged) of `message`
    * under the context string `context`, at most 255 bytes.
    */
-  sign(message: Bytes, context: Bytes): Promise<Bytes>;
+  sign(message: Bytes, context: Bytes, guard?: HostGuard): Promise<Bytes>;
 }
 
 const P1363_SIGNATURE_BYTES = 64;
@@ -127,8 +140,10 @@ export function isAgreementPrivateKey(
  */
 export async function ecdsaSign(
   key: SigningPrivateKey,
-  message: Bytes
+  message: Bytes,
+  options?: GuardOptions
 ): Promise<Bytes> {
+  const p = primitivesFor(options);
   if (!isSigningPrivateKey(key)) {
     throw new E2eeError(
       'invalid-argument',
@@ -138,11 +153,12 @@ export async function ecdsaSign(
   let rs: Uint8Array;
   try {
     rs = isExternalSigningKey(key)
-      ? await key.sign(new Uint8Array(message))
+      ? await p.step(() => key.sign(new Uint8Array(message), p.hostGuard))
       : new Uint8Array(
-          await subtle().sign({ name: 'ECDSA', hash: 'SHA-256' }, key, message)
+          await p.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, message)
         );
   } catch (cause) {
+    if (isOperationStop(cause)) throw cause;
     throw new E2eeError('invalid-argument', 'The signing key cannot sign', {
       cause
     });
@@ -164,8 +180,10 @@ export async function ecdsaSign(
 export async function ecdhDeriveBits(
   key: AgreementPrivateKey,
   peer: CryptoKey,
-  peerRaw: Bytes
+  peerRaw: Bytes,
+  options?: GuardOptions
 ): Promise<Bytes> {
+  const p = primitivesFor(options);
   if (!isAgreementPrivateKey(key)) {
     throw new E2eeError(
       'invalid-argument',
@@ -175,15 +193,19 @@ export async function ecdhDeriveBits(
   let secret: Uint8Array;
   try {
     secret = isExternalAgreementKey(key)
-      ? await key.deriveBits(new Uint8Array(peerRaw))
+      ? await p.step(
+          () => key.deriveBits(new Uint8Array(peerRaw), p.hostGuard),
+          wipeHostBuffer
+        )
       : new Uint8Array(
-          await subtle().deriveBits(
+          await p.subtle.deriveBits(
             { name: 'ECDH', public: peer },
             key,
             ECDH_SECRET_BYTES * 8
           )
         );
   } catch (cause) {
+    if (isOperationStop(cause)) throw cause;
     throw new E2eeError(
       'invalid-argument',
       'The agreement key cannot derive ECDH secrets',
@@ -210,8 +232,10 @@ export async function ecdhDeriveBits(
  */
 export async function externalDecapsulate(
   key: ExternalDecapsulationKey,
-  ciphertext: Bytes
+  ciphertext: Bytes,
+  options?: GuardOptions
 ): Promise<Bytes> {
+  const p = primitivesFor(options);
   if (!isExternalDecapsulationKey(key)) {
     throw new E2eeError(
       'invalid-argument',
@@ -229,8 +253,12 @@ export async function externalDecapsulate(
   }
   let secret: Uint8Array;
   try {
-    secret = await key.decapsulate(new Uint8Array(ciphertext));
+    secret = await p.step(
+      () => key.decapsulate(new Uint8Array(ciphertext), p.hostGuard),
+      wipeHostBuffer
+    );
   } catch (cause) {
+    if (isOperationStop(cause)) throw cause;
     throw new E2eeError(
       'invalid-argument',
       'The decapsulation key cannot decapsulate',
@@ -276,8 +304,10 @@ function wipeHostBuffer(value: unknown): void {
 export async function externalMlDsaSign(
   key: ExternalMlDsaSigningKey,
   message: Bytes,
-  context: Bytes
+  context: Bytes,
+  options?: GuardOptions
 ): Promise<Bytes> {
+  const p = primitivesFor(options);
   if (!isExternalMlDsaSigningKey(key)) {
     throw new E2eeError(
       'invalid-argument',
@@ -298,11 +328,11 @@ export async function externalMlDsaSign(
   }
   let signature: Uint8Array;
   try {
-    signature = await key.sign(
-      new Uint8Array(message),
-      new Uint8Array(context)
+    signature = await p.step(() =>
+      key.sign(new Uint8Array(message), new Uint8Array(context), p.hostGuard)
     );
   } catch (cause) {
+    if (isOperationStop(cause)) throw cause;
     throw new E2eeError('invalid-argument', 'The signing key cannot sign', {
       cause
     });

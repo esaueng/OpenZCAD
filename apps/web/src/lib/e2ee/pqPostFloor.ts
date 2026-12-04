@@ -45,6 +45,7 @@ import {
   generateSigningKeyPair,
   generateSymmetricKey,
   importEncryptionPrivateKey,
+  isOperationStop,
   nextDeviceListEntry,
   publicKeyHash,
   toBase64Url,
@@ -52,6 +53,7 @@ import {
   wrapKey,
   type Bytes,
   type DeviceListPin,
+  type GuardOptions,
   type SignedDeviceListEntry,
   type UnlockTarget
 } from '@openzcad/crypto';
@@ -254,7 +256,9 @@ async function targetRecords(
     readonly mlDsaKeyHash: Uint8Array;
   },
   accountKey: Uint8Array,
-  floorEntryHash: Uint8Array
+  floorEntryHash: Uint8Array,
+  /** The operation's guard, for every seal and wrap. */
+  guard: GuardOptions
 ): Promise<E2eeWrapInput[]> {
   const method = targetMethod(target);
   const recipient: SealV2PublicKeys = {
@@ -271,7 +275,8 @@ async function targetRecords(
       await sealKeyV2(
         recipient,
         key,
-        sealContext(purpose, userId, method, target.targetId)
+        sealContext(purpose, userId, method, target.targetId),
+        guard
       )
     )
   });
@@ -292,7 +297,8 @@ async function targetRecords(
             target,
             identity.mlDsaKeyHash,
             floorEntryHash
-          )
+          ),
+          guard
         )
       )
     }
@@ -303,21 +309,30 @@ async function targetRecords(
 async function encryptionWrap(
   userId: string,
   accountKey: Uint8Array,
-  encryption: CryptoKeyPair
+  encryption: CryptoKeyPair,
+  guard: GuardOptions
 ): Promise<E2eeWrapInput> {
-  const pkcs8 = await exportPrivateKey(encryption.privateKey);
+  const pkcs8 = await exportPrivateKey(encryption.privateKey, guard);
   try {
     return {
       purpose: 'encryption-key',
       targetId: 'current',
       wrapped: b64(
-        await wrapKey(accountKey, pkcs8, {
-          purpose: 'encryption-private-key',
-          userId,
-          keyId: toHex(
-            await publicKeyHash(await exportPublicKey(encryption.publicKey))
-          )
-        })
+        await wrapKey(
+          accountKey,
+          pkcs8,
+          {
+            purpose: 'encryption-private-key',
+            userId,
+            keyId: toHex(
+              await publicKeyHash(
+                await exportPublicKey(encryption.publicKey, guard),
+                guard
+              )
+            )
+          },
+          guard
+        )
       )
     };
   } finally {
@@ -337,7 +352,8 @@ async function rotationWraps(
   record: PqIdentityRecord,
   entry: PqDeviceListEntry,
   accountKey: Uint8Array,
-  encryption: CryptoKeyPair
+  encryption: CryptoKeyPair,
+  guard: GuardOptions
 ): Promise<E2eeWrapInput[]> {
   const keys = record.pq?.keys;
   const wraps: E2eeWrapInput[] = [];
@@ -353,11 +369,13 @@ async function rotationWraps(
             mlKemPublicKey: await certifiedKey(
               keys,
               'ML-KEM-768',
-              device.pq.mlKemKeyHash
+              device.pq.mlKemKeyHash,
+              guard
             )
           },
           accountKey,
-          sealContext('account-key', userId, 'device', device.deviceId)
+          sealContext('account-key', userId, 'device', device.deviceId),
+          guard
         )
       )
     });
@@ -374,7 +392,8 @@ async function rotationWraps(
             mlKemPublicKey: await certifiedKey(
               keys,
               'ML-KEM-768',
-              target.mlKemKeyHash
+              target.mlKemKeyHash,
+              guard
             )
           },
           accountKey,
@@ -383,12 +402,13 @@ async function rotationWraps(
             userId,
             targetMethod(target),
             target.targetId
-          )
+          ),
+          guard
         )
       )
     });
   }
-  wraps.push(await encryptionWrap(userId, accountKey, encryption));
+  wraps.push(await encryptionWrap(userId, accountKey, encryption, guard));
   return wraps;
 }
 
@@ -396,18 +416,24 @@ async function historyWrap(
   userId: string,
   replaced: { readonly generation: number; readonly keySequence: number },
   replacedKey: Uint8Array,
-  successorKey: Uint8Array
+  successorKey: Uint8Array,
+  guard: GuardOptions
 ): Promise<E2eeAccountKeyHistoryInput> {
   return {
     generation: replaced.generation,
     keySequence: replaced.keySequence,
     wrapped: b64(
-      await wrapKey(successorKey, replacedKey, {
-        purpose: 'previous-account-key',
-        userId,
-        generation: replaced.generation,
-        keySequence: replaced.keySequence
-      })
+      await wrapKey(
+        successorKey,
+        replacedKey,
+        {
+          purpose: 'previous-account-key',
+          userId,
+          generation: replaced.generation,
+          keySequence: replaced.keySequence
+        },
+        guard
+      )
     )
   };
 }
@@ -528,7 +554,9 @@ async function seedRepairWraps(
         .map((wrap) => wrap.targetId),
       (record as PqIdentityRecord).pq?.keys ?? []
     );
-  } catch {
+  } catch (error) {
+    // A lock ends the append, not just its repair.
+    if (isOperationStop(error)) throw error;
     return [];
   }
 }
@@ -629,13 +657,21 @@ async function rememberNewKeys(
   accountKey: Uint8Array,
   encryption: CryptoKeyPair
 ): Promise<void> {
+  const guard = { assertActive: () => requireActiveKeyContext(ctx) };
   const head = list.entries.at(-1);
-  if (!head || !sameBytes(head.hash, await deviceListEntryHash(written))) {
+  if (
+    !head ||
+    !sameBytes(head.hash, await deviceListEntryHash(written, guard))
+  ) {
     return;
   }
-  const pkcs8 = await exportPrivateKey(encryption.privateKey);
+  const pkcs8 = await exportPrivateKey(encryption.privateKey, guard);
   try {
-    const encryptionPrivateKey = await importEncryptionPrivateKey(pkcs8, false);
+    const encryptionPrivateKey = await importEncryptionPrivateKey(
+      pkcs8,
+      false,
+      guard
+    );
     requireActiveKeyContext(ctx);
     rememberUnlockedAccount(ctx.userId, {
       generation,
@@ -690,6 +726,8 @@ export async function rotateAccountKeysPq(
   requireActiveKeyContext(ctx);
   const opened = await openHybridIdentity(ctx, account, authorization);
   opened.identityPkcs8.fill(0);
+  // Every primitive of the rotation runs under the operation's guard.
+  const guard = { assertActive: () => requireActiveKeyContext(ctx) };
   const accountKey = generateSymmetricKey();
   try {
     const replacement =
@@ -699,7 +737,7 @@ export async function rotateAccountKeysPq(
       list.devices.some((d) => d.deviceId === account.device!.deviceId)
         ? account.device.deviceId
         : undefined;
-    const encryption = await generateEncryptionKeyPair(true);
+    const encryption = await generateEncryptionKeyPair(true, guard);
     const base = nextDeviceListEntry(list, {
       issuedAt: now(ctx),
       ...(kind === 'device'
@@ -710,8 +748,8 @@ export async function rotateAccountKeysPq(
         : kind === 'passkey'
           ? { removeUnlockTargetIds: ids }
           : {}),
-      encryptionKey: await exportPublicKey(encryption.publicKey),
-      accountKeyCommitment: await accountKeyCommitment(accountKey)
+      encryptionKey: await exportPublicKey(encryption.publicKey, guard),
+      accountKeyCommitment: await accountKeyCommitment(accountKey, guard)
     });
     const entry = pqEntry(switched, base);
     const signed = await signing(ctx, () =>
@@ -723,7 +761,8 @@ export async function rotateAccountKeysPq(
       record,
       entry,
       accountKey,
-      encryption
+      encryption,
+      guard
     );
     const history = await historyWrap(
       ctx.userId,
@@ -732,12 +771,13 @@ export async function rotateAccountKeysPq(
         keySequence: accountKeySequence(list)
       },
       opened.accountKey,
-      accountKey
+      accountKey,
+      guard
     );
     opened.accountKey.fill(0);
     const written = {
       sequence: entry.sequence,
-      hash: await deviceListEntryHash(signed.entry)
+      hash: await deviceListEntryHash(signed.entry, guard)
     };
     const step: SignedRemovalStep = {
       kind,
@@ -830,9 +870,12 @@ export async function certifyOwnDevicePq(
   }
 ): Promise<EncryptionState> {
   const { list } = requireSwitched(account);
+  // The operation's guard reaches every primitive of the preparation.
+  const guard = { assertActive: () => requireActiveKeyContext(ctx) };
   const record = await getOrCreatePqDeviceKeys(
     { ...ctx, api: ctx.api },
-    device
+    device,
+    guard
   );
   const request = {
     deviceId: device.deviceId,
@@ -843,14 +886,26 @@ export async function certifyOwnDevicePq(
       pq: devicePqPublicKeys(record)
     }
   };
-  const certification = await hybridCertification(list, request, now(ctx));
+  const certification = await hybridCertification(
+    list,
+    request,
+    now(ctx),
+    guard
+  );
   if (certification.kind === 'append') {
     const { signed, wrapped } = await signing(ctx, () =>
       signHybridCertification(
         ctx.userId,
         request,
         certification.entry,
-        opened.identity,
+        // Checked between the signature's halves and before K₂ is sealed.
+        {
+          ...opened.identity,
+          assertActive: () => {
+            opened.identity.assertActive?.();
+            requireActiveKeyContext(ctx);
+          }
+        },
         opened.accountKey
       )
     );
@@ -906,6 +961,8 @@ export async function addPasskeyPq(
   const { list } = switched;
   requireActiveKeyContext(ctx);
   const opened = await openHybridIdentity(ctx, account, authorization);
+  // Every primitive after the ceremonies runs under the operation's guard.
+  const guard = { assertActive: () => requireActiveKeyContext(ctx) };
   let secret: Bytes | undefined;
   let targetPkcs8: Bytes | undefined;
   let mlKemSeed: Bytes | undefined;
@@ -922,12 +979,16 @@ export async function addPasskeyPq(
     }
     ctx.assertActive?.();
     const targetId = selected.targetId;
-    const pair = await generateEncryptionKeyPair(true);
-    const publicKey = await exportPublicKey(pair.publicKey);
-    targetPkcs8 = await exportPrivateKey(pair.privateKey);
-    const mlKem = await generateMlKem768KeyPair();
+    const pair = await generateEncryptionKeyPair(true, guard);
+    const publicKey = await exportPublicKey(pair.publicKey, guard);
+    targetPkcs8 = await exportPrivateKey(pair.privateKey, guard);
+    const mlKem = await generateMlKem768KeyPair(guard);
     mlKemSeed = mlKem.seed;
-    const mlKemKeyHash = await pqPublicKeyHash('ML-KEM-768', mlKem.publicKey);
+    const mlKemKeyHash = await pqPublicKeyHash(
+      'ML-KEM-768',
+      mlKem.publicKey,
+      guard
+    );
     const issuedAt = now(ctx);
     const base = nextDeviceListEntry(list, {
       issuedAt,
@@ -955,7 +1016,8 @@ export async function addPasskeyPq(
         mlDsaKeyHash: switched.identityMlDsaKeyHash
       },
       opened.accountKey,
-      switched.floorEntryHash
+      switched.floorEntryHash,
+      guard
     );
     await appendHybrid(
       ctx,
@@ -995,27 +1057,29 @@ export async function addPasskeyPq(
 async function ownCertifiedPqKeys(
   ctx: E2eeContext,
   list: VerifiedPqDeviceList,
-  device: NonNullable<AccountView['device']>
+  device: NonNullable<AccountView['device']>,
+  guard: GuardOptions
 ) {
-  const own = await loadPqDeviceKeys(ctx, device);
+  const own = await loadPqDeviceKeys(ctx, device, guard);
   let hashes;
   try {
     hashes = certifiedPqDevice(
       list,
-      await publicKeyHash(device.signingPublicKey)
+      await publicKeyHash(device.signingPublicKey, guard)
     ).pq;
-  } catch {
+  } catch (error) {
+    if (isOperationStop(error)) throw error;
     hashes = null;
   }
   if (
     !own ||
     !hashes ||
     !sameBytes(
-      await pqPublicKeyHash('ML-DSA-65', own.mlDsaPublicKey),
+      await pqPublicKeyHash('ML-DSA-65', own.mlDsaPublicKey, guard),
       hashes.mlDsaKeyHash
     ) ||
     !sameBytes(
-      await pqPublicKeyHash('ML-KEM-768', own.mlKemPublicKey),
+      await pqPublicKeyHash('ML-KEM-768', own.mlKemPublicKey, guard),
       hashes.mlKemKeyHash
     )
   ) {
@@ -1053,12 +1117,18 @@ async function currentAccountKeyPq(
       `The server has no account-key for ${device.deviceId}.`
     );
   }
-  const stored = ctx.pqDeviceRecipient ? null : storedPqDeviceRecipient(ctx);
+  // The operation's guard runs after the device-record read, before the
+  // stored seeds open, and again before the account-key wrap opens: a lock
+  // during the read opens neither.
+  const guarded = { ...ctx, assertActive: () => requireActiveKeyContext(ctx) };
+  const stored = ctx.pqDeviceRecipient
+    ? null
+    : storedPqDeviceRecipient(guarded);
   let accountKey: Bytes;
   try {
     accountKey = await openDeviceAccountKeyPq(
       {
-        ...ctx,
+        ...guarded,
         pqDeviceRecipient: ctx.pqDeviceRecipient ?? stored!.recipient
       },
       account.list,
@@ -1108,10 +1178,12 @@ export async function replaceRecoveryKeyPq(
 ): Promise<EncryptionState> {
   // After the wait for the device lock: a lock meanwhile opens nothing.
   requireActiveKeyContext(ctx);
+  // Every primitive up to the write runs under the operation's guard.
+  const guard = { assertActive: () => requireActiveKeyContext(ctx) };
   const { list, identityMlDsaKeyHash } = requireSwitched(account);
   const device = account.device!;
   const userId = ctx.userId;
-  const { own, hashes } = await ownCertifiedPqKeys(ctx, list, device);
+  const { own, hashes } = await ownCertifiedPqKeys(ctx, list, device, guard);
   // Bytes to zero, and this device's PQ keys when it signs.
   const cleanup: Uint8Array[] = [];
   let deviceKeys: PqDevicePrivateKeys | null = null;
@@ -1136,10 +1208,12 @@ export async function replaceRecoveryKeyPq(
       signerKind = 'identity';
       oldAccountKey = opened.accountKey;
     } else {
-      // Checked right before the stored seeds are opened.
-      requireActiveKeyContext(ctx);
-      deviceKeys = await openPqDevicePrivateKeys(ctx, device, own);
-      signer = hybridDeviceSigningKey(device, deviceKeys);
+      // The seeds' decryption (or the host call) runs under the guard.
+      const assertActive = () => requireActiveKeyContext(ctx);
+      deviceKeys = await openPqDevicePrivateKeys(ctx, device, own, {
+        assertActive
+      });
+      signer = hybridDeviceSigningKey(device, deviceKeys, assertActive);
       signerKey = device.signingPublicKey;
       signerMlDsaKeyHash = hashes.mlDsaKeyHash;
       signerKind = 'device';
@@ -1155,34 +1229,35 @@ export async function replaceRecoveryKeyPq(
     if (
       servedHead?.sequence !== verifiedHead.entry.sequence ||
       !sameBytes(
-        await deviceListEntryHash(fromBase64Url(servedHead.entry)),
+        await deviceListEntryHash(fromBase64Url(servedHead.entry), guard),
         verifiedHead.hash
       )
     ) {
       throw identityChanged();
     }
 
-    const identity = await generateSigningKeyPair(true);
-    const identityKey = await exportPublicKey(identity.publicKey);
-    const identityKeyHash = await publicKeyHash(identityKey);
-    const identityPkcs8 = await exportPrivateKey(identity.privateKey);
+    const identity = await generateSigningKeyPair(true, guard);
+    const identityKey = await exportPublicKey(identity.publicKey, guard);
+    const identityKeyHash = await publicKeyHash(identityKey, guard);
+    const identityPkcs8 = await exportPrivateKey(identity.privateKey, guard);
     cleanup.push(identityPkcs8);
-    const identityMlDsa = await generateMlDsa65KeyPair();
+    const identityMlDsa = await generateMlDsa65KeyPair(guard);
     cleanup.push(identityMlDsa.seed);
     const newMlDsaKeyHash = await pqPublicKeyHash(
       'ML-DSA-65',
-      identityMlDsa.publicKey
+      identityMlDsa.publicKey,
+      guard
     );
-    const target = await generateEncryptionKeyPair(true);
-    const targetKey = await exportPublicKey(target.publicKey);
-    const targetPkcs8 = await exportPrivateKey(target.privateKey);
+    const target = await generateEncryptionKeyPair(true, guard);
+    const targetKey = await exportPublicKey(target.publicKey, guard);
+    const targetPkcs8 = await exportPrivateKey(target.privateKey, guard);
     cleanup.push(targetPkcs8);
-    const targetMlKem = await generateMlKem768KeyPair();
+    const targetMlKem = await generateMlKem768KeyPair(guard);
     cleanup.push(targetMlKem.seed);
     const targetId = randomId('rk_');
     const accountKey = generateSymmetricKey();
     cleanup.push(accountKey);
-    const encryption = await generateEncryptionKeyPair(true);
+    const encryption = await generateEncryptionKeyPair(true, guard);
     const issuedAt = now(ctx);
     const entry: PqDeviceListEntry = {
       userId,
@@ -1192,8 +1267,8 @@ export async function replaceRecoveryKeyPq(
       previousEntryHash: null,
       issuedAt,
       previousIdentityKeyHash: list.identityKeyHash,
-      encryptionKey: await exportPublicKey(encryption.publicKey),
-      accountKeyCommitment: await accountKeyCommitment(accountKey),
+      encryptionKey: await exportPublicKey(encryption.publicKey, guard),
+      accountKeyCommitment: await accountKeyCommitment(accountKey, guard),
       identityMlDsaKeyHash: newMlDsaKeyHash,
       devices: [{ ...listed(device, issuedAt), pq: hashes }],
       unlockTargets: [
@@ -1204,7 +1279,8 @@ export async function replaceRecoveryKeyPq(
           addedAt: issuedAt,
           mlKemKeyHash: await pqPublicKeyHash(
             'ML-KEM-768',
-            targetMlKem.publicKey
+            targetMlKem.publicKey,
+            guard
           )
         }
       ],
@@ -1213,12 +1289,13 @@ export async function replaceRecoveryKeyPq(
     };
     const newIdentity: HybridSigningKey = {
       ecdsaPrivateKey: identity.privateKey,
-      mlDsaSeed: identityMlDsa.seed
+      mlDsaSeed: identityMlDsa.seed,
+      assertActive: () => requireActiveKeyContext(ctx)
     };
     const signed = await signing(ctx, () =>
       signPqDeviceListEntry(newIdentity, entry)
     );
-    const genesisHash = await deviceListEntryHash(signed.entry);
+    const genesisHash = await deviceListEntryHash(signed.entry, guard);
     const wraps: E2eeWrapInput[] = [
       ...(await targetRecords(
         userId,
@@ -1237,7 +1314,8 @@ export async function replaceRecoveryKeyPq(
         },
         accountKey,
         // The new identity's floor is its first entry.
-        genesisHash
+        genesisHash,
+        guard
       )),
       {
         purpose: 'account-key',
@@ -1249,11 +1327,12 @@ export async function replaceRecoveryKeyPq(
               mlKemPublicKey: own.mlKemPublicKey
             },
             accountKey,
-            sealContext('account-key', userId, 'device', device.deviceId)
+            sealContext('account-key', userId, 'device', device.deviceId),
+            guard
           )
         )
       },
-      await encryptionWrap(userId, accountKey, encryption)
+      await encryptionWrap(userId, accountKey, encryption, guard)
     ];
     const history = await historyWrap(
       userId,
@@ -1262,9 +1341,10 @@ export async function replaceRecoveryKeyPq(
         keySequence: accountKeySequence(list)
       },
       oldAccountKey,
-      accountKey
+      accountKey,
+      guard
     );
-    const signerKeyHash = await publicKeyHash(signerKey);
+    const signerKeyHash = await publicKeyHash(signerKey, guard);
     const transition = await signing(ctx, () =>
       signHybridIdentityTransition(signer, {
         userId,

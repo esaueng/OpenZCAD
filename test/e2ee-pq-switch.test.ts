@@ -93,6 +93,7 @@ import {
   needsPqCredentialUnlock,
   unlockedByCredentialOnly,
   lockAccount,
+  operationContext,
   removePasskey,
   replaceRecoveryKey,
   requestApproval,
@@ -194,6 +195,7 @@ import {
 import { d1Database, migratedDatabase } from './d1-sqlite';
 import { mlDsa65 } from '../packages/crypto/src/ml-dsa';
 import { mlKem768 } from '../packages/crypto/src/ml-kem';
+import { everyLockPoint } from '../packages/crypto/src/test-support';
 
 const USER = 'user_alice';
 const NOW = 1_760_000_000_000;
@@ -1068,6 +1070,66 @@ describe('after the floor', () => {
     ).toContainEqual({ targetId: OLD, kind: 'passkey', state: 'migrated' });
     // Every append after the floor stays version 4: nothing went classical.
     expect(f.srv.appends.every((a) => isVersion4(a.entry))).toBe(true);
+  });
+
+  it('decrypts nothing of the older passkey once the account locks during the migrated identity’s last import (#2618 review)', async () => {
+    const f = await switched();
+    const subtle = crypto.subtle;
+    const importKey = subtle.importKey.bind(subtle);
+    const decrypts = vi.spyOn(subtle, 'decrypt');
+    const derives = vi.spyOn(subtle, 'deriveKey');
+    let ecdsaImports = 0;
+    let atLock: { decrypt: number; deriveKey: number } | null = null;
+    const imports = vi.spyOn(subtle, 'importKey').mockImplementation(((
+      ...args: Parameters<SubtleCrypto['importKey']>
+    ) => {
+      const [format, , algorithm] = args;
+      // The migrated identity's PKCS #8 is imported twice: for the
+      // public-key check, then as its signing key, the open's last step.
+      // The account locks during the second.
+      if (
+        format === 'pkcs8' &&
+        (algorithm as { name?: string }).name === 'ECDSA' &&
+        ++ecdsaImports === 2
+      ) {
+        atLock = {
+          decrypt: decrypts.mock.calls.length,
+          deriveKey: derives.mock.calls.length
+        };
+        lockAccount(USER);
+      }
+      return importKey(...args);
+    }) as SubtleCrypto['importKey']);
+    const appends = f.srv.appends.length;
+    let error: unknown;
+    try {
+      error = await migratePqCredential({
+        ctx: operationContext(f.laptop),
+        account: f.account,
+        migrated: f.recoveryCredential(),
+        credential: {
+          kind: 'passkey',
+          targetId: OLD,
+          secret: passkeySecret(OLD)
+        }
+      }).then(
+        () => null,
+        (e: unknown) => e
+      );
+      // From the lock on, the older passkey's target key is neither
+      // derived for nor decrypted.
+      expect(atLock).not.toBeNull();
+      expect({
+        decrypt: decrypts.mock.calls.length,
+        deriveKey: derives.mock.calls.length
+      }).toEqual(atLock);
+    } finally {
+      imports.mockRestore();
+      decrypts.mockRestore();
+      derives.mockRestore();
+    }
+    expect(f.srv.appends).toHaveLength(appends);
+    expect((error as Error | null)?.message).toMatch(/session ended/);
   });
 
   it('needs a migrated credential to migrate another', async () => {
@@ -3535,5 +3597,80 @@ describe('a device that cannot open Seal 2 itself, after the switch (#2619 re-ch
     const own = ready(await loadEncryption(f.laptop));
     expect(own.unlocked).toBe(true);
     expect(unlockedByCredentialOnly(own)).toBe(false);
+  });
+});
+
+describe('a lock at every primitive of a migration or historical unlock (#2618)', () => {
+  class Locked extends Error {}
+  class Blocked extends Error {}
+
+  it('migrates a credential, locked at each primitive before the append', async () => {
+    const f = await switched();
+    let locked = false;
+    // The append is where the operation commits: an unlocked run stops
+    // there, so every run starts from the same account.
+    const api = Object.create(f.laptop.api, {
+      appendDeviceList: {
+        value: async () => {
+          throw new Blocked('The test blocks the append.');
+        }
+      }
+    }) as E2eeApi;
+    const appends = f.srv.appends.length;
+    const report = await everyLockPoint({
+      lock: () => {
+        locked = true;
+      },
+      reset: () => {
+        locked = false;
+      },
+      isLockError: (error) => error instanceof Locked,
+      isBoundary: (error) => error instanceof Blocked,
+      run: () =>
+        migratePqCredential({
+          ctx: {
+            ...f.laptop,
+            api,
+            assertActive: () => {
+              if (locked) throw new Locked('The encryption session ended.');
+            }
+          },
+          account: f.account,
+          migrated: f.recoveryCredential(),
+          credential: {
+            kind: 'passkey',
+            targetId: OLD,
+            secret: passkeySecret(OLD)
+          }
+        })
+    });
+    // The migrated credential's open, the new ML-KEM key, the older
+    // passkey's target, the entry's signature, three seals and a wrap.
+    expect(report.primitives).toHaveLength(80);
+    expect(f.srv.appends).toHaveLength(appends);
+  });
+
+  it('opens K₁ by the historical unlock, locked at each of its primitives', async () => {
+    const f = await switched();
+    const report = await everyLockPoint({
+      // Its guard is the session as the unlock starts.
+      guardFromStart: true,
+      lock: () => lockAccount(USER),
+      reset: () => undefined,
+      isLockError: (error) =>
+        error instanceof DOMException &&
+        error.name === 'AbortError' &&
+        /session ended/.test(error.message),
+      run: () =>
+        openHistoricalAccount(f.laptop, f.account, {
+          kind: 'passkey',
+          targetId: OLD,
+          secret: passkeySecret(OLD)
+        })
+    });
+    // The floor's wrap hash, the target's unwrap and check, the ECDH
+    // import, the Seal 1 open and the commitment.
+    expect(report.primitives).toHaveLength(14);
+    forgetHistoricalAccount(USER);
   });
 });

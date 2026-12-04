@@ -1,7 +1,7 @@
 import { ml_kem768 } from '@noble/post-quantum/ml-kem.js';
 import { copyBytes, snapshotBytes, type Bytes } from './bytes';
 import { E2eeError } from './errors';
-import { systemRandom } from './primitives';
+import { primitivesFor, systemRandom, type GuardOptions } from './primitives';
 
 /** ML-KEM-768 (FIPS 203) encapsulation key. */
 export const ML_KEM_768_PUBLIC_KEY_BYTES = 1184;
@@ -98,6 +98,28 @@ export const mlKem768: MlKem768 = {
 };
 
 /**
+ * @internal `mlKem768` under the guard of `options` (see `Primitives`):
+ * nothing starts once the operation ended, and a shared secret produced
+ * after that is wiped. Without a guard, the plain operations.
+ */
+export function guardedMlKem768(options?: GuardOptions): MlKem768 {
+  const p = primitivesFor(options);
+  return {
+    keygen: (seed) => p.step(() => mlKem768.keygen(seed)),
+    encapsulate: (publicKey, randomness) =>
+      p.step(
+        () => mlKem768.encapsulate(publicKey, randomness),
+        (result) => result.sharedSecret.fill(0)
+      ),
+    decapsulate: (ciphertext, seed) =>
+      p.step(
+        () => mlKem768.decapsulate(ciphertext, seed),
+        (secret) => secret.fill(0)
+      )
+  };
+}
+
+/**
  * A copy of caller ML-KEM public-key bytes, taken before the first await.
  * The key comes from someone else, so a wrong length or unreduced
  * coefficient is `malformed`.
@@ -150,16 +172,26 @@ export interface MlKem768KeyPair {
  * A fresh ML-KEM-768 key pair: the post-quantum half of a Seal 2
  * recipient, beside its P-256 ECDH pair.
  */
-export async function generateMlKem768KeyPair(): Promise<MlKem768KeyPair> {
+export async function generateMlKem768KeyPair(
+  options?: GuardOptions
+): Promise<MlKem768KeyPair> {
   const seed = systemRandom(ML_KEM_768_SEED_BYTES);
-  return { seed, publicKey: await mlKem768PublicKey(seed) };
+  try {
+    return { seed, publicKey: await mlKem768PublicKey(seed, options) };
+  } catch (error) {
+    seed.fill(0);
+    throw error;
+  }
 }
 
 /** The 1184-byte encapsulation key for a stored 64-byte seed. */
-export async function mlKem768PublicKey(seed: Uint8Array): Promise<Bytes> {
+export async function mlKem768PublicKey(
+  seed: Uint8Array,
+  options?: GuardOptions
+): Promise<Bytes> {
   const own = snapshotMlKemSeed(seed);
   try {
-    return (await mlKem768.keygen(own)).publicKey;
+    return (await guardedMlKem768(options).keygen(own)).publicKey;
   } finally {
     own.fill(0);
   }

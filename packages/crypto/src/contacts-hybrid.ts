@@ -195,6 +195,25 @@ export async function signSealedContactsRecordHybrid(
   };
 }
 
+/** One guard that runs both, either, or none (undefined). */
+function combinedGuard(
+  ...guards: readonly unknown[]
+): (() => void) | undefined {
+  const set: (() => void)[] = [];
+  for (const guard of guards) {
+    if (guard === undefined) continue;
+    if (typeof guard !== 'function') {
+      throw new E2eeError('invalid-argument', 'A sealing guard is a function');
+    }
+    if (!set.includes(guard as () => void)) set.push(guard as () => void);
+  }
+  if (set.length === 0) return undefined;
+  if (set.length === 1) return set[0];
+  return () => {
+    for (const guard of set) guard();
+  };
+}
+
 /**
  * `sealContactsEntries` with hybrid signatures: seals and signs `entries`
  * as the records after `previous`, each under `accountKey`. A reseal of a
@@ -209,10 +228,17 @@ export async function sealContactsEntriesHybrid(
   // One copy of the seed and the account key for every record. An
   // account identity's ML-DSA key is always a seed, never a device's
   // external key, so `snapshotMlDsaSeed` refuses anything else.
+  const assertActive = combinedGuard(
+    input.assertActive,
+    identity?.assertActive
+  );
   const seed = snapshotMlDsaSeed(identity?.mlDsaSeed);
+  // The operation guard rides along: checked around each seal and inside
+  // each signature (`signHybrid`), between its halves too.
   const signer: HybridSigningKey = {
     ecdsaPrivateKey: identity?.ecdsaPrivateKey,
-    mlDsaSeed: seed
+    mlDsaSeed: seed,
+    ...(assertActive === undefined ? {} : { assertActive })
   };
   const key =
     accountKey instanceof Uint8Array ? copyBytes(accountKey) : accountKey;
@@ -224,7 +250,8 @@ export async function sealContactsEntriesHybrid(
         userId: input.userId,
         accountKeySequence: input.accountKeySequence,
         previous: input.previous,
-        entries: [...input.entries]
+        entries: [...input.entries],
+        ...(assertActive === undefined ? {} : { assertActive })
       }
     );
   } finally {
