@@ -16,7 +16,8 @@ import {
   stageWords,
   TRAY_WORD_BUDGET,
   trayWords,
-  waitForSheetToSettle
+  waitForSheetToSettle,
+  newCompactProject
 } from './compactHelpers';
 import {
   expect,
@@ -68,8 +69,7 @@ function buildDocument(name: string): ProjectDocument {
 async function openCompact(
   page: Page,
   size: { width: number; height: number },
-  document: ProjectDocument | null,
-  name = 'Compact build'
+  document: ProjectDocument | null
 ) {
   // No model panel shown: the sheet at rest is Build's tray alone (the
   // panels' sheet is slice 5).
@@ -95,8 +95,8 @@ async function openCompact(
   await preferCompact(page);
   await page.setViewportSize(size);
   await page.goto('/');
-  await page.getByLabel('Project name').fill(document?.name ?? name);
-  await page.getByRole('button', { name: 'New project' }).tap();
+  // A stubbed create names the project after its document.
+  await newCompactProject(page);
   await expectCompactWorkspace(page);
   if (document) {
     await expect(page.locator('.viewer-host canvas')).toHaveAttribute(
@@ -498,7 +498,7 @@ test.describe('Build in the compact workspace', () => {
       smoke,
       async ({ page }) => {
         test.setTimeout(150_000);
-        await openCompact(page, size, null, `Compact box ${size.width}`);
+        await openCompact(page, size, null);
         await launchFromAllTools(page, 'Create', 'Box');
         const bar = sheet(page).getByRole('group', { name: 'Box command' });
         const row = toolRow(page);
@@ -1015,7 +1015,7 @@ test.describe('Sketch in the compact workspace', () => {
     { tag: '@ci-smoke' },
     async ({ page }) => {
       test.setTimeout(180_000);
-      await openCompact(page, SIZES[0], null, 'Compact sketch');
+      await openCompact(page, SIZES[0], null);
       await launchFromAllToolsDirect(page, 'Create', 'Sketch');
       // The plane chooser in the sheet, every control a finger's size.
       const chooser = sheet(page).locator('.sketch-plane-prompt');
@@ -1084,7 +1084,7 @@ test.describe('Sketch in the compact workspace', () => {
       page
     }) => {
       test.setTimeout(120_000);
-      await openCompact(page, size, null, `Compact sketch ${size.width}`);
+      await openCompact(page, size, null);
       await launchFromAllToolsDirect(page, 'Create', 'Sketch');
       await sheet(page).getByRole('button', { name: 'Top (XY)' }).tap();
       await expectSketchReachable(page);
@@ -1101,7 +1101,7 @@ test.describe('Sketch in the compact workspace', () => {
       page
     }) => {
       test.setTimeout(120_000);
-      await openCompact(page, size, null, `Compact curves ${size.width}`);
+      await openCompact(page, size, null);
       await launchFromAllToolsDirect(page, 'Create', 'Sketch');
       await sheet(page).getByRole('button', { name: 'Top (XY)' }).tap();
       await expect(sketchTools(page)).toBeVisible();
@@ -1151,7 +1151,7 @@ test.describe('Sketch in the compact workspace', () => {
       page
     }) => {
       test.setTimeout(120_000);
-      await openCompact(page, size, null, `Compact sketch more ${size.width}`);
+      await openCompact(page, size, null);
       await launchFromAllToolsDirect(page, 'Create', 'Sketch');
       await sheet(page).getByRole('button', { name: 'Top (XY)' }).tap();
       await expect(sketchTools(page)).toBeVisible();
@@ -1182,7 +1182,7 @@ test.describe('Sketch in the compact workspace', () => {
     page
   }) => {
     test.setTimeout(120_000);
-    await openCompact(page, SIZES[0], null, 'Compact sketch exits');
+    await openCompact(page, SIZES[0], null);
     const chooser = sheet(page).locator('.sketch-plane-prompt');
     // Cancel, tapped.
     await launchFromAllToolsDirect(page, 'Create', 'Sketch');
@@ -1234,7 +1234,7 @@ test.describe('the compact sheet after All tools and a refused tap', () => {
     page
   }) => {
     test.setTimeout(120_000);
-    await openCompact(page, SIZES[0], null, 'Compact back');
+    await openCompact(page, SIZES[0], null);
     await expect(sheet(page)).toHaveAttribute('data-detent', 'peek');
     expect(await stageIsLive(page)).toBe(true);
     for (const leave of ['Back', 'Escape'] as const) {

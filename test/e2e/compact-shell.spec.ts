@@ -12,7 +12,8 @@ import {
   compactModeMenu,
   compactModePill,
   openCompactSearch,
-  tabTo
+  tabTo,
+  newCompactProject
 } from './compactHelpers';
 import { smallTouchTargets } from './touch-hit-area';
 
@@ -44,14 +45,14 @@ async function preferCompact(page: Page) {
   }, LAYOUT_KEY);
 }
 
-async function openCompactProject(page: Page, name: string) {
+/** A new project in the compact workspace; `name` only where it is read. */
+async function openCompactProject(page: Page, name?: string) {
   await stubApi(page);
   await preferCompact(page);
   await page.goto('/');
-  await page.getByLabel('Project name').fill(name);
-  await page.getByRole('button', { name: 'New project' }).click();
-  await expect(page.locator('.app-shell[data-shell="compact"]')).toBeVisible({
-    timeout: 60_000
+  await newCompactProject(page, {
+    ...(name !== undefined && { name }),
+    tap: false
   });
   await expect(compactModePill(page)).toBeVisible({ timeout: 60_000 });
   await expect(page.locator('.viewer-host canvas')).toBeVisible({
@@ -207,7 +208,7 @@ test.describe('the compact workspace frame', () => {
       async ({ page }) => {
         test.setTimeout(120_000);
         await page.setViewportSize(size);
-        await openCompactProject(page, `Compact ${size.width}`);
+        await openCompactProject(page);
         // The undo pair rises above the sheet on a transition once the
         // sheet first reports its height: measure the frame at rest.
         await page.waitForFunction(() => {
@@ -339,7 +340,7 @@ test.describe('the compact workspace frame', () => {
     // stands clear of the sheet.
     test.setTimeout(120_000);
     await page.setViewportSize({ width: 430, height: 932 });
-    await openCompactProject(page, 'Undo pair');
+    await openCompactProject(page);
     const pair = page.locator('.compact-stage-controls');
     const easedPosition = await pair.evaluate((element) => {
       const style = getComputedStyle(element);
@@ -401,7 +402,7 @@ test.describe('the compact workspace frame', () => {
     async ({ page }) => {
       test.setTimeout(120_000);
       await page.setViewportSize({ width: 390, height: 844 });
-      await openCompactProject(page, 'Compact box');
+      await openCompactProject(page);
       const history = page.getByRole('group', { name: 'History' });
       const undo = history.getByRole('button', { name: 'Undo', exact: true });
       const redo = history.getByRole('button', { name: 'Redo', exact: true });
@@ -443,7 +444,7 @@ test.describe('the compact workspace frame', () => {
     async ({ page }) => {
       test.setTimeout(120_000);
       await page.setViewportSize({ width: 390, height: 844 });
-      await openCompactProject(page, 'Compact options');
+      await openCompactProject(page);
       const bar = await startCommand(page, 'Box');
       const sheet = page.locator('.compact-sheet');
       await expect(sheet).toHaveAttribute('data-detent', 'peek');
@@ -489,7 +490,7 @@ test.describe('the compact workspace frame', () => {
     async ({ page }) => {
       test.setTimeout(180_000);
       await page.setViewportSize({ width: 390, height: 844 });
-      await openCompactProject(page, 'Compact keypad');
+      await openCompactProject(page);
       await placeBox(page);
       const bar = await startCommand(page, 'Hole');
       await expect
@@ -546,7 +547,7 @@ test.describe('the compact workspace frame', () => {
   }) => {
     test.setTimeout(120_000);
     await page.setViewportSize({ width: 390, height: 844 });
-    await openCompactProject(page, 'Compact status');
+    await openCompactProject(page);
     await placeBox(page);
     // "Added box." offers its Undo on the status line.
     const undo = page
@@ -590,7 +591,7 @@ test.describe('the compact workspace frame', () => {
   }) => {
     test.setTimeout(120_000);
     await page.setViewportSize({ width: 390, height: 844 });
-    await openCompactProject(page, 'Compact escape');
+    await openCompactProject(page);
     const bar = await startCommand(page, 'Box');
     const sheet = page.locator('.compact-sheet');
     const more = page.getByRole('button', { name: 'More', exact: true });
@@ -628,7 +629,7 @@ test.describe('the compact workspace frame', () => {
   }) => {
     test.setTimeout(120_000);
     await page.setViewportSize({ width: 390, height: 844 });
-    await openCompactProject(page, 'Compact spline');
+    await openCompactProject(page);
     await openCompactSearch(page);
     const field = page.getByRole('combobox', { name: 'Search commands' });
     await field.fill('Sketch');
@@ -686,7 +687,7 @@ test.describe('the compact workspace frame', () => {
   }) => {
     test.setTimeout(180_000);
     await page.setViewportSize({ width: 390, height: 844 });
-    await openCompactProject(page, 'Compact fillet');
+    await openCompactProject(page);
     await placeBox(page);
     const canvas = page.locator('.viewer-host canvas');
     await expect
@@ -742,7 +743,7 @@ test.describe('the compact workspace frame', () => {
   }) => {
     test.setTimeout(120_000);
     await page.setViewportSize({ width: 390, height: 844 });
-    await openCompactProject(page, 'Compact focus');
+    await openCompactProject(page);
     const sheet = page.locator('.compact-sheet');
     await page.getByRole('button', { name: 'More', exact: true }).click();
     const grabber = sheet.getByRole('slider', { name: 'Sheet height' });
@@ -766,7 +767,7 @@ test.describe('the compact workspace frame', () => {
   }) => {
     test.setTimeout(120_000);
     await page.setViewportSize({ width: 390, height: 844 });
-    await openCompactProject(page, 'Compact document');
+    await openCompactProject(page);
     await expect(page.locator('html')).toHaveAttribute('data-shell', 'compact');
     await page.getByRole('button', { name: 'More', exact: true }).click();
     await page
@@ -788,7 +789,7 @@ test.describe('the compact workspace frame', () => {
   test('switches modes from the header’s mode menu', async ({ page }) => {
     test.setTimeout(120_000);
     await page.setViewportSize({ width: 360, height: 640 });
-    await openCompactProject(page, 'Compact modes');
+    await openCompactProject(page);
     for (const label of ['View', 'Tweak', 'Assemble', 'Draw', 'Build']) {
       await chooseCompactMode(page, label);
       await compactModePill(page).click();
@@ -808,7 +809,7 @@ test.describe('the compact workspace frame', () => {
   }) => {
     test.setTimeout(120_000);
     await page.setViewportSize({ width: 390, height: 844 });
-    await openCompactProject(page, 'Compact back');
+    await openCompactProject(page);
     const storedBefore = await page.evaluate(
       ([layout, state]): [string | null, string | null] => [
         localStorage.getItem(layout!),

@@ -974,7 +974,8 @@ describe('a stalled settings save refused after its session ended', () => {
 
 describe('a comment read in flight when access ends', () => {
   const linkToken = 'r'.repeat(43);
-  const commentsRead = /FROM project_comments\s+WHERE project_id = \? ORDER BY/;
+  const commentsRead =
+    /FROM project_comments\s+WHERE project_id = \?\s+(?:AND \(created_at, id\) > \(\?, \?\)\s+)?ORDER BY/;
 
   async function withComment(createdAt = Math.floor(Date.now() / 1000)) {
     const fixed = fixture();
@@ -1172,7 +1173,8 @@ describe('a provider change racing a settings save in the same millisecond', () 
 });
 
 describe('a member comment read or returned after authorization ended', () => {
-  const commentsRead = /FROM project_comments\s+WHERE project_id = \? ORDER BY/;
+  const commentsRead =
+    /FROM project_comments\s+WHERE project_id = \?\s+(?:AND \(created_at, id\) > \(\?, \?\)\s+)?ORDER BY/;
   const rowRead = /FROM project_comments\s+WHERE id = \? AND project_id = \?/;
 
   async function post(fixed: Fixture, headers: Record<string, string>) {
@@ -1192,25 +1194,40 @@ describe('a member comment read or returned after authorization ended', () => {
       .comment.commentId;
   }
 
-  it('returns no comments once the session ends during the read', async () => {
-    const fixed = signedInAs(EDITOR);
-    await post(fixed, sessionHeaders);
-    fixed.hook.before = (sql) => {
-      if (commentsRead.test(sql)) {
-        fixed.hook.before = null;
-        sessionEndings['signed out'](fixed.db);
+  it.each(['first', 'second'] as const)(
+    'returns no comments once the session ends during the %s page',
+    async (page) => {
+      const fixed = signedInAs(EDITOR);
+      const commentId = await post(fixed, sessionHeaders);
+      if (page === 'second') {
+        const copy = fixed.db.prepare(
+          `INSERT INTO project_comments
+             (id, project_id, author_user_id, author_name, body_text, anchor_json, created_at)
+           SELECT ?, project_id, author_user_id, author_name, body_text, anchor_json, created_at
+           FROM project_comments WHERE id = ?`
+        );
+        for (let i = 0; i < 32; i++) copy.run(`page_fixture_${i}`, commentId);
       }
-    };
-    const response = await worker.fetch(
-      new Request(
-        `https://example.com/api/projects/${fixed.document.projectId}/comments`,
-        { headers: sessionHeaders }
-      ),
-      fixed.env
-    );
-    expect(response.status).toBe(401);
-    expect(await response.text()).not.toContain('Private remark');
-  });
+      fixed.hook.before = (sql) => {
+        if (
+          commentsRead.test(sql) &&
+          (page === 'first' || sql.includes('(created_at, id) >'))
+        ) {
+          fixed.hook.before = null;
+          sessionEndings['signed out'](fixed.db);
+        }
+      };
+      const response = await worker.fetch(
+        new Request(
+          `https://example.com/api/projects/${fixed.document.projectId}/comments`,
+          { headers: sessionHeaders }
+        ),
+        fixed.env
+      );
+      expect(response.status).toBe(401);
+      expect(await response.text()).not.toContain('Private remark');
+    }
+  );
 
   it('returns no comments once the session ends during the post-read check', async () => {
     // Signed out after the session is judged but before access and format

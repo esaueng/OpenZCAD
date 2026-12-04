@@ -563,10 +563,12 @@ describe('compact library head', () => {
     ).toMatch(/min-height:\s*0/);
   });
 
-  // Design review: in landscape (wider than 560px) the toolbar keeps one
-  // line, and the compact tabs' 100% basis took all of it, pushing
-  // "Custom order" off the screen's right edge.
-  it('keeps the order on screen in landscape', () => {
+  // 4 Dec 2026 start page review: the order picker took its own row above
+  // the first project. On a phone the toolbar's tools (search, order,
+  // layout) are the head's and its ⋯ sheet's (StartScreen.compact.test),
+  // so none of them is drawn in the shelf and their phone styles went with
+  // them; the filters that remain keep to one line in landscape.
+  it("leaves the shelf toolbar's tools to the head on a phone", () => {
     const wide = /@media \(min-width: 561px\) \{([\s\S]*?)\n\}/.exec(
       compact
     )?.[1];
@@ -574,34 +576,8 @@ describe('compact library head', () => {
     expect(
       rule(wide!, ".start-screen[data-shell='compact'] .start-filters")
     ).toMatch(/flex:\s*1 1 auto/);
-    expect(
-      rule(wide!, ".start-screen[data-shell='compact'] .start-toolbar-tools")
-    ).toMatch(/flex:\s*none/);
-  });
-
-  // Each engine inset a native select's text by its own amount, so on a
-  // portrait phone "Custom order" started ~9px right of the tabs above it.
-  it("draws the phone order picker so its text starts on the tabs' line", () => {
-    const select = rule(
-      compact,
-      ".start-screen[data-shell='compact'] .start-sort select"
-    );
-    expect(select).toMatch(/appearance:\s*none/);
-    expect(select).toMatch(/padding:\s*0 22px 0 0/);
-    expect(
-      rule(compact, ".start-screen[data-shell='compact'] .start-sort::after")
-    ).toMatch(/mask:/);
-  });
-
-  // Preview review: WebKit keeps every select's 30px height under a
-  // min-height, so in Safari the order picker drew 30px beside 44px tabs.
-  it('sizes the phone pickers by height, which WebKit honours', () => {
-    expect(
-      rule(
-        compact,
-        ".start-screen[data-shell='compact'] :is(.start-sort, .start-launch) select"
-      )
-    ).toMatch(/height:\s*var\(--compact-target\)/);
+    expect(compact).not.toContain('.start-sort');
+    expect(compact).not.toContain('.start-launch');
   });
 
   // Design review: the saved tone's green won over the chevron, so the

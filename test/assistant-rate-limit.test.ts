@@ -746,3 +746,189 @@ describe('premium operational ceilings', () => {
     expect(fixture.activeLeases()).toBe(0);
   });
 });
+
+it('charges the account write budget before locking the proposal body', async () => {
+  const db = assistantGuardD1().db;
+  const request = new Request(assistantRequest(), {
+    method: 'POST',
+    headers: { cookie: `__Host-openzcad_session=${'t'.repeat(43)}` },
+    body: '{}'
+  });
+  const reader = vi.spyOn(request.body!, 'getReader');
+  const limit = vi.fn(async () => ({ success: false }));
+  const response = await worker.fetch(request, {
+    ENVIRONMENT: 'beta',
+    AUTH_MODE: 'email-code',
+    DB: db,
+    API_WRITE_LIMITER: { limit }
+  });
+  expect(response.status).toBe(429);
+  expect(limit).toHaveBeenCalledWith({ key: 'api:user_allowed_test' });
+  expect(reader).not.toHaveBeenCalled();
+});
+
+it('releases the proposal body permit after a malformed request', async () => {
+  let startReading!: () => void;
+  const reading = new Promise<void>((resolve) => {
+    startReading = resolve;
+  });
+  let finish!: () => void;
+  const body = new ReadableStream<Uint8Array>(
+    {
+      pull(controller) {
+        startReading();
+        return new Promise<void>((resolve) => {
+          finish = () => {
+            controller.enqueue(new TextEncoder().encode('{'));
+            controller.close();
+            resolve();
+          };
+        });
+      }
+    },
+    { highWaterMark: 0 }
+  );
+  const makeRequest = (body: BodyInit) =>
+    new Request(assistantRequest(), {
+      method: 'POST',
+      body,
+      ...{ duplex: 'half' }
+    });
+  const env = { ENVIRONMENT: 'development', AUTH_MODE: 'development' } as const;
+  const first = worker.fetch(makeRequest(body), env);
+  await reading;
+  try {
+    const second = makeRequest('{}');
+    const reader = vi.spyOn(second.body!, 'getReader');
+    const refused = await worker.fetch(second, env);
+    expect(refused.status).toBe(429);
+    expect(reader).not.toHaveBeenCalled();
+  } finally {
+    finish();
+    expect((await first).status).toBe(400);
+  }
+  expect((await worker.fetch(makeRequest('{}'), env)).status).toBe(400);
+});
+
+function controlledAssistantUpload() {
+  let started!: () => void;
+  const reading = new Promise<void>((resolve) => {
+    started = resolve;
+  });
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  const body = new ReadableStream<Uint8Array>(
+    {
+      start(value) {
+        controller = value;
+      },
+      pull() {
+        started();
+      }
+    },
+    { highWaterMark: 0 }
+  );
+  return { body, reading, controller };
+}
+
+it('admits a third account while two other accounts are uploading', async () => {
+  const env = { ENVIRONMENT: 'development', AUTH_MODE: 'development' } as const;
+  const request = (userId: string, body: BodyInit) =>
+    new Request(assistantRequest(), {
+      method: 'POST',
+      headers: { 'x-openzcad-development-user': userId },
+      body,
+      ...{ duplex: 'half' }
+    });
+  const first = controlledAssistantUpload();
+  const second = controlledAssistantUpload();
+  const pending = [
+    worker.fetch(request('user_upload_a', first.body), env),
+    worker.fetch(request('user_upload_b', second.body), env)
+  ];
+  await Promise.all([first.reading, second.reading]);
+  try {
+    // 400 demonstrates that this account reached its own body validation.
+    expect(
+      (await worker.fetch(request('user_upload_c', '{}'), env)).status
+    ).toBe(400);
+  } finally {
+    first.controller.close();
+    second.controller.close();
+    await Promise.all(pending);
+  }
+});
+
+it('continues reading an assistant upload that maintains throughput past 15 seconds', async () => {
+  vi.useFakeTimers();
+  // AbortSignal.timeout uses native timers in Node, so put the previous
+  // implementation's deadline on the same test clock as the stream.
+  const nativeTimeout = vi
+    .spyOn(AbortSignal, 'timeout')
+    .mockImplementation((ms) => {
+      const abort = new AbortController();
+      setTimeout(() => abort.abort(), ms);
+      return abort.signal;
+    });
+  try {
+    const { body, reading, controller } = controlledAssistantUpload();
+    const response = worker.fetch(
+      new Request(assistantRequest(), {
+        method: 'POST',
+        body,
+        ...{ duplex: 'half' }
+      }),
+      { ENVIRONMENT: 'development', AUTH_MODE: 'development' }
+    );
+    await reading;
+    const encoder = new TextEncoder();
+    await vi.advanceTimersByTimeAsync(8_000);
+    controller.enqueue(encoder.encode(' '.repeat(2 * 1024 * 1024)));
+    await vi.advanceTimersByTimeAsync(8_000);
+    controller.enqueue(encoder.encode('{}'));
+    controller.close();
+    expect((await response).status).toBe(400);
+  } finally {
+    nativeTimeout.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
+it.each([
+  { bytes: 0, deadline: 15_000 },
+  { bytes: 2 * 64 * 1024, deadline: 17_000 }
+])(
+  'times out stalled assistant uploads after $deadline ms with $bytes bytes received',
+  async ({ bytes, deadline }) => {
+    vi.useFakeTimers();
+    const { body, reading, controller } = controlledAssistantUpload();
+    const settled: Response[] = [];
+    const response = worker
+      .fetch(
+        new Request(assistantRequest(), {
+          method: 'POST',
+          body,
+          ...{ duplex: 'half' }
+        }),
+        { ENVIRONMENT: 'development', AUTH_MODE: 'development' }
+      )
+      .then((value) => {
+        settled.push(value);
+        return value;
+      });
+    try {
+      await reading;
+      if (bytes) controller.enqueue(new Uint8Array(bytes).fill(0x20));
+      await vi.advanceTimersByTimeAsync(deadline - 1);
+      expect(settled).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled.map(({ status }) => status)).toEqual([408]);
+      expect(await settled[0]!.json()).toMatchObject({
+        error: 'Request body timed out.'
+      });
+    } finally {
+      if (!settled.length) controller.close();
+      await response;
+      vi.useRealTimers();
+    }
+  }
+);

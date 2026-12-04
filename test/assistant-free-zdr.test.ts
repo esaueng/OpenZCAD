@@ -1933,7 +1933,7 @@ describe('assistant authorization and funding at dispatch', () => {
     await next.text();
   });
 
-  it('reserves spend atomically for overlapping proposals', async () => {
+  it('keeps spend reserved for overlapping provider streams', async () => {
     const route = setup({ ...ZDR_VARS, AI_ACCOUNT_CONCURRENCY_LIMIT: '4' });
     const spend = () =>
       Number(
@@ -1951,20 +1951,29 @@ describe('assistant authorization and funding at dispatch', () => {
         1_000_000
       ).toFixed(6)
     });
-    const responses = await Promise.all(
-      Array.from({ length: 4 }, () => route.post())
-    );
-    expect(responses.map((response) => response.status).sort()).toEqual([
-      200, 200, 429, 429
-    ]);
-    expect(route.sent).toHaveLength(3);
-    for (const response of responses) {
-      if (response.ok) {
-        await response.text();
-      } else {
-        expect(await response.json()).toMatchObject({
-          code: 'AI_CREDITS_EXHAUSTED'
-        });
+    // Each request clears the isolate's upload guard before the next one
+    // enters. Accepted provider streams stay open with their reserves held.
+    route.stall();
+    const responses: Response[] = [];
+    try {
+      for (let i = 0; i < 4; i++) responses.push(await route.post());
+      expect(responses.map((response) => response.status).sort()).toEqual([
+        200, 200, 429, 429
+      ]);
+      expect(route.sent).toHaveLength(3);
+      expect(
+        sqlite!.prepare('SELECT COUNT(*) AS n FROM ai_concurrency_leases').get()
+      ).toEqual({ n: 2 });
+      for (const response of responses) {
+        if (!response.ok)
+          expect(await response.json()).toMatchObject({
+            code: 'AI_CREDITS_EXHAUSTED'
+          });
+      }
+      expect(spend()).toBe(3 * oneReservation);
+    } finally {
+      for (const response of responses) {
+        if (response.ok) await response.body?.cancel();
       }
     }
     expect(spend()).toBe(3 * oneReservation);
@@ -2136,7 +2145,7 @@ describe('Free spend ceiling', () => {
       AI_ACCOUNT_CONCURRENCY_LIMIT: '100',
       ...vars
     };
-    const send = async (retryOf?: string) => {
+    const send = async (retryOf?: string, reservedCostMicroUsd = 0) => {
       sequence += 1;
       const id = `00000000-0000-4000-9000-${String(sequence).padStart(12, '0')}`;
       const permit = await acquireAssistantPermit(request, user, env, {
@@ -2148,6 +2157,7 @@ describe('Free spend ceiling', () => {
           requestId: id,
           cost: assistantCreditCost(0),
           fingerprint: 'c'.repeat(64),
+          reservedCostMicroUsd,
           ...(retryOf ? { retryOf } : {})
         }
       });
@@ -2169,6 +2179,28 @@ describe('Free spend ceiling', () => {
       });
     return { send, spend };
   }
+
+  it('reserves spend atomically when separate isolates reach the ledger together', async () => {
+    const { send } = ledger({
+      ...ZDR_VARS,
+      AI_FREE_MONTHLY_COST_CEILING_USD: '0.000299'
+    });
+    const results = await Promise.all(
+      Array.from({ length: 4 }, () => send(undefined, 100))
+    );
+    expect(results.filter(({ permit }) => permit.allowed)).toHaveLength(2);
+    for (const { permit } of results) {
+      if (!permit.allowed) {
+        expect(permit.response.status).toBe(429);
+        expect(await permit.response.json()).toMatchObject({
+          code: 'AI_CREDITS_EXHAUSTED'
+        });
+      }
+    }
+    expect(
+      sqlite!.prepare('SELECT cost_microusd FROM ai_credit_usage').get()
+    ).toEqual({ cost_microusd: 200 });
+  });
 
   it('defaults to $0.30 where the ZDR route serves Free', async () => {
     expect(freeMonthlyCostCeilingMicroUsd(ZDR_VARS)).toBe(300_000);

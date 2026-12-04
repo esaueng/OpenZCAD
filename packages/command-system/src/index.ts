@@ -7007,7 +7007,8 @@ export function replayCommands(
   assertCommandIdentifiers(serializedCommands, initialDocument);
   const commandCarrier = {
     schemaVersion: initialDocument.schemaVersion,
-    commandLog: serializedCommands
+    commandLog: serializedCommands,
+    nodes: initialDocument.nodes
   };
   assertDocumentContentCommandSchema(commandCarrier);
   assertReferenceCommandSchema(commandCarrier);
