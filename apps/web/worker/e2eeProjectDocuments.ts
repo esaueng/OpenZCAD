@@ -2546,7 +2546,7 @@ export async function handleE2eeProjectDocumentRequest(
     if (!known) refuse(404, 'NOT_FOUND', 'Not found.');
     // Any member reads; the owner and editors write (slice 5-2). Browsers
     // check every version's author against the MLS roles of its epoch.
-    // The owner reads a project in the recycle bin, as in plaintext (4-8).
+    // The owner and its members read a project in the recycle bin (4-8).
     const access = await requireEncryptedProjectAccess(
       db,
       userId,

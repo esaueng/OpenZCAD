@@ -508,19 +508,6 @@ export async function cutoffHead(
   throw new CutoffHeadUnverifiedError(project.projectId);
 }
 
-/** The head the server reported for `project`, unverified. */
-function serverHead(
-  project: E2eeRemovalProjectRecord
-): ProjectRevocationCutoff['head'] {
-  const server = project.head;
-  return server
-    ? {
-        documentVersion: server.documentVersion,
-        versionHash: fromHex(server.versionHash)
-      }
-    : undefined;
-}
-
 export function removalParticipant(
   options: RemovalParticipantOptions
 ): RemovalParticipant {
@@ -547,13 +534,6 @@ export function removalParticipant(
       return await cutoffHead(options.pins, userId, project);
     } catch (error) {
       if (!(error instanceof CutoffHeadUnverifiedError)) throw error;
-      // A member cannot load a project its owner put in the recycle bin
-      // (only the owner reads one there), so its head can never be
-      // verified here, and refusing would let any owner's bin block this
-      // account's removals. It names the server's head, as before the
-      // audit fix: a residual limited to such projects, whose next writer
-      // rotates them once restored.
-      if (project.trashed && project.member) return serverHead(project);
       if (!account || !options.verifyHead) throw error;
     }
     try {

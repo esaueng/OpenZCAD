@@ -397,8 +397,8 @@ export interface EncryptedProjectAccess {
  * The caller's access to a live format-2 project, by its owner and
  * `project_members` (slice 5-2). The server's roles are defense in depth:
  * browsers check each version's author against the MLS roles of its epoch.
- * With `allowDeleted` (reads, slice 4-8) the owner, and only the owner,
- * also reaches a project in the recycle bin. A viewer's write is refused
+ * With `allowDeleted` (reads, slice 4-8) the owner and its members also
+ * reach a project in the recycle bin. A viewer's write is refused
  * with 403 `E2EE_PROJECT_READ_ONLY`; anyone without access learns nothing.
  */
 export async function requireEncryptedProjectAccess(
@@ -442,10 +442,10 @@ export async function requireEncryptedProjectAccess(
         ? row.member_role
         : null;
   if (!role) return notFound();
-  if (
-    row.status === 'deleted' &&
-    (options.allowDeleted !== true || role !== 'owner')
-  ) {
+  // A member reads one too: it held the project's keys all along, and its
+  // browser must verify the newest head before a device removal signs it
+  // (review of audit csf_69bca57f). Writes keep refusing it.
+  if (row.status === 'deleted' && options.allowDeleted !== true) {
     return notFound();
   }
   if (row.storage_format !== 2) {
@@ -1744,7 +1744,7 @@ export async function handleE2eeProjectRequest(
     }
     // Any member reads the group and sends Commits; the MLS policy in every
     // member's browser decides what a Commit may change (slice 5-2). The
-    // owner reads a project in the recycle bin, as in plaintext (4-8).
+    // owner and its members read a project in the recycle bin (4-8).
     const access = await requireEncryptedProjectAccess(
       db,
       userId,

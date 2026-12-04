@@ -1344,6 +1344,95 @@ describe('device removal across shared encrypted projects (slice 5-7)', () => {
       statement.cutoffs.find((c) => c.projectId === projectId)?.head
         ?.documentVersion
     ).toBe(head.document_version);
+    // Signed only after this browser verified it: the pin moved to it.
+    expect((await bob.pins.read(BOB, projectId))!.headHash).toBe(
+      head.version_hash
+    );
+  });
+
+  it('verifies a head the listing labels as a member’s binned project, and signs no unchecked one (review of audit csf_69bca57f)', async () => {
+    const { srv, alice, bob, bobRecovery, bobPhone } = await people();
+    const projectId = await createEncrypted(alice, 'Active');
+    await share(alice, projectId, bob, 'editor');
+    await catchUpProjectGroup(bob.groups, projectId);
+    await bob.store.loadProject(projectId);
+    const pinned = headRow(srv, projectId);
+    // A server colluding with the phone lists a head above Bob's pin that
+    // no verified history leads to, and labels the active project as one
+    // in its owner's recycle bin.
+    srv.db
+      .prepare(
+        `INSERT INTO e2ee_project_versions (project_id, document_version,
+           version_hash, key_epoch, prefix, signature, signer_user_id,
+           signer_device_id, envelope_inline, envelope_bytes,
+           wrapped_version_key, created_at)
+         SELECT project_id, document_version + 1, ?, key_epoch, prefix,
+           signature, signer_user_id, ?, envelope_inline, envelope_bytes,
+           wrapped_version_key, created_at
+         FROM e2ee_project_versions
+         WHERE project_id = ? AND document_version = ?`
+      )
+      .run(
+        'f'.repeat(64),
+        deviceIdOf(bobPhone),
+        projectId,
+        pinned.document_version
+      );
+    const labelled = async (path: string, init?: RequestInit) => {
+      const response = await bob.fetcher(path, init);
+      if (
+        path !== '/api/e2ee/revocation-cutoffs' ||
+        (init?.method ?? 'GET') !== 'GET'
+      ) {
+        return response;
+      }
+      const body = (await response.json()) as E2eeRevocationCutoffsResponse;
+      return new Response(
+        JSON.stringify({
+          ...body,
+          projects: body.projects.map((p) => ({
+            ...p,
+            trashed: true,
+            member: true
+          }))
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    };
+    const participant = removalParticipant({
+      api: createRevocationCutoffsApi(labelled),
+      groups: (account) => groupsFor(bob, account),
+      pins: bob.pins,
+      verifyHead: async (account, id) => {
+        await createEncryptedProjectStore({
+          groups: groupsFor(bob, account),
+          api: createEncryptedDocumentsApi((path, init) =>
+            bob.fetcher(path, init)
+          ),
+          blobReferences: createBlobReferenceRegistry(),
+          pins: bob.pins
+        }).loadProject(id);
+      }
+    });
+    await expect(
+      removeDevice(
+        bob.e2ee,
+        bob.account,
+        deviceIdOf(bobPhone),
+        bobRecovery,
+        participant
+      )
+    ).rejects.toMatchObject({ status: 409, code: 'E2EE_CUTOFFS_REQUIRED' });
+    expect(
+      srv.db
+        .prepare(
+          'SELECT COUNT(*) AS n FROM e2ee_revocation_cutoffs WHERE user_id = ?'
+        )
+        .get(BOB)
+    ).toEqual({ n: 0 });
+    expect((await bob.pins.read(BOB, projectId))!.headHash).toBe(
+      pinned.version_hash
+    );
   });
 
   it('lets another of the member’s devices finish a removal that went offline part-way, in owned and shared projects', async () => {
