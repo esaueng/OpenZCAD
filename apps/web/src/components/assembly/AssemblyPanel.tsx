@@ -1,6 +1,7 @@
 import {
   Suspense,
   useMemo,
+  useRef,
   useState,
   type MouseEvent,
   type ReactNode
@@ -291,6 +292,7 @@ function AssemblyLists({
     (ContextMenuState & { target: MenuTarget }) | null
   >(null);
   const [renaming, setRenaming] = useState<MenuTarget | null>(null);
+  const focusNewInstance = useRef<string | null>(null);
   const candidates = useMemo(
     () => assemblyCandidateBodies(document),
     [document]
@@ -628,6 +630,15 @@ function AssemblyLists({
                     <button
                       type="button"
                       className="assembly-row-text-action"
+                      ref={(button) => {
+                        if (
+                          button &&
+                          focusNewInstance.current === component.id
+                        ) {
+                          focusNewInstance.current = null;
+                          button.focus();
+                        }
+                      }}
                       aria-label={`Activate ${component.name}`}
                       aria-pressed={expanded}
                       disabled={
@@ -664,6 +675,10 @@ function AssemblyLists({
                     <ComponentDetails
                       {...detailProps}
                       component={component}
+                      onInstanceAdded={(id) => {
+                        focusNewInstance.current = id;
+                        assemblyRuntime.selectComponent(id);
+                      }}
                       {...(unavailable ? { unavailable } : {})}
                       {...(touch
                         ? {

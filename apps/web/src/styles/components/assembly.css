@@ -149,6 +149,11 @@
   font-size: var(--fs-xs);
 }
 
+.assembly-pick-part select {
+  height: auto;
+  min-height: 32px;
+}
+
 .assembly-actions {
   display: flex;
   justify-content: flex-end;

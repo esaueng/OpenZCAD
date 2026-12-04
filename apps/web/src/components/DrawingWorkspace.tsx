@@ -5401,8 +5401,15 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
    * to fence the sheet to.
    */
   const rowErrors = sourceFailures.errors;
+  const sharedExplodedRefusal =
+    sheet?.views
+      .map((view) =>
+        view.exploded ? explodedSourceRefusal(view, sharedSources) : null
+      )
+      .find((reason) => reason !== null) ?? null;
   /** Why the sheet's source holds `step` back, or null: it is sound. */
   const sourceRefusal = (step: boolean | 'pinning'): string | null =>
+    sharedExplodedRefusal ??
     sheetSourceFailureMessage(sourceFailure, step) ??
     sheetRowErrorMessage(rowErrors, step) ??
     rowsUnavailableMessage(sourceFailures.unavailable);
@@ -5410,6 +5417,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   const exportSourceRefusal = (step: boolean): string | null => {
     const { drawn } = sourceFailureSets;
     return (
+      sharedExplodedRefusal ??
       sheetSourceFailureMessage(drawn.failed, step) ??
       sheetRowErrorMessage(drawn.errors, step) ??
       rowsUnavailableMessage(drawn.unavailable)
@@ -8370,7 +8378,9 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   const exportFailureReason = substituting
     ? exportSourceRefusal(status.kind !== 'ready')
     : sourceFailureReason;
-  const failureBlocks = exportFailureReason !== null && keptDrawing === null;
+  const failureBlocks =
+    sharedExplodedRefusal !== null ||
+    (exportFailureReason !== null && keptDrawing === null);
   // A view that cannot be drawn (a section the kernel cannot cut, a model
   // that cannot be meshed) says so by name: it will not finish drawing.
   const refusedView = sheet.views.find(

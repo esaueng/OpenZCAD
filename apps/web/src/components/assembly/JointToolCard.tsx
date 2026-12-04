@@ -172,7 +172,7 @@ function JointToolForm({
         )}
       </ol>
       {tool.step !== 'review' ? (
-        <label className="assembly-configuration">
+        <label className="assembly-configuration assembly-pick-part">
           <span>Part to pick</span>
           <select
             value={tool.pickComponentId ?? ''}

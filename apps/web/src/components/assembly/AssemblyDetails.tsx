@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Link2,
   Pause,
@@ -538,9 +538,11 @@ export function ComponentDetails({
   model,
   component,
   unavailable,
+  onInstanceAdded,
   onRename
 }: AssemblyDetailsProps & {
   component: AssemblyComponent;
+  onInstanceAdded(componentId: string): void;
   /**
    * F06 (#2463): the part's own configuration row failed to build, so the
    * view leaves it out rather than draw the active row in its place.
@@ -581,11 +583,16 @@ export function ComponentDetails({
         })
       )
     ) {
-      assemblyRuntime.selectComponent(componentId);
+      onInstanceAdded(componentId);
       onStatus(`Added ${name}.`);
     }
   };
   const { placement } = component;
+  const placementForm = useRef<HTMLFormElement>(null);
+  const { x, y, z } = placement.translation;
+  // Restore defaults on undo or an outside placement edit without removing
+  // the focused field or submit button.
+  useEffect(() => placementForm.current?.reset(), [x, y, z]);
   const roleText =
     role === 'grounded'
       ? 'Fixed at its saved placement.'
@@ -631,7 +638,7 @@ export function ComponentDetails({
       ) : null}
       {bodyName !== null && !unavailable && role === 'free' ? (
         <form
-          key={JSON.stringify(placement)}
+          ref={placementForm}
           className="assembly-placement"
           aria-label={`Placement of ${component.name}`}
           onSubmit={(event) => {

@@ -576,11 +576,14 @@ test(
         'aria-pressed',
         'true'
       );
+      await expect(activate('Blade A 2')).toBeFocused();
       await expect(canvas).toHaveAttribute('data-e2e-rendered-bodies', '3');
 
-      await placement.getByRole('spinbutton', { name: 'X' }).fill('45');
+      const xField = placement.getByRole('spinbutton', { name: 'X' });
+      await xField.fill('45');
       const before = await canvas.screenshot();
-      await placement.getByRole('button', { name: 'Set placement' }).click();
+      await xField.press('Enter');
+      await expect(xField).toBeFocused();
       await expect
         .poll(async () => (await canvas.screenshot()).equals(before))
         .toBe(false);
