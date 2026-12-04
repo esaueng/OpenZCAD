@@ -97,26 +97,29 @@ async function memberRefusal(
  * for an encrypted project). The encryption cutover flips the storage
  * format in its own batch, so a read that overlapped it returns nothing
  * the purge that follows deletes. Checked after the last read, before any
- * comment leaves.
+ * comment leaves, in one statement: the three answers come from one
+ * snapshot, so a sign-out cannot commit between them.
  */
 async function assertMemberStillReads(
   db: D1Database,
   projectId: string,
   actor: CommentActor
 ): Promise<void> {
-  if (!(await sessionStillLive(db, actor.liveSession))) throw sessionEnded();
+  const session = actor.liveSession;
   const access = actor.liveAccess('read');
   const row = await db
     .prepare(
-      `SELECT ${access.sql} AS live,
+      `SELECT (${session ? session.sql : '1'}) AS session_live,
+              ${access.sql} AS live,
               EXISTS (SELECT 1 FROM projects plaintext_project
                       WHERE plaintext_project.id = ?
                         AND COALESCE(plaintext_project.storage_format, 1) = 1)
                 AS plaintext`
     )
-    .bind(...access.bindings, projectId)
-    .first<{ live: number; plaintext: number }>();
-  if (row?.live !== 1) throw new ProjectNotFoundError(projectId);
+    .bind(...(session ? session.binds : []), ...access.bindings, projectId)
+    .first<{ session_live: number; live: number; plaintext: number }>();
+  if (row?.session_live !== 1) throw sessionEnded();
+  if (row.live !== 1) throw new ProjectNotFoundError(projectId);
   if (row.plaintext !== 1) refuseNotPlaintext(NOT_PLAINTEXT);
 }
 

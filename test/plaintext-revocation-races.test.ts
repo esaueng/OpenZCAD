@@ -1200,6 +1200,56 @@ describe('a member comment read or returned after authorization ended', () => {
     expect(await response.text()).not.toContain('Private remark');
   });
 
+  it('returns no comments once the session ends during the post-read check', async () => {
+    // Signed out after the session is judged but before access and format
+    // are: one statement judges all three, so nothing leaves.
+    const fixed = signedInAs(EDITOR);
+    await post(fixed, sessionHeaders);
+    let read = false;
+    fixed.hook.before = (sql) => {
+      if (commentsRead.test(sql)) read = true;
+      else if (read && /AS plaintext/.test(sql)) {
+        fixed.hook.before = null;
+        sessionEndings['signed out'](fixed.db);
+      }
+    };
+    const response = await worker.fetch(
+      new Request(
+        `https://example.com/api/projects/${fixed.document.projectId}/comments`,
+        { headers: sessionHeaders }
+      ),
+      fixed.env
+    );
+    expect(response.status).toBe(401);
+    expect(await response.text()).not.toContain('Private remark');
+  });
+
+  it('returns no resolved thread once the session ends during the post-read check', async () => {
+    const fixed = signedInAs(EDITOR);
+    const commentId = await post(fixed, sessionHeaders);
+    let updated = false;
+    fixed.hook.before = (sql) => {
+      if (/UPDATE project_comments SET resolved_at/.test(sql)) updated = true;
+      else if (updated && /AS plaintext/.test(sql)) {
+        fixed.hook.before = null;
+        sessionEndings['signed out'](fixed.db);
+      }
+    };
+    const response = await worker.fetch(
+      new Request(
+        `https://example.com/api/projects/${fixed.document.projectId}/comments/${commentId}`,
+        {
+          method: 'PATCH',
+          headers: sessionHeaders,
+          body: JSON.stringify({ resolved: true })
+        }
+      ),
+      fixed.env
+    );
+    expect(response.status).toBe(401);
+    expect(await response.text()).not.toContain('Private remark');
+  });
+
   it('returns no comments once the project is encrypted during the read', async () => {
     const fixed = fixture();
     await post(fixed, member(OWNER));
