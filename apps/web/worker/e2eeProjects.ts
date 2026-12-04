@@ -1236,7 +1236,7 @@ async function submitCommit(
     kind,
     proposals: body.proposals,
     rejectedProposals: body.rejectedProposals,
-    viewer: role === 'viewer'
+    role
   });
   const now = new Date().toISOString();
   // The device was certified in this device-list head; a removal that
@@ -1340,6 +1340,8 @@ async function submitCommit(
       );
       if (now.role === 'viewer') refuseViewerCommit(viewerKind.reason);
     }
+    // A departure stored while this Commit was in flight.
+    await settlement.explain();
     if (add) await add.explain();
     await membership.explain();
     refuse(

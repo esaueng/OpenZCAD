@@ -157,6 +157,7 @@ import {
 } from './accountKeys';
 import { E2eeApiError } from './e2eeApi';
 import type { CertifyingDevice } from './mls/certify';
+import { verifiedSelfRemoveSender } from './mls/commitContent';
 import {
   groupInfoContextBytes,
   parseGroupInfoContext,
@@ -2697,15 +2698,65 @@ async function submitPending(
   }
 }
 
+/**
+ * For the owner's rejoin while departures are pending (ADR-024, Amendment
+ * 2026-12-04): an External Commit cannot carry a proposal by reference
+ * (RFC 9420 §12.4.3.2), and only the owner and editors may commit one, so
+ * without this a departure that only viewers could see would hold the
+ * project once the owner lost its state. The rejoin settles every pending
+ * proposal as rejected, and names the identities whose SelfRemove verifies
+ * against the GroupInfo it is built from (`verifiedSelfRemoveSender`), for
+ * the owner to drop next. Null when nothing is pending, or for anyone but
+ * the owner, whose rejoin then waits as before (409
+ * `E2EE_DEPARTURE_PENDING`).
+ */
+async function lapsedDepartures(
+  ctx: ProjectGroupContext,
+  projectId: string,
+  group: E2eeProjectGroupRecord
+): Promise<Departures | null> {
+  if (!ctx.api.proposals || !((group.pendingProposals ?? 0) > 0)) return null;
+  const groupInfo = bytes(group.groupInfo);
+  let roles: ProjectRoles;
+  try {
+    roles = parseGroupInfoContext(groupInfo).roles;
+  } catch {
+    return null;
+  }
+  const owner = roles.users.find((user) => user.role === 'owner')?.userId;
+  if (owner !== ctx.account.userId) return null;
+  const keyEpoch = group.keyEpochBase + group.epoch;
+  const { proposals } = await ctx.api.proposals(projectId, keyEpoch);
+  const rejected: string[] = [];
+  const leaving = new Set<string>();
+  for (const proposal of proposals) {
+    if (proposal.keyEpoch !== keyEpoch) continue;
+    rejected.push(proposal.proposalHash);
+    const sender = await verifiedSelfRemoveSender(
+      groupInfo,
+      bytes(proposal.message)
+    );
+    if (sender && sender.userId !== owner) leaving.add(sender.userId);
+  }
+  return {
+    applied: [],
+    rejected,
+    leaving: [...leaving],
+    settles: rejected.length > 0
+  };
+}
+
 /** Drops a Commit or rejoin the Worker will never sequence. */
 async function discardPending(
   ctx: ProjectGroupContext,
   ref: MlsProjectRef,
   external: boolean
 ): Promise<void> {
-  await (
-    external ? ctx.sessions.discardRejoin(ref) : ctx.sessions.discardCommit(ref)
-  ).catch(() => undefined);
+  // Not swallowed: a pending record that survives would be resent by the
+  // next recovery, and refused again.
+  await (external
+    ? ctx.sessions.discardRejoin(ref)
+    : ctx.sessions.discardCommit(ref));
 }
 
 // --- Join ------------------------------------------------------------------
@@ -2814,6 +2865,8 @@ export async function joinProjectGroup(
       );
     }
     const revoked = new Set(revokedDevices(ctx.account.list).map((r) => r.id));
+    // Read once mls-rs has verified the GroupInfo the rejoin is built from.
+    const lapsed = await lapsedDepartures(ctx, projectId, group);
     const submitted = await submitPending(
       ctx,
       device,
@@ -2826,12 +2879,24 @@ export async function joinProjectGroup(
         history,
         replaceDedupeSecret:
           result.change.removed.some((leaf) => revoked.has(leaf.deviceId)) ||
-          (await wrapIsStale(ctx, projectId, group.keyEpochBase + group.epoch))
+          (await wrapIsStale(ctx, projectId, group.keyEpochBase + group.epoch)),
+        ...(lapsed ? { departures: lapsed } : {})
       }
     );
     if (submitted.accepted) {
       await ctx.sessions.confirmRejoin(ref, directory);
       await publishConfirmedAuthority(ctx, projectId, group.keyEpochBase);
+      // The departures the rejoin could not commit: the owner drops the
+      // identities whose SelfRemove it verified, with all their leaves.
+      if (lapsed?.leaving.length) {
+        const listed = new Set(
+          (await ctx.sessions.status(ref)).roles?.users.map((u) => u.userId)
+        );
+        const dropUsers = lapsed.leaving.filter((id) => listed.has(id));
+        if (dropUsers.length) {
+          return await commitProjectGroup(ctx, projectId, { dropUsers });
+        }
+      }
       // The Worker counts only a member Commit as this account's rotation
       // (it cannot tell what an External Commit removed, #908 review). When
       // this rejoin itself removed a revoked leaf (the last-leaf case),
@@ -5125,6 +5190,15 @@ export async function recoverProjectGroup(
     // review): `submitPending` dropped it, so catching up goes on and the
     // next Commit is built afresh.
     if (isApiError(error, 'E2EE_DEVICE_LIST_CHANGED')) return 'discarded';
+    // One this account's role does not allow, or that must wait for a
+    // departure (ADR-024, Amendment 2026-12-04): `submitPending` dropped it
+    // (or threw, had that failed), so catching up goes on.
+    if (
+      error instanceof ProjectGroupError &&
+      (error.code === 'role-forbidden' || error.code === 'departure-pending')
+    ) {
+      return 'discarded';
+    }
     throw error;
   }
   if (submitted.accepted) {

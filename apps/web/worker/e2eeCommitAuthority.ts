@@ -20,14 +20,14 @@
  * sender (`commitContent.ts`), and leaf identities from the ratchet tree of
  * the GroupInfo stored for the epoch. That GroupInfo came from the
  * previous Commit. An owner's or editor's is trusted, as their Commits
- * are; a viewer's must state exactly the leaves the viewer's own change
- * leaves behind, so a viewer cannot relabel another member's leaf as its
- * own for a later Remove.
+ * are; a viewer's must leave every other leaf byte for byte as it was, so
+ * a viewer cannot relabel or re-key another member's leaf, for a later
+ * Remove or for a joiner who trusts the stored GroupInfo.
  */
 import {
   parseCommitContent,
   parseGroupInfoLeaves,
-  type LeafIdentity
+  type LeafNodeInfo
 } from '../src/lib/e2ee/mls/commitContent';
 
 export type ViewerCommitJudgement =
@@ -51,11 +51,10 @@ const refused = (reason: string): ViewerCommitJudgement => ({
   reason
 });
 
-function leavesOf(
-  groupInfo: Uint8Array,
-  which: string
-): (string | null)[] | string {
-  let leaves: (LeafIdentity | null)[] | null;
+type Leaves = (LeafNodeInfo | null)[];
+
+function leavesOf(groupInfo: Uint8Array, which: string): Leaves | string {
+  let leaves: Leaves | null;
   try {
     leaves = parseGroupInfoLeaves(groupInfo);
   } catch (error) {
@@ -65,16 +64,14 @@ function leavesOf(
   // whose tree travels outside the GroupInfo) gives nothing to judge a
   // viewer's leaves by, so its viewers' Commits wait for the tree store.
   if (!leaves) return `The ${which} GroupInfo carries no ratchet tree.`;
-  return leaves.map((leaf) => leaf?.userId ?? null);
+  return leaves;
 }
 
-const sameLeaves = (a: (string | null)[], b: (string | null)[]) => {
-  const length = Math.max(a.length, b.length);
-  for (let index = 0; index < length; index++) {
-    if ((a[index] ?? null) !== (b[index] ?? null)) return false;
-  }
-  return true;
-};
+const sameBytes = (a: Uint8Array, b: Uint8Array) =>
+  a.length === b.length && a.every((byte, index) => byte === b[index]);
+
+const sameLeaf = (a: LeafNodeInfo | null, b: LeafNodeInfo | null) =>
+  a === null || b === null ? a === b : sameBytes(a.bytes, b.bytes);
 
 /**
  * Whether a Commit is one a viewer may make. Run for every Commit: an
@@ -90,9 +87,14 @@ export function judgeViewerCommit(
   if (typeof before === 'string') return refused(before);
   const after = leavesOf(input.groupInfo, 'new');
   if (typeof after === 'string') return refused(after);
-  const own = (leaf: number) => before[leaf] === input.userId;
+  const own = (leaf: number) => before[leaf]?.userId === input.userId;
 
-  const expected = [...before];
+  // The new tree must be the current one, byte for byte, but for what this
+  // Commit itself changes: its Removes blanked, and the committer's own
+  // leaf replaced by the leaf its path installs (ADR-024, Amendment
+  // 2026-12-04). Every other member's leaf, keys and credential included,
+  // stays exactly as it was.
+  const expected: Leaves = [...before];
   for (const leaf of content.removes) {
     if (!own(leaf)) {
       return refused(`It removes leaf ${leaf}, which is not the viewer’s.`);
@@ -103,6 +105,7 @@ export function judgeViewerCommit(
     return refused('It removes a leaf twice.');
   }
 
+  const path = content.pathLeaf;
   if (input.kind === 'external') {
     if (content.sender.kind !== 'new-member-commit') {
       return refused('An External Commit is not sent by a new member.');
@@ -110,11 +113,10 @@ export function judgeViewerCommit(
     if (content.externalInits !== 1) {
       return refused('An External Commit carries one ExternalInit.');
     }
-    const joiner = content.pathLeaf;
     if (
-      !joiner ||
-      joiner.userId !== input.userId ||
-      joiner.deviceId !== input.deviceId
+      !path ||
+      path.userId !== input.userId ||
+      path.deviceId !== input.deviceId
     ) {
       return refused('It joins a leaf that is not the submitting device’s.');
     }
@@ -122,7 +124,7 @@ export function judgeViewerCommit(
     // (RFC 9420 §12.4.3.2; mls-rs `insert_external_leaf`).
     let slot = expected.indexOf(null);
     if (slot < 0) slot = expected.length;
-    expected[slot] = input.userId;
+    expected[slot] = path;
   } else {
     if (content.sender.kind !== 'member') {
       return refused('A member Commit is not sent by a member.');
@@ -130,20 +132,27 @@ export function judgeViewerCommit(
     if (content.externalInits !== 0 || content.psks !== 0) {
       return refused('A member Commit carries an ExternalInit or a PSK.');
     }
-    if (!own(content.sender.leaf)) {
+    const sender = content.sender.leaf;
+    if (!own(sender)) {
       return refused('It is sent from a leaf that is not the viewer’s.');
     }
-    if (content.removes.includes(content.sender.leaf)) {
+    if (content.removes.includes(sender)) {
       return refused('It removes its own sender.');
     }
-    if (content.pathLeaf && content.pathLeaf.userId !== input.userId) {
-      return refused('Its path installs a leaf that is not the viewer’s.');
+    if (path) {
+      if (path.userId !== input.userId) {
+        return refused('Its path installs a leaf that is not the viewer’s.');
+      }
+      expected[sender] = path;
     }
   }
-  if (!sameLeaves(expected, after)) {
-    return refused(
-      'The new GroupInfo’s ratchet tree does not hold exactly the leaves this Commit leaves behind.'
-    );
+  const length = Math.max(expected.length, after.length);
+  for (let index = 0; index < length; index++) {
+    if (!sameLeaf(expected[index] ?? null, after[index] ?? null)) {
+      return refused(
+        `The new GroupInfo’s ratchet tree changes leaf ${index}, which this Commit does not.`
+      );
+    }
   }
   return { allowed: true };
 }

@@ -41,6 +41,10 @@ export class Reader {
   get position(): number {
     return this.offset;
   }
+  /** The bytes read since `start`, a `position` taken earlier. */
+  since(start: number): Uint8Array {
+    return this.bytes.subarray(start, this.offset);
+  }
 
   take(length: number): Uint8Array {
     if (this.offset + length > this.bytes.length)

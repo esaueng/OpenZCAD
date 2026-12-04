@@ -631,15 +631,13 @@ describe('a member leaves (slice 5-5)', { timeout: 60_000 }, () => {
       'E2EE_PROPOSALS_PENDING'
     );
     laptop.before = undefined;
-    // A rejoin, which cannot carry them, is refused until they are settled.
+    // A rejoin cannot carry them. The owner's own rejoin states them as
+    // rejected and then drops the departed itself; anyone else's waits
+    // until they are settled (ADR-024, Amendment 2026-12-04; both in
+    // e2ee-commit-authority.test.ts).
     const desktop = device(srv, owner, 'owner_desktop', {
       members: [other, third]
     });
-    await apiRefusal(
-      joinProjectGroup(desktop.groups, projectId),
-      409,
-      'E2EE_DEPARTURE_PENDING'
-    );
     expect(serverKeyEpoch(srv, projectId)).toBe(keyEpoch);
 
     // The owner's next Commit applies the real one and rejects the bad one.

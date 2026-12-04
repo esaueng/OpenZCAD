@@ -5074,7 +5074,20 @@ What a viewer no longer does:
 - **Commit while a proposal is pending.** Every member Commit must settle
   the proposals pending in its epoch (slice 5-5), which a viewer may not,
   so a viewer's Commit waits until the owner or an editor has committed
-  them (409 `E2EE_DEPARTURE_PENDING`). External Commits already waited.
+  them (409 `E2EE_DEPARTURE_PENDING`). External Commits already waited,
+  and an editor's or a viewer's still do.
+- **The owner's path back.** An External Commit cannot carry a proposal by
+  reference (RFC 9420 §12.4.3.2), so without an exception a departure
+  pending while no writer holds a session (the owner lost its state, no
+  editor, a viewer online) would block every writer from rejoining. The
+  owner's own rejoin is that exception: it states every pending proposal
+  as rejected, which settles them, and the owner's next Commit drops the
+  departed member, with all its leaves and its role (`joinProjectGroup`).
+  The owner drops only a sender whose SelfRemove signature it verified
+  against that leaf's key in the GroupInfo the rejoin is built from
+  (`verifiedSelfRemoveSender`). The departure itself was already in force
+  for access: the Worker dropped the sender's membership when it stored
+  the proposal. An editor without a session waits for the owner.
 - **Anything else the MLS policy would let a member do**, now or later.
   In particular the stage (c) superseded-leaf Remove of another identity's
   leaf (Amendment 2026-12-03, open issue 5) is the owner's or an editor's.
@@ -5114,18 +5127,22 @@ A viewer's Commit is sequenced only when all of these hold
   Commit does not remove its sender;
 - an External Commit's path leaf names the viewer and the signing device,
   and a member Commit's path leaf names the viewer;
-- the new GroupInfo's tree holds exactly the old tree's leaf identities
-  with this Commit's own changes applied: its Removes blanked and, for an
-  External Commit, the joiner at the leftmost blank leaf (RFC 9420
-  §12.4.3.2; mls-rs `insert_external_leaf`).
+- the new GroupInfo's tree is the old tree, byte for byte, with only this
+  Commit's own changes applied: its Removes blanked, a member Commit's
+  sender leaf replaced by the leaf node its path installs, and, for an
+  External Commit, that leaf node at the leftmost blank leaf (RFC 9420
+  §12.4.3.2; mls-rs `insert_external_leaf`). Every other leaf node, its
+  encryption and signature keys, credential, capabilities, extensions and
+  signature included, must be unchanged.
 
 **Why the stored tree can be trusted.** The GroupInfo stored for an epoch
 comes from the Commit that made it. An owner's or editor's is trusted as
 their Commits are. A viewer's must pass the last check above, so a viewer
-cannot plant a tree that relabels another member's leaf as its own and
-then Remove it in a later Commit. Comparisons are by user id: within the
-viewer's own identity, which device a leaf belongs to is the members'
-engines' check, as before.
+cannot plant a tree that relabels or re-keys another member's leaf, for a
+later Remove or for a joiner that builds on the stored GroupInfo. Within
+the viewer's own identity, which device a leaf belongs to is the members'
+engines' check, as before. A tree stored before this amendment was never
+judged; see Residual risk.
 
 **Stage (c).** 0xF002 groups post their GroupInfo without the ratchet tree
 (Amendment 2026-12-03, The ratchet tree outside the Welcome). Until the
@@ -5156,8 +5173,15 @@ this changes nothing today.
   made it so. The browser drops the Commit, so no recovery resends it, and
   reports `role-forbidden`.
 - **409 `E2EE_DEPARTURE_PENDING`** on a viewer's member Commit while a
-  proposal is pending. The browser drops it and reports
-  `departure-pending`.
+  proposal is pending, including one stored after the Commit was admitted
+  and before it was sequenced (the Worker re-reads the pending proposals
+  when the sequencing batch wrote nothing). The browser drops it and
+  reports `departure-pending`.
+- **Dropping is not best effort.** If the browser cannot drop a refused
+  Commit from its stored session, that storage error is what the caller
+  sees, and the Commit stays recorded. The next recovery decides about it:
+  it is discarded while a proposal is pending, and a resend the Worker
+  refuses again (403 or 409) is discarded then.
 - A viewer's browser never takes another member's proposal into its
   engine. Its due Commits (a rotation after one of its devices was
   removed) wait silently while a proposal is pending. A Commit the viewer
@@ -5176,19 +5200,37 @@ This narrows `csf_4113490f`. It does not close it.
   What changes is that this is the only thing a viewer's Commit can do
   beyond its own leaves. Closing it needs an owner-acceptance or rollback
   protocol, which the owner did not choose here.
-- **GroupInfos stored before this amendment.** One a viewer's Commit
-  stored before deployment was never judged. If a viewer planted a
-  relabelled tree before then, one later Remove it judges by that tree
-  could be sequenced. Members' engines refuse a viewer's Remove of
-  another identity's leaf (`policy.rs`), so the outcome is the poisoning
-  above, not a change of anyone's access. The next owner or editor Commit
-  replaces the tree.
+- **GroupInfos stored before this amendment (open, owner decision
+  pending).** One a viewer's Commit stored before deployment was never
+  judged. If a viewer planted a relabelled or re-keyed tree before then,
+  one later Remove judged by that tree could be sequenced. Members'
+  engines refuse a viewer's Remove of another identity's leaf
+  (`policy.rs` `filter_proposals`, `role-forbidden`), so the outcome is
+  the poisoning above, not a change of anyone's access. The next owner or
+  editor Commit replaces the tree. Closing the gap needs the Worker to
+  know whether the stored tree was produced by a writer or judged, which
+  no column records: either a migration adding that marker (refusing a
+  viewer's Removes on an unmarked tree until a writer commits), or,
+  without one, refusing a viewer's Removes whenever the epoch's last
+  Commit was a viewer's. The second refuses legitimate flows indefinitely:
+  a viewer's rotation after a device removal, which only that viewer may
+  make (`policy.rs`), while co-members' writes wait for it
+  (`pendingMemberRotation`), so no writer Commit comes to anchor the tree.
+  Pull request #2698 asks the owner to choose.
 - **Liveness.** A viewer's rotation after one of its devices is removed
   waits while a departure is pending, until the owner or an editor commits
   it. Until then co-members' writes wait for that rotation
   (`pendingMemberRotation`), as they already did while the viewer was
   offline. The owner's or editor's next write commits the departure first,
   which unblocks it.
+- **An editor's rejoin while a departure is pending** waits for the owner
+  or an editor with a session to commit it. Only the owner's rejoin settles
+  it itself.
+- **The owner's drop after its rejoin.** The rejoin settles the departure
+  as rejected. If the owner's next Commit, which drops the departed member,
+  does not land (the owner goes offline, or another Commit takes the epoch
+  and the retry fails), the departed member's leaves stay in the group
+  until the owner removes that member. Its access is already gone.
 
 ### Required tests
 
@@ -5203,7 +5245,16 @@ This narrows `csf_4113490f`. It does not close it.
     owner's leaf, a PrivateMessage, and a new GroupInfo whose tree
     relabels the owner's leaf. The viewer's next honest Commit lands;
   - a viewer's Commit waits while a departure is pending, and is refused
-    when one is stored while it is in flight;
+    when one is stored while it is in flight, before or after the Worker
+    admitted it (409 in both cases, not a session error);
+  - a new GroupInfo that re-keys the owner's or the editor's leaf, its
+    user ID unchanged, is refused;
+  - the owner's rejoin while a departure is pending, with no editor and a
+    viewer online: the viewer's other device's rejoin waits, the owner's
+    rejoin settles the departure as rejected and drops the departed
+    member, and the viewer's device then rejoins;
+  - a refused Commit the browser fails to drop surfaces the storage error,
+    stays recorded, and is discarded by the next recovery;
   - owner and editor Commits are unchanged: an editor commits a departure,
     the owner changes roles, and the Worker does not judge an editor's
     content;
@@ -5211,5 +5262,7 @@ This narrows `csf_4113490f`. It does not close it.
     refused for a departure's Commit, and still lands an update of its own
     leaf.
 - `commitContent.test.ts`: the parser reads an engine's Commit and
-  GroupInfo tree, does not read a roles change, and refuses bytes that do
-  not decode exactly.
+  GroupInfo tree with whole leaf nodes, does not read a roles change, and
+  refuses bytes that do not decode exactly; a SelfRemove's sender verifies
+  against the GroupInfo it was made in, and not with a changed byte,
+  another epoch's GroupInfo or a Commit.

@@ -448,13 +448,25 @@ export interface PreparedSettlement {
   readonly applied: readonly string[];
   /** Chained after the rest of the Commit's batch (each changes one row). */
   chained(): D1PreparedStatement[];
+  /**
+   * After the batch wrote nothing: refuses as the read before it would
+   * have, when the proposals pending in the epoch moved meanwhile (a
+   * departure stored while the Commit was in flight). Returns otherwise.
+   */
+  explain(): Promise<void>;
 }
 
 /**
  * Checks that a Commit for MLS `epoch` settles exactly the proposals still
  * pending in its key epoch (409 `E2EE_PROPOSALS_PENDING` otherwise), and
  * returns what its batch needs to mark them settled. An external Commit is
- * refused while one is pending (409 `E2EE_DEPARTURE_PENDING`).
+ * refused while one is pending (409 `E2EE_DEPARTURE_PENDING`), but for the
+ * owner's: an External Commit cannot carry a proposal by reference (RFC
+ * 9420 §12.4.3.2), so the owner's rejoin settles each as rejected, and its
+ * browser then drops the departed identities whose SelfRemove it verified
+ * (ADR-024, Amendment 2026-12-04). Without it, a departure that only a
+ * viewer could see would hold the project after the owner lost its state.
+ * A viewer settles none (409 `E2EE_DEPARTURE_PENDING`).
  */
 export async function prepareProposalSettlement(
   db: D1Database,
@@ -466,11 +478,12 @@ export async function prepareProposalSettlement(
     readonly proposals: unknown;
     readonly rejectedProposals: unknown;
     /**
-     * The submitter is a viewer, who settles no proposal (ADR-024,
+     * The submitter's role. A viewer settles no proposal (ADR-024,
      * Amendment 2026-12-04: Commit authority by role): a departure is the
-     * owner's or an editor's to commit.
+     * owner's or an editor's to commit. Only the owner's External Commit
+     * may settle them (as rejected).
      */
-    readonly viewer?: boolean;
+    readonly role: 'owner' | 'editor' | 'viewer';
   }
 ): Promise<PreparedSettlement> {
   const { projectId } = input;
@@ -488,45 +501,61 @@ export async function prepareProposalSettlement(
         'Stored proposals are unavailable until the database is updated.'
       );
     }
-    return { gateSql: '', gateBinds: [], applied: [], chained: () => [] };
+    return {
+      gateSql: '',
+      gateBinds: [],
+      applied: [],
+      chained: () => [],
+      explain: async () => undefined
+    };
   }
   const keyEpoch = input.keyEpochBase + input.epoch;
-  const { results } = await db
-    .prepare(
-      `SELECT proposal_hash FROM e2ee_mls_proposals
-       WHERE project_id = ? AND key_epoch = ? AND outcome IS NULL`
-    )
-    .bind(projectId, keyEpoch)
-    .all<{ proposal_hash: string }>();
-  const pending = new Set((results ?? []).map((row) => row.proposal_hash));
-  if (input.viewer && input.kind === 'commit' && pending.size) {
-    refuse(
-      409,
-      'E2EE_DEPARTURE_PENDING',
-      'A member’s departure must be committed by the owner or an editor before a viewer’s device can commit.',
-      { pending: [...pending] }
-    );
-  }
+  const pendingNow = async () => {
+    const { results } = await db
+      .prepare(
+        `SELECT proposal_hash FROM e2ee_mls_proposals
+         WHERE project_id = ? AND key_epoch = ? AND outcome IS NULL`
+      )
+      .bind(projectId, keyEpoch)
+      .all<{ proposal_hash: string }>();
+    return new Set((results ?? []).map((row) => row.proposal_hash));
+  };
+  const ownerRejoin = input.kind === 'external' && input.role === 'owner';
   if (input.kind === 'external') {
-    if (stated.length) invalid('An external Commit settles no proposals');
-    if (pending.size) {
+    if (applied.length) invalid('An external Commit applies no proposals');
+    if (stated.length && !ownerRejoin) {
+      invalid('An external Commit settles no proposals');
+    }
+  }
+  const judge = (pending: ReadonlySet<string>) => {
+    if (input.role === 'viewer' && input.kind === 'commit' && pending.size) {
+      refuse(
+        409,
+        'E2EE_DEPARTURE_PENDING',
+        'A member’s departure must be committed by the owner or an editor before a viewer’s device can commit.',
+        { pending: [...pending] }
+      );
+    }
+    if (input.kind === 'external' && !ownerRejoin && pending.size) {
       refuse(
         409,
         'E2EE_DEPARTURE_PENDING',
         'A member’s departure must be committed by another member before this device can rejoin.'
       );
     }
-  } else if (
-    pending.size !== stated.length ||
-    stated.some((hash) => !pending.has(hash))
-  ) {
-    refuse(
-      409,
-      'E2EE_PROPOSALS_PENDING',
-      'This Commit does not settle the proposals pending in its epoch. Process them and try again.',
-      { pending: [...pending] }
-    );
-  }
+    if (
+      pending.size !== stated.length ||
+      stated.some((hash) => !pending.has(hash))
+    ) {
+      refuse(
+        409,
+        'E2EE_PROPOSALS_PENDING',
+        'This Commit does not settle the proposals pending in its epoch. Process them and try again.',
+        { pending: [...pending] }
+      );
+    }
+  };
+  judge(await pendingNow());
   const pendingCount = `(SELECT COUNT(*) FROM e2ee_mls_proposals
     WHERE project_id = ? AND key_epoch = ? AND outcome IS NULL`;
   const gateSql = stated.length
@@ -559,7 +588,8 @@ export async function prepareProposalSettlement(
     chained: () => [
       ...applied.map((hash) => settle(hash, 'committed')),
       ...rejected.map((hash) => settle(hash, 'rejected'))
-    ]
+    ],
+    explain: async () => judge(await pendingNow())
   };
 }
 

@@ -18,14 +18,17 @@ import {
   toBase64Url
 } from '@openzcad/crypto';
 import {
+  ProjectGroupApiError,
   ProjectGroupError,
   catchUpProjectGroup,
   changeMemberRole,
   commitPendingDepartures,
   commitProjectGroup,
   joinProjectGroup,
-  leaveProject
+  leaveProject,
+  recoverProjectGroup
 } from '../apps/web/src/lib/e2ee/projectGroups';
+import { parseGroupInfoLeaves } from '../apps/web/src/lib/e2ee/mls/commitContent';
 import { groupInfoContextBytes } from '../apps/web/src/lib/e2ee/mls/epochRoles';
 import { forgetAllProjectKeys } from '../apps/web/src/lib/e2ee/unlockedProjectKeys';
 import { migratedDatabase, sqliteD1 } from './support/sqlite-d1';
@@ -46,11 +49,14 @@ import { addMember, serverKeyEpoch } from './support/e2ee-members';
 const THIRD = 'user_third';
 
 let owner: Account;
+/** The same owner with a second device, which holds no session yet. */
+let owner2: Account;
 let other: Account;
 let third: Account;
 
 beforeAll(async () => {
   owner = await makeAccount(OWNER, ['owner_laptop']);
+  owner2 = await makeAccount(OWNER, ['owner_laptop', 'owner_desktop']);
   other = await makeAccount(OTHER, ['other_laptop', 'other_desktop']);
   third = await makeAccount(THIRD, ['third_laptop']);
 });
@@ -59,23 +65,24 @@ afterEach(() => {
   forgetAllProjectKeys();
 });
 
-const accounts = () => [owner, other, third];
-
 /**
  * The owner's project with OTHER a viewer (`other_laptop`) and THIRD an
  * editor. `onStatement` sees every statement the Worker runs, and may
  * write first, as another writer would.
  */
-async function project(onStatement?: (db: DatabaseSync, sql: string) => void) {
+async function project(
+  onStatement?: (db: DatabaseSync, sql: string) => void,
+  ownerAccount: Account = owner
+) {
   const db = migratedDatabase();
   const srv = newServer(
-    accounts(),
+    [ownerAccount, other, third],
     db,
     onStatement
       ? { DB: sqliteD1(db, { onStatement: (sql) => onStatement(db, sql) }) }
       : {}
   );
-  const laptop = device(srv, owner, 'owner_laptop', {
+  const laptop = device(srv, ownerAccount, 'owner_laptop', {
     members: [other, third]
   });
   const { document } = await createEncrypted(laptop);
@@ -87,7 +94,7 @@ async function project(onStatement?: (db: DatabaseSync, sql: string) => void) {
     other,
     'viewer',
     'other_laptop',
-    [owner, third]
+    [ownerAccount, third]
   );
   const editor = await addMember(
     srv,
@@ -96,7 +103,7 @@ async function project(onStatement?: (db: DatabaseSync, sql: string) => void) {
     third,
     'editor',
     'third_laptop',
-    [owner, other]
+    [ownerAccount, other]
   );
   await catchUpProjectGroup(viewer.groups, projectId);
   await catchUpProjectGroup(laptop.groups, projectId);
@@ -281,6 +288,28 @@ function relabelTree(groupInfo: Uint8Array, from: string, to: string) {
   return out;
 }
 
+/**
+ * Changes one byte of `userId`'s leaf encryption key in the GroupInfo's
+ * tree, leaving its credential (user and device IDs) as it was.
+ */
+function rekeyLeaf(groupInfo: Uint8Array, userId: string) {
+  const leaf = parseGroupInfoLeaves(groupInfo)!.find(
+    (node) => node?.userId === userId
+  )!;
+  const out = new Uint8Array(groupInfo);
+  let at = -1;
+  for (let index = 0; index + leaf.bytes.length <= out.length; index++) {
+    if (leaf.bytes.every((byte, offset) => out[index + offset] === byte)) {
+      at = index;
+      break;
+    }
+  }
+  if (at < 0) throw new Error('The tree does not hold the leaf.');
+  // Past the key's length prefix (one or two bytes) and its first byte.
+  out[at + 3]! ^= 1;
+  return out;
+}
+
 // --- Tests -------------------------------------------------------------------
 
 describe('Commit authority by role', { timeout: 120_000 }, () => {
@@ -423,6 +452,14 @@ describe('Commit authority by role', { timeout: 120_000 }, () => {
         ({ groupInfo }) => ({
           groupInfo: relabelTree(groupInfo, OWNER, OTHER)
         })
+      ],
+      [
+        'a new GroupInfo whose tree re-keys the owner’s leaf, its user ID unchanged',
+        ({ groupInfo }) => ({ groupInfo: rekeyLeaf(groupInfo, OWNER) })
+      ],
+      [
+        'a new GroupInfo whose tree re-keys the editor’s leaf, its user ID unchanged',
+        ({ groupInfo }) => ({ groupInfo: rekeyLeaf(groupInfo, THIRD) })
       ]
     ];
     for (const [name, rewrite] of cases) {
@@ -570,5 +607,162 @@ describe('Commit authority by role', { timeout: 120_000 }, () => {
     expect(commits(srv, projectId).at(-1)).toMatchObject({
       sender_user_id: THIRD
     });
+  });
+
+  it('answers a departure stored after the Commit was admitted with departure-pending, not a session error', async () => {
+    let race: { projectId: string; keyEpoch: number } | null = null;
+    const { srv, viewer, projectId } = await project((db, sql) => {
+      if (!race || !/^\s*INSERT INTO e2ee_mls_commits/.test(sql)) return;
+      // The editor's SelfRemove is stored between the Worker's reading of
+      // the pending proposals and its sequencing of the Commit.
+      db.prepare(
+        `INSERT INTO e2ee_mls_proposals
+           (project_id, key_epoch, proposal_hash, kind, sender_user_id,
+            sender_device_id, message, created_at)
+         VALUES (?, ?, ?, 'self-remove', ?, 'third_laptop', 'AAAA', ?)`
+      ).run(
+        race.projectId,
+        race.keyEpoch,
+        'ab'.repeat(32),
+        THIRD,
+        new Date().toISOString()
+      );
+      race = null;
+    });
+    const before = serverKeyEpoch(srv, projectId);
+    const logged = commits(srv, projectId).length;
+    race = { projectId, keyEpoch: before };
+    await failsWith(
+      commitProjectGroup(viewer.groups, projectId),
+      'departure-pending'
+    );
+    expect(race).toBeNull();
+    expect(serverKeyEpoch(srv, projectId)).toBe(before);
+    expect(commits(srv, projectId).length).toBe(logged);
+    expect(pendingProposals(srv, projectId)).toBe(1);
+    // The refused Commit was dropped, not kept for a resend.
+    expect(
+      await viewer.sessions.pendingCommit({
+        userId: OTHER,
+        deviceId: 'other_laptop',
+        projectId
+      })
+    ).toBeNull();
+  });
+
+  it('keeps a path back for the owner while a departure is pending and no writer holds a session', async () => {
+    const { srv, laptop, viewer, editor, projectId } = await project(
+      undefined,
+      owner2
+    );
+    // No editors left: THIRD is a viewer too, and then leaves.
+    await changeMemberRole(laptop.groups, projectId, THIRD, 'viewer');
+    await catchUpProjectGroup(editor.groups, projectId);
+    await leaveProject(editor.groups, projectId);
+    expect(pendingProposals(srv, projectId)).toBe(1);
+    const before = serverKeyEpoch(srv, projectId);
+
+    // A viewer's rejoin of another device waits for it.
+    await catchUpProjectGroup(viewer.groups, projectId);
+    const otherDesktop = device(srv, other, 'other_desktop', {
+      members: [owner2, third]
+    });
+    await expect(
+      joinProjectGroup(otherDesktop.groups, projectId)
+    ).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof ProjectGroupApiError &&
+        error.status === 409 &&
+        error.code === 'E2EE_DEPARTURE_PENDING'
+    );
+    expect(serverKeyEpoch(srv, projectId)).toBe(before);
+    expect(pendingProposals(srv, projectId)).toBe(1);
+
+    // The owner's device that lost (here: never had) its state rejoins: its
+    // External Commit states the departure as rejected, and its next
+    // Commit drops the departed member it verified.
+    const desktop = device(srv, owner2, 'owner_desktop', {
+      members: [other, third]
+    });
+    await joinProjectGroup(desktop.groups, projectId);
+    expect(pendingProposals(srv, projectId)).toBe(0);
+    expect(
+      rows<{ outcome: string }>(
+        srv,
+        'SELECT outcome FROM e2ee_mls_proposals WHERE project_id = ?',
+        projectId
+      )
+    ).toEqual([{ outcome: 'rejected' }]);
+    expect(commits(srv, projectId).slice(-2)).toMatchObject([
+      {
+        kind: 'external',
+        sender_user_id: OWNER,
+        sender_device_id: 'owner_desktop'
+      },
+      {
+        kind: 'commit',
+        sender_user_id: OWNER,
+        sender_device_id: 'owner_desktop'
+      }
+    ]);
+    const status = await desktop.sessions.status({
+      userId: OWNER,
+      deviceId: 'owner_desktop',
+      projectId
+    });
+    expect(status.members.map((member) => member.userId)).not.toContain(THIRD);
+    expect(status.roles?.users.map((user) => user.userId)).not.toContain(THIRD);
+
+    // The remaining viewer follows, and its other device can rejoin now.
+    await catchUpProjectGroup(viewer.groups, projectId);
+    await catchUpProjectGroup(laptop.groups, projectId);
+    await joinProjectGroup(otherDesktop.groups, projectId);
+    expect(commits(srv, projectId).at(-1)).toMatchObject({
+      kind: 'external',
+      sender_device_id: 'other_desktop'
+    });
+  });
+
+  it('surfaces a failed drop of a refused Commit, and recovery then drops it', async () => {
+    const { srv, laptop, viewer, editor, projectId } = await project();
+    const ref = { userId: OTHER, deviceId: 'other_laptop', projectId };
+    const store = viewer.mls;
+    const write = store.writeSessionIfCurrent.bind(store);
+    let failDrop = false;
+    store.writeSessionIfCurrent = async (expected, next, isCurrent) => {
+      if (failDrop && next.pendingCommit === null) {
+        failDrop = false;
+        throw new Error('storage unavailable');
+      }
+      return write(expected, next, isCurrent);
+    };
+    // A departure lands while the viewer's Commit is in flight, so the
+    // Worker refuses it, and dropping it locally then fails.
+    let left = false;
+    viewer.before = async (path, init) => {
+      if (left || init.method !== 'POST' || !path.endsWith('/mls/commits')) {
+        return;
+      }
+      left = true;
+      await leaveProject(editor.groups, projectId);
+      failDrop = true;
+    };
+    const before = serverKeyEpoch(srv, projectId);
+    await expect(commitProjectGroup(viewer.groups, projectId)).rejects.toThrow(
+      'storage unavailable'
+    );
+    viewer.before = undefined;
+    expect(serverKeyEpoch(srv, projectId)).toBe(before);
+    // Still recorded, so recovery decides about it instead of losing it.
+    expect(await viewer.sessions.pendingCommit(ref)).not.toBeNull();
+    await expect(recoverProjectGroup(viewer.groups, projectId)).resolves.toBe(
+      'discarded'
+    );
+    expect(await viewer.sessions.pendingCommit(ref)).toBeNull();
+
+    // The owner commits the departure, and the viewer's next Commit lands.
+    await commitPendingDepartures(laptop.groups, projectId);
+    await commitProjectGroup(viewer.groups, projectId);
+    expect(serverKeyEpoch(srv, projectId)).toBe(before + 2);
   });
 });

@@ -17,7 +17,13 @@
  * Commit must not be. Leaf identities are the `DeviceCredential` of
  * `packages/mls/crate/src/model.rs` (custom credential type 0xF0A2).
  */
-import { EpochRecordError, Reader, fail, readGroupContext } from './epochRoles';
+import {
+  EpochRecordError,
+  Reader,
+  SELF_REMOVE_PROPOSAL_TYPE,
+  fail,
+  readGroupContext
+} from './epochRoles';
 
 /** RFC 9420 §6: `mls_public_message`, `mls_private_message`, `mls_group_info`. */
 const WIRE_FORMAT_PUBLIC_MESSAGE = 1;
@@ -26,7 +32,8 @@ const WIRE_FORMAT_GROUP_INFO = 4;
 /** RFC 9420 §6.1 sender types. */
 const SENDER_MEMBER = 1;
 const SENDER_NEW_MEMBER_COMMIT = 4;
-/** RFC 9420 §6: `commit`. */
+/** RFC 9420 §6: `proposal`, `commit`. */
+const CONTENT_PROPOSAL = 2;
 const CONTENT_COMMIT = 3;
 /** RFC 9420 §12.4: `ProposalOrRefType`. */
 const PROPOSAL_BY_VALUE = 1;
@@ -56,6 +63,13 @@ export interface LeafIdentity {
   readonly deviceId: string;
 }
 
+/** A leaf node: whose it is, its signature key, and its exact encoding. */
+export interface LeafNodeInfo extends LeafIdentity {
+  readonly signatureKey: Uint8Array;
+  /** The whole TLS-encoded `LeafNode`, for byte-exact comparison. */
+  readonly bytes: Uint8Array;
+}
+
 /** A Commit whose content is readable without group secrets. */
 export interface ReadableCommit {
   readonly readable: true;
@@ -70,7 +84,7 @@ export interface ReadableCommit {
   readonly psks: number;
   readonly externalInits: number;
   /** The leaf its UpdatePath installs for the committer, if it has one. */
-  readonly pathLeaf: LeafIdentity | null;
+  readonly pathLeaf: LeafNodeInfo | null;
 }
 
 export type CommitContent =
@@ -99,10 +113,14 @@ function readCredential(reader: Reader): LeafIdentity {
   return { userId, deviceId };
 }
 
-/** RFC 9420 §7.2 `LeafNode`: its identity; everything else is skipped. */
-function readLeafNode(reader: Reader): LeafIdentity {
+/**
+ * RFC 9420 §7.2 `LeafNode`: its identity, signature key and encoding;
+ * everything else is skipped.
+ */
+function readLeafNode(reader: Reader): LeafNodeInfo {
+  const start = reader.position;
   reader.vector(); // encryption_key
-  reader.vector(); // signature_key
+  const signatureKey = new Uint8Array(reader.vector());
   const identity = readCredential(reader);
   // Capabilities: versions, cipher suites, extensions, proposals, credentials.
   for (let index = 0; index < 5; index++) reader.vector();
@@ -117,7 +135,11 @@ function readLeafNode(reader: Reader): LeafIdentity {
   }
   reader.vector(); // extensions
   reader.vector(); // signature
-  return identity;
+  return {
+    ...identity,
+    signatureKey,
+    bytes: new Uint8Array(reader.since(start))
+  };
 }
 
 /** RFC 9420 §8.6 `PreSharedKeyID`. */
@@ -208,7 +230,7 @@ function readCommit(reader: Reader): ReadableCommit {
       );
     }
   }
-  let pathLeaf: LeafIdentity | null = null;
+  let pathLeaf: LeafNodeInfo | null = null;
   const hasPath = reader.uint(1);
   if (hasPath === 1) {
     pathLeaf = readLeafNode(reader);
@@ -239,13 +261,13 @@ function readCommit(reader: Reader): ReadableCommit {
  */
 export function parseGroupInfoLeaves(
   groupInfo: Uint8Array
-): (LeafIdentity | null)[] | null {
+): (LeafNodeInfo | null)[] | null {
   const reader = new Reader(groupInfo);
   if (reader.uint(2) !== 1) fail('Not an MLS 1.0 message.');
   if (reader.uint(2) !== WIRE_FORMAT_GROUP_INFO) fail('Not a GroupInfo.');
   readGroupContext(reader);
   const extensions = new Reader(reader.vector());
-  let leaves: (LeafIdentity | null)[] | null = null;
+  let leaves: (LeafNodeInfo | null)[] | null = null;
   while (!extensions.done) {
     const type = extensions.uint(2);
     const data = extensions.vector();
@@ -260,11 +282,11 @@ export function parseGroupInfoLeaves(
   return leaves;
 }
 
-function readTreeLeaves(data: Uint8Array): (LeafIdentity | null)[] {
+function readTreeLeaves(data: Uint8Array): (LeafNodeInfo | null)[] {
   const outer = new Reader(data);
   const nodes = new Reader(outer.vector());
   if (!outer.done) fail('The ratchet tree has trailing bytes.');
-  const leaves: (LeafIdentity | null)[] = [];
+  const leaves: (LeafNodeInfo | null)[] = [];
   for (let index = 0; !nodes.done; index++) {
     const present = nodes.uint(1);
     if (present > 1) fail('A node presence flag is invalid.');
@@ -285,4 +307,123 @@ function readTreeLeaves(data: Uint8Array): (LeafIdentity | null)[] {
     }
   }
   return leaves;
+}
+
+// --- A departure the owner's rejoin cannot commit ---------------------------
+
+const SELF_REMOVE_LABEL = new TextEncoder().encode('MLS 1.0 FramedContentTBS');
+
+/** An RFC 9420 §2.1.2 variable-length vector of `bytes`. */
+function vector(bytes: Uint8Array): Uint8Array {
+  const length = bytes.length;
+  const prefix =
+    length < 0x40
+      ? [length]
+      : length < 0x4000
+        ? [0x40 | (length >> 8), length & 0xff]
+        : [
+            0x80 | (length >>> 24),
+            (length >>> 16) & 0xff,
+            (length >>> 8) & 0xff,
+            length & 0xff
+          ];
+  const out = new Uint8Array(prefix.length + length);
+  out.set(prefix);
+  out.set(bytes, prefix.length);
+  return out;
+}
+
+const concat = (...parts: Uint8Array[]) => {
+  const out = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
+  let at = 0;
+  for (const part of parts) {
+    out.set(part, at);
+    at += part.length;
+  }
+  return out;
+};
+
+/** A DER ECDSA P-256 signature (mls-rs-crypto-rustcrypto) as r ‖ s. */
+function rawEcdsaSignature(der: Uint8Array): Uint8Array {
+  const reader = new Reader(der);
+  if (reader.uint(1) !== 0x30) fail('Not a DER signature.');
+  const length = reader.uint(1);
+  if (length >= 0x80 || length !== der.length - 2) fail('Bad DER length.');
+  const out = new Uint8Array(64);
+  for (const offset of [0, 32]) {
+    if (reader.uint(1) !== 0x02) fail('Not a DER integer.');
+    let value = reader.take(reader.uint(1));
+    while (value.length > 32 && value[0] === 0) value = value.subarray(1);
+    if (value.length > 32) fail('A DER integer is too long.');
+    out.set(value, offset + 32 - value.length);
+  }
+  if (!reader.done) fail('The DER signature has trailing bytes.');
+  return out;
+}
+
+/**
+ * Who sent a SelfRemove proposal of the epoch `groupInfo` describes, when
+ * its MLS signature verifies: the sender leaf's key in that GroupInfo's
+ * ratchet tree, over the proposal's `FramedContentTBS` with that epoch's
+ * GroupContext (RFC 9420 §6.1). Null for anything else. The owner's rejoin
+ * uses it for a departure its External Commit cannot carry (ADR-024,
+ * Amendment 2026-12-04): the GroupInfo is the one the rejoin is built
+ * from, which mls-rs verifies.
+ */
+export async function verifiedSelfRemoveSender(
+  groupInfo: Uint8Array,
+  message: Uint8Array
+): Promise<LeafIdentity | null> {
+  try {
+    const reader = new Reader(groupInfo);
+    reader.uint(2); // version
+    reader.uint(2); // wire format
+    const contextStart = reader.position;
+    const context = readGroupContext(reader);
+    const contextBytes = new Uint8Array(reader.since(contextStart));
+    const leaves = parseGroupInfoLeaves(groupInfo);
+    if (!leaves) return null;
+    const proposal = new Reader(message);
+    if (proposal.uint(2) !== 1) return null;
+    if (proposal.uint(2) !== WIRE_FORMAT_PUBLIC_MESSAGE) return null;
+    const groupId = proposal.vector();
+    if (
+      groupId.length !== context.groupId.length ||
+      !groupId.every((byte, index) => byte === context.groupId[index])
+    ) {
+      return null;
+    }
+    if (proposal.uint(8) !== context.epoch) return null;
+    if (proposal.uint(1) !== SENDER_MEMBER) return null;
+    const senderLeaf = proposal.uint(4);
+    proposal.vector(); // authenticated data
+    if (proposal.uint(1) !== CONTENT_PROPOSAL) return null;
+    if (proposal.uint(2) !== SELF_REMOVE_PROPOSAL_TYPE) return null;
+    const contentEnd = proposal.position;
+    const signature = proposal.vector();
+    proposal.vector(); // membership tag
+    if (!proposal.done) return null;
+    const sender = leaves[senderLeaf];
+    if (!sender) return null;
+    const signed = concat(
+      vector(SELF_REMOVE_LABEL),
+      vector(concat(message.subarray(0, contentEnd), contextBytes))
+    );
+    const key = await crypto.subtle.importKey(
+      'raw',
+      sender.signatureKey as Uint8Array<ArrayBuffer>,
+      { name: 'ECDSA', namedCurve: 'P-256' },
+      false,
+      ['verify']
+    );
+    const valid = await crypto.subtle.verify(
+      { name: 'ECDSA', hash: 'SHA-256' },
+      key,
+      rawEcdsaSignature(signature) as Uint8Array<ArrayBuffer>,
+      signed
+    );
+    return valid ? { userId: sender.userId, deviceId: sender.deviceId } : null;
+  } catch {
+    return null;
+  }
 }

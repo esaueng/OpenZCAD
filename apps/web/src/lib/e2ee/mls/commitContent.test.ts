@@ -2,7 +2,11 @@
 // The committed MLS WASM is read from disk, which needs Node’s file URLs.
 import { beforeAll, describe, expect, it } from 'vitest';
 import { inProcessMls } from '../../../../../../packages/mls/src/test-support';
-import { parseCommitContent, parseGroupInfoLeaves } from './commitContent';
+import {
+  parseCommitContent,
+  parseGroupInfoLeaves,
+  verifiedSelfRemoveSender
+} from './commitContent';
 import { EpochRecordError, projectGroupId } from './epochRoles';
 import { createMlsLoader } from './loader';
 import { MlsProjectSessions } from './projectSessions';
@@ -37,11 +41,15 @@ describe('Commit content and GroupInfo leaves (ADR-024, Amendment 2026-12-04)', 
   it('reads an engine’s empty Commit and its GroupInfo’s tree', async () => {
     const { mls, directory } = await group();
     const before = (await mls.epochMaterial(ref)).groupInfo;
-    expect(parseGroupInfoLeaves(before)).toEqual([
+    const leaves = parseGroupInfoLeaves(before);
+    expect(leaves).toMatchObject([
       { userId: 'user_alice', deviceId: 'alice_laptop' }
     ]);
+    // A whole leaf: its keys and credential, as encoded.
+    expect(leaves![0]!.signatureKey.length).toBe(65);
+    expect(leaves![0]!.bytes.length).toBeGreaterThan(65);
     const { commit } = await mls.commit(ref, directory, {});
-    expect(parseCommitContent(commit)).toEqual({
+    expect(parseCommitContent(commit)).toMatchObject({
       readable: true,
       groupId: projectGroupId('proj_content'),
       epoch: 0,
@@ -52,9 +60,40 @@ describe('Commit content and GroupInfo leaves (ADR-024, Amendment 2026-12-04)', 
       pathLeaf: { userId: 'user_alice', deviceId: 'alice_laptop' }
     });
     const next = await mls.previewPending(ref, directory);
-    expect(parseGroupInfoLeaves(next.groupInfo)).toEqual([
+    const after = parseGroupInfoLeaves(next.groupInfo)!;
+    expect(after).toMatchObject([
       { userId: 'user_alice', deviceId: 'alice_laptop' }
     ]);
+    // The path's leaf is the one the new tree carries, byte for byte.
+    const path = parseCommitContent(commit);
+    expect(path.readable && path.pathLeaf?.bytes).toEqual(after[0]!.bytes);
+    expect(after[0]!.bytes).not.toEqual(leaves![0]!.bytes);
+  });
+
+  it('verifies a SelfRemove’s sender against the GroupInfo it was made in', async () => {
+    const { mls, directory } = await group();
+    const groupInfo = (await mls.epochMaterial(ref)).groupInfo;
+    const proposal = await mls.proposeSelfRemove(ref, directory);
+    await expect(
+      verifiedSelfRemoveSender(groupInfo, proposal)
+    ).resolves.toEqual({ userId: 'user_alice', deviceId: 'alice_laptop' });
+    // A changed byte of the signed content, or of the signature.
+    for (const at of [proposal.length - 40, 30]) {
+      const tampered = new Uint8Array(proposal);
+      tampered[at]! ^= 1;
+      await expect(
+        verifiedSelfRemoveSender(groupInfo, tampered)
+      ).resolves.toBeNull();
+    }
+    // Another epoch's GroupInfo.
+    await mls.commit(ref, directory, {});
+    const next = (await mls.previewPending(ref, directory)).groupInfo;
+    await expect(verifiedSelfRemoveSender(next, proposal)).resolves.toBeNull();
+    // A Commit is not a SelfRemove.
+    const { commit } = await (await group()).mls.commit(ref, directory, {});
+    await expect(
+      verifiedSelfRemoveSender(groupInfo, commit)
+    ).resolves.toBeNull();
   });
 
   it('does not read a Commit that changes the roles', async () => {
