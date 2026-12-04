@@ -1,3 +1,4 @@
+import { jsonArrayResponse } from './jsonArrayResponse';
 /**
  * L08 commenter links on end-to-end encrypted projects (plan decisions 2 and
  * 3a, migration 0061).
@@ -25,9 +26,7 @@ import {
 } from '@openzcad/crypto';
 import {
   MAX_E2EE_LINK_COMMENTS,
-  type E2eeLinkCommentsResponse,
   type E2eeShareCommentRecord,
-  type E2eeShareCommentsResponse,
   type E2eeSignedStatement
 } from '@openzcad/shared';
 import {
@@ -45,6 +44,14 @@ import {
 
 /** One visitor comment: a 64 KiB body at most, plus the envelope framing. */
 const MAX_SHARE_COMMENT_ENVELOPE_BYTES = 66 * 1024;
+const SHARE_COMMENT_PAGE_ROWS = 8;
+const MAX_LINK_COMMENT_BYTES = 2 * 1024 * 1024;
+const MAX_PROJECT_LINK_COMMENT_BYTES = 8 * 1024 * 1024;
+const MAX_LEGACY_LINK_COMMENT_BYTES = 8 * 1024 * 1024;
+const MAX_LEGACY_PROJECT_LINK_COMMENT_BYTES = 48 * 1024 * 1024;
+// The envelope and wrap are base64url. Reserve space for the ids and framing.
+const COMMENT_BYTES =
+  'length(CAST(envelope AS BLOB)) + length(wrapped_version_key) + 512';
 const WRAP_BYTES = 41;
 const SIGNATURE_BYTES = 65;
 const MAX_REQUEST_CHARS = 100_000;
@@ -109,6 +116,7 @@ function routeResponse(error: unknown): Response {
 }
 
 interface CommentRow {
+  rowid: number;
   share_id: string;
   comment_id: string;
   envelope: string;
@@ -116,13 +124,38 @@ interface CommentRow {
   created_at: string;
 }
 
-const commentRecord = (row: CommentRow): E2eeShareCommentRecord => ({
+const commentRecord = (
+  row: Omit<CommentRow, 'rowid'>
+): E2eeShareCommentRecord => ({
   shareId: row.share_id,
   commentId: row.comment_id,
   envelope: row.envelope,
   wrappedVersionKey: row.wrapped_version_key,
   createdAt: row.created_at
 });
+
+async function ensureShareCommentResponseFits(
+  db: D1Database,
+  projectId: string,
+  limit: number,
+  shareId?: string
+): Promise<void> {
+  const size = await db
+    .prepare(
+      `SELECT COALESCE(SUM(${COMMENT_BYTES}), 0) AS bytes
+       FROM e2ee_share_comments WHERE project_id = ?
+         ${shareId === undefined ? '' : 'AND share_id = ?'}`
+    )
+    .bind(projectId, ...(shareId === undefined ? [] : [shareId]))
+    .first<{ bytes: number }>();
+  if ((size?.bytes ?? 0) > limit) {
+    refuse(
+      413,
+      'COMMENT_LIMIT',
+      'These link comments exceed the maximum response size.'
+    );
+  }
+}
 
 // --- The owner's comment grant ----------------------------------------------
 
@@ -235,39 +268,35 @@ export async function handleE2eeShareCommentsRequest(
     if (!(await isShareCommentStorageReady(db))) unavailable();
     if (commentId === null && request.method === 'GET') {
       await requireEncryptedProjectAccess(db, userId, projectId, 'read');
-      const [comments, grants] = await Promise.all([
-        db
-          .prepare(
-            `SELECT share_id, comment_id, envelope, wrapped_version_key,
-               created_at
-             FROM e2ee_share_comments WHERE project_id = ?
-             ORDER BY created_at, rowid`
-          )
-          .bind(projectId)
-          .all<CommentRow>(),
-        db
-          .prepare(
-            `SELECT share_id, grant_statement, grant_signature
-             FROM e2ee_share_comment_grants WHERE project_id = ?
-             ORDER BY share_id`
-          )
-          .bind(projectId)
-          .all<{
-            share_id: string;
-            grant_statement: string;
-            grant_signature: string;
-          }>()
-      ]);
-      return json({
-        comments: (comments.results ?? []).map(commentRecord),
-        grants: (grants.results ?? []).map((row) => ({
-          shareId: row.share_id,
-          grant: {
-            statement: row.grant_statement,
-            signature: row.grant_signature
-          }
-        }))
-      } satisfies E2eeShareCommentsResponse);
+      await ensureShareCommentResponseFits(
+        db,
+        projectId,
+        MAX_LEGACY_PROJECT_LINK_COMMENT_BYTES
+      );
+      const grants = await db
+        .prepare(
+          `SELECT share_id, grant_statement, grant_signature
+           FROM e2ee_share_comment_grants WHERE project_id = ?
+           ORDER BY share_id`
+        )
+        .bind(projectId)
+        .all<{
+          share_id: string;
+          grant_statement: string;
+          grant_signature: string;
+        }>();
+      return jsonArrayResponse('comments', shareCommentRows(db, projectId), {
+        maxBytes: MAX_LEGACY_PROJECT_LINK_COMMENT_BYTES + 64 * 1024,
+        tail: {
+          grants: (grants.results ?? []).map((row) => ({
+            shareId: row.share_id,
+            grant: {
+              statement: row.grant_statement,
+              signature: row.grant_signature
+            }
+          }))
+        }
+      });
     }
     if (commentId !== null && request.method === 'DELETE') {
       // The owner hides a visitor's comment: it is deleted.
@@ -324,19 +353,31 @@ async function commenterLink(
     .first<CommenterLink>();
 }
 
-async function linkComments(
+async function* shareCommentRows(
   db: D1Database,
-  link: CommenterLink
-): Promise<E2eeShareCommentRecord[]> {
-  const rows = await db
-    .prepare(
-      `SELECT share_id, comment_id, envelope, wrapped_version_key, created_at
-       FROM e2ee_share_comments WHERE project_id = ? AND share_id = ?
-       ORDER BY created_at, rowid`
-    )
-    .bind(link.project_id, link.share_id)
-    .all<CommentRow>();
-  return (rows.results ?? []).map(commentRecord);
+  projectId: string,
+  shareId?: string
+): AsyncGenerator<E2eeShareCommentRecord> {
+  let cursor: CommentRow | undefined;
+  while (true) {
+    const { results } = await db
+      .prepare(
+        `SELECT rowid, share_id, comment_id, envelope, wrapped_version_key, created_at
+         FROM e2ee_share_comments WHERE project_id = ?
+           ${shareId === undefined ? '' : 'AND share_id = ?'}
+           ${cursor ? 'AND (created_at, rowid) > (?, ?)' : ''}
+         ORDER BY created_at, rowid LIMIT ${SHARE_COMMENT_PAGE_ROWS}`
+      )
+      .bind(
+        projectId,
+        ...(shareId === undefined ? [] : [shareId]),
+        ...(cursor ? [cursor.created_at, cursor.rowid] : [])
+      )
+      .all<CommentRow>();
+    for (const row of results ?? []) yield commentRecord(row);
+    if (!results || results.length < SHARE_COMMENT_PAGE_ROWS) return;
+    cursor = results.at(-1);
+  }
 }
 
 /**
@@ -350,7 +391,8 @@ export async function handleEncryptedLinkComments(
   pathname: string,
   db: D1Database | undefined,
   open: boolean,
-  tokenHash: (token: string) => Promise<string>
+  tokenHash: (token: string) => Promise<string>,
+  admit?: (projectId: string, shareId: string) => Promise<void>
 ): Promise<Response> {
   const notFound = () => json({ error: 'Share link not found.' }, 404);
   if (!open || !db) return notFound();
@@ -358,11 +400,20 @@ export async function handleEncryptedLinkComments(
   if (!match) return notFound();
   const link = await commenterLink(db, match[1] ?? '', tokenHash);
   if (!link) return notFound();
+  await admit?.(link.project_id, link.share_id);
   try {
     if (request.method === 'GET') {
-      return json({
-        comments: await linkComments(db, link)
-      } satisfies E2eeLinkCommentsResponse);
+      await ensureShareCommentResponseFits(
+        db,
+        link.project_id,
+        MAX_LEGACY_LINK_COMMENT_BYTES,
+        link.share_id
+      );
+      return jsonArrayResponse(
+        'comments',
+        shareCommentRows(db, link.project_id, link.share_id),
+        { maxBytes: MAX_LEGACY_LINK_COMMENT_BYTES }
+      );
     }
     if (request.method !== 'POST') return notFound();
     const body = await readJson(request);
@@ -387,6 +438,8 @@ export async function handleEncryptedLinkComments(
     const wrapped = bytesField(body.wrappedVersionKey, 'wrappedVersionKey', {
       exact: WRAP_BYTES
     });
+    const bytes = envelope.text.length + wrapped.text.length + 512;
+    const createdAt = new Date().toISOString();
     const inserted = await db
       .prepare(
         `INSERT INTO e2ee_share_comments
@@ -395,6 +448,11 @@ export async function handleEncryptedLinkComments(
          SELECT ?, ?, ?, ?, ?, ?
          WHERE (SELECT COUNT(*) FROM e2ee_share_comments
                 WHERE project_id = ? AND share_id = ?) < ?
+           AND (SELECT COALESCE(SUM(${COMMENT_BYTES}), 0)
+                FROM e2ee_share_comments
+                WHERE project_id = ? AND share_id = ?) + ? <= ?
+           AND (SELECT COALESCE(SUM(${COMMENT_BYTES}), 0)
+                FROM e2ee_share_comments WHERE project_id = ?) + ? <= ?
            -- Still live and granted as the insert lands: a revoke or forget
            -- that finished after this request was let in takes nothing.
            AND EXISTS (
@@ -411,10 +469,17 @@ export async function handleEncryptedLinkComments(
         commentId,
         envelope.text,
         wrapped.text,
-        new Date().toISOString(),
+        createdAt,
         link.project_id,
         link.share_id,
         MAX_E2EE_LINK_COMMENTS,
+        link.project_id,
+        link.share_id,
+        bytes,
+        MAX_LINK_COMMENT_BYTES,
+        link.project_id,
+        bytes,
+        MAX_PROJECT_LINK_COMMENT_BYTES,
         link.project_id,
         link.share_id
       )
@@ -443,14 +508,23 @@ export async function handleEncryptedLinkComments(
       refuse(
         409,
         'COMMENT_LIMIT',
-        `This link takes at most ${MAX_E2EE_LINK_COMMENTS} comments.`
+        'This project or share link has reached its comment storage limit.'
       );
     }
-    return json(
-      {
-        comments: await linkComments(db, link)
-      } satisfies E2eeLinkCommentsResponse,
-      201
+    if (request.headers.get('prefer') === 'return=representation') {
+      const comment = commentRecord({
+        share_id: link.share_id,
+        comment_id: commentId,
+        envelope: envelope.text,
+        wrapped_version_key: wrapped.text,
+        created_at: createdAt
+      });
+      return json({ comments: [comment] }, 201);
+    }
+    return jsonArrayResponse(
+      'comments',
+      shareCommentRows(db, link.project_id, link.share_id),
+      { status: 201, maxBytes: MAX_LINK_COMMENT_BYTES }
     );
   } catch (error) {
     return routeResponse(error);

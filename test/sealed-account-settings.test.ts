@@ -304,11 +304,14 @@ describe('the account export', () => {
       }),
       env(d1, projectsOn)
     );
-    const exported = await exportAccountData(
+    const exportedResponse = await exportAccountData(
       { userId: toUserId(USER), displayName: 'Owner', mode: 'development' },
       { DB: d1 }
     );
-    const rows = (exported.records as Record<string, unknown[]>).user_settings;
+    const exported = (await exportedResponse.json()) as {
+      records: Record<string, unknown[]>;
+    };
+    const rows = exported.records.user_settings;
     expect(rows).toHaveLength(1);
     expect(rows![0]).toMatchObject({ sealed_settings: SEALED });
   });

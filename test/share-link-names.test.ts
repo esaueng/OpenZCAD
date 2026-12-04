@@ -76,9 +76,10 @@ describe('share link name storage (migration 0067)', () => {
         record: sealed(1)
       })
     );
-    expect(
-      await saveShareLinkNames(d1, 'owner', save(1, 5))
-    ).toMatchObject({ revision: 2, sequence: 5 });
+    expect(await saveShareLinkNames(d1, 'owner', save(1, 5))).toMatchObject({
+      revision: 2,
+      sequence: 5
+    });
     expect((await loadShareLinkNames(d1, 'other')).revision).toBe(0);
   });
 
@@ -104,9 +105,9 @@ describe('share link name storage (migration 0067)', () => {
         "INSERT INTO account_erasure_requests (user_id, scope, started_at, updated_at) VALUES (?, 'profile', 1, 1)"
       )
       .run('owner');
-    await expect(
-      saveShareLinkNames(d1, 'owner', save(1, 2))
-    ).rejects.toThrow(/ACCOUNT_ERASURE_IN_PROGRESS/);
+    await expect(saveShareLinkNames(d1, 'owner', save(1, 2))).rejects.toThrow(
+      /ACCOUNT_ERASURE_IN_PROGRESS/
+    );
     await d1.batch(await shareLinkNameErasureStatements(d1, 'owner'));
     expect((await loadShareLinkNames(d1, 'owner')).revision).toBe(0);
   });
@@ -122,12 +123,18 @@ describe('share link name storage (migration 0067)', () => {
     const d1 = withUsers('owner', 'other');
     await saveShareLinkNames(d1, 'owner', save(0, 1));
     await saveShareLinkNames(d1, 'other', save(0, 3, 2));
-    const exported = await exportAccountData(
-      { userId: toUserId('owner'), displayName: 'Owner', mode: 'development' },
+    const exportedResponse = await exportAccountData(
+      {
+        userId: toUserId('owner'),
+        displayName: 'Owner',
+        mode: 'development'
+      },
       { DB: d1 }
     );
-    const rows = (exported.records as Record<string, unknown[]>)
-      .e2ee_share_link_names;
+    const exported = (await exportedResponse.json()) as {
+      records: Record<string, unknown[]>;
+    };
+    const rows = exported.records.e2ee_share_link_names;
     expect(rows).toEqual([
       expect.objectContaining({ revision: 1, sequence: 1, record: sealed(1) })
     ]);
@@ -153,7 +160,11 @@ describe('parseSaveShareLinkNamesRequest', () => {
         record: sealed(0x01020304),
         sequence: 1
       })
-    ).toEqual({ expectedRevision: 2, record: sealed(0x01020304), sequence: 0x01020304 });
+    ).toEqual({
+      expectedRevision: 2,
+      record: sealed(0x01020304),
+      sequence: 0x01020304
+    });
   });
 
   it('refuses malformed requests', () => {

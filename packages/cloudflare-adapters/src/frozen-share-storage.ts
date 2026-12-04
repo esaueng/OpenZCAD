@@ -9,25 +9,28 @@ import { ProjectSharingError } from '@openzcad/persistence';
  */
 export const MAX_FROZEN_SHARE_STORED_CHARS = 1_900_000;
 
-async function streamBytes(
-  stream: ReadableStream<Uint8Array>
-): Promise<Uint8Array> {
-  return new Uint8Array(await new Response(stream).arrayBuffer());
+/** Maximum UTF-8 JSON size before gzip, including imported STEP source. */
+export const MAX_FROZEN_SHARE_DOCUMENT_BYTES = 4 * 1024 * 1024;
+
+function snapshotTooLarge(): never {
+  throw new ProjectSharingError(
+    'SHARE_LINK_SNAPSHOT_TOO_LARGE',
+    'This model is too large to share without its history.'
+  );
 }
 
 export async function encodeFrozenShareDocument(
   document: ProjectDocument
 ): Promise<string> {
-  const packed = await streamBytes(
-    new Blob([JSON.stringify(document)])
-      .stream()
-      .pipeThrough(new CompressionStream('gzip'))
+  const blob = new Blob([JSON.stringify(document)]);
+  if (blob.size > MAX_FROZEN_SHARE_DOCUMENT_BYTES) snapshotTooLarge();
+  const packed = new Uint8Array(
+    await new Response(
+      blob.stream().pipeThrough(new CompressionStream('gzip'))
+    ).arrayBuffer()
   );
   if (Math.ceil(packed.byteLength / 3) * 4 > MAX_FROZEN_SHARE_STORED_CHARS)
-    throw new ProjectSharingError(
-      'SHARE_LINK_SNAPSHOT_TOO_LARGE',
-      'This model is too large to share without its history.'
-    );
+    snapshotTooLarge();
   let binary = '';
   for (let offset = 0; offset < packed.byteLength; offset += 0x8000)
     binary += String.fromCharCode(...packed.subarray(offset, offset + 0x8000));
@@ -37,14 +40,44 @@ export async function encodeFrozenShareDocument(
 export async function decodeFrozenShareDocument(
   stored: string
 ): Promise<unknown> {
+  if (stored.length > MAX_FROZEN_SHARE_STORED_CHARS) snapshotTooLarge();
   const binary = atob(stored);
-  const packed = new Uint8Array(binary.length);
-  for (let index = 0; index < binary.length; index += 1)
-    packed[index] = binary.charCodeAt(index);
-  const text = new TextDecoder().decode(
-    await streamBytes(
-      new Blob([packed]).stream().pipeThrough(new DecompressionStream('gzip'))
-    )
+  const packed = Uint8Array.from(binary, (character) =>
+    character.charCodeAt(0)
   );
+  // gzip already stores the input size in its trailer. Treat it only as
+  // an early refusal: the counter also covers corrupt or multi-member data.
+  if (
+    packed.byteLength >= 4 &&
+    new DataView(packed.buffer).getUint32(packed.byteLength - 4, true) >
+      MAX_FROZEN_SHARE_DOCUMENT_BYTES
+  ) {
+    snapshotTooLarge();
+  }
+  let decodedBytes = 0;
+  const bounded = new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      decodedBytes += chunk.byteLength;
+      if (decodedBytes > MAX_FROZEN_SHARE_DOCUMENT_BYTES) snapshotTooLarge();
+      controller.enqueue(chunk);
+    }
+  });
+  // Feed gzip in small chunks so an individual decompressor write cannot
+  // expand a large chunk before the downstream counter sees it.
+  let offset = 0;
+  const compressed = new ReadableStream<BufferSource>({
+    pull(controller) {
+      if (offset === packed.byteLength) {
+        controller.close();
+        return;
+      }
+      const chunk = packed.subarray(offset, offset + 1024);
+      offset += chunk.byteLength;
+      controller.enqueue(chunk);
+    }
+  });
+  const text = await new Response(
+    compressed.pipeThrough(new DecompressionStream('gzip')).pipeThrough(bounded)
+  ).text();
   return JSON.parse(text) as unknown;
 }

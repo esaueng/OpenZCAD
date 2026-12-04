@@ -5,7 +5,9 @@ import { createProjectDocument } from '@openzcad/document-core';
 import { toUserId, type ProjectComment } from '@openzcad/shared';
 import { hashProjectInvitationToken } from '../apps/web/worker/sharing';
 import {
+  createProjectComment,
   listProjectComments,
+  MAX_PLAINTEXT_LINK_COMMENTS,
   parseLinkCommentRequest,
   ProjectCommentRequestError
 } from '../apps/web/worker/projectComments';
@@ -150,6 +152,55 @@ describe('L08 commenter links (migration 0059)', () => {
     expect(await listProjectComments(env.DB, document.projectId)).toHaveLength(
       1
     );
+  });
+
+  it('reserves capacity for members and other commenter links', async () => {
+    const { db, document, env, service } = database();
+    await link(service, document, 'share_c', 'c', true);
+    await link(service, document, 'share_d', 'd', true);
+    const insert = db.prepare(
+      `INSERT INTO project_comments
+         (id, project_id, author_name, body_text, anchor_json, created_at, share_link_id)
+       VALUES (?, ?, 'Visitor', 'Existing comment', ?, '2026-11-16', 'share_c')`
+    );
+    for (let i = 0; i < MAX_PLAINTEXT_LINK_COMMENTS; i++) {
+      insert.run(`cmt_${i}`, document.projectId, JSON.stringify(anchor));
+    }
+    const post = (seed: string) =>
+      worker.fetch(
+        new Request('https://example.com/api/share/comments', {
+          method: 'POST',
+          headers: { 'x-openzcad-share-token': token(seed) },
+          body: JSON.stringify({
+            name: 'Visitor',
+            anchor,
+            text: 'Another comment'
+          })
+        }),
+        env
+      );
+    expect((await post('c')).status).toBe(409);
+    expect((await post('d')).status).toBe(201);
+    await createProjectComment(
+      env.DB,
+      document.projectId,
+      { userId: document.ownerUserId, role: 'owner', name: 'Owner' },
+      {
+        anchor: { point: [1, 2, 3], documentVersion: 1 },
+        text: 'Member comment'
+      }
+    );
+    const response = await worker.fetch(
+      new Request('https://example.com/api/share/comments', {
+        headers: { 'x-openzcad-share-token': token('c') }
+      }),
+      env
+    );
+    const result = (await response.json()) as { comments: ProjectComment[] };
+    expect(result.comments).toHaveLength(MAX_PLAINTEXT_LINK_COMMENTS + 2);
+    expect(
+      result.comments.every((comment) => comment.authorUserId === null)
+    ).toBe(true);
   });
 
   it('serves no comments for a trashed or encrypted project', async () => {

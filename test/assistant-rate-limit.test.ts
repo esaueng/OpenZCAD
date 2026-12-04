@@ -794,3 +794,66 @@ describe('premium operational ceilings', () => {
     expect(fixture.activeLeases()).toBe(0);
   });
 });
+
+it('charges the account write budget before locking the proposal body', async () => {
+  const db = assistantGuardD1().db;
+  const request = new Request(assistantRequest(), {
+    method: 'POST',
+    headers: { cookie: '__Host-openzcad_session=test-session' },
+    body: '{}'
+  });
+  const reader = vi.spyOn(request.body!, 'getReader');
+  const limit = vi.fn(async () => ({ success: false }));
+  const response = await worker.fetch(request, {
+    ENVIRONMENT: 'beta',
+    AUTH_MODE: 'email-code',
+    DB: db,
+    API_WRITE_LIMITER: { limit }
+  });
+  expect(response.status).toBe(429);
+  expect(limit).toHaveBeenCalledWith({ key: 'api:user_allowed_test' });
+  expect(reader).not.toHaveBeenCalled();
+});
+
+it('releases the proposal body permit after a malformed request', async () => {
+  let startReading!: () => void;
+  const reading = new Promise<void>((resolve) => {
+    startReading = resolve;
+  });
+  let finish!: () => void;
+  const body = new ReadableStream<Uint8Array>(
+    {
+      pull(controller) {
+        startReading();
+        return new Promise<void>((resolve) => {
+          finish = () => {
+            controller.enqueue(new TextEncoder().encode('{'));
+            controller.close();
+            resolve();
+          };
+        });
+      }
+    },
+    { highWaterMark: 0 }
+  );
+  const makeRequest = (body: BodyInit) =>
+    new Request(assistantRequest(), {
+      method: 'POST',
+      body,
+      ...{ duplex: 'half' }
+    });
+  const env = { ENVIRONMENT: 'development', AUTH_MODE: 'development' } as const;
+  const first = worker.fetch(makeRequest(body), env);
+  await reading;
+  try {
+    const second = makeRequest('{}');
+    const reader = vi.spyOn(second.body!, 'getReader');
+    const refused = await worker.fetch(second, env);
+    expect(refused.status).toBe(429);
+    expect(reader).not.toHaveBeenCalled();
+  } finally {
+    finish();
+    expect((await first).status).toBe(400);
+  }
+  expect((await worker.fetch(makeRequest('{}'), env)).status).toBe(400);
+});

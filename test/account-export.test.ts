@@ -27,7 +27,7 @@ it('exports only the authenticated account records and excludes credential mater
       'INSERT INTO user_ai_credentials (user_id, ciphertext, iv, token_hint, updated_at) VALUES (?, ?, ?, ?, ?)'
     ).run(user, `ciphertext-${user}`, `iv-${user}`, 'last4', '2026-10-28');
   }
-  const result = await exportAccountData(
+  const resultResponse = await exportAccountData(
     {
       userId: toUserId('owner'),
       email: 'owner@example.com',
@@ -36,6 +36,9 @@ it('exports only the authenticated account records and excludes credential mater
     },
     { DB: d1Database(db) }
   );
+  const result = (await resultResponse.json()) as {
+    records: Record<string, unknown[]>;
+  };
   const text = JSON.stringify(result);
   expect(text).toContain('owner@example.com');
   expect(text).toContain('last4');
@@ -43,9 +46,7 @@ it('exports only the authenticated account records and excludes credential mater
   expect(text).not.toContain('secret-');
   expect(text).not.toContain('ciphertext-');
   expect(text).not.toContain('iv-');
-  expect(
-    (result.records as Record<string, unknown[]>).user_settings
-  ).toHaveLength(1);
+  expect(result.records.user_settings).toHaveLength(1);
 });
 
 it('requires authentication, rejects cross-origin reads and prevents caching exports', async () => {
@@ -111,18 +112,50 @@ it('includes readable editor/viewer measurements while respecting Trash, removed
     mode: 'development' as const
   };
   const env = { DB: d1Database(db), PROJECT_SHARING_ENABLED: 'true' };
-  const exported = await exportAccountData(session, env);
+  const exported = (await (await exportAccountData(session, env)).json()) as {
+    records: Record<string, unknown[]>;
+  };
   const records = exported.records as Record<string, { project_id: string }[]>;
   expect(
     records.project_measurements?.map((row) => row.project_id).sort()
   ).toEqual(['owned_trash', 'shared_editor', 'shared_viewer']);
-  const offline = await exportAccountData(session, {
+  const offlineResponse = await exportAccountData(session, {
     ...env,
     PROJECT_SHARING_ENABLED: 'false'
   });
+  const offline = (await offlineResponse.json()) as {
+    records: Record<string, unknown[]>;
+  };
   expect(
     (offline.records as typeof records).project_measurements?.map(
       (row) => row.project_id
     )
   ).toEqual(['owned_trash']);
+});
+
+it('refuses a large account export before starting a successful response', async () => {
+  db = migratedDatabase();
+  db.prepare('INSERT INTO users (id, email, created_at) VALUES (?, ?, ?)').run(
+    'user_beta_dev',
+    'owner@example.com',
+    '2026-10-28'
+  );
+  const insertProject = db.prepare(
+    'INSERT INTO projects (id, user_id, name, document_json, updated_at) VALUES (?, ?, ?, ?, ?)'
+  );
+  const insertMeasurements = db.prepare(
+    'INSERT INTO project_measurements (project_id, record_version, revision, payload_json, updated_at) VALUES (?, 1, 1, ?, ?)'
+  );
+  const payload = JSON.stringify('m'.repeat(512 * 1024 - 2));
+  for (let index = 0; index < 16; index++) {
+    const id = `proj_${index}`;
+    insertProject.run(id, 'user_beta_dev', 'Project', '{}', '2026-10-28');
+    insertMeasurements.run(id, payload, '2026-10-28');
+  }
+  const response = await worker.fetch(
+    new Request('https://example.com/api/account/export'),
+    { ENVIRONMENT: 'development', AUTH_MODE: 'development', DB: d1Database(db) }
+  );
+  expect(response.status).toBe(413);
+  expect(await response.json()).toHaveProperty('error');
 });

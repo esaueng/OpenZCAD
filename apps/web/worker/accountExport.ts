@@ -12,6 +12,15 @@ import type { AuthSession } from '@openzcad/shared';
 import { isConsentVersionReady } from './glimpseCensus';
 import { isSealedSettingsStorageReady } from './settings';
 import { DEVICE_LAST_USED_EXPORT_SQL } from './e2eeDeviceLastUsed';
+import { HttpError } from './validation';
+
+export const MAX_ACCOUNT_EXPORT_BYTES = 8 * 1024 * 1024;
+const MAX_ACCOUNT_EXPORT_ROWS = 4096;
+const EXPORT_ORDER: Record<string, string> = {
+  ai_data_consents: 'user_id',
+  glimpse_account_consent: 'user_id',
+  e2ee_contact_entries: 'generation, sequence'
+};
 
 /** Explicit projections keep credentials, token hashes and other users' data
  * out of the export. Project contents travel through the existing authorized
@@ -29,8 +38,16 @@ export async function exportAccountData(
       projectCollaborationRollout(env, session.email).sharingEnabled
     )
   })
-): Promise<Record<string, unknown>> {
-  if (!env.DB) return { profile: session, records: {} };
+): Promise<Response> {
+  const headers = {
+    'content-type': 'application/json',
+    'cache-control': 'private, no-store',
+    vary: 'Cookie, Authorization'
+  };
+  if (!env.DB)
+    return new Response(JSON.stringify({ profile: session, records: {} }), {
+      headers
+    });
   const db = env.DB;
   const tables = new Set(
     (
@@ -160,33 +177,64 @@ export async function exportAccountData(
       [session.userId]
     ]
   ];
-  const records: Record<string, unknown[]> = {};
-  // Sequential queries avoid holding many D1 response buffers at once.
+  const encoder = new TextEncoder();
+  const chunks: Uint8Array<ArrayBuffer>[] = [];
+  let totalBytes = 0;
+  let rowCount = 0;
+  const tooLarge = () =>
+    new HttpError(413, 'The account export exceeds its size limit.');
+  const append = (text: string) => {
+    const chunk = encoder.encode(text);
+    totalBytes += chunk.byteLength;
+    if (totalBytes > MAX_ACCOUNT_EXPORT_BYTES) throw tooLarge();
+    chunks.push(chunk);
+  };
+  append(`{"profile":${JSON.stringify(session)},"records":{`);
+  let firstTable = true;
+  // Build the response in bounded, encoded pieces so we can return a 413
+  // before sending headers. In particular, large measurements never
+  // accumulate in a second object tree that must then be stringified.
   for (const [table, sql, bindings] of queries) {
     if (!tables.has(table)) continue;
-    const rows =
-      (
-        await db
-          .prepare(sql)
-          .bind(...bindings)
-          .all()
-      ).results ?? [];
-    if (table === 'project_measurements') {
-      const readable = [];
-      for (const row of rows) {
-        if (typeof row.project_id !== 'string')
-          throw new Error('Invalid measurement project ID.');
-        try {
-          // Reuse the same owner, membership, Trash and sharing-preference
-          // authorization as the project's measurement endpoint.
-          await persistence.requireProjectRead(session.userId, row.project_id);
-          readable.push(row);
-        } catch (error) {
-          if (!(error instanceof ProjectNotFoundError)) throw error;
+    append(`${firstTable ? '' : ','}${JSON.stringify(table)}:[`);
+    firstTable = false;
+    let firstRow = true;
+    const pageSize =
+      table === 'project_measurements'
+        ? 4
+        : table === 'project_workspace_sessions' ||
+            table === 'e2ee_contact_entries'
+          ? 16
+          : 64;
+    for (let offset = 0; ; offset += pageSize) {
+      const { results } = await db
+        .prepare(
+          `${sql} ORDER BY ${EXPORT_ORDER[table] ?? 'rowid'} LIMIT ? OFFSET ?`
+        )
+        .bind(...bindings, pageSize, offset)
+        .all();
+      for (const row of results ?? []) {
+        if (++rowCount > MAX_ACCOUNT_EXPORT_ROWS) throw tooLarge();
+        if (table === 'project_measurements') {
+          if (typeof row.project_id !== 'string')
+            throw new Error('Invalid measurement project ID.');
+          try {
+            await persistence.requireProjectRead(
+              session.userId,
+              row.project_id
+            );
+          } catch (error) {
+            if (error instanceof ProjectNotFoundError) continue;
+            throw error;
+          }
         }
+        append(`${firstRow ? '' : ','}${JSON.stringify(row)}`);
+        firstRow = false;
       }
-      records[table] = readable;
-    } else records[table] = rows;
+      if (!results || results.length < pageSize) break;
+    }
+    append(']');
   }
-  return { profile: session, records };
+  append('}}');
+  return new Response(new Blob(chunks), { headers });
 }

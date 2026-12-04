@@ -359,6 +359,161 @@ describe(
       ).toEqual([{ mode: 'view' }]);
     });
 
+    it('streams stored link comments in bounded D1 pages and fences their byte quota', async () => {
+      const { srv, laptop, projectId, link } = await sharedWithLink();
+      await allowShareLinkComments(laptop.shareLinks, projectId, {
+        shareId: link.shareId,
+        shareKey: link.fragment.shareKey
+      });
+      const access = (await openLink(srv, link.url))!.comments!;
+      const insert = srv.db.prepare(
+        `INSERT INTO e2ee_share_comments
+          (project_id, share_id, comment_id, envelope, wrapped_version_key, created_at)
+         VALUES (?, ?, ?, ?, ?, '2026-11-17')`
+      );
+      const envelope = 'a'.repeat(90_000);
+      for (let i = 0; i < 24; i++) {
+        insert.run(
+          projectId,
+          link.shareId,
+          `fixture_${i}`,
+          envelope,
+          'b'.repeat(55)
+        );
+      }
+      const visitorApi = createE2eeShareLinksApi(visitorFetch(srv));
+      const result = await visitorApi.linkComments!(access.token);
+      expect(result?.comments).toHaveLength(24);
+      const pages = srv.results.filter(({ sql }) =>
+        sql.includes('SELECT rowid, share_id, comment_id')
+      );
+      expect(pages.length).toBeGreaterThan(1);
+      expect(pages.every(({ bytes }) => bytes < 1024 * 1024)).toBe(true);
+      await expect(
+        postLinkComment(visitorApi as never, access, 'Visitor', {
+          anchor: PIN,
+          text: 'An additional comment'
+        })
+      ).rejects.toMatchObject({ status: 409, code: 'COMMENT_LIMIT' });
+      expect(
+        rows(srv, 'SELECT comment_id FROM e2ee_share_comments')
+      ).toHaveLength(24);
+
+      srv.db
+        .prepare(
+          "DELETE FROM e2ee_share_comments WHERE comment_id = 'fixture_0'"
+        )
+        .run();
+      const seal = (text: string) =>
+        sealShareComment({
+          projectId,
+          shareId: link.shareId,
+          shareKey: access.shareKey,
+          keyEpoch: access.keyEpoch,
+          epochBindingHash: access.epochBindingHash,
+          schemaVersion: access.schemaVersion,
+          authorName: 'Visitor',
+          comment: { anchor: PIN, text },
+          now: Date.now()
+        });
+      const created = await seal('A comment that fits');
+      const firstParty = await visitorApi.postLinkComment!(
+        access.token,
+        created
+      );
+      expect(firstParty.comments.map((comment) => comment.commentId)).toEqual([
+        created.commentId
+      ]);
+      const legacy = await worker.fetch(
+        new Request('https://example.com/api/e2ee/share/comments', {
+          method: 'POST',
+          headers: { 'x-openzcad-share-token': access.token },
+          body: JSON.stringify(await seal('Another comment that fits'))
+        }),
+        srv.env
+      );
+      expect(legacy.status).toBe(201);
+      const legacyResult = (await legacy.json()) as {
+        comments: { commentId: string }[];
+      };
+      expect(legacyResult.comments.map(({ commentId }) => commentId)).toContain(
+        created.commentId
+      );
+    });
+
+    it('pages the existing member logs and atomically refuses growth above the project byte budget', async () => {
+      const { srv, member, projectId } = await sharedProject(
+        accounts(),
+        owner,
+        other,
+        'editor'
+      );
+      srv.db
+        .prepare(
+          'INSERT INTO users (id, email, created_at) VALUES (?, NULL, ?)'
+        )
+        .run('user_retired_fixture', '2026-11-17');
+      const insert = srv.db.prepare(
+        `INSERT INTO e2ee_project_comment_logs
+          (project_id, user_id, sequence, key_epoch, envelope,
+           wrapped_version_key, signature, signer_device_id, updated_at)
+         VALUES (?, ?, 1, 0, ?, ?, ?, 'fixture-device', '2026-11-17')`
+      );
+      for (const userId of [OWNER, THIRD, 'user_retired_fixture']) {
+        insert.run(
+          projectId,
+          userId,
+          'a'.repeat(1_400_000),
+          'b'.repeat(55),
+          'c'.repeat(98)
+        );
+      }
+      const editor = page(srv, member);
+      const api = createEncryptedCommentsApi((path, init) =>
+        editor.fetcher(path, init)
+      );
+      const logs = await api.logs(projectId);
+      expect(logs.logs.map((log) => log.userId)).toEqual(
+        [OWNER, 'user_retired_fixture', THIRD].sort()
+      );
+      const pages = srv.results.filter(({ sql }) =>
+        sql.includes('ORDER BY user_id LIMIT 2')
+      );
+      expect(pages).toHaveLength(2);
+      expect(pages.every(({ bytes }) => bytes < 3 * 1024 * 1024)).toBe(true);
+
+      // Use a separately sealed, valid first log as input to the save path.
+      // The stored fixture envelopes are opaque to this API.
+      const isolated = createEncryptedComments({
+        userId: member.account.userId,
+        kit: editor.store.replaced,
+        pins: editor.pins,
+        api: {
+          ...api,
+          async logs() {
+            return { logs: [] };
+          }
+        }
+      });
+      await expect(
+        isolated.create(projectId, OWNER, 'Editor', {
+          anchor: PIN,
+          text: 'A comment over the aggregate limit'
+        })
+      ).rejects.toMatchObject({ status: 409, code: 'COMMENT_LIMIT' });
+      expect(
+        rows(srv, 'SELECT user_id FROM e2ee_project_comment_logs')
+      ).toHaveLength(3);
+      srv.db
+        .prepare('DELETE FROM e2ee_project_comment_logs WHERE user_id = ?')
+        .run('user_retired_fixture');
+      await isolated.create(projectId, OWNER, 'Editor', {
+        anchor: PIN,
+        text: 'A comment that fits'
+      });
+      expect((await api.logs(projectId)).logs).toHaveLength(3);
+    });
+
     it('takes a grant only from the owner, for a live link, signed by a certified owner device', async () => {
       const { srv, laptop, member, projectId, link } = await sharedWithLink();
       // An editor cannot grant comments.

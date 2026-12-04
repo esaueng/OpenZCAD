@@ -172,6 +172,117 @@ describe('collaboration room socket handling', () => {
       now.mockRestore();
     }
   });
+  it('charges one frame budget to all sockets of the same account', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(10_000);
+    try {
+      const { context } = createRoomContext();
+      const room = createTestRoom(context, {});
+      const sockets = [];
+      for (let i = 0; i < 8; i++) {
+        const socket = await openSocket(room, 'proj_frame_limit');
+        await socket.receive(hello(null, `client_${i}`));
+        sockets.push(socket);
+      }
+      for (let i = 0; i < 22; i++) await sockets[i % 8]!.receive('{}');
+      expect(sockets.every((socket) => socket.closed === null)).toBe(true);
+      await sockets[0]!.receive('{}');
+      expect(sockets[0]!.closed).toMatchObject({ code: 1008 });
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('charges the presence fan-out to the account across its sockets', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(20_000);
+    try {
+      const { context } = createRoomContext();
+      const room = createTestRoom(context, {});
+      const observer = await openSocket(room, 'proj_presence_budget', {
+        ...ownerIdentity,
+        userId: 'user_observer'
+      });
+      await observer.receive(hello(null, 'observer'));
+      const sockets = [];
+      for (let i = 0; i < 8; i++) {
+        const socket = await openSocket(room, 'proj_presence_budget');
+        await socket.receive(hello(null, `client_${i}`));
+        sockets.push(socket);
+      }
+      const before = observer
+        .frames()
+        .filter((frame) => frame.type === 'presence').length;
+      for (const status of ['idle', 'active']) {
+        for (const [i, socket] of sockets.entries()) {
+          await socket.receive(
+            JSON.stringify({
+              type: 'presence',
+              clientId: `client_${i}`,
+              status
+            })
+          );
+        }
+      }
+      const after = observer
+        .frames()
+        .filter((frame) => frame.type === 'presence').length;
+      expect(after - before).toBe(8);
+      now.mockReturnValue(21_000);
+      await sockets[0]!.receive(
+        JSON.stringify({
+          type: 'presence',
+          clientId: 'client_0',
+          status: 'active'
+        })
+      );
+      const presence = observer.lastFrame();
+      expect(presence?.type).toBe('presence');
+      if (presence?.type !== 'presence') throw new Error('Expected presence.');
+      expect(
+        presence.members.find(({ clientId }) => clientId === 'client_0')
+      ).toMatchObject({ status: 'active' });
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('does not parse large room frames before checking message class and writer role', async () => {
+    const { context } = createRoomContext();
+    const room = createTestRoom(context, {});
+    const viewer = await openSocket(room, 'proj_control_limit', {
+      ...ownerIdentity,
+      userId: 'user_viewer',
+      role: 'viewer'
+    });
+    await viewer.receive(hello(null, 'viewer'));
+    const writer = await openSocket(room, 'proj_control_limit');
+    await writer.receive(hello(null, 'writer'));
+    const nonDocument = JSON.stringify({
+      type: 'presence',
+      clientId: 'writer',
+      status: 'active',
+      extra: 'p'.repeat(4096)
+    });
+    const viewerDocument = JSON.stringify({
+      type: 'document',
+      clientId: 'viewer',
+      document: { name: 'd'.repeat(4096) }
+    });
+    const parse = vi.spyOn(JSON, 'parse');
+    try {
+      await writer.receive(nonDocument);
+      await viewer.receive(viewerDocument);
+      expect(writer.closed).toMatchObject({ code: 1009 });
+      expect(viewer.closed).toMatchObject({ code: 1009 });
+      expect(
+        parse.mock.calls.some(
+          ([input]) => input === nonDocument || input === viewerDocument
+        )
+      ).toBe(false);
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
   it('restores open sockets and presence after hibernation', async () => {
     const { context } = createRoomContext();
     const base = createProjectDocument('Sleeping room', toUserId('user_room'));
