@@ -2,37 +2,78 @@ name: History privacy
 
 on:
   pull_request_target:
+    branches: [main]
     types: [opened, synchronize, reopened, edited, ready_for_review]
   workflow_run:
-    workflows: ["History privacy request"]
+    workflows: ['History privacy request']
     types: [completed]
   workflow_dispatch:
     inputs:
       audit_head:
-        description: "Optional exact commit to audit during protected bootstrap"
+        description: 'Optional exact commit to audit'
+        required: false
+        type: string
+      audit_pr:
+        description: 'External PR number to approve at audit_head (requires review of that exact head)'
         required: false
         type: string
   schedule:
-    - cron: "23 8 * * *"
+    - cron: '23 8 * * *'
 
 permissions:
   contents: read
+  pull-requests: read
+
+concurrency:
+  # Metadata edits skip admission and must not replace an active PR run.
+  group: >-
+    history-privacy-${{ github.event_name }}-${{
+    ((github.event.action != 'edited' || github.event.changes.base != null) && github.event.pull_request.number)
+    || inputs.audit_pr || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request_target' }}
 
 jobs:
-  history-privacy-audit:
+  pr-admission:
+    # A fork gets no App verdict or protected run until a maintainer dispatches
+    # the exact head. In particular, a skipped admission must never open the gate.
     if: >-
-      github.event_name != 'workflow_run' ||
-      (github.event.workflow_run.head_repository.full_name == github.repository &&
-       (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'merge_group'))
+      github.ref == 'refs/heads/main' &&
+      ((github.event_name == 'pull_request_target' &&
+        (github.event.action != 'edited' || github.event.changes.base != null) &&
+        github.event.pull_request.head.repo.id == github.event.repository.id) ||
+       (github.event_name == 'workflow_dispatch' && inputs.audit_pr != ''))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout: .github/privacy
+      - name: Bound PR history before allowing the protected audit
+        env:
+          GH_READ_TOKEN: ${{ github.token }}
+        run: python3 .github/privacy/history_privacy.py --admit-pr
+
+  history-privacy-audit:
+    needs: pr-admission
+    if: >-
+      always() && !cancelled() && github.ref == 'refs/heads/main' &&
+      (needs.pr-admission.result == 'success' ||
+       github.event_name == 'schedule' ||
+       (github.event_name == 'workflow_dispatch' && inputs.audit_pr == '') ||
+       (github.event_name == 'workflow_run' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'merge_group')))
     environment: history-privacy
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      # This definition runs only from trusted main or the exact protected
-      # bootstrap tag permitted by the environment's branch/tag restrictions.
+      # Pin code and policy to the immutable commit of this trusted main
+      # workflow, even when main advances while admission is running.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: efcd61354b46ea0216c9dc6ebcb49174208be5e2
+          ref: ${{ github.workflow_sha }}
           persist-credentials: false
           sparse-checkout: .github/privacy
       - name: Create narrowly scoped check publisher token
@@ -45,6 +86,7 @@ jobs:
       - name: Inspect incoming objects and publish the exact-head check
         env:
           GH_TOKEN: ${{ steps.publisher.outputs.token }}
+          GH_READ_TOKEN: ${{ github.token }}
           HISTORY_PRIVACY_HMAC_KEY: ${{ secrets.HISTORY_PRIVACY_HMAC_KEY }}
         run: python3 .github/privacy/history_privacy.py --ci
       - name: Publish protected public-identity verdict

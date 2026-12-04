@@ -63,15 +63,8 @@ describe('deployment realms follow the Workers’ routes', () => {
       expect(page(new URL(origin).hostname), origin).toBe('stable');
   });
 
-  it('leaves Previews outside every realm', () => {
-    const previews = routes('wrangler.jsonc').filter(
-      (route) => route.previews_enabled
-    );
-    expect(previews.length).toBeGreaterThan(0);
-    for (const route of previews) {
-      expect(page(route.pattern)).toBeNull();
-      expect(page(`feature-x.${route.pattern}`)).toBeNull();
-    }
+  it.each(channels)('keeps Preview routes disabled in %s', (path) => {
+    expect(routes(path).filter((route) => route.previews_enabled)).toEqual([]);
   });
 
   it('binds the iPhone and iPad app’s lists to the host its native proxy calls', () => {

@@ -6,7 +6,7 @@ describe('workflow runner policy', () => {
   it('keeps every workflow on a named hosted runner', () => {
     const workflowDirectory = '.github/workflows';
     const expectedRunners: Record<string, string[]> = {
-      'history-privacy.yml': ['ubuntu-24.04'],
+      'history-privacy.yml': ['ubuntu-24.04', 'ubuntu-24.04'],
       'history-privacy-request.yml': ['ubuntu-24.04'],
       'ci.yml': [],
       'ci-recovery.yml': ['ubuntu-24.04'],

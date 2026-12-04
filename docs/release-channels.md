@@ -3,17 +3,17 @@
 The hosted app runs as two Cloudflare Workers that share code but nothing
 else.
 
-|                                 | Beta                                                                 | Stable (production)                            |
-| ------------------------------- | -------------------------------------------------------------------- | ---------------------------------------------- |
-| Worker                          | `openzcad-beta` (`wrangler.jsonc`)                                   | `openzcad-stable` (`wrangler.stable.jsonc`)    |
-| Address                         | `beta.zcad.app`                                                      | `zcad.app` (also `stable.zcad.app`)            |
-| D1 and R2                       | `openzcad-beta`, `openzcad-beta-artifacts`                           | `openzcad-stable`, `openzcad-stable-artifacts` |
-| Email sender                    | `noreply@beta.zcad.app`                                              | `noreply@zcad.app`                             |
-| Email-code Turnstile widget     | OpenZCAD beta email-code (also used by Previews)                     | OpenZCAD stable email-code                     |
-| Deploys from                    | `main`, on every merge                                               | `stable`, only when promoted                   |
-| Deploy command (Workers Builds) | `pnpm run deploy:beta`                                               | `pnpm run deploy:stable`                       |
-| Signed-in API reads             | 3,000 per account per minute                                         | 3,000 per account per minute                   |
-| Previews                        | `<branch>.dev.zcad.app` on staging data ([previews.md](previews.md)) | none                                           |
+|                                 | Beta                                             | Stable (production)                            |
+| ------------------------------- | ------------------------------------------------ | ---------------------------------------------- |
+| Worker                          | `openzcad-beta` (`wrangler.jsonc`)               | `openzcad-stable` (`wrangler.stable.jsonc`)    |
+| Address                         | `beta.zcad.app`                                  | `zcad.app` (also `stable.zcad.app`)            |
+| D1 and R2                       | `openzcad-beta`, `openzcad-beta-artifacts`       | `openzcad-stable`, `openzcad-stable-artifacts` |
+| Email sender                    | `noreply@beta.zcad.app`                          | `noreply@zcad.app`                             |
+| Email-code Turnstile widget     | OpenZCAD beta email-code (also used by Previews) | OpenZCAD stable email-code                     |
+| Deploys from                    | `main`, on every merge                           | `stable`, only when promoted                   |
+| Deploy command (Workers Builds) | `pnpm run deploy:beta`                           | `pnpm run deploy:stable`                       |
+| Signed-in API reads             | 3,000 per account per minute                     | 3,000 per account per minute                   |
+| Previews                        | disabled ([previews.md](previews.md))            | none                                           |
 
 Accounts, projects, secrets, sessions, rate-limit budgets and
 collaboration rooms are separate. A user of one channel has no account on
@@ -34,8 +34,7 @@ The word beside the OpenZCAD wordmark names the channel the page runs on
 (`apps/web/src/lib/releaseChannel.ts`): **Stable** in green on `zcad.app`,
 `stable.zcad.app` and the desktop app; **Beta** in the accent blue on
 `beta.zcad.app` and self-hosted deployments; **Dev** in orange on a Vite
-development server, a local build (`localhost`, loopback) and Worker
-Previews (`*.dev.zcad.app`).
+development server or a local build (`localhost`, loopback).
 
 ## Realms: each channel's state in the browser
 

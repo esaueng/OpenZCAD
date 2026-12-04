@@ -36,7 +36,6 @@
     "lint": "node --max-old-space-size=6144 node_modules/eslint/bin/eslint.js apps packages test types --ext .ts,.tsx",
     "lint:paths": "node --max-old-space-size=6144 node_modules/eslint/bin/eslint.js --ext .ts,.tsx",
     "format": "prettier --write .",
-    "migrate:preview": "pnpm --filter @openzcad/web exec wrangler d1 migrations apply DB --remote --config ../../wrangler.preview-migrations.jsonc",
     "selfhost:check": "node scripts/validate-deployment-config.mjs --config wrangler.selfhost.jsonc --target selfhost",
     "check:seal2-interop": "go -C tools/seal2-check test -count=1 -v ./...",
     "check:release-build": "node scripts/check-release-build.mjs",
