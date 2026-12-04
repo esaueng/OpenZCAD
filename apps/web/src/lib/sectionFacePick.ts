@@ -2,7 +2,12 @@ import type {
   GeometryBodyRepresentation,
   TopologySelection
 } from '@openzcad/shared';
-import { nearestSectionAxis } from '@openzcad/viewport/section-plane';
+import {
+  nearestSectionAxis,
+  sectionOffsetRange,
+  sectionPlaneGeometry,
+  type SectionVector3
+} from '@openzcad/viewport/section-plane';
 import type { SectionViewSettings } from '@openzcad/viewport/types';
 import { faceSketchAttachment } from './faceSketchAttachment';
 import { sectionSliderStep, snapSectionOffset } from './sectionAxisRange';
@@ -16,7 +21,7 @@ export const SECTION_PICK_REFUSAL = 'Pick a flat face or a plane';
 type PickedBody = Pick<
   GeometryBodyRepresentation,
   'bodyId' | 'name' | 'topology'
->;
+> & { mesh?: { vertices: ArrayLike<number> } };
 
 export type SectionFacePick =
   { ok: true; section: SectionViewSettings } | { ok: false; reason: string };
@@ -26,7 +31,10 @@ export type SectionFacePick =
  * face's OUTWARD normal as the plane's, so the clip takes away the outside
  * and keeps the material behind the face. It starts one slider step inside
  * the face, where it cuts the body; at the face itself it would only touch
- * it.
+ * it. A step is a two-hundredth of the whole model's span along the normal,
+ * so on a body thinner than two steps there (a plate beside a large part, or
+ * one turned oblique to the axes) the cut starts halfway through the picked
+ * body instead, off the slider's grid, rather than past its far side.
  *
  * The face is named by the same reference a sketch on it stores (an
  * associative schema-v5 face, or a fixed frame on a face a rebuild cannot
@@ -74,8 +82,34 @@ export function sectionCutOnFace(
   const span = range(atFace);
   if (!span) return refused;
   const step = sectionSliderStep(span);
-  return {
-    ok: true,
-    section: { ...atFace, offset: snapSectionOffset(-step, span, step) }
-  };
+  const depth = bodyDepthBehind(atFace, body);
+  const offset =
+    depth !== null && depth / 2 < step
+      ? Math.max(span.min, -depth / 2)
+      : snapSectionOffset(-step, span, step);
+  return { ok: true, section: { ...atFace, offset } };
+}
+
+/**
+ * How far the picked body's mesh reaches behind the face's plane, along the
+ * inward normal; null without a mesh to measure (a reference-only mesh) or
+ * with none of it behind the face.
+ */
+function bodyDepthBehind(
+  section: SectionViewSettings,
+  body: PickedBody
+): number | null {
+  const vertices = body.mesh?.vertices;
+  if (!vertices || vertices.length < 3) return null;
+  const range = sectionOffsetRange(
+    sectionPlaneGeometry(section),
+    meshPoints(vertices)
+  );
+  return range && range.min < 0 ? -range.min : null;
+}
+
+function* meshPoints(vertices: ArrayLike<number>): Iterable<SectionVector3> {
+  for (let index = 0; index + 2 < vertices.length; index += 3) {
+    yield [vertices[index]!, vertices[index + 1]!, vertices[index + 2]!];
+  }
 }

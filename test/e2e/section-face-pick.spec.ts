@@ -1,9 +1,11 @@
 import type { Download, Page } from '@playwright/test';
 import {
+  clickWorldPoint,
   createPrimitiveInPlace,
   expect,
   stubApi,
-  test
+  test,
+  waitForStillViewport
 } from './openzcad-fixtures';
 
 /**
@@ -186,4 +188,140 @@ test('refuses a curved face and stays armed', async ({ page }) => {
     page.getByRole('button', { name: 'Front (XZ plane)' })
   ).toHaveAttribute('aria-pressed', 'true');
   await expect(page.locator('.pmi-add')).toHaveCount(0);
+});
+
+test('an armed pick neither resizes on a drag nor outlives a saved view', async ({
+  page
+}) => {
+  test.setTimeout(120_000);
+  await stubApi(page);
+  await page.goto('/');
+  await page.getByLabel('Project name').fill('Pick Drag Section');
+  await page.getByRole('button', { name: 'New project' }).click();
+  const canvas = page.locator('.viewer-host canvas');
+  await expect(canvas).toBeVisible();
+  await createPrimitiveInPlace(page, 'box', {
+    sizes: { width: '40', depth: '30', height: '20' },
+    name: 'Plate'
+  });
+  await expect(
+    page.locator('.feature-row-main', { hasText: 'Plate' })
+  ).toBeVisible();
+  await waitForStillViewport(page);
+  const before = await selectTopFace(page);
+  expect(before).not.toBeNull();
+  const top: [number, number, number] = [
+    before!.center.x,
+    before!.center.y,
+    before!.center.z
+  ];
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+
+  // A view kept with the cut off.
+  await page
+    .getByRole('toolbar', { name: 'Viewer bar' })
+    .getByRole('button', { name: 'Standard views' })
+    .click();
+  await page.getByRole('button', { name: /Save view/ }).click();
+  await page.keyboard.type('Uncut');
+  await page.keyboard.press('Enter');
+  const goUncut = page.getByRole('button', { name: 'Go to Uncut' });
+  await expect(goUncut).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  const sectionButton = page.getByRole('button', { name: /^Section view/ });
+  await sectionButton.click();
+  await expect(sectionButton).toHaveAttribute('aria-pressed', 'true');
+  const pick = page.getByRole('button', { name: 'Pick a face to cut on' });
+  await pick.click();
+  await expect(pick).toHaveAttribute('aria-pressed', 'true');
+
+  // A drag up the top face along its normal: the face's resize is not
+  // offered while the pick only reads faces, and a drag picks nothing.
+  await waitForStillViewport(page);
+  const [start] = await canvas.evaluate(
+    (element, points) =>
+      new Promise<{ x: number; y: number }[]>((resolve) => {
+        element.dispatchEvent(
+          new CustomEvent('openzcad:e2e-project-points', {
+            detail: {
+              points,
+              resolve: (state: { points: { x: number; y: number }[] }) =>
+                resolve(state.points)
+            }
+          })
+        );
+      }),
+    [[top[0], top[1] - 7.5, top[2]]]
+  );
+  await page.mouse.move(start!.x, start!.y);
+  await page.mouse.down();
+  await page.mouse.move(start!.x, start!.y - 90, { steps: 12 });
+  await page.mouse.up();
+  await expect(pick).toHaveAttribute('aria-pressed', 'true');
+  await expect(
+    page.getByRole('button', { name: 'Front (XZ plane)' })
+  ).toHaveAttribute('aria-pressed', 'true');
+  await page.keyboard.press('Escape');
+  await expect(pick).toHaveAttribute('aria-pressed', 'false');
+  await page.waitForTimeout(1_500);
+  await expect(page.getByRole('contentinfo')).not.toContainText('Rebuilding');
+  const after = await selectTopFace(page);
+  expect(after?.center.z).toBeCloseTo(top[2], 6);
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+
+  // Armed, then the uncut view: the cut goes, and the pick with it, so the
+  // next face click is no cut.
+  await pick.click();
+  await expect(pick).toHaveAttribute('aria-pressed', 'true');
+  await page
+    .getByRole('toolbar', { name: 'Viewer bar' })
+    .getByRole('button', { name: 'Standard views' })
+    .click();
+  await goUncut.click();
+  await expect(sectionButton).toHaveAttribute('aria-pressed', 'false');
+  await waitForStillViewport(page);
+  await clickWorldPoint(page, top);
+  await page.waitForTimeout(1_000);
+  await expect(sectionButton).toHaveAttribute('aria-pressed', 'false');
+});
+
+test('Assemble refuses a section pick and ends one armed in Build', async ({
+  page
+}) => {
+  test.setTimeout(120_000);
+  await stubApi(page);
+  await page.goto('/');
+  await page.getByLabel('Project name').fill('Assemble Pick Section');
+  await page.getByRole('button', { name: 'New project' }).click();
+  await expect(page.locator('.viewer-host canvas')).toBeVisible();
+  await createPrimitiveInPlace(page, 'box');
+  const sectionButton = page.getByRole('button', { name: /^Section view/ });
+  await sectionButton.click();
+  await expect(sectionButton).toHaveAttribute('aria-pressed', 'true');
+  const pick = page.getByRole('button', { name: 'Pick a face to cut on' });
+  await pick.click();
+  await expect(pick).toHaveAttribute('aria-pressed', 'true');
+
+  // Assemble's viewport takes the primary click for its own picks: the
+  // pick ends there, and the palette's Pick is refused.
+  const assemble = page.getByRole('button', { name: 'Assemble', exact: true });
+  await assemble.click();
+  await expect(assemble).toHaveAttribute('aria-pressed', 'true');
+  const field = page.getByRole('combobox', { name: 'Search commands' });
+  const options = page.getByRole('listbox', { name: 'Commands' });
+  await field.fill('/section pick');
+  await expect(options.getByRole('option').first()).toContainText(
+    'Section: pick a plane'
+  );
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('contentinfo')).toContainText(
+    'Pick a section plane in Build or View.'
+  );
+  await field.fill('/section pick');
+  await expect(options.getByRole('option').first()).toContainText(
+    'Section: pick a plane'
+  );
 });

@@ -126,6 +126,58 @@ describe('sectionCutOnFace', () => {
     expect(pick.section.offset).toBe(-0.05);
   });
 
+  it('starts halfway through a picked body thinner than two slider steps', () => {
+    // A 0.2 mm plate whose top face is the box's, beside a part 1 m deep:
+    // the slider's 5 mm step from the face would land past the plate.
+    const plate = {
+      ...body,
+      bbox: { min: { x: 0, y: 0, z: 9.8 }, max: { x: 20, y: 20, z: 10 } },
+      mesh: {
+        kind: 'mesh',
+        vertices: new Float32Array([
+          0, 0, 9.8, 20, 20, 9.8, 20, 0, 10, 0, 20, 10
+        ]),
+        indices: new Uint32Array([0, 1, 2, 0, 1, 3])
+      }
+    } as unknown as GeometryBodyRepresentation;
+    const deep = {
+      bodyId: 'body_deep' as BodyId,
+      consumed: false,
+      bbox: { min: { x: 100, y: 0, z: -990 }, max: { x: 200, y: 100, z: 10 } }
+    } as unknown as GeometryBodyRepresentation;
+    const both = (section: SectionViewSettings) =>
+      sectionRangeForBodies(section, [plate, deep]);
+    const pick = sectionCutOnFace(
+      { bodyId, kind: 'face', topologyId: 'face:top', hash: 61 },
+      plate,
+      both
+    );
+    expect(pick.ok).toBe(true);
+    if (!pick.ok) return;
+    expect(both(pick.section)).toEqual({ min: -1000, max: 0 });
+    // Float32 vertices: 9.8 is stored a hair off.
+    expect(pick.section.offset).toBeCloseTo(-0.1, 6);
+    expect(pick.section.offset).toBeLessThan(0);
+    expect(pick.section.offset).toBeGreaterThan(-0.2);
+  });
+
+  it('keeps the slider step on a picked body deeper than two steps', () => {
+    const solid = {
+      ...body,
+      mesh: {
+        kind: 'mesh',
+        vertices: new Float32Array([0, 0, 0, 20, 20, 0, 20, 0, 10, 0, 20, 10]),
+        indices: new Uint32Array([0, 1, 2, 0, 1, 3])
+      }
+    } as unknown as GeometryBodyRepresentation;
+    const pick = sectionCutOnFace(
+      { bodyId, kind: 'face', topologyId: 'face:top', hash: 61 },
+      solid,
+      range
+    );
+    expect(pick.ok && pick.section.offset).toBe(-0.05);
+  });
+
   it('refuses a curved face', () => {
     expect(
       sectionCutOnFace(

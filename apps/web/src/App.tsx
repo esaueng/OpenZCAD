@@ -12706,11 +12706,15 @@ export function App() {
       !displayedGeometryComplete ||
       movePreview ||
       tool ||
+      // An armed section pick only reads a face: a drag on one must not
+      // start the face's resize under it.
+      sectionPick ||
       currentGeometrySnapshot !== null
         ? EMPTY_BODY_IDS
         : directEditableBodyIds,
     [
       modelingLocked,
+      sectionPick,
       displayedGeometryComplete,
       movePreview,
       tool,
@@ -16587,8 +16591,10 @@ export function App() {
               viewport: { ...current.viewport, fieldOfView: view.fieldOfView }
             });
           }
-          // The exact section on screen belongs to the cut being replaced.
+          // The exact section on screen belongs to the cut being replaced,
+          // and a pick armed over it with it.
           clearSectionOutline();
+          setSectionPick(false);
           setViewerSettings((current) => {
             const { sectionView: _previous, ...rest } = current;
             return {
@@ -17117,6 +17123,11 @@ export function App() {
       setStatus('Nothing to cut yet · add or show a body first.', {
         immediate: true
       });
+      return;
+    }
+    if (assembleMode) {
+      // Assemble's viewport takes every primary click for its own picks.
+      setStatus('Pick a section plane in Build or View.', { refusal: true });
       return;
     }
     if (
@@ -26651,7 +26662,8 @@ export function App() {
   const emptyBoxSelectExplainedRef = useRef(false);
 
   function handleBoxSelectFromViewer(bodyIds: string[]) {
-    if (extrudeEditRef.current) return;
+    // An armed section pick takes one face click; a sweep selects nothing.
+    if (extrudeEditRef.current || sectionPick) return;
     if (
       bodyIds.length > 0 &&
       deferMoveSelection({ kind: 'box', bodyIds: [...bodyIds] as BodyId[] })
@@ -26729,7 +26741,7 @@ export function App() {
     selections: TopologySelection[],
     kind: 'face' | 'edge'
   ) {
-    if (extrudeEditRef.current) return;
+    if (extrudeEditRef.current || sectionPick) return;
     if (selections.length === 0) {
       // A sweep during an in-place Fillet or Chamfer only adds edges, so
       // one that caught none leaves its edges, and their highlight, as
@@ -39198,22 +39210,30 @@ export function App() {
   // after it was armed, and ends with the project it was armed on.
   useEffect(() => {
     if (
+      assembleMode ||
       measuring ||
       tool !== null ||
       inPlace.active ||
       interaction.mode === 'sketch' ||
       commentPlacing ||
-      movePreview !== null
+      movePreview !== null ||
+      faceRepair !== null ||
+      datumRepair !== null ||
+      toFacePick !== null
     ) {
       setSectionPick(false);
     }
   }, [
+    assembleMode,
     measuring,
     tool,
     inPlace.active,
     interaction.mode,
     commentPlacing,
-    movePreview
+    movePreview,
+    faceRepair,
+    datumRepair,
+    toFacePick
   ]);
   useEffect(() => {
     setSectionPick(false);
