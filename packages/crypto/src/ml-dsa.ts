@@ -1,7 +1,7 @@
 import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
 import { copyBytes, snapshotBytes, type Bytes } from './bytes';
 import { E2eeError } from './errors';
-import { systemRandom } from './primitives';
+import { primitivesFor, systemRandom, type GuardOptions } from './primitives';
 
 /** ML-DSA-65 (FIPS 204) public key. */
 export const ML_DSA_65_PUBLIC_KEY_BYTES = 1952;
@@ -76,6 +76,22 @@ export const mlDsa65: MlDsa65 = {
 };
 
 /**
+ * @internal `mlDsa65` under the guard of `options` (see `Primitives`):
+ * nothing starts once the operation ended, and a result produced after that
+ * never reaches the next step. Without a guard, the plain operations.
+ */
+export function guardedMlDsa65(options?: GuardOptions): MlDsa65 {
+  const p = primitivesFor(options);
+  return {
+    keygen: (seed) => p.step(() => mlDsa65.keygen(seed)),
+    sign: (seed, message, context, randomness) =>
+      p.step(() => mlDsa65.sign(seed, message, context, randomness)),
+    verify: (publicKey, message, signature, context) =>
+      p.step(() => mlDsa65.verify(publicKey, message, signature, context))
+  };
+}
+
+/**
  * A copy of caller ML-DSA public-key bytes, taken before the first await.
  * The key comes from someone else, so a wrong length is `malformed`.
  */
@@ -130,10 +146,13 @@ export async function generateMlDsa65KeyPair(): Promise<MlDsa65KeyPair> {
 }
 
 /** The 1952-byte public key for a stored 32-byte seed. */
-export async function mlDsa65PublicKey(seed: Uint8Array): Promise<Bytes> {
+export async function mlDsa65PublicKey(
+  seed: Uint8Array,
+  options?: GuardOptions
+): Promise<Bytes> {
   const own = snapshotMlDsaSeed(seed);
   try {
-    return (await mlDsa65.keygen(own)).publicKey;
+    return (await guardedMlDsa65(options).keygen(own)).publicKey;
   } finally {
     own.fill(0);
   }

@@ -56,6 +56,7 @@ import {
   wrapKey,
   type Bytes,
   type DeviceListPin,
+  type GuardOptions,
   type SignedDeviceListEntry,
   type UnlockTarget,
   type VerifiedDeviceList
@@ -457,11 +458,12 @@ async function openClassicalTarget(
   target: UnlockTarget,
   secret: Uint8Array,
   /**
-   * The operation's guard: throws to stop. Checked by the unwrap before it
-   * decrypts, and again before the opened key is imported.
+   * The operation's guard: throws to stop. The unwrap and the public-key
+   * check run their primitives under it (`GuardOptions`).
    */
   assertActive?: () => void
 ): Promise<Bytes> {
+  const guard: GuardOptions = assertActive ? { assertActive } : {};
   let pkcs8: Bytes;
   try {
     pkcs8 = await unwrapKey(
@@ -474,7 +476,7 @@ async function openClassicalTarget(
         unlockId: target.targetId,
         identityKeyHash: toHex(list.identityKeyHash)
       },
-      assertActive ? { assertActive } : {}
+      guard
     );
   } catch (error) {
     if (isE2eeError(error, 'authentication-failed')) {
@@ -487,15 +489,14 @@ async function openClassicalTarget(
     }
     throw error;
   }
+  let publicKey: Bytes;
   try {
-    assertActive?.();
+    publicKey = await publicKeyOfPrivateKey(pkcs8, 'ECDH', guard);
   } catch (error) {
     pkcs8.fill(0);
     throw error;
   }
-  if (
-    !sameBytes(await publicKeyOfPrivateKey(pkcs8, 'ECDH'), target.publicKey)
-  ) {
+  if (!sameBytes(publicKey, target.publicKey)) {
     pkcs8.fill(0);
     throw new EncryptionFlowError(
       'key-mismatch',
@@ -565,7 +566,8 @@ const isVersion4 = (entry: Uint8Array) => entry[3] === 4;
 export async function certifiedKey(
   keys: readonly PqPublicKeyRecordText[] | undefined,
   algorithm: PqKeyAlgorithm,
-  keyHash: Uint8Array
+  keyHash: Uint8Array,
+  guard?: GuardOptions
 ): Promise<Bytes> {
   const hex = toHex(keyHash);
   const record = keys?.find((key) => key.keyHash === hex);
@@ -575,10 +577,11 @@ export async function certifiedKey(
       `The server has no ${algorithm} key the device list certifies.`
     );
   }
-  return verifyPqPublicKeyRecord(fromBase64Url(record.record), {
-    algorithm,
-    keyHash
-  });
+  return verifyPqPublicKeyRecord(
+    fromBase64Url(record.record),
+    { algorithm, keyHash },
+    guard
+  );
 }
 
 /**
@@ -1272,23 +1275,21 @@ async function openPqCredentialRecords(
   secret: Uint8Array,
   exportIdentity = false,
   /**
-   * The operation's guard: throws to stop. Checked right before each key
-   * is opened, so a lock during any earlier await (the account-key wrap's
-   * open among them) opens nothing after it.
+   * The operation's guard: throws to stop. Every helper below runs its
+   * primitives under it (`GuardOptions`), so a lock at any point imports,
+   * derives, opens or expands nothing after it.
    */
   assertActive?: () => void
 ): Promise<OpenedPqCredential> {
   const method = targetMethod(target);
-  // Each wrap open checks the guard after its own awaits too.
-  const opening = assertActive ? { assertActive } : {};
+  const guard: GuardOptions = assertActive ? { assertActive } : {};
   let halves: { ecdhPrivateKey: Bytes; mlKemSeed: Bytes };
   try {
-    assertActive?.();
     halves = await unwrapUnlockTargetKeyV2(
       secret,
       records.unlockTargetKey,
       v2Context(userId, list, target, identityMlDsaKeyHash, floorEntryHash),
-      opening
+      guard
     );
   } catch (error) {
     if (isE2eeError(error, 'authentication-failed')) {
@@ -1303,15 +1304,14 @@ async function openPqCredentialRecords(
   }
   const opened: Bytes[] = [];
   try {
-    assertActive?.();
-    const mlKemPublicKey = await mlKem768PublicKey(halves.mlKemSeed);
+    const mlKemPublicKey = await mlKem768PublicKey(halves.mlKemSeed, guard);
     if (
       !sameBytes(
-        await pqPublicKeyHash('ML-KEM-768', mlKemPublicKey),
+        await pqPublicKeyHash('ML-KEM-768', mlKemPublicKey, guard),
         mlKemKeyHash
       ) ||
       !sameBytes(
-        await publicKeyOfPrivateKey(halves.ecdhPrivateKey, 'ECDH'),
+        await publicKeyOfPrivateKey(halves.ecdhPrivateKey, 'ECDH', guard),
         target.publicKey
       )
     ) {
@@ -1320,49 +1320,44 @@ async function openPqCredentialRecords(
         'The unlock target does not match the device list.'
       );
     }
-    assertActive?.();
     const recipient: SealV2Recipient = {
       ecdhPrivateKey: await importEncryptionPrivateKey(
         halves.ecdhPrivateKey,
-        false
+        false,
+        guard
       ),
       ecdhPublicKey: target.publicKey,
       mlKemSeed: halves.mlKemSeed,
       mlKemPublicKey
     };
-    assertActive?.();
     const accountKey = await openSealedKeyV2(
       recipient,
       records.accountKey,
       sealContext('account-key', userId, method, target.targetId),
-      opening
+      guard
     );
     opened.push(accountKey);
-    assertActive?.();
     if (
-      !sameBytes(await accountKeyCommitment(accountKey), expectedCommitment)
+      !sameBytes(
+        await accountKeyCommitment(accountKey, guard),
+        expectedCommitment
+      )
     ) {
       throw new EncryptionFlowError(
         'key-mismatch',
         'The account key does not match the one your device list certifies.'
       );
     }
-    // After the account key's open and check: a lock meanwhile opens
-    // neither identity half.
-    assertActive?.();
     const identityPkcs8 = await openSealedKeyV2(
       recipient,
       records.identityKey,
       sealContext('identity-key', userId, method, target.targetId),
-      opening
+      guard
     );
     opened.push(identityPkcs8);
-    // After the wrap's open: a lock meanwhile imports no identity key, not
-    // even for the public-key check.
-    assertActive?.();
     if (
       !sameBytes(
-        await publicKeyOfPrivateKey(identityPkcs8, 'ECDSA'),
+        await publicKeyOfPrivateKey(identityPkcs8, 'ECDSA', guard),
         list.identityKey
       )
     ) {
@@ -1371,21 +1366,19 @@ async function openPqCredentialRecords(
         'The identity key does not match the device list.'
       );
     }
-    assertActive?.();
     const identityMlDsaSeed = await openSealedKeyV2(
       recipient,
       records.identityPqKey,
       sealContext('identity-pq-key', userId, method, target.targetId),
-      opening
+      guard
     );
     opened.push(identityMlDsaSeed);
-    // After the wrap's open: a lock meanwhile expands no ML-DSA key.
-    assertActive?.();
     if (
       !sameBytes(
         await pqPublicKeyHash(
           'ML-DSA-65',
-          await mlDsa65PublicKey(identityMlDsaSeed)
+          await mlDsa65PublicKey(identityMlDsaSeed, guard),
+          guard
         ),
         identityMlDsaKeyHash
       )
@@ -1395,10 +1388,10 @@ async function openPqCredentialRecords(
         'The identity’s post-quantum key does not match the device list.'
       );
     }
-    assertActive?.();
     const identityPrivateKey = await importSigningPrivateKey(
       identityPkcs8,
-      exportIdentity
+      exportIdentity,
+      guard
     );
     opened.length = 0;
     return { identityPrivateKey, identityPkcs8, identityMlDsaSeed, accountKey };
@@ -1748,13 +1741,16 @@ export async function seedRepairs(
       )
   );
   if (missing.length === 0) return [];
+  // Every seal runs its primitives under the operation's guard.
+  const guard = guardOf(ctx);
   const records = keys ?? (await ctx.api.account()).current?.pq?.keys;
   const repairs: E2eeWrapInput[] = [];
   for (const target of missing) {
     const mlKemPublicKey = await certifiedKey(
       records,
       'ML-KEM-768',
-      target.mlKemKeyHash!
+      target.mlKemKeyHash!,
+      guard
     );
     repairs.push({
       purpose: 'identity-pq-key',
@@ -1768,12 +1764,18 @@ export async function seedRepairs(
             ctx.userId,
             targetMethod(target),
             target.targetId
-          )
+          ),
+          guard
         )
       )
     });
   }
   return repairs;
+}
+
+/** The guard of `ctx` as the crypto helpers take it (`GuardOptions`). */
+function guardOf(ctx: { readonly assertActive?: () => void }): GuardOptions {
+  return ctx.assertActive ? { assertActive: ctx.assertActive } : {};
 }
 
 /**
@@ -2069,7 +2071,9 @@ export async function migratePqCredential(
     );
   }
   return ctx.store.withDeviceLock(ctx.userId, async () => {
-    ctx.assertActive?.();
+    // Every key open, hash, seal and wrap below runs its primitives under
+    // the operation's guard, so a lock at any point starts nothing after it.
+    const guard = guardOf(ctx);
     const identity = await openPqCredentialRecords(
       ctx.userId,
       list,
@@ -2085,12 +2089,10 @@ export async function migratePqCredential(
     );
     const secret = new Uint8Array(options.credential.secret);
     let ecdhPkcs8: Bytes | null = null;
-    const mlKem = await generateMlKem768KeyPair();
+    let mlKemSeed: Bytes | null = null;
     try {
-      // After the migrated identity's last await (its key import) and the
-      // ML-KEM key generation: a lock meanwhile decrypts nothing of the
-      // older credential. The unwrap checks again after its own KDF.
-      ctx.assertActive?.();
+      const mlKem = await generateMlKem768KeyPair(guard);
+      mlKemSeed = mlKem.seed;
       // The ceremony with this credential's own secret.
       ecdhPkcs8 = await openClassicalTarget(
         ctx.userId,
@@ -2100,7 +2102,11 @@ export async function migratePqCredential(
         secret,
         ctx.assertActive
       );
-      const mlKemKeyHash = await pqPublicKeyHash('ML-KEM-768', mlKem.publicKey);
+      const mlKemKeyHash = await pqPublicKeyHash(
+        'ML-KEM-768',
+        mlKem.publicKey,
+        guard
+      );
       const head = list.head;
       if (!isPqDeviceListEntry(head)) {
         throw new PqSwitchError('not-switched', 'The head is not version 4.');
@@ -2138,7 +2144,8 @@ export async function migratePqCredential(
             await sealKeyV2(
               recipient,
               identity.accountKey,
-              sealContext('account-key', ctx.userId, method, target.targetId)
+              sealContext('account-key', ctx.userId, method, target.targetId),
+              guard
             )
           )
         },
@@ -2149,7 +2156,8 @@ export async function migratePqCredential(
             await sealKeyV2(
               recipient,
               identity.identityPkcs8,
-              sealContext('identity-key', ctx.userId, method, target.targetId)
+              sealContext('identity-key', ctx.userId, method, target.targetId),
+              guard
             )
           )
         },
@@ -2165,7 +2173,8 @@ export async function migratePqCredential(
                 ctx.userId,
                 method,
                 target.targetId
-              )
+              ),
+              guard
             )
           )
         },
@@ -2182,7 +2191,8 @@ export async function migratePqCredential(
                 target,
                 identityMlDsaKeyHash,
                 floor.entryHash
-              )
+              ),
+              guard
             )
           )
         }
@@ -2231,7 +2241,7 @@ export async function migratePqCredential(
     } finally {
       secret.fill(0);
       ecdhPkcs8?.fill(0);
-      mlKem.seed.fill(0);
+      mlKemSeed?.fill(0);
       identity.identityPkcs8.fill(0);
       identity.identityMlDsaSeed.fill(0);
       identity.accountKey.fill(0);
@@ -2311,10 +2321,15 @@ export async function openDeviceAccountKeyPq(
   method: 'device' | 'device-approval'
 ): Promise<Bytes> {
   refuseSeal1AfterFloor(ctx.userId, list, sealed, 'account key');
+  // Every primitive below runs under the operation's guard.
+  const guard = guardOf(ctx);
   if (method === 'device' && isSwitchedList(list)) {
     // Pending devices receive nothing new (`context-mismatch` from the
     // library), so they unlock by recovery key or passkey until upgraded.
-    certifiedPqDevice(list, await publicKeyHash(device.signingPublicKey));
+    certifiedPqDevice(
+      list,
+      await publicKeyHash(device.signingPublicKey, guard)
+    );
   }
   const recipient = await ctx.pqDeviceRecipient?.(device);
   if (!recipient) {
@@ -2323,11 +2338,8 @@ export async function openDeviceAccountKeyPq(
       'This device has no post-quantum keys yet. Unlock it with your recovery key or a passkey.'
     );
   }
-  // After the recipient's awaits (a device-record read, a seed open): an
-  // operation that ended meanwhile opens no account key.
-  ctx.assertActive?.();
-  // And inside the open, after each of its awaits (ECDH, decapsulation,
-  // the KEK).
+  // The open checks the guard as it starts, after the recipient's awaits
+  // (a device-record read, a seed open), and around each of its primitives.
   return openSealedKeyV2(
     recipient,
     sealed,
@@ -2337,7 +2349,7 @@ export async function openDeviceAccountKeyPq(
       method,
       unlockId: device.deviceId
     },
-    ctx.assertActive ? { assertActive: ctx.assertActive } : {}
+    guard
   );
 }
 
@@ -2386,6 +2398,8 @@ export async function openHistoricalAccount(
 ): Promise<HistoricalAccount> {
   // Closing the view that asked, a lock or a sign-out ends the unlock.
   const requireSession = keyOperationGuard(ctx.userId, ctx.readScope);
+  // Every hash, import, open and check below runs under it.
+  const guard: GuardOptions = { assertActive: requireSession };
   const list = account.list;
   if (!isSwitchedList(list) || !list.floor?.preFloor) {
     throw new PqSwitchError(
@@ -2404,7 +2418,7 @@ export async function openHistoricalAccount(
   const record = wrapBytes(account.wraps, 'account-key', target.targetId);
   let expected: { preFloorSequence: number; accountKeyCommitment: Bytes };
   try {
-    expected = await verifyHistoricalWrap(list, target.targetId, record);
+    expected = await verifyHistoricalWrap(list, target.targetId, record, guard);
   } catch (error) {
     if (isE2eeError(error, 'context-mismatch')) {
       throw new PqSwitchError(
@@ -2424,11 +2438,9 @@ export async function openHistoricalAccount(
   );
   let key: Bytes;
   try {
-    // After the target's checks: a lock meanwhile opens no historical key.
-    requireSession();
     key = await openSealedKey(
       {
-        privateKey: await importEncryptionPrivateKey(pkcs8, false),
+        privateKey: await importEncryptionPrivateKey(pkcs8, false, guard),
         publicKey: target.publicKey
       },
       record,
@@ -2437,13 +2449,14 @@ export async function openHistoricalAccount(
         userId: ctx.userId,
         method: 'passkey-prf',
         unlockId: target.targetId
-      }
+      },
+      guard
     );
   } finally {
     pkcs8.fill(0);
   }
   try {
-    await checkHistoricalAccountKey(key, expected.accountKeyCommitment);
+    await checkHistoricalAccountKey(key, expected.accountKeyCommitment, guard);
   } catch (error) {
     key.fill(0);
     if (isE2eeError(error, 'authentication-failed')) {

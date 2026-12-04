@@ -32,9 +32,12 @@ import {
   deriveAesGcmKey,
   hkdfBaseKey,
   importHkdfInput,
-  subtle,
+  isOperationStop,
+  primitivesFor,
   systemRandom,
+  type GuardOptions,
   type KeyMaterial,
+  type Primitives,
   type RandomSource
 } from './primitives';
 
@@ -568,28 +571,31 @@ export function checkCiphertextLength(
 
 async function gcmKek(
   kek: KeyMaterial,
-  purpose: WrapPurpose
+  purpose: WrapPurpose,
+  p: Primitives
 ): Promise<CryptoKey> {
   return deriveAesGcmKey(
-    await hkdfBaseKey(kek, 'Wrapping key'),
+    await hkdfBaseKey(kek, 'Wrapping key', p),
     new Uint8Array(),
-    label(`v1 wrap ${purpose}`)
+    label(`v1 wrap ${purpose}`),
+    p
   );
 }
 
 async function kwKek(
   kek: KeyMaterial,
   context: WrapContext,
-  encodedContext: Uint8Array
+  encodedContext: Uint8Array,
+  p: Primitives
 ): Promise<CryptoKey> {
-  return subtle().deriveKey(
+  return p.subtle.deriveKey(
     {
       name: 'HKDF',
       hash: 'SHA-256',
       salt: new Uint8Array(),
       info: concatBytes(label(`v1 kw ${context.purpose}`), encodedContext)
     },
-    await hkdfBaseKey(kek, 'Wrapping key'),
+    await hkdfBaseKey(kek, 'Wrapping key', p),
     { name: 'AES-KW', length: 256 },
     false,
     ['wrapKey', 'unwrapKey']
@@ -632,8 +638,11 @@ export async function wrapKeyWith(
   kek: KeyMaterial,
   secret: Uint8Array,
   context: WrapContext,
-  random: RandomSource
+  random: RandomSource,
+  options?: GuardOptions
 ): Promise<Bytes> {
+  const p = primitivesFor(options);
+  p.check();
   kek = snapshotKek(kek);
   context = snapshotContext(context);
   const encodedContext = encodeWrapContext(context);
@@ -641,17 +650,17 @@ export async function wrapKeyWith(
   secret = snapshotBytes(secret, 'Secret', MAX_PRIVATE_KEY_BYTES);
   checkSecretLength(secret, context);
   if (!isPrivateKeyPurpose(context.purpose)) {
-    const toWrap = await subtle().importKey(
+    const toWrap = await p.subtle.importKey(
       'raw',
       asBytes(secret),
       'AES-GCM',
       true,
       ['encrypt']
     );
-    const wrapped = await subtle().wrapKey(
+    const wrapped = await p.subtle.wrapKey(
       'raw',
       toWrap,
-      await kwKek(kek, context, encodedContext),
+      await kwKek(kek, context, encodedContext, p),
       'AES-KW'
     );
     return concatBytes(Uint8Array.of(WRAP_VERSION_KW), new Uint8Array(wrapped));
@@ -659,10 +668,11 @@ export async function wrapKeyWith(
   const iv = random(GCM_IV_BYTES);
   const version = Uint8Array.of(WRAP_VERSION_GCM);
   const ciphertext = await aesGcmEncrypt(
-    await gcmKek(kek, context.purpose),
+    await gcmKek(kek, context.purpose, p),
     iv,
     concatBytes(version, encodedContext),
-    secret
+    secret,
+    p
   );
   return concatBytes(version, iv, ciphertext);
 }
@@ -684,9 +694,10 @@ export async function wrapKeyWith(
 export async function wrapKey(
   kek: KeyMaterial,
   secret: Uint8Array,
-  context: WrapContext
+  context: WrapContext,
+  options?: GuardOptions
 ): Promise<Bytes> {
-  return wrapKeyWith(kek, secret, context, systemRandom);
+  return wrapKeyWith(kek, secret, context, systemRandom, options);
 }
 
 /** @internal */
@@ -706,15 +717,12 @@ export function readVersion(
   }
 }
 
-/** Options of `unwrapKey`. */
-export interface UnwrapKeyOptions {
-  /**
-   * The caller's operation guard: throws to stop. Checked as the unwrap
-   * starts and after the KEK derivation, so an operation that ends
-   * meanwhile decrypts nothing.
-   */
-  readonly assertActive?: () => void;
-}
+/**
+ * Options of `unwrapKey`: the caller's operation guard (`GuardOptions`),
+ * checked as the unwrap starts and around every primitive it runs, so an
+ * operation that ends meanwhile derives, unwraps and decrypts nothing more.
+ */
+export type UnwrapKeyOptions = GuardOptions;
 
 /** A known wrap format used for the wrong purpose is malformed, not new. */
 function readWrapVersion(bytes: Uint8Array, expected: number): void {
@@ -737,11 +745,8 @@ export async function unwrapKey(
   context: WrapContext,
   options: UnwrapKeyOptions = {}
 ): Promise<Bytes> {
-  const assertActive = options?.assertActive;
-  if (assertActive !== undefined && typeof assertActive !== 'function') {
-    throw new E2eeError('invalid-argument', 'An unwrap guard is a function');
-  }
-  assertActive?.();
+  const p = primitivesFor(options);
+  p.check();
   kek = snapshotKek(kek);
   context = snapshotContext(context);
   const encodedContext = encodeWrapContext(context);
@@ -757,12 +762,10 @@ export async function unwrapKey(
     if (wrapped.byteLength !== KW_WRAPPED_BYTES) {
       throw new E2eeError('malformed', 'An AES-KW wrap is 41 bytes');
     }
-    const kwKey = await kwKek(kek, context, encodedContext);
-    // After the KEK derivation: nothing is unwrapped once it ended.
-    assertActive?.();
+    const kwKey = await kwKek(kek, context, encodedContext, p);
     let key: CryptoKey;
     try {
-      key = await subtle().unwrapKey(
+      key = await p.subtle.unwrapKey(
         'raw',
         asBytes(wrapped.subarray(1)),
         kwKey,
@@ -772,6 +775,7 @@ export async function unwrapKey(
         ['encrypt']
       );
     } catch (cause) {
+      if (isOperationStop(cause)) throw cause;
       throw new E2eeError(
         'authentication-failed',
         'Wrapped key failed authentication: wrong key, wrong context or altered bytes',
@@ -785,9 +789,10 @@ export async function unwrapKey(
     let rewrapped: Bytes;
     try {
       rewrapped = new Uint8Array(
-        await subtle().wrapKey('raw', key, kwKey, 'AES-KW')
+        await p.subtle.wrapKey('raw', key, kwKey, 'AES-KW')
       );
     } catch (cause) {
+      if (isOperationStop(cause)) throw cause;
       throw new E2eeError(
         'authentication-failed',
         'Wrapped key failed authentication: wrong key, wrong context or altered bytes',
@@ -800,22 +805,21 @@ export async function unwrapKey(
         'Wrapped key failed authentication: wrong key, wrong context or altered bytes'
       );
     }
-    return new Uint8Array(await subtle().exportKey('raw', key));
+    return new Uint8Array(await p.subtle.exportKey('raw', key));
   }
   readWrapVersion(wrapped, WRAP_VERSION_GCM);
   const reader = new ByteReader(wrapped, 'Wrapped key');
   const version = reader.bytes(1);
   const iv = reader.bytes(GCM_IV_BYTES);
   checkCiphertextLength(reader.remaining, context, 'Wrapped key');
-  const gcmKey = await gcmKek(kek, context.purpose);
-  // After the KEK derivation: nothing is decrypted once it ended.
-  assertActive?.();
+  const gcmKey = await gcmKek(kek, context.purpose, p);
   const secret = await aesGcmDecrypt(
     gcmKey,
     iv,
     concatBytes(version, encodedContext),
     reader.bytes(reader.remaining),
-    'Wrapped key'
+    'Wrapped key',
+    p
   );
   checkSecretLength(secret, context);
   return secret;
@@ -874,14 +878,20 @@ async function sealKek(
   peer: { readonly key: CryptoKey; readonly raw: Bytes },
   ephemeralRaw: Uint8Array,
   recipientRaw: Uint8Array,
-  purpose: WrapPurpose
+  purpose: WrapPurpose,
+  p: Primitives
 ): Promise<CryptoKey> {
-  const shared = await ecdhDeriveBits(privateKey, peer.key, peer.raw);
-  return deriveAesGcmKey(
-    await importHkdfInput(shared),
-    concatBytes(ephemeralRaw, recipientRaw),
-    label(`v1 seal ${purpose}`)
-  );
+  const shared = await ecdhDeriveBits(privateKey, peer.key, peer.raw, p);
+  try {
+    return await deriveAesGcmKey(
+      await importHkdfInput(shared, p),
+      concatBytes(ephemeralRaw, recipientRaw),
+      label(`v1 seal ${purpose}`),
+      p
+    );
+  } finally {
+    shared.fill(0);
+  }
 }
 
 /** @internal Tests inject the ephemeral pair and IV; production uses `sealKey`. */
@@ -890,15 +900,18 @@ export async function sealKeyWith(
   secret: Uint8Array,
   context: SealContext,
   ephemeral: CryptoKeyPair,
-  random: RandomSource
+  random: RandomSource,
+  options?: GuardOptions
 ): Promise<Bytes> {
+  const p = primitivesFor(options);
+  p.check();
   context = snapshotContext(context);
   const aadContext = encodeWrapContext(context);
   checkSealContext(context);
   secret = snapshotBytes(secret, 'Secret', MAX_PRIVATE_KEY_BYTES);
   checkSecretLength(secret, context);
-  const recipient = await toEncryptionPublicKey(recipientPublicKey);
-  const ephemeralRaw = await exportPublicKey(ephemeral.publicKey);
+  const recipient = await toEncryptionPublicKey(recipientPublicKey, p);
+  const ephemeralRaw = await exportPublicKey(ephemeral.publicKey, p);
   const version = Uint8Array.of(SEAL_VERSION_1);
   const iv = random(GCM_IV_BYTES);
   const ciphertext = await aesGcmEncrypt(
@@ -907,11 +920,13 @@ export async function sealKeyWith(
       recipient,
       ephemeralRaw,
       recipient.raw,
-      context.purpose
+      context.purpose,
+      p
     ),
     iv,
     concatBytes(version, ephemeralRaw, aadContext),
-    secret
+    secret,
+    p
   );
   return concatBytes(version, ephemeralRaw, iv, ciphertext);
 }
@@ -925,8 +940,11 @@ export async function sealKeyWith(
 export async function sealKey(
   recipientPublicKey: Uint8Array | CryptoKey,
   secret: Uint8Array,
-  context: SealContext
+  context: SealContext,
+  options?: GuardOptions
 ): Promise<Bytes> {
+  const p = primitivesFor(options);
+  p.check();
   context = snapshotContext(context);
   checkSealContext(context);
   // Copy caller bytes before the first await (see `snapshotBytes`).
@@ -940,12 +958,19 @@ export async function sealKey(
         )
       : recipientPublicKey;
   const secretBytes = snapshotBytes(secret, 'Secret', MAX_PRIVATE_KEY_BYTES);
-  const ephemeral = await subtle().generateKey(
+  const ephemeral = await p.subtle.generateKey(
     { name: 'ECDH', namedCurve: 'P-256' },
     false,
     ['deriveBits']
   );
-  return sealKeyWith(recipient, secretBytes, context, ephemeral, systemRandom);
+  return sealKeyWith(
+    recipient,
+    secretBytes,
+    context,
+    ephemeral,
+    systemRandom,
+    p
+  );
 }
 
 export interface SealRecipient {
@@ -958,8 +983,11 @@ export interface SealRecipient {
 export async function openSealedKey(
   recipient: SealRecipient,
   sealed: Uint8Array,
-  context: SealContext
+  context: SealContext,
+  options?: GuardOptions
 ): Promise<Bytes> {
+  const p = primitivesFor(options);
+  p.check();
   context = snapshotContext(context);
   const aadContext = encodeWrapContext(context);
   checkSealContext(context);
@@ -991,8 +1019,8 @@ export async function openSealedKey(
   }
   // Both start now, so each copies its raw bytes before anything is awaited.
   const [ephemeral, own] = await Promise.all([
-    toEncryptionPublicKey(ephemeralRaw),
-    toEncryptionPublicKey(publicKey)
+    toEncryptionPublicKey(ephemeralRaw, p),
+    toEncryptionPublicKey(publicKey, p)
   ]);
   let kek: CryptoKey;
   try {
@@ -1001,9 +1029,11 @@ export async function openSealedKey(
       ephemeral,
       ephemeralRaw,
       own.raw,
-      context.purpose
+      context.purpose,
+      p
     );
   } catch (cause) {
+    if (isOperationStop(cause)) throw cause;
     throw new E2eeError(
       'invalid-argument',
       'Recipient private key cannot derive ECDH secrets',
@@ -1017,7 +1047,8 @@ export async function openSealedKey(
     iv,
     concatBytes(version, ephemeralRaw, aadContext),
     reader.bytes(reader.remaining),
-    'Sealed key'
+    'Sealed key',
+    p
   );
   checkSecretLength(secret, context);
   return secret;

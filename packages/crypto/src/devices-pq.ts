@@ -90,7 +90,7 @@ import {
   ML_KEM_768_PUBLIC_KEY_BYTES,
   isCanonicalMlKem768PublicKey
 } from './ml-kem';
-import { sha256 } from './primitives';
+import { primitivesFor, sha256, type GuardOptions } from './primitives';
 
 // --- Post-quantum public-key records ---------------------------------------
 
@@ -144,17 +144,26 @@ function snapshotPqKey(
  */
 export async function pqPublicKeyHash(
   algorithm: PqKeyAlgorithm,
-  publicKey: Uint8Array
+  publicKey: Uint8Array,
+  options?: GuardOptions
 ): Promise<Bytes> {
+  const p = primitivesFor(options);
   if (!isPqKeyAlgorithm(algorithm)) {
     throw new E2eeError('invalid-argument', 'Unknown post-quantum algorithm');
   }
   const key = snapshotPqKey(algorithm, publicKey, 'invalid-argument');
-  return pqKeyHashOf(algorithm, key);
+  return pqKeyHashOf(algorithm, key, p);
 }
 
-function pqKeyHashOf(algorithm: PqKeyAlgorithm, key: Bytes): Promise<Bytes> {
-  return sha256(concatBytes(label(`v1 ${algorithm} public key hash`), key));
+function pqKeyHashOf(
+  algorithm: PqKeyAlgorithm,
+  key: Bytes,
+  options?: GuardOptions
+): Promise<Bytes> {
+  return sha256(
+    concatBytes(label(`v1 ${algorithm} public key hash`), key),
+    options
+  );
 }
 
 /**
@@ -189,8 +198,13 @@ export function encodePqPublicKeyRecord(
  */
 export async function verifyPqPublicKeyRecord(
   record: Uint8Array,
-  expected: { readonly algorithm: PqKeyAlgorithm; readonly keyHash: Uint8Array }
+  expected: {
+    readonly algorithm: PqKeyAlgorithm;
+    readonly keyHash: Uint8Array;
+  },
+  options?: GuardOptions
 ): Promise<Bytes> {
+  const p = primitivesFor(options);
   if (!(record instanceof Uint8Array)) {
     throw new E2eeError('invalid-argument', 'A record is a Uint8Array');
   }
@@ -229,7 +243,7 @@ export async function verifyPqPublicKeyRecord(
     'malformed'
   );
   reader.end();
-  if (!equalBytes(await pqKeyHashOf(algorithm, key), keyHash)) {
+  if (!equalBytes(await pqKeyHashOf(algorithm, key, p), keyHash)) {
     throw new E2eeError(
       'context-mismatch',
       'The post-quantum key is not the certified one'
@@ -668,12 +682,17 @@ export async function signPqDeviceListEntry(
  * `SHA-256(label "v1 historical wrap hash" | sealed record)`: how the floor
  * names a retained Seal 1 `account-key` record.
  */
-export async function historicalWrapHash(record: Uint8Array): Promise<Bytes> {
+export async function historicalWrapHash(
+  record: Uint8Array,
+  options?: GuardOptions
+): Promise<Bytes> {
+  const p = primitivesFor(options);
   if (!(record instanceof Uint8Array) || record.byteLength === 0) {
     throw new E2eeError('invalid-argument', 'A sealed record is a Uint8Array');
   }
   return sha256(
-    concatBytes(label('v1 historical wrap hash'), copyBytes(record))
+    concatBytes(label('v1 historical wrap hash'), copyBytes(record)),
+    p
   );
 }
 
@@ -1447,11 +1466,13 @@ export function certifiedPqDevice(
 export async function verifyHistoricalWrap(
   list: VerifiedPqDeviceList,
   targetId: string,
-  record: Uint8Array
+  record: Uint8Array,
+  options?: GuardOptions
 ): Promise<{
   readonly preFloorSequence: number;
   readonly accountKeyCommitment: Bytes;
 }> {
+  const p = primitivesFor(options);
   if (!(record instanceof Uint8Array) || record[0] !== 1) {
     throw new E2eeError('malformed', 'A historical wrap is a Seal 1 record');
   }
@@ -1468,7 +1489,7 @@ export async function verifyHistoricalWrap(
       'The credential has no historical unlock'
     );
   }
-  if (!equalBytes(await historicalWrapHash(own), wrap.recordHash)) {
+  if (!equalBytes(await historicalWrapHash(own, p), wrap.recordHash)) {
     throw new E2eeError(
       'context-mismatch',
       'The record is not the historical wrap the floor names'

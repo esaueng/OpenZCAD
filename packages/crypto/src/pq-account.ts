@@ -16,7 +16,7 @@ import { accountKeyCommitment } from './devices';
 import { E2eeError } from './errors';
 import { HASH_BYTES } from './header';
 import { ML_KEM_768_SEED_BYTES, snapshotMlKemSeed } from './ml-kem';
-import type { KeyMaterial } from './primitives';
+import type { GuardOptions, KeyMaterial } from './primitives';
 import {
   MAX_PRIVATE_KEY_BYTES,
   isUnlockTargetKeyV2,
@@ -69,7 +69,9 @@ function snapshotV2Context(
 export async function wrapUnlockTargetKeyV2(
   secret: KeyMaterial,
   keys: UnlockTargetPrivateKeysV2,
-  context: UnlockTargetKeyV2Context
+  context: UnlockTargetKeyV2Context,
+  /** The caller's operation guard (`GuardOptions`), as `wrapKey` takes it. */
+  options?: GuardOptions
 ): Promise<Bytes> {
   // Copy every caller value before the first await.
   const own = snapshotV2Context(context);
@@ -87,7 +89,7 @@ export async function wrapUnlockTargetKeyV2(
   pkcs8.fill(0);
   try {
     // `wrapKey` copies the secret before its first await.
-    return await wrapKey(secret, plaintext, own);
+    return await wrapKey(secret, plaintext, own, options);
   } finally {
     plaintext.fill(0);
   }
@@ -131,7 +133,8 @@ export async function unwrapUnlockTargetKeyV2(
  */
 export async function checkHistoricalAccountKey(
   accountKey: Uint8Array,
-  lastPreFloorCommitment: Uint8Array
+  lastPreFloorCommitment: Uint8Array,
+  options?: GuardOptions
 ): Promise<void> {
   // Both are copied before the first await.
   const expected = snapshotBytes(
@@ -145,7 +148,7 @@ export async function checkHistoricalAccountKey(
       `An account key commitment is ${HASH_BYTES} bytes`
     );
   }
-  const commitment = await accountKeyCommitment(accountKey);
+  const commitment = await accountKeyCommitment(accountKey, options);
   if (!equalBytes(commitment, expected)) {
     throw new E2eeError(
       'authentication-failed',

@@ -30,7 +30,7 @@ import {
 import {
   ML_KEM_768_CIPHERTEXT_BYTES,
   ML_KEM_768_ENCAPSULATION_RANDOMNESS_BYTES,
-  mlKem768,
+  guardedMlKem768,
   snapshotMlKemPublicKey,
   snapshotMlKemSeed
 } from './ml-kem';
@@ -40,9 +40,12 @@ import {
   aesGcmEncrypt,
   deriveAesGcmKey,
   importHkdfInput,
+  isOperationStop,
+  primitivesFor,
   sha256,
-  subtle,
   systemRandom,
+  type GuardOptions,
+  type Primitives,
   type RandomSource
 } from './primitives';
 import {
@@ -125,19 +128,21 @@ async function sealV2Kek(
   recipientEcdhRaw: Uint8Array,
   recipientMlKemPublicKey: Uint8Array,
   mlKemCiphertext: Uint8Array,
-  purpose: WrapPurpose
+  purpose: WrapPurpose,
+  p: Primitives
 ): Promise<CryptoKey> {
   const ikm = concatBytes(ecdhSecret, mlKemSecret);
   try {
     return await deriveAesGcmKey(
-      await importHkdfInput(ikm),
+      await importHkdfInput(ikm, p),
       concatBytes(
         ephemeralRaw,
         recipientEcdhRaw,
-        await sha256(recipientMlKemPublicKey),
+        await sha256(recipientMlKemPublicKey, p),
         mlKemCiphertext
       ),
-      label(`v2 seal ${purpose}`)
+      label(`v2 seal ${purpose}`),
+      p
     );
   } finally {
     ikm.fill(0);
@@ -156,8 +161,8 @@ export async function sealKeyV2With(
   random: RandomSource,
   options: SealV2Options = {}
 ): Promise<Bytes> {
-  const assertActive = guardOf(options?.assertActive);
-  assertActive?.();
+  const p = primitivesFor(options);
+  p.check();
   context = snapshotContext(context);
   const aadContext = encodeWrapContext(context);
   checkSealV2Context(context);
@@ -166,24 +171,31 @@ export async function sealKeyV2With(
   const keys = snapshotSealV2PublicKeys(recipient);
   const mlKemRandomness = random(ML_KEM_768_ENCAPSULATION_RANDOMNESS_BYTES);
   const iv = random(GCM_IV_BYTES);
-  const own = await toEncryptionPublicKey(keys.ecdh);
-  const ephemeralRaw = await exportPublicKey(ephemeral.publicKey);
-  const ecdhSecret = await ecdhDeriveBits(
-    ephemeral.privateKey,
-    own.key,
-    own.raw
-  );
+  let own: Awaited<ReturnType<typeof toEncryptionPublicKey>>;
+  let ephemeralRaw: Bytes;
+  let ecdhSecret: Bytes;
+  try {
+    own = await toEncryptionPublicKey(keys.ecdh, p);
+    ephemeralRaw = await exportPublicKey(ephemeral.publicKey, p);
+    ecdhSecret = await ecdhDeriveBits(
+      ephemeral.privateKey,
+      own.key,
+      own.raw,
+      p
+    );
+  } catch (error) {
+    mlKemRandomness.fill(0);
+    throw error;
+  }
   let kek: CryptoKey;
   let mlKemCiphertext: Bytes;
   try {
-    assertActive?.();
-    const encapsulated = await mlKem768.encapsulate(
+    const encapsulated = await guardedMlKem768(p).encapsulate(
       keys.mlKem,
       mlKemRandomness
     );
     mlKemCiphertext = encapsulated.ciphertext;
     try {
-      assertActive?.();
       kek = await sealV2Kek(
         ecdhSecret,
         encapsulated.sharedSecret,
@@ -191,7 +203,8 @@ export async function sealKeyV2With(
         own.raw,
         keys.mlKem,
         mlKemCiphertext,
-        context.purpose
+        context.purpose,
+        p
       );
     } finally {
       encapsulated.sharedSecret.fill(0);
@@ -201,13 +214,12 @@ export async function sealKeyV2With(
     mlKemRandomness.fill(0);
   }
   const version = Uint8Array.of(SEAL_VERSION_2);
-  // After the KEK derivation: nothing is encrypted once it ended.
-  assertActive?.();
   const ciphertext = await aesGcmEncrypt(
     kek,
     iv,
     concatBytes(version, ephemeralRaw, mlKemCiphertext, aadContext),
-    secret
+    secret,
+    p
   );
   return concatBytes(version, ephemeralRaw, mlKemCiphertext, iv, ciphertext);
 }
@@ -226,13 +238,14 @@ export async function sealKeyV2(
   context: SealV2Context,
   options: SealV2Options = {}
 ): Promise<Bytes> {
-  guardOf(options?.assertActive)?.();
+  const p = primitivesFor(options);
+  p.check();
   context = snapshotContext(context);
   checkSealV2Context(context);
   // Copy caller bytes before the first await (see `snapshotBytes`).
   const keys = snapshotSealV2PublicKeys(recipient);
   const secretBytes = snapshotBytes(secret, 'Secret', MAX_PRIVATE_KEY_BYTES);
-  const ephemeral = await subtle().generateKey(
+  const ephemeral = await p.subtle.generateKey(
     { name: 'ECDH', namedCurve: 'P-256' },
     false,
     ['deriveBits']
@@ -243,7 +256,7 @@ export async function sealKeyV2(
     context,
     ephemeral,
     systemRandom,
-    options
+    p
   );
 }
 
@@ -261,35 +274,20 @@ function readSealV2Version(bytes: Uint8Array): void {
   readVersion(bytes, SEAL_VERSION_2, 'Sealed key');
 }
 
-/** Options of `sealKeyV2`. */
-export interface SealV2Options {
-  /**
-   * The caller's operation guard: throws to stop. Checked as the seal
-   * starts and after each await (the ECDH agreement, the ML-KEM
-   * encapsulation, the KEK derivation), so an operation that ends
-   * meanwhile encrypts nothing.
-   */
-  readonly assertActive?: () => void;
-}
+/**
+ * Options of `sealKeyV2`: the caller's operation guard (`GuardOptions`),
+ * checked as the seal starts and around every primitive it runs, so an
+ * operation that ends meanwhile encrypts nothing.
+ */
+export type SealV2Options = GuardOptions;
 
-/** Options of `openSealedKeyV2`. */
-export interface OpenSealV2Options {
-  /**
-   * The caller's operation guard: throws to stop. Checked as the open
-   * starts and after each await (the ECDH agreement, the ML-KEM
-   * decapsulation, the KEK derivation), so an operation that ends
-   * meanwhile decapsulates, derives and decrypts nothing more.
-   */
-  readonly assertActive?: () => void;
-}
-
-function guardOf(value: unknown): (() => void) | undefined {
-  if (value === undefined) return undefined;
-  if (typeof value !== 'function') {
-    throw new E2eeError('invalid-argument', 'A guard is a function');
-  }
-  return value as () => void;
-}
+/**
+ * Options of `openSealedKeyV2`: the caller's operation guard
+ * (`GuardOptions`), checked as the open starts and around every primitive
+ * it runs, so an operation that ends meanwhile imports, decapsulates,
+ * derives and decrypts nothing more.
+ */
+export type OpenSealV2Options = GuardOptions;
 
 /**
  * Opens a Seal 2. Refuses a Seal 1 record (`malformed`): a reader picks
@@ -302,10 +300,10 @@ export async function openSealedKeyV2(
   context: SealV2Context,
   options: OpenSealV2Options = {}
 ): Promise<Bytes> {
-  const assertActive = guardOf(options?.assertActive);
+  const p = primitivesFor(options);
   // Before anything is derived: a caller's earlier awaits may have outlived
   // its operation.
-  assertActive?.();
+  p.check();
   context = snapshotContext(context);
   const aadContext = encodeWrapContext(context);
   checkSealV2Context(context);
@@ -354,10 +352,11 @@ export async function openSealedKeyV2(
       );
     }
     // All start now, so each copies its raw bytes before anything is awaited.
+    const mlKem = guardedMlKem768(p);
     const [ephemeral, own, derived] = await Promise.all([
-      toEncryptionPublicKey(ephemeralRaw),
-      toEncryptionPublicKey(keys.ecdh),
-      seed ? mlKem768.keygen(seed) : null
+      toEncryptionPublicKey(ephemeralRaw, p),
+      toEncryptionPublicKey(keys.ecdh, p),
+      seed ? mlKem.keygen(seed) : null
     ]);
     // The salt binds the ML-KEM public key the caller names; it must be the
     // one the seed decapsulates for, or the caller has mixed up two keys.
@@ -367,15 +366,16 @@ export async function openSealedKeyV2(
         'The ML-KEM public key does not belong to the ML-KEM seed'
       );
     }
-    assertActive?.();
     let ecdhSecret: Bytes;
     try {
       ecdhSecret = await ecdhDeriveBits(
         privateKey,
         ephemeral.key,
-        ephemeral.raw
+        ephemeral.raw,
+        p
       );
     } catch (cause) {
+      if (isOperationStop(cause)) throw cause;
       throw new E2eeError(
         'invalid-argument',
         'Recipient private key cannot derive ECDH secrets',
@@ -384,14 +384,15 @@ export async function openSealedKeyV2(
     }
     let kek: CryptoKey;
     try {
-      // After the ECDH await: no decapsulation once the operation ended.
-      assertActive?.();
       const mlKemSecret = external
-        ? await externalDecapsulate(external, new Uint8Array(mlKemCiphertext))
-        : await mlKem768.decapsulate(mlKemCiphertext, seed!);
+        ? await externalDecapsulate(
+            external,
+            new Uint8Array(mlKemCiphertext),
+            p
+          )
+        : await mlKem.decapsulate(mlKemCiphertext, seed!);
       try {
         // Both secrets are zeroed by the finally blocks when this throws.
-        assertActive?.();
         kek = await sealV2Kek(
           ecdhSecret,
           mlKemSecret,
@@ -399,7 +400,8 @@ export async function openSealedKeyV2(
           own.raw,
           keys.mlKem,
           mlKemCiphertext,
-          context.purpose
+          context.purpose,
+          p
         );
       } finally {
         mlKemSecret.fill(0);
@@ -407,14 +409,13 @@ export async function openSealedKeyV2(
     } finally {
       ecdhSecret.fill(0);
     }
-    // After the KEK derivation: nothing is decrypted once it ended.
-    assertActive?.();
     const secret = await aesGcmDecrypt(
       kek,
       iv,
       concatBytes(version, ephemeralRaw, mlKemCiphertext, aadContext),
       reader.bytes(reader.remaining),
-      'Sealed key'
+      'Sealed key',
+      p
     );
     checkSecretLength(secret, context);
     return secret;

@@ -23,9 +23,12 @@ import {
   GCM_IV_BYTES,
   GCM_TAG_BYTES,
   hkdfBaseKey,
+  primitivesFor,
   sha256,
   subtle,
   systemRandom,
+  type GuardOptions,
+  type Primitives,
   type RandomSource
 } from './primitives';
 import type { SigningPrivateKey } from './external-keys';
@@ -885,20 +888,27 @@ export function readSealedContactsHeader(
 
 /** What the next sealed record and the Worker's stored head name. */
 export async function sealedContactsRecordHash(
-  record: Uint8Array
+  record: Uint8Array,
+  options?: GuardOptions
 ): Promise<Bytes> {
-  return sha256(concatBytes(label('v1 sealed contacts record hash'), record));
+  return sha256(
+    concatBytes(label('v1 sealed contacts record hash'), record),
+    options
+  );
 }
 
-async function contactsListKey(accountKey: Uint8Array): Promise<CryptoKey> {
-  return subtle().deriveKey(
+async function contactsListKey(
+  accountKey: Uint8Array,
+  p: Primitives = primitivesFor()
+): Promise<CryptoKey> {
+  return p.subtle.deriveKey(
     {
       name: 'HKDF',
       hash: 'SHA-256',
       salt: new Uint8Array(),
       info: utf8(CONTACTS_LIST_KEY_INFO)
     },
-    await hkdfBaseKey(accountKey, 'An account key'),
+    await hkdfBaseKey(accountKey, 'An account key', p),
     { name: 'AES-GCM', length: 256 },
     false,
     ['encrypt', 'decrypt']
@@ -922,8 +932,9 @@ export interface SealContactsEntryInput {
   readonly previous: SealedContactsHead | null;
   readonly entry: ContactsEntry;
   /**
-   * The caller's operation guard: throws to stop. Checked after the list
-   * key's derivation, before anything is encrypted under it.
+   * The caller's operation guard: throws to stop. Checked around every
+   * primitive the seal runs (`GuardOptions`), so nothing is derived or
+   * encrypted once the operation ended.
    */
   readonly assertActive?: () => void;
 }
@@ -938,6 +949,7 @@ export async function sealContactsEntryWith(
   if (assertActive !== undefined && typeof assertActive !== 'function') {
     throw new E2eeError('invalid-argument', 'A sealing guard is a function');
   }
+  const p = primitivesFor({ assertActive });
   const inner = encodeContactsEntry(entry);
   if (entry.userId !== userId) {
     throw new E2eeError(
@@ -975,12 +987,9 @@ export async function sealContactsEntryWith(
   const plaintext = new Uint8Array(SEALED_CONTACTS_PLAINTEXT_BYTES);
   new DataView(plaintext.buffer).setUint16(0, inner.byteLength);
   plaintext.set(inner, 2);
-  // The list key first: a guard that fails after its derivation encrypts
-  // nothing.
-  const listKey = await contactsListKey(accountKey);
-  assertActive?.();
+  const listKey = await contactsListKey(accountKey, p);
   const ciphertext = new Uint8Array(
-    await subtle().encrypt(
+    await p.subtle.encrypt(
       {
         name: 'AES-GCM',
         iv: asBytes(iv),
@@ -1120,8 +1129,9 @@ export async function sealContactsEntriesUnder(
   if (assertActive !== undefined && typeof assertActive !== 'function') {
     throw new E2eeError('invalid-argument', 'A sealing guard is a function');
   }
+  const p = primitivesFor({ assertActive });
   for (const entry of input.entries) {
-    assertActive?.();
+    p.check();
     const record = await sealContactsEntry(accountKey, {
       userId: input.userId,
       accountKeySequence: input.accountKeySequence,
@@ -1130,11 +1140,11 @@ export async function sealContactsEntriesUnder(
       ...(assertActive === undefined ? {} : { assertActive })
     });
     // After the encryption's await, before the signer starts.
-    assertActive?.();
+    p.check();
     signed.push(await sign(record));
     previous = {
       sequence: entry.sequence,
-      recordHash: await sealedContactsRecordHash(record),
+      recordHash: await sealedContactsRecordHash(record, p),
       accountKeySequence: input.accountKeySequence
     };
   }

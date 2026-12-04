@@ -184,6 +184,7 @@ import {
 import { d1Database, migratedDatabase } from './d1-sqlite';
 import { mlDsa65 } from '../packages/crypto/src/ml-dsa';
 import { mlKem768 } from '../packages/crypto/src/ml-kem';
+import { everyLockPoint } from '../packages/crypto/src/test-support';
 
 const USER = 'user_alice';
 const NOW = 1_760_000_000_000;
@@ -2845,5 +2846,80 @@ describe('a device that cannot open Seal 2 itself, after the switch (#2619 re-ch
     const own = ready(await loadEncryption(f.laptop));
     expect(own.unlocked).toBe(true);
     expect(unlockedByCredentialOnly(own)).toBe(false);
+  });
+});
+
+describe('a lock at every primitive of a migration or historical unlock (#2618)', () => {
+  class Locked extends Error {}
+  class Blocked extends Error {}
+
+  it('migrates a credential, locked at each primitive before the append', async () => {
+    const f = await switched();
+    let locked = false;
+    // The append is where the operation commits: an unlocked run stops
+    // there, so every run starts from the same account.
+    const api = Object.create(f.laptop.api, {
+      appendDeviceList: {
+        value: async () => {
+          throw new Blocked('The test blocks the append.');
+        }
+      }
+    }) as E2eeApi;
+    const appends = f.srv.appends.length;
+    const report = await everyLockPoint({
+      lock: () => {
+        locked = true;
+      },
+      reset: () => {
+        locked = false;
+      },
+      isLockError: (error) => error instanceof Locked,
+      isBoundary: (error) => error instanceof Blocked,
+      run: () =>
+        migratePqCredential({
+          ctx: {
+            ...f.laptop,
+            api,
+            assertActive: () => {
+              if (locked) throw new Locked('The encryption session ended.');
+            }
+          },
+          account: f.account,
+          migrated: f.recoveryCredential(),
+          credential: {
+            kind: 'passkey',
+            targetId: OLD,
+            secret: passkeySecret(OLD)
+          }
+        })
+    });
+    // The migrated credential's open, the new ML-KEM key, the older
+    // passkey's target, the entry's signature, three seals and a wrap.
+    expect(report.primitives).toHaveLength(80);
+    expect(f.srv.appends).toHaveLength(appends);
+  });
+
+  it('opens K₁ by the historical unlock, locked at each of its primitives', async () => {
+    const f = await switched();
+    const report = await everyLockPoint({
+      // Its guard is the session as the unlock starts.
+      guardFromStart: true,
+      lock: () => lockAccount(USER),
+      reset: () => undefined,
+      isLockError: (error) =>
+        error instanceof DOMException &&
+        error.name === 'AbortError' &&
+        /session ended/.test(error.message),
+      run: () =>
+        openHistoricalAccount(f.laptop, f.account, {
+          kind: 'passkey',
+          targetId: OLD,
+          secret: passkeySecret(OLD)
+        })
+    });
+    // The floor's wrap hash, the target's unwrap and check, the ECDH
+    // import, the Seal 1 open and the commitment.
+    expect(report.primitives).toHaveLength(14);
+    forgetHistoricalAccount(USER);
   });
 });

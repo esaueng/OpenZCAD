@@ -81,10 +81,14 @@ import {
   type PqFloorMarkerStore
 } from '../apps/web/src/lib/e2ee/pqFloorMarker';
 import { memoryPqKeyStore } from '../apps/web/src/lib/e2ee/pqKeyStore';
-import { getOrCreatePqDeviceKeys } from '../apps/web/src/lib/e2ee/pqDeviceKeys';
+import {
+  getOrCreatePqDeviceKeys,
+  storedPqDeviceRecipient
+} from '../apps/web/src/lib/e2ee/pqDeviceKeys';
 import {
   commitPqSwitch,
   markerText,
+  openDeviceAccountKeyPq,
   openTargetIdentityPq,
   PqSwitchError,
   type E2eePqDeviceListAppendRequest,
@@ -116,6 +120,7 @@ import {
 } from '../apps/web/src/lib/e2ee/unlockedKeys';
 import { mlDsa65 } from '../packages/crypto/src/ml-dsa';
 import { mlKem768 } from '../packages/crypto/src/ml-kem';
+import { everyLockPoint } from '../packages/crypto/src/test-support';
 import { attachSendCheck, runSendCheck } from '../apps/web/src/lib/sendChecks';
 import type { PreparedPqSwitch } from '../apps/web/src/lib/e2ee/pqSwitchPrepare';
 import type { PasskeySecret } from '../apps/web/src/lib/e2ee/passkeys';
@@ -2048,5 +2053,131 @@ describe('a lock inside a post-floor key open or signature (#2618)', () => {
     }
     expect(f.srv.replacements).toHaveLength(0);
     expect((error as Error | null)?.message).toMatch(/session ended/);
+  });
+});
+
+describe('a lock at every primitive of a post-floor key path (#2618)', () => {
+  class Locked extends Error {}
+  /** The operation's guard, as `ctx.assertActive`: throws once locked. */
+  const lockable = () => {
+    let locked = false;
+    return {
+      assertActive: () => {
+        if (locked) throw new Locked('The encryption session ended.');
+      },
+      lock: () => {
+        locked = true;
+      },
+      reset: () => {
+        locked = false;
+      },
+      isLockError: (error: unknown) => error instanceof Locked
+    };
+  };
+
+  it('opens a migrated credential’s keys, locked at each of its primitives', async () => {
+    const f = await switched();
+    const lock = lockable();
+    const report = await everyLockPoint({
+      ...lock,
+      run: async () => {
+        const opened = await openTargetIdentityPq(
+          { ...f.laptop, assertActive: lock.assertActive },
+          f.account,
+          recoveryTargetOf(f.account),
+          f.recovery.secret
+        );
+        opened.identityPkcs8.fill(0);
+        opened.identityMlDsaSeed.fill(0);
+        opened.accountKey.fill(0);
+      }
+    });
+    // The unlock-target unwrap, the target's checks, three Seal 2 opens,
+    // the commitment, both identity checks and the signing key's import.
+    expect(report.primitives).toHaveLength(41);
+  });
+
+  it('opens the device’s account key through its stored recipient, locked at each of its primitives', async () => {
+    const f = await switched();
+    const wrap = f.account.wraps.find(
+      (w) => w.purpose === 'account-key' && w.targetId === f.device.deviceId
+    )!;
+    const lock = lockable();
+    const report = await everyLockPoint({
+      ...lock,
+      run: async () => {
+        const ctx = { ...f.laptop, assertActive: lock.assertActive };
+        const stored = storedPqDeviceRecipient(ctx);
+        try {
+          const key = await openDeviceAccountKeyPq(
+            { ...ctx, pqDeviceRecipient: stored.recipient },
+            f.account.list,
+            f.device,
+            fromBase64Url(wrap.wrapped),
+            'device'
+          );
+          key.fill(0);
+        } finally {
+          stored.wipe();
+        }
+      }
+    });
+    // Two device key hashes, the stored seeds' decryption and the Seal 2
+    // open.
+    expect(report.primitives).toHaveLength(14);
+  });
+
+  it('signs a certification and seals K₂ to the new device, locked at each of their primitives', async () => {
+    const f = await switched();
+    const access = pagePqApprovalAccess(f.laptop);
+    const list = await access.verifiedList();
+    const unlock = await crypto.subtle.generateKey(
+      { name: 'ECDH', namedCurve: 'P-256' },
+      true,
+      ['deriveBits']
+    );
+    const signing = await crypto.subtle.generateKey(
+      { name: 'ECDSA', namedCurve: 'P-256' },
+      true,
+      ['sign', 'verify']
+    );
+    const raw = async (key: CryptoKey) =>
+      new Uint8Array(await crypto.subtle.exportKey('raw', key));
+    const request = {
+      deviceId: 'dev_phone',
+      label: 'Phone',
+      keys: {
+        signingKey: await raw(signing.publicKey),
+        unlockKey: await raw(unlock.publicKey),
+        pq: {
+          mlKemPublicKey: (await generateMlKem768KeyPair()).publicKey,
+          mlDsaPublicKey: (await generateMlDsa65KeyPair()).publicKey
+        }
+      }
+    };
+    const certification = await hybridCertification(list, request, NOW + 5);
+    if (certification.kind !== 'append') throw new Error('Expected an append');
+    const opened = await access.openHybridIdentity(
+      f.account,
+      f.recovery.secret
+    );
+    const lock = lockable();
+    try {
+      const report = await everyLockPoint({
+        ...lock,
+        run: () =>
+          signHybridCertification(
+            USER,
+            request,
+            certification.entry,
+            { ...opened.identity, assertActive: lock.assertActive },
+            opened.accountKey
+          )
+      });
+      // Both signature halves, then the Seal 2.
+      expect(report.primitives).toHaveLength(11);
+    } finally {
+      opened.accountKey.fill(0);
+    }
   });
 });

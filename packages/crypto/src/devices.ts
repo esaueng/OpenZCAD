@@ -21,7 +21,14 @@ import {
   importSigningPublicKey,
   isP256Key
 } from './keys';
-import { KEY_BYTES, sha256, subtle } from './primitives';
+import {
+  KEY_BYTES,
+  isOperationStop,
+  primitivesFor,
+  sha256,
+  subtle,
+  type GuardOptions
+} from './primitives';
 import { ecdsaSign, type SigningPrivateKey } from './external-keys';
 
 /**
@@ -591,13 +598,15 @@ export async function deviceListEntryHash(entry: Uint8Array): Promise<Bytes> {
  * a server that seals a key of its own to a device's public key is caught.
  */
 export async function accountKeyCommitment(
-  accountKey: Uint8Array
+  accountKey: Uint8Array,
+  options?: GuardOptions
 ): Promise<Bytes> {
   if (!(accountKey instanceof Uint8Array) || accountKey.byteLength !== 32) {
     throw new E2eeError('invalid-argument', 'An account key is 32 bytes');
   }
   return sha256(
-    concatBytes(label('v1 account key commitment'), copyBytes(accountKey))
+    concatBytes(label('v1 account key commitment'), copyBytes(accountKey)),
+    options
   );
 }
 
@@ -2165,19 +2174,22 @@ export async function verifyGroupReset(
  */
 export async function publicKeyOfPrivateKey(
   pkcs8: Uint8Array,
-  algorithm: 'ECDH' | 'ECDSA'
+  algorithm: 'ECDH' | 'ECDSA',
+  options?: GuardOptions
 ): Promise<Bytes> {
+  const p = primitivesFor(options);
   let jwk: JsonWebKey;
   try {
-    const key = await subtle().importKey(
+    const key = await p.subtle.importKey(
       'pkcs8',
       asBytes(pkcs8),
       { name: algorithm, namedCurve: 'P-256' },
       true,
       algorithm === 'ECDH' ? ['deriveBits'] : ['sign']
     );
-    jwk = await subtle().exportKey('jwk', key);
+    jwk = await p.subtle.exportKey('jwk', key);
   } catch (cause) {
+    if (isOperationStop(cause)) throw cause;
     throw new E2eeError('malformed', 'Private key is not P-256 PKCS #8', {
       cause
     });

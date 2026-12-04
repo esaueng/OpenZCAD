@@ -2007,7 +2007,11 @@ describe('the operation guard of a key open or seal (#2618)', () => {
         assertActive: () => void checks++
       })
     ).toEqual(ACCOUNT_KEY);
-    expect(checks).toBe(5);
+    // As the open starts, then before and after each of its nine
+    // primitives: both public-key imports and the seed's expansion, the
+    // ECDH agreement, the decapsulation, the HKDF input import, the salt's
+    // digest, the KEK derivation and the decryption.
+    expect(checks).toBe(19);
   });
 
   it('encapsulates and encrypts nothing once a seal’s operation ends during its ECDH agreement', async () => {

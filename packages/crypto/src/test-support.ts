@@ -3,6 +3,8 @@
  * keys were generated for the test vectors and protect nothing.
  */
 import type { Bytes } from './bytes';
+import { mlDsa65 } from './ml-dsa';
+import { mlKem768 } from './ml-kem';
 import type { RandomSource } from './primitives';
 
 /** Bytes `start, start+1, …` (mod 256) on every call. */
@@ -88,4 +90,141 @@ export async function importFixedPair(
     )
   ]);
   return { privateKey, publicKey };
+}
+
+// --- Every lock point of a guarded operation (#2618) --------------------------
+
+/** The WebCrypto methods the guarded primitives wrap (`GuardedSubtle`). */
+const SUBTLE_PRIMITIVES = [
+  'importKey',
+  'exportKey',
+  'generateKey',
+  'deriveBits',
+  'deriveKey',
+  'encrypt',
+  'decrypt',
+  'wrapKey',
+  'unwrapKey',
+  'sign',
+  'verify',
+  'digest'
+] as const;
+
+export interface LockPointOptions {
+  /** Starts the operation once, under the guard `lock` ends. */
+  run(): Promise<unknown>;
+  /** Ends the operation (a lock, a sign-out, a closed view). */
+  lock(): void;
+  /** Undoes `lock` before each run. */
+  reset(): void;
+  /** True for what the operation rejects with once `lock` ran. */
+  isLockError(error: unknown): boolean;
+  /**
+   * Where an unlocked run may stop instead of resolving: a write the test
+   * blocks, say. The primitives it starts before that are what counts.
+   */
+  isBoundary?(error: unknown): boolean;
+  /**
+   * The operation takes its guard as it starts (`keyOperationGuard`), so a
+   * lock before it does not apply: the lock points start at its first
+   * primitive (N = 1).
+   */
+  guardFromStart?: boolean;
+  /**
+   * External (host) keys whose methods count as primitives too, each with
+   * the methods to count: `[[key, ['sign']]]`.
+   */
+  hosts?: readonly (readonly [object, readonly string[]])[];
+}
+
+export interface LockPointReport {
+  /** The primitives an unlocked run starts, in order. */
+  readonly primitives: readonly string[];
+}
+
+/**
+ * Locks a guarded operation at every primitive it starts, in turn: one
+ * unlocked run counts its primitives (WebCrypto, ML-KEM, ML-DSA and any
+ * host key), then for each N from 0 to that count a run locks as the Nth
+ * starts (N = 0: before the run, unless `guardFromStart`). Each such run
+ * must reject with the lock error, and must start no primitive after the
+ * Nth. Throws a description of the first point that does not hold.
+ */
+export async function everyLockPoint(
+  options: LockPointOptions
+): Promise<LockPointReport> {
+  let started: string[] = [];
+  let lockAt = -1;
+  const restores: (() => void)[] = [];
+  const count = (target: object, name: string, what: string) => {
+    const owner = target as Record<string, unknown>;
+    const own = Object.prototype.hasOwnProperty.call(owner, name);
+    const previous = owner[name] as (...args: unknown[]) => unknown;
+    owner[name] = function (this: unknown, ...args: unknown[]) {
+      started.push(what);
+      if (started.length === lockAt) options.lock();
+      return previous.apply(this ?? target, args);
+    };
+    restores.push(() => {
+      if (own) owner[name] = previous;
+      else delete owner[name];
+    });
+  };
+  const subtle = globalThis.crypto.subtle;
+  for (const name of SUBTLE_PRIMITIVES) count(subtle, name, `subtle.${name}`);
+  for (const name of ['keygen', 'encapsulate', 'decapsulate']) {
+    count(mlKem768, name, `mlKem768.${name}`);
+  }
+  for (const name of ['keygen', 'sign', 'verify']) {
+    count(mlDsa65, name, `mlDsa65.${name}`);
+  }
+  for (const [key, names] of options.hosts ?? []) {
+    for (const name of names) count(key, name, `host.${name}`);
+  }
+  try {
+    options.reset();
+    started = [];
+    lockAt = -1;
+    try {
+      await options.run();
+    } catch (error) {
+      if (!options.isBoundary?.(error)) {
+        throw new Error('The unlocked run failed', { cause: error });
+      }
+    }
+    const primitives = [...started];
+    if (primitives.length === 0) {
+      throw new Error('The unlocked run started no primitive');
+    }
+    for (let n = options.guardFromStart ? 1 : 0; n <= primitives.length; n++) {
+      options.reset();
+      started = [];
+      lockAt = n;
+      if (n === 0) options.lock();
+      const at = n === 0 ? 'before the run' : `at ${n} (${primitives[n - 1]})`;
+      let outcome: { error: unknown } | null = null;
+      try {
+        await options.run();
+      } catch (error) {
+        outcome = { error };
+      }
+      if (!outcome) throw new Error(`A lock ${at} let the operation finish`);
+      if (!options.isLockError(outcome.error)) {
+        throw new Error(`A lock ${at} ended the operation with another error`, {
+          cause: outcome.error
+        });
+      }
+      if (started.length !== n) {
+        throw new Error(
+          `A lock ${at} started ${started.length - n} more: ${started
+            .slice(n)
+            .join(', ')}`
+        );
+      }
+    }
+    return { primitives };
+  } finally {
+    options.reset();
+    for (const restore of restores.reverse()) restore();
+  }
 }

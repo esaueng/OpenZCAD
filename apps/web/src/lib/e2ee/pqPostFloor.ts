@@ -1149,12 +1149,12 @@ export async function replaceRecoveryKeyPq(
       signerKind = 'identity';
       oldAccountKey = opened.accountKey;
     } else {
-      // Checked right before the stored seeds are opened.
-      requireActiveKeyContext(ctx);
-      deviceKeys = await openPqDevicePrivateKeys(ctx, device, own);
-      signer = hybridDeviceSigningKey(device, deviceKeys, () =>
-        requireActiveKeyContext(ctx)
-      );
+      // The seeds' decryption (or the host call) runs under the guard.
+      const assertActive = () => requireActiveKeyContext(ctx);
+      deviceKeys = await openPqDevicePrivateKeys(ctx, device, own, {
+        assertActive
+      });
+      signer = hybridDeviceSigningKey(device, deviceKeys, assertActive);
       signerKey = device.signingPublicKey;
       signerMlDsaKeyHash = hashes.mlDsaKeyHash;
       signerKind = 'device';

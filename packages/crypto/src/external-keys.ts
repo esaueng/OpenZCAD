@@ -1,4 +1,8 @@
-import { subtle } from './primitives';
+import {
+  isOperationStop,
+  primitivesFor,
+  type GuardOptions
+} from './primitives';
 import { E2eeError } from './errors';
 import { isP256Key } from './keys';
 import type { Bytes } from './bytes';
@@ -127,8 +131,10 @@ export function isAgreementPrivateKey(
  */
 export async function ecdsaSign(
   key: SigningPrivateKey,
-  message: Bytes
+  message: Bytes,
+  options?: GuardOptions
 ): Promise<Bytes> {
+  const p = primitivesFor(options);
   if (!isSigningPrivateKey(key)) {
     throw new E2eeError(
       'invalid-argument',
@@ -138,11 +144,12 @@ export async function ecdsaSign(
   let rs: Uint8Array;
   try {
     rs = isExternalSigningKey(key)
-      ? await key.sign(new Uint8Array(message))
+      ? await p.step(() => key.sign(new Uint8Array(message)))
       : new Uint8Array(
-          await subtle().sign({ name: 'ECDSA', hash: 'SHA-256' }, key, message)
+          await p.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, message)
         );
   } catch (cause) {
+    if (isOperationStop(cause)) throw cause;
     throw new E2eeError('invalid-argument', 'The signing key cannot sign', {
       cause
     });
@@ -164,8 +171,10 @@ export async function ecdsaSign(
 export async function ecdhDeriveBits(
   key: AgreementPrivateKey,
   peer: CryptoKey,
-  peerRaw: Bytes
+  peerRaw: Bytes,
+  options?: GuardOptions
 ): Promise<Bytes> {
+  const p = primitivesFor(options);
   if (!isAgreementPrivateKey(key)) {
     throw new E2eeError(
       'invalid-argument',
@@ -175,15 +184,19 @@ export async function ecdhDeriveBits(
   let secret: Uint8Array;
   try {
     secret = isExternalAgreementKey(key)
-      ? await key.deriveBits(new Uint8Array(peerRaw))
+      ? await p.step(
+          () => key.deriveBits(new Uint8Array(peerRaw)),
+          wipeHostBuffer
+        )
       : new Uint8Array(
-          await subtle().deriveBits(
+          await p.subtle.deriveBits(
             { name: 'ECDH', public: peer },
             key,
             ECDH_SECRET_BYTES * 8
           )
         );
   } catch (cause) {
+    if (isOperationStop(cause)) throw cause;
     throw new E2eeError(
       'invalid-argument',
       'The agreement key cannot derive ECDH secrets',
@@ -210,8 +223,10 @@ export async function ecdhDeriveBits(
  */
 export async function externalDecapsulate(
   key: ExternalDecapsulationKey,
-  ciphertext: Bytes
+  ciphertext: Bytes,
+  options?: GuardOptions
 ): Promise<Bytes> {
+  const p = primitivesFor(options);
   if (!isExternalDecapsulationKey(key)) {
     throw new E2eeError(
       'invalid-argument',
@@ -229,8 +244,12 @@ export async function externalDecapsulate(
   }
   let secret: Uint8Array;
   try {
-    secret = await key.decapsulate(new Uint8Array(ciphertext));
+    secret = await p.step(
+      () => key.decapsulate(new Uint8Array(ciphertext)),
+      wipeHostBuffer
+    );
   } catch (cause) {
+    if (isOperationStop(cause)) throw cause;
     throw new E2eeError(
       'invalid-argument',
       'The decapsulation key cannot decapsulate',
@@ -276,8 +295,10 @@ function wipeHostBuffer(value: unknown): void {
 export async function externalMlDsaSign(
   key: ExternalMlDsaSigningKey,
   message: Bytes,
-  context: Bytes
+  context: Bytes,
+  options?: GuardOptions
 ): Promise<Bytes> {
+  const p = primitivesFor(options);
   if (!isExternalMlDsaSigningKey(key)) {
     throw new E2eeError(
       'invalid-argument',
@@ -298,11 +319,11 @@ export async function externalMlDsaSign(
   }
   let signature: Uint8Array;
   try {
-    signature = await key.sign(
-      new Uint8Array(message),
-      new Uint8Array(context)
+    signature = await p.step(() =>
+      key.sign(new Uint8Array(message), new Uint8Array(context))
     );
   } catch (cause) {
+    if (isOperationStop(cause)) throw cause;
     throw new E2eeError('invalid-argument', 'The signing key cannot sign', {
       cause
     });

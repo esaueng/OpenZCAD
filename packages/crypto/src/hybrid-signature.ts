@@ -32,11 +32,17 @@ import {
 import {
   ML_DSA_65_SIGNATURE_BYTES,
   ML_DSA_65_SIGNING_RANDOMNESS_BYTES,
+  guardedMlDsa65,
   mlDsa65,
   snapshotMlDsaPublicKey,
   snapshotMlDsaSeed
 } from './ml-dsa';
-import { subtle, systemRandom, type RandomSource } from './primitives';
+import {
+  primitivesFor,
+  subtle,
+  systemRandom,
+  type RandomSource
+} from './primitives';
 
 /**
  * Hybrid signature: `u8 2 | 64-byte ECDSA P-256 r || s | 3309-byte
@@ -149,9 +155,12 @@ export async function signHybridWith(
   if (assertActive !== undefined && typeof assertActive !== 'function') {
     throw new E2eeError('invalid-argument', 'A signer guard is a function');
   }
+  // Every primitive below runs under the guard (`Primitives`).
+  const p = primitivesFor({ assertActive });
+  const mlDsa = guardedMlDsa65(p);
   // Before either half: a caller's earlier awaits may have outlived its
   // operation.
-  assertActive?.();
+  p.check();
   if (isExternalMlDsaSigningKey(mlDsaKey)) {
     // The native host draws the hedging randomness itself; `random` is
     // only for a seed signed here. Its half is verified against the public
@@ -159,10 +168,9 @@ export async function signHybridWith(
     // wrong message or context, or with another key, is refused here, not
     // by a verifier later.
     const publicKey = snapshotMlDsaPublicKey(mlDsaKey.publicKey);
-    const rs = await ecdsaSign(ecdsaPrivateKey, message);
-    assertActive?.();
-    const pq = await externalMlDsaSign(mlDsaKey, message, ML_DSA_CONTEXT);
-    if (!(await mlDsa65.verify(publicKey, message, pq, ML_DSA_CONTEXT))) {
+    const rs = await ecdsaSign(ecdsaPrivateKey, message, p);
+    const pq = await externalMlDsaSign(mlDsaKey, message, ML_DSA_CONTEXT, p);
+    if (!(await mlDsa.verify(publicKey, message, pq, ML_DSA_CONTEXT))) {
       throw new E2eeError(
         'invalid-argument',
         'The ML-DSA host key returned a signature that does not verify'
@@ -183,10 +191,9 @@ export async function signHybridWith(
         `ML-DSA signing randomness is ${ML_DSA_65_SIGNING_RANDOMNESS_BYTES} bytes`
       );
     }
-    const rs = await ecdsaSign(ecdsaPrivateKey, message);
-    // Between the halves: the seed is not used once the operation ended.
-    assertActive?.();
-    const pq = await mlDsa65.sign(seed, message, ML_DSA_CONTEXT, randomness);
+    const rs = await ecdsaSign(ecdsaPrivateKey, message, p);
+    // The seed is not used once the operation ended.
+    const pq = await mlDsa.sign(seed, message, ML_DSA_CONTEXT, randomness);
     if (pq.byteLength !== ML_DSA_65_SIGNATURE_BYTES) {
       throw new E2eeError(
         'invalid-argument',

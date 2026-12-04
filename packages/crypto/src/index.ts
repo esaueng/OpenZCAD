@@ -39,7 +39,11 @@ export {
 export {
   KEY_BYTES,
   generateSymmetricKey,
-  type KeyMaterial
+  isOperationStop,
+  primitivesFor,
+  type GuardOptions,
+  type KeyMaterial,
+  type Primitives
 } from './primitives';
 export {
   COMPRESSIONS,

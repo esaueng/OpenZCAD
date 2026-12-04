@@ -4668,9 +4668,12 @@ async function approveHybridDevice(
     }
   }
   const contacts = await approverContactsHead(ctx, current);
-  // After the contacts read: a lock meanwhile opens no stored seed.
+  // After the contacts read: a lock meanwhile opens no stored seed. The
+  // seeds' decryption (or the host call) runs under the guard too.
   assertComparison();
-  const ownKeys = await pqKeys.openPqDevicePrivateKeys(ctx, device, own);
+  const ownKeys = await pqKeys.openPqDevicePrivateKeys(ctx, device, own, {
+    assertActive: assertComparison
+  });
   let grant: SignedStatement;
   try {
     grant = await pqApproval.signHybridApprovalGrant(

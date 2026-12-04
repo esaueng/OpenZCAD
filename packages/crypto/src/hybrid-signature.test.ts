@@ -602,21 +602,30 @@ describe('the signer guard (#2618)', () => {
     const { signer, keys } = await hybridPair();
     const seed = new Uint8Array(signer.mlDsaSeed);
     let checks = 0;
-    const ecdsaSigns = vi.spyOn(crypto.subtle, 'sign');
+    let ended = false;
+    const sign = crypto.subtle.sign.bind(crypto.subtle);
+    // The operation ends while the ECDSA half runs.
+    const ecdsaSigns = vi
+      .spyOn(crypto.subtle, 'sign')
+      .mockImplementation((...args: Parameters<SubtleCrypto['sign']>) => {
+        ended = true;
+        return sign(...args);
+      });
     const mlDsaSigns = vi.spyOn(mlDsa65, 'sign');
     try {
       const error = await signHybrid('device list', STATEMENT, {
         ...signer,
-        // The operation ends while the ECDSA half runs.
         assertActive: () => {
-          if (++checks > 1) throw locked();
+          checks++;
+          if (ended) throw locked();
         }
       }).then(
         () => null,
         (e: unknown) => e
       );
       expect((error as DOMException | null)?.name).toBe('AbortError');
-      expect(checks).toBe(2);
+      // As the signature starts, before the ECDSA half and after it.
+      expect(checks).toBe(3);
       expect(ecdsaSigns).toHaveBeenCalledTimes(1);
       expect(mlDsaSigns).not.toHaveBeenCalled();
       // Only the signature's own copy of the seed is zeroed.
@@ -625,13 +634,14 @@ describe('the signer guard (#2618)', () => {
       ecdsaSigns.mockRestore();
       mlDsaSigns.mockRestore();
     }
-    // A guard that holds signs as before.
+    // A guard that holds signs as before: checked as the signature starts
+    // and before and after each half.
     checks = 0;
     const signature = await signHybrid('device list', STATEMENT, {
       ...signer,
       assertActive: () => void checks++
     });
-    expect(checks).toBe(2);
+    expect(checks).toBe(5);
     expect(await verifyHybrid('device list', STATEMENT, signature, keys)).toBe(
       true
     );
