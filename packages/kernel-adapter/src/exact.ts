@@ -5042,10 +5042,13 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       let restored: RemusKernel | null = null;
       try {
         // Mesh references are shown as stored: refused unless the digest
-        // captured with them holds (see `referenceMeshDigest`).
+        // captured with them holds (see `referenceMeshDigest`). The session
+        // matched this document, so its refusal is a rejected restore.
         const meshDigest = referenceMeshesDigest(offered.build);
         if (meshDigest !== null && meshDigest !== offered.referenceMeshDigest)
-          throw new Error('snapshot:corrupt: mesh references disagree');
+          throw this.rejectSessionRestore(
+            'The session mesh references disagree with their digest.'
+          );
         restored = restoreKernelSnapshot(offered);
         const checkpointId = restored.checkpoint();
         if (
@@ -7249,6 +7252,14 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           ? new Map<BodyId, GeometryBodyRepresentation>()
           : null;
       let restorePublishedAt = Number.NEGATIVE_INFINITY;
+      // What the last restored publication showed: its bodies and warnings.
+      let restorePublishedKey = '';
+      const restorePublicationKey = () =>
+        JSON.stringify([
+          restoredGeometry?.size ?? 0,
+          build.warnings,
+          build.featureWarnings
+        ]);
       let restoredMeshBytes = 0;
       const restoreMeshBudget =
         this.options.restorePublicationMeshBytes ??
@@ -7277,6 +7288,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         });
         restorePublished = true;
         restorePublishedAt = performance.now();
+        restorePublishedKey = restorePublicationKey();
       };
       /**
        * A restored body is the captured one, or the session is refused
@@ -8114,7 +8126,9 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         !buildRefused() &&
         // Past the stream's delta base and with nothing left to analyse,
         // the complete projection follows at once: one full send, not two.
-        (analysisPending > 0 || restoredMeshBytes <= restoreMeshBudget)
+        (analysisPending > 0 || restoredMeshBytes <= restoreMeshBudget) &&
+        // Nor is what was last shown sent again.
+        restorePublicationKey() !== restorePublishedKey
       ) {
         // Every body was admitted above; this one has the build's final
         // warnings. The projection is still matched below.

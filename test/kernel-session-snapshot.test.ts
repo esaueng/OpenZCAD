@@ -731,6 +731,42 @@ describe.skipIf(!supported)('persisted history sessions', () => {
     expect(comparable(analysing.derived)).toEqual(fresh);
   });
 
+  it('never sends a restored model again when the end of its display pass adds nothing', async () => {
+    const document = addPrimitiveFeature(
+      createProjectDocument('Session single', user),
+      {
+        name: 'Plate',
+        primitiveKind: 'box',
+        dimensions: { width: 40, height: 24, depth: 10 }
+      }
+    );
+    const session = await capturedSession(document);
+    const geometryReady: GeometryReadyState[] = [];
+    const reopened = await createExactKernelAdapter({
+      restorePublicationMeshBytes: 1
+    });
+    adapters.push(reopened);
+    // Its one measurement analysed again: the display pass ends with
+    // analysis still to run, and nothing new to show.
+    const derived = await reopened.syncDocument(
+      document,
+      undefined,
+      undefined,
+      undefined,
+      {
+        ...IDLE,
+        persistedSession: remeasured(session, (measurements) => {
+          measurements[0]!.volume *= 2;
+        }),
+        onGeometryReady: (geometry) => geometryReady.push(geometry)
+      }
+    );
+    expect(geometryReady.map(shownBodies)).toEqual([document.bodyOrder]);
+    expect(comparable(derived)).toEqual(
+      comparable(await freshReplay(document))
+    );
+  });
+
   it('serves the measurements stored with a matching session', async () => {
     const document = await filletedPart();
     const session = await capturedSession(document);
@@ -1060,12 +1096,31 @@ describe.skipIf(!supported)('persisted history sessions', () => {
       return { derived, events, geometryReady };
     }
 
-    it('is never shown or accepted with another vertex', async () => {
+    it.each([
+      [
+        'another vertex',
+        (session: PersistedHistorySession, meshId: BodyId) => {
+          meshOf(session, meshId).vertices[0]! += 3;
+        }
+      ],
+      [
+        // The same bytes, read back as another element type.
+        'vertices of another type',
+        (session: PersistedHistorySession, meshId: BodyId) => {
+          const mesh = meshOf(session, meshId);
+          (mesh as { vertices: unknown }).vertices = new Uint32Array(
+            mesh.vertices.buffer,
+            mesh.vertices.byteOffset,
+            mesh.vertices.byteLength / 4
+          );
+        }
+      ]
+    ])('is never shown or accepted with %s', async (_case, damage) => {
       const document = boxThenMesh();
       const meshId = document.bodyOrder[1]!;
       const session = await sessionFor(document);
       expect(meshOf(session, meshId).vertices.length).toBeGreaterThan(0);
-      meshOf(session, meshId).vertices[0]! += 3;
+      damage(session, meshId);
       const fresh = await (
         await meshAdapter()
       ).syncDocument(document, undefined, undefined, undefined, IDLE);
@@ -1073,7 +1128,8 @@ describe.skipIf(!supported)('persisted history sessions', () => {
         document,
         session
       );
-      expect(events[0]!.sessionRestore).toBeUndefined();
+      // Refused like any other damage, so it is never offered again.
+      expect(events[0]!.sessionRestore).toBe('rejected');
       expect(events[0]!.kind).toBe('full-rebuild');
       for (const geometry of geometryReady) {
         const shown = geometry.bodyRepresentations[meshId];

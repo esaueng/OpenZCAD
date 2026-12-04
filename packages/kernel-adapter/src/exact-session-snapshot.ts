@@ -210,7 +210,9 @@ export function measurementsDigest(
 
 /**
  * A digest of every mesh reference in a build (body id, vertices and
- * indices, bit for bit), or null when the build holds none.
+ * indices, bit for bit, with their element types and counts), or null when
+ * the build holds none. The element type is part of it: the same bytes read
+ * back as other numbers are another mesh.
  */
 export function referenceMeshesDigest(
   build: Pick<ExactBuildResult, 'shapes'>
@@ -224,7 +226,9 @@ export function referenceMeshesDigest(
     h2 = Math.imul(h2 ^ word, 1597334677);
     length += 1;
   };
-  const words = (view: ArrayBufferView) => {
+  const words = (view: Float64Array | Uint32Array) => {
+    mix(view instanceof Float64Array ? 1 : view instanceof Uint32Array ? 2 : 0);
+    mix(view.length);
     const bytes = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
     const whole = bytes.byteLength >>> 2;
     const aligned =
