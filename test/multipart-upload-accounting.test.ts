@@ -198,7 +198,11 @@ class FakeR2 {
     get: async (key: string) => {
       const body = this.objects.get(key);
       return body
-        ? { key, size: body.byteLength, arrayBuffer: async () => body.slice().buffer }
+        ? {
+            key,
+            size: body.byteLength,
+            arrayBuffer: async () => body.slice().buffer
+          }
         : null;
     },
     put: async (key: string, body: unknown) => {

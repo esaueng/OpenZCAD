@@ -289,7 +289,7 @@ describe('openzcad-mcp file grants', () => {
   it('refuses ciphertext and other non-backup files by shape', async () => {
     const encrypted = await project(
       'sealed.openzcad',
-      'OZE2\u0000\u0001binary-envelope'
+      'OZE2\u0000\u0001' + '['.repeat(80) + 'encrypted-content'.repeat(65_536)
     );
     const workspace = new FileWorkspace(
       await openGrants([encrypted]),

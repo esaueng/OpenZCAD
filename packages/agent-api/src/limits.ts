@@ -22,8 +22,34 @@ export const DEFAULT_AGENT_RATE_LIMITS: Readonly<AgentRateLimits> =
     kernelBurst: 4
   });
 
-/** Two overlapping calls can share a granted-file read without admitting a burst of large backups. */
-export const MAX_CONCURRENT_AGENT_CALLS = 2;
+export type RunAgentRead = <T>(read: () => Promise<T>) => Promise<T>;
+
+/** Two file operations may run together, with four more waiting for a slot. */
+export class AgentReadGate {
+  private active = 0;
+  private readonly waiting: (() => void)[] = [];
+
+  async run<T>(read: () => Promise<T>): Promise<T> {
+    if (this.active < 2) {
+      this.active += 1;
+    } else {
+      if (this.waiting.length >= 4)
+        throw new AgentToolError(
+          'busy',
+          'The agent file-read queue is full. Retry when a call finishes.',
+          1_000
+        );
+      await new Promise<void>((resolve) => this.waiting.push(resolve));
+    }
+    try {
+      return await read();
+    } finally {
+      const next = this.waiting.shift();
+      if (next) next();
+      else this.active -= 1;
+    }
+  }
+}
 
 /** A derivation is cancelled after this long. */
 export const DEFAULT_KERNEL_TIMEOUT_MS = 120_000;

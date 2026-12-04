@@ -10,6 +10,7 @@ import {
   type ProjectDocument
 } from '@openzcad/shared';
 import { createInFlightImportChecksums } from './importArchival';
+import { stepStructureLayout } from './stepStructureLayout';
 import type * as StepImportWorkerClient from './stepImportWorkerClient';
 import {
   settledOrAborted,
@@ -97,6 +98,35 @@ describe('runStepImport naming', () => {
 });
 
 describe('runStepImport layout', () => {
+  it('lays out a 3,000-body assembly with repeated part names', () => {
+    const count = 3_000;
+    expect(MAX_STEP_IMPORT_BODIES).toBeGreaterThanOrEqual(count);
+    const solidIndices = Array.from({ length: count }, (_, i) => i);
+    const layout = stepStructureLayout({
+      document: null,
+      fileStem: 'frame',
+      solidIndices,
+      structure: {
+        nodes: [
+          { name: 'Frame', parent: null },
+          { name: 'Fasteners', parent: 0 }
+        ],
+        solids: solidIndices.map(() => ({
+          node: 1,
+          name: 'Bolt',
+          color: null,
+          faceColor: null
+        }))
+      }
+    });
+    expect(layout?.bodies).toHaveLength(count);
+    expect(layout?.bodies[0]).toEqual({ name: 'Bolt', solidIndices: [0] });
+    expect(layout?.bodies.at(-1)).toEqual({
+      name: 'Bolt 3000',
+      solidIndices: [2999]
+    });
+  });
+
   it('refuses an over-budget solid list before laying out bodies', async () => {
     const layout = vi.fn();
     const status = vi.fn<(message: string) => void>();

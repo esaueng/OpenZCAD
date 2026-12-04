@@ -353,10 +353,10 @@ describe('GLB import placement', () => {
   }
 
   it.each([
-    ['chunk', ' '.repeat(8 * 1024 * 1024) + 'null', /JSON chunk size limit/],
+    ['chunk', ' '.repeat(16 * 1024 * 1024) + 'null', /JSON chunk size limit/],
     ['string', `"${'x'.repeat(1024 * 1024 + 1)}"`, /string byte limit/],
     ['depth', '['.repeat(64) + '0' + ']'.repeat(64), /structural limit/],
-    ['values', `[${'0,'.repeat(1_000_000)}0]`, /structural limit/]
+    ['values', `[${'0,'.repeat(2_400_000)}0]`, /structural limit/]
   ] as const)(
     'checks the GLB %s budget before parsing',
     (_name, metadata, error) => {
@@ -366,6 +366,24 @@ describe('GLB import placement', () => {
       expect(() => glbPlacement(glb)).toThrow(error);
     }
   );
+
+  it('admits metadata at the scale of a 10,000-mesh export', () => {
+    const entries = '[' + '0,'.repeat(130) + '0]';
+    const metadata = '[' + Array<string>(10_000).fill(entries).join(',') + ']';
+    const glb = rewriteJson(glbFixture(1), (source) =>
+      source.replace(/^\{/, `{"extras":${metadata},`)
+    );
+    expect(glbPlacement(glb)).toEqual(glbPlacement(glbFixture(1)));
+  });
+
+  it('leaves the version-1 header alone for the translator diagnostic', () => {
+    const data = new Uint8Array(20);
+    const header = new DataView(data.buffer);
+    header.setUint32(0, 0x46546c67, true);
+    header.setUint32(4, 1, true);
+    header.setUint32(8, data.byteLength, true);
+    expect(glbWithIdentityNodes(data)).toBe(data);
+  });
 
   /** The 2 × 3 × 4 fixture box with its scene rewritten. */
   function withScene(

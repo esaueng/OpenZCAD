@@ -273,11 +273,24 @@ export class FileWorkspace implements AgentWorkspace {
 
   private async readProject(grant: ProjectGrant): Promise<ParsedProject> {
     const hash = createHash('sha256');
+    const needsPlaintext = () =>
+      new AgentToolError(
+        'invalid',
+        `"${grant.alias}" is not a plaintext OpenZCAD project backup. Export the project from OpenZCAD (File → Export project) and grant that file.`
+      );
     async function* chunks() {
+      const decoder = new TextDecoder();
+      let startsWithObject = false;
       for await (const chunk of readGranted(grant)) {
+        if (!startsWithObject) {
+          const first = decoder.decode(chunk, { stream: true }).trimStart()[0];
+          if (first !== undefined && first !== '{') throw needsPlaintext();
+          startsWithObject = first === '{';
+        }
         hash.update(chunk);
         yield chunk;
       }
+      if (!startsWithObject) throw needsPlaintext();
     }
     let backup: ProjectBackup;
     let revision: string;
@@ -286,12 +299,6 @@ export class FileWorkspace implements AgentWorkspace {
       revision = hash.digest('hex');
       const known = this.parsed.get(grant.alias);
       if (known?.revision === revision) return known;
-      // This server holds no decryption key and only accepts plaintext exports.
-      if (!/^\s*\{/.test(text))
-        throw new AgentToolError(
-          'invalid',
-          `"${grant.alias}" is not a plaintext OpenZCAD project backup. Export the project from OpenZCAD (File → Export project) and grant that file.`
-        );
       backup = await parseProjectBackup(text);
     } catch (error) {
       if (error instanceof AgentToolError) throw error;

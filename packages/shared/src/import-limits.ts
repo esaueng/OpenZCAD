@@ -5,7 +5,7 @@ export const MAX_SOURCE_IMPORT_BYTES = 128 * 1024 * 1024;
 export const MAX_MESH_SOLID_CONVERSION_TRIANGLES = 200_000;
 
 /** Bounds main-thread body, history and command construction for one STEP import. */
-export const MAX_STEP_IMPORT_BODIES = 2048;
+export const MAX_STEP_IMPORT_BODIES = 10_000;
 
 export function assertStepImportBodyBudget(count: number): void {
   if (count > MAX_STEP_IMPORT_BODIES)
@@ -14,5 +14,5 @@ export function assertStepImportBodyBudget(count: number): void {
     );
 }
 
-/** GLB geometry lives in the binary chunk. Leave 8 MiB for scene metadata. */
-export const MAX_GLB_JSON_BYTES = MAX_SOURCE_IMPORT_BYTES / 16;
+/** GLB geometry lives in the binary chunk. Leave 16 MiB for scene metadata. */
+export const MAX_GLB_JSON_BYTES = MAX_SOURCE_IMPORT_BYTES / 8;

@@ -22,7 +22,8 @@ import {
   TokenBucket,
   boundedRateLimits,
   DEFAULT_KERNEL_TIMEOUT_MS,
-  MAX_CONCURRENT_AGENT_CALLS,
+  AgentReadGate,
+  type RunAgentRead,
   type AgentRateLimits,
   type KernelDeadline
 } from './limits';
@@ -431,7 +432,7 @@ export function createAgentApi(options: AgentApiOptions): AgentApi {
   const limits = boundedRateLimits(options.limits);
   const now = options.now ?? Date.now;
   const reads = new TokenBucket(limits.readBurst, limits.readPerMinute, now);
-  let activeCalls = 0;
+  const readGate = new AgentReadGate();
   const kernelCalls = new TokenBucket(
     limits.kernelBurst,
     limits.kernelPerMinute,
@@ -529,13 +530,16 @@ export function createAgentApi(options: AgentApiOptions): AgentApi {
 
   const handlers: Record<
     string,
-    (args: Record<string, unknown>) => Promise<Record<string, unknown>>
+    (
+      args: Record<string, unknown>,
+      read: RunAgentRead
+    ) => Promise<Record<string, unknown>>
   > = {
-    async list_projects() {
-      return { scope, projects: await workspace.projects() };
+    async list_projects(_args, read) {
+      return { scope, projects: await read(() => workspace.projects()) };
     },
-    async get_document(args) {
-      const loaded = await workspace.load(projectArgument(args));
+    async get_document(args, read) {
+      const loaded = await read(() => workspace.load(projectArgument(args)));
       const document: Partial<ProjectDocument> = {
         ...withoutDerivedProjection(loaded.document)
       };
@@ -549,12 +553,15 @@ export function createAgentApi(options: AgentApiOptions): AgentApi {
         );
       return { version: loaded.document.version, document };
     },
-    async get_digest(args) {
+    async get_digest(args, read) {
       const project = projectArgument(args);
-      const loaded = await workspace.load(project);
+      const loaded = await read(() => workspace.load(project));
       if (!cached(loaded)) kernelCalls.take('exact-kernel');
       return gate.run(async (deadline) => {
-        const base = await exactBase(await workspace.load(project), deadline);
+        const base = await exactBase(
+          await read(() => workspace.load(project)),
+          deadline
+        );
         return {
           version: base.version,
           digest: createCadDocumentDigest(base)
@@ -570,14 +577,14 @@ export function createAgentApi(options: AgentApiOptions): AgentApi {
         schema: CAD_PATCH_JSON_SCHEMA
       };
     },
-    async preflight_patch(args) {
+    async preflight_patch(args, read) {
       const project = projectArgument(args);
       const expected = expectedVersionArgument(args);
       // A stale call is refused before it spends exact-kernel budget.
-      assertVersion(await workspace.load(project), expected);
+      assertVersion(await read(() => workspace.load(project)), expected);
       kernelCalls.take('exact-kernel');
       return gate.run(async (deadline) => {
-        const loaded = await workspace.load(project);
+        const loaded = await read(() => workspace.load(project));
         assertVersion(loaded, expected);
         const { report, result } = await checkedPatch(
           loaded,
@@ -593,16 +600,17 @@ export function createAgentApi(options: AgentApiOptions): AgentApi {
         };
       });
     },
-    async apply_patch(args) {
+    async apply_patch(args, read) {
       return applyChecked(
+        read,
         projectArgument(args),
         expectedVersionArgument(args),
         AGENT_PATCH_UNDO_LABEL,
         () => args.proposal
       );
     },
-    async get_history_text(args) {
-      const loaded = await workspace.load(projectArgument(args));
+    async get_history_text(args, read) {
+      const loaded = await read(() => workspace.load(projectArgument(args)));
       const text = printHistory(loaded.document);
       if (new TextEncoder().encode(text).length > maxDocumentBytes)
         throw new AgentToolError(
@@ -611,14 +619,14 @@ export function createAgentApi(options: AgentApiOptions): AgentApi {
         );
       return { version: loaded.document.version, text };
     },
-    async preflight_history_text(args) {
+    async preflight_history_text(args, read) {
       const project = projectArgument(args);
       const expected = expectedVersionArgument(args);
       const text = historyTextArgument(args);
-      assertVersion(await workspace.load(project), expected);
+      assertVersion(await read(() => workspace.load(project)), expected);
       kernelCalls.take('exact-kernel');
       return gate.run(async (deadline) => {
-        const loaded = await workspace.load(project);
+        const loaded = await read(() => workspace.load(project));
         assertVersion(loaded, expected);
         const compiled = compiledText(loaded, text);
         const { report, result } = await checkedPatch(
@@ -637,10 +645,11 @@ export function createAgentApi(options: AgentApiOptions): AgentApi {
         };
       });
     },
-    async apply_history_text(args) {
+    async apply_history_text(args, read) {
       const text = historyTextArgument(args);
       let summary: string[] = [];
       const applied = await applyChecked(
+        read,
         projectArgument(args),
         expectedVersionArgument(args),
         AGENT_HISTORY_TEXT_UNDO_LABEL,
@@ -684,16 +693,17 @@ export function createAgentApi(options: AgentApiOptions): AgentApi {
   }
 
   async function applyChecked(
+    read: RunAgentRead,
     project: string,
     expected: number | undefined,
     label: string,
     proposalFor: (loaded: LoadedProject) => unknown
   ): Promise<Record<string, unknown>> {
     // A stale call is refused before it spends exact-kernel budget.
-    assertVersion(await workspace.load(project), expected);
+    assertVersion(await read(() => workspace.load(project)), expected);
     kernelCalls.take('exact-kernel');
     return gate.run(async (deadline) => {
-      const loaded = await workspace.load(project);
+      const loaded = await read(() => workspace.load(project));
       assertVersion(loaded, expected);
       const { base, report, result } = await checkedPatch(
         loaded,
@@ -712,17 +722,18 @@ export function createAgentApi(options: AgentApiOptions): AgentApi {
           'The proposal changes nothing. Nothing was applied.'
         );
       assertRetainedUndo(base, next, label);
-      // The point of no return. A call past its budget — even one whose
-      // timer could not fire because the kernel held the event loop —
-      // writes nothing; a claimed call is never reported as timed out.
-      if (!deadline.claim())
-        throw new AgentToolError(
-          'timeout',
-          'The call ran past its time budget before it applied. Nothing was written.'
-        );
-      const committed = await workspace.commit(project, loaded.revision, {
-        ...next,
-        derived: result.candidate.derived
+      const committed = await read(() => {
+        // Claim only after getting a slot, so a timeout while waiting cannot
+        // turn into a late write.
+        if (!deadline.claim())
+          throw new AgentToolError(
+            'timeout',
+            'The call ran past its time budget before it applied. Nothing was written.'
+          );
+        return workspace.commit(project, loaded.revision, {
+          ...next,
+          derived: result.candidate.derived
+        });
       });
       derivedCache.set(committed.document.projectId, {
         revision: committed.revision,
@@ -752,20 +763,21 @@ export function createAgentApi(options: AgentApiOptions): AgentApi {
             'scope',
             `${name} needs the "${definition.scope}" scope; this server was granted "${scope}". The user grants scope when configuring the server.`
           );
-        reads.take('read');
         const args = argumentsRecord(definition, rawArgs);
-        if (activeCalls >= MAX_CONCURRENT_AGENT_CALLS)
-          throw new AgentToolError(
-            'busy',
-            'The agent is busy with other calls. Retry when one finishes.',
-            1_000
-          );
-        activeCalls += 1;
-        try {
-          return textResult(await handlers[name]!(args));
-        } finally {
-          activeCalls -= 1;
-        }
+        let admitted = false;
+        const takeToken = () => {
+          if (admitted) return;
+          reads.take('read');
+          admitted = true;
+        };
+        const read: RunAgentRead = (work) =>
+          readGate.run(() => {
+            takeToken();
+            return work();
+          });
+        // Schema inspection has no granted-file operation to admit.
+        if (name === 'get_patch_schema') takeToken();
+        return textResult(await handlers[name]!(args, read));
       } catch (error) {
         const refusal =
           error instanceof AgentToolError

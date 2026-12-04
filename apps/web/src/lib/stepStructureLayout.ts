@@ -21,6 +21,7 @@ import {
   MAX_OBJECT_FOLDER_DEPTH,
   MAX_OBJECT_FOLDER_NAME_LENGTH,
   MAX_OBJECT_FOLDERS,
+  type BodyId,
   type ProjectDocument
 } from '@openzcad/shared';
 import type { StepStructure } from '@openzcad/kernel-adapter/exact';
@@ -161,6 +162,14 @@ export function stepStructureLayout(input: {
           )
         );
       });
+      const bodiesByFolder = new Map<number, BodyId[]>();
+      planned.forEach(({ folder }, index) => {
+        if (folder === null) return;
+        const bodyId = ids[index]!.bodyId;
+        const bodies = bodiesByFolder.get(folder);
+        if (bodies) bodies.push(bodyId);
+        else bodiesByFolder.set(folder, [bodyId]);
+      });
       const folderIds = new Map<number, string>();
       nodes.forEach((node, index) => {
         if (!isFolder[index]) return;
@@ -178,9 +187,7 @@ export function stepStructureLayout(input: {
               node.parent === null
                 ? null
                 : (folderIds.get(node.parent) ?? null),
-            bodyIds: planned.flatMap((body, bodyIndex) =>
-              body.folder === index ? [ids[bodyIndex]!.bodyId] : []
-            )
+            bodyIds: bodiesByFolder.get(index) ?? []
           })
         );
       });

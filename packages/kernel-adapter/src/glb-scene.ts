@@ -30,6 +30,9 @@ const MILLIMETRES_PER_METRE = 1000;
 
 const GLB_MAGIC = 0x46546c67; // "glTF"
 const CHUNK_JSON = 0x4e4f534a; // "JSON"
+const MAX_SCENE_NODES = 100_000;
+// Allow room for mesh primitives, accessors and buffer views beside the scene graph.
+const MAX_GLB_JSON_SEPARATORS = MAX_SCENE_NODES * 24;
 
 /** The writer's extra root: millimetres to metres, then Z-up to Y-up. */
 export const GLTF_ROOT_NAME = 'OpenZCAD millimetres, Z up';
@@ -38,7 +41,6 @@ export const GLTF_ROOT_NAME = 'OpenZCAD millimetres, Z up';
 const Z_UP_TO_Y_UP: readonly number[] = [-Math.SQRT1_2, 0, 0, Math.SQRT1_2];
 
 interface GlbChunks {
-  readonly version: number;
   readonly jsonBytes: Uint8Array;
   /** Everything after the JSON chunk, byte for byte (the BIN chunk). */
   readonly rest: Uint8Array;
@@ -79,7 +81,6 @@ function readGlbChunks(data: Uint8Array): GlbChunks {
   }
   const end = 20 + jsonLength;
   return {
-    version: view.getUint32(4, true),
     jsonBytes: data.subarray(20, end),
     rest: data.subarray(end)
   };
@@ -94,7 +95,11 @@ function decodeGlbJson(jsonBytes: Uint8Array): string {
   }).decode(jsonBytes);
   // Separators bound the aggregate number of entries, including unused extensions.
   // A single name or extension string has no reason to use the whole metadata budget.
-  new JsonComplexityGuard(64, 1_000_000, MAX_GLB_JSON_BYTES / 8).consume(text);
+  new JsonComplexityGuard(
+    64,
+    MAX_GLB_JSON_SEPARATORS,
+    MAX_GLB_JSON_BYTES / 16
+  ).consume(text);
   return text;
 }
 
@@ -320,7 +325,6 @@ export function glbPlacement(data: Uint8Array): readonly number[] {
     index,
     parent: IDENTITY
   }));
-  const MAX_SCENE_NODES = 100_000;
   if (nodes.length > MAX_SCENE_NODES || pending.length > MAX_SCENE_NODES) {
     throw new Error('This GLB exceeds the scene node limit.');
   }
@@ -480,8 +484,17 @@ function identityNodeJson(source: string): string | null {
  * the two would otherwise disagree about what the scene is.
  */
 export function glbWithIdentityNodes(data: Uint8Array): Uint8Array {
-  const { version, jsonBytes, rest } = readGlbChunks(data);
-  if (version !== 2) throw new Error('This file is not a version 2 GLB.');
+  // The reader diagnoses unsupported versions from its header, before
+  // interpreting chunks (which have a different layout in GLB 1).
+  if (data.byteLength >= 12) {
+    const header = new DataView(data.buffer, data.byteOffset, data.byteLength);
+    if (
+      header.getUint32(0, true) === GLB_MAGIC &&
+      header.getUint32(4, true) !== 2
+    )
+      return data;
+  }
+  const { jsonBytes, rest } = readGlbChunks(data);
   const trailing = new DataView(rest.buffer, rest.byteOffset, rest.byteLength);
   for (let offset = 0; offset + 8 <= rest.byteLength;) {
     const length = trailing.getUint32(offset, true);
