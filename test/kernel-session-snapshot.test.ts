@@ -31,12 +31,12 @@ import {
 import {
   kernelSnapshotSupport,
   measurementsDigest,
-  projectionMatches,
   referenceMeshesDigest,
   projectionSignature,
   reuseStateDigest,
   type PersistedBodyMeasurement
 } from '../packages/kernel-adapter/src/exact-session-snapshot';
+import { projectionMatches } from '../packages/kernel-adapter/src/exact-session-restore';
 import type { RebuildProgress } from '../packages/kernel-adapter/src/rebuild-progress';
 import { MAX_HISTORY_REPLAY_WORK } from '../packages/kernel-adapter/src/exact-history-cache';
 import { coincidentBoxSoup } from './support/mesh-import-fixtures';

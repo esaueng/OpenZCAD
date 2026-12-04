@@ -486,13 +486,10 @@ import {
   type RebuildCacheEvent
 } from './exact-history-cache';
 import {
-  CapturedProjection,
   kernelSnapshotSupport,
   measurementsDigest,
   measurementTopologyOf,
-  projectionMatches,
   projectionSignature,
-  readPersistedMeasurements,
   referenceMeshesDigest,
   restoreKernelSnapshot,
   reuseStateDigest,
@@ -7237,12 +7234,21 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       const measurementInputKeys = new Map<BodyId, string>();
       // A restored session (`exact-session-snapshot.ts`): its captured
       // projection, read per body, and the measurements stored with it.
-      const captured = seededSession
-        ? new CapturedProjection(seededSession.projectionSignature)
+      // Only a restore loads the matching code; a failed load is a refused
+      // restore, which replays.
+      const restoreMatching = seededSession
+        ? await import('./exact-session-restore')
         : null;
-      const storedMeasurements = seededSession
-        ? readPersistedMeasurements(seededSession)
-        : null;
+      const captured =
+        seededSession && restoreMatching
+          ? new restoreMatching.CapturedProjection(
+              seededSession.projectionSignature
+            )
+          : null;
+      const storedMeasurements =
+        seededSession && restoreMatching
+          ? restoreMatching.readPersistedMeasurements(seededSession)
+          : null;
       let servedMeasurements = 0;
       // Display geometry of a restored session, shown body by body as each
       // is measured and found to be the captured body; copies the analysis
@@ -8191,7 +8197,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         // Never publish or build on a restored state that differs from what
         // the session showed when it was captured; recovery replays it.
         if (
-          !projectionMatches(
+          !restoreMatching?.projectionMatches(
             seededSession.projectionSignature,
             projectionSignature({
               bodyRepresentations,
