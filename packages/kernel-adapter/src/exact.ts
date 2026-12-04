@@ -485,12 +485,15 @@ import {
   type CheckpointMemoryStats,
   type RebuildCacheEvent
 } from './exact-history-cache';
+// Types only: the module itself loads on demand (`syncMeasuredDocument`).
+import type * as RestoreMatching from './exact-session-restore';
 import {
   kernelSnapshotSupport,
   measurementsDigest,
   measurementTopologyOf,
   projectionSignature,
   referenceMeshesDigest,
+  referenceMeshesWellFormed,
   restoreKernelSnapshot,
   reuseStateDigest,
   snapshotKernel,
@@ -3925,7 +3928,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
    */
   private offeredSession: PersistedHistorySession | null = null;
   /** The outcome of the last offered session, for the next cache event. */
-  private sessionRestoreOutcome: 'restored' | 'rejected' | null = null;
+  private sessionRestoreOutcome:
+    'restored' | 'rejected' | 'unavailable' | null = null;
 
   /** Refuses the seeded session this sync restored; the caller throws it. */
   private rejectSessionRestore(message: string): HistoryCacheIntegrityError {
@@ -5038,13 +5042,19 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     ) {
       let restored: RemusKernel | null = null;
       try {
-        // Mesh references are shown as stored: refused unless the digest
-        // captured with them holds (see `referenceMeshDigest`). The session
-        // matched this document, so its refusal is a rejected restore.
-        const meshDigest = referenceMeshesDigest(offered.build);
-        if (meshDigest !== null && meshDigest !== offered.referenceMeshDigest)
+        // Mesh references are shown as stored: refused unless they are
+        // well formed and the digest captured with them holds (see
+        // `referenceMeshDigest`). The session matched this document, so its
+        // refusal is a rejected restore.
+        const meshDigest = referenceMeshesWellFormed(offered.build)
+          ? referenceMeshesDigest(offered.build)
+          : undefined;
+        if (
+          meshDigest === undefined ||
+          (meshDigest !== null && meshDigest !== offered.referenceMeshDigest)
+        )
           throw this.rejectSessionRestore(
-            'The session mesh references disagree with their digest.'
+            'The session mesh references are damaged or disagree with their digest.'
           );
         restored = restoreKernelSnapshot(offered);
         const checkpointId = restored.checkpoint();
@@ -7234,11 +7244,19 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       const measurementInputKeys = new Map<BodyId, string>();
       // A restored session (`exact-session-snapshot.ts`): its captured
       // projection, read per body, and the measurements stored with it.
-      // Only a restore loads the matching code; a failed load is a refused
-      // restore, which replays.
-      const restoreMatching = seededSession
-        ? await import('./exact-session-restore')
-        : null;
+      // Only a restore loads the matching code. A failed load (a transient
+      // fetch failure of its chunk) replays, and says nothing about the
+      // session: it is reported `unavailable`, never `rejected`, so the
+      // stored session stays for the next reopen.
+      let restoreMatching: typeof RestoreMatching | null = null;
+      if (seededSession) {
+        try {
+          restoreMatching = await import('./exact-session-restore');
+        } catch (error) {
+          this.sessionRestoreOutcome = 'unavailable';
+          throw error;
+        }
+      }
       const captured =
         seededSession && restoreMatching
           ? new restoreMatching.CapturedProjection(
@@ -8352,7 +8370,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       // for whatever reason, is refused like a mismatch: the history
       // replays, so a damaged session never surfaces as a failed sync.
       const restoreFailed = this.unvalidatedSeed;
-      if (restoreFailed) this.sessionRestoreOutcome = 'rejected';
+      if (restoreFailed && this.sessionRestoreOutcome !== 'unavailable')
+        this.sessionRestoreOutcome = 'rejected';
       this.invalidateHistoryCache();
       if (
         allowRecovery &&

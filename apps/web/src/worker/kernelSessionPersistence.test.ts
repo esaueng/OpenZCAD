@@ -119,6 +119,13 @@ describe('offer', () => {
     );
   });
 
+  it('keeps a session whose restore code could not load', () => {
+    const { persistence, deps } = harness();
+    persistence.noteOutcome(document.projectId, 'key', 'unavailable');
+    expect(deps.reject).not.toHaveBeenCalled();
+    expect(deps.touch).not.toHaveBeenCalled();
+  });
+
   it('never captures again the content whose session was rejected', async () => {
     const { persistence, adapter, deps } = harness();
     // The rejected restore's sync replays and publishes the same content:

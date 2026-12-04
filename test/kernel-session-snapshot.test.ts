@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CommandManager, commandFactories } from '@openzcad/command-system';
 import {
   addPrimitiveFeature,
@@ -657,6 +657,27 @@ describe.skipIf(!supported)('persisted history sessions', () => {
     expect(comparable(derived)).toEqual(comparable(fresh));
   });
 
+  it('keeps a session whose matching code cannot load, and replays', async () => {
+    const document = await filletedPart();
+    const session = await capturedSession(document);
+    // A transient failure to fetch the lazy chunk says nothing about the
+    // session: it is not rejected (which would drop it from the store).
+    vi.doMock('../packages/kernel-adapter/src/exact-session-restore', () => {
+      throw new TypeError('Failed to fetch dynamically imported module');
+    });
+    try {
+      const { derived, events } = await reopen(document, session);
+      expect(events[0]!.sessionRestore).toBe('unavailable');
+      expect(comparable(derived)).toEqual(
+        comparable(await freshReplay(document))
+      );
+    } finally {
+      vi.doUnmock('../packages/kernel-adapter/src/exact-session-restore');
+    }
+    const { events } = await reopen(document, session);
+    expect(events[0]!.sessionRestore).toBe('restored');
+  });
+
   it('shows restored geometry before its analysis, and then the complete projection', async () => {
     const document = await filletedPart();
     const session = await capturedSession(document);
@@ -1113,6 +1134,13 @@ describe.skipIf(!supported)('persisted history sessions', () => {
             mesh.vertices.byteOffset,
             mesh.vertices.byteLength / 4
           );
+        }
+      ],
+      [
+        // Stored damage the session's own shape check does not read.
+        'no vertices',
+        (session: PersistedHistorySession, meshId: BodyId) => {
+          (meshOf(session, meshId) as { vertices: unknown }).vertices = null;
         }
       ]
     ])('is never shown or accepted with %s', async (_case, damage) => {

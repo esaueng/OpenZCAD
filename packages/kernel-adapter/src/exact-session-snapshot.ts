@@ -164,6 +164,28 @@ export function reuseStateDigest(state: PrimitiveReuseState): string | null {
 }
 
 /**
+ * Whether every mesh reference in a build has the arrays
+ * {@link referenceMeshesDigest} reads, of the types it is used as. A stored
+ * session's shape check does not read inside a mesh reference, so storage
+ * damage there (a missing array) is found here, before the digest.
+ */
+export function referenceMeshesWellFormed(
+  build: Pick<ExactBuildResult, 'shapes'>
+): boolean {
+  for (const shape of build.shapes.values()) {
+    const mesh: unknown = shape.referenceMesh;
+    if (mesh === undefined || mesh === null) continue;
+    if (
+      !isObject(mesh) ||
+      !(mesh.vertices instanceof Float64Array) ||
+      !(mesh.indices instanceof Uint32Array)
+    )
+      return false;
+  }
+  return true;
+}
+
+/**
  * A digest of every mesh reference in a build (body id, vertices and
  * indices, bit for bit, with their element types and counts), or null when
  * the build holds none. The element type is part of it: the same bytes read

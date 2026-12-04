@@ -819,9 +819,11 @@ export interface RebuildCacheEvent {
   /**
    * A persisted session was offered and seeded: `restored` when its
    * projection matched and it was published, `rejected` when it did not and
-   * this sync replayed the history instead.
+   * this sync replayed the history instead, `unavailable` when the code that
+   * matches it could not load (the history replayed; the session is not
+   * at fault and stays stored).
    */
-  sessionRestore?: 'restored' | 'rejected';
+  sessionRestore?: 'restored' | 'rejected' | 'unavailable';
   /**
    * The old history kernel was retired before this sync: it exhausted its
    * replay budget, or its arena held too many retired slots

@@ -168,11 +168,15 @@ export class KernelSessionPersistence {
     }
   }
 
-  /** What the adapter made of the session offered for `contentKey`. */
+  /**
+   * What the adapter made of the session offered for `contentKey`. An
+   * `unavailable` restore (its code could not load) leaves the session as
+   * it is: the next reopen may restore it.
+   */
   noteOutcome(
     projectId: string,
     contentKey: string,
-    outcome: 'restored' | 'rejected' | undefined
+    outcome: 'restored' | 'rejected' | 'unavailable' | undefined
   ): void {
     if (outcome === 'restored') {
       void this.deps.touch(projectId).catch(() => undefined);
