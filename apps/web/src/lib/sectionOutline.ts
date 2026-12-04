@@ -533,12 +533,14 @@ export function describeSectionOutline(
  * position, one model version and one set of visible bodies, and by the time
  * a large part has been sectioned the user may have moved on from any of
  * them. The caller holds a token across the await and drops an answer that
- * is no longer about what is on screen.
+ * is no longer about what is on screen, and aborts `signal` so a request
+ * still queued in the worker is never computed at all.
  */
 export async function resolveSectionOutline(
   geometry: Pick<GeometryWorkerApi, 'sectionOutline'>,
   view: ViewportGeometry,
-  section: SectionViewSettings
+  section: SectionViewSettings,
+  signal?: AbortSignal
 ): Promise<SectionOutlineState> {
   const source = sectionSourceOf(view);
   if (!source.document) {
@@ -549,7 +551,8 @@ export async function resolveSectionOutline(
       await geometry.sectionOutline(
         source.document,
         sectionPlaneSpec(section),
-        [...source.bodyIds]
+        [...source.bodyIds],
+        ...(signal ? ([{ signal }] as const) : ([] as const))
       )
     );
   } catch (error) {

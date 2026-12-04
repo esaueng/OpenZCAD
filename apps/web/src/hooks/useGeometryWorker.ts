@@ -465,11 +465,15 @@ export interface GeometryWorkerApi {
    * `bodyIds` is the viewport's own list of visible bodies. It is not
    * optional in practice: the document does not carry hide/isolate, so
    * leaving it out sections bodies that are not on screen.
+   *
+   * `signal` withdraws the request: one still queued in the worker is
+   * skipped, one already running finishes unread, and the promise rejects.
    */
   sectionOutline(
     document: ProjectDocument,
     plane: ExactSectionPlane,
-    bodyIds: BodyId[]
+    bodyIds: BodyId[],
+    options?: { signal?: AbortSignal }
   ): Promise<SectionOutlineReport>;
   /**
    * Solves one sketch's persisted constraints via the kernel's GCS and
@@ -2009,14 +2013,34 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
       }
       return posted.promise;
     },
-    sectionOutline(document, plane, bodyIds) {
+    sectionOutline(document, plane, bodyIds, options) {
       const worker = workerRef.current;
       if (!worker) {
         return Promise.reject(new Error('Geometry worker is unavailable.'));
       }
+      const signal = options?.signal;
+      if (signal?.aborted) {
+        return Promise.reject(abortError('Section cancelled.'));
+      }
       const requestId = crypto.randomUUID();
       return new Promise((resolve, reject) => {
-        sectionRequests.current.set(requestId, { resolve, reject });
+        const onAbort = () => {
+          if (!sectionRequests.current.delete(requestId)) return;
+          armedRef.current = true;
+          workerRef.current?.postMessage({ type: 'cancel', requestId });
+          reject(abortError('Section cancelled.'));
+        };
+        sectionRequests.current.set(requestId, {
+          resolve: (report) => {
+            signal?.removeEventListener('abort', onAbort);
+            resolve(report);
+          },
+          reject: (error) => {
+            signal?.removeEventListener('abort', onAbort);
+            reject(error);
+          }
+        });
+        signal?.addEventListener('abort', onAbort, { once: true });
         watchRequest(requestId);
         worker.postMessage({
           type: 'section',

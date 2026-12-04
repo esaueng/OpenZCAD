@@ -169,11 +169,17 @@ export function sectionClippingPlane(
  * display-only slice), and draws that overlap over the cut. It is display
  * evidence from the tessellation, labelled as such wherever it is shown;
  * the exact answer is the kernel clash query.
+ *
+ * With `overlaps: false` the overlap is left for `applySectionOverlaps` to
+ * find once the plane comes to rest: any drawn for an earlier plane is taken
+ * down and nothing is returned. On a large model the overlap test costs more
+ * than the cut itself, and a slider drag only needs the cut.
  */
 export function applySectionPlane(
   root: THREE.Object3D,
   plane: THREE.Plane | null,
-  exact: ExactSectionDisplay = null
+  exact: ExactSectionDisplay = null,
+  options: { overlaps?: boolean } = {}
 ): SectionOverlapPair[] {
   const planes = plane ? [plane] : null;
   const meshes: ViewerMesh[] = [];
@@ -192,14 +198,23 @@ export function applySectionPlane(
       : materials
         ? [materials]
         : []) {
+      const clipped = plane !== null;
+      let changed = (material.clippingPlanes?.length ?? 0) > 0 !== clipped;
       material.clippingPlanes = planes;
       // Keep the frozen ground shadow honest: the cut body's shadow should
       // match what is rendered, not the uncut silhouette.
-      material.clipShadows = plane !== null;
+      changed ||= material.clipShadows !== clipped;
+      material.clipShadows = clipped;
       if (isViewerMesh(child) || child.userData.ownColourFill === true) {
-        material.side = plane ? THREE.DoubleSide : THREE.FrontSide;
+        const side = plane ? THREE.DoubleSide : THREE.FrontSide;
+        changed ||= material.side !== side;
+        material.side = side;
       }
-      material.needsUpdate = true;
+      // Only turning the cut on or off changes a program. three.js reads the
+      // plane's position every frame, so a plane that merely moved needs no
+      // update; flagging every material on every step of a slider drag made
+      // the renderer re-derive each one's program parameters.
+      if (changed) material.needsUpdate = true;
     }
   });
   // Adding/removing children during traverse would skip siblings.
@@ -220,8 +235,36 @@ export function applySectionPlane(
     }
   }
   applyExactSection(root, showExact ? exact : null, bodyColors, bodyOpacities);
-  // M09 first slice: bodies overlapping inside the cut, from the display
-  // meshes — display evidence, never an exact clash answer.
+  if (options.overlaps === false) {
+    applySectionOverlapOverlay(root, meshes, null);
+    return [];
+  }
+  return drawSectionOverlaps(root, meshes, plane);
+}
+
+/**
+ * M09 first slice: bodies overlapping inside the cut, from the display
+ * meshes — display evidence, never an exact clash answer. Drawn over the
+ * cut and returned. The section pass for `plane` runs first; this reads the
+ * caps it built rather than cutting every mesh again.
+ */
+export function applySectionOverlaps(
+  root: THREE.Object3D,
+  plane: THREE.Plane | null
+): SectionOverlapPair[] {
+  const meshes: ViewerMesh[] = [];
+  root.updateWorldMatrix(true, true);
+  root.traverse((child: THREE.Object3D) => {
+    if (isViewerMesh(child)) meshes.push(child);
+  });
+  return drawSectionOverlaps(root, meshes, plane);
+}
+
+function drawSectionOverlaps(
+  root: THREE.Object3D,
+  meshes: ViewerMesh[],
+  plane: THREE.Plane | null
+): SectionOverlapPair[] {
   const overlaps = plane ? sectionOverlaps(meshes, plane) : null;
   applySectionOverlapOverlay(root, meshes, overlaps);
   return (overlaps?.pairs ?? []).map(({ a, b, area }) => ({ a, b, area }));

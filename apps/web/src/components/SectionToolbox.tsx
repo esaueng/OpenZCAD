@@ -201,6 +201,42 @@ export function SectionToolbox({
   // still an edit, and is committed exactly.
   const edited = useRef(false);
   const pendingSliderOffset = useRef<number | null>(null);
+  // A drag reports a position on every pointer move, and each one re-cuts
+  // every body on screen. The thumb follows the pointer from this
+  // component's own state; the cut follows at most once per frame, and the
+  // last position always lands before a commit.
+  const [dragOffset, setDragOffset] = useState<number | null>(null);
+  const queuedOffset = useRef<number | null>(null);
+  const offsetFrame = useRef<number | null>(null);
+  const onOffsetRef = useRef(onOffset);
+  onOffsetRef.current = onOffset;
+  const flushOffset = () => {
+    if (offsetFrame.current !== null) {
+      cancelAnimationFrame(offsetFrame.current);
+      offsetFrame.current = null;
+    }
+    const offset = queuedOffset.current;
+    queuedOffset.current = null;
+    if (offset !== null) onOffsetRef.current(offset);
+  };
+  const queueOffset = (offset: number) => {
+    queuedOffset.current = offset;
+    setDragOffset(offset);
+    offsetFrame.current ??= requestAnimationFrame(() => {
+      offsetFrame.current = null;
+      flushOffset();
+    });
+  };
+  // Unmounted mid-drag (the panel closed, or a plane button remounted it for
+  // another plane): a queued position belongs to a cut that is gone.
+  useEffect(
+    () => () => {
+      if (offsetFrame.current !== null)
+        cancelAnimationFrame(offsetFrame.current);
+    },
+    []
+  );
+  const shownOffset = dragOffset ?? section.offset;
   if (sourceOffset !== section.offset) {
     setSourceOffset(section.offset);
     setDraft(formatSectionOffset(section.offset));
@@ -235,7 +271,7 @@ export function SectionToolbox({
   const step = sectionSliderStep(range);
   const fill =
     span > 0
-      ? Math.min(100, Math.max(0, ((section.offset - range.min) / span) * 100))
+      ? Math.min(100, Math.max(0, ((shownOffset - range.min) / span) * 100))
       : 50;
 
   // A pinned column can put the rail near the opposite edge on a phone.
@@ -351,6 +387,8 @@ export function SectionToolbox({
   }
 
   function commitSlider() {
+    flushOffset();
+    setDragOffset(null);
     const offset = pendingSliderOffset.current;
     if (offset === null) return;
     pendingSliderOffset.current = null;
@@ -502,7 +540,7 @@ export function SectionToolbox({
           max={range.max}
           step="any"
           disabled={!active}
-          value={section.offset}
+          value={shownOffset}
           style={{ '--section-fill': `${fill}%` } as CSSProperties}
           onChange={(event) => {
             const offset = snapSectionOffset(
@@ -511,7 +549,7 @@ export function SectionToolbox({
               step
             );
             pendingSliderOffset.current = offset;
-            onOffset(offset);
+            queueOffset(offset);
           }}
           onKeyDown={(event) => {
             const moves: Record<string, number> = {
@@ -530,9 +568,12 @@ export function SectionToolbox({
             const end = ends[event.key];
             if (move === undefined && end === undefined) return;
             event.preventDefault();
+            // A key goes straight through, after any drag position it follows.
+            flushOffset();
+            setDragOffset(null);
             const offset =
-              end ?? snapSectionOffset(section.offset + move!, range, step);
-            if (offset === section.offset) return;
+              end ?? snapSectionOffset(shownOffset + move!, range, step);
+            if (offset === shownOffset) return;
             pendingSliderOffset.current = offset;
             onOffset(offset);
           }}
@@ -541,7 +582,7 @@ export function SectionToolbox({
           onKeyUp={commitSlider}
           onBlur={commitSlider}
           aria-label="Section plane offset"
-          aria-valuetext={`${formatSectionOffset(section.offset)} ${units}`}
+          aria-valuetext={`${formatSectionOffset(shownOffset)} ${units}`}
         />
         <div className="rail-section-ends" aria-hidden="true">
           <span>{formatEnd(range.min)}</span>

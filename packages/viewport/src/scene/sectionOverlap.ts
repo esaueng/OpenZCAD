@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { findBodyId, type ViewerMesh } from '../pick/meshes';
-import { sectionCapGeometry } from './sectionCaps';
+import { builtSectionCap, sectionCapGeometry } from './sectionCaps';
 
 /**
  * M09 first slice: where two bodies overlap inside the section cut, drawn
@@ -101,7 +101,11 @@ function flatCap(
   const local = worldPlane
     .clone()
     .applyMatrix4(mesh.matrixWorld.clone().invert());
-  const cap = sectionCapGeometry(geometry, local);
+  // The section pass has just cut this mesh at this plane for its display
+  // cap; cutting it a second time here doubled the cost of the pass. Only a
+  // body the exact section replaced has no cap built.
+  const built = builtSectionCap(mesh, local);
+  const cap = built === undefined ? sectionCapGeometry(geometry, local) : built;
   if (cap) {
     const point = new THREE.Vector3();
     const positions = cap.getAttribute('position');
@@ -110,7 +114,8 @@ function flatCap(
       point.sub(frame.origin);
       coordinates.push(point.dot(frame.u), point.dot(frame.v));
     }
-    cap.dispose();
+    // A cap the section pass built is still on screen; only our own goes.
+    if (built === undefined) cap.dispose();
   }
   flatCaps.set(mesh, {
     geometry,

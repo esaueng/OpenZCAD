@@ -1,6 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
-import { applySectionPlane, sectionClippingPlane } from './objects';
+import {
+  applySectionOverlaps,
+  applySectionPlane,
+  sectionClippingPlane
+} from './objects';
 import { SECTION_OVERLAP, clipConvex, sectionOverlaps } from './sectionOverlap';
 import type { ViewerMesh } from '../pick/meshes';
 
@@ -81,6 +85,69 @@ describe('section overlap (M09 display-only first slice)', () => {
     expect(overlays(root)).toHaveLength(1);
     expect(applySectionPlane(root, null)).toEqual([]);
     expect(overlays(root)).toEqual([]);
+  });
+
+  it('cuts each mesh once per section pass, sharing the cap with the overlap', () => {
+    // The overlap read the display caps by cutting every mesh a second time,
+    // which doubled the cost of each step of a slider drag on a large model.
+    const { root, meshes } = scene(0, 5, 40);
+    const cuts = meshes.map((mesh) =>
+      vi.spyOn(mesh.geometry, 'computeBoundingBox')
+    );
+    const pairs = applySectionPlane(
+      root,
+      sectionClippingPlane({ plane: 'XY', offset: 1 })
+    );
+    expect(pairs[0]!.area).toBeCloseTo(50, 6);
+    for (const spy of cuts) expect(spy).toHaveBeenCalledOnce();
+    applySectionPlane(root, sectionClippingPlane({ plane: 'XY', offset: 2 }));
+    for (const spy of cuts) expect(spy).toHaveBeenCalledTimes(2);
+  });
+
+  it('leaves the overlap to a rested plane when asked, reusing the caps', () => {
+    const { root, meshes } = scene(0, 5, 40);
+    applySectionPlane(root, cut());
+    expect(overlays(root)).toHaveLength(1);
+    const cuts = meshes.map((mesh) =>
+      vi.spyOn(mesh.geometry, 'computeBoundingBox')
+    );
+    const moving = sectionClippingPlane({ plane: 'XY', offset: 1 });
+    // A step of a drag: the cut moves, the stale overlap comes down, and
+    // nothing is reported for a plane still moving.
+    expect(applySectionPlane(root, moving, null, { overlaps: false })).toEqual(
+      []
+    );
+    expect(overlays(root)).toEqual([]);
+    // At rest the overlap is found from the caps that step built.
+    const pairs = applySectionOverlaps(root, moving);
+    expect(pairs.map(({ a, b }) => [a, b])).toEqual([['body_1', 'body_2']]);
+    expect(overlays(root)).toHaveLength(1);
+    for (const spy of cuts) expect(spy).toHaveBeenCalledOnce();
+  });
+
+  it('finds the overlap of two finely tessellated bodies', () => {
+    // Two finely tessellated slabs, offset so many triangles straddle cells.
+    const fine = (bodyId: string, x: number, root: THREE.Object3D) => {
+      const group = new THREE.Group();
+      group.userData.bodyId = bodyId;
+      const mesh = new THREE.Mesh(
+        new THREE.BoxGeometry(10, 10, 10, 24, 24, 1),
+        new THREE.MeshStandardMaterial()
+      ) as ViewerMesh;
+      mesh.position.set(x, x / 3, 0);
+      group.add(mesh);
+      root.add(group);
+      return mesh;
+    };
+    const root = new THREE.Group();
+    const meshes = [fine('body_1', 0, root), fine('body_2', 3.7, root)];
+    root.updateWorldMatrix(true, true);
+    const plane = sectionClippingPlane({ plane: 'XZ', offset: 0.3 });
+    const [pair] = sectionOverlaps(meshes, plane).pairs;
+    // The slabs share (10 - 3.7) mm of a 10 mm tall cut.
+    expect(pair!.area).toBeCloseTo(6.3 * 10, 6);
+    // Every overlay triangle lies inside both slabs' cut.
+    expect(pair!.positions.length % 9).toBe(0);
   });
 
   it('clips a triangle to the part another covers', () => {

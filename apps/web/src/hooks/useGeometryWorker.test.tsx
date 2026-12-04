@@ -2093,6 +2093,45 @@ describe('useGeometryWorker', () => {
       expect(FakeWorker.instances).toHaveLength(2);
     });
 
+    it('withdraws a superseded section from the worker queue', async () => {
+      installWorker();
+      const document = createProjectDocument('Moved cut', toUserId('user'));
+      const { result } = renderHook(() =>
+        useGeometryWorker({
+          manager: () => null,
+          onDerived: vi.fn(),
+          onError: vi.fn()
+        })
+      );
+      const worker = FakeWorker.instances[0]!;
+      const controller = new AbortController();
+      const pending = result.current.sectionOutline(
+        document,
+        { origin: [0, 0, 0], normal: [0, 0, 1] },
+        [],
+        { signal: controller.signal }
+      );
+      const sectionId = (
+        worker.postMessage.mock.calls.at(-1)![0] as { requestId: string }
+      ).requestId;
+      controller.abort();
+      await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+      // The worker skips it while queued instead of sectioning a cut that
+      // is gone, and a late answer finds nothing waiting for it.
+      expect(worker.postMessage.mock.calls.at(-1)![0]).toEqual({
+        type: 'cancel',
+        requestId: sectionId
+      });
+      await expect(
+        result.current.sectionOutline(
+          document,
+          { origin: [0, 0, 0], normal: [0, 0, 1] },
+          [],
+          { signal: controller.signal }
+        )
+      ).rejects.toMatchObject({ name: 'AbortError' });
+    });
+
     it('leaves an idle worker alone after a cancelled preview ends without a terminal state', () => {
       vi.useFakeTimers();
       installWorker();

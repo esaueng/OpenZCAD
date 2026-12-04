@@ -125,6 +125,7 @@ import {
   RightClickGestureTracker,
   viewDirectionFor,
   applyDisplayMode,
+  applySectionOverlaps,
   applySectionPlane,
   type SectionOverlapPair,
   exactSectionSnapshot,
@@ -1046,6 +1047,11 @@ function markCommandChipWarning(entry: CommandRigEntry, warning: boolean) {
  * longer than any reveal, short of a cover left up by a failed load.
  */
 const OPENING_FOLLOW_MS = 15_000;
+/**
+ * How long a section plane rests before the display overlap between bodies
+ * is found: past one slider step, short enough to read as immediate.
+ */
+const SECTION_OVERLAP_SETTLE_MS = 150;
 /** How far inside the canvas edge a command chip is kept, in CSS pixels. */
 const COMMAND_CHIP_MARGIN_PX = 12;
 /** How far an axis name tag sits along its line from the line's origin. */
@@ -3244,6 +3250,8 @@ export function ModelViewer({
   const onSectionOverlapRef = useRef(onSectionOverlap);
   onSectionOverlapRef.current = onSectionOverlap;
   const sectionOverlapKeyRef = useRef('[]');
+  /** The plane the section effect last cut at, as normal and constant. */
+  const sectionOverlapPlaneRef = useRef('');
   const analysisOverlayRef = useRef(analysisOverlay);
   analysisOverlayRef.current = analysisOverlay;
   // Null until the first analysis loads it; nothing to draw or clear before.
@@ -19675,27 +19683,52 @@ export function ModelViewer({
       : null;
     // An offset ghost stands outside the body group: cut it the same way.
     offsetGhostClipRef.current?.(sectionPlane);
-    reportSectionOverlap(
-      applySectionPlane(
-        context.bodyGroup,
-        sectionPlane,
-        // The mode is read from the ref, not the deps: the display-mode effect
-        // owns a mode CHANGE, and re-running this one for it would rebuild the
-        // section geometry to no purpose.
-        exactSection
-          ? {
-              regions: exactSection,
-              displayMode: displayModeRef.current,
-              xray: xrayRef.current
-            }
-          : null
-      )
+    // An exact section arriving for a plane already cut changes the cut's
+    // fill, not where the plane is: that plane is at rest, so its overlap is
+    // drawn again at once rather than left blank under a note naming it.
+    const planeKey = sectionPlane
+      ? sectionPlane.normal.toArray().concat(sectionPlane.constant).join(',')
+      : '';
+    const planeMoved = planeKey !== sectionOverlapPlaneRef.current;
+    sectionOverlapPlaneRef.current = planeKey;
+    const deferOverlap = sectionPlane !== null && planeMoved;
+    const pairs = applySectionPlane(
+      context.bodyGroup,
+      sectionPlane,
+      // The mode is read from the ref, not the deps: the display-mode effect
+      // owns a mode CHANGE, and re-running this one for it would rebuild the
+      // section geometry to no purpose.
+      exactSection
+        ? {
+            regions: exactSection,
+            displayMode: displayModeRef.current,
+            xray: xrayRef.current
+          }
+        : null,
+      // A moving plane draws only the cut. The overlap between bodies costs
+      // more than the cut on a large model, so it is found once the plane
+      // has rested. Until then there is none to report: the note beside the
+      // slider never names an overlap in a cut that is no longer on screen.
+      { overlaps: !deferOverlap }
     );
+    reportSectionOverlap(pairs);
+    let overlapTimer: ReturnType<typeof setTimeout> | undefined;
+    if (deferOverlap) {
+      overlapTimer = setTimeout(() => {
+        const live = contextRef.current;
+        if (!live) return;
+        reportSectionOverlap(
+          applySectionOverlaps(live.bodyGroup, sectionPlane)
+        );
+        live.requestRender();
+      }, SECTION_OVERLAP_SETTLE_MS);
+    }
     // The frozen ground shadow must follow the cut, not the uncut silhouette.
     context.refreshShadowMap();
     context.requestRender();
     // A radius proxy held through the change: say again what it draws.
     cylinderRadiusProxyReportRef.current?.();
+    return () => clearTimeout(overlapTimer);
   }, [settings.sectionView, exactSection]);
 
   useEffect(() => {

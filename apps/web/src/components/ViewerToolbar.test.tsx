@@ -265,9 +265,13 @@ describe('the section panel', () => {
     renderToolbar({ kind: 'clipping' }, { onSectionCommit, onSectionOffset });
     const slider = screen.getByRole('slider');
     fireEvent.change(slider, { target: { value: '4' } });
-    expect(onSectionOffset).toHaveBeenCalledWith(4);
     expect(onSectionCommit).not.toHaveBeenCalled();
     fireEvent.pointerUp(slider);
+    // The release lands the last drag position before it commits it.
+    expect(onSectionOffset).toHaveBeenCalledWith(4);
+    expect(onSectionOffset.mock.invocationCallOrder[0]).toBeLessThan(
+      onSectionCommit.mock.invocationCallOrder[0]!
+    );
     expect(onSectionCommit).toHaveBeenCalledOnce();
     fireEvent.change(slider, { target: { value: '5' } });
     fireEvent.keyUp(slider, { key: 'ArrowRight' });
