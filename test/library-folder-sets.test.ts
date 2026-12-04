@@ -2,6 +2,11 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import { toUserId } from '@openzcad/shared';
 import {
+  generateSymmetricKey,
+  sealLibraryFolders,
+  toBase64Url
+} from '@openzcad/crypto';
+import {
   isLibraryFolderStorageReady,
   LibraryFolderRequestError,
   LibraryFolderRevisionConflictError,
@@ -38,6 +43,20 @@ function save(expectedRevision: number, format: 1 | 2 = 1, record = SET) {
   return { expectedRevision, format, record };
 }
 
+/**
+ * Shaped like a sealed folder set at `sequence` (only its cleartext header
+ * is read by the Worker): version 1, a commitment, the sequence, an IV and
+ * a tag.
+ */
+function sealedShape(sequence: number): string {
+  const bytes = new Uint8Array(1 + 32 + 4 + 12 + 16).fill(7);
+  bytes[0] = 1;
+  new DataView(bytes.buffer).setUint32(33, sequence);
+  return toBase64Url(bytes);
+}
+
+const SEALED = sealedShape(1);
+
 describe('library folder storage (migration 0045)', () => {
   it('is ready on the migrated schema and not before it', async () => {
     expect(await isLibraryFolderStorageReady(withUsers())).toBe(true);
@@ -59,7 +78,7 @@ describe('library folder storage (migration 0045)', () => {
     expect(first).toMatchObject({ revision: 1, format: 1, record: SET });
 
     // A second device that also started from nothing must merge, not overwrite.
-    const stale = saveLibraryFolderSet(d1, 'owner', save(0, 2, 'c2VhbGVk'));
+    const stale = saveLibraryFolderSet(d1, 'owner', save(0, 2, SEALED));
     await expect(stale).rejects.toBeInstanceOf(
       LibraryFolderRevisionConflictError
     );
@@ -70,7 +89,7 @@ describe('library folder storage (migration 0045)', () => {
     const second = await saveLibraryFolderSet(
       d1,
       'owner',
-      save(1, 2, 'c2VhbGVk')
+      save(1, 2, SEALED)
     );
     expect(second).toMatchObject({ revision: 2, format: 2 });
     await expect(
@@ -78,6 +97,63 @@ describe('library folder storage (migration 0045)', () => {
     ).rejects.toBeInstanceOf(LibraryFolderRevisionConflictError);
 
     expect((await loadLibraryFolderSet(d1, 'other')).revision).toBe(0);
+  });
+
+  it('keeps a sealed record’s sequence moving forward (audit csf_6a502f01)', async () => {
+    const d1 = withUsers('owner');
+    const key = generateSymmetricKey();
+    const seal = async (sequence: number) =>
+      toBase64Url(
+        await sealLibraryFolders(
+          key,
+          'owner',
+          sequence,
+          new TextEncoder().encode(`{"sequence":${sequence}}`)
+        )
+      );
+    const older = await seal(1);
+    const newer = await seal(2);
+    await saveLibraryFolderSet(d1, 'owner', save(0, 2, older), NOW);
+    await saveLibraryFolderSet(d1, 'owner', save(1, 2, newer), NOW);
+    // A session read the older record once; at the current revision it
+    // puts it back. The record is authentic, but older than the stored
+    // one: a fresh device would take it as current.
+    const current = await loadLibraryFolderSet(d1, 'owner');
+    expect(current.revision).toBe(2);
+    for (const replay of [older, newer]) {
+      await expect(
+        saveLibraryFolderSet(d1, 'owner', save(2, 2, replay), NOW)
+      ).rejects.toSatisfy(
+        (error: unknown) =>
+          error instanceof LibraryFolderRevisionConflictError &&
+          error.current.revision === 2 &&
+          error.current.record === newer
+      );
+    }
+    expect(await loadLibraryFolderSet(d1, 'owner')).toMatchObject({
+      revision: 2,
+      record: newer
+    });
+    // A record past the stored one lands, and moves the revision with it.
+    const next = await seal(3);
+    expect(
+      await saveLibraryFolderSet(d1, 'owner', save(2, 2, next), NOW)
+    ).toMatchObject({ revision: 3, record: next });
+    // Two writers at one revision: one lands, the other conflicts, and a
+    // retry at the new revision still has to move past the winner.
+    const [a, b] = [await seal(4), await seal(5)];
+    const results = await Promise.allSettled([
+      saveLibraryFolderSet(d1, 'owner', save(3, 2, b), NOW),
+      saveLibraryFolderSet(d1, 'owner', save(3, 2, a), NOW)
+    ]);
+    expect(results.map((r) => r.status).sort()).toEqual([
+      'fulfilled',
+      'rejected'
+    ]);
+    await expect(
+      saveLibraryFolderSet(d1, 'owner', save(4, 2, a), NOW)
+    ).rejects.toBeInstanceOf(LibraryFolderRevisionConflictError);
+    expect((await loadLibraryFolderSet(d1, 'owner')).record).toBe(b);
   });
 
   it('refuses writes while the account is being erased, and erases with it', async () => {
@@ -106,7 +182,7 @@ describe('library folder storage (migration 0045)', () => {
   it('is included in the account export for its owner only', async () => {
     const d1 = withUsers('owner', 'other');
     await saveLibraryFolderSet(d1, 'owner', save(0));
-    await saveLibraryFolderSet(d1, 'other', save(0, 2, 'b3RoZXI'));
+    await saveLibraryFolderSet(d1, 'other', save(0, 2, SEALED));
     const exported = await exportAccountData(
       { userId: toUserId('owner'), displayName: 'Owner', mode: 'development' },
       { DB: d1 }
@@ -132,8 +208,8 @@ describe('parseSaveLibraryFolderSetRequest', () => {
 
   it('accepts a plaintext set and a sealed record', () => {
     expect(parseSaveLibraryFolderSetRequest(save(0))).toEqual(save(0));
-    expect(parseSaveLibraryFolderSetRequest(save(3, 2, 'a-b_c'))).toEqual(
-      save(3, 2, 'a-b_c')
+    expect(parseSaveLibraryFolderSetRequest(save(3, 2, SEALED))).toEqual(
+      save(3, 2, SEALED)
     );
   });
 
@@ -148,6 +224,12 @@ describe('parseSaveLibraryFolderSetRequest', () => {
     expect(refusal(save(0, 1, '{"version":1}'))).toEqual(bad);
     expect(refusal(save(0, 1, '[]'))).toEqual(bad);
     expect(refusal(save(0, 2, 'not base64url!'))).toEqual(bad);
+    // Base64url, but not a sealed record: no header, sequence 0, version 9.
+    expect(refusal(save(0, 2, 'a-b_c'))).toEqual(bad);
+    expect(refusal(save(0, 2, sealedShape(0)))).toEqual(bad);
+    const version9 = new Uint8Array(65).fill(1);
+    version9[0] = 9;
+    expect(refusal(save(0, 2, toBase64Url(version9)))).toEqual(bad);
     expect(
       refusal(save(0, 2, 'a'.repeat(MAX_LIBRARY_FOLDER_RECORD_CHARS + 1)))
     ).toEqual([413, 'LIBRARY_FOLDERS_TOO_LARGE']);
@@ -237,7 +319,7 @@ describe('/api/library-folders', () => {
     });
     expect((await loadLibraryFolderSet(d1, 'user_beta_dev')).revision).toBe(0);
 
-    const sealed = await worker.fetch(put(save(0, 2, 'c2VhbGVk')), encrypted);
+    const sealed = await worker.fetch(put(save(0, 2, SEALED)), encrypted);
     expect(sealed.status).toBe(200);
   });
 
@@ -283,7 +365,7 @@ describe('/api/library-folders', () => {
     // The rollout flag still gates the rule.
     expect((await worker.fetch(put(save(1)), env(d1))).status).toBe(200);
     expect(
-      (await worker.fetch(put(save(2, 2, 'c2VhbGVk')), env(d1, projectsOn)))
+      (await worker.fetch(put(save(2, 2, SEALED)), env(d1, projectsOn)))
         .status
     ).toBe(200);
   });

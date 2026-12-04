@@ -26,7 +26,14 @@ import { d1Database, migratedDatabase } from './d1-sqlite';
 const USER = 'user_beta_dev';
 const NOW = '2026-11-14T12:00:00.000Z';
 const projectsOn = { E2EE_KEYS_ENABLED: 'true', E2EE_PROJECTS_ENABLED: 'true' };
-const SEALED = 'c2VhbGVkLXNldHRpbmdz';
+/** Shaped like a sealed settings record at `sequence` (header only). */
+function sealedShape(sequence: number): string {
+  const bytes = new Uint8Array(1 + 32 + 4 + 12 + 16).fill(5);
+  bytes[0] = 1;
+  new DataView(bytes.buffer).setUint32(33, sequence);
+  return Buffer.from(bytes).toString('base64url');
+}
+const SEALED = sealedShape(1);
 
 let db: DatabaseSync | undefined;
 afterEach(() => {
@@ -244,6 +251,44 @@ describe('PATCH /api/settings for an encrypted library', () => {
     expect(storedRow().settings_json).not.toContain('sliding clearances');
   });
 
+  it('refuses a sealed record that does not move past the stored one (audit csf_6a502f01)', async () => {
+    const d1 = seed(true);
+    const server = accountServerSettings(privateSettings());
+    const write = (expectedRevision: number, sealedSettings?: string) =>
+      worker.fetch(
+        patch({
+          expectedRevision,
+          settings: server,
+          ...(sealedSettings ? { sealedSettings } : {})
+        }),
+        env(d1, projectsOn)
+      );
+    const stored = () =>
+      db!
+        .prepare(
+          'SELECT revision, sealed_settings FROM user_settings WHERE user_id = ?'
+        )
+        .get(USER);
+    const older = sealedShape(4);
+    const newer = sealedShape(5);
+    expect((await write(0, older)).status).toBe(200);
+    expect((await write(1, newer)).status).toBe(200);
+    // A session puts back the older record (or the same one) at the
+    // current revision: refused, and the newer record stays.
+    for (const replay of [older, newer]) {
+      const replayed = await write(2, replay);
+      expect(replayed.status).toBe(409);
+      expect(stored()).toMatchObject({ revision: 2, sealed_settings: newer });
+    }
+    // A write that keeps the record (a locked device) still lands.
+    expect((await write(2)).status).toBe(200);
+    expect(stored()).toMatchObject({ revision: 3, sealed_settings: newer });
+    // One past the stored sequence lands.
+    const next = sealedShape(6);
+    expect((await write(3, next)).status).toBe(200);
+    expect(stored()).toMatchObject({ revision: 4, sealed_settings: next });
+  });
+
   it('refuses a malformed sealed record', async () => {
     const d1 = seed(true);
     const response = await worker.fetch(
@@ -255,6 +300,17 @@ describe('PATCH /api/settings for an encrypted library', () => {
       env(d1, projectsOn)
     );
     expect(response.status).toBe(400);
+    // Base64url, but no sealed record header.
+    const unsealed = await worker.fetch(
+      patch({
+        expectedRevision: 0,
+        settings: accountServerSettings(DEFAULT_APP_SETTINGS),
+        sealedSettings: 'c2VhbGVkLXNldHRpbmdz'
+      }),
+      env(d1, projectsOn)
+    );
+    expect(unsealed.status).toBe(400);
+    expect(storedRow()).toBeUndefined();
   });
 });
 

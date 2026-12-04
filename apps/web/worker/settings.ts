@@ -43,6 +43,7 @@ import { isPrivateHostname } from './privateNetwork';
 import { HttpError } from './validation';
 import { builtInAssistantAllowedFor } from './assistantDataConsent';
 import { SharingRequestError } from './sharing';
+import { sealedSettingsSequence } from './sealedRecordSequence';
 
 interface SettingsRow {
   settings_json: string;
@@ -260,7 +261,9 @@ export function validateAssistantBaseUrl(
 
 /**
  * The sealed settings record a write carries, if any (ADR-024 amendment
- * 2026-11-14): base64url the Worker stores without reading.
+ * 2026-11-14): base64url the Worker stores without opening. Only its
+ * cleartext header is read, for the sequence a write must move forward
+ * (`updateAccountSettings`).
  */
 export function parseSealedSettings(body: unknown): string | undefined {
   const value =
@@ -278,6 +281,9 @@ export function parseSealedSettings(body: unknown): string | undefined {
       400,
       `"sealedSettings" must be base64url of at most ${MAX_SEALED_SETTINGS_CHARS} characters.`
     );
+  }
+  if (sealedSettingsSequence(value) === null) {
+    throw new HttpError(400, '"sealedSettings" is not a sealed settings record.');
   }
   return value;
 }
@@ -1229,6 +1235,22 @@ export async function updateAppSettings(
       409,
       'Settings changed elsewhere. Reload and try again.'
     );
+  }
+  // A new sealed record moves past the stored one's authenticated sequence:
+  // the revision is the Worker's own counter, so a session could otherwise
+  // put back any older record it once read (audit csf_6a502f01), and a
+  // device with no sequence pinned yet would open it as current. The write
+  // below lands only at this revision, so the stored record is still the
+  // one compared here.
+  if (request.sealedSettings !== undefined && current.sealed !== null) {
+    const stored = sealedSettingsSequence(current.sealed);
+    const next = sealedSettingsSequence(request.sealedSettings);
+    if (stored !== null && (next === null || next <= stored)) {
+      throw new HttpError(
+        409,
+        'Settings changed elsewhere. Reload and try again.'
+      );
+    }
   }
   const nextRevision = current.revision + 1;
   let settings: AppSettings = options.keepStoredKeymap

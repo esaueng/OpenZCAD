@@ -48,6 +48,16 @@ function server() {
     save(request: SaveLibraryFolderRequest) {
       if (request.expectedRevision !== snapshot.revision)
         return Promise.resolve({ conflict: snapshot });
+      // As the Worker does: a sealed record replacing a sealed one moves
+      // past its sequence (audit csf_6a502f01).
+      if (
+        request.format === 2 &&
+        snapshot.format === 2 &&
+        snapshot.record !== null &&
+        readLibraryFoldersHeader(fromBase64Url(request.record)).sequence <=
+          readLibraryFoldersHeader(fromBase64Url(snapshot.record)).sequence
+      )
+        return Promise.resolve({ conflict: snapshot });
       snapshot = {
         revision: snapshot.revision + 1,
         format: request.format,
@@ -376,6 +386,43 @@ describe('sealed library folders', () => {
     const phone = device(remote, ROTATED_KEY);
     await phone.sync();
     expect(names(phone.shelf)).toEqual(['After']);
+  });
+
+  it('seals past a copy it cannot open, which the server keeps moving forward (audit csf_6a502f01)', async () => {
+    const remote = server();
+    const removed = device(remote);
+    for (const name of ['One', 'Two', 'Three']) {
+      removed.edit((state) =>
+        createFolder(state, {
+          id: `f-${name}`,
+          name,
+          projectIds: [],
+          now: CREATED
+        })
+      );
+      await removed.sync();
+    }
+    const before = readLibraryFoldersHeader(
+      fromBase64Url(remote.snapshot.record!)
+    ).sequence;
+    expect(before).toBeGreaterThan(1);
+    // A fresh device under the rotated key has nothing pinned and cannot
+    // open the stored copy: it replaces it past its sequence, not at 1.
+    const laptop = device(remote, ROTATED_KEY);
+    laptop.edit((state) =>
+      createFolder(state, {
+        id: 'f-after',
+        name: 'After',
+        projectIds: [],
+        now: CREATED
+      })
+    );
+    expect(await laptop.sync()).toBe('synced');
+    expect(
+      readLibraryFoldersHeader(fromBase64Url(remote.snapshot.record!)).sequence
+    ).toBe(before + 1);
+    // It pins only the record it sealed itself.
+    expect(laptop.pins.read()).toBe(before + 1);
   });
 
   it('leaves alone a copy that fails authentication', async () => {

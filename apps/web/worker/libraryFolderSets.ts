@@ -1,4 +1,5 @@
 import { cachedSchemaProbe } from '@openzcad/cloudflare-adapters';
+import { sealedFolderSetSequence } from './sealedRecordSequence';
 
 /**
  * The account copy of the library's folders (migration 0045), one record per
@@ -121,6 +122,8 @@ export function parseSaveLibraryFolderSetRequest(
     }
   } else if (!BASE64URL.test(record)) {
     throw invalid('A format 2 record must be base64url.');
+  } else if (sealedFolderSetSequence(record) === null) {
+    throw invalid('A format 2 record must be a sealed folder set.');
   }
   return { expectedRevision, format, record };
 }
@@ -157,6 +160,13 @@ export async function loadLibraryFolderSet(
  * Stores the record when the account copy is still at `expectedRevision`
  * (0: none stored yet). Otherwise answers the current copy so the browser
  * can merge it and try again.
+ *
+ * A sealed (format 2) record replacing a sealed one must carry a higher
+ * authenticated sequence than the stored one, as share-link names do: the
+ * revision is only the Worker's counter, so a session could otherwise put
+ * back an older record it once read, and a device with no sequence pinned
+ * yet would open it as current (audit csf_6a502f01). The browser seals
+ * past the sequence it sees and tries again.
  */
 export async function saveLibraryFolderSet(
   db: D1Database,
@@ -165,6 +175,25 @@ export async function saveLibraryFolderSet(
   now = new Date().toISOString()
 ): Promise<LibraryFolderSetSnapshot> {
   const revision = input.expectedRevision + 1;
+  const sequence =
+    input.format === 2 ? sealedFolderSetSequence(input.record) : null;
+  if (input.format === 2 && sequence === null) {
+    throw invalid('A format 2 record must be a sealed folder set.');
+  }
+  if (sequence !== null && input.expectedRevision > 0) {
+    // Every write moves the revision, so the copy read here is the one the
+    // update below replaces whenever it lands at `expectedRevision`.
+    const current = await loadLibraryFolderSet(db, userId);
+    const stored =
+      current.revision === input.expectedRevision &&
+      current.format === 2 &&
+      current.record !== null
+        ? sealedFolderSetSequence(current.record)
+        : null;
+    if (stored !== null && sequence <= stored) {
+      throw new LibraryFolderRevisionConflictError(current);
+    }
+  }
   const result =
     input.expectedRevision === 0
       ? await db

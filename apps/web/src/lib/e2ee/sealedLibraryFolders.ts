@@ -32,6 +32,12 @@ export function sealedFolderCodec(options: {
 }): FolderRecordCodec {
   const { accountKey, userId, pins } = options;
   const ownCommitment = accountKeyCommitment(accountKey).then(toHex);
+  // The highest sequence the account's copy carried, opened here or not:
+  // the Worker stores a sealed record only past the stored one's sequence,
+  // so a record replacing one this device cannot open (sealed under a key
+  // a removal rotated, or never opened on a fresh device) seals past it.
+  // It is not pinned: an unopened record proves nothing to this device.
+  let seen = 0;
   return {
     format: 2,
     async decode(snapshot) {
@@ -51,6 +57,7 @@ export function sealedFolderCodec(options: {
       } catch {
         return { kind: 'unsupported' };
       }
+      seen = Math.max(seen, header.sequence);
       // Sealed under an account key this device no longer holds (a device
       // removal rotated it), or older than a copy already opened here.
       if (toHex(header.commitment) !== (await ownCommitment))
@@ -75,7 +82,7 @@ export function sealedFolderCodec(options: {
       return { kind: 'set', set };
     },
     async encode(set) {
-      const sequence = pins.read() + 1;
+      const sequence = Math.max(pins.read(), seen) + 1;
       const sealed = await sealLibraryFolders(
         accountKey,
         userId,
