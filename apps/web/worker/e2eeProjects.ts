@@ -383,8 +383,9 @@ export type EncryptedProjectRole = 'owner' | 'editor' | 'viewer';
  * owner); `write` the owner or an editor (document versions, content
  * blobs, project info and measurements); `commit` any member, since every
  * member's browser runs the MLS policy that decides what a Commit may do.
- * A viewer's Commit is further limited to its own leaves (ADR-024,
- * Amendment 2026-12-04: Commit authority by role; `submitCommit`).
+ * A viewer's Commit is further limited to its own leaves and members'
+ * own departures (ADR-024, Amendment 2026-12-04: Commit authority by role;
+ * `submitCommit`).
  */
 export type EncryptedProjectNeed = 'read' | 'write' | 'commit';
 
@@ -1174,17 +1175,29 @@ async function submitCommit(
     messageField.bytes,
     groupInfoField.bytes
   );
+  // Every proposal pending in this epoch, settled (slice 5-5).
+  const settlement = await prepareProposalSettlement(db, {
+    projectId,
+    epoch,
+    keyEpochBase: group.key_epoch_base,
+    kind,
+    proposals: body.proposals,
+    rejectedProposals: body.rejectedProposals
+  });
   // Commit authority by role (ADR-024, Amendment 2026-12-04): a viewer
-  // makes only its own leaves' Commits, read from the Commit's own bytes.
-  // Anything more is the owner's or an editor's, and its fence requires
-  // that role when the Commit lands, so a demotion racing it wins.
-  const viewerKind = judgeViewerCommit({
+  // changes only its own leaves, and those of members who left by their
+  // own signed SelfRemove, read from the Commit's and the stored
+  // proposals' bytes. Anything more is the owner's or an editor's, and its
+  // fence requires that role when the Commit lands, so a demotion racing
+  // it wins.
+  const viewerKind = await judgeViewerCommit({
     userId,
     deviceId,
     kind,
     message: messageField.bytes,
     storedGroupInfo: fromBase64Url(group.group_info),
-    groupInfo: groupInfoField.bytes
+    groupInfo: groupInfoField.bytes,
+    applied: settlement.appliedProposals
   });
   const role = access?.role ?? 'viewer';
   if (role === 'viewer' && !viewerKind.allowed) {
@@ -1227,18 +1240,6 @@ async function submitCommit(
     roles: body.roles,
     dropUsers: body.dropUsers,
     invitee: add?.invitee ?? null
-  });
-  // Every proposal pending in this epoch, settled (slice 5-5).
-  const settlement = await prepareProposalSettlement(db, {
-    projectId,
-    epoch,
-    keyEpochBase: group.key_epoch_base,
-    kind,
-    proposals: body.proposals,
-    rejectedProposals: body.rejectedProposals,
-    role,
-    userId,
-    deviceId
   });
   const now = new Date().toISOString();
   // The device was certified in this device-list head; a removal that
@@ -1317,7 +1318,7 @@ async function submitCommit(
   ];
   // Each statement so far changes one row; the tail changes any number.
   const chained = statements.length;
-  statements.push(...membership.tail, ...settlement.tail);
+  statements.push(...membership.tail);
   // Two submissions for one epoch can both pass the read above. Whichever
   // batch runs second either finds the epoch fence moved (no rows change)
   // or, on a store that checks the Commit log's primary key first, fails
@@ -1379,7 +1380,7 @@ function refuseViewerCommit(reason: string): never {
   refuse(
     403,
     E2EE_COMMIT_ROLE_FORBIDDEN,
-    `Viewers can only join, update or remove their own devices in this encrypted project. ${reason}`
+    `Viewers can only join, update or remove their own devices, or commit a member’s own departure, in this encrypted project. ${reason}`
   );
 }
 
@@ -1837,7 +1838,8 @@ export async function handleE2eeProjectRequest(
     }
     // Any member reads the group and sends Commits; the MLS policy in every
     // member's browser decides what a Commit may change (slice 5-2), and a
-    // viewer's may change only its own leaves (`judgeViewerCommit`). The
+    // viewer's may change only its own leaves and commit departures
+    // (`judgeViewerCommit`). The
     // owner reads a project in the recycle bin, as in plaintext (4-8).
     const access = await requireEncryptedProjectAccess(
       db,

@@ -117,7 +117,6 @@ import {
   type EncryptedProjectAccess
 } from './e2eeProjects';
 import { memberRotationFence } from './e2eeDeviceRemoval';
-import { refuseUnfinishedDepartures } from './e2eeProposals';
 import {
   epochWrapFence,
   refuseIfEpochWrapFenced,
@@ -1202,9 +1201,6 @@ async function writeVersion(
   }
   // A co-member's pending rotation (slice 5-7), atomically. Its refusal
   // comes before the body is stored, so a refused save stores nothing.
-  // A departed identity still in the group (ADR-024, Amendment
-  // 2026-12-04): refused before anything is stored.
-  await refuseUnfinishedDepartures(ctx.db, projectId, keyEpoch);
   const rotationFence = await memberRotationFence(ctx.db, projectId, keyEpoch);
   const body = await storeBody(ctx, projectId, version);
   const now = new Date().toISOString();
@@ -1430,9 +1426,6 @@ async function writeStagedVersion(
   // As writeVersion: a removed signer cannot stage after its revocation,
   // and a pending rotation (slice 5-7) holds the write off, atomically; its
   // refusal comes before the body is stored.
-  // A departed identity still in the group (ADR-024, Amendment
-  // 2026-12-04): refused before anything is stored.
-  await refuseUnfinishedDepartures(ctx.db, projectId, keyEpoch);
   const rotationFence = await memberRotationFence(ctx.db, projectId, keyEpoch);
   const body = await storeBody(ctx, projectId, version);
   const now = new Date().toISOString();
@@ -2101,9 +2094,6 @@ async function saveInfo(
       }
     : { sql: '', binds: [] };
   const infoFence = deviceListUnchanged(ctx.userId, info.signerList);
-  // A departed identity still in the group (ADR-024, Amendment
-  // 2026-12-04): refused before anything is stored.
-  await refuseUnfinishedDepartures(ctx.db, projectId, keyEpoch);
   const rotationFence = await memberRotationFence(ctx.db, projectId, keyEpoch);
   const now = new Date().toISOString();
   const writer = projectFence(ctx.access, projectId, ctx.userId, 'writer');

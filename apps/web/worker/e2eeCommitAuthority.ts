@@ -3,32 +3,36 @@
  * authority by role; audit finding `csf_4113490f`, issue #2667 item 1).
  *
  * Only the owner and editors make canonical MLS Commits of an encrypted
- * project. A viewer's Commit is sequenced only when it is one of three
- * kinds, all about the viewer's own leaves:
+ * project without limit. A viewer's Commit is sequenced only when it
+ * changes nothing but its own leaves and the leaves of members who left:
  *
  * - an External Commit that joins or rejoins one of the viewer's devices,
  *   removing at most leaves of the viewer's own identity;
- * - a member Commit that refreshes the committer's own leaf and removes
- *   only other leaves of the viewer's own identity (a device removal's
- *   rotation, or the Commit that precedes leaving);
- * - leaving itself, which is a SelfRemove proposal (`e2eeProposals.ts`),
- *   preceded by the Commit above. Committing it is the owner's or an
- *   editor's.
+ * - a member Commit from one of the viewer's leaves that refreshes that
+ *   leaf, removes only other leaves of the viewer's own identity (a device
+ *   removal's rotation, or the Commit that precedes leaving), and commits
+ *   by reference only departures: each a SelfRemove the departing member
+ *   signed, stored for this epoch, stated as applied, and whose
+ *   `ProposalRef` the Commit names (`verifySelfRemove`);
+ * - leaving itself, which is a SelfRemove proposal (`e2eeProposals.ts`).
  *
  * The Worker reads this from the bytes the members' engines process, never
  * from a label the request states: the Commit's cleartext proposals and
- * sender (`commitContent.ts`), and leaf identities from the ratchet tree of
- * the GroupInfo stored for the epoch. That GroupInfo came from the
- * previous Commit. An owner's or editor's is trusted, as their Commits
- * are; a viewer's must leave every other leaf byte for byte as it was, so
- * a viewer cannot relabel or re-key another member's leaf, for a later
- * Remove or for a joiner who trusts the stored GroupInfo.
+ * sender (`commitContent.ts`), the stored proposals' bytes, and leaf
+ * identities from the ratchet tree of the GroupInfo stored for the epoch.
+ * That GroupInfo came from the previous Commit. An owner's or editor's is
+ * trusted, as their Commits are; a viewer's must leave every other leaf
+ * byte for byte as it was, so a viewer cannot relabel or re-key another
+ * member's leaf, for a later Remove or for a joiner who trusts the stored
+ * GroupInfo.
  */
 import {
   parseCommitContent,
   parseGroupInfoLeaves,
+  verifySelfRemove,
   type LeafNodeInfo
 } from '../src/lib/e2ee/mls/commitContent';
+import type { StoredProposal } from './e2eeProposals';
 
 export type ViewerCommitJudgement =
   | { readonly allowed: true }
@@ -44,6 +48,8 @@ export interface ViewerCommitInput {
   readonly storedGroupInfo: Uint8Array;
   /** The GroupInfo of the epoch the Commit makes, as submitted. */
   readonly groupInfo: Uint8Array;
+  /** The stored proposals the Commit states as applied. */
+  readonly applied: readonly StoredProposal[];
 }
 
 const refused = (reason: string): ViewerCommitJudgement => ({
@@ -73,14 +79,17 @@ const sameBytes = (a: Uint8Array, b: Uint8Array) =>
 const sameLeaf = (a: LeafNodeInfo | null, b: LeafNodeInfo | null) =>
   a === null || b === null ? a === b : sameBytes(a.bytes, b.bytes);
 
+const hex = (bytes: Uint8Array) =>
+  [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+
 /**
  * Whether a Commit is one a viewer may make. Run for every Commit: an
  * owner's or editor's that a viewer could not make is fenced on the
  * submitter still being the owner or an editor when it lands.
  */
-export function judgeViewerCommit(
+export async function judgeViewerCommit(
   input: ViewerCommitInput
-): ViewerCommitJudgement {
+): Promise<ViewerCommitJudgement> {
   const content = parseCommitContent(input.message);
   if (!content.readable) return refused(content.reason);
   const before = leavesOf(input.storedGroupInfo, 'current');
@@ -105,6 +114,40 @@ export function judgeViewerCommit(
     return refused('It removes a leaf twice.');
   }
 
+  // Departures it commits by reference: each the departing member's own
+  // signed SelfRemove, as stored and as the Commit states it applies.
+  const departing = new Map<string, number>();
+  for (const proposal of input.applied) {
+    const verified = await verifySelfRemove(
+      input.storedGroupInfo,
+      proposal.message
+    );
+    if (!verified || verified.userId !== proposal.senderUserId) {
+      return refused(
+        'It commits a departure that its member did not sign in this epoch.'
+      );
+    }
+    departing.set(hex(verified.reference), verified.leaf);
+  }
+  const referenced = new Set<string>();
+  for (const reference of content.references) {
+    const key = hex(reference);
+    const leaf = departing.get(key);
+    if (leaf === undefined || referenced.has(key)) {
+      return refused(
+        'It commits a proposal by reference that is not a stored departure it states as applied.'
+      );
+    }
+    referenced.add(key);
+    if (expected[leaf] === null || expected[leaf] === undefined) {
+      return refused(`It removes leaf ${leaf} twice.`);
+    }
+    expected[leaf] = null;
+  }
+  if (referenced.size !== departing.size) {
+    return refused('It states as applied a departure it does not commit.');
+  }
+
   const path = content.pathLeaf;
   if (input.kind === 'external') {
     if (content.sender.kind !== 'new-member-commit') {
@@ -112,6 +155,9 @@ export function judgeViewerCommit(
     }
     if (content.externalInits !== 1) {
       return refused('An External Commit carries one ExternalInit.');
+    }
+    if (content.references.length) {
+      return refused('An External Commit carries no proposal by reference.');
     }
     if (
       !path ||
@@ -136,7 +182,7 @@ export function judgeViewerCommit(
     if (!own(sender)) {
       return refused('It is sent from a leaf that is not the viewer’s.');
     }
-    if (content.removes.includes(sender)) {
+    if (content.removes.includes(sender) || expected[sender] === null) {
       return refused('It removes its own sender.');
     }
     if (path) {

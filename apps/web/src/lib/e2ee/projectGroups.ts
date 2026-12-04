@@ -51,14 +51,14 @@
  *   roles (`changeMemberRole`) and removes members (`removeMember`,
  *   `dropUsers`); every Commit states the membership change it makes for
  *   the Worker's mirror. A member leaves by a SelfRemove proposal the
- *   Worker stores (`leaveProject`); every Commit by the owner or an
- *   editor first processes and settles the proposals pending in its epoch,
- *   so writers commit departures. A viewer's Commits are limited to its
- *   own leaves (ADR-024, Amendment 2026-12-04: Commit authority by role):
- *   it settles no proposal, and its Commits wait while one is pending. A
- *   Commit
+ *   Worker stores (`leaveProject`); every Commit, by anyone, first
+ *   processes and settles the proposals pending in its epoch, so writers
+ *   (and viewers, `commitPendingDepartures`) commit departures. A Commit
  *   that removes someone replaces the dedupe secret (decision M5) and tells
- *   `ProjectGroupContext.onMembersRemoved`.
+ *   `ProjectGroupContext.onMembersRemoved`. A viewer's Commits change only
+ *   its own leaves and members' own signed departures (ADR-024, Amendment
+ *   2026-12-04: Commit authority by role); the Worker refuses anything
+ *   more (`role-forbidden`).
  * - **Shared device removal** (slice 5-7). A member's removal rotates the
  *   shared projects it is in like owned ones; co-members judge its removed
  *   device by its signed cutoffs (directory, archives, authorship and
@@ -157,7 +157,6 @@ import {
 } from './accountKeys';
 import { E2eeApiError } from './e2eeApi';
 import type { CertifyingDevice } from './mls/certify';
-import { verifiedSelfRemoveSender } from './mls/commitContent';
 import {
   groupInfoContextBytes,
   parseGroupInfoContext,
@@ -562,18 +561,12 @@ export type ProjectGroupErrorCode =
    */
   | 'membership-refused'
   /**
-   * A viewer's Commit that changes more than its own leaves, refused by
-   * the Worker (403 `E2EE_COMMIT_ROLE_FORBIDDEN`; ADR-024, Amendment
-   * 2026-12-04: Commit authority by role). Also an editor's, when a
-   * demotion to viewer landed first.
+   * A viewer's Commit beyond its own leaves and members' own departures,
+   * refused by the Worker (403 `E2EE_COMMIT_ROLE_FORBIDDEN`; ADR-024,
+   * Amendment 2026-12-04: Commit authority by role). Also an editor's,
+   * when a demotion to viewer landed first.
    */
-  | 'role-forbidden'
-  /**
-   * A viewer's Commit waits: a proposal pending in the epoch (a member's
-   * departure) is the owner's or an editor's to commit first (ADR-024,
-   * Amendment 2026-12-04).
-   */
-  | 'departure-pending';
+  | 'role-forbidden';
 
 export class ProjectGroupError extends Error {
   override readonly name = 'ProjectGroupError';
@@ -2661,19 +2654,15 @@ async function submitPending(
     }
     // A Commit this account's role does not allow (ADR-024, Amendment
     // 2026-12-04) is refused however often it is sent: drop it, so no
-    // recovery sends it again, and say why.
+    // recovery sends it again, and say why. Not best effort: a record that
+    // survived would be sent again by the next recovery.
     if (isApiError(error, E2EE_COMMIT_ROLE_FORBIDDEN)) {
-      await discardPending(ctx, ref, next.external);
+      await (next.external
+        ? ctx.sessions.discardRejoin(ref)
+        : ctx.sessions.discardCommit(ref));
       throw new ProjectGroupError(
         'role-forbidden',
-        'Viewers can only join, update or remove their own devices in this encrypted project. Ask the owner or an editor to make this change.'
-      );
-    }
-    if (!next.external && isApiError(error, 'E2EE_DEPARTURE_PENDING')) {
-      await discardPending(ctx, ref, false);
-      throw new ProjectGroupError(
-        'departure-pending',
-        VIEWER_DEPARTURE_PENDING
+        'Viewers can only join, update or remove their own devices, or commit a member’s own departure, in this encrypted project. Ask the owner or an editor to make this change.'
       );
     }
     if (
@@ -2696,63 +2685,6 @@ async function submitPending(
     }
     throw error;
   }
-}
-
-/**
- * For the owner's rejoin while departures are pending (ADR-024, Amendment
- * 2026-12-04): an External Commit cannot carry a proposal by reference
- * (RFC 9420 §12.4.3.2), and only the owner and editors may commit one, so
- * without this a departure that only viewers could see would hold the
- * project once the owner lost its state. The Worker settles every pending
- * proposal of the epoch as rejected with the rejoin, however many, and
- * holds every write until the departed identities are out of the group
- * (`refuseUnfinishedDepartures`). This names the ones whose SelfRemove
- * verifies against the GroupInfo the rejoin is built from
- * (`verifiedSelfRemoveSender`), for the owner to drop at once; a drop that
- * does not land is the owner's next due Commit (`departedIdentities`).
- * Null when nothing is pending, or for anyone but the owner, whose rejoin
- * then waits as before (409 `E2EE_DEPARTURE_PENDING`).
- */
-async function lapsedDepartures(
-  ctx: ProjectGroupContext,
-  projectId: string,
-  group: E2eeProjectGroupRecord
-): Promise<string[] | null> {
-  if (!ctx.api.proposals || !((group.pendingProposals ?? 0) > 0)) return null;
-  const groupInfo = bytes(group.groupInfo);
-  let roles: ProjectRoles;
-  try {
-    roles = parseGroupInfoContext(groupInfo).roles;
-  } catch {
-    return null;
-  }
-  const owner = roles.users.find((user) => user.role === 'owner')?.userId;
-  if (owner !== ctx.account.userId) return null;
-  const keyEpoch = group.keyEpochBase + group.epoch;
-  const { proposals } = await ctx.api.proposals(projectId, keyEpoch);
-  const leaving = new Set<string>();
-  for (const proposal of proposals) {
-    if (proposal.keyEpoch !== keyEpoch) continue;
-    const sender = await verifiedSelfRemoveSender(
-      groupInfo,
-      bytes(proposal.message)
-    );
-    if (sender && sender.userId !== owner) leaving.add(sender.userId);
-  }
-  return [...leaving];
-}
-
-/** Drops a Commit or rejoin the Worker will never sequence. */
-async function discardPending(
-  ctx: ProjectGroupContext,
-  ref: MlsProjectRef,
-  external: boolean
-): Promise<void> {
-  // Not swallowed: a pending record that survives would be resent by the
-  // next recovery, and refused again.
-  await (external
-    ? ctx.sessions.discardRejoin(ref)
-    : ctx.sessions.discardCommit(ref));
 }
 
 // --- Join ------------------------------------------------------------------
@@ -2861,8 +2793,6 @@ export async function joinProjectGroup(
       );
     }
     const revoked = new Set(revokedDevices(ctx.account.list).map((r) => r.id));
-    // Read once mls-rs has verified the GroupInfo the rejoin is built from.
-    const lapsed = await lapsedDepartures(ctx, projectId, group);
     const submitted = await submitPending(
       ctx,
       device,
@@ -2881,17 +2811,6 @@ export async function joinProjectGroup(
     if (submitted.accepted) {
       await ctx.sessions.confirmRejoin(ref, directory);
       await publishConfirmedAuthority(ctx, projectId, group.keyEpochBase);
-      // The departures the rejoin could not commit: the owner drops the
-      // identities whose SelfRemove it verified, with all their leaves.
-      if (lapsed?.length) {
-        const listed = new Set(
-          (await ctx.sessions.status(ref)).roles?.users.map((u) => u.userId)
-        );
-        const dropUsers = lapsed.filter((id) => listed.has(id));
-        if (dropUsers.length) {
-          return await commitProjectGroup(ctx, projectId, { dropUsers });
-        }
-      }
       // The Worker counts only a member Commit as this account's rotation
       // (it cannot tell what an External Commit removed, #908 review). When
       // this rejoin itself removed a revoked leaf (the last-leaf case),
@@ -3224,9 +3143,8 @@ export async function ensureProjectRotated(
 
 /**
  * Commit what is due before anything else is written (slice 5-5): the
- * departures pending in this epoch (the owner's and editors' to commit;
- * a viewer's due Commit waits for them, ADR-024, Amendment 2026-12-04),
- * a removal's rotation, and for the owner the identities that
+ * departures pending in this epoch (any member may commit them, a viewer
+ * included), a removal's rotation, and for the owner the identities that
  * left and hold no leaf, dropped from the roles. Resolves at once when
  * nothing is due.
  */
@@ -3246,16 +3164,8 @@ async function dueCommit(
   group: E2eeProjectGroupRecord,
   departures: Departures
 ): Promise<BuiltCommit | null> {
-  // A viewer settles no proposal (ADR-024, Amendment 2026-12-04), so its
-  // due Commit waits until the owner or an editor has committed them.
-  if (isViewer(ctx, status) && (group.pendingProposals ?? 0) > 0) return null;
   const rotation = await rotationRequest(ctx, projectId, status, group);
-  const departed = await departedIdentities(
-    ctx,
-    projectId,
-    status,
-    departures.leaving
-  );
+  const departed = await departedIdentities(ctx, projectId, status);
   if (!rotation && !departures.settles && departed.length === 0) return null;
   return {
     request: {
@@ -3265,21 +3175,6 @@ async function dueCommit(
     rotation: rotation !== null
   };
 }
-
-/**
- * Whether this account is a viewer in the epoch `status` holds. Only the
- * owner and editors make canonical Commits; a viewer's are limited to its
- * own leaves (ADR-024, Amendment 2026-12-04: Commit authority by role).
- */
-function isViewer(ctx: ProjectGroupContext, status: SessionStatus): boolean {
-  return (
-    status.roles?.users.find((user) => user.userId === ctx.account.userId)
-      ?.role === 'viewer'
-  );
-}
-
-const VIEWER_DEPARTURE_PENDING =
-  'A member’s departure is waiting for the project’s owner or an editor. Viewers can’t commit it, so this change can be made once they have.';
 
 // --- Departures (slice 5-5) ---------------------------------------------------
 
@@ -3387,25 +3282,18 @@ async function processDepartures(
 }
 
 /**
- * For the owner: identities the roles still list that the server reports
- * as having left (slice 5-5), to drop from the roles with any leaf they
- * hold, but for `leaving` (whose SelfRemove the Commit applies; mls-rs
- * refuses a leaf removed twice). A departure's Commit removes the leaf but
- * not the roles entry, which only the owner changes; until it goes, the
- * MLS rejoin rules would still let another device of that identity rejoin
- * with an old rejoin PSK (the Worker refuses one, since the member's access
- * is gone). A departure settled as rejected (the owner's rejoin, ADR-024,
- * Amendment 2026-12-04, or a committer's engine refusing the proposal)
- * leaves its leaves in the tree, and the Worker holds every write until
- * this drops them. That rests on the server's word that the identity left
- * and lost its access: a server that lies can make the owner's browser
- * drop an identity the server already shuts out.
+ * For the owner: identities the roles still list that hold no leaf and
+ * that the server reports as having left (slice 5-5), to drop from the
+ * roles. A departure's Commit removes the leaf but not the roles entry,
+ * which only the owner changes; until it goes, the MLS rejoin rules would
+ * still let another device of that identity rejoin with an old rejoin PSK
+ * (the Worker refuses one, since the member's access is gone). A server
+ * that lies can only name an identity without leaves, which cannot act.
  */
 async function departedIdentities(
   ctx: ProjectGroupContext,
   projectId: string,
-  status: SessionStatus,
-  leaving: readonly string[] = []
+  status: SessionStatus
 ): Promise<string[]> {
   const roles = status.roles;
   if (!roles || !ctx.api.proposals || status.epoch === null) return [];
@@ -3415,16 +3303,20 @@ async function departedIdentities(
   ) {
     return [];
   }
-  const listed = roles.users
-    .filter((user) => user.role !== 'owner' && !leaving.includes(user.userId))
+  const leafless = roles.users
+    .filter(
+      (user) =>
+        user.role !== 'owner' &&
+        !status.members.some((member) => member.userId === user.userId)
+    )
     .map((user) => user.userId);
-  if (listed.length === 0) return [];
+  if (leafless.length === 0) return [];
   const group = await fetchGroup(ctx, projectId);
   const { departed } = await ctx.api.proposals(
     projectId,
     group.keyEpochBase + status.epoch
   );
-  return listed.filter((userId) => departed.includes(userId));
+  return leafless.filter((userId) => departed.includes(userId));
 }
 
 /** An open removal check (`ProjectGroupContext.removalChecks`). */
@@ -3654,22 +3546,18 @@ async function commitLoop(
     const group = await fetchGroup(ctx, projectId);
     const status = await ctx.sessions.status(ref);
     const members = await directoryFor(ctx, projectId, group);
-    // A viewer never takes another member's proposal into its engine: the
-    // Worker sequences none of its Commits that would carry one.
-    const viewer = isViewer(ctx, status);
-    const departures = viewer
-      ? NO_DEPARTURES
-      : await processDepartures(ctx, ref, projectId, group, status, members);
+    const departures = await processDepartures(
+      ctx,
+      ref,
+      projectId,
+      group,
+      status,
+      members
+    );
     const asked =
       (await build(status, group, departures)) ??
       (departures.settles ? { request: {}, rotation: false } : null);
     if (!asked) return caught;
-    if (viewer && (group.pendingProposals ?? 0) > 0) {
-      throw new ProjectGroupError(
-        'departure-pending',
-        VIEWER_DEPARTURE_PENDING
-      );
-    }
     const built = await withDueRotation(ctx, projectId, status, group, asked);
     const directory = withInvitee(members, built.invitee);
     // The Worker mirrors an owner's role changes and checks the new epoch's
@@ -3921,8 +3809,7 @@ export async function removeMember(
  * leaves of its own identity), then sends a SelfRemove proposal of its own
  * leaf, which the Worker stores and on which it drops the account's access
  * at once (decision M4): the project's row, wraps and assistant consent.
- * The owner or an editor commits the departure (a viewer cannot, ADR-024,
- * Amendment 2026-12-04); writers do before their next
+ * Any remaining member commits the departure; writers do before their next
  * write. The owner cannot leave.
  */
 export async function leaveProject(
@@ -5193,15 +5080,6 @@ export async function recoverProjectGroup(
     // review): `submitPending` dropped it, so catching up goes on and the
     // next Commit is built afresh.
     if (isApiError(error, 'E2EE_DEVICE_LIST_CHANGED')) return 'discarded';
-    // One this account's role does not allow, or that must wait for a
-    // departure (ADR-024, Amendment 2026-12-04): `submitPending` dropped it
-    // (or threw, had that failed), so catching up goes on.
-    if (
-      error instanceof ProjectGroupError &&
-      (error.code === 'role-forbidden' || error.code === 'departure-pending')
-    ) {
-      return 'discarded';
-    }
     throw error;
   }
   if (submitted.accepted) {

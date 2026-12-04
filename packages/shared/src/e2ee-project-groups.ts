@@ -100,9 +100,10 @@ export interface E2eeCreateProjectGroupRequest {
 export type E2eeMlsCommitKind = 'commit' | 'external';
 
 /**
- * A viewer's Commit that changes more than its own leaves (ADR-024,
- * Amendment 2026-12-04: Commit authority by role), or an editor's that
- * a demotion to viewer overtook before it landed.
+ * A viewer's Commit that changes more than its own leaves and members'
+ * own signed departures (ADR-024, Amendment 2026-12-04: Commit authority
+ * by role), or an editor's that a demotion to viewer overtook before it
+ * landed.
  */
 export const E2EE_COMMIT_ROLE_FORBIDDEN = 'E2EE_COMMIT_ROLE_FORBIDDEN';
 
@@ -115,15 +116,15 @@ export const E2EE_COMMIT_ROLE_FORBIDDEN = 'E2EE_COMMIT_ROLE_FORBIDDEN';
  * invitation, exactly the KeyPackages it claimed and the Welcome. An
  * owner’s role change (slice 5-4) states it in `roles`.
  *
- * Only the owner and editors make canonical Commits (ADR-024, Amendment
+ * The owner and editors make any canonical Commit (ADR-024, Amendment
  * 2026-12-04: Commit authority by role). A viewer's Commit is sequenced
  * only when its own bytes show it changes nothing but the viewer's own
- * leaves: an External Commit joining the submitting device, or a member
- * Commit from the viewer's leaf that removes only its own other leaves.
- * Any other viewer Commit is refused (403
- * {@link E2EE_COMMIT_ROLE_FORBIDDEN}), as is one that would settle a
- * pending proposal: those wait for the owner or an editor (409
- * `E2EE_DEPARTURE_PENDING`).
+ * leaves and members' departures: an External Commit joining the
+ * submitting device, or a member Commit from the viewer's leaf that
+ * removes only its own other leaves and commits by reference only the
+ * pending SelfRemoves it states in `proposals`, each as its member signed
+ * it. Any other viewer Commit is refused (403
+ * {@link E2EE_COMMIT_ROLE_FORBIDDEN}).
  */
 export interface E2eeMlsCommitRequest {
   epoch: number;

@@ -11,10 +11,12 @@
  * are the members' engines' to check.
  *
  * Only what a viewer's Commit may hold is decoded: Remove, PreSharedKey
- * and ExternalInit proposals by value. Anything else, a PrivateMessage, a
- * proposal by reference, a proposal of another type, or bytes that do not
- * decode exactly, makes the Commit unreadable here, which a viewer's
- * Commit must not be. Leaf identities are the `DeviceCredential` of
+ * and ExternalInit proposals by value, and proposals by reference (a
+ * departing member's SelfRemove, matched against the stored proposal by
+ * its `ProposalRef`, `verifySelfRemove`). Anything else, a PrivateMessage,
+ * a proposal of another type, or bytes that do not decode exactly, makes
+ * the Commit unreadable here, which a viewer's Commit must not be. Leaf
+ * identities are the `DeviceCredential` of
  * `packages/mls/crate/src/model.rs` (custom credential type 0xF0A2).
  */
 import {
@@ -81,6 +83,8 @@ export interface ReadableCommit {
     | { readonly kind: 'new-member-commit' };
   /** The leaves its Remove proposals name, in order. */
   readonly removes: readonly number[];
+  /** Its proposals by reference (`ProposalRef`s), in order. */
+  readonly references: readonly Uint8Array[];
   readonly psks: number;
   readonly externalInits: number;
   /** The leaf its UpdatePath installs for the committer, if it has one. */
@@ -206,12 +210,14 @@ function readCommit(reader: Reader): ReadableCommit {
   if (reader.uint(1) !== CONTENT_COMMIT) fail('Not a Commit.');
   const proposals = new Reader(reader.vector());
   const removes: number[] = [];
+  const references: Uint8Array[] = [];
   let psks = 0;
   let externalInits = 0;
   while (!proposals.done) {
     const kind = proposals.uint(1);
     if (kind === PROPOSAL_BY_REFERENCE) {
-      unreadable('It commits a proposal by reference.');
+      references.push(new Uint8Array(proposals.vector()));
+      continue;
     }
     if (kind !== PROPOSAL_BY_VALUE)
       fail('A proposal is neither by value nor by reference.');
@@ -248,6 +254,7 @@ function readCommit(reader: Reader): ReadableCommit {
     epoch,
     sender,
     removes,
+    references,
     psks,
     externalInits,
     pathLeaf
@@ -309,9 +316,15 @@ function readTreeLeaves(data: Uint8Array): (LeafNodeInfo | null)[] {
   return leaves;
 }
 
-// --- A departure the owner's rejoin cannot commit ---------------------------
+// --- A departing member's SelfRemove ----------------------------------------
 
-const SELF_REMOVE_LABEL = new TextEncoder().encode('MLS 1.0 FramedContentTBS');
+const TBS_LABEL = new TextEncoder().encode('MLS 1.0 FramedContentTBS');
+const REFERENCE_LABEL = new TextEncoder().encode('MLS 1.0 Proposal Reference');
+/**
+ * RFC 9420 §17.1 `MLS_128_DHKEMP256_AES128GCM_SHA256_P256`, the classical
+ * groups' suite: ECDSA P-256 signatures and SHA-256 references.
+ */
+const CIPHER_SUITE_P256 = 0x0002;
 
 /** An RFC 9420 §2.1.2 variable-length vector of `bytes`. */
 function vector(bytes: Uint8Array): Uint8Array {
@@ -361,26 +374,40 @@ function rawEcdsaSignature(der: Uint8Array): Uint8Array {
   return out;
 }
 
+/** A SelfRemove whose signature verifies: who sent it, and its reference. */
+export interface VerifiedSelfRemove extends LeafIdentity {
+  /** The sender's leaf index, which a Commit applying it blanks. */
+  readonly leaf: number;
+  /**
+   * Its RFC 9420 §5.2 `ProposalRef`: how a Commit names it by reference.
+   */
+  readonly reference: Uint8Array;
+}
+
 /**
- * Who sent a SelfRemove proposal of the epoch `groupInfo` describes, when
- * its MLS signature verifies: the sender leaf's key in that GroupInfo's
- * ratchet tree, over the proposal's `FramedContentTBS` with that epoch's
- * GroupContext (RFC 9420 §6.1). Null for anything else. The owner's rejoin
- * uses it for a departure its External Commit cannot carry (ADR-024,
- * Amendment 2026-12-04): the GroupInfo is the one the rejoin is built
- * from, which mls-rs verifies.
+ * A SelfRemove proposal of the epoch `groupInfo` describes, when its MLS
+ * signature verifies: the sender leaf's key in that GroupInfo's ratchet
+ * tree, over the proposal's `FramedContentTBS` with that epoch's
+ * GroupContext (RFC 9420 §6.1), and its `ProposalRef` (RFC 9420 §5.2:
+ * `RefHash("MLS 1.0 Proposal Reference", AuthenticatedContent)`). Null for
+ * anything else, and for a group of another cipher suite. The Worker uses
+ * it to let a viewer commit a departure only as the departing member
+ * signed it (ADR-024, Amendment 2026-12-04).
  */
-export async function verifiedSelfRemoveSender(
+export async function verifySelfRemove(
   groupInfo: Uint8Array,
   message: Uint8Array
-): Promise<LeafIdentity | null> {
+): Promise<VerifiedSelfRemove | null> {
   try {
     const reader = new Reader(groupInfo);
     reader.uint(2); // version
     reader.uint(2); // wire format
     const contextStart = reader.position;
-    const context = readGroupContext(reader);
-    const contextBytes = new Uint8Array(reader.since(contextStart));
+    reader.uint(2); // GroupContext version
+    if (reader.uint(2) !== CIPHER_SUITE_P256) return null;
+    const contextReader = new Reader(groupInfo.subarray(contextStart));
+    const context = readGroupContext(contextReader);
+    const contextBytes = new Uint8Array(contextReader.since(0));
     const leaves = parseGroupInfoLeaves(groupInfo);
     if (!leaves) return null;
     const proposal = new Reader(message);
@@ -401,12 +428,13 @@ export async function verifiedSelfRemoveSender(
     if (proposal.uint(2) !== SELF_REMOVE_PROPOSAL_TYPE) return null;
     const contentEnd = proposal.position;
     const signature = proposal.vector();
+    const authEnd = proposal.position;
     proposal.vector(); // membership tag
     if (!proposal.done) return null;
     const sender = leaves[senderLeaf];
     if (!sender) return null;
     const signed = concat(
-      vector(SELF_REMOVE_LABEL),
+      vector(TBS_LABEL),
       vector(concat(message.subarray(0, contentEnd), contextBytes))
     );
     const key = await crypto.subtle.importKey(
@@ -422,7 +450,20 @@ export async function verifiedSelfRemoveSender(
       rawEcdsaSignature(signature) as Uint8Array<ArrayBuffer>,
       signed
     );
-    return valid ? { userId: sender.userId, deviceId: sender.deviceId } : null;
+    if (!valid) return null;
+    // AuthenticatedContent: wire_format ‖ FramedContent ‖ signature.
+    const reference = new Uint8Array(
+      await crypto.subtle.digest(
+        'SHA-256',
+        concat(vector(REFERENCE_LABEL), vector(message.subarray(2, authEnd)))
+      )
+    );
+    return {
+      userId: sender.userId,
+      deviceId: sender.deviceId,
+      leaf: senderLeaf,
+      reference
+    };
   } catch {
     return null;
   }

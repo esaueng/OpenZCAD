@@ -43,7 +43,6 @@ import {
   isE2eeMlsProposalStorageReady
 } from '@openzcad/cloudflare-adapters';
 import {
-  parseGroupInfoContext,
   parseSelfRemoveProposal,
   projectGroupId
 } from '../src/lib/e2ee/mls/epochRoles';
@@ -447,35 +446,34 @@ export interface PreparedSettlement {
   readonly gateBinds: readonly unknown[];
   /** The proposals the Commit applies. */
   readonly applied: readonly string[];
+  /**
+   * The stored proposals the Commit applies, as their senders sent them,
+   * for judging a viewer's Commit (`judgeViewerCommit`).
+   */
+  readonly appliedProposals: readonly StoredProposal[];
   /** Chained after the rest of the Commit's batch (each changes one row). */
   chained(): D1PreparedStatement[];
   /**
-   * After the chained statements, each changing any number of rows, and
-   * landing only with the Commit: the owner's rejoin settling every
-   * proposal pending in the epoch.
-   */
-  readonly tail: readonly D1PreparedStatement[];
-  /**
    * After the batch wrote nothing: refuses as the read before it would
    * have, when the proposals pending in the epoch moved meanwhile (a
-   * departure stored while the Commit was in flight). Returns otherwise.
+   * departure stored while the Commit was in flight), so its sender
+   * processes them and tries again. Returns otherwise.
    */
   explain(): Promise<void>;
+}
+
+/** A pending proposal as stored: its hash, bytes and authenticated sender. */
+export interface StoredProposal {
+  readonly hash: string;
+  readonly message: Uint8Array;
+  readonly senderUserId: string | null;
 }
 
 /**
  * Checks that a Commit for MLS `epoch` settles exactly the proposals still
  * pending in its key epoch (409 `E2EE_PROPOSALS_PENDING` otherwise), and
  * returns what its batch needs to mark them settled. An external Commit is
- * refused while one is pending (409 `E2EE_DEPARTURE_PENDING`), but for the
- * owner's: an External Commit cannot carry a proposal by reference (RFC
- * 9420 §12.4.3.2), so the owner's rejoin settles every one pending in its
- * epoch as rejected, however many, without stating them (ADR-024,
- * Amendment 2026-12-04). Without it, a departure that only a viewer could
- * see would hold the project after the owner lost its state. The departed
- * identities' leaves are then still in the group: writes wait for the
- * owner's Commit that drops them (`refuseUnfinishedDepartures`). A viewer
- * settles none (409 `E2EE_DEPARTURE_PENDING`).
+ * refused while one is pending (409 `E2EE_DEPARTURE_PENDING`).
  */
 export async function prepareProposalSettlement(
   db: D1Database,
@@ -486,16 +484,6 @@ export async function prepareProposalSettlement(
     readonly kind: 'commit' | 'external';
     readonly proposals: unknown;
     readonly rejectedProposals: unknown;
-    /**
-     * The submitter's role. A viewer settles no proposal (ADR-024,
-     * Amendment 2026-12-04: Commit authority by role): a departure is the
-     * owner's or an editor's to commit. Only the owner's External Commit
-     * may settle them (as rejected).
-     */
-    readonly role: 'owner' | 'editor' | 'viewer';
-    /** The submitting account and device. */
-    readonly userId: string;
-    readonly deviceId: string;
   }
 ): Promise<PreparedSettlement> {
   const { projectId } = input;
@@ -517,8 +505,8 @@ export async function prepareProposalSettlement(
       gateSql: '',
       gateBinds: [],
       applied: [],
+      appliedProposals: [],
       chained: () => [],
-      tail: [],
       explain: async () => undefined
     };
   }
@@ -526,35 +514,29 @@ export async function prepareProposalSettlement(
   const pendingNow = async () => {
     const { results } = await db
       .prepare(
-        `SELECT proposal_hash FROM e2ee_mls_proposals
+        `SELECT proposal_hash, message, sender_user_id FROM e2ee_mls_proposals
          WHERE project_id = ? AND key_epoch = ? AND outcome IS NULL`
       )
       .bind(projectId, keyEpoch)
-      .all<{ proposal_hash: string }>();
-    return new Set((results ?? []).map((row) => row.proposal_hash));
+      .all<{
+        proposal_hash: string;
+        message: string;
+        sender_user_id: string | null;
+      }>();
+    return new Map(
+      (results ?? []).map((row) => [row.proposal_hash, row] as const)
+    );
   };
-  const ownerRejoin = input.kind === 'external' && input.role === 'owner';
-  if (input.kind === 'external' && stated.length) {
-    invalid('An external Commit states no proposals');
-  }
-  const judge = (pending: ReadonlySet<string>) => {
-    if (input.role === 'viewer' && input.kind === 'commit' && pending.size) {
-      refuse(
-        409,
-        'E2EE_DEPARTURE_PENDING',
-        'A member’s departure must be committed by the owner or an editor before a viewer’s device can commit.',
-        { pending: [...pending] }
-      );
-    }
-    if (input.kind === 'external' && !ownerRejoin && pending.size) {
-      refuse(
-        409,
-        'E2EE_DEPARTURE_PENDING',
-        'A member’s departure must be committed by another member before this device can rejoin.'
-      );
-    }
-    if (ownerRejoin) return;
-    if (
+  const judge = (pending: ReadonlyMap<string, unknown>) => {
+    if (input.kind === 'external') {
+      if (pending.size) {
+        refuse(
+          409,
+          'E2EE_DEPARTURE_PENDING',
+          'A member’s departure must be committed by another member before this device can rejoin.'
+        );
+      }
+    } else if (
       pending.size !== stated.length ||
       stated.some((hash) => !pending.has(hash))
     ) {
@@ -562,32 +544,32 @@ export async function prepareProposalSettlement(
         409,
         'E2EE_PROPOSALS_PENDING',
         'This Commit does not settle the proposals pending in its epoch. Process them and try again.',
-        { pending: [...pending] }
+        { pending: [...pending.keys()] }
       );
     }
   };
-  judge(await pendingNow());
+  if (input.kind === 'external' && stated.length) {
+    invalid('An external Commit settles no proposals');
+  }
+  const pending = await pendingNow();
+  judge(pending);
   const pendingCount = `(SELECT COUNT(*) FROM e2ee_mls_proposals
     WHERE project_id = ? AND key_epoch = ? AND outcome IS NULL`;
-  const gateSql = ownerRejoin
-    ? ''
-    : stated.length
-      ? `${pendingCount}) = ? AND ${pendingCount}
+  const gateSql = stated.length
+    ? `${pendingCount}) = ? AND ${pendingCount}
         AND proposal_hash IN (${stated.map(() => '?').join(', ')})) = ?`
-      : `${pendingCount}) = 0`;
-  const gateBinds = ownerRejoin
-    ? []
-    : stated.length
-      ? [
-          projectId,
-          keyEpoch,
-          stated.length,
-          projectId,
-          keyEpoch,
-          ...stated,
-          stated.length
-        ]
-      : [projectId, keyEpoch];
+    : `${pendingCount}) = 0`;
+  const gateBinds = stated.length
+    ? [
+        projectId,
+        keyEpoch,
+        stated.length,
+        projectId,
+        keyEpoch,
+        ...stated,
+        stated.length
+      ]
+    : [projectId, keyEpoch];
   const settle = (hash: string, outcome: 'committed' | 'rejected') =>
     db
       .prepare(
@@ -600,32 +582,18 @@ export async function prepareProposalSettlement(
     gateSql,
     gateBinds,
     applied,
+    appliedProposals: applied.map((hash) => {
+      const row = pending.get(hash)!;
+      return {
+        hash,
+        message: fromBase64Url(row.message),
+        senderUserId: row.sender_user_id
+      };
+    }),
     chained: () => [
       ...applied.map((hash) => settle(hash, 'committed')),
       ...rejected.map((hash) => settle(hash, 'rejected'))
     ],
-    tail: ownerRejoin
-      ? [
-          db
-            .prepare(
-              `UPDATE e2ee_mls_proposals SET outcome = 'rejected',
-                 settled_key_epoch = ?
-               WHERE project_id = ? AND key_epoch = ? AND outcome IS NULL
-                 AND EXISTS (SELECT 1 FROM e2ee_mls_commits
-                   WHERE project_id = ? AND epoch = ? AND kind = 'external'
-                     AND sender_user_id = ? AND sender_device_id = ?)`
-            )
-            .bind(
-              keyEpoch + 1,
-              projectId,
-              keyEpoch,
-              projectId,
-              input.epoch,
-              input.userId,
-              input.deviceId
-            )
-        ]
-      : [],
     explain: async () => judge(await pendingNow())
   };
 }
@@ -651,73 +619,4 @@ export async function proposalErasureStatements(
       )
       .bind(userId)
   ];
-}
-
-/**
- * A write under `keyEpoch` must not land while an identity that left is
- * still in the group (ADR-024, Amendment 2026-12-04): its SelfRemove was
- * settled as rejected (by the owner's rejoin, or by a committer's engine),
- * it holds no access, and the roles of the epoch's GroupInfo still list it,
- * so its leaves may still be in the tree and learn every new epoch's keys.
- * Only the owner can drop it (`policy.rs`), which its browser does before
- * its next write; until then, every writer waits. Durable on the Worker:
- * nothing depends on the browser that settled the departure.
- *
- * A check, not a fence in the write's batch: the write is pinned to
- * `keyEpoch`, whose roles do not change, and an identity's access returns
- * only by an owner's Add. A departure settled after the check moves the
- * epoch, which refuses the write anyway.
- */
-export async function refuseUnfinishedDepartures(
-  db: D1Database,
-  projectId: string,
-  keyEpoch: number
-): Promise<void> {
-  if (!(await isE2eeMlsProposalStorageReady(db))) return;
-  const { results } = await db
-    .prepare(
-      `SELECT DISTINCT p.sender_user_id AS user_id FROM e2ee_mls_proposals p
-       WHERE p.project_id = ? AND p.kind = 'self-remove'
-         AND p.outcome = 'rejected' AND p.settled_key_epoch <= ?
-         AND p.sender_user_id IS NOT NULL
-         AND p.sender_user_id <> (SELECT user_id FROM projects WHERE id = ?)
-         AND NOT EXISTS (SELECT 1 FROM project_members m
-           WHERE m.project_id = p.project_id AND m.user_id = p.sender_user_id)
-         AND NOT EXISTS (SELECT 1 FROM e2ee_mls_proposals q
-           WHERE q.project_id = p.project_id
-             AND q.sender_user_id = p.sender_user_id
-             AND q.kind = 'self-remove' AND q.outcome = 'committed'
-             AND q.key_epoch > p.key_epoch)`
-    )
-    .bind(projectId, keyEpoch, projectId)
-    .all<{ user_id: string }>();
-  const departed = (results ?? []).map((row) => row.user_id);
-  if (departed.length === 0) return;
-  const group = await db
-    .prepare(
-      `SELECT group_info FROM e2ee_project_groups
-       WHERE project_id = ? AND key_epoch_base + epoch = ?
-         AND group_info_epoch = epoch`
-    )
-    .bind(projectId, keyEpoch)
-    .first<{ group_info: string }>();
-  // Another epoch: the write's own epoch pin refuses it.
-  if (!group) return;
-  let listed: ReadonlySet<string>;
-  try {
-    listed = new Set(
-      parseGroupInfoContext(fromBase64Url(group.group_info)).roles.users.map(
-        (user) => user.userId
-      )
-    );
-  } catch {
-    listed = new Set(departed);
-  }
-  if (departed.some((userId) => listed.has(userId))) {
-    refuse(
-      409,
-      'E2EE_DEPARTURE_PENDING',
-      'A member who left is still in this project’s encryption group. Saving resumes once the owner’s browser has removed them.'
-    );
-  }
 }

@@ -1,14 +1,14 @@
 /**
  * Commit authority by role (ADR-024, Amendment 2026-12-04; audit finding
- * `csf_4113490f`, issue #2667 item 1): only the owner and editors make
- * canonical MLS Commits; a viewer's are limited to its own leaves (an
- * External Commit joining its device, a Commit from its leaf removing only
- * its own other leaves, and the Commit before leaving). Node devices of
- * three accounts run the real client modules with the in-process MLS
- * engine against the real Worker over SQLite. Disallowed viewer Commits are
- * the viewer's own honest Commit with its bytes changed and its submission
- * signed again by the viewer's device, as a viewer's own modified client
- * would send them.
+ * `csf_4113490f`, issue #2667 item 1): owners and editors make any
+ * canonical MLS Commit; a viewer's change only its own leaves (an External
+ * Commit joining its device, a Commit from its leaf removing only its own
+ * other leaves, and the Commit before leaving) and commit a member's
+ * departure only as that member signed it. Node devices of three accounts
+ * run the real client modules with the in-process MLS engine against the
+ * real Worker over SQLite. Disallowed viewer Commits are the viewer's own
+ * honest Commit with its bytes changed and its submission signed again by
+ * the viewer's device, as a viewer's own modified client would send them.
  */
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { DatabaseSync } from 'node:sqlite';
@@ -29,10 +29,7 @@ import {
   recoverProjectGroup
 } from '../apps/web/src/lib/e2ee/projectGroups';
 import { parseGroupInfoLeaves } from '../apps/web/src/lib/e2ee/mls/commitContent';
-import {
-  groupInfoContextBytes,
-  parseGroupInfoContext
-} from '../apps/web/src/lib/e2ee/mls/epochRoles';
+import { groupInfoContextBytes } from '../apps/web/src/lib/e2ee/mls/epochRoles';
 import { forgetAllProjectKeys } from '../apps/web/src/lib/e2ee/unlockedProjectKeys';
 import { migratedDatabase, sqliteD1 } from './support/sqlite-d1';
 import {
@@ -40,7 +37,6 @@ import {
   OWNER,
   createEncrypted,
   device,
-  edited,
   makeAccount,
   newServer,
   rows,
@@ -48,19 +44,16 @@ import {
   type Device,
   type Server
 } from './support/e2ee-documents';
-import { addMember, refusedWith, serverKeyEpoch } from './support/e2ee-members';
+import { addMember, serverKeyEpoch } from './support/e2ee-members';
 
 const THIRD = 'user_third';
 
 let owner: Account;
-/** The same owner with a second device, which holds no session yet. */
-let owner2: Account;
 let other: Account;
 let third: Account;
 
 beforeAll(async () => {
   owner = await makeAccount(OWNER, ['owner_laptop']);
-  owner2 = await makeAccount(OWNER, ['owner_laptop', 'owner_desktop']);
   other = await makeAccount(OTHER, ['other_laptop', 'other_desktop']);
   third = await makeAccount(THIRD, ['third_laptop']);
 });
@@ -74,10 +67,8 @@ afterEach(() => {
  * editor. `onStatement` sees every statement the Worker runs, and may
  * write first, as another writer would.
  */
-async function project(
-  onStatement?: (db: DatabaseSync, sql: string) => void,
-  ownerAccount: Account = owner
-) {
+async function project(onStatement?: (db: DatabaseSync, sql: string) => void) {
+  const ownerAccount = owner;
   const db = migratedDatabase();
   const srv = newServer(
     [ownerAccount, other, third],
@@ -235,7 +226,9 @@ function rewriteNextCommit(
   rewrite: (parts: { message: Uint8Array; groupInfo: Uint8Array }) => {
     message?: Uint8Array;
     groupInfo?: Uint8Array;
-  }
+  },
+  /** Changes the request's other fields (the proposals it states). */
+  restate?: (body: Body) => void
 ) {
   let armed = true;
   d.before = async (path, init) => {
@@ -250,6 +243,7 @@ function rewriteNextCommit(
     });
     if (changed.message) body.message = toBase64Url(changed.message);
     if (changed.groupInfo) body.groupInfo = toBase64Url(changed.groupInfo);
+    restate?.(body);
     body.signature = toBase64Url(
       await signMlsCommitSubmission(
         d.account.devices.get(body.deviceId)!.signing.privateKey,
@@ -314,36 +308,84 @@ function rekeyLeaf(groupInfo: Uint8Array, userId: string) {
   return out;
 }
 
-/** The roles the server's current GroupInfo lists. */
-const listedUsers = (srv: Server, projectId: string) =>
-  parseGroupInfoContext(
-    fromBase64Url(
-      rows<{ group_info: string }>(
-        srv,
-        'SELECT group_info FROM e2ee_project_groups WHERE project_id = ?',
-        projectId
-      )[0]!.group_info
-    )
-  ).roles.users.map((user) => user.userId);
-
 /** Stores a pending proposal row for `keyEpoch`, as another writer would. */
 function storeProposal(
   db: DatabaseSync,
   projectId: string,
   keyEpoch: number,
   hash: string,
-  senderUserId: string | null
+  senderUserId: string | null,
+  message = 'AAAA',
+  senderDeviceId: string | null = null
 ) {
   db.prepare(
     `INSERT INTO e2ee_mls_proposals
        (project_id, key_epoch, proposal_hash, kind, sender_user_id,
         sender_device_id, message, created_at)
-     VALUES (?, ?, ?, 'self-remove', ?, NULL, 'AAAA', ?)`
-  ).run(projectId, keyEpoch, hash, senderUserId, new Date().toISOString());
+     VALUES (?, ?, ?, 'self-remove', ?, ?, ?, ?)`
+  ).run(
+    projectId,
+    keyEpoch,
+    hash,
+    senderUserId,
+    senderDeviceId,
+    message,
+    new Date().toISOString()
+  );
 }
 
-const isCommitPost = (path: string, init: RequestInit) =>
-  init.method === 'POST' && path.endsWith('/mls/commits');
+const sha256 = async (bytes: Uint8Array) =>
+  new Uint8Array(
+    await crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>)
+  );
+
+const toHex = (bytes: Uint8Array) =>
+  [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+
+/** An RFC 9420 variable-length vector (lengths below 16 KiB). */
+const vec = (bytes: Uint8Array) =>
+  bytes.length < 0x40
+    ? [bytes.length, ...bytes]
+    : [0x40 | (bytes.length >> 8), bytes.length & 0xff, ...bytes];
+
+/**
+ * A member's SelfRemove `ProposalRef` (RFC 9420 §5.2), whatever its
+ * signature: SHA-256 over the label and its AuthenticatedContent, which is
+ * the message after the version and before the 32-byte membership tag.
+ */
+const proposalRef = (message: Uint8Array) =>
+  sha256(
+    new Uint8Array([
+      ...vec(new TextEncoder().encode('MLS 1.0 Proposal Reference')),
+      ...vec(message.subarray(2, message.length - 33))
+    ])
+  );
+
+/** The one proposal by reference in a member's Commit: where its bytes are. */
+function referenceAt(message: Uint8Array) {
+  const { proposals } = layout(message);
+  if (message[proposals + 1] !== 2 || message[proposals + 2] !== 32) {
+    throw new Error('Expected one proposal by reference.');
+  }
+  return proposals + 3;
+}
+
+/** The departing member's SelfRemove as it sent it, held back unsent. */
+async function heldSelfRemove(d: Device, projectId: string) {
+  let held: { message: string; epoch: number } | null = null;
+  d.before = async (path, init) => {
+    if (init.method === 'POST' && path.endsWith('/mls/proposals')) {
+      held = JSON.parse(init.body as string) as {
+        message: string;
+        epoch: number;
+      };
+      throw new Error('held back');
+    }
+  };
+  await expect(leaveProject(d.groups, projectId)).rejects.toThrow('held back');
+  d.before = undefined;
+  return fromBase64Url(held!.message);
+}
 
 // --- Tests -------------------------------------------------------------------
 
@@ -404,12 +446,8 @@ describe('Commit authority by role', { timeout: 120_000 }, () => {
       sender_device_id: 'other_laptop'
     });
     expect(pendingProposals(srv, projectId)).toBe(1);
-    // The owner commits the departure.
     await commitPendingDepartures(laptop.groups, projectId);
     expect(pendingProposals(srv, projectId)).toBe(0);
-    expect(commits(srv, projectId).at(-1)).toMatchObject({
-      sender_user_id: OWNER
-    });
   });
 
   it('refuses a viewer’s Commit beyond its own leaves, read from the Commit’s bytes, and changes nothing', async () => {
@@ -446,7 +484,7 @@ describe('Commit authority by role', { timeout: 120_000 }, () => {
         })
       ],
       [
-        'a proposal by reference',
+        'a proposal by reference to no departure it states',
         ({ message }) => ({
           message: withProposal(message, [
             2,
@@ -520,45 +558,185 @@ describe('Commit authority by role', { timeout: 120_000 }, () => {
     await catchUpProjectGroup(laptop.groups, projectId);
   });
 
-  it('leaves a pending departure to the owner or an editor: a viewer’s Commit waits', async () => {
-    const { srv, viewer, editor, projectId } = await project();
+  it('sequences a viewer’s Commit of a member’s departure that member signed', async () => {
+    const { srv, laptop, viewer, editor, projectId } = await project();
     await leaveProject(editor.groups, projectId);
     expect(pendingProposals(srv, projectId)).toBe(1);
     const before = serverKeyEpoch(srv, projectId);
-
-    // The client does not send it.
-    await failsWith(
-      commitProjectGroup(viewer.groups, projectId),
-      'departure-pending'
-    );
-    // Its background due Commits wait instead of failing.
     await commitPendingDepartures(viewer.groups, projectId);
-    expect(serverKeyEpoch(srv, projectId)).toBe(before);
-    expect(pendingProposals(srv, projectId)).toBe(1);
+    expect(serverKeyEpoch(srv, projectId)).toBe(before + 1);
+    expect(commits(srv, projectId).at(-1)).toMatchObject({
+      kind: 'commit',
+      sender_user_id: OTHER,
+      sender_device_id: 'other_laptop'
+    });
+    expect(
+      rows<{ sender_user_id: string; outcome: string }>(
+        srv,
+        `SELECT sender_user_id, outcome FROM e2ee_mls_proposals
+         WHERE project_id = ?`,
+        projectId
+      )
+    ).toEqual([{ sender_user_id: THIRD, outcome: 'committed' }]);
+    // The editor's leaf is gone, and the owner follows.
+    await catchUpProjectGroup(laptop.groups, projectId);
+    await expect(leafOf(laptop, projectId, THIRD)).rejects.toThrow();
   });
 
-  it('refuses a viewer’s Commit when a departure is stored while it is in flight', async () => {
-    const { srv, laptop, viewer, editor, projectId } = await project();
-    let left = false;
-    viewer.before = async (path, init) => {
-      if (left || init.method !== 'POST' || !path.endsWith('/mls/commits')) {
-        return;
+  it('refuses a viewer’s departure Commit whose SelfRemove is not the stored one the member signed', async () => {
+    const { srv, viewer, editor, projectId } = await project();
+    // The editor's genuine SelfRemove, held back, and a copy with one
+    // signature byte changed: a proposal its member did not sign.
+    const genuine = await heldSelfRemove(editor, projectId);
+    const forged = new Uint8Array(genuine);
+    forged[forged.length - 40]! ^= 1;
+    const keyEpoch = serverKeyEpoch(srv, projectId);
+    const forgedHash = toHex(await sha256(forged));
+    storeProposal(
+      srv.db,
+      projectId,
+      keyEpoch,
+      forgedHash,
+      THIRD,
+      toBase64Url(forged),
+      'third_laptop'
+    );
+    const forgedRef = [...(await proposalRef(forged))];
+
+    // Its modified client states the forged proposal applied and names it
+    // by reference (its engine refused it, so its honest Commit rejects it).
+    let before = serverKeyEpoch(srv, projectId);
+    rewriteNextCommit(
+      viewer,
+      srv,
+      projectId,
+      ({ message, groupInfo }) => ({
+        message: withProposal(message, [2, 32, ...forgedRef]),
+        groupInfo
+      }),
+      (body) => {
+        body.proposals = [forgedHash];
+        delete body.rejectedProposals;
       }
-      left = true;
-      await leaveProject(editor.groups, projectId);
-    };
-    const before = serverKeyEpoch(srv, projectId);
+    );
     await failsWith(
-      commitProjectGroup(viewer.groups, projectId),
-      'departure-pending'
+      commitPendingDepartures(viewer.groups, projectId),
+      'role-forbidden'
     );
     expect(serverKeyEpoch(srv, projectId)).toBe(before);
-    // The owner commits it, and the viewer's next Commit lands.
+    expect(pendingProposals(srv, projectId)).toBe(1);
+
+    // The viewer's honest Commit rejects the forged proposal and lands.
     viewer.before = undefined;
-    await commitPendingDepartures(laptop.groups, projectId);
+    before = serverKeyEpoch(srv, projectId);
+    await commitPendingDepartures(viewer.groups, projectId);
+    expect(serverKeyEpoch(srv, projectId)).toBe(before + 1);
+    expect(
+      rows<{ outcome: string }>(
+        srv,
+        'SELECT outcome FROM e2ee_mls_proposals WHERE project_id = ?',
+        projectId
+      )
+    ).toEqual([{ outcome: 'rejected' }]);
+  });
+
+  it('refuses a viewer’s departure Commit whose reference does not match the stored SelfRemove', async () => {
+    const { srv, viewer, editor, projectId } = await project();
+    await leaveProject(editor.groups, projectId);
+    const before = serverKeyEpoch(srv, projectId);
+    // The honest Commit of the departure, one byte of its reference changed.
+    rewriteNextCommit(viewer, srv, projectId, ({ message }) => {
+      const out = new Uint8Array(message);
+      out[referenceAt(message)]! ^= 1;
+      return { message: out };
+    });
+    await failsWith(
+      commitPendingDepartures(viewer.groups, projectId),
+      'role-forbidden'
+    );
+    expect(serverKeyEpoch(srv, projectId)).toBe(before);
+    expect(pendingProposals(srv, projectId)).toBe(1);
+    // Its honest Commit then lands.
+    viewer.before = undefined;
+    await commitPendingDepartures(viewer.groups, projectId);
     expect(pendingProposals(srv, projectId)).toBe(0);
-    await commitProjectGroup(viewer.groups, projectId);
-    expect(serverKeyEpoch(srv, projectId)).toBe(before + 2);
+    expect(serverKeyEpoch(srv, projectId)).toBe(before + 1);
+  });
+
+  it('answers a departure stored after the Commit was admitted with a 409 its sender can act on, not a session error', async () => {
+    let race: { projectId: string; keyEpoch: number } | null = null;
+    const { srv, viewer, projectId } = await project((db, sql) => {
+      if (!race || !/^\s*INSERT INTO e2ee_mls_commits/.test(sql)) return;
+      // A proposal is stored between the Worker's reading of the pending
+      // proposals and its sequencing of the Commit.
+      storeProposal(db, race.projectId, race.keyEpoch, 'ab'.repeat(32), THIRD);
+      race = null;
+    });
+    const before = serverKeyEpoch(srv, projectId);
+    const logged = commits(srv, projectId).length;
+    race = { projectId, keyEpoch: before };
+    await expect(
+      commitProjectGroup(viewer.groups, projectId)
+    ).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof ProjectGroupApiError &&
+        error.status === 409 &&
+        error.code === 'E2EE_PROPOSALS_PENDING'
+    );
+    expect(race).toBeNull();
+    expect(serverKeyEpoch(srv, projectId)).toBe(before);
+    expect(commits(srv, projectId).length).toBe(logged);
+  });
+
+  it('answers a session that ended before the Commit landed with a sign-in error, though a proposal landed too', async () => {
+    let race: { projectId: string; keyEpoch: number } | null = null;
+    const { srv, viewer, projectId } = await project((db, sql) => {
+      if (!race || !/^\s*INSERT INTO e2ee_mls_commits/.test(sql)) return;
+      db.prepare('DELETE FROM auth_sessions WHERE user_id = ?').run(OTHER);
+      storeProposal(db, race.projectId, race.keyEpoch, 'cd'.repeat(32), THIRD);
+      race = null;
+    });
+    const before = serverKeyEpoch(srv, projectId);
+    race = { projectId, keyEpoch: before };
+    await expect(
+      commitProjectGroup(viewer.groups, projectId)
+    ).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof ProjectGroupApiError &&
+        error.status === 401 &&
+        error.code === 'E2EE_SESSION_REQUIRED'
+    );
+    expect(serverKeyEpoch(srv, projectId)).toBe(before);
+  });
+
+  it('surfaces a failed drop of a refused Commit instead of reporting it dropped', async () => {
+    const { srv, viewer, projectId } = await project();
+    const ref = { userId: OTHER, deviceId: 'other_laptop', projectId };
+    const store = viewer.mls;
+    const write = store.writeSessionIfCurrent.bind(store);
+    let failDrop = false;
+    store.writeSessionIfCurrent = async (expected, next, isCurrent) => {
+      if (failDrop && next.pendingCommit === null) {
+        failDrop = false;
+        throw new Error('storage unavailable');
+      }
+      return write(expected, next, isCurrent);
+    };
+    const ownerLeaf = await leafOf(viewer, projectId, OWNER);
+    rewriteNextCommit(viewer, srv, projectId, ({ message }) => {
+      failDrop = true;
+      return { message: withProposal(message, [1, 0, 3, ...u32(ownerLeaf)]) };
+    });
+    const before = serverKeyEpoch(srv, projectId);
+    await expect(commitProjectGroup(viewer.groups, projectId)).rejects.toThrow(
+      'storage unavailable'
+    );
+    viewer.before = undefined;
+    expect(serverKeyEpoch(srv, projectId)).toBe(before);
+    // Still recorded, so the next recovery decides about it.
+    expect(await viewer.sessions.pendingCommit(ref)).not.toBeNull();
+    await recoverProjectGroup(viewer.groups, projectId);
+    expect(await viewer.sessions.pendingCommit(ref)).toBeNull();
   });
 
   it('leaves owner and editor Commits as they were', async () => {
@@ -599,7 +777,7 @@ describe('Commit authority by role', { timeout: 120_000 }, () => {
 
   it('refuses an editor’s Commit beyond a viewer’s when a demotion lands before it, and keeps one a viewer could make', async () => {
     let demote: string | null = null;
-    const { srv, viewer, editor, projectId } = await project((db, sql) => {
+    const { srv, editor, projectId } = await project((db, sql) => {
       if (demote && /^\s*INSERT INTO e2ee_mls_commits/.test(sql)) {
         db.prepare(
           `UPDATE project_members SET role = 'viewer'
@@ -616,334 +794,30 @@ describe('Commit authority by role', { timeout: 120_000 }, () => {
         )
         .run(projectId, THIRD);
 
-    // Committing a departure is the owner's or an editor's: the demotion
+    // A Remove of the owner's leaf is beyond a viewer's: the demotion
     // admitted after the request was read refuses it.
-    await leaveProject(viewer.groups, projectId);
+    await catchUpProjectGroup(editor.groups, projectId);
+    const ownerLeaf = await leafOf(editor, projectId, OWNER);
+    rewriteNextCommit(editor, srv, projectId, ({ message }) => ({
+      message: withProposal(message, [1, 0, 3, ...u32(ownerLeaf)])
+    }));
     const before = serverKeyEpoch(srv, projectId);
     demote = projectId;
     await failsWith(
-      commitPendingDepartures(editor.groups, projectId),
+      commitProjectGroup(editor.groups, projectId),
       'role-forbidden'
     );
     expect(serverKeyEpoch(srv, projectId)).toBe(before);
-    expect(pendingProposals(srv, projectId)).toBe(1);
 
-    // Restored, the editor commits it.
+    // Restored, an update of its own leaf, which a viewer may also make,
+    // lands whatever the race.
+    editor.before = undefined;
     promote();
-    await commitPendingDepartures(editor.groups, projectId);
-    expect(pendingProposals(srv, projectId)).toBe(0);
-    expect(serverKeyEpoch(srv, projectId)).toBe(before + 1);
-
-    // An update of its own leaf, which a viewer may also make, lands
-    // whatever the race.
     demote = projectId;
     await commitProjectGroup(editor.groups, projectId);
-    expect(serverKeyEpoch(srv, projectId)).toBe(before + 2);
+    expect(serverKeyEpoch(srv, projectId)).toBe(before + 1);
     expect(commits(srv, projectId).at(-1)).toMatchObject({
       sender_user_id: THIRD
     });
-  });
-
-  it('answers a departure stored after the Commit was admitted with departure-pending, not a session error', async () => {
-    let race: { projectId: string; keyEpoch: number } | null = null;
-    const { srv, viewer, projectId } = await project((db, sql) => {
-      if (!race || !/^\s*INSERT INTO e2ee_mls_commits/.test(sql)) return;
-      // The editor's SelfRemove is stored between the Worker's reading of
-      // the pending proposals and its sequencing of the Commit.
-      db.prepare(
-        `INSERT INTO e2ee_mls_proposals
-           (project_id, key_epoch, proposal_hash, kind, sender_user_id,
-            sender_device_id, message, created_at)
-         VALUES (?, ?, ?, 'self-remove', ?, 'third_laptop', 'AAAA', ?)`
-      ).run(
-        race.projectId,
-        race.keyEpoch,
-        'ab'.repeat(32),
-        THIRD,
-        new Date().toISOString()
-      );
-      race = null;
-    });
-    const before = serverKeyEpoch(srv, projectId);
-    const logged = commits(srv, projectId).length;
-    race = { projectId, keyEpoch: before };
-    await failsWith(
-      commitProjectGroup(viewer.groups, projectId),
-      'departure-pending'
-    );
-    expect(race).toBeNull();
-    expect(serverKeyEpoch(srv, projectId)).toBe(before);
-    expect(commits(srv, projectId).length).toBe(logged);
-    expect(pendingProposals(srv, projectId)).toBe(1);
-    // The refused Commit was dropped, not kept for a resend.
-    expect(
-      await viewer.sessions.pendingCommit({
-        userId: OTHER,
-        deviceId: 'other_laptop',
-        projectId
-      })
-    ).toBeNull();
-  });
-
-  it('keeps a path back for the owner while a departure is pending and no writer holds a session', async () => {
-    const { srv, laptop, viewer, editor, projectId } = await project(
-      undefined,
-      owner2
-    );
-    // No editors left: THIRD is a viewer too, and then leaves.
-    await changeMemberRole(laptop.groups, projectId, THIRD, 'viewer');
-    await catchUpProjectGroup(editor.groups, projectId);
-    await leaveProject(editor.groups, projectId);
-    expect(pendingProposals(srv, projectId)).toBe(1);
-    const before = serverKeyEpoch(srv, projectId);
-
-    // A viewer's rejoin of another device waits for it.
-    await catchUpProjectGroup(viewer.groups, projectId);
-    const otherDesktop = device(srv, other, 'other_desktop', {
-      members: [owner2, third]
-    });
-    await expect(
-      joinProjectGroup(otherDesktop.groups, projectId)
-    ).rejects.toSatisfy(
-      (error: unknown) =>
-        error instanceof ProjectGroupApiError &&
-        error.status === 409 &&
-        error.code === 'E2EE_DEPARTURE_PENDING'
-    );
-    expect(serverKeyEpoch(srv, projectId)).toBe(before);
-    expect(pendingProposals(srv, projectId)).toBe(1);
-
-    // The owner's device that lost (here: never had) its state rejoins: its
-    // External Commit states the departure as rejected, and its next
-    // Commit drops the departed member it verified.
-    const desktop = device(srv, owner2, 'owner_desktop', {
-      members: [other, third]
-    });
-    await joinProjectGroup(desktop.groups, projectId);
-    expect(pendingProposals(srv, projectId)).toBe(0);
-    expect(
-      rows<{ outcome: string }>(
-        srv,
-        'SELECT outcome FROM e2ee_mls_proposals WHERE project_id = ?',
-        projectId
-      )
-    ).toEqual([{ outcome: 'rejected' }]);
-    expect(commits(srv, projectId).slice(-2)).toMatchObject([
-      {
-        kind: 'external',
-        sender_user_id: OWNER,
-        sender_device_id: 'owner_desktop'
-      },
-      {
-        kind: 'commit',
-        sender_user_id: OWNER,
-        sender_device_id: 'owner_desktop'
-      }
-    ]);
-    const status = await desktop.sessions.status({
-      userId: OWNER,
-      deviceId: 'owner_desktop',
-      projectId
-    });
-    expect(status.members.map((member) => member.userId)).not.toContain(THIRD);
-    expect(status.roles?.users.map((user) => user.userId)).not.toContain(THIRD);
-
-    // The remaining viewer follows, and its other device can rejoin now.
-    await catchUpProjectGroup(viewer.groups, projectId);
-    await catchUpProjectGroup(laptop.groups, projectId);
-    await joinProjectGroup(otherDesktop.groups, projectId);
-    expect(commits(srv, projectId).at(-1)).toMatchObject({
-      kind: 'external',
-      sender_device_id: 'other_desktop'
-    });
-  });
-
-  it('surfaces a failed drop of a refused Commit, and recovery then drops it', async () => {
-    const { srv, laptop, viewer, editor, projectId } = await project();
-    const ref = { userId: OTHER, deviceId: 'other_laptop', projectId };
-    const store = viewer.mls;
-    const write = store.writeSessionIfCurrent.bind(store);
-    let failDrop = false;
-    store.writeSessionIfCurrent = async (expected, next, isCurrent) => {
-      if (failDrop && next.pendingCommit === null) {
-        failDrop = false;
-        throw new Error('storage unavailable');
-      }
-      return write(expected, next, isCurrent);
-    };
-    // A departure lands while the viewer's Commit is in flight, so the
-    // Worker refuses it, and dropping it locally then fails.
-    let left = false;
-    viewer.before = async (path, init) => {
-      if (left || init.method !== 'POST' || !path.endsWith('/mls/commits')) {
-        return;
-      }
-      left = true;
-      await leaveProject(editor.groups, projectId);
-      failDrop = true;
-    };
-    const before = serverKeyEpoch(srv, projectId);
-    await expect(commitProjectGroup(viewer.groups, projectId)).rejects.toThrow(
-      'storage unavailable'
-    );
-    viewer.before = undefined;
-    expect(serverKeyEpoch(srv, projectId)).toBe(before);
-    // Still recorded, so recovery decides about it instead of losing it.
-    expect(await viewer.sessions.pendingCommit(ref)).not.toBeNull();
-    await expect(recoverProjectGroup(viewer.groups, projectId)).resolves.toBe(
-      'discarded'
-    );
-    expect(await viewer.sessions.pendingCommit(ref)).toBeNull();
-
-    // The owner commits the departure, and the viewer's next Commit lands.
-    await commitPendingDepartures(laptop.groups, projectId);
-    await commitProjectGroup(viewer.groups, projectId);
-    expect(serverKeyEpoch(srv, projectId)).toBe(before + 2);
-  });
-
-  it('holds every write while a departed member is still in the group, until the owner drops it, whichever browser does', async () => {
-    const { srv, laptop, viewer, editor, projectId } = await project(
-      undefined,
-      owner2
-    );
-    const opened = await editor.store.loadProject(projectId);
-    // The viewer leaves while the editor is away; the owner's new device
-    // rejoins and its browser closes before the Commit dropping the viewer.
-    await leaveProject(viewer.groups, projectId);
-    const desktop = device(srv, owner2, 'owner_desktop', {
-      members: [other, third]
-    });
-    let posts = 0;
-    desktop.before = async (path, init) => {
-      if (isCommitPost(path, init) && ++posts === 2) {
-        throw new Error('browser closed');
-      }
-    };
-    await expect(joinProjectGroup(desktop.groups, projectId)).rejects.toThrow(
-      'browser closed'
-    );
-    expect(commits(srv, projectId).at(-1)).toMatchObject({
-      kind: 'external',
-      sender_device_id: 'owner_desktop'
-    });
-    expect(pendingProposals(srv, projectId)).toBe(0);
-    expect(listedUsers(srv, projectId)).toContain(OTHER);
-
-    // No pending proposal is left to stop the editor: the Worker does.
-    await refusedWith(
-      editor.store.saveProjectDocument({
-        projectId,
-        expectedVersion: opened.version,
-        document: edited(opened, 'Written while the departed is in the group')
-      }),
-      409,
-      'E2EE_DEPARTURE_PENDING'
-    );
-    // The owner's other device drops the departed identity on its next
-    // open, without the closed browser's memory.
-    await catchUpProjectGroup(laptop.groups, projectId);
-    await commitPendingDepartures(laptop.groups, projectId);
-    expect(listedUsers(srv, projectId)).not.toContain(OTHER);
-    expect(commits(srv, projectId).at(-1)).toMatchObject({
-      kind: 'commit',
-      sender_user_id: OWNER,
-      sender_device_id: 'owner_laptop'
-    });
-    // Writes resume.
-    await editor.store.saveProjectDocument({
-      projectId,
-      expectedVersion: opened.version,
-      document: edited(opened, 'Written once the departed is out')
-    });
-  });
-
-  it('lets the owner’s rejoin settle more departures than a Commit states', async () => {
-    const { srv, viewer, editor, projectId } = await project(undefined, owner2);
-    await leaveProject(viewer.groups, projectId);
-    const keyEpoch = serverKeyEpoch(srv, projectId);
-    // Sixteen more pending in the same epoch (seventeen in all), past
-    // the sixteen a Commit may state.
-    for (let index = 0; index < 16; index++) {
-      storeProposal(
-        srv.db,
-        projectId,
-        keyEpoch,
-        index.toString(16).padStart(64, '0'),
-        null
-      );
-    }
-    expect(pendingProposals(srv, projectId)).toBe(17);
-    const desktop = device(srv, owner2, 'owner_desktop', {
-      members: [other, third]
-    });
-    await joinProjectGroup(desktop.groups, projectId);
-    expect(pendingProposals(srv, projectId)).toBe(0);
-    expect(
-      rows<{ n: number }>(
-        srv,
-        `SELECT COUNT(*) AS n FROM e2ee_mls_proposals
-         WHERE project_id = ? AND outcome = 'rejected'
-           AND settled_key_epoch = ?`,
-        projectId,
-        keyEpoch + 1
-      )[0]!.n
-    ).toBe(17);
-    // The one whose SelfRemove verified is dropped; the others name nobody.
-    expect(listedUsers(srv, projectId)).not.toContain(OTHER);
-    await catchUpProjectGroup(editor.groups, projectId);
-  });
-
-  it('answers a session that ended before the Commit landed with a sign-in error, though a departure landed too', async () => {
-    let race: { projectId: string; keyEpoch: number } | null = null;
-    const { srv, viewer, projectId } = await project((db, sql) => {
-      if (!race || !/^\s*INSERT INTO e2ee_mls_commits/.test(sql)) return;
-      db.prepare('DELETE FROM auth_sessions WHERE user_id = ?').run(OTHER);
-      storeProposal(db, race.projectId, race.keyEpoch, 'cd'.repeat(32), THIRD);
-      race = null;
-    });
-    const before = serverKeyEpoch(srv, projectId);
-    race = { projectId, keyEpoch: before };
-    await expect(
-      commitProjectGroup(viewer.groups, projectId)
-    ).rejects.toSatisfy(
-      (error: unknown) =>
-        error instanceof ProjectGroupApiError &&
-        error.status === 401 &&
-        error.code === 'E2EE_SESSION_REQUIRED'
-    );
-    expect(serverKeyEpoch(srv, projectId)).toBe(before);
-  });
-
-  it('drops a recovered Commit the Worker refuses when it is sent again', async () => {
-    const { srv, viewer, editor, projectId } = await project();
-    const ref = { userId: OTHER, deviceId: 'other_laptop', projectId };
-    // Built and stored, then never sent: the connection dropped.
-    viewer.before = async (path, init) => {
-      if (isCommitPost(path, init)) throw new Error('offline');
-    };
-    await expect(commitProjectGroup(viewer.groups, projectId)).rejects.toThrow(
-      'offline'
-    );
-    expect(await viewer.sessions.pendingCommit(ref)).not.toBeNull();
-    // Recovery reads the group with nothing pending and sends it again; a
-    // departure lands first, so the Worker refuses it.
-    let sent = 0;
-    viewer.before = async (path, init) => {
-      if (!isCommitPost(path, init)) return;
-      sent++;
-      await leaveProject(editor.groups, projectId);
-    };
-    const before = serverKeyEpoch(srv, projectId);
-    await expect(recoverProjectGroup(viewer.groups, projectId)).resolves.toBe(
-      'discarded'
-    );
-    expect(sent).toBe(1);
-    expect(serverKeyEpoch(srv, projectId)).toBe(before);
-    expect(await viewer.sessions.pendingCommit(ref)).toBeNull();
-    // Nothing is sent again.
-    viewer.before = undefined;
-    await expect(recoverProjectGroup(viewer.groups, projectId)).resolves.toBe(
-      'none'
-    );
   });
 });

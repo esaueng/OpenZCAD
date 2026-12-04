@@ -5,7 +5,7 @@ import { inProcessMls } from '../../../../../../packages/mls/src/test-support';
 import {
   parseCommitContent,
   parseGroupInfoLeaves,
-  verifiedSelfRemoveSender
+  verifySelfRemove
 } from './commitContent';
 import { EpochRecordError, projectGroupId } from './epochRoles';
 import { createMlsLoader } from './loader';
@@ -70,30 +70,34 @@ describe('Commit content and GroupInfo leaves (ADR-024, Amendment 2026-12-04)', 
     expect(after[0]!.bytes).not.toEqual(leaves![0]!.bytes);
   });
 
-  it('verifies a SelfRemove’s sender against the GroupInfo it was made in', async () => {
+  it('verifies a SelfRemove’s sender against the GroupInfo it was made in, and names its reference', async () => {
     const { mls, directory } = await group();
     const groupInfo = (await mls.epochMaterial(ref)).groupInfo;
     const proposal = await mls.proposeSelfRemove(ref, directory);
-    await expect(
-      verifiedSelfRemoveSender(groupInfo, proposal)
-    ).resolves.toEqual({ userId: 'user_alice', deviceId: 'alice_laptop' });
+    await expect(verifySelfRemove(groupInfo, proposal)).resolves.toMatchObject({
+      userId: 'user_alice',
+      deviceId: 'alice_laptop',
+      leaf: 0
+    });
+    // Its reference is a SHA-256 RefHash, the same for the same bytes.
+    const first = (await verifySelfRemove(groupInfo, proposal))!.reference;
+    expect(first).toHaveLength(32);
+    expect((await verifySelfRemove(groupInfo, proposal))!.reference).toEqual(
+      first
+    );
     // A changed byte of the signed content, or of the signature.
     for (const at of [proposal.length - 40, 30]) {
       const tampered = new Uint8Array(proposal);
       tampered[at]! ^= 1;
-      await expect(
-        verifiedSelfRemoveSender(groupInfo, tampered)
-      ).resolves.toBeNull();
+      await expect(verifySelfRemove(groupInfo, tampered)).resolves.toBeNull();
     }
     // Another epoch's GroupInfo.
     await mls.commit(ref, directory, {});
     const next = (await mls.previewPending(ref, directory)).groupInfo;
-    await expect(verifiedSelfRemoveSender(next, proposal)).resolves.toBeNull();
+    await expect(verifySelfRemove(next, proposal)).resolves.toBeNull();
     // A Commit is not a SelfRemove.
     const { commit } = await (await group()).mls.commit(ref, directory, {});
-    await expect(
-      verifiedSelfRemoveSender(groupInfo, commit)
-    ).resolves.toBeNull();
+    await expect(verifySelfRemove(groupInfo, commit)).resolves.toBeNull();
   });
 
   it('does not read a Commit that changes the roles', async () => {
