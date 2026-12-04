@@ -15,6 +15,7 @@ import type {
   ParamValue,
   ParametricVector3,
   ProjectDocument,
+  ProfileOperationData,
   UnitSystem,
   Vector3
 } from '@openzcad/shared';
@@ -85,6 +86,7 @@ export interface InPlaceBuiltCommand {
     command: AnyCommand;
     document: ProjectDocument;
     derived: ProjectDocument['derived'];
+    profileOperation: ProfileOperationData;
   }>;
   validate(document: ProjectDocument): void;
   apply(document: ProjectDocument): ProjectDocument;
@@ -454,7 +456,7 @@ export interface InPlaceCommand {
   editing: InPlaceEditSeed | null;
   /** What Done would build now, or null while a slot is still empty. */
   request: InPlaceRequest | null;
-  previewedDocument?: ProjectDocument;
+  inferredProfileOperation?: ProfileOperationData;
   hint: string;
   refusal: string | null;
   /**
@@ -1065,6 +1067,8 @@ export function useInPlaceCommand(
   requestKeyRef.current = requestKey;
   /** The request the last valid preview showed; Done commits only that. */
   const [previewedKey, setPreviewedKey] = useState<string | null>(null);
+  const [inferredProfileOperation, setInferredProfileOperation] =
+    useState<ProfileOperationData>();
   /**
    * The request each built document was built for, and the body it adds. A
    * frame LivePreview republishes from its cache is that same document, so
@@ -1087,6 +1091,7 @@ export function useInPlaceCommand(
         base: number | null | undefined;
         built: InPlaceBuiltCommand;
         resolvedDocument?: ProjectDocument;
+        profileOperation?: ProfileOperationData;
         request: InPlaceRequest;
         /** The values the request was made from. */
         values: Readonly<Record<string, number>>;
@@ -1276,6 +1281,7 @@ export function useInPlaceCommand(
         const resolved = await frame.built.resolvePreview(signal);
         frame.built.command = resolved.command;
         frame.resolvedDocument = resolved.document;
+        frame.profileOperation = resolved.profileOperation;
         return resolved.derived;
       },
       publish: (result) => {
@@ -1396,6 +1402,9 @@ export function useInPlaceCommand(
         shownKey.current = result ? (frame?.key ?? null) : null;
         setPreviewValid(valid);
         setPreviewedKey(valid ? (frame?.key ?? null) : null);
+        setInferredProfileOperation(
+          valid ? frame?.profileOperation : undefined
+        );
         lastValidFrame.current =
           valid && result && frame && typeof frame.base === 'number'
             ? {
@@ -3067,9 +3076,9 @@ export function useInPlaceCommand(
     keptValues:
       refusal === null || refusalInputs.length === 0 ? null : keptValues,
     canFinish,
-    previewedDocument:
+    inferredProfileOperation:
       previewValid && previewedKey === requestKey
-        ? lastValidFrame.current?.document
+        ? inferredProfileOperation
         : undefined,
     edit,
     start,

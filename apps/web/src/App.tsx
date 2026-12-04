@@ -31710,7 +31710,7 @@ export function App() {
                 resolvePreview: async (signal?: AbortSignal) => {
                   const { inferProfileOperation } = await extrudeInference();
                   signal?.throwIfAborted();
-                  return inferProfileOperation({
+                  const resolved = await inferProfileOperation({
                     base,
                     result: { ...ids, name },
                     toolName: request.tool,
@@ -31736,6 +31736,15 @@ export function App() {
                         : undefined,
                     signal
                   });
+                  const { operation, targetBodyId } = resolved.inference;
+                  return {
+                    ...resolved,
+                    profileOperation: {
+                      operation:
+                        operation === 'intersect' ? 'new-body' : operation,
+                      targetBodyId
+                    }
+                  };
                 }
               }
             : {})
@@ -32074,14 +32083,7 @@ export function App() {
         ? [{ value: bodyId, label: body.name }]
         : [];
     });
-    const previewFeature =
-      !inPlace.editing && inPlace.previewedDocument
-        ? listFeaturesInOrder(inPlace.previewedDocument).at(-1)?.data
-        : null;
-    const resolved =
-      previewFeature?.featureKind === profileOperationTool
-        ? previewFeature
-        : null;
+    const resolved = inPlace.inferredProfileOperation;
     const effective =
       operation === 'automatic' && resolved
         ? (resolved.operation ?? 'new-body')
@@ -32127,7 +32129,7 @@ export function App() {
     doc,
     inPlace.editing,
     inPlace.options,
-    inPlace.previewedDocument,
+    inPlace.inferredProfileOperation,
     profileOperationTool
   ]);
   const inPlaceSpec = inPlace.spec;

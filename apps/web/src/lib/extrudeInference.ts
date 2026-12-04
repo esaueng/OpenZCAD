@@ -474,7 +474,9 @@ export async function inferProfileOperation<
   const derived = await options.derive(document);
   if (!builtResult(derived, reservedResult)) {
     if (toolName === 'extrusion') {
-      throw new Error('Inferred extrusion did not produce an exact result body.');
+      throw new Error(
+        'Inferred extrusion did not produce an exact result body.'
+      );
     }
     // With no reliable direction, a face-attached profile may have moved
     // away from its source face (for example a path seating a sweep elsewhere).

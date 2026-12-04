@@ -2781,7 +2781,7 @@ export function profileTravelDirection(
         z: axis.x * arm.y - axis.y * arm.x
       };
     }
-  } else if (request.tool === 'loft') {
+  } else if (request.tool === 'loft' && request.mode === 'ruled') {
     const next = slots.profiles[1];
     const points = next && profileOutline(ctx, next);
     // A tilted section can head to both sides. Use direction only when its
@@ -2803,8 +2803,7 @@ export function profileTravelDirection(
   } else if (
     request.tool === 'sweep' &&
     request.construction === 'in-place' &&
-    request.profilePosition === undefined &&
-    request.path.entityIds.length === 1
+    request.profilePosition === undefined
   ) {
     const path = ctx.sketchPath?.(
       request.path.sketchId,
@@ -2812,15 +2811,39 @@ export function profileTravelDirection(
     );
     if (path && typeof path !== 'string') {
       const chain = chainPathCurves(path.curves);
-      const first = typeof chain !== 'string' && pathStationAt(chain, 0);
-      if (first) {
-        const u = Math.cos(first.tangent);
-        const v = Math.sin(first.tangent);
-        travel = {
-          x: path.basis.u.x * u + path.basis.v.x * v,
-          y: path.basis.u.y * u + path.basis.v.y * v,
-          z: path.basis.u.z * u + path.basis.v.z * v
+      if (typeof chain !== 'string' && !chain.closed) {
+        const first = pathStationAt(chain, 0);
+        const last = pathStationAt(chain, chain.length);
+        const planeDistance = (point: { x: number; y: number }) => {
+          const world = toWorld(path.basis, point);
+          return Math.abs(
+            dot(
+              {
+                x: world.x - origin.x,
+                y: world.y - origin.y,
+                z: world.z - origin.z
+              },
+              normal
+            )
+          );
         };
+        if (first && last) {
+          // Exact sweeps start at the end nearest the profile plane, which
+          // may be the last drawn endpoint. Avoid guessing when equidistant.
+          const difference =
+            planeDistance(first.point) - planeDistance(last.point);
+          if (Math.abs(difference) > 1e-9) {
+            const angle =
+              difference < 0 ? first.tangent : last.tangent + Math.PI;
+            const u = Math.cos(angle);
+            const v = Math.sin(angle);
+            travel = {
+              x: path.basis.u.x * u + path.basis.v.x * v,
+              y: path.basis.u.y * u + path.basis.v.y * v,
+              z: path.basis.u.z * u + path.basis.v.z * v
+            };
+          }
+        }
       }
     }
   }
