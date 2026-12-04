@@ -8,8 +8,8 @@
  *
  * Its own module, reached only through `@openzcad/crypto/post-quantum`,
  * because it verifies hybrid signatures and so imports ML-DSA; the package
- * index keeps the version 1 formats only. Nothing in the application calls
- * it yet, and every existing format is unchanged.
+ * index keeps the version 1 formats only. The client and Worker use these
+ * formats for the PQ floor and later account records.
  */
 
 import {
