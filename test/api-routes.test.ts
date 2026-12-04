@@ -865,7 +865,7 @@ describe('worker api routes', () => {
   });
 
   it.each(['openai', 'openrouter'] as const)(
-    'removes the %s credential before switching to Anthropic',
+    'removes the %s credential in the same transaction as switching to Anthropic',
     async (provider) => {
       let settings = structuredClone(DEFAULT_APP_SETTINGS);
       settings.assistant.enabled = true;
@@ -903,7 +903,6 @@ describe('worker api routes', () => {
               writes.push('delete credential');
             }
             if (query.includes('UPDATE user_settings')) {
-              expect(credentialStored).toBe(false);
               settings = JSON.parse(String(values[0])) as typeof settings;
               revision = Number(values[1]);
               writes.push('update route');
@@ -916,9 +915,16 @@ describe('worker api routes', () => {
       const changed = structuredClone(settings);
       changed.assistant.provider = 'anthropic';
       changed.assistant.model = 'claude-sonnet-5-5';
+      // One transaction: the credential goes only if the new route lands,
+      // and the new route is never published with the old token.
+      const batch = vi.fn(async (statements: { run(): Promise<unknown> }[]) => {
+        const results: unknown[] = [];
+        for (const statement of statements) results.push(await statement.run());
+        return results;
+      });
       const workerEnv = {
         ...env,
-        DB: { prepare },
+        DB: { prepare, batch },
         SETTINGS_ENCRYPTION_KEY: settingsEncryptionSecret()
       } as never;
       const response = await worker.fetch(
@@ -926,7 +932,9 @@ describe('worker api routes', () => {
         workerEnv
       );
       expect(response.status).toBe(200);
-      expect(writes).toEqual(['delete credential', 'update route']);
+      expect(batch).toHaveBeenCalledOnce();
+      expect(writes).toEqual(['update route', 'delete credential']);
+      expect(credentialStored).toBe(false);
       const payload = (await response.json()) as {
         credential: Record<string, unknown>;
         effectiveAssistant: { configured: boolean };
@@ -996,6 +1004,11 @@ describe('worker api routes', () => {
     });
     const changed = structuredClone(storedSettings);
     changed.assistant.model = 'openai/gpt-5.6-terra';
+    const batch = vi.fn(async (statements: { run(): Promise<unknown> }[]) => {
+      const results: unknown[] = [];
+      for (const statement of statements) results.push(await statement.run());
+      return results;
+    });
 
     const response = await worker.fetch(
       patch('/api/settings', {
@@ -1004,12 +1017,13 @@ describe('worker api routes', () => {
       }),
       {
         ...env,
-        DB: { prepare },
+        DB: { prepare, batch },
         SETTINGS_ENCRYPTION_KEY: settingsEncryptionSecret()
       } as never
     );
 
     expect(response.status).toBe(200);
+    expect(batch).toHaveBeenCalledOnce();
     expect(lastValidatedAt).toBeNull();
     const payload = (await response.json()) as {
       revision: number;

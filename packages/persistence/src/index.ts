@@ -642,6 +642,13 @@ export interface ProjectWriteOptions {
    * `duplicateProject` on a database with migration 0031.
    */
   plaintextInsertGuard?: { sql: string; bindings: readonly unknown[] };
+  /**
+   * That the session which admitted the write is still live, as a SQL
+   * condition the final head update carries in its own statement: a save
+   * that waited across sign-out, token revocation or profile deletion
+   * changes nothing. Read by `saveRevision` and `saveDocument`.
+   */
+  sessionGuard?: { sql: string; bindings: readonly unknown[] };
 }
 
 /** A project as a caller listed it: its id and its instance (migration 0056). */

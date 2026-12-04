@@ -564,7 +564,7 @@ export type ProjectLiveAccessNeed = 'read' | 'edit' | 'owner';
 /** A SQL boolean and the values its placeholders bind, in order. */
 export interface ProjectLiveAccessPredicate {
   sql: string;
-  bindings: (string | number)[];
+  bindings: unknown[];
 }
 
 /**
@@ -610,6 +610,22 @@ export function projectLiveAccessSql(
     ))`,
     bindings: [actorUserId, actorUserId]
   };
+}
+
+/**
+ * `access` and, when the caller passes one, the condition that the session
+ * which admitted the write is still live (`ProjectWriteOptions.sessionGuard`).
+ */
+function withWriteSessionGuard(
+  access: ProjectLiveAccessPredicate,
+  session: { sql: string; bindings: readonly unknown[] } | undefined
+): ProjectLiveAccessPredicate {
+  return session
+    ? {
+        sql: `(${access.sql} AND ${session.sql})`,
+        bindings: [...access.bindings, ...session.bindings]
+      }
+    : access;
 }
 
 /**
@@ -4505,11 +4521,9 @@ export class D1R2PersistenceService implements PersistenceService {
     // Quota, archive and storage work follow; the final UPDATE repeats the
     // access rule so a removal, demotion or sharing switch in between
     // refuses the save.
-    const liveEditor = projectLiveAccessSql(
-      this.env,
-      'projects',
-      userId,
-      'edit'
+    const liveEditor = withWriteSessionGuard(
+      projectLiveAccessSql(this.env, 'projects', userId, 'edit'),
+      options?.sessionGuard
     );
     // The UPDATE's expected-version predicate binds this bound to the stored head.
     if (
@@ -5772,11 +5786,9 @@ export class D1R2PersistenceService implements PersistenceService {
     // Quota, archive and storage work follow; the final UPDATE repeats the
     // access rule so a removal, demotion or sharing switch in between
     // refuses the save.
-    const liveEditor = projectLiveAccessSql(
-      this.env,
-      'projects',
-      userId,
-      'edit'
+    const liveEditor = withWriteSessionGuard(
+      projectLiveAccessSql(this.env, 'projects', userId, 'edit'),
+      options?.sessionGuard
     );
     // The UPDATE's expected-version predicate binds this bound to the stored head.
     if (

@@ -1,5 +1,6 @@
 import {
   MAX_PROJECT_COMMENTS,
+  PROJECT_SHARE_LINK_TTL_SECONDS,
   normalizeProjectCommentText,
   parseProjectCommentAnchor,
   type CreateProjectCommentRequest,
@@ -13,6 +14,12 @@ import {
   type ProjectLiveAccessPredicate
 } from '@openzcad/cloudflare-adapters';
 import { ProjectNotFoundError } from '@openzcad/persistence';
+import {
+  sessionEnded,
+  sessionStillLive,
+  withLiveSession,
+  type SessionLiveCondition
+} from './liveSession';
 
 /**
  * L08 review comments on plaintext projects (migration 0058). Every member
@@ -45,6 +52,12 @@ export interface CommentActor {
    * body has the write refused rather than applied on the stale role.
    */
   liveAccess(need: ProjectLiveAccessNeed): ProjectLiveAccessPredicate;
+  /**
+   * The session the route admitted (`admittedSession`; null under
+   * development authentication): each write requires it too, so signing
+   * out or deleting the profile while the body is paced stops the write.
+   */
+  liveSession?: SessionLiveCondition | null;
 }
 
 /** Whether a write's live-access condition still holds. */
@@ -57,6 +70,23 @@ async function stillHolds(
     .bind(...condition.bindings)
     .first<{ live: number }>();
   return row?.live === 1;
+}
+
+/**
+ * Why a member's write that changed nothing was refused, if it was: the
+ * session ended (401), or the access it needed is gone (404, as a request
+ * begun now would get). Null when both still hold.
+ */
+async function memberRefusal(
+  db: D1Database,
+  projectId: string,
+  actor: CommentActor,
+  access: ProjectLiveAccessPredicate
+): Promise<Error | null> {
+  if (!(await sessionStillLive(db, actor.liveSession))) return sessionEnded();
+  if (!(await stillHolds(db, access)))
+    return new ProjectNotFoundError(projectId);
+  return null;
 }
 
 interface CommentRow {
@@ -197,6 +227,22 @@ export async function listProjectComments(
   return (results ?? []).map(toComment);
 }
 
+/**
+ * A member's read of the project's comments. Access is checked again once
+ * the rows are read: a member removed, or a project whose owner switched
+ * sharing off, while the read ran gets the 404 a read begun now would get.
+ */
+export async function listMemberComments(
+  db: D1Database,
+  projectId: string,
+  actor: CommentActor
+): Promise<ProjectComment[]> {
+  const comments = await listProjectComments(db, projectId);
+  if (!(await stillHolds(db, actor.liveAccess('read'))))
+    throw new ProjectNotFoundError(projectId);
+  return comments;
+}
+
 async function commentRow(
   db: D1Database,
   projectId: string,
@@ -228,13 +274,15 @@ export async function createProjectComment(
     input,
     now,
     actor.liveAccess('read'),
-    () => new ProjectNotFoundError(projectId)
+    (access) => memberRefusal(db, projectId, actor, access),
+    actor.liveSession
   );
 }
 
 /**
- * One comment, inserted only while `condition` (the author's live access)
- * holds; `refused` is the error once it no longer does.
+ * One comment, inserted only while `access` (the author's live access) and
+ * `liveSession` (the session that sent it, if any) hold; `refusal` names
+ * the error once one of them no longer does, or null.
  */
 async function insertComment(
   db: D1Database,
@@ -242,9 +290,11 @@ async function insertComment(
   author: { userId: string; name: string; shareLinkId?: string },
   input: CreateProjectCommentRequest,
   now: () => string,
-  condition: ProjectLiveAccessPredicate,
-  refused: () => Error
+  access: ProjectLiveAccessPredicate,
+  refusal: (access: ProjectLiveAccessPredicate) => Promise<Error | null>,
+  liveSession?: SessionLiveCondition | null
 ): Promise<ProjectComment> {
+  const condition = withLiveSession(access, liveSession);
   if (input.parentId !== undefined) {
     const parent = await commentRow(db, projectId, input.parentId);
     if (parent.parent_id !== null)
@@ -284,7 +334,8 @@ async function insertComment(
     .run()
     .catch(refuseNotPlaintext);
   if (!result.meta?.changes) {
-    if (!(await stillHolds(db, condition))) throw refused();
+    const refused = await refusal(access);
+    if (refused) throw refused;
     throw new ProjectCommentRequestError(
       409,
       `This project already holds ${MAX_PROJECT_COMMENTS} comments. Delete resolved threads to add more.`,
@@ -313,9 +364,10 @@ export async function resolveProjectComment(
     );
   // What allowed it must still hold when the update lands: membership for
   // the thread's author, the editor role (or ownership) for anyone else.
-  const condition = actor.liveAccess(
+  const access = actor.liveAccess(
     ownThread ? 'read' : actor.role === 'owner' ? 'owner' : 'edit'
   );
+  const condition = withLiveSession(access, actor.liveSession);
   const result = await db
     .prepare(
       `UPDATE project_comments SET resolved_at = ?, resolved_by_name = ?
@@ -330,8 +382,10 @@ export async function resolveProjectComment(
     )
     .run()
     .catch(refuseNotPlaintext);
-  if (!result.meta?.changes && !(await stillHolds(db, condition)))
-    throw new ProjectNotFoundError(projectId);
+  if (!result.meta?.changes) {
+    const refused = await memberRefusal(db, projectId, actor, access);
+    if (refused) throw refused;
+  }
   return toComment(await commentRow(db, projectId, commentId));
 }
 
@@ -348,7 +402,8 @@ export async function deleteProjectComment(
       403,
       'Only the author or the owner can delete a comment.'
     );
-  const condition = actor.liveAccess(ownComment ? 'read' : 'owner');
+  const access = actor.liveAccess(ownComment ? 'read' : 'owner');
+  const condition = withLiveSession(access, actor.liveSession);
   // A thread's replies go with it (ON DELETE CASCADE).
   const result = await db
     .prepare(
@@ -357,8 +412,10 @@ export async function deleteProjectComment(
     )
     .bind(commentId, projectId, ...condition.bindings)
     .run();
-  if (!result.meta?.changes && !(await stillHolds(db, condition)))
-    throw new ProjectNotFoundError(projectId);
+  if (!result.meta?.changes) {
+    const refused = await memberRefusal(db, projectId, actor, access);
+    if (refused) throw refused;
+  }
 }
 
 /** Longest name a link visitor signs a comment with. */
@@ -377,17 +434,34 @@ export const MAX_LINK_COMMENTER_NAME = 60;
  */
 /**
  * A commenter link's live rules over `project_share_links l` joined to its
- * `projects p`, with one placeholder for the oldest creation time still
- * valid: the lookup and the comment insert apply the same ones, so a link
- * revoked, expired, or whose project was trashed, encrypted or unshared
- * after the lookup takes no comment.
+ * `projects p`, given the oldest creation time still valid as SQL: the
+ * lookup and the comment insert apply the same ones, so a link revoked,
+ * expired, or whose project was trashed, encrypted or unshared after the
+ * lookup takes no comment.
  */
-const LIVE_COMMENT_LINK = `l.revoked_at IS NULL
-  AND l.created_at > ?
+const liveCommentLink = (oldestValidCreation: string) => `l.revoked_at IS NULL
+  AND l.created_at > ${oldestValidCreation}
   AND l.allow_comments = 1
   AND p.status != 'deleted'
   AND COALESCE(p.storage_format, 1) = 1
   AND ${projectSharingPreferenceEnabledSql('p')}`;
+
+/**
+ * A link's rules judged as the statement runs, by the database's clock: a
+ * link that expires while its visitor paces the body takes no comment
+ * (the bound the lookup computed is from before that wait).
+ */
+function liveCommentLinkNow(link: CommentLink): ProjectLiveAccessPredicate {
+  return {
+    sql: `EXISTS (
+      SELECT 1 FROM project_share_links l
+      INNER JOIN projects p ON p.id = l.project_id
+      WHERE l.id = ? AND l.project_id = ?
+        AND ${liveCommentLink(`unixepoch() - ${PROJECT_SHARE_LINK_TTL_SECONDS}`)}
+    )`,
+    bindings: [link.shareLinkId, link.projectId]
+  };
+}
 
 export async function commentLinkProject(
   db: D1Database,
@@ -411,7 +485,7 @@ export async function commentLinkProject(
        FROM project_share_links l
        INNER JOIN projects p ON p.id = l.project_id
        WHERE ${byToken}
-         AND ${LIVE_COMMENT_LINK}`
+         AND ${liveCommentLink('?')}`
     )
     .bind(
       tokenHash,
@@ -424,8 +498,7 @@ export async function commentLinkProject(
         projectId: row.project_id,
         shareLinkId: row.share_link_id,
         // Anything but 1 is a link without history.
-        frozen: row.history !== 1,
-        oldestValidCreation
+        frozen: row.history !== 1
       }
     : null;
 }
@@ -443,8 +516,6 @@ export interface CommentLink {
    * the visitor was shown) and the replies to them.
    */
   frozen: boolean;
-  /** The lifetime bound the lookup applied, applied again by a write. */
-  oldestValidCreation: number;
 }
 
 /** A thread started through a link: the only kind a frozen link shows. */
@@ -504,23 +575,23 @@ export async function createLinkComment(
     { userId: '', name: `${name} (via link)`, shareLinkId: link.shareLinkId },
     input,
     () => new Date().toISOString(),
-    {
-      sql: `EXISTS (
-        SELECT 1 FROM project_share_links l
-        INNER JOIN projects p ON p.id = l.project_id
-        WHERE l.id = ? AND l.project_id = ? AND ${LIVE_COMMENT_LINK}
-      )`,
-      bindings: [link.shareLinkId, link.projectId, link.oldestValidCreation]
-    },
-    () => new ProjectCommentRequestError(404, 'Share link not found.')
+    liveCommentLinkNow(link),
+    async (access) => ((await stillHolds(db, access)) ? null : linkGone())
   );
   return { ...comment, authorUserId: null };
+}
+
+/** What a link that no longer admits its visitor answers. */
+function linkGone(): ProjectCommentRequestError {
+  return new ProjectCommentRequestError(404, 'Share link not found.');
 }
 
 /**
  * What a link visitor sees, with no member's account id: every comment of
  * the project through a link that shares it, and only the link's own
- * threads (and their replies) through a link without history.
+ * threads (and their replies) through a link without history. The link is
+ * checked again once the rows are read: one revoked, expired or unshared
+ * while the read ran serves nothing.
  */
 export async function listLinkComments(
   db: D1Database,
@@ -549,5 +620,6 @@ export async function listLinkComments(
         ).results ?? []
       ).map(toComment)
     : await listProjectComments(db, link.projectId);
+  if (!(await stillHolds(db, liveCommentLinkNow(link)))) throw linkGone();
   return comments.map((comment) => ({ ...comment, authorUserId: null }));
 }

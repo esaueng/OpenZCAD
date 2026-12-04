@@ -1,8 +1,8 @@
 import {
   ensureDevelopmentUser,
-  liveCredentialSql,
   releaseDevelopmentE2eeWrite
 } from './e2eeWriteAuthorization';
+import { admittedSession, sessionEnded, sessionStillLive } from './liveSession';
 import { accountConsent, publishCensus } from './glimpseCensus';
 import { publishAdoption } from './glimpseAdoption';
 import {
@@ -86,7 +86,7 @@ import {
   readAssistantDataConsentWithTicket,
   writeAssistantDataConsent
 } from './assistantDataConsent';
-import { JsonComplexityGuard, type AuthSession } from '@openzcad/shared';
+import { JsonComplexityGuard } from '@openzcad/shared';
 import {
   accountEntitlements,
   drainPendingObjects,
@@ -247,8 +247,7 @@ import {
   resolveUserAssistant,
   saveAssistantCredential,
   updateAppSettings,
-  withRequestCustomInstructions,
-  type SessionLiveCondition
+  withRequestCustomInstructions
 } from './settings';
 import {
   acceptInvitation,
@@ -290,7 +289,7 @@ import {
   listLinkComments,
   parseLinkCommentRequest,
   isProjectCommentStorageReady,
-  listProjectComments,
+  listMemberComments,
   parseCreateProjectCommentRequest,
   parseResolveProjectCommentRequest,
   ProjectCommentRequestError,
@@ -552,24 +551,6 @@ async function artifactUploadIsReady(env: Env): Promise<boolean> {
   const ready = await isArtifactUploadAccountingReady(env.DB);
   if (ready) artifactUploadReadyEnvironments.add(env);
   return ready;
-}
-
-/**
- * The session or desktop token this request was admitted with, as the
- * condition an account write carries into its final statement
- * (`liveCredentialSql`): profile deletion ends it, so a write that waited
- * across the deletion does not recreate what it erased. Null under
- * development authentication, which has no session rows.
- */
-async function accountWriteSession(
-  request: Request,
-  session: AuthSession,
-  env: Env
-): Promise<SessionLiveCondition | null> {
-  if (session.mode === 'development') return null;
-  const credential = await sessionWriteCredential(request);
-  if (!credential) throw new AuthenticationError();
-  return liveCredentialSql(credential, session.userId, iosAppAttestPolicy(env));
 }
 
 function envForCollaborationRollout(
@@ -2372,6 +2353,26 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     projectLiveAccessExistsSql(rolloutEnv, projectId, userId, need, {
       plaintext
     });
+  // A project write's final statement also requires the session that
+  // admitted it (`admittedSession`): signing out, revoking the desktop
+  // token or deleting the profile while the body is paced stops the write,
+  // and the write answers 401 as a request begun then would.
+  const sessionGuardedWrite = async <T>(
+    write: (sessionGuard: ProjectWriteOptions['sessionGuard']) => Promise<T>
+  ): Promise<T> => {
+    const liveSession = await admittedSession(request, session, env);
+    try {
+      return await write(
+        liveSession
+          ? { sql: liveSession.sql, bindings: liveSession.binds }
+          : undefined
+      );
+    } catch (error) {
+      if (liveSession && !(await sessionStillLive(env.DB!, liveSession)))
+        throw sessionEnded();
+      throw error;
+    }
+  };
   const requiresActorSharingPreference =
     (request.method === 'POST' && Boolean(invitationsMatch)) ||
     (request.method === 'POST' && Boolean(shareLinksMatch)) ||
@@ -2568,7 +2569,7 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
           !libraryEncrypted && settingsRequestOmitsReferenceDisplayUnit(body),
         keepStoredViewportFields,
         libraryEncrypted,
-        liveSession: await accountWriteSession(request, session, env)
+        liveSession: await admittedSession(request, session, env)
       }
     );
     // Only the switch turning off is news to the rooms. Settings save on every
@@ -2727,7 +2728,7 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
           token,
           env,
           session.email,
-          await accountWriteSession(request, session, env)
+          await admittedSession(request, session, env)
         )
       );
     }
@@ -3330,7 +3331,8 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
           'edit',
           await isProjectStorageFormatReady(env.DB)
         ),
-        input
+        input,
+        await admittedSession(request, session, env)
       )
     );
   }
@@ -3351,7 +3353,8 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
         'edit',
         await isProjectStorageFormatReady(env.DB)
       ),
-      expectedRevision
+      expectedRevision,
+      await admittedSession(request, session, env)
     );
     return new Response(null, { status: 204 });
   }
@@ -3380,10 +3383,16 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
       userId,
       name: session.displayName,
       role: access.role,
-      liveAccess: (need) => liveProjectAccess(projectId, need)
+      liveAccess: (need) => liveProjectAccess(projectId, need),
+      liveSession:
+        request.method === 'GET'
+          ? null
+          : await admittedSession(request, session, env)
     };
     if (request.method === 'GET' && !commentId)
-      return json({ comments: await listProjectComments(env.DB!, projectId) });
+      return json({
+        comments: await listMemberComments(env.DB!, projectId, actor)
+      });
     if (request.method === 'POST' && !commentId)
       return json(
         {
@@ -3489,9 +3498,12 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
       );
     }
     return json(
-      await persistence.saveRevision(userId, payload, {
-        storage: opened.storage
-      })
+      await sessionGuardedWrite((sessionGuard) =>
+        persistence.saveRevision(userId, payload, {
+          storage: opened.storage,
+          sessionGuard
+        })
+      )
     );
   }
 
@@ -3550,9 +3562,12 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
       );
     }
     return json(
-      await persistence.saveDocument(userId, payload, {
-        storage: opened.storage
-      })
+      await sessionGuardedWrite((sessionGuard) =>
+        persistence.saveDocument(userId, payload, {
+          storage: opened.storage,
+          sessionGuard
+        })
+      )
     );
   }
 

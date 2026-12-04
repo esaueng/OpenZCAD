@@ -43,16 +43,13 @@ import { isPrivateHostname } from './privateNetwork';
 import { HttpError } from './validation';
 import { builtInAssistantAllowedFor } from './assistantDataConsent';
 import { SharingRequestError } from './sharing';
-import { AuthenticationError } from './auth';
+import {
+  sessionEnded,
+  sessionStillLive,
+  type SessionLiveCondition
+} from './liveSession';
 
-/**
- * The admitting session as a SQL condition (`liveCredentialSql`): it holds
- * while that session or desktop token is live and no erasure is under way.
- */
-export interface SessionLiveCondition {
-  readonly sql: string;
-  readonly binds: readonly unknown[];
-}
+export type { SessionLiveCondition } from './liveSession';
 
 /**
  * Profile deletion erases settings and the personal AI credential and ends
@@ -66,21 +63,6 @@ function sessionGuard(
 ): SessionLiveCondition {
   return liveSession ?? { sql: '1', binds: [] };
 }
-
-async function refusedForEndedSession(
-  db: D1Database,
-  liveSession: SessionLiveCondition | null | undefined
-): Promise<boolean> {
-  if (!liveSession) return false;
-  const row = await db
-    .prepare(`SELECT 1 AS live WHERE ${liveSession.sql}`)
-    .bind(...liveSession.binds)
-    .first<{ live: number }>();
-  return row?.live !== 1;
-}
-
-const endedSession = () =>
-  new AuthenticationError('Your session expired. Sign in again.', 'invalid');
 
 interface SettingsRow {
   settings_json: string;
@@ -1265,6 +1247,11 @@ export async function updateAppSettings(
     );
   }
   if (current.revision !== request.expectedRevision) {
+    // Profile deletion erased the row this revision named: once the session
+    // that sent it has ended too, that is the answer, not a conflict.
+    if (!(await sessionStillLive(env.DB, options.liveSession))) {
+      throw sessionEnded();
+    }
     throw new HttpError(
       409,
       'Settings changed elsewhere. Reload and try again.'
@@ -1313,21 +1300,20 @@ export async function updateAppSettings(
   }
   const serialized = JSON.stringify(settings);
   const timestamp = nowIso();
-  if (
+  // A single saved token must never follow a provider/endpoint change, and
+  // a changed connection is no longer validated. Either change applies in
+  // the same transaction as the settings write and only if that write
+  // landed (the row now holds this revision and timestamp): a refused save,
+  // a conflict or an ended session, leaves the credential as it was, and
+  // the new route is never published with the old token.
+  const credentialChange =
     current.settings.assistant.provider !== settings.assistant.provider ||
     current.settings.assistant.baseUrl !== settings.assistant.baseUrl
-  ) {
-    // A single saved token must never follow a provider/endpoint change.
-    // Remove it before publishing the new route; failed saves fail closed.
-    await env.DB.prepare('DELETE FROM user_ai_credentials WHERE user_id = ?')
-      .bind(userId)
-      .run();
-  } else if (
-    assistantConnectionFingerprint(current.settings) !==
-    assistantConnectionFingerprint(settings)
-  ) {
-    await clearAssistantCredentialValidation(userId, env);
-  }
+      ? 'DELETE FROM user_ai_credentials WHERE user_id = ?'
+      : assistantConnectionFingerprint(current.settings) !==
+          assistantConnectionFingerprint(settings)
+        ? 'UPDATE user_ai_credentials SET last_validated_at = NULL WHERE user_id = ?'
+        : null;
   // An encrypted library keeps its sealed record until a new one arrives (a
   // device with locked keys still saves the sharing switch and the
   // assistant's route); a readable account's whole settings are in
@@ -1336,63 +1322,69 @@ export async function updateAppSettings(
     ? (request.sealedSettings ?? current.sealed)
     : null;
   const guard = sessionGuard(options.liveSession);
-  const result = !sealedReady
+  const write = !sealedReady
     ? current.revision === 0
-      ? await env.DB.prepare(
+      ? env.DB.prepare(
           `INSERT OR IGNORE INTO user_settings
              (user_id, settings_json, revision, updated_at)
            SELECT ?, ?, ?, ? WHERE ${guard.sql}`
-        )
-          .bind(userId, serialized, nextRevision, timestamp, ...guard.binds)
-          .run()
-      : await env.DB.prepare(
+        ).bind(userId, serialized, nextRevision, timestamp, ...guard.binds)
+      : env.DB.prepare(
           `UPDATE user_settings
            SET settings_json = ?, revision = ?, updated_at = ?
            WHERE user_id = ? AND revision = ? AND ${guard.sql}`
+        ).bind(
+          serialized,
+          nextRevision,
+          timestamp,
+          userId,
+          current.revision,
+          ...guard.binds
         )
-          .bind(
-            serialized,
-            nextRevision,
-            timestamp,
-            userId,
-            current.revision,
-            ...guard.binds
-          )
-          .run()
     : current.revision === 0
-      ? await env.DB.prepare(
+      ? env.DB.prepare(
           `INSERT OR IGNORE INTO user_settings
              (user_id, settings_json, revision, updated_at, sealed_settings)
            SELECT ?, ?, ?, ?, ? WHERE ${guard.sql}`
+        ).bind(
+          userId,
+          serialized,
+          nextRevision,
+          timestamp,
+          sealed,
+          ...guard.binds
         )
-          .bind(
-            userId,
-            serialized,
-            nextRevision,
-            timestamp,
-            sealed,
-            ...guard.binds
-          )
-          .run()
-      : await env.DB.prepare(
+      : env.DB.prepare(
           `UPDATE user_settings
            SET settings_json = ?, revision = ?, updated_at = ?,
                sealed_settings = ?
            WHERE user_id = ? AND revision = ? AND ${guard.sql}`
-        )
-          .bind(
-            serialized,
-            nextRevision,
-            timestamp,
-            sealed,
-            userId,
-            current.revision,
-            ...guard.binds
-          )
-          .run();
-  if (result.meta?.changes !== 1) {
-    if (await refusedForEndedSession(env.DB, options.liveSession)) {
-      throw endedSession();
+        ).bind(
+          serialized,
+          nextRevision,
+          timestamp,
+          sealed,
+          userId,
+          current.revision,
+          ...guard.binds
+        );
+  const result = credentialChange
+    ? (
+        await env.DB.batch([
+          write,
+          env.DB.prepare(
+            `${credentialChange}
+             AND EXISTS (
+               SELECT 1 FROM user_settings
+               WHERE user_id = ? AND revision = ? AND updated_at = ?
+             )`
+          ).bind(userId, userId, nextRevision, timestamp)
+        ])
+      )[0]
+    : await write.run();
+  if (result?.meta?.changes !== 1) {
+    if (!(await sessionStillLive(env.DB, options.liveSession))) {
+      throw sessionEnded();
     }
     throw new HttpError(
       409,
@@ -1465,7 +1457,7 @@ export async function saveAssistantCredential(
     )
     .run();
   if (result.meta?.changes !== 1) {
-    throw endedSession();
+    throw sessionEnded();
   }
   return getAppSettings(userId, env, email);
 }

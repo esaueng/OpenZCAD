@@ -18,18 +18,26 @@
  * - project, revision, artifact and raw-storage reads
  *   (csf_6113af53646c1486bab07f70).
  *
+ * The independent review of the first fix added: writes whose admitting
+ * session ended (sign-out, expiry by the database clock) while the body was
+ * paced; a refused settings save that still dropped the AI credential, or
+ * answered 409 for an ended session; comment reads returning rows after
+ * access ended; and a commenter link expiring while its visitor paced the
+ * body.
+ *
  * Everything runs over real SQLite with every migration applied, and the
  * same requests complete for a member whose access did not change.
  */
 import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import worker from '../apps/web/worker/index';
 import { D1R2PersistenceService } from '@openzcad/cloudflare-adapters';
 import { createProjectDocument } from '@openzcad/document-core';
 import { ProjectNotFoundError } from '@openzcad/persistence';
 import {
   DEFAULT_APP_SETTINGS,
+  PROJECT_SHARE_LINK_TTL_SECONDS,
   toUserId,
   type ProjectDocument
 } from '@openzcad/shared';
@@ -698,5 +706,387 @@ describe('a read in flight when access ends', () => {
       document.projectId
     );
     expect(response?.status).toBe(200);
+  });
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+const SESSION_TOKEN = 'race-session-token';
+const SESSION_HASH = createHash('sha256').update(SESSION_TOKEN).digest('hex');
+
+/** A fixture signed in through a real session row for `user`. */
+function signedInAs(user: string) {
+  const fixed = fixture({
+    AUTH_MODE: 'email-code',
+    SETTINGS_ENCRYPTION_KEY: btoa(
+      String.fromCharCode(...Array.from({ length: 32 }, (_, i) => i + 1))
+    )
+  });
+  const now = Math.floor(Date.now() / 1000);
+  fixed.db
+    .prepare(
+      `INSERT INTO auth_sessions (token_hash, user_id, created_at, expires_at)
+       VALUES (?, ?, ?, ?)`
+    )
+    .run(SESSION_HASH, user, now, now + 86_400);
+  return fixed;
+}
+
+const sessionHeaders = {
+  'content-type': 'application/json',
+  origin: 'https://example.com',
+  cookie: `__Host-openzcad_session=${SESSION_TOKEN}`
+};
+
+/** How the admitting session ends while the body is paced. */
+const sessionEndings = {
+  'signed out': (db: DatabaseSync) =>
+    db
+      .prepare('DELETE FROM auth_sessions WHERE token_hash = ?')
+      .run(SESSION_HASH),
+  // Judged by the database's clock as the statement runs.
+  expired: (db: DatabaseSync) =>
+    db
+      .prepare(
+        'UPDATE auth_sessions SET expires_at = unixepoch() - 1 WHERE token_hash = ?'
+      )
+      .run(SESSION_HASH)
+};
+
+describe('a stalled project write whose session ended', () => {
+  for (const [name, end] of Object.entries(sessionEndings)) {
+    it(`stores no measurement once the session is ${name}`, async () => {
+      const { db, document, env } = signedInAs(EDITOR);
+      const response = await racedRequest(
+        env,
+        `/api/projects/${document.projectId}/measurements`,
+        { method: 'PUT', headers: sessionHeaders },
+        measurementBody(document.projectId),
+        () => end(db)
+      );
+      expect(response.status).toBe(401);
+      expect(
+        db.prepare('SELECT COUNT(*) AS n FROM project_measurements').get()
+      ).toEqual({ n: 0 });
+    });
+
+    it(`stores no comment once the session is ${name}`, async () => {
+      const { db, document, env } = signedInAs(EDITOR);
+      const response = await racedRequest(
+        env,
+        `/api/projects/${document.projectId}/comments`,
+        { method: 'POST', headers: sessionHeaders },
+        JSON.stringify({ anchor, text: 'After sign-out' }),
+        () => end(db)
+      );
+      expect(response.status).toBe(401);
+      expect(
+        db.prepare('SELECT COUNT(*) AS n FROM project_comments').get()
+      ).toEqual({ n: 0 });
+    });
+
+    it(`replaces no head once the session is ${name}`, async () => {
+      const { db, document, env } = signedInAs(EDITOR);
+      const response = await racedRequest(
+        env,
+        `/api/projects/${document.projectId}/document`,
+        { method: 'PUT', headers: sessionHeaders },
+        JSON.stringify({
+          projectId: document.projectId,
+          expectedVersion: document.version,
+          document: {
+            ...document,
+            name: 'Saved after sign-out',
+            version: document.version + 1
+          }
+        }),
+        () => end(db)
+      );
+      expect(response.status).toBe(401);
+      expect(
+        db.prepare('SELECT name, document_version FROM projects').get()
+      ).toEqual({ name: document.name, document_version: document.version });
+    });
+  }
+
+  it('deletes no measurement once the session ends', async () => {
+    const { db, document, env } = signedInAs(EDITOR);
+    const created = await racedRequest(
+      env,
+      `/api/projects/${document.projectId}/measurements`,
+      { method: 'PUT', headers: sessionHeaders },
+      measurementBody(document.projectId),
+      () => undefined
+    );
+    expect(created.status).toBe(200);
+    const response = await racedRequest(
+      env,
+      `/api/projects/${document.projectId}/measurements`,
+      { method: 'DELETE', headers: sessionHeaders },
+      JSON.stringify({ expectedRevision: 1 }),
+      () => sessionEndings['signed out'](db)
+    );
+    expect(response.status).toBe(401);
+    expect(
+      db.prepare('SELECT revision FROM project_measurements').get()
+    ).toEqual({ revision: 1 });
+  });
+
+  it('still saves the head, a comment and measurements for a live session', async () => {
+    const { db, document, env } = signedInAs(EDITOR);
+    const saved = await racedRequest(
+      env,
+      `/api/projects/${document.projectId}/document`,
+      { method: 'PUT', headers: sessionHeaders },
+      JSON.stringify({
+        projectId: document.projectId,
+        expectedVersion: document.version,
+        document: { ...document, version: document.version + 1 }
+      }),
+      () => undefined
+    );
+    expect(saved.status).toBe(200);
+    const commented = await racedRequest(
+      env,
+      `/api/projects/${document.projectId}/comments`,
+      { method: 'POST', headers: sessionHeaders },
+      JSON.stringify({ anchor, text: 'Signed in' }),
+      () => undefined
+    );
+    expect(commented.status).toBe(201);
+    const measured = await racedRequest(
+      env,
+      `/api/projects/${document.projectId}/measurements`,
+      { method: 'PUT', headers: sessionHeaders },
+      measurementBody(document.projectId),
+      () => undefined
+    );
+    expect(measured.status).toBe(200);
+    expect(db.prepare('SELECT document_version FROM projects').get()).toEqual({
+      document_version: document.version + 1
+    });
+  });
+});
+
+describe('a stalled settings save refused after its session ended', () => {
+  /** Settings that move the assistant to another provider. */
+  const otherProvider = (expectedRevision: number) =>
+    JSON.stringify({
+      settings: {
+        ...DEFAULT_APP_SETTINGS,
+        assistant: { ...DEFAULT_APP_SETTINGS.assistant, provider: 'openai' }
+      },
+      expectedRevision
+    });
+
+  async function withCredential() {
+    const fixed = signedInAs(OWNER);
+    const stored = await racedRequest(
+      fixed.env,
+      '/api/settings/assistant-credential',
+      { method: 'PUT', headers: sessionHeaders },
+      JSON.stringify({ token: 'sk-race-credential-0000' }),
+      () => undefined
+    );
+    expect(stored.status).toBe(200);
+    return fixed;
+  }
+
+  it('keeps the AI credential when a provider change is refused', async () => {
+    const { db, env } = await withCredential();
+    const response = await racedRequest(
+      env,
+      '/api/settings',
+      { method: 'PATCH', headers: sessionHeaders },
+      otherProvider(0),
+      () => sessionEndings['signed out'](db)
+    );
+    expect(response.status).toBe(401);
+    expect(
+      db.prepare('SELECT COUNT(*) AS n FROM user_ai_credentials').get()
+    ).toEqual({ n: 1 });
+    expect(db.prepare('SELECT COUNT(*) AS n FROM user_settings').get()).toEqual(
+      { n: 0 }
+    );
+  });
+
+  it('answers 401, not a revision conflict, once the profile is deleted', async () => {
+    const { db, env } = await withCredential();
+    const first = await racedRequest(
+      env,
+      '/api/settings',
+      { method: 'PATCH', headers: sessionHeaders },
+      JSON.stringify({ settings: DEFAULT_APP_SETTINGS, expectedRevision: 0 }),
+      () => undefined
+    );
+    expect(first.status).toBe(200);
+    const response = await racedRequest(
+      env,
+      '/api/settings',
+      { method: 'PATCH', headers: sessionHeaders },
+      otherProvider(1),
+      () => {
+        db.prepare('DELETE FROM user_settings WHERE user_id = ?').run(OWNER);
+        db.prepare('DELETE FROM user_ai_credentials WHERE user_id = ?').run(
+          OWNER
+        );
+        db.prepare('DELETE FROM auth_sessions WHERE user_id = ?').run(OWNER);
+      }
+    );
+    expect(response.status).toBe(401);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM user_settings').get()).toEqual(
+      { n: 0 }
+    );
+  });
+
+  it('still drops the credential when a live session changes provider', async () => {
+    const { db, env } = await withCredential();
+    const response = await racedRequest(
+      env,
+      '/api/settings',
+      { method: 'PATCH', headers: sessionHeaders },
+      otherProvider(0),
+      () => undefined
+    );
+    expect(response.status).toBe(200);
+    expect(
+      db.prepare('SELECT COUNT(*) AS n FROM user_ai_credentials').get()
+    ).toEqual({ n: 0 });
+  });
+});
+
+describe('a comment read in flight when access ends', () => {
+  const linkToken = 'r'.repeat(43);
+  const commentsRead = /FROM project_comments\s+WHERE project_id = \? ORDER BY/;
+
+  async function withComment(createdAt = Math.floor(Date.now() / 1000)) {
+    const fixed = fixture();
+    await new D1R2PersistenceService(fixed.env).createProjectShareLink(
+      OWNER,
+      fixed.document.projectId,
+      {
+        shareLinkId: 'share_read',
+        mode: 'tweak',
+        tokenHash: await hashProjectInvitationToken(linkToken),
+        createdAt,
+        comments: true
+      }
+    );
+    const posted = await worker.fetch(
+      new Request(
+        `https://example.com/api/projects/${fixed.document.projectId}/comments`,
+        {
+          method: 'POST',
+          headers: member(OWNER),
+          body: JSON.stringify({ anchor, text: 'Private remark' })
+        }
+      ),
+      fixed.env
+    );
+    expect(posted.status).toBe(201);
+    return fixed;
+  }
+
+  const readAsMember = (fixed: Fixture) =>
+    worker.fetch(
+      new Request(
+        `https://example.com/api/projects/${fixed.document.projectId}/comments`,
+        { headers: member(EDITOR) }
+      ),
+      fixed.env
+    );
+  const readViaLink = (fixed: Fixture) =>
+    worker.fetch(
+      new Request('https://example.com/api/share/comments', {
+        headers: { 'x-openzcad-share-token': linkToken }
+      }),
+      fixed.env
+    );
+
+  for (const [name, withdraw] of Object.entries(withdrawals)) {
+    if (name === 'demoted') continue; // A viewer still reads comments.
+    it(`returns no comments to a member ${name}`, async () => {
+      const fixed = await withComment();
+      fixed.hook.before = (sql) => {
+        if (commentsRead.test(sql)) {
+          fixed.hook.before = null;
+          withdraw(fixed.db);
+        }
+      };
+      const response = await readAsMember(fixed);
+      expect(response.status).toBe(404);
+      expect(await response.text()).not.toContain('Private remark');
+    });
+  }
+
+  it('returns no comments through a link revoked during the read', async () => {
+    const fixed = await withComment();
+    fixed.hook.before = (sql) => {
+      if (commentsRead.test(sql)) {
+        fixed.hook.before = null;
+        fixed.db
+          .prepare(
+            "UPDATE project_share_links SET revoked_at = created_at WHERE id = 'share_read'"
+          )
+          .run();
+      }
+    };
+    const response = await readViaLink(fixed);
+    expect(response.status).toBe(404);
+    expect(await response.text()).not.toContain('Private remark');
+  });
+
+  it('still returns them to a current member and through a live link', async () => {
+    const fixed = await withComment();
+    const asMember = await readAsMember(fixed);
+    expect(asMember.status).toBe(200);
+    expect(await asMember.text()).toContain('Private remark');
+    const viaLink = await readViaLink(fixed);
+    expect(viaLink.status).toBe(200);
+    expect(await viaLink.text()).toContain('Private remark');
+  });
+});
+
+describe('a stalled commenter-link comment as the link expires', () => {
+  const linkToken = 'e'.repeat(43);
+
+  it('lands nothing once the database clock passes the link lifetime', async () => {
+    const realNow = Date.now();
+    const fixed = fixture();
+    // Created long enough ago that the link expired ten seconds back…
+    await new D1R2PersistenceService(fixed.env).createProjectShareLink(
+      OWNER,
+      fixed.document.projectId,
+      {
+        shareLinkId: 'share_expiring',
+        mode: 'tweak',
+        tokenHash: await hashProjectInvitationToken(linkToken),
+        createdAt:
+          Math.floor(realNow / 1000) - PROJECT_SHARE_LINK_TTL_SECONDS - 10,
+        comments: true
+      }
+    );
+    // …but admitted a minute earlier, while it was still live; the visitor
+    // then paces the body past its expiry.
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(realNow - 60_000);
+    const response = await racedRequest(
+      fixed.env,
+      '/api/share/comments',
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-openzcad-share-token': linkToken
+        }
+      },
+      JSON.stringify({ name: 'Sam', anchor, text: 'Too late' }),
+      () => clock.mockRestore()
+    );
+    expect(response.status).toBe(404);
+    expect(
+      fixed.db.prepare('SELECT COUNT(*) AS n FROM project_comments').get()
+    ).toEqual({ n: 0 });
   });
 });

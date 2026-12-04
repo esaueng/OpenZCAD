@@ -1,5 +1,11 @@
 import type { ProjectLiveAccessPredicate } from '@openzcad/cloudflare-adapters';
 import { ProjectNotFoundError } from '@openzcad/persistence';
+import {
+  sessionEnded,
+  sessionStillLive,
+  withLiveSession,
+  type SessionLiveCondition
+} from './liveSession';
 import type { StoredMeasurementRecord } from '../src/lib/measurementRecord';
 import { parseStoredMeasurements } from '../src/lib/measurementStore';
 
@@ -125,14 +131,17 @@ async function currentRevision(
 }
 
 /**
- * A refused write: the access it needed is gone (404, as a request begun
- * now would get), or else another write moved the revision on (409).
+ * A refused write: the session that sent it ended (401), the access it
+ * needed is gone (404, as a request begun now would get), or else another
+ * write moved the revision on (409).
  */
 async function refusedWrite(
   db: D1Database,
   projectId: string,
-  access: ProjectLiveAccessPredicate
+  access: ProjectLiveAccessPredicate,
+  liveSession?: SessionLiveCondition | null
 ): Promise<Error> {
+  if (!(await sessionStillLive(db, liveSession))) return sessionEnded();
   const live = await db
     .prepare(`SELECT ${access.sql} AS live`)
     .bind(...access.bindings)
@@ -172,9 +181,12 @@ export async function saveProjectMeasurements(
   db: D1Database,
   projectId: string,
   access: ProjectLiveAccessPredicate,
-  input: SaveProjectMeasurementsInput
+  input: SaveProjectMeasurementsInput,
+  /** The admitting session, which the write also requires (`liveSession`). */
+  liveSession?: SessionLiveCondition | null
 ): Promise<ProjectMeasurementSnapshot> {
   const payload = measurementJson(input.record);
+  const condition = withLiveSession(access, liveSession);
   const nextRevision = input.expectedRevision + 1;
   const result =
     input.expectedRevision === 0
@@ -182,7 +194,7 @@ export async function saveProjectMeasurements(
           .prepare(
             `INSERT INTO project_measurements
                (project_id, record_version, revision, payload_json, updated_at)
-             SELECT ?, ?, 1, ?, ? WHERE ${access.sql}
+             SELECT ?, ?, 1, ?, ? WHERE ${condition.sql}
              ON CONFLICT(project_id) DO NOTHING`
           )
           .bind(
@@ -190,14 +202,14 @@ export async function saveProjectMeasurements(
             input.record.version,
             payload,
             input.record.updatedAt,
-            ...access.bindings
+            ...condition.bindings
           )
           .run()
       : await db
           .prepare(
             `UPDATE project_measurements
              SET record_version = ?, revision = ?, payload_json = ?, updated_at = ?
-             WHERE project_id = ? AND revision = ? AND ${access.sql}`
+             WHERE project_id = ? AND revision = ? AND ${condition.sql}`
           )
           .bind(
             input.record.version,
@@ -206,11 +218,11 @@ export async function saveProjectMeasurements(
             input.record.updatedAt,
             projectId,
             input.expectedRevision,
-            ...access.bindings
+            ...condition.bindings
           )
           .run();
   if (result.meta?.changes !== 1) {
-    throw await refusedWrite(db, projectId, access);
+    throw await refusedWrite(db, projectId, access, liveSession);
   }
   return { revision: nextRevision, record: input.record };
 }
@@ -219,10 +231,13 @@ export async function deleteProjectMeasurements(
   db: D1Database,
   projectId: string,
   access: ProjectLiveAccessPredicate,
-  expectedRevision: number
+  expectedRevision: number,
+  /** The admitting session, which the delete also requires. */
+  liveSession?: SessionLiveCondition | null
 ): Promise<void> {
+  const condition = withLiveSession(access, liveSession);
   if (expectedRevision === 0) {
-    const error = await refusedWrite(db, projectId, access);
+    const error = await refusedWrite(db, projectId, access, liveSession);
     if (
       error instanceof ProjectMeasurementRevisionConflictError &&
       error.currentRevision === 0
@@ -234,11 +249,11 @@ export async function deleteProjectMeasurements(
   const result = await db
     .prepare(
       `DELETE FROM project_measurements
-       WHERE project_id = ? AND revision = ? AND ${access.sql}`
+       WHERE project_id = ? AND revision = ? AND ${condition.sql}`
     )
-    .bind(projectId, expectedRevision, ...access.bindings)
+    .bind(projectId, expectedRevision, ...condition.bindings)
     .run();
   if (result.meta?.changes !== 1) {
-    throw await refusedWrite(db, projectId, access);
+    throw await refusedWrite(db, projectId, access, liveSession);
   }
 }
