@@ -134,6 +134,7 @@ export {
   type ShareSnapshotKeyContext,
   type ShareSnapshotKeyWraps,
   type UnlockMethod,
+  type UnwrapKeyOptions,
   type SealContext,
   type WrapContext,
   type WrapPurpose

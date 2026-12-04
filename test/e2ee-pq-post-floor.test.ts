@@ -115,6 +115,7 @@ import {
   unlockedAccount
 } from '../apps/web/src/lib/e2ee/unlockedKeys';
 import { mlDsa65 } from '../packages/crypto/src/ml-dsa';
+import { mlKem768 } from '../packages/crypto/src/ml-kem';
 import { attachSendCheck, runSendCheck } from '../apps/web/src/lib/sendChecks';
 import type { PreparedPqSwitch } from '../apps/web/src/lib/e2ee/pqSwitchPrepare';
 import type { PasskeySecret } from '../apps/web/src/lib/e2ee/passkeys';
@@ -1681,7 +1682,10 @@ describe('the contacts list after the floor', () => {
  */
 function primitivesAfterLock() {
   const subtle = crypto.subtle;
-  const original = { decrypt: subtle.decrypt.bind(subtle) };
+  const original = {
+    decrypt: subtle.decrypt.bind(subtle),
+    deriveBits: subtle.deriveBits.bind(subtle)
+  };
   const spies = {
     decrypt: vi.spyOn(subtle, 'decrypt'),
     deriveBits: vi.spyOn(subtle, 'deriveBits'),
@@ -1900,6 +1904,146 @@ describe('a lock inside a post-floor key open or signature (#2618)', () => {
       // Only the target key and the account key were ever decrypted.
       expect(decrypts).toHaveBeenCalledTimes(2);
     } finally {
+      probe.restore();
+    }
+    expect(f.srv.replacements).toHaveLength(0);
+    expect((error as Error | null)?.message).toMatch(/session ended/);
+  });
+
+  /**
+   * Runs a replacement by the old recovery key, locking the account inside
+   * the first primitive call `lockOn` picks; resolves with its error.
+   */
+  async function replaceLockingOn(
+    f: Switched,
+    probe: ReturnType<typeof primitivesAfterLock>,
+    lockOn: (call: { decrypt?: number; ecdh?: boolean }) => boolean
+  ): Promise<unknown> {
+    const decrypt = probe.original.decrypt;
+    probe.spies.decrypt.mockImplementation((algorithm, key, data) => {
+      if (
+        !probe.locked() &&
+        lockOn({ decrypt: (data as ArrayBufferView).byteLength })
+      )
+        probe.lock();
+      return decrypt(algorithm, key, data);
+    });
+    const deriveBits = probe.original.deriveBits;
+    probe.spies.deriveBits.mockImplementation((algorithm, key, length) => {
+      if (
+        !probe.locked() &&
+        (algorithm as { name?: string }).name === 'ECDH' &&
+        lockOn({ ecdh: true })
+      )
+        probe.lock();
+      return deriveBits(algorithm, key, length);
+    });
+    const fresh = await generateRecoveryKey();
+    return replaceRecoveryKey(
+      f.laptop,
+      f.account,
+      fresh.secret,
+      f.recovery.secret
+    ).then(
+      () => null,
+      (e: unknown) => e
+    );
+  }
+
+  it('imports no identity key once the account locks while its wrap opens (review fix)', async () => {
+    const f = await switched();
+    const probe = primitivesAfterLock();
+    let error: unknown;
+    try {
+      // The identity key's PKCS #8 (154 bytes with the tag) is the
+      // credential's third decryption.
+      error = await replaceLockingOn(f, probe, (call) => call.decrypt === 154);
+      expect(probe.locked()).toBe(true);
+      // Not even the extractable import for the public-key check, nor the
+      // ML-DSA seed's open after it.
+      expect(probe.since()).toEqual(NOTHING_AFTER_LOCK);
+    } finally {
+      probe.restore();
+    }
+    expect(f.srv.replacements).toHaveLength(0);
+    expect((error as Error | null)?.message).toMatch(/session ended/);
+  });
+
+  it('expands no ML-DSA key once the account locks while the seed’s wrap opens (review fix)', async () => {
+    const f = await switched();
+    const probe = primitivesAfterLock();
+    const keygen = vi.spyOn(mlDsa65, 'keygen');
+    let seen = 0;
+    let keygenAtLock = -1;
+    let error: unknown;
+    try {
+      // The ML-DSA seed is the second 32-byte key (48 bytes with the tag)
+      // the credential decrypts, after the account key.
+      error = await replaceLockingOn(f, probe, (call) => {
+        if (call.decrypt !== 48 || ++seen < 2) return false;
+        keygenAtLock = keygen.mock.calls.length;
+        return true;
+      });
+      expect(probe.locked()).toBe(true);
+      expect(keygen.mock.calls.length).toBe(keygenAtLock);
+      expect(probe.since()).toEqual(NOTHING_AFTER_LOCK);
+    } finally {
+      keygen.mockRestore();
+      probe.restore();
+    }
+    expect(f.srv.replacements).toHaveLength(0);
+    expect((error as Error | null)?.message).toMatch(/session ended/);
+  });
+
+  it('decapsulates nothing once the account locks during a credential’s Seal 2 ECDH agreement (review fix)', async () => {
+    const f = await switched();
+    const probe = primitivesAfterLock();
+    const decapsulate = vi.spyOn(mlKem768, 'decapsulate');
+    let error: unknown;
+    try {
+      // The account key's Seal 2 is the credential's first ECDH agreement.
+      error = await replaceLockingOn(f, probe, (call) => call.ecdh === true);
+      expect(probe.locked()).toBe(true);
+      expect(decapsulate).not.toHaveBeenCalled();
+      expect(probe.since()).toEqual(NOTHING_AFTER_LOCK);
+    } finally {
+      decapsulate.mockRestore();
+      probe.restore();
+    }
+    expect(f.srv.replacements).toHaveLength(0);
+    expect((error as Error | null)?.message).toMatch(/session ended/);
+  });
+
+  it('decapsulates nothing once the account locks during the stored device key’s ECDH agreement (review fix)', async () => {
+    const f = await switched();
+    // No cached account key: the replacement opens K from its Seal 2 wrap,
+    // through the stored device recipient.
+    clearCachedAccountKeys(USER);
+    const probe = primitivesAfterLock();
+    const decapsulate = vi.spyOn(mlKem768, 'decapsulate');
+    const deriveBits = probe.original.deriveBits;
+    probe.spies.deriveBits.mockImplementation((algorithm, key, length) => {
+      if (!probe.locked() && (algorithm as { name?: string }).name === 'ECDH')
+        probe.lock();
+      return deriveBits(algorithm, key, length);
+    });
+    const fresh = await generateRecoveryKey();
+    let error: unknown;
+    try {
+      error = await replaceRecoveryKey(
+        f.laptop,
+        f.account,
+        fresh.secret,
+        null
+      ).then(
+        () => null,
+        (e: unknown) => e
+      );
+      expect(probe.locked()).toBe(true);
+      expect(decapsulate).not.toHaveBeenCalled();
+      expect(probe.since()).toEqual(NOTHING_AFTER_LOCK);
+    } finally {
+      decapsulate.mockRestore();
       probe.restore();
     }
     expect(f.srv.replacements).toHaveLength(0);

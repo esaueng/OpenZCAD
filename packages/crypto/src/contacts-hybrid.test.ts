@@ -5,6 +5,7 @@ import {
   nextContactsEntry,
   openSealedContactsRecord,
   sealContactsEntries,
+  sealContactsEntry,
   signContactsEntry,
   signSealedContactsRecord,
   verifyContactsList,
@@ -831,6 +832,41 @@ describe('the sealing guard (#2618)', () => {
       expect(encrypts).toHaveBeenCalledTimes(1);
     } finally {
       mlDsaSigns.mockRestore();
+      encrypts.mockRestore();
+    }
+  });
+
+  it('encrypts nothing once the guard fails during the list key’s derivation', async () => {
+    const [first] = entries([verifyContact(BOB, 0x10)]);
+    let ended = false;
+    const subtle = crypto.subtle;
+    const deriveKey = subtle.deriveKey.bind(subtle);
+    const derives = vi
+      .spyOn(subtle, 'deriveKey')
+      .mockImplementation((...args) => {
+        // The operation ends while the list key is derived.
+        ended = true;
+        return deriveKey(...args);
+      });
+    const encrypts = vi.spyOn(subtle, 'encrypt');
+    try {
+      const error = await sealContactsEntry(patternBytes(32, 0xa0), {
+        userId: ALICE,
+        accountKeySequence: 0,
+        previous: null,
+        entry: first!,
+        assertActive: () => {
+          if (ended) throw locked();
+        }
+      }).then(
+        () => null,
+        (e: unknown) => e
+      );
+      expect((error as DOMException | null)?.name).toBe('AbortError');
+      expect(derives).toHaveBeenCalledTimes(1);
+      expect(encrypts).not.toHaveBeenCalled();
+    } finally {
+      derives.mockRestore();
       encrypts.mockRestore();
     }
   });

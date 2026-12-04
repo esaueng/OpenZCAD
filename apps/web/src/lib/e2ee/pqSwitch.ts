@@ -455,7 +455,12 @@ async function openClassicalTarget(
   list: VerifiedDeviceList,
   wraps: readonly E2eeWrapRecord[],
   target: UnlockTarget,
-  secret: Uint8Array
+  secret: Uint8Array,
+  /**
+   * The operation's guard: throws to stop. Checked by the unwrap before it
+   * decrypts, and again before the opened key is imported.
+   */
+  assertActive?: () => void
 ): Promise<Bytes> {
   let pkcs8: Bytes;
   try {
@@ -468,7 +473,8 @@ async function openClassicalTarget(
         method: targetMethod(target),
         unlockId: target.targetId,
         identityKeyHash: toHex(list.identityKeyHash)
-      }
+      },
+      assertActive ? { assertActive } : {}
     );
   } catch (error) {
     if (isE2eeError(error, 'authentication-failed')) {
@@ -479,6 +485,12 @@ async function openClassicalTarget(
           : 'That recovery key does not open these keys.'
       );
     }
+    throw error;
+  }
+  try {
+    assertActive?.();
+  } catch (error) {
+    pkcs8.fill(0);
     throw error;
   }
   if (
@@ -1267,13 +1279,16 @@ async function openPqCredentialRecords(
   assertActive?: () => void
 ): Promise<OpenedPqCredential> {
   const method = targetMethod(target);
+  // Each wrap open checks the guard after its own awaits too.
+  const opening = assertActive ? { assertActive } : {};
   let halves: { ecdhPrivateKey: Bytes; mlKemSeed: Bytes };
   try {
     assertActive?.();
     halves = await unwrapUnlockTargetKeyV2(
       secret,
       records.unlockTargetKey,
-      v2Context(userId, list, target, identityMlDsaKeyHash, floorEntryHash)
+      v2Context(userId, list, target, identityMlDsaKeyHash, floorEntryHash),
+      opening
     );
   } catch (error) {
     if (isE2eeError(error, 'authentication-failed')) {
@@ -1319,7 +1334,8 @@ async function openPqCredentialRecords(
     const accountKey = await openSealedKeyV2(
       recipient,
       records.accountKey,
-      sealContext('account-key', userId, method, target.targetId)
+      sealContext('account-key', userId, method, target.targetId),
+      opening
     );
     opened.push(accountKey);
     assertActive?.();
@@ -1337,9 +1353,13 @@ async function openPqCredentialRecords(
     const identityPkcs8 = await openSealedKeyV2(
       recipient,
       records.identityKey,
-      sealContext('identity-key', userId, method, target.targetId)
+      sealContext('identity-key', userId, method, target.targetId),
+      opening
     );
     opened.push(identityPkcs8);
+    // After the wrap's open: a lock meanwhile imports no identity key, not
+    // even for the public-key check.
+    assertActive?.();
     if (
       !sameBytes(
         await publicKeyOfPrivateKey(identityPkcs8, 'ECDSA'),
@@ -1355,9 +1375,12 @@ async function openPqCredentialRecords(
     const identityMlDsaSeed = await openSealedKeyV2(
       recipient,
       records.identityPqKey,
-      sealContext('identity-pq-key', userId, method, target.targetId)
+      sealContext('identity-pq-key', userId, method, target.targetId),
+      opening
     );
     opened.push(identityMlDsaSeed);
+    // After the wrap's open: a lock meanwhile expands no ML-DSA key.
+    assertActive?.();
     if (
       !sameBytes(
         await pqPublicKeyHash(
@@ -2064,13 +2087,18 @@ export async function migratePqCredential(
     let ecdhPkcs8: Bytes | null = null;
     const mlKem = await generateMlKem768KeyPair();
     try {
+      // After the migrated identity's last await (its key import) and the
+      // ML-KEM key generation: a lock meanwhile decrypts nothing of the
+      // older credential. The unwrap checks again after its own KDF.
+      ctx.assertActive?.();
       // The ceremony with this credential's own secret.
       ecdhPkcs8 = await openClassicalTarget(
         ctx.userId,
         list,
         account.wraps,
         target,
-        secret
+        secret,
+        ctx.assertActive
       );
       const mlKemKeyHash = await pqPublicKeyHash('ML-KEM-768', mlKem.publicKey);
       const head = list.head;
@@ -2298,12 +2326,19 @@ export async function openDeviceAccountKeyPq(
   // After the recipient's awaits (a device-record read, a seed open): an
   // operation that ended meanwhile opens no account key.
   ctx.assertActive?.();
-  return openSealedKeyV2(recipient, sealed, {
-    purpose: 'account-key',
-    userId: ctx.userId,
-    method,
-    unlockId: device.deviceId
-  });
+  // And inside the open, after each of its awaits (ECDH, decapsulation,
+  // the KEK).
+  return openSealedKeyV2(
+    recipient,
+    sealed,
+    {
+      purpose: 'account-key',
+      userId: ctx.userId,
+      method,
+      unlockId: device.deviceId
+    },
+    ctx.assertActive ? { assertActive: ctx.assertActive } : {}
+  );
 }
 
 // --- The historical unlock ---------------------------------------------------------
@@ -2384,10 +2419,13 @@ export async function openHistoricalAccount(
     list,
     account.wraps,
     target,
-    credential.secret
+    credential.secret,
+    requireSession
   );
   let key: Bytes;
   try {
+    // After the target's checks: a lock meanwhile opens no historical key.
+    requireSession();
     key = await openSealedKey(
       {
         privateKey: await importEncryptionPrivateKey(pkcs8, false),

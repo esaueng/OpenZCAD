@@ -706,6 +706,16 @@ export function readVersion(
   }
 }
 
+/** Options of `unwrapKey`. */
+export interface UnwrapKeyOptions {
+  /**
+   * The caller's operation guard: throws to stop. Checked as the unwrap
+   * starts and after the KEK derivation, so an operation that ends
+   * meanwhile decrypts nothing.
+   */
+  readonly assertActive?: () => void;
+}
+
 /** A known wrap format used for the wrong purpose is malformed, not new. */
 function readWrapVersion(bytes: Uint8Array, expected: number): void {
   const other =
@@ -724,8 +734,14 @@ const KW_WRAPPED_BYTES = 1 + KEY_BYTES + 8;
 export async function unwrapKey(
   kek: KeyMaterial,
   wrapped: Uint8Array,
-  context: WrapContext
+  context: WrapContext,
+  options: UnwrapKeyOptions = {}
 ): Promise<Bytes> {
+  const assertActive = options?.assertActive;
+  if (assertActive !== undefined && typeof assertActive !== 'function') {
+    throw new E2eeError('invalid-argument', 'An unwrap guard is a function');
+  }
+  assertActive?.();
   kek = snapshotKek(kek);
   context = snapshotContext(context);
   const encodedContext = encodeWrapContext(context);
@@ -742,6 +758,8 @@ export async function unwrapKey(
       throw new E2eeError('malformed', 'An AES-KW wrap is 41 bytes');
     }
     const kwKey = await kwKek(kek, context, encodedContext);
+    // After the KEK derivation: nothing is unwrapped once it ended.
+    assertActive?.();
     let key: CryptoKey;
     try {
       key = await subtle().unwrapKey(
@@ -789,8 +807,11 @@ export async function unwrapKey(
   const version = reader.bytes(1);
   const iv = reader.bytes(GCM_IV_BYTES);
   checkCiphertextLength(reader.remaining, context, 'Wrapped key');
+  const gcmKey = await gcmKek(kek, context.purpose);
+  // After the KEK derivation: nothing is decrypted once it ended.
+  assertActive?.();
   const secret = await aesGcmDecrypt(
-    await gcmKek(kek, context.purpose),
+    gcmKey,
     iv,
     concatBytes(version, encodedContext),
     reader.bytes(reader.remaining),

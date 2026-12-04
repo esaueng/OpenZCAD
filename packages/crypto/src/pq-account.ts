@@ -23,6 +23,7 @@ import {
   snapshotContext,
   unwrapKey,
   wrapKey,
+  type UnwrapKeyOptions,
   type WrapContext
 } from './wrap';
 
@@ -100,10 +101,12 @@ export async function wrapUnlockTargetKeyV2(
 export async function unwrapUnlockTargetKeyV2(
   secret: KeyMaterial,
   wrapped: Uint8Array,
-  context: UnlockTargetKeyV2Context
+  context: UnlockTargetKeyV2Context,
+  /** `assertActive`: the caller's guard, as `unwrapKey` checks it. */
+  options: UnwrapKeyOptions = {}
 ): Promise<{ readonly ecdhPrivateKey: Bytes; readonly mlKemSeed: Bytes }> {
   const own = snapshotV2Context(context);
-  const opened = await unwrapKey(secret, wrapped, own);
+  const opened = await unwrapKey(secret, wrapped, own, options);
   try {
     return {
       mlKemSeed: copyBytes(opened.subarray(0, ML_KEM_768_SEED_BYTES)),

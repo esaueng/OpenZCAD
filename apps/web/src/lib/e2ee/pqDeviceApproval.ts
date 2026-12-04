@@ -378,7 +378,9 @@ export async function signHybridCertification(
       userId,
       method: 'device',
       unlockId: request.deviceId
-    }
+    },
+    // And after each of the seal's awaits, before K₂ is encrypted.
+    identity.assertActive ? { assertActive: identity.assertActive } : {}
   );
   return { signed, wrapped };
 }

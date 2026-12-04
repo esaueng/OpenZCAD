@@ -1836,3 +1836,246 @@ describe('hybrid Seal 2 (ECDH P-256 + ML-KEM-768)', () => {
     expect(await opening).toEqual(ACCOUNT_KEY);
   });
 });
+
+describe('the operation guard of a key open or seal (#2618)', () => {
+  const CONTEXT: SealV2Context = {
+    purpose: 'account-key',
+    userId: 'member-1',
+    method: 'device',
+    unlockId: 'device-a'
+  };
+  const ACCOUNT_KEY = patternBytes(32, 0x61);
+  const locked = () =>
+    new DOMException('The encryption session ended.', 'AbortError');
+
+  async function hybridRecipient(): Promise<
+    SealV2Recipient & { mlKemSeed: Uint8Array }
+  > {
+    const ecdh = await generateEncryptionKeyPair(false);
+    const mlKem = await generateMlKem768KeyPair();
+    return {
+      ecdhPrivateKey: ecdh.privateKey,
+      ecdhPublicKey: ecdh.publicKey,
+      mlKemSeed: mlKem.seed,
+      mlKemPublicKey: mlKem.publicKey
+    };
+  }
+
+  /**
+   * Spies on what an open or a seal runs after each await. `endDuring`
+   * ends the operation while the named step runs; the guard then throws.
+   */
+  function steps(endDuring: 'ecdh' | 'decapsulate' | 'kek' | 'none') {
+    const subtle = crypto.subtle;
+    const original = {
+      deriveBits: subtle.deriveBits.bind(subtle),
+      deriveKey: subtle.deriveKey.bind(subtle),
+      decapsulate: mlKem768.decapsulate.bind(mlKem768)
+    };
+    let ended = false;
+    const spies = {
+      deriveBits: vi
+        .spyOn(subtle, 'deriveBits')
+        .mockImplementation((algorithm, key, length) => {
+          if (
+            endDuring === 'ecdh' &&
+            (algorithm as { name?: string }).name === 'ECDH'
+          )
+            ended = true;
+          return original.deriveBits(algorithm, key, length);
+        }),
+      deriveKey: vi.spyOn(subtle, 'deriveKey').mockImplementation((...args) => {
+        if (endDuring === 'kek') ended = true;
+        return original.deriveKey(...args);
+      }),
+      decapsulate: vi
+        .spyOn(mlKem768, 'decapsulate')
+        .mockImplementation((ciphertext, seed) => {
+          if (endDuring === 'decapsulate') ended = true;
+          return original.decapsulate(ciphertext, seed);
+        }),
+      encapsulate: vi.spyOn(mlKem768, 'encapsulate'),
+      decrypt: vi.spyOn(subtle, 'decrypt'),
+      encrypt: vi.spyOn(subtle, 'encrypt'),
+      unwrapKey: vi.spyOn(subtle, 'unwrapKey')
+    };
+    return {
+      spies,
+      assertActive: () => {
+        if (ended) throw locked();
+      },
+      restore: () => {
+        for (const spy of Object.values(spies)) spy.mockRestore();
+      }
+    };
+  }
+
+  const failure = (promise: Promise<unknown>) =>
+    promise.then(
+      () => null,
+      (e: unknown) => e
+    );
+
+  it('decapsulates nothing once the operation ends during the ECDH agreement', async () => {
+    const recipient = await hybridRecipient();
+    const sealed = await sealKeyV2(recipient, ACCOUNT_KEY, CONTEXT);
+    const run = steps('ecdh');
+    try {
+      const error = await failure(
+        openSealedKeyV2(recipient, sealed, CONTEXT, {
+          assertActive: run.assertActive
+        })
+      );
+      expect((error as DOMException | null)?.name).toBe('AbortError');
+      expect(run.spies.deriveBits).toHaveBeenCalledTimes(1);
+      expect(run.spies.decapsulate).not.toHaveBeenCalled();
+      expect(run.spies.deriveKey).not.toHaveBeenCalled();
+      expect(run.spies.decrypt).not.toHaveBeenCalled();
+    } finally {
+      run.restore();
+    }
+  });
+
+  it('asks no host to decapsulate once the operation ends during the ECDH agreement', async () => {
+    const recipient = await hybridRecipient();
+    const sealed = await sealKeyV2(recipient, ACCOUNT_KEY, CONTEXT);
+    const hostDecapsulate = vi.fn<ExternalDecapsulationKey['decapsulate']>();
+    const run = steps('ecdh');
+    try {
+      const error = await failure(
+        openSealedKeyV2(
+          {
+            ...recipient,
+            mlKemSeed: {
+              external: 'ml-kem-768',
+              publicKey: recipient.mlKemPublicKey,
+              decapsulate: hostDecapsulate
+            }
+          },
+          sealed,
+          CONTEXT,
+          { assertActive: run.assertActive }
+        )
+      );
+      expect((error as DOMException | null)?.name).toBe('AbortError');
+      expect(hostDecapsulate).not.toHaveBeenCalled();
+      expect(run.spies.decrypt).not.toHaveBeenCalled();
+    } finally {
+      run.restore();
+    }
+  });
+
+  it('derives no KEK once the operation ends during the decapsulation', async () => {
+    const recipient = await hybridRecipient();
+    const sealed = await sealKeyV2(recipient, ACCOUNT_KEY, CONTEXT);
+    const run = steps('decapsulate');
+    try {
+      const error = await failure(
+        openSealedKeyV2(recipient, sealed, CONTEXT, {
+          assertActive: run.assertActive
+        })
+      );
+      expect((error as DOMException | null)?.name).toBe('AbortError');
+      expect(run.spies.decapsulate).toHaveBeenCalledTimes(1);
+      expect(run.spies.deriveKey).not.toHaveBeenCalled();
+      expect(run.spies.decrypt).not.toHaveBeenCalled();
+    } finally {
+      run.restore();
+    }
+  });
+
+  it('decrypts nothing once the operation ends during the KEK derivation', async () => {
+    const recipient = await hybridRecipient();
+    const sealed = await sealKeyV2(recipient, ACCOUNT_KEY, CONTEXT);
+    const run = steps('kek');
+    try {
+      const error = await failure(
+        openSealedKeyV2(recipient, sealed, CONTEXT, {
+          assertActive: run.assertActive
+        })
+      );
+      expect((error as DOMException | null)?.name).toBe('AbortError');
+      expect(run.spies.deriveKey).toHaveBeenCalledTimes(1);
+      expect(run.spies.decrypt).not.toHaveBeenCalled();
+    } finally {
+      run.restore();
+    }
+    // A guard that holds opens as before.
+    let checks = 0;
+    expect(
+      await openSealedKeyV2(recipient, sealed, CONTEXT, {
+        assertActive: () => void checks++
+      })
+    ).toEqual(ACCOUNT_KEY);
+    expect(checks).toBe(5);
+  });
+
+  it('encapsulates and encrypts nothing once a seal’s operation ends during its ECDH agreement', async () => {
+    const recipient = await hybridRecipient();
+    const run = steps('ecdh');
+    try {
+      const error = await failure(
+        sealKeyV2(recipient, ACCOUNT_KEY, CONTEXT, {
+          assertActive: run.assertActive
+        })
+      );
+      expect((error as DOMException | null)?.name).toBe('AbortError');
+      expect(run.spies.encapsulate).not.toHaveBeenCalled();
+      expect(run.spies.encrypt).not.toHaveBeenCalled();
+    } finally {
+      run.restore();
+    }
+  });
+
+  it('decrypts or unwraps nothing once an unwrap’s operation ends during the KEK derivation', async () => {
+    const recovery = patternBytes(32, 0x90);
+    const identity = await generateSigningKeyPair();
+    const pkcs8 = await exportPrivateKey(identity.privateKey);
+    const gcm: WrapContext = {
+      purpose: 'identity-key',
+      userId: 'user-1',
+      method: 'recovery-key',
+      unlockId: 'recovery-1'
+    };
+    const kw: WrapContext = { ...gcm, purpose: 'account-key' };
+    const gcmWrapped = await wrapKey(recovery, pkcs8, gcm);
+    const kwWrapped = await wrapKey(recovery, ACCOUNT_KEY, kw);
+    for (const [wrapped, context] of [
+      [gcmWrapped, gcm],
+      [kwWrapped, kw]
+    ] as const) {
+      const run = steps('kek');
+      try {
+        const error = await failure(
+          unwrapKey(recovery, wrapped, context, {
+            assertActive: run.assertActive
+          })
+        );
+        expect((error as DOMException | null)?.name).toBe('AbortError');
+        expect(run.spies.deriveKey).toHaveBeenCalledTimes(1);
+        expect(run.spies.decrypt).not.toHaveBeenCalled();
+        expect(run.spies.unwrapKey).not.toHaveBeenCalled();
+      } finally {
+        run.restore();
+      }
+    }
+  });
+
+  it('refuses a guard that is not a function', async () => {
+    const recipient = await hybridRecipient();
+    const sealed = await sealKeyV2(recipient, ACCOUNT_KEY, CONTEXT);
+    const notAGuard = { assertActive: 'yes' as unknown as () => void };
+    await rejectsWith(
+      openSealedKeyV2(recipient, sealed, CONTEXT, notAGuard),
+      'invalid-argument'
+    );
+    await rejectsWith(
+      sealKeyV2(recipient, ACCOUNT_KEY, CONTEXT, notAGuard),
+      'invalid-argument'
+    );
+    await rejectsWith(
+      unwrapKey(patternBytes(32), patternBytes(41), BLOB_CONTEXT, notAGuard),
+      'invalid-argument'
+    );
+  });
+});

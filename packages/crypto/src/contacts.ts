@@ -921,6 +921,11 @@ export interface SealContactsEntryInput {
   /** The record this one follows; null for the list's first. */
   readonly previous: SealedContactsHead | null;
   readonly entry: ContactsEntry;
+  /**
+   * The caller's operation guard: throws to stop. Checked after the list
+   * key's derivation, before anything is encrypted under it.
+   */
+  readonly assertActive?: () => void;
 }
 
 /** `sealContactsEntry` with an injected random source, for fixed vectors. */
@@ -929,7 +934,10 @@ export async function sealContactsEntryWith(
   accountKey: Uint8Array,
   input: SealContactsEntryInput
 ): Promise<Bytes> {
-  const { userId, accountKeySequence, previous, entry } = input;
+  const { userId, accountKeySequence, previous, entry, assertActive } = input;
+  if (assertActive !== undefined && typeof assertActive !== 'function') {
+    throw new E2eeError('invalid-argument', 'A sealing guard is a function');
+  }
   const inner = encodeContactsEntry(entry);
   if (entry.userId !== userId) {
     throw new E2eeError(
@@ -967,6 +975,10 @@ export async function sealContactsEntryWith(
   const plaintext = new Uint8Array(SEALED_CONTACTS_PLAINTEXT_BYTES);
   new DataView(plaintext.buffer).setUint16(0, inner.byteLength);
   plaintext.set(inner, 2);
+  // The list key first: a guard that fails after its derivation encrypts
+  // nothing.
+  const listKey = await contactsListKey(accountKey);
+  assertActive?.();
   const ciphertext = new Uint8Array(
     await subtle().encrypt(
       {
@@ -974,7 +986,7 @@ export async function sealContactsEntryWith(
         iv: asBytes(iv),
         additionalData: sealedAdditionalData(userId, headerBytes)
       },
-      await contactsListKey(accountKey),
+      listKey,
       plaintext
     )
   );
@@ -1114,7 +1126,8 @@ export async function sealContactsEntriesUnder(
       userId: input.userId,
       accountKeySequence: input.accountKeySequence,
       previous,
-      entry
+      entry,
+      ...(assertActive === undefined ? {} : { assertActive })
     });
     // After the encryption's await, before the signer starts.
     assertActive?.();
