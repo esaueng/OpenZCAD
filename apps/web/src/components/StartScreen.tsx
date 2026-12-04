@@ -1051,25 +1051,62 @@ export function StartScreen({
   const [propertiesProject, setPropertiesProject] =
     useState<ProjectSummary | null>(null);
   const tileRefs = useRef(new Map<string, HTMLElement>());
-  // A project pinned from its ⋯ sheet moves to another group once the
-  // write lands, which can take longer than a frame. Its tile there is a new
-  // element, and the ⋯ that held focus unmounts with the old one: focus
-  // follows the tile to its new ⋯ when that happens, unless it has gone
-  // somewhere else in the meantime.
-  const pinFocus = useRef<{ projectId: string; until: number } | null>(null);
+  // A phone's tile can be remounted under the focus it holds: a project
+  // pinned from its ⋯ sheet moves to the Pinned group once the write lands,
+  // which can be frames later, and the first pin draws the Pinned and Others
+  // groups, which remounts every tile. The focused control unmounts with
+  // its tile and focus falls to the page; it comes back to the same control
+  // in the tile's new element, wherever focus last was among the tiles. A
+  // press outside that tile forgets it.
+  const tileFocus = useRef<{
+    projectId: string;
+    element: HTMLElement;
+  } | null>(null);
+  useEffect(() => {
+    if (!compact) return;
+    const doc = globalThis.document;
+    const onFocusIn = (event: FocusEvent) => {
+      const target = event.target;
+      const tile =
+        target instanceof HTMLElement
+          ? target.closest<HTMLElement>('.start-tile-project[data-tile-id]')
+          : null;
+      tileFocus.current =
+        tile && target instanceof HTMLElement
+          ? { projectId: tile.dataset.tileId!, element: target }
+          : null;
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      const tile = tileFocus.current?.element.closest('.start-tile-project');
+      if (!(event.target instanceof Node && tile?.contains(event.target)))
+        tileFocus.current = null;
+    };
+    doc.addEventListener('focusin', onFocusIn);
+    doc.addEventListener('pointerdown', onPointerDown, true);
+    return () => {
+      doc.removeEventListener('focusin', onFocusIn);
+      doc.removeEventListener('pointerdown', onPointerDown, true);
+    };
+  }, [compact]);
   useLayoutEffect(() => {
-    const pending = pinFocus.current;
-    if (!pending) return;
-    const tile = tileRefs.current.get(pending.projectId);
+    const last = tileFocus.current;
+    if (!last || last.element.isConnected) return;
     const active = globalThis.document.activeElement;
-    const adrift =
-      !active || active === globalThis.document.body || !active.isConnected;
-    if (adrift) {
-      pinFocus.current = null;
-      tileMenuOpener(tile)?.focus({ preventScroll: true });
-    } else if (!tile?.contains(active) || performance.now() > pending.until) {
-      pinFocus.current = null;
-    }
+    if (active && active !== globalThis.document.body && active.isConnected)
+      return;
+    tileFocus.current = null;
+    const tile = tileRefs.current.get(last.projectId);
+    if (!tile) return;
+    const same = (control: HTMLElement) =>
+      control.className === last.element.className &&
+      control.getAttribute('aria-label') ===
+        last.element.getAttribute('aria-label');
+    const control =
+      [...tile.querySelectorAll<HTMLElement>(last.element.tagName)].find(
+        same
+      ) ?? tileMenuOpener(tile);
+    // Not preventScroll: the tile may have moved out of view.
+    control?.focus();
   });
   // Which end of a menu takes focus as it opens: ArrowUp on the opener asks
   // for the last item, everything else for the first.
@@ -3116,12 +3153,8 @@ export function StartScreen({
                 tabIndex={-1}
                 disabled={busy}
                 onClick={() => {
+                  // Focus follows the tile to its new group (`tileFocus`).
                   closeMenu(project.projectId);
-                  // Focus follows the tile to its new group (`pinFocus`).
-                  pinFocus.current = {
-                    projectId: project.projectId,
-                    until: performance.now() + 10_000
-                  };
                   onTogglePin(project);
                 }}
               >

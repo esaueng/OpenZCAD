@@ -347,6 +347,68 @@ describe('the compact library', () => {
     );
   });
 
+  const pinnedOf = (entry: ProjectSummary) => ({
+    ...entry,
+    organization: { status: 'active' as const, pinned: true, sortOrder: 0 }
+  });
+
+  function pinFromSheet(name: string) {
+    fireEvent.click(
+      within(tileOf(name)).getByRole('button', { name: `Actions for ${name}` })
+    );
+    fireEvent.click(
+      within(
+        screen.getByRole('menu', { name: `Actions for ${name}` })
+      ).getByRole('menuitem', { name: 'Pin' })
+    );
+  }
+
+  it('keeps focus on the project it moved to while a pin is saving', async () => {
+    // The first pin draws the Pinned and Others groups, which remounts
+    // every tile: focus stays where the keyboard took it meanwhile.
+    const { props: given, rerender } = await renderCompact();
+    pinFromSheet('Bracket');
+    const gearOpen = () =>
+      tileOf('Gear').querySelector<HTMLElement>('.start-tile-open')!;
+    act(() => gearOpen().focus());
+    rerender(
+      <StartScreen {...given} projects={[pinnedOf(bracket), gear, old]} />
+    );
+    await waitFor(() => expect(gearOpen()).toHaveFocus());
+  });
+
+  it('follows the last of two pins made before either is saved', async () => {
+    const { props: given, rerender } = await renderCompact();
+    pinFromSheet('Bracket');
+    pinFromSheet('Gear');
+    const gearMenu = () =>
+      within(tileOf('Gear')).getByRole('button', { name: 'Actions for Gear' });
+    expect(gearMenu()).toHaveFocus();
+    rerender(
+      <StartScreen {...given} projects={[pinnedOf(bracket), gear, old]} />
+    );
+    await waitFor(() => expect(gearMenu()).toHaveFocus());
+    rerender(
+      <StartScreen
+        {...given}
+        projects={[pinnedOf(bracket), pinnedOf(gear), old]}
+      />
+    );
+    await waitFor(() => expect(gearMenu()).toHaveFocus());
+  });
+
+  it('leaves focus alone after a tap away from the pinned project', async () => {
+    const { props: given, rerender } = await renderCompact();
+    pinFromSheet('Bracket');
+    fireEvent.pointerDown(document.body);
+    act(() => (document.activeElement as HTMLElement | null)?.blur());
+    rerender(
+      <StartScreen {...given} projects={[pinnedOf(bracket), gear, old]} />
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(document.body).toHaveFocus();
+  });
+
   it('switches shelves from the segmented control, Shared among them', async () => {
     await renderCompact();
     const shelves = within(screen.getByRole('group', { name: 'Shelves' }));
