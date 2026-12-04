@@ -25,6 +25,7 @@ export {
   type ExternalDecapsulationKey,
   type ExternalMlDsaSigningKey,
   type ExternalSigningKey,
+  type HostGuard,
   type SigningPrivateKey
 } from './external-keys';
 export {

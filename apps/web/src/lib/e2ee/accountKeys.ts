@@ -41,6 +41,7 @@ import {
   verifyScannedDeviceKey,
   wrapKey,
   type Bytes,
+  type GuardOptions,
   type DeviceApprovalContactsHead,
   type DeviceApprovalGrant,
   type DeviceApprovalKeys,
@@ -653,8 +654,11 @@ function targetMethod(target: UnlockTarget) {
     : ('passkey-prf' as const);
 }
 
-async function encryptionKeyId(encryptionPublicKey: Uint8Array) {
-  return toHex(await publicKeyHash(encryptionPublicKey));
+async function encryptionKeyId(
+  encryptionPublicKey: Uint8Array,
+  guard?: GuardOptions
+) {
+  return toHex(await publicKeyHash(encryptionPublicKey, guard));
 }
 
 /**
@@ -902,7 +906,10 @@ async function rememberAccountKey(
   requireCurrent: () => void,
   byCredential = false
 ): Promise<void> {
-  const commitment = await accountKeyCommitment(accountKey);
+  // Every hash, unwrap and import below runs under the guard, so a lock
+  // at any point opens no encryption key.
+  const guard: GuardOptions = { assertActive: requireCurrent };
+  const commitment = await accountKeyCommitment(accountKey, guard);
   if (!sameBytes(commitment, list.head.accountKeyCommitment)) {
     throw new EncryptionFlowError(
       'key-mismatch',
@@ -915,13 +922,14 @@ async function rememberAccountKey(
     {
       purpose: 'encryption-private-key',
       userId,
-      keyId: await encryptionKeyId(list.head.encryptionKey)
-    }
+      keyId: await encryptionKeyId(list.head.encryptionKey, guard)
+    },
+    guard
   );
   try {
     if (
       !sameBytes(
-        await publicKeyOfPrivateKey(pkcs8, 'ECDH'),
+        await publicKeyOfPrivateKey(pkcs8, 'ECDH', guard),
         list.head.encryptionKey
       )
     ) {
@@ -930,7 +938,11 @@ async function rememberAccountKey(
         'The encryption key does not match the one your device list certifies.'
       );
     }
-    const encryptionPrivateKey = await importEncryptionPrivateKey(pkcs8, false);
+    const encryptionPrivateKey = await importEncryptionPrivateKey(
+      pkcs8,
+      false,
+      guard
+    );
     requireCurrent();
     rememberUnlockedAccount(userId, {
       generation,
@@ -967,9 +979,12 @@ async function unlockThisDevice(
     certified ? 'account-key' : 'account-key-approval',
     device.deviceId
   );
+  // The load's guard (the view, the session and the caller's own) reaches
+  // the stored recipient, the open and every primitive under them.
+  const guarded: E2eeContext = { ...ctx, assertActive: requireCurrent };
   const accountKey = isPqSwitchedAccount(ctx.userId, list)
     ? // After the floor: Seal 2 to a certified PQ device only (ADR-024).
-      await withPqRecipient(ctx, async (pqCtx) =>
+      await withPqRecipient(guarded, async (pqCtx) =>
         (await import('./pqSwitch')).openDeviceAccountKeyPq(
           pqCtx,
           list,
@@ -989,7 +1004,8 @@ async function unlockThisDevice(
           userId: ctx.userId,
           method: certified ? 'device' : 'device-approval',
           unlockId: device.deviceId
-        }
+        },
+        { assertActive: requireCurrent }
       );
   let remembered = false;
   try {
@@ -4625,7 +4641,8 @@ async function approveHybridDevice(
   const certification = await pqApproval.hybridCertification(
     list,
     request,
-    now(ctx)
+    now(ctx),
+    { assertActive: assertComparison }
   );
   let current = list;
   if (certification.kind === 'append') {

@@ -140,9 +140,16 @@ export interface MlDsa65KeyPair {
  * A fresh ML-DSA-65 key pair: the post-quantum half of a hybrid signing
  * key, beside its P-256 ECDSA pair.
  */
-export async function generateMlDsa65KeyPair(): Promise<MlDsa65KeyPair> {
+export async function generateMlDsa65KeyPair(
+  options?: GuardOptions
+): Promise<MlDsa65KeyPair> {
   const seed = systemRandom(ML_DSA_65_SEED_BYTES);
-  return { seed, publicKey: await mlDsa65PublicKey(seed) };
+  try {
+    return { seed, publicKey: await mlDsa65PublicKey(seed, options) };
+  } catch (error) {
+    seed.fill(0);
+    throw error;
+  }
 }
 
 /** The 1952-byte public key for a stored 32-byte seed. */

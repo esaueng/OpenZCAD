@@ -2396,8 +2396,13 @@ export async function openHistoricalAccount(
   account: AccountView,
   credential: Extract<PqCredential, { kind: 'passkey' }>
 ): Promise<HistoricalAccount> {
-  // Closing the view that asked, a lock or a sign-out ends the unlock.
-  const requireSession = keyOperationGuard(ctx.userId, ctx.readScope);
+  // Closing the view that asked, a lock or a sign-out ends the unlock, and
+  // so does the caller's own guard (a credential unlock's operation).
+  const session = keyOperationGuard(ctx.userId, ctx.readScope);
+  const requireSession = () => {
+    ctx.assertActive?.();
+    session();
+  };
   // Every hash, import, open and check below runs under it.
   const guard: GuardOptions = { assertActive: requireSession };
   const list = account.list;

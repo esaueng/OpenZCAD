@@ -6,6 +6,7 @@ import {
   toBase64Url,
   toHex,
   type Bytes,
+  type GuardOptions,
   type DeviceApprovalContactsHead,
   type DeviceApprovalKeys,
   type SignedDeviceListEntry,
@@ -95,16 +96,21 @@ export const exchangeOf = (keys: Pick<ApprovalDeviceKeys, 'pq'>) =>
  * for a hybrid one. The scan code carries it; a grant names it.
  */
 export async function approvalKeysHash(
-  keys: ApprovalDeviceKeys
+  keys: ApprovalDeviceKeys,
+  /** The operation's guard, around each hash (`GuardOptions`). */
+  guard?: GuardOptions
 ): Promise<Bytes> {
   return keys.pq
-    ? deviceKeysHashV2({
-        signingKey: keys.signingKey,
-        unlockKey: keys.unlockKey,
-        mlDsaPublicKey: keys.pq.mlDsaPublicKey,
-        mlKemPublicKey: keys.pq.mlKemPublicKey
-      })
-    : deviceKeysHash(keys.signingKey, keys.unlockKey);
+    ? deviceKeysHashV2(
+        {
+          signingKey: keys.signingKey,
+          unlockKey: keys.unlockKey,
+          mlDsaPublicKey: keys.pq.mlDsaPublicKey,
+          mlKemPublicKey: keys.pq.mlKemPublicKey
+        },
+        guard
+      )
+    : deviceKeysHash(keys.signingKey, keys.unlockKey, guard);
 }
 
 /** What the commitment and the six digits bind for the exchange. */
@@ -252,7 +258,8 @@ export async function requireHybridApprover(
 /** The new device as a version 4 entry lists it. */
 async function listedPqDevice(
   request: HybridApprovalRequest,
-  addedAt: number
+  addedAt: number,
+  guard?: GuardOptions
 ): Promise<PqListedDevice> {
   return {
     deviceId: request.deviceId,
@@ -263,11 +270,13 @@ async function listedPqDevice(
     pq: {
       mlDsaKeyHash: await pqPublicKeyHash(
         'ML-DSA-65',
-        request.keys.pq.mlDsaPublicKey
+        request.keys.pq.mlDsaPublicKey,
+        guard
       ),
       mlKemKeyHash: await pqPublicKeyHash(
         'ML-KEM-768',
-        request.keys.pq.mlKemPublicKey
+        request.keys.pq.mlKemPublicKey,
+        guard
       )
     }
   };
@@ -293,7 +302,9 @@ export type HybridCertification =
 export async function hybridCertification(
   list: VerifiedPqDeviceList,
   request: HybridApprovalRequest,
-  issuedAt: number
+  issuedAt: number,
+  /** The operation's guard, around each key hash (`GuardOptions`). */
+  guard?: GuardOptions
 ): Promise<HybridCertification> {
   const head = list.head;
   if (!isPqDeviceListEntry(head))
@@ -301,7 +312,7 @@ export async function hybridCertification(
       'invalid-request',
       'This account has not switched to post-quantum protection.'
     );
-  const wanted = await listedPqDevice(request, issuedAt);
+  const wanted = await listedPqDevice(request, issuedAt, guard);
   const current = list.devices.find((d) => d.deviceId === request.deviceId);
   if (current) {
     if (
@@ -410,15 +421,20 @@ export async function signHybridApprovalGrant(
       'grant-invalid',
       'The device list does not certify the device being approved.'
     );
+  // The signer's guard (the approval's) runs around every hash below too,
+  // so a lock while the grant is prepared starts nothing after it.
+  const guard: GuardOptions = approver.signer.assertActive
+    ? { assertActive: approver.signer.assertActive }
+    : {};
   const grant: HybridDeviceApprovalGrant = {
     userId,
-    deviceKeysHash: await approvalKeysHash(request.keys),
+    deviceKeysHash: await approvalKeysHash(request.keys, guard),
     deviceId: request.deviceId,
     identityKeyHash: list.identityKeyHash,
     headSequence: list.head.sequence,
     headHash: list.headHash,
     certified: true,
-    approverKeyHash: await publicKeyHash(approver.signingPublicKey),
+    approverKeyHash: await publicKeyHash(approver.signingPublicKey, guard),
     issuedAt,
     contacts,
     floor: {
@@ -428,7 +444,8 @@ export async function signHybridApprovalGrant(
     },
     approverMlDsaKeyHash: await pqPublicKeyHash(
       'ML-DSA-65',
-      approver.mlDsaPublicKey
+      approver.mlDsaPublicKey,
+      guard
     )
   };
   return signHybridDeviceApprovalGrant(approver.signer, grant);

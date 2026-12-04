@@ -21,9 +21,13 @@ const ECDSA = { name: 'ECDSA', namedCurve: 'P-256' } as const;
  * device-approval pair that never needs to be wrapped.
  */
 export async function generateEncryptionKeyPair(
-  extractable = true
+  extractable = true,
+  /** The caller's operation guard: nothing is generated once it fails. */
+  options?: GuardOptions
 ): Promise<CryptoKeyPair> {
-  return subtle().generateKey(ECDH, extractable, ['deriveBits']);
+  return primitivesFor(options).subtle.generateKey(ECDH, extractable, [
+    'deriveBits'
+  ]);
 }
 
 /**
@@ -32,9 +36,14 @@ export async function generateEncryptionKeyPair(
  * never leaves its device.
  */
 export async function generateSigningKeyPair(
-  extractable = true
+  extractable = true,
+  /** The caller's operation guard: nothing is generated once it fails. */
+  options?: GuardOptions
 ): Promise<CryptoKeyPair> {
-  return subtle().generateKey(ECDSA, extractable, ['sign', 'verify']);
+  return primitivesFor(options).subtle.generateKey(ECDSA, extractable, [
+    'sign',
+    'verify'
+  ]);
 }
 
 /**

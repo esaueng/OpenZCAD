@@ -647,34 +647,42 @@ export async function wrapKeyWith(
   context = snapshotContext(context);
   const encodedContext = encodeWrapContext(context);
   checkWrapContext(context);
+  // This call's own copy of the secret, wiped however it ends.
   secret = snapshotBytes(secret, 'Secret', MAX_PRIVATE_KEY_BYTES);
-  checkSecretLength(secret, context);
-  if (!isPrivateKeyPurpose(context.purpose)) {
-    const toWrap = await p.subtle.importKey(
-      'raw',
-      asBytes(secret),
-      'AES-GCM',
-      true,
-      ['encrypt']
+  try {
+    checkSecretLength(secret, context);
+    if (!isPrivateKeyPurpose(context.purpose)) {
+      const toWrap = await p.subtle.importKey(
+        'raw',
+        asBytes(secret),
+        'AES-GCM',
+        true,
+        ['encrypt']
+      );
+      const wrapped = await p.subtle.wrapKey(
+        'raw',
+        toWrap,
+        await kwKek(kek, context, encodedContext, p),
+        'AES-KW'
+      );
+      return concatBytes(
+        Uint8Array.of(WRAP_VERSION_KW),
+        new Uint8Array(wrapped)
+      );
+    }
+    const iv = random(GCM_IV_BYTES);
+    const version = Uint8Array.of(WRAP_VERSION_GCM);
+    const ciphertext = await aesGcmEncrypt(
+      await gcmKek(kek, context.purpose, p),
+      iv,
+      concatBytes(version, encodedContext),
+      secret,
+      p
     );
-    const wrapped = await p.subtle.wrapKey(
-      'raw',
-      toWrap,
-      await kwKek(kek, context, encodedContext, p),
-      'AES-KW'
-    );
-    return concatBytes(Uint8Array.of(WRAP_VERSION_KW), new Uint8Array(wrapped));
+    return concatBytes(version, iv, ciphertext);
+  } finally {
+    secret.fill(0);
   }
-  const iv = random(GCM_IV_BYTES);
-  const version = Uint8Array.of(WRAP_VERSION_GCM);
-  const ciphertext = await aesGcmEncrypt(
-    await gcmKek(kek, context.purpose, p),
-    iv,
-    concatBytes(version, encodedContext),
-    secret,
-    p
-  );
-  return concatBytes(version, iv, ciphertext);
 }
 
 /**
@@ -908,27 +916,32 @@ export async function sealKeyWith(
   context = snapshotContext(context);
   const aadContext = encodeWrapContext(context);
   checkSealContext(context);
+  // This call's own copy of the secret, wiped however it ends.
   secret = snapshotBytes(secret, 'Secret', MAX_PRIVATE_KEY_BYTES);
-  checkSecretLength(secret, context);
-  const recipient = await toEncryptionPublicKey(recipientPublicKey, p);
-  const ephemeralRaw = await exportPublicKey(ephemeral.publicKey, p);
-  const version = Uint8Array.of(SEAL_VERSION_1);
-  const iv = random(GCM_IV_BYTES);
-  const ciphertext = await aesGcmEncrypt(
-    await sealKek(
-      ephemeral.privateKey,
-      recipient,
-      ephemeralRaw,
-      recipient.raw,
-      context.purpose,
+  try {
+    checkSecretLength(secret, context);
+    const recipient = await toEncryptionPublicKey(recipientPublicKey, p);
+    const ephemeralRaw = await exportPublicKey(ephemeral.publicKey, p);
+    const version = Uint8Array.of(SEAL_VERSION_1);
+    const iv = random(GCM_IV_BYTES);
+    const ciphertext = await aesGcmEncrypt(
+      await sealKek(
+        ephemeral.privateKey,
+        recipient,
+        ephemeralRaw,
+        recipient.raw,
+        context.purpose,
+        p
+      ),
+      iv,
+      concatBytes(version, ephemeralRaw, aadContext),
+      secret,
       p
-    ),
-    iv,
-    concatBytes(version, ephemeralRaw, aadContext),
-    secret,
-    p
-  );
-  return concatBytes(version, ephemeralRaw, iv, ciphertext);
+    );
+    return concatBytes(version, ephemeralRaw, iv, ciphertext);
+  } finally {
+    secret.fill(0);
+  }
 }
 
 /**
@@ -958,19 +971,24 @@ export async function sealKey(
         )
       : recipientPublicKey;
   const secretBytes = snapshotBytes(secret, 'Secret', MAX_PRIVATE_KEY_BYTES);
-  const ephemeral = await p.subtle.generateKey(
-    { name: 'ECDH', namedCurve: 'P-256' },
-    false,
-    ['deriveBits']
-  );
-  return sealKeyWith(
-    recipient,
-    secretBytes,
-    context,
-    ephemeral,
-    systemRandom,
-    p
-  );
+  try {
+    const ephemeral = await p.subtle.generateKey(
+      { name: 'ECDH', namedCurve: 'P-256' },
+      false,
+      ['deriveBits']
+    );
+    return await sealKeyWith(
+      recipient,
+      secretBytes,
+      context,
+      ephemeral,
+      systemRandom,
+      p
+    );
+  } finally {
+    // Wiped even when the seal stops before it takes its own copy.
+    secretBytes.fill(0);
+  }
 }
 
 export interface SealRecipient {

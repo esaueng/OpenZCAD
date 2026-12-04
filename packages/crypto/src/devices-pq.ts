@@ -260,12 +260,16 @@ export async function verifyPqPublicKeyRecord(
  * key))`, so the two post-quantum hashes are the ones its list entry
  * certifies.
  */
-export async function deviceKeysHashV2(keys: {
-  readonly signingKey: Uint8Array;
-  readonly unlockKey: Uint8Array;
-  readonly mlDsaPublicKey: Uint8Array;
-  readonly mlKemPublicKey: Uint8Array;
-}): Promise<Bytes> {
+export async function deviceKeysHashV2(
+  keys: {
+    readonly signingKey: Uint8Array;
+    readonly unlockKey: Uint8Array;
+    readonly mlDsaPublicKey: Uint8Array;
+    readonly mlKemPublicKey: Uint8Array;
+  },
+  options?: GuardOptions
+): Promise<Bytes> {
+  const p = primitivesFor(options);
   // Read every input before the first await.
   const mlDsa = snapshotPqKey(
     'ML-DSA-65',
@@ -277,14 +281,15 @@ export async function deviceKeysHashV2(keys: {
     keys.mlKemPublicKey,
     'invalid-argument'
   );
-  const classical = publicKeyHash([keys.signingKey, keys.unlockKey]);
+  const classical = publicKeyHash([keys.signingKey, keys.unlockKey], p);
   return sha256(
     concatBytes(
       label('v2 device keys hash'),
       await classical,
-      await pqKeyHashOf('ML-DSA-65', mlDsa),
-      await pqKeyHashOf('ML-KEM-768', mlKem)
-    )
+      await pqKeyHashOf('ML-DSA-65', mlDsa, p),
+      await pqKeyHashOf('ML-KEM-768', mlKem, p)
+    ),
+    p
   );
 }
 

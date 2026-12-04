@@ -111,7 +111,9 @@ async function upgradeInPlace(
   if (!isSwitchedList(list) || !isPqDeviceListEntry(list.head)) {
     throw new PqSwitchError('not-switched', 'The head is not version 4.');
   }
-  const own = await getOrCreatePqDeviceKeys(ctx, device);
+  // The operation's guard reaches every primitive of the preparation too.
+  const guard = ctx.assertActive ? { assertActive: ctx.assertActive } : {};
+  const own = await getOrCreatePqDeviceKeys(ctx, device, guard);
   const request = {
     deviceId: device.deviceId,
     label: device.label,
@@ -124,7 +126,8 @@ async function upgradeInPlace(
   const certification = await hybridCertification(
     list,
     request,
-    (ctx.now ?? Date.now)()
+    (ctx.now ?? Date.now)(),
+    guard
   );
   // Another tab upgraded it meanwhile: the reload unlocks it by device.
   if (certification.kind === 'certified') return loadEncryption(ctx);

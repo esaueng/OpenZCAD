@@ -375,9 +375,10 @@ async function approvalKeyBytes(
  */
 export async function deviceKeysHash(
   signingPublicKey: Uint8Array,
-  unlockPublicKey: Uint8Array
+  unlockPublicKey: Uint8Array,
+  options?: GuardOptions
 ): Promise<Bytes> {
-  return publicKeyHash([signingPublicKey, unlockPublicKey]);
+  return publicKeyHash([signingPublicKey, unlockPublicKey], options);
 }
 
 /**

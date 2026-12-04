@@ -80,6 +80,12 @@ export interface Primitives extends GuardOptions {
   /** Calls the guard now, between primitives (nothing without one). */
   check(): void;
   /**
+   * The guard as a host key takes it (`HostGuard`), or undefined without
+   * one. A host calls it immediately before it dispatches a command, after
+   * its own awaits; what it throws ends the operation like `check`'s.
+   */
+  readonly hostGuard: (() => void) | undefined;
+  /**
    * Runs one primitive that is not WebCrypto (ML-KEM, ML-DSA, a native host
    * key) under the guard; `wipe` zeroes its result when the guard refuses
    * it.
@@ -160,6 +166,7 @@ function guarded(assertActive?: () => void): Primitives {
     check: () => {
       if (assertActive) checkGuard(assertActive);
     },
+    hostGuard: assertActive ? () => checkGuard(assertActive) : undefined,
     step,
     subtle: {
       importKey: method('importKey'),

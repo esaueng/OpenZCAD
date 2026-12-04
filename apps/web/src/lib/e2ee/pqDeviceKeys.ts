@@ -124,9 +124,11 @@ async function sealSeeds(
   userId: string,
   deviceId: string,
   mlKemSeed: Uint8Array,
-  mlDsaSeed: Uint8Array
+  mlDsaSeed: Uint8Array,
+  guard?: GuardOptions
 ): Promise<PqDeviceKeyRecord['secret']> {
-  const key = await crypto.subtle.generateKey(
+  const p = primitivesFor(guard);
+  const key = await p.subtle.generateKey(
     { name: 'AES-GCM', length: 256 },
     false,
     ['encrypt', 'decrypt']
@@ -137,7 +139,7 @@ async function sealSeeds(
   plain.set(mlDsaSeed, ML_KEM_768_SEED_BYTES);
   try {
     const sealed = new Uint8Array(
-      await crypto.subtle.encrypt(
+      await p.subtle.encrypt(
         {
           name: 'AES-GCM',
           iv,
@@ -241,8 +243,9 @@ async function keychainPrivateKeys(
     );
   const host = ctx.keychainHost ?? tauriKeychainHost;
   if (!host.decapsulate || !host.signPq || !host.pqPublicKeys) return null;
-  const handles = await primitivesFor(guard).step(() =>
-    keychainPqKeys(host, keychainKeyId)
+  const p = primitivesFor(guard);
+  const handles = await p.step(() =>
+    keychainPqKeys(host, keychainKeyId, p.hostGuard)
   );
   if (
     !handles ||
@@ -353,12 +356,14 @@ export async function loadPqDeviceKeys(
 
 async function createRecord(
   ctx: PqDeviceContext,
-  device: StoredDevice
+  device: StoredDevice,
+  guard?: GuardOptions
 ): Promise<PqDeviceKeyRecord> {
+  const p = primitivesFor(guard);
   const base = {
     userId: device.userId,
     deviceId: device.deviceId,
-    signingKeyHash: toHex(await publicKeyHash(device.signingPublicKey)),
+    signingKeyHash: toHex(await publicKeyHash(device.signingPublicKey, p)),
     announcedFor: null,
     createdAt: (ctx.now ?? Date.now)()
   };
@@ -370,7 +375,8 @@ async function createRecord(
   if (keyId !== null) {
     // The seeds stay in the Keychain under the device's key id; only the
     // public halves reach the WebView.
-    const keys = await (ctx.keychainHost ?? tauriKeychainHost).createPq!(keyId);
+    const host = ctx.keychainHost ?? tauriKeychainHost;
+    const keys = await p.step(() => host.createPq!(keyId, p.hostGuard));
     return {
       ...base,
       mlKemPublicKey: new Uint8Array(keys.mlKemPublicKey),
@@ -378,9 +384,11 @@ async function createRecord(
       secret: { kind: 'keychain', keychainKeyId: keyId }
     };
   }
-  const kem = await generateMlKem768KeyPair();
-  const dsa = await generateMlDsa65KeyPair();
+  const kem = await generateMlKem768KeyPair(p);
+  let dsaSeed: Uint8Array | null = null;
   try {
+    const dsa = await generateMlDsa65KeyPair(p);
+    dsaSeed = dsa.seed;
     return {
       ...base,
       mlKemPublicKey: kem.publicKey,
@@ -389,12 +397,13 @@ async function createRecord(
         device.userId,
         device.deviceId,
         kem.seed,
-        dsa.seed
+        dsa.seed,
+        p
       )
     };
   } finally {
     kem.seed.fill(0);
-    dsa.seed.fill(0);
+    dsaSeed?.fill(0);
   }
 }
 
@@ -468,7 +477,8 @@ export function storedPqDeviceRecipient(
 async function recordKeysHeld(
   ctx: Pick<PqDeviceContext, 'keychainHost'>,
   device: StoredDevice,
-  record: PqDeviceKeyRecord
+  record: PqDeviceKeyRecord,
+  guard?: GuardOptions
 ): Promise<boolean> {
   const keyId = keychainKeyIdOf(device);
   if (record.secret.kind !== 'keychain') return keyId === null;
@@ -477,7 +487,8 @@ async function recordKeysHeld(
   // Without the command there is nothing to check against, and such a
   // host is refused before any announcement (`pqKeysUsableOn`).
   if (!host.pqPublicKeys) return false;
-  const held = await host.pqPublicKeys(keyId);
+  const p = primitivesFor(guard);
+  const held = await p.step(() => host.pqPublicKeys!(keyId, p.hostGuard));
   return (
     held !== null &&
     toHex(held.mlKemPublicKey) === toHex(record.mlKemPublicKey) &&
@@ -494,18 +505,23 @@ async function recordKeysHeld(
  */
 export async function getOrCreatePqDeviceKeys(
   ctx: PqDeviceContext,
-  device: StoredDevice
+  device: StoredDevice,
+  /**
+   * The operation's guard (`GuardOptions`), around every hash, key
+   * generation, seed sealing and Keychain call.
+   */
+  guard?: GuardOptions
 ): Promise<PqDeviceKeyRecord> {
   const store = pqStoreOf(ctx);
   for (let attempt = 0; attempt < 3; attempt++) {
     requireCurrent(ctx);
     const stored = await store.loadKeys(device.userId);
     if (
-      (await pqRecordBelongsTo(stored, device)) &&
-      (await recordKeysHeld(ctx, device, stored!))
+      (await pqRecordBelongsTo(stored, device, guard)) &&
+      (await recordKeysHeld(ctx, device, stored!, guard))
     )
       return stored!;
-    const created = await createRecord(ctx, device);
+    const created = await createRecord(ctx, device, guard);
     requireCurrent(ctx);
     if (await store.replaceKeysIfCurrent(stored, created)) return created;
   }

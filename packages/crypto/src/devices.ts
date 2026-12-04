@@ -587,8 +587,14 @@ export function decodeDeviceListEntry(bytes: Uint8Array): DeviceListEntry {
 }
 
 /** What the next entry and every pin name. */
-export async function deviceListEntryHash(entry: Uint8Array): Promise<Bytes> {
-  return sha256(concatBytes(label('v1 device list entry hash'), entry));
+export async function deviceListEntryHash(
+  entry: Uint8Array,
+  options?: GuardOptions
+): Promise<Bytes> {
+  return sha256(
+    concatBytes(label('v1 device list entry hash'), entry),
+    options
+  );
 }
 
 /**

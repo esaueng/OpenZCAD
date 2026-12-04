@@ -131,6 +131,13 @@ export interface LockPointOptions {
    */
   guardFromStart?: boolean;
   /**
+   * Which primitives count: only those started while this returns true
+   * (all of them without it). For an operation whose guarded part is one
+   * stretch of a longer flow: a page load's unlock, say, after the device
+   * list's signatures (public data) are verified.
+   */
+  counting?(): boolean;
+  /**
    * External (host) keys whose methods count as primitives too, each with
    * the methods to count: `[[key, ['sign']]]`.
    */
@@ -161,8 +168,10 @@ export async function everyLockPoint(
     const own = Object.prototype.hasOwnProperty.call(owner, name);
     const previous = owner[name] as (...args: unknown[]) => unknown;
     owner[name] = function (this: unknown, ...args: unknown[]) {
-      started.push(what);
-      if (started.length === lockAt) options.lock();
+      if (options.counting?.() ?? true) {
+        started.push(what);
+        if (started.length === lockAt) options.lock();
+      }
       return previous.apply(this ?? target, args);
     };
     restores.push(() => {

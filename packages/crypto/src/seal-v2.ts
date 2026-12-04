@@ -166,62 +166,67 @@ export async function sealKeyV2With(
   context = snapshotContext(context);
   const aadContext = encodeWrapContext(context);
   checkSealV2Context(context);
+  // This call's own copy of the secret, wiped however it ends.
   secret = snapshotBytes(secret, 'Secret', MAX_PRIVATE_KEY_BYTES);
-  checkSecretLength(secret, context);
-  const keys = snapshotSealV2PublicKeys(recipient);
-  const mlKemRandomness = random(ML_KEM_768_ENCAPSULATION_RANDOMNESS_BYTES);
-  const iv = random(GCM_IV_BYTES);
-  let own: Awaited<ReturnType<typeof toEncryptionPublicKey>>;
-  let ephemeralRaw: Bytes;
-  let ecdhSecret: Bytes;
   try {
-    own = await toEncryptionPublicKey(keys.ecdh, p);
-    ephemeralRaw = await exportPublicKey(ephemeral.publicKey, p);
-    ecdhSecret = await ecdhDeriveBits(
-      ephemeral.privateKey,
-      own.key,
-      own.raw,
-      p
-    );
-  } catch (error) {
-    mlKemRandomness.fill(0);
-    throw error;
-  }
-  let kek: CryptoKey;
-  let mlKemCiphertext: Bytes;
-  try {
-    const encapsulated = await guardedMlKem768(p).encapsulate(
-      keys.mlKem,
-      mlKemRandomness
-    );
-    mlKemCiphertext = encapsulated.ciphertext;
+    checkSecretLength(secret, context);
+    const keys = snapshotSealV2PublicKeys(recipient);
+    const mlKemRandomness = random(ML_KEM_768_ENCAPSULATION_RANDOMNESS_BYTES);
+    const iv = random(GCM_IV_BYTES);
+    let own: Awaited<ReturnType<typeof toEncryptionPublicKey>>;
+    let ephemeralRaw: Bytes;
+    let ecdhSecret: Bytes;
     try {
-      kek = await sealV2Kek(
-        ecdhSecret,
-        encapsulated.sharedSecret,
-        ephemeralRaw,
+      own = await toEncryptionPublicKey(keys.ecdh, p);
+      ephemeralRaw = await exportPublicKey(ephemeral.publicKey, p);
+      ecdhSecret = await ecdhDeriveBits(
+        ephemeral.privateKey,
+        own.key,
         own.raw,
-        keys.mlKem,
-        mlKemCiphertext,
-        context.purpose,
         p
       );
-    } finally {
-      encapsulated.sharedSecret.fill(0);
+    } catch (error) {
+      mlKemRandomness.fill(0);
+      throw error;
     }
+    let kek: CryptoKey;
+    let mlKemCiphertext: Bytes;
+    try {
+      const encapsulated = await guardedMlKem768(p).encapsulate(
+        keys.mlKem,
+        mlKemRandomness
+      );
+      mlKemCiphertext = encapsulated.ciphertext;
+      try {
+        kek = await sealV2Kek(
+          ecdhSecret,
+          encapsulated.sharedSecret,
+          ephemeralRaw,
+          own.raw,
+          keys.mlKem,
+          mlKemCiphertext,
+          context.purpose,
+          p
+        );
+      } finally {
+        encapsulated.sharedSecret.fill(0);
+      }
+    } finally {
+      ecdhSecret.fill(0);
+      mlKemRandomness.fill(0);
+    }
+    const version = Uint8Array.of(SEAL_VERSION_2);
+    const ciphertext = await aesGcmEncrypt(
+      kek,
+      iv,
+      concatBytes(version, ephemeralRaw, mlKemCiphertext, aadContext),
+      secret,
+      p
+    );
+    return concatBytes(version, ephemeralRaw, mlKemCiphertext, iv, ciphertext);
   } finally {
-    ecdhSecret.fill(0);
-    mlKemRandomness.fill(0);
+    secret.fill(0);
   }
-  const version = Uint8Array.of(SEAL_VERSION_2);
-  const ciphertext = await aesGcmEncrypt(
-    kek,
-    iv,
-    concatBytes(version, ephemeralRaw, mlKemCiphertext, aadContext),
-    secret,
-    p
-  );
-  return concatBytes(version, ephemeralRaw, mlKemCiphertext, iv, ciphertext);
 }
 
 /**
@@ -245,19 +250,24 @@ export async function sealKeyV2(
   // Copy caller bytes before the first await (see `snapshotBytes`).
   const keys = snapshotSealV2PublicKeys(recipient);
   const secretBytes = snapshotBytes(secret, 'Secret', MAX_PRIVATE_KEY_BYTES);
-  const ephemeral = await p.subtle.generateKey(
-    { name: 'ECDH', namedCurve: 'P-256' },
-    false,
-    ['deriveBits']
-  );
-  return sealKeyV2With(
-    { ecdhPublicKey: keys.ecdh, mlKemPublicKey: keys.mlKem },
-    secretBytes,
-    context,
-    ephemeral,
-    systemRandom,
-    p
-  );
+  try {
+    const ephemeral = await p.subtle.generateKey(
+      { name: 'ECDH', namedCurve: 'P-256' },
+      false,
+      ['deriveBits']
+    );
+    return await sealKeyV2With(
+      { ecdhPublicKey: keys.ecdh, mlKemPublicKey: keys.mlKem },
+      secretBytes,
+      context,
+      ephemeral,
+      systemRandom,
+      p
+    );
+  } finally {
+    // Wiped even when the seal stops before it takes its own copy.
+    secretBytes.fill(0);
+  }
 }
 
 /**
