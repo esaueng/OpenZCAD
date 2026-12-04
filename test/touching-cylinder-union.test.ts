@@ -23,12 +23,14 @@ import {
 } from '@openzcad/kernel-adapter/exact';
 import { RemusKernel } from '../packages/kernel-adapter/src/remus-runtime';
 import { transformMatrix } from '../packages/kernel-adapter/src/exact-math';
+import * as unionHelpers from '../packages/kernel-adapter/src/exact-boolean-helpers';
 import {
   contactRepairFaults,
   fuseAllMergingFaceContacts,
   faceComponentsOf,
   isFaceConnectedSolid,
-  MAX_CONTACT_REPAIR_OPERANDS
+  MAX_CONTACT_REPAIR_OPERANDS,
+  solidMeshIsClosed
 } from '../packages/kernel-adapter/src/exact-boolean-helpers';
 import { AdapterRefusal } from '../packages/kernel-adapter/src/adapter-refusal';
 import {
@@ -50,12 +52,10 @@ import { validationReport } from '../packages/kernel-adapter/src/kernel-validati
  * The cause is the pinned Remus `fuseAll`, which joins groups it judges
  * disjoint without a boolean and misjudges cap-on-cap contact between two
  * cylinders (esaueng/remus#1738). The pairwise `fuse` merges the same pair
- * correctly, though it refuses parallel cylinders overlapping by 1 mm or less
- * (esaueng/remus#1742), and the union gate now regroups a result `fuseAll`
- * left in pieces with both. The same gate serves extrude Add, so a circular
- * boss extruded from a cylinder's top face had the identical defect. Once
- * both issues are fixed upstream, these cases are the oracles the plain
- * `fuseAll` must pass before the workaround goes.
+ * correctly. Remus PRs #1792 and #1770 fixed the cap-on-cap and thin-overlap
+ * issues (#1738 and #1742). The union gate still regroups some results
+ * that `fuseAll` leaves in pieces. The same gate serves extrude Add, so a
+ * circular boss extruded from a cylinder's top face had the identical defect.
  *
  * Every expectation is a closed form. The overlapping hub (base at z = 5) is
  * the control the QA pass used and was always correct.
@@ -599,12 +599,25 @@ describe('certifying each contact group on its own', () => {
       for (const solid of [pairSolid, fused]) {
         expect(validationReport(kernel, solid).errorCount).toBe(0);
         expect(faceComponentsOf(kernel, solid)).toHaveLength(1);
+        expect(solidMeshIsClosed(kernel, solid)).toBe(true);
         expect(kernel.volume(solid, 0.01)).toBeCloseTo(expected, 6);
       }
     }
   );
 
-  it('still needs the gate for a sub-tolerance near-contact far from the origin', async () => {
+  function nearContactDocument(): ProjectDocument {
+    let document = createProjectDocument('Near', toUserId('user_touching'));
+    document = cylinder(document, 'Lower', 5, 10, 1e7);
+    const lower = last(document);
+    document = cylinder(document, 'Upper', 5, 10, 1e7 + 10 + 5e-8);
+    return booleanBodies(document, {
+      name: 'Union',
+      operation: 'union',
+      targetBodyIds: [lower, last(document)]
+    }).document;
+  }
+
+  it('repairs a sub-tolerance near-contact far from the origin', async () => {
     // Two coaxial r5 × 10 cylinders at z = 1e7, the upper one 5e-8 mm above
     // the lower one's top: contact within the scaled connectivity tolerance.
     // The plain fuseAll leaves them in pieces, and only the gate's pairwise
@@ -616,32 +629,110 @@ describe('certifying each contact group on its own', () => {
       lifted(kernel, kernel.makeCylinder(5, 10), 0, 1e7),
       lifted(kernel, kernel.makeCylinder(5, 10), 0, 1e7 + 10 + 5e-8)
     ];
-    const plain = kernel.fuseAll(Uint32Array.from(nearContact()));
-    expect(faceComponentsOf(kernel, plain)!.length).toBeGreaterThan(1);
+    const plain = exactFuseAll(kernel, nearContact());
+    expect(
+      faceComponentsOf(kernel, plain),
+      'direct fuseAll leaves the near-contact shells separate'
+    ).toHaveLength(2);
     const gated = fuseAllMergingFaceContacts(kernel, nearContact());
     expect(faceComponentsOf(kernel, gated)).toHaveLength(1);
     expect(kernel.getSolidFaces(gated)).toHaveLength(3);
 
     const adapter = await createExactKernelAdapter();
     try {
-      let document = createProjectDocument('Near', toUserId('user_touching'));
-      document = cylinder(document, 'Lower', 5, 10, 1e7);
-      const lower = last(document);
-      document = cylinder(document, 'Upper', 5, 10, 1e7 + 10 + 5e-8);
-      document = booleanBodies(document, {
-        name: 'Union',
-        operation: 'union',
-        targetBodyIds: [lower, last(document)]
-      }).document;
-      const derived = await adapter.syncDocument(document);
+      const document = nearContactDocument();
+      const bodyId = last(document);
+      const derived = await adapter.syncDocument(
+        document,
+        undefined,
+        undefined,
+        undefined,
+        { lineageDemand: [bodyId] }
+      );
       expect(derived.warnings).toEqual([]);
-      const body = derived.bodyRepresentations[last(document)]!;
+      const body = derived.bodyRepresentations[bodyId]!;
       expect(body.topology!.faces).toHaveLength(3);
+      expect(
+        body
+          .topology!.faces.filter(
+            (face) => face.geometry?.surfaceType === 'plane'
+          )
+          .map((face) => face.reference?.lineageName)
+          .sort()
+      ).toEqual([
+        'boolean.face.operand.0.primitive.cylinder.face.cap.start',
+        'boolean.face.operand.1.primitive.cylinder.face.cap.end'
+      ]);
       expect(body.volume).toBeCloseTo(Math.PI * 5 ** 2 * 20, 4);
     } finally {
       adapter.dispose();
     }
   }, 120_000);
+
+  it('refuses that near-contact by type when union uses direct fuseAll', async () => {
+    const adapter = await createExactKernelAdapter();
+    // Use the normal face unification and strict validation after bypassing
+    // just the contact repair. Even after #1742, fuseAll leaves two shells.
+    const direct = vi
+      .spyOn(unionHelpers, 'fuseUniformSolidChecked')
+      .mockImplementationOnce(
+        (kernel, solids, labels, onAccepted, retainDisplayMesh, deflection) => {
+          const fused = exactFuseAll(kernel, solids, labels);
+          return unionHelpers.unifyUnionFacesChecked(
+            kernel,
+            fused,
+            onAccepted,
+            retainDisplayMesh,
+            deflection
+          );
+        }
+      );
+    try {
+      const document = nearContactDocument();
+      const derived = await adapter.syncDocument(document);
+      expect(direct).toHaveBeenCalledTimes(1);
+      const refusals = derived.featureWarnings?.filter(
+        (warning) => warning.kind === 'refusal'
+      );
+      expect(refusals).toHaveLength(1);
+      expect(refusals?.[0]?.kernelRefusal).toMatchObject({
+        family: 'boolean',
+        category: 'invalid_topology',
+        operation: 'fuse',
+        code: 'union_not_solid'
+      });
+    } finally {
+      direct.mockRestore();
+      adapter.dispose();
+    }
+  }, 120_000);
+
+  it('merges the cylinder wall that an outer-first pairwise fold splits', () => {
+    const kernel = new RemusKernel();
+    const z = 1e7;
+    const at = (level: number) =>
+      lifted(kernel, kernel.makeCylinder(5, 10), 0, z + level * (10 + 5e-8));
+    const operands = () => [at(0), at(2), at(1)] as const;
+    const [lower, upper, middle] = operands();
+    const { solid: direct, verdict } = unionHelpers.unifyUnionFacesChecked(
+      kernel,
+      kernel.fuse(kernel.fuse(lower, upper), middle)
+    );
+    const gated = fuseAllMergingFaceContacts(kernel, operands());
+    const wallCount = (solid: number) =>
+      Array.from(kernel.getSolidFaces(solid)).filter(
+        (face) => kernel.getSurfaceType(face) === 'cylinder'
+      ).length;
+
+    expect(verdict).toMatchObject({ strictErrors: 0, meshClosed: true });
+    expect(validationReport(kernel, gated).errorCount).toBe(0);
+    expect(faceComponentsOf(kernel, gated)).toHaveLength(1);
+    expect(solidMeshIsClosed(kernel, gated)).toBe(true);
+    expect(kernel.volume(direct, 0.01)).toBeCloseTo(Math.PI * 5 ** 2 * 30, 4);
+    expect(kernel.volume(gated, 0.01)).toBeCloseTo(Math.PI * 5 ** 2 * 30, 4);
+    expect(wallCount(direct)).toBe(3);
+    expect(wallCount(gated)).toBe(1);
+  });
 
   it.each([0, 1e5, 1e7])(
     'never returns the hub-on-flange wall silently at %s',

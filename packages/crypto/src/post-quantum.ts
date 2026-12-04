@@ -6,12 +6,9 @@
  * identity transition, device approval grant and revocation cutoffs),
  * hybrid contacts lists under an account's PQ floor, the
  * `unlock-target-key` version 2 wrap and the historical account-key check.
- * A separate entry,
- * not the package index, because no application code writes Seal 2 or a
- * hybrid signature yet and the web app imports the index as a whole
- * namespace in places, which would bundle the ML-KEM and ML-DSA
- * implementations into every crypto chunk. Move these exports into the
- * index when the application adopts them.
+ * The web client's switch, post-floor and hybrid approval modules use
+ * this entry. Keeping it separate from the package index keeps ML-KEM
+ * and ML-DSA out of chunks that only need the classical formats.
  */
 export {
   ML_KEM_768_CIPHERTEXT_BYTES,

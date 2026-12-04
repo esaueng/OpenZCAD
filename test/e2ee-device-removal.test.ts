@@ -80,7 +80,9 @@ import {
 import {
   DeviceRemovalError,
   createRevocationCutoffsApi,
+  loadForVerification,
   cutoffHead,
+  CutoffHeadUnverifiedError,
   memoryPendingCutoffs,
   removalParticipant,
   revocationStatements,
@@ -416,6 +418,21 @@ function participantFor(d: Device, pending?: PendingCutoffStore) {
     api: createRevocationCutoffsApi((path, init) => d.fetcher(path, init)),
     groups: (account) => groupsFor(d, account),
     pins: d.pins,
+    // As the page does: verify a listed head (and pin it) before a cutoff
+    // names it.
+    verifyHead: async (account, projectId) => {
+      await loadForVerification(
+        projectId,
+        createEncryptedDocumentsApi((path, init) => d.fetcher(path, init)),
+        (api) =>
+          createEncryptedProjectStore({
+            groups: groupsFor(d, account),
+            api,
+            blobReferences: d.references,
+            pins: d.pins
+          }).loadProject(projectId)
+      );
+    },
     pending: pending ?? memoryPendingCutoffs(),
     onOutcome: (outcome) => {
       seen.outcome = outcome;
@@ -1091,12 +1108,22 @@ describe('device removal across encrypted projects', () => {
     } as unknown as Parameters<typeof cutoffHead>[2];
     const head = await cutoffHead(pins, USER, project);
     expect(toHex(head!.versionHash)).toBe(pinned);
-    // A newer server head still wins.
-    const newer = await cutoffHead(pins, USER, {
-      ...project,
-      head: { documentVersion: 8, versionHash: 'c'.repeat(64) }
-    });
-    expect(toHex(newer!.versionHash)).toBe('c'.repeat(64));
+    // A newer server head is not signed until this browser verified it
+    // (audit csf_69bca57f): the server's word is not the head.
+    await expect(
+      cutoffHead(pins, USER, {
+        ...project,
+        head: { documentVersion: 8, versionHash: 'c'.repeat(64) }
+      })
+    ).rejects.toBeInstanceOf(CutoffHeadUnverifiedError);
+    // Nor is any server head of a project this browser never pinned.
+    await expect(
+      cutoffHead(memoryVersionPins(), USER, project)
+    ).rejects.toBeInstanceOf(CutoffHeadUnverifiedError);
+    // A project with no version names no head.
+    expect(
+      await cutoffHead(memoryVersionPins(), USER, { ...project, head: null })
+    ).toBeUndefined();
   });
 
   it('lets another device finish a removal that went offline part-way', async () => {
@@ -1753,6 +1780,119 @@ const isDeviceListPost = (path: string, init: RequestInit) =>
   path === '/api/e2ee/device-list' && init.method === 'POST';
 
 describe('a device revocation and its cutoffs in one write', () => {
+  it('signs no cutoff for a server head it could not verify, and removes nothing (audit csf_69bca57f)', async () => {
+    const { srv, recovery, laptop, desktop, phone, projects } =
+      await threeDevices(1);
+    const [projectId] = projects as [string];
+    // The phone saves a version the laptop has not seen: the server lists
+    // a head above the laptop's pin.
+    await saveEdit(phone, projectId, 'Phone edit');
+    const phoneHead = headRow(srv, projectId);
+    const pinBefore = await laptop.pins.read(USER, projectId);
+    expect(pinBefore!.documentVersion).toBeLessThan(phoneHead.document_version);
+    const before = keyState(srv);
+    const statements = () =>
+      (
+        srv.db
+          .prepare('SELECT COUNT(*) AS n FROM e2ee_revocation_cutoffs')
+          .get() as { n: number }
+      ).n;
+    const statementsBefore = statements();
+    // Catching the head up fails (offline, a refused fork): the removal
+    // signs nothing the server reported, and the append without cutoffs
+    // is refused.
+    const { participant } = participantFor(laptop);
+    const failing = removalParticipant({
+      api: createRevocationCutoffsApi((path, init) =>
+        laptop.fetcher(path, init)
+      ),
+      groups: (account) => groupsFor(laptop, account),
+      pins: laptop.pins,
+      pending: memoryPendingCutoffs(),
+      verifyHead: async () => {
+        throw new Error('The head could not be fetched.');
+      }
+    });
+    await expect(
+      removeDevice(
+        laptop.e2ee,
+        laptop.account,
+        deviceIdOf(phone),
+        recovery.secret,
+        failing
+      )
+    ).rejects.toMatchObject({ status: 409, code: 'E2EE_CUTOFFS_REQUIRED' });
+    expect(keyState(srv)).toEqual(before);
+    expect(statements()).toBe(statementsBefore);
+    expect(await laptop.pins.read(USER, projectId)).toEqual(pinBefore);
+
+    // With the head verified (and pinned), the same removal signs it: the
+    // phone's version from before its removal stays readable.
+    await removeDevice(
+      laptop.e2ee,
+      laptop.account,
+      deviceIdOf(phone),
+      recovery.secret,
+      participant
+    );
+    expect((await laptop.pins.read(USER, projectId))!.headHash).toBe(
+      phoneHead.version_hash
+    );
+    await refresh(desktop);
+    const cutoff = (
+      await projectRevocationCutoffs(desktop.groups, projectId)
+    ).get(deviceIdOf(phone))!;
+    expect(cutoff.signed).toBe(true);
+    expect(cutoff.head!.documentVersion).toBe(phoneHead.document_version);
+    expect(toHex(cutoff.head!.versionHash)).toBe(phoneHead.version_hash);
+    forgetAllProjectKeys();
+    await expect(desktop.store.loadProject(projectId)).resolves.toMatchObject({
+      name: 'Phone edit'
+    });
+  });
+
+  it('signs no cutoff for a server head above the pin that does not verify (audit csf_69bca57f)', async () => {
+    const { srv, recovery, laptop, phone, projects } = await threeDevices(1);
+    const [projectId] = projects as [string];
+    await laptop.store.loadProject(projectId);
+    const pinned = headRow(srv, projectId);
+    const before = keyState(srv);
+    // A server colluding with the phone lists a head above the laptop's
+    // pin that no verified history leads to.
+    srv.db
+      .prepare(
+        `INSERT INTO e2ee_project_versions (project_id, document_version,
+           version_hash, key_epoch, prefix, signature, signer_user_id,
+           signer_device_id, envelope_inline, envelope_bytes,
+           wrapped_version_key, created_at)
+         SELECT project_id, document_version + 1, ?, key_epoch, prefix,
+           signature, signer_user_id, ?, envelope_inline, envelope_bytes,
+           wrapped_version_key, created_at
+         FROM e2ee_project_versions
+         WHERE project_id = ? AND document_version = ?`
+      )
+      .run(
+        'f'.repeat(64),
+        deviceIdOf(phone),
+        projectId,
+        pinned.document_version
+      );
+    const { participant } = participantFor(laptop);
+    await expect(
+      removeDevice(
+        laptop.e2ee,
+        laptop.account,
+        deviceIdOf(phone),
+        recovery.secret,
+        participant
+      )
+    ).rejects.toMatchObject({ status: 409, code: 'E2EE_CUTOFFS_REQUIRED' });
+    expect(keyState(srv)).toEqual(before);
+    expect((await laptop.pins.read(USER, projectId))!.headHash).toBe(
+      pinned.version_hash
+    );
+  });
+
   it('refuses a device revocation without its cutoffs and changes nothing', async () => {
     const { srv, recovery, laptop, phone, projects } = await threeDevices(2);
     await saveEdit(phone, projects[0]!, 'Phone edit');

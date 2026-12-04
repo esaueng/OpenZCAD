@@ -104,6 +104,7 @@ import {
   bytesField,
   deviceListMoved,
   deviceListUnchanged,
+  executionAuthorization,
   fenceBinds,
   idField,
   invalid,
@@ -502,6 +503,20 @@ const sessionRequired: () => never = () =>
 const changed = (result: { meta?: { changes?: number } } | undefined) =>
   (result?.meta?.changes ?? 0) > 0;
 
+/**
+ * Whether the request's session is still live as this runs (by the
+ * database's clock), for a fallback that answers or cleans up after its
+ * guarded write changed nothing: an expired session gets 401 there too.
+ */
+async function sessionStillLive(ctx: Context): Promise<boolean> {
+  const live = executionAuthorization(ctx.authorization);
+  const row = await ctx.db
+    .prepare(`SELECT 1 AS live WHERE ${live.sql}`)
+    .bind(...live.binds)
+    .first<{ live: number }>();
+  return row?.live === 1;
+}
+
 // --- Delegation --------------------------------------------------------------
 
 async function putDelegation(
@@ -564,7 +579,7 @@ async function putDelegation(
              (user_id, generation, sequence, statement, signature, expires_at,
               updated_at)
            SELECT ?, ?, ?, ?, ?, ?, ?
-           WHERE ${ctx.authorization.sql} AND ${fence.sql}
+           WHERE ${executionAuthorization(ctx.authorization).sql} AND ${fence.sql}
            ON CONFLICT (user_id) DO UPDATE SET
              generation = excluded.generation, sequence = excluded.sequence,
              statement = excluded.statement, signature = excluded.signature,
@@ -578,7 +593,7 @@ async function putDelegation(
           signed.text.signature,
           delegation.expiresAt,
           now,
-          ...ctx.authorization.binds,
+          ...executionAuthorization(ctx.authorization).binds,
           ...fence.binds
         )
     ]);
@@ -715,7 +730,7 @@ async function createLink(
               frozen ? ', history' : ''
             })
          SELECT ?, ?, ?, ?, ?, ?, ?, ?${frozen ? ', 0' : ''}
-         WHERE ${ctx.authorization.sql} AND ${PROJECT_FENCE}
+         WHERE ${executionAuthorization(ctx.authorization).sql} AND ${PROJECT_FENCE}
            AND EXISTS (SELECT 1 FROM e2ee_project_groups
              WHERE project_id = ? AND key_epoch_base + epoch = ?)
            AND (SELECT COUNT(*) FROM e2ee_share_links
@@ -731,7 +746,7 @@ async function createLink(
         ownerIdentityHash,
         ctx.userId,
         now,
-        ...ctx.authorization.binds,
+        ...executionAuthorization(ctx.authorization).binds,
         projectId,
         ctx.userId,
         projectId,
@@ -777,7 +792,9 @@ async function forgetLink(
     refuse(404, 'E2EE_SHARE_LINK_NOT_FOUND', 'This share link does not exist.');
   }
   if (row.revoked_at !== null) {
-    // Asked again: what a failed delete left behind is retried.
+    // Asked again: what a failed delete left behind is retried, under a
+    // session that is still live.
+    if (!(await sessionStillLive(ctx))) sessionRequired();
     await reclaimForgottenSnapshots(ctx, projectId, shareId);
     return json({ ok: true });
   }
@@ -816,7 +833,7 @@ async function forgetLink(
          SET revoked_at = ?, authority = NULL, authority_signature = NULL,
              authority_sequence = NULL, authority_expires_at = NULL
          WHERE project_id = ? AND share_id = ? AND revoked_at IS NULL
-           AND ${ctx.authorization.sql} AND ${PROJECT_FENCE}
+           AND ${executionAuthorization(ctx.authorization).sql} AND ${PROJECT_FENCE}
            AND EXISTS (SELECT 1 FROM e2ee_project_groups
              WHERE project_id = ? AND key_epoch_base + epoch = ?)
            AND ${signerList.sql}`
@@ -825,7 +842,7 @@ async function forgetLink(
         now,
         projectId,
         shareId,
-        ...ctx.authorization.binds,
+        ...executionAuthorization(ctx.authorization).binds,
         projectId,
         ctx.userId,
         projectId,
@@ -843,6 +860,9 @@ async function forgetLink(
       .bind(projectId, shareId, projectId, shareId, now)
   ]);
   if (!changed(results[0])) {
+    // Nothing changed: an expired session neither cleans up after another
+    // request's forget nor learns how the link stands.
+    if (!(await sessionStillLive(ctx))) sessionRequired();
     const after = await linkRow(ctx.db, projectId, shareId);
     if (after?.revoked_at) {
       await forgetLinkComments(ctx.db, projectId, shareId);
@@ -909,7 +929,7 @@ async function postKey(
            (project_id, share_id, key_epoch, wrapped, created_by_user_id,
             created_at)
          SELECT ?, ?, ?, ?, ?, ?
-         WHERE ${ctx.authorization.sql} AND ${WRITER_FENCE}
+         WHERE ${executionAuthorization(ctx.authorization).sql} AND ${WRITER_FENCE}
            AND EXISTS (SELECT 1 FROM e2ee_share_links
              WHERE project_id = ? AND share_id = ? AND revoked_at IS NULL)
            AND EXISTS (SELECT 1 FROM e2ee_project_groups
@@ -924,7 +944,7 @@ async function postKey(
         wrapped,
         ctx.userId,
         new Date().toISOString(),
-        ...ctx.authorization.binds,
+        ...executionAuthorization(ctx.authorization).binds,
         ...fenceBinds(projectId, ctx.userId),
         projectId,
         shareId,
@@ -939,12 +959,17 @@ async function postKey(
   ) {
     refuseDeviceListMoved();
   }
+  // The stored wrap (this one, or the first one stored), served only under
+  // a session that is still live as it is read: one that expired after
+  // admission gets 401, not another member's ciphertext.
+  const live = executionAuthorization(ctx.authorization);
   const stored = await ctx.db
     .prepare(
       `SELECT key_epoch, wrapped FROM e2ee_share_keys
-       WHERE project_id = ? AND share_id = ? AND key_epoch = ?`
+       WHERE project_id = ? AND share_id = ? AND key_epoch = ?
+         AND ${live.sql}`
     )
-    .bind(projectId, shareId, keyEpoch)
+    .bind(projectId, shareId, keyEpoch, ...live.binds)
     .first<{ key_epoch: number; wrapped: string }>();
   if (!stored) {
     const after = await currentKeyEpoch(ctx.db, projectId);
@@ -1049,7 +1074,7 @@ async function putAuthority(
                authority_expires_at = ?
            WHERE project_id = ? AND share_id = ? AND revoked_at IS NULL
              AND (authority_sequence IS NULL OR authority_sequence < ?)
-             AND ${ctx.authorization.sql} AND ${PROJECT_FENCE}
+             AND ${executionAuthorization(ctx.authorization).sql} AND ${PROJECT_FENCE}
              AND ${signerList.sql}`
         )
         .bind(
@@ -1060,7 +1085,7 @@ async function putAuthority(
           projectId,
           shareId,
           statement.sequence,
-          ...ctx.authorization.binds,
+          ...executionAuthorization(ctx.authorization).binds,
           projectId,
           ctx.userId,
           ...signerList.binds
@@ -1273,7 +1298,7 @@ async function putSnapshot(
               wrapped_for_link_visitors, wrapped_for_members, author_key,
               signer_user_id, signer_device_id, updated_at)
            SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-           WHERE ${ctx.authorization.sql} AND ${WRITER_FENCE}
+           WHERE ${executionAuthorization(ctx.authorization).sql} AND ${WRITER_FENCE}
              AND EXISTS (SELECT 1 FROM e2ee_share_links fl
                WHERE fl.project_id = ? AND fl.share_id = ?
                  AND fl.revoked_at IS NULL${
@@ -1326,7 +1351,7 @@ async function putSnapshot(
           ctx.userId,
           signerDeviceId,
           now,
-          ...ctx.authorization.binds,
+          ...executionAuthorization(ctx.authorization).binds,
           ...fenceBinds(projectId, ctx.userId),
           projectId,
           shareId,
@@ -1644,6 +1669,7 @@ export async function handleE2eeShareLinkRequest(
       return await putShareCommentGrant(
         request,
         db,
+        authorization,
         userId,
         projectId,
         shareId
