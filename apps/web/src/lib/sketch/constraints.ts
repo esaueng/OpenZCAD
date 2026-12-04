@@ -112,7 +112,7 @@ export const CONSTRAINT_TOOL_SPECS: readonly ConstraintToolSpec[] = [
     label: 'Tangent',
     picks: 2,
     pickKinds: ['object', 'object'],
-    hint: 'Click a line and a circle to make them tangent.'
+    hint: 'Click a line and a circle or arc, or two circles or arcs, to make them tangent.'
   },
   {
     kind: 'concentric',
@@ -140,7 +140,7 @@ export const CONSTRAINT_TOOL_SPECS: readonly ConstraintToolSpec[] = [
     label: 'Radius',
     picks: 1,
     pickKinds: ['object'],
-    hint: 'Click a circle or arc to pin its current radius.'
+    hint: 'Click a circle or arc to pin its current radius; click its value to edit it or switch it to a diameter.'
   },
   {
     kind: 'distance',
@@ -318,16 +318,29 @@ export function refusePick(
       return null;
     }
     case 'tangent': {
-      if (data.objectKind !== 'line' && data.objectKind !== 'circle') {
-        return 'Tangent applies to a line and a circle.';
+      if (
+        data.objectKind !== 'line' &&
+        data.objectKind !== 'circle' &&
+        data.objectKind !== 'arc'
+      ) {
+        return 'Tangent applies to lines, circles and arcs.';
       }
       const first = existing[0];
       if (first) {
         const firstData = sketchObjectData(document, sketch, first.objectId);
-        if (firstData && firstData.objectKind === data.objectKind) {
-          return firstData.objectKind === 'line'
-            ? 'Tangent needs a circle for its second pick.'
-            : 'Tangent needs a line for its second pick.';
+        if (firstData?.objectKind === 'line' && data.objectKind === 'line') {
+          return 'Tangent needs a circle or arc with a line.';
+        }
+        if (
+          (sketch.constraints ?? []).some(
+            ({ data: existing }) =>
+              existing.constraintKind === 'tangent' &&
+              ((existing.a === first.objectId &&
+                existing.b === pick.objectId) ||
+                (existing.b === first.objectId && existing.a === pick.objectId))
+          )
+        ) {
+          return 'Those two are already tangent.';
         }
       }
       return null;
@@ -578,10 +591,17 @@ export function buildConstraint(
         data: { constraintKind: kind, objectId: pick.objectId as EntityId }
       };
     }
+    case 'tangent':
+      return tangentRelation(
+        document,
+        sketch,
+        picks[0]!.objectId,
+        picks[1]!.objectId,
+        resolve
+      );
     case 'parallel':
     case 'perpendicular':
     case 'equal':
-    case 'tangent':
     case 'concentric': {
       const a = picks[0]!;
       const b = picks[1]!;
@@ -761,6 +781,151 @@ export function buildConstraint(
     case 'disconnect':
       return { error: 'Disconnect removes relations; it adds none.' };
   }
+}
+
+/**
+ * S07: the tangent two picks state, chosen from what joins them now and
+ * which way they touch now, so applying it moves them as little as it can:
+ *
+ * - a line and a circle: point-free, as before;
+ * - a line and an arc: at the arc end a coincidence joins to an end of the
+ *   line (the fillet form), otherwise point-free against the arc's circle;
+ * - two curves: at the arc end a coincidence joins to an end of the other
+ *   arc, otherwise anywhere along them. Either records `side`, the nearer of
+ *   touching from outside (centres `rA + rB` apart) or inside
+ *   (`|rA − rB|`), so the solve keeps the sketch on its side.
+ *
+ * Concentric curves have no contact direction and are refused by name, as
+ * is an arc end joined to a curve that is not its pair.
+ */
+function tangentRelation(
+  document: ProjectDocument,
+  sketch: SketchNode,
+  aId: string,
+  bId: string,
+  resolve: ResolveParam | undefined
+): BuildConstraintResult {
+  const a = sketchObjectData(document, sketch, aId);
+  const b = sketchObjectData(document, sketch, bId);
+  const curve = (kind: string | undefined) =>
+    kind === 'circle' || kind === 'arc';
+  const base = {
+    constraintKind: 'tangent' as const,
+    a: aId as EntityId,
+    b: bId as EntityId
+  };
+  if (!a || !b) return { error: 'Tangent needs two entities of this sketch.' };
+  if (a.objectKind === 'line' && b.objectKind === 'line') {
+    return { error: 'Tangent needs a circle or arc with a line.' };
+  }
+  if (
+    !(a.objectKind === 'line' || curve(a.objectKind)) ||
+    !(b.objectKind === 'line' || curve(b.objectKind))
+  ) {
+    return { error: 'Tangent applies to lines, circles and arcs.' };
+  }
+  /** The arc end of `arcId` a coincidence joins to an end of `otherId`. */
+  const joinedEnd = (arcId: string, otherId: string): SketchPointRef | null => {
+    for (const { data } of sketch.constraints ?? []) {
+      if (data.constraintKind !== 'coincident') continue;
+      for (const [mine, theirs] of [
+        [data.a, data.b],
+        [data.b, data.a]
+      ] as const) {
+        if (
+          mine.objectId === arcId &&
+          mine.point !== 'center' &&
+          theirs.objectId === otherId &&
+          theirs.point !== 'center'
+        ) {
+          return mine;
+        }
+      }
+    }
+    return null;
+  };
+  if (a.objectKind === 'line' || b.objectKind === 'line') {
+    const [lineId, roundId, round] =
+      a.objectKind === 'line' ? [aId, bId, b] : [bId, aId, a];
+    if (round.objectKind !== 'arc') return { data: base };
+    const at = joinedEnd(roundId, lineId);
+    return { data: at ? { ...base, at } : base };
+  }
+  const geometry = (data: SketchObjectData) => {
+    if (data.objectKind !== 'circle' && data.objectKind !== 'arc') return null;
+    const x = resolve?.(data.centerX);
+    const y = resolve?.(data.centerY);
+    const r = resolve?.(data.radius);
+    return x === undefined || y === undefined || r === undefined
+      ? null
+      : { x, y, r };
+  };
+  const ga = geometry(a);
+  const gb = geometry(b);
+  if (!ga || !gb) {
+    return { error: 'Tangent needs curves whose dimensions resolve.' };
+  }
+  const d = Math.hypot(gb.x - ga.x, gb.y - ga.y);
+  if (!(d > 1e-9 * Math.max(1, ga.r + gb.r))) {
+    return {
+      error:
+        'Concentric curves cannot touch: move one off the other’s centre first.'
+    };
+  }
+  // Touching from inside makes equal radii coincide, so they only touch
+  // from outside; otherwise the side whose centre distance is nearer now.
+  const outside = Math.abs(d - (ga.r + gb.r));
+  const inside = Math.abs(d - Math.abs(ga.r - gb.r));
+  const side =
+    Math.abs(ga.r - gb.r) <= 1e-9 * Math.max(1, ga.r + gb.r) ||
+    outside <= inside
+      ? ('external' as const)
+      : ('internal' as const);
+  const at =
+    a.objectKind === 'arc' && b.objectKind === 'arc'
+      ? (joinedEnd(aId, bId) ?? joinedEnd(bId, aId))
+      : null;
+  return { data: at ? { ...base, at, side } : { ...base, side } };
+}
+
+/**
+ * S07: a circle's or arc's driving diameter at its current size, as the
+ * Dimension key states it for a circle. The value is twice the stored
+ * radius, kept an expression when the radius is one.
+ */
+export function diameterDimension(
+  document: ProjectDocument,
+  sketch: SketchNode,
+  objectId: string
+): BuildConstraintResult {
+  const data = sketchObjectData(document, sketch, objectId);
+  if (!data || (data.objectKind !== 'circle' && data.objectKind !== 'arc')) {
+    return { error: 'A diameter dimension applies to circles and arcs.' };
+  }
+  // One size, one dimension: a second would only repeat the first, and
+  // editing either would then fight the other.
+  const existing = (sketch.constraints ?? []).find(
+    ({ data: held }) =>
+      held.constraintKind === 'radius' && held.objectId === objectId
+  )?.data;
+  if (existing?.constraintKind === 'radius') {
+    return {
+      error: existing.diameter
+        ? 'That curve already has a diameter dimension: click its value to edit it.'
+        : 'That curve already has a radius dimension: click its value to edit it or switch it to a diameter.'
+    };
+  }
+  return {
+    data: {
+      constraintKind: 'radius',
+      objectId: objectId as EntityId,
+      value:
+        typeof data.radius === 'number'
+          ? data.radius * 2
+          : `2 * (${data.radius})`,
+      diameter: true
+    }
+  };
 }
 
 /**
@@ -1258,7 +1423,7 @@ export function describeConstraint(
     case 'distance':
       return `Distance ${String(data.value)} · ${pair(data.a, data.b, '↔')}`;
     case 'radius':
-      return `Radius ${String(data.value)} · ${nameOf(data.objectId)}`;
+      return `${data.diameter ? 'Diameter' : 'Radius'} ${String(data.value)} · ${nameOf(data.objectId)}`;
     case 'angle':
       return `Angle ${String(data.valueDeg)}° · ${nameOf(data.a)} ∠ ${nameOf(data.b)}`;
     case 'symmetric':
@@ -1306,7 +1471,7 @@ export function constraintToolsForObject(
       : objectKind === 'circle'
         ? ['equal', 'tangent', 'concentric', 'radius']
         : objectKind === 'arc'
-          ? ['equal', 'concentric', 'radius']
+          ? ['equal', 'tangent', 'concentric', 'radius']
           : objectKind === 'ellipse'
             ? ['equal', 'concentric']
             : [];

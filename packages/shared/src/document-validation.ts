@@ -1645,6 +1645,19 @@ export function sketchConstraintShapeError(data: unknown): string | null {
       return `Sketch ${kind} constraint has an invalid value "${field}".`;
   }
   if (
+    kind === 'tangent' &&
+    data.side !== undefined &&
+    data.side !== 'external' &&
+    data.side !== 'internal'
+  )
+    return 'Sketch tangent side must be external or internal.';
+  if (
+    kind === 'radius' &&
+    data.diameter !== undefined &&
+    data.diameter !== true
+  )
+    return 'Sketch radius constraint has an invalid diameter flag.';
+  if (
     kind === 'lock' &&
     (typeof data.x !== 'number' || typeof data.y !== 'number')
   )
