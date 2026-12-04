@@ -59,6 +59,7 @@ import {
 } from '@openzcad/cloudflare-adapters';
 import { prepareAddCommit, type PreparedAdd } from './e2eeInvitations';
 import { prepareMembershipCommit } from './e2eeMembership';
+import { judgeViewerCommit } from './e2eeCommitAuthority';
 import {
   parseCommitFrame,
   parseGroupInfoContext,
@@ -70,7 +71,10 @@ import {
   postProposal,
   prepareProposalSettlement
 } from './e2eeProposals';
-import { E2EE_MIGRATION_CODES } from '@openzcad/shared';
+import {
+  E2EE_COMMIT_ROLE_FORBIDDEN,
+  E2EE_MIGRATION_CODES
+} from '@openzcad/shared';
 import { checkStagingLease, type StagingLease } from './e2eeMigrationLease';
 import {
   ACCOUNT_KEY_STALE_CODE,
@@ -379,6 +383,8 @@ export type EncryptedProjectRole = 'owner' | 'editor' | 'viewer';
  * owner); `write` the owner or an editor (document versions, content
  * blobs, project info and measurements); `commit` any member, since every
  * member's browser runs the MLS policy that decides what a Commit may do.
+ * A viewer's Commit is further limited to its own leaves (ADR-024,
+ * Amendment 2026-12-04: Commit authority by role; `submitCommit`).
  */
 export type EncryptedProjectNeed = 'read' | 'write' | 'commit';
 
@@ -1087,7 +1093,6 @@ async function submitCommit(
   body: Record<string, unknown>,
   access?: EncryptedProjectAccess
 ): Promise<Response> {
-  const fence = projectFence(access, projectId, userId, 'member');
   if (!(await isE2eeCommitSignatureStorageReady(db))) {
     refuse(
       503,
@@ -1169,6 +1174,28 @@ async function submitCommit(
     messageField.bytes,
     groupInfoField.bytes
   );
+  // Commit authority by role (ADR-024, Amendment 2026-12-04): a viewer
+  // makes only its own leaves' Commits, read from the Commit's own bytes.
+  // Anything more is the owner's or an editor's, and its fence requires
+  // that role when the Commit lands, so a demotion racing it wins.
+  const viewerKind = judgeViewerCommit({
+    userId,
+    deviceId,
+    kind,
+    message: messageField.bytes,
+    storedGroupInfo: fromBase64Url(group.group_info),
+    groupInfo: groupInfoField.bytes
+  });
+  const role = access?.role ?? 'viewer';
+  if (role === 'viewer' && !viewerKind.allowed) {
+    refuseViewerCommit(viewerKind.reason);
+  }
+  const fence = projectFence(
+    access,
+    projectId,
+    userId,
+    viewerKind.allowed ? 'member' : 'writer'
+  );
   const wraps = wrapsField(body.wraps, keyEpoch, account);
   // A pending device makes no Commit, and nothing wraps a new epoch's keys
   // under an account key with a Seal 1 copy (ADR-024 open issue 2).
@@ -1208,7 +1235,8 @@ async function submitCommit(
     keyEpochBase: group.key_epoch_base,
     kind,
     proposals: body.proposals,
-    rejectedProposals: body.rejectedProposals
+    rejectedProposals: body.rejectedProposals,
+    viewer: role === 'viewer'
   });
   const now = new Date().toISOString();
   // The device was certified in this device-list head; a removal that
@@ -1302,6 +1330,16 @@ async function submitCommit(
     const current = await groupRow(db, projectId);
     if (current && current.epoch > epoch)
       await epochTaken(db, projectId, epoch);
+    if (!viewerKind.allowed && role === 'editor') {
+      // Demoted to viewer since the request was admitted.
+      const now = await requireEncryptedProjectAccess(
+        db,
+        userId,
+        projectId,
+        'commit'
+      );
+      if (now.role === 'viewer') refuseViewerCommit(viewerKind.reason);
+    }
     if (add) await add.explain();
     await membership.explain();
     refuse(
@@ -1314,6 +1352,18 @@ async function submitCommit(
     commit: commitRecord((await commitRow(db, projectId, epoch))!),
     group: groupRecord((await groupRow(db, projectId))!)
   } satisfies E2eeMlsCommitResponse);
+}
+
+/**
+ * A viewer's Commit beyond its own leaves (ADR-024, Amendment 2026-12-04:
+ * Commit authority by role): 403, with what made it so.
+ */
+function refuseViewerCommit(reason: string): never {
+  refuse(
+    403,
+    E2EE_COMMIT_ROLE_FORBIDDEN,
+    `Viewers can only join, update or remove their own devices in this encrypted project. ${reason}`
+  );
 }
 
 /**
@@ -1769,7 +1819,8 @@ export async function handleE2eeProjectRequest(
       );
     }
     // Any member reads the group and sends Commits; the MLS policy in every
-    // member's browser decides what a Commit may change (slice 5-2). The
+    // member's browser decides what a Commit may change (slice 5-2), and a
+    // viewer's may change only its own leaves (`judgeViewerCommit`). The
     // owner reads a project in the recycle bin, as in plaintext (4-8).
     const access = await requireEncryptedProjectAccess(
       db,

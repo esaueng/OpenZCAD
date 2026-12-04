@@ -26,11 +26,12 @@ export class EpochRecordError extends Error {
   override readonly name = 'EpochRecordError';
 }
 
-const fail = (message: string): never => {
+export const fail = (message: string): never => {
   throw new EpochRecordError(message);
 };
 
-class Reader {
+/** A strict reader of TLS-encoded MLS structures (RFC 9420 §2.1). */
+export class Reader {
   private offset = 0;
   constructor(private readonly bytes: Uint8Array) {}
 
@@ -41,7 +42,7 @@ class Reader {
     return this.offset;
   }
 
-  private take(length: number): Uint8Array {
+  take(length: number): Uint8Array {
     if (this.offset + length > this.bytes.length)
       fail('The record ends early.');
     const out = this.bytes.subarray(this.offset, this.offset + length);
@@ -150,7 +151,7 @@ export function groupInfoContextBytes(groupInfo: Uint8Array): Uint8Array {
   return groupInfo.slice(start, reader.position);
 }
 
-function readGroupContext(reader: Reader): EpochContext {
+export function readGroupContext(reader: Reader): EpochContext {
   if (reader.uint(2) !== 1) fail('Not an MLS 1.0 GroupContext.');
   reader.uint(2); // cipher suite
   const groupId = reader.vector();

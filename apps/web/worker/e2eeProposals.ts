@@ -465,6 +465,12 @@ export async function prepareProposalSettlement(
     readonly kind: 'commit' | 'external';
     readonly proposals: unknown;
     readonly rejectedProposals: unknown;
+    /**
+     * The submitter is a viewer, who settles no proposal (ADR-024,
+     * Amendment 2026-12-04: Commit authority by role): a departure is the
+     * owner's or an editor's to commit.
+     */
+    readonly viewer?: boolean;
   }
 ): Promise<PreparedSettlement> {
   const { projectId } = input;
@@ -493,6 +499,14 @@ export async function prepareProposalSettlement(
     .bind(projectId, keyEpoch)
     .all<{ proposal_hash: string }>();
   const pending = new Set((results ?? []).map((row) => row.proposal_hash));
+  if (input.viewer && input.kind === 'commit' && pending.size) {
+    refuse(
+      409,
+      'E2EE_DEPARTURE_PENDING',
+      'A member’s departure must be committed by the owner or an editor before a viewer’s device can commit.',
+      { pending: [...pending] }
+    );
+  }
   if (input.kind === 'external') {
     if (stated.length) invalid('An external Commit settles no proposals');
     if (pending.size) {

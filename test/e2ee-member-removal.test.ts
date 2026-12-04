@@ -423,7 +423,7 @@ describe('the owner removes a member (slice 5-5)', { timeout: 60_000 }, () => {
 });
 
 describe('a member leaves (slice 5-5)', { timeout: 60_000 }, () => {
-  it('loses access at the proposal; a viewer commits the departure with a new dedupe secret; the owner then drops the identity', async () => {
+  it('loses access at the proposal; the owner, not a viewer, commits the departure with a new dedupe secret, then drops the identity', async () => {
     const { srv, laptop, member, viewer, projectId } = await threeMembers();
     consentRow(srv, projectId, OTHER);
     const heardByViewer = listen(viewer);
@@ -475,24 +475,38 @@ describe('a member leaves (slice 5-5)', { timeout: 60_000 }, () => {
     await catchUpProjectGroup(laptop.groups, projectId);
     expect(await leavesByUser(laptop, projectId)).toMatchObject({ [OTHER]: 1 });
 
-    // The viewer commits the departure (reading its role does).
+    // A viewer does not commit it (ADR-024, Amendment 2026-12-04: Commit
+    // authority by role): reading its role leaves it pending, and its own
+    // Commits wait for the owner or an editor.
     const secretBefore = await dedupeHex(viewer.groups, projectId);
     expect(await ownProjectRole(viewer.groups, projectId)).toBe('viewer');
+    expect(serverKeyEpoch(srv, projectId)).toBe(proposedAt);
+    await expect(
+      commitProjectGroup(viewer.groups, projectId)
+    ).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof ProjectGroupError && error.code === 'departure-pending'
+    );
+    expect(serverKeyEpoch(srv, projectId)).toBe(proposedAt);
+    expect(proposals(srv, projectId)[0]).toMatchObject({ outcome: null });
+
+    // The owner commits it (reading its role does).
+    expect(await ownProjectRole(laptop.groups, projectId)).toBe('owner');
     expect(serverKeyEpoch(srv, projectId)).toBe(proposedAt + 1);
     expect(proposals(srv, projectId)[0]).toMatchObject({
       outcome: 'committed',
       settled_key_epoch: proposedAt + 1
     });
+    expect(heardByOwner).toEqual([
+      { projectId, keyEpoch: proposedAt + 1, userIds: [OTHER] }
+    ]);
+    await catchUpProjectGroup(viewer.groups, projectId);
     expect(await dedupeHex(viewer.groups, projectId)).not.toBe(secretBefore);
     expect(heardByViewer).toEqual([
       { projectId, keyEpoch: proposedAt + 1, userIds: [OTHER] }
     ]);
 
     // The owner's next write drops the identity the departure left listed.
-    await catchUpProjectGroup(laptop.groups, projectId);
-    expect(heardByOwner).toEqual([
-      { projectId, keyEpoch: proposedAt + 1, userIds: [OTHER] }
-    ]);
     expect(
       (await epochRoles(laptop.groups, projectId, proposedAt + 1)).users.map(
         (u) => u.userId
