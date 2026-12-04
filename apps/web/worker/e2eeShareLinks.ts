@@ -1644,6 +1644,7 @@ export async function handleE2eeShareLinkRequest(
       return await putShareCommentGrant(
         request,
         db,
+        authorization,
         userId,
         projectId,
         shareId

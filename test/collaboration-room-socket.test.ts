@@ -927,6 +927,97 @@ describe('collaboration room socket handling', () => {
     expect(globals.serverSockets).toHaveLength(socketsBefore);
   });
 
+  it('never evicts another member’s pending ticket for a burst of issues', async () => {
+    const { context, values } = createRoomContext();
+    const base = createProjectDocument('Ticket burst', toUserId('user_room'));
+    const room = createTestRoom(context, {
+      ENVIRONMENT: 'development',
+      AUTH_MODE: 'development'
+    });
+    const viewer: SocketIdentity = {
+      userId: 'user_viewer',
+      displayName: 'Viewer',
+      role: 'viewer'
+    };
+    const victim = await issueSocketTicket(room, base.projectId);
+    const flood: string[] = [];
+    for (let index = 0; index < 40; index += 1) {
+      flood.push(
+        (await issueSocketTicket(room, base.projectId, viewer)).ticket
+      );
+    }
+    const pending = values.get('room:socket-tickets') as Record<
+      string,
+      { userId: string }
+    >;
+    // The viewer's burst kept only its own newest four.
+    expect(
+      Object.values(pending).filter((claim) => claim.userId === viewer.userId)
+    ).toHaveLength(4);
+    const upgrade = (ticket: string) =>
+      room.fetch(
+        new Request(
+          `https://room.test/?projectId=${base.projectId}&ticket=${ticket}`,
+          { headers: { upgrade: 'websocket' } }
+        )
+      );
+    expect((await upgrade(victim.ticket)).status).toBe(101);
+    // The viewer's oldest tickets made room for its newest; those still work.
+    expect((await upgrade(flood[0]!)).status).toBe(401);
+    expect((await upgrade(flood.at(-1)!)).status).toBe(101);
+  });
+
+  it('refuses an issue when other identities fill the room, evicting none', async () => {
+    const { context, values } = createRoomContext();
+    const base = createProjectDocument('Full room', toUserId('user_room'));
+    const room = createTestRoom(context, {
+      ENVIRONMENT: 'development',
+      AUTH_MODE: 'development'
+    });
+    const member = (index: number): SocketIdentity => ({
+      userId: `user_member_${index}`,
+      displayName: `Member ${index}`,
+      role: 'viewer'
+    });
+    const first = await issueSocketTicket(room, base.projectId, member(0));
+    for (let index = 0; index < 8; index += 1) {
+      for (let count = index === 0 ? 1 : 0; count < 4; count += 1) {
+        await issueSocketTicket(room, base.projectId, member(index));
+      }
+    }
+    const before = structuredClone(values.get('room:socket-tickets'));
+    expect(Object.keys(before as object)).toHaveLength(32);
+    const refused = await room.fetch(
+      new Request(`https://room.test/?projectId=${base.projectId}`, {
+        method: 'PUT',
+        headers: {
+          'x-openzcad-internal-ticket-request': 'v1',
+          'x-openzcad-user-id': ownerIdentity.userId,
+          'x-openzcad-display-name': ownerIdentity.displayName,
+          'x-openzcad-project-role': ownerIdentity.role
+        }
+      })
+    );
+    expect(refused.status).toBe(429);
+    expect(refused.headers.get('retry-after')).toBe('30');
+    expect(values.get('room:socket-tickets')).toEqual(before);
+    // A member already holding tickets still replaces its own oldest.
+    await issueSocketTicket(room, base.projectId, member(3));
+    expect(
+      Object.keys(values.get('room:socket-tickets') as object)
+    ).toHaveLength(32);
+    expect(
+      (
+        await room.fetch(
+          new Request(
+            `https://room.test/?projectId=${base.projectId}&ticket=${first.ticket}`,
+            { headers: { upgrade: 'websocket' } }
+          )
+        )
+      ).status
+    ).toBe(101);
+  });
+
   it('serves room state over an accepted socket', async () => {
     const { context } = createRoomContext();
     const base = createProjectDocument('Socket Room', toUserId('user_room'));

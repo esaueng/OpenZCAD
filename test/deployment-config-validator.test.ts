@@ -173,7 +173,12 @@ describe('deployment configuration preflight', () => {
   describe('Worker Previews', () => {
     type Previews = {
       vars: Record<string, unknown>;
-      d1_databases: { binding: string; database_name: string; database_id: string; migrations_dir: string }[];
+      d1_databases: {
+        binding: string;
+        database_name: string;
+        database_id: string;
+        migrations_dir: string;
+      }[];
       r2_buckets: { binding: string; bucket_name: string }[];
       services?: { binding: string; service: string }[];
       ratelimits: { name: string; namespace_id: string }[];
@@ -241,7 +246,13 @@ describe('deployment configuration preflight', () => {
     });
 
     it('refuses production invitation links written another way', () => {
-      for (const origin of ['https://zcad.app/', ' https://ZCAD.app ', 'https://zcad.app:443/invite', 'https://beta.zcad.app/', 'https://stable.zcad.app']) {
+      for (const origin of [
+        'https://zcad.app/',
+        ' https://ZCAD.app ',
+        'https://zcad.app:443/invite',
+        'https://beta.zcad.app/',
+        'https://stable.zcad.app'
+      ]) {
         expect(
           withPreviews((previews) => {
             previews.vars.PUBLIC_APP_ORIGIN = origin;
@@ -357,6 +368,29 @@ describe('deployment configuration preflight', () => {
         E2EE_DEFAULT_ON: 'false'
       });
       expect(config.vars).not.toHaveProperty('E2EE_REVERSE_ENABLED');
+    });
+
+    // Invocation logs record request URLs and headers, and a native app's
+    // one-use collaboration ticket travels in its socket URL: every
+    // committed config that serves sharing keeps them off.
+    it.each([
+      'wrangler.jsonc',
+      'wrangler.stable.jsonc',
+      'wrangler.selfhost.example.jsonc'
+    ])('%s keeps invocation logs off while sharing is on', (file) => {
+      const config = ts.parseConfigFileTextToJson(
+        file,
+        readFileSync(file, 'utf8')
+      ).config as {
+        vars?: Record<string, string>;
+        observability?: {
+          enabled?: boolean;
+          logs?: { invocation_logs?: boolean };
+        };
+      };
+      expect(config.vars?.PROJECT_SHARING_ENABLED).toBe('true');
+      expect(config.observability?.enabled).toBe(true);
+      expect(config.observability?.logs?.invocation_logs).toBe(false);
     });
 
     it('rejects a flag whose prerequisite is off', () => {
@@ -477,10 +511,15 @@ describe('deployment configuration preflight', () => {
     it('accepts the plaintext freeze only with global keys and default-on prerequisites', () => {
       const official = officialConfig();
       Object.assign(official.vars, {
-        E2EE_KEYS_ENABLED: 'false', E2EE_PROJECTS_ENABLED: 'true', E2EE_MIGRATION_ENABLED: 'true',
-        E2EE_DEFAULT_ON: 'true', E2EE_PLAINTEXT_FROZEN: 'true'
+        E2EE_KEYS_ENABLED: 'false',
+        E2EE_PROJECTS_ENABLED: 'true',
+        E2EE_MIGRATION_ENABLED: 'true',
+        E2EE_DEFAULT_ON: 'true',
+        E2EE_PLAINTEXT_FROZEN: 'true'
       });
-      expect(validateDeploymentConfig(official, officialOptions)).toContain('vars.E2EE_PLAINTEXT_FROZEN requires vars.E2EE_KEYS_ENABLED to be "true"');
+      expect(validateDeploymentConfig(official, officialOptions)).toContain(
+        'vars.E2EE_PLAINTEXT_FROZEN requires vars.E2EE_KEYS_ENABLED to be "true"'
+      );
       expect(
         validateDeploymentConfig(
           withFlags({
@@ -570,7 +609,8 @@ describe('deployment configuration preflight', () => {
 
       const migration = officialConfig();
       Object.assign(migration.vars, {
-        E2EE_PROJECTS_ENABLED: 'false', E2EE_MIGRATION_ENABLED: 'true'
+        E2EE_PROJECTS_ENABLED: 'false',
+        E2EE_MIGRATION_ENABLED: 'true'
       });
       expect(validateDeploymentConfig(migration, officialOptions)).toEqual([
         'vars.E2EE_MIGRATION_ENABLED requires vars.E2EE_PROJECTS_ENABLED to be "true"'

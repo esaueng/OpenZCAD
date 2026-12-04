@@ -21,8 +21,11 @@ import {
   decodeShareCommentGrant,
   fromBase64Url,
   parseEnvelope,
+  publicKeyHash,
+  toBase64Url,
   verifyShareCommentGrant
 } from '@openzcad/crypto';
+import { projectSharingPreferenceEnabledSql } from '@openzcad/cloudflare-adapters';
 import {
   MAX_E2EE_LINK_COMMENTS,
   type E2eeLinkCommentsResponse,
@@ -31,16 +34,21 @@ import {
   type E2eeSignedStatement
 } from '@openzcad/shared';
 import {
+  PROJECT_FENCE,
   RouteError,
   bytesField,
+  deviceListMoved,
+  deviceListUnchanged,
   idField,
   invalid,
   json,
   record,
   refuse,
+  refuseDeviceListMoved,
   requireCertifiedSigner,
   requireEncryptedProjectAccess,
-  requireOwnedEncryptedProject
+  requireOwnedEncryptedProject,
+  type Authorization
 } from './e2eeProjects';
 
 /** One visitor comment: a 64 KiB body at most, plus the envelope framing. */
@@ -98,6 +106,13 @@ async function readJson(request: Request): Promise<Record<string, unknown>> {
   }
 }
 
+const sessionRequired: () => never = () =>
+  refuse(
+    401,
+    'E2EE_SESSION_REQUIRED',
+    'Sign in again before changing encryption keys.'
+  );
+
 function routeResponse(error: unknown): Response {
   if (error instanceof RouteError) {
     return json(
@@ -137,6 +152,7 @@ const commentRecord = (row: CommentRow): E2eeShareCommentRecord => ({
 export async function putShareCommentGrant(
   request: Request,
   db: D1Database,
+  authorization: Authorization,
   userId: string,
   projectId: string,
   shareId: string
@@ -167,11 +183,8 @@ export async function putShareCommentGrant(
   if (!link) {
     refuse(404, 'E2EE_SHARE_LINK_NOT_FOUND', 'This share link does not exist.');
   }
-  const { signingKey } = await requireCertifiedSigner(
-    db,
-    userId,
-    signerKeyHash
-  );
+  const signer = await requireCertifiedSigner(db, userId, signerKeyHash);
+  const { signingKey } = signer;
   const verified = await verifyShareCommentGrant(
     { statement: statement.bytes, signature: signature.bytes },
     {
@@ -188,13 +201,20 @@ export async function putShareCommentGrant(
       'The comment grant is not this link’s, signed by one of your devices.'
     );
   }
-  await db
+  // Everything checked above holds again as the grant lands, as for the
+  // sibling share-link writes: the session or token that admitted this
+  // request (a sign-out or revocation meanwhile takes nothing), the owner's
+  // live encrypted project, and the device list the signer was certified in.
+  const signerList = deviceListUnchanged(userId, signer);
+  const stored = await db
     .prepare(
       `INSERT INTO e2ee_share_comment_grants
          (project_id, share_id, grant_statement, grant_signature, created_at)
        SELECT ?, ?, ?, ?, ?
        WHERE EXISTS (SELECT 1 FROM e2ee_share_links
                      WHERE project_id = ? AND share_id = ? AND revoked_at IS NULL)
+         AND ${authorization.sql} AND ${PROJECT_FENCE}
+         AND ${signerList.sql}
        ON CONFLICT (project_id, share_id) DO UPDATE SET
          grant_statement = excluded.grant_statement,
          grant_signature = excluded.grant_signature,
@@ -207,9 +227,32 @@ export async function putShareCommentGrant(
       signature.text,
       new Date().toISOString(),
       projectId,
-      shareId
+      shareId,
+      ...authorization.binds,
+      projectId,
+      userId,
+      ...signerList.binds
     )
     .run();
+  if (!stored.meta?.changes) {
+    if (await deviceListMoved(db, userId, signer)) refuseDeviceListMoved();
+    const live = await db
+      .prepare(
+        `SELECT 1 AS found FROM e2ee_share_links
+         WHERE project_id = ? AND share_id = ? AND revoked_at IS NULL`
+      )
+      .bind(projectId, shareId)
+      .first<{ found: number }>();
+    if (!live) {
+      refuse(
+        404,
+        'E2EE_SHARE_LINK_NOT_FOUND',
+        'This share link does not exist.'
+      );
+    }
+    await requireOwnedEncryptedProject(db, userId, projectId);
+    sessionRequired();
+  }
   return json({ ok: true });
 }
 
@@ -219,7 +262,8 @@ export async function handleE2eeShareCommentsRequest(
   request: Request,
   pathname: string,
   db: D1Database,
-  userId: string
+  userId: string,
+  authorization: Authorization
 ): Promise<Response> {
   try {
     const match = MEMBER_ROUTE.exec(pathname);
@@ -273,12 +317,29 @@ export async function handleE2eeShareCommentsRequest(
       // The owner hides a visitor's comment: it is deleted.
       await requireOwnedEncryptedProject(db, userId, projectId);
       idField(commentId, 'commentId');
-      await db
+      // Still the owner's live project, under a session that is still
+      // signed in, as the delete lands.
+      const deleted = await db
         .prepare(
-          'DELETE FROM e2ee_share_comments WHERE project_id = ? AND comment_id = ?'
+          `DELETE FROM e2ee_share_comments
+           WHERE project_id = ? AND comment_id = ?
+             AND ${authorization.sql} AND ${PROJECT_FENCE}`
         )
-        .bind(projectId, commentId)
+        .bind(projectId, commentId, ...authorization.binds, projectId, userId)
         .run();
+      if (!deleted.meta?.changes) {
+        const remains = await db
+          .prepare(
+            'SELECT 1 AS found FROM e2ee_share_comments WHERE project_id = ? AND comment_id = ?'
+          )
+          .bind(projectId, commentId)
+          .first<{ found: number }>();
+        // Already gone: deleting is idempotent, as before.
+        if (remains) {
+          await requireOwnedEncryptedProject(db, userId, projectId);
+          sessionRequired();
+        }
+      }
       return json({ ok: true });
     }
     refuse(404, 'NOT_FOUND', 'Not found.');
@@ -294,11 +355,53 @@ interface CommenterLink {
   share_id: string;
   grant_statement: string;
   grant_signature: string;
+  /** The owner's current identity key, which the link's owner hash names. */
+  owner_identity_key: string;
 }
 
 /**
+ * What keeps a commenter link (`l`, of project `p`) live, besides its
+ * grant: not revoked, with a statement, on a live format-2 project, while
+ * the owner's Project sharing switch is on (re-read per request, with the
+ * default the snapshot route and plaintext links use) and the owner still
+ * holds the share delegation that the snapshot route requires (a profile
+ * deletion erases it with the owner's identity). The lookup and the insert
+ * fence below share it, so a visitor's comments end with the same changes
+ * that end the link's snapshot.
+ */
+const COMMENTER_LINK_LIVE = `l.revoked_at IS NULL AND l.authority IS NOT NULL
+  AND p.storage_format = 2 AND p.status <> 'deleted'
+  AND ${projectSharingPreferenceEnabledSql('p')}
+  AND EXISTS (SELECT 1 FROM e2ee_share_delegations d
+              WHERE d.user_id = p.user_id)`;
+
+/** The owner's current identity key (base64url), in SQL over `p`. */
+const OWNER_IDENTITY_KEY = `(SELECT i.identity_key FROM e2ee_identities i
+  WHERE i.user_id = p.user_id ORDER BY i.generation DESC LIMIT 1)`;
+
+/**
+ * The commenter link is still live as a statement lands, still under the
+ * owner identity checked when the request was let in. Bound with the
+ * project id, the share id and that identity key.
+ */
+const COMMENTER_LINK_FENCE = `EXISTS (
+  SELECT 1 FROM e2ee_share_links l
+  JOIN projects p ON p.id = l.project_id
+  JOIN e2ee_share_comment_grants g
+    ON g.project_id = l.project_id AND g.share_id = l.share_id
+  WHERE l.project_id = ? AND l.share_id = ?
+    AND ${COMMENTER_LINK_LIVE}
+    AND ${OWNER_IDENTITY_KEY} = ?)`;
+
+const commenterLinkFenceBinds = (link: CommenterLink) =>
+  [link.project_id, link.share_id, link.owner_identity_key] as const;
+
+/**
  * The live link a token names on an encrypted project, when its owner gave
- * it a comment grant; null for every other token (an opaque 404).
+ * it a comment grant and is still the identity the link names; null for
+ * every other token (an opaque 404). A new identity after a profile
+ * deletion does not bring the link back: the link names the old one, as
+ * its visitors' browsers check.
  */
 async function commenterLink(
   db: D1Database,
@@ -309,19 +412,36 @@ async function commenterLink(
     return null;
   }
   const token = rawToken;
-  return db
+  const row = await db
     .prepare(
-      `SELECT l.project_id, l.share_id, g.grant_statement, g.grant_signature
+      `SELECT l.project_id, l.share_id, l.owner_identity_hash,
+         g.grant_statement, g.grant_signature,
+         ${OWNER_IDENTITY_KEY} AS owner_identity_key
        FROM e2ee_share_links l
        JOIN projects p ON p.id = l.project_id
        JOIN e2ee_share_comment_grants g
          ON g.project_id = l.project_id AND g.share_id = l.share_id
-       WHERE l.token_hash = ? AND l.revoked_at IS NULL
-         AND l.authority IS NOT NULL
-         AND p.storage_format = 2 AND p.status <> 'deleted'`
+       WHERE l.token_hash = ? AND ${COMMENTER_LINK_LIVE}`
     )
     .bind(await tokenHash(token))
-    .first<CommenterLink>();
+    .first<CommenterLink & { owner_identity_hash: string }>();
+  if (!row?.owner_identity_key) return null;
+  let ownerHash: string;
+  try {
+    ownerHash = toBase64Url(
+      await publicKeyHash(fromBase64Url(row.owner_identity_key))
+    );
+  } catch {
+    return null;
+  }
+  if (ownerHash !== row.owner_identity_hash) return null;
+  return {
+    project_id: row.project_id,
+    share_id: row.share_id,
+    grant_statement: row.grant_statement,
+    grant_signature: row.grant_signature,
+    owner_identity_key: row.owner_identity_key
+  };
 }
 
 async function linkComments(
@@ -395,14 +515,10 @@ export async function handleEncryptedLinkComments(
          SELECT ?, ?, ?, ?, ?, ?
          WHERE (SELECT COUNT(*) FROM e2ee_share_comments
                 WHERE project_id = ? AND share_id = ?) < ?
-           -- Still live and granted as the insert lands: a revoke or forget
-           -- that finished after this request was let in takes nothing.
-           AND EXISTS (
-             SELECT 1 FROM e2ee_share_links l
-             JOIN e2ee_share_comment_grants g
-               ON g.project_id = l.project_id AND g.share_id = l.share_id
-             WHERE l.project_id = ? AND l.share_id = ?
-               AND l.revoked_at IS NULL AND l.authority IS NOT NULL)
+           -- Still live and granted as the insert lands: a revoke, forget,
+           -- sharing switch or profile deletion that finished after this
+           -- request was let in takes nothing.
+           AND ${COMMENTER_LINK_FENCE}
          ON CONFLICT (project_id, comment_id) DO NOTHING`
       )
       .bind(
@@ -415,22 +531,15 @@ export async function handleEncryptedLinkComments(
         link.project_id,
         link.share_id,
         MAX_E2EE_LINK_COMMENTS,
-        link.project_id,
-        link.share_id
+        ...commenterLinkFenceBinds(link)
       )
       .run();
     if (!inserted.meta?.changes) {
       const live = await db
-        .prepare(
-          `SELECT 1 AS found FROM e2ee_share_links l
-           JOIN e2ee_share_comment_grants g
-             ON g.project_id = l.project_id AND g.share_id = l.share_id
-           WHERE l.project_id = ? AND l.share_id = ?
-             AND l.revoked_at IS NULL AND l.authority IS NOT NULL`
-        )
-        .bind(link.project_id, link.share_id)
+        .prepare(`SELECT ${COMMENTER_LINK_FENCE} AS found`)
+        .bind(...commenterLinkFenceBinds(link))
         .first<{ found: number }>();
-      if (!live) return notFound();
+      if (!live?.found) return notFound();
       const exists = await db
         .prepare(
           'SELECT 1 AS found FROM e2ee_share_comments WHERE project_id = ? AND comment_id = ?'
