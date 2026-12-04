@@ -310,7 +310,7 @@ describe('zero-data-retention route configuration', () => {
       zdr: true,
       data_collection: 'deny',
       require_parameters: true,
-      max_price: { prompt: 0.1, completion: 0.4 }
+      max_price: { prompt: 0.1, completion: 0.4, request: 0, image: 0 }
     });
   });
 });

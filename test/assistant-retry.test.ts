@@ -219,7 +219,7 @@ describe('the message’s one free retry', () => {
     });
   });
 
-  it('asks for the credits back when the retry also fails preflight', async () => {
+  it('surfaces the preflight failure without requesting a refund', async () => {
     const sent = serve(
       () => stream(patchReply, FIRST, 'charged'),
       () => stream(patchReply, SECOND, 'retry')
@@ -238,8 +238,7 @@ describe('the message’s one free retry', () => {
     expect(error).toBeInstanceOf(AssistantReplyCheckError);
     // The panel shows the check's own message, unchanged.
     expect((error as Error).message).toBe(failure.message);
-    const refund = sent.find((request) => request.url.includes('refunds'));
-    expect(refund?.body).toEqual({ requestId: FIRST });
+    expect(sent.some((request) => request.url.includes('refunds'))).toBe(false);
     expect(
       sent.filter((request) => request.url.includes('proposals'))
     ).toHaveLength(2);
@@ -417,7 +416,7 @@ describe('through a native host', () => {
       });
   }
 
-  it('keeps the retry binding and the refund without headers', async () => {
+  it('keeps the retry binding without headers', async () => {
     const sent = serve(
       nativeStream(patchReply, FIRST, 'charged'),
       nativeStream(patchReply, SECOND, 'retry')
@@ -440,8 +439,7 @@ describe('through a native host', () => {
       retryReason: 'preflight',
       retryFeedback: 'appended'
     });
-    const refund = sent.find((request) => request.url.includes('refunds'));
-    expect(refund?.body).toEqual({ requestId: FIRST });
+    expect(sent.some((request) => request.url.includes('refunds'))).toBe(false);
   });
 
   it('names the charged message of a provider error without headers', async () => {

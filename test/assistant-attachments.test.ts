@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   ASSISTANT_ATTACHMENT_MEDIA_TYPES,
   MAX_ASSISTANT_ATTACHMENTS
@@ -7,6 +7,7 @@ import {
   ACCEPTED_ATTACHMENT_TYPES,
   ATTACHMENT_MAX_EDGE,
   attachmentDataUrl,
+  attachmentsFromFile,
   fitScale
 } from '../apps/web/src/lib/assistant/attachments';
 import {
@@ -15,6 +16,41 @@ import {
 } from '../apps/web/src/lib/assistant/pdfjsAssets';
 
 describe('drawing attachments', () => {
+  it('checks drawing source size before reading bytes', async () => {
+    const file = new File([], 'drawing.pdf', { type: 'application/pdf' });
+    Object.defineProperty(file, 'size', { value: 65 * 1024 * 1024 });
+    const read = vi.spyOn(file, 'arrayBuffer');
+    await expect(attachmentsFromFile(file, 'large')).rejects.toThrow(
+      /source limit/
+    );
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [8193, 1],
+    [1, 8193]
+  ])(
+    'checks drawing dimensions %d × %d before decoding',
+    async (width, height) => {
+      const bytes = new Uint8Array(24);
+      bytes.set([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82]);
+      const view = new DataView(bytes.buffer);
+      view.setUint32(16, width);
+      view.setUint32(20, height);
+      const file = new File([bytes], 'drawing.png', { type: 'image/png' });
+      const decode = vi.fn();
+      vi.stubGlobal('createImageBitmap', decode);
+      try {
+        await expect(attachmentsFromFile(file, 'pixels')).rejects.toThrow(
+          /pixel limit/
+        );
+        expect(decode).not.toHaveBeenCalled();
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    }
+  );
+
   it('scales a drawing down to the long-edge cap and never up', () => {
     // A drawing is only useful if its dimension text survives; the cap exists to
     // keep that legible, so a small scan must not be enlarged into blur either.

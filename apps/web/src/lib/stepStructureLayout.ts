@@ -21,6 +21,7 @@ import {
   MAX_OBJECT_FOLDER_DEPTH,
   MAX_OBJECT_FOLDER_NAME_LENGTH,
   MAX_OBJECT_FOLDERS,
+  type BodyId,
   type ProjectDocument
 } from '@openzcad/shared';
 import type { StepStructure } from '@openzcad/kernel-adapter/exact';
@@ -63,7 +64,9 @@ export function stepStructureLayout(input: {
   const solidsAt = new Map<number | null, number[]>();
   for (const index of accepted) {
     const node = structure.solids[index]!.node;
-    solidsAt.set(node, [...(solidsAt.get(node) ?? []), index]);
+    const bucket = solidsAt.get(node);
+    if (bucket) bucket.push(index);
+    else solidsAt.set(node, [index]);
   }
   const hasAssembly = childCount.some((count) => count > 0);
   const hasColour = accepted.some((index) => {
@@ -104,12 +107,12 @@ export function stepStructureLayout(input: {
       folders += 1;
     }
   });
-  const folderOf = (node: number | null): number | null => {
-    for (let at = node; at !== null; at = nodes[at]!.parent) {
-      if (isFolder[at]) return at;
-    }
-    return null;
-  };
+  const nearestFolder: Array<number | null> = [];
+  nodes.forEach(({ parent }, index) => {
+    nearestFolder.push(
+      isFolder[index] ? index : parent === null ? null : nearestFolder[parent]!
+    );
+  });
 
   const planned: PlannedBody[] = [];
   for (const [node, indices] of solidsAt) {
@@ -125,7 +128,7 @@ export function stepStructureLayout(input: {
         solidIndex,
         color: solid.color ?? solid.faceColor,
         // A part's own node is a folder only when it holds several solids.
-        folder: folderOf(node)
+        folder: node === null ? null : nearestFolder[node]!
       });
     });
   }
@@ -159,6 +162,14 @@ export function stepStructureLayout(input: {
           )
         );
       });
+      const bodiesByFolder = new Map<number, BodyId[]>();
+      planned.forEach(({ folder }, index) => {
+        if (folder === null) return;
+        const bodyId = ids[index]!.bodyId;
+        const bodies = bodiesByFolder.get(folder);
+        if (bodies) bodies.push(bodyId);
+        else bodiesByFolder.set(folder, [bodyId]);
+      });
       const folderIds = new Map<number, string>();
       nodes.forEach((node, index) => {
         if (!isFolder[index]) return;
@@ -176,9 +187,7 @@ export function stepStructureLayout(input: {
               node.parent === null
                 ? null
                 : (folderIds.get(node.parent) ?? null),
-            bodyIds: planned.flatMap((body, bodyIndex) =>
-              body.folder === index ? [ids[bodyIndex]!.bodyId] : []
-            )
+            bodyIds: bodiesByFolder.get(index) ?? []
           })
         );
       });
