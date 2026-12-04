@@ -151,3 +151,30 @@ export function signatureValue(value: unknown): unknown {
   const text = JSON.stringify({ value }, signatureReplacer);
   return (JSON.parse(text) as { value?: unknown }).value;
 }
+
+export const isHandleList = (value: unknown): value is number[] =>
+  denseEvery(value, (item) => Number.isSafeInteger(item));
+/**
+ * A shape as a build stores it: handle list, and (when present) lineage
+ * whose reference tables are maps and whose diagnostics are a list, as the
+ * reuse copy reads them.
+ */
+export const isShape = (value: unknown) =>
+  isObject(value) &&
+  isHandleList(value.solids) &&
+  (value.rectangularStock === undefined ||
+    (value.solids.length === 1 &&
+      value.rectangularStock === value.solids[0])) &&
+  (value.lineage === undefined ||
+    (isObject(value.lineage) &&
+      value.lineage.faceReferences instanceof Map &&
+      value.lineage.edgeReferences instanceof Map &&
+      Array.isArray(value.lineage.diagnostics))) &&
+  (value.nativeVertices === undefined ||
+    (isObject(value.nativeVertices) &&
+      value.nativeVertices.bySolid instanceof Map &&
+      value.nativeVertices.withheldBySolid instanceof Map)) &&
+  (value.referenceMesh === undefined ||
+    (isObject(value.referenceMesh) &&
+      value.referenceMesh.vertices instanceof Float64Array &&
+      value.referenceMesh.indices instanceof Uint32Array));

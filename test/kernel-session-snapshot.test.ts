@@ -39,6 +39,7 @@ import {
   projectionMatches,
   referenceMeshesDigest
 } from '../packages/kernel-adapter/src/exact-session-restore';
+import type * as RestoreModule from '../packages/kernel-adapter/src/exact-session-restore';
 import type { RebuildProgress } from '../packages/kernel-adapter/src/rebuild-progress';
 import { MAX_HISTORY_REPLAY_WORK } from '../packages/kernel-adapter/src/exact-history-cache';
 import { coincidentBoxSoup } from './support/mesh-import-fixtures';
@@ -534,7 +535,8 @@ describe.skipIf(!supported)('persisted history sessions', () => {
     [
       'another document revision',
       (session: PersistedHistorySession) => session,
-      true
+      true,
+      undefined
     ],
     [
       'another kernel build',
@@ -542,7 +544,8 @@ describe.skipIf(!supported)('persisted history sessions', () => {
         ...session,
         kernelBuildId: `${session.kernelBuildId}+other`
       }),
-      false
+      false,
+      'rejected'
     ],
     [
       'damaged kernel bytes',
@@ -551,7 +554,8 @@ describe.skipIf(!supported)('persisted history sessions', () => {
         kernelBytes[kernelBytes.length >> 1]! ^= 0x5a;
         return { ...session, kernelBytes };
       },
-      false
+      false,
+      'rejected'
     ],
     [
       'truncated kernel bytes',
@@ -559,7 +563,8 @@ describe.skipIf(!supported)('persisted history sessions', () => {
         ...session,
         kernelBytes: session.kernelBytes.slice(0, 64)
       }),
-      false
+      false,
+      'rejected'
     ],
     [
       'another scope',
@@ -567,9 +572,10 @@ describe.skipIf(!supported)('persisted history sessions', () => {
         ...session,
         scopeKey: `${session.scopeKey} `
       }),
-      false
+      false,
+      undefined
     ]
-  ])('replays for %s', async (_case, damage, editDocument) => {
+  ])('replays for %s', async (_case, damage, editDocument, outcome) => {
     let document = await filletedPart();
     const session = damage(await capturedSession(document));
     if (editDocument) {
@@ -582,7 +588,11 @@ describe.skipIf(!supported)('persisted history sessions', () => {
     const { derived, events, geometryReady } = await reopen(document, session);
     expect(events).toHaveLength(1);
     expect(events[0]!.kind).toBe('full-rebuild');
-    expect(events[0]!.sessionRestore).toBeUndefined();
+    // Not this document's session: never offered. This document's session
+    // whose bytes cannot be restored is damaged (the worker's store keys a
+    // session by the kernel build, so another build id is damage too):
+    // rejected, so the worker stops offering it.
+    expect(events[0]!.sessionRestore).toBe(outcome);
     expect(geometryReady.length).toBe(1);
     expect(comparable(derived)).toEqual(
       comparable(await freshReplay(document))
@@ -687,22 +697,92 @@ describe.skipIf(!supported)('persisted history sessions', () => {
     expect(events[0]!.sessionRestore).toBe('restored');
   });
 
-  it('rejects a session whose stored build lost a shape', async () => {
+  it.each<[string, (shape: Record<string, unknown>) => unknown]>([
+    ['lost a shape', () => null],
+    ['emptied a shape', () => ({})],
+    ['lost a shape’s solids', ({ solids: _solids, ...rest }) => rest],
+    ['typed a solid handle wrong', (shape) => ({ ...shape, solids: ['1'] })],
+    // Well formed at the top, so it passes the shape check and fails only
+    // when the restore copies the seeded checkpoint.
+    [
+      'typed native vertices wrong',
+      (shape) => ({
+        ...shape,
+        nativeVertices: {
+          bySolid: new Map([[(shape.solids as number[])[0], 7]]),
+          withheldBySolid: new Map()
+        }
+      })
+    ]
+  ])(
+    'rejects a session whose stored build %s, and replays',
+    async (_case, damage) => {
+      const document = await filletedPart();
+      const captured = await capturedSession(document);
+      const shapes = new Map(captured.build.shapes);
+      // Storage damage the session's structural check does not read.
+      const [bodyId, shape] = [...shapes][0]!;
+      shapes.set(
+        bodyId,
+        damage(shape as unknown as Record<string, unknown>) as typeof shape
+      );
+      const session = { ...captured, build: { ...captured.build, shapes } };
+      expect(isPersistedHistorySession(session)).toBe(true);
+      const { derived, events } = await reopen(document, session);
+      // Rejected, so the worker replaces the record instead of offering it
+      // again on every reopen.
+      expect(events[0]!.sessionRestore).toBe('rejected');
+      expect(comparable(derived)).toEqual(
+        comparable(await freshReplay(document))
+      );
+    }
+  );
+
+  it('stops a superseded restore once its code loads, and keeps the session', async () => {
     const document = await filletedPart();
-    const captured = await capturedSession(document);
-    const shapes = new Map(captured.build.shapes);
-    // Storage damage the session's shape check does not read.
-    shapes.set(
-      [...shapes.keys()][0]!,
-      null as unknown as ReturnType<typeof shapes.get> & object
+    const session = await capturedSession(document);
+    let superseded = false;
+    const checked = vi.fn();
+    // The project is switched while the restore's code is loading.
+    vi.doMock(
+      '../packages/kernel-adapter/src/exact-session-restore',
+      async (importOriginal) => {
+        const actual = await importOriginal<typeof RestoreModule>();
+        superseded = true;
+        return {
+          ...actual,
+          buildShapesWellFormed: (
+            ...args: Parameters<typeof actual.buildShapesWellFormed>
+          ) => {
+            checked();
+            return actual.buildShapesWellFormed(...args);
+          }
+        };
+      }
     );
-    const session = { ...captured, build: { ...captured.build, shapes } };
-    expect(isPersistedHistorySession(session)).toBe(true);
-    const { derived, events } = await reopen(document, session);
-    expect(events[0]!.sessionRestore).toBe('rejected');
-    expect(comparable(derived)).toEqual(
-      comparable(await freshReplay(document))
+    const events: RebuildCacheEvent[] = [];
+    try {
+      const reopened = await adapter(events);
+      await expect(
+        reopened.syncDocument(document, undefined, undefined, undefined, {
+          ...IDLE,
+          persistedSession: session,
+          progressiveRestore: true,
+          cancellation: { isCancelled: () => superseded }
+        })
+      ).rejects.toThrow(/cancel/i);
+    } finally {
+      vi.doUnmock('../packages/kernel-adapter/src/exact-session-restore');
+    }
+    expect(superseded).toBe(true);
+    // Stopped before reading the stored shapes, hashing their meshes or
+    // decoding the kernel bytes.
+    expect(checked).not.toHaveBeenCalled();
+    expect(events.map((event) => event.sessionRestore)).not.toContain(
+      'rejected'
     );
+    const { events: after } = await reopen(document, session);
+    expect(after[0]!.sessionRestore).toBe('restored');
   });
 
   it('shows nothing before the complete projection unless asked to show it body by body', async () => {

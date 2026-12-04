@@ -36,6 +36,7 @@ import { RemusKernel } from './remus-runtime';
 import {
   denseEvery,
   isObject,
+  isShape,
   signatureReplacer,
   structuredDigest
 } from './exact-session-values';
@@ -152,35 +153,8 @@ export function reuseStateDigest(state: PrimitiveReuseState): string | null {
   return structuredDigest(state);
 }
 
-const isHandleList = (value: unknown): value is number[] =>
-  denseEvery(value, (item) => Number.isSafeInteger(item));
 const isStringList = (value: unknown) =>
   denseEvery(value, (item) => typeof item === 'string');
-/**
- * A shape as a build stores it: handle list, and (when present) lineage
- * whose reference tables are maps and whose diagnostics are a list, as the
- * reuse copy reads them.
- */
-const isShape = (value: unknown) =>
-  isObject(value) &&
-  isHandleList(value.solids) &&
-  (value.rectangularStock === undefined ||
-    (value.solids.length === 1 &&
-      value.rectangularStock === value.solids[0])) &&
-  (value.lineage === undefined ||
-    (isObject(value.lineage) &&
-      value.lineage.faceReferences instanceof Map &&
-      value.lineage.edgeReferences instanceof Map &&
-      Array.isArray(value.lineage.diagnostics))) &&
-  (value.nativeVertices === undefined ||
-    (isObject(value.nativeVertices) &&
-      value.nativeVertices.bySolid instanceof Map &&
-      value.nativeVertices.withheldBySolid instanceof Map)) &&
-  (value.referenceMesh === undefined ||
-    (isObject(value.referenceMesh) &&
-      value.referenceMesh.vertices instanceof Float64Array &&
-      value.referenceMesh.indices instanceof Uint32Array));
-
 /**
  * Shape checks on stored reuse tables; any doubt refuses the session. Each
  * prepared entry may only mark consumed, mesh or partial-revolve the bodies

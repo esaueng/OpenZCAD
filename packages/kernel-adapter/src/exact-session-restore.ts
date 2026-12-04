@@ -22,6 +22,7 @@ import type {
 import {
   denseEvery,
   isObject,
+  isShape,
   measurementsDigest,
   signatureValue,
   MEASUREMENT_TOPOLOGY_KEYS
@@ -238,28 +239,19 @@ export function measurementTopologyOf(
 }
 
 /**
- * Whether every shape a stored build lists is an object and every mesh
- * reference has the arrays {@link referenceMeshesDigest} reads, of the
- * types it is used as. A stored session's shape check does not read inside
- * these, so storage damage there (a lost shape, a missing array) is found
- * here, before anything reads them.
+ * Whether every shape a stored build lists, under a string body id, has
+ * the structure a build stores (`isShape`: its solid handles, and when
+ * present its lineage, native vertices and mesh reference, of the types
+ * the restore reads them as). A stored session's structural check does not
+ * read inside the shapes, so storage damage there is found here, before
+ * anything reads them.
  */
 export function buildShapesWellFormed(
   build: Pick<ExactBuildResult, 'shapes'>
 ): boolean {
   if (!(build.shapes instanceof Map)) return false;
-  for (const entry of build.shapes.values()) {
-    const shape: unknown = entry;
-    if (!isObject(shape)) return false;
-    const mesh = shape.referenceMesh;
-    if (mesh === undefined || mesh === null) continue;
-    if (
-      !isObject(mesh) ||
-      !(mesh.vertices instanceof Float64Array) ||
-      !(mesh.indices instanceof Uint32Array)
-    )
-      return false;
-  }
+  for (const [bodyId, shape] of build.shapes)
+    if (typeof bodyId !== 'string' || !isShape(shape)) return false;
   return true;
 }
 

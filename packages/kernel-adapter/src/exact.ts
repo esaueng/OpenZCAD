@@ -5007,6 +5007,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       )
     ) {
       let restored: RemusKernel | null = null;
+      let unavailable = false;
       try {
         // Only a restore loads the matching code. A failed load (a
         // transient fetch failure of its chunk) replays without seeding
@@ -5016,9 +5017,12 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         try {
           restoreMatching = await import('./exact-session-restore');
         } catch (error) {
+          unavailable = true;
           this.sessionRestoreOutcome = 'unavailable';
           throw error;
         }
+        // A superseded job stops before hashing meshes or decoding bytes.
+        throwIfBuildCancelled(cancellation);
         // The stored shapes are read below and mesh references are shown as
         // stored: refused unless they are well formed and the digest
         // captured with the meshes holds (see `referenceMeshDigest`). The
@@ -5034,6 +5038,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           throw this.rejectSessionRestore(
             'The session shapes are damaged or their meshes disagree with their digest.'
           );
+        throwIfBuildCancelled(cancellation);
         restored = restoreKernelSnapshot(offered);
         const checkpointId = restored.checkpoint();
         if (
@@ -5085,8 +5090,15 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         restored = null;
         seeded = offered;
         this.unvalidatedSeed = true;
-      } catch {
+      } catch (error) {
         restored?.free();
+        // The session matched this document, so whatever refused it while
+        // it was decoded, checked or adopted (damage of any kind) is a
+        // rejected restore, and the worker replaces the record. Only a
+        // superseded job, or the chunk that failed to load, says nothing
+        // about the session.
+        if (!unavailable && !isBuildCancelled(error))
+          this.sessionRestoreOutcome = 'rejected';
       }
     }
 
@@ -5471,7 +5483,11 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           for (const shape of initial?.shapes.values() ?? []) {
             for (const solid of shape.solids) kernel.boundingBox(solid);
           }
-        } catch {
+        } catch (error) {
+          // The seeded session is the only checkpoint: failing to restore
+          // or copy it is that session's damage, a rejected restore.
+          if (seeded && !isBuildCancelled(error))
+            this.sessionRestoreOutcome = 'rejected';
           cacheResetReason = 'checkpoint-restore';
           this.invalidateHistoryCache();
           kernel = null;
@@ -6808,7 +6824,11 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         return null;
       try {
         // The tables a restore matches against load with its code; a
-        // failed load only means this state is not persisted.
+        // failed load only means this state is not persisted. Nothing here
+        // keeps the failed import: each capture asks again. An engine that
+        // caches a failed module fetch for the life of the worker refuses
+        // every later capture too, until the worker is recreated (a reload
+        // or a respawn); a reopen then replays, as it would without one.
         const tables = await import('./exact-session-restore');
         const kernelBytes = snapshotKernel(kernel);
         const build = cloneBuildState(live.build);
