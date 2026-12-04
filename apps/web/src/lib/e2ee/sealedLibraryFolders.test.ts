@@ -1,8 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  accountKeyCommitment,
   fromBase64Url,
   openLibraryFolders,
-  readLibraryFoldersHeader
+  readLibraryFoldersHeader,
+  toBase64Url,
+  toHex
 } from '@openzcad/crypto';
 import {
   createFolder,
@@ -19,7 +22,10 @@ import {
   type SaveLibraryFolderRequest
 } from '../libraryFolderCloudSync';
 import { folderSetFromDevice } from '../libraryFolderSync';
-import { sealedFolderCodec } from './sealedLibraryFolders';
+import {
+  SEALED_SEQUENCE_RESET_CEILING,
+  sealedFolderCodec
+} from './sealedLibraryFolders';
 
 const T0 = Date.parse('2026-10-30T12:00:00.000Z');
 const CREATED = '2026-10-01T00:00:00.000Z';
@@ -31,7 +37,35 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function server() {
+/**
+ * `server`'s copy of the Worker's rule (`sealedSuccessorAllowed`): only the
+ * account's current key, a bounded rise, and a fresh floor for the first
+ * record under a new key. `current` is that key's commitment (hex), or
+ * null for an account whose key the server cannot name.
+ */
+function successorAllowed(
+  stored: string | null,
+  next: string,
+  current: string | null
+) {
+  const header = (record: string) => {
+    const { commitment, sequence } = readLibraryFoldersHeader(
+      fromBase64Url(record)
+    );
+    return { commitment: toHex(commitment), sequence };
+  };
+  const after = header(next);
+  const before = stored === null ? null : header(stored);
+  if (current !== null && after.commitment !== current) return false;
+  if (before === null || (current !== null && before.commitment !== current))
+    return after.sequence <= SEALED_SEQUENCE_RESET_CEILING;
+  return (
+    after.sequence > before.sequence &&
+    after.sequence <= before.sequence + 65_536
+  );
+}
+
+function server(current: string | null = null) {
   let snapshot: LibraryFolderSnapshot = {
     revision: 0,
     format: null,
@@ -47,6 +81,17 @@ function server() {
     load: () => Promise.resolve(snapshot),
     save(request: SaveLibraryFolderRequest) {
       if (request.expectedRevision !== snapshot.revision)
+        return Promise.resolve({ conflict: snapshot });
+      // As the Worker does: a sealed record replacing a sealed one moves
+      // past its sequence (audit csf_6a502f01).
+      if (
+        request.format === 2 &&
+        !successorAllowed(
+          snapshot.format === 2 ? snapshot.record : null,
+          request.record,
+          current
+        )
+      )
         return Promise.resolve({ conflict: snapshot });
       snapshot = {
         revision: snapshot.revision + 1,
@@ -373,6 +418,72 @@ describe('sealed library folders', () => {
     );
     expect(await laptop.sync()).toBe('synced');
     expect(names(laptop.shelf)).toEqual(['After']);
+    const phone = device(remote, ROTATED_KEY);
+    await phone.sync();
+    expect(names(phone.shelf)).toEqual(['After']);
+  });
+
+  it('seals past a copy it cannot open, which the server keeps moving forward (audit csf_6a502f01)', async () => {
+    const remote = server();
+    const removed = device(remote);
+    for (const name of ['One', 'Two', 'Three']) {
+      removed.edit((state) =>
+        createFolder(state, {
+          id: `f-${name}`,
+          name,
+          projectIds: [],
+          now: CREATED
+        })
+      );
+      await removed.sync();
+    }
+    const before = readLibraryFoldersHeader(
+      fromBase64Url(remote.snapshot.record!)
+    ).sequence;
+    expect(before).toBeGreaterThan(1);
+    // A fresh device under the rotated key has nothing pinned and cannot
+    // open the stored copy: it replaces it past its sequence, not at 1.
+    const laptop = device(remote, ROTATED_KEY);
+    laptop.edit((state) =>
+      createFolder(state, {
+        id: 'f-after',
+        name: 'After',
+        projectIds: [],
+        now: CREATED
+      })
+    );
+    expect(await laptop.sync()).toBe('synced');
+    expect(
+      readLibraryFoldersHeader(fromBase64Url(remote.snapshot.record!)).sequence
+    ).toBe(before + 1);
+    // It pins only the record it sealed itself.
+    expect(laptop.pins.read()).toBe(before + 1);
+  });
+
+  it('is not locked out by a forged top-of-range copy once the key rotates (review of audit csf_6a502f01)', async () => {
+    // A session stored a header naming the old key at the highest
+    // sequence; the Worker then refuses anything under that key. After a
+    // rotation the first record under the new key starts the floor again,
+    // and this device seals at its own pin rather than past the forgery.
+    const remote = server(toHex(await accountKeyCommitment(ROTATED_KEY)));
+    const forged = new Uint8Array(1 + 32 + 4 + 12 + 16).fill(3);
+    forged[0] = 1;
+    forged.set(await accountKeyCommitment(ACCOUNT_KEY), 1);
+    new DataView(forged.buffer).setUint32(33, 0xffffffff);
+    remote.put(2, toBase64Url(forged));
+    const laptop = device(remote, ROTATED_KEY);
+    laptop.edit((state) =>
+      createFolder(state, {
+        id: 'f-after',
+        name: 'After',
+        projectIds: [],
+        now: CREATED
+      })
+    );
+    expect(await laptop.sync()).toBe('synced');
+    expect(
+      readLibraryFoldersHeader(fromBase64Url(remote.snapshot.record!)).sequence
+    ).toBe(1);
     const phone = device(remote, ROTATED_KEY);
     await phone.sync();
     expect(names(phone.shelf)).toEqual(['After']);
