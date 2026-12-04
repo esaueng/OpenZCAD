@@ -1390,6 +1390,7 @@ import type {
   MovePreview,
   MoveSnap,
   SectionPlaneId,
+  SectionPlaneSelection,
   SectionViewSettings,
   WheelDevice
 } from '@openzcad/viewport';
@@ -1399,7 +1400,7 @@ import type {
 } from './lib/sectionOutline';
 import {
   carrySectionOffset,
-  sectionAxisRangeForBodies
+  sectionRangeForBodies
 } from './lib/sectionAxisRange';
 
 /**
@@ -16722,13 +16723,13 @@ export function App() {
   }
 
   /**
-   * The live model's extent along the axis a section plane slides on, so the
-   * offset slider spans exactly the geometry it can cut. Null with no bodies.
+   * The live model's extent along the normal a section plane slides on, so
+   * the offset slider spans the geometry it can cut. Null with no bodies.
    */
-  function sectionAxisRange(
-    plane: SectionPlaneId
+  function sectionRange(
+    section: SectionPlaneSelection
   ): { min: number; max: number } | null {
-    return sectionAxisRangeForBodies(plane, viewerBodies);
+    return sectionRangeForBodies(section, viewerBodies);
   }
 
   /**
@@ -17000,7 +17001,7 @@ export function App() {
    */
   function setSectionPlane(plane: SectionPlaneId) {
     pendingSectionRestoreRef.current = null;
-    const range = sectionAxisRange(plane);
+    const range = sectionRange({ plane });
     // Switching planes keeps the thumb where it was along the slider.
     const previous = viewerSettingsRef.current.sectionView;
     const offset = range
@@ -17008,7 +17009,7 @@ export function App() {
           previous
             ? {
                 offset: sectionToViewport(previous).offset,
-                range: sectionAxisRange(previous.plane)
+                range: sectionRange(previous)
               }
             : null,
           range
@@ -43434,7 +43435,7 @@ export function App() {
             }}
             section={{
               current: viewportViewerSettings.sectionView ?? null,
-              rangeFor: sectionAxisRange,
+              rangeFor: sectionRange,
               outline: sectionOutline,
               units: viewportUnits ?? doc.units,
               onToggle: toggleSectionView,
@@ -45202,7 +45203,7 @@ export function App() {
             onToggleOrbitMode={toggleOrbitMode}
             sectionRange={
               viewerSettings.sectionView
-                ? sectionAxisRange(viewerSettings.sectionView.plane)
+                ? sectionRange(viewerSettings.sectionView)
                 : null
             }
             onToggleSection={toggleSectionView}
@@ -45966,8 +45967,7 @@ export function App() {
                     controlsShown: !(
                       modelingLocked ||
                       panelState.sectionPanelOpen === false ||
-                      sectionAxisRange(viewerSettings.sectionView.plane) ===
-                        null
+                      sectionRange(viewerSettings.sectionView) === null
                     )
                   }
                 : null
