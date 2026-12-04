@@ -1236,7 +1236,9 @@ async function submitCommit(
     kind,
     proposals: body.proposals,
     rejectedProposals: body.rejectedProposals,
-    role
+    role,
+    userId,
+    deviceId
   });
   const now = new Date().toISOString();
   // The device was certified in this device-list head; a removal that
@@ -1315,7 +1317,7 @@ async function submitCommit(
   ];
   // Each statement so far changes one row; the tail changes any number.
   const chained = statements.length;
-  statements.push(...membership.tail);
+  statements.push(...membership.tail, ...settlement.tail);
   // Two submissions for one epoch can both pass the read above. Whichever
   // batch runs second either finds the epoch fence moved (no rows change)
   // or, on a store that checks the Commit log's primary key first, fails
@@ -1330,6 +1332,19 @@ async function submitCommit(
     const current = await groupRow(db, projectId);
     if (current && current.epoch > epoch)
       await epochTaken(db, projectId, epoch);
+    // A session that ended meanwhile is the answer, before any refusal a
+    // change made meanwhile would explain.
+    const live = await db
+      .prepare(`SELECT 1 AS ok WHERE ${admitted.sql}`)
+      .bind(...admitted.binds)
+      .first<{ ok: number }>();
+    if (!live) {
+      refuse(
+        401,
+        'E2EE_SESSION_REQUIRED',
+        'Sign in again before changing encryption keys.'
+      );
+    }
     if (!viewerKind.allowed && role === 'editor') {
       // Demoted to viewer since the request was admitted.
       const now = await requireEncryptedProjectAccess(

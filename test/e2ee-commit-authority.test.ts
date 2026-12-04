@@ -29,7 +29,10 @@ import {
   recoverProjectGroup
 } from '../apps/web/src/lib/e2ee/projectGroups';
 import { parseGroupInfoLeaves } from '../apps/web/src/lib/e2ee/mls/commitContent';
-import { groupInfoContextBytes } from '../apps/web/src/lib/e2ee/mls/epochRoles';
+import {
+  groupInfoContextBytes,
+  parseGroupInfoContext
+} from '../apps/web/src/lib/e2ee/mls/epochRoles';
 import { forgetAllProjectKeys } from '../apps/web/src/lib/e2ee/unlockedProjectKeys';
 import { migratedDatabase, sqliteD1 } from './support/sqlite-d1';
 import {
@@ -37,6 +40,7 @@ import {
   OWNER,
   createEncrypted,
   device,
+  edited,
   makeAccount,
   newServer,
   rows,
@@ -44,7 +48,7 @@ import {
   type Device,
   type Server
 } from './support/e2ee-documents';
-import { addMember, serverKeyEpoch } from './support/e2ee-members';
+import { addMember, refusedWith, serverKeyEpoch } from './support/e2ee-members';
 
 const THIRD = 'user_third';
 
@@ -309,6 +313,37 @@ function rekeyLeaf(groupInfo: Uint8Array, userId: string) {
   out[at + 3]! ^= 1;
   return out;
 }
+
+/** The roles the server's current GroupInfo lists. */
+const listedUsers = (srv: Server, projectId: string) =>
+  parseGroupInfoContext(
+    fromBase64Url(
+      rows<{ group_info: string }>(
+        srv,
+        'SELECT group_info FROM e2ee_project_groups WHERE project_id = ?',
+        projectId
+      )[0]!.group_info
+    )
+  ).roles.users.map((user) => user.userId);
+
+/** Stores a pending proposal row for `keyEpoch`, as another writer would. */
+function storeProposal(
+  db: DatabaseSync,
+  projectId: string,
+  keyEpoch: number,
+  hash: string,
+  senderUserId: string | null
+) {
+  db.prepare(
+    `INSERT INTO e2ee_mls_proposals
+       (project_id, key_epoch, proposal_hash, kind, sender_user_id,
+        sender_device_id, message, created_at)
+     VALUES (?, ?, ?, 'self-remove', ?, NULL, 'AAAA', ?)`
+  ).run(projectId, keyEpoch, hash, senderUserId, new Date().toISOString());
+}
+
+const isCommitPost = (path: string, init: RequestInit) =>
+  init.method === 'POST' && path.endsWith('/mls/commits');
 
 // --- Tests -------------------------------------------------------------------
 
@@ -764,5 +799,151 @@ describe('Commit authority by role', { timeout: 120_000 }, () => {
     await commitPendingDepartures(laptop.groups, projectId);
     await commitProjectGroup(viewer.groups, projectId);
     expect(serverKeyEpoch(srv, projectId)).toBe(before + 2);
+  });
+
+  it('holds every write while a departed member is still in the group, until the owner drops it, whichever browser does', async () => {
+    const { srv, laptop, viewer, editor, projectId } = await project(
+      undefined,
+      owner2
+    );
+    const opened = await editor.store.loadProject(projectId);
+    // The viewer leaves while the editor is away; the owner's new device
+    // rejoins and its browser closes before the Commit dropping the viewer.
+    await leaveProject(viewer.groups, projectId);
+    const desktop = device(srv, owner2, 'owner_desktop', {
+      members: [other, third]
+    });
+    let posts = 0;
+    desktop.before = async (path, init) => {
+      if (isCommitPost(path, init) && ++posts === 2) {
+        throw new Error('browser closed');
+      }
+    };
+    await expect(joinProjectGroup(desktop.groups, projectId)).rejects.toThrow(
+      'browser closed'
+    );
+    expect(commits(srv, projectId).at(-1)).toMatchObject({
+      kind: 'external',
+      sender_device_id: 'owner_desktop'
+    });
+    expect(pendingProposals(srv, projectId)).toBe(0);
+    expect(listedUsers(srv, projectId)).toContain(OTHER);
+
+    // No pending proposal is left to stop the editor: the Worker does.
+    await refusedWith(
+      editor.store.saveProjectDocument({
+        projectId,
+        expectedVersion: opened.version,
+        document: edited(opened, 'Written while the departed is in the group')
+      }),
+      409,
+      'E2EE_DEPARTURE_PENDING'
+    );
+    // The owner's other device drops the departed identity on its next
+    // open, without the closed browser's memory.
+    await catchUpProjectGroup(laptop.groups, projectId);
+    await commitPendingDepartures(laptop.groups, projectId);
+    expect(listedUsers(srv, projectId)).not.toContain(OTHER);
+    expect(commits(srv, projectId).at(-1)).toMatchObject({
+      kind: 'commit',
+      sender_user_id: OWNER,
+      sender_device_id: 'owner_laptop'
+    });
+    // Writes resume.
+    await editor.store.saveProjectDocument({
+      projectId,
+      expectedVersion: opened.version,
+      document: edited(opened, 'Written once the departed is out')
+    });
+  });
+
+  it('lets the owner’s rejoin settle more departures than a Commit states', async () => {
+    const { srv, viewer, editor, projectId } = await project(undefined, owner2);
+    await leaveProject(viewer.groups, projectId);
+    const keyEpoch = serverKeyEpoch(srv, projectId);
+    // Sixteen more pending in the same epoch (seventeen in all), past
+    // the sixteen a Commit may state.
+    for (let index = 0; index < 16; index++) {
+      storeProposal(
+        srv.db,
+        projectId,
+        keyEpoch,
+        index.toString(16).padStart(64, '0'),
+        null
+      );
+    }
+    expect(pendingProposals(srv, projectId)).toBe(17);
+    const desktop = device(srv, owner2, 'owner_desktop', {
+      members: [other, third]
+    });
+    await joinProjectGroup(desktop.groups, projectId);
+    expect(pendingProposals(srv, projectId)).toBe(0);
+    expect(
+      rows<{ n: number }>(
+        srv,
+        `SELECT COUNT(*) AS n FROM e2ee_mls_proposals
+         WHERE project_id = ? AND outcome = 'rejected'
+           AND settled_key_epoch = ?`,
+        projectId,
+        keyEpoch + 1
+      )[0]!.n
+    ).toBe(17);
+    // The one whose SelfRemove verified is dropped; the others name nobody.
+    expect(listedUsers(srv, projectId)).not.toContain(OTHER);
+    await catchUpProjectGroup(editor.groups, projectId);
+  });
+
+  it('answers a session that ended before the Commit landed with a sign-in error, though a departure landed too', async () => {
+    let race: { projectId: string; keyEpoch: number } | null = null;
+    const { srv, viewer, projectId } = await project((db, sql) => {
+      if (!race || !/^\s*INSERT INTO e2ee_mls_commits/.test(sql)) return;
+      db.prepare('DELETE FROM auth_sessions WHERE user_id = ?').run(OTHER);
+      storeProposal(db, race.projectId, race.keyEpoch, 'cd'.repeat(32), THIRD);
+      race = null;
+    });
+    const before = serverKeyEpoch(srv, projectId);
+    race = { projectId, keyEpoch: before };
+    await expect(
+      commitProjectGroup(viewer.groups, projectId)
+    ).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof ProjectGroupApiError &&
+        error.status === 401 &&
+        error.code === 'E2EE_SESSION_REQUIRED'
+    );
+    expect(serverKeyEpoch(srv, projectId)).toBe(before);
+  });
+
+  it('drops a recovered Commit the Worker refuses when it is sent again', async () => {
+    const { srv, viewer, editor, projectId } = await project();
+    const ref = { userId: OTHER, deviceId: 'other_laptop', projectId };
+    // Built and stored, then never sent: the connection dropped.
+    viewer.before = async (path, init) => {
+      if (isCommitPost(path, init)) throw new Error('offline');
+    };
+    await expect(commitProjectGroup(viewer.groups, projectId)).rejects.toThrow(
+      'offline'
+    );
+    expect(await viewer.sessions.pendingCommit(ref)).not.toBeNull();
+    // Recovery reads the group with nothing pending and sends it again; a
+    // departure lands first, so the Worker refuses it.
+    let sent = 0;
+    viewer.before = async (path, init) => {
+      if (!isCommitPost(path, init)) return;
+      sent++;
+      await leaveProject(editor.groups, projectId);
+    };
+    const before = serverKeyEpoch(srv, projectId);
+    await expect(recoverProjectGroup(viewer.groups, projectId)).resolves.toBe(
+      'discarded'
+    );
+    expect(sent).toBe(1);
+    expect(serverKeyEpoch(srv, projectId)).toBe(before);
+    expect(await viewer.sessions.pendingCommit(ref)).toBeNull();
+    // Nothing is sent again.
+    viewer.before = undefined;
+    await expect(recoverProjectGroup(viewer.groups, projectId)).resolves.toBe(
+      'none'
+    );
   });
 });

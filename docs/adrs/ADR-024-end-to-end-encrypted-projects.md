@@ -5080,14 +5080,27 @@ What a viewer no longer does:
   reference (RFC 9420 §12.4.3.2), so without an exception a departure
   pending while no writer holds a session (the owner lost its state, no
   editor, a viewer online) would block every writer from rejoining. The
-  owner's own rejoin is that exception: it states every pending proposal
-  as rejected, which settles them, and the owner's next Commit drops the
-  departed member, with all its leaves and its role (`joinProjectGroup`).
-  The owner drops only a sender whose SelfRemove signature it verified
-  against that leaf's key in the GroupInfo the rejoin is built from
-  (`verifiedSelfRemoveSender`). The departure itself was already in force
-  for access: the Worker dropped the sender's membership when it stored
-  the proposal. An editor without a session waits for the owner.
+  owner's own rejoin is that exception. The Worker settles every proposal
+  pending in its epoch as rejected with it, however many, without the
+  rejoin stating them (a Commit states at most 16, for D1's bound-value
+  limit). The owner's next Commit then drops the departed member, with all
+  its leaves and its role (`joinProjectGroup`): at once for a sender whose
+  SelfRemove signature it verified against that leaf's key in the
+  GroupInfo the rejoin is built from (`verifiedSelfRemoveSender`). The
+  departure was already in force for access: the Worker dropped the
+  sender's membership when it stored the proposal. An editor without a
+  session waits for the owner.
+- **Writes wait for the drop.** Until it lands, the departed identity's
+  leaves are still in the tree and learn every new epoch's keys. The
+  Worker therefore refuses every content write (409
+  `E2EE_DEPARTURE_PENDING`) while the roles of the write's epoch still list
+  an identity whose SelfRemove was settled as rejected and which holds no
+  access (`refuseUnfinishedDepartures`). That state is the Worker's own, so
+  it holds through a browser that closes at any point. Any of the owner's
+  devices clears it on its next open or write: its due Commit drops every
+  identity the Worker reports as departed that the roles still list
+  (`departedIdentities`). The same holds for a departure a committer's
+  engine rejected, which used to leave the leaf in the tree unnoticed.
 - **Anything else the MLS policy would let a member do**, now or later.
   In particular the stage (c) superseded-leaf Remove of another identity's
   leaf (Amendment 2026-12-03, open issue 5) is the owner's or an editor's.
@@ -5177,6 +5190,10 @@ this changes nothing today.
   and before it was sequenced (the Worker re-reads the pending proposals
   when the sequencing batch wrote nothing). The browser drops it and
   reports `departure-pending`.
+- **401 `E2EE_SESSION_REQUIRED` comes first.** When a Commit's batch
+  wrote nothing, the Worker checks the session before any explanation a
+  concurrent change could give, so a session that ended is not reported
+  as a pending departure.
 - **Dropping is not best effort.** If the browser cannot drop a refused
   Commit from its stored session, that storage error is what the caller
   sees, and the Commit stays recorded. The next recovery decides about it:
@@ -5226,11 +5243,17 @@ This narrows `csf_4113490f`. It does not close it.
 - **An editor's rejoin while a departure is pending** waits for the owner
   or an editor with a session to commit it. Only the owner's rejoin settles
   it itself.
-- **The owner's drop after its rejoin.** The rejoin settles the departure
-  as rejected. If the owner's next Commit, which drops the departed member,
-  does not land (the owner goes offline, or another Commit takes the epoch
-  and the retry fails), the departed member's leaves stay in the group
-  until the owner removes that member. Its access is already gone.
+- **The owner's drop after its rejoin.** If the owner's Commit that drops
+  the departed member does not land (its browser closes, or another Commit
+  takes the epoch and the retry fails), the Worker holds every write until
+  one of the owner's devices opens the project again and drops it.
+- **The drop after a crash rests on the server's word.** Verifying a
+  SelfRemove needs the GroupContext of the epoch it was sent in, which
+  nothing stores once the epoch has moved. So the owner's due Commit drops
+  an identity that holds leaves on the server's report that it left and
+  has no access. A server that lies can make the owner's browser drop an
+  identity the server already shuts out. Before this amendment the owner
+  dropped only identities without leaves on that report.
 
 ### Required tests
 
@@ -5254,7 +5277,15 @@ This narrows `csf_4113490f`. It does not close it.
     rejoin settles the departure as rejected and drops the departed
     member, and the viewer's device then rejoins;
   - a refused Commit the browser fails to drop surfaces the storage error,
-    stays recorded, and is discarded by the next recovery;
+    stays recorded, and is discarded by the next recovery; a recovered
+    Commit the Worker refuses when it is sent again is discarded;
+  - the owner's browser closing between its rejoin and the drop: an
+    editor's write is refused (409), the owner's other device drops the
+    departed member on its next open, and writes resume;
+  - seventeen pending proposals, more than a Commit states, settled by the
+    owner's rejoin;
+  - a session that ended before the Commit's batch, with a departure stored
+    meanwhile, answers 401, not 409;
   - owner and editor Commits are unchanged: an editor commits a departure,
     the owner changes roles, and the Worker does not judge an editor's
     content;

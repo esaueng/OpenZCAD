@@ -2703,18 +2703,21 @@ async function submitPending(
  * 2026-12-04): an External Commit cannot carry a proposal by reference
  * (RFC 9420 §12.4.3.2), and only the owner and editors may commit one, so
  * without this a departure that only viewers could see would hold the
- * project once the owner lost its state. The rejoin settles every pending
- * proposal as rejected, and names the identities whose SelfRemove verifies
- * against the GroupInfo it is built from (`verifiedSelfRemoveSender`), for
- * the owner to drop next. Null when nothing is pending, or for anyone but
- * the owner, whose rejoin then waits as before (409
- * `E2EE_DEPARTURE_PENDING`).
+ * project once the owner lost its state. The Worker settles every pending
+ * proposal of the epoch as rejected with the rejoin, however many, and
+ * holds every write until the departed identities are out of the group
+ * (`refuseUnfinishedDepartures`). This names the ones whose SelfRemove
+ * verifies against the GroupInfo the rejoin is built from
+ * (`verifiedSelfRemoveSender`), for the owner to drop at once; a drop that
+ * does not land is the owner's next due Commit (`departedIdentities`).
+ * Null when nothing is pending, or for anyone but the owner, whose rejoin
+ * then waits as before (409 `E2EE_DEPARTURE_PENDING`).
  */
 async function lapsedDepartures(
   ctx: ProjectGroupContext,
   projectId: string,
   group: E2eeProjectGroupRecord
-): Promise<Departures | null> {
+): Promise<string[] | null> {
   if (!ctx.api.proposals || !((group.pendingProposals ?? 0) > 0)) return null;
   const groupInfo = bytes(group.groupInfo);
   let roles: ProjectRoles;
@@ -2727,23 +2730,16 @@ async function lapsedDepartures(
   if (owner !== ctx.account.userId) return null;
   const keyEpoch = group.keyEpochBase + group.epoch;
   const { proposals } = await ctx.api.proposals(projectId, keyEpoch);
-  const rejected: string[] = [];
   const leaving = new Set<string>();
   for (const proposal of proposals) {
     if (proposal.keyEpoch !== keyEpoch) continue;
-    rejected.push(proposal.proposalHash);
     const sender = await verifiedSelfRemoveSender(
       groupInfo,
       bytes(proposal.message)
     );
     if (sender && sender.userId !== owner) leaving.add(sender.userId);
   }
-  return {
-    applied: [],
-    rejected,
-    leaving: [...leaving],
-    settles: rejected.length > 0
-  };
+  return [...leaving];
 }
 
 /** Drops a Commit or rejoin the Worker will never sequence. */
@@ -2879,8 +2875,7 @@ export async function joinProjectGroup(
         history,
         replaceDedupeSecret:
           result.change.removed.some((leaf) => revoked.has(leaf.deviceId)) ||
-          (await wrapIsStale(ctx, projectId, group.keyEpochBase + group.epoch)),
-        ...(lapsed ? { departures: lapsed } : {})
+          (await wrapIsStale(ctx, projectId, group.keyEpochBase + group.epoch))
       }
     );
     if (submitted.accepted) {
@@ -2888,11 +2883,11 @@ export async function joinProjectGroup(
       await publishConfirmedAuthority(ctx, projectId, group.keyEpochBase);
       // The departures the rejoin could not commit: the owner drops the
       // identities whose SelfRemove it verified, with all their leaves.
-      if (lapsed?.leaving.length) {
+      if (lapsed?.length) {
         const listed = new Set(
           (await ctx.sessions.status(ref)).roles?.users.map((u) => u.userId)
         );
-        const dropUsers = lapsed.leaving.filter((id) => listed.has(id));
+        const dropUsers = lapsed.filter((id) => listed.has(id));
         if (dropUsers.length) {
           return await commitProjectGroup(ctx, projectId, { dropUsers });
         }
@@ -3255,7 +3250,12 @@ async function dueCommit(
   // due Commit waits until the owner or an editor has committed them.
   if (isViewer(ctx, status) && (group.pendingProposals ?? 0) > 0) return null;
   const rotation = await rotationRequest(ctx, projectId, status, group);
-  const departed = await departedIdentities(ctx, projectId, status);
+  const departed = await departedIdentities(
+    ctx,
+    projectId,
+    status,
+    departures.leaving
+  );
   if (!rotation && !departures.settles && departed.length === 0) return null;
   return {
     request: {
@@ -3387,18 +3387,25 @@ async function processDepartures(
 }
 
 /**
- * For the owner: identities the roles still list that hold no leaf and
- * that the server reports as having left (slice 5-5), to drop from the
- * roles. A departure's Commit removes the leaf but not the roles entry,
- * which only the owner changes; until it goes, the MLS rejoin rules would
- * still let another device of that identity rejoin with an old rejoin PSK
- * (the Worker refuses one, since the member's access is gone). A server
- * that lies can only name an identity without leaves, which cannot act.
+ * For the owner: identities the roles still list that the server reports
+ * as having left (slice 5-5), to drop from the roles with any leaf they
+ * hold, but for `leaving` (whose SelfRemove the Commit applies; mls-rs
+ * refuses a leaf removed twice). A departure's Commit removes the leaf but
+ * not the roles entry, which only the owner changes; until it goes, the
+ * MLS rejoin rules would still let another device of that identity rejoin
+ * with an old rejoin PSK (the Worker refuses one, since the member's access
+ * is gone). A departure settled as rejected (the owner's rejoin, ADR-024,
+ * Amendment 2026-12-04, or a committer's engine refusing the proposal)
+ * leaves its leaves in the tree, and the Worker holds every write until
+ * this drops them. That rests on the server's word that the identity left
+ * and lost its access: a server that lies can make the owner's browser
+ * drop an identity the server already shuts out.
  */
 async function departedIdentities(
   ctx: ProjectGroupContext,
   projectId: string,
-  status: SessionStatus
+  status: SessionStatus,
+  leaving: readonly string[] = []
 ): Promise<string[]> {
   const roles = status.roles;
   if (!roles || !ctx.api.proposals || status.epoch === null) return [];
@@ -3408,20 +3415,16 @@ async function departedIdentities(
   ) {
     return [];
   }
-  const leafless = roles.users
-    .filter(
-      (user) =>
-        user.role !== 'owner' &&
-        !status.members.some((member) => member.userId === user.userId)
-    )
+  const listed = roles.users
+    .filter((user) => user.role !== 'owner' && !leaving.includes(user.userId))
     .map((user) => user.userId);
-  if (leafless.length === 0) return [];
+  if (listed.length === 0) return [];
   const group = await fetchGroup(ctx, projectId);
   const { departed } = await ctx.api.proposals(
     projectId,
     group.keyEpochBase + status.epoch
   );
-  return leafless.filter((userId) => departed.includes(userId));
+  return listed.filter((userId) => departed.includes(userId));
 }
 
 /** An open removal check (`ProjectGroupContext.removalChecks`). */
