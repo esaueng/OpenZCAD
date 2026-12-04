@@ -894,12 +894,20 @@ export type GeometryWorkerResult =
       projectId: ProjectId;
       version: number;
       transient?: boolean;
+      /**
+       * Display geometry of a stored session restored body by body
+       * (`progressiveRestore`): shown only while the project still opens on
+       * a remembered camera (see `useGeometryWorker`).
+       */
+      restore?: true;
       packet: ProjectionPacket;
     }
   | {
       type: 'geometry-ready';
       projectId: string;
       version: number;
+      /** See the `projection-delta` field. */
+      restore?: true;
       geometry: GeometryReadyState;
     }
   | {
@@ -2278,6 +2286,12 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
               !request.proposeCarry
                 ? await kernelSessions.offer(exact, document, contentKey!)
                 : undefined;
+            // Shown body by body only when the app asked; its packets are
+            // tagged so the app can still hold them (`restore`).
+            const progressiveRestore =
+              persistedSession !== undefined &&
+              request.type === 'sync' &&
+              request.progressiveRestore === true;
             lastSessionRestore = undefined;
             post(stateFor('rebuilding', request, { stale: true }));
             // A superseded rebuild stops at the next feature boundary (a
@@ -2351,6 +2365,7 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
                             type: 'projection-delta',
                             projectId: document.projectId,
                             version: document.version,
+                            ...(progressiveRestore ? { restore: true } : {}),
                             packet
                           },
                           projectionTransferables(packet)
@@ -2366,11 +2381,7 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
                   ? { proposeCarry: true }
                   : {}),
                 ...(persistedSession ? { persistedSession } : {}),
-                ...(persistedSession &&
-                request.type === 'sync' &&
-                request.progressiveRestore
-                  ? { progressiveRestore: true }
-                  : {})
+                ...(progressiveRestore ? { progressiveRestore: true } : {})
               }
             );
             if (persistedSession)

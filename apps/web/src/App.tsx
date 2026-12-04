@@ -5124,6 +5124,10 @@ export function App() {
       setResumeViewGeneration((value) => value + 1);
     },
     resetView() {
+      // A restore shown body by body is taken back first: the viewer then
+      // opens without a camera on an empty model and frames the complete
+      // one once, not the part shown so far.
+      geometry.withholdRestoreDisplay();
       forgetProjectView();
       setHiddenBodyIds(new Set());
       setSelectedBodyIds([]);
@@ -5947,6 +5951,7 @@ export function App() {
     mode: DimensionMode;
   } | null>(null);
   const geometry = useGeometryWorker({
+    showRestoreProgressively: restoredProjectCamera,
     onGeometryReady: (geometry, projectId, version) => {
       const committed = committedDerivedRef.current;
       setGeometrySnapshot({

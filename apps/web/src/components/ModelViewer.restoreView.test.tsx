@@ -13,7 +13,17 @@ import { act, render } from '@testing-library/react';
 import type * as Three from 'three';
 import type { ViewportCameraState } from '@openzcad/viewport';
 import type { ModelViewerProps } from './ModelViewer';
+import { createProjectDocument } from '@openzcad/document-core';
+import {
+  toUserId,
+  type DerivedState,
+  type GeometryReadyState
+} from '@openzcad/shared';
+import type { CommandManager } from '@openzcad/command-system';
 import { useProjectView } from '../hooks/useProjectView';
+import { useGeometryWorker } from '../hooks/useGeometryWorker';
+import { ProjectionSender } from '../lib/projectionStream';
+import type { GeometryWorkerResult } from '../worker/geometryWorker';
 import { loadProjectView, saveProjectView } from '../lib/workspaceSession';
 
 /**
@@ -407,6 +417,189 @@ describe('a restored model with no remembered camera', () => {
     // Every pose it saved frames the whole model, far from the first body.
     for (const pose of settled) expect(pose.target[0]).toBeGreaterThan(100);
     expect(savedCamera()!.target[0]).toBeGreaterThan(100);
+    view.unmount();
+  });
+});
+
+class FakeWorker {
+  static instances: FakeWorker[] = [];
+  onmessage: ((event: MessageEvent<GeometryWorkerResult>) => void) | null =
+    null;
+  onerror: ((event: ErrorEvent) => void) | null = null;
+  onmessageerror: ((event: MessageEvent) => void) | null = null;
+  postMessage = vi.fn();
+  terminate = vi.fn();
+  constructor() {
+    FakeWorker.instances.push(this);
+  }
+  emit(message: GeometryWorkerResult) {
+    this.onmessage?.({ data: message } as MessageEvent<GeometryWorkerResult>);
+  }
+}
+
+/**
+ * The app's wiring of a restore: the real `useGeometryWorker` asks
+ * `useProjectView.restoredCamera` at receipt (`showRestoreProgressively`),
+ * and a view reset withholds what was shown before the viewer remounts
+ * without a camera (`App`'s `resetView`).
+ */
+function LiveWorkspace(props: {
+  manager: CommandManager;
+  resetRef: { current: (() => void) | null };
+  shown: string[][];
+}) {
+  const document = props.manager.document;
+  const projectId = document.projectId;
+  const view = useProjectView(projectId);
+  const [restored, setRestored] = useState(false);
+  const [generation, setGeneration] = useState(0);
+  const [geometry, setGeometry] = useState<GeometryReadyState | null>(null);
+  const [derived, setDerived] = useState<DerivedState | null>(null);
+  const worker = useGeometryWorker({
+    manager: () => props.manager,
+    onDerived: setDerived,
+    onGeometryReady: (next) => setGeometry(next),
+    onError: () => {},
+    showRestoreProgressively: (id) => view.restoredCamera(id)
+  });
+  useEffect(() => {
+    view.restore(projectId, DEFAULTS, 'mm');
+    worker.sync(document, [], {
+      persistSession: true,
+      progressiveRestore: view.restoredCamera(projectId)
+    });
+    setRestored(true);
+    // Once, as an open does.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  props.resetRef.current = () => {
+    worker.withholdRestoreDisplay();
+    view.forget();
+    setGeneration((value) => value + 1);
+  };
+  if (!restored) return null;
+  const bodies = Object.values(
+    (derived ?? geometry)?.bodyRepresentations ?? {}
+  );
+  props.shown.push(bodies.map((body) => body.bodyId));
+  return createElement(ModelViewer, {
+    ...idleProps(),
+    key: `view-${generation}`,
+    bodies,
+    initialView: view.initialView,
+    geometryTrace: {
+      projectId,
+      version: document.version,
+      analysis: derived ? 'ready' : 'pending'
+    },
+    onViewChange: (camera: ViewportCameraState) => {
+      reports.push(camera);
+      view.onCameraChange(projectId, camera);
+    },
+    onViewSettled: (camera: ViewportCameraState) => {
+      settled.push(camera);
+      view.onCameraSettled(projectId, camera);
+    }
+  } as unknown as ModelViewerProps);
+}
+
+describe('a restore whose remembered camera is reset while it is shown', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('takes back what it showed and frames only the complete model, once', () => {
+    FakeWorker.instances = [];
+    vi.stubGlobal('Worker', FakeWorker);
+    const document = createProjectDocument('Restore reset', toUserId('user'));
+    const projectId = document.projectId;
+    const savedView = () => loadProjectView(projectId)?.camera ?? null;
+    saveProjectView(projectId, {
+      camera: REMEMBERED,
+      projection: 'perspective',
+      settings: { showGrid: true, displayMode: 'shaded-edges' },
+      hiddenBodyIds: [],
+      units: 'mm'
+    });
+    const manager = { document } as CommandManager;
+    const resetRef: { current: (() => void) | null } = { current: null };
+    const shown: string[][] = [];
+    const view = render(
+      createElement(LiveWorkspace, { manager, resetRef, shown })
+    );
+    settle();
+    const worker = FakeWorker.instances.at(-1)!;
+    expect(worker.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'sync', progressiveRestore: true })
+    );
+    const sender = new ProjectionSender('restore-reset');
+    const restorePacket = (bodies: unknown[]) =>
+      act(() => {
+        worker.emit({
+          type: 'projection-delta',
+          projectId,
+          version: document.version,
+          restore: true,
+          packet: sender.encode(projectId, {
+            bodyRepresentations: Object.fromEntries(
+              bodies.map((body) => [(body as { bodyId: string }).bodyId, body])
+            ),
+            warnings: [],
+            featureWarnings: [],
+            updatedAt: document.derived.updatedAt,
+            analysis: 'pending'
+          } as GeometryReadyState)
+        });
+      });
+
+    // Under the remembered camera the first body is shown at once.
+    restorePacket([small]);
+    settle();
+    expect(shown.at(-1)).toEqual(['small']);
+    expect(savedView()!.target).toEqual(REMEMBERED.target);
+
+    // The user opens with the default view before the restore completes.
+    const remembered = savedView();
+    act(() => resetRef.current!());
+    settle();
+    expect(shown.at(-1)).toEqual([]);
+    const reset = settled.length;
+    restorePacket([small, large]);
+    settle();
+    // Held: no body, no fit, nothing saved until the complete model.
+    expect(shown.at(-1)).toEqual([]);
+    expect(settled.length).toBe(reset);
+    expect(savedView()).toEqual(remembered);
+
+    act(() => {
+      worker.emit({
+        type: 'projection-delta',
+        projectId,
+        version: document.version,
+        packet: sender.encode(projectId, {
+          ...document.derived,
+          // A complete projection carries each body's measurements.
+          bodyRepresentations: {
+            small: { ...small, volume: 0 },
+            large: { ...large, volume: 0 }
+          }
+        } as unknown as DerivedState)
+      });
+      worker.emit({
+        type: 'state',
+        phase: 'ready',
+        stale: false,
+        projectId,
+        version: document.version
+      });
+    });
+    settle();
+    expect(shown.at(-1)).toEqual(['small', 'large']);
+    const framed = settled.slice(reset);
+    expect(framed.length).toBeGreaterThan(0);
+    // Every pose saved since the reset frames the whole model.
+    for (const pose of framed) expect(pose.target[0]).toBeGreaterThan(100);
+    expect(savedView()!.target[0]).toBeGreaterThan(100);
     view.unmount();
   });
 });

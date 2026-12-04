@@ -6,7 +6,12 @@ import {
   listFeaturesInOrder
 } from '@openzcad/document-core';
 import type { PersistedHistorySession } from '@openzcad/kernel-adapter/exact';
-import { toBodyId, toUserId, type ProjectDocument } from '@openzcad/shared';
+import {
+  toBodyId,
+  toUserId,
+  type GeometryReadyState,
+  type ProjectDocument
+} from '@openzcad/shared';
 import { geometryContentKey } from './exactRebuildCache';
 import type { GeometryWorkerRequest } from './geometryWorker';
 import {
@@ -203,7 +208,20 @@ describe('geometry worker persisted sessions', { timeout: 15_000 }, () => {
     ['shows a restore whole by default', false]
   ])('%s', async (_case, progressive) => {
     store.load.mockResolvedValueOnce(SESSION);
-    const { scope, adapter } = await installWorker();
+    // The adapter shows one body before its complete projection.
+    const { scope, adapter } = await installWorker(async (...args) => {
+      const options = args[4] as {
+        onGeometryReady?: (geometry: GeometryReadyState) => void;
+      };
+      const complete = derived();
+      options.onGeometryReady?.({
+        bodyRepresentations: complete.bodyRepresentations,
+        warnings: [],
+        updatedAt: complete.updatedAt,
+        analysis: 'pending'
+      });
+      return complete;
+    });
     post(scope, {
       type: 'sync',
       document,
@@ -223,6 +241,15 @@ describe('geometry worker persisted sessions', { timeout: 15_000 }, () => {
         expect.objectContaining({ progressiveRestore: true })
       );
     else expect(options).not.toHaveProperty('progressiveRestore');
+    // Its early display is tagged as a restore's, for the app to hold when
+    // the camera it was shown under is gone; the complete projection never.
+    const deltas = scope.postMessage.mock.calls
+      .map(([message]) => message as Record<string, unknown>)
+      .filter((message) => message.type === 'projection-delta');
+    expect(deltas).toHaveLength(2);
+    expect(deltas.map((message) => message.restore)).toEqual(
+      progressive ? [true, undefined] : [undefined, undefined]
+    );
     await settle();
   });
 
