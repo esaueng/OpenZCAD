@@ -153,13 +153,15 @@ interface SectionToolboxProps {
  */
 
 /**
- * Where the stage's free space starts, in viewport pixels: the stage's top
- * plus its `--stage-top` clearance under the workspace toolbar. That custom
- * property holds unresolved CSS math (`calc(40px + 10px * 2)`), which
- * `parseFloat` reads as NaN, so the controls fell back to 8 px and opened
- * under the toolbar (#1629). A probe lets layout resolve the length.
+ * The stage's `--stage-top` clearance under the workspace toolbar, in
+ * pixels. That custom property holds unresolved CSS math
+ * (`calc(40px + 10px * 2)`), which `parseFloat` reads as NaN, so the
+ * controls fell back to 8 px and opened under the toolbar (#1629). A probe
+ * lets layout resolve the length. Adding and removing it dirties the stage's
+ * layout and style, so it is read when the stage or its anchors change, not
+ * each time the controls' own content does.
  */
-function stageTopEdge(panel: HTMLElement, stage: Element | null): number {
+function stageClearance(panel: HTMLElement, stage: Element | null): number {
   const host = stage instanceof HTMLElement ? stage : panel.parentElement;
   if (!host) return 8;
   const probe = document.createElement('div');
@@ -169,11 +171,34 @@ function stageTopEdge(panel: HTMLElement, stage: Element | null): number {
   host.appendChild(probe);
   const clearance = probe.getBoundingClientRect().height;
   probe.remove();
-  return (
-    host.getBoundingClientRect().top +
-    (Number.isFinite(clearance) && clearance > 0 ? clearance : 8)
-  );
+  return Number.isFinite(clearance) && clearance > 0 ? clearance : 8;
 }
+
+/**
+ * Where the stage's free space starts, in viewport pixels: the stage's top
+ * plus its clearance.
+ */
+function stageTopEdge(
+  panel: HTMLElement,
+  stage: Element | null,
+  clearance: number
+): number {
+  const host = stage instanceof HTMLElement ? stage : panel.parentElement;
+  if (!host) return 8;
+  return host.getBoundingClientRect().top + clearance;
+}
+
+/** The keys that move the offset slider; their release commits the cut. */
+const SLIDER_KEYS = new Set([
+  'ArrowRight',
+  'ArrowUp',
+  'ArrowLeft',
+  'ArrowDown',
+  'PageUp',
+  'PageDown',
+  'Home',
+  'End'
+]);
 
 export function SectionToolbox({
   section,
@@ -280,25 +305,53 @@ export function SectionToolbox({
     const panel = panelRef.current;
     if (!panel || inline) return;
     let frame: number | null = null;
+    // What this effect last wrote. The placement reads the controls where
+    // layout put them by taking its own translate back off the box it
+    // measures, rather than clearing the style and measuring again: each
+    // clear-then-read forced a full style and layout pass, several per
+    // placement, and the controls are placed again whenever their content
+    // changes size (an overlap note coming and going mid-drag). On a large
+    // model that was most of a slider step's main-thread time.
+    panel.style.translate = '';
+    panel.style.maxHeight = '';
+    let shiftX = 0;
+    let shiftY = 0;
+    let clamped = false;
+    let clearance: number | null = null;
     function place() {
       if (!panel) return;
-      panel.style.translate = '';
-      panel.style.maxHeight = '';
+      if (clamped) {
+        // The cap changes the controls' height, and with it where a bottom-
+        // anchored box starts: measure them at their own height again.
+        panel.style.maxHeight = '';
+        clamped = false;
+      }
       const stage = panel.closest('.viewer-area');
+      clearance ??= stageClearance(panel, stage);
       const rail = panel.closest('.instrument-rail')?.getBoundingClientRect();
       const footer = stage
         ?.querySelector('.command-bar-lane')
         ?.getBoundingClientRect();
-      const stageTop = stageTopEdge(panel, stage);
+      const stageTop = stageTopEdge(panel, stage, clearance);
       const right = rail?.left ?? window.innerWidth;
       const bottom = footer?.top ?? window.innerHeight;
       // Below the toolbar and clear of the footer's guidance on a short
       // screen (844 × 390): the controls scroll rather than cover either.
       const room = Math.floor(bottom - 48 - stageTop);
-      if (room > 0 && panel.getBoundingClientRect().height > room) {
+      let measured = panel.getBoundingClientRect();
+      if (room > 0 && measured.height > room) {
         panel.style.maxHeight = `${room}px`;
+        clamped = true;
+        measured = panel.getBoundingClientRect();
       }
-      const box = panel.getBoundingClientRect();
+      // `translate` moves the painted box after layout, so the box layout
+      // gave the controls is the measured one less the last shift.
+      const box = {
+        x: measured.x - shiftX,
+        y: measured.y - shiftY,
+        width: measured.width,
+        height: measured.height
+      };
       const x = Math.max(8, Math.min(box.x, right - box.width - 8));
       // Beside its button the controls hang mid-stage. Where they would also
       // stand across the canvas's middle (a stage narrower than about three
@@ -316,20 +369,36 @@ export function SectionToolbox({
       const y = across
         ? stageTop
         : Math.max(stageTop, Math.min(box.y, bottom - box.height - 48));
-      panel.style.translate = `${x - box.x}px ${y - box.y}px`;
+      const nextX = x - box.x;
+      const nextY = y - box.y;
+      if (nextX !== shiftX || nextY !== shiftY) {
+        panel.style.translate = `${nextX}px ${nextY}px`;
+        shiftX = nextX;
+        shiftY = nextY;
+      }
     }
     function schedulePlacement() {
+      // The stage, a rail, the window or a dock moved: the clearance may
+      // have changed with it (a media query, a class on an ancestor).
+      clearance = null;
       place();
       // Resize callbacks can precede the parent's responsive positioning.
       // Measure again after that layout settles, without a permanent loop.
       if (frame !== null) cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
         frame = null;
+        clearance = null;
         place();
       });
     }
     schedulePlacement();
-    const observer = new ResizeObserver(schedulePlacement);
+    const observer = new ResizeObserver((entries) => {
+      // Only the controls' own size changed (a line of text came or went):
+      // nothing they are placed against moved, so one placement, from the
+      // layout this callback already has, is enough.
+      if (entries.every((entry) => entry.target === panel)) place();
+      else schedulePlacement();
+    });
     observer.observe(panel);
     // Dock changes move the anchor without changing the toolbox's own size.
     const stage = panel.closest('.viewer-area');
@@ -579,7 +648,11 @@ export function SectionToolbox({
           }}
           onPointerUp={commitSlider}
           onPointerCancel={commitSlider}
-          onKeyUp={commitSlider}
+          onKeyUp={(event) => {
+            // Only the slider's own keys move it, so only their release
+            // commits: releasing Shift mid-drag must not end the drag.
+            if (SLIDER_KEYS.has(event.key)) commitSlider();
+          }}
           onBlur={commitSlider}
           aria-label="Section plane offset"
           aria-valuetext={`${formatSectionOffset(shownOffset)} ${units}`}

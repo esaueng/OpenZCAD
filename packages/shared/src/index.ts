@@ -23,6 +23,7 @@ export * from './configurations';
 export * from './assembly';
 export * from './assembly-coupling';
 export * from './assembly-kinematics';
+export * from './assembly-screw';
 export * from './body-clash';
 export * from './surface-analysis';
 export * from './gear-mesh-types';
@@ -621,7 +622,30 @@ export type SketchCompositeId = Brand<string, 'SketchCompositeId'>;
 // same command. An older client would replay only the datum and leave those
 // frames naming a datum the model no longer declares, so it must refuse the
 // document. Additive: earlier documents open unchanged. Builds on v156.
-export const PROJECT_DOCUMENT_SCHEMA_VERSION = 157 as const;
+// v160 adds AS08 `kind: 'screw'` on an assembly coupling: a coupling made as
+// a screw (a revolute joint's turn driving a slider by a thread's lead) as
+// against a plain ratio between the same joints, which store the same
+// relation. An older client would reopen and edit a screw as a ratio, so it
+// must refuse the document. Additive: earlier documents open unchanged.
+// Builds on v157 on main (v158 and v159 are claimed by #2659 and #2669).
+// v163 adds M02 circular pattern orientation (`orientation: 'uniform'`, each
+// copy moved round the ring without turning) and a grid pattern's third
+// direction (`axis3`, `count3`, `spacing3`, optionally `spacingMode3:
+// 'total'`), whose copies past the first layer are labelled `c-r-k`. An
+// older client would turn every uniform copy and build one layer of the
+// grid, so it must refuse. Absent fields build as before. Builds on v162
+// (v161 is claimed by F01 #2659, v162 by S07).
+// v164 adds S07 arc tangency and the diameter dimension: a sketch tangent
+// between a line and an arc with no contact point, or between two curves
+// (arcs or circles) anywhere along them with the recorded `side`, and a
+// radius dimension with `diameter`, whose value is the diameter. An older
+// client would refuse the point-free tangents and read a diameter as a
+// radius, drawing the circle twice its size, so it must refuse the
+// document. Additive: earlier documents open unchanged. Builds on v163
+// (#2669).
+// v165 stores Add or Cut and its target on revolves, lofts and sweeps.
+// Builds on v164 (#2670).
+export const PROJECT_DOCUMENT_SCHEMA_VERSION = 165 as const;
 /** M04 (v133): a section vertex a loft connection starts from. */
 export type LoftConnectionVertex =
   | {
@@ -751,6 +775,12 @@ export type BooleanOperation = 'union' | 'subtract' | 'intersect';
 export type BooleanKeepOriginals = 'all' | 'target' | 'tools';
 export type PatternKind =
   'linear' | 'circular' | 'grid' | 'points' | 'path' | 'mirror';
+/**
+ * M02 (schema v163): how a circular pattern's copies stand. `'rotated'`
+ * turns each copy with the ring (the default); `'uniform'` only moves it
+ * round, keeping the original's orientation.
+ */
+export type PatternOrientation = 'rotated' | 'uniform';
 
 /** M02 (schema v63): the sketch points a `points` pattern repeats at. */
 export interface PatternPoints {
@@ -2219,6 +2249,9 @@ export interface SketchNode extends BaseNode {
   promotions?: SketchPromotion[];
 }
 
+/** S07 (v164): which way two tangent curves touch. */
+export type SketchTangentSide = 'external' | 'internal';
+
 export interface SketchDimensionLabelPosition {
   x: number;
   y: number;
@@ -2265,12 +2298,22 @@ export type SketchConstraintData =
    *
    * S05 (v141): an arc may also touch another arc or a circle at `at`, an end
    * of an arc in the pair — what a fillet records against a curved leg.
+   *
+   * S07 (v164): a line may touch an arc's circle with no `at` (point-free,
+   * like the circle form), and two curves (arcs or circles) may touch with
+   * no `at` anywhere along them. A curve pair records `side`: `external`
+   * when each lies outside the other (centres `rA + rB` apart), `internal`
+   * when one lies inside the other (`|rA − rB|` apart). The equations hold
+   * either; the solve seeds the recorded one and refuses a result that
+   * settled on the other, so the sketch never flips. Required on a
+   * point-free curve pair, optional with `at`, absent with a line.
    */
   | {
       constraintKind: 'tangent';
       a: EntityId;
       b: EntityId;
       at?: SketchPointRef;
+      side?: SketchTangentSide;
     }
   | { constraintKind: 'concentric'; a: EntityId; b: EntityId }
   | { constraintKind: 'midpoint'; point: SketchPointRef; line: EntityId }
@@ -2280,7 +2323,17 @@ export type SketchConstraintData =
       b: SketchPointRef;
       value: ParamValue;
     }
-  | { constraintKind: 'radius'; objectId: EntityId; value: ParamValue }
+  /**
+   * A circle's or arc's driving radius. S07 (v164): with `diameter`, `value`
+   * is the diameter — the number or expression the user typed and the label
+   * shows — and the solver holds half of it. Absent is a radius, as before.
+   */
+  | {
+      constraintKind: 'radius';
+      objectId: EntityId;
+      value: ParamValue;
+      diameter?: true;
+    }
   | { constraintKind: 'angle'; a: EntityId; b: EntityId; valueDeg: ParamValue }
   /** Two points mirrored about a line: the axis bisects them at a right angle. */
   | {
@@ -2690,6 +2743,12 @@ export const FULL_REVOLVE_ANGLE_DEG = 360;
  */
 export type ExtrudeOperation = 'new-body' | 'add' | 'cut' | 'intersect';
 
+/** A standalone profile solid has no target. Automatic is a creation choice. */
+export type ProfileOperationData = {
+  operation?: Exclude<ExtrudeOperation, 'intersect'>;
+  targetBodyId?: BodyId;
+};
+
 /**
  * Persistent reference to one derived bounded sketch cell.
  *
@@ -2970,7 +3029,7 @@ export type FeatureData =
        */
       profiles?: SketchProfileReference[];
     }
-  | {
+  | ({
       featureKind: 'revolve';
       sketchId: SketchId;
       axis: RevolveAxis;
@@ -2998,8 +3057,8 @@ export type FeatureData =
        * rectangle drawn since S04.
        */
       profile?: SketchProfileReference;
-    }
-  | {
+    } & ProfileOperationData)
+  | ({
       featureKind: 'loft';
       /** User-authored section order; at least two are required. */
       sections: SketchSectionReference[];
@@ -3036,8 +3095,8 @@ export type FeatureData =
        * a curved guide, or several, is refused by name.
        */
       guides?: SketchPathReference[];
-    }
-  | {
+    } & ProfileOperationData)
+  | ({
       featureKind: 'sweep';
       profile: SketchSectionReference;
       path: SketchPathReference;
@@ -3115,7 +3174,7 @@ export type FeatureData =
        */
       profilePosition?:
         'auto' | 'intersection' | 'closest-point' | 'closest-endpoint';
-    }
+    } & ProfileOperationData)
   | {
       featureKind: 'helical-sweep';
       profile: SketchSectionReference;
@@ -3812,6 +3871,32 @@ export type FeatureData =
        * keeps the row's length. Absent is the spacing between copies.
        */
       spacingMode?: 'total';
+      /**
+       * M02 (schema v163), `patternKind: 'circular'` only: `'uniform'`
+       * moves each copy round the ring without turning it, so it keeps the
+       * original's orientation: copy `i` is translated by where the turn
+       * carries the centre of the original's bounding box (the repeated
+       * features' tools at their place, for a feature pattern). `'rotated'`,
+       * like absent, turns each copy with the ring.
+       */
+      orientation?: PatternOrientation;
+      /**
+       * M02 (schema v163), `patternKind: 'grid'` only: a third repeat axis,
+       * present exactly with `count3` and `spacing3`. Copies in the first
+       * layer keep their `"c-r"` labels; layer `k` (k ≥ 1) is labelled
+       * `"c-r-k"`, so adding or removing the third axis renames no copy.
+       */
+      axis3?: AxisId;
+      /** M02 (schema v163): spacing along `axis3`. */
+      spacing3?: ParamValue;
+      /** M02 (schema v163): instance count along `axis3`, the first layer's included. */
+      count3?: ParamValue;
+      /**
+       * M02 (schema v163), with `axis3` only: `'total'` reads `spacing3` as
+       * the distance from the first layer to the last. Absent is the
+       * spacing between layers.
+       */
+      spacingMode3?: 'total';
     }
   | {
       featureKind: 'direct-edit';

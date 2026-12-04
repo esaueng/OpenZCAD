@@ -557,4 +557,40 @@ describe('ConvertUnitsDialog', () => {
     await user.keyboard('{Escape}');
     expect(onClose).toHaveBeenCalled();
   });
+
+  // The room's refusal is read here, so the conversion module loads with
+  // the dialog rather than in the workspace's entry chunk.
+  it('puts the room’s refusal ahead of any other reason', () => {
+    const { prepare } = renderDialog({
+      blockedReason: 'You cannot convert stored units right now.',
+      collaboration: {
+        enabled: true,
+        status: 'live',
+        role: 'viewer',
+        lease: null,
+        members: [],
+        clientId: 'client_me'
+      }
+    });
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'You can view this project but not edit it'
+    );
+    expect(prepare).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Convert' })).toBeDisabled();
+  });
+
+  it('ignores a room that has nothing against converting', () => {
+    const { prepare } = renderDialog({
+      collaboration: {
+        enabled: false,
+        status: 'offline',
+        role: null,
+        lease: null,
+        members: [],
+        clientId: ''
+      }
+    });
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(prepare).toHaveBeenCalled();
+  });
 });

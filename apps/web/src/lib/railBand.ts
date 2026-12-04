@@ -15,6 +15,25 @@
 /** The instrument rail's islands, its direct children. */
 const RAIL_BAND_PARTS = '.viewer-rail, .sketch-relations, .viewport-readout';
 
+/**
+ * Whether a DOM change under the rail can move its islands, so the band must
+ * be measured again. A flyout opens inside its island, not beside it, so its
+ * own content changing (the note under the section slider, mid-drag) moves
+ * nothing; mounting or removing the flyout itself is still a change to the
+ * island. Each measure forces a style and layout pass of the page.
+ */
+export function mutationMovesIsland(
+  rail: Element,
+  record: Pick<MutationRecord, 'target'>
+): boolean {
+  if (!rail.contains(record.target)) return false;
+  const element =
+    record.target instanceof Element
+      ? record.target
+      : record.target.parentElement;
+  return !element?.closest('[data-rail-flyout]');
+}
+
 /** The rail's islands the band reads, shown or not. */
 export function railBandParts(rail: Element): Element[] {
   return Array.from(rail.children).filter((child) =>

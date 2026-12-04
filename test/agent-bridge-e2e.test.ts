@@ -128,7 +128,9 @@ const width = (document: ProjectDocument) =>
   (listFeaturesInOrder(document)[0]!.data as unknown as BoxData).dimensions
     .width;
 
-describe('openzcad-mcp over stdio', { timeout: 180_000 }, () => {
+const describePosix = describe.runIf(typeof process.getuid === 'function');
+
+describePosix('openzcad-mcp over stdio', { timeout: 180_000 }, () => {
   let directory: string;
   let projectPath: string;
   let original: Buffer;

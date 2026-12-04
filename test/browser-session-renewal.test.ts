@@ -14,7 +14,7 @@ const DAY = 24 * 60 * 60;
 const LIFETIME = 30 * DAY;
 const CAP = 90 * DAY;
 const USER = 'user_renewal';
-const TOKEN = 'renewal-session-token';
+const TOKEN = 'r'.repeat(43);
 
 function tokenHash(token: string): string {
   return createHash('sha256').update(token).digest('hex');
@@ -41,6 +41,7 @@ function harness(session: { createdAt: number; expiresAt: number }) {
     ENVIRONMENT: 'beta' as const,
     AUTH_MODE: 'email-code' as const,
     AUTH_SESSION_DAYS: '30',
+    AUTH_OTP_PEPPER: 'test-pepper',
     DB: sqliteD1(db, {
       onStatement(sql) {
         if (/UPDATE auth_sessions/.test(sql)) writes.push(sql);
@@ -229,7 +230,7 @@ describe('sliding browser sessions', () => {
     const request = sessionRequest();
     await authenticateBrowserSession(request, env);
     const cookie = await takeRenewedSessionCookie(request);
-    expect(cookie).toMatch(/^__Host-openzcad_session=renewal-session-token;/);
+    expect(cookie).toContain(`__Host-openzcad_session=${TOKEN};`);
     // Taken once: a second read finds nothing.
     expect(await takeRenewedSessionCookie(request)).toBeNull();
     expect(storedExpiry(db)).toBeGreaterThanOrEqual(t + LIFETIME);

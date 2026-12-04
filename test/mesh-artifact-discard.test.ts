@@ -1219,7 +1219,7 @@ describe('mesh discard HTTP and rollout boundary', () => {
   it.each(CLEANUP_KINDS)('authenticates cleanup POST (%s)', async (kind) => {
     const state = fixture();
     const { document, artifact } = await finalized(state.service, kind);
-    const token = 'discard_test_session';
+    const token = 'd'.repeat(43);
     state.db
       .prepare(
         'INSERT INTO auth_sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)'
@@ -1313,7 +1313,7 @@ describe('mesh discard HTTP and rollout boundary', () => {
       db.prepare(
         'INSERT INTO project_members (project_id, user_id, role, added_by_user_id, created_at, updated_at) VALUES (?, ?, ?, ?, 0, 0)'
       ).run(document.projectId, outsider, 'editor', owner);
-      const token = 'discard_editor_test_session';
+      const token = 'e'.repeat(43);
       db.prepare(
         'INSERT INTO auth_sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)'
       ).run(
@@ -2496,5 +2496,215 @@ describe('room history index after eviction', () => {
     );
     expect(response.status).toBe(409);
     expect(await response.json()).toMatchObject({ code: 'REVISION_CONFLICT' });
+  });
+});
+
+describe('upload admission', () => {
+  it('caps editor sessions across projects and reclaims revoked and expired sessions for their owner', async () => {
+    const { service, db } = fixture();
+    const first = (
+      await service.createProject(owner, { name: 'First shared project' })
+    ).document.projectId;
+    const second = (
+      await service.createProject(owner, { name: 'Second shared project' })
+    ).document.projectId;
+    const addEditor = db.prepare(`INSERT INTO project_members
+      (project_id, user_id, role, added_by_user_id, created_at, updated_at)
+      VALUES (?, ?, 'editor', ?, 0, 0)`);
+    const open = (
+      actor: typeof owner,
+      projectId: ProjectDocument['projectId']
+    ) =>
+      service.createUploadSession(actor, {
+        projectId,
+        kind: 'step-import',
+        fileName: 'sample.step',
+        contentType: 'model/step'
+      });
+    addEditor.run(first, outsider, owner);
+    addEditor.run(second, outsider, owner);
+    const four = await Promise.all([
+      open(outsider, first),
+      open(outsider, first),
+      open(outsider, second),
+      open(outsider, second)
+    ]);
+    await expect(open(outsider, second)).rejects.toThrow(
+      'Too many active collaborator uploads'
+    );
+    await service.removeProjectMember(owner, first, outsider, 1);
+    // Rejoining as an editor must never revive a session from the old grant.
+    addEditor.run(first, outsider, owner);
+    const revoked = four[0].session.uploadSessionId;
+    await expect(
+      service.putUpload(outsider, revoked, new ArrayBuffer(1))
+    ).rejects.toMatchObject({
+      code: 'UPLOAD_SESSION_EXPIRED'
+    });
+    await open(outsider, second);
+    expect(
+      db.prepare('SELECT 1 FROM upload_sessions WHERE id = ?').get(revoked)
+    ).toBeUndefined();
+    db.prepare(
+      "UPDATE upload_sessions SET expires_at = '2000-01-01T00:00:00.000Z' WHERE id = ?"
+    ).run(four[2].session.uploadSessionId);
+    await open(outsider, second);
+    await open(outsider, second);
+    expect(
+      db
+        .prepare(
+          'SELECT COUNT(*) AS count FROM upload_sessions WHERE initiator_user_id = ?'
+        )
+        .get(outsider)
+    ).toEqual({ count: 4 });
+  });
+
+  it('prevents multiple editors from filling a project or consuming the owner reserve', async () => {
+    const { service, db } = fixture();
+    const first = (
+      await service.createProject(owner, { name: 'First shared project' })
+    ).document.projectId;
+    const second = (
+      await service.createProject(owner, { name: 'Second shared project' })
+    ).document.projectId;
+    const editors = [
+      outsider,
+      ...Array.from({ length: 3 }, (_, index) =>
+        toUserId(`user_upload_editor_${index}`)
+      )
+    ];
+    for (const editor of editors) {
+      db.prepare(
+        'INSERT OR IGNORE INTO users (id, email, created_at) VALUES (?, ?, ?)'
+      ).run(editor, `${editor}@example.com`, new Date().toISOString());
+      for (const id of [first, second])
+        db.prepare(
+          `INSERT INTO project_members
+        (project_id, user_id, role, added_by_user_id, created_at, updated_at)
+        VALUES (?, ?, 'editor', ?, 0, 0)`
+        ).run(id, editor, owner);
+    }
+    const open = (
+      actor: typeof owner,
+      projectId: ProjectDocument['projectId']
+    ) =>
+      service.createUploadSession(actor, {
+        projectId,
+        kind: 'step-import',
+        fileName: 'sample.step',
+        contentType: 'model/step'
+      });
+    for (const editor of editors.slice(0, 2)) {
+      for (let i = 0; i < 4; i++) await open(editor, first);
+    }
+    await expect(open(editors[2]!, first)).rejects.toThrow(
+      'Too many active collaborator uploads'
+    );
+    for (let i = 0; i < 4; i++) await open(editors[2]!, second);
+    await expect(open(editors[3]!, second)).rejects.toThrow(
+      'Too many active collaborator uploads'
+    );
+    for (let i = 0; i < 4; i++) await open(owner, second);
+    await expect(open(owner, second)).rejects.toThrow(
+      'more than 16 active upload sessions'
+    );
+  });
+
+  it('rejects invalid binary uploads before they pull the request stream', async () => {
+    const { service, db, env } = fixture();
+    const { session } = await upload(service);
+    const { uploadId } = await service.createMultipartUpload(
+      owner,
+      session.uploadSessionId
+    );
+    const app = {
+      ...env,
+      AUTH_MODE: 'development' as const,
+      ENVIRONMENT: 'development' as const
+    };
+    let reads = 0;
+    const put = (target: string, actor = owner, onRead?: () => void) =>
+      worker.fetch(
+        new Request(`https://example.com/api/uploads/${target}`, {
+          method: 'PUT',
+          headers: { 'x-openzcad-development-user': actor },
+          body: new ReadableStream(
+            {
+              pull(controller) {
+                reads++;
+                onRead?.();
+                controller.enqueue(new Uint8Array([1, 2, 3]));
+                controller.close();
+              }
+            },
+            { highWaterMark: 0 }
+          ),
+          duplex: 'half'
+        } as RequestInit),
+        app
+      );
+    const path = `${session.uploadSessionId}/parts/1?uploadId=${uploadId}`;
+    expect((await put('nonexistent/content')).status).toBe(503);
+    expect(
+      (await put(`${session.uploadSessionId}/parts/1?uploadId=wrong`)).status
+    ).toBe(503);
+    expect((await put(`${session.uploadSessionId}/content`)).status).toBe(503);
+    expect((await put(path, outsider)).status).toBe(404);
+    expect(reads).toBe(0);
+    expect((await put(path)).status).toBe(200);
+    expect(reads).toBe(1);
+
+    const expire = () =>
+      db
+        .prepare(
+          "UPDATE upload_sessions SET expires_at = '2000-01-01T00:00:00.000Z' WHERE id = ?"
+        )
+        .run(session.uploadSessionId);
+    expect((await put(path, owner, expire)).status).toBe(503);
+    expect(reads).toBe(2);
+    expect((await put(path)).status).toBe(503);
+    expect(reads).toBe(2);
+  });
+
+  it('cannot record a reserved part after its editor access is revoked during the R2 write', async () => {
+    const { service, db, hooks } = fixture();
+    const { document } = await upload(service);
+    db.prepare(
+      `INSERT INTO project_members
+      (project_id, user_id, role, added_by_user_id, created_at, updated_at)
+      VALUES (?, ?, 'editor', ?, 0, 0)`
+    ).run(document.projectId, outsider, owner);
+    const { session } = await service.createUploadSession(outsider, {
+      projectId: document.projectId,
+      kind: 'step-import',
+      fileName: 'sample.step',
+      contentType: 'model/step'
+    });
+    const { uploadId } = await service.createMultipartUpload(
+      outsider,
+      session.uploadSessionId
+    );
+    hooks.statement = (sql) => {
+      if (!sql.includes('SET etag = ?')) return;
+      db.prepare(
+        "UPDATE project_members SET role = 'viewer' WHERE project_id = ? AND user_id = ?"
+      ).run(document.projectId, outsider);
+    };
+    await expect(
+      service.putUploadPart(
+        outsider,
+        session.uploadSessionId,
+        uploadId,
+        1,
+        new ArrayBuffer(1)
+      )
+    ).rejects.toMatchObject({ code: 'UPLOAD_SESSION_EXPIRED' });
+    expect(
+      db
+        .prepare(
+          'SELECT etag FROM artifact_upload_parts WHERE upload_session_id = ?'
+        )
+        .get(session.uploadSessionId)
+    ).toEqual({ etag: null });
   });
 });

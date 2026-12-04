@@ -54,7 +54,8 @@ export function referenceLengthText(
 export interface SketchDimensionAnnotation {
   id: string;
   identity?: SketchDimensionIdentity;
-  kind: 'distance' | 'angle' | 'radius';
+  /** S07: `diameter` is a radius dimension stated across the curve. */
+  kind: 'distance' | 'angle' | 'radius' | 'diameter';
   distanceMode?: 'absolute' | 'horizontal' | 'vertical';
   label: string;
   /** Derived placement before the user's persistent decluttering offset. */
@@ -235,6 +236,27 @@ export function sketchDimensionAnnotations(
         y: center.y + radius * Math.sin(angle)
       };
       if (!Number.isFinite(end.x) || !Number.isFinite(end.y)) continue;
+      if (data.diameter) {
+        // Across the curve through its centre, the label on the far half.
+        const across = {
+          x: center.x - (end.x - center.x),
+          y: center.y - (end.y - center.y)
+        };
+        result.push(
+          positioned({
+            id: constraint.constraintId,
+            kind: 'diameter',
+            label: `Ø ${lengthLabel(data.value, target)}`,
+            anchor: {
+              x: center.x + (end.x - center.x) * 0.6,
+              y: center.y + (end.y - center.y) * 0.6
+            },
+            span: { start: across, end },
+            lines: []
+          })
+        );
+        continue;
+      }
       result.push(
         positioned({
           id: constraint.constraintId,

@@ -467,6 +467,35 @@ describe('persistent sketch dimensions', () => {
     );
   });
 
+  it('draws a diameter across the circle through its center, labelled Ø with its expression', () => {
+    const { entries, constraints } = fixture(
+      [{ objectKind: 'circle', centerX: 10, centerY: 20, radius: 4 }],
+      (sketch) => ({
+        constraintKind: 'radius',
+        objectId: sketch.objectIds[0]!,
+        value: 'length',
+        diameter: true
+      })
+    );
+    const [annotation] = sketchDimensionAnnotations(
+      entries,
+      constraints,
+      resolve,
+      'in'
+    );
+    expect(annotation?.kind).toBe('diameter');
+    expect(annotation?.label).toBe('Ø length = 5 in');
+    const h = 4 / Math.sqrt(2);
+    expect(annotation?.span?.start.x).toBeCloseTo(10 - h, 12);
+    expect(annotation?.span?.start.y).toBeCloseTo(20 - h, 12);
+    expect(annotation?.span?.end.x).toBeCloseTo(10 + h, 12);
+    expect(annotation?.span?.end.y).toBeCloseTo(20 + h, 12);
+    expect(annotation?.identity).toEqual({
+      kind: 'constraint',
+      constraintId: constraints[0]!.constraintId
+    });
+  });
+
   it('places an arc radius on the counter-clockwise sweep across zero degrees', () => {
     const { entries, constraints } = fixture(
       [

@@ -774,11 +774,19 @@ test('edits a canvas radius with expressions, refuses zero, and undoes the solve
   await page.keyboard.press('Control+Shift+z');
   await expect(label).toContainText('R radius_target = 7 mm');
   await label.click();
+  // A radial value is refused at its field (S07: the editor takes R or Ø),
+  // and Enter does not commit it.
   await editor.getByRole('textbox').fill('0');
-  await editor.getByRole('button', { name: 'Apply radius' }).click();
-  await expect(page.getByRole('contentinfo')).toContainText(
-    'Radius must be a positive number'
+  await expect(editor.getByRole('alert')).toHaveText(
+    'Radius must be more than 0 mm.'
   );
+  await expect(
+    editor.getByRole('button', { name: 'Apply radius' })
+  ).toBeDisabled();
+  await editor.getByRole('textbox').press('Enter');
+  await expect(editor).toBeVisible();
+  await editor.getByRole('textbox').press('Escape');
+  await expect(editor).toBeHidden();
   expect((await readLiveSketch(canvas)).objects).toEqual(solved.objects);
   await expect(label).toContainText('R radius_target = 7 mm');
   await page.screenshot({ path: '/tmp/openzcad-sketch-radius.png' });

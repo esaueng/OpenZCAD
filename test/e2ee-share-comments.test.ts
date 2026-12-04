@@ -329,11 +329,11 @@ describe(
           editor.fetcher(path, init)
         )
       });
-      await editorComments.create(projectId, OWNER, 'Editor', {
+      await editorComments.create(projectId, 'Editor', {
         parentId: threadId,
         text: 'Member reply'
       });
-      const merged = await editorComments.list(projectId, OWNER, read.comments);
+      const merged = await editorComments.list(projectId, read.comments);
       expect(
         merged.comments.find((c) => c.text === 'Member reply')
       ).toMatchObject({
@@ -359,6 +359,255 @@ describe(
       expect(
         rows<{ mode: string }>(srv, 'SELECT mode FROM e2ee_share_links')
       ).toEqual([{ mode: 'view' }]);
+    });
+
+    it('keeps encrypted link reads independent by address', async () => {
+      const { srv, laptop, projectId, link } = await sharedWithLink();
+      await allowShareLinkComments(laptop.shareLinks, projectId, {
+        shareId: link.shareId,
+        shareKey: link.fragment.shareKey
+      });
+      const reads = new Map<string, number>();
+      const env = {
+        ...srv.env,
+        ENVIRONMENT: 'beta' as const,
+        AUTH_MODE: 'email-code' as const,
+        AUTH_OTP_PEPPER: 'encrypted-comment-limit-test',
+        SHARE_LINK_LIMITER: {
+          async limit({ key }: { key: string }) {
+            const count = (reads.get(key) ?? 0) + 1;
+            reads.set(key, count);
+            return { success: count <= 60 };
+          }
+        }
+      };
+      const visit = (address: string) =>
+        worker.fetch(
+          new Request('https://example.com/api/e2ee/share/comments', {
+            headers: {
+              'x-openzcad-share-token': link.fragment.token,
+              'cf-connecting-ip': address
+            }
+          }),
+          env
+        );
+      for (let i = 0; i < 60; i++) {
+        const response = await visit('203.0.113.1');
+        expect(response.status).toBe(200);
+        await response.body?.cancel();
+      }
+      expect((await visit('203.0.113.1')).status).toBe(429);
+      const other = await visit('203.0.113.2');
+      expect(other.status).toBe(200);
+      expect(await other.json()).toEqual({ comments: [] });
+    });
+
+    it('charges the shared write budget only for a validated encrypted comment', async () => {
+      const { srv, laptop, projectId, link } = await sharedWithLink();
+      await allowShareLinkComments(laptop.shareLinks, projectId, {
+        shareId: link.shareId,
+        shareKey: link.fragment.shareKey
+      });
+      const access = (await openLink(srv, link.url))!.comments!;
+      const env = {
+        ...srv.env,
+        ENVIRONMENT: 'beta' as const,
+        AUTH_MODE: 'email-code' as const,
+        AUTH_OTP_PEPPER: 'encrypted-comment-limit-test'
+      };
+      const sealed = await sealShareComment({
+        projectId,
+        shareId: link.shareId,
+        shareKey: access.shareKey,
+        keyEpoch: access.keyEpoch,
+        epochBindingHash: access.epochBindingHash,
+        schemaVersion: access.schemaVersion,
+        authorName: 'Visitor',
+        comment: { anchor: PIN, text: 'Comment' },
+        now: Date.now()
+      });
+      const post = (body: string) =>
+        worker.fetch(
+          new Request('https://example.com/api/e2ee/share/comments', {
+            method: 'POST',
+            headers: {
+              'x-openzcad-share-token': access.token,
+              'cf-connecting-ip': '203.0.113.1'
+            },
+            body
+          }),
+          env
+        );
+      const bucket = srv.db.prepare(
+        'SELECT request_count FROM auth_rate_limits WHERE bucket LIKE ?'
+      );
+      const sharedKey = `encrypted-share-comment-link-writes:${projectId}:${link.shareId}`;
+      expect((await post('{')).status).toBe(400);
+      expect(bucket.get('encrypted-share-comment-writes:%')).toMatchObject({
+        request_count: 1
+      });
+      expect(
+        (await post(JSON.stringify({ ...sealed, wrappedVersionKey: '' })))
+          .status
+      ).toBe(400);
+      expect(bucket.get(sharedKey)).toBeUndefined();
+      expect((await post(JSON.stringify(sealed))).status).toBe(201);
+      expect(bucket.get(sharedKey)).toMatchObject({ request_count: 1 });
+    });
+
+    it('streams stored link comments in bounded D1 pages and fences their byte quota', async () => {
+      const { srv, laptop, projectId, link } = await sharedWithLink();
+      await allowShareLinkComments(laptop.shareLinks, projectId, {
+        shareId: link.shareId,
+        shareKey: link.fragment.shareKey
+      });
+      const access = (await openLink(srv, link.url))!.comments!;
+      const insert = srv.db.prepare(
+        `INSERT INTO e2ee_share_comments
+          (project_id, share_id, comment_id, envelope, wrapped_version_key, created_at)
+         VALUES (?, ?, ?, ?, ?, '2026-11-17')`
+      );
+      const envelope = 'a'.repeat(90_000);
+      for (let i = 0; i < 24; i++) {
+        insert.run(
+          projectId,
+          link.shareId,
+          `fixture_${i}`,
+          envelope,
+          'b'.repeat(55)
+        );
+      }
+      const visitorApi = createE2eeShareLinksApi(visitorFetch(srv));
+      const result = await visitorApi.linkComments!(access.token);
+      expect(result?.comments).toHaveLength(24);
+      const pages = srv.results.filter(({ sql }) =>
+        sql.includes('SELECT live.ok AS live, c.rowid')
+      );
+      expect(pages.length).toBeGreaterThan(1);
+      expect(pages.every(({ bytes }) => bytes < 1024 * 1024)).toBe(true);
+      await expect(
+        postLinkComment(visitorApi as never, access, 'Visitor', {
+          anchor: PIN,
+          text: 'An additional comment'
+        })
+      ).rejects.toMatchObject({ status: 409, code: 'COMMENT_LIMIT' });
+      expect(
+        rows(srv, 'SELECT comment_id FROM e2ee_share_comments')
+      ).toHaveLength(24);
+
+      srv.db
+        .prepare(
+          "DELETE FROM e2ee_share_comments WHERE comment_id = 'fixture_0'"
+        )
+        .run();
+      const seal = (text: string) =>
+        sealShareComment({
+          projectId,
+          shareId: link.shareId,
+          shareKey: access.shareKey,
+          keyEpoch: access.keyEpoch,
+          epochBindingHash: access.epochBindingHash,
+          schemaVersion: access.schemaVersion,
+          authorName: 'Visitor',
+          comment: { anchor: PIN, text },
+          now: Date.now()
+        });
+      const created = await seal('A comment that fits');
+      const firstParty = await visitorApi.postLinkComment!(
+        access.token,
+        created
+      );
+      expect(firstParty.comments.map((comment) => comment.commentId)).toEqual([
+        created.commentId
+      ]);
+      const legacy = await worker.fetch(
+        new Request('https://example.com/api/e2ee/share/comments', {
+          method: 'POST',
+          headers: { 'x-openzcad-share-token': access.token },
+          body: JSON.stringify(await seal('Another comment that fits'))
+        }),
+        srv.env
+      );
+      expect(legacy.status).toBe(201);
+      const legacyResult = (await legacy.json()) as {
+        comments: { commentId: string }[];
+      };
+      expect(legacyResult.comments.map(({ commentId }) => commentId)).toContain(
+        created.commentId
+      );
+    });
+
+    it('pages the existing member logs and atomically refuses growth above the project byte budget', async () => {
+      const { srv, member, projectId } = await sharedProject(
+        accounts(),
+        owner,
+        other,
+        'editor'
+      );
+      srv.db
+        .prepare(
+          'INSERT INTO users (id, email, created_at) VALUES (?, NULL, ?)'
+        )
+        .run('user_retired_fixture', '2026-11-17');
+      const insert = srv.db.prepare(
+        `INSERT INTO e2ee_project_comment_logs
+          (project_id, user_id, sequence, key_epoch, envelope,
+           wrapped_version_key, signature, signer_device_id, updated_at)
+         VALUES (?, ?, 1, 0, ?, ?, ?, 'fixture-device', '2026-11-17')`
+      );
+      for (const userId of [OWNER, THIRD, 'user_retired_fixture']) {
+        insert.run(
+          projectId,
+          userId,
+          'a'.repeat(1_400_000),
+          'b'.repeat(55),
+          'c'.repeat(98)
+        );
+      }
+      const editor = page(srv, member);
+      const api = createEncryptedCommentsApi((path, init) =>
+        editor.fetcher(path, init)
+      );
+      const logs = await api.logs(projectId);
+      expect(logs.logs.map((log) => log.userId)).toEqual(
+        [OWNER, 'user_retired_fixture', THIRD].sort()
+      );
+      const pages = srv.results.filter(({ sql }) =>
+        sql.includes('ORDER BY user_id LIMIT 2')
+      );
+      expect(pages).toHaveLength(2);
+      expect(pages.every(({ bytes }) => bytes < 3 * 1024 * 1024)).toBe(true);
+
+      // Use a separately sealed, valid first log as input to the save path.
+      // The stored fixture envelopes are opaque to this API.
+      const isolated = createEncryptedComments({
+        userId: member.account.userId,
+        kit: editor.store.replaced,
+        pins: editor.pins,
+        api: {
+          ...api,
+          async logs() {
+            return { logs: [] };
+          }
+        }
+      });
+      await expect(
+        isolated.create(projectId, 'Editor', {
+          anchor: PIN,
+          text: 'A comment over the aggregate limit'
+        })
+      ).rejects.toMatchObject({ status: 409, code: 'COMMENT_LIMIT' });
+      expect(
+        rows(srv, 'SELECT user_id FROM e2ee_project_comment_logs')
+      ).toHaveLength(3);
+      srv.db
+        .prepare('DELETE FROM e2ee_project_comment_logs WHERE user_id = ?')
+        .run('user_retired_fixture');
+      await isolated.create(projectId, 'Editor', {
+        anchor: PIN,
+        text: 'A comment that fits'
+      });
+      expect((await api.logs(projectId)).logs).toHaveLength(3);
     });
 
     it('takes a grant only from the owner, for a live link, signed by a certified owner device', async () => {
@@ -565,9 +814,8 @@ function setSharing(srv: Server, enabled: boolean) {
     );
 }
 
-/** The visitor's read of the link's comments, not the insert. */
-const commentRead = (sql: string) =>
-  sql.includes('wrapped_version_key') && !sql.includes('INSERT');
+/** The visitor's read of comment rows, after the response size preflight. */
+const commentRead = (sql: string) => sql.includes('c.wrapped_version_key');
 
 describe(
   'encrypted commenter links end with the owner’s authority',
@@ -598,11 +846,14 @@ describe(
           comment: { anchor: PIN, text },
           now: Date.now()
         });
-      const post = async (db: D1Database, text: string) =>
+      const post = async (db: D1Database, text: string, single = false) =>
         handleEncryptedLinkComments(
           new Request('https://example.com/api/e2ee/share/comments', {
             method: 'POST',
-            headers: { 'content-type': 'application/json' },
+            headers: {
+              'content-type': 'application/json',
+              ...(single ? { prefer: 'return=representation' } : {})
+            },
             body: JSON.stringify(await sealed(text))
           }),
           `/api/e2ee/share/${shared.link.fragment.token}/comments`,
@@ -732,17 +983,39 @@ describe(
       expect(await read.json()).not.toHaveProperty('comments');
     });
 
-    it('answers a post the sharing switch overtakes after its insert with no comments', async () => {
-      const { srv, post } = await commenting();
-      const posted = await post(
-        racingDb(srv, commentRead, () => setSharing(srv, false)),
-        'Landed just before the switch'
+    it('stops a comment stream if the link is revoked before its next page', async () => {
+      const { srv, projectId, get } = await commenting();
+      const copy = srv.db.prepare(
+        `INSERT INTO e2ee_share_comments
+           (project_id, share_id, comment_id, envelope, wrapped_version_key, created_at)
+         SELECT project_id, share_id, ?, envelope, wrapped_version_key, created_at
+         FROM e2ee_share_comments WHERE project_id = ? LIMIT 1`
       );
-      expect(posted.status).toBe(404);
-      const body = (await posted.json()) as Record<string, unknown>;
-      expect(body).not.toHaveProperty('comments');
-      expect(JSON.stringify(body)).not.toContain('wrapped');
+      for (let i = 0; i < 8; i++) copy.run(`page_fixture_${i}`, projectId);
+      const read = await get(
+        racingDb(srv, '(c.created_at, c.rowid) >', () => setSharing(srv, false))
+      );
+      expect(read.status).toBe(200);
+      await expect(read.json()).rejects.toThrow(
+        'Share link is no longer available'
+      );
     });
+
+    it.each([false, true])(
+      'answers a post the sharing switch overtakes after its insert with no comments (single=%s)',
+      async (single) => {
+        const { srv, post } = await commenting();
+        const posted = await post(
+          racingDb(srv, commentRead, () => setSharing(srv, false)),
+          'Landed just before the switch',
+          single
+        );
+        expect(posted.status).toBe(404);
+        const body = (await posted.json()) as Record<string, unknown>;
+        expect(body).not.toHaveProperty('comments');
+        expect(JSON.stringify(body)).not.toContain('wrapped');
+      }
+    );
 
     it('stores no grant once the session that sent it expired', async () => {
       const { srv, laptop, projectId } = await sharedWithLink();

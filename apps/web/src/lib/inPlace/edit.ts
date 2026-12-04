@@ -513,6 +513,15 @@ export function inPlaceEditSeed(
     }
     value('offset', 0);
   };
+  if (
+    (data.featureKind === 'revolve' ||
+      data.featureKind === 'loft' ||
+      data.featureKind === 'sweep') &&
+    data.operation
+  ) {
+    seed.options.profileOperation = data.operation;
+    seed.options.profileTarget = data.targetBodyId ?? '';
+  }
   switch (data.featureKind) {
     case 'revolve': {
       if (data.profile) {
@@ -1235,6 +1244,9 @@ export function inPlaceEditSeed(
         seed.slots.axisId = data.axisRef
           ? `datum:${data.axisRef.datumFeatureId}`
           : `world-${data.axis}`;
+        // M02 (schema v163).
+        if (data.orientation === 'uniform')
+          seed.options.orientation = 'uniform';
       } else {
         value('spacing', data.spacing);
         // Absent, the second spacing and count follow the first's (the
@@ -1244,6 +1256,17 @@ export function inPlaceEditSeed(
         value('count2', data.count2);
         seed.options.axis = data.axis;
         seed.options.axis2 = data.axis2 ?? 'y';
+        // M02 (schema v163): the third direction, its depth as stored.
+        if (data.axis3) {
+          seed.options.axis3 = data.axis3;
+          value('count3', data.count3);
+          if (data.spacingMode3 === 'total') {
+            seed.options.extent3 = 'total';
+            value('total3', data.spacing3);
+          } else {
+            value('spacing3', data.spacing3);
+          }
+        }
       }
       break;
     }
@@ -1450,6 +1473,7 @@ export function inPlaceFeatureUpdate(
         name,
         data: {
           featureKind: 'revolve',
+          ...request.profileOperation,
           sketchId: request.sketchId,
           // A datum axis leaves the sketch axis it replaces as stored.
           ...('axis' in request.axis ? { axis: request.axis.axis } : {}),
@@ -1468,6 +1492,7 @@ export function inPlaceFeatureUpdate(
         name,
         data: {
           featureKind: 'loft',
+          ...request.profileOperation,
           sections: request.sections,
           mode: request.mode,
           ...(request.endPoint ? { endPoint: request.endPoint } : {}),
@@ -1508,6 +1533,7 @@ export function inPlaceFeatureUpdate(
         name,
         data: {
           featureKind: 'sweep',
+          ...request.profileOperation,
           profile: request.profile,
           path: {
             sketchId: request.path.sketchId,
@@ -1787,6 +1813,11 @@ export function inPlaceFeatureUpdate(
         (saved.direction && request.patternKind === 'linear'
           ? { ...AXIS_DIRECTIONS[request.axis] }
           : undefined);
+      const orientation =
+        request.orientation ??
+        (saved.orientation === 'rotated' && request.patternKind === 'circular'
+          ? ('rotated' as const)
+          : undefined);
       return {
         featureId,
         name,
@@ -1829,7 +1860,24 @@ export function inPlaceFeatureUpdate(
           ...(request.points ? { points: request.points } : {}),
           ...(request.path ? { path: request.path } : {}),
           ...(request.mirrorPlane ? { mirrorPlane: request.mirrorPlane } : {}),
-          ...(request.spacingMode ? { spacingMode: request.spacingMode } : {})
+          ...(request.spacingMode ? { spacingMode: request.spacingMode } : {}),
+          // M02 (schema v163): an orientation stored as 'rotated' stays so
+          // while the edit keeps the copies turned.
+          ...(orientation ? { orientation } : {}),
+          ...(request.axis3
+            ? {
+                axis3: request.axis3,
+                ...(request.count3 !== undefined
+                  ? { count3: request.count3 }
+                  : {}),
+                ...(request.spacing3 !== undefined
+                  ? { spacing3: request.spacing3 }
+                  : {}),
+                ...(request.spacingMode3
+                  ? { spacingMode3: request.spacingMode3 }
+                  : {})
+              }
+            : {})
         },
         // R01: the world axis is the absent datum axis. M02: a pattern turned
         // back to its body, or with every copy back, stores neither list.
@@ -1847,6 +1895,15 @@ export function inPlaceFeatureUpdate(
             // M02 (schema v120): back to the spacing between copies.
             ...(saved.spacingMode && !request.spacingMode
               ? ['spacingMode']
+              : []),
+            // M02 (schema v163): turned again, and back to one layer or to
+            // the spacing between layers.
+            ...(saved.orientation && !orientation ? ['orientation'] : []),
+            ...(['axis3', 'count3', 'spacing3'] as const).filter(
+              (key) => saved[key] !== undefined && !request.axis3
+            ),
+            ...(saved.spacingMode3 && !request.spacingMode3
+              ? ['spacingMode3']
               : [])
           ];
           return cleared.length > 0 ? { clearData: cleared } : {};

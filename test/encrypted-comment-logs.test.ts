@@ -181,6 +181,85 @@ describe('L08 encrypted comment logs', () => {
     const merged = mergeCommentLogs([viewer, copier, owner], 'user_owner');
     expect(merged.map((c) => [c.text, c.authorName])).toEqual([['Kept', 'Vi']]);
   });
+
+  it('gives nobody the owner’s powers while the owner is not known (#2618)', () => {
+    // An editor's log written as if it were the owner's: it hides the
+    // owner's thread and a visitor's, and resolves both.
+    const editor = {
+      userId: 'user_editor',
+      record: log('Ed', {
+        hidden: [id(1), 'lcm_visitor'],
+        resolutions: [
+          { threadId: id(1), resolved: true, at: '2026-11-17T02:00:00.000Z' },
+          {
+            threadId: 'lcm_visitor',
+            resolved: true,
+            at: '2026-11-17T02:00:00.000Z'
+          }
+        ]
+      })
+    };
+    const owner = {
+      userId: 'user_owner',
+      record: log('Olive', {
+        comments: [
+          {
+            commentId: id(1),
+            parentId: null,
+            anchor,
+            text: 'Owner thread',
+            createdAt: '2026-11-17T01:00:00.000Z'
+          }
+        ],
+        hidden: [id(5)]
+      })
+    };
+    const viewer = {
+      userId: 'user_viewer',
+      record: log('Vi', {
+        comments: [
+          {
+            commentId: id(5),
+            parentId: null,
+            anchor,
+            text: 'Spam',
+            createdAt: '2026-11-17T01:01:00.000Z'
+          }
+        ]
+      })
+    };
+    const visitor = {
+      commentId: 'lcm_visitor',
+      projectId: 'proj_e',
+      parentId: null,
+      anchor,
+      text: 'Visitor thread',
+      authorUserId: null,
+      authorName: 'Ann (via link)',
+      createdAt: '2026-11-17T01:02:00.000Z',
+      resolvedAt: null,
+      resolvedByName: null
+    };
+    const logs = [editor, owner, viewer];
+    // The verified owner: only the owner's hidden list and resolutions count.
+    expect(
+      mergeCommentLogs(logs, 'user_owner', [visitor]).map((c) => [
+        c.text,
+        c.resolvedAt
+      ])
+    ).toEqual([
+      ['Owner thread', null],
+      ['Visitor thread', null]
+    ]);
+    // Owner unknown: no log hides or resolves anyone else's comment.
+    expect(
+      mergeCommentLogs(logs, null, [visitor]).map((c) => [c.text, c.resolvedAt])
+    ).toEqual([
+      ['Owner thread', null],
+      ['Spam', null],
+      ['Visitor thread', null]
+    ]);
+  });
 });
 
 describe('commentLogFollows (L08 encrypted comment log ancestry)', () => {

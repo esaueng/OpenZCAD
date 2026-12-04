@@ -773,7 +773,7 @@ describe('sketch constraint picking', () => {
     }
   });
 
-  it('guides tangent to one line plus one circle, in either order', () => {
+  it('guides tangent to a line with a circle or arc, or two curves, in either order', () => {
     const { document, sketch, lineA, lineB, circle, rectangle } = fixture();
     expect(refusePick(document, sketch, 'tangent', [], object(lineA))).toBe(
       null
@@ -781,13 +781,13 @@ describe('sketch constraint picking', () => {
     expect(refusePick(document, sketch, 'tangent', [], object(circle))).toBe(
       null
     );
-    expect(
-      refusePick(document, sketch, 'tangent', [], object(rectangle))
-    ).toMatch(/line and a circle/);
+    expect(refusePick(document, sketch, 'tangent', [], object(rectangle))).toBe(
+      'Tangent applies to lines, circles and arcs.'
+    );
     // The second pick must complete the pair, whichever side came first.
     expect(
       refusePick(document, sketch, 'tangent', [object(lineA)], object(lineB))
-    ).toMatch(/needs a circle/);
+    ).toBe('Tangent needs a circle or arc with a line.');
     expect(
       refusePick(document, sketch, 'tangent', [object(circle)], object(circle))
     ).toMatch(/already part/);
@@ -819,6 +819,17 @@ describe('sketch constraint picking', () => {
         nameOf
       )
     ).toBe('Radius 12 · Left edge');
+    expect(
+      describeConstraint(
+        {
+          constraintKind: 'radius',
+          objectId: 'a' as EntityId,
+          value: 'bore',
+          diameter: true
+        },
+        nameOf
+      )
+    ).toBe('Diameter bore · Left edge');
   });
 });
 
@@ -1154,6 +1165,7 @@ describe('constraints from the selection dock', () => {
     ]);
     expect(constraintToolsForObject('arc').map(({ kind }) => kind)).toEqual([
       'equal',
+      'tangent',
       'concentric',
       'radius'
     ]);

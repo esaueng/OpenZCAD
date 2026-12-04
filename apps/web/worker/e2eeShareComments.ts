@@ -1,3 +1,4 @@
+import { jsonArrayResponse } from './jsonArrayResponse';
 /**
  * L08 commenter links on end-to-end encrypted projects (plan decisions 2 and
  * 3a, migration 0061).
@@ -28,9 +29,7 @@ import {
 import { projectSharingPreferenceEnabledSql } from '@openzcad/cloudflare-adapters';
 import {
   MAX_E2EE_LINK_COMMENTS,
-  type E2eeLinkCommentsResponse,
   type E2eeShareCommentRecord,
-  type E2eeShareCommentsResponse,
   type E2eeSignedStatement
 } from '@openzcad/shared';
 import {
@@ -54,6 +53,14 @@ import {
 
 /** One visitor comment: a 64 KiB body at most, plus the envelope framing. */
 const MAX_SHARE_COMMENT_ENVELOPE_BYTES = 66 * 1024;
+const SHARE_COMMENT_PAGE_ROWS = 8;
+const MAX_LINK_COMMENT_BYTES = 2 * 1024 * 1024;
+const MAX_PROJECT_LINK_COMMENT_BYTES = 8 * 1024 * 1024;
+const MAX_LEGACY_LINK_COMMENT_BYTES = 8 * 1024 * 1024;
+const MAX_LEGACY_PROJECT_LINK_COMMENT_BYTES = 48 * 1024 * 1024;
+// The envelope and wrap are base64url. Reserve space for the ids and framing.
+const COMMENT_BYTES =
+  'length(CAST(envelope AS BLOB)) + length(wrapped_version_key) + 512';
 const WRAP_BYTES = 41;
 const SIGNATURE_BYTES = 65;
 const MAX_REQUEST_CHARS = 100_000;
@@ -125,6 +132,7 @@ function routeResponse(error: unknown): Response {
 }
 
 interface CommentRow {
+  rowid: number;
   share_id: string;
   comment_id: string;
   envelope: string;
@@ -132,13 +140,46 @@ interface CommentRow {
   created_at: string;
 }
 
-const commentRecord = (row: CommentRow): E2eeShareCommentRecord => ({
+const commentRecord = (
+  row: Omit<CommentRow, 'rowid'>
+): E2eeShareCommentRecord => ({
   shareId: row.share_id,
   commentId: row.comment_id,
   envelope: row.envelope,
   wrappedVersionKey: row.wrapped_version_key,
   createdAt: row.created_at
 });
+
+async function ensureShareCommentResponseFits(
+  db: D1Database,
+  projectId: string,
+  limit: number,
+  link?: CommenterLink
+): Promise<boolean> {
+  const size = await db
+    .prepare(
+      `SELECT live, CASE WHEN live = 1 THEN (
+         SELECT COALESCE(SUM(${COMMENT_BYTES}), 0)
+         FROM e2ee_share_comments WHERE project_id = ?
+           ${link ? 'AND share_id = ?' : ''}
+       ) ELSE 0 END AS bytes
+       FROM (SELECT ${link ? COMMENTER_LINK_FENCE : '1'} AS live)`
+    )
+    .bind(
+      projectId,
+      ...(link ? [link.share_id, ...commenterLinkFenceBinds(link)] : [])
+    )
+    .first<{ live: number; bytes: number }>();
+  if (size?.live !== 1) return false;
+  if (size.bytes > limit) {
+    refuse(
+      413,
+      'COMMENT_LIMIT',
+      'These link comments exceed the maximum response size.'
+    );
+  }
+  return true;
+}
 
 // --- The owner's comment grant ----------------------------------------------
 
@@ -282,39 +323,35 @@ export async function handleE2eeShareCommentsRequest(
     if (!(await isShareCommentStorageReady(db))) unavailable();
     if (commentId === null && request.method === 'GET') {
       await requireEncryptedProjectAccess(db, userId, projectId, 'read');
-      const [comments, grants] = await Promise.all([
-        db
-          .prepare(
-            `SELECT share_id, comment_id, envelope, wrapped_version_key,
-               created_at
-             FROM e2ee_share_comments WHERE project_id = ?
-             ORDER BY created_at, rowid`
-          )
-          .bind(projectId)
-          .all<CommentRow>(),
-        db
-          .prepare(
-            `SELECT share_id, grant_statement, grant_signature
-             FROM e2ee_share_comment_grants WHERE project_id = ?
-             ORDER BY share_id`
-          )
-          .bind(projectId)
-          .all<{
-            share_id: string;
-            grant_statement: string;
-            grant_signature: string;
-          }>()
-      ]);
-      return json({
-        comments: (comments.results ?? []).map(commentRecord),
-        grants: (grants.results ?? []).map((row) => ({
-          shareId: row.share_id,
-          grant: {
-            statement: row.grant_statement,
-            signature: row.grant_signature
-          }
-        }))
-      } satisfies E2eeShareCommentsResponse);
+      await ensureShareCommentResponseFits(
+        db,
+        projectId,
+        MAX_LEGACY_PROJECT_LINK_COMMENT_BYTES
+      );
+      const grants = await db
+        .prepare(
+          `SELECT share_id, grant_statement, grant_signature
+           FROM e2ee_share_comment_grants WHERE project_id = ?
+           ORDER BY share_id`
+        )
+        .bind(projectId)
+        .all<{
+          share_id: string;
+          grant_statement: string;
+          grant_signature: string;
+        }>();
+      return jsonArrayResponse('comments', shareCommentRows(db, projectId), {
+        maxBytes: MAX_LEGACY_PROJECT_LINK_COMMENT_BYTES + 64 * 1024,
+        tail: {
+          grants: (grants.results ?? []).map((row) => ({
+            shareId: row.share_id,
+            grant: {
+              statement: row.grant_statement,
+              signature: row.grant_signature
+            }
+          }))
+        }
+      });
     }
     if (commentId !== null && request.method === 'DELETE') {
       // The owner hides a visitor's comment: it is deleted.
@@ -448,37 +485,79 @@ async function commenterLink(
   };
 }
 
-/**
- * The link's comments, or null once the link is no longer live. The
- * liveness fence is evaluated in the same statement that returns them, so
- * a sharing switch, profile deletion, revoke or forget that lands after
- * the request was let in returns nothing: the one-row `live` side carries
- * the verdict even when the link has no comments.
- */
-async function linkComments(
+async function* shareCommentRows(
   db: D1Database,
-  link: CommenterLink
-): Promise<E2eeShareCommentRecord[] | null> {
-  const rows = await db
+  projectId: string
+): AsyncGenerator<E2eeShareCommentRecord> {
+  let cursor: CommentRow | undefined;
+  while (true) {
+    const { results } = await db
+      .prepare(
+        `SELECT rowid, share_id, comment_id, envelope, wrapped_version_key, created_at
+         FROM e2ee_share_comments WHERE project_id = ?
+           ${cursor ? 'AND (created_at, rowid) > (?, ?)' : ''}
+         ORDER BY created_at, rowid LIMIT ${SHARE_COMMENT_PAGE_ROWS}`
+      )
+      .bind(projectId, ...(cursor ? [cursor.created_at, cursor.rowid] : []))
+      .all<CommentRow>();
+    for (const row of results ?? []) yield commentRecord(row);
+    if (!results || results.length < SHARE_COMMENT_PAGE_ROWS) return;
+    cursor = results.at(-1);
+  }
+}
+
+/**
+ * Every page reads the liveness verdict and its rows in the same statement.
+ * The left join carries the verdict even for a live link with no comments.
+ */
+async function linkCommentPage(
+  db: D1Database,
+  link: CommenterLink,
+  cursor?: CommentRow,
+  commentId?: string
+): Promise<CommentRow[] | null> {
+  const { results } = await db
     .prepare(
-      `SELECT live.ok AS live, c.share_id, c.comment_id, c.envelope,
+      `SELECT live.ok AS live, c.rowid, c.share_id, c.comment_id, c.envelope,
          c.wrapped_version_key, c.created_at
        FROM (SELECT ${COMMENTER_LINK_FENCE} AS ok) live
        LEFT JOIN e2ee_share_comments c
          ON live.ok = 1 AND c.project_id = ? AND c.share_id = ?
-       ORDER BY c.created_at, c.rowid`
+           ${cursor ? 'AND (c.created_at, c.rowid) > (?, ?)' : ''}
+           ${commentId === undefined ? '' : 'AND c.comment_id = ?'}
+       ORDER BY c.created_at, c.rowid LIMIT ${SHARE_COMMENT_PAGE_ROWS}`
     )
-    .bind(...commenterLinkFenceBinds(link), link.project_id, link.share_id)
+    .bind(
+      ...commenterLinkFenceBinds(link),
+      link.project_id,
+      link.share_id,
+      ...(cursor ? [cursor.created_at, cursor.rowid] : []),
+      ...(commentId === undefined ? [] : [commentId])
+    )
     .all<
       { live: number } & { [K in keyof CommentRow]: CommentRow[K] | null }
     >();
-  const results = rows.results ?? [];
-  if (results[0]?.live !== 1) return null;
-  return results
-    .filter(
-      (row): row is { live: number } & CommentRow => row.comment_id !== null
-    )
-    .map(commentRecord);
+  if (results?.[0]?.live !== 1) return null;
+  return results.filter(
+    (row): row is { live: number } & CommentRow => row.comment_id !== null
+  );
+}
+
+async function* linkCommentRows(
+  db: D1Database,
+  link: CommenterLink,
+  firstPage: CommentRow[]
+): AsyncGenerator<E2eeShareCommentRecord> {
+  let page = firstPage;
+  while (true) {
+    for (const row of page) yield commentRecord(row);
+    if (page.length < SHARE_COMMENT_PAGE_ROWS) return;
+    const next = await linkCommentPage(db, link, page.at(-1));
+    // The HTTP status is committed. End the stream with an error rather
+    // than send rows after revocation or report an incomplete list.
+    if (!next) throw new Error('Share link is no longer available.');
+    page = next;
+  }
 }
 
 /**
@@ -492,7 +571,11 @@ export async function handleEncryptedLinkComments(
   pathname: string,
   db: D1Database | undefined,
   open: boolean,
-  tokenHash: (token: string) => Promise<string>
+  tokenHash: (token: string) => Promise<string>,
+  writeLimits?: {
+    beforeBody: () => Promise<void>;
+    beforeInsert: (projectId: string, shareId: string) => Promise<void>;
+  }
 ): Promise<Response> {
   const notFound = () => json({ error: 'Share link not found.' }, 404);
   if (!open || !db) return notFound();
@@ -502,11 +585,25 @@ export async function handleEncryptedLinkComments(
   if (!link) return notFound();
   try {
     if (request.method === 'GET') {
-      const comments = await linkComments(db, link);
-      if (!comments) return notFound();
-      return json({ comments } satisfies E2eeLinkCommentsResponse);
+      if (
+        !(await ensureShareCommentResponseFits(
+          db,
+          link.project_id,
+          MAX_LEGACY_LINK_COMMENT_BYTES,
+          link
+        ))
+      )
+        return notFound();
+      const firstPage = await linkCommentPage(db, link);
+      if (!firstPage) return notFound();
+      return jsonArrayResponse(
+        'comments',
+        linkCommentRows(db, link, firstPage),
+        { maxBytes: MAX_LEGACY_LINK_COMMENT_BYTES }
+      );
     }
     if (request.method !== 'POST') return notFound();
+    await writeLimits?.beforeBody();
     const body = await readJson(request);
     const commentId = idField(body.commentId, 'commentId');
     const envelope = bytesField(body.envelope, 'envelope', {
@@ -529,6 +626,9 @@ export async function handleEncryptedLinkComments(
     const wrapped = bytesField(body.wrappedVersionKey, 'wrappedVersionKey', {
       exact: WRAP_BYTES
     });
+    await writeLimits?.beforeInsert(link.project_id, link.share_id);
+    const bytes = envelope.text.length + wrapped.text.length + 512;
+    const createdAt = new Date().toISOString();
     const inserted = await db
       .prepare(
         `INSERT INTO e2ee_share_comments
@@ -537,9 +637,12 @@ export async function handleEncryptedLinkComments(
          SELECT ?, ?, ?, ?, ?, ?
          WHERE (SELECT COUNT(*) FROM e2ee_share_comments
                 WHERE project_id = ? AND share_id = ?) < ?
-           -- Still live and granted as the insert lands: a revoke, forget,
-           -- sharing switch or profile deletion that finished after this
-           -- request was let in takes nothing.
+           AND (SELECT COALESCE(SUM(${COMMENT_BYTES}), 0)
+                FROM e2ee_share_comments
+                WHERE project_id = ? AND share_id = ?) + ? <= ?
+           AND (SELECT COALESCE(SUM(${COMMENT_BYTES}), 0)
+                FROM e2ee_share_comments WHERE project_id = ?) + ? <= ?
+           -- Still live and granted as the insert lands.
            AND ${COMMENTER_LINK_FENCE}
          ON CONFLICT (project_id, comment_id) DO NOTHING`
       )
@@ -549,10 +652,17 @@ export async function handleEncryptedLinkComments(
         commentId,
         envelope.text,
         wrapped.text,
-        new Date().toISOString(),
+        createdAt,
         link.project_id,
         link.share_id,
         MAX_E2EE_LINK_COMMENTS,
+        link.project_id,
+        link.share_id,
+        bytes,
+        MAX_LINK_COMMENT_BYTES,
+        link.project_id,
+        bytes,
+        MAX_PROJECT_LINK_COMMENT_BYTES,
         ...commenterLinkFenceBinds(link)
       )
       .run();
@@ -574,14 +684,22 @@ export async function handleEncryptedLinkComments(
       refuse(
         409,
         'COMMENT_LIMIT',
-        `This link takes at most ${MAX_E2EE_LINK_COMMENTS} comments.`
+        'This project or share link has reached its comment storage limit.'
       );
     }
-    // Read under the same fence: a revocation that lands after the insert
-    // answers with no comments either.
-    const comments = await linkComments(db, link);
-    if (!comments) return notFound();
-    return json({ comments } satisfies E2eeLinkCommentsResponse, 201);
+    const single = request.headers.get('prefer') === 'return=representation';
+    const firstPage = await linkCommentPage(
+      db,
+      link,
+      undefined,
+      single ? commentId : undefined
+    );
+    if (!firstPage) return notFound();
+    if (single) return json({ comments: firstPage.map(commentRecord) }, 201);
+    return jsonArrayResponse('comments', linkCommentRows(db, link, firstPage), {
+      status: 201,
+      maxBytes: MAX_LINK_COMMENT_BYTES
+    });
   } catch (error) {
     return routeResponse(error);
   }

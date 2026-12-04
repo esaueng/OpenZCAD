@@ -1,3 +1,4 @@
+import type { ProfileOperationData } from '@openzcad/shared';
 import { listFeaturesInOrder } from './feature-order';
 export { listFeaturesInOrder } from './feature-order';
 export { withoutDerivedProjection } from './document-projection';
@@ -137,7 +138,9 @@ import {
   isReservedRecordKey,
   ownEntry,
   patternMirrorProblem,
+  patternOrientationProblem,
   patternSpacingModeProblem,
+  patternThirdAxisProblem,
   filletVertexRadiiProblem,
   filletRadiusStationsProblem,
   patternPathProblem,
@@ -245,6 +248,7 @@ import {
   type ModelingPlaneReference,
   type ParamValue,
   type PatternKind,
+  type PatternOrientation,
   type PlaneId,
   type PrimitiveKind,
   type ProjectDocument,
@@ -516,7 +520,7 @@ export interface ExtrudeInput {
   ids?: BodyFeatureIds;
 }
 
-export interface RevolveInput {
+export interface RevolveInput extends ProfileOperationData {
   name: string;
   /**
    * The new body's name, resolved by the caller from the document it is
@@ -536,7 +540,7 @@ export interface RevolveInput {
   ids?: BodyFeatureIds;
 }
 
-export interface LoftInput {
+export interface LoftInput extends ProfileOperationData {
   name: string;
   /**
    * The new body's name, resolved by the caller from the document it is
@@ -556,7 +560,7 @@ export interface LoftInput {
   ids?: BodyFeatureIds;
 }
 
-export interface SweepInput {
+export interface SweepInput extends ProfileOperationData {
   name: string;
   /**
    * The new body's name, resolved by the caller from the document it is
@@ -955,6 +959,14 @@ export interface PatternInput {
   mirrorPlane?: ModelingPlaneReference;
   /** M02 (schema v120): a linear pattern's spacing is its total length. */
   spacingMode?: 'total';
+  /** M02 (schema v163), circular only: turn the copies or keep them square. */
+  orientation?: PatternOrientation;
+  /** M02 (schema v163), grid only: a third repeat axis, with its count and spacing. */
+  axis3?: AxisId;
+  spacing3?: ParamValue;
+  count3?: ParamValue;
+  /** M02 (schema v163), with `axis3`: `spacing3` is the layers' total depth. */
+  spacingMode3?: 'total';
   ids?: BodyFeatureIds;
 }
 
@@ -2431,9 +2443,11 @@ export function validateSketchConstraint(
       break;
     }
     case 'tangent': {
-      // Two forms. Point-free line↔circle, which the kernel states as a
-      // center-to-line distance; and line↔arc, which the kernel states at a
-      // named contact point, so that form carries `at`.
+      // Line↔circle is point-free (a centre-to-line distance). Line↔arc is
+      // stated at a named arc end (`at`, what a fillet records) or, S07
+      // (v164), point-free against the arc's circle. Two curves touch at an
+      // arc end (S05, v141) or, S07 (v164), anywhere along them, with the
+      // recorded `side` saying which way.
       const a = requireConstrainableObject(document, sketch, data.a, [
         'line',
         'arc',
@@ -2446,21 +2460,32 @@ export function validateSketchConstraint(
       ]);
       if (a === 'line' && b === 'line') {
         throw new Error(
-          'A tangent constraint pairs one line with one circle or arc.'
+          'A tangent constraint pairs one line with one circle or arc, or two circles or arcs.'
         );
       }
       if (data.a === data.b) {
         throw new Error('A tangent constraint pairs two different entities.');
       }
+      if (
+        data.side !== undefined &&
+        data.side !== 'external' &&
+        data.side !== 'internal'
+      ) {
+        throw new Error('A tangent side is external or internal.');
+      }
       if (a !== 'line' && b !== 'line') {
+        if (!data.at) {
+          // S07: anywhere along both curves; only the side names the touch.
+          if (!data.side) {
+            throw new Error(
+              'A tangent between curves with no contact point must say whether they touch from outside or inside.'
+            );
+          }
+          break;
+        }
         // S05 (v141): curve to curve, at an end of an arc in the pair.
         if (a === 'circle' && b === 'circle') {
           throw new Error('Two circles touch at no named point; use an arc.');
-        }
-        if (!data.at) {
-          throw new Error(
-            'A tangent between curves must name the arc point where they touch.'
-          );
         }
         const owners = [
           a === 'arc' ? data.a : null,
@@ -2500,6 +2525,11 @@ export function validateSketchConstraint(
         }
         break;
       }
+      if (data.side !== undefined) {
+        throw new Error(
+          'A tangent with a line has no side: a line touches a curve one way.'
+        );
+      }
       const arcSide = a === 'arc' ? data.a : b === 'arc' ? data.b : null;
       if (arcSide === null) {
         if (data.at) {
@@ -2509,11 +2539,8 @@ export function validateSketchConstraint(
         }
         break;
       }
-      if (!data.at) {
-        throw new Error(
-          'A tangent constraint against an arc must name the arc point it touches.'
-        );
-      }
+      // S07 (v164): no `at` holds the line on the arc's circle anywhere.
+      if (!data.at) break;
       if (data.at.objectId !== arcSide) {
         throw new Error(
           'A tangent contact point must belong to the arc it constrains.'
@@ -2551,7 +2578,10 @@ export function validateSketchConstraint(
         'arc',
         'circle'
       ]);
-      requireLiteralPositive(data.value, 'Radius');
+      if (data.diameter !== undefined && data.diameter !== true) {
+        throw new Error('A radius dimension is a diameter or not at all.');
+      }
+      requireLiteralPositive(data.value, data.diameter ? 'Diameter' : 'Radius');
       break;
     case 'angle':
       requireConstrainableObject(document, sketch, data.a, ['line']);
@@ -3556,10 +3586,46 @@ export function extrudeSketch(
   return { document: next, bodyId };
 }
 
+/** A profile operation only consumes an existing, earlier solid body. */
+export function validateProfileOperation(
+  document: ProjectDocument,
+  input: ProfileOperationData,
+  featureId?: FeatureId
+): void {
+  const { operation, targetBodyId } = input;
+  if (operation === undefined || operation === 'new-body') {
+    if (targetBodyId !== undefined)
+      throw new Error('New body takes no target body.');
+    return;
+  }
+  if (operation !== 'add' && operation !== 'cut')
+    throw new Error('Choose New body, Add or Cut.');
+  const target = targetBodyId && findBodyNode(document, targetBodyId);
+  const position = featureId
+    ? document.featureOrder.indexOf(featureId)
+    : document.featureOrder.length;
+  if (
+    !target ||
+    target.bodyType !== 'solid' ||
+    document.featureOrder.indexOf(target.featureId) >= position
+  ) {
+    throw new Error('Select an earlier solid body for Add or Cut.');
+  }
+}
+
+function storedProfileOperation(
+  input: ProfileOperationData
+): ProfileOperationData {
+  return input.operation === 'add' || input.operation === 'cut'
+    ? { operation: input.operation, targetBodyId: input.targetBodyId! }
+    : {};
+}
+
 export function revolveSketch(
   document: ProjectDocument,
   input: RevolveInput
 ): { document: ProjectDocument; bodyId: BodyId } {
+  validateProfileOperation(document, input);
   assertFeatureProfileProvenance(input, document);
   const next = cloneDocument(document);
   const { featureId, featureNodeId, bodyId, bodyNodeId } =
@@ -3576,6 +3642,7 @@ export function revolveSketch(
     featureKind: 'revolve',
     data: {
       featureKind: 'revolve',
+      ...storedProfileOperation(input),
       sketchId: input.sketchId,
       axis: input.axis,
       // Written only when asked for. An absent field is a full turn, so a
@@ -3590,7 +3657,14 @@ export function revolveSketch(
   next.nodes[bodyNodeId] = {
     id: bodyNodeId,
     kind: 'body',
-    name: input.bodyName ?? `${input.name} Body`,
+    name:
+      input.targetBodyId === undefined
+        ? (input.bodyName ?? `${input.name} Body`)
+        : derivedBodyName(
+            document,
+            input.targetBodyId,
+            input.bodyName ?? `${input.name} Body`
+          ),
     parentId: next.activePartId,
     revisionId: null,
     bodyId,
@@ -3670,6 +3744,7 @@ export function loftSections(
   document: ProjectDocument,
   input: LoftInput
 ): { document: ProjectDocument; bodyId: BodyId } {
+  validateProfileOperation(document, input);
   assertFeatureProfileProvenance(input, document);
   validateLoftOptions(input);
   return addBodyResultFeature(
@@ -3678,6 +3753,7 @@ export function loftSections(
     'loft',
     {
       featureKind: 'loft',
+      ...storedProfileOperation(input),
       sections: deepClone(input.sections),
       mode: input.mode,
       // Written only when asked for. An absent apex point is a flat cap, so a
@@ -3691,7 +3767,13 @@ export function loftSections(
       ...(input.guides === undefined ? {} : { guides: deepClone(input.guides) })
     },
     suppliedIds(input.ids),
-    input.bodyName
+    input.targetBodyId === undefined
+      ? input.bodyName
+      : derivedBodyName(
+          document,
+          input.targetBodyId,
+          input.bodyName ?? `${input.name} Body`
+        )
   );
 }
 
@@ -3834,6 +3916,7 @@ export function sweepProfile(
   document: ProjectDocument,
   input: SweepInput
 ): { document: ProjectDocument; bodyId: BodyId } {
+  validateProfileOperation(document, input);
   assertFeatureProfileProvenance(input, document);
   validateSweepOptions(input);
   return addBodyResultFeature(
@@ -3842,6 +3925,7 @@ export function sweepProfile(
     'sweep',
     {
       featureKind: 'sweep',
+      ...storedProfileOperation(input),
       profile: deepClone(input.profile),
       path: deepClone(input.path),
       mode: input.mode,
@@ -3868,7 +3952,13 @@ export function sweepProfile(
         : { profilePosition: input.profilePosition })
     },
     suppliedIds(input.ids),
-    input.bodyName
+    input.targetBodyId === undefined
+      ? input.bodyName
+      : derivedBodyName(
+          document,
+          input.targetBodyId,
+          input.bodyName ?? `${input.name} Body`
+        )
   );
 }
 
@@ -5726,7 +5816,12 @@ export function patternBody(
       ...(input.mirrorPlane
         ? { mirrorPlane: deepClone(input.mirrorPlane) }
         : {}),
-      ...(input.spacingMode ? { spacingMode: input.spacingMode } : {})
+      ...(input.spacingMode ? { spacingMode: input.spacingMode } : {}),
+      ...(input.orientation ? { orientation: input.orientation } : {}),
+      ...(input.axis3 ? { axis3: input.axis3 } : {}),
+      ...(input.spacing3 !== undefined ? { spacing3: input.spacing3 } : {}),
+      ...(input.count3 !== undefined ? { count3: input.count3 } : {}),
+      ...(input.spacingMode3 ? { spacingMode3: input.spacingMode3 } : {})
     },
     suppliedIds(input.ids)
   );
@@ -5907,6 +6002,14 @@ export function validatePatternDefinition(
     | 'path'
     | 'mirrorPlane'
     | 'spacingMode'
+    | 'orientation'
+    | 'axis'
+    | 'axis2'
+    | 'direction'
+    | 'axis3'
+    | 'count3'
+    | 'spacing3'
+    | 'spacingMode3'
   >,
   ownFeatureId: FeatureId | null
 ): void {
@@ -5923,6 +6026,11 @@ export function validatePatternDefinition(
   if (data.path) validatePatternPath(document, data.path, ownFeatureId);
   const spacingModeProblem = patternSpacingModeProblem(data);
   if (spacingModeProblem) throw new Error(spacingModeProblem);
+  // M02 (schema v163).
+  const orientationProblem = patternOrientationProblem(data);
+  if (orientationProblem) throw new Error(orientationProblem);
+  const thirdAxisProblem = patternThirdAxisProblem(data);
+  if (thirdAxisProblem) throw new Error(thirdAxisProblem);
   const mirrorProblem = patternMirrorProblem(data);
   if (mirrorProblem) throw new Error(mirrorProblem);
   if (data.mirrorPlane) {
@@ -6820,9 +6928,27 @@ const FEATURE_DATA_KEYS: Record<FeatureKind, readonly string[]> = {
     'draftAngleDeg',
     'backDraftAngleDeg'
   ],
-  revolve: ['sketchId', 'axis', 'angleDeg', 'axisRef', 'profile'],
-  loft: ['sections', 'mode', 'endPoint', 'connections', 'guides'],
+  revolve: [
+    'sketchId',
+    'axis',
+    'angleDeg',
+    'axisRef',
+    'profile',
+    'operation',
+    'targetBodyId'
+  ],
+  loft: [
+    'sections',
+    'mode',
+    'endPoint',
+    'connections',
+    'guides',
+    'operation',
+    'targetBodyId'
+  ],
   sweep: [
+    'operation',
+    'targetBodyId',
     'profile',
     'path',
     'mode',
@@ -6991,7 +7117,12 @@ const FEATURE_DATA_KEYS: Record<FeatureKind, readonly string[]> = {
     'points',
     'path',
     'mirrorPlane',
-    'spacingMode'
+    'spacingMode',
+    'orientation',
+    'axis3',
+    'spacing3',
+    'count3',
+    'spacingMode3'
   ],
   gear: [
     'gearType',
@@ -7106,7 +7237,19 @@ const FEATURE_DATA_CLEARABLE_KEYS: Partial<
   // R01: clearing a datum axis returns to the sketch or world axis.
   // U09: clearing a revolve's region returns it to the first-object profile.
   revolve: ['axisRef', 'profile'],
-  pattern: ['axisRef', 'sourceFeatureIds', 'skippedInstances', 'spacingMode'],
+  // M02 (schema v163): clearing the orientation turns the copies again, and
+  // clearing the third axis's four fields returns to one layer.
+  pattern: [
+    'axisRef',
+    'sourceFeatureIds',
+    'skippedInstances',
+    'spacingMode',
+    'orientation',
+    'axis3',
+    'spacing3',
+    'count3',
+    'spacingMode3'
+  ],
   transform: ['axisRotation'],
   // M01: clearing a hole's sketch points (schema v64) drills it at its one
   // stored position again; clearing its standard (schema v65) drills its
@@ -7231,7 +7374,7 @@ export function updateFeature(
       assertThreadContentSchema(input.data, document.schemaVersion);
     }
     if (feature.featureKind === 'pattern') {
-      assertPatternContentSchema(input.data, document.schemaVersion);
+      assertPatternContentSchema(input.data, document.schemaVersion, true);
     }
     if (feature.featureKind === 'hole') {
       assertHoleContentSchema(input.data, document.schemaVersion);
@@ -7324,6 +7467,17 @@ export function updateFeature(
     const problem = importedMeshPayloadUnitsProblem(feature.data);
     if (problem) throw new Error(problem);
   }
+  if (
+    feature.data.featureKind === 'revolve' ||
+    feature.data.featureKind === 'loft' ||
+    feature.data.featureKind === 'sweep'
+  ) {
+    if (feature.data.operation === 'new-body') {
+      delete feature.data.operation;
+      delete feature.data.targetBodyId;
+    }
+    validateProfileOperation(next, feature.data, feature.featureId);
+  }
   if (feature.data.featureKind === 'extrude') {
     validateExtrudeExtent(feature.data, extrudeParamResolver(next));
   } else if (feature.data.featureKind === 'loft') {
@@ -7394,6 +7548,9 @@ export function updateFeature(
   }
   validateFeatureDatumAxisRefs(next, feature.data, feature.featureId);
   if (feature.data.featureKind === 'pattern') {
+    // The merged pattern, whole: a patch may add a third layer's skipped
+    // copy to a grid without naming its kind (M02, schema v163).
+    assertPatternContentSchema(feature.data, next.schemaVersion);
     validatePatternDefinition(next, feature.data, feature.featureId);
   }
   if (feature.data.featureKind === 'hole') {

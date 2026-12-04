@@ -503,6 +503,11 @@ interface ViewerShellProps {
    * for the status line that stands in for the put-away section controls.
    */
   onSectionOverlapNote?(note: string | null): void;
+  /**
+   * A gesture is moving the section plane and has not committed yet (see
+   * ModelViewer's `sectionMoving`).
+   */
+  sectionMoving?: boolean;
   onSectionPanelOpenChange?(open: boolean): void;
   onSectionPlane(plane: SectionPlaneId): void;
   onSectionOffset(offset: number): void;
@@ -714,6 +719,7 @@ export function ViewerShell({
   nothingToSection,
   sectionPanelOpen,
   onSectionOverlapNote,
+  sectionMoving = false,
   onSectionPanelOpenChange,
   onSectionPlane,
   onSectionOffset,
@@ -1045,6 +1051,7 @@ export function ViewerShell({
         settings={settings}
         exactSection={exactSection}
         onSectionOverlap={setSectionOverlapIds}
+        sectionMoving={sectionMoving}
         analysisOverlay={analysis.overlay}
         fitSignal={fitSignal}
         finishSketchCurveSignal={finishSketchCurveSignal}

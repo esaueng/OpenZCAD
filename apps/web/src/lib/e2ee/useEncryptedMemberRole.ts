@@ -1,9 +1,11 @@
 /**
- * The signed-in account's role in a shared end-to-end encrypted project
- * (ADR-024 Phase 5, slice 5-4), for the page's edit guards: an editor edits
- * and autosaves through the encrypted store, a viewer gets the read-only UI.
- * The role comes from the project's MLS roles (`memberships.ts`), never the
- * server's mirror. It is read when the project opens, when the window
+ * The signed-in account's role in an end-to-end encrypted project (ADR-024
+ * Phase 5, slice 5-4), for the page's edit guards and owner-only controls:
+ * the owner's own project, an editor edits and autosaves through the
+ * encrypted store, a viewer gets the read-only UI. The role comes from the
+ * project's MLS roles or the owner this device pinned (`memberships.ts`),
+ * never the server's mirror and never the document's `ownerUserId`, which
+ * any editor writes (#2618). It is read when the project opens, when the window
  * regains focus or the tab becomes visible, every `REFRESH_MS` while the tab
  * is visible, and whenever something here learns the role may have moved
  * (`refreshEncryptedMemberRole`: a write the browser or the Worker refused as
@@ -22,6 +24,16 @@ export const REFRESH_MS = 20_000;
 
 const listeners = new Set<(projectId: string) => void>();
 
+/**
+ * Projects this page read the account as the owner of, by account: shown
+ * at once when the project opens again. Only `owner` is kept, since it
+ * never moves on an encrypted project; a member's role, which may have,
+ * is read afresh each time.
+ */
+const knownOwners = new Set<string>();
+const ownerKey = (accountId: string, projectId: string) =>
+  `${accountId}\n${projectId}`;
+
 /** Ask every page guard showing `projectId` to read its role again. */
 export function refreshEncryptedMemberRole(projectId: string): void {
   for (const listener of listeners) listener(projectId);
@@ -30,16 +42,20 @@ export function refreshEncryptedMemberRole(projectId: string): void {
 /**
  * The account's role in `projectId` while `enabled`, null until known (the
  * page then shows "Waiting for project access"). A read that fails keeps
- * the last answer.
+ * the last answer. With `accountId`, an owner this page already read is
+ * known at once.
  */
 export function useEncryptedMemberRole(
   projectId: string | null,
-  enabled: boolean
+  enabled: boolean,
+  accountId?: string | null
 ): ProjectAccessRole | null {
   const [known, setKnown] = useState<{
     projectId: string;
+    accountId: string | null;
     role: ProjectAccessRole | null;
   } | null>(null);
+  const account = accountId ?? null;
   useEffect(() => {
     if (!enabled || !projectId) return;
     let cancelled = false;
@@ -53,8 +69,14 @@ export function useEncryptedMemberRole(
       running = true;
       try {
         const { encryptedMemberRole } = await import('./memberships');
-        const role = await encryptedMemberRole(projectId);
-        if (!cancelled) setKnown({ projectId, role });
+        // Bound to the account it was started for: a read that outlives an
+        // account switch is refused there, and one this effect abandoned
+        // records nothing (#2618 review).
+        const role = await encryptedMemberRole(projectId, account ?? undefined);
+        if (cancelled) return;
+        if (account && role === 'owner')
+          knownOwners.add(ownerKey(account, projectId));
+        setKnown({ projectId, accountId: account, role });
       } catch {
         // Keep the last answer; the next read tries again.
       } finally {
@@ -87,6 +109,11 @@ export function useEncryptedMemberRole(
       listeners.delete(listener);
       window.clearInterval(timer);
     };
-  }, [projectId, enabled]);
-  return enabled && known && known.projectId === projectId ? known.role : null;
+  }, [projectId, enabled, account]);
+  if (!enabled || !projectId) return null;
+  if (known && known.projectId === projectId && known.accountId === account)
+    return known.role;
+  return account && knownOwners.has(ownerKey(account, projectId))
+    ? 'owner'
+    : null;
 }

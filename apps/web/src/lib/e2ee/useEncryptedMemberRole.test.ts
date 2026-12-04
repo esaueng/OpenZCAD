@@ -86,3 +86,68 @@ it('still reads on focus and on a refused write', async () => {
   act(() => refreshEncryptedMemberRole('project_role'));
   await vi.waitFor(() => expect(encryptedMemberRole).toHaveBeenCalledTimes(3));
 });
+
+// #2618: the owner's own project opens editable at once on a later open,
+// while a member's role, which may have moved, is read afresh.
+it('knows an owner it read at once on a later open, for that account only', async () => {
+  encryptedMemberRole.mockResolvedValue('owner');
+  const first = renderHook(() =>
+    useEncryptedMemberRole('project_owned', true, 'user_a')
+  );
+  await vi.waitFor(() => expect(first.result.current).toBe('owner'));
+  first.unmount();
+  encryptedMemberRole.mockReturnValue(new Promise(() => undefined));
+  const again = renderHook(() =>
+    useEncryptedMemberRole('project_owned', true, 'user_a')
+  );
+  expect(again.result.current).toBe('owner');
+  const otherAccount = renderHook(() =>
+    useEncryptedMemberRole('project_owned', true, 'user_b')
+  );
+  expect(otherAccount.result.current).toBeNull();
+});
+
+it('reads a member’s role afresh on a later open', async () => {
+  encryptedMemberRole.mockResolvedValue('editor');
+  const first = renderHook(() =>
+    useEncryptedMemberRole('project_shared', true, 'user_a')
+  );
+  await vi.waitFor(() => expect(first.result.current).toBe('editor'));
+  first.unmount();
+  encryptedMemberRole.mockReturnValue(new Promise(() => undefined));
+  const again = renderHook(() =>
+    useEncryptedMemberRole('project_shared', true, 'user_a')
+  );
+  expect(again.result.current).toBeNull();
+});
+
+// #2618 review: an editor's read that resolved after the page switched to
+// the owner's account recorded `owner` for the editor.
+it('records nothing from a read abandoned by an account switch', async () => {
+  let answerEditorRead!: (role: string) => void;
+  encryptedMemberRole.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        answerEditorRead = resolve;
+      })
+  );
+  encryptedMemberRole.mockResolvedValue('owner');
+  const hook = renderHook(
+    ({ account }) => useEncryptedMemberRole('project_switch', true, account),
+    { initialProps: { account: 'user_switch_editor' } }
+  );
+  await vi.waitFor(() => expect(encryptedMemberRole).toHaveBeenCalledTimes(1));
+  hook.rerender({ account: 'user_switch_owner' });
+  await vi.waitFor(() => expect(hook.result.current).toBe('owner'));
+  expect(encryptedMemberRole).toHaveBeenNthCalledWith(
+    1,
+    'project_switch',
+    'user_switch_editor'
+  );
+  // The abandoned read answers, as for the account now signed in.
+  answerEditorRead('owner');
+  await settle();
+  encryptedMemberRole.mockReturnValue(new Promise(() => undefined));
+  hook.rerender({ account: 'user_switch_editor' });
+  expect(hook.result.current).toBeNull();
+});

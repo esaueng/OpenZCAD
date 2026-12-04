@@ -3,6 +3,11 @@ import { Line2 } from 'three/examples/jsm/lines/Line2.js';
 import { CSS2DObject } from 'three/examples/jsm/renderers/CSS2DRenderer.js';
 import type { DisplayMode, SectionViewSettings, SketchOverlay } from '../types';
 import type { EdgeTopology } from '@openzcad/shared';
+import {
+  sectionPlaneConstant,
+  sectionPlaneGeometry,
+  type SectionPlaneGeometry
+} from '../sectionPlane';
 import { findBodyId, isViewerMesh, type ViewerMesh } from '../pick/meshes';
 import { updateSectionCap } from './sectionCaps';
 import {
@@ -131,20 +136,37 @@ export function applyDisplayMode(
 
 /**
  * The three.js clipping plane for one section-view setting. Points with
- * negative signed distance are clipped, so the normal points down the axis:
- * everything above `offset` along the chosen axis is cut away.
+ * negative signed distance are clipped, so the normal points against the
+ * plane's: everything beyond `offset` along the plane's normal is cut away.
  */
 export function sectionClippingPlane(
   section: SectionViewSettings
 ): THREE.Plane {
-  const normal =
-    section.plane === 'XY'
-      ? new THREE.Vector3(0, 0, -1)
-      : section.plane === 'XZ'
-        ? new THREE.Vector3(0, -1, 0)
-        : new THREE.Vector3(-1, 0, 0);
-  const plane = new THREE.Plane(normal, section.offset);
-  return section.flipped ? plane.negate() : plane;
+  return sectionClippingPlaneFor(
+    sectionPlaneGeometry(section),
+    section.offset,
+    section.flipped
+  );
+}
+
+/**
+ * {@link sectionClippingPlane} for a plane given as an origin and a unit
+ * normal: the cut at `origin + offset * normal`, keeping the side the normal
+ * points away from (towards, with `flipped`).
+ */
+export function sectionClippingPlaneFor(
+  geometry: SectionPlaneGeometry,
+  offset: number,
+  flipped?: boolean
+): THREE.Plane {
+  const [x, y, z] = geometry.normal;
+  // `0 - n` rather than `-n`: an axis plane's other components stay +0, as
+  // the planes this replaced were built.
+  const plane = new THREE.Plane(
+    new THREE.Vector3(0 - x, 0 - y, 0 - z),
+    sectionPlaneConstant(geometry, offset)
+  );
+  return flipped ? plane.negate() : plane;
 }
 
 /**

@@ -151,7 +151,11 @@ describe('explicit Keep this device’s version', () => {
             document: edited
           })
         );
-        expect(socket.lastFrame()?.type).toBe('ack');
+        expect(socket.closed).toBeNull();
+        expect(socket.lastFrame()).toMatchObject({
+          type: 'ack',
+          version: edited.version
+        });
       }
     );
 

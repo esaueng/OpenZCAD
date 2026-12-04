@@ -12,6 +12,7 @@ import type {
   GearSizing,
   GearType,
   PatternKind,
+  PatternOrientation,
   PrimitiveKind,
   ProjectDocument,
   ProjectNode,
@@ -335,6 +336,12 @@ type FeatureDataOf<K extends FeatureKind> = Extract<
  * that absence. The same names elsewhere (an `axis` vector, an `operation`
  * object, a map entry or id spelled `primitiveKind`) are not these enums.
  */
+const PROFILE_OPERATIONS = valuesOf<'new-body' | 'add' | 'cut'>({
+  'new-body': true,
+  add: true,
+  cut: true
+});
+
 const FEATURE_ENUM_FIELDS = {
   primitive: { primitiveKind: PRIMITIVE_KINDS },
   pattern: {
@@ -342,7 +349,11 @@ const FEATURE_ENUM_FIELDS = {
     axis: AXIS_IDS,
     axis2: AXIS_IDS,
     // M02 (schema v120).
-    spacingMode: valuesOf<'total'>({ total: true })
+    spacingMode: valuesOf<'total'>({ total: true }),
+    // M02 (schema v163).
+    orientation: valuesOf<PatternOrientation>({ rotated: true, uniform: true }),
+    axis3: AXIS_IDS,
+    spacingMode3: valuesOf<'total'>({ total: true })
   },
   boolean: {
     operation: valuesOf<BooleanOperation>({
@@ -367,12 +378,15 @@ const FEATURE_ENUM_FIELDS = {
     throughAllSide: THROUGH_ALL_SIDES
   },
   revolve: {
+    operation: PROFILE_OPERATIONS,
     axis: valuesOf<RevolveAxis>({ horizontal: true, vertical: true })
   },
   loft: {
+    operation: PROFILE_OPERATIONS,
     mode: valuesOf<FeatureDataOf<'loft'>['mode']>({ ruled: true, smooth: true })
   },
   sweep: {
+    operation: PROFILE_OPERATIONS,
     mode: valuesOf<FeatureDataOf<'sweep'>['mode']>({
       standard: true,
       smooth: true
@@ -1639,6 +1653,19 @@ export function sketchConstraintShapeError(data: unknown): string | null {
     if (typeof value !== 'number' && typeof value !== 'string')
       return `Sketch ${kind} constraint has an invalid value "${field}".`;
   }
+  if (
+    kind === 'tangent' &&
+    data.side !== undefined &&
+    data.side !== 'external' &&
+    data.side !== 'internal'
+  )
+    return 'Sketch tangent side must be external or internal.';
+  if (
+    kind === 'radius' &&
+    data.diameter !== undefined &&
+    data.diameter !== true
+  )
+    return 'Sketch radius constraint has an invalid diameter flag.';
   if (
     kind === 'lock' &&
     (typeof data.x !== 'number' || typeof data.y !== 'number')

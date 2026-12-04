@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { gunzipSync } from 'node:zlib';
 import type { Download, Page } from '@playwright/test';
 import type { ProjectDocument } from '@openzcad/shared';
 import { test, expect, stubApi, expectBodyCount } from './openzcad-fixtures';
@@ -25,6 +26,8 @@ interface Backup {
   sources: {
     sha256: string;
     base64: string;
+    /** Version 2 backups store compressible sources as base64 gzip (#2597). */
+    encoding?: 'gzip';
     contentType?: string;
     translatedFrom?: { format: string; sourceName: string };
   }[];
@@ -45,6 +48,14 @@ async function exportBackup(
     await fileMenu.locator('summary').click();
   }
   return { text, backup: JSON.parse(text) as Backup };
+}
+
+/** A backup source's logical bytes, decoded from its stored encoding. */
+function sourceText(source: Backup['sources'][number]): string {
+  const stored = Buffer.from(source.base64, 'base64');
+  return (source.encoding === 'gzip' ? gunzipSync(stored) : stored).toString(
+    'utf8'
+  );
 }
 
 /** The one imported exact feature and the backup source it rebuilds from. */
@@ -156,9 +167,7 @@ test('backs an IGES import up as its labelled STEP translation and restores the 
   // The feature names the file the user chose; the bytes it rebuilds from are
   // STEP, and the backup says so instead of leaving them behind an IGES name.
   expect(data.sourceName).toBe('cavity.igs');
-  expect(Buffer.from(source.base64, 'base64').toString('utf8')).toMatch(
-    /^ISO-10303-21;/
-  );
+  expect(sourceText(source)).toMatch(/^ISO-10303-21;/);
   expect(source.contentType).toBe('model/step');
   expect(source.translatedFrom).toEqual({
     format: 'iges',
