@@ -1,3 +1,4 @@
+import * as fs from 'node:fs';
 import {
   chmod,
   mkdir,
@@ -12,7 +13,7 @@ import {
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CommandManager, commandFactories } from '@openzcad/command-system';
 import {
   addPrimitiveFeature,
@@ -30,6 +31,12 @@ import {
 import { installNetworkGuard } from '../apps/agent-bridge/src/main';
 
 const posix = typeof process.getuid === 'function';
+
+vi.mock('node:fs', async (importOriginal) => {
+  const original = await importOriginal<typeof fs>();
+  // Native constants are read-only. Use a copy to model a missing flag.
+  return { ...original, constants: { ...original.constants } };
+});
 
 function blockDocument(): ProjectDocument {
   return addPrimitiveFeature(
@@ -52,32 +59,40 @@ const backupText = (document: ProjectDocument) =>
 
 const noKernel = () => Promise.reject(new Error('no kernel in this test'));
 
-it('refuses project grants on platforms without POSIX file protections', async () => {
-  const directory = await mkdtemp(
-    join(tmpdir(), 'openzcad-unsupported-grant-')
-  );
-  const path = join(directory, 'block.openzcad');
-  const getuid = Object.getOwnPropertyDescriptor(process, 'getuid');
-  try {
-    await writeFile(path, backupText(blockDocument()));
-    Object.defineProperty(process, 'getuid', {
-      configurable: true,
-      value: undefined
-    });
-    const refusal = {
-      code: 'refused',
-      message:
-        'Project grants require POSIX ownership, permissions and no-follow file access.'
-    };
-    await expect(openGrants([path])).rejects.toMatchObject(refusal);
-    const workspace = new FileWorkspace([{ alias: 'block', path }], noKernel);
-    await expect(workspace.load('block')).rejects.toMatchObject(refusal);
-  } finally {
-    if (getuid) Object.defineProperty(process, 'getuid', getuid);
-    else Reflect.deleteProperty(process, 'getuid');
-    await rm(directory, { recursive: true, force: true });
+const unavailableControls = [
+  { target: process, key: 'getuid', value: undefined },
+  ...(posix ? [{ target: fs.constants, key: 'O_NOFOLLOW', value: 0 }] : [])
+];
+
+it.each(unavailableControls)(
+  'refuses project grants without $key',
+  async ({ target, key, value }) => {
+    const directory = await mkdtemp(
+      join(tmpdir(), 'openzcad-unsupported-grant-')
+    );
+    const path = join(directory, 'block.openzcad');
+    const saved = Object.getOwnPropertyDescriptor(target, key);
+    try {
+      await writeFile(path, backupText(blockDocument()), { mode: 0o600 });
+      Object.defineProperty(target, key, {
+        configurable: true,
+        value
+      });
+      const refusal = {
+        code: 'refused',
+        message:
+          'Project grants require POSIX ownership, permissions and no-follow file access.'
+      };
+      await expect(openGrants([path])).rejects.toMatchObject(refusal);
+      const workspace = new FileWorkspace([{ alias: 'block', path }], noKernel);
+      await expect(workspace.load('block')).rejects.toMatchObject(refusal);
+    } finally {
+      if (saved) Object.defineProperty(target, key, saved);
+      else Reflect.deleteProperty(target, key);
+      await rm(directory, { recursive: true, force: true });
+    }
   }
-});
+);
 
 describe('openzcad-mcp arguments', () => {
   it('requires a project grant and defaults to preflight scope', () => {

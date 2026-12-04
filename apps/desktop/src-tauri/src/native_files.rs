@@ -4,8 +4,17 @@ use std::path::Path;
 
 pub(crate) const MAX_NATIVE_FILE_BYTES: u64 = 50 * 1024 * 1024;
 const IMPORT_LIMIT_ERROR: &str = "The selected file exceeds the 50 MB desktop safety limit.";
+#[cfg(unix)]
+const IMPORT_CHANGED_ERROR: &str = "The selected file changed. Choose it again.";
 
 pub(crate) fn read_cad_bytes(path: &Path) -> Result<Vec<u8>, String> {
+    read_cad_bytes_with(path, |file| read_capped(file, MAX_NATIVE_FILE_BYTES))
+}
+
+fn read_cad_bytes_with(
+    path: &Path,
+    read_contents: impl FnOnce(&File) -> Result<Vec<u8>, String>,
+) -> Result<Vec<u8>, String> {
     let file = open_import(path).map_err(|error| error.to_string())?;
     let metadata = file.metadata().map_err(|error| error.to_string())?;
     if !is_regular_import(&metadata) {
@@ -15,7 +24,7 @@ pub(crate) fn read_cad_bytes(path: &Path) -> Result<Vec<u8>, String> {
         return Err(IMPORT_LIMIT_ERROR.to_string());
     }
 
-    let bytes = read_capped(&file, MAX_NATIVE_FILE_BYTES)?;
+    let bytes = read_contents(&file)?;
     #[cfg(unix)]
     verify_selection(path, &metadata)?;
     Ok(bytes)
@@ -63,7 +72,7 @@ fn verify_selection(path: &Path, opened: &Metadata) -> Result<(), String> {
         current.is_file() && (current.dev(), current.ino()) == (opened.dev(), opened.ino())
     });
     if !unchanged {
-        return Err("The selected file changed. Choose it again.".to_string());
+        return Err(IMPORT_CHANGED_ERROR.to_string());
     }
     Ok(())
 }
@@ -91,20 +100,18 @@ fn open_import(_path: &Path) -> io::Result<File> {
 }
 
 #[cfg(unix)]
-pub(crate) fn write_new_export(path: &Path, contents: &[u8]) -> Result<(), String> {
+pub(crate) fn write_export(path: &Path, contents: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+
     let parent = path
         .parent()
         .filter(|parent| parent.is_absolute())
         .ok_or("Choose an absolute export destination.")?;
     let leaf = path.file_name().ok_or("Choose an export file name.")?;
-    let directory = open_export_directory(parent).map_err(|error| error.to_string())?;
-    create_export_in(&directory, leaf, contents).map_err(|error| {
-        if error.kind() == io::ErrorKind::AlreadyExists {
-            "An entry already exists at the export destination. Choose a new file name.".to_string()
-        } else {
-            error.to_string()
-        }
-    })
+    let directory = open_export_directory(parent)
+        .map_err(|error| format!("Cannot open the selected export folder: {error}"))?;
+    write_export_in(&directory, leaf, |file| file.write_all(contents))
+        .map_err(|error| error.to_string())
 }
 
 #[cfg(unix)]
@@ -113,7 +120,10 @@ fn open_export_directory(path: &Path) -> io::Result<std::os::fd::OwnedFd> {
     use std::path::Component;
 
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let mut components = path.components();
+    // Resolve aliases such as /tmp on macOS once. Walk the resolved path
+    // without following any links introduced before we can pin the folder.
+    let canonical = path.canonicalize()?;
+    let mut components = canonical.components();
     if components.next() != Some(Component::RootDir) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
@@ -130,22 +140,37 @@ fn open_export_directory(path: &Path) -> io::Result<std::os::fd::OwnedFd> {
 }
 
 #[cfg(unix)]
-fn create_export_in(
+fn write_export_in(
     directory: &std::os::fd::OwnedFd,
     leaf: &std::ffi::OsStr,
-    contents: &[u8],
+    write_contents: impl FnOnce(&mut File) -> io::Result<()>,
 ) -> io::Result<()> {
-    use rustix::fs::{openat, Mode, OFlags};
-    use std::io::Write;
+    use rustix::fs::{fchmod, openat, renameat, unlinkat, AtFlags, Mode, OFlags};
 
+    let mut random = [0; 16];
+    getrandom::fill(&mut random)
+        .map_err(|_| io::Error::other("Secure randomness is unavailable."))?;
+    let temporary = format!(".openzcad-export-{:032x}.tmp", u128::from_ne_bytes(random));
     let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let mut file = File::from(openat(directory, leaf, flags, Mode::from_raw_mode(0o666))?);
-    file.write_all(contents)?;
-    file.sync_all()
+    let permissions = Mode::RUSR | Mode::WUSR;
+    let mut file = File::from(openat(directory, temporary.as_str(), flags, permissions)?);
+    let result = (|| {
+        write_contents(&mut file)?;
+        fchmod(&file, permissions)?;
+        file.sync_all()?;
+        // Replacing a directory entry does not write through links or modify
+        // the old inode, even when another name still refers to it.
+        renameat(directory, temporary.as_str(), directory, leaf)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = unlinkat(directory, temporary.as_str(), AtFlags::empty());
+    }
+    result
 }
 
 #[cfg(not(unix))]
-pub(crate) fn write_new_export(_path: &Path, _contents: &[u8]) -> Result<(), String> {
+pub(crate) fn write_export(_path: &Path, _contents: &[u8]) -> Result<(), String> {
     Err("Secure CAD exports are unavailable on this platform.".to_string())
 }
 
@@ -167,6 +192,7 @@ mod tests {
         use super::*;
         use std::ffi::OsStr;
         use std::fs;
+        use std::io::Write;
         use std::os::unix::fs::symlink;
 
         #[test]
@@ -185,43 +211,83 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("model.step");
             fs::write(&path, b"model").unwrap();
-            let opened = open_import(&path).unwrap();
-            let metadata = opened.metadata().unwrap();
-            fs::rename(&path, dir.path().join("old.step")).unwrap();
-            fs::write(&path, b"new version").unwrap();
-            assert!(verify_selection(&path, &metadata).is_err());
+            let result = read_cad_bytes_with(&path, |opened| {
+                fs::rename(&path, dir.path().join("old.step")).unwrap();
+                fs::write(&path, b"new version").unwrap();
+                let bytes = read_capped(opened, MAX_NATIVE_FILE_BYTES)?;
+                assert_eq!(bytes, b"model");
+                Ok(bytes)
+            });
+            assert_eq!(result.unwrap_err(), IMPORT_CHANGED_ERROR);
         }
 
         #[test]
-        fn exports_create_a_new_file_and_refuse_existing_entries() {
+        fn export_creates_and_replaces_a_regular_file() {
             let dir = tempfile::tempdir().unwrap();
-            let root = dir.path().canonicalize().unwrap();
-            let path = root.join("model.step");
-            let link = root.join("link.stl");
-            write_new_export(&path, b"model").unwrap();
-            symlink(&path, &link).unwrap();
-            assert!(write_new_export(&path, b"update").is_err());
-            assert!(write_new_export(&link, &[0xff, 0x00]).is_err());
-            assert_eq!(fs::read(&path).unwrap(), b"model");
+            let path = dir.path().join("model.step");
+            write_export(&path, b"model").unwrap();
+            write_export(&path, b"update").unwrap();
+            assert_eq!(fs::read(&path).unwrap(), b"update");
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
         }
 
         #[test]
-        fn export_uses_the_open_directory_and_refuses_linked_parents() {
+        fn export_replaces_a_symlink_without_changing_its_target() {
             let dir = tempfile::tempdir().unwrap();
-            let root = dir.path().canonicalize().unwrap();
-            let selected = root.join("selected");
-            let renamed = root.join("renamed");
+            let target = dir.path().join("original.stl");
+            let destination = dir.path().join("export.stl");
+            fs::write(&target, b"original").unwrap();
+            symlink(&target, &destination).unwrap();
+
+            let bytes = [0xff, 0x00];
+            write_export(&destination, &bytes).unwrap();
+            assert!(fs::symlink_metadata(&destination).unwrap().is_file());
+            assert_eq!(fs::read(&destination).unwrap(), bytes);
+            assert_eq!(fs::read(&target).unwrap(), b"original");
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+        }
+
+        #[test]
+        fn export_write_failure_leaves_the_destination_unchanged() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("model.step");
+            fs::write(&path, b"original").unwrap();
+            let directory = open_export_directory(dir.path()).unwrap();
+            let result = write_export_in(&directory, path.file_name().unwrap(), |file| {
+                file.write_all(b"partial export")?;
+                Err(io::Error::other("simulated write failure"))
+            });
+            assert_eq!(result.unwrap_err().to_string(), "simulated write failure");
+            assert_eq!(fs::read(&path).unwrap(), b"original");
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        }
+
+        #[test]
+        fn export_uses_the_open_directory_after_it_is_renamed() {
+            let dir = tempfile::tempdir().unwrap();
+            let selected = dir.path().join("selected");
+            let renamed = dir.path().join("renamed");
             fs::create_dir(&selected).unwrap();
             let directory = open_export_directory(&selected).unwrap();
             fs::rename(&selected, &renamed).unwrap();
             fs::create_dir(&selected).unwrap();
-            create_export_in(&directory, OsStr::new("model.stl"), b"model").unwrap();
+            write_export_in(&directory, OsStr::new("model.stl"), |file| {
+                file.write_all(b"model")
+            })
+            .unwrap();
             assert!(!selected.join("model.stl").exists());
             assert_eq!(fs::read(renamed.join("model.stl")).unwrap(), b"model");
+        }
 
-            let link = root.join("linked-folder");
-            symlink(&renamed, &link).unwrap();
-            assert!(write_new_export(&link.join("another.stl"), b"model").is_err());
+        #[test]
+        fn export_accepts_a_linked_ancestor() {
+            let dir = tempfile::tempdir().unwrap();
+            let target = dir.path().join("target");
+            let link = dir.path().join("linked-folder");
+            fs::create_dir_all(target.join("nested")).unwrap();
+            symlink(&target, &link).unwrap();
+            write_export(&link.join("nested/model.stl"), b"model").unwrap();
+            assert_eq!(fs::read(target.join("nested/model.stl")).unwrap(), b"model");
         }
     }
 }

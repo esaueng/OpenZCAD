@@ -19,7 +19,7 @@ use desktop_auth::{
     start_desktop_sign_in, DesktopAuthState,
 };
 
-use native_files::{read_cad_bytes, write_new_export, MAX_NATIVE_FILE_BYTES};
+use native_files::{read_cad_bytes, write_export, MAX_NATIVE_FILE_BYTES};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -128,7 +128,7 @@ async fn save_cad_file(
         return Ok(false);
     };
     let path = export_path(handle.path(), &format)?;
-    write_new_export(&path, contents.as_bytes())?;
+    write_export(&path, contents.as_bytes())?;
     Ok(true)
 }
 
@@ -193,7 +193,7 @@ async fn save_cad_binary_file(
         return Ok(false);
     };
     let path = export_path(handle.path(), &format)?;
-    write_new_export(&path, &contents)?;
+    write_export(&path, &contents)?;
     Ok(true)
 }
 
