@@ -17843,9 +17843,15 @@ export function App() {
   async function handleSaveAssistantCredential(token: string) {
     setSettingsBusy(true);
     setSettingsMessage('Encrypting and saving personal credential…');
+    const { provider, baseUrl } = appSettingsRef.current.assistant;
     try {
-      await syncSettingsBeforeAssistantAction();
-      const response = await api.saveAssistantCredential({ token });
+      const synced = await syncSettingsBeforeAssistantAction();
+      const response = await api.saveAssistantCredential({
+        token,
+        expectedRevision: synced.revision,
+        provider,
+        ...(baseUrl ? { baseUrl } : {})
+      });
       setAccountSettings(response);
       setSettingsMessage(
         `Personal credential saved as ${response.credential.hint}.`

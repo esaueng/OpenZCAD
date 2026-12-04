@@ -26,6 +26,7 @@ jobs:
             .projectObjectStorageReady == true and
             .projectMeasurementStorageReady == true and
             .accountErasureReady == true and
+            .assistantCreditStorageReady == true and
             .projectErasureReady == true and
             .projectMeasurementSyncEnabled == true
           ' <<<"$response" >/dev/null

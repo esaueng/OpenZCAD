@@ -453,7 +453,11 @@ describe('a stalled settings or credential write across profile deletion', () =>
     settings: DEFAULT_APP_SETTINGS,
     expectedRevision: 0
   });
-  const credential = JSON.stringify({ token: 'sk-race-credential-0000' });
+  const credential = JSON.stringify({
+    token: 'sk-race-credential-0000',
+    expectedRevision: 0,
+    provider: DEFAULT_APP_SETTINGS.assistant.provider
+  });
 
   it('recreates no settings row', async () => {
     const { db, env } = signedIn();
@@ -499,7 +503,8 @@ describe('a stalled settings or credential write across profile deletion', () =>
       env,
       '/api/settings/assistant-credential',
       { method: 'PUT', headers },
-      credential,
+      // Bound to the settings revision just saved (#2641).
+      JSON.stringify({ ...JSON.parse(credential), expectedRevision: 1 }),
       () => undefined
     );
     expect(stored.status).toBe(200);
@@ -892,7 +897,11 @@ describe('a stalled settings save refused after its session ended', () => {
       fixed.env,
       '/api/settings/assistant-credential',
       { method: 'PUT', headers: sessionHeaders },
-      JSON.stringify({ token: 'sk-race-credential-0000' }),
+      JSON.stringify({
+        token: 'sk-race-credential-0000',
+        expectedRevision: 0,
+        provider: DEFAULT_APP_SETTINGS.assistant.provider
+      }),
       () => undefined
     );
     expect(stored.status).toBe(200);
@@ -1116,7 +1125,9 @@ describe('a provider change racing a settings save in the same millisecond', () 
     expect(
       (
         await send('PUT', '/api/settings/assistant-credential', {
-          token: 'sk-race-credential-0000'
+          token: 'sk-race-credential-0000',
+          expectedRevision: 0,
+          provider: DEFAULT_APP_SETTINGS.assistant.provider
         })
       ).status
     ).toBe(200);

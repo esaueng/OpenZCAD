@@ -394,6 +394,8 @@ export interface CloudflareEnv {
   AI_ZDR_FALLBACK_PROVIDER_ORDER?: string;
   /** Per-request OpenRouter price ceilings, US dollars per million tokens. */
   AI_ZDR_MAX_PROMPT_PRICE?: string;
+  /** Upper bound on either pinned endpoint's prompt context, including images. */
+  AI_ZDR_MAX_INPUT_TOKENS?: string;
   AI_ZDR_MAX_COMPLETION_PRICE?: string;
   /**
    * Older names of the `AI_ZDR_*` route (#2519, when only Premium took it).
