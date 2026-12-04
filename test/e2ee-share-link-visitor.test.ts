@@ -82,6 +82,11 @@ import {
   type Server
 } from './support/e2ee-documents';
 import { sharedProject } from './support/e2ee-members';
+import { racingDb, withDb } from './support/e2ee-races';
+import {
+  shareExpiryClock,
+  shareExpiryKinds
+} from './support/e2ee-share-expiry';
 import {
   putRawSnapshot,
   R2_PADDING,
@@ -397,6 +402,66 @@ describe('opening a link (slice 5-11)', { timeout: 120_000 }, () => {
     await revokeShareLink(laptop.shareLinks, projectId, created.shareId);
     expect(await visitor(srv).open(created.url)).toBe(null);
     expect((await anonymous(srv, blobPath)).status).toBe(404);
+  });
+
+  it('serves a live link’s blob when its snapshot is republished mid-request', async () => {
+    const { srv, laptop, projectId, blobId } = await sharedWithImport();
+    const link = await createShareLink(laptop.shareLinks, projectId, 'view');
+    const blobPath = sharedBlobUrl(link.fragment.token, blobId);
+
+    // An owner's save replaces the snapshot after the route has read it and
+    // charged the download, just before the final blob lookup.
+    const raced = await withDb(
+      srv,
+      racingDb(srv, "state = 'committed'", () => {
+        srv.db
+          .prepare(
+            'UPDATE e2ee_share_snapshots SET snapshot_hash = ? WHERE share_id = ?'
+          )
+          .run('f'.repeat(64), link.shareId);
+      }),
+      () => anonymous(srv, blobPath)
+    );
+    expect(raced.status).toBe(200);
+    await raced.arrayBuffer();
+  });
+
+  describe.each(shareExpiryKinds)('%s expiry', (kind) => {
+    it.each([
+      ['snapshot', '', 'SELECT envelope_inline FROM e2ee_share_snapshots'],
+      ['blob', '/blobs/', "state = 'committed'"]
+    ])(
+      'stops serving the %s when its link expires',
+      async (_, suffix, marker) => {
+        const { srv, laptop, projectId, blobId } = await sharedWithImport();
+        const link = await createShareLink(
+          laptop.shareLinks,
+          projectId,
+          'view'
+        );
+        const path = `/api/e2ee/share/${link.fragment.token}${suffix ? suffix + blobId : ''}`;
+        const clock = shareExpiryClock(srv, link.shareId, kind);
+        const allowed = await anonymous(srv, path);
+        expect(allowed.status).toBe(200);
+        await allowed.arrayBuffer();
+
+        const raced = await withDb(
+          srv,
+          racingDb(srv, marker, clock.expire),
+          () => anonymous(srv, path)
+        );
+        const expired = await anonymous(srv, path);
+        expect(await visitor(srv).open(link.url)).toBeNull();
+        await revokeShareLink(laptop.shareLinks, projectId, link.shareId);
+        const revoked = await anonymous(srv, path);
+        expect(revoked.status).toBe(404);
+        const body = await revoked.text();
+        for (const response of [raced, expired]) {
+          expect(response.status).toBe(revoked.status);
+          expect(await response.text()).toBe(body);
+        }
+      }
+    );
   });
 
   it('refuses an expired statement or delegation as not recently confirmed', async () => {

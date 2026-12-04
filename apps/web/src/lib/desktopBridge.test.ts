@@ -8,6 +8,7 @@ import {
   createNativeDeviceKeys,
   createNativeDevicePqKeys,
   decapsulateWithNativeDeviceKey,
+  deriveWithNativeDeviceKey,
   deleteNativeDeviceKeys,
   desktopCollaborationUrl,
   desktopFetch,
@@ -22,7 +23,8 @@ import {
   protectDesktopClose,
   saveCadBinaryFile,
   saveCadTextFile,
-  signPqWithNativeDeviceKey
+  signPqWithNativeDeviceKey,
+  signWithNativeDeviceKey
 } from './desktopBridge';
 import {
   CLOUD_FUNCTIONS_STORAGE_KEY,
@@ -1436,5 +1438,55 @@ describe('a credential write whose key session ends while the bridge prepares (#
     active = false;
     await expect(sent).rejects.toHaveProperty('name', 'AbortError');
     expect(nativeCommands()).not.toContain('desktop_api_request');
+  });
+});
+
+describe('a Keychain command whose key session ends while the bridge loads Tauri (#2618 re-check)', () => {
+  const keyId = 'dk_' + 'c'.repeat(32);
+  const bytes = new Uint8Array([1, 2, 3]);
+  const calls: [string, (guard: () => void) => Promise<unknown>][] = [
+    ['sign', (guard) => signWithNativeDeviceKey(keyId, bytes, guard)],
+    ['derive', (guard) => deriveWithNativeDeviceKey(keyId, bytes, guard)],
+    ['create PQ keys', (guard) => createNativeDevicePqKeys(keyId, guard)],
+    ['read PQ public keys', (guard) => nativeDevicePqPublicKeys(keyId, guard)],
+    [
+      'decapsulate',
+      (guard) => decapsulateWithNativeDeviceKey(keyId, bytes, guard)
+    ],
+    [
+      'sign with ML-DSA',
+      (guard) => signPqWithNativeDeviceKey(keyId, bytes, bytes, guard)
+    ]
+  ];
+
+  it.each(calls)(
+    'never dispatches %s once the guard fails after the import',
+    async (_name, call) => {
+      markDesktopRuntime();
+      vi.mocked(invoke).mockResolvedValue([]);
+      let active = true;
+      const guard = vi.fn(() => {
+        if (!active) throw new DOMException('The session ended.', 'AbortError');
+      });
+      // The call starts while the session is live; it ends during the
+      // dynamic Tauri import, before the command is dispatched.
+      const sent = call(guard);
+      active = false;
+      await expect(sent).rejects.toHaveProperty('name', 'AbortError');
+      expect(guard).toHaveBeenCalledTimes(1);
+      expect(invoke).not.toHaveBeenCalled();
+    }
+  );
+
+  it('dispatches after a passing guard', async () => {
+    markDesktopRuntime();
+    vi.mocked(invoke).mockResolvedValueOnce([7, 8]);
+    const guard = vi.fn();
+    const signature = await signWithNativeDeviceKey(keyId, bytes, guard);
+    expect(Array.from(signature)).toEqual([7, 8]);
+    expect(guard).toHaveBeenCalledTimes(1);
+    expect(guard.mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(invoke).mock.invocationCallOrder[0]!
+    );
   });
 });

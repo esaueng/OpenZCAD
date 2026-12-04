@@ -1161,8 +1161,12 @@ async function signEntriesHybrid(
             issuedAt: now(ctx),
             ...change
           });
-          // Right before the signature: a lock meanwhile signs nothing.
-          operation.assertActive?.();
+          // Right before the seal: a lock meanwhile seals nothing. The
+          // seal checks the same guard after its encryption and inside the
+          // signature, between both halves, so a lock during either await
+          // starts no signature.
+          const guard = () => operation.assertActive?.();
+          guard();
           const [signed] = await pq.sealContactsEntriesHybrid(
             identity,
             accountKey,
@@ -1170,7 +1174,8 @@ async function signEntriesHybrid(
               userId,
               accountKeySequence: keySequence,
               previous: list?.sealed ?? null,
-              entries: [entry]
+              entries: [entry],
+              assertActive: guard
             }
           );
           requireActive(ctx);

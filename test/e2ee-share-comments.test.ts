@@ -64,6 +64,10 @@ import {
 } from './support/e2ee-documents';
 import { sharedProject } from './support/e2ee-members';
 import { expireOwnerSessions, racingDb, withDb } from './support/e2ee-races';
+import {
+  shareExpiryClock,
+  shareExpiryKinds
+} from './support/e2ee-share-expiry';
 
 const THIRD = 'user_third';
 let owner: Account;
@@ -873,6 +877,47 @@ describe(
         rows(shared.srv, 'SELECT comment_id FROM e2ee_share_comments').length;
       return { ...shared, access, visitorApi, post, get, count };
     }
+
+    describe.each(shareExpiryKinds)('%s expiry', (kind) => {
+      it('fences comment reads at the response query', async () => {
+        const { srv, link, get } = await commenting();
+        const db = srv.env.DB as D1Database;
+        const clock = shareExpiryClock(srv, link.shareId, kind);
+        const allowed = await get(db);
+        expect(allowed.status).toBe(200);
+        expect(
+          ((await allowed.json()) as { comments: unknown[] }).comments
+        ).toHaveLength(1);
+        const raced = await get(racingDb(srv, commentRead, clock.expire));
+        const expired = await get(db);
+        for (const response of [raced, expired]) {
+          expect(response.status).toBe(404);
+          expect(await response.json()).toEqual({
+            error: 'Share link not found.'
+          });
+        }
+      });
+
+      it('fences comment writes at the insert', async () => {
+        const { srv, link, post, count } = await commenting();
+        const db = srv.env.DB as D1Database;
+        const clock = shareExpiryClock(srv, link.shareId, kind);
+        expect((await post(db, 'Just before expiry', true)).status).toBe(201);
+        const raced = await post(
+          racingDb(srv, 'INSERT INTO e2ee_share_comments', clock.expire),
+          'Racing expiry',
+          true
+        );
+        const expired = await post(db, 'After expiry', true);
+        for (const response of [raced, expired]) {
+          expect(response.status).toBe(404);
+          expect(await response.json()).toEqual({
+            error: 'Share link not found.'
+          });
+        }
+        expect(count()).toBe(2);
+      });
+    });
 
     it('ends with the owner’s Project sharing switch, and resumes with it', async () => {
       const { srv, link, access, visitorApi, post, count } = await commenting();
