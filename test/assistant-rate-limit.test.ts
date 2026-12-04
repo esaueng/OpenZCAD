@@ -940,3 +940,43 @@ it('continues reading an assistant upload that maintains throughput past 15 seco
     vi.useRealTimers();
   }
 });
+
+it.each([
+  { bytes: 0, deadline: 15_000 },
+  { bytes: 2 * 64 * 1024, deadline: 17_000 }
+])(
+  'times out stalled assistant uploads after $deadline ms with $bytes bytes received',
+  async ({ bytes, deadline }) => {
+    vi.useFakeTimers();
+    const { body, reading, controller } = controlledAssistantUpload();
+    const settled: Response[] = [];
+    const response = worker
+      .fetch(
+        new Request(assistantRequest(), {
+          method: 'POST',
+          body,
+          ...{ duplex: 'half' }
+        }),
+        { ENVIRONMENT: 'development', AUTH_MODE: 'development' }
+      )
+      .then((value) => {
+        settled.push(value);
+        return value;
+      });
+    try {
+      await reading;
+      if (bytes) controller.enqueue(new Uint8Array(bytes).fill(0x20));
+      await vi.advanceTimersByTimeAsync(deadline - 1);
+      expect(settled).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled.map(({ status }) => status)).toEqual([408]);
+      expect(await settled[0]!.json()).toMatchObject({
+        error: 'Request body timed out.'
+      });
+    } finally {
+      if (!settled.length) controller.close();
+      await response;
+      vi.useRealTimers();
+    }
+  }
+);

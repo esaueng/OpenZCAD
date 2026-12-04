@@ -13,6 +13,8 @@ import { isConsentVersionReady } from './glimpseCensus';
 import { isSealedSettingsStorageReady } from './settings';
 import { DEVICE_LAST_USED_EXPORT_SQL } from './e2eeDeviceLastUsed';
 
+const ACCOUNT_EXPORT_IDLE_MS = 60_000;
+
 // These tables are WITHOUT ROWID. The export's WHERE already fixes the
 // account, so the remaining key columns uniquely order its rows.
 const EXPORT_KEYS: Record<string, readonly [string, string?]> = {
@@ -181,28 +183,51 @@ export async function exportAccountData(
   ];
   const chunks = accountExportChunks(db, session, persistence, tables, queries);
   const encoder = new TextEncoder();
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
+  let finished = false;
+  const finish = () => {
+    if (finished) return;
+    finished = true;
+    clearTimeout(idleTimer);
+    onFinish?.();
+  };
+  const resetIdleDeadline = (
+    controller: ReadableStreamDefaultController<Uint8Array>
+  ) => {
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => {
+      finish();
+      controller.error(
+        new Error('The account export timed out waiting for progress.')
+      );
+      // An in-flight D1 read can finish after the deadline. Stop the
+      // generator without waiting to release the response and its permit.
+      void chunks.return(undefined).catch(() => undefined);
+    }, ACCOUNT_EXPORT_IDLE_MS);
+  };
   const body = new ReadableStream<Uint8Array>(
     {
+      start: resetIdleDeadline,
       async pull(controller) {
         try {
           const chunk = await chunks.next();
+          if (finished) return;
           if (!chunk.done) {
             controller.enqueue(encoder.encode(chunk.value));
+            resetIdleDeadline(controller);
             return;
           }
-          onFinish?.();
+          finish();
           controller.close();
         } catch (error) {
-          onFinish?.();
+          if (finished) return;
+          finish();
           controller.error(error);
         }
       },
       async cancel() {
-        try {
-          await chunks.return(undefined);
-        } finally {
-          onFinish?.();
-        }
+        finish();
+        await chunks.return(undefined);
       }
     },
     { highWaterMark: 0 }

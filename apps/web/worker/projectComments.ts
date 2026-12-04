@@ -231,7 +231,7 @@ export async function createProjectComment(
   actor: CommentActor,
   input: CreateProjectCommentRequest,
   now: () => string = () => new Date().toISOString(),
-  link?: CommentLink
+  link?: CommentLink & { beforeInsert?: () => Promise<void> }
 ): Promise<ProjectComment> {
   if (input.parentId !== undefined) {
     const parent = await commentRow(db, projectId, input.parentId);
@@ -241,6 +241,7 @@ export async function createProjectComment(
         'Reply to the thread, not to a reply.'
       );
   }
+  await link?.beforeInsert?.();
   const id = `cmt_${crypto.randomUUID()}`;
   const createdAt = now();
   // The bound is checked in the insert itself, so two writers racing for
@@ -468,7 +469,8 @@ export async function createLinkComment(
   db: D1Database,
   link: CommentLink,
   name: string,
-  input: CreateProjectCommentRequest
+  input: CreateProjectCommentRequest,
+  beforeInsert?: () => Promise<void>
 ): Promise<ProjectComment> {
   // A frozen link's visitor answers only a thread of that link. Any other
   // thread does not exist for them, in the words used for an unknown id.
@@ -489,6 +491,6 @@ export async function createLinkComment(
     { userId: '', name: `${name} (via link)`, role: 'viewer' },
     input,
     undefined,
-    link
+    { ...link, beforeInsert }
   );
 }

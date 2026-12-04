@@ -241,6 +241,55 @@ describe('L08 commenter links (migration 0059)', () => {
     expect(await other.json()).toEqual({ comments: [] });
   });
 
+  it('charges the shared write budget only for a validated plaintext comment', async () => {
+    const { db, document, env, service } = database();
+    await link(service, document, 'share_c', 'c', true);
+    const limited = {
+      ...env,
+      ENVIRONMENT: 'beta' as const,
+      AUTH_MODE: 'email-code' as const,
+      AUTH_OTP_PEPPER: 'comment-limit-test'
+    };
+    const post = (body: string) =>
+      worker.fetch(
+        new Request('https://example.com/api/share/comments', {
+          method: 'POST',
+          headers: {
+            'x-openzcad-share-token': token('c'),
+            'cf-connecting-ip': '203.0.113.1'
+          },
+          body
+        }),
+        limited
+      );
+    const bucket = db.prepare(
+      'SELECT request_count FROM auth_rate_limits WHERE bucket LIKE ?'
+    );
+    const valid = { name: 'Visitor', anchor, text: 'Comment' };
+    expect((await post('{')).status).toBe(400);
+    expect(bucket.get('plain-share-comment-writes:%')).toMatchObject({
+      request_count: 1
+    });
+    expect(
+      (
+        await post(
+          JSON.stringify({
+            name: 'Visitor',
+            parentId: 'missing',
+            text: 'Reply'
+          })
+        )
+      ).status
+    ).toBe(404);
+    expect(
+      bucket.get('plain-share-comment-link-writes:share_c')
+    ).toBeUndefined();
+    expect((await post(JSON.stringify(valid))).status).toBe(201);
+    expect(bucket.get('plain-share-comment-link-writes:share_c')).toMatchObject(
+      { request_count: 1 }
+    );
+  });
+
   it('serves no comments for a trashed or encrypted project', async () => {
     const { db, document, env, service } = database();
     await link(service, document, 'share_c', 'c', true);

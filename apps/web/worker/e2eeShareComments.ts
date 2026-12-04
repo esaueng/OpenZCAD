@@ -392,7 +392,10 @@ export async function handleEncryptedLinkComments(
   db: D1Database | undefined,
   open: boolean,
   tokenHash: (token: string) => Promise<string>,
-  admit?: (projectId: string, shareId: string) => Promise<void>
+  writeLimits?: {
+    beforeBody: () => Promise<void>;
+    beforeInsert: (projectId: string, shareId: string) => Promise<void>;
+  }
 ): Promise<Response> {
   const notFound = () => json({ error: 'Share link not found.' }, 404);
   if (!open || !db) return notFound();
@@ -400,7 +403,6 @@ export async function handleEncryptedLinkComments(
   if (!match) return notFound();
   const link = await commenterLink(db, match[1] ?? '', tokenHash);
   if (!link) return notFound();
-  await admit?.(link.project_id, link.share_id);
   try {
     if (request.method === 'GET') {
       await ensureShareCommentResponseFits(
@@ -416,6 +418,7 @@ export async function handleEncryptedLinkComments(
       );
     }
     if (request.method !== 'POST') return notFound();
+    await writeLimits?.beforeBody();
     const body = await readJson(request);
     const commentId = idField(body.commentId, 'commentId');
     const envelope = bytesField(body.envelope, 'envelope', {
@@ -438,6 +441,7 @@ export async function handleEncryptedLinkComments(
     const wrapped = bytesField(body.wrappedVersionKey, 'wrappedVersionKey', {
       exact: WRAP_BYTES
     });
+    await writeLimits?.beforeInsert(link.project_id, link.share_id);
     const bytes = envelope.text.length + wrapped.text.length + 512;
     const createdAt = new Date().toISOString();
     const inserted = await db

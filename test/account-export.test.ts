@@ -1,4 +1,4 @@
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import type { DatabaseSync } from 'node:sqlite';
 import { toUserId } from '@openzcad/shared';
 import { exportAccountData } from '../apps/web/worker/accountExport';
@@ -189,4 +189,51 @@ it('streams an export above the former byte and row limits with bounded pages', 
   const afterCancel = await worker.fetch(request(), env);
   expect(afterCancel.status).toBe(200);
   await afterCancel.body?.cancel();
+});
+
+it('expires a stalled export and frees its isolate slot', async () => {
+  db = migratedDatabase();
+  const env = {
+    ENVIRONMENT: 'development',
+    AUTH_MODE: 'development',
+    DB: d1Database(db)
+  } as const;
+  const request = (userId: string) =>
+    worker.fetch(
+      new Request('https://example.com/api/account/export', {
+        headers: { 'x-openzcad-development-user': userId }
+      }),
+      env
+    );
+
+  vi.useFakeTimers();
+  const responses: Response[] = [];
+  try {
+    const stalled = await request('user_stalled');
+    const progressing = await request('user_progressing');
+    responses.push(stalled, progressing);
+    expect(responses.map(({ status }) => status)).toEqual([200, 200]);
+    expect((await request('user_waiting')).status).toBe(429);
+
+    await vi.advanceTimersByTimeAsync(59_999);
+    const reader = progressing.body!.getReader();
+    try {
+      expect((await reader.read()).done).toBe(false);
+    } finally {
+      reader.releaseLock();
+    }
+    expect((await request('user_waiting')).status).toBe(429);
+
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(stalled.text()).rejects.toThrow(/timed out/);
+    const admitted = await request('user_waiting');
+    responses.push(admitted);
+    expect(admitted.status).toBe(200);
+    expect((await request('user_progressing')).status).toBe(429);
+  } finally {
+    for (const response of responses) {
+      await response.body?.cancel().catch(() => undefined);
+    }
+    vi.useRealTimers();
+  }
 });

@@ -1230,21 +1230,25 @@ async function takeSharedLoadBudget(
   return usage !== null;
 }
 
-async function enforceShareCommentWriteLimits(
+async function enforceShareCommentAddressWriteLimit(
   env: Env,
   format: 'plain' | 'encrypted',
-  linkId: string,
   address: string | undefined
 ): Promise<void> {
-  // Check the address first so rejected attempts never debit the shared
-  // link budget. One address can spend at most a fifth of that budget.
   if (address)
     await enforceApiRateLimit(
       env,
       `${format}-share-comment-writes:${address}`,
       12
     );
-  await enforceApiRateLimit(
+}
+
+function enforceShareCommentLinkWriteLimit(
+  env: Env,
+  format: 'plain' | 'encrypted',
+  linkId: string
+): Promise<void> {
+  return enforceApiRateLimit(
     env,
     `${format}-share-comment-link-writes:${linkId}`,
     60
@@ -1485,19 +1489,14 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
           headers: { 'cache-control': 'no-store' }
         }
       );
-    await enforceShareCommentWriteLimits(
-      env,
-      'plain',
-      link.shareLinkId,
-      address
-    );
+    await enforceShareCommentAddressWriteLimit(env, 'plain', address);
     const { name, input } = parseLinkCommentRequest(
       await readJsonBody(request, 8 * 1024)
     );
-    return json(
-      { comment: await createLinkComment(env.DB!, link, name, input) },
-      201
+    const comment = await createLinkComment(env.DB!, link, name, input, () =>
+      enforceShareCommentLinkWriteLimit(env, 'plain', link.shareLinkId)
     );
+    return json({ comment }, 201);
   }
 
   // L08 (plan decisions 2 and 3a): a commenter link's visitor reads and
@@ -1525,15 +1524,16 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
       env.DB,
       open,
       shareLinkTokenHash,
-      request.method === 'POST'
-        ? (projectId, shareId) =>
-            enforceShareCommentWriteLimits(
-              env,
-              'encrypted',
-              `${projectId}:${shareId}`,
-              address
-            )
-        : undefined
+      {
+        beforeBody: () =>
+          enforceShareCommentAddressWriteLimit(env, 'encrypted', address),
+        beforeInsert: (projectId, shareId) =>
+          enforceShareCommentLinkWriteLimit(
+            env,
+            'encrypted',
+            `${projectId}:${shareId}`
+          )
+      }
     );
   }
 

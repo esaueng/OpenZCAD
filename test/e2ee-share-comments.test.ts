@@ -400,6 +400,59 @@ describe(
       expect(await other.json()).toEqual({ comments: [] });
     });
 
+    it('charges the shared write budget only for a validated encrypted comment', async () => {
+      const { srv, laptop, projectId, link } = await sharedWithLink();
+      await allowShareLinkComments(laptop.shareLinks, projectId, {
+        shareId: link.shareId,
+        shareKey: link.fragment.shareKey
+      });
+      const access = (await openLink(srv, link.url))!.comments!;
+      const env = {
+        ...srv.env,
+        ENVIRONMENT: 'beta' as const,
+        AUTH_MODE: 'email-code' as const,
+        AUTH_OTP_PEPPER: 'encrypted-comment-limit-test'
+      };
+      const sealed = await sealShareComment({
+        projectId,
+        shareId: link.shareId,
+        shareKey: access.shareKey,
+        keyEpoch: access.keyEpoch,
+        epochBindingHash: access.epochBindingHash,
+        schemaVersion: access.schemaVersion,
+        authorName: 'Visitor',
+        comment: { anchor: PIN, text: 'Comment' },
+        now: Date.now()
+      });
+      const post = (body: string) =>
+        worker.fetch(
+          new Request('https://example.com/api/e2ee/share/comments', {
+            method: 'POST',
+            headers: {
+              'x-openzcad-share-token': access.token,
+              'cf-connecting-ip': '203.0.113.1'
+            },
+            body
+          }),
+          env
+        );
+      const bucket = srv.db.prepare(
+        'SELECT request_count FROM auth_rate_limits WHERE bucket LIKE ?'
+      );
+      const sharedKey = `encrypted-share-comment-link-writes:${projectId}:${link.shareId}`;
+      expect((await post('{')).status).toBe(400);
+      expect(bucket.get('encrypted-share-comment-writes:%')).toMatchObject({
+        request_count: 1
+      });
+      expect(
+        (await post(JSON.stringify({ ...sealed, wrappedVersionKey: '' })))
+          .status
+      ).toBe(400);
+      expect(bucket.get(sharedKey)).toBeUndefined();
+      expect((await post(JSON.stringify(sealed))).status).toBe(201);
+      expect(bucket.get(sharedKey)).toMatchObject({ request_count: 1 });
+    });
+
     it('streams stored link comments in bounded D1 pages and fences their byte quota', async () => {
       const { srv, laptop, projectId, link } = await sharedWithLink();
       await allowShareLinkComments(laptop.shareLinks, projectId, {
