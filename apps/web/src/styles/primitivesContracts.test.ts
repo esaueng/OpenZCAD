@@ -1343,10 +1343,12 @@ describe('selected list rows', () => {
         "[aria-pressed='true']"
       ],
       ['modals.css', '.export-dialog-presets button.active', '.active'],
+      // A class, not `:has(input:checked)` (W01 has-invalidation scope);
+      // `label` keeps the weight the `:has()` gave it.
       [
         'modals.css',
-        '.sharing-link-mode-option:has(input:checked)',
-        ':has(input:checked)'
+        'label.sharing-link-mode-option.is-checked',
+        '.is-checked'
       ],
       [
         'motion-study.css',
@@ -1409,7 +1411,7 @@ describe('selected list rows', () => {
     const BASES = TOGGLES.map(([, on, token]) =>
       on
         .slice(0, on.length - token.length)
-        .replace(/^\.secondary|^\.assembly-row-action(?=\.)/, '')
+        .replace(/^\.secondary|^\.assembly-row-action(?=\.)|^label(?=\.)/, '')
     );
     /** `part` names `base` itself, not a class sharing its prefix. */
     const namesBase = (part: string, base: string) => {
@@ -1539,7 +1541,7 @@ describe('selected list rows', () => {
         parts(/^:is\((.*)\):focus-visible$/.exec(list!)![1]!).sort()
       ).toEqual([...ON].sort());
       expect(sharing).toBe(
-        '.sharing-link-mode-option:has(input:checked):has(input:focus-visible)'
+        'label.sharing-link-mode-option.is-checked:has(input:focus-visible)'
       );
       // Heavier than any host's own focus ring.
       const limit = specificity(list!);

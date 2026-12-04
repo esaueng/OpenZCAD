@@ -91,7 +91,10 @@ import {
   type Vec3
 } from '@openzcad/geometry';
 import { fuseSeparatedGridRows } from './exact-grid-row-fusion';
-import { buildFeaturePattern } from './exact-feature-pattern';
+import {
+  buildFeaturePattern,
+  featurePatternAnchor
+} from './exact-feature-pattern';
 import {
   FULL_REVOLVE_ANGLE_DEG,
   MAX_MESH_SOLID_CONVERSION_TRIANGLES,
@@ -4757,6 +4760,101 @@ function circularPatternArm(
 }
 
 /**
+ * M02 (schema v163): a grid's third direction. The arm's own instances form
+ * the first layer and keep their labels and order, so instance 0 stays the
+ * original and every `c-r` label names the same copy it did with two
+ * directions; layer `k` (k ≥ 1) repeats them `k` steps along `layer`,
+ * labelled `c-r-k`. The kernel's grid entry point is two-directional, so
+ * every arrangement here is the rigid copy-and-transform build, its lineage
+ * derived by the same transformed-witness check.
+ */
+export function layeredPatternArm(
+  base: Pick<PatternArm, 'total' | 'label' | 'matrix'>,
+  layer: { direction: Vec3; spacing: number; count: number }
+): PatternArm {
+  const within = (index: number) => index % base.total;
+  const layerOf = (index: number) => Math.floor(index / base.total);
+  return {
+    total: base.total * layer.count,
+    label: (index) =>
+      layerOf(index) === 0
+        ? base.label(index)
+        : `${base.label(within(index))}-${layerOf(index)}`,
+    matrix: (index) => {
+      const matrix = Float64Array.from(base.matrix(within(index)));
+      const step = layer.spacing * layerOf(index);
+      matrix[3] = matrix[3]! + layer.direction.x * step;
+      matrix[7] = matrix[7]! + layer.direction.y * step;
+      matrix[11] = matrix[11]! + layer.direction.z * step;
+      return matrix;
+    },
+    kernelCopies: null
+  };
+}
+
+/**
+ * M02 (schema v163): a ring whose copies keep the original's orientation.
+ * Copy `i` is translated by where the ring's own placement carries `anchor`
+ * (`R·a + t − a`), so the anchor lands where a turned copy's would and the
+ * copy is not turned. No kernel entry point moves copies round a ring
+ * without turning them, so every copy is the rigid copy-and-transform build.
+ */
+export function uniformPatternArm(
+  arm: Pick<PatternArm, 'total' | 'label' | 'matrix'>,
+  anchor: Vec3
+): PatternArm {
+  return {
+    total: arm.total,
+    label: arm.label,
+    matrix: (index) => {
+      const turned = arm.matrix(index);
+      const moved = [0, 1, 2].map(
+        (row) =>
+          turned[row * 4]! * anchor.x +
+          turned[row * 4 + 1]! * anchor.y +
+          turned[row * 4 + 2]! * anchor.z +
+          turned[row * 4 + 3]!
+      );
+      return transformMatrix(
+        {
+          x: moved[0]! - anchor.x,
+          y: moved[1]! - anchor.y,
+          z: moved[2]! - anchor.z
+        },
+        PATTERN_ORIGIN
+      );
+    },
+    kernelCopies: null
+  };
+}
+
+/** The centre of the bounding box of `solids` together. */
+function shapeBoundsCentre(
+  kernel: RemusKernel,
+  solids: readonly number[]
+): Vec3 {
+  const boxes = solids.map((solid) =>
+    Array.from<number>(kernel.boundingBox(solid))
+  );
+  const low = [0, 1, 2].map((axis) =>
+    Math.min(...boxes.map((box) => box[axis]!))
+  );
+  const high = [0, 1, 2].map((axis) =>
+    Math.max(...boxes.map((box) => box[axis + 3]!))
+  );
+  if ([...low, ...high].some((value) => !Number.isFinite(value))) {
+    throw new Error(
+      'A uniform circular pattern needs the extent of what it repeats, and it could not be measured.'
+    );
+  }
+  return {
+    x: (low[0]! + high[0]!) / 2,
+    y: (low[1]! + high[1]!) / 2,
+    z: (low[2]! + high[2]!) / 2
+  };
+}
+
+/**
  * R01: the circular arm about a datum axis. The kernel's ring turns about a
  * world-origin axis only, so every arrangement here is the copy-and-transform
  * build, each instance turned about the datum line through its own origin.
@@ -5047,7 +5145,18 @@ function buildPatternFeature(
   if (data.patternKind === 'grid' && (count2 < 2 || count2 > 100)) {
     throw new Error('Pattern count must be between 2 and 100.');
   }
-  const totalInstances = count * count2;
+  // M02 (schema v163): a grid's third direction, its layers multiplying
+  // the instance total too.
+  const layered = data.patternKind === 'grid' && data.axis3 !== undefined;
+  const count3 = layered
+    ? data.count3 === undefined
+      ? 0
+      : wholeCount(data.count3, 'count 3')
+    : 1;
+  if (layered && (count3 < 2 || count3 > 100)) {
+    throw new Error('Pattern count must be between 2 and 100.');
+  }
+  const totalInstances = count * count2 * count3;
   // A feature pattern's copies are cut into one body, so only the copies
   // count; a whole-body pattern makes every solid of the body again.
   const featurePattern = data.sourceFeatureIds !== undefined;
@@ -5112,6 +5221,30 @@ function buildPatternFeature(
       { direction: direction2, spacing: spacing2, count: count2 },
       target.solids.length === 1
     );
+    if (layered) {
+      const raw3 = resolveParamValue(
+        data.spacing3 ?? 0,
+        scope,
+        'spacing 3',
+        ctx.document.units
+      );
+      if (Math.abs(raw3) <= GEOMETRY_EPSILON) {
+        throw new Error('Pattern spacing cannot be zero.');
+      }
+      const direction3 = axisDirection(data.axis3!);
+      // A free first direction can still lie in the plane of the other two.
+      if (Math.abs(dot(crossProduct, direction3)) <= GEOMETRY_EPSILON) {
+        throw new Error(
+          "A grid pattern's third direction must leave the plane of the other two."
+        );
+      }
+      arm = layeredPatternArm(arm, {
+        direction: direction3,
+        // M02 (schema v163): a total depth is shared out between layers.
+        spacing: data.spacingMode3 === 'total' ? raw3 / (count3 - 1) : raw3,
+        count: count3
+      });
+    }
   } else if (data.patternKind === 'points') {
     arm = pointsPatternArm(ctx, data);
   } else if (data.patternKind === 'mirror') {
@@ -5146,6 +5279,17 @@ function buildPatternFeature(
           count
         )
       : circularPatternArm(kernel, data.axis, angle, count);
+    // M02 (schema v163): copies moved round the ring, not turned with it.
+    if (data.orientation === 'uniform') {
+      arm = uniformPatternArm(
+        arm,
+        featurePattern
+          ? featurePatternAnchor(ctx, feature, data, target, (hole) =>
+              holeToolSpecFor(ctx, hole)
+            )
+          : shapeBoundsCentre(kernel, target.solids)
+      );
+    }
   }
 
   const matrices = Array.from({ length: arm.total }, (_unused, index) =>
@@ -5424,8 +5568,11 @@ function buildPatternBody(
   // to (0,a),(j-i,b). Intersection volume is invariant under that common
   // rigid motion. Reuse only the exact measurement, retaining every pair's
   // bounds/floor and the same full sum used by the merge-integrity check.
+  // A uniform ring's copies are translations, which that rotation does not
+  // carry one pair onto another, so it measures every pair.
   const fullTurn =
     data.patternKind === 'circular' &&
+    data.orientation !== 'uniform' &&
     Math.abs(
       Math.abs(
         resolveParamValue(
@@ -5509,7 +5656,11 @@ function buildPatternBody(
       target.rectangularStock === target.solids[0];
     const complete = kept.length === count;
     const raw =
-      rectangular && complete && data.patternKind === 'grid' && !data.direction
+      rectangular &&
+      complete &&
+      data.patternKind === 'grid' &&
+      !data.direction &&
+      data.axis3 === undefined
         ? fuseSeparatedGridRows(
             kernel,
             solids,

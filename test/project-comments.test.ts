@@ -15,27 +15,36 @@ import {
   resolveProjectComment,
   type CommentActor
 } from '../apps/web/worker/projectComments';
+import {
+  projectLiveAccessExistsSql,
+  type CloudflareEnv
+} from '@openzcad/cloudflare-adapters';
+import { ProjectNotFoundError } from '@openzcad/persistence';
 import { d1Database, migratedDatabase } from './d1-sqlite';
+
+const sharingEnv = { PROJECT_SHARING_ENABLED: 'true' } as CloudflareEnv;
+
+function actor(
+  userId: string,
+  name: string,
+  role: CommentActor['role']
+): CommentActor {
+  return {
+    userId,
+    name,
+    role,
+    liveAccess: (need) =>
+      projectLiveAccessExistsSql(sharingEnv, 'proj_a', userId, need)
+  };
+}
 
 const anchor = {
   point: [1, 2, 3] as [number, number, number],
   documentVersion: 4
 };
-const owner: CommentActor = {
-  userId: 'user_owner',
-  name: 'Olive',
-  role: 'owner'
-};
-const editor: CommentActor = {
-  userId: 'user_editor',
-  name: 'Ed',
-  role: 'editor'
-};
-const viewer: CommentActor = {
-  userId: 'user_viewer',
-  name: 'Vi',
-  role: 'viewer'
-};
+const owner = actor('user_owner', 'Olive', 'owner');
+const editor = actor('user_editor', 'Ed', 'editor');
+const viewer = actor('user_viewer', 'Vi', 'viewer');
 
 function setup() {
   const sqlite = migratedDatabase();
@@ -48,6 +57,17 @@ function setup() {
       'INSERT INTO projects (id, user_id, name, document_json, updated_at, status) VALUES (?, ?, ?, ?, ?, ?)'
     )
     .run('proj_a', 'user_owner', 'A', '{}', '2026-11-16', 'active');
+  for (const [user, role] of [
+    ['user_editor', 'editor'],
+    ['user_viewer', 'viewer']
+  ] as const)
+    sqlite
+      .prepare(
+        `INSERT INTO project_members
+           (project_id, user_id, role, added_by_user_id, created_at, updated_at)
+         VALUES ('proj_a', ?, ?, 'user_owner', '2026-11-16', '2026-11-16')`
+      )
+      .run(user, role);
   return { sqlite, db: d1Database(sqlite) };
 }
 
@@ -210,6 +230,68 @@ describe('L08 comments (plaintext projects, migration 0058)', () => {
     expect(
       sqlite.prepare('SELECT COUNT(*) AS n FROM project_comments').get()
     ).toEqual({ n: 1 });
+  });
+
+  it('refuses a write whose author lost access after the route checked it', async () => {
+    // The route resolved each role before reading the body; access is
+    // withdrawn before the statement lands (audit csf_cfeebc99d0a96758e04326df).
+    const { sqlite, db } = setup();
+    const ownerThread = await createProjectComment(db, 'proj_a', owner, {
+      anchor,
+      text: 'Owner thread'
+    });
+    const viewerThread = await createProjectComment(db, 'proj_a', viewer, {
+      anchor,
+      text: 'Viewer thread'
+    });
+    const count = () =>
+      sqlite.prepare('SELECT COUNT(*) AS n FROM project_comments').get();
+
+    // Removed: no new comment, and no resolving or deleting their own.
+    sqlite
+      .prepare("DELETE FROM project_members WHERE user_id = 'user_viewer'")
+      .run();
+    await expect(
+      createProjectComment(db, 'proj_a', viewer, { anchor, text: 'Late' })
+    ).rejects.toBeInstanceOf(ProjectNotFoundError);
+    await expect(
+      resolveProjectComment(db, 'proj_a', viewerThread.commentId, viewer, true)
+    ).rejects.toBeInstanceOf(ProjectNotFoundError);
+    await expect(
+      deleteProjectComment(db, 'proj_a', viewerThread.commentId, viewer)
+    ).rejects.toBeInstanceOf(ProjectNotFoundError);
+    expect(count()).toEqual({ n: 2 });
+
+    // Demoted: an editor resolving another's thread needs the editor role.
+    sqlite
+      .prepare(
+        "UPDATE project_members SET role = 'viewer' WHERE user_id = 'user_editor'"
+      )
+      .run();
+    await expect(
+      resolveProjectComment(db, 'proj_a', ownerThread.commentId, editor, true)
+    ).rejects.toBeInstanceOf(ProjectNotFoundError);
+    expect(
+      sqlite
+        .prepare('SELECT resolved_at FROM project_comments WHERE id = ?')
+        .get(ownerThread.commentId)
+    ).toEqual({ resolved_at: null });
+
+    // The owner switches sharing off: no member writes, the owner still does.
+    sqlite
+      .prepare(
+        `INSERT INTO user_settings (user_id, settings_json, revision, updated_at)
+         VALUES ('user_owner', '{"collaboration":{"enabled":false}}', 1, '2026-11-16')`
+      )
+      .run();
+    await expect(
+      createProjectComment(db, 'proj_a', editor, { anchor, text: 'Late' })
+    ).rejects.toBeInstanceOf(ProjectNotFoundError);
+    await createProjectComment(db, 'proj_a', owner, {
+      parentId: ownerThread.commentId,
+      text: 'Still mine'
+    });
+    expect(count()).toEqual({ n: 3 });
   });
 
   it('parses only well-formed requests and anchors', () => {

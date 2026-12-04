@@ -628,9 +628,16 @@ export type SketchCompositeId = Brand<string, 'SketchCompositeId'>;
 // relation. An older client would reopen and edit a screw as a ratio, so it
 // must refuse the document. Additive: earlier documents open unchanged.
 // Builds on v157 on main (v158 and v159 are claimed by #2659 and #2669).
-// v161 stores Add or Cut and its target on revolves, lofts and sweeps.
-// Builds on v160.
-export const PROJECT_DOCUMENT_SCHEMA_VERSION = 161 as const;
+// v163 adds M02 circular pattern orientation (`orientation: 'uniform'`, each
+// copy moved round the ring without turning) and a grid pattern's third
+// direction (`axis3`, `count3`, `spacing3`, optionally `spacingMode3:
+// 'total'`), whose copies past the first layer are labelled `c-r-k`. An
+// older client would turn every uniform copy and build one layer of the
+// grid, so it must refuse. Absent fields build as before. Builds on v162
+// (v161 is claimed by F01 #2659, v162 by S07).
+// v165 stores Add or Cut and its target on revolves, lofts and sweeps.
+// Builds on v164 (S07, #2670).
+export const PROJECT_DOCUMENT_SCHEMA_VERSION = 165 as const;
 /** M04 (v133): a section vertex a loft connection starts from. */
 export type LoftConnectionVertex =
   | {
@@ -760,6 +767,12 @@ export type BooleanOperation = 'union' | 'subtract' | 'intersect';
 export type BooleanKeepOriginals = 'all' | 'target' | 'tools';
 export type PatternKind =
   'linear' | 'circular' | 'grid' | 'points' | 'path' | 'mirror';
+/**
+ * M02 (schema v163): how a circular pattern's copies stand. `'rotated'`
+ * turns each copy with the ring (the default); `'uniform'` only moves it
+ * round, keeping the original's orientation.
+ */
+export type PatternOrientation = 'rotated' | 'uniform';
 
 /** M02 (schema v63): the sketch points a `points` pattern repeats at. */
 export interface PatternPoints {
@@ -3827,6 +3840,32 @@ export type FeatureData =
        * keeps the row's length. Absent is the spacing between copies.
        */
       spacingMode?: 'total';
+      /**
+       * M02 (schema v163), `patternKind: 'circular'` only: `'uniform'`
+       * moves each copy round the ring without turning it, so it keeps the
+       * original's orientation: copy `i` is translated by where the turn
+       * carries the centre of the original's bounding box (the repeated
+       * features' tools at their place, for a feature pattern). `'rotated'`,
+       * like absent, turns each copy with the ring.
+       */
+      orientation?: PatternOrientation;
+      /**
+       * M02 (schema v163), `patternKind: 'grid'` only: a third repeat axis,
+       * present exactly with `count3` and `spacing3`. Copies in the first
+       * layer keep their `"c-r"` labels; layer `k` (k ≥ 1) is labelled
+       * `"c-r-k"`, so adding or removing the third axis renames no copy.
+       */
+      axis3?: AxisId;
+      /** M02 (schema v163): spacing along `axis3`. */
+      spacing3?: ParamValue;
+      /** M02 (schema v163): instance count along `axis3`, the first layer's included. */
+      count3?: ParamValue;
+      /**
+       * M02 (schema v163), with `axis3` only: `'total'` reads `spacing3` as
+       * the distance from the first layer to the last. Absent is the
+       * spacing between layers.
+       */
+      spacingMode3?: 'total';
     }
   | {
       featureKind: 'direct-edit';

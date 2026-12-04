@@ -1789,6 +1789,169 @@ describe('patterns', () => {
   });
 });
 
+describe('M02 (schema v163) orientation and a third grid direction', () => {
+  const zAxis = {
+    id: 'world-z',
+    label: 'Z axis',
+    origin: { x: 0, y: 0, z: 0 },
+    direction: { x: 0, y: 0, z: 1 },
+    choice: { world: 'z' as const }
+  };
+
+  it('circular: Uniform stores the orientation; Turned stores none', () => {
+    const spec = IN_PLACE_TOOL_SPECS['circular-pattern'];
+    const slots = { ...EMPTY, bodies: [BODY], axis: zAxis };
+    expect(
+      spec.request(
+        slots,
+        { count: 4, angle: 360 },
+        { orientation: 'uniform' },
+        CTX
+      )
+    ).toMatchObject({ patternKind: 'circular', orientation: 'uniform' });
+    expect(
+      spec.request(
+        slots,
+        { count: 4, angle: 360 },
+        { orientation: 'rotated' },
+        CTX
+      )
+    ).not.toHaveProperty('orientation');
+    expect(
+      spec.options?.find((option) => option.id === 'orientation')?.initial
+    ).toBe('rotated');
+  });
+
+  it('grid: a third direction adds its layers, labelled past the first', () => {
+    const spec = IN_PLACE_TOOL_SPECS['grid-pattern'];
+    const slots = { ...EMPTY, bodies: [BODY] };
+    const values = {
+      spacing: 30,
+      count: 2,
+      spacing2: 15,
+      count2: 2,
+      spacing3: 10,
+      count3: 2
+    };
+    const options = { axis: 'x', axis2: 'y', axis3: 'z', skip: '1-1,1-1-1' };
+    expect(spec.request(slots, values, options, CTX, values)).toEqual({
+      tool: 'pattern',
+      targetBodyId: 'body_a',
+      patternKind: 'grid',
+      count: 2,
+      axis: 'x',
+      spacing: 30,
+      axis2: 'y',
+      spacing2: 15,
+      count2: 2,
+      axis3: 'z',
+      count3: 2,
+      spacing3: 10,
+      skippedInstances: ['1-1', '1-1-1']
+    });
+    const handles = spec.handles(slots, values, CTX, options);
+    expect(
+      handles
+        .filter((handle) => handle.kind !== 'instance')
+        .map((handle) => [handle.valueId, handle.label])
+    ).toEqual([
+      ['spacing', 'X spacing'],
+      ['spacing2', 'Y spacing'],
+      ['count', 'X count'],
+      ['count2', 'Y count'],
+      ['spacing3', 'Z spacing'],
+      ['count3', 'Z count']
+    ]);
+    // BODY's middle is (10, 5, 2): the first layer's copies keep their
+    // labels, the second layer's add -1, 10 up.
+    expect(
+      handles.flatMap((handle) =>
+        handle.kind === 'instance'
+          ? [[handle.params.label, handle.params.anchor]]
+          : []
+      )
+    ).toEqual([
+      ['0-1', { x: 10, y: 20, z: 2 }],
+      ['1-0', { x: 40, y: 5, z: 2 }],
+      ['1-1', { x: 40, y: 20, z: 2 }],
+      ['0-0-1', { x: 10, y: 5, z: 12 }],
+      ['0-1-1', { x: 10, y: 20, z: 12 }],
+      ['1-0-1', { x: 40, y: 5, z: 12 }],
+      ['1-1-1', { x: 40, y: 20, z: 12 }]
+    ]);
+    // A third direction in the plane of the other two is no request.
+    expect(spec.request(slots, values, { ...options, axis3: 'y' }, CTX)).toBe(
+      null
+    );
+    expect(spec.hint(slots, { ...options, axis3: 'x' }, CTX)).toBe(
+      'Choose a third direction off the other two'
+    );
+    // Without one, a layer's skip is dropped and nothing of it is stored.
+    const flat = spec.request(
+      slots,
+      values,
+      { ...options, axis3: 'none' },
+      CTX,
+      values
+    );
+    expect(flat).not.toHaveProperty('axis3');
+    expect(flat).toMatchObject({ skippedInstances: ['1-1'] });
+  });
+
+  it('grid: a stored free first direction leaves only the second to clash (review)', () => {
+    const spec = IN_PLACE_TOOL_SPECS['grid-pattern'];
+    const slots = { ...EMPTY, bodies: [BODY] };
+    const saved = {
+      featureKind: 'pattern' as const,
+      targetBodyId: 'body_a' as BodyId,
+      patternKind: 'grid' as const,
+      count: 2,
+      axis: 'x' as const,
+      spacing: 20,
+      angleDeg: 360,
+      direction: { x: 0, y: 0, z: 1 },
+      axis2: 'y' as const,
+      axis3: 'x' as const,
+      count3: 2,
+      spacing3: 20
+    };
+    const values = { count: 2, count2: 2, count3: 2, spacing3: 20 };
+    const options = { axis: 'x', axis2: 'y', axis3: 'x' };
+    const ctx = { ...CTX, saved };
+    expect(spec.ready(slots, options, ctx)).toBe(true);
+    expect(spec.request(slots, values, options, ctx, values)).toMatchObject({
+      axis3: 'x'
+    });
+    expect(
+      spec.request(slots, values, { ...options, axis3: 'y' }, ctx, values)
+    ).toBe(null);
+  });
+
+  it('grid: a total depth is shared out between layers', () => {
+    const spec = IN_PLACE_TOOL_SPECS['grid-pattern'];
+    const slots = { ...EMPTY, bodies: [BODY] };
+    const values = { count: 2, count2: 2, count3: 3, total3: 40 };
+    const options = { axis: 'x', axis2: 'y', axis3: 'z', extent3: 'total' };
+    expect(spec.request(slots, values, options, CTX, values)).toMatchObject({
+      axis3: 'z',
+      count3: 3,
+      spacing3: 40,
+      spacingMode3: 'total'
+    });
+    const layerTwo = spec
+      .handles(slots, values, CTX, options)
+      .find(
+        (handle) =>
+          handle.kind === 'instance' && handle.params.label === '0-0-2'
+      );
+    expect(layerTwo?.kind === 'instance' && layerTwo.params.anchor).toEqual({
+      x: 10,
+      y: 5,
+      z: 42
+    });
+  });
+});
+
 describe('M02 feature patterns and skipped copies', () => {
   const HOLE = 'feature_hole' as FeatureId;
   const BORE: FacePick = {
