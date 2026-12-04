@@ -99,6 +99,7 @@ import {
   kernelSessionIdentity,
   rejectKernelSession,
   loadKernelSession,
+  MAX_KERNEL_SESSION_BYTES,
   saveKernelSession,
   touchKernelSession
 } from '../lib/kernelSessionStore';
@@ -1114,6 +1115,7 @@ const kernelSessions = new KernelSessionPersistence({
     sessionModule?.isPersistedHistorySession(value) ?? false,
   estimateBytes: (session) =>
     sessionModule?.estimateStructuredBytes(session) ?? Number.POSITIVE_INFINITY,
+  maxBytes: MAX_KERNEL_SESSION_BYTES,
   workSerial: () => workRequestSerial,
   yieldControl: () => geometryYield(),
   now: () => performance.now(),

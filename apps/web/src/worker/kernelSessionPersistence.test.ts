@@ -156,6 +156,38 @@ describe('capture', () => {
     expect(deps.save).toHaveBeenCalledTimes(1);
   });
 
+  it('stores a session without its measurements when they would exceed the bound', async () => {
+    const measured = {
+      ...SESSION,
+      measurements: [],
+      measurementsDigest: 'digest'
+    } as unknown as PersistedHistorySession;
+    const estimate = (session: PersistedHistorySession) =>
+      session.measurements ? 120 : 90;
+    const over = harness({ estimateBytes: estimate, maxBytes: 100 });
+    over.adapter.captureHistorySession.mockResolvedValue(measured);
+    over.persistence.schedule(over.adapter, document, 'key');
+    await vi.advanceTimersByTimeAsync(KERNEL_SESSION_IDLE_MS);
+    expect(over.deps.save).toHaveBeenCalledWith(
+      expect.objectContaining({ bytes: 90, session: SESSION })
+    );
+    // Within the bound, or the session alone over it: stored as captured,
+    // and the store refuses the latter.
+    const within = harness({ estimateBytes: estimate, maxBytes: 120 });
+    within.adapter.captureHistorySession.mockResolvedValue(measured);
+    within.persistence.schedule(within.adapter, document, 'key');
+    await vi.advanceTimersByTimeAsync(KERNEL_SESSION_IDLE_MS);
+    expect(within.deps.save).toHaveBeenCalledWith(
+      expect.objectContaining({ bytes: 120, session: measured })
+    );
+    const alone = harness({ estimateBytes: () => 200, maxBytes: 100 });
+    alone.persistence.schedule(alone.adapter, document, 'key');
+    await vi.advanceTimersByTimeAsync(KERNEL_SESSION_IDLE_MS);
+    expect(alone.deps.save).toHaveBeenCalledWith(
+      expect.objectContaining({ bytes: 200, session: SESSION })
+    );
+  });
+
   it('yields to new work and throttles writes per project', async () => {
     const { persistence, adapter, deps, work } = harness();
     persistence.schedule(adapter, document, 'key-1');

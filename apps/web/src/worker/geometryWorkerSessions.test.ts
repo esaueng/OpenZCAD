@@ -32,6 +32,7 @@ const store = vi.hoisted(() => ({
 }));
 vi.mock('../lib/kernelSessionStore', () => ({
   kernelSessionIdentity: () => 'identity',
+  MAX_KERNEL_SESSION_BYTES: 48 * 1024 * 1024,
   loadKernelSession: store.load,
   saveKernelSession: store.save,
   rejectKernelSession: store.reject,

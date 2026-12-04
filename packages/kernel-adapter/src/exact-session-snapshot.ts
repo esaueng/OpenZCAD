@@ -13,12 +13,21 @@
  *
  * Correctness over speed: a session is only seeded when every digest, the
  * probe signature, the parameter scope, the project and the kernel build
- * identity agree, and the sync it serves publishes nothing until its complete
- * projection matches the {@link projectionSignature} recorded when the
- * session was captured ({@link projectionMatches}). Any refusal, throw or
- * mismatch drops the restored kernel and replays the history as before.
+ * identity agree. The sync it serves publishes each body's display geometry
+ * only once that body matches its part of the {@link projectionSignature}
+ * recorded when the session was captured ({@link CapturedProjection}), and
+ * completes only once its whole projection does ({@link projectionMatches}).
+ * Any refusal, throw or mismatch drops the restored kernel, withdraws what
+ * was shown and replays the history as before.
+ *
+ * Measurements (volume, imported-feature recognition, the opening and the
+ * planar distance proofs) are stored with the session
+ * ({@link PersistedBodyMeasurement}), so a matching restore does not compute
+ * them again. A stored measurement is used only when its digest, its
+ * analysis inputs and the captured projection all agree with it; anything
+ * else is ignored and measured afresh.
  */
-import type { DerivedState } from '@openzcad/shared';
+import type { BodyTopology, DerivedState } from '@openzcad/shared';
 import type { ExactBuildResult } from './exact-types';
 import type { EdgeSelectionMemoryState } from './exact-edge-selection-transport';
 import type { PrimitiveReuseState } from './exact-primitive-cache';
@@ -78,6 +87,64 @@ export interface PersistedHistorySession {
    * (the edit replays) rather than trusted. Present exactly when `reuse` is.
    */
   reuseDigest?: string;
+  /**
+   * The measurements the captured projection published, per body, so a
+   * matching restore serves them instead of measuring again. Absent in
+   * records written before it existed, and dropped from a session that
+   * would otherwise exceed its storage bound; either way the restore
+   * measures. Never part of the structural check: damage here costs only
+   * the measurements, never the restore.
+   */
+  measurements?: PersistedBodyMeasurement[];
+  /** {@link measurementsDigest} of `measurements`; present exactly with it. */
+  measurementsDigest?: string;
+}
+
+/**
+ * The topology fields a body's analysis jobs write after its display
+ * geometry is measured (see `prepareShapeMeasurement`). Everything else a
+ * projection says about a body is display geometry and exact topology,
+ * which a restore measures in any case.
+ */
+export const MEASUREMENT_TOPOLOGY_KEYS = [
+  'recognizedPlanarEmboss',
+  'recognizedImportedFeatures',
+  'recognizedOpening',
+  'opposingPlanarFacePairs'
+] as const satisfies readonly (keyof BodyTopology)[];
+
+export type BodyMeasurementTopology = Pick<
+  BodyTopology,
+  (typeof MEASUREMENT_TOPOLOGY_KEYS)[number]
+>;
+
+/**
+ * One body's measurements as the captured projection published them: its
+ * volume and the topology fields its analysis wrote.
+ */
+export interface PersistedBodyMeasurement {
+  bodyId: string;
+  /**
+   * The analysis inputs they were measured with (`measurementInputKey` in
+   * the adapter): solid handles, strictness, recognition, opening and proof
+   * options and the document's millimetre. A restore that would measure the
+   * body with any other input measures it.
+   */
+  inputKey: string;
+  volume: number;
+  topology: BodyMeasurementTopology;
+}
+
+/** The measurement fields of a body's topology, cloned. */
+export function measurementTopologyOf(
+  topology: BodyTopology | undefined
+): BodyMeasurementTopology {
+  const picked: Record<string, unknown> = {};
+  for (const key of MEASUREMENT_TOPOLOGY_KEYS) {
+    if (topology?.[key] !== undefined)
+      picked[key] = structuredClone(topology[key]);
+  }
+  return picked;
 }
 
 /**
@@ -121,9 +188,23 @@ function canonicalJson(value: unknown): string {
  * live only in this device's own local store.
  */
 export function reuseStateDigest(state: PrimitiveReuseState): string | null {
+  return structuredDigest(state);
+}
+
+/**
+ * The digest a session stores beside its measurements, made as
+ * {@link reuseStateDigest} is: storage damage drops them all.
+ */
+export function measurementsDigest(
+  measurements: readonly PersistedBodyMeasurement[]
+): string | null {
+  return structuredDigest(measurements);
+}
+
+function structuredDigest(value: unknown): string | null {
   let text: string;
   try {
-    text = canonicalJson(state);
+    text = canonicalJson(value);
   } catch {
     return null;
   }
@@ -394,23 +475,32 @@ export function projectionSignature(
       warnings: derived.warnings,
       featureWarnings: derived.featureWarnings ?? []
     },
-    (key, entry: unknown) => {
-      if (PRESENTATION_KEYS.has(key)) return undefined;
-      if (ArrayBuffer.isView(entry)) return undefined;
-      if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
-        const record = entry as Record<string, unknown>;
-        const sorted: Record<string, unknown> = {};
-        for (const name of Object.keys(record).sort()) {
-          if (record[name] !== undefined) sorted[name] = record[name];
-        }
-        return sorted;
-      }
-      // JSON has no NaN or Infinity; keep them distinct from null.
-      if (typeof entry === 'number' && !Number.isFinite(entry))
-        return `#${String(entry)}`;
-      return entry;
-    }
+    signatureReplacer
   );
+}
+
+/** The {@link projectionSignature} encoding of one value. */
+function signatureReplacer(key: string, entry: unknown): unknown {
+  if (PRESENTATION_KEYS.has(key)) return undefined;
+  if (ArrayBuffer.isView(entry)) return undefined;
+  if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+    const record = entry as Record<string, unknown>;
+    const sorted: Record<string, unknown> = {};
+    for (const name of Object.keys(record).sort()) {
+      if (record[name] !== undefined) sorted[name] = record[name];
+    }
+    return sorted;
+  }
+  // JSON has no NaN or Infinity; keep them distinct from null.
+  if (typeof entry === 'number' && !Number.isFinite(entry))
+    return `#${String(entry)}`;
+  return entry;
+}
+
+/** `value` as its {@link projectionSignature} reads back, parsed. */
+function signatureValue(value: unknown): unknown {
+  const text = JSON.stringify({ value }, signatureReplacer);
+  return (JSON.parse(text) as { value?: unknown }).value;
 }
 
 /**
@@ -439,6 +529,11 @@ export function projectionMatches(stored: string, current: string): boolean {
   } catch {
     return false;
   }
+  return valuesMatch(a, b);
+}
+
+/** {@link projectionMatches} on parsed signature values. */
+function valuesMatch(a: unknown, b: unknown): boolean {
   const stack: [unknown, unknown][] = [[a, b]];
   while (stack.length > 0) {
     const [left, right] = stack.pop()!;
@@ -476,6 +571,124 @@ export function projectionMatches(stored: string, current: string): boolean {
     }
   }
   return true;
+}
+
+/** A signature body without its measurements: volume and analysis fields. */
+function withoutMeasurements(body: unknown): unknown {
+  if (!isObject(body)) return body;
+  const { volume: _volume, ...rest } = body;
+  if (isObject(rest.topology)) {
+    const topology: Record<string, unknown> = { ...rest.topology };
+    for (const key of MEASUREMENT_TOPOLOGY_KEYS) delete topology[key];
+    rest.topology = topology;
+  }
+  return rest;
+}
+
+/**
+ * The projection a session was captured with, read body by body, so a
+ * restore can show each body as soon as it is measured: a body is shown
+ * only when its display geometry and exact topology are the captured
+ * body's ({@link geometryMatches}), and a stored measurement is served only
+ * when it says what the captured body said ({@link measurementMatches}).
+ * The same {@link PROJECTION_RELATIVE_TOLERANCE} applies as to the whole.
+ * The complete projection is still matched at the end.
+ */
+export class CapturedProjection {
+  private readonly bodies: Record<string, unknown> | null;
+
+  constructor(signature: string) {
+    let bodies: Record<string, unknown> | null = null;
+    try {
+      const parsed: unknown = JSON.parse(signature);
+      if (isObject(parsed) && isObject(parsed.bodies)) bodies = parsed.bodies;
+    } catch {
+      bodies = null;
+    }
+    this.bodies = bodies;
+  }
+
+  private body(bodyId: string): Record<string, unknown> | null {
+    const body =
+      this.bodies && Object.hasOwn(this.bodies, bodyId)
+        ? this.bodies[bodyId]
+        : undefined;
+    return isObject(body) ? body : null;
+  }
+
+  /**
+   * Whether `body`, measured from the restored kernel, is the captured body
+   * apart from its measurements (which may not be taken yet).
+   */
+  geometryMatches(bodyId: string, body: unknown): boolean {
+    const stored = this.body(bodyId);
+    return (
+      stored !== null &&
+      valuesMatch(
+        withoutMeasurements(stored),
+        withoutMeasurements(signatureValue(body))
+      )
+    );
+  }
+
+  /** Whether a stored measurement says what the captured body said. */
+  measurementMatches(
+    bodyId: string,
+    measurement: PersistedBodyMeasurement
+  ): boolean {
+    const stored = this.body(bodyId);
+    if (!stored) return false;
+    const topology = isObject(stored.topology) ? stored.topology : {};
+    const measured = signatureValue(measurement.topology);
+    if (!isObject(measured)) return false;
+    return (
+      valuesMatch(stored.volume, signatureValue(measurement.volume)) &&
+      Object.keys(measured).every((key) =>
+        (MEASUREMENT_TOPOLOGY_KEYS as readonly string[]).includes(key)
+      ) &&
+      MEASUREMENT_TOPOLOGY_KEYS.every((key) =>
+        valuesMatch(topology[key], measured[key])
+      )
+    );
+  }
+}
+
+/**
+ * A session's stored measurements by body, when their digest holds and
+ * every record has the expected shape; otherwise none (the restore
+ * measures). A body listed twice is dropped.
+ */
+export function readPersistedMeasurements(
+  session: Pick<PersistedHistorySession, 'measurements' | 'measurementsDigest'>
+): Map<string, PersistedBodyMeasurement> {
+  const byBody = new Map<string, PersistedBodyMeasurement>();
+  const { measurements, measurementsDigest: digest } = session;
+  if (
+    !Array.isArray(measurements) ||
+    typeof digest !== 'string' ||
+    !denseEvery(
+      measurements,
+      (item) =>
+        isObject(item) &&
+        typeof item.bodyId === 'string' &&
+        typeof item.inputKey === 'string' &&
+        typeof item.volume === 'number' &&
+        isObject(item.topology) &&
+        !Array.isArray(item.topology) &&
+        Object.keys(item.topology).every((key) =>
+          (MEASUREMENT_TOPOLOGY_KEYS as readonly string[]).includes(key)
+        )
+    ) ||
+    measurementsDigest(measurements) !== digest
+  )
+    return byBody;
+  const repeated = new Set<string>();
+  for (const measurement of measurements) {
+    if (byBody.has(measurement.bodyId)) repeated.add(measurement.bodyId);
+    byBody.set(measurement.bodyId, measurement);
+  }
+  for (const bodyId of repeated) byBody.delete(bodyId);
+  return byBody;
 }
 
 /**

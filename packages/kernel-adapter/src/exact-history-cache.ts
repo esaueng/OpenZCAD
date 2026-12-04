@@ -847,4 +847,9 @@ export interface RebuildCacheEvent {
   remeasured: number;
   /** Bodies whose measurement was served from the per-body cache. */
   reusedMeasurements: number;
+  /**
+   * Of the {@link remeasured} bodies, those a restored session served its
+   * stored measurements for: tessellated, but not analysed again.
+   */
+  storedMeasurements?: number;
 }

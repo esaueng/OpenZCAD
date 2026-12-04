@@ -81,6 +81,12 @@ export interface KernelSessionPersistenceDeps {
   touch(projectId: string): Promise<void>;
   isSession(value: unknown): value is PersistedHistorySession;
   estimateBytes(session: PersistedHistorySession): number;
+  /**
+   * The store's bound on one session. A session its stored measurements
+   * would push past it is saved without them: a restore then measures,
+   * which beats replaying.
+   */
+  maxBytes?: number;
   /** Counts work requests; idle work stops when it changes. */
   workSerial(): number;
   /** Lets the worker receive messages between a warm-up's features. */
@@ -346,13 +352,26 @@ export class KernelSessionPersistence {
     const generation = this.generation;
     this.capturing = true;
     try {
-      const session = await adapter.captureHistorySession!(document);
+      let session = await adapter.captureHistorySession!(document);
       // Not the kernel's current state any more, or not snapshotable: the
       // next complete result schedules again. Forgotten meanwhile (closed,
       // or no longer a document to persist): nothing is stored.
       if (!session || generation !== this.generation) return;
       this.lastWriteAt.set(document.projectId, this.deps.now());
-      const bytes = this.deps.estimateBytes(session);
+      let bytes = this.deps.estimateBytes(session);
+      if (
+        this.deps.maxBytes !== undefined &&
+        bytes > this.deps.maxBytes &&
+        session.measurements
+      ) {
+        const {
+          measurements: _measurements,
+          measurementsDigest: _digest,
+          ...rest
+        } = session;
+        session = rest;
+        bytes = this.deps.estimateBytes(session);
+      }
       const started = this.deps.now();
       const saved = await this.deps.save({
         projectId: document.projectId,

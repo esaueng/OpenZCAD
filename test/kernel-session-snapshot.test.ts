@@ -1,4 +1,7 @@
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
+import { CommandManager, commandFactories } from '@openzcad/command-system';
 import {
   addPrimitiveFeature,
   addSketchFeature,
@@ -20,14 +23,19 @@ import {
   toUserId,
   type BodyId,
   type DerivedState,
+  type GeometryReadyState,
+  type ImportedSourceReference,
   type ProjectDocument
 } from '@openzcad/shared';
 import {
   kernelSnapshotSupport,
+  measurementsDigest,
   projectionMatches,
   projectionSignature,
-  reuseStateDigest
+  reuseStateDigest,
+  type PersistedBodyMeasurement
 } from '../packages/kernel-adapter/src/exact-session-snapshot';
+import type { RebuildProgress } from '../packages/kernel-adapter/src/rebuild-progress';
 import { MAX_HISTORY_REPLAY_WORK } from '../packages/kernel-adapter/src/exact-history-cache';
 
 /**
@@ -168,10 +176,11 @@ async function reopen(
 ) {
   const events: RebuildCacheEvent[] = [];
   const reopened = await adapter(events);
-  const geometryReady: unknown[] = [];
+  const geometryReady: GeometryReadyState[] = [];
+  const progress: RebuildProgress[] = [];
   const derived = await reopened.syncDocument(
     document,
-    undefined,
+    (entry) => progress.push(entry),
     undefined,
     undefined,
     {
@@ -180,7 +189,52 @@ async function reopen(
       onGeometryReady: (geometry) => geometryReady.push(geometry)
     }
   );
-  return { reopened, derived, events, geometryReady };
+  return { reopened, derived, events, geometryReady, progress };
+}
+
+/** Bodies whose analysis ran (their volume was measured) in a sync. */
+function analysedBodies(progress: readonly RebuildProgress[]) {
+  return progress.filter(
+    (entry) => entry.status === 'completed' && entry.name.endsWith(': Volume')
+  ).length;
+}
+
+/** Ids of the bodies a publication showed. */
+const shownBodies = (geometry: GeometryReadyState) =>
+  Object.keys(geometry.bodyRepresentations).sort();
+
+/**
+ * What a refused restore published: whatever it showed before the refusal,
+ * then an empty publication withdrawing it, then the replay's geometry;
+ * or, refused before showing anything, only the replay's.
+ */
+function refusedPublications(
+  geometryReady: readonly GeometryReadyState[],
+  replayed: DerivedState
+) {
+  const replay = geometryReady.at(-1)!;
+  expect(shownBodies(replay)).toEqual(
+    Object.keys(replayed.bodyRepresentations).sort()
+  );
+  if (geometryReady.length === 1) return [];
+  const withdrawn = geometryReady.at(-2)!;
+  expect(withdrawn.bodyRepresentations).toEqual({});
+  const restored = geometryReady.slice(0, -2);
+  expect(restored.length).toBeGreaterThan(0);
+  for (const geometry of restored)
+    expect(Object.keys(geometry.bodyRepresentations).length).toBeGreaterThan(0);
+  return restored;
+}
+
+/** A session with its measurements changed and their digest made again. */
+function remeasured(
+  session: PersistedHistorySession,
+  change: (measurements: PersistedBodyMeasurement[]) => void
+): PersistedHistorySession {
+  const damaged = structuredClone(session);
+  change(damaged.measurements!);
+  damaged.measurementsDigest = measurementsDigest(damaged.measurements!)!;
+  return damaged;
 }
 
 describe('projectionMatches', () => {
@@ -543,23 +597,273 @@ describe.skipIf(!supported)('persisted history sessions', () => {
         shapes.delete(first!);
         return { ...session, build: { ...session.build, shapes } };
       }
+    ],
+    [
+      'warnings it was not captured with',
+      (session: PersistedHistorySession) => {
+        const signature = JSON.parse(session.projectionSignature) as {
+          warnings: string[];
+        };
+        signature.warnings = [...signature.warnings, 'Not this model.'];
+        return { ...session, projectionSignature: JSON.stringify(signature) };
+      }
     ]
-  ])('rejects %s before publishing and replays', async (_case, damage) => {
+  ])(
+    'refuses %s, withdraws whatever it showed and replays',
+    async (_case, damage) => {
+      const document = await filletedPart();
+      const session = damage(await capturedSession(document));
+      const { derived, events, geometryReady } = await reopen(
+        document,
+        session
+      );
+      expect(events).toHaveLength(1);
+      expect(events[0]).toMatchObject({
+        kind: 'full-rebuild',
+        sessionRestore: 'rejected',
+        restored: 0
+      });
+      const fresh = await freshReplay(document);
+      refusedPublications(geometryReady, fresh);
+      expect(comparable(derived)).toEqual(comparable(fresh));
+    }
+  );
+
+  it('never shows a restored body that disagrees with its captured projection', async () => {
     const document = await filletedPart();
-    const session = damage(await capturedSession(document));
+    const captured = await capturedSession(document);
+    const signature = JSON.parse(captured.projectionSignature) as {
+      bodies: Record<string, { faceCount: number }>;
+    };
+    // The last body measured: every body before it is shown first.
+    const damagedId = document.bodyOrder
+      .filter((bodyId) => bodyId in signature.bodies)
+      .at(-1)!;
+    signature.bodies[damagedId]!.faceCount += 1;
+    const session = {
+      ...captured,
+      projectionSignature: JSON.stringify(signature)
+    };
     const { derived, events, geometryReady } = await reopen(document, session);
-    expect(events).toHaveLength(1);
-    expect(events[0]).toMatchObject({
-      kind: 'full-rebuild',
-      sessionRestore: 'rejected',
-      restored: 0
-    });
-    // Only the replay's geometry was ever published.
-    expect(geometryReady.length).toBe(1);
+    expect(events[0]!.sessionRestore).toBe('rejected');
+    const fresh = await freshReplay(document);
+    const restored = refusedPublications(geometryReady, fresh);
+    expect(restored.length).toBeGreaterThan(0);
+    for (const geometry of restored)
+      expect(shownBodies(geometry)).not.toContain(damagedId);
+    expect(comparable(derived)).toEqual(comparable(fresh));
+  });
+
+  it('shows restored geometry before its analysis, and then the complete projection', async () => {
+    const document = await filletedPart();
+    const session = await capturedSession(document);
+    const { derived, events, geometryReady } = await reopen(document, session);
+    expect(events[0]!.sessionRestore).toBe('restored');
+    const all = Object.keys(derived.bodyRepresentations).sort();
+    // The first body at once, the rest by the end of the display pass.
+    expect(geometryReady.length).toBeGreaterThan(1);
+    expect(shownBodies(geometryReady[0]!)).toHaveLength(1);
+    expect(shownBodies(geometryReady.at(-1)!)).toEqual(all);
+    for (let index = 1; index < geometryReady.length; index += 1)
+      expect(shownBodies(geometryReady[index]!)).toEqual(
+        expect.arrayContaining(shownBodies(geometryReady[index - 1]!))
+      );
+    for (const geometry of geometryReady) {
+      expect(geometry.analysis).toBe('pending');
+      for (const [bodyId, body] of Object.entries(
+        geometry.bodyRepresentations
+      )) {
+        const complete = derived.bodyRepresentations[bodyId as BodyId]!;
+        expect('volume' in body).toBe(false);
+        expect(body.mesh.indices).toEqual(complete.mesh.indices);
+        expect(body.mesh.vertices).toEqual(complete.mesh.vertices);
+      }
+    }
     expect(comparable(derived)).toEqual(
       comparable(await freshReplay(document))
     );
   });
+
+  it('serves the measurements stored with a matching session', async () => {
+    const document = await filletedPart();
+    const session = await capturedSession(document);
+    const stored = session.measurements!.length;
+    expect(stored).toBeGreaterThan(0);
+    const { derived, events, progress } = await reopen(document, session);
+    expect(events[0]).toMatchObject({
+      sessionRestore: 'restored',
+      storedMeasurements: stored
+    });
+    expect(analysedBodies(progress)).toBe(0);
+    expect(comparable(derived)).toEqual(
+      comparable(await freshReplay(document))
+    );
+  });
+
+  it.each([
+    [
+      'a damaged digest',
+      (session: PersistedHistorySession) => ({
+        ...session,
+        measurementsDigest: `${session.measurementsDigest}0`
+      }),
+      'all'
+    ],
+    [
+      'measurements of another shape',
+      (session: PersistedHistorySession) => ({
+        ...session,
+        measurements: 'damaged' as unknown as PersistedBodyMeasurement[]
+      }),
+      'all'
+    ],
+    [
+      'measurements without their digest',
+      (session: PersistedHistorySession) => {
+        const { measurementsDigest: _digest, ...rest } = session;
+        return rest;
+      },
+      'all'
+    ],
+    [
+      'another volume',
+      (session: PersistedHistorySession) =>
+        remeasured(session, (measurements) => {
+          measurements[0]!.volume *= 1.000001;
+        }),
+      'one'
+    ],
+    [
+      'other analysis inputs',
+      (session: PersistedHistorySession) =>
+        remeasured(session, (measurements) => {
+          measurements[0]!.inputKey += ' ';
+        }),
+      'one'
+    ],
+    [
+      'an analysis result the projection does not have',
+      (session: PersistedHistorySession) =>
+        remeasured(session, (measurements) => {
+          measurements[0]!.topology.opposingPlanarFacePairs = [];
+        }),
+      'one'
+    ],
+    [
+      'a field analysis does not write',
+      (session: PersistedHistorySession) =>
+        remeasured(session, (measurements) => {
+          (measurements[0]!.topology as Record<string, unknown>).faces = [];
+        }),
+      // A record of another shape drops them all, as damage does.
+      'all'
+    ],
+    [
+      'a body listed twice',
+      (session: PersistedHistorySession) =>
+        remeasured(session, (measurements) => {
+          measurements.push(structuredClone(measurements[0]!));
+        }),
+      'one'
+    ]
+  ])(
+    'measures again for %s, and still restores',
+    async (_case, damage, scope) => {
+      const document = await filletedPart();
+      const session = await capturedSession(document);
+      const damaged = damage(session);
+      // Measurements never cost the restore itself.
+      expect(isPersistedHistorySession(damaged)).toBe(true);
+      const { derived, events, progress } = await reopen(document, damaged);
+      const stored = session.measurements!.length;
+      const ignored = scope === 'all' ? stored : 1;
+      expect(events[0]!.sessionRestore).toBe('restored');
+      expect(events[0]!.storedMeasurements ?? 0).toBe(stored - ignored);
+      expect(analysedBodies(progress)).toBe(ignored);
+      expect(comparable(derived)).toEqual(
+        comparable(await freshReplay(document))
+      );
+    }
+  );
+
+  it("serves an imported body's stored recognition only while it is the captured one", async () => {
+    const source = new Uint8Array(
+      readFileSync('samples/parametric-bracket.step')
+    );
+    const reference: ImportedSourceReference = {
+      marker: 'openzcad-source-ref',
+      version: 1,
+      hashAlgorithm: 'sha256',
+      checksumSha256: createHash('sha256').update(source).digest('hex'),
+      logicalBytes: source.byteLength
+    };
+    const manager = new CommandManager(
+      createProjectDocument('Session import', user)
+    );
+    manager.execute(
+      commandFactories.importStep({
+        name: 'Bracket',
+        artifactId: 'artifact_session_bracket',
+        sourceName: 'bracket.step',
+        stepSourceRef: reference
+      })
+    );
+    const document = manager.document;
+    const importing = async (events?: RebuildCacheEvent[]) => {
+      const created = await createExactKernelAdapter({
+        resolveSourceBytes: async () => source,
+        onRebuildCacheEvent: (event) => events?.push(event)
+      });
+      adapters.push(created);
+      return created;
+    };
+    const capturing = await importing();
+    await capturing.syncDocument(
+      document,
+      undefined,
+      undefined,
+      undefined,
+      IDLE
+    );
+    const session = structuredClone(
+      (await capturing.captureHistorySession!(document))!
+    );
+    const recognized = session.measurements!.filter(
+      (measurement) => Object.keys(measurement.topology).length > 0
+    );
+    expect(recognized.length).toBeGreaterThan(0);
+    const fresh = await (
+      await importing()
+    ).syncDocument(document, undefined, undefined, undefined, IDLE);
+    const stripped = remeasured(session, (measurements) => {
+      for (const measurement of measurements) measurement.topology = {};
+    });
+    for (const [candidate, served] of [
+      [session, session.measurements!.length],
+      [stripped, session.measurements!.length - recognized.length]
+    ] as const) {
+      const events: RebuildCacheEvent[] = [];
+      const progress: RebuildProgress[] = [];
+      const derived = await (
+        await importing(events)
+      ).syncDocument(
+        document,
+        (entry) => progress.push(entry),
+        undefined,
+        undefined,
+        {
+          ...IDLE,
+          persistedSession: candidate
+        }
+      );
+      expect(events[0]!.sessionRestore).toBe('restored');
+      expect(events[0]!.storedMeasurements ?? 0).toBe(served);
+      expect(analysedBodies(progress)).toBe(
+        session.measurements!.length - served
+      );
+      expect(comparable(derived)).toEqual(comparable(fresh));
+    }
+  }, 60_000);
 
   it('drops a restore cancelled before its projection was matched', async () => {
     const document = await filletedPart();
