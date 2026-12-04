@@ -12,6 +12,13 @@ import {
   MAX_ASSISTANT_ATTACHMENT_BYTES,
   type AssistantAttachmentMediaType
 } from '@openzcad/ai-contracts';
+import {
+  MAX_REFERENCE_IMAGE_BYTES,
+  MAX_REFERENCE_IMAGE_PIXELS,
+  referenceImageHeaderSize,
+  sniffReferenceImageType
+} from '@openzcad/shared';
+import { jpegExifOrientation } from '../drawing/sheetPictures';
 import type { AssistantAttachmentPreview } from './conversation';
 import { PDFJS_ASSET_BASE } from './pdfjsAssets';
 
@@ -93,38 +100,117 @@ async function encode(canvas: HTMLCanvasElement): Promise<{
   );
 }
 
-async function loadImage(file: File): Promise<HTMLImageElement> {
-  const url = URL.createObjectURL(file);
-  try {
-    return await new Promise<HTMLImageElement>((resolve, reject) => {
-      const image = new Image();
-      image.onload = () => resolve(image);
-      image.onerror = () =>
-        reject(new AttachmentError(`${file.name} could not be decoded.`));
-      image.src = url;
-    });
-  } finally {
-    URL.revokeObjectURL(url);
+// Multi-sheet 300 dpi scans can be tens of MiB before rasterization.
+const MAX_PDF_SOURCE_BYTES = 64 * 1024 * 1024;
+const MAX_PDF_IMAGE_PIXELS = MAX_REFERENCE_IMAGE_PIXELS ** 2;
+
+/** Reads a still WebP's coded dimensions without opening an image decoder. */
+function webpSize(bytes: Uint8Array): { width: number; height: number } | null {
+  if (bytes.length < 20) return null;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const tag = (at: number) => view.getUint32(at);
+  const riffEnd = view.getUint32(4, true) + 8;
+  // RIFF, WEBP
+  if (
+    tag(0) !== 0x52494646 ||
+    tag(8) !== 0x57454250 ||
+    riffEnd !== bytes.length
+  )
+    return null;
+  let canvas: { width: number; height: number } | undefined;
+  let image: { width: number; height: number } | undefined;
+  for (let at = 12; at + 8 <= riffEnd;) {
+    const kind = tag(at);
+    const size = view.getUint32(at + 4, true);
+    const start = at + 8;
+    at = start + size + (size % 2);
+    if (at > riffEnd) return null;
+    if (kind === 0x56503858) {
+      // VP8X
+      if (canvas || size !== 10 || bytes[start]! & 2) return null;
+      const u24 = (offset: number) =>
+        bytes[offset]! | (bytes[offset + 1]! << 8) | (bytes[offset + 2]! << 16);
+      canvas = { width: 1 + u24(start + 4), height: 1 + u24(start + 7) };
+    } else if (kind === 0x56503820) {
+      // VP8
+      if (
+        image ||
+        size < 10 ||
+        bytes[start + 3] !== 0x9d ||
+        bytes[start + 4] !== 1 ||
+        bytes[start + 5] !== 0x2a
+      )
+        return null;
+      image = {
+        width: view.getUint16(start + 6, true) & 0x3fff,
+        height: view.getUint16(start + 8, true) & 0x3fff
+      };
+    } else if (kind === 0x5650384c) {
+      // VP8L
+      if (image || size < 5 || bytes[start] !== 0x2f) return null;
+      const packed = view.getUint32(start + 1, true);
+      image = {
+        width: (packed & 0x3fff) + 1,
+        height: ((packed >>> 14) & 0x3fff) + 1
+      };
+    } else if (kind === 0x414e494d || kind === 0x414e4d46) {
+      // ANIM, ANMF
+      return null;
+    }
   }
+  if (
+    canvas &&
+    (canvas.width !== image?.width || canvas.height !== image.height)
+  )
+    return null;
+  return image ?? null;
 }
 
 async function fromImageFile(
   file: File,
   id: string
 ): Promise<AssistantAttachmentPreview[]> {
-  const image = await loadImage(file);
-  const scale = fitScale(image.naturalWidth, image.naturalHeight);
-  const canvas = canvasOf(
-    image.naturalWidth * scale,
-    image.naturalHeight * scale
-  );
-  const context = canvas.getContext('2d');
-  if (!context) {
-    throw new AttachmentError('This browser cannot process images.');
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const size =
+    file.type === 'image/webp'
+      ? webpSize(bytes)
+      : sniffReferenceImageType(bytes) === file.type
+        ? referenceImageHeaderSize(bytes)
+        : null;
+  if (!size)
+    throw new AttachmentError(
+      `${file.name} could not be read as a still PNG, JPEG, or WebP image.`
+    );
+  if (
+    Math.min(size.width, size.height) < 1 ||
+    Math.max(size.width, size.height) > MAX_REFERENCE_IMAGE_PIXELS
+  )
+    throw new AttachmentError(`${file.name} exceeds the drawing pixel limit.`);
+  const rotated = file.type === 'image/jpeg' && jpegExifOrientation(bytes) >= 5;
+  const width = rotated ? size.height : size.width;
+  const height = rotated ? size.width : size.height;
+  const scale = fitScale(width, height);
+  const image = await createImageBitmap(file, {
+    resizeWidth: Math.max(1, Math.round(width * scale)),
+    resizeHeight: Math.max(1, Math.round(height * scale)),
+    resizeQuality: 'high'
+  }).catch(() => {
+    throw new AttachmentError(`${file.name} could not be decoded.`);
+  });
+  try {
+    const outputScale = fitScale(image.width, image.height);
+    const canvas = canvasOf(
+      image.width * outputScale,
+      image.height * outputScale
+    );
+    const context = canvas.getContext('2d');
+    if (!context)
+      throw new AttachmentError('This browser cannot process images.');
+    context.drawImage(image, 0, 0, canvas.width, canvas.height);
+    return [{ id, label: file.name, ...(await encode(canvas)) }];
+  } finally {
+    image.close();
   }
-  context.drawImage(image, 0, 0, canvas.width, canvas.height);
-  const encoded = await encode(canvas);
-  return [{ id, label: file.name, ...encoded }];
 }
 
 type PdfWorkerFactory = () => Promise<Worker>;
@@ -167,6 +253,11 @@ async function fromPdfFile(
   const data = new Uint8Array(await file.arrayBuffer());
   const loading = pdfjs.getDocument({
     data,
+    // The worker resizes large images. Stop at its hard limit with a named
+    // error, since the default behavior drops the image from the drawing.
+    canvasMaxAreaInBytes: ATTACHMENT_MAX_EDGE ** 2 * 4,
+    maxImageSize: MAX_PDF_IMAGE_PIXELS,
+    stopAtErrors: true,
     // Served by the `openzcad-pdfjs-assets` Vite plugin. `standardFontDataUrl`
     // is not optional: a sheet using Helvetica renders forever without it.
     standardFontDataUrl: `${PDFJS_ASSET_BASE}standard_fonts/`,
@@ -180,9 +271,17 @@ async function fromPdfFile(
       `${file.name} could not be opened as a PDF.`
     );
     const pages = Math.min(pdf.numPages, Math.max(1, pageBudget));
+    if (pdf.numPages > pages) {
+      throw new AttachmentError(
+        `${file.name} has ${pdf.numPages} pages; only the first ${pages} fit in one request. Split it or attach the sheet you need.`
+      );
+    }
     const rendered: AssistantAttachmentPreview[] = [];
     for (let pageNumber = 1; pageNumber <= pages; pageNumber += 1) {
-      const page = await pdf.getPage(pageNumber);
+      const page = await withTimeout(
+        pdf.getPage(pageNumber),
+        `Page ${pageNumber} of ${file.name} could not be opened.`
+      );
       const base = page.getViewport({ scale: PDF_RENDER_SCALE });
       const viewport = page.getViewport({
         scale: PDF_RENDER_SCALE * fitScale(base.width, base.height)
@@ -204,20 +303,26 @@ async function fromPdfFile(
       // stops entirely in a hidden tab — so a user who attached a drawing and
       // switched away would come back to nothing. Print intent uses a microtask
       // loop, and is the right intent for an offscreen raster anyway.
-      await withTimeout(
-        page.render({ canvas, viewport, intent: 'print' }).promise,
-        `Page ${pageNumber} of ${file.name} could not be rendered.`
-      );
+      try {
+        await withTimeout(
+          page.render({ canvas, viewport, intent: 'print' }).promise,
+          `Page ${pageNumber} of ${file.name} could not be rendered.`
+        );
+      } catch (error) {
+        if (
+          error instanceof Error &&
+          error.message.includes('Image exceeded maximum allowed size')
+        )
+          throw new AttachmentError(
+            `Page ${pageNumber} of ${file.name} contains an image that is too large to render. Export that page at a lower scan resolution and try again.`
+          );
+        throw error;
+      }
       rendered.push({
         id: `${id}_p${pageNumber}`,
         label: pdf.numPages > 1 ? `${file.name} page ${pageNumber}` : file.name,
         ...(await encode(canvas))
       });
-    }
-    if (pdf.numPages > pages) {
-      throw new AttachmentError(
-        `${file.name} has ${pdf.numPages} pages; only the first ${pages} fit in one request. Split it or attach the sheet you need.`
-      );
     }
     return rendered;
   } finally {
@@ -235,6 +340,14 @@ export async function attachmentsFromFile(
   id: string,
   remainingSlots = MAX_ASSISTANT_ATTACHMENTS
 ): Promise<AssistantAttachmentPreview[]> {
+  const sourceLimit =
+    file.type === 'application/pdf'
+      ? MAX_PDF_SOURCE_BYTES
+      : MAX_REFERENCE_IMAGE_BYTES;
+  if (file.size > sourceLimit)
+    throw new AttachmentError(
+      `${file.name} exceeds the ${sourceLimit / (1024 * 1024)} MB drawing source limit.`
+    );
   if (remainingSlots <= 0) {
     throw new AttachmentError(
       `A request carries at most ${MAX_ASSISTANT_ATTACHMENTS} drawings.`

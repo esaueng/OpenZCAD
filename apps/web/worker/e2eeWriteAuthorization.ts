@@ -20,6 +20,16 @@ export interface E2eeWriteAuthorization {
     readonly table: 'auth_sessions' | 'desktop_access_tokens';
     readonly tokenHash: string;
   };
+  /**
+   * The same authority judged at the statement's own execution time
+   * ({@link liveCredentialSql}), for a write that is a single statement: a
+   * request that stalls past its session's expiry writes nothing. A batch
+   * whose statements must agree on one instant keeps `sql`.
+   */
+  readonly statement?: {
+    readonly sql: string;
+    readonly binds: readonly unknown[];
+  };
   dispose(): Promise<void>;
 }
 
@@ -192,6 +202,7 @@ function writeAuthorization(
         ${table === 'desktop_access_tokens' ? `AND revoked_at IS NULL AND client_id IN (${NATIVE_CLIENT_SQL_LIST})` : ''}
         ${ios.sql})`,
     binds: [userId, tokenHash, userId, admittedAt, ...ios.binds],
+    statement: liveCredentialSql({ table, tokenHash }, userId, iosPolicy),
     dispose
   };
 }

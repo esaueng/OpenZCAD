@@ -207,9 +207,13 @@ function tableColumns(database: ShaprDatabase, table: string): Set<string> {
 }
 
 function validateRequiredSchema(database: ShaprDatabase): void {
+  const required = Object.keys(REQUIRED_TABLE_COLUMNS);
+  const names = required.map((name) => `'${name}'`).join(', ');
   const tables = new Set(
     database
-      .all("SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name")
+      .all(
+        `SELECT name FROM sqlite_schema WHERE type = 'table' AND name IN (${names}) LIMIT ${required.length + 1}`
+      )
       .map((row) => decodeSqlText(rowValue(row, 'name'), 'SHAPR table name'))
   );
   for (const [table, requiredColumns] of Object.entries(
@@ -245,10 +249,33 @@ function rowCount(
   return count;
 }
 
-function readSettings(database: ShaprDatabase): Map<string, unknown> {
+function boundedRows(
+  database: ShaprDatabase,
+  sql: string,
+  maximum: number
+): Iterable<ShaprDatabaseRow> {
+  const query = `${sql} LIMIT ${maximum + 1}`;
+  return database.rows?.(query) ?? database.all(query);
+}
+
+function readSettings(
+  database: ShaprDatabase,
+  limits: ShaprImportLimits
+): Map<string, unknown> {
+  rowCount(database, 'Settings', limits.maxSettingsRows);
+  const [total] = database.all(
+    'SELECT COALESCE(SUM(COALESCE(LENGTH(CAST(SettingName AS BLOB)), 0) + COALESCE(LENGTH(CAST(SettingValue AS BLOB)), 0)), 0) AS cellBytes FROM Settings'
+  );
+  if (
+    safeInteger(rowValue(total ?? {}, 'cellBytes'), 'Settings cell bytes') >
+    limits.maxJsonBytes
+  )
+    throw new Error('SHAPR settings exceed the cumulative byte limit.');
   const settings = new Map<string, unknown>();
-  for (const row of database.all(
-    'SELECT SettingName, SettingValue FROM Settings ORDER BY RowID'
+  for (const row of boundedRows(
+    database,
+    'SELECT SettingName, SettingValue FROM Settings ORDER BY RowID',
+    limits.maxSettingsRows
   )) {
     const name = decodeSqlText(
       rowValue(row, 'SettingName'),
@@ -447,8 +474,10 @@ function readSketches(
 
   const curvesBySketch = new Map<number, ShaprSketchCurve[]>();
   let controlPointCount = 0;
-  for (const row of database.all(
-    'SELECT CurveID, SketchID, Data, IsMissingReference FROM SketchCurves ORDER BY CurveID'
+  for (const row of boundedRows(
+    database,
+    'SELECT CurveID, SketchID, Data, IsMissingReference FROM SketchCurves ORDER BY CurveID',
+    limits.maxSketchCurves
   )) {
     const sketchId = safeInteger(
       rowValue(row, 'SketchID'),
@@ -472,8 +501,10 @@ function readSketches(
     number,
     ShaprSketchConstraintCandidate[]
   >();
-  for (const row of database.all(
-    'SELECT RowID, SketchID, Data, IsBroken FROM Constraints ORDER BY RowID'
+  for (const row of boundedRows(
+    database,
+    'SELECT RowID, SketchID, Data, IsBroken FROM Constraints ORDER BY RowID',
+    limits.maxConstraints
   )) {
     const rowId = safeInteger(
       rowValue(row, 'RowID'),
@@ -514,8 +545,10 @@ function readSketches(
     constraints.push(candidate);
     constraintsBySketch.set(sketchId, constraints);
   }
-  for (const row of database.all(
-    'SELECT DescriptorID, SketchID, ConstraintType, Data FROM HistorySketchConstraints ORDER BY DescriptorID'
+  for (const row of boundedRows(
+    database,
+    'SELECT DescriptorID, SketchID, ConstraintType, Data FROM HistorySketchConstraints ORDER BY DescriptorID',
+    limits.maxConstraints
   )) {
     const descriptorId = safeInteger(
       rowValue(row, 'DescriptorID'),
@@ -541,11 +574,13 @@ function readSketches(
     constraintsBySketch.set(sketchId, constraints);
   }
 
-  return database
-    .all(
-      'SELECT SketchID, Name, IsHidden, PlaneCenterX, PlaneCenterY, PlaneCenterZ, PlaneNormX, PlaneNormY, PlaneNormZ, PlaneUDirX, PlaneUDirY, PlaneUDirZ FROM SketchControllers ORDER BY SketchID'
-    )
-    .map((row) => {
+  return Array.from(
+    boundedRows(
+      database,
+      'SELECT SketchID, Name, IsHidden, PlaneCenterX, PlaneCenterY, PlaneCenterZ, PlaneNormX, PlaneNormY, PlaneNormZ, PlaneUDirX, PlaneUDirY, PlaneUDirZ FROM SketchControllers ORDER BY SketchID',
+      limits.maxSketches
+    ),
+    (row) => {
       const sourceSketchId = safeInteger(
         rowValue(row, 'SketchID'),
         'SHAPR sketch id'
@@ -601,7 +636,8 @@ function readSketches(
         curves: curvesBySketch.get(sourceSketchId) ?? [],
         constraints: constraintsBySketch.get(sourceSketchId) ?? []
       } satisfies ShaprSketchIR;
-    });
+    }
+  );
 }
 
 function operationKind(token: string): ShaprOperationKind {
@@ -651,8 +687,10 @@ function readOperations(
     limits.maxHistoryNodes
   );
   const decoded = new Map<number, { sourceType: number; value: unknown }>();
-  for (const row of database.all(
-    'SELECT HistoryTreeNodeID, HistoryTreeNodeType, Properties FROM HistoryTreeNodes ORDER BY HistoryTreeNodeID'
+  for (const row of boundedRows(
+    database,
+    'SELECT HistoryTreeNodeID, HistoryTreeNodeType, Properties FROM HistoryTreeNodes ORDER BY HistoryTreeNodeID',
+    limits.maxHistoryNodes
   )) {
     const sourceNodeId = safeInteger(
       rowValue(row, 'HistoryTreeNodeID'),
@@ -864,7 +902,7 @@ export function parseWorkspace269(
   ) {
     throw new Error('SHAPR workspace database failed its integrity check.');
   }
-  const settings = readSettings(database);
+  const settings = readSettings(database, limits);
   const schema = detectSchema(settings);
   const sketches = readSketches(database, limits);
   const { historyNodeCount, operations } = readOperations(database, limits);
