@@ -12,7 +12,10 @@ const kinds = vi.hoisted(() => ({
   names: vi.fn(async (..._args: unknown[]) => undefined),
   tombstones: vi.fn(async () => undefined),
   tombstoneDeps: [] as { previousKey?: Uint8Array | null }[],
-  consents: vi.fn(async (..._args: unknown[]) => true)
+  consents: vi.fn(async (..._args: unknown[]) => true),
+  config: { enabled: true, projectsEnabled: true },
+  /** This device's own evidence of cancelled invitations. */
+  tombstonePin: 1
 }));
 vi.mock('../api', () => ({ carryOverAccountSettings: kinds.settings }));
 vi.mock('./sealedShareLinkNames', () => ({
@@ -24,7 +27,15 @@ vi.mock('./invitationTombstones', () => ({
     return { carryOver: kinds.tombstones };
   }
 }));
-vi.mock('./invitationStore', () => ({ invitationStore: () => ({}) }));
+vi.mock('./invitationStore', () => ({
+  invitationStore: () => ({ cancelledHere: async () => [] })
+}));
+vi.mock('./invitationTombstonePins', () => ({
+  localStorageTombstonePins: () => ({ read: () => kinds.tombstonePin })
+}));
+vi.mock('./e2eeApi', () => ({
+  createE2eeApi: () => ({ config: async () => ({ ...kinds.config }) })
+}));
 vi.mock('./sealedSettings', () => ({ accountKeyByCommitment: vi.fn() }));
 vi.mock('../desktopBridge', () => ({ desktopFetch: vi.fn() }));
 vi.mock('./assistantConsent', () => ({
@@ -60,6 +71,8 @@ beforeEach(async () => {
   localStorage.clear();
   vi.resetModules();
   kinds.tombstoneDeps = [];
+  kinds.config = { enabled: true, projectsEnabled: true };
+  kinds.tombstonePin = 1;
   for (const kind of allKinds()) kind.mockClear();
 });
 
@@ -110,6 +123,33 @@ describe('carrying account records over to a new account key', () => {
     keys.rememberUnlockedAccount(USER, account(2, 'k2'));
     await Promise.resolve();
     expect(kinds.settings).toHaveBeenCalledTimes(2);
+    uninstall();
+  });
+
+  it('asks nothing of routes this account does not have, and still finishes', async () => {
+    // Encrypted projects closed: link names, cancelled invitations and
+    // consents do not exist, and their routes would answer 501.
+    kinds.config = { enabled: true, projectsEnabled: false };
+    const { rotation, keys } = await modules();
+    const uninstall = rotation.installAccountRecordRotation();
+    keys.rememberUnlockedAccount(USER, account(1, 'k1'));
+    keys.rememberUnlockedAccount(USER, account(2, 'k2'));
+    await vi.waitFor(() => expect(rotation.recordsCarriedTo(USER)).toBe('k2'));
+    expect(kinds.settings).toHaveBeenCalledTimes(1);
+    for (const kind of [kinds.names, kinds.tombstones, kinds.consents])
+      expect(kind).not.toHaveBeenCalled();
+    // Open, but this device never saw a cancelled-invitations record nor
+    // cancelled one: nothing to vouch for or add, so no request.
+    kinds.config = { enabled: true, projectsEnabled: true };
+    kinds.tombstonePin = 0;
+    expect(await rotation.carryOverAccountRecords(USER)).toBe(true);
+    expect(kinds.names).toHaveBeenCalledTimes(1);
+    expect(kinds.tombstones).not.toHaveBeenCalled();
+    // A route that answers 501 anyway is nothing to carry, not a retry.
+    kinds.names.mockRejectedValueOnce(
+      Object.assign(new Error('closed'), { status: 501 })
+    );
+    expect(await rotation.carryOverAccountRecords(USER)).toBe(true);
     uninstall();
   });
 
