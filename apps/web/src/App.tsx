@@ -40994,7 +40994,10 @@ export function App() {
   };
   const progressLabel =
     geometry.state.phase === 'rebuilding'
-      ? rebuildProgressLabel(geometry.state.progress)
+      ? rebuildProgressLabel(
+          geometry.state.progress,
+          geometry.state.rebuildElapsedMs
+        )
       : null;
   // The exact-geometry line while the model is not ready. It is a state, not
   // a message, so it never expires; and it is handed over beside the message
@@ -43674,6 +43677,12 @@ export function App() {
         displayedGeometryComplete ||
         viewerBodies.length > 0 ||
         geometry.state.phase === 'failed'
+      }
+      loadingProgress={
+        geometry.state.phase === 'rebuilding' &&
+        geometry.state.projectId === doc.projectId
+          ? geometry.state.progress
+          : undefined
       }
       onLoadingBack={() => void handleGoHome()}
       workspaceRef={workspaceRef}

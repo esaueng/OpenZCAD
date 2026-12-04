@@ -188,6 +188,30 @@ describe('coordinated workspace reveal', () => {
     ).toBeEnabled();
   });
 
+  it('narrates the worker’s progress until the model is ready', () => {
+    frames();
+    const view = (ready: boolean) => (
+      <WorkspaceLoading
+        ready={ready}
+        progress={{
+          stage: 'feature',
+          name: 'Import',
+          index: 3,
+          total: 9,
+          status: 'started'
+        }}
+        onBack={vi.fn()}
+      >
+        <WorkspacePending />
+      </WorkspaceLoading>
+    );
+    const { rerender } = render(view(false));
+    expect(screen.getByText('Building feature 3 of 9')).toBeVisible();
+    rerender(view(true));
+    expect(screen.queryByText('Building feature 3 of 9')).toBeNull();
+    expect(screen.getByText('Loading tools and panels')).toBeVisible();
+  });
+
   it('releases a failed panel to its recovery UI instead of keeping the splash', async () => {
     const frame = frames();
     vi.spyOn(console, 'error').mockImplementation(() => {});

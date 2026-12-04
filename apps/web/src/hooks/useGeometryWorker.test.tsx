@@ -259,6 +259,57 @@ describe('useGeometryWorker', () => {
     expect(result.current.isReadyFor(document)).toBe(true);
   });
 
+  // Large-step plan cause 6: the status line printed a body's own
+  // completion as if it were a per-body time. The hook now times the live
+  // rebuild itself, so the line can say how long it has run in total.
+  it('times the live rebuild from its first rebuilding state', () => {
+    installWorker();
+    const now = vi.spyOn(performance, 'now').mockReturnValue(1000);
+    const document = createProjectDocument('Large import', toUserId('user'));
+    const manager = { document } as CommandManager;
+    const { result } = renderHook(() =>
+      useGeometryWorker({
+        manager: () => manager,
+        onDerived: vi.fn(),
+        onError: vi.fn()
+      })
+    );
+    const worker = FakeWorker.instances[0]!;
+    const state = (phase: 'rebuilding' | 'ready', index = 0) =>
+      worker.emit({
+        type: 'state',
+        phase,
+        projectId: document.projectId,
+        version: document.version,
+        stale: phase !== 'ready',
+        ...(index
+          ? {
+              progress: {
+                stage: 'measurement' as const,
+                name: `Body ${index}`,
+                index,
+                total: 25,
+                status: 'started' as const
+              }
+            }
+          : {})
+      });
+    act(() => {
+      result.current.sync(document);
+      state('rebuilding');
+    });
+    expect(result.current.state.rebuildElapsedMs).toBe(0);
+    now.mockReturnValue(200_100);
+    act(() => state('rebuilding', 17));
+    expect(result.current.state.progress?.index).toBe(17);
+    expect(result.current.state.rebuildElapsedMs).toBe(199_100);
+    act(() => state('ready'));
+    expect(result.current.state.rebuildElapsedMs).toBeUndefined();
+    now.mockReturnValue(300_000);
+    act(() => state('rebuilding', 1));
+    expect(result.current.state.rebuildElapsedMs).toBe(0);
+  });
+
   it('cancels the live broadcast on close and rebuilds if the same project is reopened', () => {
     installWorker();
     const document = createProjectDocument(

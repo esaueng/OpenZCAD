@@ -231,9 +231,18 @@ export interface GeometryWorkerHost {
   onError(message: string): void;
 }
 
+/** The live document's worker state, as the workspace reads it. */
+export type LiveGeometryState = GeometryWorkerState & {
+  /**
+   * While rebuilding: milliseconds since the live document entered the
+   * rebuilding phase, taken on the main thread when this state arrived.
+   */
+  rebuildElapsedMs?: number;
+};
+
 export interface GeometryWorkerApi {
   /** Lifecycle for the broadcast document currently shown in the workspace. */
-  state: GeometryWorkerState;
+  state: LiveGeometryState;
   /**
    * Counts the times a text face a geometry preview was built without has
    * since loaded in the worker. A preview kept past its request (a
@@ -719,7 +728,7 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
     armedRef.current = true;
     requestClocks.current.set(requestId, { postedAt: Date.now(), phase: null });
   };
-  const [state, setState] = useState<GeometryWorkerState>({
+  const [state, setState] = useState<LiveGeometryState>({
     type: 'state',
     phase: 'starting',
     stale: true
@@ -777,6 +786,8 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
     // The phase of the newest state message from any job, live or tagged.
     let workerPhase: GeometryWorkerPhase = 'starting';
     let lastWorkerMessageAt = 0;
+    // When the live document's current run of rebuilding states began.
+    let liveRebuildStartedAt: number | undefined;
     let quietBudgetPhase: 'loading-remus' | 'rebuilding' | null = null;
     let quietBudgetUntil = 0;
 
@@ -1171,7 +1182,17 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
             stateSubscribers.current.get(message.requestId)?.(message);
             return;
           }
-          setState(message);
+          if (message.phase === 'rebuilding') {
+            const now = performance.now();
+            liveRebuildStartedAt ??= now;
+            setState({
+              ...message,
+              rebuildElapsedMs: now - liveRebuildStartedAt
+            });
+          } else {
+            liveRebuildStartedAt = undefined;
+            setState(message);
+          }
           if (message.phase === 'failed' && message.error) {
             hostRef.current.onError(
               `Geometry rebuild failed: ${message.error}`
