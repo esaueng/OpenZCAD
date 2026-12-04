@@ -1348,6 +1348,25 @@ async function readWelcome(
 ): Promise<Response> {
   await requireEncryptedProjectAccess(db, userId, projectId, 'read');
   const deviceId = idField(url.searchParams.get('deviceId'), 'deviceId');
+  // A Welcome opens the project's keys to the device it names, so it goes
+  // only to a device the account's newest list still certifies: one
+  // removed after its KeyPackage was added (or while its Add was in
+  // flight) never receives it through the account's session.
+  try {
+    await requireCertifiedDevice(db, userId, deviceId);
+  } catch (error) {
+    if (
+      error instanceof RouteError &&
+      error.code === 'E2EE_DEVICE_NOT_CERTIFIED'
+    ) {
+      refuse(
+        404,
+        'E2EE_WELCOME_NOT_FOUND',
+        'No Welcome is waiting for this device.'
+      );
+    }
+    throw error;
+  }
   const row = await db
     .prepare(
       `SELECT epoch, key_package_hash, welcome, created_at FROM e2ee_welcomes
@@ -1528,19 +1547,17 @@ export async function prepareAddCommit(
   };
   const invitation = await check();
   const invitee = invitation.accepted_by_user_id!;
-  // Slice 7-4: a staged re-add's leaves are fenced on the member's device
-  // list. Nothing but the owner's lease holder commits to a staged group,
-  // so a member's device removed after its leaf landed there is refused
-  // until the cutover or an abandon (`e2ee.ts`'s staged-leaf fence); one
-  // removed before must not land a leaf either, so each added device must
-  // be certified in the member's newest list, which must still be theirs
-  // when the batch runs.
-  const inviteeList = input.staged
-    ? await certifiedInviteeList(db, invitee, stated)
-    : null;
-  const inviteeFence = inviteeList
-    ? deviceListUnchanged(invitee, inviteeList)
-    : null;
+  // Every Add's leaves are fenced on the invitee's device list. A
+  // KeyPackage is checked against the list when it is published, but its
+  // device may be removed before the owner adds it (the owner's browser
+  // may still hold the older list): such a device must not land a leaf
+  // and a Welcome that opens the project's keys. So each added device must
+  // be certified in the invitee's newest list, which must still be theirs
+  // when the batch runs. Slice 7-4: for a staged re-add this also keeps a
+  // member's device removed before its leaf landed out of the staged
+  // group (one removed after is refused by `e2ee.ts`'s staged-leaf fence).
+  const inviteeList = await certifiedInviteeList(db, invitee, stated);
+  const inviteeFence = deviceListUnchanged(invitee, inviteeList);
   const nowMs = Date.now();
   const pairs = stated
     .map(() => '(device_id = ? AND key_package_hash = ?)')
@@ -1557,12 +1574,8 @@ export async function prepareAddCommit(
     AND (SELECT COUNT(*) ${claimedRows}) = ?
     AND (SELECT COUNT(*) ${claimedRows} AND (${pairs})) = ?
     AND (EXISTS (SELECT 1 FROM project_members WHERE project_id = ? AND user_id = ?)
-      OR (SELECT COUNT(*) FROM project_members WHERE project_id = ?) < ?)${
-        inviteeFence
-          ? `
-    AND ${inviteeFence.sql}`
-          : ''
-      }`;
+      OR (SELECT COUNT(*) FROM project_members WHERE project_id = ?) < ?)
+    AND ${inviteeFence.sql}`;
   const gateBinds = [
     projectId,
     userId,
@@ -1579,7 +1592,7 @@ export async function prepareAddCommit(
     invitee,
     projectId,
     PROJECT_MEMBER_CAP,
-    ...(inviteeFence?.binds ?? [])
+    ...inviteeFence.binds
   ];
   return {
     invitee: { userId: invitee, role: invitation.role },
@@ -1683,7 +1696,7 @@ export async function prepareAddCommit(
     ],
     explain: async () => {
       await check();
-      if (inviteeList && (await deviceListMoved(db, invitee, inviteeList))) {
+      if (await deviceListMoved(db, invitee, inviteeList)) {
         refuseInviteeDevicesMoved();
       }
       refuse(
@@ -1696,8 +1709,8 @@ export async function prepareAddCommit(
 }
 
 /**
- * Slice 7-4: the member's newest device-list head, in which every device a
- * staged re-add adds is certified. Refused like any stale claim
+ * The invitee's newest device-list head, in which every device an Add (or
+ * a slice 7-4 staged re-add) adds is certified. Refused like any stale claim
  * (`E2EE_ADD_MISMATCH`), so the owner's browser drops it.
  */
 async function certifiedInviteeList(

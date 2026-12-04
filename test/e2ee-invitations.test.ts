@@ -7,7 +7,15 @@
  * invitee publishes here are shaped like the real ones without being them:
  * the browser half (slice 5-3b) brings real ones.
  */
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi
+} from 'vitest';
 import {
   invitationEmailHash,
   invitationLinkTokenHash,
@@ -1012,6 +1020,117 @@ describe('encrypted invitations (slice 5-3a)', () => {
     ).toHaveLength(0);
     expect(rows(srv, 'SELECT * FROM project_members')).toHaveLength(0);
     expect(rows(srv, 'SELECT * FROM e2ee_welcomes')).toHaveLength(0);
+  });
+
+  describe('a device removed while it is being added (audit csf_0800ed17)', () => {
+    // These revoke one of the invitee's devices, so the invitee gets a
+    // device list of its own here rather than the shared one.
+    let shared: Account;
+    beforeEach(async () => {
+      shared = other;
+      other = await makeAccount(OTHER, ['other_laptop', 'other_desktop']);
+    });
+    afterEach(() => {
+      other = shared;
+    });
+
+    const nothingAdded = (srv: Server, projectId: string) => {
+      expect(
+        rows(srv, 'SELECT * FROM e2ee_project_leaves WHERE user_id = ?', OTHER)
+      ).toHaveLength(0);
+      expect(rows(srv, 'SELECT * FROM e2ee_welcomes')).toHaveLength(0);
+      expect(
+        rows(
+          srv,
+          'SELECT * FROM project_members WHERE project_id = ?',
+          projectId
+        )
+      ).toHaveLength(0);
+      expect(
+        rows(
+          srv,
+          'SELECT * FROM e2ee_key_packages WHERE consumed_at IS NOT NULL'
+        )
+      ).toHaveLength(0);
+    };
+
+    it('refuses an Add of a claimed KeyPackage whose device was removed', async () => {
+      const { srv, laptop, projectId, add } = await readyToAdd();
+      const body = await heldCommit(laptop, projectId);
+      const epoch = groupEpoch(srv, projectId);
+      // Removed after publishing (and after the owner claimed it).
+      await other.revoke(srv.db, 'other_desktop');
+      const response = await commit(srv, projectId, { ...body, add });
+      expect(response.status).toBe(409);
+      expect(await json(response)).toMatchObject({ code: 'E2EE_ADD_MISMATCH' });
+      expect(groupEpoch(srv, projectId)).toBe(epoch);
+      nothingAdded(srv, projectId);
+    });
+
+    it('lands nothing when the device is removed right before the batch', async () => {
+      const { srv, laptop, projectId, add } = await readyToAdd();
+      const body = await heldCommit(laptop, projectId);
+      const epoch = groupEpoch(srv, projectId);
+      const real = srv.env.DB as D1Database;
+      let raced = false;
+      let revoked: Promise<unknown> = Promise.resolve();
+      srv.env.DB = new Proxy(real, {
+        get(target, property) {
+          if (property === 'batch') {
+            return async (statements: D1PreparedStatement[]) => {
+              if (!raced && statements.length > 5) {
+                raced = true;
+                revoked = other.revoke(srv.db, 'other_desktop');
+                await revoked;
+              }
+              return target.batch(statements);
+            };
+          }
+          const value = Reflect.get(target, property) as unknown;
+          return typeof value === 'function'
+            ? (value as (...args: unknown[]) => unknown).bind(target)
+            : value;
+        }
+      });
+      const response = await commit(srv, projectId, { ...body, add });
+      srv.env.DB = real;
+      await revoked;
+      expect(raced).toBe(true);
+      expect(response.status).toBe(409);
+      expect(await json(response)).toMatchObject({ code: 'E2EE_ADD_MISMATCH' });
+      expect(groupEpoch(srv, projectId)).toBe(epoch);
+      expect(
+        rows(
+          srv,
+          'SELECT * FROM e2ee_mls_commits WHERE project_id = ? AND epoch = ?',
+          projectId,
+          epoch
+        )
+      ).toHaveLength(0);
+      nothingAdded(srv, projectId);
+    });
+
+    it('serves no Welcome to a device removed after it was added', async () => {
+      const { srv, laptop, projectId, add } = await readyToAdd();
+      const body = await heldCommit(laptop, projectId);
+      expect((await commit(srv, projectId, { ...body, add })).status).toBe(
+        200
+      );
+      await other.revoke(srv.db, 'other_desktop');
+      const read = (deviceId: string) =>
+        srv.call(
+          'GET',
+          `/api/e2ee/projects/${projectId}/welcome?deviceId=${deviceId}`,
+          { user: OTHER }
+        );
+      const removed = await read('other_desktop');
+      expect(removed.status).toBe(404);
+      expect(await json(removed)).toMatchObject({
+        code: 'E2EE_WELCOME_NOT_FOUND'
+      });
+      // The device still in the list reads its own.
+      expect((await read('other_laptop')).status).toBe(200);
+    });
   });
 
   it('only the owner adds, and only for a live invitation', async () => {
