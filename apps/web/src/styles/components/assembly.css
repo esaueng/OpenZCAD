@@ -616,6 +616,29 @@
   color: var(--color-accent-hi);
 }
 
+.assembly-placement {
+  display: grid;
+  gap: var(--sp-1);
+  justify-items: start;
+}
+
+.assembly-placement-fields {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--sp-1);
+  width: 100%;
+}
+
+.assembly-placement-fields .assembly-number {
+  min-width: 0;
+  gap: var(--sp-1);
+}
+
+.assembly-placement-fields input {
+  width: 100%;
+  min-width: 0;
+}
+
 .assembly-detail-actions {
   display: flex;
   align-items: center;

@@ -25,6 +25,7 @@ import {
 } from '../../lib/assembly/assemblyUi';
 import { TOUCH_ONLY_QUERY, useMediaQuery } from '../../hooks/useMediaQuery';
 import { JointKindIcon } from './JointKindIcon';
+import { useAssemblyModel } from './useAssemblyModel';
 
 export interface JointToolCardProps {
   document: ProjectDocument;
@@ -63,6 +64,7 @@ function JointToolForm({
   /** How a pick is made on this device: a tap or a click. */
   pickVerb: 'Tap' | 'Click';
 }) {
+  const model = useAssemblyModel(document);
   const set = document.assembly;
   // Until a type is chosen by hand, the picks choose it.
   const [chosen, setChosen] = useState(false);
@@ -76,15 +78,22 @@ function JointToolForm({
   }, [chosen, suggested, tool.kind]);
 
   const asBuilt = useMemo(() => {
-    if (!set || tool.step !== 'review') return false;
+    if (!set || !model || tool.step !== 'review') return false;
     return (
-      jointFromTool(solveAssembly(set), tool, 'preview', 'preview')?.asBuilt ??
-      false
+      jointFromTool(
+        solveAssembly(set, undefined, undefined, model.staleComponents),
+        tool,
+        'preview',
+        'preview'
+      )?.asBuilt ?? false
     );
-  }, [set, tool]);
+  }, [model, set, tool]);
   const refusal =
     set && tool.child && tool.parent
-      ? jointAddError(set, tool.parent.componentId, tool.child.componentId)
+      ? model?.staleComponents.has(tool.parent.componentId) ||
+        model?.staleComponents.has(tool.child.componentId)
+        ? 'A picked part has a stale source. Re-pick a live part.'
+        : jointAddError(set, tool.parent.componentId, tool.child.componentId)
       : null;
   const canCreate = tool.step === 'review' && refusal === null;
   const units = ASSEMBLY_JOINT_DOFS[tool.kind];
@@ -162,6 +171,34 @@ function JointToolForm({
           `${pickVerb} where it attaches on another part.`
         )}
       </ol>
+      {tool.step !== 'review' ? (
+        <label className="assembly-configuration">
+          <span>Part to pick</span>
+          <select
+            value={tool.pickComponentId ?? ''}
+            onChange={(event) => {
+              const id = event.currentTarget.value || null;
+              assemblyRuntime.selectComponent(id);
+              assemblyRuntime.updateJointTool({ pickComponentId: id });
+            }}
+          >
+            <option value="">Any part in the view</option>
+            {set?.components.map((component) => (
+              <option
+                key={component.id}
+                value={component.id}
+                disabled={
+                  model?.staleComponents.has(component.id) ||
+                  (tool.step === 'parent' &&
+                    component.id === tool.child?.componentId)
+                }
+              >
+                {component.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      ) : null}
 
       <div className="assembly-kind-grid" role="group" aria-label="Joint type">
         {ASSEMBLY_JOINT_KINDS.map((kind: AssemblyJointKind) => (

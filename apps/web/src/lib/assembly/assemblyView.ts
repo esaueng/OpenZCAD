@@ -1,4 +1,7 @@
-import { assemblyComponentBodies } from '@openzcad/document-core';
+import {
+  assemblyComponentBodies,
+  staleAssemblyComponents
+} from '@openzcad/document-core';
 import {
   ASSEMBLY_JOINT_DOFS,
   asBuiltChildFrame,
@@ -54,8 +57,12 @@ export interface AssemblyViewModel {
   /** Column-major 4×4 per shown component body (three.js `fromArray`). */
   matrices: Map<BodyId, number[]>;
   componentByBody: Map<BodyId, string>;
-  /** Null when nothing live descends from the component's body. */
-  bodyByComponent: Map<string, BodyId | null>;
+  /** Null when nothing live descends from the component's source. */
+  bodyByComponent: ReadonlyMap<string, BodyId | null>;
+  /** Viewport IDs for additional occurrences, keyed by their real source body. */
+  copiesByBody: ReadonlyMap<BodyId, readonly BodyId[]>;
+  renderBodyByComponent: ReadonlyMap<string, BodyId>;
+  staleComponents: ReadonlySet<string>;
   /** Live bodies that are not components: drawn dimmed in Assemble. */
   otherBodyIds: BodyId[];
   glyphs: AssemblyJointGlyph[];
@@ -158,13 +165,68 @@ export function nextJointName(
     if (!names.has(`${base} ${n}`)) return `${base} ${n}`;
 }
 
+/** Allocate viewport identities independently of placements and playback. */
+export function assemblyViewParts(
+  document: ProjectDocument,
+  isLive: (bodyId: BodyId) => boolean
+) {
+  const bodyByComponent = assemblyComponentBodies(document, isLive);
+  const renderBodyByComponent = new Map<string, BodyId>();
+  const componentByBody = new Map<BodyId, string>();
+  const copiesByBody = new Map<BodyId, BodyId[]>();
+  const usedIds = new Set(document.bodyOrder);
+  for (const [componentId, bodyId] of bodyByComponent) {
+    if (!bodyId) continue;
+    let renderId = bodyId;
+    if (componentByBody.has(bodyId)) {
+      const copies = copiesByBody.get(bodyId) ?? [];
+      let suffix = 0;
+      do {
+        renderId = `assembly-instance:${componentId}:${suffix++}` as BodyId;
+      } while (usedIds.has(renderId));
+      usedIds.add(renderId);
+      copies.push(renderId);
+      copiesByBody.set(bodyId, copies);
+    }
+    renderBodyByComponent.set(componentId, renderId);
+    componentByBody.set(renderId, componentId);
+  }
+  return {
+    bodyByComponent,
+    renderBodyByComponent,
+    componentByBody,
+    copiesByBody,
+    staleComponents: staleAssemblyComponents(bodyByComponent),
+    otherBodyIds: document.bodyOrder.filter(
+      (bodyId) => isLive(bodyId) && !componentByBody.has(bodyId)
+    )
+  };
+}
+
+/** Each occurrence draws the current source's geometry under its viewport ID. */
+export function assemblyRenderBodies<T extends { bodyId: BodyId }>(
+  bodies: readonly T[],
+  copiesByBody: AssemblyViewModel['copiesByBody'] | undefined
+): readonly T[] {
+  if (!copiesByBody?.size) return bodies;
+  return bodies.flatMap((body) => [
+    body,
+    ...(copiesByBody.get(body.bodyId) ?? []).map((bodyId) => ({
+      ...body,
+      bodyId
+    }))
+  ]);
+}
+
 export function buildAssemblyView(
   document: ProjectDocument,
   runtime: ViewRuntime,
-  isLive: (bodyId: BodyId) => boolean = () => true
+  isLive: (bodyId: BodyId) => boolean = () => true,
+  parts = assemblyViewParts(document, isLive)
 ): AssemblyViewModel | null {
   const saved = document.assembly;
   if (!saved) return null;
+  const { staleComponents, renderBodyByComponent } = parts;
   let set: AssemblySet = saved;
   if (runtime.placementOverrides.size > 0) {
     set = {
@@ -176,8 +238,19 @@ export function buildAssemblyView(
     };
   }
   const tool = runtime.jointTool;
-  if (tool?.step === 'review') {
-    const base = solveAssembly(set, runtime.overrides, runtime.drivers);
+  if (
+    tool?.step === 'review' &&
+    tool.parent &&
+    tool.child &&
+    !staleComponents.has(tool.parent.componentId) &&
+    !staleComponents.has(tool.child.componentId)
+  ) {
+    const base = solveAssembly(
+      set,
+      runtime.overrides,
+      runtime.drivers,
+      staleComponents
+    );
     const preview = jointFromTool(base, tool, TOOL_PREVIEW_JOINT_ID, 'Preview');
     if (preview) set = { ...set, joints: [...set.joints, preview.joint] };
   }
@@ -187,7 +260,10 @@ export function buildAssemblyView(
     // Create fixes a floating base before adding the joint. Preview the
     // same grounding without mutating the saved assembly; otherwise the
     // solver can anchor an earlier-listed moving part and move the base.
-    const groundBase = solveAssembly(set).roles.get(baseId) === 'free';
+    const groundBase =
+      solveAssembly(set, undefined, undefined, staleComponents).roles.get(
+        baseId
+      ) === 'free';
     set = {
       ...set,
       components: groundBase
@@ -203,17 +279,17 @@ export function buildAssemblyView(
       ]
     };
   }
-  const solution = solveAssembly(set, runtime.overrides, runtime.drivers);
-  const bodyByComponent = assemblyComponentBodies(
-    { ...document, assembly: set },
-    isLive
+  const solution = solveAssembly(
+    set,
+    runtime.overrides,
+    runtime.drivers,
+    staleComponents
   );
   const matrices = new Map<BodyId, number[]>();
-  const componentByBody = new Map<BodyId, string>();
   const exploded = runtime.exploded === true;
   const explodeOffsets = new Map<string, Vector3>();
   for (const component of set.components) {
-    const bodyId = bodyByComponent.get(component.id);
+    const bodyId = renderBodyByComponent.get(component.id);
     const pose = solution.poses.get(component.id);
     if (!bodyId || !pose) continue;
     const offset = exploded
@@ -237,13 +313,10 @@ export function buildAssemblyView(
           : pose
       )
     );
-    componentByBody.set(bodyId, component.id);
   }
-  const otherBodyIds = document.bodyOrder.filter(
-    (bodyId) => isLive(bodyId) && !componentByBody.has(bodyId)
-  );
   const glyphs: AssemblyJointGlyph[] = [];
   for (const joint of exploded ? [] : set.joints) {
+    if (solution.unsolved.get(joint.id) === 'stale-source') continue;
     const frames = jointWorldFrames(solution, joint);
     if (!frames) continue;
     glyphs.push({
@@ -264,9 +337,7 @@ export function buildAssemblyView(
     set,
     solution,
     matrices,
-    componentByBody,
-    bodyByComponent,
-    otherBodyIds,
+    ...parts,
     lengthUnit: document.units,
     glyphs,
     exploded,

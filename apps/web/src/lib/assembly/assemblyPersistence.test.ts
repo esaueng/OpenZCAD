@@ -155,6 +155,51 @@ describe('assembly save and reopen on the device (AS01/AS02)', () => {
     expect(projectsHaveSameCanonicalContent(saved, normalized)).toBe(true);
   });
 
+  it('reopens shared-source instances with separate placements and grounding', async () => {
+    const {
+      manager,
+      bodies: [bodyId]
+    } = scissors();
+    manager.execute(
+      commandFactories.addAssemblyComponents({
+        components: [
+          {
+            componentId: 'comp_copy',
+            name: 'Blade A 2',
+            bodyId: bodyId!,
+            grounded: false
+          }
+        ]
+      })
+    );
+    manager.execute(
+      commandFactories.updateAssemblyComponent({
+        componentId: 'comp_copy',
+        placement: {
+          translation: { x: 50, y: 0, z: 0 },
+          rotation: { x: 0, y: 0, z: 0, w: 1 }
+        }
+      })
+    );
+    const saved = manager.document;
+    await saveLocalProject(saved);
+    const reopened = new CommandManager(
+      normalizeDocument((await loadLocalProject(saved.projectId))!)
+    );
+    expect(reopened.document.assembly).toEqual(saved.assembly);
+    expect(
+      deriveAssemblyBom(reopened.document, () => true).rows.find(
+        (row) => row.name === 'Blade A'
+      )?.quantity
+    ).toBe(2);
+    reopened.undo();
+    expect(
+      reopened.document.assembly?.components.find(
+        (part) => part.id === 'comp_copy'
+      )?.placement.translation.x
+    ).toBe(0);
+  });
+
   it('keeps a pose edited offline and undoes it as one step after reopening', async () => {
     const { manager } = scissors();
     pose(manager, 10);

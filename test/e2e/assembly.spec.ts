@@ -511,11 +511,11 @@ test('drags a part about its joint and soft-stops at the limit (AS02)', async ({
   await expect(joints).toContainText('25.0°');
 });
 
-/** The device copy's stored joint value, read straight from IndexedDB. */
-function storedJointValue(page: Page, name: string, jointId: string) {
+/** The device copy's assembly, read straight from IndexedDB. */
+function storedAssembly(page: Page, name: string) {
   return page.evaluate(
-    ({ name, jointId }) =>
-      new Promise<number | null>((resolve, reject) => {
+    (projectName) =>
+      new Promise<ProjectDocument['assembly']>((resolve, reject) => {
         const open = indexedDB.open('openzcad-v2');
         open.onerror = () => reject(new Error('Could not open storage.'));
         open.onsuccess = () => {
@@ -530,22 +530,92 @@ function storedJointValue(page: Page, name: string, jointId: string) {
           };
           all.onsuccess = () => {
             database.close();
-            const project = (
-              all.result as {
-                name: string;
-                assembly?: { joints: { id: string; values: number[] }[] };
-              }[]
-            ).find((entry) => entry.name === name);
-            resolve(
-              project?.assembly?.joints.find((joint) => joint.id === jointId)
-                ?.values[0] ?? null
+            const project = (all.result as ProjectDocument[]).find(
+              (entry) => entry.name === projectName
             );
+            resolve(project?.assembly);
           };
         };
       }),
-    { name, jointId }
+    name
   );
 }
+
+async function storedJointValue(page: Page, name: string, jointId: string) {
+  const assembly = await storedAssembly(page, name);
+  return (
+    assembly?.joints.find((joint) => joint.id === jointId)?.values[0] ?? null
+  );
+}
+
+test(
+  'adds and moves a shared-source instance, then reopens the assembly offline (AS01)',
+  { tag: '@ci-smoke' },
+  async ({ page, context }) => {
+    test.setTimeout(120_000);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const name = 'Shared source assembly';
+    await openDocument(page, blades(name, true));
+    await assemble(page);
+    const sidebar = panel(page);
+    const canvas = page.locator('.viewer-host canvas');
+    const activate = (part: string) =>
+      sidebar.getByRole('button', { name: `Activate ${part}`, exact: true });
+    const placement = sidebar.getByRole('form', {
+      name: 'Placement of Blade A 2'
+    });
+
+    await context.setOffline(true);
+    try {
+      await activate('Blade A').focus();
+      await page.keyboard.press('Enter');
+      await sidebar
+        .getByRole('button', { name: 'Add another instance' })
+        .click();
+      await expect(activate('Blade A 2')).toHaveAttribute(
+        'aria-pressed',
+        'true'
+      );
+      await expect(canvas).toHaveAttribute('data-e2e-rendered-bodies', '3');
+
+      await placement.getByRole('spinbutton', { name: 'X' }).fill('45');
+      const before = await canvas.screenshot();
+      await placement.getByRole('button', { name: 'Set placement' }).click();
+      await expect
+        .poll(async () => (await canvas.screenshot()).equals(before))
+        .toBe(false);
+
+      await expect
+        .poll(async () => {
+          const parts = (await storedAssembly(page, name))?.components ?? [];
+          return parts
+            .filter(
+              (part) => part.name === 'Blade A' || part.name === 'Blade A 2'
+            )
+            .map((part) => [part.grounded, part.placement.translation.x]);
+        })
+        .toEqual([
+          [true, 0],
+          [false, 45]
+        ]);
+
+      await page.getByTitle('Back to projects', { exact: true }).click();
+      await page.locator('.start-tile', { hasText: name }).click();
+      await expectBodyCount(page, 2);
+      await assemble(page);
+      await expect(canvas).toHaveAttribute('data-e2e-rendered-bodies', '3');
+      await activate('Blade A 2').click();
+      await expect(
+        placement.getByRole('spinbutton', { name: 'X' })
+      ).toHaveValue('45');
+      await expect(
+        sidebar.getByRole('button', { name: 'Blade A is fixed' })
+      ).toHaveAttribute('aria-pressed', 'true');
+    } finally {
+      await context.setOffline(false);
+    }
+  }
+);
 
 // AS01/AS02 offline save and reopen: a drag made with the network down is a
 // saved transform on the device, and the reopened project shows that pose

@@ -15,6 +15,8 @@ import { listNodesByKind } from '@openzcad/document-core';
 import {
   ownEntry,
   ASSEMBLY_JOINT_DOFS,
+  MAX_ASSEMBLY_MAGNITUDE,
+  MAX_ASSEMBLY_NAME_LENGTH,
   coupledJointLimits,
   couplingsOfJoint,
   createId,
@@ -557,12 +559,39 @@ export function ComponentDetails({
   const bodyName = bodyId
     ? (ownEntry(document.derived.bodyRepresentations, bodyId)?.name ?? bodyId)
     : null;
+  const sameSource = model.set.components.filter(
+    (part) => part.bodyId === component.bodyId
+  );
+  const addInstance = () => {
+    const names = new Set(model.set.components.map((part) => part.name));
+    const base = bodyName ?? component.name;
+    let name = '';
+    for (let index = 2; ; index += 1) {
+      const suffix = ` ${index}`;
+      name = `${base.slice(0, MAX_ASSEMBLY_NAME_LENGTH - suffix.length).trimEnd()}${suffix}`;
+      if (!names.has(name)) break;
+    }
+    const componentId = createId<'AssemblyComponent'>('comp');
+    if (
+      execute(
+        commandFactories.addAssemblyComponents({
+          components: [
+            { componentId, bodyId: component.bodyId, name, grounded: false }
+          ]
+        })
+      )
+    ) {
+      assemblyRuntime.selectComponent(componentId);
+      onStatus(`Added ${name}.`);
+    }
+  };
+  const { placement } = component;
   const roleText =
     role === 'grounded'
-      ? 'Fixed — stays where you modelled it.'
+      ? 'Fixed at its saved placement.'
       : role === 'driven'
         ? `Moves with ${via ?? 'its joint'}. Drag it in the view to try.`
-        : 'Not joined yet — press J to connect it to another part.';
+        : 'Free to place. Press J to connect it to another part.';
   return (
     <div
       id={`assembly-details-${component.id}`}
@@ -573,7 +602,9 @@ export function ComponentDetails({
       {bodyName === null ? (
         <p className="assembly-banner" role="status">
           <TriangleAlert size={14} aria-hidden="true" />
-          <span>Its body was deleted in Build.</span>
+          <span>
+            {component.name} has a stale source. Its body no longer resolves.
+          </span>
         </p>
       ) : unavailable ? (
         <p className="assembly-banner" role="status">
@@ -583,10 +614,70 @@ export function ComponentDetails({
             {unavailableDetail(document, unavailable)}
           </span>
         </p>
-      ) : bodyName !== component.name ? (
-        <p className="assembly-muted">Body: {bodyName}</p>
+      ) : (
+        <p className="assembly-muted">Source body: {bodyName}</p>
+      )}
+      {bodyName !== null &&
+      !unavailable &&
+      sameSource.every((part) => !part.configurationId) ? (
+        <button
+          type="button"
+          className="assembly-link-button"
+          onClick={addInstance}
+        >
+          <Plus size={12} aria-hidden="true" />
+          Add another instance
+        </button>
       ) : null}
-      {document.configurations ? (
+      {bodyName !== null && !unavailable && role === 'free' ? (
+        <form
+          key={JSON.stringify(placement)}
+          className="assembly-placement"
+          aria-label={`Placement of ${component.name}`}
+          onSubmit={(event) => {
+            event.preventDefault();
+            const values = new FormData(event.currentTarget);
+            const translation = {
+              x: Number(values.get('x')),
+              y: Number(values.get('y')),
+              z: Number(values.get('z'))
+            };
+            execute(
+              commandFactories.updateAssemblyComponent(
+                {
+                  componentId: component.id,
+                  placement: { ...placement, translation }
+                },
+                'Move assembly instance'
+              )
+            );
+          }}
+        >
+          <p className="assembly-muted">
+            Placement ({unitSymbol('mm', document.units)})
+          </p>
+          <div className="assembly-placement-fields">
+            {(['x', 'y', 'z'] as const).map((axis) => (
+              <label key={axis} className="assembly-number">
+                <span>{axis.toUpperCase()}</span>
+                <input
+                  type="number"
+                  name={axis}
+                  step="any"
+                  min={-MAX_ASSEMBLY_MAGNITUDE}
+                  max={MAX_ASSEMBLY_MAGNITUDE}
+                  required
+                  defaultValue={placement.translation[axis]}
+                />
+              </label>
+            ))}
+          </div>
+          <button type="submit" className="assembly-link-button">
+            Set placement
+          </button>
+        </form>
+      ) : null}
+      {document.configurations && sameSource.length === 1 ? (
         <label className="assembly-configuration">
           <span>Configuration</span>
           <select

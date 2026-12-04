@@ -499,16 +499,29 @@ export interface AssemblySolution {
 export function solveAssembly(
   set: AssemblySet,
   overrides?: ReadonlyMap<string, readonly number[]>,
-  drivers?: readonly AssemblyCouplingEnd[]
+  drivers?: readonly AssemblyCouplingEnd[],
+  staleComponents?: ReadonlySet<string>
 ): AssemblySolution {
   const poses = new Map<string, RigidTransform>();
   const roles = new Map<string, AssemblyComponentRole>();
   const links = new Map<string, AssemblyTreeLink>();
-  // Limits clamp, and coupled values follow the one being driven.
-  const values = coupledJointValues(set, overrides, drivers);
   // The spanning forest in joint order: the joint that closes a loop is
   // the one added last, whatever the traversal order.
-  const unsolved = unsolvedAssemblyJoints(set);
+  const unsolved = unsolvedAssemblyJoints(set, staleComponents);
+  // A stale joint cannot transmit motion to a live joint through a coupling.
+  const couplings = set.couplings?.filter(
+    (coupling) =>
+      unsolved.get(coupling.driver.jointId) !== 'stale-source' &&
+      unsolved.get(coupling.driven.jointId) !== 'stale-source' &&
+      (!coupling.gears ||
+        (!staleComponents?.has(coupling.gears.driver) &&
+          !staleComponents?.has(coupling.gears.driven)))
+  );
+  const values = coupledJointValues(
+    couplings ? { ...set, couplings } : set,
+    overrides,
+    drivers
+  );
   const components = new Map(set.components.map((c) => [c.id, c]));
   const adjacency = new Map<string, AssemblyJoint[]>();
   for (const joint of set.joints) {
