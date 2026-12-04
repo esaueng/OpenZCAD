@@ -138,6 +138,7 @@ import {
   PqDowngradeError,
   pqFloorMarkers,
   recordPqFloorMarker,
+  refuseErasedIdentity,
   type PqFloorMarkerStore,
   type StoredPqFloorMarker
 } from './pqFloorMarker';
@@ -861,6 +862,7 @@ export async function verifyAccountDeviceListPq(
       'The device list belongs to another account.'
     );
   }
+  refuseErasedIdentity(userId, list.identityKeyHash, markers);
   // The marker is the adopting caller's to record (`recordPqFloorMarker`),
   // with the pin, once every check it needs has passed.
   return list;

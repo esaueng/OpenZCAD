@@ -113,6 +113,7 @@ import {
   isPqSwitchedAccount,
   pqFloorMarkers,
   recordPqFloorMarker,
+  refuseErasedIdentity,
   refuseClassicalAfterFloor
 } from './pqFloorMarker';
 import type { PqDeviceRecipient } from './pqSwitch';
@@ -262,18 +263,24 @@ async function verifyAccountList(
    */
   markedIdentityPin?: DeviceListPin
 ): Promise<VerifiedDeviceList> {
+  let list: VerifiedDeviceList;
   if (!pqFloorMarkers().load(userId) && !hasVersion4Entry(chain)) {
-    return verifyDeviceList(
+    list = await verifyDeviceList(
       identityKey,
       chain,
       inDeviceListRealm(pin ? { pin } : {})
     );
+  } else {
+    const { verifyAccountDeviceListPq } = await import('./pqSwitch');
+    list = await verifyAccountDeviceListPq(userId, current, {
+      ...(pin ? { pin } : {}),
+      ...(markedIdentityPin ? { markedIdentityPin } : {})
+    });
   }
-  const { verifyAccountDeviceListPq } = await import('./pqSwitch');
-  return verifyAccountDeviceListPq(userId, current, {
-    ...(pin ? { pin } : {}),
-    ...(markedIdentityPin ? { markedIdentityPin } : {})
-  });
+  // An identity an erasure on this browser retired stays refused, classical
+  // or switched, so a false erasure answer cannot bring its list back.
+  refuseErasedIdentity(userId, list.identityKeyHash);
+  return list;
 }
 
 /** What `E2eeContext.afterIdentityKey` gets from the action it follows. */
@@ -3703,6 +3710,7 @@ async function finishApproval(
     list = await verifyDeviceList(identityKey, chain, inDeviceListRealm({}));
     guard();
   }
+  refuseErasedIdentity(ctx.userId, list.identityKeyHash);
   // In the compare form the six digits authenticated the approver's key; in
   // the scan form only the approver checked us, so its key comes from the
   // device list, with the same first-sight trust as any fresh browser.

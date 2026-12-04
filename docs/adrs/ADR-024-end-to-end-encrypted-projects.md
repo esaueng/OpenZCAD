@@ -3069,11 +3069,17 @@ append it does the following:
     new genesis entry must therefore itself be version 4 and hybrid
     signed. A marked client refuses a replacement list without that.
   - Only a confirmed **account erasure** on that client removes it, as it
-    retires the pin: the client retires the identities it held before the
-    request, so a marker of any other identity stays and an in-flight
-    response of the erased account cannot restore it. User ids are stable
-    per email, so without this the same browser would refuse the new
-    account's classical setup as a downgrade.
+    retires the pin. User ids are stable per email, so without this the
+    same browser would refuse the new account's classical setup as a
+    downgrade.
+    - It takes the erasure route's own success answer, and retires every
+      identity the client held for the account up to that answer (one a
+      replacement brought in while the request ran included). A marker of
+      an identity first seen later stays.
+    - Retirement is final: the client never again accepts a marker, pin
+      or device list, classical or version 4, under a retired identity.
+      The server is not trusted to have erased anything, so a false answer
+      can only lead to a fresh identity, as a real erasure does.
 - From then on, for that account, the client refuses on **send and
   receive**:
   - any Seal 1 record, with one exception: the read-only **historical

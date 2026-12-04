@@ -669,6 +669,15 @@ describe('desktop bridge', () => {
     const keyId = 'dk_' + 'd'.repeat(32);
     const mlKem = new Array<number>(1184).fill(1);
     const mlDsa = new Array<number>(1952).fill(2);
+    // A sparse array of the right length, one hole at `hole`: `every`
+    // would skip it, and `Uint8Array.from` would turn it into a zero.
+    const sparse = (array: number[], hole: number) => {
+      const copy = new Array<unknown>(array.length);
+      array.forEach((byte, index) => {
+        if (index !== hole) copy[index] = byte;
+      });
+      return copy;
+    };
     const withByte = (array: number[], value: unknown) => {
       const copy: unknown[] = [...array];
       copy[7] = value;
@@ -684,7 +693,8 @@ describe('desktop bridge', () => {
       { mlKemPublicKey: mlKem, mlDsaPublicKey: withByte(mlDsa, -1) },
       { mlKemPublicKey: withByte(mlKem, 1.5), mlDsaPublicKey: mlDsa },
       { mlKemPublicKey: withByte(mlKem, '7'), mlDsaPublicKey: mlDsa },
-      { mlKemPublicKey: Uint8Array.from(mlKem), mlDsaPublicKey: mlDsa }
+      { mlKemPublicKey: Uint8Array.from(mlKem), mlDsaPublicKey: mlDsa },
+      { mlKemPublicKey: new Array<number>(1184), mlDsaPublicKey: mlDsa }
     ];
     for (const reply of malformedKeys) {
       vi.mocked(invoke).mockResolvedValueOnce(reply);
@@ -699,6 +709,7 @@ describe('desktop bridge', () => {
 
     const signature = new Array<number>(3309).fill(3);
     for (const reply of [
+      sparse(signature, 100),
       signature.slice(1),
       [...signature, 0],
       withByte(signature, 256),
@@ -714,6 +725,8 @@ describe('desktop bridge', () => {
 
     const secretBytes = new Array<number>(32).fill(1);
     const malformedSecrets: unknown[] = [
+      sparse(secretBytes, 7),
+      new Array<number>(32),
       new ArrayBuffer(31),
       new ArrayBuffer(33),
       secretBytes.slice(1),

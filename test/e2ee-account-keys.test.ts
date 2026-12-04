@@ -5253,7 +5253,12 @@ describe('profile deletion', () => {
       isCurrentSession: () => current,
       erase: async () => {
         current = false;
-        return { signedOut: true };
+        return {
+          ok: true as const,
+          scope: 'profile' as const,
+          deletedProjectIds: [],
+          signedOut: true
+        };
       },
       onSignedOut: () => {
         ended = true;
@@ -5296,7 +5301,12 @@ describe('profile deletion', () => {
           }
         },
         isCurrentSession: () => true,
-        erase: async () => ({ signedOut: true }),
+        erase: async () => ({
+          ok: true as const,
+          scope: 'profile' as const,
+          deletedProjectIds: [],
+          signedOut: true
+        }),
         onSignedOut: () => {}
       })
     ).rejects.toThrow('Device database unavailable');
@@ -5390,7 +5400,12 @@ describe('profile deletion', () => {
           }
         },
         isCurrentSession: () => true,
-        erase: async () => ({ signedOut: true }),
+        erase: async () => ({
+          ok: true as const,
+          scope: 'profile' as const,
+          deletedProjectIds: [],
+          signedOut: true
+        }),
         onSignedOut: () => {
           ended = true;
         }
@@ -7444,7 +7459,12 @@ describe('desktop Keychain device keys', () => {
         userId: USER,
         store: mac.store,
         isCurrentSession: () => true,
-        erase: async () => ({ signedOut: true }),
+        erase: async () => ({
+          ok: true as const,
+          scope: 'profile' as const,
+          deletedProjectIds: [],
+          signedOut: true
+        }),
         onSignedOut: () => {}
       });
     // The Keychain refuses: erasure reports it, the record keeps the key id,

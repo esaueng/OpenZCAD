@@ -6,6 +6,7 @@ import {
   PqDowngradeError,
   PqFloorMarkerErasedError,
   refuseClassicalAfterFloor,
+  refuseErasedIdentity,
   type StoredPqFloorMarker
 } from './pqFloorMarker';
 
@@ -79,6 +80,7 @@ describe('PQ floor markers', () => {
   it('has no way to delete a marker but retiring an erased identity', () => {
     expect(Object.keys(localStoragePqFloorMarkers(null)).sort()).toEqual([
       'forgetErasedIdentities',
+      'isErasedIdentity',
       'load',
       'save'
     ]);
@@ -123,6 +125,75 @@ describe('PQ floor markers', () => {
     expect(() =>
       refuseClassicalAfterFloor('user_a', 'a test', null, store)
     ).toThrow(PqDowngradeError);
+  });
+
+  it('removes nothing another tab wrote between the read and the removal', () => {
+    const storage = memoryStorage();
+    const erased = 'ab'.repeat(32);
+    const newer = { ...marker('user_a', 3), identityKeyHash: 'ef'.repeat(32) };
+    localStoragePqFloorMarkers(storage).save({
+      ...marker('user_a'),
+      identityKeyHash: erased
+    });
+    const [name] = [...storage.items.keys()];
+    // The other tab's write of the recreated account's floor lands right
+    // after the erasing tab read the old value.
+    let reads = 0;
+    const racing = {
+      ...storage,
+      getItem: (key: string) => {
+        const value = storage.getItem(key);
+        if (key === name && ++reads === 1) {
+          storage.items.set(name, JSON.stringify(newer));
+        }
+        return value;
+      }
+    };
+    localStoragePqFloorMarkers(racing).forgetErasedIdentities('user_a', [
+      erased
+    ]);
+    expect(localStoragePqFloorMarkers(storage).load('user_a')).toEqual(newer);
+  });
+
+  it('still removes the marker when the retirement record cannot be written', () => {
+    const storage = memoryStorage();
+    const erased = 'ab'.repeat(32);
+    localStoragePqFloorMarkers(storage).save({
+      ...marker('user_a'),
+      identityKeyHash: erased
+    });
+    const store = localStoragePqFloorMarkers({
+      ...storage,
+      setItem: (key: string, value: string) => {
+        if (key.includes('e2ee-pq-floor-marker-erased')) {
+          throw new DOMException('full', 'QuotaExceededError');
+        }
+        storage.setItem(key, value);
+      }
+    });
+    store.forgetErasedIdentities('user_a', [erased]);
+    // A reload does not bring the floor back, and this page refuses it.
+    expect(localStoragePqFloorMarkers(storage).load('user_a')).toBeNull();
+    expect(store.isErasedIdentity('user_a', erased)).toBe(true);
+    expect(() =>
+      store.save({ ...marker('user_a'), identityKeyHash: erased })
+    ).toThrow(PqFloorMarkerErasedError);
+  });
+
+  it('refuses a retired identity’s list for good, and only that identity', () => {
+    const storage = memoryStorage();
+    const store = localStoragePqFloorMarkers(storage);
+    const erased = new Uint8Array(32).fill(0xab);
+    const fresh = new Uint8Array(32).fill(0xef);
+    expect(() => refuseErasedIdentity('user_a', erased, store)).not.toThrow();
+    store.forgetErasedIdentities('user_a', ['ab'.repeat(32)]);
+    for (const page of [store, localStoragePqFloorMarkers(storage)]) {
+      expect(() => refuseErasedIdentity('user_a', erased, page)).toThrow(
+        PqDowngradeError
+      );
+      expect(() => refuseErasedIdentity('user_a', fresh, page)).not.toThrow();
+      expect(() => refuseErasedIdentity('user_b', erased, page)).not.toThrow();
+    }
   });
 
   it('keeps a newer identity’s marker an erasure did not capture', () => {

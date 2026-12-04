@@ -1111,31 +1111,43 @@ describe('after the floor', () => {
 });
 
 /** The account's confirmed erasure through the real Worker route. */
-async function eraseAccount(f: Fixture) {
+/** The Worker's profile erasure of the account, as the route runs it. */
+async function workerErasure(f: Fixture) {
   const { deleteAccountData } =
     await import('../apps/web/worker/accountDeletion');
+  return deleteAccountData(
+    { userId: USER as never, displayName: 'Alice', mode: 'development' },
+    { scope: 'profile', confirmation: 'DELETE CLOUD PROFILE' },
+    {
+      DB: d1Database(f.srv.db),
+      PROJECT_STORAGE: {
+        put: async () => {},
+        get: async () => null,
+        delete: async () => {}
+      } as never,
+      PROJECT_ROOM: {} as never
+    },
+    { deleteOwnedProjects: async () => [] } as never
+  );
+}
+
+async function eraseAccount(f: Fixture) {
   return eraseAccountWithKeyCleanup({
     userId: USER,
     store: f.laptop.store,
     isCurrentSession: () => true,
-    erase: () =>
-      deleteAccountData(
-        { userId: USER as never, displayName: 'Alice', mode: 'development' },
-        { scope: 'profile', confirmation: 'DELETE CLOUD PROFILE' },
-        {
-          DB: d1Database(f.srv.db),
-          PROJECT_STORAGE: {
-            put: async () => {},
-            get: async () => null,
-            delete: async () => {}
-          } as never,
-          PROJECT_ROOM: {} as never
-        },
-        { deleteOwnedProjects: async () => [] } as never
-      ),
+    erase: () => workerErasure(f),
     onSignedOut: () => {}
   });
 }
+
+/** A success answer for an erasure the server did not perform. */
+const falseErasure = async () => ({
+  ok: true as const,
+  scope: 'profile' as const,
+  deletedProjectIds: [],
+  signedOut: true
+});
 
 describe('setting a switched account up again after erasure (#2618)', () => {
   it('erase, sign in, set up and reload in the same browser', async () => {
@@ -1181,7 +1193,7 @@ describe('setting a switched account up again after erasure (#2618)', () => {
     ).not.toThrow();
   });
 
-  it('keeps the floor a newer identity recorded during the erasure', async () => {
+  it('keeps the floor a newer identity records after the erasure answer', async () => {
     const f = await switched();
     const newer = {
       userId: USER,
@@ -1190,37 +1202,129 @@ describe('setting a switched account up again after erasure (#2618)', () => {
       identityKeyHash: 'ef'.repeat(32),
       identityMlDsaKeyHash: 'ef'.repeat(32)
     };
-    const { deleteAccountData } =
-      await import('../apps/web/worker/accountDeletion');
+    await eraseAccountWithKeyCleanup({
+      userId: USER,
+      store: f.laptop.store,
+      isCurrentSession: () => true,
+      erase: () => workerErasure(f),
+      // Another tab set the account up again and switched it once the
+      // erasure was answered, while this tab still cleans up.
+      onSignedOut: () => markers.save(newer)
+    });
+    expect(markers.load(USER)).toEqual(newer);
+    expect(markers.isErasedIdentity(USER, newer.identityKeyHash)).toBe(false);
+    expect(() =>
+      refuseClassicalAfterFloor(USER, 'a device-list change')
+    ).toThrow(PqDowngradeError);
+  });
+
+  // #2660 review 1: the server is not trusted, and neither is its answer.
+  it('refuses the retired identity’s lists after an erasure the server only claimed', async () => {
+    const f = await fixture();
+    const preFloor = await f.srv.real.account();
+    await commit(f);
+    const switchedRecord = await f.srv.real.account();
+    expect((await eraseAccount(f)).signedOut).toBe(true);
+    // Undo the erasure: the server kept the account after all.
+    lockAccount(USER);
+    allowKeySession(getKeySessionRevision());
+    expect(markers.load(USER)).toBeNull();
+    for (const replayed of [preFloor, switchedRecord]) {
+      f.srv.replay = replayed;
+      const state = await loadEncryption(f.laptop);
+      expect(state.kind).toBe('fork');
+      expect(markers.load(USER)).toBeNull();
+      expect(await f.laptop.store.loadPin(USER)).toBeNull();
+    }
+    // A fresh browser profile with the same retirement record refuses too.
+    f.srv.replay = preFloor;
+    const fresh: E2eeContext = { ...f.laptop, store: memoryDeviceStore() };
+    expect((await loadEncryption(fresh)).kind).toBe('fork');
+  });
+
+  it('refuses identity A after a claimed erasure that never reached the Worker', async () => {
+    const f = await switched();
+    await eraseAccountWithKeyCleanup({
+      userId: USER,
+      store: f.laptop.store,
+      isCurrentSession: () => true,
+      erase: falseErasure,
+      onSignedOut: () => {}
+    });
+    allowKeySession(getKeySessionRevision());
+    // The account is still there, under identity A: refused, not set up.
+    expect((await loadEncryption(f.laptop)).kind).toBe('fork');
+  });
+
+  it('resets nothing on an answer that is not the erasure route’s success', async () => {
+    const f = await switched();
+    const pin = await f.laptop.store.loadPin(USER);
+    for (const answer of [
+      { signedOut: true },
+      { ok: false, scope: 'profile', deletedProjectIds: [], signedOut: true },
+      { ok: true, scope: 'projects', deletedProjectIds: [], signedOut: true },
+      { ok: true, scope: 'profile', signedOut: true }
+    ]) {
+      await expect(
+        eraseAccountWithKeyCleanup({
+          userId: USER,
+          store: f.laptop.store,
+          isCurrentSession: () => true,
+          erase: async () => answer as { signedOut: boolean },
+          onSignedOut: () => {
+            throw new Error('Unexpected teardown');
+          }
+        })
+      ).rejects.toThrow(/did not confirm the erasure/);
+    }
+    expect(markers.load(USER)).not.toBeNull();
+    expect(await f.laptop.store.loadPin(USER)).toEqual(pin);
+    expect(
+      markers.isErasedIdentity(USER, toHex(f.account.list.identityKeyHash))
+    ).toBe(false);
+  });
+
+  // #2660 review 3: another tab adopts replacement identity B while the
+  // erasure request is in flight; the Worker erases B with the account.
+  it('retires a replacement identity adopted during the erasure too', async () => {
+    const f = await switchedByPage();
+    const identityA = toHex(f.account.list.identityKeyHash);
+    let identityB = '';
     await eraseAccountWithKeyCleanup({
       userId: USER,
       store: f.laptop.store,
       isCurrentSession: () => true,
       erase: async () => {
-        // Another tab set the account up again and switched it before this
-        // tab's erasure answer arrived.
-        markers.save(newer);
-        return deleteAccountData(
-          { userId: USER as never, displayName: 'Alice', mode: 'development' },
-          { scope: 'profile', confirmation: 'DELETE CLOUD PROFILE' },
-          {
-            DB: d1Database(f.srv.db),
-            PROJECT_STORAGE: {
-              put: async () => {},
-              get: async () => null,
-              delete: async () => {}
-            } as never,
-            PROJECT_ROOM: {} as never
-          },
-          { deleteOwnedProjects: async () => [] } as never
+        const fresh = await generateRecoveryKey();
+        const replaced = ready(
+          await replaceRecoveryKey(f.laptop, f.account, fresh.secret, null)
         );
+        identityB = toHex(replaced.list.identityKeyHash);
+        expect(markers.load(USER)?.identityKeyHash).toBe(identityB);
+        return workerErasure(f);
       },
       onSignedOut: () => {}
     });
-    expect(markers.load(USER)).toEqual(newer);
-    expect(() =>
-      refuseClassicalAfterFloor(USER, 'a device-list change')
-    ).toThrow(PqDowngradeError);
+    expect(identityB).not.toBe(identityA);
+    expect(markers.load(USER)).toBeNull();
+    expect(await f.laptop.store.loadPin(USER)).toBeNull();
+    expect(markers.isErasedIdentity(USER, identityA)).toBe(true);
+    expect(markers.isErasedIdentity(USER, identityB)).toBe(true);
+
+    allowKeySession(getKeySessionRevision());
+    expect(await loadEncryption(f.laptop)).toMatchObject({
+      kind: 'not-set-up'
+    });
+    const recovery = await generateRecoveryKey();
+    const fresh = ready(
+      await setUpEncryption(f.laptop, {
+        recoverySecret: recovery.secret,
+        label: 'Same browser'
+      })
+    );
+    expect(fresh.unlocked).toBe(true);
+    lockAccount(USER);
+    expect(ready(await loadEncryption(f.laptop)).unlocked).toBe(true);
   });
 
   it('keeps refusing a downgrade of a switched account that was not erased', async () => {
@@ -1246,7 +1350,12 @@ describe('setting a switched account up again after erasure (#2618)', () => {
       userId: 'user_other',
       store: f.laptop.store,
       isCurrentSession: () => true,
-      erase: async () => ({ signedOut: true }),
+      erase: async () => ({
+        ok: true as const,
+        scope: 'profile' as const,
+        deletedProjectIds: [],
+        signedOut: true
+      }),
       onSignedOut: () => {}
     });
     expect(markers.load(USER)).not.toBeNull();
@@ -2627,6 +2736,29 @@ describe('a compared re-approval after a device-signed recovery-key replacement 
     const reloaded = ready(await r.as('phone', () => loadEncryption(r.phone)));
     expect(reloaded.unlocked).toBe(true);
     expect(toHex(reloaded.list.identityKeyHash)).toBe(identityB);
+  });
+
+  it('refuses a tampered identity transition on the compared retry', async () => {
+    const r = await replacedWhilePhoneHeldA();
+    r.f.srv.rewrite = (response) => {
+      const copy = structuredClone(response);
+      const transition = copy.current!.transition!;
+      const signature = fromBase64Url(transition.signature);
+      signature[signature.length - 1]! ^= 1;
+      transition.signature = toBase64Url(signature);
+      return copy;
+    };
+    try {
+      await expect(
+        r.as('phone', () => confirmApprovalCode(r.phone, r.shown.approval))
+      ).rejects.toThrow();
+    } finally {
+      r.f.srv.rewrite = null;
+    }
+    expect(r.phoneMarkers.load(USER)?.identityKeyHash).toBe(r.identityA);
+    expect(toHex((await r.phone.store.loadPin(USER))!.identityKeyHash)).toBe(
+      r.identityA
+    );
   });
 
   it('keeps identity A’s pin and floor when the compared grant is rejected', async () => {

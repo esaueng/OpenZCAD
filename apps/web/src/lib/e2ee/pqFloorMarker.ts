@@ -24,7 +24,9 @@
  * stable per email, so without it the same browser would refuse the fresh
  * classical identity a new setup of that account creates. A marker of any
  * other identity, such as one a newer session recorded for the new account,
- * stays, and a retired identity's marker is never saved again.
+ * stays. Retirement is final: a retired identity's marker is never saved
+ * again, and the account's device list under it is refused
+ * (`refuseErasedIdentity`).
  */
 
 import { realmStorageName } from '../deploymentRealm';
@@ -60,6 +62,13 @@ export interface PqFloorMarkerStore {
     userId: string,
     identityKeyHashes: readonly string[]
   ): void;
+  /**
+   * Whether an erasure on this browser retired this identity (lowercase
+   * hex identity key hash) of `userId`. Retirement is final: the account's
+   * own device list under that identity is refused from then on
+   * (`refuseErasedIdentity`).
+   */
+  isErasedIdentity(userId: string, identityKeyHash: string): boolean;
 }
 
 const MARKER_PREFIX = realmStorageName('openzcad:e2ee-pq-floor-marker:v1');
@@ -179,22 +188,35 @@ export function localStoragePqFloorMarkers(
         // Best effort: see above.
       }
     },
+    isErasedIdentity(userId, identityKeyHash) {
+      return erased(userId).has(identityKeyHash);
+    },
     forgetErasedIdentities(userId, identityKeyHashes) {
       const retiring = identityKeyHashes.filter((hash) => HEX_HASH.test(hash));
       if (retiring.length === 0) return;
       const retired = erased(userId);
       for (const hash of retiring) retired.add(hash);
+      // This page refuses them from here on, whatever storage does below.
       memoryErased.set(userId, retired);
       const held = memory.get(userId);
       if (held && retired.has(held.identityKeyHash)) memory.delete(userId);
       try {
         storage?.setItem(erasedKey(userId), JSON.stringify([...retired]));
-        // Compare and retire: only a marker of a retired identity goes.
-        const stored = parseMarker(
-          userId,
-          storage?.getItem(markerKey(userId)) ?? null
-        );
-        if (stored && retired.has(stored.identityKeyHash)) {
+      } catch {
+        // A full or blocked store: the removal below must still happen, so a
+        // reload does not bring the erased floor back.
+      }
+      try {
+        // Compare and retire, in one synchronous block: remove only the
+        // exact value just read, when it names a retired identity, so a
+        // floor another tab wrote for a new identity is never removed.
+        const text = storage?.getItem(markerKey(userId)) ?? null;
+        const stored = parseMarker(userId, text);
+        if (
+          stored &&
+          retired.has(stored.identityKeyHash) &&
+          storage?.getItem(markerKey(userId)) === text
+        ) {
           storage?.removeItem(markerKey(userId));
         }
       } catch {
@@ -280,6 +302,26 @@ export class PqDowngradeError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'PqDowngradeError';
+  }
+}
+
+/**
+ * Refuses the account's own device list when its identity was retired by an
+ * erasure on this browser (ADR-024, Anti-downgrade). An erasure answer is
+ * the server's word, and the server is not trusted: one that claimed an
+ * erasure it did not perform, to clear the floor, can then show only a
+ * fresh identity, as a real erasure leads to, never the old one's
+ * pre-floor list.
+ */
+export function refuseErasedIdentity(
+  userId: string,
+  identityKeyHash: Uint8Array,
+  store: PqFloorMarkerStore = pqFloorMarkers()
+): void {
+  if (store.isErasedIdentity(userId, hex(identityKeyHash))) {
+    throw new PqDowngradeError(
+      'The server showed the encryption keys of an account erased on this device.'
+    );
   }
 }
 

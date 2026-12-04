@@ -1110,12 +1110,22 @@ function nativeByteArray(
   length: number,
   what: string
 ): Uint8Array {
-  if (
-    !Array.isArray(value) ||
-    value.length !== length ||
-    !value.every((byte) => Number.isInteger(byte) && byte >= 0 && byte <= 255)
-  ) {
+  if (!Array.isArray(value) || value.length !== length) {
     throw malformedPqReply(what);
+  }
+  // A plain loop over every index: `every` skips the holes of a sparse
+  // array, which `Uint8Array.from` would then turn into zeros.
+  for (let index = 0; index < length; index++) {
+    const byte: unknown = (value as unknown[])[index];
+    if (
+      !(index in value) ||
+      typeof byte !== 'number' ||
+      !Number.isInteger(byte) ||
+      byte < 0 ||
+      byte > 255
+    ) {
+      throw malformedPqReply(what);
+    }
   }
   return Uint8Array.from(value as number[]);
 }
