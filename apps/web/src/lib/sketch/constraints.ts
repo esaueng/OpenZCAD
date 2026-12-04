@@ -902,6 +902,19 @@ export function diameterDimension(
   if (!data || (data.objectKind !== 'circle' && data.objectKind !== 'arc')) {
     return { error: 'A diameter dimension applies to circles and arcs.' };
   }
+  // One size, one dimension: a second would only repeat the first, and
+  // editing either would then fight the other.
+  const existing = (sketch.constraints ?? []).find(
+    ({ data: held }) =>
+      held.constraintKind === 'radius' && held.objectId === objectId
+  )?.data;
+  if (existing?.constraintKind === 'radius') {
+    return {
+      error: existing.diameter
+        ? 'That curve already has a diameter dimension: click its value to edit it.'
+        : 'That curve already has a radius dimension: click its value to edit it or switch it to a diameter.'
+    };
+  }
   return {
     data: {
       constraintKind: 'radius',

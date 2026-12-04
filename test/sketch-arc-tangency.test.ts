@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { CommandManager, commandFactories } from '@openzcad/command-system';
 import {
+  assertDocumentContentCommandSchema,
   createProjectDocument,
   findSketch,
   normalizeDocument
@@ -451,6 +452,50 @@ describe('S07 diameter dimension on the pinned kernel', () => {
       })
     ).toThrow('Diameter must be a positive number.');
   });
+
+  it('refuses an expression that evaluates to zero or less at the solve', async () => {
+    // Review: an arc's radius is a centre-to-start distance, which the
+    // kernel would meet at |value| — a diameter of −2 must not draw r = 1.
+    for (const diameter of [true, undefined]) {
+      const { manager, sketchId, ids, constrain } = sketchWith([
+        quarterArc(0, 0, 4)
+      ]);
+      constrain({
+        constraintKind: 'radius',
+        objectId: ids[0]!,
+        value: '0 - 2',
+        ...(diameter ? { diameter } : {})
+      });
+      await expect(
+        adapter.solveSketch(manager.document, sketchId)
+      ).rejects.toThrow(
+        `${diameter ? 'A diameter' : 'A radius'} dimension must evaluate to more than zero.`
+      );
+    }
+  });
+
+  it('refuses a second size dimension on one curve by name', () => {
+    const { manager, ids, constrain, sketch } = sketchWith([
+      { objectKind: 'circle', centerX: 0, centerY: 0, radius: 4 },
+      { objectKind: 'circle', centerX: 9, centerY: 0, radius: 2 }
+    ]);
+    const [radial, diametral] = ids as [EntityId, EntityId];
+    constrain({ constraintKind: 'radius', objectId: radial, value: 4 });
+    constrain({
+      constraintKind: 'radius',
+      objectId: diametral,
+      value: 4,
+      diameter: true
+    });
+    expect(diameterDimension(manager.document, sketch(), radial)).toEqual({
+      error:
+        'That curve already has a radius dimension: click its value to edit it or switch it to a diameter.'
+    });
+    expect(diameterDimension(manager.document, sketch(), diametral)).toEqual({
+      error:
+        'That curve already has a diameter dimension: click its value to edit it.'
+    });
+  });
 });
 
 describe('S07 v159 validation and schema boundary', () => {
@@ -480,6 +525,25 @@ describe('S07 v159 validation and schema boundary', () => {
         side: 'sideways' as 'external'
       })
     ).toThrow(/side/);
+  });
+
+  it('refuses a replayed point-free line–arc tangent below v159 when the arc is known', () => {
+    const { manager, ids, constrain } = sketchWith([
+      quarterArc(0, 0, 5),
+      { objectKind: 'line', x1: -5, y1: 6, x2: 5, y2: 6 }
+    ]);
+    const [arc, line] = ids as EntityId[];
+    constrain({ constraintKind: 'tangent', a: line!, b: arc! });
+    const carrier = {
+      schemaVersion: 158 as ProjectDocument['schemaVersion'],
+      commandLog: manager.document.commandLog
+    };
+    expect(() =>
+      assertDocumentContentCommandSchema({
+        ...carrier,
+        nodes: manager.document.nodes
+      })
+    ).toThrow(/Arc tangency and diameter dimensions/);
   });
 
   it('round-trips v159 relations and refuses them below v159', () => {

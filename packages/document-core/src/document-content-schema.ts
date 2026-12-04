@@ -1086,7 +1086,14 @@ export function assertDocumentContentCommandSchema(
   document: Pick<
     ProjectDocument,
     'schemaVersion' | 'commandLog' | 'editHistory'
-  >
+  > & {
+    /**
+     * The entities commands may name, when known: an S07 point-free tangent
+     * needs v159 only when one side is an arc, which the command alone does
+     * not say.
+     */
+    nodes?: Record<string, unknown>;
+  }
 ): void {
   const pending: unknown[] = [document.commandLog];
   for (const entry of document.editHistory?.entries ?? [])
@@ -1430,7 +1437,7 @@ export function assertDocumentContentCommandSchema(
       assertOffsetDimensionSchema(document.schemaVersion);
     if (
       command.kind === 'sketch.constraint.add' &&
-      isArcTangencyOrDiameter(command.payload.constraint, {})
+      isArcTangencyOrDiameter(command.payload.constraint, document.nodes ?? {})
     )
       assertArcTangencyDiameterSchema(document.schemaVersion);
     // M03: per-vertex fillet radii, created or patched.

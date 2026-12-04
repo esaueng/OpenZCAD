@@ -1116,6 +1116,14 @@ export function solveSketchWithGcs(
         const value = data.diameter
           ? resolveValue(data.value, 'diameter') / 2
           : resolveValue(data.value, 'radius');
+        // An expression can evaluate to zero or less after a parameter
+        // edit. The arc form is a distance, which the kernel would meet at
+        // the absolute value, so it is refused here for both forms.
+        if (!(value > 0)) {
+          throw new Error(
+            `${data.diameter ? 'A diameter' : 'A radius'} dimension must evaluate to more than zero.`
+          );
+        }
         if (target.kind === 'circle') {
           add(id, { type: 'circleRadius', circle: target.entity, value });
         } else {
