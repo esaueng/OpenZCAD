@@ -152,14 +152,18 @@ export function sectionOffsetRangeOfBoxes(
     for (const axis of [0, 1, 2] as const) {
       const n = normal[axis];
       if (n === 0) continue;
-      const a = (box.min[axis] - origin[axis]) * n;
-      const b = (box.max[axis] - origin[axis]) * n;
+      // The face nearer along the normal is chosen by the normal's sign,
+      // not by comparing the two: an empty box (min +Infinity, max
+      // -Infinity) then still contributes nothing, and an axis plane reads
+      // `min` and `max` exactly as the axis range always did.
+      const near = (n > 0 ? box.min[axis] : box.max[axis]) - origin[axis];
+      const far = (n > 0 ? box.max[axis] : box.min[axis]) - origin[axis];
       if (low === undefined) {
-        low = Math.min(a, b);
-        high = Math.max(a, b);
+        low = near * n;
+        high = far * n;
       } else {
-        low += Math.min(a, b);
-        high += Math.max(a, b);
+        low += near * n;
+        high += far * n;
       }
     }
     if (low === undefined) return null;

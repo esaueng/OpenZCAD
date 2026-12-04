@@ -212,5 +212,17 @@ describe('an oblique section clipping plane', () => {
       expect(fromBox.max).toBeCloseTo(fromCorners.max, 12);
     }
     expect(sectionOffsetRangeOfBoxes(plane, [])).toBeNull();
+    // An empty box (as three.js leaves one) adds nothing, as on the axis
+    // range, rather than widening the range to infinity.
+    const empty = {
+      min: [Infinity, Infinity, Infinity],
+      max: [-Infinity, -Infinity, -Infinity]
+    } as const;
+    expect(sectionOffsetRangeOfBoxes(plane, [empty])).toBeNull();
+    const xy = sectionPlaneGeometry({ plane: 'XY' });
+    expect(sectionOffsetRangeOfBoxes(xy, [empty, ...boxes])).toEqual({
+      min: -1,
+      max: 9
+    });
   });
 });
