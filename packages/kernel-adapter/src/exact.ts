@@ -595,6 +595,15 @@ function measurementInputKey(
  * viewer is not handed a publication per small body.
  */
 const RESTORE_PUBLICATION_INTERVAL_MS = 400;
+
+/**
+ * Display mesh a restored session shows body by body. Past it the worker's
+ * projection stream stops keeping a delta base (`ProjectionSender`, 32 MiB),
+ * so every further update would send the whole model again: the restore
+ * then shows the rest at the end of the display pass, or with the complete
+ * projection when no analysis remains.
+ */
+export const RESTORE_PUBLICATION_MESH_BYTES = 32 * 1024 * 1024;
 import {
   booleanEvolutionProbeNeeded,
   isBooleanEvolutionProbeEligible
@@ -1572,6 +1581,11 @@ export interface ExactKernelAdapterOptions {
    * caching; nothing in the app sets it.
    */
   importedStepCacheBytes?: number;
+  /**
+   * Overrides {@link RESTORE_PUBLICATION_MESH_BYTES}; nothing in the app
+   * sets it.
+   */
+  restorePublicationMeshBytes?: number;
   /**
    * The device-local store of STEP translations (W01). Before a rebuild
    * reads a reference-form import's source, the prefetch asks it for that
@@ -7235,6 +7249,12 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           ? new Map<BodyId, GeometryBodyRepresentation>()
           : null;
       let restorePublishedAt = Number.NEGATIVE_INFINITY;
+      let restoredMeshBytes = 0;
+      const restoreMeshBudget =
+        this.options.restorePublicationMeshBytes ??
+        RESTORE_PUBLICATION_MESH_BYTES;
+      // Bodies whose analysis still has to run after the display pass.
+      let analysisPending = 0;
       const buildRefused = () =>
         build.featureWarnings.some(
           (warning) =>
@@ -7269,13 +7289,17 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
             'A restored body disagrees with its captured projection.'
           );
         if (!restoredGeometry || !geometryValid || buildRefused()) return;
-        restoredGeometry.set(
-          bodyId,
-          structuredClone(geometryRepresentations[bodyId]!)
-        );
+        const body = structuredClone(geometryRepresentations[bodyId]!);
+        restoredGeometry.set(bodyId, body);
+        restoredMeshBytes +=
+          body.mesh.vertices.byteLength + body.mesh.indices.byteLength;
+        // The first body at once, whatever its size; later ones while the
+        // stream can still send them as deltas.
         if (
-          performance.now() - restorePublishedAt >=
-          RESTORE_PUBLICATION_INTERVAL_MS
+          !restorePublished ||
+          (restoredMeshBytes <= restoreMeshBudget &&
+            performance.now() - restorePublishedAt >=
+              RESTORE_PUBLICATION_INTERVAL_MS)
         )
           publishRestoredGeometry();
       };
@@ -7882,6 +7906,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
                 return prepared.complete();
               };
           if (served) servedMeasurements += 1;
+          else analysisPending += 1;
           remeasured += 1;
           if (measured.displayLinearDeflections) {
             this.heldDisplayDeflections.set(
@@ -8083,7 +8108,14 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           })
         );
       }
-      if (restoredGeometry && geometryValid && !buildRefused()) {
+      if (
+        restoredGeometry &&
+        geometryValid &&
+        !buildRefused() &&
+        // Past the stream's delta base and with nothing left to analyse,
+        // the complete projection follows at once: one full send, not two.
+        (analysisPending > 0 || restoredMeshBytes <= restoreMeshBudget)
+      ) {
         // Every body was admitted above; this one has the build's final
         // warnings. The projection is still matched below.
         publishRestoredGeometry();

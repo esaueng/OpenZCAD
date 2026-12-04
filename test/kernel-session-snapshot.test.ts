@@ -687,6 +687,50 @@ describe.skipIf(!supported)('persisted history sessions', () => {
     );
   });
 
+  it('stops showing body by body where the stream would resend the whole model', async () => {
+    const document = await filletedPart();
+    const session = await capturedSession(document);
+    const restoreWith = async (persistedSession: PersistedHistorySession) => {
+      const geometryReady: GeometryReadyState[] = [];
+      const reopened = await createExactKernelAdapter({
+        restorePublicationMeshBytes: 1
+      });
+      adapters.push(reopened);
+      const derived = await reopened.syncDocument(
+        document,
+        undefined,
+        undefined,
+        undefined,
+        {
+          ...IDLE,
+          persistedSession,
+          onGeometryReady: (geometry) => geometryReady.push(geometry)
+        }
+      );
+      return { derived, geometryReady };
+    };
+    const fresh = comparable(await freshReplay(document));
+    // Every measurement served: the first body at once, the rest with the
+    // complete projection, which follows immediately.
+    const served = await restoreWith(session);
+    expect(
+      served.geometryReady.map(shownBodies).map((ids) => ids.length)
+    ).toEqual([1]);
+    expect(comparable(served.derived)).toEqual(fresh);
+    // One body still to analyse: the whole model at the end of the display
+    // pass, once, before its analysis runs.
+    const analysing = await restoreWith(
+      remeasured(session, (measurements) => {
+        measurements[0]!.volume *= 2;
+      })
+    );
+    expect(analysing.geometryReady).toHaveLength(2);
+    expect(shownBodies(analysing.geometryReady[1]!)).toEqual(
+      Object.keys(analysing.derived.bodyRepresentations).sort()
+    );
+    expect(comparable(analysing.derived)).toEqual(fresh);
+  });
+
   it('serves the measurements stored with a matching session', async () => {
     const document = await filletedPart();
     const session = await capturedSession(document);
