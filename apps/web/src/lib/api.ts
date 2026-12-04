@@ -772,14 +772,19 @@ const checkProjectSend: ProjectWriteCheck = ({
 installProjectWriteGate(checkProjectSend);
 
 /**
- * A plaintext create, adoption or copy refused because the account is past
- * its post-quantum floor (ADR-024 stage (b), #2618): by the send gate here,
- * or by the Worker with the same code.
+ * Plaintext storage refused because the account is past its post-quantum
+ * floor (ADR-024 stage (b), #2618).
  */
-export function pqEncryptionRequiredError(): ApiError {
+export function pqEncryptionRequiredError(
+  action: 'create' | 'decrypt' = 'create'
+): ApiError {
+  const detail =
+    action === 'decrypt'
+      ? '. This project stays encrypted. Unlock encryption in Settings › Encryption and turn off “Encrypt new projects” to continue.'
+      : ', so nothing was sent without encryption. Try again to create it encrypted, or unlock encryption in Settings › Encryption.';
   return new ApiError(
     409,
-    'This account now uses post-quantum end-to-end encryption, so nothing was sent without encryption. Try again to create it encrypted, or unlock encryption in Settings › Encryption.',
+    `This account now uses post-quantum end-to-end encryption${detail}`,
     E2EE_PQ_ENCRYPTION_REQUIRED_CODE
   );
 }

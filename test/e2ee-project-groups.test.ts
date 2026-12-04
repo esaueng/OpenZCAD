@@ -56,6 +56,7 @@ import {
   unlockedProjectKey
 } from '../apps/web/src/lib/e2ee/unlockedProjectKeys';
 import { migratedDatabase, sqliteD1 } from './support/sqlite-d1';
+import { expireOwnerSessions, racingDb, withDb } from './support/e2ee-races';
 import {
   encodePqDeviceListEntry,
   type PqDeviceListEntry
@@ -516,6 +517,33 @@ describe('solo MLS groups', () => {
     desktop.ctx = { ...desktop.ctx, members: { lists } };
     await joinProjectGroup(desktop.ctx, projectId);
     expect(lists.mock.calls.length).toBeGreaterThan(1);
+  });
+
+  it('creates no group once the session that asked has expired', async () => {
+    const srv = newServer();
+    const projectId = seedProject(srv);
+    const laptop = device(srv, owner, 'owner_laptop');
+    // Let in, then the session expires before the group's statement runs.
+    const refused = await withDb(
+      srv,
+      racingDb(srv, 'INSERT INTO e2ee_project_groups', () =>
+        expireOwnerSessions(srv)
+      ),
+      () => createProjectGroup(laptop.ctx, projectId)
+    ).catch((error: unknown) => error);
+    expect(refused).toMatchObject({ status: 401 });
+    for (const table of [
+      'e2ee_project_groups',
+      'e2ee_project_leaves',
+      'e2ee_project_keys',
+      'e2ee_key_archives'
+    ]) {
+      expect(
+        srv.db
+          .prepare(`SELECT 1 FROM ${table} WHERE project_id = ?`)
+          .all(projectId)
+      ).toEqual([]);
+    }
   });
 
   it('create, join by external Commit while the first device is offline, then catch up', async () => {

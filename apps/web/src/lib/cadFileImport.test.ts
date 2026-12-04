@@ -91,7 +91,8 @@ describe('runCadFileImport (I06)', () => {
       new File(['ISO-10303-21; too large for this run'], 'bracket.igs')
     );
     const file = new File(['S      1'], 'bracket.igs');
-    const run = { ...deps(file), limits: { maxSourceBytes: 4 } };
+    // Admit the original IGES at the boundary so only the translation exceeds it.
+    const run = { ...deps(file), limits: { maxSourceBytes: file.size } };
     await runCadFileImport(run);
     const refusal = vi.mocked(run.status.setStatus).mock.calls[0]?.[0];
     expect(refusal).toMatch(/^STEP import is limited to /);

@@ -146,5 +146,6 @@ export interface ShaprDatabaseRow {
 
 export interface ShaprDatabase {
   all(sql: string): ShaprDatabaseRow[];
+  rows?(sql: string): Iterable<ShaprDatabaseRow>;
   close(): void;
 }
