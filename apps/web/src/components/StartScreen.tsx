@@ -763,6 +763,36 @@ function MergeHint({ armed }: { armed: boolean }) {
   );
 }
 
+function matchesFocusVisible(element: Element): boolean {
+  try {
+    return element.matches(':focus-visible');
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The control in a remounted tile that stands where `previous` stood in
+ * the tile it replaced: the same kind of element, and among several (a
+ * menu's items), the one with the same name. A name that changed with the
+ * move (the Open button's says "pinned") still finds a control of a kind
+ * the tile has only one of.
+ */
+function sameTileControl(
+  tile: HTMLElement,
+  previous: HTMLElement
+): HTMLElement | null {
+  const kind = [...tile.querySelectorAll<HTMLElement>(previous.tagName)].filter(
+    (control) =>
+      control.className === previous.className &&
+      control.getAttribute('role') === previous.getAttribute('role')
+  );
+  if (kind.length === 1) return kind[0]!;
+  const name = (control: HTMLElement) =>
+    control.getAttribute('aria-label') ?? control.textContent?.trim() ?? '';
+  return kind.find((control) => name(control) === name(previous)) ?? null;
+}
+
 function tileMenuOpener(tile: HTMLElement | undefined) {
   return (
     tile?.querySelector<HTMLButtonElement>('.start-tile-menu-button') ?? null
@@ -1061,6 +1091,8 @@ export function StartScreen({
   const tileFocus = useRef<{
     projectId: string;
     element: HTMLElement;
+    /** Put there by the keyboard, so it follows the tile into view. */
+    visible: boolean;
   } | null>(null);
   useEffect(() => {
     if (!compact) return;
@@ -1073,7 +1105,11 @@ export function StartScreen({
           : null;
       tileFocus.current =
         tile && target instanceof HTMLElement
-          ? { projectId: tile.dataset.tileId!, element: target }
+          ? {
+              projectId: tile.dataset.tileId!,
+              element: target,
+              visible: matchesFocusVisible(target)
+            }
           : null;
     };
     const onPointerDown = (event: PointerEvent) => {
@@ -1081,32 +1117,42 @@ export function StartScreen({
       if (!(event.target instanceof Node && tile?.contains(event.target)))
         tileFocus.current = null;
     };
+    // Scrolling away says the place is somewhere else now.
+    const onWheel = () => {
+      tileFocus.current = null;
+    };
     doc.addEventListener('focusin', onFocusIn);
     doc.addEventListener('pointerdown', onPointerDown, true);
+    doc.addEventListener('wheel', onWheel, { capture: true, passive: true });
     return () => {
       doc.removeEventListener('focusin', onFocusIn);
       doc.removeEventListener('pointerdown', onPointerDown, true);
+      doc.removeEventListener('wheel', onWheel, { capture: true });
     };
   }, [compact]);
   useLayoutEffect(() => {
     const last = tileFocus.current;
     if (!last || last.element.isConnected) return;
-    const active = globalThis.document.activeElement;
-    if (active && active !== globalThis.document.body && active.isConnected)
-      return;
+    const doc = globalThis.document;
+    const active = doc.activeElement;
+    if (active && active !== doc.body && active.isConnected) return;
     tileFocus.current = null;
     const tile = tileRefs.current.get(last.projectId);
     if (!tile) return;
-    const same = (control: HTMLElement) =>
-      control.className === last.element.className &&
-      control.getAttribute('aria-label') ===
-        last.element.getAttribute('aria-label');
-    const control =
-      [...tile.querySelectorAll<HTMLElement>(last.element.tagName)].find(
-        same
-      ) ?? tileMenuOpener(tile);
-    // Not preventScroll: the tile may have moved out of view.
-    control?.focus();
+    const opener = tileMenuOpener(tile);
+    const control = sameTileControl(tile, last.element);
+    // A control the new tile does not draw (its checkbox shows only while
+    // the tile holds keyboard focus) takes no focus: its ⋯ does instead.
+    for (const candidate of [control, opener]) {
+      if (!candidate) continue;
+      candidate.focus({ preventScroll: true });
+      if (doc.activeElement === candidate) {
+        // The keyboard's place follows the tile out of view; a pointer's
+        // does not pull the shelf after it.
+        if (last.visible) candidate.scrollIntoView?.({ block: 'nearest' });
+        return;
+      }
+    }
   });
   // Which end of a menu takes focus as it opens: ArrowUp on the opener asks
   // for the last item, everything else for the first.

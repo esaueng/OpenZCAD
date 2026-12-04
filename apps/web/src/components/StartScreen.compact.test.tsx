@@ -397,6 +397,84 @@ describe('the compact library', () => {
     await waitFor(() => expect(gearMenu()).toHaveFocus());
   });
 
+  it('keeps the same item of an open sheet when a pin remounts its tile', async () => {
+    const { props: given, rerender } = await renderCompact();
+    pinFromSheet('Bracket');
+    fireEvent.click(
+      within(tileOf('Gear')).getByRole('button', { name: 'Actions for Gear' })
+    );
+    const sheet = () => screen.getByRole('menu', { name: 'Actions for Gear' });
+    act(() =>
+      within(sheet()).getByRole('menuitem', { name: 'Archive' }).focus()
+    );
+    rerender(
+      <StartScreen {...given} projects={[pinnedOf(bracket), gear, old]} />
+    );
+    await waitFor(() =>
+      expect(
+        within(sheet()).getByRole('menuitem', { name: 'Archive' })
+      ).toHaveFocus()
+    );
+  });
+
+  it("falls back to the tile's ⋯ for a control the new tile does not draw", async () => {
+    const { props: given, rerender } = await renderCompact();
+    pinFromSheet('Bracket');
+    act(() =>
+      tileOf('Gear').querySelector<HTMLElement>('.start-tile-select')!.focus()
+    );
+    // The checkbox shows only while its tile holds keyboard focus, so the
+    // remounted one takes none.
+    const focus = HTMLElement.prototype.focus;
+    const spy = vi
+      .spyOn(HTMLElement.prototype, 'focus')
+      .mockImplementation(function (this: HTMLElement, options) {
+        if (!this.classList.contains('start-tile-select'))
+          focus.call(this, options);
+      });
+    try {
+      rerender(
+        <StartScreen {...given} projects={[pinnedOf(bracket), gear, old]} />
+      );
+      await waitFor(() =>
+        expect(
+          within(tileOf('Gear')).getByRole('button', {
+            name: 'Actions for Gear'
+          })
+        ).toHaveFocus()
+      );
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("keeps a pinned project's Open button though its name changed", async () => {
+    const { props: given, rerender } = await renderCompact();
+    pinFromSheet('Bracket');
+    const bracketOpen = () =>
+      tileOf('Bracket').querySelector<HTMLElement>('.start-tile-open')!;
+    act(() => bracketOpen().focus());
+    rerender(
+      <StartScreen {...given} projects={[pinnedOf(bracket), gear, old]} />
+    );
+    await waitFor(() => expect(bracketOpen()).toHaveFocus());
+  });
+
+  it('lets a scroll away forget the pinned project', async () => {
+    const { props: given, rerender } = await renderCompact();
+    pinFromSheet('Bracket');
+    fireEvent.wheel(document, { deltaY: 400 });
+    rerender(
+      <StartScreen {...given} projects={[pinnedOf(bracket), gear, old]} />
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(
+      within(tileOf('Bracket')).getByRole('button', {
+        name: 'Actions for Bracket'
+      })
+    ).not.toHaveFocus();
+  });
+
   it('leaves focus alone after a tap away from the pinned project', async () => {
     const { props: given, rerender } = await renderCompact();
     pinFromSheet('Bracket');
