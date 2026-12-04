@@ -92,6 +92,7 @@ import {
 import {
   e2eeShareSnapshotPrefix,
   isE2eeContentBlobStorageReady,
+  isE2eePendingBlobBudgetReady,
   isE2eeProjectGroupStorageReady,
   isE2eeShareLinkHistoryReady,
   isE2eeShareLinkStorageReady,
@@ -1194,6 +1195,21 @@ async function putSnapshot(
   ) {
     invalid('The body must be a share snapshot of this project');
   }
+  // Snapshot references are independent of the retained document bodies.
+  // A collector that already claimed a blob must win over this publication.
+  const named = header.blobIds.length
+    ? {
+        sql: `NOT EXISTS (
+          SELECT 1 FROM json_each(?) named WHERE NOT EXISTS (
+            SELECT 1 FROM e2ee_content_blobs b
+            WHERE b.project_id = ? AND b.blob_id = named.value
+              AND b.state = 'committed'))`,
+        binds: [JSON.stringify(header.blobIds), projectId]
+      }
+    : { sql: '1', binds: [] };
+  if (header.blobIds.length && !(await isE2eeContentBlobStorageReady(ctx.db))) {
+    refuse(503, 'E2EE_UNAVAILABLE', 'Encrypted file storage is unavailable.');
+  }
   // The snapshot this write replaces, when the author read one first: the
   // write then lands only over exactly that snapshot (see below).
   const replaces = metadata.replaces ?? null;
@@ -1283,6 +1299,10 @@ async function putSnapshot(
   }
   const historyReady = await isE2eeShareLinkHistoryReady(ctx.db);
   const hash = toHex(await versionHash(payload));
+  const indexReady = await isE2eePendingBlobBudgetReady(ctx.db);
+  const blobIndex = indexReady
+    ? [JSON.stringify({ hash, ids: header.blobIds })]
+    : [];
   let inline: string | null = null;
   let objectKey: string | null = null;
   if (payload.byteLength <= INLINE_SNAPSHOT_BYTES || !ctx.bucket) {
@@ -1328,8 +1348,8 @@ async function putSnapshot(
              (project_id, share_id, document_version, key_epoch, snapshot_hash,
               envelope_inline, envelope_key, envelope_bytes, signature,
               wrapped_for_link_visitors, wrapped_for_members, author_key,
-              signer_user_id, signer_device_id, updated_at)
-           SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+              signer_user_id, signer_device_id, updated_at${indexReady ? ', blob_references' : ''})
+           SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${indexReady ? ', ?' : ''}
            WHERE ${executionAuthorization(ctx.authorization).sql} AND ${WRITER_FENCE}
              AND EXISTS (SELECT 1 ${SNAPSHOT_PUBLICATION_LINK}${
                // A link without history: the project's owner only,
@@ -1338,7 +1358,7 @@ async function putSnapshot(
              })
              AND EXISTS (SELECT 1 FROM e2ee_project_groups
                WHERE project_id = ? AND key_epoch_base + epoch = ?)
-             AND ${signerList.sql}${
+             AND ${named.sql} AND ${signerList.sql}${
                replaces === null
                  ? ''
                  : ` AND EXISTS (SELECT 1 FROM e2ee_share_snapshots cur
@@ -1358,7 +1378,7 @@ async function putSnapshot(
              author_key = excluded.author_key,
              signer_user_id = excluded.signer_user_id,
              signer_device_id = excluded.signer_device_id,
-             updated_at = excluded.updated_at
+             updated_at = excluded.updated_at${indexReady ? ', blob_references = excluded.blob_references' : ''}
            WHERE excluded.document_version >= e2ee_share_snapshots.document_version`
         )
         .bind(
@@ -1377,6 +1397,7 @@ async function putSnapshot(
           ctx.userId,
           signerDeviceId,
           now,
+          ...blobIndex,
           ...executionAuthorization(ctx.authorization).binds,
           ...fenceBinds(projectId, ctx.userId),
           projectId,
@@ -1384,6 +1405,7 @@ async function putSnapshot(
           ...(historyReady ? [ctx.userId] : []),
           projectId,
           header.keyEpoch,
+          ...named.binds,
           ...signerList.binds,
           ...(replaces === null ? [] : [projectId, shareId, replaces])
         )
@@ -1413,6 +1435,17 @@ async function putSnapshot(
     }
     if (frozen) {
       await requireOwnedEncryptedProject(ctx.db, ctx.userId, projectId);
+    }
+    const available = await ctx.db
+      .prepare(`SELECT (${named.sql}) AS ok`)
+      .bind(...named.binds)
+      .first<{ ok: number }>();
+    if (!available?.ok) {
+      refuse(
+        409,
+        'E2EE_BLOB_UNKNOWN',
+        'A file in this snapshot is no longer available.'
+      );
     }
     sessionRequired();
   }
@@ -1972,7 +2005,7 @@ const SNAPSHOT_PREFIX_GUESS_BYTES = 16 * 1024;
 async function snapshotBlobIds(
   db: D1Database,
   row: ServedBlobLink,
-  bucket: ShareSnapshotBucket | null,
+  bucket: Pick<ShareSnapshotBucket, 'get'> | null,
   guard: SharedBlobGuard | null
 ): Promise<readonly string[] | null> {
   const cacheKey = `${row.project_id}
@@ -2039,6 +2072,46 @@ ${row.snapshot_hash}`;
     snapshotBlobIdCacheIds -= Math.max(1, ids?.length ?? 0);
   }
   return named;
+}
+
+/**
+ * Index legacy snapshot headers, including those stored in R2. This only
+ * fills in references for the exact snapshot whose header was read.
+ */
+export async function indexProjectSnapshotBlobReferences(
+  db: D1Database,
+  projectId: string,
+  bucket: Pick<ShareSnapshotBucket, 'get'> | null
+): Promise<boolean> {
+  const { results } = await db
+    .prepare(
+      `SELECT project_id, share_id, envelope_key, envelope_bytes, snapshot_hash
+       FROM e2ee_share_snapshots WHERE project_id = ?
+         AND json_extract(blob_references, '$.hash') IS NOT snapshot_hash`
+    )
+    .bind(projectId)
+    .all<ServedBlobLink>();
+  let complete = true;
+  for (const row of results ?? []) {
+    const ids = await snapshotBlobIds(db, row, bucket, null);
+    if (!ids) {
+      complete = false;
+      continue;
+    }
+    await db
+      .prepare(
+        `UPDATE e2ee_share_snapshots SET blob_references = ?
+         WHERE project_id = ? AND share_id = ? AND snapshot_hash = ?`
+      )
+      .bind(
+        JSON.stringify({ hash: row.snapshot_hash, ids }),
+        projectId,
+        row.share_id,
+        row.snapshot_hash
+      )
+      .run();
+  }
+  return complete;
 }
 
 /** Where the owner's encrypted content blobs live (the artifact bucket). */
