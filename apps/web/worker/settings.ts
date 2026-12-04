@@ -283,7 +283,10 @@ export function parseSealedSettings(body: unknown): string | undefined {
     );
   }
   if (sealedSettingsSequence(value) === null) {
-    throw new HttpError(400, '"sealedSettings" is not a sealed settings record.');
+    throw new HttpError(
+      400,
+      '"sealedSettings" is not a sealed settings record.'
+    );
   }
   return value;
 }

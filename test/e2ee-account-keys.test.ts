@@ -1930,7 +1930,14 @@ describe('replacing the recovery key', () => {
              leaf_key, certification, created_at)
            VALUES (?, ?, ?, ?, ?, ?)`
         )
-        .run(id, USER, phoneId, id.padEnd(87, 'k').slice(0, 87), 'c'.repeat(98), now);
+        .run(
+          id,
+          USER,
+          phoneId,
+          id.padEnd(87, 'k').slice(0, 87),
+          'c'.repeat(98),
+          now
+        );
     };
     const replace = async () =>
       replaceRecoveryKey(

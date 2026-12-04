@@ -15,8 +15,10 @@ import {
  */
 export function sealedSettingsSequence(record: string): number | null {
   try {
-    return readSealedRecordHeader(ACCOUNT_SETTINGS_RECORD, fromBase64Url(record))
-      .sequence;
+    return readSealedRecordHeader(
+      ACCOUNT_SETTINGS_RECORD,
+      fromBase64Url(record)
+    ).sequence;
   } catch {
     return null;
   }

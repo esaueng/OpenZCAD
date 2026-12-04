@@ -1797,7 +1797,9 @@ describe('a device revocation and its cutoffs in one write', () => {
     // is refused.
     const { participant } = participantFor(laptop);
     const failing = removalParticipant({
-      api: createRevocationCutoffsApi((path, init) => laptop.fetcher(path, init)),
+      api: createRevocationCutoffsApi((path, init) =>
+        laptop.fetcher(path, init)
+      ),
       groups: (account) => groupsFor(laptop, account),
       pins: laptop.pins,
       pending: memoryPendingCutoffs(),
@@ -1831,8 +1833,9 @@ describe('a device revocation and its cutoffs in one write', () => {
       phoneHead.version_hash
     );
     await refresh(desktop);
-    const cutoff = (await projectRevocationCutoffs(desktop.groups, projectId))
-      .get(deviceIdOf(phone))!;
+    const cutoff = (
+      await projectRevocationCutoffs(desktop.groups, projectId)
+    ).get(deviceIdOf(phone))!;
     expect(cutoff.signed).toBe(true);
     expect(cutoff.head!.documentVersion).toBe(phoneHead.document_version);
     expect(toHex(cutoff.head!.versionHash)).toBe(phoneHead.version_hash);
@@ -1862,7 +1865,12 @@ describe('a device revocation and its cutoffs in one write', () => {
          FROM e2ee_project_versions
          WHERE project_id = ? AND document_version = ?`
       )
-      .run('f'.repeat(64), deviceIdOf(phone), projectId, pinned.document_version);
+      .run(
+        'f'.repeat(64),
+        deviceIdOf(phone),
+        projectId,
+        pinned.document_version
+      );
     const { participant } = participantFor(laptop);
     await expect(
       removeDevice(

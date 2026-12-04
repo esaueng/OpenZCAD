@@ -86,11 +86,7 @@ describe('library folder storage (migration 0045)', () => {
       expect(error.current).toMatchObject({ revision: 1, record: SET })
     );
 
-    const second = await saveLibraryFolderSet(
-      d1,
-      'owner',
-      save(1, 2, SEALED)
-    );
+    const second = await saveLibraryFolderSet(d1, 'owner', save(1, 2, SEALED));
     expect(second).toMatchObject({ revision: 2, format: 2 });
     await expect(
       saveLibraryFolderSet(d1, 'owner', save(1))
@@ -365,8 +361,7 @@ describe('/api/library-folders', () => {
     // The rollout flag still gates the rule.
     expect((await worker.fetch(put(save(1)), env(d1))).status).toBe(200);
     expect(
-      (await worker.fetch(put(save(2, 2, SEALED)), env(d1, projectsOn)))
-        .status
+      (await worker.fetch(put(save(2, 2, SEALED)), env(d1, projectsOn))).status
     ).toBe(200);
   });
 });

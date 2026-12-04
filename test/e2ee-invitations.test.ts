@@ -1113,9 +1113,7 @@ describe('encrypted invitations (slice 5-3a)', () => {
     it('serves no Welcome to a device removed after it was added', async () => {
       const { srv, laptop, projectId, add } = await readyToAdd();
       const body = await heldCommit(laptop, projectId);
-      expect((await commit(srv, projectId, { ...body, add })).status).toBe(
-        200
-      );
+      expect((await commit(srv, projectId, { ...body, add })).status).toBe(200);
       await other.revoke(srv.db, 'other_desktop');
       const read = (deviceId: string) =>
         srv.call(
