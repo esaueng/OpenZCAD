@@ -32,6 +32,7 @@ import type {
   DuplicateProjectRequest,
   DuplicateProjectResponse,
   E2eeBlobCleanupResponse,
+  E2eeSignedStatementRecord,
   FinalizeArtifactRequest,
   HealthResponse,
   ListProjectsResponse,
@@ -72,6 +73,7 @@ import {
   ENCRYPTED_PROJECTS_REQUIRED_CODE,
   holdsOnlyAccountServerSettings,
   SETTINGS_ENCRYPTION_REQUIRED_CODE,
+  SETTINGS_SEAL_REQUIRED_CODE,
   withAccountServerSettings,
   PROJECT_FORMAT_UNSUPPORTED_CODE,
   PROJECT_FORMAT_UNSUPPORTED_MESSAGE,
@@ -1806,14 +1808,31 @@ export const SETTINGS_SEAL_DEFERRED_CODE = 'SETTINGS_SEAL_DEFERRED';
  * until it can open the account's sealed record. Reported as a failure so
  * the page keeps the edit pending and says it is not in the account yet.
  */
-function sealDeferred(locked: boolean): ApiError {
+function sealDeferred(reason: 'locked' | 'unopened' | 'unsigned'): ApiError {
   return new ApiError(
     423,
-    locked
+    reason === 'locked'
       ? 'Saved on this device · unlock encryption to save your private settings to your account.'
-      : 'Saved on this device · your account’s encrypted settings could not be opened here, so your private settings stay on this device.',
+      : reason === 'unsigned'
+        ? 'Saved on this device · only a device in your device list can save your private settings to your account.'
+        : 'Saved on this device · your account’s encrypted settings could not be opened here, so your private settings stay on this device.',
     SETTINGS_SEAL_DEFERRED_CODE
   );
+}
+
+/**
+ * A certified device's signature over a sealed settings write (#2667
+ * question 4), or null when this device cannot sign for the account (not
+ * in its device list, or no post-quantum keys after the switch): the
+ * Worker refuses a sealed record without one.
+ */
+async function signSettingsWrite(
+  userId: string,
+  record: string,
+  expectedRevision: number
+): Promise<E2eeSignedStatementRecord | null> {
+  const signing = await import('./e2ee/accountRecordSigning');
+  return signing.signSealedSettingsWrite(userId, record, expectedRevision);
 }
 
 /**
@@ -2080,18 +2099,40 @@ async function writeSealedAccountSettings(
   // The account holds a record this device has not opened: keep it.
   const keepRecord =
     !sealed || (Boolean(state?.record) && !theirs && !superseded);
-  const readablePatch = (settings: AppSettings, sealedSettings?: string) =>
+  const readablePatch = (
+    settings: AppSettings,
+    sealedSettings?: string,
+    recordSignature?: E2eeSignedStatementRecord
+  ) =>
     requestJson<AppSettingsResponse>('/api/settings', {
       method: 'PATCH',
       body: JSON.stringify({
         settings: accountServerSettings(settings),
         expectedRevision: payload.expectedRevision,
-        ...(sealedSettings ? { sealedSettings } : {})
+        ...(sealedSettings ? { sealedSettings, recordSignature } : {})
       })
     });
+  // Saves the readable part alone and reports the rest kept on this
+  // device. Settings still readable from before encryption cannot change
+  // until a signing device seals them (`SETTINGS_SEAL_REQUIRED`), so then
+  // nothing saved and retrying never will: the edit stays on this device,
+  // where sign-out leaves it, as for any other deferred save.
+  const keepOnDevice = async (
+    reason: 'locked' | 'unopened' | 'unsigned'
+  ): Promise<never> => {
+    try {
+      await readablePatch(payload.settings);
+    } catch (error) {
+      if (!(
+        error instanceof ApiError && error.code === SETTINGS_SEAL_REQUIRED_CODE
+      )) {
+        throw error;
+      }
+    }
+    throw sealDeferred(reason);
+  };
   if (keepRecord) {
-    await readablePatch(payload.settings);
-    throw sealDeferred(!sealed);
+    return keepOnDevice(sealed ? 'unopened' : 'locked');
   }
   const settings =
     theirs && state?.base
@@ -2113,13 +2154,27 @@ async function writeSealedAccountSettings(
     settings,
     floor
   );
+  const recordSignature = await signSettingsWrite(
+    sealed.keys.userId,
+    sealing.record,
+    payload.expectedRevision
+  );
+  if (!recordSignature) {
+    // A device that may not sign for the account (a read-only approved
+    // one) keeps the record as it is, as a locked one does.
+    return keepOnDevice('unsigned');
+  }
   // Sealed under the key this save started with: send it only while the
   // page still holds that key in the same session. A lock or a rotation
   // meanwhile fails the save as a conflict, which reads the account again
   // and seals the pending edit under the key it then holds. The Worker
   // refuses a record not sealed under the current key too.
   if (!sealed.current()) throw settingsKeyChanged();
-  const response = await readablePatch(settings, sealing.record);
+  const response = await readablePatch(
+    settings,
+    sealing.record,
+    recordSignature
+  );
   sealing.commit();
   const owner = sealed.keys.userId;
   noteAccountRecord(

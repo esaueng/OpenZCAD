@@ -11,11 +11,36 @@ import {
   readSealedRecordHeader
 } from '@openzcad/crypto';
 import { accountSettingsAdopted, api, carryOverAccountSettings } from './api';
+import { CloudSettingsAutosave } from './cloudSettingsAutosave';
 import { recordDigest } from './e2ee/acceptedRecords';
 import { subscribeAccountSettingsMerged } from './accountSettingsEvents';
 import { openSettings, sealSettings } from './e2ee/sealedSettings';
 import { saveLocalAppSettings } from './appSettings';
 import { desktopFetch } from './desktopBridge';
+
+// A certified device's signature over each sealed write (#2667 question 4);
+// the Worker stub does not verify it, and records what was asked.
+const signing = vi.hoisted(() => ({
+  /** This device may not sign for the account (a read-only device). */
+  unavailable: false,
+  calls: [] as {
+    userId: string;
+    record: string;
+    expectedRevision: number;
+  }[]
+}));
+vi.mock('./e2ee/accountRecordSigning', () => ({
+  AccountRecordSignerUnavailable: class extends Error {},
+  signSealedSettingsWrite: async (
+    userId: string,
+    record: string,
+    expectedRevision: number
+  ) => {
+    if (signing.unavailable) return null;
+    signing.calls.push({ userId, record, expectedRevision });
+    return { statement: `signed:${record}`, signature: 'signed-signature' };
+  }
+}));
 
 /**
  * ADR-024 amendment 2026-11-14: an account whose library is encrypted sends
@@ -184,6 +209,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  signing.unavailable = false;
+  signing.calls = [];
   history.older = [];
   history.retired = [];
   history.unreachable = false;
@@ -209,6 +236,19 @@ describe('settings of an account whose library is encrypted', () => {
     expect(JSON.stringify(sent)).not.toContain(SECRET);
     expect(sent!.settings).toEqual(accountServerSettings(full));
     expect(typeof sent!.sealedSettings).toBe('string');
+    // Signed by this device for exactly that record and revision (#2667
+    // question 4): the Worker refuses a sealed record without it.
+    expect(sent!.recordSignature).toEqual({
+      statement: `signed:${sent!.sealedSettings as string}`,
+      signature: 'signed-signature'
+    });
+    expect(signing.calls).toEqual([
+      {
+        userId: state.userId,
+        record: sent!.sealedSettings,
+        expectedRevision: 1
+      }
+    ]);
     expect(saved.settings).toEqual(full);
 
     // Another read opens the record this page sealed.
@@ -1323,6 +1363,113 @@ describe('settings of an account whose library is encrypted', () => {
           ([path, init]) => path === '/api/settings' && init?.method === 'PATCH'
         )
     ).toBe(false);
+  });
+});
+
+describe('signed sealed settings writes (#2667 question 4)', () => {
+  it('keeps the record as it is on a device that may not sign for the account', async () => {
+    state.libraryEncrypted = true;
+    state.account = { accountKey: ACCOUNT_KEY };
+    signing.unavailable = true;
+    const full = privateSettings();
+    const patches = worker(() => response(DEFAULT_APP_SETTINGS));
+    // The readable part saves; the save says the rest stayed here.
+    await expect(
+      api.updateSettings({ settings: full, expectedRevision: 1 })
+    ).rejects.toMatchObject({ code: 'SETTINGS_SEAL_DEFERRED' });
+    expect(patches).toHaveLength(1);
+    expect(patches[0]).not.toHaveProperty('sealedSettings');
+    expect(patches[0]).not.toHaveProperty('recordSignature');
+    expect(JSON.stringify(patches[0])).not.toContain(SECRET);
+  });
+});
+
+describe('a read-only device and settings still readable from before encryption (review of #2701)', () => {
+  it('keeps the edit on the device, so sign-out can finish, when the account refuses the readable save', async () => {
+    state.libraryEncrypted = true;
+    state.account = { accountKey: ACCOUNT_KEY };
+    signing.unavailable = true;
+    const patches: Record<string, unknown>[] = [];
+    worker(() => response(DEFAULT_APP_SETTINGS));
+    const route = vi.mocked(desktopFetch).getMockImplementation()!;
+    vi.mocked(desktopFetch).mockImplementation(async (input, init) => {
+      if (input === '/api/settings' && init?.method === 'PATCH') {
+        patches.push(
+          JSON.parse(init.body as string) as Record<string, unknown>
+        );
+        return json(
+          { error: 'sealed first', code: 'SETTINGS_SEAL_REQUIRED' },
+          409
+        );
+      }
+      return route(input, init);
+    });
+    // The Worker refuses a readable-only save over never-sealed settings;
+    // that is final for this device, not a conflict to retry.
+    await expect(
+      api.updateSettings({ settings: privateSettings(), expectedRevision: 1 })
+    ).rejects.toMatchObject({ code: 'SETTINGS_SEAL_DEFERRED' });
+    expect(patches).toHaveLength(1);
+    expect(patches[0]).not.toHaveProperty('sealedSettings');
+  });
+
+  /** The Worker refuses every readable-only save: never sealed yet. */
+  function refuseReadableSaves(): Record<string, unknown>[] {
+    const patches: Record<string, unknown>[] = [];
+    worker(() => response(DEFAULT_APP_SETTINGS));
+    const route = vi.mocked(desktopFetch).getMockImplementation()!;
+    vi.mocked(desktopFetch).mockImplementation(async (input, init) => {
+      if (input === '/api/settings' && init?.method === 'PATCH') {
+        patches.push(
+          JSON.parse(init.body as string) as Record<string, unknown>
+        );
+        return json(
+          { error: 'sealed first', code: 'SETTINGS_SEAL_REQUIRED' },
+          409
+        );
+      }
+      return route(input, init);
+    });
+    return patches;
+  }
+
+  it('keeps the edit on a locked device too, rather than retrying a refusal that never changes (review of #2701)', async () => {
+    // Encrypted library, no unlocked account key on this device.
+    state.libraryEncrypted = true;
+    const patches = refuseReadableSaves();
+    await expect(
+      api.updateSettings({ settings: privateSettings(), expectedRevision: 1 })
+    ).rejects.toMatchObject({ code: 'SETTINGS_SEAL_DEFERRED' });
+    expect(patches).toHaveLength(1);
+    expect(patches[0]).not.toHaveProperty('sealedSettings');
+    expect(JSON.stringify(patches[0])).not.toContain(SECRET);
+  });
+
+  it('lets the drain before sign-out finish on a locked device, the edit still pending (review of #2701)', async () => {
+    state.libraryEncrypted = true;
+    const patches = refuseReadableSaves();
+    const autosave = new CloudSettingsAutosave({
+      initialSettings: DEFAULT_APP_SETTINGS,
+      initialSyncedRevision: 1,
+      api,
+      connectivity: { isOnline: () => true, subscribe: () => () => {} },
+      autosaveDelayMs: 60_000,
+      retryDelayMs: 60_000
+    });
+    try {
+      autosave.connectSession(state.userId, response(DEFAULT_APP_SETTINGS));
+      autosave.schedule(privateSettings(), 60_000);
+      // As sign-out drains it: the account refuses the readable save, so
+      // the edit stays on this device and the drain does not wait on it.
+      await expect(autosave.flushPending()).resolves.toBeNull();
+      expect(autosave.hasPendingChanges).toBe(true);
+      expect(patches.length).toBeGreaterThan(0);
+      for (const sent of patches) {
+        expect(sent).not.toHaveProperty('sealedSettings');
+      }
+    } finally {
+      autosave.dispose();
+    }
   });
 });
 

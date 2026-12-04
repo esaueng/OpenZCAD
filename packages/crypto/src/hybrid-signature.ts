@@ -71,7 +71,8 @@ export const HYBRID_STATEMENT_KINDS = Object.freeze([
   'device approval grant',
   'revocation cutoffs',
   'contacts list',
-  'sealed contacts list'
+  'sealed contacts list',
+  'account record write'
 ] as const satisfies readonly StatementKind[]);
 
 /** @internal What a hybrid-signed statement is, for its label. */
