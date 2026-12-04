@@ -20,6 +20,7 @@ import {
   type AssemblyCoupling,
   type AssemblyCouplingEnd,
   type AssemblyCouplingGears,
+  type AssemblyCouplingUnits,
   type AssemblyDofLimit,
   type AssemblyJoint,
   type AssemblyJointEnd,
@@ -139,6 +140,12 @@ export interface AssemblyCouplingAddInput {
     offset?: number;
     /** The gear parts it was placed for, when it is a gear pair. */
     gears?: AssemblyCouplingGears;
+    /**
+     * AS08: the units the ratio was typed in (driver's, driven's). When
+     * given, a coupling whose motions have other units is refused
+     * (`coupling:units`). Checked only; never stored.
+     */
+    units?: AssemblyCouplingUnits;
   };
 }
 
@@ -148,6 +155,8 @@ export interface AssemblyCouplingUpdateInput {
   /** A new ratio keeps the current pose unless `offset` is given too. */
   ratio?: number;
   offset?: number;
+  /** AS08: the units a new ratio was typed in; checked, never stored. */
+  units?: AssemblyCouplingUnits;
 }
 
 export interface AssemblyCouplingDeleteInput {
@@ -531,7 +540,8 @@ export function addAssemblyCoupling(
       driver: { jointId: incoming.driver.jointId, dof: incoming.driver.dof },
       driven: { jointId: incoming.driven.jointId, dof: incoming.driven.dof },
       ratio: incoming.ratio,
-      ...(incoming.offset === undefined ? {} : { offset: incoming.offset })
+      ...(incoming.offset === undefined ? {} : { offset: incoming.offset }),
+      ...(incoming.units ? { units: incoming.units } : {})
     };
     const refusal = couplingAddError(set, draft, solveAssembly(set).unsolved);
     if (refusal) throw new Error(refusal.message);
@@ -576,7 +586,8 @@ export function updateAssemblyCoupling(
           ? { offset: input.offset }
           : input.ratio !== undefined
             ? {}
-            : { offset: target.offset })
+            : { offset: target.offset }),
+        ...(input.units ? { units: input.units } : {})
       };
       const others = {
         joints: set.joints,

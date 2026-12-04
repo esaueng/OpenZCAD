@@ -23,6 +23,7 @@ export * from './configurations';
 export * from './assembly';
 export * from './assembly-coupling';
 export * from './assembly-kinematics';
+export * from './assembly-screw';
 export * from './body-clash';
 export * from './surface-analysis';
 export * from './gear-mesh-types';
