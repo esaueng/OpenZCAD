@@ -1636,7 +1636,12 @@ account whose library is encrypted (the rule above) stores them sealed.
   replacing; once its key changes it carries what it accepted over; and the
   commitment it last carried the records to is kept, so a later unlock under
   any other key (a closed page, a rotation on another device) carries them
-  over through the history until every record kind succeeds. The
+  over through the history until every record kind succeeds. The page about
+  to rotate reads every record whose route is open, whether or not it ever
+  opened that record before: under the key being replaced it is the
+  account's own content. A kind whose route is closed to the account for
+  now (encrypted projects or sharing off) is not asked and keeps the
+  carry-over pending, since the flag may return over records still there. The
   Worker stores a sealed record only when its header's commitment names the
   key the device-list head certifies, fenced on that head in the same
   statement (`sealedRecordSequence.ts`), and answers 409; the browser then reads the account

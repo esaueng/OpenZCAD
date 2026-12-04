@@ -95,6 +95,8 @@ function deps(
     accepted?: string | null;
     previousKey?: Uint8Array;
     local?: Record<string, number>;
+    /** The page's current account key; CURRENT unless given. */
+    current?: () => Uint8Array;
   } = {}
 ) {
   let pinned = options.pin ?? 0;
@@ -129,7 +131,7 @@ function deps(
         accepted = digest;
       }
     },
-    currentKey: () => CURRENT.slice(),
+    currentKey: () => (options.current ? options.current() : CURRENT).slice(),
     keyFor,
     now: () => 1_000,
     ...(options.previousKey ? { previousKey: options.previousKey } : {})
@@ -302,6 +304,40 @@ describe('cancelled invitations across an account-key rotation', () => {
         accepted: await recordDigest(accepted)
       }).tombstones.carryOver()
     ).rejects.toThrow('offline');
+  });
+
+  it('accepts before a rotation a record another device wrote, with nothing of its own (#2618 re-check)', async () => {
+    // Device A cancelled an invitation under K₁. This device (B) never
+    // opened the record and cancelled nothing: no pin, no digest, no local
+    // copy. B is about to remove A, which replaces K₁.
+    const record = await sealedBook(REPLACED, 3, { inv_by_a: 500 });
+    const api = memoryApi({
+      revision: 2,
+      sequence: 3,
+      record,
+      updatedAt: null
+    });
+    let current = REPLACED;
+    const device = deps(api, { current: () => current });
+    // The read before the rotation commits: under the current K₁, the
+    // account's own content.
+    await device.tombstones.carryOver();
+    expect(device.pin()).toBe(3);
+    expect(device.accepted()).toBe(await recordDigest(record));
+    expect(api.saves).toBe(0);
+    // The rotation commits. A's cancellation stays cancelled here, and is
+    // carried over under K₂, not read as superseded.
+    current = CURRENT;
+    expect([...(await device.tombstones.cancelled())]).toEqual(['inv_by_a']);
+    expect(await sealedUnder(api.stored.record)).toBe(
+      toHex(await accountKeyCommitment(CURRENT))
+    );
+    expect(await bookOf(api.stored.record!)).toEqual({ inv_by_a: 500 });
+    // Without that read, the same device would have nothing to vouch for.
+    const skipped = deps(
+      memoryApi({ revision: 2, sequence: 3, record, updatedAt: null })
+    );
+    expect([...(await skipped.tombstones.cancelled())]).toEqual([]);
   });
 
   it('fails closed on a record under a key this device cannot reach', async () => {

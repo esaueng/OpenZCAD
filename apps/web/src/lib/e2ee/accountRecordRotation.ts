@@ -25,8 +25,12 @@
  * - The commitment it last carried the records to is kept in device
  *   storage. An unlock under any other key (the page closed before the
  *   carry-over finished, or another device rotated) carries them over
- *   again, through the account-key history, until every kind succeeds.
+ *   again, through the account-key history, until every kind succeeds. A
+ *   kind whose route is closed to this account for now (encrypted projects
+ *   or sharing off) is not asked, and keeps the carry-over pending: the
+ *   flag may come back over records that are still there.
  */
+import type * as AccountApi from '../api';
 import { realmStorageName } from '../deploymentRealm';
 import {
   onAccountKeyRemembered,
@@ -61,104 +65,134 @@ function recordCarriedTo(userId: string, commitment: string): void {
   }
 }
 
-/** A route closed to this account (501): nothing there to carry. */
+/** A route closed to this account for now (501). */
 function closedRoute(error: unknown): boolean {
   return (error as { status?: unknown } | null)?.status === 501;
 }
 
+/** Which record routes are open to this account now. */
+interface OpenRoutes {
+  /** Link names, cancelled invitations and assistant consents. */
+  readonly projects: boolean;
+  /** Cancelled invitations, which also need project sharing. */
+  readonly sharing: boolean;
+}
+
 /**
- * Whether encrypted projects are open to this account: link names,
- * cancelled invitations and assistant consents exist only then, and their
- * routes answer 501 otherwise.
+ * Link names, cancelled invitations and assistant consents live behind
+ * encrypted projects, and cancelled invitations behind sharing too: their
+ * routes answer 501 while those are closed to this account. Both are
+ * rollout flags, so a closed route may open again over records that are
+ * already there: closed means "not now", never "nothing to carry".
  */
-async function projectRecordsOpen(): Promise<boolean> {
-  const { createE2eeApi } = await import('./e2eeApi');
+async function openRoutes(
+  accountApi: Promise<typeof AccountApi>
+): Promise<OpenRoutes> {
+  const [{ createE2eeApi }, { api }] = await Promise.all([
+    import('./e2eeApi'),
+    accountApi
+  ]);
   const config = await createE2eeApi().config();
-  return config.enabled && config.projectsEnabled === true;
+  const projects = config.enabled && config.projectsEnabled === true;
+  if (!projects) return { projects, sharing: false };
+  const { sharingEnabled } = await api.collaborationCapabilities();
+  return { projects, sharing: sharingEnabled === true };
 }
 
 /**
  * Carries every record kind over to the current key, opening one under a
  * replaced key with `previousKey` (when this page held it) or the history,
- * only when it is the record this device accepted. One kind that fails
- * leaves the others. Resolves true once every kind is done, false when one
- * should be tried again.
+ * only when it is the record this device accepted. Before a rotation
+ * commits, the same pass reads and accepts each record under the key about
+ * to be replaced (`onBeforeAccountKeyRotation`): this device's own
+ * evidence or not, that is the account's current content.
+ *
+ * One kind that fails leaves the others. Resolves true once every kind is
+ * done, false when one should be tried again: a failure, or a route closed
+ * to this account for now, which is not asked (no 501s) and stays pending
+ * until a later unlock finds it open.
  */
 export async function carryOverAccountRecords(
   userId: string,
   previousKey?: Uint8Array | null
 ): Promise<boolean> {
-  const open = projectRecordsOpen();
+  const accountApi = import('../api');
+  const routes = openRoutes(accountApi);
   // Awaited by each project kind below; a failure fails those, not the page.
-  open.catch(() => undefined);
-  // Only where encrypted projects are open; a closed route has nothing.
+  routes.catch(() => undefined);
+  let complete = true;
+  /** Only while its route is open; closed, or a 501, leaves it pending. */
   const projectRecord =
-    (carry: () => Promise<unknown>) => async (): Promise<unknown> => {
-      if (!(await open)) return;
+    (open: (routes: OpenRoutes) => boolean, carry: () => Promise<unknown>) =>
+    async (): Promise<unknown> => {
+      if (!open(await routes)) {
+        complete = false;
+        return;
+      }
       try {
         await carry();
       } catch (error) {
         if (!closedRoute(error)) throw error;
+        complete = false;
       }
     };
   const kinds: (() => Promise<unknown>)[] = [
     async () => {
-      const { carryOverAccountSettings } = await import('../api');
+      const { carryOverAccountSettings } = await accountApi;
       await carryOverAccountSettings(userId, previousKey);
     },
-    projectRecord(async () => {
-      const { carryOverPageShareLinkNames } =
-        await import('./sealedShareLinkNames');
-      await carryOverPageShareLinkNames(userId, previousKey);
-    }),
-    projectRecord(async () => {
-      const [
-        { sealedInvitationTombstones },
-        { createE2eeInvitationsApi },
-        { desktopFetch },
-        { invitationStore },
-        { accountKeyByCommitment },
-        { localStorageTombstonePins },
-        { acceptedRecords }
-      ] = await Promise.all([
-        import('./invitationTombstones'),
-        import('@openzcad/shared'),
-        import('../desktopBridge'),
-        import('./invitationStore'),
-        import('./sealedSettings'),
-        import('./invitationTombstonePins'),
-        import('./acceptedRecords')
-      ]);
-      const local = invitationStore();
-      // A device that never saw the record and cancelled nothing vouches
-      // for nothing and has nothing to add: no request (the route is also
-      // closed where sharing is).
-      if (
-        localStorageTombstonePins(userId).read() === 0 &&
-        acceptedRecords('invitation-tombstones', userId).read() === null &&
-        (await local.cancelledHere(userId)).length === 0
-      )
-        return;
-      await sealedInvitationTombstones({
-        userId,
-        api: createE2eeInvitationsApi(desktopFetch),
-        local,
-        currentKey: () => unlockedAccount(userId)?.accountKey.slice() ?? null,
-        keyFor: (commitment) => accountKeyByCommitment(userId, commitment),
-        previousKey
-      }).carryOver();
-    }),
-    projectRecord(async () => {
-      const consent = await import('./assistantConsent');
-      const ctx = consent.assistantConsentContext(userId);
-      if (!ctx) throw new Error('Unlock encryption first.');
-      if (!(await consent.resealConsentsAfterRotation(ctx, previousKey)))
-        throw new Error('A consent is still to be carried over.');
-    })
+    projectRecord(
+      (routes) => routes.projects,
+      async () => {
+        const { carryOverPageShareLinkNames } =
+          await import('./sealedShareLinkNames');
+        await carryOverPageShareLinkNames(userId, previousKey);
+      }
+    ),
+    projectRecord(
+      (routes) => routes.sharing,
+      async () => {
+        const [
+          { sealedInvitationTombstones },
+          { createE2eeInvitationsApi },
+          { desktopFetch },
+          { invitationStore },
+          { accountKeyByCommitment }
+        ] = await Promise.all([
+          import('./invitationTombstones'),
+          import('@openzcad/shared'),
+          import('../desktopBridge'),
+          import('./invitationStore'),
+          import('./sealedSettings')
+        ]);
+        // Read whatever this device holds of it: before a rotation, the
+        // record under the key about to be replaced is the account's own,
+        // and a device that never opened it (it cancelled nothing, another
+        // device did) accepts it here, or the cancellation would read as
+        // superseded once the key is replaced.
+        await sealedInvitationTombstones({
+          userId,
+          api: createE2eeInvitationsApi(desktopFetch),
+          local: invitationStore(),
+          currentKey: () => unlockedAccount(userId)?.accountKey.slice() ?? null,
+          keyFor: (commitment) => accountKeyByCommitment(userId, commitment),
+          previousKey
+        }).carryOver();
+      }
+    ),
+    projectRecord(
+      (routes) => routes.projects,
+      async () => {
+        const consent = await import('./assistantConsent');
+        const ctx = consent.assistantConsentContext(userId);
+        if (!ctx) throw new Error('Unlock encryption first.');
+        if (!(await consent.resealConsentsAfterRotation(ctx, previousKey)))
+          throw new Error('A consent is still to be carried over.');
+      }
+    )
   ];
   // One after another: each reads and writes the account, and a rotation
   // is rare enough that the time does not matter.
-  let complete = true;
   for (const kind of kinds) {
     try {
       await kind();
