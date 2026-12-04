@@ -2769,28 +2769,43 @@ export interface OpeningFit {
   pose: number[];
 }
 
-/** Camera position and orbit target, as one comparable list. */
+/**
+ * Everything a user can change about the view, as one comparable list:
+ * position, orbit target, up vector, zoom (an orthographic zoom moves
+ * neither position nor target), field of view and projection.
+ */
 export function cameraPose(
   camera: THREE.Camera,
   target: THREE.Vector3
 ): number[] {
-  return [...camera.position.toArray(), ...target.toArray()];
+  const lens = camera as Partial<Pick<THREE.PerspectiveCamera, 'zoom' | 'fov'>>;
+  return [
+    ...camera.position.toArray(),
+    ...target.toArray(),
+    ...camera.up.toArray(),
+    lens.zoom ?? 1,
+    lens.fov ?? 0,
+    camera instanceof THREE.OrthographicCamera ? 1 : 0
+  ];
 }
 
 /**
- * After the bodies change: while nobody has moved the camera since the
- * opening fit, a model that grew past what it framed is framed again
- * (`refit` fits and returns the new pose), so a reopen whose first body is
- * small does not open on that body alone, and persist that pose. Returns
- * the fit to keep: none once the camera was moved or the projection is
- * complete.
+ * After the bodies or their analysis change: while nobody has moved the
+ * camera since the opening fit, a model that grew past what it framed is
+ * framed again (`refit` fits and returns the new pose), so a reopen whose
+ * first body is small does not open on that body alone. Returns the fit to
+ * keep (none once the camera was moved or the projection is complete) and
+ * whether to save the camera now: an automatic fit is saved only once the
+ * projection is complete, so a reopen interrupted part way does not
+ * remember a camera that framed part of the model; a camera someone moved
+ * was saved by whoever moved it.
  */
 export function followOpeningGrowth(
   fit: OpeningFit,
   current: { box: THREE.Box3; pose: number[] },
   pending: boolean,
   refit: () => number[]
-): OpeningFit | null {
+): { fit: OpeningFit | null; settle: boolean } {
   // Rounding drifts the pose in its last digits from frame to frame.
   const reach =
     1e-6 * (1 + Math.hypot(fit.pose[0]!, fit.pose[1]!, fit.pose[2]!));
@@ -2800,11 +2815,68 @@ export function followOpeningGrowth(
       (value, axis) => Math.abs(value - fit.pose[axis]!) > reach
     )
   )
-    return null;
+    return { fit: null, settle: false };
   let kept = fit;
   if (!current.box.isEmpty() && !fit.box.containsBox(current.box))
     kept = { box: current.box.clone(), pose: refit() };
-  return pending ? kept : null;
+  return pending ? { fit: kept, settle: false } : { fit: null, settle: true };
+}
+
+/**
+ * Frames the visible bodies for a project with no remembered camera and
+ * returns the resulting view; the caller reports it.
+ */
+function fitOpeningCamera(
+  context: SceneContext,
+  frame: NdcFrame | undefined
+): ViewportCameraState {
+  fitCameraToObjects(
+    context.camera,
+    context.controls.target,
+    context.bodyGroup.children,
+    frame
+  );
+  if (context.projection === 'orthographic') {
+    context.syncOrthographic(true);
+  }
+  context.controls.update();
+  return context.captureView();
+}
+
+/**
+ * Applies `followOpeningGrowth` to the scene: refits a grown model and
+ * saves the automatic fit once the projection is complete.
+ */
+function followOpening(
+  context: SceneContext,
+  fitRef: { current: OpeningFit | null },
+  pending: boolean,
+  report: (view: ViewportCameraState, settle: boolean) => void
+): void {
+  const fit = fitRef.current;
+  if (!fit) return;
+  const next = followOpeningGrowth(
+    fit,
+    {
+      box: sceneModelBox(context),
+      pose: cameraPose(context.camera, context.controls.target)
+    },
+    pending,
+    () => {
+      const frame = measureOpeningFrame(context.renderer.domElement);
+      report(fitOpeningCamera(context, frame), false);
+      return cameraPose(context.camera, context.controls.target);
+    }
+  );
+  fitRef.current = next.fit;
+  if (next.settle) report(context.captureView(), true);
+}
+
+/** The bounds of every body in the scene. */
+function sceneModelBox(context: SceneContext): THREE.Box3 {
+  const box = new THREE.Box3();
+  for (const child of context.bodyGroup.children) box.expandByObject(child);
+  return box;
 }
 
 export function startRequestedView(
@@ -16797,53 +16869,30 @@ export function ModelViewer({
     // Into the clear stage on a phone, where the rails cover a third of
     // the canvas; the whole canvas otherwise.
     const canvas = context.renderer.domElement;
-    const fitOpening = (frame: NdcFrame | undefined) => {
-      fitCameraToObjects(
-        context.camera,
-        context.controls.target,
-        context.bodyGroup.children,
-        frame
-      );
-      if (context.projection === 'orthographic') {
-        context.syncOrthographic(true);
-      }
-      context.controls.update();
-      const view = context.captureView();
-      onViewChangeRef.current(view);
-      onViewSettledRef.current(view);
-    };
-    const modelBox = () => {
-      const box = new THREE.Box3();
-      for (const child of context.bodyGroup.children) box.expandByObject(child);
-      return box;
-    };
     const openingPending = geometryTraceRef.current?.analysis === 'pending';
+    // While the opened projection is pending the fit is shown, not saved
+    // (`followOpeningGrowth` saves it once the projection is complete).
+    const reportView = (view: ViewportCameraState, settle: boolean) => {
+      onViewChangeRef.current(view);
+      if (settle) onViewSettledRef.current(view);
+    };
+    const fitOpening = (frame: NdcFrame | undefined) =>
+      reportView(fitOpeningCamera(context, frame), !openingFitRef.current);
     if (
       context.hasFitCamera &&
       bodiesChanged &&
-      openingFitRef.current &&
       context.bodyGroup.children.length > 0
     ) {
-      openingFitRef.current = followOpeningGrowth(
-        openingFitRef.current,
-        {
-          box: modelBox(),
-          pose: cameraPose(context.camera, context.controls.target)
-        },
-        openingPending,
-        () => {
-          fitOpening(measureOpeningFrame(canvas));
-          return cameraPose(context.camera, context.controls.target);
-        }
-      );
+      followOpening(context, openingFitRef, openingPending, reportView);
     }
     if (!context.hasFitCamera && context.bodyGroup.children.length > 0) {
       let frame = measureOpeningFrame(canvas);
-      fitOpening(frame);
+      const view = fitOpeningCamera(context, frame);
+      reportView(view, !openingPending);
       context.hasFitCamera = true;
       openingFitRef.current = openingPending
         ? {
-            box: modelBox(),
+            box: sceneModelBox(context),
             pose: cameraPose(context.camera, context.controls.target)
           }
         : null;
@@ -16855,10 +16904,7 @@ export function ModelViewer({
       // and stops at once if anything else does move it.
       cancelAnimationFrame(openingFollowRef.current);
       if (openingCoverHides(canvas)) {
-        const pose = () => [
-          ...context.camera.position.toArray(),
-          ...context.controls.target.toArray()
-        ];
+        const pose = () => cameraPose(context.camera, context.controls.target);
         // Rounding drifts the pose in its last digits from frame to frame.
         const moved = (from: number[]) => {
           const now = pose();
@@ -16951,6 +16997,25 @@ export function ModelViewer({
   useEffect(() => {
     assemblyViewportRef.current?.setView(assemblyView);
   }, [assemblyView, bodies]);
+
+  // A restored model's analysis can complete without new bodies: save the
+  // automatic opening fit then (`followOpeningGrowth`).
+  useEffect(() => {
+    const context = contextRef.current;
+    if (
+      !context ||
+      !openingFitRef.current ||
+      !geometryTrace ||
+      geometryTrace.analysis === 'pending' ||
+      context.renderedBodies !== bodies
+    )
+      return;
+    followOpening(context, openingFitRef, false, (view, settle) => {
+      onViewChangeRef.current(view);
+      if (settle) onViewSettledRef.current(view);
+    });
+    context.requestRender();
+  }, [geometryTrace, bodies]);
 
   useEffect(() => {
     const context = contextRef.current;
