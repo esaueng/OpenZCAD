@@ -691,17 +691,16 @@ describe('certifying each contact group on its own', () => {
       const document = nearContactDocument();
       const derived = await adapter.syncDocument(document);
       expect(direct).toHaveBeenCalledTimes(1);
-      expect(derived.featureWarnings).toContainEqual(
-        expect.objectContaining({
-          kind: 'refusal',
-          kernelRefusal: expect.objectContaining({
-            family: 'boolean',
-            category: 'invalid_topology',
-            operation: 'fuse',
-            code: 'union_not_solid'
-          })
-        })
+      const refusals = derived.featureWarnings?.filter(
+        (warning) => warning.kind === 'refusal'
       );
+      expect(refusals).toHaveLength(1);
+      expect(refusals?.[0]?.kernelRefusal).toMatchObject({
+        family: 'boolean',
+        category: 'invalid_topology',
+        operation: 'fuse',
+        code: 'union_not_solid'
+      });
     } finally {
       direct.mockRestore();
       adapter.dispose();
