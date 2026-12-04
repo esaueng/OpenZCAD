@@ -1765,6 +1765,14 @@ const SERVED_SNAPSHOT_FENCE = `l.project_id = ? AND l.share_id = ?
 const servedSnapshotBinds = (row: ServedBlobLink) =>
   [row.project_id, row.share_id, row.snapshot_hash] as const;
 
+// A blob only needs the link to still serve: a snapshot republished while
+// the request runs (an owner's save) must not turn a valid link's download
+// into a 404 after its allowance has been charged.
+const SERVED_LINK_FENCE = `l.project_id = ? AND l.share_id = ?
+  AND ${ANONYMOUS_SHARE_LINK_LIVE}`;
+const servedLinkBinds = (row: ServedBlobLink) =>
+  [row.project_id, row.share_id] as const;
+
 /**
  * The link a token names, or null: format-2 projects only, never trashed,
  * a live (not revoked) link with a statement and a published snapshot, and
@@ -2121,9 +2129,9 @@ ${row.share_id}`)
       `SELECT b.object_key, b.ciphertext_bytes
        ${SERVED_LINK_FROM}
        JOIN e2ee_content_blobs b ON b.project_id = l.project_id
-       WHERE ${SERVED_SNAPSHOT_FENCE} AND b.blob_id = ? AND b.state = 'committed'`
+       WHERE ${SERVED_LINK_FENCE} AND b.blob_id = ? AND b.state = 'committed'`
     )
-    .bind(...servedSnapshotBinds(row), blobId)
+    .bind(...servedLinkBinds(row), blobId)
     .first<{ object_key: string; ciphertext_bytes: number }>();
   if (!blob) return anonymousNotFound();
   const stored = await blobs.get(blob.object_key);

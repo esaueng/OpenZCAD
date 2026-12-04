@@ -404,6 +404,28 @@ describe('opening a link (slice 5-11)', { timeout: 120_000 }, () => {
     expect((await anonymous(srv, blobPath)).status).toBe(404);
   });
 
+  it('serves a live link’s blob when its snapshot is republished mid-request', async () => {
+    const { srv, laptop, projectId, blobId } = await sharedWithImport();
+    const link = await createShareLink(laptop.shareLinks, projectId, 'view');
+    const blobPath = sharedBlobUrl(link.fragment.token, blobId);
+
+    // An owner's save replaces the snapshot after the route has read it and
+    // charged the download, just before the final blob lookup.
+    const raced = await withDb(
+      srv,
+      racingDb(srv, "state = 'committed'", () => {
+        srv.db
+          .prepare(
+            'UPDATE e2ee_share_snapshots SET snapshot_hash = ? WHERE share_id = ?'
+          )
+          .run('f'.repeat(64), link.shareId);
+      }),
+      () => anonymous(srv, blobPath)
+    );
+    expect(raced.status).toBe(200);
+    await raced.arrayBuffer();
+  });
+
   describe.each(shareExpiryKinds)('%s expiry', (kind) => {
     it.each([
       ['snapshot', '', 'SELECT envelope_inline FROM e2ee_share_snapshots'],
