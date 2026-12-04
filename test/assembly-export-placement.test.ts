@@ -234,14 +234,12 @@ describe('assembly placements in formats without structure (AS04, #2391)', () =>
       ]
     });
     for (const result of await everyExport(withInstance, ids)) {
-      expect(result.status).toBe('rejected');
-      if (result.status === 'rejected') {
-        expect(result.reason.message).toContain(
-          'cannot write shared-source assembly instances'
-        );
-        expect(result.reason.message).toContain(original.name);
-        expect(result.reason.message).toContain('Additional base');
-      }
+      expect(result).toMatchObject({
+        status: 'rejected',
+        reason: {
+          message: `This export cannot write shared-source assembly instances: ${original.name}, Additional base.`
+        }
+      });
     }
     const other = ids.filter((id) => id !== original.bodyId);
     await expect(adapter.exportStep(withInstance, other)).resolves.toContain(

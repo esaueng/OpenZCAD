@@ -567,7 +567,7 @@ export function ComponentDetails({
   const addInstance = () => {
     const names = new Set(model.set.components.map((part) => part.name));
     const base = bodyName ?? component.name;
-    let name = '';
+    let name: string;
     for (let index = 2; ; index += 1) {
       const suffix = ` ${index}`;
       name = `${base.slice(0, MAX_ASSEMBLY_NAME_LENGTH - suffix.length).trimEnd()}${suffix}`;

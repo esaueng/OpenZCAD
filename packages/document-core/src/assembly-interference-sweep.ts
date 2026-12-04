@@ -273,8 +273,6 @@ export function planAssemblySweep(
     const joint = set.joints.find((entry) => entry.id === source.jointId);
     if (!joint)
       return { ok: false, reason: 'That joint is not in the assembly.' };
-    if (rest.unsolved.get(joint.id) === 'stale-source')
-      return { ok: false, reason: `${joint.name} has a stale source.` };
     const dofUnit = ASSEMBLY_JOINT_DOFS[joint.kind][source.dof];
     if (!dofUnit)
       return { ok: false, reason: `${joint.name} has no motion to sweep.` };
@@ -288,6 +286,8 @@ export function planAssemblySweep(
         ok: false,
         reason: `Set limits on ${joint.name} to give it a range to sweep.`
       };
+    if (rest.unsolved.get(joint.id) === 'stale-source')
+      return { ok: false, reason: `${joint.name} has a stale source.` };
     unit = dofUnit;
     from = range.min;
     to = range.max;
