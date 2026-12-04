@@ -493,6 +493,7 @@ import {
   projectionMatches,
   projectionSignature,
   readPersistedMeasurements,
+  referenceMeshesDigest,
   restoreKernelSnapshot,
   reuseStateDigest,
   snapshotKernel,
@@ -552,26 +553,39 @@ function sessionMeasurements(
     : { measurements, measurementsDigest: digest };
 }
 
+/** The digest of a build's mesh references, when it holds any. */
+function referenceMeshTables(
+  build: ExactBuildResult
+): Pick<PersistedHistorySession, 'referenceMeshDigest'> {
+  const digest = referenceMeshesDigest(build);
+  return digest === null ? {} : { referenceMeshDigest: digest };
+}
+
 /**
  * Everything a body's analysis jobs read besides its exact shape (see
  * `prepareShapeMeasurement`): a stored measurement taken with other inputs
  * is not this sync's measurement.
  */
-function measurementInputKey(inputs: {
-  solidKey: string;
-  analysisKey: string | undefined;
-  strict: boolean;
-  recognizeImportedFeatures: boolean;
-  measureOpening: boolean;
-  millimetre: number;
-}): string {
+function measurementInputKey(
+  inputs: {
+    solidKey: string;
+    analysisKey: string | undefined;
+    strict: boolean;
+    recognizeImportedFeatures: boolean;
+    measureOpening: boolean;
+    millimetre: number;
+  },
+  /** The measurement's `volumeScreens`: what its volume was screened with. */
+  volumeScreens: readonly (number | null)[]
+): string {
   return JSON.stringify([
     inputs.solidKey,
     inputs.analysisKey ?? null,
     inputs.strict,
     inputs.recognizeImportedFeatures,
     inputs.measureOpening,
-    inputs.millimetre
+    inputs.millimetre,
+    volumeScreens
   ]);
 }
 
@@ -5013,6 +5027,11 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     ) {
       let restored: RemusKernel | null = null;
       try {
+        // Mesh references are shown as stored: refused unless the digest
+        // captured with them holds (see `referenceMeshDigest`).
+        const meshDigest = referenceMeshesDigest(offered.build);
+        if (meshDigest !== null && meshDigest !== offered.referenceMeshDigest)
+          throw new Error('snapshot:corrupt: mesh references disagree');
         restored = restoreKernelSnapshot(offered);
         const checkpointId = restored.checkpoint();
         if (
@@ -6127,6 +6146,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     // whose spacing equals its extent — never share an id.
     let nextVertexId = 0;
     const displayLinearDeflections: number[] = [];
+    const volumeScreens: (number | null)[] = [];
 
     for (const solid of shape.solids) {
       const bounds = kernel.boundingBox(solid);
@@ -6581,6 +6601,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           Math.min(max, publishedBounds[index + 3]! + slack)
         );
       }
+      volumeScreens.push(displayMeshVolume);
       analysisJobs.push(() => {
         const done = onStage?.('Volume');
         volume += reconcileVolume(
@@ -6657,6 +6678,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       bbox,
       solidBounds,
       displayLinearDeflections,
+      volumeScreens,
       ...(draftDisplay ? { draftDisplay: true as const } : {})
     };
     return {
@@ -6781,6 +6803,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         return null;
       try {
         const kernelBytes = snapshotKernel(kernel);
+        const build = cloneBuildState(live.build);
         return {
           format: PERSISTED_HISTORY_SESSION_FORMAT,
           kernelBuildId: support.snapshotBuildId(),
@@ -6789,14 +6812,15 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           digests: [...live.digests],
           lineageProbeKey: live.lineageProbeKey,
           carryNeutral: live.carryNeutral,
-          build: cloneBuildState(live.build),
+          build,
           edgeSelections: this.edgeSelections.exportProject(document.projectId),
           kernelBytes,
           kernelDigest: support.snapshotDigest(kernelBytes),
           projectionSignature: projectionSignature(live.derived),
           replayWork: this.historyReplayWork,
           ...reuseTables(this.primitiveBuildCache),
-          ...sessionMeasurements(live.derived, live.measurementInputKeys)
+          ...sessionMeasurements(live.derived, live.measurementInputKeys),
+          ...referenceMeshTables(build)
         };
       } catch {
         // A refusal (`snapshot:poisoned`, `transient_state`, a limit) only
@@ -7659,15 +7683,14 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
             ? 'dimension-edit:planar-proofs-on-demand'
             : undefined;
         const cached = this.measuredShapeCache.get(bodyId);
-        const inputKey = measurementInputKey({
+        const measurementInputs = {
           solidKey,
           analysisKey,
           strict: requiresStrictUnionValidation,
           recognizeImportedFeatures,
           measureOpening,
           millimetre: 1 / millimetresPerUnit(document.units)
-        });
-        measurementInputKeys.set(bodyId, inputKey);
+        };
         const provenanceKey = measurementProvenanceKey(
           shape,
           build.importedStepDiagnostics.get(bodyId),
@@ -7832,7 +7855,12 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           const stored = storedMeasurements?.get(bodyId);
           const served =
             stored &&
-            stored.inputKey === inputKey &&
+            prepared.geometry.volumeScreens &&
+            stored.inputKey ===
+              measurementInputKey(
+                measurementInputs,
+                prepared.geometry.volumeScreens
+              ) &&
             captured!.measurementMatches(bodyId, stored)
               ? stored
               : undefined;
@@ -7896,6 +7924,13 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
             };
           };
         }
+        // What this body's measurement was taken with, for a captured
+        // session to store it under (none for one without its screens).
+        if (measured.volumeScreens)
+          measurementInputKeys.set(
+            bodyId,
+            measurementInputKey(measurementInputs, measured.volumeScreens)
+          );
         if (
           !consumed &&
           !hiddenBodies.has(bodyId) &&
@@ -8261,8 +8296,16 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         if (this.unvalidatedSeed) this.invalidateHistoryCache();
         throw error;
       }
+      // A restored session that failed before its projection was matched,
+      // for whatever reason, is refused like a mismatch: the history
+      // replays, so a damaged session never surfaces as a failed sync.
+      const restoreFailed = this.unvalidatedSeed;
+      if (restoreFailed) this.sessionRestoreOutcome = 'rejected';
       this.invalidateHistoryCache();
-      if (allowRecovery && error instanceof HistoryCacheIntegrityError) {
+      if (
+        allowRecovery &&
+        (error instanceof HistoryCacheIntegrityError || restoreFailed)
+      ) {
         return this.syncMeasuredDocument(
           document,
           onProgress,

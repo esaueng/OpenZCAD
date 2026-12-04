@@ -22,6 +22,7 @@ import {
 import {
   toUserId,
   type BodyId,
+  encodeImportedMeshPayload,
   type DerivedState,
   type GeometryReadyState,
   type ImportedSourceReference,
@@ -31,12 +32,14 @@ import {
   kernelSnapshotSupport,
   measurementsDigest,
   projectionMatches,
+  referenceMeshesDigest,
   projectionSignature,
   reuseStateDigest,
   type PersistedBodyMeasurement
 } from '../packages/kernel-adapter/src/exact-session-snapshot';
 import type { RebuildProgress } from '../packages/kernel-adapter/src/rebuild-progress';
 import { MAX_HISTORY_REPLAY_WORK } from '../packages/kernel-adapter/src/exact-history-cache';
+import { coincidentBoxSoup } from './support/mesh-import-fixtures';
 
 /**
  * Persisted history sessions: a reopened project restores its whole kernel
@@ -864,6 +867,202 @@ describe.skipIf(!supported)('persisted history sessions', () => {
       expect(comparable(derived)).toEqual(comparable(fresh));
     }
   }, 60_000);
+
+  it.each([
+    ['last-place noise', (volume: number) => volume * (1 + 1e-12)],
+    // Within the projection check's absolute floor: a body of 1e-10 m³
+    // differs from one of 6e-10 m³ by no more than this.
+    ['a tiny absolute difference', (volume: number) => volume + 5e-10]
+  ])(
+    'serves a stored volume only when it is exactly the captured one (%s)',
+    async (_case, change) => {
+      const document = await filletedPart();
+      const session = await capturedSession(document);
+      const damaged = remeasured(session, (measurements) => {
+        measurements[0]!.volume = change(measurements[0]!.volume);
+      });
+      expect(damaged.measurements![0]!.volume).not.toBe(
+        session.measurements![0]!.volume
+      );
+      const { derived, events, progress } = await reopen(document, damaged);
+      expect(events[0]!.sessionRestore).toBe('restored');
+      expect(events[0]!.storedMeasurements ?? 0).toBe(
+        session.measurements!.length - 1
+      );
+      expect(analysedBodies(progress)).toBe(1);
+      expect(comparable(derived)).toEqual(
+        comparable(await freshReplay(document))
+      );
+    }
+  );
+
+  it('never serves a volume its capture screened with another display mesh', async () => {
+    // A toroidal body's volume is screened against its display mesh
+    // (`reconcileVolume`). A capture whose mesh was held at an earlier
+    // size's deflection screened with another mesh than a fresh restore
+    // meshes, so its volume is not served there.
+    const torus = (majorRadius: number) =>
+      addPrimitiveFeature(createProjectDocument('Session torus', user), {
+        name: 'Ring',
+        primitiveKind: 'torus',
+        dimensions: { majorRadius, minorRadius: 2 }
+      });
+    const before = torus(20);
+    const document = updateFeature(before, {
+      featureId: listFeaturesInOrder(before)[0]!.featureId,
+      data: { dimensions: { majorRadius: 22, minorRadius: 2 } }
+    });
+    const source = await adapter();
+    await source.syncDocument(before, undefined, undefined, undefined, IDLE);
+    const held = await source.syncDocument(
+      document,
+      undefined,
+      undefined,
+      undefined,
+      IDLE
+    );
+    const session = structuredClone(
+      (await source.captureHistorySession!(document))!
+    );
+    expect(session.measurements).toHaveLength(1);
+    const fresh = await freshReplay(document);
+    const bodyId = document.bodyOrder[0]!;
+    // The held capture meshed otherwise than a fresh build does.
+    expect(held.bodyRepresentations[bodyId]!.mesh.indices.length).not.toBe(
+      fresh.bodyRepresentations[bodyId]!.mesh.indices.length
+    );
+    const { derived, events, progress } = await reopen(document, session);
+    expect(events[0]!.storedMeasurements ?? 0).toBe(0);
+    expect(analysedBodies(progress)).toBe(1);
+    expect(derived.bodyRepresentations[bodyId]!.volume).toBe(
+      fresh.bodyRepresentations[bodyId]!.volume
+    );
+  });
+
+  describe('a mesh reference restored from the session', () => {
+    // Two coincident copies of a box: no solid, so a mesh reference.
+    const soup = coincidentBoxSoup();
+    const bytes = encodeImportedMeshPayload(soup);
+    const reference: ImportedSourceReference = {
+      marker: 'openzcad-source-ref',
+      version: 1,
+      hashAlgorithm: 'sha256',
+      checksumSha256: createHash('sha256').update(bytes).digest('hex'),
+      logicalBytes: bytes.byteLength
+    };
+
+    /** A box first, so it is shown before the mesh is projected. */
+    function boxThenMesh() {
+      const manager = new CommandManager(
+        createProjectDocument('Session mesh', user)
+      );
+      manager.execute(
+        commandFactories.addPrimitive({
+          name: 'Block',
+          primitiveKind: 'box',
+          dimensions: { width: 4, height: 4, depth: 4 }
+        })
+      );
+      manager.execute(
+        commandFactories.importMesh({
+          name: 'coincident.stl',
+          artifactId: 'artifact_session_coincident_mesh',
+          sourceName: 'coincident.stl',
+          triangleCount: soup.triangleCount,
+          meshPayloadRef: reference
+        })
+      );
+      return manager.document;
+    }
+
+    async function meshAdapter(events?: RebuildCacheEvent[]) {
+      const created = await createExactKernelAdapter({
+        resolveSourceBytes: async () => bytes,
+        onRebuildCacheEvent: (event) => events?.push(event)
+      });
+      adapters.push(created);
+      return created;
+    }
+
+    async function sessionFor(document: ProjectDocument) {
+      const source = await meshAdapter();
+      await source.syncDocument(
+        document,
+        undefined,
+        undefined,
+        undefined,
+        IDLE
+      );
+      return structuredClone((await source.captureHistorySession!(document))!);
+    }
+
+    function meshOf(session: PersistedHistorySession, bodyId: BodyId) {
+      return session.build.shapes.get(bodyId)!.referenceMesh!;
+    }
+
+    async function restore(
+      document: ProjectDocument,
+      session: PersistedHistorySession
+    ) {
+      const events: RebuildCacheEvent[] = [];
+      const geometryReady: GeometryReadyState[] = [];
+      const derived = await (
+        await meshAdapter(events)
+      ).syncDocument(document, undefined, undefined, undefined, {
+        ...IDLE,
+        persistedSession: session,
+        onGeometryReady: (geometry) => geometryReady.push(geometry)
+      });
+      return { derived, events, geometryReady };
+    }
+
+    it('is never shown or accepted with another vertex', async () => {
+      const document = boxThenMesh();
+      const meshId = document.bodyOrder[1]!;
+      const session = await sessionFor(document);
+      expect(meshOf(session, meshId).vertices.length).toBeGreaterThan(0);
+      meshOf(session, meshId).vertices[0]! += 3;
+      const fresh = await (
+        await meshAdapter()
+      ).syncDocument(document, undefined, undefined, undefined, IDLE);
+      const { derived, events, geometryReady } = await restore(
+        document,
+        session
+      );
+      expect(events[0]!.sessionRestore).toBeUndefined();
+      expect(events[0]!.kind).toBe('full-rebuild');
+      for (const geometry of geometryReady) {
+        const shown = geometry.bodyRepresentations[meshId];
+        if (shown)
+          expect(shown.mesh.vertices).toEqual(
+            fresh.bodyRepresentations[meshId]!.mesh.vertices
+          );
+      }
+      expect(comparable(derived)).toEqual(comparable(fresh));
+    });
+
+    it('replays cleanly when it fails to project after the restore showed geometry', async () => {
+      const document = boxThenMesh();
+      const meshId = document.bodyOrder[1]!;
+      const session = await sessionFor(document);
+      // Damage the digest cannot see (it is made again): the projection
+      // itself throws, after the box was shown.
+      meshOf(session, meshId).vertices[0] = Number.NaN;
+      if (session.referenceMeshDigest !== undefined)
+        session.referenceMeshDigest = referenceMeshesDigest(session.build)!;
+      const fresh = await (
+        await meshAdapter()
+      ).syncDocument(document, undefined, undefined, undefined, IDLE);
+      const { derived, events, geometryReady } = await restore(
+        document,
+        session
+      );
+      expect(events[0]!.sessionRestore).toBe('rejected');
+      const restored = refusedPublications(geometryReady, fresh);
+      expect(restored.length).toBeGreaterThan(0);
+      expect(comparable(derived)).toEqual(comparable(fresh));
+    });
+  });
 
   it('drops a restore cancelled before its projection was matched', async () => {
     const document = await filletedPart();

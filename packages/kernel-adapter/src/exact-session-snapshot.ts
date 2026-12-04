@@ -98,6 +98,13 @@ export interface PersistedHistorySession {
   measurements?: PersistedBodyMeasurement[];
   /** {@link measurementsDigest} of `measurements`; present exactly with it. */
   measurementsDigest?: string;
+  /**
+   * {@link referenceMeshesDigest} of the build's mesh references. Those
+   * meshes are shown as stored, live outside the kernel bytes and are not
+   * in the projection signature, so a session whose build holds one is
+   * restored only when this digest holds.
+   */
+  referenceMeshDigest?: string;
 }
 
 /**
@@ -199,6 +206,54 @@ export function measurementsDigest(
   measurements: readonly PersistedBodyMeasurement[]
 ): string | null {
   return structuredDigest(measurements);
+}
+
+/**
+ * A digest of every mesh reference in a build (body id, vertices and
+ * indices, bit for bit), or null when the build holds none.
+ */
+export function referenceMeshesDigest(
+  build: Pick<ExactBuildResult, 'shapes'>
+): string | null {
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  let length = 0;
+  let found = false;
+  const mix = (word: number) => {
+    h1 = Math.imul(h1 ^ word, 2654435761);
+    h2 = Math.imul(h2 ^ word, 1597334677);
+    length += 1;
+  };
+  const words = (view: ArrayBufferView) => {
+    const bytes = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
+    const whole = bytes.byteLength >>> 2;
+    const aligned =
+      bytes.byteOffset % 4 === 0
+        ? new Uint32Array(bytes.buffer, bytes.byteOffset, whole)
+        : new Uint32Array(bytes.slice(0, whole * 4).buffer);
+    mix(bytes.byteLength);
+    for (let index = 0; index < aligned.length; index += 1)
+      mix(aligned[index]!);
+    for (let index = whole * 4; index < bytes.byteLength; index += 1)
+      mix(bytes[index]!);
+  };
+  for (const [bodyId, shape] of build.shapes) {
+    const mesh = shape.referenceMesh;
+    if (!mesh) continue;
+    found = true;
+    for (let index = 0; index < bodyId.length; index += 1)
+      mix(bodyId.charCodeAt(index));
+    words(mesh.vertices);
+    words(mesh.indices);
+  }
+  if (!found) return null;
+  h1 =
+    Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^
+    Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 =
+    Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^
+    Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return `m${length.toString(36)}-${(h1 >>> 0).toString(36)}-${(h2 >>> 0).toString(36)}`;
 }
 
 function structuredDigest(value: unknown): string | null {
@@ -425,7 +480,10 @@ export function isPersistedHistorySession(
     Array.isArray(build.referenceRepairs) &&
     (session.reuse === undefined
       ? session.reuseDigest === undefined
-      : typeof session.reuseDigest === 'string' && isReuseState(session.reuse))
+      : typeof session.reuseDigest === 'string' &&
+        isReuseState(session.reuse)) &&
+    (session.referenceMeshDigest === undefined ||
+      typeof session.referenceMeshDigest === 'string')
   );
 }
 
@@ -532,8 +590,15 @@ export function projectionMatches(stored: string, current: string): boolean {
   return valuesMatch(a, b);
 }
 
-/** {@link projectionMatches} on parsed signature values. */
-function valuesMatch(a: unknown, b: unknown): boolean {
+/**
+ * {@link projectionMatches} on parsed signature values, fractional numbers
+ * within `tolerance` (relative, and absolute below one).
+ */
+function valuesMatch(
+  a: unknown,
+  b: unknown,
+  tolerance = PROJECTION_RELATIVE_TOLERANCE
+): boolean {
   const stack: [unknown, unknown][] = [[a, b]];
   while (stack.length > 0) {
     const [left, right] = stack.pop()!;
@@ -541,8 +606,7 @@ function valuesMatch(a: unknown, b: unknown): boolean {
       if (left === right) continue;
       if (Number.isInteger(left) && Number.isInteger(right)) return false;
       const scale = Math.max(1, Math.abs(left), Math.abs(right));
-      if (Math.abs(left - right) > PROJECTION_RELATIVE_TOLERANCE * scale)
-        return false;
+      if (Math.abs(left - right) > tolerance * scale) return false;
       continue;
     }
     if (left === null || right === null || typeof left !== 'object') {
@@ -631,7 +695,11 @@ export class CapturedProjection {
     );
   }
 
-  /** Whether a stored measurement says what the captured body said. */
+  /**
+   * Whether a stored measurement says exactly what the captured body said:
+   * every number the same double, no tolerance. A stored measurement is a
+   * copy of the captured one, so anything else is not that measurement.
+   */
   measurementMatches(
     bodyId: string,
     measurement: PersistedBodyMeasurement
@@ -642,12 +710,12 @@ export class CapturedProjection {
     const measured = signatureValue(measurement.topology);
     if (!isObject(measured)) return false;
     return (
-      valuesMatch(stored.volume, signatureValue(measurement.volume)) &&
+      valuesMatch(stored.volume, signatureValue(measurement.volume), 0) &&
       Object.keys(measured).every((key) =>
         (MEASUREMENT_TOPOLOGY_KEYS as readonly string[]).includes(key)
       ) &&
       MEASUREMENT_TOPOLOGY_KEYS.every((key) =>
-        valuesMatch(topology[key], measured[key])
+        valuesMatch(topology[key], measured[key], 0)
       )
     );
   }
