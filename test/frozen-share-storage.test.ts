@@ -8,9 +8,9 @@ import {
   MAX_FROZEN_SHARE_DOCUMENT_BYTES
 } from '../packages/cloudflare-adapters/src/frozen-share-storage';
 
-it('round trips a compressed document within the UTF-8 limit', async () => {
+it('round trips a legacy-size compressed document within the UTF-8 limit', async () => {
   const document = createProjectDocument('Example', toUserId('user_owner'));
-  document.name = 'é'.repeat((MAX_FROZEN_SHARE_DOCUMENT_BYTES - 4096) / 2);
+  document.name = 'é'.repeat((10 * 1024 * 1024 - 4096) / 2);
   const stored = await encodeFrozenShareDocument(document);
   expect(await decodeFrozenShareDocument(stored)).toEqual(document);
 });

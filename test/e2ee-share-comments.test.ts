@@ -359,6 +359,47 @@ describe(
       ).toEqual([{ mode: 'view' }]);
     });
 
+    it('keeps encrypted link reads independent by address', async () => {
+      const { srv, laptop, projectId, link } = await sharedWithLink();
+      await allowShareLinkComments(laptop.shareLinks, projectId, {
+        shareId: link.shareId,
+        shareKey: link.fragment.shareKey
+      });
+      const reads = new Map<string, number>();
+      const env = {
+        ...srv.env,
+        ENVIRONMENT: 'beta' as const,
+        AUTH_MODE: 'email-code' as const,
+        AUTH_OTP_PEPPER: 'encrypted-comment-limit-test',
+        SHARE_LINK_LIMITER: {
+          async limit({ key }: { key: string }) {
+            const count = (reads.get(key) ?? 0) + 1;
+            reads.set(key, count);
+            return { success: count <= 60 };
+          }
+        }
+      };
+      const visit = (address: string) =>
+        worker.fetch(
+          new Request('https://example.com/api/e2ee/share/comments', {
+            headers: {
+              'x-openzcad-share-token': link.fragment.token,
+              'cf-connecting-ip': address
+            }
+          }),
+          env
+        );
+      for (let i = 0; i < 60; i++) {
+        const response = await visit('203.0.113.1');
+        expect(response.status).toBe(200);
+        await response.body?.cancel();
+      }
+      expect((await visit('203.0.113.1')).status).toBe(429);
+      const other = await visit('203.0.113.2');
+      expect(other.status).toBe(200);
+      expect(await other.json()).toEqual({ comments: [] });
+    });
+
     it('streams stored link comments in bounded D1 pages and fences their byte quota', async () => {
       const { srv, laptop, projectId, link } = await sharedWithLink();
       await allowShareLinkComments(laptop.shareLinks, projectId, {

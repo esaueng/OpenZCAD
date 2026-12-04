@@ -192,7 +192,7 @@ describe('collaboration room socket handling', () => {
     }
   });
 
-  it('charges the presence fan-out to the account across its sockets', async () => {
+  it('coalesces deferred status changes and reports rate-limited socket removals', async () => {
     const now = vi.spyOn(Date, 'now').mockReturnValue(20_000);
     try {
       const { context } = createRoomContext();
@@ -208,39 +208,57 @@ describe('collaboration room socket handling', () => {
         await socket.receive(hello(null, `client_${i}`));
         sockets.push(socket);
       }
-      const before = observer
-        .frames()
-        .filter((frame) => frame.type === 'presence').length;
-      for (const status of ['idle', 'active']) {
-        for (const [i, socket] of sockets.entries()) {
-          await socket.receive(
-            JSON.stringify({
-              type: 'presence',
-              clientId: `client_${i}`,
-              status
-            })
-          );
-        }
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const broadcastCount = () =>
+        observer.frames().filter(({ type }) => type === 'presence').length;
+      const members = () => {
+        const frame = observer.lastFrame();
+        if (frame?.type !== 'presence') throw new Error('Expected presence.');
+        return frame.members;
+      };
+      const receive = (socket: FakeWebSocket, data: string) =>
+        room.webSocketMessage(socket as unknown as WebSocket, data);
+      const before = broadcastCount();
+      for (const [i, socket] of sockets.entries()) {
+        await receive(
+          socket,
+          JSON.stringify({
+            type: 'presence',
+            clientId: `client_${i}`,
+            status: 'idle'
+          })
+        );
       }
-      const after = observer
-        .frames()
-        .filter((frame) => frame.type === 'presence').length;
-      expect(after - before).toBe(8);
-      now.mockReturnValue(21_000);
-      await sockets[0]!.receive(
-        JSON.stringify({
-          type: 'presence',
-          clientId: 'client_0',
-          status: 'active'
-        })
-      );
-      const presence = observer.lastFrame();
-      expect(presence?.type).toBe('presence');
-      if (presence?.type !== 'presence') throw new Error('Expected presence.');
+      for (const status of ['active', 'idle', 'active']) {
+        await receive(
+          sockets[0]!,
+          JSON.stringify({ type: 'presence', clientId: 'client_0', status })
+        );
+      }
+
+      // The account has used 19 of 30 frames across its eight sockets.
+      for (let i = 0; i < 11; i++) await receive(sockets[1]!, '{}');
+      await receive(sockets[1]!, '{}');
+      expect(sockets[1]!.closed).toMatchObject({ code: 1008 });
+      expect(broadcastCount() - before).toBe(8);
       expect(
-        presence.members.find(({ clientId }) => clientId === 'client_0')
-      ).toMatchObject({ status: 'active' });
+        members().find(({ clientId }) => clientId === 'client_0')?.status
+      ).toBe('idle');
+      expect(members().some(({ clientId }) => clientId === 'client_1')).toBe(
+        true
+      );
+
+      now.mockReturnValue(21_000);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(broadcastCount() - before).toBe(9);
+      expect(
+        members().find(({ clientId }) => clientId === 'client_0')?.status
+      ).toBe('active');
+      expect(members().some(({ clientId }) => clientId === 'client_1')).toBe(
+        false
+      );
     } finally {
+      vi.useRealTimers();
       now.mockRestore();
     }
   });

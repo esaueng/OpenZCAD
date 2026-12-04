@@ -9,8 +9,12 @@ import { ProjectSharingError } from '@openzcad/persistence';
  */
 export const MAX_FROZEN_SHARE_STORED_CHARS = 1_900_000;
 
-/** Maximum UTF-8 JSON size before gzip, including imported STEP source. */
-export const MAX_FROZEN_SHARE_DOCUMENT_BYTES = 4 * 1024 * 1024;
+/**
+ * Maximum UTF-8 JSON size before gzip. This allows roughly 23 times the
+ * compressed D1 limit, preserving STEP models created under the old request
+ * ceiling while bounding expansion even for highly compressible input.
+ */
+export const MAX_FROZEN_SHARE_DOCUMENT_BYTES = 32 * 1024 * 1024;
 
 function snapshotTooLarge(): never {
   throw new ProjectSharingError(

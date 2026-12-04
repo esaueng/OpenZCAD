@@ -857,3 +857,86 @@ it('releases the proposal body permit after a malformed request', async () => {
   }
   expect((await worker.fetch(makeRequest('{}'), env)).status).toBe(400);
 });
+
+function controlledAssistantUpload() {
+  let started!: () => void;
+  const reading = new Promise<void>((resolve) => {
+    started = resolve;
+  });
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  const body = new ReadableStream<Uint8Array>(
+    {
+      start(value) {
+        controller = value;
+      },
+      pull() {
+        started();
+      }
+    },
+    { highWaterMark: 0 }
+  );
+  return { body, reading, controller };
+}
+
+it('admits a third account while two other accounts are uploading', async () => {
+  const env = { ENVIRONMENT: 'development', AUTH_MODE: 'development' } as const;
+  const request = (userId: string, body: BodyInit) =>
+    new Request(assistantRequest(), {
+      method: 'POST',
+      headers: { 'x-openzcad-development-user': userId },
+      body,
+      ...{ duplex: 'half' }
+    });
+  const first = controlledAssistantUpload();
+  const second = controlledAssistantUpload();
+  const pending = [
+    worker.fetch(request('user_upload_a', first.body), env),
+    worker.fetch(request('user_upload_b', second.body), env)
+  ];
+  await Promise.all([first.reading, second.reading]);
+  try {
+    // 400 demonstrates that this account reached its own body validation.
+    expect(
+      (await worker.fetch(request('user_upload_c', '{}'), env)).status
+    ).toBe(400);
+  } finally {
+    first.controller.close();
+    second.controller.close();
+    await Promise.all(pending);
+  }
+});
+
+it('continues reading an assistant upload that maintains throughput past 15 seconds', async () => {
+  vi.useFakeTimers();
+  // AbortSignal.timeout uses native timers in Node, so put the previous
+  // implementation's deadline on the same test clock as the stream.
+  const nativeTimeout = vi
+    .spyOn(AbortSignal, 'timeout')
+    .mockImplementation((ms) => {
+      const abort = new AbortController();
+      setTimeout(() => abort.abort(), ms);
+      return abort.signal;
+    });
+  try {
+    const { body, reading, controller } = controlledAssistantUpload();
+    const response = worker.fetch(
+      new Request(assistantRequest(), {
+        method: 'POST',
+        body,
+        ...{ duplex: 'half' }
+      }),
+      { ENVIRONMENT: 'development', AUTH_MODE: 'development' }
+    );
+    await reading;
+    const encoder = new TextEncoder();
+    await vi.advanceTimersByTimeAsync(8_000);
+    controller.enqueue(encoder.encode(' '.repeat(2 * 1024 * 1024)));
+    await vi.advanceTimersByTimeAsync(8_000);
+    controller.enqueue(encoder.encode('{}'));
+    controller.close();
+    expect((await response).status).toBe(400);
+  } finally {
+    nativeTimeout.mockRestore();
+    vi.useRealTimers();
+  }
+});

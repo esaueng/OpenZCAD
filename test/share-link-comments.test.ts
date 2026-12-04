@@ -203,6 +203,44 @@ describe('L08 commenter links (migration 0059)', () => {
     ).toBe(true);
   });
 
+  it('does not spend a shared link budget on visitor reads', async () => {
+    const { document, env, service } = database();
+    await link(service, document, 'share_c', 'c', true);
+    const reads = new Map<string, number>();
+    const limited = {
+      ...env,
+      ENVIRONMENT: 'beta' as const,
+      AUTH_MODE: 'email-code' as const,
+      AUTH_OTP_PEPPER: 'comment-limit-test',
+      SHARE_LINK_LIMITER: {
+        async limit({ key }: { key: string }) {
+          const count = (reads.get(key) ?? 0) + 1;
+          reads.set(key, count);
+          return { success: count <= 60 };
+        }
+      }
+    };
+    const visit = (address: string) =>
+      worker.fetch(
+        new Request('https://example.com/api/share/comments', {
+          headers: {
+            'x-openzcad-share-token': token('c'),
+            'cf-connecting-ip': address
+          }
+        }),
+        limited
+      );
+    for (let i = 0; i < 60; i++) {
+      const response = await visit('203.0.113.1');
+      expect(response.status).toBe(200);
+      await response.body?.cancel();
+    }
+    expect((await visit('203.0.113.1')).status).toBe(429);
+    const other = await visit('203.0.113.2');
+    expect(other.status).toBe(200);
+    expect(await other.json()).toEqual({ comments: [] });
+  });
+
   it('serves no comments for a trashed or encrypted project', async () => {
     const { db, document, env, service } = database();
     await link(service, document, 'share_c', 'c', true);

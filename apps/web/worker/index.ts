@@ -352,8 +352,10 @@ type Env = CloudflareEnv &
 
 // The proposal parser can retain several copies of a large attachment body.
 const activeAssistantProposals = new Set<string>();
-const MAX_ACTIVE_ASSISTANT_PROPOSALS = 2;
-const ASSISTANT_PROPOSAL_READ_TIMEOUT_MS = 15_000;
+// Give a stalled upload a grace period, then extend its deadline in
+// proportion to the bytes it actually sends.
+const ASSISTANT_UPLOAD_GRACE_MS = 15_000;
+const ASSISTANT_UPLOAD_MIN_BYTES_PER_SECOND = 64 * 1024;
 const activeAccountExports = new Set<string>();
 const MAX_ACTIVE_ACCOUNT_EXPORTS = 2;
 
@@ -689,7 +691,7 @@ async function readJsonBody(
   request: Request,
   maxBytes = MAX_JSON_BODY_BYTES,
   documentRequest = false,
-  signal?: AbortSignal
+  minimumBytesPerSecond?: number
 ): Promise<unknown> {
   const contentLength = Number(request.headers.get('content-length') ?? '0');
   if (Number.isFinite(contentLength) && contentLength > maxBytes) {
@@ -704,19 +706,32 @@ async function readJsonBody(
     if (!reader) {
       throw new Error('Request body is missing.');
     }
-    const cancelRead = () => {
-      void reader.cancel().catch(() => undefined);
-    };
-    signal?.addEventListener('abort', cancelRead, { once: true });
     const decoder = new TextDecoder();
     const chunks: string[] = [];
     const structure = new JsonComplexityGuard();
+    const started = Date.now();
     let totalBytes = 0;
+    let timedOut = false;
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    const checkThroughput = () => {
+      if (minimumBytesPerSecond === undefined) return;
+      const remaining =
+        started +
+        ASSISTANT_UPLOAD_GRACE_MS +
+        (totalBytes * 1000) / minimumBytesPerSecond -
+        Date.now();
+      if (remaining > 0) {
+        timeout = setTimeout(checkThroughput, Math.ceil(remaining));
+        return;
+      }
+      timedOut = true;
+      void reader.cancel().catch(() => undefined);
+    };
+    checkThroughput();
     try {
       while (true) {
         const { done, value } = await reader.read();
-        if (signal?.aborted)
-          throw new HttpError(408, 'Request body timed out.');
+        if (timedOut) throw new HttpError(408, 'Request body timed out.');
         if (done) {
           break;
         }
@@ -744,7 +759,7 @@ async function readJsonBody(
         chunks.push(chunk);
       }
     } finally {
-      signal?.removeEventListener('abort', cancelRead);
+      clearTimeout(timeout);
       reader.releaseLock();
     }
     chunks.push(decoder.decode());
@@ -1215,6 +1230,27 @@ async function takeSharedLoadBudget(
   return usage !== null;
 }
 
+async function enforceShareCommentWriteLimits(
+  env: Env,
+  format: 'plain' | 'encrypted',
+  linkId: string,
+  address: string | undefined
+): Promise<void> {
+  // Check the address first so rejected attempts never debit the shared
+  // link budget. One address can spend at most a fifth of that budget.
+  if (address)
+    await enforceApiRateLimit(
+      env,
+      `${format}-share-comment-writes:${address}`,
+      12
+    );
+  await enforceApiRateLimit(
+    env,
+    `${format}-share-comment-link-writes:${linkId}`,
+    60
+  );
+}
+
 async function handleApiRequest(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
   // A share-link read may carry its token in a header, kept out of the URL
@@ -1441,11 +1477,6 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
       await hashFrozenShareLinkToken(token)
     );
     if (!link) return notFound();
-    await enforceApiRateLimit(
-      env,
-      `plain-share-comments:${link.shareLinkId}`,
-      60
-    );
     if (request.method === 'GET')
       return jsonArrayResponse(
         'comments',
@@ -1454,12 +1485,12 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
           headers: { 'cache-control': 'no-store' }
         }
       );
-    if (address)
-      await enforceApiRateLimit(
-        env,
-        `plain-share-comment-writes:${address}`,
-        12
-      );
+    await enforceShareCommentWriteLimits(
+      env,
+      'plain',
+      link.shareLinkId,
+      address
+    );
     const { name, input } = parseLinkCommentRequest(
       await readJsonBody(request, 8 * 1024)
     );
@@ -1494,20 +1525,15 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
       env.DB,
       open,
       shareLinkTokenHash,
-      async (projectId, shareId) => {
-        await enforceApiRateLimit(
-          env,
-          `encrypted-share-comments:${projectId}:${shareId}`,
-          60
-        );
-        if (request.method === 'POST' && address) {
-          await enforceApiRateLimit(
-            env,
-            `encrypted-share-comment-writes:${address}`,
-            12
-          );
-        }
-      }
+      request.method === 'POST'
+        ? (projectId, shareId) =>
+            enforceShareCommentWriteLimits(
+              env,
+              'encrypted',
+              `${projectId}:${shareId}`,
+              address
+            )
+        : undefined
     );
   }
 
@@ -2063,10 +2089,7 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     }
     const userId = identity.userId;
     if (!identity.anonymous) await enforceAccountWriteRateLimit(env, userId);
-    if (
-      activeAssistantProposals.size >= MAX_ACTIVE_ASSISTANT_PROPOSALS ||
-      activeAssistantProposals.has(userId)
-    ) {
+    if (activeAssistantProposals.has(userId)) {
       return json(
         {
           error:
@@ -2092,7 +2115,7 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
           request,
           MAX_ASSISTANT_PROPOSAL_BODY_BYTES,
           false,
-          AbortSignal.timeout(ASSISTANT_PROPOSAL_READ_TIMEOUT_MS)
+          ASSISTANT_UPLOAD_MIN_BYTES_PER_SECOND
         )
       );
       const query = new URL(request.url).searchParams;
@@ -2831,10 +2854,17 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
       );
     }
     activeAccountExports.add(userId);
-    try {
-      return await exportAccountData(session, env, persistence);
-    } finally {
+    let released = false;
+    const finish = () => {
+      if (released) return;
+      released = true;
       activeAccountExports.delete(userId);
+    };
+    try {
+      return await exportAccountData(session, env, persistence, finish);
+    } catch (error) {
+      finish();
+      throw error;
     }
   }
 

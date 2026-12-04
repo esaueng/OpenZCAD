@@ -3,6 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { toUserId } from '@openzcad/shared';
 import { exportAccountData } from '../apps/web/worker/accountExport';
 import { d1Database, migratedDatabase } from './d1-sqlite';
+import { sqliteD1 } from './support/sqlite-d1';
 import worker from '../apps/web/worker/index';
 
 let db: DatabaseSync | undefined;
@@ -133,7 +134,7 @@ it('includes readable editor/viewer measurements while respecting Trash, removed
   ).toEqual(['owned_trash']);
 });
 
-it('refuses a large account export before starting a successful response', async () => {
+it('streams an export above the former byte and row limits with bounded pages', async () => {
   db = migratedDatabase();
   db.prepare('INSERT INTO users (id, email, created_at) VALUES (?, ?, ?)').run(
     'user_beta_dev',
@@ -152,10 +153,40 @@ it('refuses a large account export before starting a successful response', async
     insertProject.run(id, 'user_beta_dev', 'Project', '{}', '2026-10-28');
     insertMeasurements.run(id, payload, '2026-10-28');
   }
-  const response = await worker.fetch(
-    new Request('https://example.com/api/account/export'),
-    { ENVIRONMENT: 'development', AUTH_MODE: 'development', DB: d1Database(db) }
-  );
-  expect(response.status).toBe(413);
-  expect(await response.json()).toHaveProperty('error');
+  db.exec(`
+    WITH RECURSIVE sessions(n) AS (
+      VALUES (1) UNION ALL SELECT n + 1 FROM sessions WHERE n < 4100
+    )
+    INSERT INTO auth_sessions (token_hash, user_id, created_at, expires_at)
+    SELECT 'session-' || n, 'user_beta_dev', n, n + 1 FROM sessions
+  `);
+  const pageSizes: number[] = [];
+  const env = {
+    ENVIRONMENT: 'development',
+    AUTH_MODE: 'development',
+    DB: sqliteD1(db, {
+      onResult(sql, bytes) {
+        if (sql.includes('export_key')) pageSizes.push(bytes);
+      }
+    })
+  } as const;
+  const request = () => new Request('https://example.com/api/account/export');
+  const response = await worker.fetch(request(), env);
+  expect(response.status).toBe(200);
+  expect(pageSizes).toEqual([]);
+  expect((await worker.fetch(request(), env)).status).toBe(429);
+  const exported = (await response.json()) as {
+    records: Record<string, unknown[]>;
+  };
+  expect(exported.records.auth_sessions).toHaveLength(4100);
+  expect(exported.records.project_measurements).toHaveLength(16);
+  expect(pageSizes.length).toBeGreaterThan(64);
+  expect(Math.max(...pageSizes)).toBeLessThan(3 * 1024 * 1024);
+
+  const another = await worker.fetch(request(), env);
+  expect(another.status).toBe(200);
+  await another.body?.cancel();
+  const afterCancel = await worker.fetch(request(), env);
+  expect(afterCancel.status).toBe(200);
+  await afterCancel.body?.cancel();
 });

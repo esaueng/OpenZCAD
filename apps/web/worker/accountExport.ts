@@ -12,14 +12,13 @@ import type { AuthSession } from '@openzcad/shared';
 import { isConsentVersionReady } from './glimpseCensus';
 import { isSealedSettingsStorageReady } from './settings';
 import { DEVICE_LAST_USED_EXPORT_SQL } from './e2eeDeviceLastUsed';
-import { HttpError } from './validation';
 
-export const MAX_ACCOUNT_EXPORT_BYTES = 8 * 1024 * 1024;
-const MAX_ACCOUNT_EXPORT_ROWS = 4096;
-const EXPORT_ORDER: Record<string, string> = {
-  ai_data_consents: 'user_id',
-  glimpse_account_consent: 'user_id',
-  e2ee_contact_entries: 'generation, sequence'
+// These tables are WITHOUT ROWID. The export's WHERE already fixes the
+// account, so the remaining key columns uniquely order its rows.
+const EXPORT_KEYS: Record<string, readonly [string, string?]> = {
+  ai_data_consents: ['user_id'],
+  glimpse_account_consent: ['user_id'],
+  e2ee_contact_entries: ['generation', 'sequence']
 };
 
 /** Explicit projections keep credentials, token hashes and other users' data
@@ -37,17 +36,20 @@ export async function exportAccountData(
     PROJECT_SHARING_ENABLED: String(
       projectCollaborationRollout(env, session.email).sharingEnabled
     )
-  })
+  }),
+  onFinish?: () => void
 ): Promise<Response> {
   const headers = {
     'content-type': 'application/json',
     'cache-control': 'private, no-store',
     vary: 'Cookie, Authorization'
   };
-  if (!env.DB)
+  if (!env.DB) {
+    onFinish?.();
     return new Response(JSON.stringify({ profile: session, records: {} }), {
       headers
     });
+  }
   const db = env.DB;
   const tables = new Set(
     (
@@ -177,26 +179,51 @@ export async function exportAccountData(
       [session.userId]
     ]
   ];
+  const chunks = accountExportChunks(db, session, persistence, tables, queries);
   const encoder = new TextEncoder();
-  const chunks: Uint8Array<ArrayBuffer>[] = [];
-  let totalBytes = 0;
-  let rowCount = 0;
-  const tooLarge = () =>
-    new HttpError(413, 'The account export exceeds its size limit.');
-  const append = (text: string) => {
-    const chunk = encoder.encode(text);
-    totalBytes += chunk.byteLength;
-    if (totalBytes > MAX_ACCOUNT_EXPORT_BYTES) throw tooLarge();
-    chunks.push(chunk);
-  };
-  append(`{"profile":${JSON.stringify(session)},"records":{`);
+  const body = new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        try {
+          const chunk = await chunks.next();
+          if (!chunk.done) {
+            controller.enqueue(encoder.encode(chunk.value));
+            return;
+          }
+          onFinish?.();
+          controller.close();
+        } catch (error) {
+          onFinish?.();
+          controller.error(error);
+        }
+      },
+      async cancel() {
+        try {
+          await chunks.return(undefined);
+        } finally {
+          onFinish?.();
+        }
+      }
+    },
+    { highWaterMark: 0 }
+  );
+  return new Response(body, { headers });
+}
+
+async function* accountExportChunks(
+  db: D1Database,
+  session: AuthSession,
+  persistence: Pick<PersistenceService, 'requireProjectRead'>,
+  tables: ReadonlySet<string>,
+  queries: readonly [string, string, unknown[]][]
+): AsyncGenerator<string, void> {
+  yield `{"profile":${JSON.stringify(session)},"records":{`;
   let firstTable = true;
-  // Build the response in bounded, encoded pieces so we can return a 413
-  // before sending headers. In particular, large measurements never
-  // accumulate in a second object tree that must then be stringified.
+  // Each pull serializes one row. A single D1 page remains live while the
+  // consumer drains it. The private cursor never enters the export.
   for (const [table, sql, bindings] of queries) {
     if (!tables.has(table)) continue;
-    append(`${firstTable ? '' : ','}${JSON.stringify(table)}:[`);
+    yield `${firstTable ? '' : ','}${JSON.stringify(table)}:[`;
     firstTable = false;
     let firstRow = true;
     const pageSize =
@@ -206,15 +233,23 @@ export async function exportAccountData(
             table === 'e2ee_contact_entries'
           ? 16
           : 64;
-    for (let offset = 0; ; offset += pageSize) {
+    const [key, tie] = EXPORT_KEYS[table] ?? ['rowid'];
+    const query = sql.replace(
+      /^SELECT /,
+      `SELECT ${key} AS export_key, ${tie ?? 'NULL'} AS export_tie, `
+    );
+    let cursor: unknown[] = [];
+    while (true) {
       const { results } = await db
         .prepare(
-          `${sql} ORDER BY ${EXPORT_ORDER[table] ?? 'rowid'} LIMIT ? OFFSET ?`
+          `SELECT * FROM (${query})
+           ${cursor.length ? (tie ? 'WHERE (export_key, export_tie) > (?, ?)' : 'WHERE export_key > ?') : ''}
+           ORDER BY ${tie ? 'export_key, export_tie' : 'export_key'} LIMIT ?`
         )
-        .bind(...bindings, pageSize, offset)
+        .bind(...bindings, ...cursor, pageSize)
         .all();
-      for (const row of results ?? []) {
-        if (++rowCount > MAX_ACCOUNT_EXPORT_ROWS) throw tooLarge();
+      for (const { export_key, export_tie, ...row } of results ?? []) {
+        cursor = tie ? [export_key, export_tie] : [export_key];
         if (table === 'project_measurements') {
           if (typeof row.project_id !== 'string')
             throw new Error('Invalid measurement project ID.');
@@ -228,13 +263,12 @@ export async function exportAccountData(
             throw error;
           }
         }
-        append(`${firstRow ? '' : ','}${JSON.stringify(row)}`);
+        yield `${firstRow ? '' : ','}${JSON.stringify(row)}`;
         firstRow = false;
       }
       if (!results || results.length < pageSize) break;
     }
-    append(']');
+    yield ']';
   }
-  append('}}');
-  return new Response(new Blob(chunks), { headers });
+  yield '}}';
 }

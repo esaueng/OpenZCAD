@@ -3051,20 +3051,10 @@ export class D1R2PersistenceService implements PersistenceService {
       // The frozen model is checked again on the way out; anything else in
       // the column, or nothing, serves nothing.
       if (row.history !== 0 || !row.frozen_document) return null;
-      let frozenDocument: ProjectDocument;
-      try {
-        frozenDocument = frozenShareSnapshot(
-          await decodeFrozenShareDocument(row.frozen_document),
-          row.project_id
-        );
-      } catch (error) {
-        if (
-          error instanceof ProjectSharingError &&
-          error.code === 'SHARE_LINK_SNAPSHOT_TOO_LARGE'
-        )
-          return null;
-        throw error;
-      }
+      const frozenDocument = frozenShareSnapshot(
+        await decodeFrozenShareDocument(row.frozen_document),
+        row.project_id
+      );
       return {
         projectId: row.project_id,
         name: row.name,
@@ -10617,6 +10607,7 @@ export class ProjectCollaborationRoom extends DurableObject {
   private roomPresenceWork = 0;
   private pendingPresence?: Promise<void>;
   private presenceChanged = false;
+  private deferredPresence?: ReturnType<typeof setTimeout>;
   /**
    * Each admitting session's last live verdict (`checkedAt`, when that check
    * began) or its check in flight, by user and token hash, so sockets that
@@ -11632,12 +11623,12 @@ export class ProjectCollaborationRoom extends DurableObject {
     }
     if (++frameWindow.count > 30) {
       socket.close(1008, 'Collaboration message rate limit reached.');
-      this.removeSocket(socket, this.admitPresence(userId));
+      this.removeRateLimitedSocket(socket, userId);
       return false;
     }
     if (typeof raw !== 'string' || raw.length > MAX_ROOM_DOCUMENT_CHARS) {
       socket.close(1009, 'Collaboration message is too large.');
-      this.removeSocket(socket, this.admitPresence(userId));
+      this.removeRateLimitedSocket(socket, userId);
       return false;
     }
     const window = Math.floor(now / 1_000);
@@ -11655,13 +11646,38 @@ export class ProjectCollaborationRoom extends DurableObject {
       actor.bytes + bytes > MAX_ROOM_ACTOR_FRAME_BYTES
     ) {
       socket.close(1008, 'Collaboration message rate limit reached.');
-      this.removeSocket(socket, this.admitPresence(userId));
+      this.removeRateLimitedSocket(socket, userId);
       return false;
     }
     actor.count++;
     actor.bytes += bytes;
     this.actorFrames.set(userId, actor);
     return true;
+  }
+
+  private removeRateLimitedSocket(socket: WebSocket, userId: UserId): void {
+    if (!this.sockets.has(socket)) return;
+    if (this.admitPresence(userId)) {
+      this.removeSocket(socket);
+    } else {
+      this.removeSocket(socket, false);
+      this.deferPresenceBroadcast();
+    }
+  }
+
+  private deferPresenceBroadcast(): void {
+    if (this.deferredPresence !== undefined) return;
+    // This single coalesced fan-out uses the room work reserved for it
+    // in the next window. A pending timer keeps the object awake.
+    this.deferredPresence = setTimeout(
+      () => {
+        this.deferredPresence = undefined;
+        void this.broadcastPresence().catch(() => {
+          console.error('Collaboration presence broadcast failed.');
+        });
+      },
+      1_000 - (Date.now() % 1_000)
+    );
   }
 
   private admitPresence(userId: UserId): boolean {
@@ -11675,7 +11691,8 @@ export class ProjectCollaborationRoom extends DurableObject {
     // revalidate and notify. All sockets of one user spend from one budget.
     const cost = Math.max(16, this.sockets.size + 1);
     const actorWork = this.actorPresence.get(userId) ?? 0;
-    if (actorWork + cost > 130 || this.roomPresenceWork + cost > 520)
+    // Leave room for one deferred refresh of up to 64 sockets.
+    if (actorWork + cost > 130 || this.roomPresenceWork + cost > 520 - 65)
       return false;
     this.actorPresence.set(userId, actorWork + cost);
     this.roomPresenceWork += cost;
@@ -11828,7 +11845,14 @@ export class ProjectCollaborationRoom extends DurableObject {
     }
     if (message.type === 'presence') {
       if (message.status !== 'active' && message.status !== 'idle') return;
-      if (!this.admitPresence(userId)) return;
+      const statusChanged =
+        this.presence.get(message.clientId) !== message.status;
+      if (statusChanged)
+        this.rememberSocket(socket, connection, message.status);
+      if (!this.admitPresence(userId)) {
+        if (statusChanged) this.deferPresenceBroadcast();
+        return;
+      }
       const currentRole = await this.currentConnectionRole(connection);
       if (!currentRole) {
         socket.close(
@@ -11840,12 +11864,11 @@ export class ProjectCollaborationRoom extends DurableObject {
         this.removeSocket(socket);
         return;
       }
-      const statusChanged =
-        this.presence.get(message.clientId) !== message.status;
+      if (this.sockets.get(socket) !== connection) return;
       const roleChanged = connection.role !== currentRole;
-      connection.role = currentRole;
-      if (statusChanged || roleChanged) {
-        this.rememberSocket(socket, connection, message.status);
+      if (roleChanged) {
+        connection.role = currentRole;
+        this.rememberSocket(socket, connection);
       }
       if (statusChanged || roleChanged)
         await this.broadcastPresence(new Map([[userId, currentRole]]));
