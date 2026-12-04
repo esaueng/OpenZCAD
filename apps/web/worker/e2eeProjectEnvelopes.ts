@@ -1,3 +1,4 @@
+import { jsonArrayResponse } from './jsonArrayResponse';
 /**
  * Encrypted measurements and view state (ADR-024 Phase 4, slice 4-7;
  * roadmap L11): the format-2 variants of `/api/projects/:id/measurements`
@@ -42,7 +43,6 @@ import {
   E2EE_MEASUREMENT_CONFLICT_CODE,
   MAX_WORKSPACE_SESSION_BYTES,
   type E2eeCommentLogRecord,
-  type E2eeCommentLogsResponse,
   type E2eeMeasurementsResponse,
   type E2eeProjectEnvelopeRecord,
   type E2eeReplacedEnvelopeKind,
@@ -564,6 +564,15 @@ async function saveViewState(
 /** A log of 500 comments of 2000 characters, compressed, plus framing. */
 const MAX_COMMENT_LOG_ENVELOPE_BYTES = 1024 * 1024;
 
+const MAX_PROJECT_COMMENT_LOG_BYTES = 4 * 1024 * 1024;
+// Existing large collections can still be read in bounded pages.
+const MAX_LEGACY_COMMENT_LOG_RESPONSE_BYTES = 64 * 1024 * 1024;
+const COMMENT_LOG_PAGE_ROWS = 2;
+const COMMENT_LOG_BYTES = `length(CAST(envelope AS BLOB)) +
+  length(wrapped_version_key) + length(signature) + 1024`;
+const OTHER_LOG_BYTES = `(SELECT COALESCE(SUM(${COMMENT_LOG_BYTES}), 0)
+  FROM e2ee_project_comment_logs WHERE project_id = ? AND user_id <> ?)`;
+
 const isCommentLogStorageReady = async (db: D1Database): Promise<boolean> =>
   (
     await db
@@ -596,20 +605,24 @@ const commentLogRecord = (
 const COMMENT_LOG_COLUMNS = `user_id, '' AS scope, sequence, key_epoch, envelope,
   wrapped_version_key, signature, signer_device_id, updated_at`;
 
-async function loadCommentLogs(
-  ctx: Context,
+async function* commentLogRows(
+  db: D1Database,
   projectId: string
-): Promise<Response> {
-  const { results } = await ctx.db
-    .prepare(
-      `SELECT ${COMMENT_LOG_COLUMNS} FROM e2ee_project_comment_logs
-       WHERE project_id = ? ORDER BY user_id`
-    )
-    .bind(projectId)
-    .all<CommentLogRow>();
-  return json({
-    logs: (results ?? []).map((row) => commentLogRecord(projectId, row))
-  } satisfies E2eeCommentLogsResponse);
+): AsyncGenerator<E2eeCommentLogRecord> {
+  let cursor: string | undefined;
+  while (true) {
+    const { results } = await db
+      .prepare(
+        `SELECT ${COMMENT_LOG_COLUMNS} FROM e2ee_project_comment_logs
+         WHERE project_id = ? ${cursor === undefined ? '' : 'AND user_id > ?'}
+         ORDER BY user_id LIMIT ${COMMENT_LOG_PAGE_ROWS}`
+      )
+      .bind(projectId, ...(cursor === undefined ? [] : [cursor]))
+      .all<CommentLogRow>();
+    for (const row of results ?? []) yield commentLogRecord(projectId, row);
+    if (!results || results.length < COMMENT_LOG_PAGE_ROWS) return;
+    cursor = results.at(-1)?.user_id;
+  }
 }
 
 async function ownCommentLog(
@@ -664,6 +677,24 @@ async function saveCommentLog(
   const signer = deviceListUnchanged(ctx.userId, input.signerList);
   const fence = projectFence(ctx.access, projectId, ctx.userId, 'member');
   const now = new Date().toISOString();
+  const bytes =
+    input.envelope.length +
+    input.wrappedVersionKey.length +
+    input.signature.length +
+    1024;
+  const storedBytes = stored
+    ? stored.envelope.length +
+      stored.wrapped_version_key.length +
+      stored.signature.length +
+      1024
+    : 0;
+  // Allow an existing log to shrink even if legacy data is over budget.
+  const withinBudget =
+    bytes <= storedBytes ? '1' : `${OTHER_LOG_BYTES} + ? <= ?`;
+  const quotaBindings =
+    bytes <= storedBytes
+      ? []
+      : [projectId, ctx.userId, bytes, MAX_PROJECT_COMMENT_LOG_BYTES];
   const [result] = await runBatch(ctx.db, [
     ctx.db
       .prepare(
@@ -676,6 +707,7 @@ async function saveCommentLog(
            AND EXISTS (SELECT 1 FROM e2ee_project_groups
                        WHERE project_id = ? AND key_epoch_base + epoch = ?)
            AND ${signer.sql}
+           AND ${withinBudget}
          ON CONFLICT (project_id, user_id) DO UPDATE SET
            sequence = excluded.sequence, key_epoch = excluded.key_epoch,
            envelope = excluded.envelope,
@@ -700,6 +732,7 @@ async function saveCommentLog(
         projectId,
         input.header.keyEpoch,
         ...signer.binds,
+        ...quotaBindings,
         storedSequence
       )
   ]);
@@ -709,6 +742,19 @@ async function saveCommentLog(
     }
     const current = (await ownCommentLog(ctx, projectId))?.sequence ?? 0;
     if (current !== storedSequence) commentsConflict(current);
+    if (quotaBindings.length > 0) {
+      const quota = await ctx.db
+        .prepare(`SELECT ${withinBudget} AS available`)
+        .bind(...quotaBindings)
+        .first<{ available: number }>();
+      if (quota?.available === 0) {
+        refuse(
+          409,
+          'COMMENT_LIMIT',
+          'This project has reached its encrypted comment storage limit.'
+        );
+      }
+    }
     refuse(
       401,
       'E2EE_SESSION_REQUIRED',
@@ -793,9 +839,25 @@ export async function handleE2eeProjectEnvelopeRequest(
     );
     // L08: any member reads every comment log and keeps its own.
     if (route === 'comments') {
-      return method === 'GET'
-        ? await loadCommentLogs(ctx, projectId)
-        : await saveCommentLog(ctx, projectId, request);
+      if (method === 'PUT')
+        return await saveCommentLog(ctx, projectId, request);
+      const size = await db
+        .prepare(
+          `SELECT COALESCE(SUM(${COMMENT_LOG_BYTES}), 0) AS bytes
+         FROM e2ee_project_comment_logs WHERE project_id = ?`
+        )
+        .bind(projectId)
+        .first<{ bytes: number }>();
+      if ((size?.bytes ?? 0) > MAX_LEGACY_COMMENT_LOG_RESPONSE_BYTES) {
+        refuse(
+          413,
+          'COMMENT_LIMIT',
+          'These comment logs exceed the maximum response size.'
+        );
+      }
+      return jsonArrayResponse('logs', commentLogRows(ctx.db, projectId), {
+        maxBytes: MAX_LEGACY_COMMENT_LOG_RESPONSE_BYTES
+      });
     }
     if (route === 'measurements') {
       return method === 'GET'
