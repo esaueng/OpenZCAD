@@ -1130,7 +1130,12 @@ describe('the encrypt-new-projects decision fails closed (D2)', () => {
   it.each([
     ['answers 503', () => json({ error: 'down' }, 503)],
     ['cannot be reached', () => Promise.reject(new TypeError('offline'))],
-    ['answers JSON that is not an object', () => json(null)]
+    ['answers JSON that is not an object', () => json(null)],
+    ['answers an object without its fields', () => json({})],
+    [
+      'answers an object without `enabled`',
+      () => json({ projectsEnabled: true })
+    ]
   ] as const)(
     'sends no new project when the encryption config %s and the project route works (review of audit csf_015639e7)',
     async (_, config) => {

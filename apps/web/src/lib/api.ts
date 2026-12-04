@@ -1341,9 +1341,16 @@ async function newProjectsDecision(): Promise<{
     // object) may be hiding a deployment that requires encryption, or an
     // account whose "on" this device would have unlocked to read: a
     // settings save goes on in plaintext as before, but no new project's
-    // content leaves (`plaintextNamesAccount`). Only a Worker without the
-    // route (`absent`) or one answering "closed" decides plaintext.
-    if (configAnswer.kind === 'unavailable') return answer(false, false, true);
+    // content leaves (`plaintextNamesAccount`). So does an object without
+    // the field every Worker sends (`enabled`), which is not an answer.
+    // Only a Worker without the route (`absent`) or one answering "closed"
+    // decides plaintext.
+    if (
+      configAnswer.kind === 'unavailable' ||
+      (config !== null && typeof config.enabled !== 'boolean')
+    ) {
+      return answer(false, false, true);
+    }
     return answer(false);
   }
   if (switched) {
