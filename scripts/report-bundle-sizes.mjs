@@ -89,7 +89,7 @@ const CHECK = process.argv.includes('--check');
 // check and Convert a copy, the account branch of Duplicate and Branch (a
 // device copy still loads nothing, so it works offline), Settings' delete
 // cloud data and the unreadable-account-copy restore. Entry chunk
-// 1,129,477 → 1,120,398 bytes.
+// 1,129,477 → 1,120,515 bytes.
 const DEFAULT_RAW_BUDGET = (1024 + 80) * 1024;
 const APPROVED_LAZY_ASSETS = [
   {

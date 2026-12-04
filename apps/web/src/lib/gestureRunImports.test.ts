@@ -59,4 +59,19 @@ describe('gesture-only run modules', () => {
       )
     ).toEqual(['./values', './more']);
   });
+
+  it('closes the cloud project mirror at confirmation, before the deletion module loads', () => {
+    // Review of #2678: closed after the load, an edit queued meanwhile could
+    // upload to an account the user had just confirmed erasing.
+    const app = read('App.tsx');
+    const handler = app.slice(
+      app.indexOf('async function handleDeleteCloudData('),
+      app.indexOf('await run.deleteCloudData(')
+    );
+    const close = handler.indexOf(
+      'cloudProjectAutosaveRef.current?.closeProject()'
+    );
+    expect(close).toBeGreaterThan(0);
+    expect(close).toBeLessThan(handler.indexOf('await cloudDataDeletionRun()'));
+  });
 });

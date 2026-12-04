@@ -1507,6 +1507,15 @@ const projectInsertRun = () => import('./lib/projectInsertRun');
 const projectDuplicateRun = () => import('./lib/projectDuplicateRun');
 /** I03 Convert units: the check, the commit and Convert a copy. */
 const unitsConversionRun = () => import('./lib/unitsConversionRun');
+/**
+ * The same, for the dialog's check and convert, which show a rejection's own
+ * message: a chunk that cannot load says the stale-chunk or offline notice
+ * rather than the browser's import error.
+ */
+const loadUnitsConversionRun = () =>
+  unitsConversionRun().catch((error: unknown) => {
+    throw new Error(errorMessage(error, 'The conversion could not load.'));
+  });
 /** Settings → Delete cloud data, loaded with the confirmed action. */
 const cloudDataDeletionRun = () => import('./lib/cloudDataDeletionRun');
 /** Restoring an unreadable account copy from this device. */
@@ -18291,6 +18300,13 @@ export function App() {
   ) {
     const departingSession = sessionRef.current;
     setSettingsBusy(true);
+    if (scope !== 'profile') {
+      // Synchronously at confirmation, as before the module was split out: a
+      // queued cloud mirror must not upload while the module loads. The
+      // module closes it again (idempotent) and waits for any request in
+      // flight; a profile erasure flushes first instead.
+      cloudProjectAutosaveRef.current?.closeProject();
+    }
     let run: typeof CloudDataDeletionRun;
     try {
       run = await cloudDataDeletionRun();
@@ -29901,7 +29917,7 @@ export function App() {
     signal?: AbortSignal,
     expectedProjectId?: string
   ): Promise<UnitsConversionPreparation> {
-    const run = await unitsConversionRun();
+    const run = await loadUnitsConversionRun();
     return run.prepareStoredUnitsConversion(
       unitsConversionHost(),
       to,
@@ -29913,7 +29929,7 @@ export function App() {
   async function convertStoredUnitsInPlace(
     prepared: PreparedConversion
   ): Promise<ConvertUnitsOutcome> {
-    const run = await unitsConversionRun();
+    const run = await loadUnitsConversionRun();
     return run.convertStoredUnitsInPlace(unitsConversionHost(), prepared);
   }
   const convertStoredUnitsInPlaceRef = useRef(convertStoredUnitsInPlace);
