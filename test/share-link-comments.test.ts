@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import worker from '../apps/web/worker/index';
-import { D1R2PersistenceService } from '@openzcad/cloudflare-adapters';
+import {
+  D1R2PersistenceService,
+  projectLiveAccessExistsSql
+} from '@openzcad/cloudflare-adapters';
 import { createProjectDocument } from '@openzcad/document-core';
 import { toUserId, type ProjectComment } from '@openzcad/shared';
 import { hashProjectInvitationToken } from '../apps/web/worker/sharing';
@@ -184,7 +187,18 @@ describe('L08 commenter links (migration 0059)', () => {
     await createProjectComment(
       env.DB,
       document.projectId,
-      { userId: document.ownerUserId, role: 'owner', name: 'Owner' },
+      {
+        userId: document.ownerUserId,
+        role: 'owner',
+        name: 'Owner',
+        liveAccess: (need) =>
+          projectLiveAccessExistsSql(
+            env,
+            document.projectId,
+            document.ownerUserId,
+            need
+          )
+      },
       {
         anchor: { point: [1, 2, 3], documentVersion: 1 },
         text: 'Member comment'
@@ -244,11 +258,25 @@ describe('L08 commenter links (migration 0059)', () => {
   it('charges the shared write budget only for a validated plaintext comment', async () => {
     const { db, document, env, service } = database();
     await link(service, document, 'share_c', 'c', true);
+    let revokeDuringDebit = false;
     const limited = {
       ...env,
       ENVIRONMENT: 'beta' as const,
       AUTH_MODE: 'email-code' as const,
-      AUTH_OTP_PEPPER: 'comment-limit-test'
+      AUTH_OTP_PEPPER: 'comment-limit-test',
+      DB: sqliteD1(db, {
+        onStatement(sql, bindings) {
+          if (
+            revokeDuringDebit &&
+            sql.includes('INSERT INTO auth_rate_limits') &&
+            bindings[0] === 'plain-share-comment-link-writes:share_c'
+          ) {
+            db.prepare(
+              "UPDATE project_share_links SET revoked_at = unixepoch() WHERE id = 'share_c'"
+            ).run();
+          }
+        }
+      })
     };
     const post = (body: string) =>
       worker.fetch(
@@ -288,6 +316,12 @@ describe('L08 commenter links (migration 0059)', () => {
     expect(bucket.get('plain-share-comment-link-writes:share_c')).toMatchObject(
       { request_count: 1 }
     );
+
+    revokeDuringDebit = true;
+    expect((await post(JSON.stringify(valid))).status).toBe(404);
+    expect(
+      db.prepare('SELECT COUNT(*) AS count FROM project_comments').get()
+    ).toEqual({ count: 1 });
   });
 
   it('serves no comments for a trashed or encrypted project', async () => {

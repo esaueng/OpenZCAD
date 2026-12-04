@@ -4,7 +4,8 @@ import worker from '../apps/web/worker/index';
 import {
   D1R2PersistenceService,
   isE2eeShareLinkHistoryReady,
-  isShareLinkHistoryReady
+  isShareLinkHistoryReady,
+  projectLiveAccessExistsSql
 } from '@openzcad/cloudflare-adapters';
 import {
   addPrimitiveFeature,
@@ -33,7 +34,10 @@ import {
   type ProjectShareLinkSummary,
   type SharedProjectResponse
 } from '@openzcad/shared';
-import { createProjectComment } from '../apps/web/worker/projectComments';
+import {
+  createProjectComment,
+  type CommentActor
+} from '../apps/web/worker/projectComments';
 import {
   hashFrozenShareLinkToken,
   hashProjectInvitationToken
@@ -999,10 +1003,17 @@ describe('comments through a link without history', () => {
     const seen = async (seed: string) =>
       ((await (await visit(seed)).json()) as { comments: ProjectComment[] })
         .comments;
-    const owner = {
+    const owner: CommentActor = {
       userId: document.ownerUserId,
       name: 'Owner',
-      role: 'owner' as const
+      role: 'owner' as const,
+      liveAccess: (need) =>
+        projectLiveAccessExistsSql(
+          env,
+          document.projectId,
+          document.ownerUserId,
+          need
+        )
     };
     return { db, document, env, visit, seen, owner };
   }

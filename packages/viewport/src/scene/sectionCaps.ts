@@ -29,6 +29,62 @@ export function plainFloat32Positions(
 }
 
 /**
+ * The geometry's bounding box, computed again only when its positions have
+ * changed since the last cut. A slider drag cuts the same unchanged meshes at
+ * every step, and the full pass over each one's vertices was a fifth of a
+ * cap's cost.
+ */
+const boundsComputedFrom = new WeakMap<
+  THREE.BufferGeometry,
+  {
+    position: THREE.BufferAttribute | THREE.InterleavedBufferAttribute;
+    version: number;
+    box: THREE.Box3;
+  }
+>();
+function geometryBounds(
+  geometry: THREE.BufferGeometry,
+  position: THREE.BufferAttribute | THREE.InterleavedBufferAttribute
+): THREE.Box3 {
+  const version = positionVersionOf(position)!;
+  const known = boundsComputedFrom.get(geometry);
+  if (
+    known &&
+    known.position === position &&
+    known.version === version &&
+    geometry.boundingBox === known.box
+  ) {
+    return known.box;
+  }
+  geometry.computeBoundingBox();
+  const box = geometry.boundingBox!;
+  boundsComputedFrom.set(geometry, { position, version, box });
+  return box;
+}
+
+/**
+ * True when every corner of `box` lies strictly on one side of `plane`. The
+ * plane's signed distance is linear, so every vertex inside the box is on
+ * that side too, and the extreme test at the end of
+ * {@link sectionCapGeometry} would return null for this mesh after scanning
+ * all of it. The box is the display mesh's own, from its vertices, so it
+ * encloses them (unlike a kernel box, which need not enclose the surface).
+ */
+function planeMissesBox(plane: THREE.Plane, box: THREE.Box3): boolean {
+  const { x: nx, y: ny, z: nz } = plane.normal;
+  // The corner nearest each side, per axis.
+  const lowX = nx >= 0 ? box.min.x : box.max.x;
+  const lowY = ny >= 0 ? box.min.y : box.max.y;
+  const lowZ = nz >= 0 ? box.min.z : box.max.z;
+  const highX = nx >= 0 ? box.max.x : box.min.x;
+  const highY = ny >= 0 ? box.max.y : box.min.y;
+  const highZ = nz >= 0 ? box.max.z : box.min.z;
+  const lowest = nx * lowX + ny * lowY + nz * lowZ + plane.constant;
+  const highest = nx * highX + ny * highY + nz * highZ + plane.constant;
+  return lowest > 0 || highest < 0;
+}
+
+/**
  * Intersect the disposable tessellation, weld its face seams, and triangulate
  * closed contours by nesting depth (outer material, hole, island, ...).
  * Open/branched contours are deliberately not filled: an incomplete display
@@ -41,8 +97,9 @@ export function sectionCapGeometry(
 ): THREE.BufferGeometry | null {
   const positions = geometry.getAttribute('position');
   if (!positions) return null;
-  geometry.computeBoundingBox();
-  const bounds = geometry.boundingBox!;
+  const bounds = geometryBounds(geometry, positions);
+  // A body the plane misses: nothing to cut, without walking its triangles.
+  if (!bounds.isEmpty() && planeMissesBox(plane, bounds)) return null;
   const tolerance = Math.max(
     bounds.getSize(new THREE.Vector3()).length() * 1e-7,
     1e-7
