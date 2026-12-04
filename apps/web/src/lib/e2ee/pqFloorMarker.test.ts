@@ -73,8 +73,68 @@ describe('PQ floor markers', () => {
     expect(Object.keys(localStoragePqFloorMarkers(null)).sort()).toEqual([
       'forgetIfCurrent',
       'load',
+      'restoreIfAbsent',
       'save'
     ]);
+  });
+
+  // #2618 re-check: a tab that saved the marker must not keep reading it
+  // from page memory once another tab's reset removed it from storage.
+  it('reads storage, not this page’s copy, once another tab forgot the marker', () => {
+    const storage = memoryStorage();
+    const stale = localStoragePqFloorMarkers(storage);
+    const other = localStoragePqFloorMarkers(storage);
+    stale.save(marker('user_a'));
+    expect(other.forgetIfCurrent('user_a', marker('user_a'))).toBe(true);
+    expect(stale.load('user_a')).toBeNull();
+    // And it compares what storage holds, so it cannot forget it again.
+    expect(stale.forgetIfCurrent('user_a', marker('user_a'))).toBe(false);
+  });
+
+  it('keeps a marker whose write storage refused in this page only', () => {
+    const storage = memoryStorage();
+    let full = true;
+    const store = localStoragePqFloorMarkers({
+      ...storage,
+      setItem: (name, value) => {
+        if (full) throw new DOMException('full', 'QuotaExceededError');
+        storage.setItem(name, value);
+      }
+    });
+    store.save(marker('user_a'));
+    expect(store.load('user_a')).toEqual(marker('user_a'));
+    expect(localStoragePqFloorMarkers(storage).load('user_a')).toBeNull();
+    // Once a write lands, storage is the only source again.
+    full = false;
+    store.save(marker('user_a', 5));
+    storage.removeItem([...storage.items.keys()][0]!);
+    expect(store.load('user_a')).toBeNull();
+  });
+
+  it('fails the reset, keeping the marker, when storage refuses the removal', () => {
+    const storage = memoryStorage();
+    const store = localStoragePqFloorMarkers({
+      ...storage,
+      removeItem: () => {
+        throw new Error('blocked');
+      }
+    });
+    store.save(marker('user_a'));
+    expect(() => store.forgetIfCurrent('user_a', marker('user_a'))).toThrow(
+      'blocked'
+    );
+    expect(store.load('user_a')).toEqual(marker('user_a'));
+  });
+
+  it('restores the reset’s marker only while none is held', () => {
+    const storage = memoryStorage();
+    const store = localStoragePqFloorMarkers(storage);
+    store.restoreIfAbsent(marker('user_a'));
+    expect(store.load('user_a')).toEqual(marker('user_a'));
+    const newer = { ...marker('user_a', 9), identityKeyHash: 'ef'.repeat(32) };
+    localStoragePqFloorMarkers(storage).save(newer);
+    store.restoreIfAbsent(marker('user_a'));
+    expect(store.load('user_a')).toEqual(newer);
   });
 
   // #2618: the user's explicit reset after an erasure.

@@ -9,17 +9,31 @@ import {
 
 const load = vi.hoisted(() => vi.fn());
 const forget = vi.hoisted(() => vi.fn());
-vi.mock('../lib/e2ee/accountKeys', async (original) => ({
-  ...(await original<typeof KeysModule>()),
-  loadEncryption: load,
-  forgetEarlierAccountTrust: forget
-}));
+const offerFor = vi.hoisted(() => vi.fn());
+vi.mock('../lib/e2ee/accountKeys', async (original) => {
+  const actual = await original<typeof KeysModule>();
+  // The offer reads the pin from IndexedDB, which these tests do not open.
+  offerFor.mockImplementation(
+    async (ctx: { userId: string }, state: EncryptionState) =>
+      actual.canForgetEarlierAccountTrust(ctx.userId, state)
+        ? { userId: ctx.userId, pin: null, marker: null }
+        : null
+  );
+  return {
+    ...actual,
+    loadEncryption: load,
+    earlierAccountTrustOffer: offerFor,
+    forgetEarlierAccountTrust: forget
+  };
+});
 // The invitations card reads the server; it is not what these tests cover.
 vi.mock('./EncryptedInvitations', () => ({ EncryptedInvitations: () => null }));
 const { EncryptionSettings } = await import('./EncryptionSettings');
 
 afterEach(() => {
-  vi.clearAllMocks();
+  load.mockReset();
+  forget.mockReset();
+  offerFor.mockClear();
   setPqFloorMarkersForTesting(null);
 });
 
@@ -27,7 +41,7 @@ const notSetUp = {
   kind: 'not-set-up',
   previous: []
 } as unknown as EncryptionState;
-const OFFER = /remembers encryption keys from an earlier version/;
+const OFFER = /remembers encryption keys that your account no longer shows/;
 
 // #2618: after an erasure the user, and only the user, forgets the keys
 // this browser remembers from the earlier account.
@@ -37,6 +51,7 @@ describe('Settings › Encryption › forgetting earlier keys', () => {
     forget.mockResolvedValue(notSetUp);
     render(<EncryptionSettings userId="user_forget" />);
     await screen.findByText(OFFER);
+    expect(screen.getByText(/If you didn’t, stop and check/)).toBeTruthy();
 
     fireEvent.click(
       screen.getByRole('button', { name: /Forget on this browser/ })
@@ -55,7 +70,13 @@ describe('Settings › Encryption › forgetting earlier keys', () => {
         screen.getByRole('button', { name: 'Forget keys on this browser' })
       );
     });
+    // The reset gets the trust the offer was shown for.
     expect(forget).toHaveBeenCalledTimes(1);
+    expect(forget.mock.calls[0]![1]).toEqual({
+      userId: 'user_forget',
+      pin: null,
+      marker: null
+    });
     await screen.findByText('Encryption is off');
   });
 

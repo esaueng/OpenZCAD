@@ -83,6 +83,7 @@ import {
   approveDevice,
   beginCompareApproval,
   canForgetEarlierAccountTrust,
+  earlierAccountTrustOffer,
   confirmApprovalCode,
   enrollWithPasskey,
   enrollWithRecoveryKey,
@@ -131,6 +132,7 @@ import { eraseAccountWithKeyCleanup } from '../apps/web/src/lib/e2ee/accountEras
 import {
   localStoragePqFloorMarkers,
   PqDowngradeError,
+  recordPqFloorMarker,
   refuseClassicalAfterFloor,
   setPqFloorMarkersForTesting,
   type PqFloorMarkerStore
@@ -1141,28 +1143,62 @@ function eraseWith(f: Fixture, erase: () => Promise<{ signedOut: boolean }>) {
   });
 }
 
+/** The offer Settings shows for the account's state now, and that state. */
+async function offerNow(ctx: E2eeContext) {
+  const state = await loadEncryption(ctx);
+  return { state, offer: await earlierAccountTrustOffer(ctx, state) };
+}
+
+/** localStorage as two tabs of one browser share it. */
+function sharedStorage() {
+  const items = new Map<string, string>();
+  return {
+    getItem: (name: string) => items.get(name) ?? null,
+    setItem: (name: string, value: string) => void items.set(name, value),
+    removeItem: (name: string) => void items.delete(name)
+  };
+}
+
+/** A fork of a switched account: the server replays its pre-floor list. */
+async function preFloorFork() {
+  const f = await fixture();
+  const preFloor = await f.srv.real.account();
+  const preFloorList = f.account.list;
+  const committed = await commit(f);
+  f.srv.replay = preFloor;
+  lockAccount(USER);
+  return {
+    ...f,
+    preFloor,
+    preFloorList,
+    switchedList: ready(committed.state).list
+  };
+}
+
 describe('forgetting an earlier version of the account on this browser (#2618)', () => {
   it('erase, sign in, setup refused, the user forgets the old keys, set up, reload', async () => {
     const f = await switched();
     expect((await eraseWith(f, () => workerErasure(f))).signedOut).toBe(true);
     // The erasure answer forgets no anti-downgrade trust by itself.
     expect(markers.load(USER)).not.toBeNull();
+    expect(await f.laptop.store.loadPin(USER)).not.toBeNull();
 
-    // Signing in again reopens the key session; the account is gone.
+    // Signing in again reopens the key session; the account is gone, which
+    // the pin this browser holds reads as an omitted list.
     allowKeySession(getKeySessionRevision());
-    const before = await loadEncryption(f.laptop);
-    expect(before.kind).toBe('not-set-up');
-    expect(canForgetEarlierAccountTrust(USER, before)).toBe(true);
+    const { state: before, offer } = await offerNow(f.laptop);
+    expect(before.kind).toBe('fork');
+    expect(offer).not.toBeNull();
     const recovery = await generateRecoveryKey();
     await expect(
       setUpEncryption(f.laptop, {
         recoverySecret: recovery.secret,
         label: 'Same browser'
       })
-    ).rejects.toBeInstanceOf(PqDowngradeError);
+    ).rejects.toThrow();
 
     // The user confirms the reset in Settings.
-    const reset = await forgetEarlierAccountTrust(f.laptop);
+    const reset = await forgetEarlierAccountTrust(f.laptop, offer!);
     expect(reset.kind).toBe('not-set-up');
     expect(canForgetEarlierAccountTrust(USER, reset)).toBe(false);
     expect(markers.load(USER)).toBeNull();
@@ -1188,14 +1224,14 @@ describe('forgetting an earlier version of the account on this browser (#2618)',
   it('is not offered, and refuses, while the current list verifies', async () => {
     const f = await switched();
     lockAccount(USER);
-    const state = await loadEncryption(f.laptop);
+    const { state, offer } = await offerNow(f.laptop);
     expect(state.kind).toBe('ready');
-    expect(canForgetEarlierAccountTrust(USER, state)).toBe(false);
+    expect(offer).toBeNull();
     const marker = markers.load(USER);
     const pin = await f.laptop.store.loadPin(USER);
-    await expect(forgetEarlierAccountTrust(f.laptop)).rejects.toMatchObject({
-      code: 'invalid-request'
-    });
+    await expect(
+      forgetEarlierAccountTrust(f.laptop, { userId: USER, pin, marker })
+    ).rejects.toThrow('still match');
     expect(markers.load(USER)).toEqual(marker);
     expect(await f.laptop.store.loadPin(USER)).toEqual(pin);
     expect(await f.laptop.store.loadDevice(USER)).not.toBeNull();
@@ -1208,11 +1244,14 @@ describe('forgetting an earlier version of the account on this browser (#2618)',
     ).toBe(false);
   });
 
-  it('forgets no floor on any erasure answer, so the old list stays refused', async () => {
+  // Re-check finding 2: an erasure answer retires nothing, so a false one
+  // leaves the live account verifiable and recoverable here.
+  it('forgets no trust on any erasure answer: the old list stays refused, and the live account comes back', async () => {
     const f = await fixture();
     const preFloor = await f.srv.real.account();
     await commit(f);
     const marker = markers.load(USER);
+    const pin = await f.laptop.store.loadPin(USER);
     expect(marker).not.toBeNull();
     // A success-shaped answer for an erasure the server did not perform,
     // an answer that signs nothing out, and a failure.
@@ -1229,25 +1268,41 @@ describe('forgetting an earlier version of the account on this browser (#2618)',
       })
     ).rejects.toThrow('Server unavailable');
     expect(markers.load(USER)).toEqual(marker);
+    expect(await f.laptop.store.loadPin(USER)).toEqual(pin);
     // The server, which kept the account, replays the pre-floor list.
     allowKeySession(getKeySessionRevision());
     f.srv.replay = preFloor;
     expect((await loadEncryption(f.laptop)).kind).toBe('fork');
+    expect(markers.load(USER)).toEqual(marker);
+    // Then serves the genuine list again: it verifies, offers no reset, and
+    // the recovery key brings this browser back as a device.
+    f.srv.replay = null;
+    const { state, offer } = await offerNow(f.laptop);
+    const account = ready(state);
+    expect(offer).toBeNull();
+    expect(account.device).toBeNull();
+    expect(isSwitchedList(account.list)).toBe(true);
+    const enrolled = ready(
+      await enrollWithRecoveryKey(
+        { ...f.laptop, pqKeys: memoryPqKeyStore() },
+        account,
+        f.recovery.secret,
+        'Same browser'
+      )
+    );
+    expect(enrolled.unlocked).toBe(true);
+    expect(enrolled.device).not.toBeNull();
     expect(markers.load(USER)).toEqual(marker);
   });
 
   // The trade-off the user accepts by confirming: afterwards this browser
   // trusts what the server shows on first sight, like a new browser.
   it('trusts the next list on first sight after the user’s reset', async () => {
-    const f = await fixture();
-    const preFloor = await f.srv.real.account();
-    await commit(f);
-    f.srv.replay = preFloor;
-    lockAccount(USER);
-    const forked = await loadEncryption(f.laptop);
+    const f = await preFloorFork();
+    const { state: forked, offer } = await offerNow(f.laptop);
     expect(forked.kind).toBe('fork');
-    expect(canForgetEarlierAccountTrust(USER, forked)).toBe(true);
-    const after = await forgetEarlierAccountTrust(f.laptop);
+    expect(offer).not.toBeNull();
+    const after = await forgetEarlierAccountTrust(f.laptop, offer!);
     expect(after.kind).toBe('ready');
     const account = ready(after);
     expect(isSwitchedList(account.list)).toBe(false);
@@ -1256,6 +1311,150 @@ describe('forgetting an earlier version of the account on this browser (#2618)',
     expect(toHex((await f.laptop.store.loadPin(USER))!.identityKeyHash)).toBe(
       toHex(f.account.list.identityKeyHash)
     );
+  });
+
+  // Re-check finding 1: a tab that recorded the old floor must not judge
+  // the recreated account by its own page's copy of it.
+  it('leaves the recreated account alone in a tab that held the old floor', async () => {
+    const storage = sharedStorage();
+    const staleTab = localStoragePqFloorMarkers(storage);
+    const resetTab = localStoragePqFloorMarkers(storage);
+    markers = staleTab;
+    setPqFloorMarkersForTesting(staleTab);
+    const f = await switched();
+    expect(staleTab.load(USER)).not.toBeNull();
+    await eraseWith(f, () => workerErasure(f));
+    allowKeySession(getKeySessionRevision());
+    // The stale tab shows the offer, and the user leaves it open.
+    const stale = await offerNow(f.laptop);
+    expect(stale.offer).not.toBeNull();
+
+    // In another tab the user resets and sets the account up again.
+    setPqFloorMarkersForTesting(resetTab);
+    const { offer } = await offerNow(f.laptop);
+    await forgetEarlierAccountTrust(f.laptop, offer!);
+    const recovery = await generateRecoveryKey();
+    const fresh = ready(
+      await setUpEncryption(f.laptop, {
+        recoverySecret: recovery.secret,
+        label: 'Same browser'
+      })
+    );
+    const pin = await f.laptop.store.loadPin(USER);
+    const device = await f.laptop.store.loadDevice(USER);
+
+    // Back in the stale tab: the recreated account verifies, nothing is
+    // offered, and the offer it still shows forgets nothing.
+    setPqFloorMarkersForTesting(staleTab);
+    lockAccount(USER);
+    const now = await offerNow(f.laptop);
+    expect(ready(now.state).fingerprint).toBe(fresh.fingerprint);
+    expect(now.offer).toBeNull();
+    await expect(
+      forgetEarlierAccountTrust(f.laptop, stale.offer!)
+    ).rejects.toThrow('another tab');
+    expect(await f.laptop.store.loadPin(USER)).toEqual(pin);
+    expect(await f.laptop.store.loadDevice(USER)).toEqual(device);
+  });
+
+  // Re-check finding 3: a list another tab adopts between the marker's
+  // removal and the pin's.
+  it('keeps the floor when another tab moves the pin during the reset', async () => {
+    const f = await preFloorFork();
+    // This browser still holds the pre-floor pin beside the floor marker.
+    const switchedPin = await f.laptop.store.loadPin(USER);
+    expect(await f.laptop.store.forgetPinIfCurrent(USER, switchedPin)).toBe(
+      true
+    );
+    await f.laptop.store.savePin(USER, f.preFloorList);
+    const marker = markers.load(USER);
+    const { state, offer } = await offerNow(f.laptop);
+    expect(state.kind).toBe('fork');
+    expect(offer).toMatchObject({ marker });
+
+    // Another tab adopts the switched list after the marker went, before
+    // its own marker write lands.
+    const inner = f.laptop.store;
+    const racing: E2eeContext = {
+      ...f.laptop,
+      store: {
+        ...inner,
+        forgetPinIfCurrent: async (userId, expected) => {
+          expect(markers.load(USER)).toBeNull();
+          await inner.savePin(USER, f.switchedList);
+          return inner.forgetPinIfCurrent(userId, expected);
+        }
+      }
+    };
+    await expect(
+      forgetEarlierAccountTrust(racing, offer!)
+    ).rejects.toMatchObject({ code: 'invalid-request' });
+    expect(markers.load(USER)).toEqual(marker);
+    expect(await inner.loadPin(USER)).toEqual(switchedPin);
+    // That tab's own marker write then lands on the same floor.
+    recordPqFloorMarker(f.switchedList);
+    expect(markers.load(USER)).toEqual(marker);
+    // The pre-floor replay is still refused.
+    expect((await loadEncryption(f.laptop)).kind).toBe('fork');
+  });
+
+  // Re-check finding 4: a failed deletion leaves the trust and the offer.
+  it('keeps the trust and the offer when deleting the device fails, and a retry completes', async () => {
+    const f = await preFloorFork();
+    const { offer } = await offerNow(f.laptop);
+    const marker = markers.load(USER);
+    const pin = await f.laptop.store.loadPin(USER);
+    const failing: E2eeContext = {
+      ...f.laptop,
+      store: {
+        ...f.laptop.store,
+        deleteDevice: async () => {
+          throw new Error('Keychain refused the removal');
+        }
+      }
+    };
+    await expect(forgetEarlierAccountTrust(failing, offer!)).rejects.toThrow(
+      'Keychain refused'
+    );
+    expect(markers.load(USER)).toEqual(marker);
+    expect(await f.laptop.store.loadPin(USER)).toEqual(pin);
+    const again = await offerNow(f.laptop);
+    expect(again.state.kind).toBe('fork');
+    expect(again.offer).toEqual(offer);
+    expect((await forgetEarlierAccountTrust(f.laptop, again.offer!)).kind).toBe(
+      'ready'
+    );
+    expect(markers.load(USER)).toBeNull();
+    expect(await f.laptop.store.loadDevice(USER)).toBeNull();
+  });
+
+  // Re-check finding 5: the open request's id survives a failed cancel.
+  it('keeps the approval request and everything else when its cancellation fails', async () => {
+    const f = await preFloorFork();
+    const device = (await f.laptop.store.loadDevice(USER))!;
+    await f.laptop.store.saveDevice({
+      ...device,
+      approval: { id: 'apr_pending', nonce: null }
+    });
+    const { offer } = await offerNow(f.laptop);
+    const marker = markers.load(USER);
+    const offline: E2eeContext = {
+      ...f.laptop,
+      api: {
+        ...f.laptop.api,
+        cancelApproval: async () => {
+          throw new TypeError('Failed to fetch');
+        }
+      }
+    };
+    await expect(forgetEarlierAccountTrust(offline, offer!)).rejects.toThrow(
+      'Failed to fetch'
+    );
+    expect((await f.laptop.store.loadDevice(USER))?.approval?.id).toBe(
+      'apr_pending'
+    );
+    expect(markers.load(USER)).toEqual(marker);
+    expect(await f.laptop.store.loadPin(USER)).toEqual(offer!.pin);
   });
 });
 

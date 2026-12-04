@@ -104,69 +104,55 @@ describe.each(['memory', 'indexeddb'] as const)(
   '%s atomic device-list pins',
   (backend) => {
     if (backend === 'indexeddb')
-      it('reads and retires an existing legacy pin record', async () => {
+      it('reads legacy pin records, and no longer refuses an identity an erasure retired', async () => {
         const [left, right] = await stores(backend);
-        const a = await fixture();
-        const db = await new Promise<IDBDatabase>((resolve, reject) => {
-          const request = indexedDB.open('openzcad-e2ee', 1);
-          request.onsuccess = () => resolve(request.result);
-          request.onerror = () =>
-            reject(
-              new Error(
-                request.error?.message ?? 'Legacy pin fixture did not open'
-              )
-            );
-        });
-        try {
-          await new Promise<void>((resolve, reject) => {
-            const tx = db.transaction('pins', 'readwrite');
-            tx.objectStore('pins').put(a.list.pin, USER);
-            tx.oncomplete = () => resolve();
-            tx.onabort = tx.onerror = () =>
+        const a = await fixture(),
+          b = await fixture();
+        const put = async (value: unknown, key: string) => {
+          const db = await new Promise<IDBDatabase>((resolve, reject) => {
+            const request = indexedDB.open('openzcad-e2ee', 1);
+            request.onsuccess = () => resolve(request.result);
+            request.onerror = () =>
               reject(
                 new Error(
-                  tx.error?.message ?? 'Legacy pin fixture write failed'
+                  request.error?.message ?? 'Legacy pin fixture did not open'
                 )
               );
           });
-        } finally {
-          db.close();
-        }
+          try {
+            await new Promise<void>((resolve, reject) => {
+              const tx = db.transaction('pins', 'readwrite');
+              tx.objectStore('pins').put(value, key);
+              tx.oncomplete = () => resolve();
+              tx.onabort = tx.onerror = () =>
+                reject(
+                  new Error(
+                    tx.error?.message ?? 'Legacy pin fixture write failed'
+                  )
+                );
+            });
+          } finally {
+            db.close();
+          }
+        };
+        await put(a.list.pin, USER);
         expect(await left.loadPin(USER)).toEqual(a.list.pin);
-        await right.forgetErasedIdentity(USER, await left.loadPin(USER));
-        expect(await left.loadPin(USER)).toBeNull();
-        await expect(left.savePin(USER, a.list)).rejects.toHaveProperty(
-          'reason',
-          'identity'
+        // Before #2618 an erasure answer retired the identity; a false
+        // answer then kept the live account out of this browser for good.
+        await put(
+          {
+            pin: null,
+            erasedIdentities: [new Uint8Array(b.list.pin.identityKeyHash)]
+          },
+          USER
         );
+        expect(await right.loadPin(USER)).toBeNull();
+        await right.savePin(USER, b.list);
+        expect(await left.loadPin(USER)).toEqual(b.list.pin);
       });
-    it('retires erased trust across tabs and repeated erasures without admitting old replies', async () => {
-      const [left, right] = await stores(backend);
-      const a = await fixture(),
-        b = await fixture(),
-        c = await fixture();
-      await left.savePin(USER, a.list);
-      const snapshot = await left.loadPin(USER);
-      const advanced = await a.extend(a.list, a.chain, 2);
-      await right.savePin(USER, advanced.list);
-      await left.forgetErasedIdentity(USER, snapshot);
-      expect(await right.loadPin(USER)).toBeNull();
-      await expect(right.savePin(USER, advanced.list)).rejects.toHaveProperty(
-        'reason',
-        'identity'
-      );
-      await right.savePin(USER, b.list, { replaceIdentityFrom: null });
-      await left.forgetErasedIdentity(USER, await left.loadPin(USER));
-      await right.savePin(USER, c.list, { replaceIdentityFrom: null });
-      for (const old of [a.list, advanced.list, b.list])
-        await expect(
-          left.savePin(USER, old, { replaceIdentityFrom: c.list.pin })
-        ).rejects.toHaveProperty('reason', 'identity');
-      expect(await left.loadPin(USER)).toEqual(c.list.pin);
-    });
 
-    // #2618: the user's explicit reset after an erasure forgets the pin
-    // record, retired identities included, but only the pin it judged.
+    // #2618: the user's explicit reset forgets the pin record, but only
+    // the pin it judged.
     it('forgets only the exact pin the user’s reset judged, then trusts afresh', async () => {
       const [left, right] = await stores(backend);
       const a = await fixture();
@@ -177,36 +163,16 @@ describe.each(['memory', 'indexeddb'] as const)(
       // Another tab moved the pin since: nothing is forgotten.
       expect(await left.forgetPinIfCurrent(USER, snapshot)).toBe(false);
       expect(await right.loadPin(USER)).toEqual(advanced.list.pin);
+      expect(await left.forgetPinIfCurrent(USER, null)).toBe(false);
       expect(
         await left.forgetPinIfCurrent(USER, await right.loadPin(USER))
       ).toBe(true);
       expect(await right.loadPin(USER)).toBeNull();
-      // An erased identity is forgotten with the record.
-      await right.savePin(USER, a.list);
-      await left.forgetErasedIdentity(USER, await left.loadPin(USER));
-      await expect(left.savePin(USER, a.list)).rejects.toHaveProperty(
-        'reason',
-        'identity'
-      );
-      expect(await right.forgetPinIfCurrent(USER, null)).toBe(true);
+      // Afterwards any list is accepted as on first sight.
       await left.savePin(USER, a.list);
       expect(await right.loadPin(USER)).toEqual(a.list.pin);
     });
 
-    it('preserves a newly replaced identity when an older erasure completes', async () => {
-      const [left, right] = await stores(backend);
-      const a = await fixture(),
-        b = await fixture();
-      await left.savePin(USER, a.list);
-      const snapshot = await left.loadPin(USER);
-      await right.savePin(USER, b.list, { replaceIdentityFrom: snapshot });
-      await left.forgetErasedIdentity(USER, snapshot);
-      await left.forgetErasedIdentity(USER, null);
-      expect(await right.loadPin(USER)).toEqual(b.list.pin);
-      await expect(
-        left.savePin(USER, a.list, { replaceIdentityFrom: b.list.pin })
-      ).rejects.toHaveProperty('reason', 'identity');
-    });
     it('atomically retains one non-extractable device across connections and retries', async () => {
       const [left, right] = await stores(backend);
       const candidate = async (deviceId: string): Promise<StoredDevice> => {

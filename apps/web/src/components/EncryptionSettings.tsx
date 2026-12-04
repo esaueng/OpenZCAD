@@ -19,13 +19,13 @@ import {
 import {
   addPasskey,
   advanceApprovalAsNewDevice,
-  canForgetEarlierAccountTrust,
   cancelApprovalRequest,
   confirmApprovalCode,
   defaultDeviceLabel,
   enrollWithPasskey,
   enrollWithRecoveryKey,
   EncryptionFlowError,
+  earlierAccountTrustOffer,
   forgetEarlierAccountTrust,
   forgetThisDevice,
   isPqPendingDevice,
@@ -39,6 +39,7 @@ import {
   revokeReadOnlyDevices,
   type AccountView,
   type E2eeContext,
+  type EarlierAccountTrust,
   type EncryptionState,
   type NewDeviceApprovalStep
 } from '../lib/e2ee/accountKeys';
@@ -333,10 +334,7 @@ function AccountEncryptionSettings({ userId }: { userId: string }) {
             If this keeps happening, compare your fingerprint (under Advanced
             encryption settings) on another device before trusting this one.
           </Notice>
-          <ForgetEarlierKeys
-            busy={busy}
-            onForget={() => void run(() => forgetEarlierAccountTrust(ctx))}
-          />
+          <ForgetEarlierKeys {...shared} state={state} />
         </Group>
       ) : state.kind === 'not-set-up' ? (
         <>
@@ -359,12 +357,7 @@ function AccountEncryptionSettings({ userId }: { userId: string }) {
             >
               Turn it on so only your devices can read your cloud projects.
             </Summary>
-            {canForgetEarlierAccountTrust(userId, state) ? (
-              <ForgetEarlierKeys
-                busy={busy}
-                onForget={() => void run(() => forgetEarlierAccountTrust(ctx))}
-              />
-            ) : null}
+            <ForgetEarlierKeys {...shared} state={state} />
             <PendingLinkNotice />
           </Group>
           <EncryptedInvitations ready={false} />
@@ -441,16 +434,35 @@ function AccountEncryptionSettings({ userId }: { userId: string }) {
  * The user's explicit reset of the encryption keys this browser remembers
  * from an earlier version of the account (ADR-024, Anti-downgrade): offered
  * only while that trust cannot be satisfied, run only by a click here and a
- * confirmation. Nothing a server answers forgets them.
+ * confirmation. Nothing a server answers forgets them. The offer holds the
+ * trust it was shown for, read from storage for this `state`; the reset
+ * forgets exactly that, or refuses if another tab has changed it since.
  */
 function ForgetEarlierKeys({
+  ctx,
   busy,
-  onForget
-}: {
-  busy: boolean;
-  onForget(): void;
-}) {
+  run,
+  state
+}: Shared & { state: EncryptionState }) {
+  const [offer, setOffer] = useState<EarlierAccountTrust | null>(null);
   const [confirming, setConfirming] = useState(false);
+  useEffect(() => {
+    let live = true;
+    setOffer(null);
+    setConfirming(false);
+    earlierAccountTrustOffer(ctx, state).then(
+      (next) => {
+        if (live) setOffer(next);
+      },
+      () => {
+        // Unreadable trust offers nothing.
+      }
+    );
+    return () => {
+      live = false;
+    };
+  }, [ctx, state]);
+  if (!offer) return null;
   if (!confirming) {
     return (
       <Notice
@@ -466,9 +478,10 @@ function ForgetEarlierKeys({
           </button>
         }
       >
-        This browser remembers encryption keys from an earlier version of this
-        account. If you erased your account, forget them on this browser to set
-        it up again.
+        This browser remembers encryption keys that your account no longer
+        shows. If you erased this account and are setting it up again, forget
+        them on this browser. If you didn’t, stop and check: compare your
+        fingerprint on another device first.
       </Notice>
     );
   }
@@ -492,7 +505,7 @@ function ForgetEarlierKeys({
             disabled={busy}
             onClick={() => {
               setConfirming(false);
-              onForget();
+              void run(() => forgetEarlierAccountTrust(ctx, offer));
             }}
           >
             Forget keys on this browser
@@ -503,8 +516,8 @@ function ForgetEarlierKeys({
       This browser will stop checking your account against the keys it
       remembers, and will trust whatever keys the server shows next, as a new
       browser does. Its own device keys for this account are deleted too. Do
-      this only if you erased your account or set up encryption again on
-      purpose. Your other devices are not changed.
+      this only if you erased this account and set it up again, or are about to.
+      Your other devices are not changed.
     </Notice>
   );
 }

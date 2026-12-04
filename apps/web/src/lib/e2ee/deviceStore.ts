@@ -106,15 +106,9 @@ export interface DeviceKeyStore {
     list: VerifiedDeviceList,
     options?: PinUpdateOptions
   ): Promise<void>;
-  /** Retire only the identity captured before a confirmed account erasure. */
-  forgetErasedIdentity(
-    userId: string,
-    expected: DeviceListPin | null
-  ): Promise<void>;
   /**
    * The user's explicit reset of what this browser remembers of the
-   * account (`forgetEarlierAccountTrust`): drops the pin record, retired
-   * identities included, only while the stored pin is exactly `expected`
+   * account (`forgetEarlierAccountTrust`): drops the pin record only while the stored pin is exactly `expected`
    * (null: no pin), so a pin another tab moved since is kept. Nothing a
    * server answers calls it.
    */
@@ -124,9 +118,15 @@ export interface DeviceKeyStore {
   ): Promise<boolean>;
 }
 
+/**
+ * The stored pin record. `erasedIdentities` is what an account erasure
+ * retired before #2618; an erasure answer no longer retires anything (only
+ * the user's reset forgets trust), so a pin write leaves the list empty and
+ * an identity it named is no longer refused: a false erasure answer must not
+ * keep the live account out of this browser for good.
+ */
 interface StoredPin {
   pin: DeviceListPin | null;
-  /** Prevent an in-flight old response from restoring deliberately erased trust. */
   erasedIdentities: Uint8Array[];
 }
 
@@ -136,40 +136,12 @@ function storedPin(value?: StoredPin | DeviceListPin): StoredPin {
     : { pin: value ?? null, erasedIdentities: [] };
 }
 
-function retireIdentity(
-  current: StoredPin,
-  expected: DeviceListPin | null
-): StoredPin {
-  if (!expected) return current;
-  const erasedIdentities = current.erasedIdentities.map(
-    (hash) => new Uint8Array(hash)
-  );
-  if (
-    !erasedIdentities.some((hash) => sameBytes(hash, expected.identityKeyHash))
-  )
-    erasedIdentities.push(new Uint8Array(expected.identityKeyHash));
-  return {
-    pin:
-      current.pin &&
-      sameBytes(current.pin.identityKeyHash, expected.identityKeyHash)
-        ? null
-        : current.pin,
-    erasedIdentities
-  };
-}
-
 function acceptPin(
   current: StoredPin,
   next: ReturnType<typeof pinUpdate>
 ): StoredPin {
-  if (
-    current.erasedIdentities.some((hash) =>
-      sameBytes(hash, next.pin.identityKeyHash)
-    )
-  )
-    throw new DeviceListPinConflict('identity');
   checkPinUpdate(current.pin, next);
-  return { pin: next.pin, erasedIdentities: current.erasedIdentities };
+  return { pin: next.pin, erasedIdentities: [] };
 }
 
 export interface PinUpdateOptions {
@@ -344,9 +316,6 @@ export function memoryDeviceStore(): DeviceKeyStore {
     savePin: async (userId, list, options = {}) => {
       const next = pinUpdate(userId, list, options);
       pins.set(userId, acceptPin(storedPin(pins.get(userId)), next));
-    },
-    forgetErasedIdentity: async (userId, expected) => {
-      pins.set(userId, retireIdentity(storedPin(pins.get(userId)), expected));
     },
     forgetPinIfCurrent: async (userId, expected) => {
       if (!samePin(storedPin(pins.get(userId)).pin, expected)) return false;
@@ -554,26 +523,6 @@ export function indexedDbDeviceStore(): DeviceKeyStore {
       );
       const pin = storedPin(value as StoredPin | DeviceListPin | undefined).pin;
       return pin ? copyPin(pin) : null;
-    },
-    forgetErasedIdentity: async (userId, expected) => {
-      const snapshot = expected ? copyPin(expected) : null;
-      const db = await openDatabase();
-      await new Promise<void>((resolve, reject) => {
-        const tx = db.transaction(PINS, 'readwrite');
-        const objects = tx.objectStore(PINS);
-        tx.oncomplete = () => resolve();
-        tx.onabort = tx.onerror = () =>
-          reject(tx.error ?? new Error('IndexedDB pin erasure failed'));
-        const read = objects.get(userId);
-        read.onsuccess = () =>
-          objects.put(
-            retireIdentity(
-              storedPin(read.result as StoredPin | DeviceListPin | undefined),
-              snapshot
-            ),
-            userId
-          );
-      });
     },
     forgetPinIfCurrent: async (userId, expected) => {
       const snapshot = expected ? copyPin(expected) : null;

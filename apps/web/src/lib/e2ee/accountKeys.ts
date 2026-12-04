@@ -113,7 +113,8 @@ import {
   isPqSwitchedAccount,
   pqFloorMarkers,
   recordPqFloorMarker,
-  refuseClassicalAfterFloor
+  refuseClassicalAfterFloor,
+  type StoredPqFloorMarker
 } from './pqFloorMarker';
 import type { PqDeviceRecipient } from './pqSwitch';
 import {
@@ -2988,13 +2989,24 @@ export async function forgetThisDevice(ctx: E2eeContext): Promise<void> {
 }
 
 /**
+ * What the user's reset offer was made for: the device-list pin and the
+ * post-quantum floor marker this browser held when Settings showed it, both
+ * read from storage. The reset clears exactly these or nothing.
+ */
+export interface EarlierAccountTrust {
+  readonly userId: string;
+  readonly pin: DeviceListPin | null;
+  readonly marker: StoredPqFloorMarker | null;
+}
+
+/**
  * Whether Settings offers to forget the encryption keys this browser
  * remembers from an earlier version of the account: only while that trust
  * cannot be satisfied, so never for a list that still verifies against it.
  * That is a `fork` (the server shows a list the pin or floor marker
- * refuses), or no account on the server while this browser still holds the
- * account's post-quantum floor (after an erasure, a new setup of the same
- * user id is otherwise refused as a downgrade).
+ * refuses, or no list at all while this browser holds a pin, as after an
+ * erasure), or no account on the server while this browser still holds the
+ * account's post-quantum floor.
  */
 export function canForgetEarlierAccountTrust(
   userId: string,
@@ -3004,25 +3016,98 @@ export function canForgetEarlierAccountTrust(
   return state.kind === 'not-set-up' && pqFloorMarkers().load(userId) !== null;
 }
 
+/** The trust the reset would forget, read from storage now. */
+async function readEarlierAccountTrust(
+  ctx: E2eeContext
+): Promise<EarlierAccountTrust> {
+  const pin = await ctx.store.loadPin(ctx.userId);
+  return {
+    userId: ctx.userId,
+    pin,
+    marker: pqFloorMarkers().load(ctx.userId)
+  };
+}
+
+/**
+ * The offer Settings shows for `state`, or null: the trust it was made
+ * for, read when the notice is shown, for `forgetEarlierAccountTrust`.
+ */
+export async function earlierAccountTrustOffer(
+  ctx: E2eeContext,
+  state: EncryptionState
+): Promise<EarlierAccountTrust | null> {
+  if (!canForgetEarlierAccountTrust(ctx.userId, state)) return null;
+  return readEarlierAccountTrust(ctx);
+}
+
+function sameMarker(
+  a: StoredPqFloorMarker | null,
+  b: StoredPqFloorMarker | null
+): boolean {
+  if (!a || !b) return a === b;
+  return (
+    a.userId === b.userId &&
+    a.floorSequence === b.floorSequence &&
+    a.floorEntryHash === b.floorEntryHash &&
+    a.identityKeyHash === b.identityKeyHash &&
+    a.identityMlDsaKeyHash === b.identityMlDsaKeyHash
+  );
+}
+
+function sameTrust(a: EarlierAccountTrust, b: EarlierAccountTrust): boolean {
+  if (a.userId !== b.userId || !sameMarker(a.marker, b.marker)) return false;
+  if (!a.pin || !b.pin) return a.pin === b.pin;
+  return (
+    a.pin.sequence === b.pin.sequence &&
+    sameBytes(a.pin.identityKeyHash, b.pin.identityKeyHash) &&
+    sameBytes(a.pin.entryHash, b.pin.entryHash)
+  );
+}
+
+const trustMoved = () =>
+  new EncryptionFlowError(
+    'invalid-request',
+    'Your encryption keys changed in another tab, so nothing was forgotten. Reload and check again.'
+  );
+
 /**
  * The user's explicit reset, in this browser only, of what it remembers of
  * the account: the device-list pin, the post-quantum floor marker and this
  * browser's device and post-quantum keys for it (ADR-024, Anti-downgrade).
  * Only a click in Settings, after a confirmation, calls it; nothing a server
- * answers does. It refuses while the account's current list still verifies
- * against the stored trust, and clears only the pin and marker that check
- * judged, so trust another tab moved since is kept. Afterwards whatever the
- * server shows is trusted on first sight, as in a new browser: the user
- * accepts that by confirming.
+ * answers does. Afterwards whatever the server shows is trusted on first
+ * sight, as in a new browser: the user accepts that by confirming.
+ *
+ * It clears exactly the trust `offer` was shown for, read from storage then;
+ * it re-reads it from storage before checking the account again and under
+ * the device lock, and refuses if either changed (another tab adopted a new
+ * list, or reset and set the account up again), or if the account's list now
+ * verifies against it. Under the lock, in this order, so a failure at any
+ * step leaves the offer standing and the reset retryable:
+ *
+ * 1. this device's open approval request is canceled, confirmed by the
+ *    server (a failure keeps the request and its id on the device record);
+ * 2. its post-quantum keys and its device record (and native keys) go;
+ * 3. the marker, compared and removed in one step;
+ * 4. the pin, compared and removed in one IndexedDB transaction.
+ *
+ * Every other writer moves the pin before the marker (`persistDeviceList`)
+ * or writes the marker first with a floor the pin's list then carries (the
+ * switch), so a list another tab adopts between steps 3 and 4 shows as a
+ * moved pin at step 4: the reset then puts its marker back unless that tab
+ * already recorded one, and refuses.
  */
 export async function forgetEarlierAccountTrust(
-  ctx: E2eeContext
+  ctx: E2eeContext,
+  offer: EarlierAccountTrust
 ): Promise<EncryptionState> {
   requireActiveKeyContext(ctx);
-  // The trust the check below judges, captured first: a list that
-  // verifies would move the pin, and then nothing here matches it.
-  const pin = await ctx.store.loadPin(ctx.userId);
-  const marker = pqFloorMarkers().load(ctx.userId);
+  const unchanged = async () => {
+    if (!sameTrust(await readEarlierAccountTrust(ctx), offer))
+      throw trustMoved();
+    requireActiveKeyContext(ctx);
+  };
+  await unchanged();
   const state = await loadEncryption(ctx);
   requireActiveKeyContext(ctx);
   if (!canForgetEarlierAccountTrust(ctx.userId, state)) {
@@ -3031,24 +3116,30 @@ export async function forgetEarlierAccountTrust(
       'This browser’s encryption keys still match your account, so nothing was forgotten.'
     );
   }
+  await unchanged();
   lockAccount(ctx.userId);
   await ctx.store.withDeviceLock(ctx.userId, async () => {
-    requireActiveKeyContext(ctx);
-    if (!(await ctx.store.forgetPinIfCurrent(ctx.userId, pin))) {
-      throw new EncryptionFlowError(
-        'invalid-request',
-        'Your encryption keys changed in another tab. Reload and try again.'
-      );
-    }
-    if (marker) pqFloorMarkers().forgetIfCurrent(ctx.userId, marker);
-    requireActiveKeyContext(ctx);
+    await unchanged();
     // A request this device left open answers to keys it no longer has.
     const device = await ctx.store.loadDevice(ctx.userId);
+    requireActiveKeyContext(ctx);
     if (device?.approval)
-      await ctx.api.cancelApproval(device.approval.id).catch(() => undefined);
+      await confirmApprovalCancellation(ctx.api, device.approval.id, () =>
+        requireActiveKeyContext(ctx)
+      );
     requireActiveKeyContext(ctx);
     await (await pqKeyStoreOf(ctx)).deleteKeys(ctx.userId);
+    requireActiveKeyContext(ctx);
     await ctx.store.deleteDevice(ctx.userId);
+    requireActiveKeyContext(ctx);
+    await unchanged();
+    const markers = pqFloorMarkers();
+    if (offer.marker && !markers.forgetIfCurrent(ctx.userId, offer.marker))
+      throw trustMoved();
+    if (!(await ctx.store.forgetPinIfCurrent(ctx.userId, offer.pin))) {
+      if (offer.marker) markers.restoreIfAbsent(offer.marker);
+      throw trustMoved();
+    }
   });
   requireActiveKeyContext(ctx);
   return loadEncryption(ctx);
