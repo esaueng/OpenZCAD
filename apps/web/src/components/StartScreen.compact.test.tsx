@@ -173,6 +173,43 @@ describe('the compact library', () => {
     expect(units).toBe('inch');
   });
 
+  // Review: a blank or typed draft from the regular layout's name field
+  // left the + disabled, or created under a name the phone never showed.
+  for (const draft of [
+    { name: '', units: 'cm', suggested: false },
+    { name: 'Typed in the full layout', units: 'cm', suggested: false }
+  ]) {
+    it(`creates under a fresh suggestion over a draft named "${draft.name}"`, async () => {
+      sessionStorage.setItem('openzcad.start.draft', JSON.stringify(draft));
+      const { container, props: given } = await renderCompact();
+      const create = within(
+        container.querySelector<HTMLElement>('.compact-library-head')!
+      ).getByRole('button', { name: 'New project' });
+      expect(create).toBeEnabled();
+      fireEvent.click(create);
+      const [name, units] = vi.mocked(given.onCreate).mock.calls[0]!;
+      expect(name.trim()).not.toBe('');
+      expect(name).not.toBe(draft.name);
+      expect(units).toBe('mm');
+    });
+  }
+
+  it('closes the ⋯ sheet on Tab and keeps a focused row in view', async () => {
+    await renderCompact();
+    const opener = screen.getByRole('button', { name: 'Library options' });
+    opener.focus();
+    fireEvent.click(opener);
+    const menu = screen.getByRole('menu', { name: 'Library options' });
+    const row = within(menu).getByRole('menuitemradio', { name: 'Name' });
+    const scrolled = vi.fn();
+    row.scrollIntoView = scrolled;
+    act(() => row.focus());
+    expect(scrolled).toHaveBeenCalledWith({ block: 'nearest' });
+    fireEvent.keyDown(row, { key: 'Tab' });
+    expect(screen.queryByRole('menu', { name: 'Library options' })).toBeNull();
+    await waitFor(() => expect(opener).toHaveFocus());
+  });
+
   it("keeps the order, the layout and Import in the head's ⋯ sheet", async () => {
     const onImportProject = vi.fn();
     const { container } = await renderCompact({ onImportProject });
@@ -250,6 +287,33 @@ describe('the compact library', () => {
         { name: /Pinned/ }
       )
     ).toBeVisible();
+  });
+
+  // Review: with the pin hidden, Right Arrow from Open tried to focus it
+  // and went nowhere; it walks to the drawn controls instead.
+  it('walks a row by arrows past the controls a phone does not draw', async () => {
+    await renderCompact();
+    const tile = tileOf('Bracket');
+    const open = tile.querySelector<HTMLElement>('.start-tile-open')!;
+    const select = tile.querySelector<HTMLElement>('.start-tile-select')!;
+    const pin = tile.querySelector<HTMLElement>('.start-tile-pin')!;
+    const menu = within(tile).getByRole('button', {
+      name: 'Actions for Bracket'
+    });
+    // happy-dom lays nothing out: the pin is the control not drawn.
+    const drawn = (element: HTMLElement, isDrawn: boolean) =>
+      vi
+        .spyOn(element, 'getClientRects')
+        .mockReturnValue(
+          (isDrawn ? [new DOMRect(0, 0, 44, 44)] : []) as unknown as DOMRectList
+        );
+    for (const control of [open, select, menu]) drawn(control, true);
+    drawn(pin, false);
+    open.focus();
+    fireEvent.keyDown(open, { key: 'ArrowRight' });
+    expect(select).toHaveFocus();
+    fireEvent.keyDown(select, { key: 'ArrowRight' });
+    expect(menu).toHaveFocus();
   });
 
   it("pins a project from its ⋯ sheet, the phone's only pin until it is pinned", async () => {

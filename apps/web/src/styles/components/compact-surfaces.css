@@ -450,7 +450,11 @@
    project's pin shows once it is pinned, as its mark: it is pinned from the
    ⋯ sheet (4 Dec 2026 review: three controls on every card). A folder keeps
    its pin, which its menu does not offer. */
-.start-screen[data-shell='compact']:not(.is-selecting) .start-tile-select,
+/* A keyboard's arrows still reach the box from the row's Open button
+   (walkTile): it shows while the row holds keyboard focus. */
+.start-screen[data-shell='compact']:not(.is-selecting)
+  .start-tile-project:not(:has(:focus-visible))
+  .start-tile-select,
 .start-screen[data-shell='compact']
   .start-tile-project
   .start-tile-pin:not([aria-pressed='true']) {

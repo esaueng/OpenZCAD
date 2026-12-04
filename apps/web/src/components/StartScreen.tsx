@@ -1120,7 +1120,12 @@ export function StartScreen({
   const nameTooLong = trimmedName.length > MAX_PROJECT_NAME_LENGTH;
   // Names may repeat; a second "Bracket A" is allowed, but not unannounced.
   const nameTaken = sameNamedProject(trimmedName, projects);
-  const canCreate = !busy && trimmedName.length > 0 && !nameTooLong;
+  // A phone shows no name or units (4 Dec 2026 review), so it creates under
+  // the current suggestion and the default units, never a draft typed in the
+  // regular layout: one it could neither show nor fix, a blank one least.
+  const canCreate = compact
+    ? !busy
+    : !busy && trimmedName.length > 0 && !nameTooLong;
   // The library may arrive after the first suggestion was made; a suggestion
   // nobody has typed over moves off a name already in use.
   useEffect(() => {
@@ -1823,7 +1828,12 @@ export function StartScreen({
       tile.querySelectorAll<HTMLElement>(
         ':scope > .start-tile-open, :scope > .start-tile-select, :scope > .start-tile-actions > button'
       )
-    ).filter((control) => !(control as HTMLButtonElement).disabled);
+    ).filter(
+      (control) =>
+        !(control as HTMLButtonElement).disabled &&
+        // Not drawn: a phone's unpinned pin (compact-surfaces.css).
+        control.getClientRects().length > 0
+    );
     const at = ring.indexOf(event.currentTarget);
     const next = at + (event.key === 'ArrowRight' ? 1 : -1);
     if (at < 0 || next < 0 || next >= ring.length) return;
@@ -3088,6 +3098,16 @@ export function StartScreen({
                 onClick={() => {
                   closeMenu(project.projectId);
                   onTogglePin(project);
+                  // Pinning moves the tile into another group, a new
+                  // element: focus follows it rather than falling to the
+                  // page with the opener it was handed back to.
+                  window.requestAnimationFrame(() => {
+                    const opener = tileMenuOpener(
+                      tileRefs.current.get(project.projectId)
+                    );
+                    if (opener && !opener.contains(document.activeElement))
+                      opener.focus();
+                  });
                 }}
               >
                 <Pin
@@ -3490,7 +3510,17 @@ export function StartScreen({
       } catch {
         /* optional */
       }
-      onCreate(trimmedName, units);
+      if (!compact) onCreate(trimmedName, units);
+      else if (nameSuggested.current && trimmedName && !nameTooLong)
+        onCreate(trimmedName, defaultUnits);
+      else
+        onCreate(
+          generateCutePartName(
+            undefined,
+            projects.map((project) => project.name)
+          ),
+          defaultUnits
+        );
     }
   }
 

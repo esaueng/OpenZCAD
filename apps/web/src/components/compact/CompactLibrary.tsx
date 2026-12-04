@@ -439,8 +439,23 @@ function LibraryOptionsSheet({
         role="menu"
         aria-label="Library options"
         tabIndex={-1}
+        // Tab leaves the sheet, as it leaves a tile's menu: it closes, and
+        // focus goes back to ⋯ rather than on behind the scrim.
+        onKeyDown={(event) => {
+          if (event.key !== 'Tab') return;
+          event.preventDefault();
+          onClose();
+        }}
       >
-        <div className="compact-action-sheet-items">
+        <div
+          className="compact-action-sheet-items"
+          // The arrows focus without scrolling; a short landscape sheet
+          // scrolls its rows, so the focused one is brought into view.
+          onFocus={(event) => {
+            if (event.target instanceof HTMLElement)
+              event.target.scrollIntoView?.({ block: 'nearest' });
+          }}
+        >
           <div role="group" aria-labelledby={viewId}>
             <div id={viewId} className="compact-library-option-caption">
               View
