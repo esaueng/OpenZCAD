@@ -10,7 +10,7 @@ import {
 } from '@openzcad/document-core';
 import type { UnitsConversionPreparation } from '@openzcad/kernel-adapter/exact';
 import type { ProjectDocument, UnitSystem } from '@openzcad/shared';
-import { CONVERT_UNIT_WORDS } from '../lib/unitsConversion';
+import { CONVERT_UNIT_WORDS } from '../lib/unitsConversionRefusal';
 import {
   conversionPlaceLabels,
   type ConversionPlace

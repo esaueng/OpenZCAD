@@ -1,0 +1,62 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { describe, expect, it } from 'vitest';
+
+/**
+ * Gesture-only run modules stay out of the launcher's entry chunk only while
+ * nothing in it imports them statically. A static import beside the
+ * `import()` does not fail the build: Rolldown only warns
+ * (INEFFECTIVE_DYNAMIC_IMPORT) and keeps the whole module in the entry,
+ * which is how the units-conversion commit path sat there unseen. Type
+ * imports are erased and stay allowed.
+ */
+const src = resolve(__dirname, '..');
+const read = (path: string) => readFileSync(resolve(src, path), 'utf8');
+
+/** The specifiers `source` imports with a value (not `import type`). */
+function valueImports(source: string): string[] {
+  return [...source.matchAll(/^import\s+(?!type\s)[^;]*?from\s+'([^']+)';/gms)]
+    .map((match) => match[1]!)
+    .concat(
+      [
+        ...source.matchAll(/^export\s+(?!type\s)[^;]*?from\s+'([^']+)';/gms)
+      ].map((match) => match[1]!)
+    );
+}
+
+describe('gesture-only run modules', () => {
+  it.each([
+    ['App.tsx', './lib/projectDuplicateRun'],
+    ['App.tsx', './lib/unitsConversionRun'],
+    ['App.tsx', './lib/unitsConversion'],
+    ['App.tsx', './lib/cloudDataDeletionRun'],
+    ['App.tsx', './lib/accountProjectRestoreRun'],
+    ['components/ConvertUnitsDialog.tsx', '../lib/unitsConversion']
+  ])('%s loads %s only on its gesture', (file, specifier) => {
+    const source = read(file);
+    expect(valueImports(source)).not.toContain(specifier);
+  });
+
+  it('App loads each of them dynamically', () => {
+    const app = read('App.tsx');
+    for (const specifier of [
+      './lib/projectDuplicateRun',
+      './lib/unitsConversionRun',
+      './lib/cloudDataDeletionRun',
+      './lib/accountProjectRestoreRun'
+    ])
+      expect(app).toContain(`import('${specifier}')`);
+  });
+
+  it('reads value imports and skips type imports', () => {
+    expect(
+      valueImports(
+        [
+          "import type * as Run from './run';",
+          "import { a,\n  b } from './values';",
+          "export { c } from './more';"
+        ].join('\n')
+      )
+    ).toEqual(['./values', './more']);
+  });
+});

@@ -81,6 +81,15 @@ const CHECK = process.argv.includes('--check');
 // its shelf and shrinking it over a drop target (useTileReorder, which the
 // start screen runs at first paint) adds about 930. The tripwire stays a
 // tripwire.
+//
+// 2026-12-04: no raise. Main stood at 1,129,477 bytes, 1,019 under the edge,
+// with feature PRs queued behind it. Gesture-only code now loads on its
+// gesture instead: the I03 units-conversion commit path (a static import had
+// kept the module its dynamic import named in the entry) and the dialog's
+// check and Convert a copy, the account branch of Duplicate and Branch (a
+// device copy still loads nothing, so it works offline), Settings' delete
+// cloud data and the unreadable-account-copy restore. Entry chunk
+// 1,129,477 → 1,120,398 bytes.
 const DEFAULT_RAW_BUDGET = (1024 + 80) * 1024;
 const APPROVED_LAZY_ASSETS = [
   {
