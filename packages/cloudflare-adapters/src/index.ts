@@ -56,6 +56,7 @@ import {
   PqEncryptionRequiredError,
   ProjectOwnerGoneError,
   PlaintextProjectFrozenError,
+  ProjectFormatUnsupportedError,
   ProjectMigratingError,
   ProjectNotFoundError,
   ProjectSharingError,
@@ -555,6 +556,105 @@ export function projectSharingPreferenceEnabledSql(
     FROM user_settings project_sharing_settings
     WHERE project_sharing_settings.user_id = ${projectAlias}.user_id
   ), 1) = 1`;
+}
+
+/**
+ * What an actor must still hold on a plaintext project when a statement
+ * lands: any membership (`read`), the editor role (`edit`), or ownership.
+ */
+export type ProjectLiveAccessNeed = 'read' | 'edit' | 'owner';
+
+/** A SQL boolean and the values its placeholders bind, in order. */
+export interface ProjectLiveAccessPredicate {
+  sql: string;
+  bindings: unknown[];
+}
+
+/**
+ * SQL predicate that holds while `actorUserId` still has `need` on the
+ * project row aliased `projectAlias`, with the same rules as the Worker's
+ * route check (`requireProjectRead` / `requireProjectEdit`): the owner, or —
+ * with sharing on for this deployment or account — a current member of the
+ * required role on a project that is not trashed, whose owner has not
+ * switched sharing off.
+ *
+ * A route checks access before it awaits a caller-paced body or a slow
+ * storage call; repeating this predicate inside the final statement means a
+ * removal, a demotion or the owner's sharing switch that commits in that gap
+ * refuses the write instead of letting the stale decision through. Pass the
+ * environment the request's persistence service was built with (the
+ * collaboration rollout), so both checks read the same switch.
+ */
+export function projectLiveAccessSql(
+  env: CloudflareEnv,
+  projectAlias: string,
+  actorUserId: string,
+  need: ProjectLiveAccessNeed
+): ProjectLiveAccessPredicate {
+  const sharingPreference = projectSharingPreferenceEnabledSql(projectAlias);
+  const owner = `${projectAlias}.user_id = ?`;
+  if (
+    need === 'owner' ||
+    !isCloudflareFeatureEnabled(env, 'PROJECT_SHARING_ENABLED')
+  ) {
+    return { sql: owner, bindings: [actorUserId] };
+  }
+  const roles = need === 'edit' ? `('editor')` : `('editor', 'viewer')`;
+  return {
+    sql: `(${owner} OR (
+      ${projectAlias}.status != 'deleted'
+      AND EXISTS (
+        SELECT 1 FROM project_members live_member
+        WHERE live_member.project_id = ${projectAlias}.id
+          AND live_member.user_id = ?
+          AND live_member.role IN ${roles}
+      )
+      AND ${sharingPreference}
+    ))`,
+    bindings: [actorUserId, actorUserId]
+  };
+}
+
+/**
+ * `access` and, when the caller passes one, the condition that the session
+ * which admitted the write is still live (`ProjectWriteOptions.sessionGuard`).
+ */
+function withWriteSessionGuard(
+  access: ProjectLiveAccessPredicate,
+  session: { sql: string; bindings: readonly unknown[] } | undefined
+): ProjectLiveAccessPredicate {
+  return session
+    ? {
+        sql: `(${access.sql} AND ${session.sql})`,
+        bindings: [...access.bindings, ...session.bindings]
+      }
+    : access;
+}
+
+/**
+ * `EXISTS (...)` over one project by id with {@link projectLiveAccessSql}:
+ * for a statement that does not already select from `projects`. With
+ * `plaintext`, the project must also still be stored in plaintext (format 1,
+ * migration 0031), for rows an encrypted project must never hold.
+ */
+export function projectLiveAccessExistsSql(
+  env: CloudflareEnv,
+  projectId: string,
+  actorUserId: string,
+  need: ProjectLiveAccessNeed,
+  options: { plaintext?: boolean } = {}
+): ProjectLiveAccessPredicate {
+  const access = projectLiveAccessSql(env, 'live_project', actorUserId, need);
+  const plaintext = options.plaintext
+    ? ' AND COALESCE(live_project.storage_format, 1) = 1'
+    : '';
+  return {
+    sql: `EXISTS (
+      SELECT 1 FROM projects live_project
+      WHERE live_project.id = ? AND ${access.sql}${plaintext}
+    )`,
+    bindings: [projectId, ...access.bindings]
+  };
 }
 
 /**
@@ -2196,6 +2296,23 @@ export class D1R2PersistenceService implements PersistenceService {
       .bind(projectId)
       .first<{ claimed: number }>();
     return row?.claimed === 1;
+  }
+
+  /**
+   * After a write whose live access rule (`projectLiveAccessSql`) may have
+   * refused it: a caller no longer an editor (removed, demoted, or the owner
+   * switched sharing off) gets the not-found a new request would, before any
+   * conflict reports the project's state. Unlike `requireProjectEdit` it
+   * leaves a copy cleanup claim to the caller's own conflict handling.
+   */
+  private async requireLiveEditRole(
+    userId: UserId,
+    projectId: string
+  ): Promise<void> {
+    const { access } = await this.resolveProjectAccess(userId, projectId);
+    if (access.role === 'viewer') {
+      throw new ProjectNotFoundError(projectId);
+    }
   }
 
   private async requireRestProjectWrite(
@@ -4327,11 +4444,14 @@ export class D1R2PersistenceService implements PersistenceService {
       throw error;
     }
     assertPlaintextProject(access);
+    // The content query repeats the live access rule, so a member removed
+    // after the check above reads nothing.
+    const live = projectLiveAccessSql(this.env, 'projects', userId, 'read');
     const row = await this.env.DB.prepare(
       `SELECT document_json, document_object_id FROM projects
-       WHERE id = ? AND (user_id = ? OR status != 'deleted')${await this.plaintextOnly('')}`
+       WHERE id = ? AND ${live.sql}${await this.plaintextOnly('')}`
     )
-      .bind(projectId, userId)
+      .bind(projectId, ...live.bindings)
       .first<{ document_json: string; document_object_id: string | null }>();
     if (!row) {
       return null;
@@ -4339,7 +4459,37 @@ export class D1R2PersistenceService implements PersistenceService {
     const document = row.document_object_id
       ? await this.loadProjectObject(projectId, row.document_object_id)
       : normalizedForLoad(JSON.parse(row.document_json) as ProjectDocument);
-    return this.hydrateCopiedSourceAliases(document, projectId);
+    const hydrated = await this.hydrateCopiedSourceAliases(document, projectId);
+    // An object-backed head arrives after further awaits: check again
+    // before any byte of it leaves.
+    return (await this.stillReadable(userId, access)) ? hydrated : null;
+  }
+
+  /**
+   * Whether a read admitted as `access` may still return what it fetched:
+   * the check after its last await, so a member removed or demoted, or a
+   * project whose owner switched sharing off, while a D1 or R2 read was in
+   * flight gets nothing. An owner's access cannot be revoked.
+   */
+  private async stillReadable(
+    userId: UserId,
+    access: ProjectAccess
+  ): Promise<boolean> {
+    if (access.role === 'owner') return true;
+    try {
+      assertPlaintextProject(
+        await this.requireProjectRead(userId, access.projectId)
+      );
+      return true;
+    } catch (error) {
+      if (
+        error instanceof ProjectNotFoundError ||
+        error instanceof ProjectFormatUnsupportedError
+      ) {
+        return false;
+      }
+      throw error;
+    }
   }
 
   async listRevisions(
@@ -4349,7 +4499,8 @@ export class D1R2PersistenceService implements PersistenceService {
     if (!this.env.DB) {
       return getInMemoryPersistence().listRevisions(userId, projectId);
     }
-    assertPlaintextProject(await this.requireProjectRead(userId, projectId));
+    const access = await this.requireProjectRead(userId, projectId);
+    assertPlaintextProject(access);
     const rows = await this.env.DB.prepare(
       `SELECT id, reason, created_at, author_user_id, document_bytes
        FROM revisions
@@ -4359,6 +4510,9 @@ export class D1R2PersistenceService implements PersistenceService {
     )
       .bind(projectId, MAX_PROJECT_REVISIONS)
       .all<RevisionRow>();
+    if (!(await this.stillReadable(userId, access))) {
+      throw new ProjectNotFoundError(projectId);
+    }
     return {
       revisions: (rows.results ?? []).map((row) => ({
         revisionId: toRevisionId(row.id),
@@ -4388,7 +4542,8 @@ export class D1R2PersistenceService implements PersistenceService {
         revisionId
       );
     }
-    assertPlaintextProject(await this.requireProjectRead(userId, projectId));
+    const access = await this.requireProjectRead(userId, projectId);
+    assertPlaintextProject(access);
     const row = await this.env.DB.prepare(
       `SELECT document_json, document_object_id
        FROM revisions
@@ -4405,7 +4560,11 @@ export class D1R2PersistenceService implements PersistenceService {
     const document = row.document_object_id
       ? await this.loadProjectObject(projectId, row.document_object_id)
       : normalizedForLoad(JSON.parse(row.document_json) as ProjectDocument);
-    return this.hydrateCopiedSourceAliases(document, projectId);
+    const hydrated = await this.hydrateCopiedSourceAliases(document, projectId);
+    if (!(await this.stillReadable(userId, access))) {
+      throw new ProjectNotFoundError(projectId);
+    }
+    return hydrated;
   }
 
   async saveRevision(
@@ -4420,6 +4579,13 @@ export class D1R2PersistenceService implements PersistenceService {
     const access = await this.requireRestProjectWrite(
       userId,
       request.projectId
+    );
+    // Quota, archive and storage work follow; the final UPDATE repeats the
+    // access rule so a removal, demotion or sharing switch in between
+    // refuses the save.
+    const liveEditor = withWriteSessionGuard(
+      projectLiveAccessSql(this.env, 'projects', userId, 'edit'),
+      options?.sessionGuard
     );
     // The UPDATE's expected-version predicate binds this bound to the stored head.
     if (
@@ -4498,7 +4664,7 @@ export class D1R2PersistenceService implements PersistenceService {
                document_bytes = ?, updated_at = ?, name = ?,
                last_revision_id = ?, revision_count = ?
            WHERE id = ? AND user_id = ? AND document_version = ?
-             AND (user_id = ? OR status != 'deleted')${discardGuard.sql}
+             AND ${liveEditor.sql}${discardGuard.sql}
              AND NOT EXISTS (SELECT 1 FROM project_copy_cleanup_claims WHERE project_id = projects.id)`
         ).bind(
           envelope,
@@ -4512,7 +4678,7 @@ export class D1R2PersistenceService implements PersistenceService {
           request.projectId,
           access.ownerUserId,
           request.expectedVersion,
-          userId,
+          ...liveEditor.bindings,
           ...discardGuard.bindings
         ),
         this.env.DB.prepare(
@@ -4565,7 +4731,7 @@ export class D1R2PersistenceService implements PersistenceService {
             if (resolution.currentVersion === null) {
               throw new ProjectNotFoundError(request.projectId);
             }
-            await this.requireProjectRead(userId, request.projectId);
+            await this.requireLiveEditRole(userId, request.projectId);
             throw new RevisionConflictError(
               request.projectId,
               resolution.currentVersion
@@ -4598,7 +4764,7 @@ export class D1R2PersistenceService implements PersistenceService {
         if (resolution.currentVersion === null) {
           throw new ProjectNotFoundError(request.projectId);
         }
-        await this.requireProjectRead(userId, request.projectId);
+        await this.requireLiveEditRole(userId, request.projectId);
         throw new RevisionConflictError(
           request.projectId,
           resolution.currentVersion
@@ -4613,7 +4779,7 @@ export class D1R2PersistenceService implements PersistenceService {
     try {
       results = await this.env.DB.batch([
         this.env.DB.prepare(
-          `UPDATE projects SET document_json = ?, document_version = ?, document_bytes = ?, updated_at = ?, name = ? WHERE id = ? AND user_id = ? AND document_version = ? AND (user_id = ? OR status != 'deleted')${discardGuard.sql}
+          `UPDATE projects SET document_json = ?, document_version = ?, document_bytes = ?, updated_at = ?, name = ? WHERE id = ? AND user_id = ? AND document_version = ? AND ${liveEditor.sql}${discardGuard.sql}
              AND NOT EXISTS (SELECT 1 FROM project_copy_cleanup_claims WHERE project_id = projects.id)`
         ).bind(
           documentJson,
@@ -4624,7 +4790,7 @@ export class D1R2PersistenceService implements PersistenceService {
           request.projectId,
           access.ownerUserId,
           request.expectedVersion,
-          userId,
+          ...liveEditor.bindings,
           ...discardGuard.bindings
         ),
         this.env.DB.prepare(
@@ -4646,7 +4812,7 @@ export class D1R2PersistenceService implements PersistenceService {
       );
     }
     if (results[0]?.meta?.changes === 0) {
-      await this.requireProjectRead(userId, request.projectId);
+      await this.requireLiveEditRole(userId, request.projectId);
       const current = await this.env.DB.prepare(
         `SELECT document_version FROM projects WHERE id = ? AND user_id = ?`
       )
@@ -5679,6 +5845,13 @@ export class D1R2PersistenceService implements PersistenceService {
       userId,
       request.projectId
     );
+    // Quota, archive and storage work follow; the final UPDATE repeats the
+    // access rule so a removal, demotion or sharing switch in between
+    // refuses the save.
+    const liveEditor = withWriteSessionGuard(
+      projectLiveAccessSql(this.env, 'projects', userId, 'edit'),
+      options?.sessionGuard
+    );
     // The UPDATE's expected-version predicate binds this bound to the stored head.
     if (
       !documentVersionCanAdvance(
@@ -5740,7 +5913,7 @@ export class D1R2PersistenceService implements PersistenceService {
                document_bytes = ?, updated_at = ?, name = ?,
                last_revision_id = ?, revision_count = ?
            WHERE id = ? AND user_id = ? AND document_version = ?
-             AND (user_id = ? OR status != 'deleted')${discardGuard.sql}${headGuard}
+             AND ${liveEditor.sql}${discardGuard.sql}${headGuard}
              AND NOT EXISTS (SELECT 1 FROM project_copy_cleanup_claims WHERE project_id = projects.id)`
         ).bind(
           envelope,
@@ -5754,7 +5927,7 @@ export class D1R2PersistenceService implements PersistenceService {
           request.projectId,
           access.ownerUserId,
           request.expectedVersion,
-          userId,
+          ...liveEditor.bindings,
           ...discardGuard.bindings,
           ...headBindings
         ),
@@ -5787,7 +5960,7 @@ export class D1R2PersistenceService implements PersistenceService {
             if (resolution.currentVersion === null) {
               throw new ProjectNotFoundError(request.projectId);
             }
-            await this.requireProjectRead(userId, request.projectId);
+            await this.requireLiveEditRole(userId, request.projectId);
             throw new RevisionConflictError(
               request.projectId,
               resolution.currentVersion
@@ -5823,7 +5996,7 @@ export class D1R2PersistenceService implements PersistenceService {
         if (resolution.currentVersion === null) {
           throw new ProjectNotFoundError(request.projectId);
         }
-        await this.requireProjectRead(userId, request.projectId);
+        await this.requireLiveEditRole(userId, request.projectId);
         throw new RevisionConflictError(
           request.projectId,
           resolution.currentVersion
@@ -5840,7 +6013,7 @@ export class D1R2PersistenceService implements PersistenceService {
     let result: Awaited<ReturnType<D1PreparedStatement['run']>>;
     try {
       result = await this.env.DB.prepare(
-        `UPDATE projects SET document_json = ?, document_version = ?, document_bytes = ?, updated_at = ?, name = ? WHERE id = ? AND user_id = ? AND document_version = ? AND (user_id = ? OR status != 'deleted')${discardGuard.sql}${headGuard}
+        `UPDATE projects SET document_json = ?, document_version = ?, document_bytes = ?, updated_at = ?, name = ? WHERE id = ? AND user_id = ? AND document_version = ? AND ${liveEditor.sql}${discardGuard.sql}${headGuard}
              AND NOT EXISTS (SELECT 1 FROM project_copy_cleanup_claims WHERE project_id = projects.id)`
       )
         .bind(
@@ -5852,7 +6025,7 @@ export class D1R2PersistenceService implements PersistenceService {
           request.projectId,
           access.ownerUserId,
           request.expectedVersion,
-          userId,
+          ...liveEditor.bindings,
           ...discardGuard.bindings,
           ...headBindings
         )
@@ -5864,7 +6037,7 @@ export class D1R2PersistenceService implements PersistenceService {
       );
     }
     if (result.meta?.changes === 0) {
-      await this.requireProjectRead(userId, request.projectId);
+      await this.requireLiveEditRole(userId, request.projectId);
       const current = await this.env.DB.prepare(
         `SELECT document_version FROM projects WHERE id = ? AND user_id = ?`
       )
@@ -5950,6 +6123,12 @@ export class D1R2PersistenceService implements PersistenceService {
     const notMigrating = staging
       ? ''
       : await this.plaintextUploadFence('projects.id');
+    const liveEditor = projectLiveAccessSql(
+      this.env,
+      'projects',
+      userId,
+      'edit'
+    );
     try {
       const inserted = await this.env.DB.prepare(
         `INSERT INTO upload_sessions
@@ -5962,6 +6141,7 @@ export class D1R2PersistenceService implements PersistenceService {
            SELECT 1 FROM projects
            WHERE id = ? AND user_id = ?
              AND ${UPLOAD_PROJECT_EDIT_SQL}
+             AND ${liveEditor.sql}
              AND NOT EXISTS (SELECT 1 FROM project_copy_cleanup_claims WHERE project_id = projects.id)${notMigrating}
          )${staging ? ` AND ${staging.sql}` : ''}`
       )
@@ -5981,6 +6161,7 @@ export class D1R2PersistenceService implements PersistenceService {
           access.ownerUserId,
           userId,
           userId,
+          ...liveEditor.bindings,
           ...(staging?.binds ?? [])
         )
         .run();
@@ -7896,13 +8077,25 @@ export class D1R2PersistenceService implements PersistenceService {
         AND multipart_upload_id IS NOT NULL
         AND completion_started_at IS NULL${LIVE_UPLOAD_SESSION_EDIT_SQL}${uploadGrantFence(upload)}${notMigrating}
     )`;
+    // The upload ran across many requests; the rows land only while the
+    // uploader still edits the project.
+    const liveEditor = projectLiveAccessSql(
+      this.env,
+      'projects',
+      userId,
+      'edit'
+    );
     const statements =
       artifact.kind === 'thumbnail'
         ? [
             this.env.DB.prepare(
               `DELETE FROM artifacts
              WHERE project_id = ? AND kind = 'thumbnail'
-               AND ${validSessionSql}`
+               AND ${validSessionSql}
+               AND EXISTS (
+                 SELECT 1 FROM projects
+                 WHERE id = ? AND ${liveEditor.sql}
+               )`
             ).bind(
               artifact.projectId,
               request.uploadSessionId,
@@ -7912,7 +8105,9 @@ export class D1R2PersistenceService implements PersistenceService {
               artifact.bytes,
               artifact.createdAt,
               userId,
-              userId
+              userId,
+              request.projectId,
+              ...liveEditor.bindings
             )
           ]
         : [];
@@ -7930,7 +8125,12 @@ export class D1R2PersistenceService implements PersistenceService {
          WHERE id = ? AND artifact_id = ? AND project_id = ?
            AND owner_user_id = ?
            AND reservation_state = 'completed' AND reserved_bytes = ?
-           AND multipart_upload_id IS NOT NULL${LIVE_UPLOAD_SESSION_EDIT_SQL}${uploadGrantFence(upload)}${notMigrating}${discardGuard}`
+           AND multipart_upload_id IS NOT NULL${LIVE_UPLOAD_SESSION_EDIT_SQL}${uploadGrantFence(upload)}${notMigrating}
+           AND EXISTS (
+             SELECT 1 FROM projects
+             WHERE id = upload_sessions.project_id
+               AND ${liveEditor.sql}
+           )${discardGuard}`
       ).bind(
         artifact.artifactId,
         artifact.kind,
@@ -7946,6 +8146,7 @@ export class D1R2PersistenceService implements PersistenceService {
         artifact.createdAt,
         userId,
         userId,
+        ...liveEditor.bindings,
         ...(discardGuard ? [artifact.artifactId] : [])
       ),
       this.env.DB.prepare(
@@ -7981,7 +8182,7 @@ export class D1R2PersistenceService implements PersistenceService {
         if (current) await this.cleanupUploadSession(current);
         return null;
       }
-      await this.requireProjectRead(userId, request.projectId);
+      await this.requireLiveEditRole(userId, request.projectId);
       const existing = await this.env.DB.prepare(
         `SELECT id, project_id, kind, name, object_key, content_type, bytes,
                 metadata_json, created_at
@@ -8231,12 +8432,16 @@ export class D1R2PersistenceService implements PersistenceService {
     if (!this.env.DB) {
       return getInMemoryPersistence().listArtifacts(userId, projectId);
     }
-    assertPlaintextProject(await this.requireProjectRead(userId, projectId));
+    const access = await this.requireProjectRead(userId, projectId);
+    assertPlaintextProject(access);
     const rows = await this.env.DB.prepare(
       `SELECT id, project_id, kind, name, object_key, content_type, bytes, metadata_json, created_at FROM artifacts WHERE project_id = ? ORDER BY created_at DESC`
     )
       .bind(projectId)
       .all<ArtifactRow>();
+    if (!(await this.stillReadable(userId, access))) {
+      throw new ProjectNotFoundError(projectId);
+    }
     return { artifacts: (rows.results ?? []).map(artifactFromRow) };
   }
 
@@ -8247,20 +8452,34 @@ export class D1R2PersistenceService implements PersistenceService {
     if (!this.env.DB) {
       return getInMemoryPersistence().getArtifactMetadata(userId, artifactId);
     }
-    const row = await this.env.DB.prepare(
-      `SELECT id, project_id, kind, name, object_key, content_type, bytes, metadata_json, created_at FROM artifacts WHERE id = ?`
-    )
+    return {
+      artifact:
+        (await this.readableArtifact(userId, artifactId))?.artifact ?? null
+    };
+  }
+
+  /**
+   * An artifact and the access its project grants, checked after the row is
+   * read (the check comes after that await by design).
+   */
+  private async readableArtifact(
+    userId: UserId,
+    artifactId: string
+  ): Promise<{ artifact: ArtifactRecord; access: ProjectAccess } | null> {
+    const row = await this.env
+      .DB!.prepare(
+        `SELECT id, project_id, kind, name, object_key, content_type, bytes, metadata_json, created_at FROM artifacts WHERE id = ?`
+      )
       .bind(artifactId)
       .first<ArtifactRow>();
     if (!row) {
-      return { artifact: null };
+      return null;
     }
     // Reached by artifact id, outside /api/projects/:id: a retained id must
     // not read an encrypted project's earlier plaintext artifacts.
-    assertPlaintextProject(
-      await this.requireProjectRead(userId, row.project_id)
-    );
-    return { artifact: artifactFromRow(row) };
+    const access = await this.requireProjectRead(userId, row.project_id);
+    assertPlaintextProject(access);
+    return { artifact: artifactFromRow(row), access };
   }
 
   async downloadArtifact(
@@ -8270,17 +8489,31 @@ export class D1R2PersistenceService implements PersistenceService {
     if (!this.env.DB) {
       return getInMemoryPersistence().downloadArtifact(userId, artifactId);
     }
-    const { artifact } = await this.getArtifactMetadata(userId, artifactId);
-    if (!artifact) {
+    const readable = await this.readableArtifact(userId, artifactId);
+    if (!readable) {
       return null;
     }
+    const { artifact, access } = readable;
     if (!this.env.ARTIFACTS) {
       throw new ArtifactStorageError();
     }
     const stored = await this.env.ARTIFACTS.get(artifact.objectKey);
+    if (!stored) {
+      return null;
+    }
+    // The object lookup is the last await before the stream leaves: a
+    // member removed while it ran gets nothing.
+    if (!(await this.stillReadable(userId, access))) {
+      try {
+        await stored.body.cancel();
+      } catch {
+        // Already closed: nothing left to release.
+      }
+      throw new ProjectNotFoundError(artifact.projectId);
+    }
     // Stream rather than buffer: artifacts can be hundreds of MB, and a
     // Worker isolate has 128 MB for everything it does.
-    return stored ? { artifact, body: stored.body } : null;
+    return { artifact, body: stored.body };
   }
 
   /**
@@ -8785,6 +9018,39 @@ export class D1R2PersistenceService implements PersistenceService {
   }
 
   /**
+   * Records an uncommitted write's document object, whose R2 delete failed,
+   * as pending (migration 0055), so the scheduled sweep deletes it once no
+   * write can still need it (`drainPendingObjects` claims only a key no row
+   * names). Best effort: without the table, or when the record is refused
+   * (the account's pending allowance, a cleanup claim on the key), the
+   * object stays as it did before this record existed.
+   */
+  private async trackUnreferencedDocumentObject(
+    projectId: string,
+    ownerUserId: UserId,
+    write: ProjectStorageWrite
+  ): Promise<void> {
+    const db = this.env.DB!;
+    try {
+      if (!(await isPendingObjectStorageReady(db))) return;
+      await recordPendingObject(db, {
+        key: write.objectKey,
+        // As `plaintextUploadRecords` names its attempts (at most 64).
+        attempt: `plaintext_${crypto.randomUUID()}`,
+        projectId,
+        ownerUserId,
+        bytes: write.prepared.storedBytes,
+        bucket: 'project-storage'
+      });
+    } catch (error) {
+      console.warn('Could not record an unreferenced project object.', {
+        projectId,
+        errorName: error instanceof Error ? error.name : typeof error
+      });
+    }
+  }
+
+  /**
    * Resolves a D1 response whose outcome cannot be trusted from the response
    * alone. The database pointer is authoritative: an R2 object is removed only
    * after D1 proves that neither a project nor a revision references it.
@@ -8866,13 +9132,24 @@ export class D1R2PersistenceService implements PersistenceService {
           this.env.DB!,
           write.missingAssets.map((asset) => asset.objectKey)
         );
+        let documentDelete: PromiseSettledResult<unknown>;
         try {
-          await Promise.allSettled([
+          [documentDelete] = await Promise.allSettled([
             bucket.delete(write.objectKey),
             claim.deleteObjects(bucket)
           ]);
         } finally {
           await claim.release();
+        }
+        // Its metadata is gone, so nothing names the object any more: a
+        // failed delete is handed to the pending-object sweep (migration
+        // 0055) instead of leaving the plaintext untracked in R2.
+        if (documentDelete.status === 'rejected') {
+          await this.trackUnreferencedDocumentObject(
+            projectId,
+            ownerUserId,
+            write
+          );
         }
       }
       return { state: 'uncommitted', currentVersion };

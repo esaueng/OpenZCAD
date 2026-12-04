@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { SketchId } from '@openzcad/shared';
 import {
   WORKSPACE_SESSION_STORAGE_KEY,
   clearActiveProject,
@@ -145,6 +146,114 @@ describe('workspace session persistence', () => {
 
     expect(loadActiveProjectId(storage)).toBe('project-1');
     expect(loadProjectView('project-1', storage)).toEqual(view);
+  });
+
+  it('round-trips a cut on a face with its source and basis', () => {
+    const storage = new MemoryStorage();
+    const sectionView = {
+      plane: 'XZ' as const,
+      offset: 1.25,
+      source: {
+        kind: 'reference' as const,
+        ref: {
+          type: 'canonical' as const,
+          plane: 'XZ' as const,
+          offset: 'gap / 2',
+          basisRevision: 2 as const
+        },
+        label: 'XZ plane offset gap / 2'
+      },
+      basis: {
+        origin: [0, -3, 0] as [number, number, number],
+        normal: [0, -1, 0] as [number, number, number]
+      }
+    };
+    const withCut = { ...view, settings: { ...view.settings, sectionView } };
+    saveProjectView('project-1', withCut, storage);
+    expect(loadProjectView('project-1', storage)).toEqual(withCut);
+  });
+
+  it('writes a cut without its basis as the axis cut it shows', () => {
+    const storage = new MemoryStorage();
+    const source = {
+      kind: 'sketch' as const,
+      sketchId: 'sketch_1' as SketchId,
+      label: 'Sketch 1'
+    };
+    const cuts = [
+      [
+        { plane: 'XY' as const, offset: 2, flipped: true, source },
+        { plane: 'XY', offset: 2, flipped: true }
+      ],
+      [
+        {
+          plane: 'YZ' as const,
+          offset: Number.MAX_VALUE,
+          source,
+          basis: {
+            origin: [0, 0, Number.MAX_VALUE] as [number, number, number],
+            normal: [0, 0, 1] as [number, number, number]
+          }
+        },
+        { plane: 'YZ', offset: Number.MAX_VALUE }
+      ]
+    ] as const;
+    for (const [sectionView, axis] of cuts) {
+      saveProjectView(
+        'project-1',
+        { ...view, settings: { ...view.settings, sectionView } },
+        storage
+      );
+      expect(loadProjectView('project-1', storage)?.settings).toEqual({
+        ...view.settings,
+        sectionView: axis
+      });
+    }
+  });
+
+  it('loads a view without a malformed cut, and an older cut unchanged', () => {
+    const storage = new MemoryStorage();
+    const stored = (sectionView: unknown) => ({
+      ...view,
+      settings: { ...view.settings, sectionView },
+      updatedAt: 1
+    });
+    storage.setItem(
+      WORKSPACE_SESSION_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        activeProjectId: null,
+        views: {
+          older: stored({ plane: 'YZ', offset: -2.5, flipped: true }),
+          nan: stored({ plane: 'XY', offset: null }),
+          plane: stored({ plane: 'xy', offset: 1 }),
+          label: stored({
+            plane: 'XY',
+            offset: 0,
+            source: { kind: 'sketch', sketchId: 'sketch_1', label: '' },
+            basis: { origin: [0, 0, 0], normal: [0, 0, 1] }
+          }),
+          basis: stored({
+            plane: 'XY',
+            offset: 0,
+            source: { kind: 'sketch', sketchId: 'sketch_1', label: 'S' },
+            basis: { origin: [0, 0, 0], normal: [0, 0, Infinity] }
+          })
+        }
+      })
+    );
+    expect(loadProjectView('older', storage)?.settings.sectionView).toEqual({
+      plane: 'YZ',
+      offset: -2.5,
+      flipped: true
+    });
+    for (const id of ['nan', 'plane', 'label', 'basis']) {
+      const loaded = loadProjectView(id, storage);
+      // The rest of the view still loads; only the cut is dropped.
+      expect(loaded?.camera).toEqual(view.camera);
+      expect(loaded?.settings).toEqual(view.settings);
+      expect(loaded?.settings).not.toHaveProperty('sectionView');
+    }
   });
 
   it('keeps sketch visibility and X-ray with the view, dropping bad entries', () => {

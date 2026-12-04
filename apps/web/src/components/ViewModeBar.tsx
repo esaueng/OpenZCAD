@@ -20,7 +20,7 @@ import type {
 } from '@openzcad/viewport';
 import { AxisTriadIcon } from './ViewerRailIcons';
 import { DisplayModeMenu, isWorkspaceShortcutKey } from './DisplayModeMenu';
-import { SECTION_PLANE_LABELS } from '../lib/sectionPlaneLabels';
+import { sectionLabel as sectionCutLabel } from '../lib/sectionPlaneLabels';
 import { Tooltip } from './Tooltip';
 import { labelWithKey, useKeymap } from '../lib/keymap';
 import { platformShortcutLabel } from '../lib/platformShortcut';
@@ -115,7 +115,7 @@ export function ViewModeBar({
   const panelId = useId();
   const sectionOn = Boolean(settings.sectionView);
   const sectionLabel = settings.sectionView
-    ? SECTION_PLANE_LABELS[settings.sectionView.plane]
+    ? sectionCutLabel(settings.sectionView)
     : 'Off';
   const projectionLabel = PROJECTION_LABELS[projection];
   // Saved views from before the preference existed carry none: free.

@@ -42,6 +42,25 @@ Filed upstream as [Remus #2140](https://github.com/esaueng/remus/issues/2140)
 (not scale-invariant) and [Remus #2141](https://github.com/esaueng/remus/issues/2141)
 (`MAPPED_ITEM` assemblies).
 
+### After S1 (4 December 2026)
+
+Remeasured on `a62fc47a`, which includes S1 (#2642), the same way and on
+the same machine:
+
+| Measure                            | Before                      | After S1                      |
+| ---------------------------------- | --------------------------- | ----------------------------- |
+| Cold open: first geometry visible  | 101 s                       | 39 s                          |
+| Cold open: input ready             | 268 s                       | 77 s                          |
+| Main-thread long tasks during open | 37 s in total, longest 16 s | 3.3 s in total, longest 1.1 s |
+| Warm reopen: geometry and input    | 220 s                       | 51 s                          |
+| Display mesh                       | 22.8M triangles             | 0.62M triangles               |
+
+Orbit, zoom and selection are unchanged (17 ms median frames, about 120 ms
+selection). The scene is now far under S2's 3M budget, so S2 is deferred.
+What remains is the 38 s between geometry and input (S3), a reopen that
+still shows nothing for 51 s, slower than a cold open's first geometry
+(S4), and main-thread tasks up to 1.1 s (S5).
+
 ## Causes
 
 1. **Units scale the kernel's work.** `buildImportedStepFeature` scales
