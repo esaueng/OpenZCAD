@@ -1,3 +1,5 @@
+import type { ProjectLiveAccessPredicate } from '@openzcad/cloudflare-adapters';
+import { ProjectNotFoundError } from '@openzcad/persistence';
 import type { StoredMeasurementRecord } from '../src/lib/measurementRecord';
 import { parseStoredMeasurements } from '../src/lib/measurementStore';
 
@@ -100,38 +102,59 @@ interface ProjectMeasurementRow {
   revision: number;
 }
 
+/**
+ * Every statement here carries `access`, the caller's live access to the
+ * project (`projectLiveAccessExistsSql`): read access for a load, edit
+ * access for a write. The route checks access before it reads the request
+ * body, which the caller paces; a removal, a demotion or the owner's sharing
+ * switch that lands meanwhile refuses the write in the same statement.
+ */
 async function currentRevision(
   db: D1Database,
   projectId: string,
-  actorUserId: string
+  access: ProjectLiveAccessPredicate
 ): Promise<number> {
   const row = await db
     .prepare(
       `SELECT revision FROM project_measurements WHERE project_id = ?
-       AND EXISTS (
-         SELECT 1 FROM projects WHERE id = ? AND (user_id = ? OR status != 'deleted')
-       )`
+       AND ${access.sql}`
     )
-    .bind(projectId, projectId, actorUserId)
+    .bind(projectId, ...access.bindings)
     .first<{ revision: number }>();
   return row?.revision ?? 0;
+}
+
+/**
+ * A refused write: the access it needed is gone (404, as a request begun
+ * now would get), or else another write moved the revision on (409).
+ */
+async function refusedWrite(
+  db: D1Database,
+  projectId: string,
+  access: ProjectLiveAccessPredicate
+): Promise<Error> {
+  const live = await db
+    .prepare(`SELECT ${access.sql} AS live`)
+    .bind(...access.bindings)
+    .first<{ live: number }>();
+  if (live?.live !== 1) return new ProjectNotFoundError(projectId);
+  return new ProjectMeasurementRevisionConflictError(
+    await currentRevision(db, projectId, access)
+  );
 }
 
 export async function loadProjectMeasurements(
   db: D1Database,
   projectId: string,
-  actorUserId: string
+  access: ProjectLiveAccessPredicate
 ): Promise<ProjectMeasurementSnapshot> {
   const row = await db
     .prepare(
       `SELECT payload_json, revision
        FROM project_measurements
-       WHERE project_id = ?
-         AND EXISTS (
-           SELECT 1 FROM projects WHERE id = ? AND (user_id = ? OR status != 'deleted')
-         )`
+       WHERE project_id = ? AND ${access.sql}`
     )
-    .bind(projectId, projectId, actorUserId)
+    .bind(projectId, ...access.bindings)
     .first<ProjectMeasurementRow>();
   if (!row) {
     return { revision: 0, record: null };
@@ -148,7 +171,7 @@ export async function loadProjectMeasurements(
 export async function saveProjectMeasurements(
   db: D1Database,
   projectId: string,
-  actorUserId: string,
+  access: ProjectLiveAccessPredicate,
   input: SaveProjectMeasurementsInput
 ): Promise<ProjectMeasurementSnapshot> {
   const payload = measurementJson(input.record);
@@ -159,10 +182,7 @@ export async function saveProjectMeasurements(
           .prepare(
             `INSERT INTO project_measurements
                (project_id, record_version, revision, payload_json, updated_at)
-             SELECT ?, ?, 1, ?, ? WHERE EXISTS (
-               SELECT 1 FROM projects WHERE id = ?
-                 AND (user_id = ? OR status != 'deleted')
-             )
+             SELECT ?, ?, 1, ?, ? WHERE ${access.sql}
              ON CONFLICT(project_id) DO NOTHING`
           )
           .bind(
@@ -170,19 +190,14 @@ export async function saveProjectMeasurements(
             input.record.version,
             payload,
             input.record.updatedAt,
-            projectId,
-            actorUserId
+            ...access.bindings
           )
           .run()
       : await db
           .prepare(
             `UPDATE project_measurements
              SET record_version = ?, revision = ?, payload_json = ?, updated_at = ?
-             WHERE project_id = ? AND revision = ?
-               AND EXISTS (
-                 SELECT 1 FROM projects WHERE id = ?
-                   AND (user_id = ? OR status != 'deleted')
-               )`
+             WHERE project_id = ? AND revision = ? AND ${access.sql}`
           )
           .bind(
             input.record.version,
@@ -191,14 +206,11 @@ export async function saveProjectMeasurements(
             input.record.updatedAt,
             projectId,
             input.expectedRevision,
-            projectId,
-            actorUserId
+            ...access.bindings
           )
           .run();
   if (result.meta?.changes !== 1) {
-    throw new ProjectMeasurementRevisionConflictError(
-      await currentRevision(db, projectId, actorUserId)
-    );
+    throw await refusedWrite(db, projectId, access);
   }
   return { revision: nextRevision, record: input.record };
 }
@@ -206,31 +218,27 @@ export async function saveProjectMeasurements(
 export async function deleteProjectMeasurements(
   db: D1Database,
   projectId: string,
-  actorUserId: string,
+  access: ProjectLiveAccessPredicate,
   expectedRevision: number
 ): Promise<void> {
   if (expectedRevision === 0) {
-    if ((await currentRevision(db, projectId, actorUserId)) === 0) {
+    const error = await refusedWrite(db, projectId, access);
+    if (
+      error instanceof ProjectMeasurementRevisionConflictError &&
+      error.currentRevision === 0
+    ) {
       return;
     }
-    throw new ProjectMeasurementRevisionConflictError(
-      await currentRevision(db, projectId, actorUserId)
-    );
+    throw error;
   }
   const result = await db
     .prepare(
       `DELETE FROM project_measurements
-       WHERE project_id = ? AND revision = ?
-         AND EXISTS (
-           SELECT 1 FROM projects WHERE id = ?
-             AND (user_id = ? OR status != 'deleted')
-         )`
+       WHERE project_id = ? AND revision = ? AND ${access.sql}`
     )
-    .bind(projectId, expectedRevision, projectId, actorUserId)
+    .bind(projectId, expectedRevision, ...access.bindings)
     .run();
   if (result.meta?.changes !== 1) {
-    throw new ProjectMeasurementRevisionConflictError(
-      await currentRevision(db, projectId, actorUserId)
-    );
+    throw await refusedWrite(db, projectId, access);
   }
 }

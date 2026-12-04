@@ -258,9 +258,10 @@ describe('project authorization', () => {
 
       await expect(save).rejects.toThrow(ProjectNotFoundError);
       expect(updates).toHaveLength(1);
-      expect(updates[0]?.sql).toContain(
-        "AND (user_id = ? OR status != 'deleted')"
-      );
+      // The live access rule (projectLiveAccessSql): a member's write needs
+      // a project that is not trashed and the member still an editor.
+      expect(updates[0]?.sql).toContain("projects.status != 'deleted'");
+      expect(updates[0]?.sql).toContain("live_member.role IN ('editor')");
       expect(updates[0]?.bindings.at(-1)).toBe(editor);
     }
   );
@@ -287,7 +288,9 @@ describe('project authorization', () => {
             return { owner_user_id: owner, resolved_role: 'viewer' };
           }
           expect(sql).toContain("status != 'deleted'");
-          expect(bindings).toEqual([document.projectId, member]);
+          // The project, then the member for the owner and membership
+          // branches of the live access rule.
+          expect(bindings).toEqual([document.projectId, member, member]);
           finalReadReached();
           await mayRead;
           return trashed
@@ -499,7 +502,8 @@ describe('project authorization', () => {
       releaseCommit();
 
       await expect(save).rejects.toThrow(ProjectNotFoundError);
-      expect(updateSql).toContain("AND (user_id = ? OR status != 'deleted')");
+      expect(updateSql).toContain("projects.status != 'deleted'");
+      expect(updateSql).toContain("live_member.role IN ('editor')");
       expect(updateBindings.at(-1)).toBe(editor);
       expect(bucket.put).toHaveBeenCalled();
       expect(bucket.delete).toHaveBeenCalled();

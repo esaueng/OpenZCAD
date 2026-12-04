@@ -1,5 +1,6 @@
 import {
   ensureDevelopmentUser,
+  liveCredentialSql,
   releaseDevelopmentE2eeWrite
 } from './e2eeWriteAuthorization';
 import { accountConsent, publishCensus } from './glimpseCensus';
@@ -85,7 +86,7 @@ import {
   readAssistantDataConsentWithTicket,
   writeAssistantDataConsent
 } from './assistantDataConsent';
-import { JsonComplexityGuard } from '@openzcad/shared';
+import { JsonComplexityGuard, type AuthSession } from '@openzcad/shared';
 import {
   accountEntitlements,
   drainPendingObjects,
@@ -113,7 +114,9 @@ import {
   isE2eePqSwitchEnabled,
   isProjectStorageFormatReady,
   projectCollaborationRollout,
+  projectLiveAccessExistsSql,
   type ProjectCollaborationRollout,
+  type ProjectLiveAccessNeed,
   type CloudflareEnv
 } from '@openzcad/cloudflare-adapters';
 import {
@@ -244,7 +247,8 @@ import {
   resolveUserAssistant,
   saveAssistantCredential,
   updateAppSettings,
-  withRequestCustomInstructions
+  withRequestCustomInstructions,
+  type SessionLiveCondition
 } from './settings';
 import {
   acceptInvitation,
@@ -548,6 +552,24 @@ async function artifactUploadIsReady(env: Env): Promise<boolean> {
   const ready = await isArtifactUploadAccountingReady(env.DB);
   if (ready) artifactUploadReadyEnvironments.add(env);
   return ready;
+}
+
+/**
+ * The session or desktop token this request was admitted with, as the
+ * condition an account write carries into its final statement
+ * (`liveCredentialSql`): profile deletion ends it, so a write that waited
+ * across the deletion does not recreate what it erased. Null under
+ * development authentication, which has no session rows.
+ */
+async function accountWriteSession(
+  request: Request,
+  session: AuthSession,
+  env: Env
+): Promise<SessionLiveCondition | null> {
+  if (session.mode === 'development') return null;
+  const credential = await sessionWriteCredential(request);
+  if (!credential) throw new AuthenticationError();
+  return liveCredentialSql(credential, session.userId, iosAppAttestPolicy(env));
 }
 
 function envForCollaborationRollout(
@@ -2336,9 +2358,20 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     return accountConsent(request, env, userId);
   }
   const collaborationRollout = projectCollaborationRollout(env, session.email);
-  const persistence = createPersistenceService(
-    envForCollaborationRollout(env, collaborationRollout)
-  );
+  const rolloutEnv = envForCollaborationRollout(env, collaborationRollout);
+  const persistence = createPersistenceService(rolloutEnv);
+  // The live form of the route's access check, for the final statement of a
+  // write the caller can pace (see `projectLiveAccessSql`).
+  // `plaintext` also requires the project still be stored in plaintext; it
+  // names the storage-format column, so only once migration 0031 is in.
+  const liveProjectAccess = (
+    projectId: string,
+    need: ProjectLiveAccessNeed,
+    plaintext = false
+  ) =>
+    projectLiveAccessExistsSql(rolloutEnv, projectId, userId, need, {
+      plaintext
+    });
   const requiresActorSharingPreference =
     (request.method === 'POST' && Boolean(invitationsMatch)) ||
     (request.method === 'POST' && Boolean(shareLinksMatch)) ||
@@ -2534,7 +2567,8 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
         keepStoredReferenceDisplayUnit:
           !libraryEncrypted && settingsRequestOmitsReferenceDisplayUnit(body),
         keepStoredViewportFields,
-        libraryEncrypted
+        libraryEncrypted,
+        liveSession: await accountWriteSession(request, session, env)
       }
     );
     // Only the switch turning off is news to the rooms. Settings save on every
@@ -2688,7 +2722,13 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     if (request.method === 'PUT') {
       const token = parseAssistantCredential(await readJsonBody(request));
       return json(
-        await saveAssistantCredential(userId, token, env, session.email)
+        await saveAssistantCredential(
+          userId,
+          token,
+          env,
+          session.email,
+          await accountWriteSession(request, session, env)
+        )
       );
     }
     if (request.method === 'DELETE') {
@@ -3259,7 +3299,17 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     assertPlaintextProject(
       await persistence.requireProjectRead(userId, projectId)
     );
-    return json(await loadProjectMeasurements(env.DB!, projectId, userId));
+    return json(
+      await loadProjectMeasurements(
+        env.DB!,
+        projectId,
+        liveProjectAccess(
+          projectId,
+          'read',
+          await isProjectStorageFormatReady(env.DB)
+        )
+      )
+    );
   }
 
   if (request.method === 'PUT' && measurementsMatch) {
@@ -3272,7 +3322,16 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
       projectId
     );
     return json(
-      await saveProjectMeasurements(env.DB!, projectId, userId, input)
+      await saveProjectMeasurements(
+        env.DB!,
+        projectId,
+        liveProjectAccess(
+          projectId,
+          'edit',
+          await isProjectStorageFormatReady(env.DB)
+        ),
+        input
+      )
     );
   }
 
@@ -3287,7 +3346,11 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     await deleteProjectMeasurements(
       env.DB!,
       projectId,
-      userId,
+      liveProjectAccess(
+        projectId,
+        'edit',
+        await isProjectStorageFormatReady(env.DB)
+      ),
       expectedRevision
     );
     return new Response(null, { status: 204 });
@@ -3316,7 +3379,8 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     const actor: CommentActor = {
       userId,
       name: session.displayName,
-      role: access.role
+      role: access.role,
+      liveAccess: (need) => liveProjectAccess(projectId, need)
     };
     if (request.method === 'GET' && !commentId)
       return json({ comments: await listProjectComments(env.DB!, projectId) });

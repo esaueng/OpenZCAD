@@ -43,6 +43,44 @@ import { isPrivateHostname } from './privateNetwork';
 import { HttpError } from './validation';
 import { builtInAssistantAllowedFor } from './assistantDataConsent';
 import { SharingRequestError } from './sharing';
+import { AuthenticationError } from './auth';
+
+/**
+ * The admitting session as a SQL condition (`liveCredentialSql`): it holds
+ * while that session or desktop token is live and no erasure is under way.
+ */
+export interface SessionLiveCondition {
+  readonly sql: string;
+  readonly binds: readonly unknown[];
+}
+
+/**
+ * Profile deletion erases settings and the personal AI credential and ends
+ * every session. A write admitted before that, which then waited (on a body
+ * its sender paced, say), must not bring either back: each write carries the
+ * admitting session's live condition and lands only while it holds.
+ * Development authentication has no session rows and passes none.
+ */
+function sessionGuard(
+  liveSession: SessionLiveCondition | null | undefined
+): SessionLiveCondition {
+  return liveSession ?? { sql: '1', binds: [] };
+}
+
+async function refusedForEndedSession(
+  db: D1Database,
+  liveSession: SessionLiveCondition | null | undefined
+): Promise<boolean> {
+  if (!liveSession) return false;
+  const row = await db
+    .prepare(`SELECT 1 AS live WHERE ${liveSession.sql}`)
+    .bind(...liveSession.binds)
+    .first<{ live: number }>();
+  return row?.live !== 1;
+}
+
+const endedSession = () =>
+  new AuthenticationError('Your session expired. Sign in again.', 'invalid');
 
 interface SettingsRow {
   settings_json: string;
@@ -1195,6 +1233,8 @@ export async function updateAppSettings(
      * only by a new one.
      */
     libraryEncrypted?: boolean;
+    /** The admitting session; see `sessionGuard`. */
+    liveSession?: SessionLiveCondition | null;
   } = {}
 ): Promise<AppSettingsUpdate> {
   if (!env.DB) {
@@ -1295,35 +1335,50 @@ export async function updateAppSettings(
   const sealed = options.libraryEncrypted
     ? (request.sealedSettings ?? current.sealed)
     : null;
+  const guard = sessionGuard(options.liveSession);
   const result = !sealedReady
     ? current.revision === 0
       ? await env.DB.prepare(
           `INSERT OR IGNORE INTO user_settings
              (user_id, settings_json, revision, updated_at)
-           VALUES (?, ?, ?, ?)`
+           SELECT ?, ?, ?, ? WHERE ${guard.sql}`
         )
-          .bind(userId, serialized, nextRevision, timestamp)
+          .bind(userId, serialized, nextRevision, timestamp, ...guard.binds)
           .run()
       : await env.DB.prepare(
           `UPDATE user_settings
            SET settings_json = ?, revision = ?, updated_at = ?
-           WHERE user_id = ? AND revision = ?`
+           WHERE user_id = ? AND revision = ? AND ${guard.sql}`
         )
-          .bind(serialized, nextRevision, timestamp, userId, current.revision)
+          .bind(
+            serialized,
+            nextRevision,
+            timestamp,
+            userId,
+            current.revision,
+            ...guard.binds
+          )
           .run()
     : current.revision === 0
       ? await env.DB.prepare(
           `INSERT OR IGNORE INTO user_settings
              (user_id, settings_json, revision, updated_at, sealed_settings)
-           VALUES (?, ?, ?, ?, ?)`
+           SELECT ?, ?, ?, ?, ? WHERE ${guard.sql}`
         )
-          .bind(userId, serialized, nextRevision, timestamp, sealed)
+          .bind(
+            userId,
+            serialized,
+            nextRevision,
+            timestamp,
+            sealed,
+            ...guard.binds
+          )
           .run()
       : await env.DB.prepare(
           `UPDATE user_settings
            SET settings_json = ?, revision = ?, updated_at = ?,
                sealed_settings = ?
-           WHERE user_id = ? AND revision = ?`
+           WHERE user_id = ? AND revision = ? AND ${guard.sql}`
         )
           .bind(
             serialized,
@@ -1331,10 +1386,14 @@ export async function updateAppSettings(
             timestamp,
             sealed,
             userId,
-            current.revision
+            current.revision,
+            ...guard.binds
           )
           .run();
   if (result.meta?.changes !== 1) {
+    if (await refusedForEndedSession(env.DB, options.liveSession)) {
+      throw endedSession();
+    }
     throw new HttpError(
       409,
       'Settings changed elsewhere. Reload and try again.'
@@ -1371,7 +1430,9 @@ export async function saveAssistantCredential(
   userId: UserId,
   token: string,
   env: CloudflareEnv,
-  email?: string
+  email?: string,
+  /** The admitting session; see `sessionGuard`. */
+  liveSession?: SessionLiveCondition | null
 ): Promise<AppSettingsResponse> {
   const secret = env.SETTINGS_ENCRYPTION_KEY?.trim();
   if (!env.DB || !secret) {
@@ -1380,10 +1441,12 @@ export async function saveAssistantCredential(
   const encrypted = await encryptAssistantCredential(token, userId, secret);
   const timestamp = nowIso();
   const hint = `••••${token.slice(-4)}`;
-  await env.DB.prepare(
+  const guard = sessionGuard(liveSession);
+  // `WHERE` also settles SQLite's parse of an upsert after `SELECT`.
+  const result = await env.DB.prepare(
     `INSERT INTO user_ai_credentials
        (user_id, ciphertext, iv, key_version, token_hint, updated_at, last_validated_at)
-     VALUES (?, ?, ?, 1, ?, ?, NULL)
+     SELECT ?, ?, ?, 1, ?, ?, NULL WHERE ${guard.sql}
      ON CONFLICT(user_id) DO UPDATE SET
        ciphertext = excluded.ciphertext,
        iv = excluded.iv,
@@ -1392,8 +1455,18 @@ export async function saveAssistantCredential(
        updated_at = excluded.updated_at,
        last_validated_at = NULL`
   )
-    .bind(userId, encrypted.ciphertext, encrypted.iv, hint, timestamp)
+    .bind(
+      userId,
+      encrypted.ciphertext,
+      encrypted.iv,
+      hint,
+      timestamp,
+      ...guard.binds
+    )
     .run();
+  if (result.meta?.changes !== 1) {
+    throw endedSession();
+  }
   return getAppSettings(userId, env, email);
 }
 
