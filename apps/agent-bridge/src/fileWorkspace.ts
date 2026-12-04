@@ -21,6 +21,8 @@ import type {
 import {
   MAX_PROJECT_BACKUP_BYTES,
   backupFileBytes,
+  backupSourceBytes,
+  readProjectBackupChunks,
   parseProjectBackup,
   type ProjectBackup
 } from '../../web/src/lib/projectBackup';
@@ -164,7 +166,7 @@ export async function openGrants(
  * component is opened without following a link, and the opened file passes
  * the startup checks again.
  */
-async function readGranted(grant: ProjectGrant): Promise<Uint8Array> {
+async function* readGranted(grant: ProjectGrant): AsyncGenerator<Uint8Array> {
   const uid = requirePosixUser();
   const gone = () =>
     new AgentToolError(
@@ -188,7 +190,18 @@ async function readGranted(grant: ProjectGrant): Promise<Uint8Array> {
       uid
     );
     if (problem) throw new AgentToolError('refused', problem);
-    return await handle.readFile();
+    // Keep checking the cap if the file grows after the descriptor stat.
+    let bytes = 0;
+    const stream = handle.createReadStream({ autoClose: false });
+    for await (const chunk of stream as AsyncIterable<Uint8Array>) {
+      bytes += chunk.byteLength;
+      if (bytes > MAX_PROJECT_BACKUP_BYTES)
+        throw new AgentToolError(
+          'refused',
+          'Project backup exceeds the 256 MB limit.'
+        );
+      yield chunk;
+    }
   } finally {
     await handle.close();
   }
@@ -196,6 +209,12 @@ async function readGranted(grant: ProjectGrant): Promise<Uint8Array> {
 
 function sha256(bytes: Uint8Array): string {
   return createHash('sha256').update(bytes).digest('hex');
+}
+
+async function grantedRevision(grant: ProjectGrant): Promise<string> {
+  const hash = createHash('sha256');
+  for await (const chunk of readGranted(grant)) hash.update(chunk);
+  return hash.digest('hex');
 }
 
 interface ParsedProject {
@@ -211,6 +230,7 @@ interface ParsedProject {
  */
 export class FileWorkspace implements AgentWorkspace {
   private readonly parsed = new Map<string, ParsedProject>();
+  private readonly reading = new Map<string, Promise<ParsedProject>>();
   private adapter: Promise<ExactKernelAdapter> | null = null;
 
   constructor(
@@ -252,24 +272,47 @@ export class FileWorkspace implements AgentWorkspace {
     );
   }
 
-  private async read(grant: ProjectGrant): Promise<ParsedProject> {
-    const bytes = await readGranted(grant);
-    const revision = sha256(bytes);
-    const known = this.parsed.get(grant.alias);
-    if (known?.revision === revision) return known;
-    const text = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
-    // A plaintext backup is a JSON object. An ADR-024 envelope, an archive
-    // or any other binary is refused by shape before it is parsed: this
-    // server holds no key and must never be pointed at ciphertext.
-    if (!/^\s*\{/.test(text))
-      throw new AgentToolError(
+  private read(grant: ProjectGrant): Promise<ParsedProject> {
+    const current = this.reading.get(grant.alias);
+    if (current) return current;
+    const reading = this.readProject(grant).finally(() => {
+      this.reading.delete(grant.alias);
+    });
+    this.reading.set(grant.alias, reading);
+    return reading;
+  }
+
+  private async readProject(grant: ProjectGrant): Promise<ParsedProject> {
+    const hash = createHash('sha256');
+    const needsPlaintext = () =>
+      new AgentToolError(
         'invalid',
         `"${grant.alias}" is not a plaintext OpenZCAD project backup. Export the project from OpenZCAD (File → Export project) and grant that file.`
       );
+    async function* chunks() {
+      const decoder = new TextDecoder();
+      let startsWithObject = false;
+      for await (const chunk of readGranted(grant)) {
+        if (!startsWithObject) {
+          const first = decoder.decode(chunk, { stream: true }).trimStart()[0];
+          if (first !== undefined && first !== '{') throw needsPlaintext();
+          startsWithObject = first === '{';
+        }
+        hash.update(chunk);
+        yield chunk;
+      }
+      if (!startsWithObject) throw needsPlaintext();
+    }
     let backup: ProjectBackup;
+    let revision: string;
     try {
+      const text = await readProjectBackupChunks(chunks());
+      revision = hash.digest('hex');
+      const known = this.parsed.get(grant.alias);
+      if (known?.revision === revision) return known;
       backup = await parseProjectBackup(text);
     } catch (error) {
+      if (error instanceof AgentToolError) throw error;
       throw new AgentToolError(
         'invalid',
         `"${grant.alias}" is not a readable OpenZCAD project backup: ${error instanceof Error ? error.message : 'unknown error'}`
@@ -297,7 +340,7 @@ export class FileWorkspace implements AgentWorkspace {
           const source = backup.sources?.find(
             (entry) => entry.sha256 === ref.checksumSha256
           );
-          if (source) return backupFileBytes(source);
+          if (source) return backupSourceBytes(source);
           const file = backup.files.find(
             (entry) =>
               entry.artifact.artifactId === artifactId &&
@@ -334,7 +377,7 @@ export class FileWorkspace implements AgentWorkspace {
   ): Promise<LoadedProject> {
     const grant = await this.grantFor(project);
     const current = this.parsed.get(grant.alias);
-    const onDisk = sha256(await readGranted(grant));
+    const onDisk = await grantedRevision(grant);
     if (!current || current.revision !== revision || onDisk !== revision)
       throw new AgentToolError(
         'conflict',
@@ -365,7 +408,8 @@ export class FileWorkspace implements AgentWorkspace {
     }
     await handle.close();
     // The last moment to notice a concurrent writer before replacing it.
-    if (sha256(await readGranted(grant)) !== revision) {
+    const unchanged = await grantedRevision(grant).catch(() => null);
+    if (unchanged !== revision) {
       await unlink(temporary).catch(() => undefined);
       throw new AgentToolError(
         'conflict',

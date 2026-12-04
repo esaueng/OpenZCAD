@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import {
   chmod,
@@ -11,6 +12,7 @@ import {
   symlink,
   writeFile
 } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -156,6 +158,43 @@ describe.runIf(posix)('openzcad-mcp file grants', () => {
     return path;
   }
 
+  it('checks the backup structure while reading and rejects extra fields', async () => {
+    const nesting = '['.repeat(73) + 'null' + ']'.repeat(73);
+    const path = await project('bounded.openzcad', `{"document":${nesting}}`);
+    const workspace = new FileWorkspace(await openGrants([path]), noKernel);
+    await expect(workspace.load('bounded')).rejects.toThrow(/structural limit/);
+    await writeFile(
+      path,
+      backupText(blockDocument()).replace(/}$/, ',"extra":true}')
+    );
+    await expect(workspace.load('bounded')).rejects.toThrow(/unknown field/);
+  });
+
+  it('shares an in-flight read across list and load, then sees subsequent file changes', async () => {
+    const path = await project('same.openzcad');
+    const workspace = new FileWorkspace(await openGrants([path]), noKernel);
+    const hashes = vi.spyOn(crypto, 'createHash');
+    syncBuiltinESMExports();
+    try {
+      const [summaries, loaded] = await Promise.all([
+        workspace.projects(),
+        workspace.load('same')
+      ]);
+      expect(summaries[0]?.projectId).toBe(loaded.document.projectId);
+      expect(
+        hashes.mock.calls.filter(([algorithm]) => algorithm === 'sha256')
+      ).toHaveLength(1);
+      await writeFile(
+        path,
+        backupText({ ...blockDocument(), name: 'Updated' })
+      );
+      expect((await workspace.load('same')).document.name).toBe('Updated');
+    } finally {
+      hashes.mockRestore();
+      syncBuiltinESMExports();
+    }
+  });
+
   it('resolves symlinks once and gives each file a distinct alias', async () => {
     const first = await project('My Bracket.openzcad');
     const second = await project('my-bracket.OPENZCAD');
@@ -292,7 +331,7 @@ describe.runIf(posix)('openzcad-mcp file grants', () => {
   it('refuses ciphertext and other non-backup files by shape', async () => {
     const encrypted = await project(
       'sealed.openzcad',
-      'OZE2\u0000\u0001binary-envelope'
+      'OZE2\u0000\u0001' + '['.repeat(80) + 'encrypted-content'.repeat(65_536)
     );
     const workspace = new FileWorkspace(
       await openGrants([encrypted]),

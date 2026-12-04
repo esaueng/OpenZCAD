@@ -33,6 +33,7 @@ describe('beta deployment verification', () => {
         projectMeasurementStorageReady: false,
         accountErasureReady: false,
         projectErasureReady: false,
+        assistantCreditStorageReady: false,
         projectMeasurementSyncEnabled: false
       },
       metadata: {
@@ -47,6 +48,7 @@ describe('beta deployment verification', () => {
         'health.artifactUploadAccountingReady must be true',
         'health.projectMeasurementStorageReady must be true',
         'health.accountErasureReady must be true',
+        'health.assistantCreditStorageReady must be true',
         'health.projectErasureReady must be true',
         'health.projectMeasurementSyncEnabled must be true',
         'build metadata commit 0000000000000000000000000000000000000000 does not match 086d2f3c9a5c1b3bcdf1143035e296ebd104a46e'

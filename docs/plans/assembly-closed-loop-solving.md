@@ -1,0 +1,231 @@
+# AS09 closed-loop assembly solving
+
+Design for [AS09](../../ROADMAP.md#as09), building on the joint and
+preview/commit contract in [AS02](../../ROADMAP.md#as02). The first moving
+mechanisms are a planar four-bar and an in-line slider-crank. A one-stage
+scissor lift proves more than one closure in the same mechanism. These are
+kinematic solves over joint values. Load, friction, collision response and
+automatic assembly-mode switching are outside this design.
+
+## Current contract and graph
+
+[The shared solver](../../packages/shared/src/assembly-kinematics.ts) applies
+limits and affine couplings, then traverses a spanning forest in either
+direction using component-local frames. A grounded component keeps its
+placement. A floating tree uses its first component's placement as the root.
+[`unsolvedAssemblyJoints`](../../packages/shared/src/assembly.ts) builds the
+forest in saved joint order with union-find. It treats all grounds as one
+connectivity node and marks cycle-closing edges `loop` and direct joints
+between grounds `grounded-both`. The closing joint is stored and reported
+as unsolved. The tree solve skips its motion.
+
+Reuse this ordered forest and record each skipped edge's fundamental cycle
+(the edge and the unique forest path between its endpoints). Keep the actual
+ground placements in forward kinematics. A path through the virtual ground
+node contains two fixed world transforms, with no motion between them. Use
+instance IDs for vertices, including when parts share a source. Record
+physical cycles separately from ground-induced closures and keep direct
+ground-to-ground edges in the existing `grounded-both` category. Initially
+refuse ground-induced closures for nonlinear solving. They can later use the
+same residual with both root poses fixed.
+
+Group cycles that share joint coordinates or are linked by a coupling.
+Include paths from the anchored root where needed to compute each frame.
+Bridge joints outside these dependencies propagate poses through forward
+kinematics without adding independent closure work. Recompile on joint,
+frame, limit, ground, coupling or source-placement revisions. Changes to a
+driver value only update the numeric solve. Forest choice determines traversal
+and reproducible diagnostic ordering. It does not decide which mechanism
+coordinate the user can drive.
+
+## Formulation
+
+For joint `e`, let `Pp` and `Pc` be its parent and child component
+poses from the forest. Let `Fp` and `Fc` be the local joint frames, and
+`M(qe)` the existing joint transform at its joint values. Each closing edge
+contributes the error transform
+
+    E = inverse(Pc Fc) Pp Fp M(qe)
+
+A valid solution makes each `E` identity. Include the DOFs of the closing
+edge in the unknowns unless fixed by a driver, limit or coupling. Active
+driver coordinates and zero-width limits are fixed. Other coordinates may
+move within their bounds. Validate every edge against its original frames
+after solving, including the tree edges when reading a saved pose.
+
+| Approach | Trade-off |
+| --- | --- |
+| Closed-form mechanism solvers | Fast and give explicit modes and reach for known layouts. A separate formula per topology would make support depend on recognizing the mechanism. Use these as independent test oracles. |
+| Newton on a square system | Fast near a regular root. Choosing a square subset of closure rows can miss a broken constraint, and a direct inverse fails at rank loss. |
+| Bounded damped least squares over joint values | Reuses existing forward kinematics, handles rectangular residuals and tolerates dependent rows. A small step or a low objective alone is insufficient evidence of closure. |
+| Solve all component poses with joint constraints | Can generalize to more types of mates, at the cost of additional variables, free-body gauge choices and a second representation of each joint's motion. |
+
+Use a bounded Levenberg–Marquardt solve in joint coordinates. For the first
+planar slice, qualify compatible parallel revolute axes, in-plane slider
+directions and constant out-of-plane geometry. The planar objective uses
+two in-plane translation components and the relative rotation about the
+plane normal. Always check all three translation components and the full
+relative rotation for acceptance. A later spatial slice can use the three
+translation components and a shortest-arc rotation vector, with a
+deterministic quaternion sign and a step limit near its half-turn cut.
+
+Scale translation residuals by a fixed characteristic length per solve block
+derived from the joint-frame separations, with a 1 mm floor. Normalize
+angular variables in radians internally and keep degrees and mm at existing
+API boundaries. Solve the damped system by QR or SVD, with a deterministic
+rank cutoff on the undamped, scaled Jacobian. Start with bounded finite
+differences for the small planar slices, using a one-sided derivative at a
+bound. Retry with a shorter step when a bound or trust region rejects the
+proposal. Include active bounds in the step and recompute the residual after
+any projection. Use displacement from the seed to choose among equally
+valid local poses. A seed preference must never trade away closure.
+
+Proposed initial acceptance targets are a maximum 0.001 mm translation norm
+and 0.00001 rad relative angle per closure, with no tolerance growing with
+assembly size. The linear target matches the current joint pick coincidence
+distance. The angular target is a new closure criterion on the entire frame.
+Test both against long and short links, reverse traversal and scaled copies
+before freezing them. Rank and step tolerances serve the numerical solve.
+The physical residual and each joint bound decide acceptance.
+
+## Modes, drivers and rollback
+
+- Seed from the last accepted pose on the current branch during a gesture,
+  otherwise from the saved joint values. Keep revolute values unwrapped
+  across full turns, including in a coupled group. A signed triangle area
+  for a four-bar, connecting-rod projection for a slider-crank and signed
+  lift height for scissors provide mode witnesses in the planar slice.
+  Require the witness sign to remain on its starting side until the
+  mechanism reaches the singularity band. Use bounded continuation in
+  driver space, subdividing large requests. Stop at the last accepted
+  step on a toggle, limit or discontinuity. Leaving a stop in the reverse
+  direction must recover without starting a new drag.
+- Start with a named joint control or drag on a qualified anchored revolute
+  or slider axis. Today's drag math assumes a fixed upstream axis.
+  A follower with a moving axis needs a later point-target drag design.
+  Check that the requested driver spans a local mechanism motion. If its
+  value is stationary at a fold, request a different driver. Multiple
+  explicit targets are hard constraints after ordinary limit handling and
+  coupling precedence. Report disagreement instead of introducing a least
+  squares compromise between targets.
+- [AS07](../../ROADMAP.md#as07) supplies interpolated values and explicit
+  track order. For a loop, a scrub, a playback frame and an export of the
+  same study time must recover the same mode from a deterministic saved
+  seed. Continue from the saved pose to the first key pose and along the
+  keyed path with bounded steps that include key times. Session checkpoints
+  may memoize that path by study and assembly revision. They cannot change
+  the result based on frame drops, scrub order or playback direction. Stop
+  at the first segment that fails closure or crosses the singularity band.
+  A playback wrap restarts from the same seed. A ping-pong playback samples
+  the same path backward. Key the actual driver only. Values that follow
+  closure belong to the solved pose, even if several followers move.
+- Publish poses and values together only after validation. Keep the last
+  closed pose on a rejected edit. At a drag soft stop, a release may commit
+  the last accepted, visibly displayed value as one undo step. Typed
+  edits and failed saved-position restores are atomic refusals. Escape,
+  undo and document changes discard transient seeds and any queued work.
+  Export and interference checks may consume a successful solve.
+  They must refuse an unsolved loop, including any unsolved sample in a
+  sweep, instead of treating its open-chain display as authoritative.
+
+## Diagnostics and coupling
+
+Report the affected joints and, where applicable, driver, limiting bound,
+linear and angular residuals, and local mobility. Exclude driver rows when
+computing the mechanism's intrinsic mobility. Compute local internal DOF as
+the number of independent coordinates after affine and fixed-value
+elimination minus the rank of their closure Jacobian at a regular pose.
+A free assembly root keeps its six rigid-body motions. An active unilateral
+limit restricts feasible motion directions and does not simply remove a DOF.
+
+| Proposed diagnostic | Evidence and behavior |
+| --- | --- |
+| `loop:unsupported` | Unsupported joint kinds, ground-induced closure, or a block outside the qualified shape/size envelope. Keep the joint and show “Not solved”. |
+| `loop:redundant` | A whole constraint block is implied by the others. Require a regular pose, unchanged rank when removing that block, and structural proof or agreement at independent nearby feasible samples. Without proof, report dependent equations only. Keep all residual checks. A confirmed duplicate on insertion can be refused by name. |
+| `loop:over-constrained` | Known incompatible closure, conflicting hard inputs, or an empty admissible interval. Name the blocking joint or bound when isolation proves it. A feasible loop with zero mobility is locked. Refuse motion with `loop:locked`. |
+| `loop:singular` / `loop:driver-unavailable` | Regular mobility changes near a toggle, or the chosen driver has no local leverage. Keep the accepted side and explain the stop. |
+| `loop:no-closure` / `loop:budget` | Residual exceeds tolerance, or the continuation/iteration budget ran out. Local failure alone establishes neither global infeasibility nor redundancy. |
+
+Planar mechanisms naturally give dependent rows if checked in full 3D.
+A rank drop at a toggle is also expected. Neither establishes a redundant
+joint. A loop whose constraints accidentally remove intended mobility can
+still close and must report its measured mobility.
+
+[AS08](../../ROADMAP.md#as08) already represents a gear or rack relation as
+`driven = ratio × driver + offset`. [The coupling solver](../../packages/shared/src/assembly-coupling.ts)
+builds affine groups and intersects inverse-mapped member limits, including
+negative ratios. Use one independent coordinate per group before building the
+closure Jacobian. Preserve explicit driver precedence within each group. A
+group without a driver can follow closure, seeded from the accepted pose.
+Solve any groups spanning multiple mechanisms together. An empty interval
+in a loop refuses with `coupling:limits`. Independent member clamping
+would break the exact relation. Preserve the existing tree behavior outside
+the loop solve. Keep the affine graph's current `coupling:redundant` and
+`coupling:conflict` checks, which are separate from geometric closure.
+Requalify screw and arbitrary ratio through the same affine path as AS08
+implements them. Start AS09 with uncoupled loops and keep
+`coupling:joint-not-solved` until both edit-time and document validation
+can distinguish unsupported joints from solved closing joints.
+
+## Save, load and resource limits
+
+First implement with the existing joint frames, values, component placements,
+positions, couplings and study tracks. An accepted commit stores **all**
+solved joint values in the affected block in a single document transaction,
+including passive closing joints. The committed values seed reopening the
+same branch. Save position, restore, freeze placements, export, and study
+keying need the same validated result as preview. In particular,
+[`settleJointValues`](../../packages/document-core/src/assembly.ts) and
+[`keyPoseAt`](../../apps/web/src/lib/assembly/motionStudy.ts) currently settle
+through coupling logic alone. Audit every call site before enabling loops.
+Keep diagnostics, forest data and continuation checkpoints transient. A
+legacy file with an unsolved loop keeps its values on open. Attempt a bounded
+solve from them and show the unsolved joint when they do not yield a qualified
+closure. Never rewrite a document merely by opening it. If a future slice
+supports deliberate branch changes or a study needs its own durable seed,
+design a versioned field and qualify old-document replay before introducing it.
+
+Proposed first-slice bounds per solve block are 16 active joint coordinates
+before driver elimination, four closing edges, eight nonlinear iterations per
+continuation step and four continuation steps per pointer sample. Coalesce
+pointer samples and cancel stale results by gesture and document revision.
+Profile the full preview path separately from the solve. Target p95 ≤ 4 ms
+for the warmed small solve at 60 Hz and ≤ 8 ms on a representative mobile
+browser. Use those as measured release targets, with a work cap independent
+of wall-clock timing for reproducibility. Benchmark a large assembly with a
+small isolated loop as well as the scissor fixture. If the UI exceeds the
+budget, move the numerical solve off the main thread and publish only a
+current accepted result. Keep the existing fast forest path for open chains.
+
+## Implementation and acceptance slices
+
+1. Share forest and closure detection, preserving the current saved and
+   unsolved behavior. Test floating roots, multiple grounds, missing
+   endpoints, reverse traversal, graph ordering and repeated instances.
+   Audit the AS02 callers for places that currently assume a tree.
+2. Prove the pure planar solver on one grounded loop, revolute/slider/rigid
+   edges, no couplings. For a four-bar let `A = a(cos θ, sin θ)` be the crank
+   tip and `B` the fixed rocker pivot. The coupler tip is an intersection of
+   circles centered at `A` and `B` with the coupler and rocker lengths.
+   Check both signed intersections, the two reach bounds and tangency.
+   Use strict Grashof lengths with the shortest link as input next to
+   ground for a full turn, non-Grashof lengths for restricted travel, and
+   equality for a change-point stop. For the in-line slider-crank, compare
+   the slider with `r cos θ ± sqrt(l² − r² sin² θ)`. Cover both roots, the
+   zero-discriminant boundary and an unreachable input. Compare joint
+   points and driven values independently of the solver residual code.
+3. Wire the qualified driver to preview and single-undo commit. Test axis
+   reversal, continuous turns, oscillation near a toggle, limit release,
+   cancellation, reload in both modes, and an unreachable typed value.
+   Extend closure grouping to a one-stage scissor lift. Check the
+   symmetric lift's `height² + span² = linkLength²` using end pivots and
+   require both slides and center pivots to agree. Cover conflicting
+   constraints, a proven redundant constraint and a locked but valid pose.
+4. Enable qualified coupled loops and deterministic studies once the
+   preview and commit contracts agree. Cover a signed ratio across a loop
+   and an open chain, a closing-edge driver, incompatible limits and a
+   redundant affine relation. Compare scrub and playback after skipped
+   frames, in both directions and after save/reopen. Check that manufactured
+   follower values do not become motion keys. Exercise positions, assembly
+   export and the interference sweep with both successful and refused solves.
+   Qualify further joint kinds and spatial loops in subsequent slices.
