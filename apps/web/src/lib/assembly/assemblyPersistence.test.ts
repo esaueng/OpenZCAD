@@ -353,6 +353,40 @@ describe('room merges of concurrent assembly edits', () => {
     ).toBeNull();
   });
 
+  it('merges deliberate instances of an existing source added on separate devices', () => {
+    const { manager, bodies } = scissors();
+    const base = manager.document;
+    const latest = fork(base);
+    const incoming = fork(base);
+    for (const [device, componentId] of [
+      [latest, 'copy_a'],
+      [incoming, 'copy_b']
+    ] as const) {
+      device.execute(
+        commandFactories.addAssemblyComponents({
+          components: [
+            {
+              componentId,
+              name: componentId,
+              bodyId: bodies[0]!,
+              grounded: false
+            }
+          ]
+        })
+      );
+    }
+    const merged = mergeCollaborationDocuments(
+      base,
+      latest.document,
+      incoming.document
+    );
+    expect(
+      merged?.assembly?.components
+        .filter((part) => part.bodyId === bodies[0])
+        .map((part) => part.id)
+    ).toEqual(['comp_a', 'copy_a', 'copy_b']);
+  });
+
   it('refuses the same body added as a part on both devices under different ids', () => {
     const { manager, bodies } = scissors();
     const base = manager.document;

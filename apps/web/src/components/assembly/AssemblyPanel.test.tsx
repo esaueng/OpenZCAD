@@ -78,9 +78,7 @@ describe('AssemblyPanel (one left sidebar)', () => {
     const fixture = scissorsManager({ joint: true });
     const { rerender } = renderPanel(fixture);
     const parts = within(screen.getByRole('region', { name: 'Parts' }));
-    fireEvent.click(
-      parts.getByRole('button', { name: 'Activate Blade A', exact: true })
-    );
+    fireEvent.click(parts.getByRole('button', { name: 'Activate Blade A' }));
     fireEvent.click(
       parts.getByRole('button', { name: 'Add another instance' })
     );

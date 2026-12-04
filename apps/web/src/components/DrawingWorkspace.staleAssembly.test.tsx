@@ -222,6 +222,52 @@ describe('DrawingWorkspace: a stale exploded sheet (#2115)', () => {
   });
   afterEach(cleanup);
 
+  it('refuses an exploded view that would collapse shared-source instances', () => {
+    const { manager, bodies, base } = railAssembly();
+    manager.execute(
+      commandFactories.addAssemblyComponents({
+        components: [
+          {
+            componentId: 'c_copy',
+            name: 'Base copy',
+            bodyId: base,
+            grounded: false
+          }
+        ]
+      })
+    );
+    const sheet: DrawingSheet = {
+      sheetId: 'dsht_shared' as DrawingSheetId,
+      name: 'Shared-source sheet',
+      paper: { size: 'A3', orientation: 'landscape' },
+      scale: { numerator: 1, denominator: 2 },
+      projectionAngle: 'first',
+      titleBlock: {},
+      source: { fingerprint: 'v1:pending' },
+      views: [
+        {
+          viewId: 'dvw_front' as DrawingViewId,
+          orientation: 'front',
+          bodyIds: [base],
+          centerMm: { x: 200, y: 170 },
+          hiddenLines: false,
+          exploded: true
+        }
+      ],
+      annotations: []
+    };
+    render(
+      workspace({ ...manager.document, drawings: { sheets: [sheet] } }, bodies)
+    );
+    const exportButton = screen.getByRole('button', { name: 'Export SVG' });
+    expect(exportButton).toBeDisabled();
+    expect(
+      screen.getAllByText(
+        /cannot show shared-source assembly instances: Base, Base copy/
+      ).length
+    ).toBeGreaterThan(0);
+  });
+
   it('exports the parts list and balloons of the assembly its views drew', async () => {
     const { manager, bodies, base, left, right } = railAssembly();
     const ids = [base, left, right];

@@ -45,6 +45,7 @@ import {
 } from './document-content-schema';
 import { getParameterHiddenBodyIds } from './index';
 import { bodySourceMap } from './object-folders';
+import { isLiveAssemblyBody } from './assembly-bom';
 
 /**
  * AS01/AS02/AS06/AS07 assembly commands (schema v54). Each carries explicit
@@ -249,7 +250,16 @@ function placement(value: AssemblyPlacement): AssemblyPlacement {
 
 /** Writes every component's solved pose into its placement. */
 function freezePlacements(document: ProjectDocument, set: AssemblySet): void {
-  const bodies = assemblyComponentBodies({ ...document, assembly: set });
+  // A cold replay can lack a build. Use authored body membership there; an
+  // installed build also knows about consumed and unavailable geometry.
+  const derived = document.derived;
+  const built =
+    derived.featureWarnings !== undefined ||
+    Object.keys(derived.bodyRepresentations).length > 0;
+  const bodies = assemblyComponentBodies(
+    { ...document, assembly: set },
+    built ? (id) => isLiveAssemblyBody(document, id) : undefined
+  );
   const solution = solveAssembly(
     set,
     undefined,
@@ -804,6 +814,30 @@ export function assemblyComponentBodies(
     result.set(c.id, sources.get(c.bodyId) ?? null);
   }
   return result;
+}
+
+/** Names of occurrences that a one-placement-per-body consumer would collapse. */
+export function sharedAssemblySourceNames(
+  set: AssemblySet,
+  resolved: ReadonlyMap<string, BodyId | null>
+): Map<BodyId, string[]> {
+  const bySource = new Map<BodyId, AssemblyComponent[]>();
+  for (const component of set.components) {
+    const group = bySource.get(component.bodyId) ?? [];
+    group.push(component);
+    bySource.set(component.bodyId, group);
+  }
+  const repeated = new Map<BodyId, string[]>();
+  for (const group of bySource.values()) {
+    if (group.length < 2) continue;
+    const bodyId = resolved.get(group[0]!.id);
+    if (bodyId)
+      repeated.set(bodyId, [
+        ...(repeated.get(bodyId) ?? []),
+        ...group.map((c) => c.name)
+      ]);
+  }
+  return repeated;
 }
 
 /** Instance ids whose authored source has no live geometry in this view. */

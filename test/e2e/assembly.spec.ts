@@ -600,7 +600,7 @@ test(
         ]);
 
       await page.getByTitle('Back to projects', { exact: true }).click();
-      await page.locator('.start-tile', { hasText: name }).click();
+      await page.locator('.start-tile-open', { hasText: name }).click();
       await expectBodyCount(page, 2);
       await assemble(page);
       await expect(canvas).toHaveAttribute('data-e2e-rendered-bodies', '3');

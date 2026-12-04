@@ -191,6 +191,12 @@ export class AssemblyViewport {
     // Leaving Assemble already dropped every transient value.
     if (!view) this.endGesture(false);
     const changed = this.applyPoses();
+    const target = getAssemblyRuntime().jointTool?.pickComponentId;
+    if (view && target) {
+      const bodyId = view.renderBodyByComponent.get(target);
+      if (!bodyId || !this.deps.objectsByBodyId.get(bodyId)?.visible)
+        assemblyRuntime.updateJointTool({ pickComponentId: null });
+    }
     this.glyphs.setGlyphs(view?.glyphs ?? []);
     this.glyphs.group.visible = view !== null;
     if (!view) {

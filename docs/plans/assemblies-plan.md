@@ -88,8 +88,9 @@ including when the source's instances overlap.
 A source that stops resolving leaves the saved occurrences, placements and
 joints intact. The Parts and Joints lists mark affected entries stale and the
 viewport omits those joints from the solve. When the source resolves again the
-same occurrences and joints resume. Inserting another project still makes a
-local copy.
+same occurrences and joints resume. File exporters and exploded drawing views
+that would collapse several instances into a single body refuse those
+instances by name. Inserting another project still makes a local copy.
 
 ### Couplings (schema v56)
 

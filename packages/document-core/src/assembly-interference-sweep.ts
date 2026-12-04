@@ -127,12 +127,14 @@ function sourceValues(
 export function assemblySweepPoses(
   set: AssemblySet,
   source: AssemblySweepSource,
-  at: number
+  at: number,
+  staleComponents?: ReadonlySet<string>
 ): Map<string, number[]> {
   const solution = solveAssembly(
     set,
     sourceValues(set, source, at),
-    sourceDrivers(set, source)
+    sourceDrivers(set, source),
+    staleComponents
   );
   const out = new Map<string, number[]>();
   for (const [componentId, pose] of solution.poses)
@@ -260,6 +262,9 @@ export function planAssemblySweep(
       ok: false,
       reason: 'Add a second part to check for interference.'
     };
+  const checked = assemblyCheckComponents(document, isLive);
+  const stale = new Set(checked.missing);
+  const rest = solveAssembly(set, undefined, undefined, stale);
   let unit: AssemblySweepPlan['unit'];
   let from: number;
   let to: number;
@@ -268,6 +273,8 @@ export function planAssemblySweep(
     const joint = set.joints.find((entry) => entry.id === source.jointId);
     if (!joint)
       return { ok: false, reason: 'That joint is not in the assembly.' };
+    if (rest.unsolved.get(joint.id) === 'stale-source')
+      return { ok: false, reason: `${joint.name} has a stale source.` };
     const dofUnit = ASSEMBLY_JOINT_DOFS[joint.kind][source.dof];
     if (!dofUnit)
       return { ok: false, reason: `${joint.name} has no motion to sweep.` };
@@ -304,8 +311,9 @@ export function planAssemblySweep(
     (_, index) => from + ((to - from) * index) / steps
   );
   positions[steps] = to;
-  const poses = positions.map((at) => assemblySweepPoses(set, source, at));
-  const checked = assemblyCheckComponents(document, isLive);
+  const poses = positions.map((at) =>
+    assemblySweepPoses(set, source, at, stale)
+  );
   const missing = [...checked.missing];
   // A part the solver gives no pose somewhere along the motion cannot be
   // checked there: it is listed, never dropped with its pairs unsaid.
@@ -323,9 +331,9 @@ export function planAssemblySweep(
   const along = solveAssembly(
     set,
     sourceValues(set, source, from),
-    sourceDrivers(set, source)
+    sourceDrivers(set, source),
+    stale
   );
-  const rest = solveAssembly(set);
   /**
    * How a part is placed within the rigid group the motion carries as one:
    * the joints from it up to the first one the motion moves (left out), or
@@ -422,8 +430,9 @@ export function assemblySweepPositions(
   asks: readonly { at: number; pairs: readonly [string, string][] }[]
 ): AssemblySweepPosition[] {
   const set = document.assembly!;
+  const stale = new Set(plan.missing);
   return asks.map(({ at, pairs }) => {
-    const poses = assemblySweepPoses(set, plan.source, at);
+    const poses = assemblySweepPoses(set, plan.source, at, stale);
     const named = new Set(pairs.flat());
     const matrices: Record<string, number[]> = {};
     for (const id of named) {

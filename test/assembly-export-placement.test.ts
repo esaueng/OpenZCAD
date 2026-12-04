@@ -220,6 +220,35 @@ function threeMfItemBoxes(bytes: Uint8Array): Map<string, Box> {
 }
 
 describe('assembly placements in formats without structure (AS04, #2391)', () => {
+  it('names shared-source occurrences an export would otherwise collapse', async () => {
+    const { document, ids } = await hinge();
+    const original = document.assembly!.components[0]!;
+    const withInstance = addAssemblyComponents(document, {
+      components: [
+        {
+          componentId: 'additional_base',
+          name: 'Additional base',
+          bodyId: original.bodyId,
+          grounded: false
+        }
+      ]
+    });
+    for (const result of await everyExport(withInstance, ids)) {
+      expect(result.status).toBe('rejected');
+      if (result.status === 'rejected') {
+        expect(result.reason.message).toContain(
+          'cannot write shared-source assembly instances'
+        );
+        expect(result.reason.message).toContain(original.name);
+        expect(result.reason.message).toContain('Additional base');
+      }
+    }
+    const other = ids.filter((id) => id !== original.bodyId);
+    await expect(adapter.exportStep(withInstance, other)).resolves.toContain(
+      'ISO-10303-21'
+    );
+  }, 120_000);
+
   it('writes each IGES solid where the assembly solved its part', async () => {
     const { document, ids, base, arm, posedArm } = await hinge();
     // The pose really moves the arm, and the explode never reaches a file.

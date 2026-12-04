@@ -20,6 +20,7 @@ import {
 import { playbackFrame } from './assemblyPlayback';
 import type { AssemblyJointToolState } from './assemblyRuntime';
 import { defaultMotionSetup, motionSetupJoint } from './motionSetup';
+import { withLiveBodies } from '../../test/assemblyFixture';
 
 const PIVOT: AssemblyFrame = {
   origin: { x: 0, y: 0, z: 0 },
@@ -125,6 +126,26 @@ describe('assembly view model', () => {
     expect(stale.solution.unsolved.get('joint_stale')).toBe('stale-source');
     expect(stale.matrices.get(b)?.slice(12, 15)).toEqual([0, 0, 0]);
     expect(stale.glyphs).toEqual([]);
+
+    // Grounding must freeze the displayed pose, even if document membership
+    // still contains the consumed source.
+    const rebuilt = withLiveBodies(manager.document, {
+      [a]: 'Blade A',
+      [b]: 'Blade B'
+    });
+    rebuilt.derived.bodyRepresentations[a]!.consumed = true;
+    const rebuiltManager = new CommandManager(rebuilt);
+    rebuiltManager.execute(
+      commandFactories.updateAssemblyComponent({
+        componentId: 'comp_b',
+        grounded: true
+      })
+    );
+    expect(
+      rebuiltManager.document.assembly?.components.find(
+        (part) => part.id === 'comp_b'
+      )?.placement.translation
+    ).toEqual({ x: 0, y: 0, z: 0 });
   });
 
   it('previews a floating base exactly like Create, regardless of part order', () => {
