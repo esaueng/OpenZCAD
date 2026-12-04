@@ -345,7 +345,7 @@ export function keychainDeviceStore(
         )
       )!,
     withDeviceLock: (userId, run) => inner.withDeviceLock(userId, run),
-    replaceDeviceIfCurrent: async (expected, candidate) => {
+    replaceDeviceIfCurrent: async (expected, candidate, options) => {
       const replaced = await settle(candidate, () =>
         inner.replaceDeviceIfCurrent(
           expected && storable(expected),
@@ -353,7 +353,11 @@ export function keychainDeviceStore(
         )
       );
       const previous = deviceKeyId(expected);
-      if (replaced && previous !== deviceKeyId(candidate))
+      if (
+        replaced &&
+        !options?.keepReplacedKeys &&
+        previous !== deviceKeyId(candidate)
+      )
         await forget(host, previous);
       return replaced;
     },

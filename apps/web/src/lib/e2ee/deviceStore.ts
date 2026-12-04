@@ -74,7 +74,9 @@ export interface StoredDevice {
    * head, it stays pending even once a certifying entry lists it, and
    * never unlocks by device. Cleared with the request when the grant is
    * accepted, or when a recovery key or passkey enrolls it instead.
-   * Absent on records from before it existed.
+   * Absent on records from before it existed: such a record with an open
+   * request counts as waiting too (`deviceAwaitsGrant`), and clearing
+   * that request records it so.
    */
   readonly awaitingGrant?: boolean;
   /**
@@ -83,6 +85,40 @@ export interface StoredDevice {
    * removes once this one is certified. Informational only.
    */
   readonly replacesDeviceId?: string | null;
+  /**
+   * The Keychain key id of the device this one replaced (desktop): kept,
+   * keys and all, while that device is still listed, and removed once its
+   * entry is gone (`forgetReplacedDeviceKeys`). Null in browsers.
+   */
+  readonly replacedKeychainKeyId?: string | null;
+}
+
+/**
+ * Whether this device still waits for an approval grant (#2618): marked
+ * so, or a record from before the mark with a request open. Default-deny:
+ * a request a previous build left open may already have certified this
+ * device without a grant.
+ */
+export function deviceAwaitsGrant(
+  device: Pick<StoredDevice, 'awaitingGrant' | 'approval'>
+): boolean {
+  return (
+    device.awaitingGrant === true ||
+    (device.awaitingGrant === undefined && (device.approval ?? null) !== null)
+  );
+}
+
+/**
+ * `device` without its request. A record from before `awaitingGrant` keeps
+ * waiting for a grant (`deviceAwaitsGrant`): only an accepted grant or a
+ * credential enrolment clears that, never a withdrawn request.
+ */
+function withoutApproval(device: StoredDevice): StoredDevice {
+  return {
+    ...device,
+    approval: null,
+    awaitingGrant: device.awaitingGrant ?? true
+  };
 }
 
 /** The parts of a device record that hold its private keys. */
@@ -101,7 +137,15 @@ export interface DeviceKeyStore {
   /** Refuse to overwrite keys or approval state changed by another context. */
   replaceDeviceIfCurrent(
     expected: StoredDevice | null,
-    candidate: StoredDevice
+    candidate: StoredDevice,
+    options?: {
+      /**
+       * Keep the replaced device's native keys (a Keychain item) although
+       * no record holds them any more: a device replaced while still
+       * listed (`replaceThisDevice`). The candidate names them instead.
+       */
+      readonly keepReplacedKeys?: boolean;
+    }
   ): Promise<boolean>;
   deleteDevice(userId: string): Promise<void>;
   /**
@@ -246,6 +290,7 @@ function sameDeviceState(
     a.createdAt !== b.createdAt ||
     (a.awaitingGrant === true) !== (b.awaitingGrant === true) ||
     (a.replacesDeviceId ?? null) !== (b.replacesDeviceId ?? null) ||
+    (a.replacedKeychainKeyId ?? null) !== (b.replacedKeychainKeyId ?? null) ||
     !sameBytes(a.signingPublicKey, b.signingPublicKey) ||
     !sameBytes(a.unlockPublicKey, b.unlockPublicKey)
   )
@@ -341,7 +386,7 @@ export function memoryDeviceStore(): DeviceKeyStore {
     clearApprovalIfCurrent: async (userId, approvalId) => {
       const device = devices.get(userId);
       if (device?.approval?.id === approvalId)
-        devices.set(userId, { ...device, approval: null });
+        devices.set(userId, withoutApproval(device));
     },
     loadPin: async (userId) => {
       const pin = pins.get(userId)?.pin;
@@ -545,7 +590,7 @@ export function indexedDbDeviceStore(): DeviceKeyStore {
         read.onsuccess = () => {
           const device = read.result as StoredDevice | undefined;
           if (device?.approval?.id === approvalId)
-            objects.put({ ...device, approval: null });
+            objects.put(withoutApproval(device));
         };
       });
     },

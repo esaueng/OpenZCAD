@@ -29,8 +29,8 @@ import {
   forgetThisDevice,
   isPqPendingDevice,
   loadEncryption,
+  checkPqDeviceKeys,
   needsPqCredentialUnlock,
-  pqDeviceKeysLost,
   replaceThisDevice,
   unlockedByCredentialOnly,
   removeDevice,
@@ -641,9 +641,13 @@ function AccountPanel({
   useEffect(() => {
     if (!mayHaveLostPqKeys) return;
     let stopped = false;
-    void pqDeviceKeysLost(ctx, account).then(
-      (lost) => {
-        if (!stopped) setLostPqKeys({ account, lost });
+    void checkPqDeviceKeys(ctx, account).then(
+      (keys) => {
+        if (stopped) return;
+        setLostPqKeys({ account, lost: keys === 'lost' });
+        // A desktop cache rebuilt from the Keychain: the reload opens K₂
+        // by device, with no replacement.
+        if (keys === 'restored') void onReload();
       },
       () => {
         if (!stopped) setLostPqKeys({ account, lost: false });
@@ -652,7 +656,7 @@ function AccountPanel({
     return () => {
       stopped = true;
     };
-  }, [ctx, account, mayHaveLostPqKeys]);
+  }, [ctx, account, mayHaveLostPqKeys, onReload]);
   const pqKeysLost =
     mayHaveLostPqKeys && lostPqKeys?.account === account && lostPqKeys.lost;
   const replaceDevice = () =>
