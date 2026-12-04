@@ -210,7 +210,9 @@ export async function saveShareLinkNames(
           )
           .run();
   if (result.meta?.changes !== 1) {
-    throw new ShareLinkNamesConflictError(await loadShareLinkNames(db, userId));
+    throw new ShareLinkNamesConflictError(
+      await loadShareLinkNames(db, userId)
+    );
   }
   return {
     revision,
