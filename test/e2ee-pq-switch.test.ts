@@ -142,13 +142,16 @@ import {
   openHistoricalAccountKey,
   openTargetIdentityPq,
   PqSwitchError,
+  PqSwitchUnansweredError,
   PQ_SWITCH_CLOSED_CODE,
+  readBackPqSwitch,
   readPqAccountStatus,
   readPqContactsFence,
   reachableFromHistorical,
   type E2eePqDeviceListAppendRequest,
   type PqContactsFence,
-  type PqCredential
+  type PqCredential,
+  type PqFloorSlot
 } from '../apps/web/src/lib/e2ee/pqSwitch';
 import type { PreparedPqSwitch } from '../apps/web/src/lib/e2ee/pqSwitchPrepare';
 import { memoryPqKeyStore } from '../apps/web/src/lib/e2ee/pqKeyStore';
@@ -162,6 +165,7 @@ import {
   getOrCreatePqDeviceKeys
 } from '../apps/web/src/lib/e2ee/pqDeviceKeys';
 import { pagePqSwitchActions } from '../apps/web/src/lib/e2ee/pagePqSwitch';
+import { attachSendCheck, runSendCheck } from '../apps/web/src/lib/sendChecks';
 import type { PasskeySecret } from '../apps/web/src/lib/e2ee/passkeys';
 import {
   openProjectKeyWrap,
@@ -483,6 +487,15 @@ function recoveryTargetId(account: AccountView) {
     .targetId;
 }
 
+/**
+ * A lock or session end after the Worker stored the floor: the commit
+ * reports the switch as stored but unfinished, so the page reads it back.
+ */
+const LOCKED_AFTER_FLOOR = {
+  name: 'PqSwitchUnanswered',
+  stored: true,
+  cause: { name: 'AbortError' }
+};
 describe('commitPqSwitch', () => {
   it('refuses while E2EE_PQ_SWITCH_ENABLED is off and writes nothing', async () => {
     const f = await fixture();
@@ -1377,7 +1390,7 @@ describe('a key session that ends while unlocking', () => {
     };
     await expect(
       commit(f, { ctx, preferences: { api, pins: memoryPreferencePins() } })
-    ).rejects.toHaveProperty('name', 'AbortError');
+    ).rejects.toMatchObject(LOCKED_AFTER_FLOOR);
     expect(unlockedAccount(USER)).toBeUndefined();
   });
 
@@ -1405,7 +1418,7 @@ describe('a key session that ends while unlocking', () => {
     };
     await expect(
       commit(f, { ctx, preferences: { api, pins: memoryPreferencePins() } })
-    ).rejects.toHaveProperty('name', 'AbortError');
+    ).rejects.toMatchObject(LOCKED_AFTER_FLOOR);
     expect(saves).toBe(0);
     expect(unlockedAccount(USER)).toBeUndefined();
   });
@@ -1466,7 +1479,7 @@ describe('a key session that ends while unlocking', () => {
         ctx: { ...f.laptop, readScope: scope },
         preferences: { api, pins: memoryPreferencePins() }
       })
-    ).rejects.toHaveProperty('name', 'AbortError');
+    ).rejects.toMatchObject(LOCKED_AFTER_FLOOR);
     expect(unlockedAccount(USER)).toBe(newer);
   });
 
@@ -1492,7 +1505,14 @@ describe('a key session that ends while unlocking', () => {
         }
       }
     };
-    await expect(commit(f, { ctx })).rejects.toThrow('A newer pin is stored.');
+    // Stored on the Worker: the page reads the account back.
+    const error = await commit(f, { ctx }).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(PqSwitchUnansweredError);
+    expect(error).toMatchObject({ stored: true });
+    expect((error as PqSwitchUnansweredError).cause).toHaveProperty(
+      'message',
+      'A newer pin is stored.'
+    );
     expect(unlockedAccount(USER)).toBe(newer);
   });
 
@@ -1511,10 +1531,7 @@ describe('a key session that ends while unlocking', () => {
         }
       }
     };
-    await expect(commit(f, { ctx })).rejects.toHaveProperty(
-      'name',
-      'AbortError'
-    );
+    await expect(commit(f, { ctx })).rejects.toMatchObject(LOCKED_AFTER_FLOOR);
     expect(unlockedAccount(USER)).toBeUndefined();
   });
 
@@ -1565,10 +1582,7 @@ describe('a key session that ends while unlocking', () => {
         }
       }
     };
-    await expect(commit(f, { ctx })).rejects.toHaveProperty(
-      'name',
-      'AbortError'
-    );
+    await expect(commit(f, { ctx })).rejects.toMatchObject(LOCKED_AFTER_FLOOR);
     expect(unlockedAccount(USER)).toBeUndefined();
     // The floor is on the Worker; the next unlock adopts it.
     expect(f.srv.appends).toHaveLength(1);
@@ -1597,7 +1611,10 @@ describe('an interrupted switch', () => {
   it('loses the network before the append: nothing is written, and a retry completes it', async () => {
     const f = await fixture();
     f.srv.failAppends.push(new TypeError('Failed to fetch'));
-    await expect(commit(f)).rejects.toThrow('Failed to fetch');
+    await expect(commit(f)).rejects.toMatchObject({
+      name: 'PqSwitchUnanswered',
+      stored: false
+    });
     expect(await v4Entries(f.srv)).toBe(0);
     expect(markers.load(USER)).toBeNull();
     // Resumed with the same preparation: the head has not moved.
@@ -1609,7 +1626,10 @@ describe('an interrupted switch', () => {
   it('loses the answer after the Worker stored the floor (a killed browser): a reload adopts it', async () => {
     const f = await fixture();
     f.srv.dropResponses = 1;
-    await expect(commit(f)).rejects.toThrow('Failed to fetch');
+    await expect(commit(f)).rejects.toMatchObject({
+      name: 'PqSwitchUnanswered',
+      stored: false
+    });
     expect(await v4Entries(f.srv)).toBe(1);
     // The page that died never kept the marker; the reload (same device
     // store, so the pre-floor pin) verifies the floor and keeps it.
@@ -1632,6 +1652,213 @@ describe('an interrupted switch', () => {
     expect(toHex(await accountKeyCommitment(opened.accountKey))).toBe(
       toHex(account.list.head.accountKeyCommitment)
     );
+  });
+
+  it('reads back a floor stored behind a lost answer on the same page, and adopts it', async () => {
+    const f = await fixture();
+    f.srv.dropResponses = 1;
+    await expect(commit(f)).rejects.toMatchObject({
+      name: 'PqSwitchUnanswered',
+      stored: false
+    });
+    expect(markers.load(USER)).toBeNull();
+    // What Settings runs after a commit with no answer.
+    const state = await readBackPqSwitch(f.laptop, f.account);
+    expect(isSwitchedList(state.account.list)).toBe(true);
+    expect(markers.load(USER)).not.toBeNull();
+  });
+
+  it('reads back no floor, with the slot the lost append needs still open', async () => {
+    const f = await fixture();
+    f.srv.failAppends.push(new TypeError('Failed to fetch'));
+    const slots: PqFloorSlot[] = [];
+    await expect(
+      commit(f, { onAppend: (slot) => slots.push(slot) })
+    ).rejects.toMatchObject({ name: 'PqSwitchUnanswered', stored: false });
+    expect(slots).toEqual([
+      {
+        generation: f.account.generation,
+        sequence: f.account.list.head.sequence + 1
+      }
+    ]);
+    const state = await readBackPqSwitch(f.laptop, f.account);
+    expect(isSwitchedList(state.account.list)).toBe(false);
+    // The head is still the one it extends: it may yet be stored, so this
+    // read-back settles nothing.
+    expect(state.account.generation).toBe(slots[0]!.generation);
+    expect(state.account.list.head.sequence).toBe(slots[0]!.sequence - 1);
+    expect(markers.load(USER)).toBeNull();
+  });
+
+  it('closes a lost append’s slot once another append moves the head', async () => {
+    const f = await fixture();
+    f.srv.failAppends.push(new TypeError('Failed to fetch'));
+    const slots: PqFloorSlot[] = [];
+    await expect(
+      commit(f, { onAppend: (slot) => slots.push(slot) })
+    ).rejects.toMatchObject({ name: 'PqSwitchUnanswered' });
+    // Another browser certifies a passkey: the Worker's fence now refuses
+    // any copy of the lost append, which extends the old head.
+    const racer: E2eeContext = {
+      ...f.laptop,
+      store: memoryDeviceStore(),
+      passkeys: fakePasskeys()
+    };
+    (racer.passkeys as ReturnType<typeof fakePasskeys>).use('pk_racer');
+    await addPasskey(
+      racer,
+      ready(await loadEncryption(racer)),
+      f.recovery.secret
+    );
+    const state = await readBackPqSwitch(f.laptop, f.account);
+    expect(isSwitchedList(state.account.list)).toBe(false);
+    expect(state.account.list.head.sequence).toBe(slots[0]!.sequence);
+    expect(
+      await f.srv.real
+        .appendDeviceList(f.srv.appends[0]!)
+        .catch((caught: unknown) => caught)
+    ).toMatchObject({ status: 409, code: 'E2EE_DEVICE_LIST_CONFLICT' });
+  });
+
+  it('rejects the read-back when the account cannot be read, so the outcome stays unknown', async () => {
+    const f = await fixture();
+    f.srv.dropResponses = 1;
+    await expect(commit(f)).rejects.toMatchObject({
+      name: 'PqSwitchUnanswered',
+      stored: false
+    });
+    const offline: E2eeContext = {
+      ...f.laptop,
+      api: {
+        ...f.laptop.api,
+        account: async () => {
+          throw new TypeError('Failed to fetch');
+        }
+      }
+    };
+    await expect(readBackPqSwitch(offline, f.account)).rejects.toThrow(
+      'Failed to fetch'
+    );
+  });
+
+  /** An append whose transport runs the send check, as `desktopFetch` does. */
+  const transport =
+    (then: () => never, dispatch = true) =>
+    (input: E2eeAppendDeviceListRequest) => {
+      void input;
+      const init = attachSendCheck({});
+      return (async () => {
+        await Promise.resolve();
+        if (dispatch) runSendCheck(init);
+        return then();
+      })();
+    };
+  const aborted = () => {
+    throw new DOMException('The operation was aborted.', 'AbortError');
+  };
+
+  it('counts an abort after the request left as unanswered (Offline mode)', async () => {
+    const f = await fixture();
+    const ctx: E2eeContext = {
+      ...f.laptop,
+      api: { ...f.laptop.api, appendDeviceList: transport(aborted) }
+    };
+    await expect(commit(f, { ctx })).rejects.toMatchObject({
+      name: 'PqSwitchUnanswered',
+      stored: false,
+      cause: { name: 'AbortError' }
+    });
+  });
+
+  it('keeps an abort before the request left as a refusal', async () => {
+    const f = await fixture();
+    const ctx: E2eeContext = {
+      ...f.laptop,
+      api: { ...f.laptop.api, appendDeviceList: transport(aborted, false) }
+    };
+    await expect(commit(f, { ctx })).rejects.toHaveProperty(
+      'name',
+      'AbortError'
+    );
+  });
+
+  it('keeps a lock before the request left as a refusal', async () => {
+    const f = await fixture();
+    const ctx: E2eeContext = {
+      ...f.laptop,
+      api: {
+        ...f.laptop.api,
+        appendDeviceList: (input) => {
+          lockAccount(USER);
+          return transport(() => {
+            throw new Error('not sent');
+          })(input);
+        }
+      }
+    };
+    const error = await commit(f, { ctx }).catch((caught: unknown) => caught);
+    expect(error).not.toBeInstanceOf(PqSwitchUnansweredError);
+    expect(f.srv.appends).toHaveLength(0);
+  });
+
+  it('settles an unanswered switch that landed when the retry is refused', async () => {
+    const f = await fixture();
+    f.srv.dropResponses = 1;
+    await expect(commit(f)).rejects.toMatchObject({
+      name: 'PqSwitchUnanswered',
+      stored: false
+    });
+    // Try again from the same, now stale, view: refused (here before its
+    // append; the Worker's head fence refuses any that is sent), and no
+    // second floor lands…
+    const retry = await commit(f).catch((caught: unknown) => caught);
+    expect(retry).toBeInstanceOf(Error);
+    expect(retry).not.toBeInstanceOf(PqSwitchUnansweredError);
+    expect(await v4Entries(f.srv)).toBe(1);
+    // …and the read-back that follows verifies the first one.
+    const state = await readBackPqSwitch(f.laptop, f.account);
+    expect(isSwitchedList(state.account.list)).toBe(true);
+  });
+
+  it('treats a native transport rejecting with a string as unanswered (the macOS host)', async () => {
+    const f = await fixture();
+    f.srv.failAppends.push('error sending request: connection closed' as never);
+    const error = await commit(f).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(PqSwitchUnansweredError);
+    expect(error).toMatchObject({ stored: false });
+  });
+
+  it('reports a device-side failure after the Worker stored the floor as stored, and the read-back adopts it', async () => {
+    const f = await fixture();
+    const savePin = f.laptop.store.savePin.bind(f.laptop.store);
+    let failed = false;
+    f.laptop.store.savePin = async (userId, list, options) => {
+      if (!failed && isSwitchedList(list)) {
+        failed = true;
+        throw new Error('QuotaExceededError');
+      }
+      return savePin(userId, list, options);
+    };
+    await expect(commit(f)).rejects.toMatchObject({
+      name: 'PqSwitchUnanswered',
+      stored: true
+    });
+    f.laptop.store.savePin = savePin;
+    const state = await readBackPqSwitch(f.laptop, f.account);
+    expect(isSwitchedList(state.account.list)).toBe(true);
+  });
+
+  it('keeps a Worker refusal as it is: only an unanswered append is read back', async () => {
+    const f = await fixture();
+    f.srv.failAppends.push(
+      new E2eeApiError(403, 'Forbidden', 'E2EE_FORBIDDEN')
+    );
+    await expect(commit(f)).rejects.toBeInstanceOf(E2eeApiError);
+    f.srv.failAppends.push(new E2eeApiError(503, 'Unavailable'));
+    await expect(commit(f)).rejects.toMatchObject({
+      name: 'PqSwitchUnanswered',
+      stored: false
+    });
   });
 
   it('loses to a device that appends during the commit: nothing lands, and the preparation is stale', async () => {

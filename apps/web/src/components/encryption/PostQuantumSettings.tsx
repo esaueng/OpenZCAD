@@ -1,4 +1,10 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import {
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  useSyncExternalStore
+} from 'react';
 import { Fingerprint, KeyRound, ShieldCheck } from 'lucide-react';
 import type { Bytes } from '@openzcad/crypto';
 import type {
@@ -9,6 +15,7 @@ import type {
 import type {
   PqAccountStatus,
   PqCredential,
+  PqFloorSlot,
   PqSwitchActions,
   PqSwitchPrepareProgress,
   PreparedPqSwitch,
@@ -16,6 +23,10 @@ import type {
 } from '../../lib/e2ee/pagePqSwitch';
 import { Group, Meter, Notice, SettingRow, Status } from '../settingsControls';
 import { preSwitchDeletion } from '../../lib/e2ee/pqDeletionGate';
+import {
+  getKeySessionRevision,
+  subscribeKeySession
+} from '../../lib/e2ee/keySession';
 import { EncryptionDialog } from './EncryptionDialog';
 import {
   isWrongRecoveryKey,
@@ -54,16 +65,166 @@ const isCancelled = (error: unknown) =>
     (error.name === 'PqSwitchPrepareError' &&
       (error as { code?: unknown }).code === 'cancelled'));
 
-/** The panel's view of the server's switch flag and the page module. */
-async function loadActions(ctx: E2eeContext): Promise<PqSwitchActions | null> {
+/** The page module, and whether the rollout lets this account switch. */
+export interface LoadedPqActions {
+  readonly actions: PqSwitchActions;
+  /** `E2EE_PQ_SWITCH_ENABLED` admits the account: it may start the switch. */
+  readonly canSwitch: boolean;
+}
+
+/**
+ * The panel's view of the server's switch flag and the page module. The
+ * flag only decides whether an unswitched account may start: an account
+ * that already switched keeps its post-quantum management (passkey
+ * upgrades, the fingerprint) while the rollout is paused, as the Worker
+ * keeps accepting post-floor migrations.
+ */
+export async function loadPqActions(
+  ctx: E2eeContext,
+  { switched }: { switched: boolean }
+): Promise<LoadedPqActions | null> {
+  let canSwitch = false;
   try {
     const config = await ctx.api.config();
-    if (config.enabled !== true || config.pqSwitchEnabled !== true) return null;
+    canSwitch = config.enabled === true && config.pqSwitchEnabled === true;
   } catch {
-    return null;
+    // Unknown counts as closed.
   }
+  if (!canSwitch && !switched) return null;
   const { pagePqSwitchActions } = await import('../../lib/e2ee/pagePqSwitch');
-  return pagePqSwitchActions(ctx);
+  return { actions: pagePqSwitchActions(ctx), canSwitch };
+}
+
+/** The verified list carries a floor: the account has switched. */
+const hasFloor = (account: AccountView) =>
+  Boolean((account.list as { floor?: unknown }).floor);
+
+/**
+ * The commit sent the append and cannot say whether it was stored
+ * (`PqSwitchUnansweredError`): no answer, whatever shape the transport
+ * rejected with, or a failure on this device after the Worker stored it.
+ * Failures before the append and refusals store nothing.
+ */
+const isUnanswered = (error: unknown) =>
+  error instanceof Error && error.name === 'PqSwitchUnanswered';
+
+/**
+ * The Worker refused the append because the list moved meanwhile: this
+ * switch was not stored, but another device's may have been.
+ */
+const isListConflict = (error: unknown) =>
+  error instanceof Error &&
+  error.name === 'E2eeApiError' &&
+  (error as { code?: unknown }).code === 'E2EE_DEVICE_LIST_CONFLICT';
+
+/**
+ * A switch's append in flight (`sending`), or sent with an outcome nothing
+ * settled yet (`unknown`). `slot` is where the last sent append's entry
+ * goes (`onAppend`), or null when nothing of this page's can still land.
+ *
+ * The Worker stores an append's entry in one statement, only while the
+ * head is the one it extends (`MAX(sequence)` is `slot.sequence - 1`) in
+ * the same identity generation. So after a lost answer only a verified
+ * read-back settles the switch: a floor means switched; another head or
+ * generation without a floor means that append can never land. A refusal
+ * of a later attempt, elapsed time, or a read-back of the same head
+ * proves nothing: the first append may be stalled past the Worker's
+ * checks and commit later.
+ */
+export interface PendingSwitch {
+  readonly kind: 'sending' | 'unknown';
+  readonly slot: PqFloorSlot | null;
+  /** The key session it belongs to: a sign-out or account change ends it. */
+  readonly revision: number;
+}
+
+/**
+ * Pending switches by account, for the key session's life: every mounted
+ * panel subscribes, so one that opened while another's append was in
+ * flight shows it and its outcome, and none offers a new switch meanwhile.
+ */
+const pendingSwitches = new Map<string, PendingSwitch>();
+const pendingListeners = new Set<() => void>();
+let unsubscribeKeySession: (() => void) | null = null;
+
+function notifyPending(): void {
+  for (const listener of pendingListeners) listener();
+}
+
+function setPendingSwitch(userId: string, value: PendingSwitch | null): void {
+  if (value) pendingSwitches.set(userId, value);
+  else pendingSwitches.delete(userId);
+  notifyPending();
+}
+
+/** The account's pending switch in this key session, if any. */
+function pendingSwitchOf(userId: string): PendingSwitch | null {
+  const entry = pendingSwitches.get(userId);
+  return entry && entry.revision === getKeySessionRevision() ? entry : null;
+}
+
+function subscribePendingSwitches(listener: () => void): () => void {
+  pendingListeners.add(listener);
+  // A sign-out, erasure or account change starts a new key session: its
+  // panels show none of the last one's pending switches.
+  unsubscribeKeySession ??= subscribeKeySession(() => {
+    pendingSwitches.clear();
+    notifyPending();
+  });
+  return () => {
+    pendingListeners.delete(listener);
+  };
+}
+
+function usePendingSwitch(userId: string): PendingSwitch | null {
+  return useSyncExternalStore(subscribePendingSwitches, () =>
+    pendingSwitchOf(userId)
+  );
+}
+
+/** For tests: forget every pending switch. */
+export function resetPendingSwitches(): void {
+  pendingSwitches.clear();
+  notifyPending();
+}
+
+type SwitchOutcome =
+  | { kind: 'switched'; state: EncryptionState }
+  | { kind: 'not-switched'; state: EncryptionState }
+  | { kind: 'unknown'; message: string };
+
+/**
+ * Reads the account back. A verified floor settles it as switched. No
+ * floor settles it as not switched only when no append of this page's can
+ * still land: `slot` is null, or the verified head or generation is no
+ * longer the one that append extends.
+ */
+async function readOutcome(
+  actions: PqSwitchActions,
+  account: AccountView,
+  slot: PqFloorSlot | null
+): Promise<SwitchOutcome> {
+  let state: Extract<EncryptionState, { kind: 'ready' }>;
+  try {
+    state = await actions.readBack(account);
+  } catch {
+    // A lock meanwhile included: the switch stays unsettled.
+    return {
+      kind: 'unknown',
+      message: 'Your account could not be checked. Refresh to try again.'
+    };
+  }
+  if (hasFloor(state.account)) return { kind: 'switched', state };
+  const open =
+    slot !== null &&
+    state.account.generation === slot.generation &&
+    state.account.list.head.sequence === slot.sequence - 1;
+  if (!open) return { kind: 'not-switched', state };
+  return {
+    kind: 'unknown',
+    message:
+      'No switch is stored yet, but it may still be finishing. Refresh in a moment, or try again.'
+  };
 }
 
 type PqDialog =
@@ -73,15 +234,16 @@ type PqDialog =
 
 /**
  * Settings › Encryption › Post-quantum protection (ADR-024, Per-account
- * switch and the PQ floor). Shown only while the deployment turns the
- * switch on (`E2EE_PQ_SWITCH_ENABLED`); with it off this renders nothing
- * and loads none of the post-quantum code.
+ * switch and the PQ floor). Shown while the deployment turns the switch
+ * on (`E2EE_PQ_SWITCH_ENABLED`) or once the account has switched; with the
+ * switch off for an unswitched account this renders nothing and loads none
+ * of the post-quantum code.
  */
 export function PostQuantumSettings({
   account,
   certified,
   canUsePasskey,
-  load = loadActions,
+  load = loadPqActions,
   ...shared
 }: Shared & {
   account: AccountView;
@@ -89,36 +251,64 @@ export function PostQuantumSettings({
   certified: boolean;
   canUsePasskey: boolean;
   /** The flag check and the page actions; injectable for tests. */
-  load?: (ctx: E2eeContext) => Promise<PqSwitchActions | null>;
+  load?: (
+    ctx: E2eeContext,
+    account: { switched: boolean }
+  ) => Promise<LoadedPqActions | null>;
 }) {
-  const { ctx, busy } = shared;
-  const [actions, setActions] = useState<PqSwitchActions | null>(null);
+  const { ctx, busy, run } = shared;
+  const [loaded, setLoaded] = useState<LoadedPqActions | null>(null);
   const [dialog, setDialog] = useState<PqDialog>(null);
   const [fingerprint, setFingerprint] = useState<string | null>(null);
   const [fingerprintError, setFingerprintError] = useState<string | null>(null);
+  const [outcomeNote, setOutcomeNote] = useState<string | null>(null);
+  const pending = usePendingSwitch(account.userId);
 
+  const switchedList = hasFloor(account);
+  useEffect(() => {
+    // A verified floor settles a pending switch.
+    if (switchedList && pendingSwitchOf(account.userId))
+      setPendingSwitch(account.userId, null);
+  }, [account.userId, switchedList]);
+
+  const unsettled = pending !== null && !switchedList;
   useEffect(() => {
     let live = true;
-    load(ctx).then(
-      (loaded) => {
-        if (live) setActions(loaded);
+    load(ctx, { switched: switchedList || unsettled }).then(
+      (next) => {
+        if (live) setLoaded(next);
       },
       () => {
-        if (live) setActions(null);
+        if (live) setLoaded(null);
       }
     );
     return () => {
       live = false;
     };
-  }, [ctx, load]);
+  }, [ctx, load, switchedList, unsettled]);
 
   useEffect(() => {
     setFingerprint(null);
     setFingerprintError(null);
   }, [account]);
 
-  if (!actions) return null;
+  if (!loaded) return null;
+  const { actions, canSwitch } = loaded;
   const status = actions.status(account);
+  // A paused rollout offers no new switch, but an open dialog finishes and
+  // an unanswered one can still be checked.
+  if (!status.switched && !canSwitch && !unsettled && dialog?.kind !== 'switch')
+    return null;
+  /** Reads back a pending switch, and clears it once that settles it. */
+  const refreshOutcome = async (): Promise<SwitchOutcome> => {
+    const outcome = await readOutcome(
+      actions,
+      account,
+      pendingSwitchOf(account.userId)?.slot ?? null
+    );
+    if (outcome.kind !== 'unknown') setPendingSwitch(account.userId, null);
+    return outcome;
+  };
   const passkeys = account.list.unlockTargets.filter(
     (target) => target.kind === 'passkey'
   );
@@ -250,25 +440,79 @@ export function PostQuantumSettings({
             </Notice>
           ) : null}
         </>
-      ) : (
+      ) : unsettled && pending.kind === 'sending' ? (
         <SettingRow
           title="Switch to post-quantum"
-          hint="Protects your account keys against future quantum computers. Starts with your existing recovery key."
-          details={{
-            summary: 'More',
-            body: `${SWITCHED_ACCOUNT_TEXT.replace('are post-quantum', 'become post-quantum')} ${FIND_RECOVERY_KEY_TEXT}`
-          }}
+          hint="A switch is being sent. Keep this page open."
         >
-          <button
-            className="secondary"
-            type="button"
-            disabled={busy || !certified}
-            onClick={() => setDialog({ kind: 'switch' })}
-          >
-            <ShieldCheck size={14} aria-hidden="true" />
-            Switch…
-          </button>
+          <Status>Switching…</Status>
         </SettingRow>
+      ) : unsettled ? (
+        <>
+          <SettingRow
+            title="Switch to post-quantum"
+            hint="The last switch got no answer from the server. Your account may have switched."
+          >
+            <button
+              className="secondary"
+              type="button"
+              disabled={busy}
+              onClick={() =>
+                void run(
+                  async (): Promise<EncryptionState | void> => {
+                    setOutcomeNote(null);
+                    const outcome = await refreshOutcome();
+                    if (outcome.kind === 'unknown')
+                      return setOutcomeNote(outcome.message);
+                    if (outcome.kind === 'not-switched')
+                      setOutcomeNote(
+                        'Your account was not switched. You can switch again.'
+                      );
+                    return outcome.state;
+                  },
+                  { onError: setOutcomeNote }
+                )
+              }
+            >
+              Refresh
+            </button>
+            {canSwitch ? (
+              <button
+                className="secondary"
+                type="button"
+                disabled={busy || !certified}
+                onClick={() => {
+                  setOutcomeNote(null);
+                  setDialog({ kind: 'switch' });
+                }}
+              >
+                Try again…
+              </button>
+            ) : null}
+          </SettingRow>
+          {outcomeNote ? <Notice tone="warning">{outcomeNote}</Notice> : null}
+        </>
+      ) : (
+        <>
+          <SettingRow
+            title="Switch to post-quantum"
+            hint="Protects your account keys against future quantum computers. Starts with your existing recovery key."
+            details={{
+              summary: 'More',
+              body: `${SWITCHED_ACCOUNT_TEXT.replace('are post-quantum', 'become post-quantum')} ${FIND_RECOVERY_KEY_TEXT}`
+            }}
+          >
+            <button
+              className="secondary"
+              type="button"
+              disabled={busy || !certified}
+              onClick={() => setDialog({ kind: 'switch' })}
+            >
+              <ShieldCheck size={14} aria-hidden="true" />
+              Switch…
+            </button>
+          </SettingRow>
+        </>
       )}
       {dialog?.kind === 'switch' ? (
         <PqSwitchDialog
@@ -277,6 +521,7 @@ export function PostQuantumSettings({
           account={account}
           canUsePasskey={canUsePasskey}
           passkeyName={passkeyName}
+          refreshOutcome={refreshOutcome}
           onClose={() => setDialog(null)}
         />
       ) : dialog?.kind === 'migrate' ? (
@@ -361,6 +606,10 @@ type SwitchStep =
   | { kind: 'committing' }
   | { kind: 'recovery-test'; staged: StagedPqSwitchSummary }
   | { kind: 'done' }
+  /** The commit got no answer: reading the account back. */
+  | { kind: 'checking' }
+  /** It got no answer and the read-back failed too. */
+  | { kind: 'unknown'; message: string }
   | { kind: 'failed'; message: string; committed: boolean };
 
 const STEP_NUMBER: Record<SwitchStep['kind'], number> = {
@@ -370,6 +619,8 @@ const STEP_NUMBER: Record<SwitchStep['kind'], number> = {
   committing: 4,
   'recovery-test': 4,
   done: 4,
+  checking: 4,
+  unknown: 4,
   failed: 4
 };
 
@@ -386,13 +637,15 @@ const NOT_COVERED_REASON: Record<string, string> = {
  * The switch (ADR-024 two phases): the recovery key, then the prepare
  * phase's project check with progress, then its coverage for review, then
  * the commit with its recovery test. Before the commit appends the floor
- * nothing is switched, and every failure says so.
+ * nothing is switched, and every refusal says so. A commit that got no
+ * answer may have landed: the account is read back before saying either.
  */
 function PqSwitchDialog({
   actions,
   account,
   canUsePasskey,
   passkeyName,
+  refreshOutcome,
   onClose,
   busy,
   run
@@ -401,8 +654,11 @@ function PqSwitchDialog({
   account: AccountView;
   canUsePasskey: boolean;
   passkeyName(targetId: string): string;
+  /** Reads back an unanswered switch, as the panel's Refresh does. */
+  refreshOutcome(): Promise<SwitchOutcome>;
   onClose(): void;
 }) {
+  const userId = account.userId;
   const [step, setStep] = useState<SwitchStep>({ kind: 'recovery' });
   const [text, setText] = useState('');
   const [keyError, setKeyError] = useState<string | null>(null);
@@ -467,6 +723,23 @@ function PqSwitchDialog({
         setStep({ kind: 'recovery' });
         return;
       }
+      const pending = pendingSwitchOf(userId);
+      if (pending?.kind === 'unknown') {
+        // A Try again that cannot prepare (the view is stale once the
+        // earlier switch landed): read the account back instead.
+        void run(
+          async () => {
+            setStep({ kind: 'checking' });
+            return settle(
+              await readOutcome(actions, account, pending.slot),
+              caught,
+              pending
+            );
+          },
+          { onError: setError }
+        );
+        return;
+      }
       setStep({
         kind: 'failed',
         message: pqMessageFor(caught),
@@ -511,6 +784,53 @@ function PqSwitchDialog({
       }
     })();
 
+  /**
+   * Shows what a read-back found: switched or not switched hands the page
+   * the reloaded state; unknown keeps the switch pending for every panel
+   * (with `pending`'s slot and key session), with Refresh and Try again.
+   */
+  const settle = (
+    outcome: SwitchOutcome,
+    original: unknown,
+    pending: Omit<PendingSwitch, 'kind'>
+  ): EncryptionState | void => {
+    if (outcome.kind === 'switched') {
+      setPendingSwitch(userId, null);
+      forget();
+      setStep({ kind: 'done' });
+      return outcome.state;
+    }
+    if (outcome.kind === 'unknown') {
+      setPendingSwitch(userId, { ...pending, kind: 'unknown' });
+      setStep({ kind: 'unknown', message: outcome.message });
+      return;
+    }
+    setPendingSwitch(userId, null);
+    setStep({
+      kind: 'failed',
+      message:
+        original !== null
+          ? pqMessageFor(original)
+          : 'Your account changed, so that switch can no longer land.',
+      committed: false
+    });
+    return outcome.state;
+  };
+
+  const checkAgain = () =>
+    void run(
+      async () => {
+        const pending = pendingSwitchOf(userId);
+        setStep({ kind: 'checking' });
+        return settle(
+          await refreshOutcome(),
+          null,
+          pending ?? { slot: null, revision: getKeySessionRevision() }
+        );
+      },
+      { onError: setError }
+    );
+
   const commit = (prepared: PreparedPqSwitch) =>
     void run(
       async (): Promise<EncryptionState | void> => {
@@ -526,10 +846,21 @@ function PqSwitchDialog({
             secret: value.slice()
           }))
         ];
+        const revision = getKeySessionRevision();
+        // `unknown` when this is a Try again after an unanswered switch.
+        const prior = pendingSwitchOf(userId);
+        const priorSlot = prior?.kind === 'unknown' ? prior.slot : null;
+        const sent: { slot: PqFloorSlot | null } = { slot: null };
         try {
           const next = await actions.commit(account, prepared, {
             credentials,
             acknowledgedNotCovered: acknowledged,
+            onAppend: (slot) => {
+              // Before the request leaves: a panel that opens meanwhile
+              // offers no new switch.
+              sent.slot = slot;
+              setPendingSwitch(userId, { kind: 'sending', slot, revision });
+            },
             recoveryTest: (staged) =>
               new Promise<PqCredential>((resolve, reject) => {
                 answer.current = { resolve, reject };
@@ -538,11 +869,46 @@ function PqSwitchDialog({
                 setStep({ kind: 'recovery-test', staged });
               })
           });
+          setPendingSwitch(userId, null);
           forget();
           setStep({ kind: 'done' });
           return next;
         } catch (caught) {
-          if (isCancelled(caught)) return;
+          if (isUnanswered(caught)) {
+            // Recorded first: closing the dialog keeps it pending. The
+            // last append sent is the one that may still land (any earlier
+            // one extends an older head).
+            const pending = { slot: sent.slot ?? priorSlot, revision };
+            setPendingSwitch(userId, { ...pending, kind: 'unknown' });
+            // A lock after the send: keep no recovery key or passkey here.
+            if (isCancelled((caught as { cause?: unknown }).cause)) forget();
+            setStep({ kind: 'checking' });
+            return settle(
+              await readOutcome(actions, account, pending.slot),
+              caught,
+              pending
+            );
+          }
+          if (isCancelled(caught)) {
+            // Stopped before it was sent: nothing changed.
+            setPendingSwitch(userId, prior);
+            return;
+          }
+          // This attempt was refused, by the Worker or before it was sent:
+          // it is not stored. An earlier unanswered one may still land, and
+          // a moved list may carry another device's floor, so read back.
+          if (prior?.kind === 'unknown' || isListConflict(caught)) {
+            const pending = { slot: priorSlot, revision };
+            // Out of `sending` now: the answer has come.
+            setPendingSwitch(userId, { ...pending, kind: 'unknown' });
+            setStep({ kind: 'checking' });
+            return settle(
+              await readOutcome(actions, account, pending.slot),
+              caught,
+              pending
+            );
+          }
+          setPendingSwitch(userId, null);
           setStep({
             kind: 'failed',
             message: pqMessageFor(caught),
@@ -583,16 +949,23 @@ function PqSwitchDialog({
   };
 
   const working =
-    step.kind === 'preparing' || step.kind === 'committing' || busy;
+    step.kind === 'preparing' ||
+    step.kind === 'committing' ||
+    step.kind === 'checking' ||
+    busy;
   const footer = (() => {
     const cancel = (
       <button
         className="secondary"
         type="button"
-        disabled={step.kind === 'committing'}
+        disabled={step.kind === 'committing' || step.kind === 'checking'}
         onClick={close}
       >
-        {step.kind === 'done' || step.kind === 'failed' ? 'Close' : 'Cancel'}
+        {step.kind === 'done' ||
+        step.kind === 'failed' ||
+        step.kind === 'unknown'
+          ? 'Close'
+          : 'Cancel'}
       </button>
     );
     switch (step.kind) {
@@ -651,6 +1024,30 @@ function PqSwitchDialog({
               onClick={() => void answerTest('recovery')}
             >
               Test and switch
+            </button>
+          </>
+        );
+      case 'unknown':
+        return (
+          <>
+            {cancel}
+            {secret.current ? (
+              <button
+                className="secondary"
+                type="button"
+                disabled={working}
+                onClick={() => void prepare()}
+              >
+                Try again
+              </button>
+            ) : null}
+            <button
+              className="primary"
+              type="button"
+              disabled={working}
+              onClick={checkAgain}
+            >
+              Refresh
             </button>
           </>
         );
@@ -768,6 +1165,16 @@ function PqSwitchDialog({
               Test with a passkey instead
             </button>
           ) : null}
+        </>
+      ) : step.kind === 'checking' ? (
+        <p role="status">Checking your account…</p>
+      ) : step.kind === 'unknown' ? (
+        <>
+          <p className="encryption-dialog-error" role="alert">
+            The server did not confirm the switch. Your account may have
+            switched.
+          </p>
+          <p>{step.message}</p>
         </>
       ) : step.kind === 'done' ? (
         <>

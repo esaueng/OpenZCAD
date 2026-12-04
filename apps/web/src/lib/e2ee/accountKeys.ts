@@ -1324,13 +1324,23 @@ export function operationContext(ctx: E2eeContext): E2eeContext {
  */
 export function writeRequest<T>(
   ctx: E2eeContext,
-  send: () => Promise<T>
+  send: () => Promise<T>,
+  /** Called once the transport's check passed: the request is leaving. */
+  onDispatch?: () => void
 ): Promise<T> {
   const check = () => requireActiveKeyContext(ctx);
   check();
   // And again where the transport hands the request off, after its own
   // awaits (the desktop bridge loads Tauri and reads the body first).
-  return sendingWith(check, send);
+  return sendingWith(
+    onDispatch
+      ? () => {
+          check();
+          onDispatch();
+        }
+      : check,
+    send
+  );
 }
 
 async function openIdentity(
