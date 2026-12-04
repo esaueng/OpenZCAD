@@ -1718,8 +1718,8 @@ export const isE2eeContentBlobStorageReady = cachedSchemaProbe(
 
 /** Whether migration 0085 can attribute uploads and run the hourly sweep. */
 export const isE2eePendingBlobBudgetReady = cachedSchemaProbe(
-  `SELECT COUNT(*) AS ready FROM pragma_table_info('e2ee_content_blobs')
-   WHERE name = 'uploader_user_id'`,
+  `SELECT COUNT(*) AS ready FROM sqlite_master
+   WHERE type = 'table' AND name = 'e2ee_blob_collection_cursor'`,
   (row) => row?.ready === 1,
   0
 );
