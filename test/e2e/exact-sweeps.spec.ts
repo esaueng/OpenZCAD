@@ -18,6 +18,7 @@ import type { Locator, Page } from '@playwright/test';
 import {
   test,
   expect,
+  chooseBarOption,
   stubApi,
   expectBodyCount,
   MODEL_ONLY,
@@ -1224,4 +1225,75 @@ test('a picked sketch circle sweeps a closed ring, and its edit keeps the path (
   await expect(edit.getByRole('button', { name: /Done/ })).toBeEnabled({
     timeout: 30_000
   });
+});
+
+test('Loft operation badge overrides inference and reopens the stored operation @ci-smoke', async ({
+  page
+}) => {
+  test.setTimeout(150_000);
+  await stubApi(page, { panelLayout: MODEL_ONLY });
+  let document = addPrimitiveFeature(
+    createProjectDocument('Loft operation', toUserId('user_e2e')),
+    {
+      name: 'Stock',
+      primitiveKind: 'box',
+      dimensions: { width: 20, height: 20, depth: 20 }
+    }
+  );
+  const targetBodyId = listFeaturesInOrder(document).at(-1)!.bodyId;
+  for (const [name, offset] of [['Start', 3], ['End', 8]] as const) {
+    document = addSketchFeature(document, {
+      name,
+      plane: 'XY',
+      offset,
+      object: { objectKind: 'rectangle', centerX: 8, centerY: 8, width: 4, height: 4 }
+    }).document;
+  }
+  const { canvas, bar } = await startTool(page, document, /^Loft\b/);
+  for (const index of [0, 1]) {
+    await canvas.evaluate(
+      (element, detail) =>
+        element.dispatchEvent(new CustomEvent('openzcad:e2e-select-profile', { detail })),
+      { index, additive: index > 0 }
+    );
+  }
+  const badge = bar.locator('summary[aria-label="Loft options"]');
+  await expect(badge).toHaveText('Cut', { timeout: 45_000 });
+  await badge.click();
+  await chooseBarOption(bar, 'Operation', 'New body');
+  const done = bar.getByRole('button', { name: /Done/ });
+  await expect(done).toBeEnabled();
+  await done.click();
+  await expect(bar).toHaveCount(0);
+  await expectBodyCount(page, 2);
+
+  await revealModelPanel(page, 'History');
+  const row = page.locator('.feature-row-main').filter({ hasText: /^Loft/ });
+  await row.click();
+  const edit = page.getByRole('group', { name: 'Edit Loft command' });
+  const editBadge = edit.locator('summary[aria-label="Edit Loft options"]');
+  await expect(editBadge).toHaveText('New body');
+  await editBadge.click();
+  await chooseBarOption(edit, 'Operation', 'Cut');
+  const apply = edit.getByRole('button', { name: /Done/ });
+  await expect(apply).toBeEnabled({ timeout: 30_000 });
+  await apply.click();
+  await expect(edit).toHaveCount(0);
+  await expectBodyCount(page, 1);
+
+  await page.getByRole('button', { name: /^Undo\b/ }).click();
+  await expectBodyCount(page, 2);
+  await page.getByRole('button', { name: /^Redo\b/ }).click();
+  await expectBodyCount(page, 1);
+  const exported = await exportedDocument(page);
+  expect(listFeaturesInOrder(exported).at(-1)?.data).toMatchObject({
+    featureKind: 'loft', operation: 'cut', targetBodyId
+  });
+
+  await expect(page.getByRole('group', { name: 'Workspace status' })).not.toContainText('Saving');
+  await page.reload();
+  await expectBodyCount(page, 1);
+  await revealModelPanel(page, 'History');
+  await row.click();
+  await expect(editBadge).toHaveText('Cut');
 });

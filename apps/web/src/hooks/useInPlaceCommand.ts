@@ -44,6 +44,7 @@ import {
   type ProfilePick,
   type RefPick,
   inPlaceBodyMode,
+  profileTravelDirection,
   inPlaceFaceMode
 } from '../lib/inPlace/tools';
 import { placeImage as placedImage } from '../lib/inPlace/image';
@@ -80,6 +81,11 @@ import {
 
 /** A built command, reduced to what preview and commit need from it. */
 export interface InPlaceBuiltCommand {
+  resolvePreview?(signal?: AbortSignal): Promise<{
+    command: AnyCommand;
+    document: ProjectDocument;
+    derived: ProjectDocument['derived'];
+  }>;
   validate(document: ProjectDocument): void;
   apply(document: ProjectDocument): ProjectDocument;
   resultBodyId: BodyId | undefined;
@@ -176,7 +182,8 @@ export interface UseInPlaceCommandOptions extends InPlaceContext {
   buildCommand(
     request: InPlaceRequest,
     title: string,
-    edit: InPlaceEditSeed | null
+    edit: InPlaceEditSeed | null,
+    direction?: ReturnType<typeof profileTravelDirection>
   ): InPlaceBuiltCommand;
   /**
    * Commits a request through the validated-feature path. An edit reports
@@ -447,6 +454,7 @@ export interface InPlaceCommand {
   editing: InPlaceEditSeed | null;
   /** What Done would build now, or null while a slot is still empty. */
   request: InPlaceRequest | null;
+  previewedDocument?: ProjectDocument;
   hint: string;
   refusal: string | null;
   /**
@@ -1011,12 +1019,34 @@ export function useInPlaceCommand(
     return out;
   }, [heldValues, session?.raws]);
   const chosen = useMemo(() => session?.options ?? {}, [session?.options]);
-  const request = useMemo(
-    () =>
-      spec && !targetMissingSentence && spec.ready(slots, chosen, ctx)
-        ? spec.request(slots, paramValues, chosen, ctx, numbers)
-        : null,
-    [spec, targetMissingSentence, slots, paramValues, chosen, ctx, numbers]
+  const request = useMemo(() => {
+    if (!spec || targetMissingSentence || !spec.ready(slots, chosen, ctx))
+      return null;
+    const request = spec.request(slots, paramValues, chosen, ctx, numbers);
+    if (!request || !('profileOperation' in chosen)) return request;
+    if (
+      request.tool !== 'revolve' &&
+      request.tool !== 'loft' &&
+      request.tool !== 'sweep'
+    )
+      return request;
+    const operation = chosen.profileOperation;
+    if (operation === 'new-body')
+      return { ...request, profileOperation: { operation } };
+    if (operation !== 'add' && operation !== 'cut') return request;
+    return {
+      ...request,
+      profileOperation: {
+        operation,
+        targetBodyId: (chosen.profileTarget || undefined) as BodyId | undefined
+      }
+    };
+  }, [spec, targetMissingSentence, slots, paramValues, chosen, ctx, numbers]);
+  const profileDirection =
+    useRef<ReturnType<typeof profileTravelDirection>>('unknown');
+  profileDirection.current = useMemo(
+    () => (request ? profileTravelDirection(request, slots, ctx) : 'unknown'),
+    [request, slots, ctx]
   );
   const requestRef = useRef(request);
   requestRef.current = request;
@@ -1056,6 +1086,7 @@ export function useInPlaceCommand(
         /** The base version the frame was built on. */
         base: number | null | undefined;
         built: InPlaceBuiltCommand;
+        resolvedDocument?: ProjectDocument;
         request: InPlaceRequest;
         /** The values the request was made from. */
         values: Readonly<Record<string, number>>;
@@ -1220,7 +1251,8 @@ export function useInPlaceCommand(
         const command = optionsRef.current.buildCommand(
           current,
           title,
-          editRef.current
+          editRef.current,
+          profileDirection.current
         );
         command.validate(base);
         const built = command.apply(base);
@@ -1236,7 +1268,16 @@ export function useInPlaceCommand(
         });
         return built;
       },
-      derive: (document, signal) => optionsRef.current.derive(document, signal),
+      derive: async (document, signal) => {
+        const frame = builtFrames.get(document);
+        if (!frame?.built.resolvePreview) {
+          return optionsRef.current.derive(document, signal);
+        }
+        const resolved = await frame.built.resolvePreview(signal);
+        frame.built.command = resolved.command;
+        frame.resolvedDocument = resolved.document;
+        return resolved.derived;
+      },
       publish: (result) => {
         const rest = result ? restFrames.get(result.document) : undefined;
         if (rest) {
@@ -1265,6 +1306,9 @@ export function useInPlaceCommand(
             ? built
             : undefined;
         if (built && !frame) return;
+        if (result && frame?.resolvedDocument) {
+          result = { ...result, document: frame.resolvedDocument };
+        }
         const bodyId = frame?.bodyId;
         // Use the same attributed, occurrence-counted rule as other commit
         // gates: advisories describe usable geometry; only failures and
@@ -3023,6 +3067,10 @@ export function useInPlaceCommand(
     keptValues:
       refusal === null || refusalInputs.length === 0 ? null : keptValues,
     canFinish,
+    previewedDocument:
+      previewValid && previewedKey === requestKey
+        ? lastValidFrame.current?.document
+        : undefined,
     edit,
     start,
     pickProfile,

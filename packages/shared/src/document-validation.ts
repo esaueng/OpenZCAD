@@ -321,6 +321,12 @@ type FeatureDataOf<K extends FeatureKind> = Extract<
  * that absence. The same names elsewhere (an `axis` vector, an `operation`
  * object, a map entry or id spelled `primitiveKind`) are not these enums.
  */
+const PROFILE_OPERATIONS = valuesOf<'new-body' | 'add' | 'cut'>({
+  'new-body': true,
+  add: true,
+  cut: true
+});
+
 const FEATURE_ENUM_FIELDS = {
   primitive: { primitiveKind: PRIMITIVE_KINDS },
   pattern: {
@@ -353,12 +359,15 @@ const FEATURE_ENUM_FIELDS = {
     throughAllSide: THROUGH_ALL_SIDES
   },
   revolve: {
+    operation: PROFILE_OPERATIONS,
     axis: valuesOf<RevolveAxis>({ horizontal: true, vertical: true })
   },
   loft: {
+    operation: PROFILE_OPERATIONS,
     mode: valuesOf<FeatureDataOf<'loft'>['mode']>({ ruled: true, smooth: true })
   },
   sweep: {
+    operation: PROFILE_OPERATIONS,
     mode: valuesOf<FeatureDataOf<'sweep'>['mode']>({
       standard: true,
       smooth: true

@@ -23,6 +23,7 @@ import {
   type BodyId,
   type BooleanKeepOriginals,
   type BooleanOperation,
+  type ProfileOperationData,
   type DatumAxisDefinition,
   type DatumCsysDefinition,
   type DatumPointDefinition,
@@ -579,6 +580,7 @@ export type GearRequest = Omit<
 export type InPlaceRequest =
   | {
       tool: 'revolve';
+      profileOperation?: ProfileOperationData;
       sketchId: SketchId;
       /** Absent only for an edited revolve that never stored one. */
       profile?: SketchProfileReference;
@@ -595,6 +597,7 @@ export type InPlaceRequest =
     }
   | {
       tool: 'loft';
+      profileOperation?: ProfileOperationData;
       sections: SketchSectionReference[];
       mode: 'ruled' | 'smooth';
       /** Closes the last section to this point (a pointed loft). */
@@ -604,6 +607,7 @@ export type InPlaceRequest =
     }
   | {
       tool: 'sweep';
+      profileOperation?: ProfileOperationData;
       profile: SketchSectionReference;
       path: { sketchId: SketchId; entityIds: string[] };
       mode: 'standard' | 'smooth';
@@ -2754,6 +2758,75 @@ function bodyTurnRig(
     ...corners.map((corner) => radialDistance(corner, axis))
   );
   return centred && reach > 1e-9 ? { ...centred, radius: reach * 1.15 } : null;
+}
+
+/** Direction the selected profile first travels relative to its sketch plane. */
+export function profileTravelDirection(
+  request: InPlaceRequest,
+  slots: InPlaceSlots,
+  ctx: InPlaceContext
+): 'into' | 'away' | 'unknown' {
+  const start = slots.profiles[0];
+  const view = start && viewFor(ctx, start.sketchId);
+  if (!view) return 'unknown';
+  const { origin, normal } = view.basis;
+  let travel: Vector3 | undefined;
+  if (request.tool === 'revolve' && slots.axis) {
+    const turn = revolveRigPlacement(profileOutline(ctx, start), slots.axis);
+    if (turn) {
+      const { axis, startDirection: arm } = turn;
+      travel = {
+        x: axis.y * arm.z - axis.z * arm.y,
+        y: axis.z * arm.x - axis.x * arm.z,
+        z: axis.x * arm.y - axis.y * arm.x
+      };
+    }
+  } else if (request.tool === 'loft') {
+    const next = slots.profiles[1];
+    const points = next && profileOutline(ctx, next);
+    // A tilted section can head to both sides. Use direction only when its
+    // entire outline is to one side of the starting plane.
+    if (points?.length) {
+      const signed = points.map((point) =>
+        dot(
+          {
+            x: point.x - origin.x,
+            y: point.y - origin.y,
+            z: point.z - origin.z
+          },
+          normal
+        )
+      );
+      if (signed.every((distance) => distance < -1e-9)) return 'into';
+      if (signed.every((distance) => distance > 1e-9)) return 'away';
+    }
+  } else if (
+    request.tool === 'sweep' &&
+    request.construction === 'in-place' &&
+    request.profilePosition === undefined &&
+    request.path.entityIds.length === 1
+  ) {
+    const path = ctx.sketchPath?.(
+      request.path.sketchId,
+      request.path.entityIds
+    );
+    if (path && typeof path !== 'string') {
+      const chain = chainPathCurves(path.curves);
+      const first = typeof chain !== 'string' && pathStationAt(chain, 0);
+      if (first) {
+        const u = Math.cos(first.tangent);
+        const v = Math.sin(first.tangent);
+        travel = {
+          x: path.basis.u.x * u + path.basis.v.x * v,
+          y: path.basis.u.y * u + path.basis.v.y * v,
+          z: path.basis.u.z * u + path.basis.v.z * v
+        };
+      }
+    }
+  }
+  if (!travel) return 'unknown';
+  const projection = dot(travel, normal);
+  return projection < -1e-9 ? 'into' : projection > 1e-9 ? 'away' : 'unknown';
 }
 
 /**

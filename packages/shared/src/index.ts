@@ -621,7 +621,8 @@ export type SketchCompositeId = Brand<string, 'SketchCompositeId'>;
 // same command. An older client would replay only the datum and leave those
 // frames naming a datum the model no longer declares, so it must refuse the
 // document. Additive: earlier documents open unchanged. Builds on v156.
-export const PROJECT_DOCUMENT_SCHEMA_VERSION = 157 as const;
+// v158 stores Add or Cut and its target on revolves, lofts and sweeps.
+export const PROJECT_DOCUMENT_SCHEMA_VERSION = 158 as const;
 /** M04 (v133): a section vertex a loft connection starts from. */
 export type LoftConnectionVertex =
   | {
@@ -2690,6 +2691,13 @@ export const FULL_REVOLVE_ANGLE_DEG = 360;
  */
 export type ExtrudeOperation = 'new-body' | 'add' | 'cut' | 'intersect';
 
+/** A standalone profile solid has no target. Automatic is a creation choice. */
+export interface ProfileOperationData {
+  operation?: Exclude<ExtrudeOperation, 'intersect'>;
+  targetBodyId?: BodyId;
+}
+
+
 /**
  * Persistent reference to one derived bounded sketch cell.
  *
@@ -2970,7 +2978,7 @@ export type FeatureData =
        */
       profiles?: SketchProfileReference[];
     }
-  | {
+  | ({
       featureKind: 'revolve';
       sketchId: SketchId;
       axis: RevolveAxis;
@@ -2998,8 +3006,8 @@ export type FeatureData =
        * rectangle drawn since S04.
        */
       profile?: SketchProfileReference;
-    }
-  | {
+    } & ProfileOperationData)
+  | ({
       featureKind: 'loft';
       /** User-authored section order; at least two are required. */
       sections: SketchSectionReference[];
@@ -3036,8 +3044,8 @@ export type FeatureData =
        * a curved guide, or several, is refused by name.
        */
       guides?: SketchPathReference[];
-    }
-  | {
+    } & ProfileOperationData)
+  | ({
       featureKind: 'sweep';
       profile: SketchSectionReference;
       path: SketchPathReference;
@@ -3115,7 +3123,7 @@ export type FeatureData =
        */
       profilePosition?:
         'auto' | 'intersection' | 'closest-point' | 'closest-endpoint';
-    }
+    } & ProfileOperationData)
   | {
       featureKind: 'helical-sweep';
       profile: SketchSectionReference;

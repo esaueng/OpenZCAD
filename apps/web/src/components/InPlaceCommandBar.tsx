@@ -104,6 +104,10 @@ const EMPTY_SCOPE: Record<string, number> = {};
 
 export interface InPlaceCommandBarProps {
   title: string;
+  /** The effective operation shown on the shared Options disclosure. */
+  operationLabel?: string;
+  /** A tool's operation and target choices, above its geometry settings. */
+  operationOptions?: readonly InPlaceOption[];
   /**
    * The tool's icon, which leads the compact sheet's tray row (U12 slice 4)
    * where the title is not drawn.
@@ -254,6 +258,8 @@ type PendingEntries = Set<() => EntryFlush>;
 
 export function InPlaceCommandBar({
   title,
+  operationLabel,
+  operationOptions = [],
   icon = null,
   hint,
   canFinish,
@@ -446,6 +452,7 @@ export function InPlaceCommandBar({
   }, [shown]);
 
   const hasOptions =
+    operationOptions.length > 0 ||
     options.length > 0 ||
     values.length > 0 ||
     actions.length > 0 ||
@@ -565,13 +572,15 @@ export function InPlaceCommandBar({
               aria-label={`${title} options`}
               aria-expanded={optionsOpen}
               aria-controls={optionsId}
-              title="Options"
+              title={operationLabel ?? 'Options'}
               onClick={() => {
                 const details = optionsRef.current;
                 if (details) details.open = !details.open;
               }}
             >
-              <SlidersHorizontal size={20} aria-hidden="true" />
+              {operationLabel ?? (
+                <SlidersHorizontal size={20} aria-hidden="true" />
+              )}
             </button>
           ) : null}
           {cancelButton}
@@ -710,9 +719,21 @@ export function InPlaceCommandBar({
             ) : (
               <MoreHorizontal size={14} aria-hidden="true" />
             )}
-            <span>Options</span>
+            <span>{operationLabel ?? 'Options'}</span>
           </summary>
           <div className="in-place-command-options-panel in-place-params">
+            {operationOptions.length > 0 && (
+              <PanelSection compact boxed collapsed={false}>
+                {operationOptions.map((option) => (
+                  <OptionRow
+                    key={option.id}
+                    option={option}
+                    locked={locked}
+                    onOption={onOption}
+                  />
+                ))}
+              </PanelSection>
+            )}
             {picks && picks.items.length > 0 ? (
               <ol className="edge-pick-list" aria-label={picks.label}>
                 {picks.items.map((item, index) => {

@@ -318,6 +318,7 @@ import {
   duplicateProjectDocument,
   duplicateSaveStateDocument,
   findBodyNode,
+  featureConsumedBodyIds,
   listObjectFolders,
   getParameterHiddenBodyIds,
   findFeature,
@@ -31010,11 +31011,16 @@ export function App() {
    */
   function inPlaceCommandFor(
     request: InPlaceRequest,
-    name: string
+    name: string,
+    resultIds?: ReturnType<typeof createBodyFeatureIds>
   ): AnyCommand {
     const definition = requestNewAxis(request);
     if (!definition) {
-      return inPlaceResolvedCommand(resolveNewAxis(request, null)!, name);
+      return inPlaceResolvedCommand(
+        resolveNewAxis(request, null)!,
+        name,
+        resultIds
+      );
     }
     const ids = createFeatureOnlyIds();
     const datum = commandFactories.addDatumAxis({
@@ -31024,13 +31030,15 @@ export function App() {
     });
     const command = inPlaceResolvedCommand(
       resolveNewAxis(request, ids.featureId)!,
-      name
+      name,
+      resultIds
     );
     return composeCommands(command.label, [datum, command]);
   }
   function inPlaceResolvedCommand(
     request: ResolvedInPlaceRequest,
-    name: string
+    name: string,
+    resultIds?: ReturnType<typeof createBodyFeatureIds>
   ): AnyCommand {
     const bodyName = newBodyName(name);
     switch (request.tool) {
@@ -31038,6 +31046,8 @@ export function App() {
         return commandFactories.revolveSketch({
           name,
           bodyName,
+          ...request.profileOperation,
+          ...(resultIds ? { ids: resultIds } : {}),
           sketchId: request.sketchId,
           profile: request.profile,
           ...('axis' in request.axis
@@ -31059,6 +31069,8 @@ export function App() {
         return commandFactories.loftSections({
           name,
           bodyName,
+          ...request.profileOperation,
+          ...(resultIds ? { ids: resultIds } : {}),
           sections: request.sections,
           mode: request.mode,
           ...(request.endPoint ? { endPoint: request.endPoint } : {}),
@@ -31075,6 +31087,8 @@ export function App() {
         return commandFactories.sweepProfile({
           name,
           bodyName,
+          ...request.profileOperation,
+          ...(resultIds ? { ids: resultIds } : {}),
           profile: request.profile,
           path: {
             sketchId: request.path.sketchId,
@@ -31608,7 +31622,7 @@ export function App() {
           : undefined,
         { signal }
       ),
-    buildCommand: (request, title, edit) => {
+    buildCommand: (request, title, edit, direction) => {
       if (edit) {
         const command = inPlaceEditCommand(request, edit);
         // R01: an edited point or system has no body; its own resolution,
@@ -31665,6 +31679,66 @@ export function App() {
                 }
               : null;
           }
+        };
+      }
+      if (
+        request.tool === 'revolve' ||
+        request.tool === 'sweep' ||
+        request.tool === 'loft'
+      ) {
+        const name = newFeatureName(title);
+        const ids = createBodyFeatureIds();
+        const command = inPlaceCommandFor(request, name, ids);
+        const base = managerRef.current?.document;
+        const startSketchId =
+          request.tool === 'revolve'
+            ? request.sketchId
+            : request.tool === 'sweep'
+              ? request.profile.sketchId
+              : request.sections[0]?.sketchId;
+        const plane =
+          base && startSketchId
+            ? findSketch(base, startSketchId)?.planeRef
+            : null;
+        return {
+          command,
+          validate: command.validate,
+          apply: command.apply,
+          resultBodyId: ids.bodyId,
+          ...(!request.profileOperation && base
+            ? {
+                resolvePreview: async (signal?: AbortSignal) => {
+                  const { inferProfileOperation } = await extrudeInference();
+                  signal?.throwIfAborted();
+                  return inferProfileOperation({
+                    base,
+                    result: { ...ids, name },
+                    toolName: request.tool,
+                    commandFor: (operation, targetBodyId) =>
+                      operation === 'new-body'
+                        ? command
+                        : inPlaceCommandFor(
+                            {
+                              ...request,
+                              profileOperation: { operation, targetBodyId }
+                            },
+                            name,
+                            ids
+                          ),
+                    derive: (document) =>
+                      syncCandidate(document, undefined, undefined, { signal }),
+                    faceAttachment:
+                      plane?.type === 'face'
+                        ? {
+                            bodyId: plane.bodyId,
+                            direction: direction ?? 'unknown'
+                          }
+                        : undefined,
+                    signal
+                  });
+                }
+              }
+            : {})
         };
       }
       // A pattern's frame is named as its commit names it, so Done can land
@@ -31728,9 +31802,17 @@ export function App() {
         }).then((outcome) => outcome === 'committed');
       }
       // The frame Done was pressed on built this pattern already; see below.
+      const profileTool =
+        request.tool === 'revolve' ||
+        request.tool === 'sweep' ||
+        request.tool === 'loft';
+      if (profileTool && !previewed?.built.command)
+        return Promise.resolve(false);
       const previewedPattern =
         request.tool === 'pattern' ? (previewed?.built.command ?? null) : null;
-      const command = previewedPattern ?? inPlaceCommandFor(request, name);
+      const command =
+        (profileTool ? previewed?.built.command : previewedPattern) ??
+        inPlaceCommandFor(request, name);
       const datum = inPlaceDatum(request, command);
       if (datum) {
         // A datum has no body to validate: its resolved frame or line is
@@ -31962,6 +32044,92 @@ export function App() {
   const commandSetterRef = useRef<
     ((valueId: string, value: number) => void) | null
   >(null);
+  const profileOperationTool =
+    inPlace.tool === 'revolve' ||
+    inPlace.tool === 'sweep' ||
+    inPlace.tool === 'loft'
+      ? inPlace.tool
+      : null;
+  const profileOperationOptions = useMemo(() => {
+    if (!profileOperationTool || !doc) return undefined;
+    const operation =
+      inPlace.options.profileOperation ??
+      (inPlace.editing ? 'new-body' : 'automatic');
+    const earlier = listFeaturesInOrder(doc);
+    const index = inPlace.editing
+      ? earlier.findIndex(
+          (feature) => feature.featureId === inPlace.editing?.featureId
+        )
+      : earlier.length;
+    const inputs = earlier.slice(0, Math.max(index, 0));
+    const consumed = new Set(inputs.flatMap(featureConsumedBodyIds));
+    const producers = new Set(inputs.map((feature) => feature.featureId));
+    const bodies = doc.bodyOrder.flatMap((bodyId) => {
+      const body = findBodyNode(doc, bodyId);
+      return body &&
+        body.bodyType === 'solid' &&
+        producers.has(body.featureId) &&
+        !consumed.has(bodyId) &&
+        (inPlace.editing || !doc.derived.bodyRepresentations[bodyId]?.consumed)
+        ? [{ value: bodyId, label: body.name }]
+        : [];
+    });
+    const previewFeature =
+      !inPlace.editing && inPlace.previewedDocument
+        ? listFeaturesInOrder(inPlace.previewedDocument).at(-1)?.data
+        : null;
+    const resolved =
+      previewFeature?.featureKind === profileOperationTool
+        ? previewFeature
+        : null;
+    const effective =
+      operation === 'automatic' && resolved
+        ? (resolved.operation ?? 'new-body')
+        : operation;
+    const choices = [
+      ...(!inPlace.editing ? [{ value: 'automatic', label: 'Auto' }] : []),
+      { value: 'new-body', label: 'New body' },
+      { value: 'add', label: 'Add' },
+      { value: 'cut', label: 'Cut' }
+    ];
+    const target = inPlace.options.profileTarget || resolved?.targetBodyId;
+    const label = choices.find((choice) => choice.value === effective)?.label;
+    return {
+      label,
+      target: target ?? (bodies.length === 1 ? bodies[0]?.value : undefined),
+      options: [
+        {
+          id: 'profileOperation',
+          label: 'Operation',
+          value: operation,
+          choices
+        },
+        ...(operation === 'add' || operation === 'cut'
+          ? [
+              {
+                id: 'profileTarget',
+                label: 'Target body',
+                value: inPlace.options.profileTarget ?? '',
+                choices: [
+                  ...(bodies.some(
+                    (body) => body.value === inPlace.options.profileTarget
+                  )
+                    ? []
+                    : [{ value: '', label: 'Select a body' }]),
+                  ...bodies
+                ]
+              }
+            ]
+          : [])
+      ]
+    };
+  }, [
+    doc,
+    inPlace.editing,
+    inPlace.options,
+    inPlace.previewedDocument,
+    profileOperationTool
+  ]);
   const inPlaceSpec = inPlace.spec;
   const inPlaceUnits = doc?.units ?? 'mm';
   // I03: in-place lengths read in the display unit; values stay stored.
@@ -46162,7 +46330,21 @@ export function App() {
                     ...option,
                     value: inPlace.options[option.id] ?? option.initial
                   }))}
-                  onOption={inPlace.setOption}
+                  operationLabel={profileOperationOptions?.label}
+                  operationOptions={profileOperationOptions?.options}
+                  onOption={(id, value) => {
+                    if (
+                      id === 'profileOperation' &&
+                      (value === 'add' || value === 'cut') &&
+                      profileOperationOptions?.target
+                    ) {
+                      inPlace.setOption(
+                        'profileTarget',
+                        profileOperationOptions.target
+                      );
+                    }
+                    inPlace.setOption(id, value);
+                  }}
                   onPreciseValues={
                     inPlace.tool === 'hole'
                       ? () => {

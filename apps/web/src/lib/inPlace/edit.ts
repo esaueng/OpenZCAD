@@ -513,6 +513,15 @@ export function inPlaceEditSeed(
     }
     value('offset', 0);
   };
+  if (
+    (data.featureKind === 'revolve' ||
+      data.featureKind === 'loft' ||
+      data.featureKind === 'sweep') &&
+    data.operation
+  ) {
+    seed.options.profileOperation = data.operation;
+    seed.options.profileTarget = data.targetBodyId ?? '';
+  }
   switch (data.featureKind) {
     case 'revolve': {
       if (data.profile) {
@@ -1450,6 +1459,7 @@ export function inPlaceFeatureUpdate(
         name,
         data: {
           featureKind: 'revolve',
+          ...request.profileOperation,
           sketchId: request.sketchId,
           // A datum axis leaves the sketch axis it replaces as stored.
           ...('axis' in request.axis ? { axis: request.axis.axis } : {}),
@@ -1468,6 +1478,7 @@ export function inPlaceFeatureUpdate(
         name,
         data: {
           featureKind: 'loft',
+          ...request.profileOperation,
           sections: request.sections,
           mode: request.mode,
           ...(request.endPoint ? { endPoint: request.endPoint } : {}),
@@ -1508,6 +1519,7 @@ export function inPlaceFeatureUpdate(
         name,
         data: {
           featureKind: 'sweep',
+          ...request.profileOperation,
           profile: request.profile,
           path: {
             sketchId: request.path.sketchId,

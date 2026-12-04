@@ -398,17 +398,24 @@ export function affectedFeatureTargets(
           break;
         case 'revolve':
           affected =
+            (data.targetBodyId !== undefined &&
+              affectedBodies.has(data.targetBodyId)) ||
             affectedSketches.has(data.sketchId) ||
             (data.axisRef !== undefined &&
               affectedDatums.has(data.axisRef.datumFeatureId));
           break;
         case 'loft':
-          affected = data.sections.some((section) =>
-            affectedSketches.has(section.sketchId)
-          );
+          affected =
+            (data.targetBodyId !== undefined &&
+              affectedBodies.has(data.targetBodyId)) ||
+            data.sections.some((section) =>
+              affectedSketches.has(section.sketchId)
+            );
           break;
         case 'sweep':
           affected =
+            (data.targetBodyId !== undefined &&
+              affectedBodies.has(data.targetBodyId)) ||
             affectedSketches.has(data.profile.sketchId) ||
             affectedSketches.has(data.path.sketchId) ||
             (data.guide !== undefined &&

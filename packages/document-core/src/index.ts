@@ -1,3 +1,4 @@
+import type { ProfileOperationData } from '@openzcad/shared';
 import { listFeaturesInOrder } from './feature-order';
 export { listFeaturesInOrder } from './feature-order';
 export { withoutDerivedProjection } from './document-projection';
@@ -516,7 +517,7 @@ export interface ExtrudeInput {
   ids?: BodyFeatureIds;
 }
 
-export interface RevolveInput {
+export interface RevolveInput extends ProfileOperationData {
   name: string;
   /**
    * The new body's name, resolved by the caller from the document it is
@@ -536,7 +537,7 @@ export interface RevolveInput {
   ids?: BodyFeatureIds;
 }
 
-export interface LoftInput {
+export interface LoftInput extends ProfileOperationData {
   name: string;
   /**
    * The new body's name, resolved by the caller from the document it is
@@ -556,7 +557,7 @@ export interface LoftInput {
   ids?: BodyFeatureIds;
 }
 
-export interface SweepInput {
+export interface SweepInput extends ProfileOperationData {
   name: string;
   /**
    * The new body's name, resolved by the caller from the document it is
@@ -3556,10 +3557,46 @@ export function extrudeSketch(
   return { document: next, bodyId };
 }
 
+/** A profile operation only consumes an existing, earlier solid body. */
+export function validateProfileOperation(
+  document: ProjectDocument,
+  input: ProfileOperationData,
+  featureId?: FeatureId
+): void {
+  const { operation, targetBodyId } = input;
+  if (operation === undefined || operation === 'new-body') {
+    if (targetBodyId !== undefined)
+      throw new Error('New body takes no target body.');
+    return;
+  }
+  if (operation !== 'add' && operation !== 'cut')
+    throw new Error('Choose New body, Add or Cut.');
+  const target = targetBodyId && findBodyNode(document, targetBodyId);
+  const position = featureId
+    ? document.featureOrder.indexOf(featureId)
+    : document.featureOrder.length;
+  if (
+    !target ||
+    target.bodyType !== 'solid' ||
+    document.featureOrder.indexOf(target.featureId) >= position
+  ) {
+    throw new Error('Select an earlier solid body for Add or Cut.');
+  }
+}
+
+function storedProfileOperation(
+  input: ProfileOperationData
+): ProfileOperationData {
+  return input.operation === 'add' || input.operation === 'cut'
+    ? { operation: input.operation, targetBodyId: input.targetBodyId! }
+    : {};
+}
+
 export function revolveSketch(
   document: ProjectDocument,
   input: RevolveInput
 ): { document: ProjectDocument; bodyId: BodyId } {
+  validateProfileOperation(document, input);
   assertFeatureProfileProvenance(input, document);
   const next = cloneDocument(document);
   const { featureId, featureNodeId, bodyId, bodyNodeId } =
@@ -3576,6 +3613,7 @@ export function revolveSketch(
     featureKind: 'revolve',
     data: {
       featureKind: 'revolve',
+      ...storedProfileOperation(input),
       sketchId: input.sketchId,
       axis: input.axis,
       // Written only when asked for. An absent field is a full turn, so a
@@ -3590,7 +3628,14 @@ export function revolveSketch(
   next.nodes[bodyNodeId] = {
     id: bodyNodeId,
     kind: 'body',
-    name: input.bodyName ?? `${input.name} Body`,
+    name:
+      input.targetBodyId === undefined
+        ? (input.bodyName ?? `${input.name} Body`)
+        : derivedBodyName(
+            document,
+            input.targetBodyId,
+            input.bodyName ?? `${input.name} Body`
+          ),
     parentId: next.activePartId,
     revisionId: null,
     bodyId,
@@ -3670,6 +3715,7 @@ export function loftSections(
   document: ProjectDocument,
   input: LoftInput
 ): { document: ProjectDocument; bodyId: BodyId } {
+  validateProfileOperation(document, input);
   assertFeatureProfileProvenance(input, document);
   validateLoftOptions(input);
   return addBodyResultFeature(
@@ -3678,6 +3724,7 @@ export function loftSections(
     'loft',
     {
       featureKind: 'loft',
+      ...storedProfileOperation(input),
       sections: deepClone(input.sections),
       mode: input.mode,
       // Written only when asked for. An absent apex point is a flat cap, so a
@@ -3691,7 +3738,13 @@ export function loftSections(
       ...(input.guides === undefined ? {} : { guides: deepClone(input.guides) })
     },
     suppliedIds(input.ids),
-    input.bodyName
+    input.targetBodyId === undefined
+      ? input.bodyName
+      : derivedBodyName(
+          document,
+          input.targetBodyId,
+          input.bodyName ?? `${input.name} Body`
+        )
   );
 }
 
@@ -3834,6 +3887,7 @@ export function sweepProfile(
   document: ProjectDocument,
   input: SweepInput
 ): { document: ProjectDocument; bodyId: BodyId } {
+  validateProfileOperation(document, input);
   assertFeatureProfileProvenance(input, document);
   validateSweepOptions(input);
   return addBodyResultFeature(
@@ -3842,6 +3896,7 @@ export function sweepProfile(
     'sweep',
     {
       featureKind: 'sweep',
+      ...storedProfileOperation(input),
       profile: deepClone(input.profile),
       path: deepClone(input.path),
       mode: input.mode,
@@ -3868,7 +3923,13 @@ export function sweepProfile(
         : { profilePosition: input.profilePosition })
     },
     suppliedIds(input.ids),
-    input.bodyName
+    input.targetBodyId === undefined
+      ? input.bodyName
+      : derivedBodyName(
+          document,
+          input.targetBodyId,
+          input.bodyName ?? `${input.name} Body`
+        )
   );
 }
 
@@ -6820,9 +6881,27 @@ const FEATURE_DATA_KEYS: Record<FeatureKind, readonly string[]> = {
     'draftAngleDeg',
     'backDraftAngleDeg'
   ],
-  revolve: ['sketchId', 'axis', 'angleDeg', 'axisRef', 'profile'],
-  loft: ['sections', 'mode', 'endPoint', 'connections', 'guides'],
+  revolve: [
+    'sketchId',
+    'axis',
+    'angleDeg',
+    'axisRef',
+    'profile',
+    'operation',
+    'targetBodyId'
+  ],
+  loft: [
+    'sections',
+    'mode',
+    'endPoint',
+    'connections',
+    'guides',
+    'operation',
+    'targetBodyId'
+  ],
   sweep: [
+    'operation',
+    'targetBodyId',
     'profile',
     'path',
     'mode',
@@ -7323,6 +7402,17 @@ export function updateFeature(
     // describe) and leave a document storage would refuse.
     const problem = importedMeshPayloadUnitsProblem(feature.data);
     if (problem) throw new Error(problem);
+  }
+  if (
+    feature.data.featureKind === 'revolve' ||
+    feature.data.featureKind === 'loft' ||
+    feature.data.featureKind === 'sweep'
+  ) {
+    if (feature.data.operation === 'new-body') {
+      delete feature.data.operation;
+      delete feature.data.targetBodyId;
+    }
+    validateProfileOperation(next, feature.data, feature.featureId);
   }
   if (feature.data.featureKind === 'extrude') {
     validateExtrudeExtent(feature.data, extrudeParamResolver(next));
