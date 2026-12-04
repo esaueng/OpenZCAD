@@ -1,3 +1,4 @@
+import { publicRequestBucket, type WorkersRateLimit } from './apiRateLimit';
 import { expandedMetric } from './glimpseContract';
 // Deliberately duplicated small wire contract; Glimpse revalidates at its RPC boundary.
 export interface GlimpseBinding {
@@ -9,9 +10,9 @@ export interface GlimpseBinding {
 }
 export interface GlimpseEnv {
   GLIMPSE?: unknown;
-  GLIMPSE_USAGE_LIMITER?: {
-    limit(options: { key: string }): Promise<{ success: boolean }>;
-  };
+  GLIMPSE_USAGE_LIMITER?: WorkersRateLimit;
+  AUTH_REQUEST_LIMITER?: WorkersRateLimit;
+  AUTH_OTP_PEPPER?: string;
   GLIMPSE_BASIC_ENABLED?: string;
   GLIMPSE_USAGE_ENABLED?: string;
 }
@@ -126,16 +127,27 @@ export async function handleGlimpseUsage(
   if (request.method !== 'POST') return reply(405);
   if (
     request.headers.get('Origin') !== new URL(request.url).origin ||
-    request.headers.get('Sec-Fetch-Site') === 'cross-site'
+    request.headers.get('Sec-Fetch-Site') !== 'same-origin'
   )
     return reply(403);
   const collector = glimpseBinding(env.GLIMPSE);
   if (!collector || env.GLIMPSE_USAGE_ENABLED !== 'true') return reply(204);
-  if (
-    !env.GLIMPSE_USAGE_LIMITER ||
-    !(await env.GLIMPSE_USAGE_LIMITER.limit({ key: 'aggregate-usage' })).success
-  )
+  try {
+    // A separate edge-only per-source allowance protects the emergency
+    // ceiling. Hash the address locally and send no key to the collector.
+    if (
+      !env.GLIMPSE_USAGE_LIMITER ||
+      !env.AUTH_REQUEST_LIMITER ||
+      !(
+        await env.AUTH_REQUEST_LIMITER.limit({
+          key: await publicRequestBucket(request, env, 'glimpse-usage')
+        })
+      ).success
+    )
+      return reply(429);
+  } catch {
     return reply(429);
+  }
   if (request.headers.get('Content-Type') !== 'application/json')
     return reply(415);
   if (Number(request.headers.get('Content-Length')) > 256) return reply(413);
@@ -162,6 +174,12 @@ export async function handleGlimpseUsage(
     }
     const value = parseUsage(JSON.parse(new TextDecoder().decode(bytes)));
     if (!value) return reply(400);
+    // Invalid requests consume only their source's allowance.
+    if (
+      !(await env.GLIMPSE_USAGE_LIMITER.limit({ key: 'aggregate-usage' }))
+        .success
+    )
+      return reply(429);
     // Constructed RPC contains no client headers, app override, URL, or identity.
     await collector.record(value);
     return reply(204);
