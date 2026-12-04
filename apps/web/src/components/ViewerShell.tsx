@@ -513,6 +513,10 @@ interface ViewerShellProps {
   onSectionOffset(offset: number): void;
   onSectionCommit(offset?: number): void;
   onSectionFlip?(): void;
+  /** Arms or cancels the section panel's face pick. */
+  onSectionPick?(): void;
+  /** A section face pick is armed. */
+  sectionPicking?: boolean;
   onExportSectionDxf(): void;
   /**
    * What the section view is showing. The viewport's kernel geometry is
@@ -725,6 +729,8 @@ export function ViewerShell({
   onSectionOffset,
   onSectionCommit,
   onSectionFlip,
+  onSectionPick,
+  sectionPicking = false,
   onExportSectionDxf,
   sectionOutline,
   runSurfaceAnalysis
@@ -990,6 +996,8 @@ export function ViewerShell({
       onSectionOffset={onSectionOffset}
       onSectionCommit={onSectionCommit}
       onSectionFlip={onSectionFlip}
+      {...(onSectionPick ? { onSectionPick } : {})}
+      sectionPicking={sectionPicking}
       onExportSectionDxf={onExportSectionDxf}
       sectionOutline={drawnSection}
       sectionOverlap={sectionOverlap}
