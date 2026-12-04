@@ -2931,41 +2931,41 @@ describe('an approval interrupted between its certification and its grant (#2618
   });
 });
 
-describe('a device that lost only its post-quantum key store (#2618)', () => {
-  /** A phone approved after the switch, which then loses its PQ keys. */
-  async function lostPqStore() {
-    const f = await switchedByPage();
-    const phone: E2eeContext = {
-      ...f.laptop,
-      store: memoryDeviceStore(),
-      pqKeys: memoryPqKeyStore(),
-      contactPins: memoryContactPins()
-    };
-    const approveAs = async (who: E2eeContext, view: AccountView | null) => {
-      const asking = await requestApproval(who, view, 'Phone');
-      if (asking.step !== 'waiting') throw new Error(asking.step);
-      const laptop = ready(await loadEncryption(f.laptop));
-      await approveDevice(
-        f.laptop,
-        laptop,
-        await f.laptop.api.getApproval(asking.approval.id),
-        { kind: 'scan', code: asking.scanCode },
-        new Uint8Array(f.recovery.secret)
-      );
-      lockAccount(USER);
-      const done = await advanceApprovalAsNewDevice(who);
-      if (done.step !== 'done') throw new Error(done.step);
-      return ready(done.state);
-    };
-    expect((await approveAs(phone, null)).unlocked).toBe(true);
-    const old = (await phone.store.loadDevice(USER))!;
-    // IndexedDB's PQ key store is gone; the device record stays.
-    const lost: E2eeContext = { ...phone, pqKeys: memoryPqKeyStore() };
+/** A phone approved after the switch, which then loses its PQ keys. */
+async function lostPqStore() {
+  const f = await switchedByPage();
+  const phone: E2eeContext = {
+    ...f.laptop,
+    store: memoryDeviceStore(),
+    pqKeys: memoryPqKeyStore(),
+    contactPins: memoryContactPins()
+  };
+  const approveAs = async (who: E2eeContext, view: AccountView | null) => {
+    const asking = await requestApproval(who, view, 'Phone');
+    if (asking.step !== 'waiting') throw new Error(asking.step);
+    const laptop = ready(await loadEncryption(f.laptop));
+    await approveDevice(
+      f.laptop,
+      laptop,
+      await f.laptop.api.getApproval(asking.approval.id),
+      { kind: 'scan', code: asking.scanCode },
+      new Uint8Array(f.recovery.secret)
+    );
     lockAccount(USER);
-    const locked = ready(await loadEncryption(lost));
-    return { f, lost, old, locked, approveAs };
-  }
+    const done = await advanceApprovalAsNewDevice(who);
+    if (done.step !== 'done') throw new Error(done.step);
+    return ready(done.state);
+  };
+  expect((await approveAs(phone, null)).unlocked).toBe(true);
+  const old = (await phone.store.loadDevice(USER))!;
+  // IndexedDB's PQ key store is gone; the device record stays.
+  const lost: E2eeContext = { ...phone, pqKeys: memoryPqKeyStore() };
+  lockAccount(USER);
+  const locked = ready(await loadEncryption(lost));
+  return { f, lost, old, locked, approveAs };
+}
 
+describe('a device that lost only its post-quantum key store (#2618)', () => {
   it('detects the loss and refuses to ask again under the certified id', async () => {
     const { f, lost, locked } = await lostPqStore();
     expect(locked.deviceStatus).toBe('certified');
@@ -3264,5 +3264,266 @@ describe('review fixes on #2664 (#2618)', () => {
         (await m.cacheLost.store.loadDevice(USER))?.replacedKeychainKeyId
       ).toBeNull()
     );
+  });
+});
+
+describe('re-check fixes on #2664 (#2618)', () => {
+  /** The laptop certifies `asking` and loses its connection before the grant. */
+  async function certifyWithoutGrant(
+    f: Awaited<ReturnType<typeof switchedByPage>>,
+    approvalId: string,
+    scanCode: string
+  ) {
+    const laptop = ready(await loadEncryption(f.laptop));
+    await expect(
+      approveDevice(
+        {
+          ...f.laptop,
+          api: {
+            ...f.laptop.api,
+            completeApproval: async () => {
+              throw new TypeError('Failed to fetch');
+            }
+          }
+        },
+        laptop,
+        await f.laptop.api.getApproval(approvalId),
+        { kind: 'scan', code: scanCode },
+        new Uint8Array(f.recovery.secret)
+      )
+    ).rejects.toThrow('Failed to fetch');
+  }
+
+  it('1. counts no unverified approval wrap as enrolment: a replacement stays pending until its grant', async () => {
+    const { f, lost, locked } = await lostPqStore();
+    const replaced = ready(await replaceThisDevice(lost, locked, 'Phone'));
+    const fresh = (await lost.store.loadDevice(USER))!;
+    expect(fresh.awaitingGrant).toBe(true);
+    // The server shows an `account-key-approval` wrap for the new id that
+    // no verified entry backs.
+    f.srv.rewrite = (response) => {
+      const copy = structuredClone(response);
+      copy.current!.wraps.push({
+        ...copy.current!.wraps[0]!,
+        purpose: 'account-key-approval',
+        targetId: fresh.deviceId
+      });
+      return copy;
+    };
+    const asking = await requestApproval(lost, replaced, 'Phone');
+    if (asking.step !== 'waiting') throw new Error(asking.step);
+    expect((await lost.store.loadDevice(USER))?.awaitingGrant).toBe(true);
+    f.srv.rewrite = null;
+    await certifyWithoutGrant(f, asking.approval.id, asking.scanCode);
+    lockAccount(USER);
+    const reloaded = ready(await loadEncryption(lost));
+    expect(
+      reloaded.list.devices.some((d) => d.deviceId === fresh.deviceId)
+    ).toBe(true);
+    expect(reloaded.deviceStatus).toBe('pending');
+    expect(reloaded.unlocked).toBe(false);
+    expect(awaitingApprovalGrant(reloaded)).toBe(true);
+    expect(unlockedAccount(USER)).toBeUndefined();
+  });
+
+  it("2. a credential from a stale view of a replaced device leaves the replacement's mark", async () => {
+    const f = await switchedByPage();
+    const phone: E2eeContext = {
+      ...f.laptop,
+      store: memoryDeviceStore(),
+      pqKeys: memoryPqKeyStore(),
+      contactPins: memoryContactPins()
+    };
+    const first = await requestApproval(phone, null, 'Phone');
+    if (first.step !== 'waiting') throw new Error(first.step);
+    await certifyWithoutGrant(f, first.approval.id, first.scanCode);
+    lockAccount(USER);
+    // Tab A shows device A listed and waiting for its grant.
+    const viewA = ready(await loadEncryption(phone));
+    expect(awaitingApprovalGrant(viewA)).toBe(true);
+    const deviceA = viewA.device!;
+    // Tab B: A's PQ keys are gone, so it is replaced by B, which is
+    // certified in turn without a grant.
+    const lost: E2eeContext = { ...phone, pqKeys: memoryPqKeyStore() };
+    expect(await checkPqDeviceKeys(lost, viewA)).toBe('lost');
+    const replaced = ready(await replaceThisDevice(lost, viewA, 'Phone'));
+    const second = await requestApproval(lost, replaced, 'Phone');
+    if (second.step !== 'waiting') throw new Error(second.step);
+    await certifyWithoutGrant(f, second.approval.id, second.scanCode);
+    const deviceB = (await lost.store.loadDevice(USER))!;
+    expect(deviceB.deviceId).not.toBe(deviceA.deviceId);
+    expect(deviceB.awaitingGrant).toBe(true);
+    // Tab A enters the recovery key on its view of A.
+    await expect(
+      enrollWithRecoveryKey(
+        lost,
+        viewA,
+        new Uint8Array(f.recovery.secret),
+        'Phone'
+      )
+    ).rejects.toMatchObject({ code: 'invalid-request' });
+    const after = (await lost.store.loadDevice(USER))!;
+    expect(after.deviceId).toBe(deviceB.deviceId);
+    expect(after.awaitingGrant).toBe(true);
+    expect(after.approval?.id).toBe(second.approval.id);
+    lockAccount(USER);
+    const reloaded = ready(await loadEncryption(lost));
+    expect(reloaded.deviceStatus).toBe('pending');
+    expect(reloaded.unlocked).toBe(false);
+    expect(awaitingApprovalGrant(reloaded)).toBe(true);
+  });
+
+  it('3. a certification that lands after the re-read, under PQ keys since lost, routes to "Replace this device"', async () => {
+    const f = await switchedByPage();
+    const phone: E2eeContext = {
+      ...f.laptop,
+      store: memoryDeviceStore(),
+      pqKeys: memoryPqKeyStore(),
+      contactPins: memoryContactPins()
+    };
+    const first = await requestApproval(phone, null, 'Phone');
+    if (first.step !== 'waiting') throw new Error(first.step);
+    const view = ready(await loadEncryption(phone));
+    // The laptop answers the first request; its certification is still in
+    // flight (and its grant will be lost) when the phone asks again.
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let reached = false;
+    let landed!: () => void;
+    const appended = new Promise<void>((resolve) => (landed = resolve));
+    const inFlight = approveDevice(
+      {
+        ...f.laptop,
+        api: {
+          ...f.laptop.api,
+          appendDeviceList: async (input) => {
+            reached = true;
+            await gate;
+            try {
+              return await f.laptop.api.appendDeviceList(input);
+            } finally {
+              landed();
+            }
+          },
+          completeApproval: async () => {
+            throw new TypeError('Failed to fetch');
+          }
+        }
+      },
+      ready(await loadEncryption(f.laptop)),
+      await f.laptop.api.getApproval(first.approval.id),
+      { kind: 'scan', code: first.scanCode },
+      new Uint8Array(f.recovery.secret)
+    ).catch((error: unknown) => error);
+    await vi.waitFor(() => expect(reached).toBe(true));
+    // The phone asks again with its PQ key store gone. The certification
+    // lands after it read the list, withdrew the first request and made
+    // new PQ keys: the worst case for any check before the request.
+    const lost: E2eeContext = {
+      ...phone,
+      pqKeys: memoryPqKeyStore(),
+      api: {
+        ...phone.api,
+        createApproval: async (input) => {
+          release();
+          await appended;
+          return phone.api.createApproval(input);
+        }
+      }
+    };
+    const second = await requestApproval(lost, view, 'Phone');
+    if (second.step !== 'waiting') throw new Error(second.step);
+    expect(await inFlight).toBeInstanceOf(Error);
+    const device = (await lost.store.loadDevice(USER))!;
+    // Listed with the first request's PQ keys, which this browser lost.
+    lockAccount(USER);
+    const reloaded = ready(await loadEncryption(lost));
+    expect(
+      reloaded.list.devices.some((d) => d.deviceId === device.deviceId)
+    ).toBe(true);
+    expect(reloaded.deviceStatus).toBe('pending');
+    expect(reloaded.unlocked).toBe(false);
+    expect(await checkPqDeviceKeys(lost, reloaded)).toBe('lost');
+    // The laptop cannot certify other PQ keys under the listed id.
+    const laptop = ready(await loadEncryption(f.laptop));
+    const appends = f.srv.appends.length;
+    await expect(
+      approveDevice(
+        f.laptop,
+        laptop,
+        await f.laptop.api.getApproval(second.approval.id),
+        { kind: 'scan', code: second.scanCode },
+        new Uint8Array(f.recovery.secret)
+      )
+    ).rejects.toThrow();
+    expect(f.srv.appends).toHaveLength(appends);
+    // Asking again is refused; replacing the device recovers it.
+    await expect(
+      requestApproval(lost, reloaded, 'Phone')
+    ).rejects.toMatchObject({ code: 'key-mismatch' });
+    const replaced = ready(await replaceThisDevice(lost, reloaded, 'Phone'));
+    const fresh = (await lost.store.loadDevice(USER))!;
+    expect(fresh.deviceId).not.toBe(device.deviceId);
+    expect(fresh.awaitingGrant).toBe(true);
+    const third = await requestApproval(lost, replaced, 'Phone');
+    if (third.step !== 'waiting') throw new Error(third.step);
+    await approveDevice(
+      f.laptop,
+      ready(await loadEncryption(f.laptop)),
+      await f.laptop.api.getApproval(third.approval.id),
+      { kind: 'scan', code: third.scanCode },
+      new Uint8Array(f.recovery.secret)
+    );
+    lockAccount(USER);
+    const done = await advanceApprovalAsNewDevice(lost);
+    if (done.step !== 'done') throw new Error(done.step);
+    expect(ready(done.state).deviceStatus).toBe('certified');
+    expect(ready(done.state).unlocked).toBe(true);
+  });
+
+  it('4. refuses a request on a list older than the pin, leaving the mark and the request alone', async () => {
+    const f = await switchedByPage();
+    const older = await f.srv.real.account();
+    // The list moves on: a phone is approved.
+    const phone: E2eeContext = {
+      ...f.laptop,
+      store: memoryDeviceStore(),
+      pqKeys: memoryPqKeyStore(),
+      contactPins: memoryContactPins()
+    };
+    const asking = await requestApproval(phone, null, 'Phone');
+    if (asking.step !== 'waiting') throw new Error(asking.step);
+    await approveDevice(
+      f.laptop,
+      ready(await loadEncryption(f.laptop)),
+      await f.laptop.api.getApproval(asking.approval.id),
+      { kind: 'scan', code: asking.scanCode },
+      new Uint8Array(f.recovery.secret)
+    );
+    // The laptop asks another device to confirm its contacts head, then a
+    // stale tab asks again while the server replays the older list.
+    const view = ready(await loadEncryption(f.laptop));
+    const open = await requestApproval(f.laptop, view, 'Laptop');
+    if (open.step !== 'waiting') throw new Error(open.step);
+    const before = (await f.laptop.store.loadDevice(USER))!;
+    expect(before.awaitingGrant).toBe(false);
+    const pin = await f.laptop.store.loadPin(USER);
+    f.srv.replay = older;
+    // A rollback past the pin (here a downgrade below the floor it carries).
+    await expect(requestApproval(f.laptop, view, 'Laptop')).rejects.toThrow(
+      'The server showed'
+    );
+    const after = (await f.laptop.store.loadDevice(USER))!;
+    expect(after.awaitingGrant).toBe(false);
+    expect(after.approval?.id).toBe(open.approval.id);
+    expect(await f.laptop.store.loadPin(USER)).toEqual(pin);
+    expect(
+      (await f.laptop.api.listApprovals()).approvals.map((a) => a.id)
+    ).toEqual([open.approval.id]);
+    f.srv.replay = null;
+    lockAccount(USER);
+    const reloaded = ready(await loadEncryption(f.laptop));
+    expect(reloaded.deviceStatus).toBe('certified');
+    expect(reloaded.unlocked).toBe(true);
   });
 });

@@ -365,7 +365,12 @@ export function keychainDeviceStore(
       // An explicit removal: the keys go first, and a Keychain failure
       // rejects with the record kept, so the caller can retry. Deleting the
       // record first would lose the only key id while the keys remain.
-      const previous = deviceKeyId(await inner.loadDevice(userId));
+      const stored = await inner.loadDevice(userId);
+      // Keys of a device this one replaced (#2618), kept until the old
+      // entry left the list: unused from here on, so best effort.
+      const replaced = stored?.replacedKeychainKeyId ?? null;
+      const previous = deviceKeyId(stored);
+      if (replaced !== previous) await forget(host, replaced);
       if (previous !== null) await host.remove(previous);
       await inner.deleteDevice(userId);
     },
