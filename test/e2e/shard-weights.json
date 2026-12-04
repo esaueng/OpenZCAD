@@ -53,6 +53,7 @@
   "exact-section.spec.ts": 16,
   "exchange-units.spec.ts": 9,
   "exploded-view.spec.ts": 25,
+  "screw-coupling.spec.ts": 11,
   "extrude-intent.spec.ts": 46,
   "extrude-keyboard.spec.ts": 7,
   "extrude-preview-commit-reuse.spec.ts": 5,
@@ -206,5 +207,6 @@
   "workspace-tour.spec.ts": 14,
   "offset-face-set.spec.ts": 205,
   "selected-face-hole.spec.ts": 15,
-  "history-text-layout.spec.ts": 16
+  "history-text-layout.spec.ts": 16,
+  "sketch-arc-tangency.spec.ts": 30
 }

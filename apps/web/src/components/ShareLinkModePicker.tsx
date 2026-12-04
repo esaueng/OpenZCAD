@@ -68,20 +68,31 @@ export function ShareLinkModePicker({
       aria-label="Link access"
       aria-describedby={describedBy}
     >
-      {OPTIONS.map((option) => (
-        <label key={option.mode} className="sharing-link-mode-option">
-          <input
-            className="visually-hidden"
-            type="radio"
-            name={name}
-            value={option.mode}
-            checked={(viewOnly ? 'view' : value) === option.mode}
-            disabled={disabled || (viewOnly && option.mode !== 'view')}
-            onChange={() => onChange(option.mode)}
-          />
-          {option.label}
-        </label>
-      ))}
+      {OPTIONS.map((option) => {
+        const checked = (viewOnly ? 'view' : value) === option.mode;
+        return (
+          // The chosen option wears a class rather than being found with
+          // `:has(input:checked)`: that `:has()` sat in the on-state lists
+          // above descendant rules, and any element added anywhere then
+          // restyled every element under the viewer (W01, has-invalidation
+          // test).
+          <label
+            key={option.mode}
+            className={`sharing-link-mode-option${checked ? ' is-checked' : ''}`}
+          >
+            <input
+              className="visually-hidden"
+              type="radio"
+              name={name}
+              value={option.mode}
+              checked={checked}
+              disabled={disabled || (viewOnly && option.mode !== 'view')}
+              onChange={() => onChange(option.mode)}
+            />
+            {option.label}
+          </label>
+        );
+      })}
     </div>
   );
 }

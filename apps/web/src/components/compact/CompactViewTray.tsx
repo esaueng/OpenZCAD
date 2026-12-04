@@ -27,6 +27,7 @@ import {
   type DisplayMode,
   type ProjectionMode,
   type SectionPlaneId,
+  type SectionPlaneSelection,
   type SectionViewSettings,
   type StandardView,
   type ViewerSettings
@@ -72,7 +73,9 @@ export interface CompactViewTrayProps {
     /** The cut on screen, or null with the section off. */
     current: SectionViewSettings | null;
     /** The model's extent across a plane, or null with nothing to cut. */
-    rangeFor(plane: SectionPlaneId): { min: number; max: number } | null;
+    rangeFor(
+      section: SectionPlaneSelection
+    ): { min: number; max: number } | null;
     outline: SectionOutlineState;
     units: string;
     onToggle(): void;
@@ -176,8 +179,9 @@ function SectionPage({ section }: Pick<CompactViewTrayProps, 'section'>) {
   // brings it straight back (as on Build's rail).
   const lastCut = useRef<SectionViewSettings | null>(current);
   if (current) lastCut.current = current;
-  const plane = (current ?? lastCut.current)?.plane ?? 'XZ';
-  const range = section.rangeFor(plane);
+  const cut = current ?? lastCut.current ?? { plane: 'XZ' as const };
+  const { plane } = cut;
+  const range = section.rangeFor(cut);
   if (!range) {
     return (
       <p className="compact-page-note">

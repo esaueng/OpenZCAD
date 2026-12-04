@@ -1,8 +1,10 @@
+import { migratedDatabase, sqliteD1 } from './support/sqlite-d1';
 import { describe, expect, it } from 'vitest';
 import { toUserId, type AuthSession } from '@openzcad/shared';
 import worker from '../apps/web/worker/index';
 import {
   approveDesktopAuthorization,
+  destroyDesktopAuthorization,
   authenticateRequest,
   exchangeDesktopAuthorization,
   refreshDesktopAuthorization,
@@ -165,8 +167,7 @@ function desktopAuthD1(user: AuthSession) {
             id,
             excludedClientId,
             userCodeHash,
-            timestamp,
-            expectedUserId
+            timestamp
           ] = values;
           const row = attempts.get(String(id));
           if (
@@ -175,7 +176,8 @@ function desktopAuthD1(user: AuthSession) {
             row.user_code_hash === String(userCodeHash) &&
             row.expires_at >= Number(timestamp) &&
             row.exchanged_at === null &&
-            (row.user_id === null || row.user_id === String(expectedUserId))
+            row.user_id === null &&
+            row.approved_at === null
           ) {
             row.user_id = String(userId);
             row.approved_at = Number(approvedAt);
@@ -185,11 +187,12 @@ function desktopAuthD1(user: AuthSession) {
           query.includes('UPDATE desktop_auth_attempts') &&
           query.includes('SET exchanged_at')
         ) {
-          const [exchangedAt, id, userId, userCodeHash] = values;
+          const [exchangedAt, id, expiresFloor, userId, userCodeHash] = values;
           const row = attempts.get(String(id));
           if (
             row &&
             row.exchanged_at === null &&
+            row.expires_at >= Number(expiresFloor) &&
             row.user_id === userId &&
             row.user_code_hash === userCodeHash &&
             (row.approved_at !== null ||
@@ -373,7 +376,7 @@ describe('desktop authorization', () => {
       headers.set('authorization', `Bearer ${issued.accessToken}`);
     }
     if (credentials.includes('cookie')) {
-      const token = `browser-${credentials}`;
+      const token = `browser-${credentials}`.padEnd(43, 'x');
       headers.set('cookie', `__Host-openzcad_session=${token}`);
       if (credentials.startsWith('expired')) {
         fixture.sessions.set(await sessionTokenHash(token), {
@@ -428,10 +431,13 @@ describe('desktop authorization', () => {
       };
       const fixture = desktopAuthD1(native);
       fixture.users.set(browser.userId, browser.email!);
-      fixture.sessions.set(await sessionTokenHash('browser-session'), {
-        user_id: browser.userId,
-        expires_at: Math.floor(Date.now() / 1000) + 600
-      });
+      fixture.sessions.set(
+        await sessionTokenHash('browser-session'.padEnd(43, 'x')),
+        {
+          user_id: browser.userId,
+          expires_at: Math.floor(Date.now() / 1000) + 600
+        }
+      );
       const env = desktopAuthEnv(fixture.db);
       const state = 's'.repeat(43);
       const verifier = 'v'.repeat(43);
@@ -454,7 +460,7 @@ describe('desktop authorization', () => {
       if (issued.status !== 'authorized') throw new Error('expected tokens');
       const pending = await start();
       const headers = new Headers({
-        cookie: '__Host-openzcad_session=browser-session'
+        cookie: `__Host-openzcad_session=${'browser-session'.padEnd(43, 'x')}`
       });
       if (credentials.includes('bearer')) {
         headers.set('authorization', `Bearer ${issued.accessToken}`);
@@ -733,5 +739,188 @@ describe('desktop authorization', () => {
       status: 503,
       code: 'DESKTOP_AUTH_UNAVAILABLE'
     });
+  });
+});
+
+describe('desktop authorization on migrated SQLite', () => {
+  async function approvedAttempt() {
+    const sqlite = migratedDatabase();
+    const session: AuthSession = {
+      userId: toUserId('user_native'),
+      email: 'native@example.com',
+      displayName: 'native',
+      mode: 'email-code'
+    };
+    sqlite
+      .prepare('INSERT INTO users (id, email, created_at) VALUES (?, ?, ?)')
+      .run(session.userId, session.email!, new Date().toISOString());
+    const db = sqliteD1(sqlite);
+    const env = desktopAuthEnv(db);
+    const state = 's'.repeat(43);
+    const verifier = 'v'.repeat(43);
+    const clientId = 'openzcad-macos';
+    const start = await startDesktopAuthorization(
+      new Request('https://zcad.app/api/auth/desktop/start'),
+      { state, clientId, codeChallenge: await codeChallenge(verifier) },
+      env
+    );
+    const approval = { attemptId: start.attemptId, userCode: start.userCode };
+    await approveDesktopAuthorization(approval, session, env);
+    return {
+      sqlite,
+      db,
+      env,
+      session,
+      approval,
+      exchange: { state, verifier, clientId, attemptId: start.attemptId }
+    };
+  }
+
+  it('consumes once when both exchanges passed the initial read', async () => {
+    const { sqlite, db, env, exchange } = await approvedAttempt();
+    let release!: () => void;
+    const ready = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const changes: number[][] = [];
+    const concurrent = {
+      ...env,
+      DB: {
+        prepare: db.prepare,
+        async batch(statements: D1PreparedStatement[]) {
+          // Both calls have prepared their transaction after reading the
+          // approved attempt. Release both batches against the same database.
+          if (++arrived === 2) release();
+          await ready;
+          const results = await db.batch(statements);
+          changes.push(results.map((result) => result.meta?.changes ?? 0));
+          return results;
+        }
+      }
+    };
+    let arrived = 0;
+    const results = await Promise.allSettled([
+      exchangeDesktopAuthorization(exchange, concurrent),
+      exchangeDesktopAuthorization(exchange, concurrent)
+    ]);
+    const winner = results.find((result) => result.status === 'fulfilled');
+    const loser = results.find((result) => result.status === 'rejected');
+    expect(winner?.value).toMatchObject({ status: 'authorized' });
+    expect(loser?.reason).toMatchObject({ code: 'DESKTOP_AUTH_CONSUMED' });
+    expect(changes).toContainEqual([0, 0, 0]);
+    expect(
+      sqlite.prepare('SELECT session_id FROM desktop_access_tokens').all()
+    ).toEqual(
+      sqlite.prepare('SELECT session_id FROM desktop_refresh_tokens').all()
+    );
+    expect(
+      sqlite.prepare('SELECT session_id FROM desktop_access_tokens').all()
+    ).toHaveLength(1);
+  });
+
+  it('retries a typed approval without updating it', async () => {
+    const { sqlite, env, session, approval } = await approvedAttempt();
+    const before = sqlite.prepare('SELECT total_changes() AS count').get();
+    await expect(
+      approveDesktopAuthorization(approval, session, env)
+    ).resolves.toEqual({ ok: true });
+    expect(sqlite.prepare('SELECT total_changes() AS count').get()).toEqual(
+      before
+    );
+  });
+
+  it('counts signed-in approval against the account write limit and revokes a valid browser session', async () => {
+    const { sqlite, env, session, approval } = await approvedAttempt();
+    const cookieToken = 'a'.repeat(43);
+    sqlite
+      .prepare(
+        'INSERT INTO auth_sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)'
+      )
+      .run(
+        await sessionTokenHash(cookieToken),
+        session.userId,
+        0,
+        4_000_000_000
+      );
+    sqlite
+      .prepare(
+        'UPDATE desktop_auth_attempts SET approved_at = NULL, user_id = NULL WHERE id = ?'
+      )
+      .run(approval.attemptId);
+    const post = (path: string, body?: object) =>
+      new Request(`https://zcad.app${path}`, {
+        method: 'POST',
+        headers: { cookie: `__Host-openzcad_session=${cookieToken}` },
+        body: body && JSON.stringify(body)
+      });
+    const exhausted = { limit: async () => ({ success: false }) };
+    const approvalResponse = await worker.fetch(
+      post('/api/auth/desktop/approve', approval),
+      { ...env, API_WRITE_LIMITER: exhausted }
+    );
+    expect(approvalResponse.status).toBe(429);
+    expect(
+      sqlite.prepare('SELECT approved_at FROM desktop_auth_attempts').get()
+    ).toEqual({ approved_at: null });
+    expect((await worker.fetch(post('/api/auth/logout'), env)).status).toBe(
+      200
+    );
+    expect(
+      sqlite.prepare('SELECT COUNT(*) AS count FROM auth_sessions').get()
+    ).toEqual({ count: 0 });
+  });
+
+  it('only lets a live access token revoke its refreshed session', async () => {
+    const { sqlite, env, exchange } = await approvedAttempt();
+    const issued = await exchangeDesktopAuthorization(exchange, env);
+    if (issued.status !== 'authorized') throw new Error('expected tokens');
+    const current = await refreshDesktopAuthorization(
+      { clientId: exchange.clientId, refreshToken: issued.refreshToken },
+      env
+    );
+    const logout = (token: string) =>
+      new Request('https://zcad.app/api/auth/desktop/logout', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}` }
+      });
+    const oldHash = await sessionTokenHash(issued.accessToken);
+    sqlite
+      .prepare(
+        'UPDATE desktop_access_tokens SET expires_at = 0 WHERE token_hash = ?'
+      )
+      .run(oldHash);
+    await expect(
+      destroyDesktopAuthorization(logout(issued.accessToken), env)
+    ).rejects.toThrow('Authentication required');
+    await expect(
+      authenticateRequest(logout(current.accessToken), env)
+    ).resolves.toMatchObject({ email: 'native@example.com' });
+    const liveHash = await sessionTokenHash(current.accessToken);
+    sqlite
+      .prepare(
+        "UPDATE desktop_access_tokens SET client_id = 'unknown-client' WHERE token_hash = ?"
+      )
+      .run(liveHash);
+    await expect(
+      destroyDesktopAuthorization(logout(current.accessToken), env)
+    ).rejects.toThrow('Authentication required');
+    sqlite
+      .prepare(
+        "UPDATE desktop_access_tokens SET client_id = 'openzcad-macos' WHERE token_hash = ?"
+      )
+      .run(liveHash);
+    expect((await worker.fetch(logout(current.accessToken), env)).status).toBe(
+      200
+    );
+    const revocations = sqlite.prepare('SELECT total_changes() AS count').get();
+    await expect(
+      destroyDesktopAuthorization(logout(current.accessToken), env)
+    ).rejects.toThrow('Authentication required');
+    expect(sqlite.prepare('SELECT total_changes() AS count').get()).toEqual(
+      revocations
+    );
+    await expect(
+      authenticateRequest(logout(current.accessToken), env)
+    ).rejects.toThrow('session expired');
   });
 });

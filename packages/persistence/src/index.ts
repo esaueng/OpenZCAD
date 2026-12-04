@@ -642,6 +642,13 @@ export interface ProjectWriteOptions {
    * `duplicateProject` on a database with migration 0031.
    */
   plaintextInsertGuard?: { sql: string; bindings: readonly unknown[] };
+  /**
+   * That the session which admitted the write is still live, as a SQL
+   * condition the final head update carries in its own statement: a save
+   * that waited across sign-out, token revocation or profile deletion
+   * changes nothing. Read by `saveRevision` and `saveDocument`.
+   */
+  sessionGuard?: { sql: string; bindings: readonly unknown[] };
 }
 
 /** A project as a caller listed it: its id and its instance (migration 0056). */
@@ -882,6 +889,12 @@ export interface PersistenceService {
       };
     }
   ): Promise<CreateUploadSessionResponse>;
+  /** Validates a pending binary upload before the Worker reads its body. */
+  preflightUploadBody(
+    userId: UserId,
+    uploadSessionId: string,
+    part?: { uploadId: string; partNumber: number }
+  ): Promise<void>;
   putUpload(
     userId: UserId,
     uploadSessionId: string,
@@ -2415,13 +2428,36 @@ export class InMemoryPersistenceService implements PersistenceService {
     return { session };
   }
 
+  async preflightUploadBody(
+    userId: UserId,
+    uploadSessionId: string,
+    part?: { uploadId: string; partNumber: number }
+  ): Promise<void> {
+    const upload = this.uploads.get(uploadSessionId);
+    if (!upload || Date.parse(upload.expiresAt) < Date.now()) {
+      throw new UploadSessionExpiredError(
+        part
+          ? 'Multipart upload was not found.'
+          : 'Upload session was not found.'
+      );
+    }
+    await this.requireProjectEdit(userId, upload.projectId);
+    this.assertMeshUploadNotDiscarded(upload);
+    if (
+      part &&
+      this.activeMultipartUploads.get(uploadSessionId) !== part.uploadId
+    ) {
+      throw new UploadSessionExpiredError('Multipart upload was not found.');
+    }
+  }
+
   async putUpload(
     userId: UserId,
     uploadSessionId: string,
     body: ArrayBuffer
   ): Promise<void> {
     const upload = this.uploads.get(uploadSessionId);
-    if (!upload) {
+    if (!upload || Date.parse(upload.expiresAt) < Date.now()) {
       throw new UploadSessionExpiredError('Upload session was not found.');
     }
     const access = await this.requireProjectEdit(userId, upload.projectId);
@@ -2467,7 +2503,7 @@ export class InMemoryPersistenceService implements PersistenceService {
   ): Promise<UploadedArtifactPart> {
     const upload = this.uploads.get(uploadSessionId);
     const parts = this.multipartParts.get(`${uploadSessionId}:${uploadId}`);
-    if (!upload || !parts) {
+    if (!upload || !parts || Date.parse(upload.expiresAt) < Date.now()) {
       throw new UploadSessionExpiredError('Multipart upload was not found.');
     }
     if (

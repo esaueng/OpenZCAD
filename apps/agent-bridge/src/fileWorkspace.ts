@@ -49,11 +49,15 @@ function aliasFor(path: string, taken: Set<string>): string {
   return alias;
 }
 
-function currentUser(): { uid: number; gid: number } | null {
-  return typeof process.getuid === 'function' &&
-    typeof process.getgid === 'function'
-    ? { uid: process.getuid(), gid: process.getgid() }
-    : null;
+function requirePosixUser(): number {
+  // Node does not expose the Windows handle and ACL checks needed to bind
+  // project grants there. Fail before resolving or opening any project path.
+  if (typeof process.getuid !== 'function' || !constants.O_NOFOLLOW)
+    throw new AgentToolError(
+      'refused',
+      'Project grants require POSIX ownership, permissions and no-follow file access.'
+    );
+  return process.getuid();
 }
 
 /**
@@ -62,13 +66,15 @@ function currentUser(): { uid: number; gid: number } | null {
  * writable by nobody else: the server acts with that user's authority, so it
  * refuses a file another account could change underneath it.
  */
-export function grantedFileProblem(info: Stats, label: string): string | null {
+function grantedFileProblem(
+  info: Stats,
+  label: string,
+  uid: number
+): string | null {
   if (!info.isFile()) return `${label} is not a file.`;
   if (info.size > MAX_PROJECT_BACKUP_BYTES)
     return `${label} is larger than the 256 MB backup limit.`;
-  const user = currentUser();
-  if (!user) return null;
-  if (info.uid !== user.uid)
+  if (info.uid !== uid)
     return `${label} belongs to another user. Grant only your own project files.`;
   if ((info.mode & 0o022) !== 0)
     return `${label} is writable by other users. Remove group and other write permission first (chmod go-w).`;
@@ -84,12 +90,14 @@ export function grantedFileProblem(info: Stats, label: string): string | null {
  * members. A folder owned by another account other than root is refused
  * too: its owner can change its permissions at will.
  */
-export function grantFolderProblem(info: Stats, label: string): string | null {
-  const user = currentUser();
-  if (!user) return null;
+function grantFolderProblem(
+  info: Stats,
+  label: string,
+  uid: number
+): string | null {
   if (!info.isDirectory())
     return `A folder on the path to ${label} is not a plain folder.`;
-  if (info.uid !== user.uid && info.uid !== 0)
+  if (info.uid !== uid && info.uid !== 0)
     return `A folder on the path to ${label} belongs to another user, who could replace the file. Move it to a folder only you and the system control.`;
   if ((info.mode & 0o1000) !== 0) return null;
   // Group write is refused like other write: a primary group does not prove
@@ -110,10 +118,10 @@ export async function grantPathProblem(
   path: string,
   label: string
 ): Promise<string | null> {
-  if (!currentUser()) return null;
+  const uid = requirePosixUser();
   let folder = dirname(path);
   for (;;) {
-    const problem = grantFolderProblem(await lstat(folder), label);
+    const problem = grantFolderProblem(await lstat(folder), label, uid);
     if (problem) return problem;
     const parent = dirname(folder);
     if (parent === folder) return null;
@@ -129,6 +137,7 @@ export async function grantPathProblem(
 export async function openGrants(
   paths: readonly string[]
 ): Promise<ProjectGrant[]> {
+  const uid = requirePosixUser();
   const taken = new Set<string>();
   const seen = new Set<string>();
   const grants: ProjectGrant[] = [];
@@ -142,7 +151,7 @@ export async function openGrants(
     if (seen.has(path)) continue;
     seen.add(path);
     const problem =
-      grantedFileProblem(await stat(path), requested) ??
+      grantedFileProblem(await stat(path), requested, uid) ??
       (await grantPathProblem(path, requested));
     if (problem) throw new Error(problem);
     grants.push({ alias: aliasFor(path, taken), path });
@@ -158,6 +167,7 @@ export async function openGrants(
  * the startup checks again.
  */
 async function* readGranted(grant: ProjectGrant): AsyncGenerator<Uint8Array> {
+  const uid = requirePosixUser();
   const gone = () =>
     new AgentToolError(
       'not_found',
@@ -169,14 +179,15 @@ async function* readGranted(grant: ProjectGrant): AsyncGenerator<Uint8Array> {
   if (folder) throw new AgentToolError('refused', folder);
   const handle = await open(
     grant.path,
-    constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)
+    constants.O_RDONLY | constants.O_NOFOLLOW
   ).catch(() => {
     throw gone();
   });
   try {
     const problem = grantedFileProblem(
       await handle.stat(),
-      `The project file for "${grant.alias}"`
+      `The project file for "${grant.alias}"`,
+      uid
     );
     if (problem) throw new AgentToolError('refused', problem);
     // Keep checking the cap if the file grows after the descriptor stat.

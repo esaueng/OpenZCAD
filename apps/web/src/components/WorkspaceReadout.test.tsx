@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import type { ReactNode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { OVERLAY_EXIT_MS } from '../hooks/useDelayedUnmount';
 import { STATUS_MIN_DWELL_MS } from '../hooks/usePacedStatus';
@@ -1159,6 +1160,108 @@ describe('WorkspaceReadout', () => {
 });
 
 describe('WorkspaceReadout toast (U13 owner decision 8)', () => {
+  it('names every part the stepped-aside and keypad rules reach (W01)', async () => {
+    // quiet-stage.css and edit-control.css name the card's parts instead of
+    // reaching them with `*` or `:not()` under the viewer's `:has()`: an
+    // unnamed subject there restyled the whole viewer on each element added
+    // (test/has-invalidation-scope.test.ts). A part those lists miss would
+    // keep its taps behind a stepped-aside toast, or show beside the keypad.
+    const styles = resolve(import.meta.dirname, '../styles/components');
+    const list = (file: string, after: RegExp) => {
+      const css = readFileSync(resolve(styles, file), 'utf8').replace(
+        /\s+/g,
+        ' '
+      );
+      const match = after.exec(css);
+      expect(match, `${file} rule`).not.toBeNull();
+      return `:is(${match![1]})`;
+    };
+    const cardParts = list(
+      'quiet-stage.css',
+      /\.workspace-toast-pill > :is\( ([^)]*) \)/
+    );
+    const lineParts = list(
+      'edit-control.css',
+      /\.workspace-toast\[data-section-line\] > :is\( ([^)]*) \)/
+    );
+    const check = () => {
+      const toast = screen.getByRole('contentinfo');
+      const card = toast.querySelector('.workspace-toast-pill');
+      for (const part of card ? [...card.children] : []) {
+        expect(part.matches(cardParts), part.outerHTML).toBe(true);
+      }
+      for (const part of toast.children) {
+        if (part.classList.contains('workspace-status-summary')) continue;
+        expect(part.matches(lineParts), part.outerHTML).toBe(true);
+      }
+      return toast;
+    };
+    const user = userEvent.setup();
+    const shells = [
+      (node: ReactNode) => node,
+      (node: ReactNode) => (
+        <CompactCommandRowContext.Provider value={COMPACT}>
+          {node}
+        </CompactCommandRowContext.Provider>
+      )
+    ];
+    for (const shell of shells) {
+      // A one-off outcome: its line, Undo and close.
+      const { unmount, rerender } = render(
+        shell(
+          <WorkspaceReadout
+            {...SUMMARY}
+            status="Added box."
+            statusAt={Date.now()}
+            statusImmediate
+            tone="ready"
+            onOpenLog={vi.fn()}
+            onUndo={vi.fn()}
+          />
+        )
+      );
+      check();
+      // A refusal with its reason open: Why?, the reason and the close.
+      rerender(
+        shell(
+          <WorkspaceReadout
+            {...SUMMARY}
+            status="Parameter Fillet radius was not changed."
+            statusAt={Date.now() + 1}
+            statusImmediate
+            statusRefusal
+            statusDetail="fillet_r: Radius 999 mm is too large."
+            tone="warning"
+            onOpenLog={vi.fn()}
+          />
+        )
+      );
+      const why = screen.queryByRole('button', { name: 'Why?' });
+      if (why) await user.click(why);
+      check();
+      // The cut's own line with its note and Turn off.
+      rerender(
+        shell(
+          <WorkspaceReadout
+            {...SUMMARY}
+            status=""
+            tone="ready"
+            section={{
+              label: 'Section · XZ plane',
+              note: 'The cut crosses a body.',
+              onTurnOff: vi.fn(),
+              controlsShown: true
+            }}
+            onOpenLog={vi.fn()}
+          />
+        )
+      );
+      const toast = check();
+      expect(toast).toHaveAttribute('data-section-line');
+      unmount();
+    }
+  });
+
   it('draws a one-off message as one card with its Undo and a close', async () => {
     const user = userEvent.setup();
     const onUndo = vi.fn();

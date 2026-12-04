@@ -9,8 +9,16 @@ import {
   saveProjectMeasurements
 } from '../apps/web/worker/projectMeasurements';
 import type { StoredMeasurementRecord } from '../apps/web/src/lib/measurementRecord';
+import { projectLiveAccessExistsSql } from '@openzcad/cloudflare-adapters';
 
-const ACTOR = 'user_measurements';
+// The editor's live access, as the route passes it.
+const ACTOR = projectLiveAccessExistsSql(
+  { PROJECT_SHARING_ENABLED: 'true' },
+  'project_measurements',
+  'user_measurements',
+  'edit',
+  { plaintext: true }
+);
 
 function record(
   updatedAt = '2026-08-07T12:00:00.000Z'
@@ -51,6 +59,11 @@ function database() {
           return row
             ? { payload_json: row.payloadJson, revision: row.revision }
             : null;
+        }
+        if (query.includes(' AS live')) {
+          // The caller's access still holds; the real statement is covered
+          // by test/plaintext-revocation-races.test.ts.
+          return { live: 1 };
         }
         if (query.includes('SELECT revision')) {
           return row ? { revision: row.revision } : null;
@@ -100,10 +113,15 @@ describe('project measurement D1 storage', () => {
     await expect(
       loadProjectMeasurements(db, record().projectId, ACTOR)
     ).resolves.toEqual({ revision: 0, record: null });
-    const created = await saveProjectMeasurements(db, record().projectId, ACTOR, {
-      expectedRevision: 0,
-      record: record()
-    });
+    const created = await saveProjectMeasurements(
+      db,
+      record().projectId,
+      ACTOR,
+      {
+        expectedRevision: 0,
+        record: record()
+      }
+    );
     expect(created.revision).toBe(1);
     const changed = record('2026-08-07T13:00:00.000Z');
     changed.measurements[0]!.label = 'Renamed';

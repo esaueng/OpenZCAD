@@ -138,13 +138,16 @@ export function featureHistory(document: ProjectDocument) {
         if (data.toSurface) body(data.toSurface.bodyId);
         break;
       case 'revolve':
+        body(data.targetBodyId);
         sketch(data.sketchId);
         if (data.axisRef) datum(data.axisRef.datumFeatureId);
         break;
       case 'loft':
+        body(data.targetBodyId);
         data.sections.forEach((section) => sketch(section.sketchId));
         break;
       case 'sweep':
+        body(data.targetBodyId);
         sketch(data.profile.sketchId);
         sketch(data.path.sketchId);
         if (data.guide) sketch(data.guide.sketchId);

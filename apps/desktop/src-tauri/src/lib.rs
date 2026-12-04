@@ -9,6 +9,7 @@ use tauri::{
 mod desktop_auth;
 mod device_keys;
 mod external_links;
+mod native_files;
 mod slicer_handoff;
 #[cfg(target_os = "macos")]
 mod spacemouse;
@@ -18,7 +19,7 @@ use desktop_auth::{
     start_desktop_sign_in, DesktopAuthState,
 };
 
-const MAX_NATIVE_FILE_BYTES: u64 = 50 * 1024 * 1024;
+use native_files::{read_cad_bytes, write_export, MAX_NATIVE_FILE_BYTES};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -53,16 +54,12 @@ async fn open_cad_file() -> Result<Option<NativeCadFile>, String> {
     if !supported_import(path) {
         return Err("Choose a STEP, STP, STL, or DXF file.".to_string());
     }
-    let metadata = std::fs::metadata(path).map_err(|error| error.to_string())?;
-    if metadata.len() > MAX_NATIVE_FILE_BYTES {
-        return Err("The selected file exceeds the 50 MB desktop safety limit.".to_string());
-    }
     let name = path
         .file_name()
         .and_then(|value| value.to_str())
         .ok_or_else(|| "The selected file name is not valid UTF-8.".to_string())?
         .to_string();
-    let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
+    let bytes = read_cad_bytes(path)?;
     Ok(Some(NativeCadFile { name, bytes }))
 }
 
@@ -131,7 +128,7 @@ async fn save_cad_file(
         return Ok(false);
     };
     let path = export_path(handle.path(), &format)?;
-    std::fs::write(path, contents.as_bytes()).map_err(|error| error.to_string())?;
+    write_export(&path, contents.as_bytes())?;
     Ok(true)
 }
 
@@ -196,7 +193,7 @@ async fn save_cad_binary_file(
         return Ok(false);
     };
     let path = export_path(handle.path(), &format)?;
-    std::fs::write(path, &contents).map_err(|error| error.to_string())?;
+    write_export(&path, &contents)?;
     Ok(true)
 }
 

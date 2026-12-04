@@ -1,20 +1,47 @@
 import type { GeometryBodyRepresentation } from '@openzcad/shared';
-import type { SectionPlaneId } from '@openzcad/viewport';
+import {
+  sectionOffsetRangeOfBoxes,
+  sectionPlaneGeometry,
+  type SectionBox,
+  type SectionPlaneGeometry,
+  type SectionPlaneSelection
+} from '@openzcad/viewport/section-plane';
 
-/** The section slider and initial plane follow the bodies displayed now. */
-export function sectionAxisRangeForBodies(
-  plane: SectionPlaneId,
-  bodies: readonly Pick<GeometryBodyRepresentation, 'bbox' | 'consumed'>[]
+type RangeBody = Pick<GeometryBodyRepresentation, 'bbox' | 'consumed'>;
+
+/**
+ * The section slider and initial plane follow the bodies displayed now: the
+ * offsets along the plane's normal at which it still cuts one of them.
+ */
+export function sectionRangeForBodies(
+  section: SectionPlaneSelection & { offset?: number },
+  bodies: readonly RangeBody[]
 ): { min: number; max: number } | null {
-  const axis = plane === 'XY' ? 'z' : plane === 'XZ' ? 'y' : 'x';
-  let min = Infinity;
-  let max = -Infinity;
+  return sectionRangeForPlane(sectionPlaneGeometry(section), bodies);
+}
+
+/**
+ * {@link sectionRangeForBodies} for a plane given as an origin and a unit
+ * normal.
+ *
+ * Approximation: each body is taken as the eight corners of its axis-aligned
+ * box, so on a normal oblique to the axes the range can run past the body
+ * (the box's corners stick out beyond a rounded or rotated part). On an axis
+ * normal the corners are exact and the range is the box's own extent.
+ */
+export function sectionRangeForPlane(
+  geometry: SectionPlaneGeometry,
+  bodies: readonly RangeBody[]
+): { min: number; max: number } | null {
+  return sectionOffsetRangeOfBoxes(geometry, displayedBoxes(bodies));
+}
+
+function* displayedBoxes(bodies: readonly RangeBody[]): Iterable<SectionBox> {
   for (const body of bodies) {
     if (body.consumed) continue;
-    min = Math.min(min, body.bbox.min[axis]);
-    max = Math.max(max, body.bbox.max[axis]);
+    const { min, max } = body.bbox;
+    yield { min: [min.x, min.y, min.z], max: [max.x, max.y, max.z] };
   }
-  return min < max ? { min, max } : null;
 }
 
 type AxisRange = { min: number; max: number };

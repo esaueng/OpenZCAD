@@ -1,9 +1,20 @@
+import {
+  featureConsumedBodyIds,
+  findBodyNode,
+  listFeaturesInOrder
+} from '@openzcad/document-core';
+import type {
+  FeatureId,
+  ProfileOperationData,
+  ProjectDocument
+} from '@openzcad/shared';
 import { Check, MoreHorizontal, SlidersHorizontal, X } from 'lucide-react';
 import {
   useCallback,
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type KeyboardEvent,
@@ -102,8 +113,71 @@ const MENU_CHOICES = 6;
 const SCRUB_PX = 4;
 const EMPTY_SCOPE: Record<string, number> = {};
 
+interface ProfileOperationOptions {
+  document: ProjectDocument;
+  editing?: FeatureId;
+  operation?: string;
+  target?: string;
+  inferred?: ProfileOperationData;
+}
+
+function profileOperationRows(input: ProfileOperationOptions) {
+  const { document, editing, target, inferred } = input;
+  const operation = input.operation ?? (editing ? 'new-body' : 'automatic');
+  const effective =
+    operation === 'automatic' && inferred ? inferred.operation : operation;
+  const choices = [
+    ...(!editing ? [{ value: 'automatic', label: 'Auto' }] : []),
+    { value: 'new-body', label: 'New body' },
+    { value: 'add', label: 'Add' },
+    { value: 'cut', label: 'Cut' }
+  ];
+  const earlier = listFeaturesInOrder(document);
+  const position = editing
+    ? earlier.findIndex((feature) => feature.featureId === editing)
+    : earlier.length;
+  const inputs = earlier.slice(0, Math.max(position, 0));
+  const consumed = new Set(inputs.flatMap(featureConsumedBodyIds));
+  const producers = new Set(inputs.map((feature) => feature.featureId));
+  const bodies = document.bodyOrder.flatMap((bodyId) => {
+    const body = findBodyNode(document, bodyId);
+    return body?.bodyType === 'solid' &&
+      producers.has(body.featureId) &&
+      !consumed.has(bodyId) &&
+      (editing || !document.derived.bodyRepresentations[bodyId]?.consumed)
+      ? [{ value: bodyId, label: body.name }]
+      : [];
+  });
+  const rows: InPlaceOption[] = [
+    { id: 'profileOperation', label: 'Operation', value: operation, choices }
+  ];
+  if (operation === 'add' || operation === 'cut') {
+    const hasTarget = bodies.some((body) => body.value === target);
+    rows.push({
+      id: 'profileTarget',
+      label: 'Target',
+      value: hasTarget ? target! : '',
+      choices: hasTarget
+        ? bodies
+        : [{ value: '', label: 'Select a body' }, ...bodies]
+    });
+  }
+  return {
+    rows,
+    label: choices.find((choice) => choice.value === effective)?.label,
+    target:
+      target ||
+      inferred?.targetBodyId ||
+      (bodies.length === 1 ? bodies[0]?.value : undefined)
+  };
+}
+
 export interface InPlaceCommandBarProps {
   title: string;
+  /** The effective operation shown on the shared Options disclosure. */
+  operationLabel?: string;
+  /** The solid profile tools share the operation disclosure and override controls. */
+  profileOperation?: ProfileOperationOptions;
   /**
    * The tool's icon, which leads the compact sheet's tray row (U12 slice 4)
    * where the title is not drawn.
@@ -254,6 +328,8 @@ type PendingEntries = Set<() => EntryFlush>;
 
 export function InPlaceCommandBar({
   title,
+  operationLabel: providedOperationLabel,
+  profileOperation,
   icon = null,
   hint,
   canFinish,
@@ -445,7 +521,36 @@ export function InPlaceCommandBar({
     return () => observer?.disconnect();
   }, [shown]);
 
+  const profileDocument = profileOperation?.document;
+  const profileEdit = profileOperation?.editing;
+  const selectedOperation = profileOperation?.operation;
+  const selectedTarget = profileOperation?.target;
+  const inferredOperation = profileOperation?.inferred;
+  const profileOptions = useMemo(
+    () =>
+      profileDocument
+        ? profileOperationRows({
+            document: profileDocument,
+            editing: profileEdit,
+            operation: selectedOperation,
+            target: selectedTarget,
+            inferred: inferredOperation
+          })
+        : null,
+    [
+      profileDocument,
+      profileEdit,
+      selectedOperation,
+      selectedTarget,
+      inferredOperation
+    ]
+  );
+  const operationLabel = profileOptions?.label ?? providedOperationLabel;
+  const optionsName = operationLabel
+    ? `${title} options, ${operationLabel}`
+    : `${title} options`;
   const hasOptions =
+    profileOptions !== null ||
     options.length > 0 ||
     values.length > 0 ||
     actions.length > 0 ||
@@ -562,16 +667,18 @@ export function InPlaceCommandBar({
             <button
               type="button"
               className="compact-tray-button compact-tray-options"
-              aria-label={`${title} options`}
+              aria-label={optionsName}
               aria-expanded={optionsOpen}
               aria-controls={optionsId}
-              title="Options"
+              title={operationLabel ?? 'Options'}
               onClick={() => {
                 const details = optionsRef.current;
                 if (details) details.open = !details.open;
               }}
             >
-              <SlidersHorizontal size={20} aria-hidden="true" />
+              {operationLabel ?? (
+                <SlidersHorizontal size={20} aria-hidden="true" />
+              )}
             </button>
           ) : null}
           {cancelButton}
@@ -703,16 +810,37 @@ export function InPlaceCommandBar({
           <summary
             {...(tray
               ? { 'aria-hidden': true, tabIndex: -1 }
-              : { 'aria-label': `${title} options`, title: 'Options' })}
+              : { 'aria-label': optionsName, title: optionsName })}
           >
-            {options.length > 0 || values.length > 0 ? (
+            {operationLabel || options.length > 0 || values.length > 0 ? (
               <SlidersHorizontal size={14} aria-hidden="true" />
             ) : (
               <MoreHorizontal size={14} aria-hidden="true" />
             )}
-            <span>Options</span>
+            <span>{operationLabel ?? 'Options'}</span>
           </summary>
           <div className="in-place-command-options-panel in-place-params">
+            {profileOptions && (
+              <PanelSection label={undefined} compact boxed collapsed={false}>
+                {profileOptions.rows.map((option) => (
+                  <OptionRow
+                    key={option.id}
+                    option={option}
+                    locked={locked}
+                    onOption={(id, value) => {
+                      if (
+                        id === 'profileOperation' &&
+                        (value === 'add' || value === 'cut') &&
+                        profileOptions.target
+                      ) {
+                        onOption?.('profileTarget', profileOptions.target);
+                      }
+                      onOption?.(id, value);
+                    }}
+                  />
+                ))}
+              </PanelSection>
+            )}
             {picks && picks.items.length > 0 ? (
               <ol className="edge-pick-list" aria-label={picks.label}>
                 {picks.items.map((item, index) => {

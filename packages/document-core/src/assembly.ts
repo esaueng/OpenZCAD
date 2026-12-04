@@ -7,6 +7,7 @@ import {
   couplingImmovableJoint,
   couplingLimitsConflict,
   couplingOffsetAtPose,
+  screwSense,
   deepClone,
   emptyAssemblySet,
   isAssemblySetEmpty,
@@ -20,6 +21,8 @@ import {
   type AssemblyCoupling,
   type AssemblyCouplingEnd,
   type AssemblyCouplingGears,
+  type AssemblyCouplingKind,
+  type AssemblyCouplingUnits,
   type AssemblyDofLimit,
   type AssemblyJoint,
   type AssemblyJointEnd,
@@ -34,6 +37,7 @@ import {
 } from '@openzcad/shared';
 import {
   assertAssemblyCouplingSchema,
+  assertAssemblyScrewCouplingSchema,
   assertAssemblyExplodeSchema,
   assertAssemblySchema,
   assertComponentConfigurationSchema
@@ -139,6 +143,14 @@ export interface AssemblyCouplingAddInput {
     offset?: number;
     /** The gear parts it was placed for, when it is a gear pair. */
     gears?: AssemblyCouplingGears;
+    /** AS08 (schema v160): `screw` for a coupling made as a screw. */
+    kind?: AssemblyCouplingKind;
+    /**
+     * AS08: the units the ratio was typed in (driver's, driven's). When
+     * given, a coupling whose motions have other units is refused
+     * (`coupling:units`). Checked only; never stored.
+     */
+    units?: AssemblyCouplingUnits;
   };
 }
 
@@ -148,6 +160,8 @@ export interface AssemblyCouplingUpdateInput {
   /** A new ratio keeps the current pose unless `offset` is given too. */
   ratio?: number;
   offset?: number;
+  /** AS08: the units a new ratio was typed in; checked, never stored. */
+  units?: AssemblyCouplingUnits;
 }
 
 export interface AssemblyCouplingDeleteInput {
@@ -531,10 +545,28 @@ export function addAssemblyCoupling(
       driver: { jointId: incoming.driver.jointId, dof: incoming.driver.dof },
       driven: { jointId: incoming.driven.jointId, dof: incoming.driven.dof },
       ratio: incoming.ratio,
-      ...(incoming.offset === undefined ? {} : { offset: incoming.offset })
+      ...(incoming.offset === undefined ? {} : { offset: incoming.offset }),
+      ...(incoming.units ? { units: incoming.units } : {})
     };
     const refusal = couplingAddError(set, draft, solveAssembly(set).unsolved);
     if (refusal) throw new Error(refusal.message);
+    if (incoming.kind !== undefined) {
+      assertAssemblyScrewCouplingSchema(document.schemaVersion);
+      if (incoming.kind !== 'screw')
+        throw new Error(`Coupling ${incoming.id} has an unknown kind.`);
+      if (incoming.gears)
+        throw new Error('A coupling cannot be both a screw and a gear pair.');
+      // A screw turns one revolute joint and slides one slider about the
+      // part they share, along the turning axis.
+      const sense =
+        draft.driver.dof === 0 && draft.driven.dof === 0
+          ? screwSense(set, draft.driver.jointId, draft.driven.jointId)
+          : {
+              code: 'screw:turn',
+              message: 'A screw couples a revolute joint’s turn to a slide.'
+            };
+      if ('code' in sense) throw new Error(sense.message);
+    }
     (set.couplings ??= []).push({
       id: incoming.id,
       name: cleanName(incoming.name, 'A coupling'),
@@ -549,7 +581,8 @@ export function addAssemblyCoupling(
               driven: incoming.gears.driven
             }
           }
-        : {})
+        : {}),
+      ...(incoming.kind === undefined ? {} : { kind: incoming.kind })
     });
     settleJointValues(set);
     return set;
@@ -576,7 +609,8 @@ export function updateAssemblyCoupling(
           ? { offset: input.offset }
           : input.ratio !== undefined
             ? {}
-            : { offset: target.offset })
+            : { offset: target.offset }),
+        ...(input.units ? { units: input.units } : {})
       };
       const others = {
         joints: set.joints,

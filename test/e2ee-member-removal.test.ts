@@ -47,6 +47,7 @@ import {
   forgeVersion,
   head,
   memberRow,
+  memberUploadSessions,
   ownerRef,
   refusedWith,
   serverKeyEpoch,
@@ -277,7 +278,14 @@ describe('the owner removes a member (slice 5-5)', { timeout: 60_000 }, () => {
     expect(wrapsOf(srv, projectId, OTHER)).toBeGreaterThan(0);
     const secretBefore = await dedupeHex(laptop.groups, projectId);
 
+    memberUploadSessions(srv, projectId, OTHER);
     const state = await removeMember(laptop.groups, projectId, OTHER);
+    expect(
+      rows(
+        srv,
+        'SELECT id FROM revoked_collaborator_upload_sessions ORDER BY id'
+      )
+    ).toEqual([{ id: 'expired-member-upload' }, { id: 'live-member-upload' }]);
 
     // The Worker mirrored it in the Commit's own batch.
     expect(mirrored(srv, projectId)).toEqual([]);

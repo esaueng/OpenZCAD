@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { measureRailBand, railBandParts } from './railBand';
+import {
+  measureRailBand,
+  mutationMovesIsland,
+  railBandParts
+} from './railBand';
 
 function placed(
   element: HTMLElement,
@@ -69,5 +73,46 @@ describe('the measured rail band', () => {
     const unlaid = document.createElement('div');
     unlaid.append(document.createElement('div'));
     expect(measureRailBand(unlaid, 10)).toBeNull();
+  });
+});
+
+describe('which DOM changes under the rail move its islands', () => {
+  function rail() {
+    const element = document.createElement('div');
+    element.className = 'instrument-rail';
+    const viewer = document.createElement('div');
+    viewer.className = 'viewer-rail';
+    const flyout = document.createElement('div');
+    flyout.setAttribute('data-rail-flyout', '');
+    const note = document.createElement('p');
+    note.textContent = 'Overlap in this cut';
+    flyout.append(note);
+    viewer.append(flyout);
+    element.append(viewer);
+    return { element, viewer, flyout, note };
+  }
+
+  it('measures again when an island gains or loses a child, a flyout included', () => {
+    const { element, viewer } = rail();
+    expect(mutationMovesIsland(element, { target: element })).toBe(true);
+    expect(mutationMovesIsland(element, { target: viewer })).toBe(true);
+  });
+
+  it('leaves a flyout’s own content alone, text included', () => {
+    // The section controls’ overlap note comes and goes on every step of a
+    // drag; each re-measure forced a style and layout pass of the page.
+    const { element, flyout, note } = rail();
+    expect(mutationMovesIsland(element, { target: flyout })).toBe(false);
+    expect(mutationMovesIsland(element, { target: note })).toBe(false);
+    expect(mutationMovesIsland(element, { target: note.firstChild! })).toBe(
+      false
+    );
+  });
+
+  it('ignores changes outside the rail', () => {
+    const { element } = rail();
+    expect(
+      mutationMovesIsland(element, { target: document.createElement('div') })
+    ).toBe(false);
   });
 });

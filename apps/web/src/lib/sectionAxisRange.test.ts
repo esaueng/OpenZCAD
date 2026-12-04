@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import { sectionPlaneThrough } from '@openzcad/viewport/section-plane';
 import {
   carrySectionOffset,
-  sectionAxisRangeForBodies
+  sectionRangeForBodies,
+  sectionRangeForPlane
 } from './sectionAxisRange';
 
 describe('section plane range', () => {
@@ -18,7 +20,7 @@ describe('section plane range', () => {
     ['XZ', 200, 210],
     ['YZ', 100, 120]
   ] as const)('centers %s on the displayed staged body', (plane, min, max) => {
-    const range = sectionAxisRangeForBodies(plane, [staged]);
+    const range = sectionRangeForBodies({ plane }, [staged]);
     expect(range).toEqual({ min, max });
     expect((range!.min + range!.max) / 2).toBe((min + max) / 2);
   });
@@ -31,16 +33,87 @@ describe('section plane range', () => {
         max: { x: 1000, y: 1000, z: 1000 }
       }
     };
-    expect(sectionAxisRangeForBodies('XY', [staged, consumed])).toEqual({
+    expect(sectionRangeForBodies({ plane: 'XY' }, [staged, consumed])).toEqual({
       min: 300,
       max: 340
     });
   });
 
+  it('reads an axis plane from the box exactly, on either side of zero', () => {
+    const straddling = {
+      consumed: false,
+      bbox: {
+        min: { x: -0.1, y: -7.25, z: -1e-9 },
+        max: { x: 0.3, y: 1e9, z: 2.5 }
+      }
+    };
+    expect(sectionRangeForBodies({ plane: 'XY' }, [straddling])).toEqual({
+      min: -1e-9,
+      max: 2.5
+    });
+    expect(sectionRangeForBodies({ plane: 'XZ' }, [straddling])).toEqual({
+      min: -7.25,
+      max: 1e9
+    });
+    expect(sectionRangeForBodies({ plane: 'YZ' }, [straddling])).toEqual({
+      min: -0.1,
+      max: 0.3
+    });
+  });
+
+  it('projects the box onto an oblique normal, measured from its origin', () => {
+    const box = {
+      consumed: false,
+      bbox: { min: { x: 0, y: 0, z: 0 }, max: { x: 2, y: 4, z: 6 } }
+    };
+    // A 45 degree plane between X and Y, through the world origin: the
+    // corners run from (0, 0) to (2, 4), so 0 to 6 / sqrt 2 along it.
+    const through = sectionRangeForPlane(
+      sectionPlaneThrough([0, 0, 0], [1, 1, 0]),
+      [box]
+    )!;
+    expect(through.min).toBeCloseTo(0, 12);
+    expect(through.max).toBeCloseTo(6 / Math.SQRT2, 12);
+    // Moved to (1, 1, 0), the offsets count from there: the origin sits
+    // sqrt 2 along the normal, so the range shifts down by that much.
+    const shifted = sectionRangeForPlane(
+      sectionPlaneThrough([1, 1, 0], [1, 1, 0]),
+      [box]
+    )!;
+    expect(shifted.min).toBeCloseTo(-Math.SQRT2, 12);
+    expect(shifted.max).toBeCloseTo(2 * Math.SQRT2, 12);
+    // Reversing the normal reverses the range.
+    const reversed = sectionRangeForPlane(
+      sectionPlaneThrough([0, 0, 0], [-1, -1, 0]),
+      [box]
+    )!;
+    expect(reversed.min).toBeCloseTo(-6 / Math.SQRT2, 12);
+    expect(reversed.max).toBeCloseTo(0, 12);
+  });
+
+  it('spans every displayed body on an oblique normal, skipping consumed ones', () => {
+    const normal = sectionPlaneThrough([0, 0, 0], [0, 1, 1]);
+    const a = {
+      consumed: false,
+      bbox: { min: { x: 0, y: 0, z: 0 }, max: { x: 1, y: 1, z: 1 } }
+    };
+    const b = {
+      consumed: false,
+      bbox: { min: { x: 5, y: 3, z: 3 }, max: { x: 6, y: 4, z: 5 } }
+    };
+    const consumed = {
+      consumed: true,
+      bbox: { min: { x: 0, y: 50, z: 50 }, max: { x: 1, y: 60, z: 60 } }
+    };
+    const range = sectionRangeForPlane(normal, [a, b, consumed])!;
+    expect(range.min).toBeCloseTo(0, 12);
+    expect(range.max).toBeCloseTo(9 / Math.SQRT2, 12);
+  });
+
   it('has no sliding range without a displayed extent', () => {
-    expect(sectionAxisRangeForBodies('XY', [])).toBeNull();
+    expect(sectionRangeForBodies({ plane: 'XY' }, [])).toBeNull();
     expect(
-      sectionAxisRangeForBodies('XY', [
+      sectionRangeForBodies({ plane: 'XY' }, [
         {
           consumed: false,
           bbox: { min: staged.bbox.min, max: staged.bbox.min }
