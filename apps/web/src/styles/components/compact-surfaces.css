@@ -466,6 +466,13 @@
   --start-list-inset: var(--sp-3);
 }
 
+/* The row holding keyboard focus draws its box again, so it clears it. */
+.start-screen[data-shell='compact']:not(.is-selecting)
+  .start-tile-grid.is-list
+  .start-tile-project:has(:focus-visible) {
+  --start-list-inset: calc(var(--compact-target) + 2px);
+}
+
 /* A row slides under the finger (pan-y leaves the page's scroll to the
    browser) and reveals its shelf actions behind it. */
 .start-screen[data-shell='compact'] .start-tile-project {

@@ -1051,6 +1051,26 @@ export function StartScreen({
   const [propertiesProject, setPropertiesProject] =
     useState<ProjectSummary | null>(null);
   const tileRefs = useRef(new Map<string, HTMLElement>());
+  // A project pinned from its ⋯ sheet moves to another group once the
+  // write lands, which can take longer than a frame. Its tile there is a new
+  // element, and the ⋯ that held focus unmounts with the old one: focus
+  // follows the tile to its new ⋯ when that happens, unless it has gone
+  // somewhere else in the meantime.
+  const pinFocus = useRef<{ projectId: string; until: number } | null>(null);
+  useLayoutEffect(() => {
+    const pending = pinFocus.current;
+    if (!pending) return;
+    const tile = tileRefs.current.get(pending.projectId);
+    const active = globalThis.document.activeElement;
+    const adrift =
+      !active || active === globalThis.document.body || !active.isConnected;
+    if (adrift) {
+      pinFocus.current = null;
+      tileMenuOpener(tile)?.focus({ preventScroll: true });
+    } else if (!tile?.contains(active) || performance.now() > pending.until) {
+      pinFocus.current = null;
+    }
+  });
   // Which end of a menu takes focus as it opens: ArrowUp on the opener asks
   // for the last item, everything else for the first.
   const menuFocusEnd = useRef<'first' | 'last'>('first');
@@ -3097,17 +3117,12 @@ export function StartScreen({
                 disabled={busy}
                 onClick={() => {
                   closeMenu(project.projectId);
+                  // Focus follows the tile to its new group (`pinFocus`).
+                  pinFocus.current = {
+                    projectId: project.projectId,
+                    until: performance.now() + 10_000
+                  };
                   onTogglePin(project);
-                  // Pinning moves the tile into another group, a new
-                  // element: focus follows it rather than falling to the
-                  // page with the opener it was handed back to.
-                  window.requestAnimationFrame(() => {
-                    const opener = tileMenuOpener(
-                      tileRefs.current.get(project.projectId)
-                    );
-                    if (opener && !opener.contains(document.activeElement))
-                      opener.focus();
-                  });
                 }}
               >
                 <Pin

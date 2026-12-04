@@ -196,8 +196,10 @@ describe('the compact library', () => {
 
   it('closes the ⋯ sheet on Tab and keeps a focused row in view', async () => {
     await renderCompact();
+    // A tap in Safari does not focus the button it lands on, so focus is
+    // still wherever it was: the sheet must still return it to ⋯.
+    screen.getAllByRole('button', { name: 'Open settings' })[0]!.focus();
     const opener = screen.getByRole('button', { name: 'Library options' });
-    opener.focus();
     fireEvent.click(opener);
     const menu = screen.getByRole('menu', { name: 'Library options' });
     const row = within(menu).getByRole('menuitemradio', { name: 'Name' });
@@ -317,7 +319,7 @@ describe('the compact library', () => {
   });
 
   it("pins a project from its ⋯ sheet, the phone's only pin until it is pinned", async () => {
-    const { props: given } = await renderCompact();
+    const { props: given, rerender } = await renderCompact();
     fireEvent.click(
       within(tileOf('Bracket')).getByRole('button', {
         name: 'Actions for Bracket'
@@ -329,6 +331,20 @@ describe('the compact library', () => {
       ).getByRole('menuitem', { name: 'Pin' })
     );
     expect(given.onTogglePin).toHaveBeenCalledWith(bracket);
+    // The write lands later than a frame, and the tile moves to Pinned as
+    // a new element: focus follows it there rather than falling to the page.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const pinned = project('project_bracket', 'Bracket', {
+      organization: { status: 'active', pinned: true, sortOrder: 0 }
+    });
+    rerender(<StartScreen {...given} projects={[pinned, gear, old]} />);
+    await waitFor(() =>
+      expect(
+        within(tileOf('Bracket')).getByRole('button', {
+          name: 'Actions for Bracket'
+        })
+      ).toHaveFocus()
+    );
   });
 
   it('switches shelves from the segmented control, Shared among them', async () => {

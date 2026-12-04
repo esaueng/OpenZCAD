@@ -586,7 +586,13 @@ export default function CompactLibrary({
             aria-label="Library options"
             aria-haspopup="menu"
             aria-expanded={optionsOpen}
-            onClick={() => setOptionsOpen(true)}
+            onClick={(event) => {
+              // A tap does not focus a button in Safari, so the sheet would
+              // hand focus back to whatever held it before (Search, or the
+              // page): it is taken here, where the sheet returns it.
+              event.currentTarget.focus({ preventScroll: true });
+              setOptionsOpen(true);
+            }}
           >
             <MoreHorizontal size={22} aria-hidden="true" />
           </button>
