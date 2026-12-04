@@ -1184,6 +1184,7 @@ export function encryptionHeldHere(
 }
 
 export const E2EE_PREFERENCE_UNVERIFIED_CODE = 'E2EE_PREFERENCE_UNVERIFIED';
+export const E2EE_CONFIG_UNAVAILABLE_CODE = 'E2EE_CONFIG_UNAVAILABLE';
 
 function preferenceUnverified(): ApiError {
   return new ApiError(
@@ -1209,6 +1210,40 @@ async function readOptionalJson(
   }
 }
 
+async function readCreationConfig() {
+  const [session, configAnswer] = await Promise.all([
+    readOptionalJson('/api/session'),
+    readJsonAnswer('/api/e2ee/config')
+  ]);
+  const config = configAnswer.kind === 'ok' ? configAnswer.body : null;
+  const userId = typeof session?.userId === 'string' ? session.userId : null;
+  const pins = localStoragePreferencePins();
+  const pinnedOptIn = userId !== null && (await pins.optedIn(userId));
+  // ADR-024 stage (b): the account floor already makes creation fail closed.
+  const switched = userId !== null && isPqSwitchedAccount(userId);
+  if (
+    import.meta.env.OZ_REQUIRE_E2EE_CONFIG === '1' &&
+    !pinnedOptIn &&
+    !switched &&
+    typeof config?.enabled !== 'boolean'
+  ) {
+    throw new ApiError(
+      409,
+      'Can’t reach the encryption service. Nothing was sent. Try again.',
+      E2EE_CONFIG_UNAVAILABLE_CODE
+    );
+  }
+  return { configAnswer, config, userId, pins, pinnedOptIn, switched };
+}
+
+/** Creation paths that already know their storage format still bootstrap. */
+async function requireOfficialCreationConfig(): Promise<void> {
+  const revision = getKeySessionRevision();
+  await readCreationConfig();
+  if (!isCurrentKeySession(revision))
+    throw new DOMException('The account session ended.', 'AbortError');
+}
+
 /**
  * Whether new projects of this account are created encrypted (decision
  * D2). A plaintext create or adoption sends the whole document, and the
@@ -1221,9 +1256,10 @@ async function readOptionalJson(
  * - otherwise the account's unverified copy can only turn encryption on,
  *   and a copy that cannot be read while encrypted projects are open
  *   refuses rather than reading as no.
- * Throws `E2EE_PREFERENCE_UNVERIFIED` when it cannot tell. A device that
- * never verified the opt-in and holds no account key still follows the
- * account's copy; an older Worker or a static host reads as no.
+ * Throws `E2EE_PREFERENCE_UNVERIFIED` when it cannot verify the preference.
+ * Official builds require a boolean `enabled` in the config before an
+ * unpinned device can follow the account's copy. Self-hosted builds can
+ * still use a host without the route.
  */
 export async function encryptsNewProjects(): Promise<boolean> {
   return (await newProjectsAnswer()).encrypt;
@@ -1311,17 +1347,8 @@ async function newProjectsDecision(): Promise<{
   readonly switched: boolean;
   readonly userId: string | null;
 }> {
-  const [session, configAnswer] = await Promise.all([
-    readOptionalJson('/api/session'),
-    readJsonAnswer('/api/e2ee/config')
-  ]);
-  const config = configAnswer.kind === 'ok' ? configAnswer.body : null;
-  const userId = typeof session?.userId === 'string' ? session.userId : null;
-  const pins = localStoragePreferencePins();
-  const pinnedOptIn = userId !== null && (await pins.optedIn(userId));
-  // ADR-024 stage (b): once this browser knows the account's post-quantum
-  // floor, only a record verified under a post-floor key may say "off".
-  const switched = userId !== null && isPqSwitchedAccount(userId);
+  const { configAnswer, config, userId, pins, pinnedOptIn, switched } =
+    await readCreationConfig();
   // A deployment-wide requirement overrides the beta opt-in. Choose the
   // encrypted path before any plaintext request; locked keys or inconsistent
   // availability must fail there instead of sending a document first.
@@ -1358,7 +1385,7 @@ async function newProjectsDecision(): Promise<{
     }
     return answer(false);
   }
-  if (switched) {
+  if (switched && userId !== null) {
     // This tab may still cache K₁ from before another tab's switch, under
     // which a K₁ "off" would verify as current. Reload first: the verified
     // list names the current key, and a K₁ it no longer names is dropped.
@@ -1472,7 +1499,10 @@ async function accountLibraryAnswer(): Promise<{
   if (stored.kind === 'ok') {
     return library(stored.body.libraryEncrypted === true);
   }
-  const config = await readJsonAnswer('/api/e2ee/config');
+  const config =
+    import.meta.env.OZ_REQUIRE_E2EE_CONFIG === '1'
+      ? (await readCreationConfig()).configAnswer
+      : await readJsonAnswer('/api/e2ee/config');
   if (config.kind === 'ok') {
     if (config.body.enabled === true && config.body.projectsEnabled === true) {
       throw preferenceUnverified();
@@ -2063,11 +2093,14 @@ export const api = {
   getSettings: () => readAccountSettings(),
   getLibraryFolders: () =>
     requestJson<LibraryFolderSnapshot>('/api/library-folders'),
-  saveLibraryFolders: (payload: SaveLibraryFolderRequest) =>
-    requestJson<LibraryFolderSnapshot>('/api/library-folders', {
+  saveLibraryFolders: async (payload: SaveLibraryFolderRequest) => {
+    if (import.meta.env.OZ_REQUIRE_E2EE_CONFIG === '1')
+      await requireOfficialCreationConfig();
+    return requestJson<LibraryFolderSnapshot>('/api/library-folders', {
       method: 'PUT',
       body: JSON.stringify(payload)
-    }),
+    });
+  },
   /** The account's sealed share link names (ADR-024 amendment 2026-11-22). */
   getShareLinkNames: () =>
     requestJson<ShareLinkNamesSnapshot>('/api/share-link-names'),
@@ -2404,7 +2437,11 @@ export const api = {
     // against the account's floor again (#2618).
     const decide = async (): Promise<NewPlaintextProject | null> => {
       requireProjectWritable(prepared.projectId);
-      if (encryptionRequired(prepared.projectId)) return null;
+      if (encryptionRequired(prepared.projectId)) {
+        if (import.meta.env.OZ_REQUIRE_E2EE_CONFIG === '1')
+          await requireOfficialCreationConfig();
+        return null;
+      }
       const answer = plaintextNamesAccount(await accountLibraryAnswer());
       return answer.encrypt ? null : answer.decided;
     };
@@ -2449,6 +2486,8 @@ export const api = {
           'An end-to-end encrypted project is copied in the browser.'
         );
       }
+      if (import.meta.env.OZ_REQUIRE_E2EE_CONFIG === '1')
+        await requireOfficialCreationConfig();
       requirePinStorage();
       return pinCreated(
         await (
