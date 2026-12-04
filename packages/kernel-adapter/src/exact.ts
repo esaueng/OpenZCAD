@@ -487,6 +487,7 @@ import {
 } from './exact-history-cache';
 // Types only: the module itself loads on demand (a restore or a capture).
 import type * as RestoreMatching from './exact-session-restore';
+import { StoredSessionDamage } from './exact-session-values';
 import {
   kernelSnapshotSupport,
   projectionSignature,
@@ -3897,10 +3898,27 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
   private sessionRestoreOutcome:
     'restored' | 'rejected' | 'unavailable' | null = null;
 
-  /** Refuses the seeded session this sync restored; the caller throws it. */
-  private rejectSessionRestore(message: string): HistoryCacheIntegrityError {
+  /**
+   * Refuses the seeded session this sync restored as damaged; the caller
+   * throws it.
+   */
+  private rejectSessionRestore(message: string): StoredSessionDamage {
     this.sessionRestoreOutcome = 'rejected';
-    return new HistoryCacheIntegrityError(message);
+    return new StoredSessionDamage(message);
+  }
+  /**
+   * What a failed restore of the offered session says about its record:
+   * damage refuses it (`rejected`); anything else (memory, the kernel, its
+   * code failing to load) leaves it for the next reopen (`unavailable`). A
+   * superseded job says nothing at all.
+   */
+  private noteFailedRestore(error: unknown): void {
+    if (isBuildCancelled(error)) return;
+    this.sessionRestoreOutcome =
+      error instanceof StoredSessionDamage ||
+      this.sessionRestoreOutcome === 'rejected'
+        ? 'rejected'
+        : 'unavailable';
   }
   /**
    * The history kernel came from a persisted session: it holds one
@@ -5007,7 +5025,6 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       )
     ) {
       let restored: RemusKernel | null = null;
-      let unavailable = false;
       try {
         // Only a restore loads the matching code. A failed load (a
         // transient fetch failure of its chunk) replays without seeding
@@ -5017,7 +5034,6 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         try {
           restoreMatching = await import('./exact-session-restore');
         } catch (error) {
-          unavailable = true;
           this.sessionRestoreOutcome = 'unavailable';
           throw error;
         }
@@ -5092,13 +5108,10 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         this.unvalidatedSeed = true;
       } catch (error) {
         restored?.free();
-        // The session matched this document, so whatever refused it while
-        // it was decoded, checked or adopted (damage of any kind) is a
-        // rejected restore, and the worker replaces the record. Only a
-        // superseded job, or the chunk that failed to load, says nothing
-        // about the session.
-        if (!unavailable && !isBuildCancelled(error))
-          this.sessionRestoreOutcome = 'rejected';
+        // Damage the checks above found refuses the record; running out of
+        // memory while the previous project's kernel is still held, or any
+        // other failure, leaves it for the next reopen.
+        this.noteFailedRestore(error);
       }
     }
 
@@ -5484,10 +5497,10 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
             for (const solid of shape.solids) kernel.boundingBox(solid);
           }
         } catch (error) {
-          // The seeded session is the only checkpoint: failing to restore
-          // or copy it is that session's damage, a rejected restore.
-          if (seeded && !isBuildCancelled(error))
-            this.sessionRestoreOutcome = 'rejected';
+          // The seeded session is the only checkpoint. Its record passed
+          // every check when it was seeded, so failing to restore or copy
+          // it (memory above all) does not refuse it.
+          if (seeded) this.noteFailedRestore(error);
           cacheResetReason = 'checkpoint-restore';
           this.invalidateHistoryCache();
           kernel = null;
@@ -6731,6 +6744,10 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       this.patternMeshSink = options?.onPatternMesh;
       this.offeredSession = options?.persistedSession ?? null;
       this.offeredProgressively = options?.progressiveRestore === true;
+      // A restore's outcome belongs to the sync that was offered the
+      // session: one a superseded job left behind is never reported by the
+      // next sync, which may have been offered another project's session.
+      this.sessionRestoreOutcome = null;
       // A complete sync ends a drag's draft and coarse-frame state. An idle
       // refinement that slipped into a paused drag hands it back unless the
       // history kernel itself was dropped (a fresh kernel holds no warm drag
@@ -6782,6 +6799,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         if (this.historyKernel) resetPatternMesh(this.historyKernel);
         this.offeredSession = null;
         this.offeredProgressively = false;
+        this.sessionRestoreOutcome = null;
         if (drag && kernel && this.historyKernel === kernel) {
           this.draftDisplaySource = drag.draftDisplaySource;
           this.coarseFaceMoveFrame = drag.coarseFaceMoveFrame;
@@ -8326,8 +8344,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       // for whatever reason, is refused like a mismatch: the history
       // replays, so a damaged session never surfaces as a failed sync.
       const restoreFailed = this.unvalidatedSeed;
-      if (restoreFailed && this.sessionRestoreOutcome !== 'unavailable')
-        this.sessionRestoreOutcome = 'rejected';
+      if (restoreFailed) this.noteFailedRestore(error);
       this.invalidateHistoryCache();
       if (
         allowRecovery &&

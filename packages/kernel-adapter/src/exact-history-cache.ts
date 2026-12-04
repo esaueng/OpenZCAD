@@ -817,11 +817,14 @@ export interface RebuildCacheEvent {
   };
   kind: 'full-rebuild' | 'prefix-restore' | 'independent-reuse';
   /**
-   * A persisted session was offered and seeded: `restored` when its
-   * projection matched and it was published, `rejected` when it did not and
-   * this sync replayed the history instead, `unavailable` when the code that
-   * matches it could not load (the history replayed; the session is not
-   * at fault and stays stored).
+   * The persisted session offered to this sync: `restored` when its
+   * projection matched and it was published; `rejected` when its record
+   * proved damaged (a structural check, a digest, its kernel bytes or the
+   * captured projection disagreed) and this sync replayed the history
+   * instead; `unavailable` when the restore failed for a reason that says
+   * nothing about the record (its code could not load, memory ran out,
+   * the kernel failed): the history replayed and the session stays stored.
+   * Only ever reported by the sync the session was offered to.
    */
   sessionRestore?: 'restored' | 'rejected' | 'unavailable';
   /**

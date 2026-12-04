@@ -41,6 +41,7 @@ import {
 } from '../packages/kernel-adapter/src/exact-session-restore';
 import type * as RestoreModule from '../packages/kernel-adapter/src/exact-session-restore';
 import type { RebuildProgress } from '../packages/kernel-adapter/src/rebuild-progress';
+import { RemusKernel } from '../packages/kernel-adapter/src/remus-runtime';
 import { MAX_HISTORY_REPLAY_WORK } from '../packages/kernel-adapter/src/exact-history-cache';
 import { coincidentBoxSoup } from './support/mesh-import-fixtures';
 
@@ -785,6 +786,136 @@ describe.skipIf(!supported)('persisted history sessions', () => {
     expect(after[0]!.sessionRestore).toBe('restored');
   });
 
+  it.each<[string, (session: PersistedHistorySession) => () => void]>([
+    [
+      'decoding its kernel bytes',
+      () => {
+        const decode = vi
+          .spyOn(
+            RemusKernel as unknown as { fromSnapshot: () => never },
+            'fromSnapshot'
+          )
+          .mockImplementationOnce(() => {
+            throw new RangeError('WebAssembly.Memory.grow(): out of memory');
+          });
+        return () => decode.mockRestore();
+      }
+    ],
+    [
+      'allocating its checkpoint',
+      () => {
+        const allocate = vi
+          .spyOn(RemusKernel.prototype, 'checkpoint')
+          .mockImplementationOnce(() => {
+            throw new RangeError('WebAssembly.Memory.grow(): out of memory');
+          });
+        return () => allocate.mockRestore();
+      }
+    ],
+    [
+      'copying its build state',
+      (session) => {
+        // The first copy of the stored solids runs out of memory.
+        const [shape] = session.build.shapes.values();
+        const solids = shape!.solids;
+        let failed = false;
+        Object.defineProperty(solids, Symbol.iterator, {
+          configurable: true,
+          value: function* () {
+            if (!failed) {
+              failed = true;
+              throw new RangeError('Array buffer allocation failed');
+            }
+            yield* Array.prototype.values.call(solids);
+          }
+        });
+        return () =>
+          delete (solids as { [Symbol.iterator]?: unknown })[Symbol.iterator];
+      }
+    ]
+  ])(
+    'keeps a session whose restore runs out of memory %s, and restores it next time',
+    async (_case, exhaust) => {
+      // Another project's kernel is still held while a reopen decodes and
+      // allocates: running out of memory there says nothing about the
+      // stored record, which must stay and be restored later.
+      const document = await filletedPart();
+      const session = await capturedSession(document);
+      const restore = exhaust(session);
+      try {
+        const { derived, events } = await reopen(document, session);
+        expect(events[0]!.sessionRestore).toBe('unavailable');
+        expect(comparable(derived)).toEqual(
+          comparable(await freshReplay(document))
+        );
+      } finally {
+        restore();
+      }
+      const { events } = await reopen(document, session);
+      expect(events[0]!.sessionRestore).toBe('restored');
+    }
+  );
+
+  it('reports a refused session only on the sync that was offered it', async () => {
+    // Project A's damaged session is refused, and A's fallback replay is
+    // superseded by a switch to project B, whose own session is not
+    // adopted (another revision). B's sync must not report A's refusal:
+    // the worker would apply it to B's session.
+    const a = await filletedPart();
+    const captured = await capturedSession(a);
+    const shapes = new Map(captured.build.shapes);
+    const [damagedId] = shapes.keys();
+    shapes.set(damagedId!, {} as never);
+    const damagedA = { ...captured, build: { ...captured.build, shapes } };
+    let b = await filletedPart();
+    const sessionB = await capturedSession(b);
+    const last = listFeaturesInOrder(b).at(-1)!;
+    b = updateFeature(b, { featureId: last.featureId, data: { radius: 0.6 } });
+
+    let switched = false;
+    vi.doMock(
+      '../packages/kernel-adapter/src/exact-session-restore',
+      async (importOriginal) => {
+        const actual = await importOriginal<typeof RestoreModule>();
+        return {
+          ...actual,
+          // The switch lands once A's session has been refused.
+          buildShapesWellFormed: (
+            ...args: Parameters<typeof actual.buildShapesWellFormed>
+          ) => {
+            const wellFormed = actual.buildShapesWellFormed(...args);
+            switched = true;
+            return wellFormed;
+          }
+        };
+      }
+    );
+    const events: RebuildCacheEvent[] = [];
+    const shared = await adapter(events);
+    try {
+      await expect(
+        shared.syncDocument(a, undefined, undefined, undefined, {
+          ...IDLE,
+          persistedSession: damagedA,
+          cancellation: { isCancelled: () => switched }
+        })
+      ).rejects.toThrow(/cancel/i);
+    } finally {
+      vi.doUnmock('../packages/kernel-adapter/src/exact-session-restore');
+    }
+    expect(switched).toBe(true);
+    const derived = await shared.syncDocument(
+      b,
+      undefined,
+      undefined,
+      undefined,
+      { ...IDLE, persistedSession: sessionB }
+    );
+    expect(events).toHaveLength(1);
+    expect(events[0]!.sessionRestore).toBeUndefined();
+    expect(comparable(derived)).toEqual(comparable(await freshReplay(b)));
+  });
+
   it('shows nothing before the complete projection unless asked to show it body by body', async () => {
     // A project with no remembered camera frames its first bodies: the
     // viewer would remember that partial fit. Its restore publishes nothing
@@ -1324,12 +1455,13 @@ describe.skipIf(!supported)('persisted history sessions', () => {
       expect(comparable(derived)).toEqual(comparable(fresh));
     });
 
-    it('replays cleanly when it fails to project after the restore showed geometry', async () => {
+    it('refuses a stored mesh the display cannot show before showing anything', async () => {
       const document = boxThenMesh();
       const meshId = document.bodyOrder[1]!;
       const session = await sessionFor(document);
-      // Damage the digest cannot see (it is made again): the projection
-      // itself throws, after the box was shown.
+      // Damage the digest cannot see (it is made again), which would make
+      // the projection throw after the box was shown: the record is found
+      // damaged when it is seeded instead, and nothing of it is shown.
       meshOf(session, meshId).vertices[0] = Number.NaN;
       if (session.referenceMeshDigest !== undefined)
         session.referenceMeshDigest = referenceMeshesDigest(session.build)!;
@@ -1341,8 +1473,7 @@ describe.skipIf(!supported)('persisted history sessions', () => {
         session
       );
       expect(events[0]!.sessionRestore).toBe('rejected');
-      const restored = refusedPublications(geometryReady, fresh);
-      expect(restored.length).toBeGreaterThan(0);
+      expect(refusedPublications(geometryReady, fresh)).toEqual([]);
       expect(comparable(derived)).toEqual(comparable(fresh));
     });
   });

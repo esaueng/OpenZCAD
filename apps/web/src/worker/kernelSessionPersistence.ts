@@ -170,7 +170,8 @@ export class KernelSessionPersistence {
 
   /**
    * What the adapter made of the session offered for `contentKey`. An
-   * `unavailable` restore (its code could not load) leaves the session as
+   * `unavailable` restore (a failure that says nothing about the record:
+   * its code could not load, memory ran out) leaves the session as
    * it is: the next reopen may restore it.
    */
   noteOutcome(

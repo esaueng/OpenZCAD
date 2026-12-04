@@ -91,6 +91,15 @@ export function structuredDigest(value: unknown): string | null {
   return `${text.length.toString(36)}-${hash(0)}-${hash(0x9e3779b9)}`;
 }
 
+/**
+ * A stored session's record is damaged: a structural check, a digest or
+ * the captured projection disagrees with it, or its kernel bytes are not
+ * this kernel's. Only this refuses the record for good (`rejected`); any
+ * other failure of a restore (memory, the kernel, a superseded job) says
+ * nothing about it, and the record stays for the next reopen.
+ */
+export class StoredSessionDamage extends Error {}
+
 /** A dense array (no holes) whose every item passes `check`. */
 export function denseEvery(value: unknown, check: (item: unknown) => boolean) {
   if (!Array.isArray(value)) return false;
@@ -159,6 +168,28 @@ export const isHandleList = (value: unknown): value is number[] =>
  * whose reference tables are maps and whose diagnostics are a list, as the
  * reuse copy reads them.
  */
+/**
+ * Native vertex evidence as a build stores it, to the depth the build copy
+ * reads it: per solid, a map of references with witness positions, and a
+ * map of withheld reasons.
+ */
+const isNativeVertexState = (value: unknown) =>
+  isObject(value) &&
+  value.bySolid instanceof Map &&
+  [...value.bySolid.values()].every(
+    (references) =>
+      references instanceof Map &&
+      [...references.values()].every(
+        (reference) =>
+          isObject(reference) &&
+          isObject(reference.witness) &&
+          Array.isArray(reference.witness.position)
+      )
+  ) &&
+  value.withheldBySolid instanceof Map &&
+  [...value.withheldBySolid.values()].every(
+    (reasons) => reasons instanceof Map
+  );
 export const isShape = (value: unknown) =>
   isObject(value) &&
   isHandleList(value.solids) &&
@@ -171,9 +202,7 @@ export const isShape = (value: unknown) =>
       value.lineage.edgeReferences instanceof Map &&
       Array.isArray(value.lineage.diagnostics))) &&
   (value.nativeVertices === undefined ||
-    (isObject(value.nativeVertices) &&
-      value.nativeVertices.bySolid instanceof Map &&
-      value.nativeVertices.withheldBySolid instanceof Map)) &&
+    isNativeVertexState(value.nativeVertices)) &&
   (value.referenceMesh === undefined ||
     (isObject(value.referenceMesh) &&
       value.referenceMesh.vertices instanceof Float64Array &&

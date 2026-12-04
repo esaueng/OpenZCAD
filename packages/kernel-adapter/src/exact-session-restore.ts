@@ -242,16 +242,27 @@ export function measurementTopologyOf(
  * Whether every shape a stored build lists, under a string body id, has
  * the structure a build stores (`isShape`: its solid handles, and when
  * present its lineage, native vertices and mesh reference, of the types
- * the restore reads them as). A stored session's structural check does not
- * read inside the shapes, so storage damage there is found here, before
- * anything reads them.
+ * the restore reads them as), and whose mesh references are ones the
+ * display can show. A stored session's structural check does not read
+ * inside the shapes, so storage damage there is found here, before
+ * anything reads them: the record is damaged, a rejected restore.
  */
 export function buildShapesWellFormed(
   build: Pick<ExactBuildResult, 'shapes'>
 ): boolean {
   if (!(build.shapes instanceof Map)) return false;
-  for (const [bodyId, shape] of build.shapes)
+  for (const [bodyId, shape] of build.shapes) {
     if (typeof bodyId !== 'string' || !isShape(shape)) return false;
+    // A mesh reference is shown as stored: every coordinate must be one
+    // the display can show, and every index a vertex it has.
+    const mesh = shape.referenceMesh;
+    if (!mesh) continue;
+    for (const value of mesh.vertices)
+      if (!Number.isFinite(value)) return false;
+    const vertices = mesh.vertices.length / 3;
+    if (!Number.isInteger(vertices)) return false;
+    for (const index of mesh.indices) if (index >= vertices) return false;
+  }
   return true;
 }
 
