@@ -221,6 +221,15 @@ export function assertAssemblyCouplingSchema(version: unknown): void {
 }
 
 /**
+ * AS08 screw couplings (schema v160): `kind: 'screw'` on a coupling and on
+ * the command that adds one. An older reader would reopen and edit a screw
+ * as the plain ratio it stores.
+ */
+export function assertAssemblyScrewCouplingSchema(version: unknown): void {
+  assertMinimumProjectSchema(version, 160, 'Screw couplings');
+}
+
+/**
  * L09 document print clearance (schema v60): `printClearance` and its
  * command. An older reader would build threads and gears without it.
  */
@@ -1073,6 +1082,17 @@ function hasCouplings(assembly: unknown): boolean {
   return record(assembly) && assembly.couplings !== undefined;
 }
 
+/** AS08: a coupling stored with a kind (a screw). */
+function hasCouplingKind(assembly: unknown): boolean {
+  return (
+    record(assembly) &&
+    Array.isArray(assembly.couplings) &&
+    assembly.couplings.some(
+      (coupling) => record(coupling) && coupling.kind !== undefined
+    )
+  );
+}
+
 /** AS03 exploded view: `assembly.explode` and its command. */
 export function assertAssemblyExplodeSchema(version: unknown): void {
   assertMinimumProjectSchema(version, 61, 'Exploded views');
@@ -1165,6 +1185,26 @@ export function assertDocumentContentCommandSchema(
       command.kind.startsWith('assembly.coupling.')
     )
       assertAssemblyCouplingSchema(document.schemaVersion);
+    if (
+      command.kind === 'assembly.coupling.add' &&
+      record(command.payload) &&
+      record(command.payload.coupling) &&
+      command.payload.coupling.kind !== undefined
+    ) {
+      assertAssemblyScrewCouplingSchema(document.schemaVersion);
+      // Refused here as replay refuses it, so a log that validates replays.
+      const { kind, gears } = command.payload.coupling;
+      if (kind !== 'screw')
+        throw new Error(
+          `A logged coupling has an unknown kind${
+            typeof kind === 'string' ? ` "${kind.slice(0, 40)}"` : ''
+          }; only "screw" is known.`
+        );
+      if (gears !== undefined)
+        throw new Error(
+          'A logged coupling cannot be both a screw and a gear pair.'
+        );
+    }
     if (command.kind === 'assembly.explode.set')
       assertAssemblyExplodeSchema(document.schemaVersion);
     if (
@@ -1635,6 +1675,8 @@ export function assertDocumentContentSchema(document: ProjectDocument): void {
     assertAssemblySchema(document.schemaVersion);
   if (hasCouplings(document.assembly))
     assertAssemblyCouplingSchema(document.schemaVersion);
+  if (hasCouplingKind(document.assembly))
+    assertAssemblyScrewCouplingSchema(document.schemaVersion);
   if (hasExplode(document.assembly))
     assertAssemblyExplodeSchema(document.schemaVersion);
   if (hasComponentConfiguration(document.assembly))
@@ -1646,6 +1688,8 @@ export function assertDocumentContentSchema(document: ProjectDocument): void {
           assertAssemblySchema(document.schemaVersion);
         if (hasCouplings(change.before) || hasCouplings(change.after))
           assertAssemblyCouplingSchema(document.schemaVersion);
+        if (hasCouplingKind(change.before) || hasCouplingKind(change.after))
+          assertAssemblyScrewCouplingSchema(document.schemaVersion);
         if (hasExplode(change.before) || hasExplode(change.after))
           assertAssemblyExplodeSchema(document.schemaVersion);
         if (

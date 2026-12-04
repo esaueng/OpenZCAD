@@ -255,6 +255,8 @@ export async function isProjectMeasurementStorageReady(
   }
 }
 
+const desktopAuthReadiness = new WeakMap<D1Database, Promise<boolean>>();
+
 /**
  * Whether migrations 0012, 0013 and 0073 installed every native-auth table,
  * lookup index and column. Without 0073 no native client signs in, so the
@@ -263,10 +265,21 @@ export async function isProjectMeasurementStorageReady(
 export async function isDesktopAuthReady(
   db: D1Database | undefined
 ): Promise<boolean> {
-  if (!db) {
-    return false;
+  if (!db) return false;
+  let readiness = desktopAuthReadiness.get(db);
+  if (!readiness) {
+    // Allow concurrent callers to share the probe. Retry during a rollout
+    // until all required schema objects are present.
+    readiness = probeDesktopAuthReadiness(db).then((ready) => {
+      if (!ready) desktopAuthReadiness.delete(db);
+      return ready;
+    });
+    desktopAuthReadiness.set(db, readiness);
   }
+  return readiness;
+}
 
+async function probeDesktopAuthReadiness(db: D1Database): Promise<boolean> {
   try {
     const schema = await db
       .prepare(

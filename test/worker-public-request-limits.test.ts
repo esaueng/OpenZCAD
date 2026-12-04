@@ -235,6 +235,9 @@ describe('sign-in request bodies', () => {
 describe('per-address limits before a sign-in body is read', () => {
   it.each([
     ['/api/auth/qa-turnstile', 30],
+    ['/api/auth/email/start', 10],
+    ['/api/auth/desktop/approve', 30],
+    ['/api/auth/desktop/logout', 30],
     ['/api/auth/email/verify', 30],
     ['/api/auth/desktop/start', 10],
     ['/api/auth/desktop/exchange', 60],
@@ -350,7 +353,7 @@ describe('signed-in reads', () => {
   it('have their own generous per-account budget', async () => {
     fixMinute();
     const { env, sqlite } = hostedEnv();
-    const token = 'session-token-for-read-limit';
+    const token = 'r'.repeat(43);
     const tokenHash = Array.from(
       new Uint8Array(
         await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token))
@@ -457,7 +460,9 @@ async function signedIn(
   sqlite: ReturnType<typeof migratedDatabase>,
   userId = 'user_read_limit'
 ): Promise<{ userId: string; cookie: string }> {
-  const token = `session-token-for-${userId}`;
+  const token = Buffer.from(
+    await crypto.subtle.digest('SHA-256', new TextEncoder().encode(userId))
+  ).toString('base64url');
   const tokenHash = Array.from(
     new Uint8Array(
       await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token))
@@ -482,6 +487,156 @@ function limiter(success: boolean) {
 }
 
 describe('Workers rate-limit bindings', () => {
+  it.each(['/api/auth/desktop/approve', '/api/auth/desktop/logout'])(
+    'refuses %s at the edge before body or token work',
+    async (path) => {
+      const { env, statements } = hostedEnv();
+      const { body, state } = trackedBody('{}');
+      const response = await worker.fetch(
+        post(path, body, {
+          authorization: `Bearer ${'x'.repeat(43)}`,
+          cookie: `__Host-openzcad_session=${'y'.repeat(43)}`
+        }),
+        { ...env, AUTH_REQUEST_LIMITER: limiter(false) }
+      );
+      expect(response.status).toBe(429);
+      expect(statements).toEqual([]);
+      expect(state.read).toBe(false);
+    }
+  );
+
+  it('admits email start before checking Turnstile and stops checking once the budget is spent', async () => {
+    const { env, statements } = hostedEnv();
+    const send = vi.fn(async () => ({ messageId: 'test-email' }));
+    const turnstile = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ success: false }))
+      .mockResolvedValueOnce(
+        Response.json({
+          success: true,
+          action: 'email-code',
+          hostname: 'example.com'
+        })
+      );
+    vi.stubGlobal('fetch', turnstile);
+    const binding = limiter(true);
+    const limitedEnv = {
+      ...env,
+      EMAIL: { send },
+      DESKTOP_START_LIMITER: binding
+    };
+    const payload = JSON.stringify({
+      email: 'person@example.com',
+      turnstileToken: 'challenge'
+    });
+    const start = () =>
+      worker.fetch(post('/api/auth/email/start', payload), limitedEnv);
+    expect((await start()).status).toBe(400);
+    expect((await start()).status).toBe(202);
+    expect(send).toHaveBeenCalledOnce();
+    binding.limit.mockResolvedValue({ success: false });
+    statements.length = 0;
+    expect((await start()).status).toBe(429);
+    expect(turnstile).toHaveBeenCalledTimes(2);
+    expect(statements).toEqual([]);
+  });
+
+  it('serves desktop config without D1 when limited and shares readiness among admitted reads', async () => {
+    const { env, statements } = hostedEnv();
+    const binding = limiter(false);
+    const limitedEnv = { ...env, AUTH_REQUEST_LIMITER: binding };
+    const get = () =>
+      worker.fetch(
+        new Request('https://example.com/api/auth/desktop/config'),
+        limitedEnv
+      );
+    expect(await (await get()).json()).toMatchObject({
+      desktopAuthEnabled: true
+    });
+    expect(statements).toEqual([]);
+    binding.limit.mockResolvedValue({ success: true });
+    const configs = await Promise.all([get(), get(), get()]);
+    for (const response of configs) {
+      expect(await response.json()).toMatchObject({ desktopAuthEnabled: true });
+    }
+    expect(
+      statements.filter((sql) => sql.includes('sqlite_schema'))
+    ).toHaveLength(1);
+  });
+
+  it('keeps the desktop config address limit when its binding is missing', async () => {
+    fixMinute();
+    const { env, sqlite, statements } = hostedEnv();
+    const get = () =>
+      worker.fetch(
+        new Request('https://example.com/api/auth/desktop/config'),
+        env
+      );
+    expect((await get()).status).toBe(200);
+    spendAddressBudget(sqlite, 30);
+    statements.length = 0;
+    expect(await (await get()).json()).toMatchObject({
+      desktopAuthEnabled: true
+    });
+    expect(statements.every((sql) => sql.includes('auth_rate_limits'))).toBe(
+      true
+    );
+  });
+
+  it.each(['edge', 'D1'] as const)(
+    'clears the browser cookie after %s logout admission is exhausted',
+    async (mode) => {
+      fixMinute();
+      const { env, sqlite, statements } = hostedEnv();
+      const { cookie } = await signedIn(sqlite);
+      const limitedEnv =
+        mode === 'edge'
+          ? { ...env, AUTH_REQUEST_LIMITER: limiter(false) }
+          : env;
+      if (mode === 'D1') {
+        await worker.fetch(post('/api/auth/desktop/logout', '{}'), env);
+        spendAddressBudget(sqlite, 30);
+      }
+      statements.length = 0;
+      const { body, state } = trackedBody('{}');
+      const response = await worker.fetch(
+        post('/api/auth/logout', body, { cookie }),
+        limitedEnv
+      );
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ ok: true });
+      expect(response.headers.get('set-cookie')).toBe(
+        '__Host-openzcad_session=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0'
+      );
+      expect(state.read).toBe(false);
+      expect(
+        statements.filter((sql) => !sql.includes('auth_rate_limits'))
+      ).toEqual([]);
+      expect(
+        sqlite.prepare('SELECT COUNT(*) AS count FROM auth_sessions').get()
+      ).toEqual({ count: 1 });
+    }
+  );
+
+  it('rejects malformed browser session cookies without a database lookup', async () => {
+    const { env, statements } = hostedEnv();
+    const limitedEnv = { ...env, AUTH_REQUEST_LIMITER: limiter(true) };
+    const headers = { cookie: '__Host-openzcad_session=not-a-session-token' };
+    expect(
+      (
+        await worker.fetch(
+          post('/api/auth/desktop/approve', '{}', headers),
+          limitedEnv
+        )
+      ).status
+    ).toBe(401);
+    expect(
+      (await worker.fetch(post('/api/auth/logout', '{}', headers), limitedEnv))
+        .status
+    ).toBe(200);
+    expect(statements).toEqual([]);
+  });
+
   it('refuse a sign-in verification before any D1 work when the binding says no', async () => {
     const { env, statements } = hostedEnv();
     const binding = limiter(false);

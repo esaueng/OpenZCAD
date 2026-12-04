@@ -99,6 +99,12 @@ export interface ReplacedEnvelopeKit {
     record: E2eeProjectEnvelopeRecord,
     kind: E2eeReplacedEnvelopeKind
   ): Promise<OpenedReplaced>;
+  /**
+   * The project owner's user id, by the MLS roles of the group's current
+   * epoch: verified authority, never a document's `ownerUserId`, which any
+   * editor writes (#2618). Rejects when those roles cannot be read.
+   */
+  owner(projectId: string): Promise<string>;
 }
 
 /** Lowercase hex version hash of a stored envelope's bytes. */

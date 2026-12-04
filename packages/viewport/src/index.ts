@@ -7,6 +7,7 @@
  */
 
 export * from './types';
+export * from './sectionPlane';
 export * from './motion';
 export * from './input/wheelGesture';
 

@@ -108,7 +108,7 @@ describe('dependency audits select inputs without suppressing new advisory check
         })
       );
       for (const [file, expected] of [
-        ['scripts/ci-selection.mjs', ['unit=full', 'e2e=full']],
+        ['scripts/ci-selection.mjs', ['unit=full', 'e2e=full', 'seal2=true']],
         [
           'scripts/dependency-audit-selection.mjs',
           ['javascript=true', 'rust=true']

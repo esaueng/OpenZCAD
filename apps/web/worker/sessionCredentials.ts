@@ -66,6 +66,11 @@ export function readCookie(request: Request, name: string): string | null {
   return null;
 }
 
+export function readSessionCookie(request: Request): string | null {
+  const token = readCookie(request, SESSION_COOKIE_NAME);
+  return token && /^[A-Za-z0-9_-]{43}$/.test(token) ? token : null;
+}
+
 export function readBearerToken(request: Request): string | null {
   const authorization = request.headers.get('authorization');
   if (!authorization) {
@@ -86,7 +91,7 @@ export async function sessionWriteCredential(
   request: Request
 ): Promise<SessionWriteCredential | null> {
   const bearer = readBearerToken(request);
-  const cookie = readCookie(request, SESSION_COOKIE_NAME);
+  const cookie = readSessionCookie(request);
   const token = bearer ?? cookie;
   return token
     ? {
