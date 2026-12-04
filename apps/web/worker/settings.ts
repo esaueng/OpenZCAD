@@ -43,6 +43,12 @@ import { isPrivateHostname } from './privateNetwork';
 import { HttpError } from './validation';
 import { builtInAssistantAllowedFor } from './assistantDataConsent';
 import { SharingRequestError } from './sharing';
+import {
+  ACCOUNT_RECORD_KEY_CHANGED_CODE,
+  ACCOUNT_RECORD_KEY_CHANGED_MESSAGE,
+  accountRecordKeyFence,
+  type AccountRecordKeyFence
+} from './accountRecordKey';
 
 interface SettingsRow {
   settings_json: string;
@@ -1230,6 +1236,19 @@ export async function updateAppSettings(
       'Settings changed elsewhere. Reload and try again.'
     );
   }
+  // A new sealed record is stored only under the account key the device
+  // list certifies now, fenced on that list's head (#2618): a record from
+  // a removed device's key, or from K₁ after the post-quantum switch,
+  // conflicts, and the browser reads the account again and reseals.
+  let keyFence: AccountRecordKeyFence | null = null;
+  if (options.libraryEncrypted && request.sealedSettings !== undefined) {
+    keyFence = await accountRecordKeyFence(
+      env.DB,
+      userId,
+      request.sealedSettings
+    );
+    if (!keyFence) refuseStaleSettingsKey();
+  }
   const nextRevision = current.revision + 1;
   let settings: AppSettings = options.keepStoredKeymap
     ? { ...request.settings, keymap: current.settings.keymap }
@@ -1315,15 +1334,22 @@ export async function updateAppSettings(
       ? await env.DB.prepare(
           `INSERT OR IGNORE INTO user_settings
              (user_id, settings_json, revision, updated_at, sealed_settings)
-           VALUES (?, ?, ?, ?, ?)`
+           SELECT ?, ?, ?, ?, ? WHERE ${keyFence?.sql ?? '1'}`
         )
-          .bind(userId, serialized, nextRevision, timestamp, sealed)
+          .bind(
+            userId,
+            serialized,
+            nextRevision,
+            timestamp,
+            sealed,
+            ...(keyFence?.binds ?? [])
+          )
           .run()
       : await env.DB.prepare(
           `UPDATE user_settings
            SET settings_json = ?, revision = ?, updated_at = ?,
                sealed_settings = ?
-           WHERE user_id = ? AND revision = ?`
+           WHERE user_id = ? AND revision = ? AND ${keyFence?.sql ?? '1'}`
         )
           .bind(
             serialized,
@@ -1331,10 +1357,12 @@ export async function updateAppSettings(
             timestamp,
             sealed,
             userId,
-            current.revision
+            current.revision,
+            ...(keyFence?.binds ?? [])
           )
           .run();
   if (result.meta?.changes !== 1) {
+    if (keyFence && (await keyFence.moved())) refuseStaleSettingsKey();
     throw new HttpError(
       409,
       'Settings changed elsewhere. Reload and try again.'
@@ -1344,6 +1372,14 @@ export async function updateAppSettings(
     response: await getAppSettings(userId, env, email),
     previous: current.settings
   };
+}
+
+function refuseStaleSettingsKey(): never {
+  throw new SharingRequestError(
+    409,
+    ACCOUNT_RECORD_KEY_CHANGED_CODE,
+    ACCOUNT_RECORD_KEY_CHANGED_MESSAGE
+  );
 }
 
 function assistantConnectionFingerprint(settings: AppSettings): string {

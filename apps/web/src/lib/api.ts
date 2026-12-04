@@ -9,6 +9,7 @@ import type {
   SaveLibraryFolderRequest
 } from './libraryFolderCloudSync';
 import type { ShareLinkNamesSnapshot } from './e2ee/sealedShareLinkNames';
+import type * as SealedSettings from './e2ee/sealedSettings';
 import type {
   AccountStorageUsage,
   AccountDeletionPreview,
@@ -1464,20 +1465,58 @@ async function sessionUserId(): Promise<string | null> {
   return typeof session?.userId === 'string' ? session.userId : null;
 }
 
-async function sealedSettingsKeys(userId: string | null) {
+/**
+ * This operation's keys for the account's sealed settings, or null while
+ * they are locked. The account key is a copy the operation owns (`wipe`
+ * zeroes it): the cached buffer is zeroed in place by a lock or a key
+ * rotation, and a seal that read it after an await was sealed under zeros
+ * (#2618). `current` says whether the page still holds that same key in
+ * the same session, checked again right before a sealed record is sent.
+ */
+async function sealedSettingsKeys(
+  userId: string | null,
+  options: { previousKey?: Uint8Array } = {}
+) {
   const account = userId === null ? undefined : unlockedAccount(userId);
   if (!userId || !account) return null;
-  const sealing = await import('./e2ee/sealedSettings');
+  const revision = getKeySessionRevision();
+  const accountKey = account.accountKey.slice();
+  let sealing: typeof SealedSettings;
+  try {
+    sealing = await import('./e2ee/sealedSettings');
+  } catch (error) {
+    accountKey.fill(0);
+    throw error;
+  }
+  const state = loadMergeState(userId);
   return {
     sealing,
     keys: {
-      accountKey: account.accountKey,
+      accountKey,
       userId,
       pins: sealing.localStorageSettingsSequencePins(userId),
       olderKey: (commitment: Uint8Array) =>
-        sealing.olderAccountKey(userId, commitment)
-    }
+        sealing.olderAccountKey(userId, commitment),
+      // Only a record this device opened (or wrote) may be adopted from a
+      // replaced key, and only to be resealed under the current one.
+      seenRecord: state?.theirs ? state.record : null,
+      ...(options.previousKey ? { previousKey: options.previousKey } : {})
+    },
+    current: () =>
+      isCurrentKeySession(revision) &&
+      unlockedAccount(userId)?.commitment === account.commitment &&
+      unlockedAccount(userId)?.generation === account.generation,
+    wipe: () => accountKey.fill(0)
   };
+}
+
+/** A sealed save whose key was replaced or locked while it was sealed. */
+function settingsKeyChanged(): ApiError {
+  return new ApiError(
+    409,
+    'Your encryption keys changed while settings were saving. Reload and try again.',
+    'SETTINGS_REFRESH_REQUIRED'
+  );
 }
 
 /** Per visit: whether an account's library is encrypted, for reads only. */
@@ -1678,20 +1717,34 @@ function sealDeferred(locked: boolean): ApiError {
  * it. Readable settings left from before the account encrypted are sealed
  * on the first read that can, once per visit.
  */
-async function readAccountSettings(): Promise<AppSettingsResponse> {
+async function readAccountSettings(
+  options: { previousKey?: Uint8Array } = {}
+): Promise<AppSettingsResponse> {
   const response = await requestJson<AppSettingsResponse>('/api/settings');
   const userId = await sessionUserId();
   if (userId) dropOtherMergeStates(userId);
   if (response.sealedSettings) {
     const local = loadLocalAppSettings();
     if (!userId) return { ...response, settings: local };
-    const sealed = await sealedSettingsKeys(userId);
-    const { sealedSettingsSequence } =
-      sealed?.sealing ?? (await import('./e2ee/sealedSettings'));
-    noteAccountRecord(userId, sealedSettingsSequence(response.sealedSettings));
-    const opened = sealed
-      ? await sealed.sealing.openSettings(sealed.keys, response.sealedSettings)
-      : null;
+    const sealed = await sealedSettingsKeys(userId, options);
+    let record: SealedSettings.OpenedSettings | null;
+    try {
+      const { sealedSettingsSequence } =
+        sealed?.sealing ?? (await import('./e2ee/sealedSettings'));
+      noteAccountRecord(
+        userId,
+        sealedSettingsSequence(response.sealedSettings)
+      );
+      record = sealed
+        ? await sealed.sealing.openSettingsRecord(
+            sealed.keys,
+            response.sealedSettings
+          )
+        : null;
+    } finally {
+      sealed?.wipe();
+    }
+    const opened = record?.settings ?? null;
     const earlier = loadMergeState(userId);
     // Whatever this device shows in place of a record it cannot open is its
     // own, and stays the merge base until the page adopts an account copy it
@@ -1714,7 +1767,7 @@ async function readAccountSettings(): Promise<AppSettingsResponse> {
       revision: response.revision,
       readable: response.settings
     });
-    return {
+    const shown: AppSettingsResponse = {
       ...response,
       settings: withAccountServerSettings(
         opened
@@ -1725,6 +1778,20 @@ async function readAccountSettings(): Promise<AppSettingsResponse> {
         response.settings
       )
     };
+    if (!record?.underOlderKey) return shown;
+    // Opened under a replaced account key (the one this device accepted
+    // before a rotation, or this page's own until a rotation it just
+    // made): reseal it under the current key now, so no device needs the
+    // older key for it again (#2618). A failed write keeps what was read,
+    // and the next read tries again.
+    try {
+      return await writeAccountSettings(
+        { settings: shown.settings, expectedRevision: response.revision },
+        true
+      );
+    } catch {
+      return shown;
+    }
   }
   if (!userId) return response;
   const earlier = loadMergeState(userId);
@@ -1758,6 +1825,19 @@ async function readAccountSettings(): Promise<AppSettingsResponse> {
   } catch {
     return response;
   }
+}
+
+/**
+ * Reseals the account's settings under the current account key after a
+ * rotation this page witnessed (`accountRecordRotation.ts`), opening a
+ * record under `previousKey`, the key the page held until then. A record
+ * already under the current key is left as it is. The caller owns
+ * `previousKey`.
+ */
+export async function resealAccountSettingsAfterRotation(
+  previousKey: Uint8Array
+): Promise<void> {
+  await readAccountSettings({ previousKey });
 }
 
 /**
@@ -1800,6 +1880,18 @@ async function writeAccountSettings(
   const userId = await sessionUserId();
   if (userId) dropOtherMergeStates(userId);
   const sealed = await sealedSettingsKeys(userId);
+  try {
+    return await writeSealedAccountSettings(payload, userId, sealed);
+  } finally {
+    sealed?.wipe();
+  }
+}
+
+async function writeSealedAccountSettings(
+  payload: UpdateAppSettingsRequest,
+  userId: string | null,
+  sealed: Awaited<ReturnType<typeof sealedSettingsKeys>>
+): Promise<AppSettingsResponse> {
   let state = userId ? loadMergeState(userId) : null;
   // A record kept without the Worker's readable copy beside it (a state
   // stored before it was kept) cannot say which route is the account's.
@@ -1862,11 +1954,18 @@ async function writeAccountSettings(
     theirs && state?.base
       ? mergeSettingsOntoAccount(state.base, payload.settings, theirs)
       : payload.settings;
+  if (!sealed.current()) throw settingsKeyChanged();
   const sealing = await sealed.sealing.sealSettings(
     sealed.keys,
     settings,
     accountRecordSequences.get(sealed.keys.userId) ?? 0
   );
+  // Sealed under the key this save started with: send it only while the
+  // page still holds that key in the same session. A lock or a rotation
+  // meanwhile fails the save as a conflict, which reads the account again
+  // and seals the pending edit under the key it then holds. The Worker
+  // refuses a record not sealed under the current key too.
+  if (!sealed.current()) throw settingsKeyChanged();
   const response = await readablePatch(settings, sealing.record);
   sealing.commit();
   const owner = sealed.keys.userId;

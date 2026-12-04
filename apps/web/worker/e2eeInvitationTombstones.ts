@@ -14,6 +14,11 @@
  */
 import { cachedSchemaProbe } from '@openzcad/cloudflare-adapters';
 import { refuse, type Authorization } from './e2eeProjects';
+import {
+  ACCOUNT_RECORD_KEY_CHANGED_CODE,
+  ACCOUNT_RECORD_KEY_CHANGED_MESSAGE,
+  accountRecordKeyFence
+} from './accountRecordKey';
 
 export const E2EE_INVITATION_TOMBSTONES_ROUTE =
   '/api/e2ee/invitations/tombstones';
@@ -150,6 +155,9 @@ async function saveInvitationTombstones(
   const input = parseSave(body);
   const now = new Date().toISOString();
   const revision = input.expectedRevision + 1;
+  // Only under the account key the device list certifies now (#2618).
+  const fence = await accountRecordKeyFence(db, userId, input.record);
+  if (!fence) refuseStaleKey();
   const result =
     input.expectedRevision === 0
       ? await db
@@ -157,6 +165,7 @@ async function saveInvitationTombstones(
             `INSERT INTO e2ee_invitation_tombstones
                (user_id, revision, sequence, record, updated_at)
              SELECT ?, 1, ?, ?, ? WHERE ${authorization.sql}
+               AND ${fence.sql}
              ON CONFLICT(user_id) DO NOTHING`
           )
           .bind(
@@ -164,7 +173,8 @@ async function saveInvitationTombstones(
             input.sequence,
             input.record,
             now,
-            ...authorization.binds
+            ...authorization.binds,
+            ...fence.binds
           )
           .run()
       : await db
@@ -172,7 +182,7 @@ async function saveInvitationTombstones(
             `UPDATE e2ee_invitation_tombstones
              SET revision = ?, sequence = ?, record = ?, updated_at = ?
              WHERE user_id = ? AND revision = ? AND sequence < ?
-               AND ${authorization.sql}`
+               AND ${authorization.sql} AND ${fence.sql}`
           )
           .bind(
             revision,
@@ -182,10 +192,12 @@ async function saveInvitationTombstones(
             userId,
             input.expectedRevision,
             input.sequence,
-            ...authorization.binds
+            ...authorization.binds,
+            ...fence.binds
           )
           .run();
   if (result.meta?.changes !== 1) {
+    if (await fence.moved()) refuseStaleKey();
     const current = await loadInvitationTombstones(db, userId);
     if (
       current.revision === input.expectedRevision &&
@@ -211,6 +223,14 @@ async function saveInvitationTombstones(
     record: input.record,
     updatedAt: now
   };
+}
+
+function refuseStaleKey(): never {
+  refuse(
+    409,
+    ACCOUNT_RECORD_KEY_CHANGED_CODE,
+    ACCOUNT_RECORD_KEY_CHANGED_MESSAGE
+  );
 }
 
 /** The `GET` and `PUT` of the route, once its table exists (else 503). */

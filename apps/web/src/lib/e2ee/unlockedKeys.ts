@@ -79,6 +79,33 @@ export function unlockedAccount(userId: string): UnlockedAccount | undefined {
   return unlockedAccounts.get(userId);
 }
 
+/**
+ * Told when this page's account key is replaced by another one of the same
+ * account (a device or passkey removal, a recovery-key replacement, the
+ * post-quantum switch), with a copy of the key it held until now, which the
+ * listener owns and zeroes. The page reseals its account records under the
+ * new key (`accountRecordRotation.ts`): this browser held the old key as
+ * its current one a moment ago, so what it opens under it is as trusted as
+ * before the rotation (#2618).
+ */
+export type AccountKeyReplacedListener = (
+  userId: string,
+  previous: { readonly accountKey: Uint8Array; readonly commitment: string },
+  next: UnlockedAccount
+) => void;
+
+let accountKeyReplaced: AccountKeyReplacedListener | null = null;
+
+/** Installs the page's listener (one per page); returns its removal. */
+export function onAccountKeyReplaced(
+  listener: AccountKeyReplacedListener
+): () => void {
+  accountKeyReplaced = listener;
+  return () => {
+    if (accountKeyReplaced === listener) accountKeyReplaced = null;
+  };
+}
+
 export function rememberUnlockedAccount(
   userId: string,
   account: UnlockedAccount
@@ -93,8 +120,23 @@ export function rememberUnlockedAccount(
       'AbortError'
     );
   }
+  const before = unlockedAccounts.get(userId);
+  const replaced =
+    accountKeyReplaced &&
+    before &&
+    before.commitment !== account.commitment &&
+    !before.accountKey.every((byte) => byte === 0)
+      ? { accountKey: before.accountKey.slice(), commitment: before.commitment }
+      : null;
   clearCachedAccountKeys(userId);
   unlockedAccounts.set(userId, account);
+  if (replaced) {
+    try {
+      accountKeyReplaced!(userId, replaced, account);
+    } catch {
+      replaced.accountKey.fill(0);
+    }
+  }
 }
 
 /**

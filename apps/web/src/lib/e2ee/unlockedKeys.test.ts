@@ -46,3 +46,38 @@ describe('account read lifetimes', () => {
     expect(secret).toEqual(new Uint8Array(32));
   });
 });
+
+describe('a rotation of the cached account key (#2618)', () => {
+  it('hands the listener a copy of the replaced key, and only on a rotation', async () => {
+    const keys = await import('./unlockedKeys');
+    const { privateKey } = await generateEncryptionKeyPair(false);
+    const seen: { userId: string; key: Uint8Array; next: string }[] = [];
+    const remove = keys.onAccountKeyReplaced((userId, previous, next) =>
+      seen.push({ userId, key: previous.accountKey, next: next.commitment })
+    );
+    const account = (fill: number, commitment: string) => ({
+      generation: 1,
+      commitment,
+      accountKey: new Uint8Array(32).fill(fill),
+      encryptionPrivateKey: privateKey
+    });
+    const k1 = account(1, 'k1');
+    keys.rememberUnlockedAccount('account', k1);
+    // The same key unlocked again: no rotation.
+    keys.rememberUnlockedAccount('account', account(1, 'k1'));
+    expect(seen).toEqual([]);
+    // K₂ replaces K₁ (a removal, a recovery-key replacement, the switch).
+    keys.rememberUnlockedAccount('account', account(2, 'k2'));
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({ userId: 'account', next: 'k2' });
+    // The listener's own copy, intact while the cache's buffer is zeroed.
+    expect(seen[0]!.key).toEqual(new Uint8Array(32).fill(1));
+    // After a lock nothing is replaced: the next unlock is no rotation.
+    keys.lockAccount('account');
+    keys.rememberUnlockedAccount('account', account(3, 'k3'));
+    expect(seen).toHaveLength(1);
+    remove();
+    keys.rememberUnlockedAccount('account', account(4, 'k4'));
+    expect(seen).toHaveLength(1);
+  });
+});

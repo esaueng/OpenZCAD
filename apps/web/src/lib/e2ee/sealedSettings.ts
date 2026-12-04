@@ -69,6 +69,28 @@ export interface SealedSettingsKeys {
   pins: SettingsSequencePins;
   /** An older account key by its commitment (`olderAccountKey`). */
   olderKey?: (commitment: Uint8Array) => Promise<Uint8Array | null>;
+  /**
+   * The record this device last opened or wrote (the merge state's), or
+   * null. A record sealed under a replaced account key is adopted through
+   * the key history only when it is exactly this one: content this device
+   * already accepted under its key of the time, resealed at once. Anything
+   * else under a replaced key may come from a removed device, or from a
+   * K₁ recovered from a Seal 1 copy, and is refused (#2618).
+   */
+  seenRecord?: string | null;
+  /**
+   * The key this page held as current until a rotation it just witnessed
+   * (`accountRecordRotation.ts`): a record under it opens at or above the
+   * pin, as it did a moment ago, so the rotation can reseal it.
+   */
+  previousKey?: Uint8Array | null;
+}
+
+/** An opened record, and whether a replaced account key sealed it. */
+export interface OpenedSettings {
+  readonly settings: AppSettings;
+  /** Sealed under a replaced key: the caller reseals it under the current one. */
+  readonly underOlderKey: boolean;
 }
 
 /**
@@ -98,6 +120,7 @@ export async function sealSettings(
   floor = 0
 ): Promise<{ record: string; commit(): void }> {
   const sequence = Math.max(keys.pins.read(), floor) + 1;
+  // `sealRecord` copies the key before its first await.
   const sealed = await sealRecord(
     ACCOUNT_SETTINGS_RECORD,
     keys.accountKey,
@@ -115,14 +138,21 @@ export async function sealSettings(
 
 /**
  * The settings in a sealed record, or null when this device cannot use it:
- * another account key sealed it (a device removal rotated the key), it is
- * older than a record this device already opened or wrote (a rollback), or
- * it fails authentication. The caller then keeps this device's own values.
+ * another account key sealed it that this device may not adopt (see
+ * below), it is older than a record this device already opened or wrote (a
+ * rollback), or it fails authentication. The caller then keeps this
+ * device's own values.
+ *
+ * A record sealed under a replaced account key opens only when it is the
+ * one this device last accepted (`seenRecord`), or under the key this page
+ * held until a rotation it just witnessed (`previousKey`). Never new
+ * content from an older key: a removed device, or a K₁ recovered from a
+ * Seal 1 copy, could otherwise write a record every device adopts (#2618).
  */
-export async function openSettings(
+export async function openSettingsRecord(
   keys: SealedSettingsKeys,
   record: string
-): Promise<AppSettings | null> {
+): Promise<OpenedSettings | null> {
   let older: Uint8Array | null = null;
   try {
     let sealed: Uint8Array;
@@ -131,13 +161,18 @@ export async function openSettings(
     try {
       sealed = fromBase64Url(record);
       const header = readSealedRecordHeader(ACCOUNT_SETTINGS_RECORD, sealed);
-      if (
-        toHex(header.commitment) !==
-        toHex(await accountKeyCommitment(keys.accountKey))
-      ) {
-        // Sealed before an account-key rotation: open it with that older
-        // key, through the account-key history.
-        older = (await keys.olderKey?.(header.commitment)) ?? null;
+      const commitment = toHex(header.commitment);
+      if (commitment !== toHex(await accountKeyCommitment(keys.accountKey))) {
+        if (
+          keys.previousKey &&
+          commitment === toHex(await accountKeyCommitment(keys.previousKey))
+        ) {
+          older = keys.previousKey.slice();
+        } else if (keys.seenRecord === record) {
+          // Sealed before an account-key rotation, and accepted here then:
+          // open it with that older key, through the account-key history.
+          older = (await keys.olderKey?.(header.commitment)) ?? null;
+        }
         if (!older) return null;
         accountKey = older;
       }
@@ -168,11 +203,19 @@ export async function openSettings(
       return null;
     }
     keys.pins.write(sequence);
-    return settings;
+    return { settings, underOlderKey: older !== null };
   } finally {
     // Every exit, a rolled-back record included, wipes the older key.
     older?.fill(0);
   }
+}
+
+/** `openSettingsRecord`'s settings alone. */
+export async function openSettings(
+  keys: SealedSettingsKeys,
+  record: string
+): Promise<AppSettings | null> {
+  return (await openSettingsRecord(keys, record))?.settings ?? null;
 }
 
 /**
