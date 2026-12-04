@@ -826,6 +826,53 @@ describe('settings of an account whose library is encrypted', () => {
     expect(stored?.general.defaultUnits).toBe('cm');
   });
 
+  it('replaces a record under a retired key that no device opens, past its forged sequence (review of audit csf_6a502f01)', async () => {
+    const { accountKeyCommitment, toBase64Url } =
+      await import('@openzcad/crypto');
+    // Before a rotation, a session stored a record under the then-current
+    // key at the top of the sequence range, which no key opens. The
+    // account then rotated to the key this device holds.
+    const formerKey = Uint8Array.from({ length: 32 }, (_, index) => 70 + index);
+    const former = await accountKeyCommitment(formerKey);
+    history.older = [
+      { commitment: former, key: formerKey },
+      { commitment: await accountKeyCommitment(ACCOUNT_KEY), key: ACCOUNT_KEY }
+    ];
+    const forged = new Uint8Array(1 + 32 + 4 + 12 + 64).fill(9);
+    forged[0] = 1;
+    forged.set(former, 1);
+    new DataView(forged.buffer).setUint32(33, 0xffffffff);
+    state.libraryEncrypted = true;
+    state.account = { accountKey: ACCOUNT_KEY };
+    const patches = worker(() =>
+      response(accountServerSettings(privateSettings()), {
+        sealedSettings: toBase64Url(forged)
+      })
+    );
+    const read = await api.getSettings();
+    const edited = structuredClone(read.settings);
+    edited.assistant.customInstructions = SECRET;
+    await api.updateSettings({ settings: edited, expectedRevision: 1 });
+    const sent = patches.at(-1)!.sealedSettings as string;
+    expect(typeof sent).toBe('string');
+    // Under the current key, at this device's own floor rather than past
+    // the forged sequence.
+    const header = readSealedRecordHeader(
+      ACCOUNT_SETTINGS_RECORD,
+      fromBase64Url(sent)
+    );
+    expect(header.sequence).toBe(1);
+    const stored = await openSettings(
+      {
+        accountKey: ACCOUNT_KEY,
+        userId: state.userId,
+        pins: { read: () => 0, write: () => undefined }
+      },
+      sent
+    );
+    expect(stored?.assistant.customInstructions).toBe(SECRET);
+  });
+
   it('reads the account again before saving at a revision it did not open', async () => {
     const keys = (accountKey: Uint8Array, pin = 0) => ({
       accountKey,

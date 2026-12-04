@@ -69,6 +69,42 @@ export interface SealedSettingsKeys {
   pins: SettingsSequencePins;
   /** An older account key by its commitment (`olderAccountKey`). */
   olderKey?: (commitment: Uint8Array) => Promise<Uint8Array | null>;
+  /**
+   * Whether the account replaced the key with this commitment by the one
+   * this device holds (`retiredAccountKey`).
+   */
+  retiredKey?: (commitment: Uint8Array) => Promise<boolean>;
+}
+
+/**
+ * Whether `record` was sealed under an account key the account has since
+ * replaced by the one this device holds, so that it may be replaced even
+ * though this device cannot open it. The Worker takes only records under
+ * the current key and starts the sequence floor again for the first one,
+ * so this is how a rotation recovers settings locked by a record no device
+ * opens (one forged to the top of the sequence range, say). A record under
+ * a key this device does not know (a newer one it has not caught up with,
+ * or one from another identity generation) is not retired: it is kept.
+ */
+export async function sealedUnderRetiredKey(
+  keys: SealedSettingsKeys,
+  record: string
+): Promise<boolean> {
+  let commitment: Uint8Array;
+  try {
+    commitment = readSealedRecordHeader(
+      ACCOUNT_SETTINGS_RECORD,
+      fromBase64Url(record)
+    ).commitment;
+  } catch {
+    return false;
+  }
+  if (
+    toHex(commitment) === toHex(await accountKeyCommitment(keys.accountKey))
+  ) {
+    return false;
+  }
+  return (await keys.retiredKey?.(commitment)) ?? false;
 }
 
 /**
@@ -220,6 +256,48 @@ export async function olderAccountKey(
     );
   } catch {
     return null;
+  }
+}
+
+/**
+ * Whether this account's verified device list names `commitment` for an
+ * account key it has since replaced, and its newest entry names `current`
+ * (the key this device holds). False when it cannot tell: keys locked, or
+ * the list unreadable.
+ */
+export async function retiredAccountKey(
+  userId: string,
+  commitment: Uint8Array,
+  current: Uint8Array
+): Promise<boolean> {
+  try {
+    const [accountKeys, { createE2eeApi }, { deviceKeyStore }, keySession] =
+      await Promise.all([
+        import('./accountKeys'),
+        import('./e2eeApi'),
+        import('./keychainDeviceKeys'),
+        import('./keySession')
+      ]);
+    const revision = keySession.getKeySessionRevision();
+    const state = await accountKeys.loadEncryption({
+      userId,
+      api: createE2eeApi(),
+      store: deviceKeyStore(),
+      isCurrent: () => keySession.getKeySessionRevision() === revision
+    });
+    if (state.kind !== 'ready' || !state.account.unlocked) return false;
+    const entries = state.account.list.entries;
+    const head = entries.at(-1)?.entry.accountKeyCommitment;
+    const own = toHex(await accountKeyCommitment(current));
+    const target = toHex(commitment);
+    return (
+      head !== undefined &&
+      toHex(head) === own &&
+      target !== own &&
+      entries.some(({ entry }) => toHex(entry.accountKeyCommitment) === target)
+    );
+  } catch {
+    return false;
   }
 }
 

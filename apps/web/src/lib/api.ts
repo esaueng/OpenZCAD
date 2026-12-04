@@ -1520,7 +1520,9 @@ async function sealedSettingsKeys(userId: string | null) {
       userId,
       pins: sealing.localStorageSettingsSequencePins(userId),
       olderKey: (commitment: Uint8Array) =>
-        sealing.olderAccountKey(userId, commitment)
+        sealing.olderAccountKey(userId, commitment),
+      retiredKey: (commitment: Uint8Array) =>
+        sealing.retiredAccountKey(userId, commitment, account.accountKey)
     }
   };
 }
@@ -1888,8 +1890,20 @@ async function writeAccountSettings(
     if (theirs && state.readable)
       theirs = withAccountServerSettings(theirs, state.readable);
   }
-  // The account holds a record this device has not opened: keep it.
-  const keepRecord = !sealed || (Boolean(state?.record) && !theirs);
+  // A record sealed under a key the account has since replaced by this
+  // device's, which this device cannot open (not even through the key
+  // history: one no device can, perhaps forged to the top of the sequence
+  // range), is replaced; the Worker starts the sequence floor again for the
+  // first record under the new key (review of audit csf_6a502f01).
+  const retired = Boolean(
+    sealed &&
+    state?.record &&
+    !theirs &&
+    (await sealed.sealing.sealedUnderRetiredKey(sealed.keys, state.record))
+  );
+  // Any other record the account holds that this device has not opened:
+  // keep it.
+  const keepRecord = !sealed || (Boolean(state?.record) && !theirs && !retired);
   const readablePatch = (settings: AppSettings, sealedSettings?: string) =>
     requestJson<AppSettingsResponse>('/api/settings', {
       method: 'PATCH',
@@ -1907,14 +1921,17 @@ async function writeAccountSettings(
     theirs && state?.base
       ? mergeSettingsOntoAccount(state.base, payload.settings, theirs)
       : payload.settings;
+  // Past a retired record the floor is this device's own pin: that
+  // record's sequence may be one no successor can follow.
   const sealing = await sealed.sealing.sealSettings(
     sealed.keys,
     settings,
-    accountRecordSequences.get(sealed.keys.userId) ?? 0
+    retired ? 0 : (accountRecordSequences.get(sealed.keys.userId) ?? 0)
   );
   const response = await readablePatch(settings, sealing.record);
   sealing.commit();
   const owner = sealed.keys.userId;
+  if (retired) accountRecordSequences.delete(owner);
   noteAccountRecord(
     owner,
     sealed.sealing.sealedSettingsSequence(sealing.record)
