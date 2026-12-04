@@ -299,12 +299,18 @@ describe('library folder storage (migration 0045)', () => {
     const d1 = withUsers('owner', 'other');
     await saveLibraryFolderSet(d1, 'owner', save(0));
     await saveLibraryFolderSet(d1, 'other', save(0, 2, SEALED));
-    const exported = await exportAccountData(
-      { userId: toUserId('owner'), displayName: 'Owner', mode: 'development' },
+    const exportedResponse = await exportAccountData(
+      {
+        userId: toUserId('owner'),
+        displayName: 'Owner',
+        mode: 'development'
+      },
       { DB: d1 }
     );
-    const rows = (exported.records as Record<string, unknown[]>)
-      .library_folder_sets;
+    const exported = (await exportedResponse.json()) as {
+      records: Record<string, unknown[]>;
+    };
+    const rows = exported.records.library_folder_sets;
     expect(rows).toHaveLength(1);
     expect(rows![0]).toMatchObject({ format: 1, revision: 1, record: SET });
   });

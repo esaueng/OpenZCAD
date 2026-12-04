@@ -23,6 +23,7 @@ import {
   type BodyId,
   type BooleanKeepOriginals,
   type BooleanOperation,
+  type ProfileOperationData,
   type DatumAxisDefinition,
   type DatumCsysDefinition,
   type DatumPointDefinition,
@@ -579,6 +580,7 @@ export type GearRequest = Omit<
 export type InPlaceRequest =
   | {
       tool: 'revolve';
+      profileOperation?: ProfileOperationData;
       sketchId: SketchId;
       /** Absent only for an edited revolve that never stored one. */
       profile?: SketchProfileReference;
@@ -595,6 +597,7 @@ export type InPlaceRequest =
     }
   | {
       tool: 'loft';
+      profileOperation?: ProfileOperationData;
       sections: SketchSectionReference[];
       mode: 'ruled' | 'smooth';
       /** Closes the last section to this point (a pointed loft). */
@@ -604,6 +607,7 @@ export type InPlaceRequest =
     }
   | {
       tool: 'sweep';
+      profileOperation?: ProfileOperationData;
       profile: SketchSectionReference;
       path: { sketchId: SketchId; entityIds: string[] };
       mode: 'standard' | 'smooth';

@@ -136,6 +136,10 @@ interface CommentRow {
   resolved_by_name: string | null;
 }
 
+export const MAX_PLAINTEXT_LINK_COMMENTS = 50;
+const MAX_PLAINTEXT_VISITOR_COMMENTS = 250;
+const COMMENT_PAGE_ROWS = 32;
+
 const COMMENT_COLUMNS = `id, project_id, parent_id, author_user_id, author_name,
   body_text, anchor_json, created_at, resolved_at, resolved_by_name`;
 
@@ -249,18 +253,68 @@ function refuseNotPlaintext(error: unknown): never {
   throw error;
 }
 
+async function readCommentPages(
+  db: D1Database,
+  projectId: string,
+  link?: CommentLink
+): Promise<ProjectComment[]> {
+  const comments: ProjectComment[] = [];
+  let cursor: CommentRow | undefined;
+  const linkFilter = link?.frozen
+    ? `AND ((${OWN_THREAD}) OR parent_id IN (
+        SELECT id FROM project_comments WHERE project_id = ? AND ${OWN_THREAD}))`
+    : '';
+  const visible = link?.frozen
+    ? [link.shareLinkId, projectId, link.shareLinkId]
+    : [];
+  // A final authorization check must happen before sending any rows.
+  // Stage only the project maximum plus one row to detect a changing list.
+  while (comments.length <= MAX_PROJECT_COMMENTS) {
+    const pageSize = Math.min(
+      COMMENT_PAGE_ROWS,
+      MAX_PROJECT_COMMENTS + 1 - comments.length
+    );
+    const { results } = await db
+      .prepare(
+        `SELECT ${COMMENT_COLUMNS} FROM project_comments
+         WHERE project_id = ? ${linkFilter}
+           ${cursor ? 'AND (created_at, id) > (?, ?)' : ''}
+         ORDER BY created_at, id LIMIT ?`
+      )
+      .bind(
+        projectId,
+        ...visible,
+        ...(cursor ? [cursor.created_at, cursor.id] : []),
+        pageSize
+      )
+      .all<CommentRow>();
+    for (const row of results ?? []) {
+      const comment = toComment(row);
+      if (link) comment.authorUserId = null;
+      comments.push(comment);
+    }
+    if (!results || results.length < pageSize) break;
+    cursor = results.at(-1);
+  }
+  return comments;
+}
+
+function boundedCommentList(comments: ProjectComment[]): ProjectComment[] {
+  if (comments.length > MAX_PROJECT_COMMENTS) {
+    throw new ProjectCommentRequestError(
+      409,
+      'The comment list exceeded the project limit. Refresh and try again.',
+      'COMMENT_LIMIT'
+    );
+  }
+  return comments;
+}
+
 export async function listProjectComments(
   db: D1Database,
   projectId: string
 ): Promise<ProjectComment[]> {
-  const { results } = await db
-    .prepare(
-      `SELECT ${COMMENT_COLUMNS} FROM project_comments
-       WHERE project_id = ? ORDER BY created_at, id`
-    )
-    .bind(projectId)
-    .all<CommentRow>();
-  return (results ?? []).map(toComment);
+  return boundedCommentList(await readCommentPages(db, projectId));
 }
 
 /**
@@ -274,9 +328,9 @@ export async function listMemberComments(
   projectId: string,
   actor: CommentActor
 ): Promise<ProjectComment[]> {
-  const comments = await listProjectComments(db, projectId);
+  const comments = await readCommentPages(db, projectId);
   await assertMemberStillReads(db, projectId, actor);
-  return comments;
+  return boundedCommentList(comments);
 }
 
 async function commentRow(
@@ -326,7 +380,12 @@ export async function createProjectComment(
 async function insertComment(
   db: D1Database,
   projectId: string,
-  author: { userId: string; name: string; shareLinkId?: string },
+  author: {
+    userId: string;
+    name: string;
+    shareLinkId?: string;
+    beforeInsert?: () => Promise<void>;
+  },
   input: CreateProjectCommentRequest,
   now: () => string,
   access: ProjectLiveAccessPredicate,
@@ -342,18 +401,24 @@ async function insertComment(
         'Reply to the thread, not to a reply.'
       );
   }
+  await author.beforeInsert?.();
   const id = `cmt_${crypto.randomUUID()}`;
   const createdAt = now();
-  // The bound and the author's access are checked in the insert itself, so
-  // two writers racing for the last place cannot both take it, and access
-  // withdrawn since the route's check refuses the comment.
+  // Access and capacity must both hold when the insert lands.
   const viaLink = author.shareLinkId !== undefined;
+  const visitorQuota = viaLink
+    ? `AND (SELECT COUNT(*) FROM project_comments
+             WHERE project_id = ? AND author_user_id IS NULL) < ?
+       AND (SELECT COUNT(*) FROM project_comments
+             WHERE project_id = ? AND share_link_id = ?) < ?`
+    : '';
   const result = await db
     .prepare(
       `INSERT INTO project_comments (${COMMENT_COLUMNS}${viaLink ? ', share_link_id' : ''})
        SELECT ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL${viaLink ? ', ?' : ''}
        WHERE (SELECT COUNT(*) FROM project_comments WHERE project_id = ?) < ?
-         AND ${condition.sql}`
+         AND ${condition.sql}
+         ${visitorQuota}`
     )
     .bind(
       id,
@@ -368,7 +433,16 @@ async function insertComment(
       ...(viaLink ? [author.shareLinkId] : []),
       projectId,
       MAX_PROJECT_COMMENTS,
-      ...condition.bindings
+      ...condition.bindings,
+      ...(viaLink
+        ? [
+            projectId,
+            MAX_PLAINTEXT_VISITOR_COMMENTS,
+            projectId,
+            author.shareLinkId,
+            MAX_PLAINTEXT_LINK_COMMENTS
+          ]
+        : [])
     )
     .run()
     .catch(refuseNotPlaintext);
@@ -377,7 +451,9 @@ async function insertComment(
     if (refused) throw refused;
     throw new ProjectCommentRequestError(
       409,
-      `This project already holds ${MAX_PROJECT_COMMENTS} comments. Delete resolved threads to add more.`,
+      viaLink
+        ? 'This project or share link has reached its visitor comment limit.'
+        : `This project already holds ${MAX_PROJECT_COMMENTS} comments. Delete resolved threads to add more.`,
       'COMMENT_LIMIT'
     );
   }
@@ -594,7 +670,8 @@ export async function createLinkComment(
   db: D1Database,
   link: CommentLink,
   name: string,
-  input: CreateProjectCommentRequest
+  input: CreateProjectCommentRequest,
+  beforeInsert?: () => Promise<void>
 ): Promise<ProjectComment> {
   // A frozen link's visitor answers only a thread of that link. Any other
   // thread does not exist for them, in the words used for an unknown id.
@@ -611,17 +688,23 @@ export async function createLinkComment(
   }
   // The visitor paced the body after the lookup: the insert checks the link
   // again and records it in the same statement.
+  const access = liveCommentLinkNow(link);
   const comment = await insertComment(
     db,
     link.projectId,
-    { userId: '', name: `${name} (via link)`, shareLinkId: link.shareLinkId },
+    {
+      userId: '',
+      name: `${name} (via link)`,
+      shareLinkId: link.shareLinkId,
+      beforeInsert
+    },
     input,
     () => new Date().toISOString(),
-    liveCommentLinkNow(link),
-    async (access) => ((await stillHolds(db, access)) ? null : linkGone())
+    access,
+    async (condition) => ((await stillHolds(db, condition)) ? null : linkGone())
   );
   // The stored row is read back; it leaves only while the link is live.
-  if (!(await stillHolds(db, liveCommentLinkNow(link)))) throw linkGone();
+  if (!(await stillHolds(db, access))) throw linkGone();
   return { ...comment, authorUserId: null };
 }
 
@@ -630,40 +713,12 @@ function linkGone(): ProjectCommentRequestError {
   return new ProjectCommentRequestError(404, 'Share link not found.');
 }
 
-/**
- * What a link visitor sees, with no member's account id: every comment of
- * the project through a link that shares it, and only the link's own
- * threads (and their replies) through a link without history. The link is
- * checked again once the rows are read: one revoked, expired or unshared
- * while the read ran serves nothing.
- */
+/** Read the visible pages, then check the link again using the database clock. */
 export async function listLinkComments(
   db: D1Database,
   link: CommentLink
 ): Promise<ProjectComment[]> {
-  const comments = link.frozen
-    ? (
-        (
-          await db
-            .prepare(
-              `SELECT ${COMMENT_COLUMNS} FROM project_comments
-               WHERE project_id = ?
-                 AND ((${OWN_THREAD})
-                   OR parent_id IN (
-                     SELECT id FROM project_comments
-                     WHERE project_id = ? AND ${OWN_THREAD}))
-               ORDER BY created_at, id`
-            )
-            .bind(
-              link.projectId,
-              link.shareLinkId,
-              link.projectId,
-              link.shareLinkId
-            )
-            .all<CommentRow>()
-        ).results ?? []
-      ).map(toComment)
-    : await listProjectComments(db, link.projectId);
+  const comments = await readCommentPages(db, link.projectId, link);
   if (!(await stillHolds(db, liveCommentLinkNow(link)))) throw linkGone();
-  return comments.map((comment) => ({ ...comment, authorUserId: null }));
+  return boundedCommentList(comments);
 }

@@ -197,13 +197,18 @@ describe('device last-used storage (migration 0069)', () => {
     ).toEqual([
       { device_id: 'dev_a', first_day: '2026-11-20', last_day: '2026-11-20' }
     ]);
-    const exported = await exportAccountData(
-      { userId: toUserId('owner'), displayName: 'Owner', mode: 'development' },
+    const exportedResponse = await exportAccountData(
+      {
+        userId: toUserId('owner'),
+        displayName: 'Owner',
+        mode: 'development'
+      },
       { DB: d1 }
     );
-    expect(
-      (exported.records as Record<string, unknown[]>).e2ee_device_last_used
-    ).toEqual([
+    const exported = (await exportedResponse.json()) as {
+      records: Record<string, unknown[]>;
+    };
+    expect(exported.records.e2ee_device_last_used).toEqual([
       { device_id: 'dev_a', first_day: '2026-11-20', last_day: '2026-11-20' }
     ]);
     db!.prepare('DELETE FROM users WHERE id = ?').run('owner');

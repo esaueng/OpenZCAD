@@ -482,6 +482,26 @@ export function convertDimensionInput(
 }
 
 /**
+ * S07: what a radial entry stores in the mode it was made in, from what the
+ * keypad committed — always a radius (`value`) and its normalized text
+ * (`raw`). A radius keeps a plain number's value and an expression's text.
+ * A diameter's plain number is twice the radius (exact: halving and
+ * doubling a binary float lose nothing), and its expression is the one
+ * typed, without the halving `evaluateKeypadInput` wrapped it in.
+ */
+export function radialEntryValue(
+  mode: DimensionMode,
+  value: number,
+  raw: string
+): number | string {
+  const plain = Number.isFinite(Number(raw));
+  if (mode === 'radius') return plain ? value : raw;
+  if (plain) return value * 2;
+  const halved = /^\((.*)\) \/ 2$/su.exec(raw.trim());
+  return halved ? halved[1]! : `2 * (${raw})`;
+}
+
+/**
  * Keys the on-screen pad may append to the value field. A key replaces a
  * selected run of the value, as typing does (the field opens with its value
  * selected, so the first key starts a new entry), and Backspace deletes it;
