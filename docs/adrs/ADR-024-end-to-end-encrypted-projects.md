@@ -1634,10 +1634,39 @@ account whose library is encrypted (the rule above) stores them sealed.
   settings, as accounts that store them readable always have. A save that
   merged becomes the new base, so an edit queued behind it merges too, and the
   state survives a reload; the page folds the merged result into what it
-  shows, keeping edits made meanwhile. A record sealed before an account-key
-  rotation is opened with that older key through the account-key history
-  (each replaced key is wrapped under its successor) and resealed under the
-  current one. A device that cannot open the record (keys locked, behind its
+  shows, keeping edits made meanwhile. A record sealed under a replaced
+  account key opens only when it is exactly the record this device last
+  opened or wrote (its digest is kept in device storage, and a read with
+  locked keys leaves it alone), with the key the page held until it saw the
+  rotation or through the account-key history across identity generations
+  (each replaced key is wrapped under its successor), and is resealed under
+  the current key at once. The replaced key vouches for nothing else,
+  whatever its sequence (#2618): a removed device, or a K₁ recovered from a
+  Seal 1 copy, could otherwise write settings, custom instructions included,
+  that every device adopts. Such a record is superseded: the device keeps
+  its own values, and its next save replaces the record rather than waiting
+  for a device that may never come back, past the record's sequence unless
+  that is above the Worker's restart ceiling (it can then only be forged).
+  The carry-over is per device and durable (`accountRecordRotation.ts`):
+  the page about to rotate reads the records first, under the key it is
+  replacing; once its key changes it carries what it accepted over; and the
+  commitment it last carried the records to is kept, so a later unlock under
+  any other key (a closed page, a rotation on another device) carries them
+  over through the history until every record kind succeeds. The page about
+  to rotate reads every record whose route is open, whether or not it ever
+  opened that record before: under the key being replaced it is the
+  account's own content, accepted only while that key is still the current
+  one when the read completes. A kind whose route is closed to the account
+  for now (link names and consents while encrypted projects are off) is not
+  asked and keeps the carry-over pending, since the flag may return over
+  records still there. Cancelled invitations are served to read whatever
+  the flags, so that read always runs; only their write waits for sharing. The
+  Worker stores a sealed record only when its header's commitment names the
+  key the device-list head certifies, fenced on that head in the same
+  statement (`sealedRecordSequence.ts`), and answers 409; the browser then reads the account
+  again and seals its pending edit under the key it holds. A save also checks,
+  right before it sends, that the page still holds the key it sealed with,
+  and seals from its own copy of it. A device that cannot open the record (keys locked, behind its
   pin, altered, or a key it cannot reach) saves the readable part only and
   reports the rest as kept on this device (`SETTINGS_SEAL_DEFERRED`), so its
   edit stays pending instead of reading as saved. The device keeps one copy
@@ -2028,12 +2057,24 @@ settings, which an account whose library is not encrypted stores readable.
   and a record below the pin is not merged but replaced by its own copy at a
   higher sequence. The Worker also refuses any write whose header sequence
   is not above the stored one, so no device or replayed request lowers it.
-- **Account-key rotation.** A record whose commitment names an older account
-  key is opened with that key through the account-key history, across
-  identity generations (a recovery-key replacement keeps the old key only
-  there), and resealed under the current key on the next write. A record sealed
-  under any key this browser cannot reach now is treated as unreadable, not
-  replaced: the key may be a newer one this browser has not caught up with,
+- **Account-key rotation.** A record whose commitment names a key this
+  account replaced (a removal, a recovery-key replacement, the post-quantum
+  switch) is opened, with the key the page held until it saw the rotation or
+  through the account-key history across identity generations (a
+  recovery-key replacement keeps the old key only there), only when it is
+  exactly the record this browser last opened or wrote, by digest: content
+  it already accepted under its key of the time, which it then reseals. Any
+  other record under a replaced key, at this browser's pin or past it, is
+  superseded (#2618): a removed device, or a K₁ recovered from a Seal 1
+  copy, could write it. The browser shows its own copy, and its next save
+  replaces the record with that copy; the carry-over after a rotation
+  (`accountRecordRotation.ts`, as for settings) also adds names the browser
+  holds that the record lacks, so a browser whose names another replaced
+  puts them back. The Worker stores a record only when its
+  commitment names the key the device-list head certifies, fenced on that
+  head in the same statement, as for settings and cancelled invitations. A
+  record sealed under any key this browser cannot reach now is treated as
+  unreadable, not replaced: the key may be a newer one this browser has not caught up with,
   or the history may have failed to load, and replacing it could lose names
   only another device holds. Unlike folders, link names are never
   overwritten on that basis.
@@ -2268,15 +2309,15 @@ statement bounded that. Two rules bound it again:
   `chainIssuedAt`, the issuance of the invitation's first statement, which
   every renewal keeps. Layout after the signer key hash: `u64 chainIssuedAt |
   u8 identity (0 or 1) [| 32-byte invitee identity key hash] | u8 link (0 or
-  1) [| 32-byte link token hash]`. Every reader (the Worker, the owner's
-  browser before an Add, the invitee's browser before it accepts) refuses a
-  statement that expires more than 30 days after `chainIssuedAt`
-  (`MAX_PROJECT_INVITATION_CHAIN_MS`), or whose chain begins after it. A
-  version 1 to 3 statement is a chain of one: its own `issuedAt` begins it.
-  The Worker refuses a renewal whose chain start differs from the stored
-  statement's, and a new invitation whose chain does not start with itself.
-  An owner device never signs past the bound: the last renewal ends exactly
-  30 days after the first statement.
+  1. [| 32-byte link token hash]`. Every reader (the Worker, the owner's
+browser before an Add, the invitee's browser before it accepts) refuses a
+statement that expires more than 30 days after `chainIssuedAt`
+(`MAX_PROJECT_INVITATION_CHAIN_MS`), or whose chain begins after it. A
+version 1 to 3 statement is a chain of one: its own `issuedAt` begins it.
+     The Worker refuses a renewal whose chain start differs from the stored
+     statement's, and a new invitation whose chain does not start with itself.
+     An owner device never signs past the bound: the last renewal ends exactly
+     30 days after the first statement.
 - **The owner's own tombstones.** Cancelling (or declining) an invitation
   first records its id in one account record sealed under the account key
   (`INVITATION_TOMBSTONES_RECORD`, the
@@ -2284,7 +2325,8 @@ statement bounded that. Two rules bound it again:
   `OpenZCAD E2EE v1 invitation tombstones key`, additional-data label
   `OpenZCAD E2EE v1 invitation tombstones`, a NUL, the user id, a NUL and the
   header), stored opaque at `/api/e2ee/invitations/tombstones` (migration
-  0068). Content: JSON `{"version":1,"invitations":{invitationId:cancelledAt}}`,
+  0068; a `PUT` needs encrypted projects and sharing open, a `GET` is served
+  whatever they are). Content: JSON `{"version":1,"invitations":{invitationId:cancelledAt}}`,
   at most 60 KiB; entries older than 60 days, past every statement they could
   stop, are dropped when it is sealed. Writes merge (a union) against the
   revision read, with a sequence above both the device's pin and the stored
@@ -2303,7 +2345,15 @@ statement bounded that. Two rules bound it again:
   device that cannot read the record (keys locked, an account key it cannot
   reach, altered bytes, a sequence below its pin, or no record where it has
   seen one) renews nothing and adds nobody: it fails closed. While that
-  lasts, it cannot cancel either; the dialog says so.
+  lasts, it cannot cancel either; the dialog says so. After an account-key
+  rotation, a record under the replaced key counts only when it is exactly
+  the one this device accepted, by digest, and is then sealed under the new
+  key (#2618). Any other record under a replaced key, at the device's pin
+  or past it, vouches for nothing: the device answers from its own copy,
+  which holds every record it accepted (what the server could already make
+  it use by serving the last of them), and its next cancellation replaces
+  the record. The carry-over (`accountRecordRotation.ts`) also seals in
+  cancellations the device holds that the record lacks.
 
 **What remains.** As with every sealed record, the server can withhold the
 record from, or roll it back for, a device that never saw the newer copy (a
@@ -2869,6 +2919,7 @@ from here to Per-credential migration are the stage (b) working design.
    `test/e2ee-pq-switch.test.ts` (an archive reachable only through K₁, an
    epoch under K₂ whose archive is never opened, a version saved after the
    switch, and the passkey unlock from Settings).
+
 5. **Recovery key first.** The switch must verify the recovery key
    **before** catch-up, so an account without it changes no project
    state. **Resolved** in the prepare phase (PR #2592):
@@ -2936,8 +2987,19 @@ I audited every statement kind in `packages/crypto/src` against this rule:
 | share authority, share link grant, tombstone, key wrap, forget, registration, comment grant          | owner or member device                     | project and share id                                                                                                     | version 1, stage (c) |
 | project invitation, invitation acceptance (`invitations.ts`)                                         | device                                     | project and invitation id                                                                                                | version 1, stage (c) |
 
-Assistant consent, account records and library folders use HMAC under
-symmetric keys, not signatures. They need no change.
+Assistant consent, account records and library folders use HMAC or AEAD
+under symmetric keys, not signatures, so their algorithms need no change.
+Their keys do: every one derives from the account key, which the switch
+replaces (K₁ to K₂), and K₁ keeps Seal 1 copies. So after the switch, as
+after every rotation, each device MACs or reseals under K₂ exactly the
+records it accepted under K₁ (settings, link names, cancelled invitations
+and assistant consents, `accountRecordRotation.ts`, durable across a closed
+page; the project preference through `resealProjectPreference`). K₁ vouches
+for no other record, whatever its sequence, on the device that rotated or
+any other (#2618): readers treat such a record as superseded, and a device's
+next save (for a consent, choosing again) replaces it, so none waits on a
+device that may never return. Library folders are rebuilt from each
+device's own copy instead.
 
 **Why project records wait.** A switched author's version log and key
 archives mix pre-floor and post-floor records. Nothing authenticated says
@@ -3520,13 +3582,13 @@ own device that was offline at the switch, or to a contact.
 
 ### Ordering
 
-| Stage | What ships                                                                                                                                                                                                                                                                                                                                                                                                                                   | Who it affects                                                                                       |
-| ----- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| a     | **Merged.** ML-KEM-768 behind its interface, the Seal 2 reader and writer, `@noble/post-quantum` 0.7.1, the `@openzcad/crypto/post-quantum` entry, ACVP and pinned Seal 2 vectors (PR #2583)                                                                                                                                                                                                                                                 | Library primitives used by stage (b).                                                                |
-| b     | **Implemented behind the closed rollout gate.** ML-DSA-65, desktop crates, hybrid-signature verifiers, device-list version 4, PQ key announcements; per-account switch: PQ keys on every device and on each migrated credential, the PQ floor, identity extension and account-key rotation, Seal-2-only delivery, the historical passkey unlock, hybrid-only new account-scoped signatures                                                   | Each eligible account, once the gate opens and the owner starts the switch                           |
-| c     | **Approved (owner, 2026-12-03)** by the follow-up amendment of 2026-12-03. MLS-group signatures, the shared-group PQ MLS transition by ReInit, and share-key rotation; each implementation PR gets its own review                                                                                                                                                                                                                            | Each project, once all its members switched, its cut-off passed or its owner moved it early          |
-| d     | Specified, not yet approved. Per-account deletion of Seal 1 records; deleting P-256 MLS state (old groups, KeyPackages, leaf records) waits for stage (c). Symmetric archive chains (`previous-account-key`, `archived-project-key`, project-key wraps under old account keys) are kept                                                                                                                                                      | Each account, after its credential and recovery-test conditions and a grace period (default 30 days) |
-| e     | Specified, not yet approved. Clients and the Worker refuse version 1 writes of account-scoped formats for every account; project-scoped and MLS formats follow stage (c)                                                                                                                                                                                                                                                                     | Released once the switch has shipped long enough; reading old data is unaffected                     |
+| Stage | What ships                                                                                                                                                                                                                                                                                                                                                                                 | Who it affects                                                                                       |
+| ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------- |
+| a     | **Merged.** ML-KEM-768 behind its interface, the Seal 2 reader and writer, `@noble/post-quantum` 0.7.1, the `@openzcad/crypto/post-quantum` entry, ACVP and pinned Seal 2 vectors (PR #2583)                                                                                                                                                                                               | Library primitives used by stage (b).                                                                |
+| b     | **Implemented behind the closed rollout gate.** ML-DSA-65, desktop crates, hybrid-signature verifiers, device-list version 4, PQ key announcements; per-account switch: PQ keys on every device and on each migrated credential, the PQ floor, identity extension and account-key rotation, Seal-2-only delivery, the historical passkey unlock, hybrid-only new account-scoped signatures | Each eligible account, once the gate opens and the owner starts the switch                           |
+| c     | **Approved (owner, 2026-12-03)** by the follow-up amendment of 2026-12-03. MLS-group signatures, the shared-group PQ MLS transition by ReInit, and share-key rotation; each implementation PR gets its own review                                                                                                                                                                          | Each project, once all its members switched, its cut-off passed or its owner moved it early          |
+| d     | Specified, not yet approved. Per-account deletion of Seal 1 records; deleting P-256 MLS state (old groups, KeyPackages, leaf records) waits for stage (c). Symmetric archive chains (`previous-account-key`, `archived-project-key`, project-key wraps under old account keys) are kept                                                                                                    | Each account, after its credential and recovery-test conditions and a grace period (default 30 days) |
+| e     | Specified, not yet approved. Clients and the Worker refuse version 1 writes of account-scoped formats for every account; project-scoped and MLS formats follow stage (c)                                                                                                                                                                                                                   | Released once the switch has shipped long enough; reading old data is unaffected                     |
 
 ### Access preservation and limits
 
@@ -4171,14 +4233,14 @@ committed WASM package, Worker route, migration or flag.
   with a one-line patch to its ReInit check, and 0.58.0. Every case met its expectation: Node 30 of 30 cases on 0.56.0 and on 0.58.0 and 23 of 23 on the patched build; Chromium and WebKit 27 of 27 on 0.56.0 and on 0.58.0. Sizes agree across hosts to within about 30 bytes.
   Safari and WKWebView did not run (see item 1).
 
-| Item | Verdict | Outcome |
-| --- | --- | --- |
-| 1. The PQ provider in WASM | **Partly settled** | Passes in Node, Chromium and WebKit, including the full PR #748 main and rejoin scenarios on 0xF002 and provider conformance. Safari and WKWebView remain. |
-| 2. ReInit with a sparse old tree | **Settled: fails as released** | mls-rs refuses the new group with `NotASubgroup` whenever a blank leaf lies left of the rightmost member. A one-line upstream fix, or the fresh-group fallback, works. An owner decision is needed. |
-| 3. Private-use suite through ReInit and KeyPackages | **Settled** | ReInit to 0xF002 works, and an offline device joins by its last-resort KeyPackage. Last-resort packages have no library reuse limit, so the Worker must set one. |
-| 4. Message sizes | **Settled: limits exceeded** | At the 50-member cap a one-joiner Welcome and the transition Welcome exceed `MAX_WELCOME_BYTES`. The leaf certification dominates. A reviewed change is needed. |
-| 5. The tightened PQ policy | **Partly settled** | The MLS-rules part passes, and the unchanged classical scenarios still pass with it on. The `firstKeyEpoch` lookups are application code the spike does not reach. |
-| 6. The mls-rs bump | **Settled: clean** | The production crate builds against 0.58.0 with no source change and passes its tests. The bump PR was not opened. |
+| Item                                                | Verdict                        | Outcome                                                                                                                                                                                             |
+| --------------------------------------------------- | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1. The PQ provider in WASM                          | **Partly settled**             | Passes in Node, Chromium and WebKit, including the full PR #748 main and rejoin scenarios on 0xF002 and provider conformance. Safari and WKWebView remain.                                          |
+| 2. ReInit with a sparse old tree                    | **Settled: fails as released** | mls-rs refuses the new group with `NotASubgroup` whenever a blank leaf lies left of the rightmost member. A one-line upstream fix, or the fresh-group fallback, works. An owner decision is needed. |
+| 3. Private-use suite through ReInit and KeyPackages | **Settled**                    | ReInit to 0xF002 works, and an offline device joins by its last-resort KeyPackage. Last-resort packages have no library reuse limit, so the Worker must set one.                                    |
+| 4. Message sizes                                    | **Settled: limits exceeded**   | At the 50-member cap a one-joiner Welcome and the transition Welcome exceed `MAX_WELCOME_BYTES`. The leaf certification dominates. A reviewed change is needed.                                     |
+| 5. The tightened PQ policy                          | **Partly settled**             | The MLS-rules part passes, and the unchanged classical scenarios still pass with it on. The `firstKeyEpoch` lookups are application code the spike does not reach.                                  |
+| 6. The mls-rs bump                                  | **Settled: clean**             | The production crate builds against 0.58.0 with no source change and passes its tests. The bump PR was not opened.                                                                                  |
 
 1. **The PQ provider in WASM — partly settled.**
    - Conformance (`run_conformance`):
@@ -4210,14 +4272,14 @@ committed WASM package, Worker route, migration or flag.
    - Results (`reinit-*`, ReInit from 0x0002 to 0xF002, one device
      offline):
 
-     | Old tree | Released 0.56.0 and 0.58.0 | Patched |
-     | --- | --- | --- |
-     | 4 leaves, no blank | joins | joins |
-     | 5 leaves, rightmost removed | joins (trailing blank trimmed) | joins |
-     | 5 or 6 leaves, a middle leaf removed | `NotASubgroup` | joins |
-     | 9 leaves, three removed | `NotASubgroup` | joins |
-     | 6 leaves, a middle and the rightmost removed | `NotASubgroup` | joins |
-     | a remaining leaf without a KeyPackage (dense or sparse) | `NotASubgroup` | `NotASubgroup` |
+     | Old tree                                                | Released 0.56.0 and 0.58.0     | Patched        |
+     | ------------------------------------------------------- | ------------------------------ | -------------- |
+     | 4 leaves, no blank                                      | joins                          | joins          |
+     | 5 leaves, rightmost removed                             | joins (trailing blank trimmed) | joins          |
+     | 5 or 6 leaves, a middle leaf removed                    | `NotASubgroup`                 | joins          |
+     | 9 leaves, three removed                                 | `NotASubgroup`                 | joins          |
+     | 6 leaves, a middle and the rightmost removed            | `NotASubgroup`                 | joins          |
+     | a remaining leaf without a KeyPackage (dense or sparse) | `NotASubgroup`                 | `NotASubgroup` |
 
    - What matters is the tree at the ReInit: a blank leaf that lies left
      of a surviving leaf, left by a removal that no later Add has refilled
@@ -4288,19 +4350,18 @@ committed WASM package, Worker route, migration or flag.
    with one device per member; 100 leaves is two devices each. Bytes;
    **bold** exceeds the 256 KiB (262,144-byte) Worker limit.
 
-   | Message | Classical, 50 | PQ, 16 | PQ, 50 | PQ, 50, v2 cert | PQ, 50, no tree | Classical, 100 | PQ, 100 |
-   | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-   | KeyPackage | 543 | 6,222 | 6,220 | 2,913 | 6,221 | 545 | 6,222 |
-   | Path Commit (steady state) | 2,914 | 19,757 | 30,549 | 27,238 | 30,547 | 5,071 | 53,471 |
-   | Add Commit, one joiner | 5,171 | 26,026 | 56,178 | 49,562 | 56,180 | 8,953 | 95,962 |
-   | Remove Commit | 6,493 | 18,558 | 69,230 | 65,923 | 69,231 | 12,129 | 128,277 |
-   | External Commit (rejoin) | 6,526 | 19,681 | 70,353 | 67,046 | 70,353 | 12,164 | 129,401 |
-   | Welcome, one joiner | 24,064 | 97,095 | **264,966** | 96,193 | 3,889 | 46,480 | **514,377** |
-   | Add Commit, all members (transition) | 27,636 | 103,420 | **317,408** | 151,950 | **317,398** | 54,874 | **629,646** |
-   | Welcome, all members (transition) | 32,232 | 103,559 | **317,310** | 151,854 | 65,043 | 63,850 | **629,144** |
-   | GroupInfo with external key | 23,422 | 90,874 | 258,741 | 93,278 | 258,727 | 45,839 | **508,155** |
-   | Ratchet tree alone | 20,749 | 88,582 | 254,886 | 89,422 | 254,873 | 40,867 | 502,000 |
-
+   | Message                              | Classical, 50 |  PQ, 16 |      PQ, 50 | PQ, 50, v2 cert | PQ, 50, no tree | Classical, 100 |     PQ, 100 |
+   | ------------------------------------ | ------------: | ------: | ----------: | --------------: | --------------: | -------------: | ----------: |
+   | KeyPackage                           |           543 |   6,222 |       6,220 |           2,913 |           6,221 |            545 |       6,222 |
+   | Path Commit (steady state)           |         2,914 |  19,757 |      30,549 |          27,238 |          30,547 |          5,071 |      53,471 |
+   | Add Commit, one joiner               |         5,171 |  26,026 |      56,178 |          49,562 |          56,180 |          8,953 |      95,962 |
+   | Remove Commit                        |         6,493 |  18,558 |      69,230 |          65,923 |          69,231 |         12,129 |     128,277 |
+   | External Commit (rejoin)             |         6,526 |  19,681 |      70,353 |          67,046 |          70,353 |         12,164 |     129,401 |
+   | Welcome, one joiner                  |        24,064 |  97,095 | **264,966** |          96,193 |           3,889 |         46,480 | **514,377** |
+   | Add Commit, all members (transition) |        27,636 | 103,420 | **317,408** |         151,950 |     **317,398** |         54,874 | **629,646** |
+   | Welcome, all members (transition)    |        32,232 | 103,559 | **317,310** |         151,854 |          65,043 |         63,850 | **629,144** |
+   | GroupInfo with external key          |        23,422 |  90,874 |     258,741 |          93,278 |         258,727 |         45,839 | **508,155** |
+   | Ratchet tree alone                   |        20,749 |  88,582 |     254,886 |          89,422 |         254,873 |         40,867 |     502,000 |
    - `PQ, 50, v2 cert` keeps the 73-byte certification on 0xF002, and
      `PQ, 50, no tree` drops the ratchet-tree extension from Welcomes and
      sends the tree out of band (GroupInfo still carries it). Together they
@@ -4352,10 +4413,12 @@ committed WASM package, Worker route, migration or flag.
        storing the authority record's GroupInfos by hash outside it,
        reducing the sizes first (the next two options), and raising
        limits only for what remains;
+
      - send the ratchet tree out of band, as an encrypted blob the Welcome
        names by hash, dropping the ratchet-tree extension;
      - carry the ML-DSA-65 certification outside the leaf credential, for
        example by hash in the credential and the bytes in the device list.
+
 5. **The tightened PQ policy — partly settled.** The spike's MLS rules
    apply only to 0xF002 groups (`policy-pq`, `policy-classical`):
    - an Update or Add by reference is refused, and the same Add inline is
