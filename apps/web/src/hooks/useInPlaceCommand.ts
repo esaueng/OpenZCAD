@@ -184,7 +184,7 @@ export interface UseInPlaceCommandOptions extends InPlaceContext {
     request: InPlaceRequest,
     title: string,
     edit: InPlaceEditSeed | null,
-    inputs: { slots: InPlaceSlots; context: InPlaceContext }
+    inputs?: { slots: InPlaceSlots; context: InPlaceContext }
   ): InPlaceBuiltCommand;
   /**
    * Commits a request through the validated-feature path. An edit reports
@@ -1249,12 +1249,18 @@ export function useInPlaceCommand(
           return frame;
         }
         if (!current || !base) return null;
-        const command = optionsRef.current.buildCommand(
-          current,
-          title,
-          editRef.current,
-          { slots: requestPicksRef.current.slots, context: optionsRef.current }
-        );
+        const context = optionsRef.current;
+        const edit = editRef.current;
+        const tool = current.tool;
+        const command =
+          !edit &&
+          (tool === 'revolve' || tool === 'sweep' || tool === 'loft') &&
+          !current.profileOperation
+            ? context.buildCommand(current, title, edit, {
+                slots: requestPicksRef.current.slots,
+                context
+              })
+            : context.buildCommand(current, title, edit);
         command.validate(base);
         const built = command.apply(base);
         builtFrames.set(built, {

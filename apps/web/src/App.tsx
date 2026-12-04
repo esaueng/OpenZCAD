@@ -31696,7 +31696,7 @@ export function App() {
         validate: (document) => command.validate(document),
         apply: (document) => command.apply(document),
         resultBodyId: inPlaceResultBodyId(request, command),
-        ...(profileTool && !request.profileOperation && base
+        ...(profileTool && !request.profileOperation && base && inputs
           ? {
               resolvePreview: async (signal?: AbortSignal) => {
                 const { resolveInPlaceProfileOperation } =
