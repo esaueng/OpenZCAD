@@ -45,7 +45,6 @@ import {
   type ProfilePick,
   type RefPick,
   inPlaceBodyMode,
-  profileTravelDirection,
   inPlaceFaceMode
 } from '../lib/inPlace/tools';
 import { placeImage as placedImage } from '../lib/inPlace/image';
@@ -185,7 +184,7 @@ export interface UseInPlaceCommandOptions extends InPlaceContext {
     request: InPlaceRequest,
     title: string,
     edit: InPlaceEditSeed | null,
-    direction?: ReturnType<typeof profileTravelDirection>
+    inputs: { slots: InPlaceSlots; context: InPlaceContext }
   ): InPlaceBuiltCommand;
   /**
    * Commits a request through the validated-feature path. An edit reports
@@ -1044,12 +1043,6 @@ export function useInPlaceCommand(
       }
     };
   }, [spec, targetMissingSentence, slots, paramValues, chosen, ctx, numbers]);
-  const profileDirection =
-    useRef<ReturnType<typeof profileTravelDirection>>('unknown');
-  profileDirection.current = useMemo(
-    () => (request ? profileTravelDirection(request, slots, ctx) : 'unknown'),
-    [request, slots, ctx]
-  );
   const requestRef = useRef(request);
   requestRef.current = request;
   /** The values {@link request} was made from, read with it at a build. */
@@ -1067,6 +1060,9 @@ export function useInPlaceCommand(
   requestKeyRef.current = requestKey;
   /** The request the last valid preview showed; Done commits only that. */
   const [previewedKey, setPreviewedKey] = useState<string | null>(null);
+  const [previewedBaseVersion, setPreviewedBaseVersion] = useState<
+    number | null
+  >(null);
   const [inferredProfileOperation, setInferredProfileOperation] =
     useState<ProfileOperationData>();
   /**
@@ -1257,7 +1253,7 @@ export function useInPlaceCommand(
           current,
           title,
           editRef.current,
-          profileDirection.current
+          { slots: requestPicksRef.current.slots, context: optionsRef.current }
         );
         command.validate(base);
         const built = command.apply(base);
@@ -1402,6 +1398,7 @@ export function useInPlaceCommand(
         shownKey.current = result ? (frame?.key ?? null) : null;
         setPreviewValid(valid);
         setPreviewedKey(valid ? (frame?.key ?? null) : null);
+        setPreviewedBaseVersion(valid ? (frame?.base ?? null) : null);
         setInferredProfileOperation(
           valid ? frame?.profileOperation : undefined
         );
@@ -2832,13 +2829,17 @@ export function useInPlaceCommand(
     session?.planeEdges?.refused && session.options.planeMode !== 'typed'
       ? SPLIT_EDGE_PLANE_SENTENCES[session.planeEdges.refused]
       : null;
+  const previewIsCurrent =
+    previewValid &&
+    previewedKey !== null &&
+    previewedKey === requestKey &&
+    previewedBaseVersion === (options.baseVersion ?? null);
   const canFinish = Boolean(
     !committing &&
     entryRefusals.length === 0 &&
     planeEdgeRefusal === null &&
     request &&
-    (instant ||
-      (previewValid && previewedKey !== null && previewedKey === requestKey))
+    (instant || previewIsCurrent)
   );
 
   const done = useCallback(() => {
@@ -3076,10 +3077,9 @@ export function useInPlaceCommand(
     keptValues:
       refusal === null || refusalInputs.length === 0 ? null : keptValues,
     canFinish,
-    inferredProfileOperation:
-      previewValid && previewedKey === requestKey
-        ? inferredProfileOperation
-        : undefined,
+    inferredProfileOperation: previewIsCurrent
+      ? inferredProfileOperation
+      : undefined,
     edit,
     start,
     pickProfile,

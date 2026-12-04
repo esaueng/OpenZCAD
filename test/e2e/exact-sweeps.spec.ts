@@ -1241,19 +1241,30 @@ test('Loft operation badge overrides inference and reopens the stored operation 
     }
   );
   const targetBodyId = listFeaturesInOrder(document).at(-1)!.bodyId;
-  for (const [name, offset] of [['Start', 3], ['End', 8]] as const) {
+  for (const [name, offset] of [
+    ['Start', 3],
+    ['End', 8]
+  ] as const) {
     document = addSketchFeature(document, {
       name,
       plane: 'XY',
       offset,
-      object: { objectKind: 'rectangle', centerX: 8, centerY: 8, width: 4, height: 4 }
+      object: {
+        objectKind: 'rectangle',
+        centerX: 8,
+        centerY: 8,
+        width: 4,
+        height: 4
+      }
     }).document;
   }
   const { canvas, bar } = await startTool(page, document, /^Loft\b/);
   for (const index of [0, 1]) {
     await canvas.evaluate(
       (element, detail) =>
-        element.dispatchEvent(new CustomEvent('openzcad:e2e-select-profile', { detail })),
+        element.dispatchEvent(
+          new CustomEvent('openzcad:e2e-select-profile', { detail })
+        ),
       { index, additive: index > 0 }
     );
   }
@@ -1287,10 +1298,14 @@ test('Loft operation badge overrides inference and reopens the stored operation 
   await expectBodyCount(page, 1);
   const exported = await exportedDocument(page);
   expect(listFeaturesInOrder(exported).at(-1)?.data).toMatchObject({
-    featureKind: 'loft', operation: 'cut', targetBodyId
+    featureKind: 'loft',
+    operation: 'cut',
+    targetBodyId
   });
 
-  await expect(page.getByRole('group', { name: 'Workspace status' })).not.toContainText('Saving');
+  await expect(
+    page.getByRole('group', { name: 'Workspace status' })
+  ).not.toContainText('Saving');
   await page.reload();
   await expectBodyCount(page, 1);
   await revealModelPanel(page, 'History');

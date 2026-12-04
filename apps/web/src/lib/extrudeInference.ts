@@ -21,6 +21,8 @@ import type {
 } from '@openzcad/shared';
 import { refusingWarning } from './featureValidation';
 
+export { profileTravelDirection } from './inPlace/profileTravelDirection';
+
 type DerivedState = ProjectDocument['derived'];
 type ExtrudeCommand = ReturnType<typeof commandFactories.extrudeSketch>;
 

@@ -43,6 +43,7 @@ import {
   type ProfilePick,
   profileOutline
 } from './tools';
+import { profileTravelDirection } from './profileTravelDirection';
 
 const CTX: InPlaceContext = {
   sketchViews: [],
@@ -1130,6 +1131,90 @@ describe('profileOutline', () => {
     // An explicit whole-sketch pick still spans every region.
     const { implicit: _implicit, ...whole } = implicit;
     expect(profileOutline(ctx, whole).some((p) => p.x >= 50)).toBe(true);
+  });
+});
+
+describe('face-attached profile travel', () => {
+  const sketchId = 'profile' as SketchId;
+  const pathSketchId = 'path' as SketchId;
+  const ctx: InPlaceContext = {
+    ...CTX,
+    sketchViews: [
+      {
+        sketchId,
+        basis: canonicalPlaneBasis('XY'),
+        regions: [
+          {
+            regionFingerprint: 1,
+            outer: [
+              { x: 2, y: 0 },
+              { x: 4, y: 0 },
+              { x: 4, y: 2 },
+              { x: 2, y: 2 }
+            ]
+          }
+        ]
+      }
+    ]
+  };
+  const pick = {
+    sketchId,
+    reference: { all: true as const, sourceEntityIds: [] },
+    regionFingerprint: 1
+  };
+
+  it('uses the initial turn only when the revolve stays on one side of the face', () => {
+    const axis = {
+      id: 'sketch-vertical',
+      label: 'Vertical axis',
+      origin: { x: 0, y: 0, z: 0 },
+      direction: { x: 0, y: 1, z: 0 },
+      choice: { axis: 'vertical' as const }
+    };
+    const request = {
+      tool: 'revolve' as const,
+      sketchId,
+      axis: { axis: 'vertical' as const }
+    };
+    const slots = { ...EMPTY, profiles: [pick], axis };
+    const reversed = {
+      ...slots,
+      axis: { ...axis, direction: { x: 0, y: -1, z: 0 } }
+    };
+    expect(
+      profileTravelDirection({ ...request, angleDeg: 90 }, slots, ctx)
+    ).toBe('into');
+    expect(
+      profileTravelDirection({ ...request, angleDeg: 90 }, reversed, ctx)
+    ).toBe('away');
+    expect(
+      profileTravelDirection({ ...request, angleDeg: 270 }, slots, ctx)
+    ).toBe('unknown');
+    expect(profileTravelDirection(request, reversed, ctx)).toBe('unknown');
+  });
+
+  it('uses the sweep end nearest the profile plane even when its line is drawn in reverse', () => {
+    const request = {
+      tool: 'sweep' as const,
+      profile: { sketchId, profile: pick.reference },
+      path: { sketchId: pathSketchId, entityIds: ['line'] },
+      mode: 'standard' as const,
+      construction: 'in-place' as const
+    };
+    const slots = { ...EMPTY, profiles: [pick] };
+    const endpoints = [
+      { x: 2, y: -4 },
+      { x: 2, y: 0 }
+    ];
+    for (const [start, end] of [endpoints, [...endpoints].reverse()]) {
+      const path: InPlaceContext['sketchPath'] = () => ({
+        basis: canonicalPlaneBasis('XZ'),
+        curves: [{ id: 'line', kind: 'line', start: start!, end: end! }]
+      });
+      expect(
+        profileTravelDirection(request, slots, { ...ctx, sketchPath: path })
+      ).toBe('away');
+    }
   });
 });
 

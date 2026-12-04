@@ -20,6 +20,7 @@ import {
   type ProfileOperationData
 } from '@openzcad/shared';
 import { inferProfileOperation } from '../apps/web/src/lib/extrudeInference';
+import { faceSketchAttachment } from '../apps/web/src/lib/faceSketchAttachment';
 
 function fixture(tool: 'revolve' | 'loft' | 'sweep', enclosing: boolean) {
   const size = enclosing ? 24 : 8;
@@ -131,6 +132,99 @@ describe(
       kernel = await createExactKernelAdapter();
     });
     afterAll(() => kernel?.dispose());
+
+    it.each([
+      { direction: 'away', offset: 14, operation: 'add', resultVolume: 4096 },
+      { direction: 'into', offset: 6, operation: 'cut', resultVolume: 3928 }
+    ] as const)(
+      'uses a Loft start face when travel is $direction',
+      async ({ direction, offset, operation, resultVolume }) => {
+        const document = addPrimitiveFeature(
+          createProjectDocument('Face loft', toUserId('profile_operations')),
+          {
+            name: 'Stock',
+            primitiveKind: 'box',
+            dimensions: { width: 20, height: 20, depth: 10 }
+          }
+        );
+        const targetBodyId = getLatestBodyId(document)!;
+        const derived = await kernel.syncDocument(document);
+        const face = derived.bodyRepresentations[
+          targetBodyId
+        ]!.topology!.faces.find(
+          (candidate) =>
+            candidate.reference?.lineageName === 'primitive.box.face.z-max'
+        )!;
+        const attachment = faceSketchAttachment({
+          bodyId: targetBodyId,
+          pickedHash: face.hash,
+          face
+        });
+        if (!attachment.ok) throw new Error(attachment.reason);
+        // The inward profile overhangs the edge by 2 mm, so its solid is only
+        // partially enclosed and direction must win over raw volume.
+        const rectangle = {
+          objectKind: 'rectangle' as const,
+          centerX: 0,
+          centerY: direction === 'into' ? 8 : 0,
+          width: 3,
+          height: 8
+        };
+        const start = addSketchFeature(
+          { ...document, derived },
+          {
+            name: 'Start',
+            planeRef: attachment.planeRef,
+            objects: [rectangle]
+          }
+        );
+        const end = addSketchFeature(start.document, {
+          name: 'End',
+          planeRef: {
+            type: 'frame',
+            frame: {
+              ...attachment.planeRef.frame,
+              origin: { ...attachment.planeRef.frame.origin, z: offset }
+            }
+          },
+          objects: [rectangle]
+        });
+        const ids = createBodyFeatureIds();
+        const name = 'Face loft';
+        const sections = [start.sketchId, end.sketchId].map((sketchId) => ({
+          sketchId,
+          profile: {
+            all: true as const,
+            sourceEntityIds: findSketch(end.document, sketchId)!.objectIds
+          }
+        }));
+        const result = await inferProfileOperation({
+          base: end.document,
+          toolName: 'loft',
+          result: { ...ids, name },
+          faceAttachment: { bodyId: targetBodyId, direction },
+          commandFor: (operation, targetBodyId) =>
+            commandFactories.loftSections({
+              name,
+              ids,
+              operation,
+              targetBodyId,
+              sections,
+              mode: 'ruled'
+            }),
+          derive: (candidate) => kernel.syncDocument(candidate)
+        });
+        expect(result.inference).toMatchObject({
+          operation,
+          targetBodyId,
+          reason: direction === 'into' ? 'into-face-body' : 'onto-face-body'
+        });
+        expect(result.derived.warnings).toEqual([]);
+        expect(
+          result.derived.bodyRepresentations[ids.bodyId]?.volume
+        ).toBeCloseTo(resultVolume, 5);
+      }
+    );
 
     for (const tool of ['revolve', 'loft', 'sweep'] as const) {
       it.each([
