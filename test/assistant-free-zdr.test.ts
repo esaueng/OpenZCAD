@@ -165,6 +165,7 @@ function setup(
     AUTH_MODE: 'email-code' as const,
     DB: d1Database(sqlite),
     AI_IDENTITY_PEPPER: 'free-zdr-pepper',
+    AUTH_OTP_PEPPER: 'assistant-readiness-test-pepper',
     AI_PROVIDER: 'openrouter' as const,
     OPENROUTER_API_KEY: 'deployment-key',
     PREMIUM_USER_EMAILS: PREMIUM,
@@ -174,7 +175,15 @@ function setup(
     ...vars
   };
   const ready = options.personal
-    ? saveAssistantCredential(toUserId(USER), 'sk-personal-key', env)
+    ? saveAssistantCredential(
+        toUserId(USER),
+        {
+          token: 'sk-personal-key',
+          expectedRevision: 1,
+          provider: 'openrouter'
+        },
+        env
+      )
     : Promise.resolve();
   const post = async (query = '', retryAttempt: 0 | 1 = 0) => {
     await ready;
@@ -225,7 +234,7 @@ const ZDR_PRIMARY = {
   zdr: true,
   data_collection: 'deny',
   require_parameters: true,
-  max_price: { prompt: 0.1, completion: 0.4 }
+  max_price: { prompt: 0.1, completion: 0.4, request: 0, image: 0 }
 };
 const ZDR_FALLBACK = { ...ZDR_PRIMARY, order: ['inferact-vllm/nvfp4'] };
 
@@ -1731,6 +1740,214 @@ const idleRooms = {
     fetch: async () => new Response(null, { status: 204 })
   })
 } as never;
+
+describe('assistant authorization and funding at dispatch', () => {
+  it('rechecks the account revision after funding admission, including a decline from another session', async () => {
+    const route = setup(ZDR_VARS);
+    signInAgain('revoking-session');
+    const paused = pausingAt(route.env.DB, 'INSERT INTO ai_credit_usage');
+    const pending = propose({ ...route.env, DB: paused.db });
+    await paused.paused;
+    try {
+      const declined = await putAnswer(route.env, {
+        consent: 'declined',
+        accountId: USER,
+        expectedRevision: 0,
+        ticket: '',
+        token: 'revoking-session'
+      });
+      expect(declined.status).toBe(200);
+    } finally {
+      paused.release();
+    }
+    const response = await pending;
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({
+      code: 'ASSISTANT_DATA_CONSENT_REQUIRED'
+    });
+    expect(route.sent).toHaveLength(0);
+    expect(
+      sqlite!
+        .prepare('SELECT credits_used, cost_microusd FROM ai_credit_usage')
+        .get()
+    ).toEqual({ credits_used: 0, cost_microusd: 0 });
+  });
+
+  it.each(['ai_credit_usage', 'ai_credit_requests'])(
+    'marks the hosted ledger unready and refuses funding if %s disappears',
+    async (table) => {
+      const route = setup(ZDR_VARS);
+      sqlite!.exec(`DROP TABLE ${table}`);
+      const response = await propose(route.env);
+      expect(response.status).toBe(503);
+      expect(await response.json()).toMatchObject({
+        code: 'AI_CREDITS_UNAVAILABLE'
+      });
+      expect(route.sent).toHaveLength(0);
+      expect(await (await call(route.env, '/api/health')).json()).toMatchObject(
+        { assistantCreditStorageReady: false }
+      );
+      expect(
+        await (await call(route.env, '/api/assistant/status')).json()
+      ).toMatchObject({ configured: false });
+    }
+  );
+
+  it('refuses before fetch when the remaining spend cannot cover the next request', async () => {
+    const route = setup(ZDR_VARS);
+    sqlite!
+      .prepare(
+        'INSERT INTO ai_credit_usage (user_id, period, cost_microusd) VALUES (?, ?, 299999)'
+      )
+      .run(USER, new Date().toISOString().slice(0, 7));
+    const response = await propose(route.env);
+    expect(response.status).toBe(429);
+    expect(await response.json()).toMatchObject({
+      code: 'AI_CREDITS_EXHAUSTED'
+    });
+    expect(route.sent).toHaveLength(0);
+  });
+
+  it('reserves spend atomically for overlapping proposals', async () => {
+    const route = setup({ ...ZDR_VARS, AI_ACCOUNT_CONCURRENCY_LIMIT: '4' });
+    const responses = await Promise.all(
+      Array.from({ length: 4 }, () => route.post())
+    );
+    expect(responses.map((response) => response.status).sort()).toEqual([
+      200, 200, 429, 429
+    ]);
+    expect(route.sent).toHaveLength(2);
+    for (const response of responses) {
+      if (response.ok) {
+        await response.text();
+      } else {
+        expect(await response.json()).toMatchObject({
+          code: 'AI_CREDITS_EXHAUSTED'
+        });
+      }
+    }
+    const usage = sqlite!
+      .prepare('SELECT cost_microusd FROM ai_credit_usage')
+      .get()!;
+    expect(usage.cost_microusd).toBeGreaterThan(0);
+    expect(usage.cost_microusd).toBeLessThanOrEqual(300_000);
+  });
+});
+
+describe('personal credentials stay with the route they were saved for', () => {
+  const path = '/api/settings/assistant-credential';
+  const credential = {
+    token: 'sk-test-route-key',
+    expectedRevision: 1,
+    provider: 'openrouter'
+  };
+
+  async function providerSwitch(env: Record<string, unknown>) {
+    const read = await call(env, '/api/settings');
+    const { settings, revision } = (await read.json()) as {
+      settings: AppSettings;
+      revision: number;
+    };
+    return {
+      expectedRevision: revision,
+      settings: {
+        ...settings,
+        assistant: {
+          ...settings.assistant,
+          provider: 'openai',
+          credentialSource: 'personal'
+        }
+      }
+    };
+  }
+
+  it('invalidates an old-route key saved before the route CAS commits', async () => {
+    const route = setup(ZDR_VARS);
+    const body = await providerSwitch(route.env);
+    const paused = pausingAt(route.env.DB, 'UPDATE user_settings');
+    const switchRoute = call({ ...route.env, DB: paused.db }, '/api/settings', {
+      method: 'PATCH',
+      body
+    });
+    await paused.paused;
+    try {
+      expect(
+        (await call(route.env, path, { method: 'PUT', body: credential }))
+          .status
+      ).toBe(200);
+    } finally {
+      paused.release();
+    }
+    expect((await switchRoute).status).toBe(200);
+    expect((await route.post('?route=personal')).status).toBe(503);
+    expect(route.sent).toHaveLength(0);
+    expect(
+      sqlite!.prepare('SELECT COUNT(*) AS n FROM user_ai_credentials').get()
+    ).toEqual({ n: 0 });
+  });
+
+  it('preserves the winning route’s key when a competing route CAS loses', async () => {
+    const route = setup(ZDR_VARS);
+    const body = await providerSwitch(route.env);
+    const paused = pausingAt(route.env.DB, 'UPDATE user_settings');
+    const losing = call({ ...route.env, DB: paused.db }, '/api/settings', {
+      method: 'PATCH',
+      body
+    });
+    await paused.paused;
+    try {
+      await saveSettings(route.env, { credentialSource: 'personal' });
+      const saved = await call(route.env, path, {
+        method: 'PUT',
+        body: { ...credential, expectedRevision: 2 }
+      });
+      expect(saved.status, await saved.clone().text()).toBe(200);
+    } finally {
+      paused.release();
+    }
+    expect((await losing).status).toBe(409);
+    const response = await route.post('?route=personal');
+    expect(response.status, await response.clone().text()).toBe(200);
+    await response.text();
+    expect(route.sent).toHaveLength(1);
+  });
+
+  it('refuses a stale credential write after a route switch commits during save', async () => {
+    const route = setup(ZDR_VARS);
+    const paused = pausingAt(route.env.DB, 'INSERT INTO user_ai_credentials');
+    const saving = call({ ...route.env, DB: paused.db }, path, {
+      method: 'PUT',
+      body: credential
+    });
+    await paused.paused;
+    try {
+      await saveSettings(route.env, {
+        provider: 'openai',
+        credentialSource: 'personal'
+      });
+    } finally {
+      paused.release();
+    }
+    expect((await saving).status).toBe(409);
+    expect((await route.post('?route=personal')).status).toBe(503);
+    expect(route.sent).toHaveLength(0);
+  });
+
+  it.each([
+    "route_fingerprint = 'old-route'",
+    'settings_revision = settings_revision - 1',
+    'route_fingerprint = NULL, settings_revision = NULL'
+  ])('does not resolve an unbound key with %s', async (assignment) => {
+    const route = setup(ZDR_VARS, { personal: true });
+    const baseline = await route.post();
+    expect(baseline.status).toBe(200);
+    await baseline.text();
+    sqlite!.exec(`UPDATE user_ai_credentials SET ${assignment}`);
+    const response = await route.post();
+    expect(response.status).toBe(503);
+    expect(route.sent).toHaveLength(1);
+  });
+});
 
 describe('Free spend ceiling', () => {
   const NOV_10 = Date.UTC(2026, 10, 10, 12);

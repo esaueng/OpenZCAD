@@ -550,6 +550,48 @@ export function zdrAssistantRoute(
   };
 }
 
+/**
+ * Reserve for the pinned models' whole prompt context, including image
+ * tokens and provider framing, and for all allowed completion tokens.
+ * Operators must set the bound at or above both endpoints' context sizes.
+ */
+export function zdrCostReservation(
+  env: CloudflareEnv,
+  route: ZdrAssistantRoute,
+  maxOutputTokens: number
+): number {
+  const oneMillionContextModels = [
+    'thinkingmachines/inkling-2-mini',
+    'minimax/minimax-m3.1-flash'
+  ];
+  const knownContext = [
+    route.primary,
+    ...(route.fallback ? [route.fallback] : [])
+  ].every(({ model }) => oneMillionContextModels.includes(model));
+  const bound = Number(
+    env.AI_ZDR_MAX_INPUT_TOKENS ?? (knownContext ? 1_048_576 : NaN)
+  );
+  if (
+    !Number.isSafeInteger(bound) ||
+    bound <= 0 ||
+    (knownContext && bound < 1_048_576) ||
+    bound > 100_000_000
+  ) {
+    throw new ZdrRouteConfigurationError('Invalid AI_ZDR_MAX_INPUT_TOKENS.');
+  }
+  return Math.ceil(
+    bound * route.maxPrice.prompt + maxOutputTokens * route.maxPrice.completion
+  );
+}
+
+export function deploymentAssistantPriceIsZero(env: CloudflareEnv): boolean {
+  return (
+    providerFor(env) === 'openrouter' &&
+    assistantEndpointIdentity(env, 'openrouter') === OPENROUTER_RESPONSES_URL &&
+    modelFor(env, 'openrouter').endsWith(':free')
+  );
+}
+
 /** The route without throwing: a misconfigured one reads as configured. */
 function zdrRouteForStatus(
   env: CloudflareEnv
@@ -579,7 +621,9 @@ export function zdrProviderOptions(
     require_parameters: true,
     max_price: {
       prompt: route.maxPrice.prompt,
-      completion: route.maxPrice.completion
+      completion: route.maxPrice.completion,
+      request: 0,
+      image: 0
     }
   };
 }
@@ -1579,10 +1623,11 @@ async function requestAnthropic(
   maxTokens: number,
   signal: AbortSignal,
   safetyIdentifier?: string,
-  digest?: CadDocumentDigest
+  digest?: CadDocumentDigest,
+  send: typeof fetch = fetch
 ): Promise<Response> {
   return translateAnthropicStream(
-    await fetch(url, {
+    await send(url, {
       method: 'POST',
       redirect: 'manual',
       signal,
@@ -1693,6 +1738,12 @@ export function assistantSafetyIdentifier(
   return retryAttempt === 1 ? `${userId}#r1` : userId;
 }
 
+export class AssistantDispatchRefused extends Error {
+  constructor(cause: unknown) {
+    super('Assistant dispatch refused.', { cause });
+  }
+}
+
 /** Per-request routing and bookkeeping the proposal route decides. */
 export interface AssistantProposalOptions {
   /** The id this attempt answers under; a fresh one when absent. */
@@ -1708,6 +1759,8 @@ export interface AssistantProposalOptions {
    * whose consent names one model.
    */
   useFallback?: boolean;
+  /** Check current permission and start the prepared outbound request. */
+  dispatch?: (start: () => Promise<Response>) => Promise<Response>;
   /** Filled in as the stream ends: the attempt's outcome and spend. */
   settlement?: AssistantStreamSettlement;
 }
@@ -1796,8 +1849,16 @@ export async function streamAssistantProposal(
     ...(streaming ? { idleMs: streamIdleTimeoutFor(env) } : {})
   });
 
+  let dispatched = false;
+  const send: typeof fetch = (target, init) => {
+    const start = () => {
+      dispatched = true;
+      return fetch(target, init);
+    };
+    return options.dispatch ? options.dispatch(start) : start();
+  };
   const requestUpstream = () =>
-    fetch(upstreamUrl, {
+    send(upstreamUrl, {
       method: 'POST',
       redirect: 'manual',
       headers,
@@ -1825,7 +1886,7 @@ export async function streamAssistantProposal(
       })
     });
   const requestOpenRouterChat = () =>
-    fetch(OPENROUTER_CHAT_COMPLETIONS_URL, {
+    send(OPENROUTER_CHAT_COMPLETIONS_URL, {
       method: 'POST',
       redirect: 'manual',
       headers,
@@ -1901,7 +1962,8 @@ export async function streamAssistantProposal(
             runtime?.maxOutputTokens ?? maxOutputTokensFor(env),
             watchdog.signal,
             safetyIdentifier,
-            input.digest
+            input.digest,
+            send
           )
         : promptedSchema
           ? await translateChat(
@@ -1937,6 +1999,16 @@ export async function streamAssistantProposal(
     if (promptedSchema && upstream.ok && upstream.body) watchdog.dispose();
   } catch (error) {
     watchdog.dispose();
+    if (error instanceof AssistantDispatchRefused) {
+      if (!dispatched) throw error.cause;
+      // The compatibility fallback was refused after an earlier dispatch.
+      return jsonError(
+        'Assistant consent changed. Nothing further was sent to the provider.',
+        'AI_UPSTREAM_ERROR',
+        409,
+        requestId
+      );
+    }
     if (error instanceof AnthropicModelConfigurationError) {
       return jsonError(
         error.message,

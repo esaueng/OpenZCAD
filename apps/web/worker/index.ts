@@ -35,7 +35,8 @@ import {
 import { plaintextCreationFloor } from './e2eePqAccountKeys';
 import {
   isE2eeAssistantConsentStorageReady,
-  liveAssistantConsent
+  liveAssistantConsent,
+  liveAssistantConsentRead
 } from './e2eeAssistantConsents';
 import {
   assertProjectNotMigrating,
@@ -82,6 +83,8 @@ import {
   assistantDataConsentConflict,
   assistantDataConsentTicketRefused,
   parseAssistantDataConsentRequest,
+  readAssistantDataConsent,
+  readAssistantDispatchConsent,
   readAssistantDataConsentWithTicket,
   writeAssistantDataConsent
 } from './assistantDataConsent';
@@ -170,6 +173,9 @@ import {
 import { exportAccountData } from './accountExport';
 import {
   assistantSafetyIdentifier,
+  AssistantDispatchRefused,
+  deploymentAssistantPriceIsZero,
+  zdrCostReservation,
   getAssistantStatus,
   HttpAssistantConfigurationError,
   maxOutputTokensFor,
@@ -385,6 +391,7 @@ interface HealthReadiness {
   projectObjectStorageReady: boolean;
   projectMeasurementStorageReady: boolean;
   accountErasureReady: boolean;
+  assistantCreditStorageReady: boolean;
 }
 const healthReadinessCache = new WeakMap<
   Env,
@@ -402,20 +409,23 @@ function healthReadiness(env: Env): Promise<HealthReadiness> {
     isDocumentStorageAccountingReady(env.DB),
     isProjectObjectStorageReady(env.DB, env.PROJECT_STORAGE ?? env.ARTIFACTS),
     isProjectMeasurementStorageReady(env.DB),
-    isAccountErasureReady(env.DB)
+    isAccountErasureReady(env.DB),
+    env.DB ? creditStorageReady(env.DB) : false
   ]).then(
     ([
       artifactUploadAccountingReady,
       documentStorageAccountingReady,
       projectObjectStorageReady,
       projectMeasurementStorageReady,
-      accountErasureReady
+      accountErasureReady,
+      assistantCreditStorageReady
     ]) => ({
       artifactUploadAccountingReady,
       documentStorageAccountingReady,
       projectObjectStorageReady,
       projectMeasurementStorageReady,
-      accountErasureReady
+      accountErasureReady,
+      assistantCreditStorageReady
     })
   );
   healthReadinessCache.set(env, {
@@ -657,13 +667,24 @@ function attemptCostMicroUsd(
 ): number | undefined {
   if (usage.costUsd !== undefined) return usage.costUsd * 1_000_000;
   if (!zdr) return undefined;
-  if (usage.inputTokens === undefined && usage.outputTokens === undefined) {
+  if (usage.inputTokens === undefined || usage.outputTokens === undefined) {
     return undefined;
   }
   // USD per million tokens times tokens is millionths of a dollar.
   return (
     (usage.inputTokens ?? 0) * zdr.maxPrice.prompt +
     (usage.outputTokens ?? 0) * zdr.maxPrice.completion
+  );
+}
+
+function assistantDataConsentRequired() {
+  return json(
+    {
+      error:
+        'Choose whether to use the built-in AI first, in the assistant panel or Settings › AI Assistant. Nothing was sent to the provider.',
+      code: ASSISTANT_DATA_CONSENT_REQUIRED_CODE
+    },
+    403
   );
 }
 
@@ -1218,7 +1239,8 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
       documentStorageAccountingReady,
       projectObjectStorageReady,
       projectMeasurementStorageReady,
-      accountErasureReady
+      accountErasureReady,
+      assistantCreditStorageReady
     } = await healthReadiness(env);
     return json({
       status: 'ok',
@@ -1229,6 +1251,7 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
       projectObjectStorageReady,
       projectMeasurementStorageReady,
       accountErasureReady,
+      assistantCreditStorageReady,
       projectErasureReady:
         projectObjectStorageReady &&
         accountErasureReady &&
@@ -1962,10 +1985,13 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
       );
       // The month's credits apply to the deployment's assistant only: a
       // personal key pays for itself.
-      const credits =
+      const funded =
         settings.effectiveAssistant.source === 'deployment' &&
-        env.ENVIRONMENT !== 'development' &&
+        env.ENVIRONMENT !== 'development';
+      const credits =
+        funded &&
         env.DB &&
+        settings.effectiveAssistant.configured &&
         (await creditStorageReady(env.DB))
           ? await readAssistantCredits(
               env.DB,
@@ -1975,6 +2001,9 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
           : undefined;
       return json({
         ...settings.effectiveAssistant,
+        configured:
+          settings.effectiveAssistant.configured &&
+          (!funded || Boolean(credits)),
         credential: settings.credential,
         ...(credits ? { credits } : {})
       });
@@ -2064,18 +2093,12 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     // sends project data off the device, so nothing goes to the provider
     // until the account has said yes, and none after it said no. This is
     // the server's gate, not only the panel's question.
-    if (
-      assistant.effective.source === 'deployment' &&
-      !assistant.builtInAllowed
-    ) {
-      return json(
-        {
-          error:
-            'Choose whether to use the built-in AI first, in the assistant panel or Settings › AI Assistant. Nothing was sent to the provider.',
-          code: ASSISTANT_DATA_CONSENT_REQUIRED_CODE
-        },
-        403
-      );
+    const deploymentFunded = assistant.effective.source === 'deployment';
+    const accountConsent = deploymentFunded
+      ? await readAssistantDataConsent(env.DB, userId)
+      : undefined;
+    if (deploymentFunded && accountConsent?.consent !== 'allowed') {
+      return assistantDataConsentRequired();
     }
     // An encrypted project's consent names who receives the data: another
     // key source, provider or model needs the user's consent again.
@@ -2092,7 +2115,6 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     const providerIdentity = await assistantProviderIdentity(userId, env);
     const maxOutputTokens =
       assistant.runtime?.maxOutputTokens ?? maxOutputTokensFor(env);
-    const deploymentFunded = assistant.effective.source === 'deployment';
     // The deployment's zero-data-retention route serves every account
     // tier: Free and Premium differ only in their allowances. A route the
     // deployment cannot honor exactly refuses instead of falling back to
@@ -2101,6 +2123,22 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     if (deploymentFunded && !assistant.runtime) {
       try {
         zdr = zdrAssistantRoute(env);
+      } catch {
+        return assistantNotConfigured();
+      }
+    }
+    let reservedCostMicroUsd = 0;
+    if (
+      deploymentFunded &&
+      env.ENVIRONMENT !== 'development' &&
+      creditAllowance(env, identity.email).costCeilingMicroUsd !== undefined
+    ) {
+      try {
+        if (zdr) {
+          reservedCostMicroUsd = zdrCostReservation(env, zdr, maxOutputTokens);
+        } else if (!deploymentAssistantPriceIsZero(env)) {
+          return assistantNotConfigured();
+        }
       } catch {
         return assistantNotConfigured();
       }
@@ -2131,6 +2169,7 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
               requestId,
               cost: assistantCreditCost(payload.attachments.length),
               fingerprint,
+              reservedCostMicroUsd,
               ...(retryOf ? { retryOf } : {})
             }
           }
@@ -2145,7 +2184,7 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
       usage?: AssistantUsage
     ): Promise<void> => {
       if (zdr && outcome === 'completed' && !usage) {
-        // The spend ceiling cannot count a reply that reported no usage.
+        // The ledger keeps the reserved cost if usage is unavailable.
         console.warn('AI zero-data-retention reply reported no usage.', {
           requestId
         });
@@ -2157,6 +2196,7 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
             spendPeriod: charge.spendPeriod,
             isRetry: charge.isRetry,
             outcome,
+            reservedCostMicroUsd: charge.reservedCostMicroUsd,
             ...(usage ? { costMicroUsd: attemptCostMicroUsd(usage, zdr) } : {})
           })
         : Promise.resolve();
@@ -2174,22 +2214,51 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     const retryFeedback = readsRetryFeedback
       ? retryFeedbackFrom(payload.prompt)
       : undefined;
+    const consentChanged = new SharingRequestError(
+      409,
+      ENCRYPTED_PROJECT_ASSISTANT_CONSENT_REQUIRED_CODE,
+      'Assistant consent changed for this project. Check your consent before trying again.'
+    );
+    const accountConsentChanged = new Error(
+      'Built-in assistant consent changed.'
+    );
+    const dispatch =
+      deploymentFunded || consent
+        ? async (start: () => Promise<Response>) => {
+            try {
+              const db = env.DB!;
+              const project = consent
+                ? liveAssistantConsentRead(db, userId, payload.digest.projectId)
+                : undefined;
+              const latest = deploymentFunded
+                ? await readAssistantDispatchConsent(db, userId, project)
+                : {
+                    project: await project!.first<AssistantConsentVersion>(),
+                    allowedRevision: undefined
+                  };
+              if (
+                deploymentFunded &&
+                latest.allowedRevision !== accountConsent!.revision
+              ) {
+                throw accountConsentChanged;
+              }
+              const currentProject = latest.project as
+                AssistantConsentVersion | undefined;
+              if (
+                consent &&
+                (!currentProject ||
+                  assistantConsentVersion(currentProject) !== expectedConsent)
+              ) {
+                throw consentChanged;
+              }
+            } catch (error) {
+              throw new AssistantDispatchRefused(error);
+            }
+            return start();
+          }
+        : undefined;
     let response: Response;
     try {
-      if (consent) {
-        const latest = await liveAssistantConsent(
-          env.DB!,
-          userId,
-          payload.digest.projectId
-        );
-        if (!latest || assistantConsentVersion(latest) !== expectedConsent) {
-          throw new SharingRequestError(
-            409,
-            ENCRYPTED_PROJECT_ASSISTANT_CONSENT_REQUIRED_CODE,
-            'Assistant consent changed for this project. Check your consent before trying again.'
-          );
-        }
-      }
       response = await streamAssistantProposal(
         // The current consent binds the route and whether it may train.
         {
@@ -2210,13 +2279,16 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
             payload.retryAttempt === 1 &&
             retryReason === 'provider' &&
             consent === null,
-          settlement
+          settlement,
+          ...(dispatch ? { dispatch } : {})
         }
       );
     } catch (error) {
       // Refused before anything reached the provider: nothing to retry.
       await settle('config_error');
       await permit.release();
+      if (error === accountConsentChanged)
+        return assistantDataConsentRequired();
       throw error;
     }
     const chargeLabel = charge
@@ -2225,7 +2297,6 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
         : ('charged' as const)
       : undefined;
     if (chargeLabel) {
-      // The browser asks for a refund only for a message that was charged.
       response.headers.set('x-openzcad-credits', chargeLabel);
     }
     if (!response.ok || !response.body) {
@@ -2274,11 +2345,11 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
       requestId,
       creditAllowance(env, session.email)
     );
-    return json(
-      result.refunded
-        ? { refunded: true, credits: result.balance }
-        : { refunded: false, reason: result.reason, credits: result.balance }
-    );
+    return json({
+      refunded: result.refunded,
+      reason: result.reason,
+      credits: result.balance
+    });
   }
 
   const session = await authenticateRequest(request, env);
@@ -2686,9 +2757,9 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
 
   if (pathname === '/api/settings/assistant-credential') {
     if (request.method === 'PUT') {
-      const token = parseAssistantCredential(await readJsonBody(request));
+      const credential = parseAssistantCredential(await readJsonBody(request));
       return json(
-        await saveAssistantCredential(userId, token, env, session.email)
+        await saveAssistantCredential(userId, credential, env, session.email)
       );
     }
     if (request.method === 'DELETE') {
