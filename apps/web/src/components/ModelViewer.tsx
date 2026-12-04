@@ -19683,6 +19683,15 @@ export function ModelViewer({
       : null;
     // An offset ghost stands outside the body group: cut it the same way.
     offsetGhostClipRef.current?.(sectionPlane);
+    // An exact section arriving for a plane already cut changes the cut's
+    // fill, not where the plane is: that plane is at rest, so its overlap is
+    // drawn again at once rather than left blank under a note naming it.
+    const planeKey = sectionPlane
+      ? sectionPlane.normal.toArray().concat(sectionPlane.constant).join(',')
+      : '';
+    const planeMoved = planeKey !== sectionOverlapPlaneRef.current;
+    sectionOverlapPlaneRef.current = planeKey;
+    const deferOverlap = sectionPlane !== null && planeMoved;
     const pairs = applySectionPlane(
       context.bodyGroup,
       sectionPlane,
@@ -19700,17 +19709,11 @@ export function ModelViewer({
       // more than the cut on a large model, so it is found once the plane
       // has rested. Until then there is none to report: the note beside the
       // slider never names an overlap in a cut that is no longer on screen.
-      { overlaps: sectionPlane === null }
+      { overlaps: !deferOverlap }
     );
-    // An exact section arriving for the same plane changes no overlap.
-    const planeKey = sectionPlane
-      ? sectionPlane.normal.toArray().concat(sectionPlane.constant).join(',')
-      : '';
-    if (planeKey !== sectionOverlapPlaneRef.current)
-      reportSectionOverlap(pairs);
-    sectionOverlapPlaneRef.current = planeKey;
+    reportSectionOverlap(pairs);
     let overlapTimer: ReturnType<typeof setTimeout> | undefined;
-    if (sectionPlane !== null) {
+    if (deferOverlap) {
       overlapTimer = setTimeout(() => {
         const live = contextRef.current;
         if (!live) return;

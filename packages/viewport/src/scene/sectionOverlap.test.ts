@@ -182,9 +182,9 @@ describe('section overlap (M09 display-only first slice)', () => {
       [3.5, 7.2, 4.1, 9.9],
       [-5, -5, 0.5, 0.5],
       [39.5, 39.5, 60, 60],
-      [10, 10, 30, 12]
+      [10, 10, 16, 11.5]
     ]) {
-      grid.candidates(query, 0, out);
+      expect(grid.candidates(query, 0, out)).toBe(true);
       const overlapping = [];
       for (let t = 0; t < 3200; t += 1) {
         const b = region.boxes;
@@ -216,8 +216,74 @@ describe('section overlap (M09 display-only first slice)', () => {
     const region = regionOf(coordinates)!;
     const grid = triangleGrid(region);
     const out: number[] = [];
-    grid.candidates([40, 40, 41, 41], 0, out);
-    expect(out).toEqual(Array.from({ length: 800 }, (_, t) => t));
+    // The plain loop over every triangle, never a walk of the grid.
+    expect(grid.candidates([40, 40, 41, 41], 0, out)).toBe(false);
+  });
+
+  it('answers a query from the plain loop when its cells hold much of the region', () => {
+    // 3,000 specks crowd one cell of a 100 mm region that 1,000 more cover
+    // thinly. Gathering and sorting nearly the whole region for each query
+    // there made a settled overlap many times slower than the plain loop.
+    const coordinates: number[] = [];
+    for (let k = 0; k < 3000; k += 1) {
+      const x = (k % 60) * 0.02;
+      const y = Math.floor(k / 60) * 0.02;
+      coordinates.push(x, y, x + 0.01, y, x, y + 0.01);
+    }
+    for (let k = 0; k < 1000; k += 1) {
+      const x = 2 + (k % 32) * 3;
+      const y = 2 + Math.floor(k / 32) * 3;
+      coordinates.push(x, y, x + 1, y, x, y + 1);
+    }
+    const region = regionOf(coordinates)!;
+    const grid = triangleGrid(region);
+    const out: number[] = [];
+    expect(grid.candidates([0.1, 0.1, 0.2, 0.2], 0, out)).toBe(false);
+    expect(grid.candidates([50.5, 50.5, 51.5, 51.5], 0, out)).toBe(true);
+    expect(out.length).toBeLessThan(20);
+  });
+
+  it('finds the same overlap however the grid answers', () => {
+    // Long strips just above a row of small islands, the region stretched
+    // tall so both share one row of cells, against islands of their own.
+    const strips: number[] = [];
+    for (let k = 0; k < 400; k += 1) {
+      const y = 1 + k * 0.001;
+      strips.push(0, y, 100, y, 100, y + 0.0005);
+    }
+    const islands: number[] = [];
+    for (let k = 0; k < 3200; k += 1) {
+      const x = k * 0.03;
+      islands.push(x, 0, x + 0.02, 0, x, 0.5);
+    }
+    const tall = [0, 100, 1, 100, 0, 101];
+    const a = regionOf([
+      ...islands.map((v, i) => (i % 2 ? v : v + 0.005)),
+      ...tall
+    ])!;
+    const b = regionOf([...strips, ...islands, ...tall])!;
+    const grid = triangleGrid(b);
+    const out: number[] = [];
+    let listed = 0;
+    let all = 0;
+    for (let t = 0; t < a.boxes.length / 4; t += 1) {
+      if (!grid.candidates(a.boxes, t * 4, out)) {
+        all += 1;
+        continue;
+      }
+      listed += 1;
+      for (let j = 0; j < b.boxes.length / 4; j += 1) {
+        const hit =
+          a.boxes[t * 4]! < b.boxes[j * 4 + 2]! &&
+          b.boxes[j * 4]! < a.boxes[t * 4 + 2]! &&
+          a.boxes[t * 4 + 1]! < b.boxes[j * 4 + 3]! &&
+          b.boxes[j * 4 + 1]! < a.boxes[t * 4 + 3]!;
+        if (hit) expect(out).toContain(j);
+      }
+      // Never a large share of the region gathered for one query.
+      expect(out.length * 4).toBeLessThanOrEqual(b.boxes.length / 4);
+    }
+    expect(listed + all).toBe(a.boxes.length / 4);
   });
 
   it('clips a triangle to the part another covers', () => {

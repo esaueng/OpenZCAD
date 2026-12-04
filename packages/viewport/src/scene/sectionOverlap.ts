@@ -257,10 +257,13 @@ function boxesOverlap(
 export interface TriangleGrid {
   /**
    * Fills `out` with the triangles whose boxes share a cell with the box at
-   * `boxes[offset]`, ascending, each once: every triangle whose box
-   * overlaps it is among them, so the caller's own box test decides.
+   * `boxes[offset]`, ascending, each once, and returns true: every triangle
+   * whose box overlaps it is among them, so the caller's own box test
+   * decides. Returns false, leaving `out` alone, when the grid would gather
+   * a large share of the region anyway: the caller then tests every
+   * triangle, exactly as the plain loop did.
    */
-  candidates(boxes: ArrayLike<number>, offset: number, out: number[]): void;
+  candidates(boxes: ArrayLike<number>, offset: number, out: number[]): boolean;
 }
 const triangleGrids = new WeakMap<Region2d, TriangleGrid>();
 
@@ -275,19 +278,17 @@ const triangleGrids = new WeakMap<Region2d, TriangleGrid>();
  * A grid only pays while boxes are small next to the region. Long thin
  * triangles across it (strips, a diagonal slab) sit in many cells each, and
  * walking those cells would visit the same triangle over and over. So the
- * grid is never built when its entries would outnumber the triangles a few
- * times over, and a query whose cells hold more entries than the region has
- * triangles takes every triangle instead: never more work than the plain
- * loop, plus the bookkeeping.
+ * grid is never built when its entries would outnumber the triangles many
+ * times over, and a query whose cells hold more than an eighth as many
+ * entries as the region has triangles is the plain loop over every
+ * triangle. A query the grid does answer gathers at most that eighth, and
+ * orders it by sorting only when sorting costs less than a scan of the
+ * region: never more than a small multiple of the plain loop's work.
  */
 export function triangleGrid(region: Region2d): TriangleGrid {
   const cached = triangleGrids.get(region);
   if (cached) return cached;
   const count = region.triangles.length / 6;
-  const every = (out: number[]) => {
-    out.length = count;
-    for (let t = 0; t < count; t += 1) out[t] = t;
-  };
   const [minX, minY, maxX, maxY] = region.box;
   const cells = Math.max(1, Math.min(256, Math.ceil(Math.sqrt(count))));
   const width = (maxX - minX) / cells || 1;
@@ -304,7 +305,7 @@ export function triangleGrid(region: Region2d): TriangleGrid {
       (row(boxes[t * 4 + 3]!) - row(boxes[t * 4 + 1]!) + 1);
   }
   if (cells === 1 || entries > count * GRID_ENTRY_LIMIT) {
-    const linear: TriangleGrid = { candidates: (_q, _o, out) => every(out) };
+    const linear: TriangleGrid = { candidates: () => false };
     triangleGrids.set(region, linear);
     return linear;
   }
@@ -343,10 +344,7 @@ export function triangleGrid(region: Region2d): TriangleGrid {
         summed[y0 * side + x1 + 1]! -
         summed[(y1 + 1) * side + x0]! +
         summed[y0 * side + x0]!;
-      if (held > count) {
-        every(out);
-        return;
-      }
+      if (held * GRID_QUERY_SHARE > count) return false;
       out.length = 0;
       stamp += 1;
       for (let x = x0; x <= x1; x += 1) {
@@ -358,7 +356,16 @@ export function triangleGrid(region: Region2d): TriangleGrid {
           }
         }
       }
-      out.sort((p, q) => p - q);
+      // Ascending, by whichever costs less: sorting what was gathered, or
+      // reading the marks back in order across the region.
+      const gathered = out.length;
+      if (gathered * Math.log2(gathered + 1) <= count) {
+        out.sort((p, q) => p - q);
+      } else {
+        out.length = 0;
+        for (let t = 0; t < count; t += 1) if (seen[t] === stamp) out.push(t);
+      }
+      return true;
     }
   };
   triangleGrids.set(region, grid);
@@ -372,6 +379,12 @@ export function triangleGrid(region: Region2d): TriangleGrid {
 const GRID_ENTRY_LIMIT = 16;
 
 /**
+ * A query answered from the grid holds at most 1 / this of the region's
+ * triangles in its cells; a larger share is answered by the plain loop.
+ */
+const GRID_QUERY_SHARE = 8;
+
+/**
  * The overlap of two cap regions: polygons in the plane frame, and their
  * total area. Each region's triangles tile it without overlapping, so the
  * pieces clipped triangle against triangle tile the shared area exactly.
@@ -383,13 +396,16 @@ function overlapOf(a: Region2d, b: Region2d, minArea: number) {
   let area = 0;
   if (!boxesOverlap(a.box, 0, b.box, 0)) return { pieces, area };
   const countA = a.triangles.length / 6;
+  const countB = b.triangles.length / 6;
   const grid = triangleGrid(b);
   const candidates: number[] = [];
   for (let i = 0; i < countA; i += 1) {
     if (!boxesOverlap(a.boxes, i * 4, b.box, 0)) continue;
     let subject: Point[] | null = null;
-    grid.candidates(a.boxes, i * 4, candidates);
-    for (const j of candidates) {
+    const listed = grid.candidates(a.boxes, i * 4, candidates);
+    const tested = listed ? candidates.length : countB;
+    for (let k = 0; k < tested; k += 1) {
+      const j = listed ? candidates[k]! : k;
       if (!boxesOverlap(a.boxes, i * 4, b.boxes, j * 4)) continue;
       subject ??= triangleAt(a, i);
       const piece = clipConvex(subject, triangleAt(b, j));
