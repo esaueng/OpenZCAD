@@ -854,8 +854,72 @@ interface SketchMoveDrag {
   targets: SnapTarget[];
   /** The latest moved data, drawn in place of the stored object. */
   preview: SketchObjectData | null;
+  /**
+   * S05: the rest of a multi-selection, moved with `objectId` (the primary)
+   * by the same rigid offset and committed with it as one edit. Empty when
+   * one object is dragged.
+   */
+  group: SketchMoveMember[];
   /** False until the press travels past the click threshold. */
   active: boolean;
+}
+
+/** One other member of a multi-selection drag (see `SketchMoveDrag.group`). */
+interface SketchMoveMember {
+  objectId: string;
+  original: SketchObjectData;
+  preview: SketchObjectData | null;
+}
+
+/** A released drag's moved data, drawn until the edit it became answers. */
+interface SketchMovePending {
+  objectId: string;
+  data: SketchObjectData;
+  /** The stored data the drag started from; a change means it landed. */
+  original: SketchObjectData;
+  /** S05: the other members of a multi-selection drag. */
+  group: {
+    objectId: string;
+    data: SketchObjectData;
+    original: SketchObjectData;
+  }[];
+}
+
+/** True while a multi-selection drag's members are still what is selected. */
+function sameSketchMoveSelection(
+  move: SketchMoveDrag,
+  selected: readonly string[] | undefined
+): boolean {
+  const members = new Set([
+    move.objectId,
+    ...move.group.map((member) => member.objectId)
+  ]);
+  return (
+    selected?.length === members.size && selected.every((id) => members.has(id))
+  );
+}
+
+/** Every object a held or released drag draws somewhere else. */
+function sketchMoveOverrides(
+  move: SketchMoveDrag | null,
+  pending: SketchMovePending | null
+): { objectId: string; data: SketchObjectData }[] {
+  if (move?.preview) {
+    return [
+      { objectId: move.objectId, data: move.preview },
+      ...move.group.flatMap((member) =>
+        member.preview
+          ? [{ objectId: member.objectId, data: member.preview }]
+          : []
+      )
+    ];
+  }
+  return pending
+    ? [
+        { objectId: pending.objectId, data: pending.data },
+        ...pending.group.map(({ objectId, data }) => ({ objectId, data }))
+      ]
+    : [];
 }
 
 /** Evaluates a sketch value in the session's parameter scope. */
@@ -871,7 +935,7 @@ function sketchModeResolver(mode: SketchModeState) {
 function drawSketchModeObjects(
   rig: SketchModeRig,
   mode: SketchModeState,
-  override: { objectId: string; data: SketchObjectData } | null
+  overrides: readonly { objectId: string; data: SketchObjectData }[] = []
 ) {
   rig.setObjects(
     mode.objects,
@@ -883,8 +947,10 @@ function drawSketchModeObjects(
     mode.definedObjectIds,
     mode.textOutlineBudgetError
   );
-  if (override) {
-    rig.setPreviewObject(override.objectId, override.data);
+  if (overrides.length) {
+    rig.setPreviewObjects(
+      overrides.map(({ objectId, data }) => ({ id: objectId, data }))
+    );
   }
 }
 
@@ -1921,6 +1987,14 @@ export interface ModelViewerProps {
     objectId: string,
     data: SketchObjectData,
     verb: 'Move' | 'Rotate'
+  ): Promise<boolean> | boolean;
+  /**
+   * S05: a multi-selection drag released: commit every member's moved data
+   * as one edit, solved together. Resolves false when the edit was refused,
+   * so the preview can let go and every member is drawn where it was.
+   */
+  onSketchSelectionMoveCommit?(
+    updates: { objectId: string; data: SketchObjectData }[]
   ): Promise<boolean> | boolean;
   /**
    * Selects a committed entity for exact-value editing. Returns true when an
@@ -3000,6 +3074,7 @@ export function ModelViewer({
   sketchMoveEnabled = false,
   onSketchMoveChange,
   onSketchMoveCommit,
+  onSketchSelectionMoveCommit,
   onSketchSelectObject,
   onSelectSketchProfile,
   onResizePrimitiveFace,
@@ -3657,6 +3732,8 @@ export function ModelViewer({
   onSketchMoveChangeRef.current = onSketchMoveChange;
   const onSketchMoveCommitRef = useRef(onSketchMoveCommit);
   onSketchMoveCommitRef.current = onSketchMoveCommit;
+  const onSketchSelectionMoveCommitRef = useRef(onSketchSelectionMoveCommit);
+  onSketchSelectionMoveCommitRef.current = onSketchSelectionMoveCommit;
   /**
    * The selected object's drag-move while the pointer holds it, and the
    * moved data a released drag is waiting to see committed. Both live at
@@ -3665,12 +3742,7 @@ export function ModelViewer({
    * stored position mid-gesture.
    */
   const sketchMoveRef = useRef<SketchMoveDrag | null>(null);
-  const sketchMoveCommitPendingRef = useRef<{
-    objectId: string;
-    data: SketchObjectData;
-    /** The stored data the drag started from; a change means it landed. */
-    original: SketchObjectData;
-  } | null>(null);
+  const sketchMoveCommitPendingRef = useRef<SketchMovePending | null>(null);
   /** Drops a held sketch move, restoring the stored geometry. */
   const cancelSketchMoveRef = useRef<(() => boolean) | null>(null);
   /** Live sketch rig + local gesture state (imperative, no re-renders). */
@@ -11780,6 +11852,12 @@ export function ModelViewer({
       if (sketchMoveRef.current) {
         return false;
       }
+      const several = sketchModeRef.current?.selectedObjectIds;
+      if (several && several.length > 1) {
+        // S05: with several entities selected a press on any of them moves
+        // them all; the primary alone is never torn away from the rest.
+        return beginSketchGroupMove(event, several);
+      }
       const selection = movableSketchSelection();
       const press = rawSketchPointAt(event);
       if (!selection || !press) {
@@ -11874,6 +11952,136 @@ export function ModelViewer({
           data.objectKind === 'text' ? resolve(data.rotation ?? 0) : 0,
         targets,
         preview: null,
+        group: [],
+        active: false
+      };
+      gestures.capture(event, 'grabbing');
+      event.preventDefault();
+      return true;
+    }
+
+    /**
+     * S05: a press on any member of a multi-selection (along its curve, or
+     * on a centre or point it is dragged by) arms one rigid drag of every
+     * member. Each must be movable as a single drag would be; when one is
+     * not (a linked projection, a position written as an expression), no
+     * drag is offered and the press keeps meaning what it meant before.
+     */
+    function beginSketchGroupMove(
+      event: PointerEvent,
+      selectedIds: readonly string[]
+    ): boolean {
+      const mode = sketchModeRef.current;
+      if (
+        !mode ||
+        !sketchMoveEnabledRef.current ||
+        mode.tool !== 'select' ||
+        mode.drawing ||
+        !mode.selectedObjectId
+      ) {
+        return false;
+      }
+      const press = rawSketchPointAt(event);
+      if (!press) {
+        return false;
+      }
+      const members = selectedIds.map((id) =>
+        mode.objects.find((object) => object.id === id)
+      );
+      if (
+        members.some((member) => !member || !sketchObjectMovable(member.data))
+      ) {
+        return false;
+      }
+      const selected = members as { id: string; data: SketchObjectData }[];
+      const primary = selected.find(
+        (member) => member.id === mode.selectedObjectId
+      );
+      if (!primary) {
+        return false;
+      }
+      const resolve = sketchModeResolver(mode);
+      const basis = mode.basis;
+      const pointer = hud.toLocal(event.clientX, event.clientY);
+      // A centre or lone point is pressed on its grab dot, in screen pixels.
+      let pressed = pointer
+        ? selected.find((member) => {
+            const grab = sketchObjectGrabPoint(member.data, resolve);
+            if (!grab) return false;
+            const screen = projectToScreen(
+              new THREE.Vector3(
+                basis.origin.x + basis.u.x * grab.x + basis.v.x * grab.y,
+                basis.origin.y + basis.u.y * grab.x + basis.v.y * grab.y,
+                basis.origin.z + basis.u.z * grab.x + basis.v.z * grab.y
+              ),
+              context.activeCamera,
+              canvasWidth(),
+              canvasHeight()
+            );
+            return (
+              screen !== null &&
+              sketchHandleAtScreen(
+                pointer,
+                screen,
+                false,
+                pointerSlack(event)
+              ) === 'translate'
+            );
+          })
+        : undefined;
+      if (!pressed) {
+        setRayFromEvent(event);
+        const hitId = sketchRigRef.current?.pickObject(
+          context.raycaster,
+          worldPerPixelAt(
+            new THREE.Vector3(basis.origin.x, basis.origin.y, basis.origin.z)
+          ) * 8
+        );
+        pressed = selected.find((member) => member.id === hitId);
+      }
+      if (!pressed) {
+        return false;
+      }
+      // A press near one of the pressed member's own points takes that
+      // point exactly, so it lands on a snap rather than a few pixels off.
+      const own = resolveSketchSnap(
+        press,
+        snapTargetsForObject(pressed.data, resolve, pressed.id),
+        mode.snapTolerancePx *
+          pointerSlack(event) *
+          sketchWorldPerPixel(basis.origin)
+      );
+      const grab = own ? { x: own.target.x, y: own.target.y } : press;
+      const memberIds = new Set(selected.map((member) => member.id));
+      let targets: SnapTarget[];
+      try {
+        targets = collectSketchSnapTargets(
+          mode.objects.filter((object) => !memberIds.has(object.id)),
+          resolve,
+          mode.composites,
+          requiredValueResolver(mode.parameterScope, mode.units ?? 'mm')
+        );
+      } catch {
+        targets = [{ id: 'sketch-origin', x: 0, y: 0, kind: 'origin' }];
+      }
+      sketchMoveRef.current = {
+        pointerId: event.pointerId,
+        objectId: primary.id,
+        handle: 'translate',
+        original: primary.data,
+        grab,
+        anchored: false,
+        origin: grab,
+        startRotation: 0,
+        targets,
+        preview: null,
+        group: selected
+          .filter((member) => member !== primary)
+          .map((member) => ({
+            objectId: member.id,
+            original: member.data,
+            preview: null
+          })),
         active: false
       };
       gestures.capture(event, 'grabbing');
@@ -11962,6 +12170,14 @@ export function ModelViewer({
               point.y - drag.grab.y,
               resolve
             );
+        for (const member of drag.group) {
+          member.preview = translateSketchObject(
+            member.original,
+            point.x - drag.grab.x,
+            point.y - drag.grab.y,
+            resolve
+          );
+        }
         const readout = drag.anchored
           ? `X ${formatNumber(point.x)} · Y ${formatNumber(point.y)}`
           : `ΔX ${formatNumber(point.x - drag.grab.x)} · ΔY ${formatNumber(point.y - drag.grab.y)}`;
@@ -11971,9 +12187,14 @@ export function ModelViewer({
           false
         );
       }
-      // Only the dragged object is rebuilt; everything else keeps its lines.
+      // Only the dragged objects are rebuilt; everything else keeps its lines.
       if (drag.preview) {
-        rig.setPreviewObject(drag.objectId, drag.preview);
+        rig.setPreviewObjects(
+          sketchMoveOverrides(drag, null).map(({ objectId, data }) => ({
+            id: objectId,
+            data
+          }))
+        );
       }
       requestRender();
     }
@@ -11997,7 +12218,16 @@ export function ModelViewer({
       const changed =
         preview !== null &&
         mode !== null &&
-        sketchMoveChanged(drag.original, preview, sketchModeResolver(mode));
+        (sketchMoveChanged(drag.original, preview, sketchModeResolver(mode)) ||
+          drag.group.some(
+            (member) =>
+              member.preview !== null &&
+              sketchMoveChanged(
+                member.original,
+                member.preview,
+                sketchModeResolver(mode)
+              )
+          ));
       if (drag.active) {
         onSketchMoveChangeRef.current?.({
           type: commit && changed ? 'sketch-move-commit' : 'sketch-move-cancel'
@@ -12007,7 +12237,7 @@ export function ModelViewer({
         const mode = sketchModeRef.current;
         const rig = sketchRigRef.current;
         if (mode && rig) {
-          drawSketchModeObjects(rig, mode, null);
+          drawSketchModeObjects(rig, mode);
           rig.setProfiles(mode.profiles, true);
         }
         requestRender();
@@ -12018,28 +12248,43 @@ export function ModelViewer({
       }
       // Another tab or a collaborator may have edited the object while it
       // was held: replay the drag onto the object as it is now, so the move
-      // lands without discarding their change.
-      const current = sketchModeRef.current?.objects.find(
-        (object) => object.id === drag.objectId
-      )?.data;
-      const rebased =
-        current && mode
-          ? rebaseSketchMove(
-              drag.original,
-              preview,
-              current,
-              sketchModeResolver(mode)
-            )
+      // lands without discarding their change. A multi-selection replays
+      // every member, or none: one member that cannot take the move drops
+      // the whole drag rather than tearing the selection apart.
+      const rebaseMember = (
+        objectId: string,
+        original: SketchObjectData,
+        moved: SketchObjectData | null
+      ) => {
+        const current = sketchModeRef.current?.objects.find(
+          (object) => object.id === objectId
+        )?.data;
+        const rebased =
+          current && moved && mode
+            ? rebaseSketchMove(
+                original,
+                moved,
+                current,
+                sketchModeResolver(mode)
+              )
+            : null;
+        return current && rebased
+          ? { objectId, data: rebased, original: current }
           : null;
-      if (!rebased || !current) {
+      };
+      const primary = rebaseMember(drag.objectId, drag.original, preview);
+      const group = drag.group.map((member) =>
+        rebaseMember(member.objectId, member.original, member.preview)
+      );
+      if (!primary || group.some((member) => member === null)) {
         redraw();
         return;
       }
-      const pending = {
-        objectId: drag.objectId,
-        data: rebased,
-        original: current
+      const pending: SketchMovePending = {
+        ...primary,
+        group: group as SketchMovePending['group']
       };
+      const rebased = primary.data;
       sketchMoveCommitPendingRef.current = pending;
       const settle = (accepted: boolean) => {
         if (sketchMoveCommitPendingRef.current !== pending) {
@@ -12056,14 +12301,23 @@ export function ModelViewer({
       try {
         // The edit path writes the selected object; one that changed under
         // the drag is refused here rather than written to the wrong entity.
+        // A multi-selection names every member it moves.
         const result =
-          sketchModeRef.current?.selectedObjectId === drag.objectId
-            ? onSketchMoveCommitRef.current?.(
-                drag.objectId,
-                rebased,
-                drag.handle === 'rotate' ? 'Rotate' : 'Move'
-              )
-            : false;
+          sketchModeRef.current?.selectedObjectId !== drag.objectId
+            ? false
+            : pending.group.length
+              ? (onSketchSelectionMoveCommitRef.current?.([
+                  { objectId: pending.objectId, data: pending.data },
+                  ...pending.group.map(({ objectId, data }) => ({
+                    objectId,
+                    data
+                  }))
+                ]) ?? false)
+              : onSketchMoveCommitRef.current?.(
+                  drag.objectId,
+                  rebased,
+                  drag.handle === 'rotate' ? 'Rotate' : 'Move'
+                );
         if (result instanceof Promise) {
           result.then(settle, () => settle(false));
         } else {
@@ -13717,14 +13971,20 @@ export function ModelViewer({
             finishSketchMove(sketchMove, true);
             return;
           }
-          // The press never travelled: a click on the selected object's own
-          // handle. The selection path below raycasts only drawn curves, and
-          // a centre or text origin is not on one, so it would read as empty
-          // canvas and deselect; the object stays selected instead.
           sketchMoveRef.current = null;
-          gestures.release(event, null);
-          requestRender();
-          return;
+          // S05: a press on a member of a multi-selection that never
+          // travelled is the click it was before the drag existed, and
+          // falls through to the click selection below.
+          if (sketchMove.group.length === 0) {
+            // The press never travelled: a click on the selected object's
+            // own handle. The selection path below raycasts only drawn
+            // curves, and a centre or text origin is not on one, so it
+            // would read as empty canvas and deselect; the object stays
+            // selected instead.
+            gestures.release(event, null);
+            requestRender();
+            return;
+          }
         }
         const mode = sketchModeRef.current;
         const rig = sketchRigRef.current;
@@ -19488,7 +19748,9 @@ export function ModelViewer({
       heldMove &&
       (!sketchMode ||
         sketchMode.tool !== 'select' ||
-        sketchMode.selectedObjectId !== heldMove.objectId)
+        sketchMode.selectedObjectId !== heldMove.objectId ||
+        (heldMove.group.length > 0 &&
+          !sameSketchMoveSelection(heldMove, sketchMode.selectedObjectIds)))
     ) {
       cancelSketchMoveRef.current?.();
     }
@@ -19505,8 +19767,11 @@ export function ModelViewer({
     let pendingMove = sketchMoveCommitPendingRef.current;
     if (
       pendingMove &&
-      sketchMode.objects.find((object) => object.id === pendingMove?.objectId)
-        ?.data !== pendingMove.original
+      [pendingMove, ...pendingMove.group].some(
+        (entry) =>
+          sketchMode.objects.find((object) => object.id === entry.objectId)
+            ?.data !== entry.original
+      )
     ) {
       // The edit has landed (or the object is gone): the document is the
       // truth again, solver adjustments and all.
@@ -19516,9 +19781,7 @@ export function ModelViewer({
     drawSketchModeObjects(
       rig,
       sketchMode,
-      move?.preview
-        ? { objectId: move.objectId, data: move.preview }
-        : pendingMove
+      sketchMoveOverrides(move, pendingMove)
     );
     // The region fills are the stored profiles; while an object is dragged
     // (or its move is still being committed) they would mark where it was,

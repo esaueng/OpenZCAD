@@ -1,0 +1,377 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import {
+  CommandManager,
+  commandFactories,
+  composeCommands
+} from '@openzcad/command-system';
+import { createProjectDocument, findSketch } from '@openzcad/document-core';
+import {
+  createExactKernelAdapter,
+  type ExactKernelAdapter,
+  type SketchSolveAnchor
+} from '@openzcad/kernel-adapter/exact';
+import {
+  ownEntry,
+  toUserId,
+  type EntityId,
+  type SketchConstraintData,
+  type SketchObjectData
+} from '@openzcad/shared';
+import {
+  SketchEditUnkeptError,
+  sketchSelectionMoveCommands
+} from '../apps/web/src/lib/sketch/editing';
+import { translateSketchObject } from '../apps/web/src/lib/sketch/session';
+
+/**
+ * S05 multi-selection drag on the pinned kernel's solver: the selection
+ * moves by one rigid offset through the single-entity edit path (one solve,
+ * one transaction). Checked against closed-form geometry.
+ */
+
+let adapter: ExactKernelAdapter;
+
+beforeAll(async () => {
+  adapter = await createExactKernelAdapter();
+}, 60_000);
+
+afterAll(() => {
+  adapter.dispose();
+});
+
+const resolve = (value: unknown) =>
+  typeof value === 'number' ? value : Number(value);
+
+const point = (objectId: string, which: 'start' | 'end' | 'center') => ({
+  objectId: objectId as EntityId,
+  point: which
+});
+
+/** A 20 × 10 rectangle at the origin, a circle tangent inside its base, and a free tail line off one corner. */
+function rectangleSketch() {
+  const manager = new CommandManager(
+    createProjectDocument('S05 drag', toUserId('user_s05_drag'))
+  );
+  manager.execute(
+    commandFactories.addSketch({
+      name: 'Drag',
+      planeRef: { type: 'canonical', plane: 'XY', offset: 0 },
+      objects: [
+        { objectKind: 'line', x1: 0, y1: 0, x2: 20, y2: 0 },
+        { objectKind: 'line', x1: 20, y1: 0, x2: 20, y2: 10 },
+        { objectKind: 'line', x1: 20, y1: 10, x2: 0, y2: 10 },
+        { objectKind: 'line', x1: 0, y1: 10, x2: 0, y2: 0 },
+        { objectKind: 'circle', centerX: 10, centerY: 4, radius: 4 },
+        { objectKind: 'line', x1: 30, y1: 20, x2: 20, y2: 10 }
+      ]
+    })
+  );
+  const sketchId = manager.document.sketchOrder[0]!;
+  const ids = findSketch(manager.document, sketchId)!.objectIds.map(String);
+  const [bottom, right, top, left, circle, tail] = ids as [
+    string,
+    string,
+    string,
+    string,
+    string,
+    string
+  ];
+  const constrain = (constraint: SketchConstraintData) =>
+    manager.execute(
+      commandFactories.addSketchConstraint({ sketchId, constraint })
+    );
+  constrain({
+    constraintKind: 'coincident',
+    a: point(bottom, 'end'),
+    b: point(right, 'start')
+  });
+  constrain({
+    constraintKind: 'coincident',
+    a: point(right, 'end'),
+    b: point(top, 'start')
+  });
+  constrain({
+    constraintKind: 'coincident',
+    a: point(top, 'end'),
+    b: point(left, 'start')
+  });
+  constrain({
+    constraintKind: 'coincident',
+    a: point(left, 'end'),
+    b: point(bottom, 'start')
+  });
+  constrain({ constraintKind: 'horizontal', objectId: bottom as EntityId });
+  constrain({ constraintKind: 'horizontal', objectId: top as EntityId });
+  constrain({ constraintKind: 'vertical', objectId: right as EntityId });
+  constrain({ constraintKind: 'vertical', objectId: left as EntityId });
+  constrain({
+    constraintKind: 'distance',
+    a: point(bottom, 'start'),
+    b: point(bottom, 'end'),
+    value: 20
+  });
+  constrain({
+    constraintKind: 'distance',
+    a: point(right, 'start'),
+    b: point(right, 'end'),
+    value: 10
+  });
+  constrain({
+    constraintKind: 'tangent',
+    a: bottom as EntityId,
+    b: circle as EntityId
+  });
+  constrain({
+    constraintKind: 'radius',
+    objectId: circle as EntityId,
+    value: 4
+  });
+  // The tail is not selected: it hangs off the top-right corner.
+  constrain({
+    constraintKind: 'coincident',
+    a: point(tail, 'end'),
+    b: point(right, 'end')
+  });
+  const data = (id: string): SketchObjectData => {
+    const node = ownEntry(manager.document.nodes, id as EntityId);
+    if (node?.kind !== 'sketch-object') throw new Error(`no object ${id}`);
+    return node.data;
+  };
+  const numbers = (id: string) => data(id) as unknown as Record<string, number>;
+  const solve = (
+    document: typeof manager.document,
+    id: typeof sketchId,
+    anchor?: SketchSolveAnchor
+  ) => adapter.solveSketch(document, id, anchor ? { anchor } : undefined);
+  const moved = (selection: string[], dx: number, dy: number) =>
+    selection.map((objectId) => ({
+      objectId: objectId as EntityId,
+      data: translateSketchObject(data(objectId), dx, dy, resolve)
+    }));
+  return {
+    manager,
+    sketchId,
+    ids: { bottom, right, top, left, circle, tail },
+    constrain,
+    data,
+    numbers,
+    solve,
+    moved
+  };
+}
+
+const EPS = 1e-6;
+
+describe('S05 multi-selection drag on the pinned kernel', () => {
+  it('a selected rectangle translated by (dx, dy) stays the same rectangle, one undo step', async () => {
+    const fixture = rectangleSketch();
+    const { bottom, right, top, left, circle, tail } = fixture.ids;
+    const selection = [bottom, right, top, left, circle];
+    const before = Object.fromEntries(
+      [...selection, tail].map((id) => [id, { ...fixture.numbers(id) }])
+    );
+    const constraintList = findSketch(
+      fixture.manager.document,
+      fixture.sketchId
+    )!.constraints;
+    const constraintsBefore = JSON.stringify(constraintList);
+    const constraintCount = constraintList?.length ?? 0;
+    const [dx, dy] = [7.5, -3.25];
+    const { label, commands } = await sketchSelectionMoveCommands(
+      fixture.manager.document,
+      fixture.sketchId,
+      fixture.moved(selection, dx, dy),
+      fixture.solve
+    );
+    expect(label).toBe('Move 5 entities');
+    fixture.manager.execute(composeCommands(label, commands));
+
+    // Every selected point moved by exactly (dx, dy): corners, sides and
+    // the tangent circle keep their shape and their relations.
+    for (const id of [bottom, right, top, left]) {
+      const was = before[id]!;
+      const now = fixture.numbers(id);
+      expect(now.x1).toBeCloseTo(was.x1! + dx, 9);
+      expect(now.y1).toBeCloseTo(was.y1! + dy, 9);
+      expect(now.x2).toBeCloseTo(was.x2! + dx, 9);
+      expect(now.y2).toBeCloseTo(was.y2! + dy, 9);
+    }
+    const ring = fixture.numbers(circle);
+    expect(ring.centerX).toBeCloseTo(10 + dx, 9);
+    expect(ring.centerY).toBeCloseTo(4 + dy, 9);
+    expect(ring.radius).toBeCloseTo(4, 9);
+    // Still a 20 × 10 rectangle, its base tangent to the circle.
+    const base = fixture.numbers(bottom);
+    const side = fixture.numbers(right);
+    expect(Math.hypot(base.x2! - base.x1!, base.y2! - base.y1!)).toBeCloseTo(
+      20,
+      9
+    );
+    expect(Math.hypot(side.x2! - side.x1!, side.y2! - side.y1!)).toBeCloseTo(
+      10,
+      9
+    );
+    expect(Math.abs(ring.centerY! - base.y1!)).toBeCloseTo(ring.radius!, 9);
+
+    // The unselected tail follows the corner it is held on.
+    const tailNow = fixture.numbers(tail);
+    expect(Math.abs(tailNow.x2! - (20 + dx))).toBeLessThan(EPS);
+    expect(Math.abs(tailNow.y2! - (10 + dy))).toBeLessThan(EPS);
+
+    // Driving dimensions are respected, never rewritten.
+    expect(
+      JSON.stringify(
+        findSketch(fixture.manager.document, fixture.sketchId)!.constraints
+      )
+    ).toBe(constraintsBefore);
+
+    // One undo restores the pre-drag state exactly.
+    fixture.manager.undo();
+    for (const id of [...selection, tail]) {
+      expect(fixture.numbers(id)).toEqual(before[id]);
+    }
+    fixture.manager.undo();
+    // The undo before it removes a constraint, not a second move step.
+    expect(
+      findSketch(fixture.manager.document, fixture.sketchId)!.constraints
+        ?.length
+    ).toBe(constraintCount - 1);
+  });
+
+  it('a selection containing a fixed point holds and is refused whole', async () => {
+    const fixture = rectangleSketch();
+    const { bottom, right, top, left } = fixture.ids;
+    fixture.constrain({
+      constraintKind: 'lock',
+      point: point(bottom, 'start'),
+      x: 0,
+      y: 0
+    });
+    const document = fixture.manager.document;
+    await expect(
+      sketchSelectionMoveCommands(
+        document,
+        fixture.sketchId,
+        fixture.moved([bottom, right, top, left], 5, 5),
+        fixture.solve
+      )
+    ).rejects.toBeInstanceOf(SketchEditUnkeptError);
+    await expect(
+      sketchSelectionMoveCommands(
+        document,
+        fixture.sketchId,
+        fixture.moved([bottom, right, top, left], 5, 5),
+        fixture.solve
+      )
+    ).rejects.toThrow(/holds part of the selection/);
+    // Nothing moved: the corner did not leave its lock and no side tore off.
+    expect(fixture.manager.document).toBe(document);
+    expect(fixture.numbers(bottom).x1).toBe(0);
+    expect(fixture.numbers(right).x1).toBe(20);
+  });
+
+  it('a selection held by a dimension to locked geometry outside it holds', async () => {
+    const fixture = rectangleSketch();
+    const { bottom, right, top, left, tail } = fixture.ids;
+    // The tail's far end is locked and its length driven, so the corner it
+    // hangs off cannot travel far from where it is.
+    fixture.constrain({
+      constraintKind: 'lock',
+      point: point(tail, 'start'),
+      x: 30,
+      y: 20
+    });
+    fixture.constrain({
+      constraintKind: 'distance',
+      a: point(tail, 'start'),
+      b: point(tail, 'end'),
+      value: Math.hypot(10, 10)
+    });
+    await expect(
+      sketchSelectionMoveCommands(
+        fixture.manager.document,
+        fixture.sketchId,
+        fixture.moved([bottom, right, top, left], -6, 4),
+        fixture.solve
+      )
+    ).rejects.toBeInstanceOf(SketchEditUnkeptError);
+  });
+
+  it('an unconstrained selection moves exactly, without a solve', async () => {
+    const fixture = rectangleSketch();
+    const manager = new CommandManager(
+      createProjectDocument('S05 free', toUserId('user_s05_free'))
+    );
+    manager.execute(
+      commandFactories.addSketch({
+        name: 'Free',
+        planeRef: { type: 'canonical', plane: 'XY', offset: 0 },
+        objects: [
+          { objectKind: 'point', x: 1, y: 2 },
+          {
+            objectKind: 'spline',
+            method: 'fit',
+            points: [
+              { x: 0, y: 0 },
+              { x: 3, y: 4 },
+              { x: 6, y: 0 }
+            ],
+            closed: false
+          }
+        ]
+      })
+    );
+    const sketchId = manager.document.sketchOrder[0]!;
+    const ids = findSketch(manager.document, sketchId)!.objectIds;
+    let solves = 0;
+    const updates = ids.map((objectId) => {
+      const node = ownEntry(manager.document.nodes, objectId);
+      if (node?.kind !== 'sketch-object') throw new Error('missing');
+      return {
+        objectId,
+        data: translateSketchObject(node.data, 2, -1, resolve)
+      };
+    });
+    const { commands } = await sketchSelectionMoveCommands(
+      manager.document,
+      sketchId,
+      updates,
+      async (...args) => {
+        solves += 1;
+        return fixture.solve(...args);
+      }
+    );
+    manager.execute(composeCommands('Move 2 entities', commands));
+    expect(solves).toBe(0);
+    const [lone, spline] = ids.map((id) => {
+      const node = ownEntry(manager.document.nodes, id);
+      if (node?.kind !== 'sketch-object') throw new Error('missing');
+      return node.data;
+    });
+    expect(lone).toMatchObject({ x: 3, y: 1 });
+    expect(spline).toMatchObject({
+      points: [
+        { x: 2, y: -1 },
+        { x: 5, y: 3 },
+        { x: 8, y: -1 }
+      ]
+    });
+  });
+
+  it('refuses geometry that is no longer in the sketch', async () => {
+    const fixture = rectangleSketch();
+    await expect(
+      sketchSelectionMoveCommands(
+        fixture.manager.document,
+        fixture.sketchId,
+        [
+          {
+            objectId: 'ent_missing' as EntityId,
+            data: { objectKind: 'point', x: 0, y: 0 }
+          }
+        ],
+        fixture.solve
+      )
+    ).rejects.toThrow(/no longer available/);
+  });
+});

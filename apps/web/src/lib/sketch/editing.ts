@@ -196,7 +196,62 @@ export async function sketchEntitiesEditCommands(
     if (!heldMiss) return [...commands, ...followed];
     miss = heldMiss;
   }
-  throw new Error(unkeptRequestMessage(prospective, miss));
+  throw new SketchEditUnkeptError(unkeptRequestMessage(prospective, miss));
+}
+
+/**
+ * Thrown when the solve cannot keep a value the edit asked for: a
+ * constraint holds it where it was. Nothing is committed.
+ */
+export class SketchEditUnkeptError extends Error {
+  override name = 'SketchEditUnkeptError';
+}
+
+/**
+ * S05: a multi-selection dragged by one rigid offset, as one edit. Every
+ * member's moved data is solved together through the single-entity edit
+ * path (one solve, no second solver path), so relations among the members
+ * hold by construction, geometry outside the selection follows, and
+ * driving dimensions stay as written. When a lock or a dimension to
+ * geometry that cannot follow holds any member, the whole selection holds
+ * and the refusal says so; nothing is torn apart or committed.
+ */
+export async function sketchSelectionMoveCommands(
+  base: ProjectDocument,
+  sketchId: SketchId,
+  updates: readonly { objectId: EntityId; data: SketchObjectData }[],
+  solve: (
+    document: ProjectDocument,
+    sketchId: SketchId,
+    anchor?: SketchSolveAnchor
+  ) => Promise<SketchSolveOutcome>
+): Promise<{ label: string; commands: AnyCommand[] }> {
+  if (!updates.length) throw new Error('Nothing is selected to move.');
+  const sketch = findSketch(base, sketchId);
+  for (const { objectId } of updates) {
+    if (!sketch?.objectIds.includes(objectId))
+      throw new Error('The selected geometry is no longer available.');
+  }
+  const label = `Move ${updates.length} entities`;
+  try {
+    return {
+      label,
+      commands: await sketchEntitiesEditCommands(
+        base,
+        sketchId,
+        updates,
+        solve,
+        label
+      )
+    };
+  } catch (error) {
+    if (error instanceof SketchEditUnkeptError) {
+      throw new SketchEditUnkeptError(
+        'A constraint holds part of the selection where it is (a lock, or a dimension to geometry that cannot follow). Remove or edit it to move the selection; nothing was moved.'
+      );
+    }
+    throw error;
+  }
 }
 
 /** A requested value the solve did not keep, and where it landed. */
