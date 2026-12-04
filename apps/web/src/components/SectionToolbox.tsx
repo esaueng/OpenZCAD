@@ -226,9 +226,6 @@ export function SectionToolbox({
   // still an edit, and is committed exactly.
   const edited = useRef(false);
   const pendingSliderOffset = useRef<number | null>(null);
-  // The pointer holding the slider. A key released meanwhile (Shift, say)
-  // does not end that drag: only the pointer's own release commits it.
-  const sliderPointer = useRef<number | null>(null);
   // A drag reports a position on every pointer move, and each one re-cuts
   // every body on screen. The thumb follows the pointer from this
   // component's own state; the cut follows at most once per frame, and the
@@ -649,40 +646,14 @@ export function SectionToolbox({
             pendingSliderOffset.current = offset;
             onOffset(offset);
           }}
-          onPointerDown={(event) => {
-            // Only the primary pointer drags the slider. A second button
-            // pressed mid-drag is not a new drag, and one pressed on its own
-            // never gets the slider's release.
-            if (!event.isPrimary || event.button !== 0) return;
-            sliderPointer.current = event.pointerId;
-          }}
-          onPointerUp={(event) => {
-            if (sliderPointer.current === event.pointerId) {
-              sliderPointer.current = null;
-            }
-            commitSlider();
-          }}
-          onPointerCancel={(event) => {
-            if (sliderPointer.current === event.pointerId) {
-              sliderPointer.current = null;
-            }
-            commitSlider();
-          }}
-          onLostPointerCapture={(event) => {
-            // The drag's pointer let go somewhere the slider never heard.
-            if (sliderPointer.current !== event.pointerId) return;
-            sliderPointer.current = null;
-            commitSlider();
-          }}
+          onPointerUp={commitSlider}
+          onPointerCancel={commitSlider}
           onKeyUp={(event) => {
-            if (sliderPointer.current !== null) return;
-            if (!SLIDER_KEYS.has(event.key)) return;
-            commitSlider();
+            // Only the slider's own keys move it, so only their release
+            // commits: releasing Shift mid-drag must not end the drag.
+            if (SLIDER_KEYS.has(event.key)) commitSlider();
           }}
-          onBlur={() => {
-            sliderPointer.current = null;
-            commitSlider();
-          }}
+          onBlur={commitSlider}
           aria-label="Section plane offset"
           aria-valuetext={`${formatSectionOffset(shownOffset)} ${units}`}
         />
