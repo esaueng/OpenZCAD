@@ -607,6 +607,12 @@ export class ProjectJoinBusy extends Error {
 export interface ProjectGroupState {
   readonly epoch: number;
   readonly keyEpoch: number;
+  /**
+   * This account's own rotation is due but waits: a viewer's sweep cannot
+   * commit until an owner or editor settles a pending proposal (ADR-024,
+   * Amendment 2026-12-04).
+   */
+  readonly rotationWaits?: true;
 }
 
 const DEFAULT_ATTEMPTS = 4;
@@ -3576,7 +3582,9 @@ async function commitLoop(
       departures.rejected.length > 0 &&
       status.roles?.users.find((user) => user.userId === ctx.account.userId)
         ?.role === 'viewer';
-    if (waits && options.sweep) return caught;
+    if (waits && options.sweep) {
+      return group.rotationDue ? { ...caught, rotationWaits: true } : caught;
+    }
     const asked = waits
       ? await build(status, group, NO_DEPARTURES)
       : ((await build(status, group, departures)) ??

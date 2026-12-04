@@ -915,7 +915,7 @@ export function removalParticipant(
           const state = await joinProjectGroup(groups, project.projectId);
           // A viewer's rotation can wait on a pending change only an owner
           // or editor settles (ADR-024, Amendment 2026-12-04): still due.
-          if ((await groups.api.group(project.projectId)).group.rotationDue) {
+          if (state.rotationWaits) {
             left.push({
               projectId: project.projectId,
               reason:
