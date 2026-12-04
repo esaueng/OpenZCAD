@@ -13,6 +13,7 @@ function request(body: unknown = valid, headers: Record<string, string> = {}) {
     method: 'POST',
     headers: {
       Origin: 'https://app.test',
+      'Sec-Fetch-Site': 'same-origin',
       'Content-Type': 'application/json',
       ...headers
     },
@@ -23,6 +24,10 @@ function setup() {
   const record = vi.fn().mockResolvedValue(undefined);
   const env: GlimpseEnv = {
     GLIMPSE: { record },
+    AUTH_OTP_PEPPER: 'test-pepper',
+    AUTH_REQUEST_LIMITER: {
+      limit: vi.fn().mockResolvedValue({ success: true })
+    },
     GLIMPSE_BASIC_ENABLED: 'true',
     GLIMPSE_USAGE_ENABLED: 'true',
     GLIMPSE_USAGE_LIMITER: {
@@ -82,6 +87,7 @@ describe('Glimpse privacy boundary', () => {
       method: 'POST',
       headers: {
         Origin: 'https://app.test',
+        'Sec-Fetch-Site': 'same-origin',
         'Content-Type': 'application/json'
       },
       body: new ReadableStream({
@@ -103,6 +109,36 @@ describe('Glimpse privacy boundary', () => {
     expect((await handleGlimpseUsage(request(), env)).status).toBe(429);
     expect(record).not.toHaveBeenCalled();
   });
+  it('does not let one source spend the shared ingestion budget', async () => {
+    const { record, env } = setup();
+    const seen = new Set<string>();
+    env.AUTH_REQUEST_LIMITER = {
+      limit: vi.fn(async ({ key }: { key: string }) => {
+        const success = !seen.has(key);
+        seen.add(key);
+        return { success };
+      })
+    };
+    const submit = (address: string, fetchSite = 'same-origin') =>
+      handleGlimpseUsage(
+        request(valid, {
+          'CF-Connecting-IP': address,
+          'Sec-Fetch-Site': fetchSite
+        }),
+        env
+      );
+    expect((await submit('2001:db8::1', '')).status).toBe(403);
+    expect((await submit('2001:db8::1')).status).toBe(204);
+    expect((await submit('2001:db8::2')).status).toBe(429);
+    expect((await submit('2001:db8:0:1::1')).status).toBe(204);
+    expect([...seen]).toHaveLength(2);
+    expect(
+      [...seen].every((key) => /^glimpse-usage:[0-9a-f]{64}$/.test(key))
+    ).toBe(true);
+    expect(env.GLIMPSE_USAGE_LIMITER!.limit).toHaveBeenCalledTimes(2);
+    expect(record).toHaveBeenCalledTimes(2);
+  });
+
   it('has deployment kill switches and no required analytics dependency', async () => {
     const { record, env } = setup();
     env.GLIMPSE_USAGE_ENABLED = 'false';

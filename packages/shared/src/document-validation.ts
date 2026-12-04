@@ -78,20 +78,34 @@ export class JsonComplexityGuard {
   private separators = 0;
   private inString = false;
   private escaped = false;
+  private stringBytes = 0;
   constructor(
     private readonly maxDepth = MAX_DOCUMENT_DEPTH + 4,
-    private readonly maxSeparators = MAX_DOCUMENT_VALUES * 2
+    private readonly maxSeparators = MAX_DOCUMENT_VALUES * 2,
+    private readonly maxStringBytes?: number
   ) {}
   consume(text: string): void {
     for (const char of text) {
       if (this.inString) {
+        if (!this.escaped && char === '"') {
+          this.inString = false;
+          continue;
+        }
+        if (this.maxStringBytes !== undefined) {
+          const code = char.codePointAt(0)!;
+          this.stringBytes +=
+            code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+          if (this.stringBytes > this.maxStringBytes)
+            throw new Error('JSON exceeds the string byte limit.');
+        }
         if (this.escaped) this.escaped = false;
         else if (char === '\\') this.escaped = true;
-        else if (char === '"') this.inString = false;
         continue;
       }
-      if (char === '"') this.inString = true;
-      else if (char === '{' || char === '[') {
+      if (char === '"') {
+        this.inString = true;
+        this.stringBytes = 0;
+      } else if (char === '{' || char === '[') {
         this.depth += 1;
         this.separators += 1;
       } else if (char === '}' || char === ']') this.depth -= 1;

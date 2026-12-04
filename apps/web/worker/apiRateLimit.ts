@@ -119,9 +119,8 @@ export const SHARED_LOAD_CEILING_SOURCES = 1_800;
  */
 export const REQUEST_LIMITS = {
   /**
-   * Email-code verification and desktop refresh, per address: sign-in
-   * routes with no other per-address limit before their body is read
-   * (judgment: far above what a person typing a code needs).
+   * Email-code verification and desktop config, approval, refresh and
+   * logout, per address. Optional telemetry uses a separate key in this binding.
    */
   AUTH_REQUEST_LIMITER: 30,
   /**
@@ -130,10 +129,8 @@ export const REQUEST_LIMITS = {
    */
   DESKTOP_EXCHANGE_LIMITER: 60,
   /**
-   * Desktop sign-in start, per address, before the body is read or D1 is
-   * touched; D1's own 20-per-15-minutes allowance stays behind it
-   * (judgment: a person starts a sign-in a few times, not every few
-   * seconds).
+   * Email and desktop sign-in starts, per address, before reading the body
+   * or attempting Turnstile or D1. The slower login controls stay behind it.
    */
   DESKTOP_START_LIMITER: 10,
   /** Anonymous assistant proposals (development only), per address. */
@@ -304,7 +301,7 @@ function currentWindowStart(): number {
 
 export async function publicRequestBucket(
   request: Request,
-  env: CloudflareEnv,
+  env: Pick<CloudflareEnv, 'AUTH_OTP_PEPPER'>,
   scope: string
 ): Promise<string> {
   const secret = env.AUTH_OTP_PEPPER;

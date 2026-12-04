@@ -231,6 +231,12 @@ export function CloudDataDeletionDialog({
             <div className="cloud-deletion-impact">
               <strong>This cannot be undone in OpenZCAD.</strong>
               <p>{inventory(scope, preview)}</p>
+              {scope === 'profile' ? (
+                <p>
+                  Assistant usage linked to your account will be deleted. We
+                  keep only anonymous monthly assistant costs.
+                </p>
+              ) : null}
               {scope === 'profile' && plaintextProjectCount === undefined ? (
                 <p>
                   Sharing on retained unencrypted projects will be revoked:

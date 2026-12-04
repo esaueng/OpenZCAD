@@ -555,6 +555,8 @@ mod acvp_vectors;
 
 #[cfg(test)]
 mod tests {
+    mod seal2_vectors;
+
     use super::*;
     use p256::ecdsa::signature::Verifier;
     use p256::ecdsa::VerifyingKey;
@@ -1348,11 +1350,10 @@ mod tests {
     }
 
     /// `cross_vectors.txt`: `name:` lines, each followed by indented hex.
-    fn cross_vectors() -> HashMap<String, Vec<u8>> {
+    fn read_cross_vectors(text: &str) -> HashMap<String, Vec<u8>> {
         let mut vectors = HashMap::new();
         let mut name: Option<String> = None;
         let mut value = String::new();
-        let text = include_str!("cross_vectors.txt");
         for line in text.lines().filter(|line| !line.starts_with('#')) {
             if let Some(hex) = line.strip_prefix("  ") {
                 value.push_str(hex.trim());
@@ -1376,7 +1377,7 @@ mod tests {
     /// produces and verifies.
     #[test]
     fn matches_the_shared_cross_vectors() {
-        let vectors = cross_vectors();
+        let vectors = read_cross_vectors(include_str!("cross_vectors.txt"));
         let get = |name: &str| vectors.get(name).unwrap_or_else(|| panic!("no {name}"));
         let key_id = format!("{KEY_ID_PREFIX}{}", "cd".repeat(KEY_ID_HEX_BYTES));
         let store = MemoryStore::default();

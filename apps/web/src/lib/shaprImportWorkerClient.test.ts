@@ -25,6 +25,7 @@ class FakeWorker {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.useRealTimers();
   FakeWorker.latest = null;
 });
 
@@ -41,6 +42,19 @@ describe('SHAPR parser worker client', () => {
     controller.abort();
 
     await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(FakeWorker.latest?.terminated).toBe(true);
+  });
+
+  it('terminates an unresponsive parser when the deadline expires', async () => {
+    vi.stubGlobal('Worker', FakeWorker);
+    vi.useFakeTimers();
+    const pending = inspectShaprPair(
+      new File([], 'sample.shapr'),
+      new File([], 'sample.step')
+    );
+    const refused = expect(pending).rejects.toThrow('time limit');
+    await vi.advanceTimersByTimeAsync(120_000);
+    await refused;
     expect(FakeWorker.latest?.terminated).toBe(true);
   });
 

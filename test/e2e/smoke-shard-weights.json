@@ -108,6 +108,7 @@
   "gear-face-width.spec.ts": 109,
   "gear-height-preview.spec.ts": 105,
   "gear-mesh.spec.ts": 42,
+  "screw-coupling.spec.ts": 11,
   "gear-stale-reference.spec.ts": 111,
   "gear.spec.ts": 12,
   "hint-lane.spec.ts": 42,

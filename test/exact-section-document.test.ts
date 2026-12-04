@@ -15,8 +15,12 @@ import {
 import { buildDemoDocument, DEMO_DEFINITIONS } from '../apps/web/src/lib/demos';
 import {
   describeSectionOutline,
-  sectionOutlineFromReport
+  sectionOutlineFromReport,
+  sectionPlaneSpec,
+  sectionPlaneSpecFor
 } from '../apps/web/src/lib/sectionOutline';
+import { sectionPlaneFrame } from '../packages/kernel-adapter/src/exact-section';
+import { sectionPlaneThrough } from '../packages/viewport/src/sectionPlane';
 
 /**
  * The document-level exact section: what the app asks for when the section
@@ -423,5 +427,79 @@ describe('exportSectionDxf', () => {
     ).rejects.toThrow(
       /cylindrical section parallel to axis requires authoritative cap clipping/
     );
+  }, 120_000);
+});
+
+describe('a section plane at 45 degrees', () => {
+  /**
+   * The 20 x 10 x 6 bar cut on y + z = 8: a plane leaning 45 degrees
+   * between Y and Z, given the way the section view will give it, as an
+   * origin, a normal and an offset along it. The cut runs from (y 8, z 0)
+   * to (y 2, z 6), so the true section is 20 by 6 sqrt 2.
+   */
+  function solidBar(): ProjectDocument {
+    return addPrimitiveFeature(
+      createProjectDocument('Lean', toUserId('user_section')),
+      {
+        name: 'bar',
+        primitiveKind: 'box',
+        dimensions: { width: 20, height: 10, depth: 6 }
+      }
+    );
+  }
+  const geometry = sectionPlaneThrough([10, 5, 0], [0, 1, 1]);
+  // 1.5 sqrt 2 along the normal from (10, 5, 0) lands on (10, 6.5, 1.5).
+  const LEANING = sectionPlaneSpecFor(geometry, 1.5 * Math.SQRT2);
+
+  it('asks the kernel about the plane at origin + offset * normal', () => {
+    expect(LEANING.normal[0]).toBe(0);
+    expect(LEANING.normal[1]).toBeCloseTo(Math.SQRT1_2, 15);
+    expect(LEANING.normal[2]).toBeCloseTo(Math.SQRT1_2, 15);
+    expect(LEANING.origin[0]).toBe(10);
+    expect(LEANING.origin[1]).toBeCloseTo(6.5, 12);
+    expect(LEANING.origin[2]).toBeCloseTo(1.5, 12);
+    // The axis planes still ask about the axis times the offset.
+    expect(sectionPlaneSpec({ plane: 'XY', offset: 3 })).toEqual(XY_AT_3);
+    expect(sectionPlaneSpec({ plane: 'XZ', offset: -2 })).toEqual({
+      origin: [0 * -2, -2, 0 * -2],
+      normal: [0, 1, 0]
+    });
+  });
+
+  it('returns the exact leaning section in document space', async () => {
+    const exact = await kernel();
+    const report = await exact.sectionOutline(solidBar(), LEANING);
+    expect(report.refusals).toEqual([]);
+    expect(report.regions).toHaveLength(1);
+    const region = report.regions[0]!;
+    expect(Math.abs(region.area - 120 * Math.SQRT2)).toBeLessThan(1e-9);
+    expect(region.boundary).toBe('exact');
+    expect(region.loops.map((loop) => loop.kind)).toEqual(['outer']);
+    for (const point of region.loops[0]!.points) {
+      expect(point[1] + point[2]).toBeCloseTo(8, 9);
+    }
+  }, 120_000);
+
+  it('draws it in the plane frame: X running left, the slope up the page', async () => {
+    // Up is world Z where the plane allows it: v = (0, -1, 1) / sqrt 2,
+    // and u = v x n = -X, so the drawing looks at the cut from its front.
+    const frame = sectionPlaneFrame(LEANING);
+    expect(frame.u[0]).toBeCloseTo(-1, 15);
+    expect(frame.u[1]).toBeCloseTo(0, 15);
+    expect(frame.u[2]).toBeCloseTo(0, 15);
+    expect(frame.v[0]).toBeCloseTo(0, 15);
+    expect(frame.v[1]).toBeCloseTo(-Math.SQRT1_2, 15);
+    expect(frame.v[2]).toBeCloseTo(Math.SQRT1_2, 15);
+
+    const exact = await kernel();
+    const text = await exact.exportSectionDxf(solidBar(), LEANING);
+    // Measured from the cut point (10, 6.5, 1.5): x from -10 to 10, and
+    // the slope from (y 8, z 0) at -1.5 sqrt 2 to (y 2, z 6) at 4.5 sqrt 2.
+    const xs = values(text, 10);
+    const ys = values(text, 20);
+    expect(Math.min(...xs)).toBeCloseTo(-10, 6);
+    expect(Math.max(...xs)).toBeCloseTo(10, 6);
+    expect(Math.min(...ys)).toBeCloseTo(-1.5 * Math.SQRT2, 6);
+    expect(Math.max(...ys)).toBeCloseTo(4.5 * Math.SQRT2, 6);
   }, 120_000);
 });

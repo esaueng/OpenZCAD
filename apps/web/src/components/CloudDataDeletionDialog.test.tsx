@@ -110,6 +110,11 @@ describe('CloudDataDeletionDialog', () => {
       )
     ).toBeVisible();
     expect(
+      screen.getByText(
+        'Assistant usage linked to your account will be deleted. We keep only anonymous monthly assistant costs.'
+      )
+    ).toBeVisible();
+    expect(
       screen.getByText(/Your projects will stay anonymously owned/)
     ).toBeVisible();
     expect(

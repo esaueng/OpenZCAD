@@ -18,6 +18,7 @@ import {
   coupledJointLimits,
   couplingsOfJoint,
   createId,
+  screwOfCoupling,
   type AssemblyComponent,
   type AssemblyCoupling,
   type AssemblyDofLimit,
@@ -58,6 +59,8 @@ import { formatStudyTime } from '../../lib/assembly/motionStudy';
 import { AssemblyNameField } from './AssemblyNameField';
 import { PlaybackControl } from './PlaybackControl';
 import { gearMeshCardContext } from './gearMeshEntry';
+import { JointCouplingEditor } from './JointCouplingEditor';
+import { couplingTargets } from '../../lib/assembly/jointCoupling';
 
 export interface AssemblyDetailsProps {
   document: ProjectDocument;
@@ -112,8 +115,10 @@ function NumberField({
 }
 
 /**
- * A coupling in a few words: "0.5 turns per turn, the other way" for two
- * turns, "12.57 mm per turn" when one side slides (a rack and its pinion).
+ * A coupling in a few words. A gear pair: "0.5 turns per turn, the other
+ * way" for two gears, "12.57 mm per turn" for a rack and its pinion. AS08:
+ * "screw, 2 mm lead, right-hand" for a screw, and a ratio set by hand as it
+ * was typed, "-0.1 mm per °".
  */
 export function couplingSummary(
   set: Pick<AssemblySet, 'joints'>,
@@ -129,6 +134,16 @@ export function couplingSummary(
   const to = unitOf(coupling.driven);
   const size = Math.abs(coupling.ratio);
   const number = (value: number) => String(Number(value.toFixed(4)));
+  const screw = screwOfCoupling(set, coupling);
+  if (screw)
+    return `screw, ${number(screw.lead)} ${length} lead, ${screw.hand}-hand`;
+  // A ratio set by hand (AS08) reads as it was typed: signed, in the units
+  // the form showed beside it, to six significant digits.
+  if (!coupling.gears && from && to)
+    return `${String(Number(coupling.ratio.toPrecision(6)))} ${unitSymbol(
+      to,
+      lengthUnit
+    )} per ${unitSymbol(from, lengthUnit)}`;
   if (from === 'deg' && to === 'deg')
     return `${number(size)} turns per turn, ${
       coupling.ratio < 0 ? 'the other way' : 'the same way'
@@ -137,6 +152,10 @@ export function couplingSummary(
     return `${number(size * 360)} ${length} per turn`;
   if (from === 'mm' && to === 'deg')
     return `${number(360 / size)} ${length} per turn`;
+  if (from === 'mm' && to === 'mm')
+    return `${number(size)} ${length} per ${length}, ${
+      coupling.ratio < 0 ? 'the other way' : 'the same way'
+    }`;
   return `ratio ${number(size)}`;
 }
 
@@ -176,6 +195,19 @@ export function JointDetails({
   const unsolved = model.solution.unsolved.get(joint.id) ?? null;
   const playing = playback?.kind === 'joint' && playback.jointId === joint.id;
   const couplings = couplingsOfJoint(model.set, joint.id);
+  // AS08: the inline form that couples this joint, or edits one coupling.
+  const [couplingForm, setCouplingForm] = useState<
+    null | { mode: 'new' } | { mode: 'edit'; couplingId: string }
+  >(null);
+  const editedCoupling =
+    couplingForm?.mode === 'edit'
+      ? couplings.find((c) => c.id === couplingForm.couplingId)
+      : undefined;
+  const canCouple =
+    joint.kind !== 'ball' &&
+    units.length > 0 &&
+    unsolved === null &&
+    couplingTargets(model.set, joint, model.solution.unsolved).length > 0;
   // Read the gears only for a joint that is coupled.
   const coupled = couplings.length > 0;
   const gears = useMemo(
@@ -348,6 +380,19 @@ export function JointDetails({
               {coupling.name}: moves with {other?.name ?? 'another joint'} ·{' '}
               {couplingSummary(model.set, coupling, lengthUnit)}
             </span>
+            {coupling.gears ? null : (
+              <button
+                type="button"
+                className="assembly-link-button"
+                aria-label={`Edit ${coupling.name}`}
+                title="Change the ratio; the joints keep their saved pose"
+                onClick={() =>
+                  setCouplingForm({ mode: 'edit', couplingId: coupling.id })
+                }
+              >
+                Edit
+              </button>
+            )}
             <button
               type="button"
               className="assembly-link-button"
@@ -366,6 +411,34 @@ export function JointDetails({
           </p>
         );
       })}
+
+      {couplingForm && (couplingForm.mode === 'new' || editedCoupling) ? (
+        <JointCouplingEditor
+          key={couplingForm.mode === 'edit' ? couplingForm.couplingId : 'new'}
+          set={model.set}
+          unsolved={model.solution.unsolved}
+          joint={joint}
+          {...(editedCoupling ? { coupling: editedCoupling } : {})}
+          lengthUnit={lengthUnit}
+          onApply={(command, done) => {
+            if (!execute(command)) return false;
+            setCouplingForm(null);
+            onStatus(done);
+            return true;
+          }}
+          onCancel={() => setCouplingForm(null)}
+        />
+      ) : canCouple ? (
+        <button
+          type="button"
+          className="assembly-link-button"
+          title="Make another joint move with this one: by a ratio, or as a screw"
+          onClick={() => setCouplingForm({ mode: 'new' })}
+        >
+          <Link2 size={12} aria-hidden="true" />
+          Couple with another joint
+        </button>
+      ) : null}
 
       {units.length > 0 ? (
         <div className="assembly-animate" role="group" aria-label="Animate">

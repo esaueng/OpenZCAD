@@ -105,13 +105,7 @@ export async function readAssistantDataConsent(
   userId: UserId
 ): Promise<AssistantDataConsentRecord> {
   if (!db || !(await isAssistantDataConsentStorageReady(db))) return UNASKED;
-  const row = await db
-    .prepare(
-      `SELECT consent, copy_version, updated_at, revision FROM ai_data_consents
-       WHERE user_id = ?`
-    )
-    .bind(userId)
-    .first<ConsentRow>();
+  const row = await assistantDataConsentRead(db, userId).first<ConsentRow>();
   if (!row) return UNASKED;
   const revision = Number(row.revision);
   if (row.consent !== 'allowed' && row.consent !== 'declined') {
@@ -130,12 +124,34 @@ export async function readAssistantDataConsent(
     : record;
 }
 
-/** Whether the account allowed the built-in assistant for the current copy. */
-export async function builtInAssistantAllowedFor(
-  db: D1Database | undefined,
-  userId: UserId
-): Promise<boolean> {
-  return (await readAssistantDataConsent(db, userId)).consent === 'allowed';
+function assistantDataConsentRead(db: D1Database, userId: UserId) {
+  return db
+    .prepare(
+      `SELECT consent, copy_version, updated_at, revision FROM ai_data_consents
+     WHERE user_id = ?`
+    )
+    .bind(userId);
+}
+
+/** Primary-database check, in the same snapshot as the project check. */
+export async function readAssistantDispatchConsent(
+  db: D1Database,
+  userId: UserId,
+  projectConsent: D1PreparedStatement | undefined
+) {
+  const [account, project] = await db.batch([
+    assistantDataConsentRead(db, userId),
+    ...(projectConsent ? [projectConsent] : [])
+  ]);
+  const row = account?.results?.[0] as ConsentRow | undefined;
+  return {
+    allowedRevision:
+      row?.consent === 'allowed' &&
+      Number(row.copy_version) === BUILT_IN_ASSISTANT_CONSENT_VERSION
+        ? Number(row.revision)
+        : undefined,
+    project: project?.results?.[0]
+  };
 }
 
 export function parseAssistantDataConsentRequest(

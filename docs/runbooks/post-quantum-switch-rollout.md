@@ -54,21 +54,22 @@ list stops **new** switches only:
 - No new PQ floor: the floor append, a version 4 setup or replacement
   identity, new PQ key announcements and version 3 approval requests are
   refused for accounts that have not switched.
-- A **switched** account keeps every path it has. The Worker recognises it
-  by its floor (a version 4 entry in any identity generation) and never
-  refuses it for the rollout. Its paths are:
+- A **switched** account must keep its PQ management paths. The Worker
+  recognises it by its floor (a version 4 entry in any identity generation)
+  and never refuses it for the rollout. Its paths are:
   - version 4 device-list appends: adding, approving, upgrading and removing
     devices, and rotations;
   - Seal 2 deliveries and hybrid approvals;
   - hybrid contacts records;
-  - **credential migration** (`migratePqCredential`), so its un-migrated
-    passkeys and recovery key are never stranded;
+  - **credential migration** (`migratePqCredential`), which remains
+    available to the client while the gate is closed;
   - a version 4 replacement identity.
 - A switched account is never pushed back to classical writes. The client's
   floor marker and the Worker both refuse classical account-scoped writes
   after the floor, whatever the flag says.
-- `/api/e2ee/config` stops reporting `pqSwitchEnabled` for it. A switched
-  account's own paths do not read that field.
+- `/api/e2ee/config` stops reporting `pqSwitchEnabled` for it. The
+  switched account's management UI must use the verified floor. See the
+  known passkey migration issue under [Pausing](#5-pausing).
 
 Regression tests: `test/e2ee-pq-switch-canary.test.ts` (the semantics, the
 config, the Worker gate and switched accounts while closed) and
@@ -82,47 +83,55 @@ before section 3 opens the switch to anyone.
 
 ### Prerequisites on `main`
 
-The Worker gate and this runbook ship ahead of the client flows that use
-them. As of this runbook's first version, **no production caller runs the
-switch or credential migration**: `commitPqSwitch` and
-`migratePqCredential` exist and are tested, but nothing in the app calls
-them, and the shipped device-approval client still sends classical-only
-requests. A canary account could therefore neither switch nor upgrade a
-device. Do not name any account in `E2EE_PQ_SWITCH_CANARY_EMAILS`, and do
-not turn the flag on, until **all** of these are merged to `main` and
-deployed to the target:
+The stage (a) primitives and stage (b) switch are merged to `main` and
+deployed to beta. The rollout gate stays closed with
+`E2EE_PQ_SWITCH_ENABLED` set to `"false"` and
+`E2EE_PQ_SWITCH_CANARY_EMAILS` empty. Settings calls the switch and
+credential migration, and the client can request and grant hybrid device
+approvals. The merged stage (b) changes include:
 
-- **#2619** (wave 4C): per-device PQ keys, version 3 device approval, and
-  the Settings entry that runs the switch.
-- **Wave 6B**: the post-floor client flows, including fresh-browser
-  enrollment of a switched account. It has no PR yet.
-- **Wave 6C**: the desktop Keychain bridge for host-held PQ device keys. It
-  has no PR yet.
-- **#2622**: the refusal of plaintext project creates after the PQ floor.
-- **Issue #2618 is empty**: every release blocker listed there is closed.
+- [#2611](https://github.com/esaueng/OpenZCAD/pull/2611): Worker validation
+  and storage for the PQ floor and version 4 device lists.
+- [#2614](https://github.com/esaueng/OpenZCAD/pull/2614): Worker support for
+  PQ approvals, identity transitions and genesis entries.
+- [#2617](https://github.com/esaueng/OpenZCAD/pull/2617): switch commit,
+  credential migration and read-only historical unlock.
+- [#2619](https://github.com/esaueng/OpenZCAD/pull/2619) (wave 4C):
+  per-device PQ keys, version 3 approvals and the Settings entry.
+- [#2622](https://github.com/esaueng/OpenZCAD/pull/2622): enforcement of
+  the post-floor policy on plaintext project creates.
+- [#2626](https://github.com/esaueng/OpenZCAD/pull/2626): per-account
+  canary gate.
+- [#2632](https://github.com/esaueng/OpenZCAD/pull/2632) (wave 6B):
+  post-floor flows, including fresh-browser enrollment.
+- [#2637](https://github.com/esaueng/OpenZCAD/pull/2637) (wave 6C):
+  macOS Keychain bridge for host-held PQ device keys.
+- [#2638](https://github.com/esaueng/OpenZCAD/pull/2638): browser
+  end-to-end switch scenario and gate cases.
 
 Record each PR's merge commit, and the deployed `build-meta.json` commit
 that contains them all, with the evidence for the items below.
 
 ### Release checks
 
-1. **Every release blocker in issue #2618 is closed**, and with them **all
-   five ADR-024 "Open issues for stage (b)"**, each by a merged PR with its
-   regression test:
-   1. the contacts fence predicate;
-   2. the epoch-wrap fence on every path;
-   3. gaps the readback cannot repair;
-   4. historical-unlock reach by K₁ reachability;
-   5. recovery key first.
+1. **Every release blocker in [#2618](https://github.com/esaueng/OpenZCAD/issues/2618)
+   is closed.** Keep the flag off and the list empty until then. Confirm
+   that [ADR-024's stage (b) issues](../adrs/ADR-024-end-to-end-encrypted-projects.md#open-issues-for-stage-b)
+   each have a resolution, a merged PR and a regression test.
 
-   The ADR text must say "Resolved" for each item and cite its PR. Do not
-   start while any item still reads `PR #PR_NUMBER` or is unresolved. The
-   ADR forbids writing any Seal 2 record before then.
+2. **The ADR's "Required tests" for stage (b) exist and pass.** Check each
+   bullet under "Stage (b) — proposed" against a named test, and confirm
+   the candidate's `checks / validate` and `checks / e2e` are green. A
+   bullet without a test blocks the rollout. On the candidate head, run
+   the full switch scenario in
+   [`encryption-pq-switch.spec.ts`](../../test/e2e/encryption-pq-switch.spec.ts)
+   and record the head SHA and result. CI smoke runs only the `@ci-smoke`
+   gate cases from this spec.
 
-2. **The ADR's "Required tests" for stage (b) exist and pass on `main`.**
-   Check each bullet under "Stage (b) — proposed" against a named test, and
-   confirm the latest `main` CI (`checks / validate`, `checks / e2e`) is
-   green. A bullet without a test blocks the rollout.
+   ```bash
+   OPENZCAD_E2E_SUITE=full pnpm exec playwright test test/e2e/encryption-pq-switch.spec.ts --grep @pq-stage-b --workers=1
+   ```
+
 3. **The stage (b) code is merged and deployed.** That means the Worker
    routes (waves 3A, 3B and 6A), the client switch (waves 4A and 4B), the
    [prerequisites above](#prerequisites-on-main) and this gate. Confirm with
@@ -138,15 +147,21 @@ that contains them all, with the evidence for the items below.
 
    Both must be listed as applied. Until they are, the PQ routes answer
    `503 E2EE_PQ_UNAVAILABLE` and nothing can switch. Stable
-   (`openzcad-stable`) needs the same check before section 5.
+   (`openzcad-stable`) needs the same check before section 7.
 
-5. **The macOS desktop app is verified on real hardware by the owner.** The
-   `apple-silicon` workflow runs only on the owner's request. The owner runs
-   a switch, unlock, device approval and credential migration in the Tauri
-   app (WKWebView, host-held PQ device keys). Agents do not dispatch that
-   workflow or claim this item.
+5. **Qualify the exact native builds on Apple hardware.** The owner records
+   results for switch, unlock and device approval in the macOS Tauri app,
+   including host-held Keychain keys and the WKWebView IPC paths (including
+   fallback). Exercise the supported iPad flows on the candidate iPad build.
+   Record both build identifiers and the minimum supported Mac and iPad app
+   versions. A Mac app older than device-list version 4 rejects a switched
+   list. The `apple-silicon` workflow runs only on the owner's request.
 6. **The independent reviews of each stage (b) PR are recorded** in those
    PRs.
+7. **Qualify passkey migration in browsers.** Record results for the
+   supported browser and passkey-provider combinations, including
+   historical unlock with an un-migrated passkey and full unlock after
+   migration. Both native shells currently disable passkeys.
 
 ## 3. Canary sequence
 
@@ -181,7 +196,7 @@ the next step.
       one shared encrypted project and one device left offline.
    5. Then exercise each flow and check it works:
       - unlock with each credential;
-      - migrate the remaining passkey;
+      - in the browser, migrate the remaining passkey;
       - approve the offline device when it returns (it must arrive pending
         and upgrade, never receive K₂ by Seal 1);
       - open projects, save versions and share;
@@ -227,14 +242,15 @@ this rollout.
   contents:
 
   ```bash
-  # Accounts that have switched (a version 4 entry in any generation):
+  # Current retained floors (a version 4 entry in any generation):
   pnpm --filter @openzcad/web exec wrangler d1 execute openzcad-beta --remote \
     --config ../../wrangler.jsonc --command "SELECT COUNT(DISTINCT user_id) AS switched FROM e2ee_device_list_entries WHERE substr(entry, 1, 5) = 'T1pEB'"
   ```
 
   The count must never exceed the number of accounts the canary has
-  included so far. It must never fall: a switched account cannot go back.
-  The `T1pEB` prefix is the stored text of every version 4 entry
+  included so far. It measures current retained floors. Account erasure
+  removes the account's device-list rows and lowers the count. The `T1pEB` prefix
+  is the stored text of every version 4 entry
   (`PQ_DEVICE_LIST_ENTRY_PREFIX`, `apps/web/worker/e2eePqFloor.ts`).
 
 - **The canary users themselves.**
@@ -284,11 +300,14 @@ lockout report, or on a 5xx rise.
   `E2EE_PQ_SWITCH_CLOSED`, which the client reports as "not available". The
   account stays classical and nothing was stored.
 
-**What pausing does not do:**
+**What switched accounts need during a pause:**
 
-- It does not un-switch any account. Switched accounts keep their PQ keys
-  and every path listed in [section 1](#what-off-means-for-an-account-that-already-switched),
-  including credential migration.
+- Pausing must preserve ongoing PQ management for already-switched
+  accounts, including the paths listed in
+  [section 1](#what-off-means-for-an-account-that-already-switched).
+  Removing a switched account from the canary currently hides the passkey
+  migration controls in Settings. See the follow-ups in
+  [#2618](https://github.com/esaueng/OpenZCAD/issues/2618).
 - It does not delete or rewrite any record.
 - There is no rollback to classical keys for a switched account. The ADR
   forbids it (Anti-downgrade), and nothing in this runbook attempts it. A

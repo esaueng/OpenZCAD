@@ -9,17 +9,14 @@ import type { AccountTier, UserId } from '@openzcad/shared';
  * charges and a charged one always holds its row. One retry per message is
  * free: it binds to the charged row once, by the request id the first
  * attempt's response named, only when it sends the same request (its
- * {@link assistantMessageFingerprint}) and only once the first attempt has
- * settled, so its spend counts before the retry runs. Each attempt's
+ * {@link assistantMessageFingerprint}) and only when the first attempt has
+ * a server-recorded eligible failure, so its spend counts before the retry runs. Each attempt's
  * outcome is recorded as the Worker saw it, and whichever attempt settles
  * last decides the refund. A message is refunded when every attempt failed
  * at the provider: without a cap when no reply reached the caller (it
  * erred, stalled, timed out or the Worker withheld an invalid reply), and
  * within the monthly cap when the gate delivered a complete reply the
- * contract refuses. A reply the browser's exact preflight refused after the
- * retry is refunded when the browser asks, once the retry has finished.
- * Both capped kinds share {@link MAX_CLIENT_REFUNDS_PER_MONTH} a month, and
- * every message is refunded at most once.
+ * contract refuses. Every message is refunded at most once.
  */
 
 /**
@@ -115,8 +112,7 @@ export function assistantCreditCost(attachmentCount: number): number {
 }
 
 /**
- * Refunds of delivered replies per account and month: a browser's claims
- * and the Worker's own refunds of delivered invalid replies share it.
+ * Refunds of delivered invalid replies per account and month.
  */
 export const MAX_CLIENT_REFUNDS_PER_MONTH = 20;
 
@@ -129,9 +125,6 @@ export const RETRY_WINDOW_MS = 15 * 60_000;
  * asking gets the burst guard's refusal instead.
  */
 export const MAX_RETRY_PENDING_POLLS = 10;
-
-/** How long after its charge a message may be refunded by the browser. */
-export const CLIENT_REFUND_WINDOW_MS = 30 * 60_000;
 
 /** Request rows older than this are pruned; usage rows stay. */
 const REQUEST_RETENTION_MS = 62 * 24 * 60 * 60_000;
@@ -213,7 +206,8 @@ export async function assistantSpendCeilingReached(
   db: D1Database,
   userId: UserId,
   allowance: AssistantCreditAllowance,
-  now = Date.now()
+  now = Date.now(),
+  reservation = 0
 ): Promise<boolean> {
   if (allowance.costCeilingMicroUsd === undefined) return false;
   const row = await db
@@ -223,7 +217,11 @@ export async function assistantSpendCeilingReached(
     )
     .bind(userId, creditPeriod(now))
     .first<{ cost_microusd: number }>();
-  return Number(row?.cost_microusd ?? 0) >= allowance.costCeilingMicroUsd;
+  const spent = Number(row?.cost_microusd ?? 0);
+  return (
+    spent >= allowance.costCeilingMicroUsd ||
+    spent + reservation > allowance.costCeilingMicroUsd
+  );
 }
 
 export function creditsExhaustedResponse(
@@ -283,13 +281,18 @@ export function retryNotAllowedResponse(): Response {
 
 /** The burst guard's own condition, for the credit statement to repeat. */
 export interface BurstGuard {
+  leaseId: string;
   bucket: string;
   requestLimit: number;
   costLimit: number;
 }
 
+// Only a live lease can charge a message. Erasure removes the lease and
+// the counters in the same batch, so a suspended admission cannot use a
+// later request's counters or recreate the erased rows.
 const BURST_OK = `(SELECT request_count <= ? AND cost_units <= ?
-   FROM ai_rate_limits WHERE user_id = ?)`;
+   FROM ai_rate_limits WHERE user_id = ?)
+   AND EXISTS (SELECT 1 FROM ai_concurrency_leases WHERE lease_id = ?)`;
 
 /**
  * Statements charging a first attempt, to run in the burst guard's batch
@@ -308,6 +311,7 @@ export function creditChargeStatements(
     fingerprint: string;
     allowance: AssistantCreditAllowance;
     burst: BurstGuard;
+    reservedCostMicroUsd: number;
     now: number;
   }
 ): D1PreparedStatement[] {
@@ -317,14 +321,16 @@ export function creditChargeStatements(
     db
       .prepare(
         `INSERT INTO ai_credit_usage
-           (user_id, period, credits_used, last_request_id)
-         SELECT ?, ?, ?, ?
-         WHERE ? <= ? AND ${BURST_OK}
+           (user_id, period, credits_used, last_request_id, cost_microusd)
+         SELECT ?, ?, ?, ?, ?
+         WHERE ? <= ? AND (? IS NULL OR ? <= ?) AND ${BURST_OK}
          ON CONFLICT(user_id, period) DO UPDATE SET
            credits_used = ai_credit_usage.credits_used + excluded.credits_used,
-           last_request_id = excluded.last_request_id
+           last_request_id = excluded.last_request_id,
+           cost_microusd = ai_credit_usage.cost_microusd + excluded.cost_microusd
          WHERE ai_credit_usage.credits_used + excluded.credits_used <= ?
-           AND (? IS NULL OR ai_credit_usage.cost_microusd < ?)
+           AND (? IS NULL OR (ai_credit_usage.cost_microusd < ?
+             AND ai_credit_usage.cost_microusd + excluded.cost_microusd <= ?))
          RETURNING credits_used`
       )
       .bind(
@@ -332,12 +338,18 @@ export function creditChargeStatements(
         period,
         input.credits,
         input.requestId,
+        input.reservedCostMicroUsd,
         input.credits,
         input.allowance.monthlyCredits,
+        ceiling,
+        input.reservedCostMicroUsd,
+        ceiling,
         input.burst.requestLimit,
         input.burst.costLimit,
         input.burst.bucket,
+        input.burst.leaseId,
         input.allowance.monthlyCredits,
+        ceiling,
         ceiling,
         ceiling
       ),
@@ -366,7 +378,7 @@ export function creditChargeStatements(
 }
 
 /**
- * The statement binding a retry to the message it retries, to run in the
+ * The statements binding a retry and booking its spend, to run in the
  * burst guard's batch: once per message, for the same request (its
  * fingerprint), within the retry window, once the first attempt has
  * settled, while the message is unrefunded and, under a spend ceiling,
@@ -374,7 +386,7 @@ export function creditChargeStatements(
  * returns the charged row's id and period (the month the credits stay
  * with) when it bound.
  */
-export function creditRetryStatement(
+export function creditRetryStatements(
   db: D1Database,
   input: {
     userId: UserId;
@@ -383,37 +395,69 @@ export function creditRetryStatement(
     fingerprint: string;
     allowance: AssistantCreditAllowance;
     burst: BurstGuard;
+    reservedCostMicroUsd: number;
     now: number;
   }
-): D1PreparedStatement {
+): D1PreparedStatement[] {
   const ceiling = input.allowance.costCeilingMicroUsd ?? null;
-  return db
-    .prepare(
-      `UPDATE ai_credit_requests SET retry_request_id = ?
+  const period = creditPeriod(input.now);
+  return [
+    db
+      .prepare(
+        `UPDATE ai_credit_requests SET retry_request_id = ?
        WHERE request_id = ? AND user_id = ? AND fingerprint = ?
          AND retry_request_id IS NULL AND refunded = 0
-         AND first_outcome IS NOT NULL
+         AND first_outcome IN (${ANY_FAILURE})
          AND created_at >= ? AND ${BURST_OK}
-         AND (? IS NULL OR COALESCE((
-           SELECT cost_microusd FROM ai_credit_usage
+         AND (? IS NULL OR NOT EXISTS (
+           SELECT 1 FROM ai_credit_usage
            WHERE user_id = ? AND period = ?
-         ), 0) < ?)
+             AND (cost_microusd >= ? OR cost_microusd + ? > ?)
+         ))
+         AND (? IS NULL OR ? <= ?)
        RETURNING request_id, period`
-    )
-    .bind(
-      input.requestId,
-      input.retryOf,
-      input.userId,
-      input.fingerprint,
-      input.now - RETRY_WINDOW_MS,
-      input.burst.requestLimit,
-      input.burst.costLimit,
-      input.burst.bucket,
-      ceiling,
-      input.userId,
-      creditPeriod(input.now),
-      ceiling
-    );
+      )
+      .bind(
+        input.requestId,
+        input.retryOf,
+        input.userId,
+        input.fingerprint,
+        input.now - RETRY_WINDOW_MS,
+        input.burst.requestLimit,
+        input.burst.costLimit,
+        input.burst.bucket,
+        input.burst.leaseId,
+        ceiling,
+        input.userId,
+        period,
+        ceiling,
+        input.reservedCostMicroUsd,
+        ceiling,
+        ceiling,
+        input.reservedCostMicroUsd,
+        ceiling
+      ),
+    db
+      .prepare(
+        `INSERT INTO ai_credit_usage (user_id, period, cost_microusd)
+       SELECT ?, ?, ?
+       WHERE ? > 0 AND changes() = 1 AND EXISTS (
+         SELECT 1 FROM ai_credit_requests
+         WHERE user_id = ? AND request_id = ? AND retry_request_id = ?
+       )
+       ON CONFLICT(user_id, period) DO UPDATE SET
+         cost_microusd = ai_credit_usage.cost_microusd + excluded.cost_microusd`
+      )
+      .bind(
+        input.userId,
+        period,
+        input.reservedCostMicroUsd,
+        input.reservedCostMicroUsd,
+        input.userId,
+        input.retryOf,
+        input.requestId
+      )
+  ];
 }
 
 /**
@@ -604,7 +648,7 @@ function serverRefundStatements(
  * itself (first attempt or retry, once each), the provider spend it
  * reported, counted in the month the attempt was sent (`spendPeriod`, which
  * for a retry across a month's end is not the month its credits stay
- * with), and the refund {@link messageRefund} decides once both outcomes are
+ * with), and the refund {@link serverRefundStatements} decides once both outcomes are
  * in. Writes nothing once the message's row is gone (account deletion
  * removed it while the attempt ran). Never throws; a failure here is logged
  * and leaves the charge as it was.
@@ -619,61 +663,56 @@ export async function settleAssistantAttempt(
     isRetry: boolean;
     outcome: AssistantAttemptOutcome;
     costMicroUsd?: number;
+    reservedCostMicroUsd?: number;
   }
 ): Promise<void> {
-  const statements: D1PreparedStatement[] = [
-    db
-      .prepare(
-        input.isRetry
-          ? `UPDATE ai_credit_requests
-             SET retry_outcome = COALESCE(retry_outcome, ?)
-             WHERE request_id = ? AND user_id = ?`
-          : `UPDATE ai_credit_requests
-             SET first_outcome = COALESCE(first_outcome, ?)
-             WHERE request_id = ? AND user_id = ?`
-      )
-      .bind(input.outcome, input.chargeRequestId, input.userId)
-  ];
+  const reserved = input.reservedCostMicroUsd ?? 0;
+  // A zero cost from the transport or the provider releases the reserve.
+  // With unknown usage after dispatch, keep the request's bounded estimate.
   const cost =
-    input.costMicroUsd !== undefined &&
-    Number.isFinite(input.costMicroUsd) &&
-    input.costMicroUsd > 0
-      ? Math.ceil(input.costMicroUsd)
-      : 0;
-  if (cost > 0) {
+    input.outcome === 'config_error'
+      ? 0
+      : input.costMicroUsd !== undefined &&
+          Number.isFinite(input.costMicroUsd) &&
+          input.costMicroUsd >= 0
+        ? Math.ceil(input.costMicroUsd)
+        : reserved;
+  const outcomeColumn = input.isRetry ? 'retry_outcome' : 'first_outcome';
+  const unsettled = `request_id = ? AND user_id = ? AND ${outcomeColumn} IS NULL`;
+  const statements: D1PreparedStatement[] = [];
+  const adjustment = cost - reserved;
+  if (adjustment !== 0) {
+    // Insert zero for a refund adjustment, then subtract on conflict.
+    // A retry can be the first attempt admitted in the new month.
     statements.push(
-      // The month may have no row yet: a retry is the first thing a new
-      // month sees when it was sent just after midnight. Only while the
-      // message's row exists: account deletion removes it, with the fence
-      // that would otherwise refuse this write, so a settlement that
-      // arrives after the erasure finished writes nothing.
       db
         .prepare(
           `INSERT INTO ai_credit_usage (user_id, period, cost_microusd)
-           SELECT ?, ?, ?
-           WHERE EXISTS (
-             SELECT 1 FROM ai_credit_requests
-             WHERE request_id = ? AND user_id = ?
-           )
-           ON CONFLICT(user_id, period) DO UPDATE SET
-             cost_microusd = ai_credit_usage.cost_microusd
-               + excluded.cost_microusd`
+         SELECT ?, ?, MAX(0, ?) WHERE EXISTS (
+           SELECT 1 FROM ai_credit_requests WHERE ${unsettled}
+         )
+         ON CONFLICT(user_id, period) DO UPDATE SET
+           cost_microusd = ai_credit_usage.cost_microusd + ?`
         )
         .bind(
           input.userId,
           input.spendPeriod,
-          cost,
+          adjustment,
           input.chargeRequestId,
-          input.userId
-        ),
-      db
-        .prepare(
-          `UPDATE ai_credit_requests SET cost_microusd = cost_microusd + ?
-           WHERE request_id = ? AND user_id = ?`
+          input.userId,
+          adjustment
         )
-        .bind(cost, input.chargeRequestId, input.userId)
     );
   }
+  statements.push(
+    db
+      .prepare(
+        `UPDATE ai_credit_requests
+       SET ${outcomeColumn} = ?, cost_microusd = cost_microusd + ?
+       WHERE ${unsettled}`
+      )
+      .bind(input.outcome, cost, input.chargeRequestId, input.userId)
+  );
   statements.push(
     ...serverRefundStatements(db, input.userId, input.chargeRequestId)
   );
@@ -687,94 +726,25 @@ export async function settleAssistantAttempt(
   }
 }
 
-export type ClientRefundResult =
-  | { refunded: true; balance: AssistantCreditBalance }
-  | {
-      refunded: false;
-      reason: 'not_eligible' | 'limit_reached';
-      balance: AssistantCreditBalance;
-    };
-
 /**
- * Refunds a message whose reply the browser's exact preflight refused after
- * the free retry. The message must be this account's, charged this month
- * within {@link CLIENT_REFUND_WINDOW_MS}, not yet refunded, and its retry
- * must have finished with a delivered reply (the only kind a browser's
- * check can refuse); the account may have at most
- * {@link MAX_CLIENT_REFUNDS_PER_MONTH} such refunds a month, the Worker's
- * own refunds of delivered invalid replies included.
+ * Legacy refund endpoint response. The ledger already refunds eligible
+ * failures at settlement. A browser's request ID alone authorizes no refund.
  */
 export async function refundAssistantCredits(
   db: D1Database,
   userId: UserId,
-  requestId: string,
+  _requestId: string,
   allowance: AssistantCreditAllowance,
   now = Date.now()
-): Promise<ClientRefundResult> {
-  const period = creditPeriod(now);
-  const eligible = `SELECT 1 FROM ai_credit_requests
-    WHERE request_id = ? AND user_id = ? AND period = ? AND refunded = 0
-      AND retry_request_id IS NOT NULL AND retry_outcome = 'completed'
-      AND created_at >= ?`;
-  const since = now - CLIENT_REFUND_WINDOW_MS;
-  const [, marked] = await db.batch([
-    db
-      .prepare(
-        `UPDATE ai_credit_usage
-         SET credits_used = MAX(0, credits_used - (
-               SELECT credits FROM ai_credit_requests
-               WHERE request_id = ? AND user_id = ?
-             )),
-             capped_refunds = capped_refunds + 1,
-             last_refund_id = ?
-         WHERE user_id = ? AND period = ? AND capped_refunds < ?
-           AND EXISTS (${eligible})`
-      )
-      .bind(
-        requestId,
-        userId,
-        requestId,
-        userId,
-        period,
-        MAX_CLIENT_REFUNDS_PER_MONTH,
-        requestId,
-        userId,
-        period,
-        since
-      ),
-    db
-      .prepare(
-        `UPDATE ai_credit_requests SET refunded = 1, refund_reason = 'client'
-         WHERE request_id = ? AND user_id = ? AND refunded = 0
-           AND EXISTS (
-             SELECT 1 FROM ai_credit_usage
-             WHERE user_id = ? AND period = ? AND last_refund_id = ?
-           )
-         RETURNING request_id`
-      )
-      .bind(requestId, userId, userId, period, requestId)
-  ]);
-  const balance = await readAssistantCredits(db, userId, allowance, now);
-  if ((marked?.results?.length ?? 0) > 0) return { refunded: true, balance };
-  const usage = await db
-    .prepare(
-      `SELECT capped_refunds FROM ai_credit_usage
-       WHERE user_id = ? AND period = ?`
-    )
-    .bind(userId, period)
-    .first<{ capped_refunds: number }>();
-  const stillEligible = await db
-    .prepare(eligible)
-    .bind(requestId, userId, period, since)
-    .first();
+): Promise<{
+  refunded: false;
+  reason: 'not_eligible';
+  balance: AssistantCreditBalance;
+}> {
   return {
     refunded: false,
-    reason:
-      stillEligible &&
-      Number(usage?.capped_refunds ?? 0) >= MAX_CLIENT_REFUNDS_PER_MONTH
-        ? 'limit_reached'
-        : 'not_eligible',
-    balance
+    reason: 'not_eligible',
+    balance: await readAssistantCredits(db, userId, allowance, now)
   };
 }
 
@@ -789,24 +759,60 @@ export async function isAssistantCreditStorageReady(
          AND name IN ('ai_credit_usage', 'ai_credit_requests')`
     )
     .first<{ ready: number }>();
-  return Number(row?.ready ?? 0) === 2;
+  if (Number(row?.ready ?? 0) !== 2) return false;
+  await db.batch([
+    db.prepare('SELECT user_id FROM ai_credit_usage LIMIT 0'),
+    db.prepare('SELECT request_id FROM ai_credit_requests LIMIT 0')
+  ]);
+  return true;
 }
 
 /**
- * Erasure: deleting the account deletes its ledger. A profile deletion
- * keeps it, as it keeps the account: the month's usage is metering, not
- * profile data, and clearing it would hand out a fresh allowance.
+ * Profile erasure puts only provider spend in a shared monthly rollup.
+ * The empty user-ID slot cannot be an account and is shared by every
+ * erasure. No request identifiers, fingerprints or account counters
+ * transfer. The caller runs these statements in the fenced erasure batch.
  */
 export async function aiCreditErasureStatements(
   db: D1Database,
   userId: UserId,
-  scope: string
+  scope: 'all' | 'profile'
 ): Promise<D1PreparedStatement[]> {
-  if (scope !== 'all' || !(await isAssistantCreditStorageReady(db))) return [];
-  return [
-    db.prepare('DELETE FROM ai_credit_requests WHERE user_id = ?').bind(userId),
-    db.prepare('DELETE FROM ai_credit_usage WHERE user_id = ?').bind(userId)
-  ];
+  const { results: tables } = await db
+    .prepare(
+      `SELECT name FROM sqlite_master WHERE type = 'table'
+     AND name IN ('ai_credit_usage', 'ai_credit_requests')`
+    )
+    .all<{ name: string }>();
+  if (!tables)
+    throw new Error('Could not inspect the assistant credit tables.');
+  const statements: D1PreparedStatement[] = [];
+  if (tables.some(({ name }) => name === 'ai_credit_requests')) {
+    statements.push(
+      db
+        .prepare('DELETE FROM ai_credit_requests WHERE user_id = ?')
+        .bind(userId)
+    );
+  }
+  if (tables.some(({ name }) => name === 'ai_credit_usage')) {
+    if (scope === 'profile') {
+      statements.push(
+        db
+          .prepare(
+            `INSERT INTO ai_credit_usage (user_id, period, cost_microusd)
+           SELECT '', period, cost_microusd FROM ai_credit_usage
+           WHERE user_id = ? AND cost_microusd > 0
+           ON CONFLICT(user_id, period) DO UPDATE SET
+             cost_microusd = ai_credit_usage.cost_microusd + excluded.cost_microusd`
+          )
+          .bind(userId)
+      );
+    }
+    statements.push(
+      db.prepare('DELETE FROM ai_credit_usage WHERE user_id = ?').bind(userId)
+    );
+  }
+  return statements;
 }
 
 /**

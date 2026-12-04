@@ -21,6 +21,8 @@ import type {
 import {
   MAX_PROJECT_BACKUP_BYTES,
   backupFileBytes,
+  backupSourceBytes,
+  readProjectBackupChunks,
   parseProjectBackup,
   type ProjectBackup
 } from '../../web/src/lib/projectBackup';
@@ -47,11 +49,15 @@ function aliasFor(path: string, taken: Set<string>): string {
   return alias;
 }
 
-function currentUser(): { uid: number; gid: number } | null {
-  return typeof process.getuid === 'function' &&
-    typeof process.getgid === 'function'
-    ? { uid: process.getuid(), gid: process.getgid() }
-    : null;
+function requirePosixUser(): number {
+  // Node does not expose the Windows handle and ACL checks needed to bind
+  // project grants there. Fail before resolving or opening any project path.
+  if (typeof process.getuid !== 'function' || !constants.O_NOFOLLOW)
+    throw new AgentToolError(
+      'refused',
+      'Project grants require POSIX ownership, permissions and no-follow file access.'
+    );
+  return process.getuid();
 }
 
 /**
@@ -60,13 +66,15 @@ function currentUser(): { uid: number; gid: number } | null {
  * writable by nobody else: the server acts with that user's authority, so it
  * refuses a file another account could change underneath it.
  */
-export function grantedFileProblem(info: Stats, label: string): string | null {
+function grantedFileProblem(
+  info: Stats,
+  label: string,
+  uid: number
+): string | null {
   if (!info.isFile()) return `${label} is not a file.`;
   if (info.size > MAX_PROJECT_BACKUP_BYTES)
     return `${label} is larger than the 256 MB backup limit.`;
-  const user = currentUser();
-  if (!user) return null;
-  if (info.uid !== user.uid)
+  if (info.uid !== uid)
     return `${label} belongs to another user. Grant only your own project files.`;
   if ((info.mode & 0o022) !== 0)
     return `${label} is writable by other users. Remove group and other write permission first (chmod go-w).`;
@@ -82,12 +90,14 @@ export function grantedFileProblem(info: Stats, label: string): string | null {
  * members. A folder owned by another account other than root is refused
  * too: its owner can change its permissions at will.
  */
-export function grantFolderProblem(info: Stats, label: string): string | null {
-  const user = currentUser();
-  if (!user) return null;
+function grantFolderProblem(
+  info: Stats,
+  label: string,
+  uid: number
+): string | null {
   if (!info.isDirectory())
     return `A folder on the path to ${label} is not a plain folder.`;
-  if (info.uid !== user.uid && info.uid !== 0)
+  if (info.uid !== uid && info.uid !== 0)
     return `A folder on the path to ${label} belongs to another user, who could replace the file. Move it to a folder only you and the system control.`;
   if ((info.mode & 0o1000) !== 0) return null;
   // Group write is refused like other write: a primary group does not prove
@@ -108,10 +118,10 @@ export async function grantPathProblem(
   path: string,
   label: string
 ): Promise<string | null> {
-  if (!currentUser()) return null;
+  const uid = requirePosixUser();
   let folder = dirname(path);
   for (;;) {
-    const problem = grantFolderProblem(await lstat(folder), label);
+    const problem = grantFolderProblem(await lstat(folder), label, uid);
     if (problem) return problem;
     const parent = dirname(folder);
     if (parent === folder) return null;
@@ -127,6 +137,7 @@ export async function grantPathProblem(
 export async function openGrants(
   paths: readonly string[]
 ): Promise<ProjectGrant[]> {
+  const uid = requirePosixUser();
   const taken = new Set<string>();
   const seen = new Set<string>();
   const grants: ProjectGrant[] = [];
@@ -140,7 +151,7 @@ export async function openGrants(
     if (seen.has(path)) continue;
     seen.add(path);
     const problem =
-      grantedFileProblem(await stat(path), requested) ??
+      grantedFileProblem(await stat(path), requested, uid) ??
       (await grantPathProblem(path, requested));
     if (problem) throw new Error(problem);
     grants.push({ alias: aliasFor(path, taken), path });
@@ -155,7 +166,8 @@ export async function openGrants(
  * component is opened without following a link, and the opened file passes
  * the startup checks again.
  */
-async function readGranted(grant: ProjectGrant): Promise<Uint8Array> {
+async function* readGranted(grant: ProjectGrant): AsyncGenerator<Uint8Array> {
+  const uid = requirePosixUser();
   const gone = () =>
     new AgentToolError(
       'not_found',
@@ -167,17 +179,29 @@ async function readGranted(grant: ProjectGrant): Promise<Uint8Array> {
   if (folder) throw new AgentToolError('refused', folder);
   const handle = await open(
     grant.path,
-    constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)
+    constants.O_RDONLY | constants.O_NOFOLLOW
   ).catch(() => {
     throw gone();
   });
   try {
     const problem = grantedFileProblem(
       await handle.stat(),
-      `The project file for "${grant.alias}"`
+      `The project file for "${grant.alias}"`,
+      uid
     );
     if (problem) throw new AgentToolError('refused', problem);
-    return await handle.readFile();
+    // Keep checking the cap if the file grows after the descriptor stat.
+    let bytes = 0;
+    const stream = handle.createReadStream({ autoClose: false });
+    for await (const chunk of stream as AsyncIterable<Uint8Array>) {
+      bytes += chunk.byteLength;
+      if (bytes > MAX_PROJECT_BACKUP_BYTES)
+        throw new AgentToolError(
+          'refused',
+          'Project backup exceeds the 256 MB limit.'
+        );
+      yield chunk;
+    }
   } finally {
     await handle.close();
   }
@@ -185,6 +209,12 @@ async function readGranted(grant: ProjectGrant): Promise<Uint8Array> {
 
 function sha256(bytes: Uint8Array): string {
   return createHash('sha256').update(bytes).digest('hex');
+}
+
+async function grantedRevision(grant: ProjectGrant): Promise<string> {
+  const hash = createHash('sha256');
+  for await (const chunk of readGranted(grant)) hash.update(chunk);
+  return hash.digest('hex');
 }
 
 interface ParsedProject {
@@ -200,6 +230,7 @@ interface ParsedProject {
  */
 export class FileWorkspace implements AgentWorkspace {
   private readonly parsed = new Map<string, ParsedProject>();
+  private readonly reading = new Map<string, Promise<ParsedProject>>();
   private adapter: Promise<ExactKernelAdapter> | null = null;
 
   constructor(
@@ -241,24 +272,47 @@ export class FileWorkspace implements AgentWorkspace {
     );
   }
 
-  private async read(grant: ProjectGrant): Promise<ParsedProject> {
-    const bytes = await readGranted(grant);
-    const revision = sha256(bytes);
-    const known = this.parsed.get(grant.alias);
-    if (known?.revision === revision) return known;
-    const text = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
-    // A plaintext backup is a JSON object. An ADR-024 envelope, an archive
-    // or any other binary is refused by shape before it is parsed: this
-    // server holds no key and must never be pointed at ciphertext.
-    if (!/^\s*\{/.test(text))
-      throw new AgentToolError(
+  private read(grant: ProjectGrant): Promise<ParsedProject> {
+    const current = this.reading.get(grant.alias);
+    if (current) return current;
+    const reading = this.readProject(grant).finally(() => {
+      this.reading.delete(grant.alias);
+    });
+    this.reading.set(grant.alias, reading);
+    return reading;
+  }
+
+  private async readProject(grant: ProjectGrant): Promise<ParsedProject> {
+    const hash = createHash('sha256');
+    const needsPlaintext = () =>
+      new AgentToolError(
         'invalid',
         `"${grant.alias}" is not a plaintext OpenZCAD project backup. Export the project from OpenZCAD (File → Export project) and grant that file.`
       );
+    async function* chunks() {
+      const decoder = new TextDecoder();
+      let startsWithObject = false;
+      for await (const chunk of readGranted(grant)) {
+        if (!startsWithObject) {
+          const first = decoder.decode(chunk, { stream: true }).trimStart()[0];
+          if (first !== undefined && first !== '{') throw needsPlaintext();
+          startsWithObject = first === '{';
+        }
+        hash.update(chunk);
+        yield chunk;
+      }
+      if (!startsWithObject) throw needsPlaintext();
+    }
     let backup: ProjectBackup;
+    let revision: string;
     try {
+      const text = await readProjectBackupChunks(chunks());
+      revision = hash.digest('hex');
+      const known = this.parsed.get(grant.alias);
+      if (known?.revision === revision) return known;
       backup = await parseProjectBackup(text);
     } catch (error) {
+      if (error instanceof AgentToolError) throw error;
       throw new AgentToolError(
         'invalid',
         `"${grant.alias}" is not a readable OpenZCAD project backup: ${error instanceof Error ? error.message : 'unknown error'}`
@@ -286,7 +340,7 @@ export class FileWorkspace implements AgentWorkspace {
           const source = backup.sources?.find(
             (entry) => entry.sha256 === ref.checksumSha256
           );
-          if (source) return backupFileBytes(source);
+          if (source) return backupSourceBytes(source);
           const file = backup.files.find(
             (entry) =>
               entry.artifact.artifactId === artifactId &&
@@ -323,7 +377,7 @@ export class FileWorkspace implements AgentWorkspace {
   ): Promise<LoadedProject> {
     const grant = await this.grantFor(project);
     const current = this.parsed.get(grant.alias);
-    const onDisk = sha256(await readGranted(grant));
+    const onDisk = await grantedRevision(grant);
     if (!current || current.revision !== revision || onDisk !== revision)
       throw new AgentToolError(
         'conflict',
@@ -354,7 +408,8 @@ export class FileWorkspace implements AgentWorkspace {
     }
     await handle.close();
     // The last moment to notice a concurrent writer before replacing it.
-    if (sha256(await readGranted(grant)) !== revision) {
+    const unchanged = await grantedRevision(grant).catch(() => null);
+    if (unchanged !== revision) {
       await unlink(temporary).catch(() => undefined);
       throw new AgentToolError(
         'conflict',
