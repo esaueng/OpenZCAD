@@ -13,6 +13,7 @@ import {
   createExactKernelAdapter,
   type ExactKernelAdapter
 } from '@openzcad/kernel-adapter/exact';
+import { assertPatternContentSchema } from '../packages/document-core/src/document-content-schema';
 import {
   layeredPatternArm,
   uniformPatternArm
@@ -318,6 +319,58 @@ describe('M02 orientation and third direction: document contract', () => {
     expect(() => assertDocumentContentSchema(loaded)).toThrow(
       /Only a circular pattern turns or keeps the orientation/
     );
+  });
+
+  it('gates only what is a pattern’s (review)', () => {
+    // A points pattern's sketch point id may read like a layer label.
+    expect(() =>
+      assertPatternContentSchema(
+        {
+          featureKind: 'pattern',
+          patternKind: 'points',
+          skippedInstances: ['1-2-3']
+        },
+        158
+      )
+    ).not.toThrow();
+    // A sweep's own orientation, in a patch that does not name its kind.
+    expect(() =>
+      assertPatternContentSchema({ orientation: 'parallel' }, 158, true)
+    ).not.toThrow();
+    expect(() =>
+      assertPatternContentSchema({ orientation: 'uniform' }, 158, true)
+    ).toThrow(/require project schema v159/);
+  });
+
+  it('takes a patch that changes one third-direction field (review)', () => {
+    const layered = stack(cubeDocument);
+    const deeper = updateFeature(layered, {
+      featureId: lastFeature(layered),
+      data: { featureKind: 'pattern', patternKind: 'grid', count3: 3 }
+    });
+    expect(listFeaturesInOrder(deeper).at(-1)!.data).toMatchObject({
+      axis3: 'z',
+      count3: 3,
+      spacing3: 20
+    });
+  });
+
+  it('refuses a layer skip added by a kind-less patch on a v158 document', () => {
+    const flat = patternBody(cubeDocument, {
+      name: 'Grid',
+      targetBodyId: last(cubeDocument),
+      patternKind: 'grid',
+      count: 2,
+      axis: 'x',
+      spacing: 20
+    }).document;
+    const older = { ...flat, schemaVersion: 158 } as unknown as ProjectDocument;
+    expect(() =>
+      updateFeature(older, {
+        featureId: lastFeature(older),
+        data: { skippedInstances: ['1-1-1'] }
+      })
+    ).toThrow(/require project schema v159/);
   });
 
   it('clears the orientation and the third direction', () => {

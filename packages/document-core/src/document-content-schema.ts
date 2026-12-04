@@ -383,7 +383,13 @@ export function assertThreadContentSchema(
  */
 export function assertPatternContentSchema(
   data: unknown,
-  version: unknown
+  version: unknown,
+  /**
+   * A feature update's patch: fields the feature already stores may be left
+   * out, so the rules that read the whole pattern are left to
+   * `validatePatternDefinition` on the merged feature (review).
+   */
+  patch = false
 ): void {
   if (!record(data)) return;
   if (
@@ -413,8 +419,17 @@ export function assertPatternContentSchema(
   }
   // M02 (schema v159): a uniform circular pattern and a grid's third
   // direction. An older reader would turn every copy, or build one layer.
-  const whole = typeof data.patternKind === 'string';
-  if (data.orientation !== undefined) {
+  const whole = !patch && typeof data.patternKind === 'string';
+  // A patch that does not name its kind may be a sweep's, whose own
+  // `orientation` is `'parallel'` (review): only a pattern's values, or a
+  // pattern's own data, are a pattern orientation.
+  const patternOrientation =
+    data.orientation !== undefined &&
+    (data.featureKind === 'pattern' ||
+      data.patternKind !== undefined ||
+      data.orientation === 'uniform' ||
+      data.orientation === 'rotated');
+  if (patternOrientation) {
     assertMinimumProjectSchema(version, 159, 'Circular pattern orientation');
     // A feature update's patch may leave the kind out; the merged pattern
     // is checked whole by `validatePatternDefinition`.
@@ -427,8 +442,10 @@ export function assertPatternContentSchema(
     if (problem) throw new Error(problem);
   }
   // A skipped copy past the first layer is v159 too, even once the third
-  // axis is gone (the build then ignores it with an advisory).
+  // axis is gone (the build then ignores it with an advisory). Only a
+  // grid's: a points pattern's sketch point id may read `1-2-3` (review).
   const thirdLabel =
+    data.patternKind === 'grid' &&
     Array.isArray(data.skippedInstances) &&
     data.skippedInstances.some(
       (label) => typeof label === 'string' && isThirdAxisPatternLabel(label)
@@ -1358,7 +1375,11 @@ export function assertDocumentContentCommandSchema(
       (command.payload.data.featureKind === undefined ||
         command.payload.data.featureKind === 'pattern')
     )
-      assertPatternContentSchema(command.payload.data, document.schemaVersion);
+      assertPatternContentSchema(
+        command.payload.data,
+        document.schemaVersion,
+        true
+      );
     // A feature patch (`feature.update`) need not name its kind, so a
     // partial `{ runoutEnd: true }` is gated by its fields: they are
     // thread-only, so any patch that is not another kind's carries them

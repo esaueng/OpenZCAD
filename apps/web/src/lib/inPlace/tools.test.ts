@@ -1813,6 +1813,35 @@ describe('M02 (schema v159) orientation and a third grid direction', () => {
     expect(flat).toMatchObject({ skippedInstances: ['1-1'] });
   });
 
+  it('grid: a stored free first direction leaves only the second to clash (review)', () => {
+    const spec = IN_PLACE_TOOL_SPECS['grid-pattern'];
+    const slots = { ...EMPTY, bodies: [BODY] };
+    const saved = {
+      featureKind: 'pattern' as const,
+      targetBodyId: 'body_a' as BodyId,
+      patternKind: 'grid' as const,
+      count: 2,
+      axis: 'x' as const,
+      spacing: 20,
+      angleDeg: 360,
+      direction: { x: 0, y: 0, z: 1 },
+      axis2: 'y' as const,
+      axis3: 'x' as const,
+      count3: 2,
+      spacing3: 20
+    };
+    const values = { count: 2, count2: 2, count3: 2, spacing3: 20 };
+    const options = { axis: 'x', axis2: 'y', axis3: 'x' };
+    const ctx = { ...CTX, saved };
+    expect(spec.ready(slots, options, ctx)).toBe(true);
+    expect(spec.request(slots, values, options, ctx, values)).toMatchObject({
+      axis3: 'x'
+    });
+    expect(
+      spec.request(slots, values, { ...options, axis3: 'y' }, ctx, values)
+    ).toBe(null);
+  });
+
   it('grid: a total depth is shared out between layers', () => {
     const spec = IN_PLACE_TOOL_SPECS['grid-pattern'];
     const slots = { ...EMPTY, bodies: [BODY] };

@@ -6851,12 +6851,23 @@ function gridThirdAxis(
 }
 
 function gridThirdAxisClashes(
-  options: Readonly<Record<string, string>>
+  options: Readonly<Record<string, string>>,
+  /**
+   * The edited grid: a stored free first direction replaces `axis`, which
+   * the tool keeps as stored, so only the second direction can clash then
+   * (review); the build checks the free one.
+   */
+  saved?: FeatureData
 ): boolean {
   const third = gridThirdAxis(options);
+  const freeFirst =
+    saved?.featureKind === 'pattern' &&
+    saved.patternKind === 'grid' &&
+    saved.direction !== undefined;
   return (
     third !== null &&
-    (third === axisOf(options.axis) || third === axisOf(options.axis2 ?? 'y'))
+    ((!freeFirst && third === axisOf(options.axis)) ||
+      third === axisOf(options.axis2 ?? 'y'))
   );
 }
 
@@ -7556,9 +7567,9 @@ const gridPattern: InPlaceToolSpec = {
       items: ['axis3', 'extent3', 'spacing3', 'total3', 'count3']
     }
   ],
-  hint: (slots, options) =>
+  hint: (slots, options, ctx) =>
     patternHint(slots, options) ??
-    (options && gridThirdAxisClashes(options)
+    (options && gridThirdAxisClashes(options, ctx?.saved)
       ? 'Choose a third direction off the other two'
       : 'Drag the spacings · tap a copy to skip it'),
   // An edited grid whose second spacing or count is absent took the first's:
@@ -7579,10 +7590,10 @@ const gridPattern: InPlaceToolSpec = {
   },
   ready: (slots, options, ctx) =>
     patternSource(slots, options, ctx) !== null &&
-    !gridThirdAxisClashes(options ?? {}),
+    !gridThirdAxisClashes(options ?? {}, ctx?.saved),
   request(slots, values, options, ctx, numbers) {
     const source = patternSource(slots, options, ctx);
-    if (!source || gridThirdAxisClashes(options)) return null;
+    if (!source || gridThirdAxisClashes(options, ctx.saved)) return null;
     const third = gridThirdAxis(options);
     // A second value still following the first (an edit's absent one, not
     // set since) is left out, so the edit keeps it absent.
@@ -7638,7 +7649,9 @@ const gridPattern: InPlaceToolSpec = {
     if (!body) return [];
     const first = axisOf(options.axis);
     const second = axisOf(options.axis2 ?? 'y');
-    const third = gridThirdAxisClashes(options) ? null : gridThirdAxis(options);
+    const third = gridThirdAxisClashes(options, ctx?.saved)
+      ? null
+      : gridThirdAxis(options);
     const layers = third ? wholeCount(values.count3, 2) : 1;
     const layerStep = gridLayerStep(options, values, layers);
     const origin = centre(body);

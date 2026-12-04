@@ -7277,7 +7277,7 @@ export function updateFeature(
       assertThreadContentSchema(input.data, document.schemaVersion);
     }
     if (feature.featureKind === 'pattern') {
-      assertPatternContentSchema(input.data, document.schemaVersion);
+      assertPatternContentSchema(input.data, document.schemaVersion, true);
     }
     if (feature.featureKind === 'hole') {
       assertHoleContentSchema(input.data, document.schemaVersion);
@@ -7440,6 +7440,9 @@ export function updateFeature(
   }
   validateFeatureDatumAxisRefs(next, feature.data, feature.featureId);
   if (feature.data.featureKind === 'pattern') {
+    // The merged pattern, whole: a patch may add a third layer's skipped
+    // copy to a grid without naming its kind (M02, schema v159).
+    assertPatternContentSchema(feature.data, next.schemaVersion);
     validatePatternDefinition(next, feature.data, feature.featureId);
   }
   if (feature.data.featureKind === 'hole') {
