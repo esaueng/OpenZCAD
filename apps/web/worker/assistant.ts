@@ -22,7 +22,8 @@ import {
   usageFrom,
   type AssistantReplyRejection,
   type AssistantResponseFailureClassification,
-  type AssistantStreamSettlement
+  type AssistantStreamSettlement,
+  type AssistantUsage
 } from './assistantStreamDiagnostics';
 import {
   anthropicOutputOptions,
@@ -551,19 +552,26 @@ export function zdrAssistantRoute(
 }
 
 /**
- * Reserve for the pinned models' whole prompt context, including image
- * tokens and provider framing, and for all allowed completion tokens.
- * Operators must set the bound at or above both endpoints' context sizes.
+ * Budget from the UTF-8 size of the text sent to the selected route, plus
+ * room for provider-added chat framing. Encoded image size doesn't bound
+ * decoded pixels, so an image request uses the pinned model's context as
+ * its input bound. Reserve every permitted completion token, including
+ * reasoning that might have run before a stream stopped.
  */
 export function zdrCostReservation(
   env: CloudflareEnv,
   route: ZdrAssistantRoute,
-  maxOutputTokens: number
+  input: ProposalInput,
+  maxOutputTokens: number,
+  useFallback: boolean
 ): number {
   const oneMillionContextModels = [
     'thinkingmachines/inkling-2-mini',
     'minimax/minimax-m3.1-flash'
   ];
+  const model =
+    useFallback && route.fallback ? route.fallback.model : route.primary.model;
+  const byteTokenizer = oneMillionContextModels.includes(model);
   const knownContext = [
     route.primary,
     ...(route.fallback ? [route.fallback] : [])
@@ -574,13 +582,36 @@ export function zdrCostReservation(
   if (
     !Number.isSafeInteger(bound) ||
     bound <= 0 ||
-    (knownContext && bound < 1_048_576) ||
+    (byteTokenizer && bound < 1_048_576) ||
     bound > 100_000_000
   ) {
     throw new ZdrRouteConfigurationError('Invalid AI_ZDR_MAX_INPUT_TOKENS.');
   }
+  let promptTokens = bound;
+  if (!input.attachments?.length && byteTokenizer) {
+    env = assistantEnvForClient(env, input.operations);
+    const instructions = proposalInstructions(env, input);
+    const prompt = usesPromptedJsonSchema('openrouter', model)
+      ? openRouterChatMessages(
+          input,
+          instructions + jsonSchemaInstructions(env, true)
+        )
+      : {
+          instructions,
+          input: assistantInput(input),
+          text: structuredReplyText(env)
+        };
+    // The pinned models use byte-level tokenizers. Reserve one token per
+    // serialized byte and additional space for the provider's chat template.
+    const promptBytes = new TextEncoder().encode(
+      JSON.stringify(prompt)
+    ).byteLength;
+    const providerFramingTokens = 4_096;
+    promptTokens = Math.min(bound, promptBytes + providerFramingTokens);
+  }
   return Math.ceil(
-    bound * route.maxPrice.prompt + maxOutputTokens * route.maxPrice.completion
+    promptTokens * route.maxPrice.prompt +
+      maxOutputTokens * route.maxPrice.completion
   );
 }
 
@@ -1186,6 +1217,7 @@ function proposalProviderErrorMessage(
 interface ProviderFailureDetails {
   providerCode?: string;
   providerRequestId?: string;
+  usage?: AssistantUsage;
 }
 
 interface ConnectionProviderFailure {
@@ -1274,8 +1306,10 @@ async function readProviderFailure(
     const bodyRequestId = safeDiagnosticIdentifier(
       error?.request_id ?? root?.request_id
     );
+    const usage = usageFrom(root?.usage);
     return {
       ...(providerCode ? { providerCode } : {}),
+      ...(usage ? { usage } : {}),
       ...((headerRequestId ?? bodyRequestId)
         ? { providerRequestId: headerRequestId ?? bodyRequestId }
         : {})
@@ -1738,6 +1772,19 @@ export function assistantSafetyIdentifier(
   return retryAttempt === 1 ? `${userId}#r1` : userId;
 }
 
+function proposalInstructions(
+  env: CloudflareEnv,
+  input: ProposalInput,
+  runtime?: AssistantRuntimeConfig
+) {
+  return requestInstructions(
+    env,
+    runtime,
+    (input.attachments?.length ?? 0) > 0,
+    input.digest.drawing !== undefined
+  );
+}
+
 export class AssistantDispatchRefused extends Error {
   constructor(cause: unknown) {
     super('Assistant dispatch refused.', { cause });
@@ -1849,11 +1896,23 @@ export async function streamAssistantProposal(
     ...(streaming ? { idleMs: streamIdleTimeoutFor(env) } : {})
   });
 
+  const instructions = proposalInstructions(env, input, runtime);
+  const settlement = options.settlement;
   let dispatched = false;
   const send: typeof fetch = (target, init) => {
-    const start = () => {
+    const start = async () => {
+      if (watchdog.signal.aborted) {
+        if (!dispatched && settlement) settlement.usage = { costUsd: 0 };
+        watchdog.signal.throwIfAborted();
+      }
       dispatched = true;
-      return fetch(target, init);
+      const response = await fetch(target, init);
+      if (zdr && !response.ok && settlement) {
+        // A direct OpenRouter HTTP error precedes a successful generation.
+        // Book zero even if the error body stalls while reading diagnostics.
+        settlement.usage = { costUsd: 0 };
+      }
+      return response;
     };
     return options.dispatch ? options.dispatch(start) : start();
   };
@@ -1865,12 +1924,7 @@ export async function streamAssistantProposal(
       signal: watchdog.signal,
       body: JSON.stringify({
         model,
-        instructions: requestInstructions(
-          env,
-          runtime,
-          (input.attachments?.length ?? 0) > 0,
-          input.digest.drawing !== undefined
-        ),
+        instructions,
         input: assistantInput(input),
         ...reasoningRequest(
           runtime?.reasoningEffort ??
@@ -1895,12 +1949,7 @@ export async function streamAssistantProposal(
         model,
         messages: openRouterChatMessages(
           input,
-          requestInstructions(
-            env,
-            runtime,
-            (input.attachments?.length ?? 0) > 0,
-            input.digest.drawing !== undefined
-          ) +
+          instructions +
             (promptedSchema
               ? jsonSchemaInstructions(env, safetyIdentifier?.endsWith('#r1'))
               : '')
@@ -1948,12 +1997,7 @@ export async function streamAssistantProposal(
             upstreamUrl,
             apiKey,
             model,
-            requestInstructions(
-              env,
-              runtime,
-              (input.attachments?.length ?? 0) > 0,
-              input.digest.drawing !== undefined
-            ),
+            instructions,
             anthropicMessages(input),
             env,
             runtime?.reasoningEffort ??
@@ -2048,6 +2092,7 @@ export async function streamAssistantProposal(
     // Read under both clocks: an error body that never ends must still end
     // the request, so the attempt fails, settles and can be retried.
     const failure = await readProviderFailure(upstream, watchdog);
+    if (settlement && failure.usage) settlement.usage = failure.usage;
     watchdog.dispose();
     console.error('AI Responses provider failed:', {
       requestId,

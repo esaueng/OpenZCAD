@@ -6,6 +6,11 @@ import {
   type CloudflareEnv
 } from '@openzcad/cloudflare-adapters';
 import type { UserId } from '@openzcad/shared';
+import { credentialIsLive, liveCredentialSql } from './e2eeWriteAuthorization';
+import {
+  iosAppAttestPolicy,
+  sessionWriteCredential
+} from './sessionCredentials';
 import {
   assistantSpendCeilingReached,
   creditChargeStatements,
@@ -149,13 +154,15 @@ function usageBucketStatement(
   db: D1Database,
   bucket: string,
   windowStart: number,
-  cost: number
+  cost: number,
+  leaseId: string
 ): D1PreparedStatement {
   return db
     .prepare(
       `INSERT INTO ai_rate_limits
          (user_id, window_start, request_count, cost_units)
-       VALUES (?, ?, 1, ?)
+       SELECT ?, ?, 1, ?
+       WHERE EXISTS (SELECT 1 FROM ai_concurrency_leases WHERE lease_id = ?)
        ON CONFLICT(user_id) DO UPDATE SET
          window_start = excluded.window_start,
          request_count = CASE
@@ -170,16 +177,23 @@ function usageBucketStatement(
          END
        RETURNING request_count, cost_units`
     )
-    .bind(bucket, windowStart, cost);
+    .bind(bucket, windowStart, cost, leaseId);
 }
 
 async function consumeUsageBucket(
   db: D1Database,
   bucket: string,
   windowStart: number,
-  cost: number
+  cost: number,
+  leaseId: string
 ): Promise<UsageRow | null> {
-  return usageBucketStatement(db, bucket, windowStart, cost).first<UsageRow>();
+  return usageBucketStatement(
+    db,
+    bucket,
+    windowStart,
+    cost,
+    leaseId
+  ).first<UsageRow>();
 }
 
 function overUsageLimit(
@@ -242,7 +256,7 @@ function trackedResponse(
 }
 
 export async function acquireAssistantPermit(
-  _request: Request,
+  request: Request,
   userId: UserId,
   env: CloudflareEnv,
   options: {
@@ -325,6 +339,24 @@ export async function acquireAssistantPermit(
     )
       .bind(nowSeconds)
       .run();
+    // Profile deletion removes the admitting credential and its leases.
+    // A previously authenticated request can resume after the erasure
+    // fence is gone, so the lease insert checks the original credential.
+    const credential =
+      env.AUTH_MODE === 'email-code'
+        ? await sessionWriteCredential(request)
+        : null;
+    if (env.AUTH_MODE === 'email-code' && !credential) {
+      return jsonError(
+        401,
+        'Your session ended. Sign in again.',
+        'AUTH_REQUIRED'
+      );
+    }
+    const iosPolicy = iosAppAttestPolicy(env);
+    const live = credential
+      ? liveCredentialSql(credential, userId, iosPolicy)
+      : null;
     // The old schema requires ip_bucket; use the account bucket because
     // concurrency is now limited by account only.
     const lease = await env.DB.prepare(
@@ -335,7 +367,7 @@ export async function acquireAssistantPermit(
          SELECT COUNT(*)
          FROM ai_concurrency_leases
          WHERE account_bucket = ? AND expires_at > ?
-       ) < ?
+       ) < ? AND (${live?.sql ?? '1'})
        RETURNING lease_id`
     )
       .bind(
@@ -345,10 +377,21 @@ export async function acquireAssistantPermit(
         expiresAt,
         accountBucket,
         nowSeconds,
-        settings.accountConcurrencyLimit
+        settings.accountConcurrencyLimit,
+        ...(live?.binds ?? [])
       )
       .first<{ lease_id: string }>();
     if (!lease) {
+      if (
+        credential &&
+        !(await credentialIsLive(env.DB, credential, userId, iosPolicy))
+      ) {
+        return jsonError(
+          401,
+          'Your session ended. Sign in again.',
+          'AUTH_REQUIRED'
+        );
+      }
       return jsonError(
         429,
         'Too many modeling assistant requests are already in progress.',
@@ -380,6 +423,7 @@ export async function acquireAssistantPermit(
       const credits = options.credits;
       const reservedCostMicroUsd = credits?.reservedCostMicroUsd ?? 0;
       const burst = {
+        leaseId,
         bucket: accountBucket,
         requestLimit: settings.accountRequestLimit,
         costLimit: settings.accountCostLimit
@@ -418,7 +462,13 @@ export async function acquireAssistantPermit(
         // One batch, one transaction: the burst guard's upsert, then the
         // charge (or the retry's binding), which repeats its condition.
         const [burstResult, creditResult] = await env.DB.batch([
-          usageBucketStatement(env.DB, accountBucket, windowStart, safeCost),
+          usageBucketStatement(
+            env.DB,
+            accountBucket,
+            windowStart,
+            safeCost,
+            leaseId
+          ),
           ...(credits.retryOf
             ? creditRetryStatements(env.DB, {
                 userId,
@@ -461,7 +511,8 @@ export async function acquireAssistantPermit(
           env.DB,
           accountBucket,
           windowStart,
-          safeCost
+          safeCost,
+          leaseId
         );
       }
       const accountLimited = overUsageLimit(

@@ -281,13 +281,18 @@ export function retryNotAllowedResponse(): Response {
 
 /** The burst guard's own condition, for the credit statement to repeat. */
 export interface BurstGuard {
+  leaseId: string;
   bucket: string;
   requestLimit: number;
   costLimit: number;
 }
 
+// Only a live lease can charge a message. Erasure removes the lease and
+// the counters in the same batch, so a suspended admission cannot use a
+// later request's counters or recreate the erased rows.
 const BURST_OK = `(SELECT request_count <= ? AND cost_units <= ?
-   FROM ai_rate_limits WHERE user_id = ?)`;
+   FROM ai_rate_limits WHERE user_id = ?)
+   AND EXISTS (SELECT 1 FROM ai_concurrency_leases WHERE lease_id = ?)`;
 
 /**
  * Statements charging a first attempt, to run in the burst guard's batch
@@ -342,6 +347,7 @@ export function creditChargeStatements(
         input.burst.requestLimit,
         input.burst.costLimit,
         input.burst.bucket,
+        input.burst.leaseId,
         input.allowance.monthlyCredits,
         ceiling,
         ceiling,
@@ -420,6 +426,7 @@ export function creditRetryStatements(
         input.burst.requestLimit,
         input.burst.costLimit,
         input.burst.bucket,
+        input.burst.leaseId,
         ceiling,
         input.userId,
         period,
@@ -660,8 +667,8 @@ export async function settleAssistantAttempt(
   }
 ): Promise<void> {
   const reserved = input.reservedCostMicroUsd ?? 0;
-  // A cancelled, timed-out or abandoned attempt can still be billable.
-  // Keep its reservation when the provider didn't supply a reliable cost.
+  // A zero cost from the transport or the provider releases the reserve.
+  // With unknown usage after dispatch, keep the request's bounded estimate.
   const cost =
     input.outcome === 'config_error'
       ? 0
@@ -761,20 +768,51 @@ export async function isAssistantCreditStorageReady(
 }
 
 /**
- * Erasure: deleting the account deletes its ledger. A profile deletion
- * keeps it, as it keeps the account: the month's usage is metering, not
- * profile data, and clearing it would hand out a fresh allowance.
+ * Profile erasure puts only provider spend in a shared monthly rollup.
+ * The empty user-ID slot cannot be an account and is shared by every
+ * erasure. No request identifiers, fingerprints or account counters
+ * transfer. The caller runs these statements in the fenced erasure batch.
  */
 export async function aiCreditErasureStatements(
   db: D1Database,
   userId: UserId,
-  scope: string
+  scope: 'all' | 'profile'
 ): Promise<D1PreparedStatement[]> {
-  if (scope !== 'all' || !(await isAssistantCreditStorageReady(db))) return [];
-  return [
-    db.prepare('DELETE FROM ai_credit_requests WHERE user_id = ?').bind(userId),
-    db.prepare('DELETE FROM ai_credit_usage WHERE user_id = ?').bind(userId)
-  ];
+  const { results: tables } = await db
+    .prepare(
+      `SELECT name FROM sqlite_master WHERE type = 'table'
+     AND name IN ('ai_credit_usage', 'ai_credit_requests')`
+    )
+    .all<{ name: string }>();
+  if (!tables)
+    throw new Error('Could not inspect the assistant credit tables.');
+  const statements: D1PreparedStatement[] = [];
+  if (tables.some(({ name }) => name === 'ai_credit_requests')) {
+    statements.push(
+      db
+        .prepare('DELETE FROM ai_credit_requests WHERE user_id = ?')
+        .bind(userId)
+    );
+  }
+  if (tables.some(({ name }) => name === 'ai_credit_usage')) {
+    if (scope === 'profile') {
+      statements.push(
+        db
+          .prepare(
+            `INSERT INTO ai_credit_usage (user_id, period, cost_microusd)
+           SELECT '', period, cost_microusd FROM ai_credit_usage
+           WHERE user_id = ? AND cost_microusd > 0
+           ON CONFLICT(user_id, period) DO UPDATE SET
+             cost_microusd = ai_credit_usage.cost_microusd + excluded.cost_microusd`
+          )
+          .bind(userId)
+      );
+    }
+    statements.push(
+      db.prepare('DELETE FROM ai_credit_usage WHERE user_id = ?').bind(userId)
+    );
+  }
+  return statements;
 }
 
 /**

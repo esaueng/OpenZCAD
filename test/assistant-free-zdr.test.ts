@@ -185,7 +185,11 @@ function setup(
         env
       )
     : Promise.resolve();
-  const post = async (query = '', retryAttempt: 0 | 1 = 0) => {
+  const post = async (
+    query = '',
+    retryAttempt: 0 | 1 = 0,
+    prompt = 'Make a box'
+  ) => {
     await ready;
     return worker.fetch(
       new Request(`https://example.com/api/assistant/proposals${query}`, {
@@ -194,7 +198,7 @@ function setup(
           cookie: `__Host-openzcad_session=${TOKEN}`,
           'cf-connecting-ip': '203.0.113.47'
         },
-        body: JSON.stringify({ prompt: 'Make a box', retryAttempt, digest })
+        body: JSON.stringify({ prompt, retryAttempt, digest })
       }),
       env
     );
@@ -203,8 +207,17 @@ function setup(
     env,
     sent,
     post,
-    failWith(status: number) {
-      respond = () => new Response('upstream down', { status });
+    failWith(status: number, cost?: number) {
+      respond =
+        cost === undefined
+          ? () => new Response('upstream down', { status })
+          : () => Response.json({ usage: { cost } }, { status });
+    },
+    stall() {
+      respond = () =>
+        new Response(new ReadableStream(), {
+          headers: { 'content-type': 'text/event-stream' }
+        });
     },
     succeed(chat: boolean) {
       respond = (url) =>
@@ -1773,6 +1786,35 @@ describe('assistant authorization and funding at dispatch', () => {
     ).toEqual({ credits_used: 0, cost_microusd: 0 });
   });
 
+  it('does not recreate usage when admission resumes after profile deletion', async () => {
+    const route = setup(ZDR_VARS);
+    const paused = pausingAt(route.env.DB, 'INSERT INTO ai_credit_usage');
+    const pending = propose({ ...route.env, DB: paused.db });
+    await paused.paused;
+    try {
+      const deleted = await call(route.env, '/api/account/delete-data', {
+        method: 'POST',
+        body: { scope: 'profile', confirmation: EMAIL }
+      });
+      expect(deleted.status, await deleted.clone().text()).toBe(200);
+    } finally {
+      paused.release();
+    }
+    const response = await pending;
+    expect(response.ok).toBe(false);
+    expect(route.sent).toHaveLength(0);
+    for (const table of [
+      'ai_credit_usage',
+      'ai_credit_requests',
+      'ai_rate_limits',
+      'ai_concurrency_leases'
+    ]) {
+      expect(
+        sqlite!.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get()
+      ).toEqual({ n: 0 });
+    }
+  });
+
   it.each(['ai_credit_usage', 'ai_credit_requests'])(
     'marks the hosted ledger unready and refuses funding if %s disappears',
     async (table) => {
@@ -1808,15 +1850,112 @@ describe('assistant authorization and funding at dispatch', () => {
     expect(route.sent).toHaveLength(0);
   });
 
+  it('releases both reservations for upstream HTTP failures and admits the next proposal', async () => {
+    const route = setup(ZDR_VARS);
+    const spend = () =>
+      sqlite!.prepare('SELECT cost_microusd FROM ai_credit_usage').get();
+    sqlite!
+      .prepare(
+        'INSERT INTO ai_credit_usage (user_id, period, cost_microusd) VALUES (?, ?, 1000)'
+      )
+      .run(USER, new Date().toISOString().slice(0, 7));
+    route.failWith(502);
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const first = await route.post();
+    expect(first.status).toBe(502);
+    expect(spend()).toEqual({ cost_microusd: 1000 });
+    const requestId = first.headers.get('x-openzcad-request-id');
+    expect(requestId).toBeTruthy();
+    const retry = await route.post(
+      `?retryOf=${requestId}&retryReason=provider`,
+      1
+    );
+    expect(retry.status).toBe(502);
+    expect(spend()).toEqual({ cost_microusd: 1000 });
+    route.succeed(false);
+    const next = await route.post();
+    expect(next.status, await next.clone().text()).toBe(200);
+    await next.text();
+    expect(route.sent).toHaveLength(3);
+  });
+
+  it('reserves more for a larger prompt and admits small requests at a higher prompt price', async () => {
+    const route = setup({ ...ZDR_VARS, AI_ZDR_MAX_PROMPT_PRICE: '0.29' });
+    const spend = () =>
+      Number(
+        sqlite!.prepare('SELECT cost_microusd FROM ai_credit_usage').get()
+          ?.cost_microusd ?? 0
+      );
+    const small = await route.post();
+    expect(small.status, await small.clone().text()).toBe(200);
+    await small.text();
+    const smallCost = spend();
+    expect(smallCost).toBeGreaterThan(0);
+    expect(smallCost).toBeLessThan(100_000);
+    const large = await route.post('', 0, '左'.repeat(3_900));
+    expect(large.status, await large.clone().text()).toBe(200);
+    await large.text();
+    expect(spend() - smallCost).toBeGreaterThan(smallCost);
+  });
+
+  it('keeps provider-reported cost even for an HTTP error', async () => {
+    const route = setup(ZDR_VARS);
+    route.failWith(502, 0.002);
+    const response = await route.post();
+    expect(response.status).toBe(502);
+    expect(
+      sqlite!.prepare('SELECT cost_microusd FROM ai_credit_usage').get()
+    ).toEqual({ cost_microusd: 2_000 });
+  });
+
+  it('keeps a bounded spend estimate when an accepted stream is stopped', async () => {
+    const route = setup(ZDR_VARS);
+    route.stall();
+    const spend = () =>
+      Number(
+        sqlite!.prepare('SELECT cost_microusd FROM ai_credit_usage').get()
+          ?.cost_microusd ?? 0
+      );
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const response = await route.post();
+      expect(response.status).toBe(200);
+      const estimated = spend();
+      await response.body!.cancel();
+      expect(spend()).toBe(estimated);
+    }
+    expect(spend()).toBeGreaterThan(0);
+    expect(spend()).toBeLessThan(100_000);
+    route.succeed(false);
+    const next = await route.post();
+    expect(next.status, await next.clone().text()).toBe(200);
+    await next.text();
+  });
+
   it('reserves spend atomically for overlapping proposals', async () => {
     const route = setup({ ...ZDR_VARS, AI_ACCOUNT_CONCURRENCY_LIMIT: '4' });
+    const spend = () =>
+      Number(
+        sqlite!.prepare('SELECT cost_microusd FROM ai_credit_usage').get()
+          ?.cost_microusd ?? 0
+      );
+    const sample = await route.post();
+    await sample.text();
+    expect(sample.status).toBe(200);
+    const oneReservation = spend();
+    expect(oneReservation).toBeGreaterThan(0);
+    Object.assign(route.env, {
+      AI_FREE_MONTHLY_COST_CEILING_USD: (
+        (4 * oneReservation - 1) /
+        1_000_000
+      ).toFixed(6)
+    });
     const responses = await Promise.all(
       Array.from({ length: 4 }, () => route.post())
     );
     expect(responses.map((response) => response.status).sort()).toEqual([
       200, 200, 429, 429
     ]);
-    expect(route.sent).toHaveLength(2);
+    expect(route.sent).toHaveLength(3);
     for (const response of responses) {
       if (response.ok) {
         await response.text();
@@ -1826,11 +1965,7 @@ describe('assistant authorization and funding at dispatch', () => {
         });
       }
     }
-    const usage = sqlite!
-      .prepare('SELECT cost_microusd FROM ai_credit_usage')
-      .get()!;
-    expect(usage.cost_microusd).toBeGreaterThan(0);
-    expect(usage.cost_microusd).toBeLessThanOrEqual(300_000);
+    expect(spend()).toBe(3 * oneReservation);
   });
 });
 
@@ -1860,6 +1995,39 @@ describe('personal credentials stay with the route they were saved for', () => {
       }
     };
   }
+
+  it.each([
+    [
+      'https://Models.example.com/v1/responses',
+      'https://models.example.com/v1/responses'
+    ],
+    ['https://models.example.com', 'https://models.example.com/'],
+    ['https://models.example.com/', 'https://models.example.com/']
+  ])('matches the saved endpoint for %s', async (baseUrl, canonical) => {
+    const route = setup({
+      ...ZDR_VARS,
+      AI_ALLOWED_BASE_URL_HOSTS: 'models.example.com'
+    });
+    await saveSettings(route.env, {
+      provider: 'responses-compatible',
+      credentialSource: 'personal',
+      baseUrl
+    });
+    const response = await call(route.env, path, {
+      method: 'PUT',
+      body: {
+        ...credential,
+        expectedRevision: 2,
+        provider: 'responses-compatible',
+        baseUrl
+      }
+    });
+    expect(response.status, await response.clone().text()).toBe(200);
+    expect(await response.json()).toMatchObject({
+      settings: { assistant: { baseUrl: canonical } },
+      credential: { stored: true }
+    });
+  });
 
   it('invalidates an old-route key saved before the route CAS commits', async () => {
     const route = setup(ZDR_VARS);

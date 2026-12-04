@@ -2127,22 +2127,6 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
         return assistantNotConfigured();
       }
     }
-    let reservedCostMicroUsd = 0;
-    if (
-      deploymentFunded &&
-      env.ENVIRONMENT !== 'development' &&
-      creditAllowance(env, identity.email).costCeilingMicroUsd !== undefined
-    ) {
-      try {
-        if (zdr) {
-          reservedCostMicroUsd = zdrCostReservation(env, zdr, maxOutputTokens);
-        } else if (!deploymentAssistantPriceIsZero(env)) {
-          return assistantNotConfigured();
-        }
-      } catch {
-        return assistantNotConfigured();
-      }
-    }
     // The one free retry names the attempt it retries (`retryOf`, by the
     // request id that attempt's response carried); the ledger binds it once,
     // and only to the same request, by what the Worker hashes here.
@@ -2153,6 +2137,52 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     // retry is hashed and sent whole, so an unchanged resend still matches
     // its first attempt however its prompt ends.
     const readsRetryFeedback = feedbackAppended === true && consent === null;
+    // What a retry appended about the failure is the caller's own text,
+    // which can hold a model-generated name. On a marked retry it is taken
+    // off the prompt, whatever pays for the request (the ledger, a personal
+    // key or neither), and passed on bounded and quoted as untrusted error
+    // text. Every other prompt goes as the user wrote it, even one that
+    // ends like a retry's.
+    const prompt = readsRetryFeedback
+      ? retryBasePrompt(payload.prompt)
+      : payload.prompt;
+    const retryFeedback = readsRetryFeedback
+      ? retryFeedbackFrom(payload.prompt)
+      : undefined;
+    // The current consent binds the route and whether it may train.
+    const proposal = {
+      ...payload,
+      prompt,
+      ...(retryFeedback ? { retryFeedback } : {}),
+      encryptedProject: consent !== null
+    };
+    // An encrypted project's consent names one model.
+    const useFallback =
+      payload.retryAttempt === 1 &&
+      retryReason === 'provider' &&
+      consent === null;
+    let reservedCostMicroUsd = 0;
+    if (
+      deploymentFunded &&
+      env.ENVIRONMENT !== 'development' &&
+      creditAllowance(env, identity.email).costCeilingMicroUsd !== undefined
+    ) {
+      try {
+        if (zdr) {
+          reservedCostMicroUsd = zdrCostReservation(
+            env,
+            zdr,
+            proposal,
+            maxOutputTokens,
+            useFallback
+          );
+        } else if (!deploymentAssistantPriceIsZero(env)) {
+          return assistantNotConfigured();
+        }
+      } catch {
+        return assistantNotConfigured();
+      }
+    }
     const fingerprint = deploymentFunded
       ? await assistantMessageFingerprint(payload, {
           retry: readsRetryFeedback
@@ -2202,18 +2232,6 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
         : Promise.resolve();
     };
     const settlement: AssistantStreamSettlement = {};
-    // What a retry appended about the failure is the caller's own text,
-    // which can hold a model-generated name. On a marked retry it is taken
-    // off the prompt, whatever pays for the request (the ledger, a personal
-    // key or neither), and passed on bounded and quoted as untrusted error
-    // text. Every other prompt goes as the user wrote it, even one that
-    // ends like a retry's.
-    const prompt = readsRetryFeedback
-      ? retryBasePrompt(payload.prompt)
-      : payload.prompt;
-    const retryFeedback = readsRetryFeedback
-      ? retryFeedbackFrom(payload.prompt)
-      : undefined;
     const consentChanged = new SharingRequestError(
       409,
       ENCRYPTED_PROJECT_ASSISTANT_CONSENT_REQUIRED_CODE,
@@ -2260,25 +2278,14 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     let response: Response;
     try {
       response = await streamAssistantProposal(
-        // The current consent binds the route and whether it may train.
-        {
-          ...payload,
-          prompt,
-          ...(retryFeedback ? { retryFeedback } : {}),
-          encryptedProject: consent !== null
-        },
+        proposal,
         env,
         assistantSafetyIdentifier(providerIdentity, payload.retryAttempt),
         withRequestCustomInstructions(assistant.runtime, payload),
         {
           requestId,
           ...(zdr ? { zdr } : {}),
-          // A provider failure retries on the fallback model. An encrypted
-          // project's consent names one model, so it stays on that one.
-          useFallback:
-            payload.retryAttempt === 1 &&
-            retryReason === 'provider' &&
-            consent === null,
+          useFallback,
           settlement,
           ...(dispatch ? { dispatch } : {})
         }
@@ -2300,7 +2307,7 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
       response.headers.set('x-openzcad-credits', chargeLabel);
     }
     if (!response.ok || !response.body) {
-      await settle(await failedResponseOutcome(response));
+      await settle(await failedResponseOutcome(response), settlement.usage);
       await permit.release();
       return withAttemptMetadata(response, requestId, chargeLabel);
     }

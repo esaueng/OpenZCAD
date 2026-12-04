@@ -179,6 +179,13 @@ describe('privacy policy page', () => {
     expect(text).not.toMatch(/zero[- ]knowledge|military[- ]grade/i);
   });
 
+  it('describes the anonymous assistant cost totals retained after profile deletion', () => {
+    renderPolicy();
+    expect(sectionText('retention')).toContain(
+      'Assistant usage counters Signed in: linked to your account until you delete your profile. We retain anonymous monthly cost totals.'
+    );
+  });
+
   it('states the figures the code sets', () => {
     renderPolicy();
     expect(pageText()).toContain(SESSION_COOKIE_NAME);

@@ -1423,11 +1423,19 @@ export async function saveAssistantCredential(
   ) {
     throw new HttpError(503, 'Personal AI credential storage is unavailable.');
   }
+  const canonicalBaseUrl =
+    provider === 'responses-compatible' && baseUrl
+      ? validateAssistantBaseUrl(
+          baseUrl,
+          env.ENVIRONMENT,
+          env.AI_ALLOWED_BASE_URL_HOSTS
+        )
+      : baseUrl;
   const stored = await readSettings(userId, env);
   if (
     stored.revision !== expectedRevision ||
     stored.settings.assistant.provider !== provider ||
-    (stored.settings.assistant.baseUrl || undefined) !== baseUrl
+    (stored.settings.assistant.baseUrl || undefined) !== canonicalBaseUrl
   ) {
     throw new HttpError(
       409,
