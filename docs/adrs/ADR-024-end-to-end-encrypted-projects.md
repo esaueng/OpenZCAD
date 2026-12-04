@@ -3068,18 +3068,19 @@ append it does the following:
   - It is keyed by **user id, not identity**. An identity replacement's
     new genesis entry must therefore itself be version 4 and hybrid
     signed. A marked client refuses a replacement list without that.
-  - Only a confirmed **account erasure** on that client removes it, as it
-    retires the pin. User ids are stable per email, so without this the
-    same browser would refuse the new account's classical setup as a
-    downgrade.
-    - It takes the erasure route's own success answer, and retires every
-      identity the client held for the account up to that answer (one a
-      replacement brought in while the request ran included). A marker of
-      an identity first seen later stays.
-    - Retirement is final: the client never again accepts a marker, pin
-      or device list, classical or version 4, under a retired identity.
-      The server is not trusted to have erased anything, so a false answer
-      can only lead to a fresh identity, as a real erasure does.
+  - Only the user removes it, on each browser that holds it, with an
+    explicit **reset** in Settings after a confirmation: "forget the keys
+    this browser remembers from an earlier version of this account". It
+    clears that browser's floor marker, device-list pin and device keys for
+    the account. Nothing a server answers triggers it, an erasure answer
+    included.
+    - The reset is offered only while the stored trust cannot be
+      satisfied: a list the pin or marker refuses, or no account on the
+      server while the marker remains. User ids are stable per email, so
+      after an erasure a new setup in that browser is otherwise refused as
+      a downgrade.
+    - Afterwards that browser trusts the next list on first sight, as a new
+      browser does. The user accepts this by confirming.
 - From then on, for that account, the client refuses on **send and
   receive**:
   - any Seal 1 record, with one exception: the read-only **historical

@@ -4,9 +4,7 @@ import {
   isPqSwitchedAccount,
   localStoragePqFloorMarkers,
   PqDowngradeError,
-  PqFloorMarkerErasedError,
   refuseClassicalAfterFloor,
-  refuseErasedIdentity,
   type StoredPqFloorMarker
 } from './pqFloorMarker';
 
@@ -57,12 +55,6 @@ describe('PQ floor markers', () => {
     });
     store.save(marker('user_a'));
     expect(store.load('user_a')).toEqual(marker('user_a'));
-    // An erasure still retires it, and still refuses it afterwards.
-    store.forgetErasedIdentities('user_a', [HEX]);
-    expect(store.load('user_a')).toBeNull();
-    expect(() => store.save(marker('user_a'))).toThrow(
-      PqFloorMarkerErasedError
-    );
   });
 
   it('reads a damaged or foreign entry as absent and refuses to save one', () => {
@@ -77,140 +69,52 @@ describe('PQ floor markers', () => {
     ).toThrow();
   });
 
-  it('has no way to delete a marker but retiring an erased identity', () => {
+  it('has no way to delete a marker but the user’s compare-and-clear reset', () => {
     expect(Object.keys(localStoragePqFloorMarkers(null)).sort()).toEqual([
-      'forgetErasedIdentities',
-      'isErasedIdentity',
+      'forgetIfCurrent',
       'load',
       'save'
     ]);
   });
 
-  // #2618: a confirmed erasure retires the erased identities' marker, so
-  // the same browser can set the (stable) user id up again.
-  it('retires only a marker of an erased identity, and keeps it retired', () => {
+  // #2618: the user's explicit reset after an erasure.
+  it('forgets only the exact marker the reset was offered for', () => {
     const storage = memoryStorage();
     const store = localStoragePqFloorMarkers(storage);
-    const erased = 'ab'.repeat(32);
-    const newer = 'ef'.repeat(32);
-    store.save({ ...marker('user_a'), identityKeyHash: erased });
-    store.save({ ...marker('user_b'), identityKeyHash: erased });
-
-    store.forgetErasedIdentities('user_a', [erased]);
+    const offered = { ...marker('user_a'), identityKeyHash: 'ab'.repeat(32) };
+    store.save(offered);
+    store.save(marker('user_b'));
+    // Another tab recorded a different floor since: nothing goes.
+    const newer = { ...marker('user_a', 9), identityKeyHash: 'ef'.repeat(32) };
+    localStoragePqFloorMarkers(storage).save(newer);
+    expect(store.forgetIfCurrent('user_a', offered)).toBe(false);
+    expect(localStoragePqFloorMarkers(storage).load('user_a')).toEqual(newer);
+    // The offered one goes, from storage and this page; others stay.
+    expect(store.forgetIfCurrent('user_a', newer)).toBe(true);
     expect(store.load('user_a')).toBeNull();
     expect(localStoragePqFloorMarkers(storage).load('user_a')).toBeNull();
-    expect(
-      [...storage.items.keys()].some((name) =>
-        name.includes('openzcad:e2ee-pq-floor-marker:v1:user_a')
-      )
-    ).toBe(false);
-    // Another account's marker is untouched, whatever identity it names.
-    expect(store.load('user_b')?.identityKeyHash).toBe(erased);
-
-    // An in-flight response of the erased account cannot restore it, from
-    // this page or a later one.
-    for (const page of [store, localStoragePqFloorMarkers(storage)]) {
-      expect(() =>
-        page.save({ ...marker('user_a', 9), identityKeyHash: erased })
-      ).toThrow(PqFloorMarkerErasedError);
-      expect(page.load('user_a')).toBeNull();
-    }
-
-    // The new account's own floor is recorded and kept.
-    store.save({ ...marker('user_a', 2), identityKeyHash: newer });
-    expect(localStoragePqFloorMarkers(storage).load('user_a')).toMatchObject({
-      floorSequence: 2,
-      identityKeyHash: newer
-    });
-    expect(() =>
-      refuseClassicalAfterFloor('user_a', 'a test', null, store)
-    ).toThrow(PqDowngradeError);
+    expect(store.load('user_b')).toEqual(marker('user_b'));
+    // Afterwards a marker is recorded as on first sight.
+    store.save(offered);
+    expect(store.load('user_a')).toEqual(offered);
   });
 
-  it('removes nothing another tab wrote between the read and the removal', () => {
-    const storage = memoryStorage();
-    const erased = 'ab'.repeat(32);
-    const newer = { ...marker('user_a', 3), identityKeyHash: 'ef'.repeat(32) };
-    localStoragePqFloorMarkers(storage).save({
-      ...marker('user_a'),
-      identityKeyHash: erased
-    });
-    const [name] = [...storage.items.keys()];
-    // The other tab's write of the recreated account's floor lands right
-    // after the erasing tab read the old value.
-    let reads = 0;
-    const racing = {
-      ...storage,
-      getItem: (key: string) => {
-        const value = storage.getItem(key);
-        if (key === name && ++reads === 1) {
-          storage.items.set(name, JSON.stringify(newer));
-        }
-        return value;
-      }
-    };
-    localStoragePqFloorMarkers(racing).forgetErasedIdentities('user_a', [
-      erased
-    ]);
-    expect(localStoragePqFloorMarkers(storage).load('user_a')).toEqual(newer);
-  });
-
-  it('still removes the marker when the retirement record cannot be written', () => {
-    const storage = memoryStorage();
-    const erased = 'ab'.repeat(32);
-    localStoragePqFloorMarkers(storage).save({
-      ...marker('user_a'),
-      identityKeyHash: erased
-    });
+  it('forgets this page’s copy when storage is blocked', () => {
     const store = localStoragePqFloorMarkers({
-      ...storage,
-      setItem: (key: string, value: string) => {
-        if (key.includes('e2ee-pq-floor-marker-erased')) {
-          throw new DOMException('full', 'QuotaExceededError');
-        }
-        storage.setItem(key, value);
+      getItem: () => {
+        throw new Error('blocked');
+      },
+      setItem: () => {
+        throw new Error('blocked');
+      },
+      removeItem: () => {
+        throw new Error('blocked');
       }
     });
-    store.forgetErasedIdentities('user_a', [erased]);
-    // A reload does not bring the floor back, and this page refuses it.
-    expect(localStoragePqFloorMarkers(storage).load('user_a')).toBeNull();
-    expect(store.isErasedIdentity('user_a', erased)).toBe(true);
-    expect(() =>
-      store.save({ ...marker('user_a'), identityKeyHash: erased })
-    ).toThrow(PqFloorMarkerErasedError);
-  });
-
-  it('refuses a retired identity’s list for good, and only that identity', () => {
-    const storage = memoryStorage();
-    const store = localStoragePqFloorMarkers(storage);
-    const erased = new Uint8Array(32).fill(0xab);
-    const fresh = new Uint8Array(32).fill(0xef);
-    expect(() => refuseErasedIdentity('user_a', erased, store)).not.toThrow();
-    store.forgetErasedIdentities('user_a', ['ab'.repeat(32)]);
-    for (const page of [store, localStoragePqFloorMarkers(storage)]) {
-      expect(() => refuseErasedIdentity('user_a', erased, page)).toThrow(
-        PqDowngradeError
-      );
-      expect(() => refuseErasedIdentity('user_a', fresh, page)).not.toThrow();
-      expect(() => refuseErasedIdentity('user_b', erased, page)).not.toThrow();
-    }
-  });
-
-  it('keeps a newer identity’s marker an erasure did not capture', () => {
-    const storage = memoryStorage();
-    const store = localStoragePqFloorMarkers(storage);
-    const newer = 'ef'.repeat(32);
-    // Another session already set the account up again and switched it.
-    store.save({ ...marker('user_a', 7), identityKeyHash: newer });
-    store.forgetErasedIdentities('user_a', ['ab'.repeat(32), 'not hex']);
-    expect(localStoragePqFloorMarkers(storage).load('user_a')).toMatchObject({
-      floorSequence: 7,
-      identityKeyHash: newer
-    });
-    // Nothing to retire leaves storage as it was.
-    const before = new Map(storage.items);
-    store.forgetErasedIdentities('user_a', []);
-    expect(storage.items).toEqual(before);
+    store.save(marker('user_a'));
+    expect(store.forgetIfCurrent('user_a', marker('user_a', 5))).toBe(false);
+    expect(store.forgetIfCurrent('user_a', marker('user_a'))).toBe(true);
+    expect(store.load('user_a')).toBeNull();
   });
 
   it('gives the floor from the list, or from the marker for a stale view', () => {

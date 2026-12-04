@@ -165,6 +165,34 @@ describe.each(['memory', 'indexeddb'] as const)(
       expect(await left.loadPin(USER)).toEqual(c.list.pin);
     });
 
+    // #2618: the user's explicit reset after an erasure forgets the pin
+    // record, retired identities included, but only the pin it judged.
+    it('forgets only the exact pin the user’s reset judged, then trusts afresh', async () => {
+      const [left, right] = await stores(backend);
+      const a = await fixture();
+      await left.savePin(USER, a.list);
+      const snapshot = await left.loadPin(USER);
+      const advanced = await a.extend(a.list, a.chain, 2);
+      await right.savePin(USER, advanced.list);
+      // Another tab moved the pin since: nothing is forgotten.
+      expect(await left.forgetPinIfCurrent(USER, snapshot)).toBe(false);
+      expect(await right.loadPin(USER)).toEqual(advanced.list.pin);
+      expect(
+        await left.forgetPinIfCurrent(USER, await right.loadPin(USER))
+      ).toBe(true);
+      expect(await right.loadPin(USER)).toBeNull();
+      // An erased identity is forgotten with the record.
+      await right.savePin(USER, a.list);
+      await left.forgetErasedIdentity(USER, await left.loadPin(USER));
+      await expect(left.savePin(USER, a.list)).rejects.toHaveProperty(
+        'reason',
+        'identity'
+      );
+      expect(await right.forgetPinIfCurrent(USER, null)).toBe(true);
+      await left.savePin(USER, a.list);
+      expect(await right.loadPin(USER)).toEqual(a.list.pin);
+    });
+
     it('preserves a newly replaced identity when an older erasure completes', async () => {
       const [left, right] = await stores(backend);
       const a = await fixture(),

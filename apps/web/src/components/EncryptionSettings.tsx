@@ -19,12 +19,14 @@ import {
 import {
   addPasskey,
   advanceApprovalAsNewDevice,
+  canForgetEarlierAccountTrust,
   cancelApprovalRequest,
   confirmApprovalCode,
   defaultDeviceLabel,
   enrollWithPasskey,
   enrollWithRecoveryKey,
   EncryptionFlowError,
+  forgetEarlierAccountTrust,
   forgetThisDevice,
   isPqPendingDevice,
   loadEncryption,
@@ -331,6 +333,10 @@ function AccountEncryptionSettings({ userId }: { userId: string }) {
             If this keeps happening, compare your fingerprint (under Advanced
             encryption settings) on another device before trusting this one.
           </Notice>
+          <ForgetEarlierKeys
+            busy={busy}
+            onForget={() => void run(() => forgetEarlierAccountTrust(ctx))}
+          />
         </Group>
       ) : state.kind === 'not-set-up' ? (
         <>
@@ -353,6 +359,12 @@ function AccountEncryptionSettings({ userId }: { userId: string }) {
             >
               Turn it on so only your devices can read your cloud projects.
             </Summary>
+            {canForgetEarlierAccountTrust(userId, state) ? (
+              <ForgetEarlierKeys
+                busy={busy}
+                onForget={() => void run(() => forgetEarlierAccountTrust(ctx))}
+              />
+            ) : null}
             <PendingLinkNotice />
           </Group>
           <EncryptedInvitations ready={false} />
@@ -422,6 +434,78 @@ function AccountEncryptionSettings({ userId }: { userId: string }) {
       )}
       {dialogs}
     </div>
+  );
+}
+
+/**
+ * The user's explicit reset of the encryption keys this browser remembers
+ * from an earlier version of the account (ADR-024, Anti-downgrade): offered
+ * only while that trust cannot be satisfied, run only by a click here and a
+ * confirmation. Nothing a server answers forgets them.
+ */
+function ForgetEarlierKeys({
+  busy,
+  onForget
+}: {
+  busy: boolean;
+  onForget(): void;
+}) {
+  const [confirming, setConfirming] = useState(false);
+  if (!confirming) {
+    return (
+      <Notice
+        tone="info"
+        action={
+          <button
+            className="secondary"
+            type="button"
+            disabled={busy}
+            onClick={() => setConfirming(true)}
+          >
+            Forget on this browser…
+          </button>
+        }
+      >
+        This browser remembers encryption keys from an earlier version of this
+        account. If you erased your account, forget them on this browser to set
+        it up again.
+      </Notice>
+    );
+  }
+  return (
+    <Notice
+      tone="warning"
+      role="alert"
+      action={
+        <div className="settings-button-row">
+          <button
+            className="secondary"
+            type="button"
+            disabled={busy}
+            onClick={() => setConfirming(false)}
+          >
+            Cancel
+          </button>
+          <button
+            className="secondary danger"
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              setConfirming(false);
+              onForget();
+            }}
+          >
+            Forget keys on this browser
+          </button>
+        </div>
+      }
+    >
+      This browser will stop checking your account against the keys it
+      remembers, and will trust whatever keys the server shows next, as a new
+      browser does. Its own device keys for this account are deleted too. Do
+      this only if you erased your account or set up encryption again on
+      purpose. Your other devices are not changed.
+    </Notice>
   );
 }
 

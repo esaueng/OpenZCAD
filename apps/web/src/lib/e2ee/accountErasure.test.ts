@@ -66,12 +66,7 @@ describe('erased account title cleanup', () => {
         userId,
         isCurrentSession: () => true,
         store: memoryDeviceStore(),
-        erase: async () => ({
-          ok: true as const,
-          deletedProjectIds: [],
-          signedOut: true,
-          scope
-        }),
+        erase: async () => ({ signedOut: true, scope }),
         onSignedOut: () => expect(localStorage.getItem(cacheKey)).toBeNull()
       });
       expect(localStorage.getItem(cacheKey)).toBeNull();
@@ -86,12 +81,7 @@ describe('erased account title cleanup', () => {
         userId,
         isCurrentSession: () => true,
         store: memoryDeviceStore(),
-        erase: async () => ({
-          ok: true as const,
-          scope: 'profile' as const,
-          deletedProjectIds: [],
-          signedOut: true
-        }),
+        erase: async () => ({ signedOut: true }),
         onSignedOut: () => {}
       })
     ).rejects.toThrow('MLS cleanup failed');
@@ -115,12 +105,7 @@ describe('erased account title cleanup', () => {
       userId,
       isCurrentSession: () => true,
       store: memoryDeviceStore(),
-      erase: async () => ({
-        ok: true as const,
-        scope: 'profile' as const,
-        deletedProjectIds: [],
-        signedOut: true
-      }),
+      erase: async () => ({ signedOut: true }),
       onSignedOut: () => {}
     });
     expect(localStorageShareLinkNameCopy(userId).read()).toEqual(
@@ -144,12 +129,7 @@ describe('erased account title cleanup', () => {
       userId,
       isCurrentSession: () => true,
       store: memoryDeviceStore(),
-      erase: async () => ({
-        ok: true as const,
-        scope: 'profile' as const,
-        deletedProjectIds: [],
-        signedOut: true
-      }),
+      erase: async () => ({ signedOut: true }),
       onSignedOut: () => {}
     });
     expect(localStorage.getItem(accountRowsKey(userId))).toBeNull();
@@ -208,12 +188,7 @@ describe('erasing the account’s post-quantum keys (#2619 final round 3)', () =
       userId: pqUser,
       isCurrentSession: () => true,
       store,
-      erase: async () => ({
-        ok: true as const,
-        scope: 'profile' as const,
-        deletedProjectIds: [],
-        signedOut: true
-      }),
+      erase: async () => ({ signedOut: true }),
       onSignedOut: () => {}
     });
   beforeEach(() => {

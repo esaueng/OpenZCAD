@@ -113,7 +113,6 @@ import {
   isPqSwitchedAccount,
   pqFloorMarkers,
   recordPqFloorMarker,
-  refuseErasedIdentity,
   refuseClassicalAfterFloor
 } from './pqFloorMarker';
 import type { PqDeviceRecipient } from './pqSwitch';
@@ -263,24 +262,18 @@ async function verifyAccountList(
    */
   markedIdentityPin?: DeviceListPin
 ): Promise<VerifiedDeviceList> {
-  let list: VerifiedDeviceList;
   if (!pqFloorMarkers().load(userId) && !hasVersion4Entry(chain)) {
-    list = await verifyDeviceList(
+    return verifyDeviceList(
       identityKey,
       chain,
       inDeviceListRealm(pin ? { pin } : {})
     );
-  } else {
-    const { verifyAccountDeviceListPq } = await import('./pqSwitch');
-    list = await verifyAccountDeviceListPq(userId, current, {
-      ...(pin ? { pin } : {}),
-      ...(markedIdentityPin ? { markedIdentityPin } : {})
-    });
   }
-  // An identity an erasure on this browser retired stays refused, classical
-  // or switched, so a false erasure answer cannot bring its list back.
-  refuseErasedIdentity(userId, list.identityKeyHash);
-  return list;
+  const { verifyAccountDeviceListPq } = await import('./pqSwitch');
+  return verifyAccountDeviceListPq(userId, current, {
+    ...(pin ? { pin } : {}),
+    ...(markedIdentityPin ? { markedIdentityPin } : {})
+  });
 }
 
 /** What `E2eeContext.afterIdentityKey` gets from the action it follows. */
@@ -2994,6 +2987,73 @@ export async function forgetThisDevice(ctx: E2eeContext): Promise<void> {
   });
 }
 
+/**
+ * Whether Settings offers to forget the encryption keys this browser
+ * remembers from an earlier version of the account: only while that trust
+ * cannot be satisfied, so never for a list that still verifies against it.
+ * That is a `fork` (the server shows a list the pin or floor marker
+ * refuses), or no account on the server while this browser still holds the
+ * account's post-quantum floor (after an erasure, a new setup of the same
+ * user id is otherwise refused as a downgrade).
+ */
+export function canForgetEarlierAccountTrust(
+  userId: string,
+  state: EncryptionState
+): boolean {
+  if (state.kind === 'fork') return true;
+  return state.kind === 'not-set-up' && pqFloorMarkers().load(userId) !== null;
+}
+
+/**
+ * The user's explicit reset, in this browser only, of what it remembers of
+ * the account: the device-list pin, the post-quantum floor marker and this
+ * browser's device and post-quantum keys for it (ADR-024, Anti-downgrade).
+ * Only a click in Settings, after a confirmation, calls it; nothing a server
+ * answers does. It refuses while the account's current list still verifies
+ * against the stored trust, and clears only the pin and marker that check
+ * judged, so trust another tab moved since is kept. Afterwards whatever the
+ * server shows is trusted on first sight, as in a new browser: the user
+ * accepts that by confirming.
+ */
+export async function forgetEarlierAccountTrust(
+  ctx: E2eeContext
+): Promise<EncryptionState> {
+  requireActiveKeyContext(ctx);
+  // The trust the check below judges, captured first: a list that
+  // verifies would move the pin, and then nothing here matches it.
+  const pin = await ctx.store.loadPin(ctx.userId);
+  const marker = pqFloorMarkers().load(ctx.userId);
+  const state = await loadEncryption(ctx);
+  requireActiveKeyContext(ctx);
+  if (!canForgetEarlierAccountTrust(ctx.userId, state)) {
+    throw new EncryptionFlowError(
+      'invalid-request',
+      'This browser’s encryption keys still match your account, so nothing was forgotten.'
+    );
+  }
+  lockAccount(ctx.userId);
+  await ctx.store.withDeviceLock(ctx.userId, async () => {
+    requireActiveKeyContext(ctx);
+    if (!(await ctx.store.forgetPinIfCurrent(ctx.userId, pin))) {
+      throw new EncryptionFlowError(
+        'invalid-request',
+        'Your encryption keys changed in another tab. Reload and try again.'
+      );
+    }
+    if (marker) pqFloorMarkers().forgetIfCurrent(ctx.userId, marker);
+    requireActiveKeyContext(ctx);
+    // A request this device left open answers to keys it no longer has.
+    const device = await ctx.store.loadDevice(ctx.userId);
+    if (device?.approval)
+      await ctx.api.cancelApproval(device.approval.id).catch(() => undefined);
+    requireActiveKeyContext(ctx);
+    await (await pqKeyStoreOf(ctx)).deleteKeys(ctx.userId);
+    await ctx.store.deleteDevice(ctx.userId);
+  });
+  requireActiveKeyContext(ctx);
+  return loadEncryption(ctx);
+}
+
 // --- Device approval: the new device --------------------------------------
 
 const SCAN_PREFIX = 'OZD1:';
@@ -3710,7 +3770,6 @@ async function finishApproval(
     list = await verifyDeviceList(identityKey, chain, inDeviceListRealm({}));
     guard();
   }
-  refuseErasedIdentity(ctx.userId, list.identityKeyHash);
   // In the compare form the six digits authenticated the approver's key; in
   // the scan form only the approver checked us, so its key comes from the
   // device list, with the same first-sight trust as any fresh browser.

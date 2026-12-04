@@ -82,9 +82,11 @@ import {
   advanceApprovalAsNewDevice,
   approveDevice,
   beginCompareApproval,
+  canForgetEarlierAccountTrust,
   confirmApprovalCode,
   enrollWithPasskey,
   enrollWithRecoveryKey,
+  forgetEarlierAccountTrust,
   isPqPendingDevice,
   loadEncryption,
   needsPqCredentialUnlock,
@@ -129,8 +131,6 @@ import { eraseAccountWithKeyCleanup } from '../apps/web/src/lib/e2ee/accountEras
 import {
   localStoragePqFloorMarkers,
   PqDowngradeError,
-  PqFloorMarkerErasedError,
-  recordPqFloorMarker,
   refuseClassicalAfterFloor,
   setPqFloorMarkersForTesting,
   type PqFloorMarkerStore
@@ -1131,38 +1131,44 @@ async function workerErasure(f: Fixture) {
   );
 }
 
-async function eraseAccount(f: Fixture) {
+function eraseWith(f: Fixture, erase: () => Promise<{ signedOut: boolean }>) {
   return eraseAccountWithKeyCleanup({
     userId: USER,
     store: f.laptop.store,
     isCurrentSession: () => true,
-    erase: () => workerErasure(f),
+    erase,
     onSignedOut: () => {}
   });
 }
 
-/** A success answer for an erasure the server did not perform. */
-const falseErasure = async () => ({
-  ok: true as const,
-  scope: 'profile' as const,
-  deletedProjectIds: [],
-  signedOut: true
-});
-
-describe('setting a switched account up again after erasure (#2618)', () => {
-  it('erase, sign in, set up and reload in the same browser', async () => {
+describe('forgetting an earlier version of the account on this browser (#2618)', () => {
+  it('erase, sign in, setup refused, the user forgets the old keys, set up, reload', async () => {
     const f = await switched();
-    const erasedList = f.account.list;
+    expect((await eraseWith(f, () => workerErasure(f))).signedOut).toBe(true);
+    // The erasure answer forgets no anti-downgrade trust by itself.
     expect(markers.load(USER)).not.toBeNull();
-    expect((await eraseAccount(f)).signedOut).toBe(true);
-    expect(markers.load(USER)).toBeNull();
 
-    // Signing in again reopens the key session; the account is new.
+    // Signing in again reopens the key session; the account is gone.
     allowKeySession(getKeySessionRevision());
-    expect(await loadEncryption(f.laptop)).toMatchObject({
-      kind: 'not-set-up'
-    });
+    const before = await loadEncryption(f.laptop);
+    expect(before.kind).toBe('not-set-up');
+    expect(canForgetEarlierAccountTrust(USER, before)).toBe(true);
     const recovery = await generateRecoveryKey();
+    await expect(
+      setUpEncryption(f.laptop, {
+        recoverySecret: recovery.secret,
+        label: 'Same browser'
+      })
+    ).rejects.toBeInstanceOf(PqDowngradeError);
+
+    // The user confirms the reset in Settings.
+    const reset = await forgetEarlierAccountTrust(f.laptop);
+    expect(reset.kind).toBe('not-set-up');
+    expect(canForgetEarlierAccountTrust(USER, reset)).toBe(false);
+    expect(markers.load(USER)).toBeNull();
+    expect(await f.laptop.store.loadPin(USER)).toBeNull();
+    expect(await f.laptop.store.loadDevice(USER)).toBeNull();
+
     const fresh = ready(
       await setUpEncryption(f.laptop, {
         recoverySecret: recovery.secret,
@@ -1171,194 +1177,85 @@ describe('setting a switched account up again after erasure (#2618)', () => {
     );
     expect(fresh.unlocked).toBe(true);
     expect(toHex(fresh.list.identityKeyHash)).not.toBe(
-      toHex(erasedList.identityKeyHash)
+      toHex(f.account.list.identityKeyHash)
     );
-    // The new account is classical, and allowed to be.
-    expect(() =>
-      refuseClassicalAfterFloor(USER, 'a device-list change')
-    ).not.toThrow();
-
     lockAccount(USER);
     const reloaded = ready(await loadEncryption(f.laptop));
     expect(reloaded.unlocked).toBe(true);
     expect(reloaded.fingerprint).toBe(fresh.fingerprint);
-
-    // An in-flight response of the erased account cannot restore its floor.
-    expect(() => recordPqFloorMarker(erasedList)).toThrow(
-      PqFloorMarkerErasedError
-    );
-    expect(markers.load(USER)).toBeNull();
-    expect(() =>
-      refuseClassicalAfterFloor(USER, 'a device-list change')
-    ).not.toThrow();
   });
 
-  it('keeps the floor a newer identity records after the erasure answer', async () => {
+  it('is not offered, and refuses, while the current list verifies', async () => {
     const f = await switched();
-    const newer = {
-      userId: USER,
-      floorSequence: 1,
-      floorEntryHash: 'ef'.repeat(32),
-      identityKeyHash: 'ef'.repeat(32),
-      identityMlDsaKeyHash: 'ef'.repeat(32)
-    };
-    await eraseAccountWithKeyCleanup({
-      userId: USER,
-      store: f.laptop.store,
-      isCurrentSession: () => true,
-      erase: () => workerErasure(f),
-      // Another tab set the account up again and switched it once the
-      // erasure was answered, while this tab still cleans up.
-      onSignedOut: () => markers.save(newer)
-    });
-    expect(markers.load(USER)).toEqual(newer);
-    expect(markers.isErasedIdentity(USER, newer.identityKeyHash)).toBe(false);
-    expect(() =>
-      refuseClassicalAfterFloor(USER, 'a device-list change')
-    ).toThrow(PqDowngradeError);
-  });
-
-  // #2660 review 1: the server is not trusted, and neither is its answer.
-  it('refuses the retired identity’s lists after an erasure the server only claimed', async () => {
-    const f = await fixture();
-    const preFloor = await f.srv.real.account();
-    await commit(f);
-    const switchedRecord = await f.srv.real.account();
-    expect((await eraseAccount(f)).signedOut).toBe(true);
-    // Undo the erasure: the server kept the account after all.
     lockAccount(USER);
-    allowKeySession(getKeySessionRevision());
-    expect(markers.load(USER)).toBeNull();
-    for (const replayed of [preFloor, switchedRecord]) {
-      f.srv.replay = replayed;
-      const state = await loadEncryption(f.laptop);
-      expect(state.kind).toBe('fork');
-      expect(markers.load(USER)).toBeNull();
-      expect(await f.laptop.store.loadPin(USER)).toBeNull();
-    }
-    // A fresh browser profile with the same retirement record refuses too.
-    f.srv.replay = preFloor;
-    const fresh: E2eeContext = { ...f.laptop, store: memoryDeviceStore() };
-    expect((await loadEncryption(fresh)).kind).toBe('fork');
-  });
-
-  it('refuses identity A after a claimed erasure that never reached the Worker', async () => {
-    const f = await switched();
-    await eraseAccountWithKeyCleanup({
-      userId: USER,
-      store: f.laptop.store,
-      isCurrentSession: () => true,
-      erase: falseErasure,
-      onSignedOut: () => {}
-    });
-    allowKeySession(getKeySessionRevision());
-    // The account is still there, under identity A: refused, not set up.
-    expect((await loadEncryption(f.laptop)).kind).toBe('fork');
-  });
-
-  it('resets nothing on an answer that is not the erasure route’s success', async () => {
-    const f = await switched();
+    const state = await loadEncryption(f.laptop);
+    expect(state.kind).toBe('ready');
+    expect(canForgetEarlierAccountTrust(USER, state)).toBe(false);
+    const marker = markers.load(USER);
     const pin = await f.laptop.store.loadPin(USER);
-    for (const answer of [
-      { signedOut: true },
-      { ok: false, scope: 'profile', deletedProjectIds: [], signedOut: true },
-      { ok: true, scope: 'projects', deletedProjectIds: [], signedOut: true },
-      { ok: true, scope: 'profile', signedOut: true }
-    ]) {
-      await expect(
-        eraseAccountWithKeyCleanup({
-          userId: USER,
-          store: f.laptop.store,
-          isCurrentSession: () => true,
-          erase: async () => answer as { signedOut: boolean },
-          onSignedOut: () => {
-            throw new Error('Unexpected teardown');
-          }
-        })
-      ).rejects.toThrow(/did not confirm the erasure/);
-    }
-    expect(markers.load(USER)).not.toBeNull();
+    await expect(forgetEarlierAccountTrust(f.laptop)).rejects.toMatchObject({
+      code: 'invalid-request'
+    });
+    expect(markers.load(USER)).toEqual(marker);
     expect(await f.laptop.store.loadPin(USER)).toEqual(pin);
+    expect(await f.laptop.store.loadDevice(USER)).not.toBeNull();
+    // No account and nothing remembered: nothing to offer either.
     expect(
-      markers.isErasedIdentity(USER, toHex(f.account.list.identityKeyHash))
+      canForgetEarlierAccountTrust('user_other', {
+        kind: 'not-set-up',
+        previous: []
+      } as unknown as EncryptionState)
     ).toBe(false);
   });
 
-  // #2660 review 3: another tab adopts replacement identity B while the
-  // erasure request is in flight; the Worker erases B with the account.
-  it('retires a replacement identity adopted during the erasure too', async () => {
-    const f = await switchedByPage();
-    const identityA = toHex(f.account.list.identityKeyHash);
-    let identityB = '';
-    await eraseAccountWithKeyCleanup({
-      userId: USER,
-      store: f.laptop.store,
-      isCurrentSession: () => true,
-      erase: async () => {
-        const fresh = await generateRecoveryKey();
-        const replaced = ready(
-          await replaceRecoveryKey(f.laptop, f.account, fresh.secret, null)
-        );
-        identityB = toHex(replaced.list.identityKeyHash);
-        expect(markers.load(USER)?.identityKeyHash).toBe(identityB);
-        return workerErasure(f);
-      },
-      onSignedOut: () => {}
-    });
-    expect(identityB).not.toBe(identityA);
-    expect(markers.load(USER)).toBeNull();
-    expect(await f.laptop.store.loadPin(USER)).toBeNull();
-    expect(markers.isErasedIdentity(USER, identityA)).toBe(true);
-    expect(markers.isErasedIdentity(USER, identityB)).toBe(true);
-
-    allowKeySession(getKeySessionRevision());
-    expect(await loadEncryption(f.laptop)).toMatchObject({
-      kind: 'not-set-up'
-    });
-    const recovery = await generateRecoveryKey();
-    const fresh = ready(
-      await setUpEncryption(f.laptop, {
-        recoverySecret: recovery.secret,
-        label: 'Same browser'
-      })
-    );
-    expect(fresh.unlocked).toBe(true);
-    lockAccount(USER);
-    expect(ready(await loadEncryption(f.laptop)).unlocked).toBe(true);
-  });
-
-  it('keeps refusing a downgrade of a switched account that was not erased', async () => {
-    const f = await switched();
-    // A failed erasure request retires nothing.
+  it('forgets no floor on any erasure answer, so the old list stays refused', async () => {
+    const f = await fixture();
+    const preFloor = await f.srv.real.account();
+    await commit(f);
+    const marker = markers.load(USER);
+    expect(marker).not.toBeNull();
+    // A success-shaped answer for an erasure the server did not perform,
+    // an answer that signs nothing out, and a failure.
+    await eraseWith(f, async () => ({
+      ok: true as const,
+      scope: 'profile' as const,
+      deletedProjectIds: [],
+      signedOut: true
+    }));
+    await eraseWith(f, async () => ({ signedOut: false }));
     await expect(
-      eraseAccountWithKeyCleanup({
-        userId: USER,
-        store: f.laptop.store,
-        isCurrentSession: () => true,
-        erase: async () => {
-          throw new Error('Server unavailable');
-        },
-        onSignedOut: () => {}
+      eraseWith(f, async () => {
+        throw new Error('Server unavailable');
       })
     ).rejects.toThrow('Server unavailable');
-    expect(markers.load(USER)).not.toBeNull();
-    expect(() =>
-      refuseClassicalAfterFloor(USER, 'a device-list change')
-    ).toThrow(PqDowngradeError);
-    // Another account's erasure leaves this one's floor alone.
-    await eraseAccountWithKeyCleanup({
-      userId: 'user_other',
-      store: f.laptop.store,
-      isCurrentSession: () => true,
-      erase: async () => ({
-        ok: true as const,
-        scope: 'profile' as const,
-        deletedProjectIds: [],
-        signedOut: true
-      }),
-      onSignedOut: () => {}
-    });
-    expect(markers.load(USER)).not.toBeNull();
+    expect(markers.load(USER)).toEqual(marker);
+    // The server, which kept the account, replays the pre-floor list.
+    allowKeySession(getKeySessionRevision());
+    f.srv.replay = preFloor;
+    expect((await loadEncryption(f.laptop)).kind).toBe('fork');
+    expect(markers.load(USER)).toEqual(marker);
+  });
+
+  // The trade-off the user accepts by confirming: afterwards this browser
+  // trusts what the server shows on first sight, like a new browser.
+  it('trusts the next list on first sight after the user’s reset', async () => {
+    const f = await fixture();
+    const preFloor = await f.srv.real.account();
+    await commit(f);
+    f.srv.replay = preFloor;
+    lockAccount(USER);
+    const forked = await loadEncryption(f.laptop);
+    expect(forked.kind).toBe('fork');
+    expect(canForgetEarlierAccountTrust(USER, forked)).toBe(true);
+    const after = await forgetEarlierAccountTrust(f.laptop);
+    expect(after.kind).toBe('ready');
+    const account = ready(after);
+    expect(isSwitchedList(account.list)).toBe(false);
+    expect(account.device).toBeNull();
+    expect(markers.load(USER)).toBeNull();
+    expect(toHex((await f.laptop.store.loadPin(USER))!.identityKeyHash)).toBe(
+      toHex(f.account.list.identityKeyHash)
+    );
   });
 });
 
