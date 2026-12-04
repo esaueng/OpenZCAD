@@ -42,9 +42,11 @@ Do not replace keyed fingerprints with unsalted hashes of private identifiers.
 
 ## Trust and merge enforcement
 
-The audit workflow pins its scanner and policy checkout to a reviewed immutable
-commit, retained by an update- and deletion-protected policy tag so squash merges
-cannot orphan it. PR events use `pull_request_target` so a PR cannot change its own policy.
+Both audit jobs check out the immutable `github.workflow_sha` of the trusted
+workflow on protected `main`. Scanner and policy changes follow the same
+review and merge protections as the workflow. PR events use
+`pull_request_target` for PRs into `main`, so incoming code cannot change
+the audit.
 The privileged workflow has no `push` or `merge_group` trigger. A separate,
 unprivileged requester runs those events; its completion triggers the audit from
 the default branch through `workflow_run`. The audit trusts only GitHub event
@@ -54,9 +56,20 @@ ignores requester conclusions, outputs and artifacts. Every push request audits
 all advertised owner branches/tags as well as the originally requested head, so
 annotated-tag objects and their metadata cannot be lost by event peeling.
 The requester runs for pushes to `main`, tag pushes and merge-queue candidates.
-A pull-request head is audited once, by the `pull_request_target` run; a branch
-with no pull request is inspected by the next `main` or tag push and by the
-daily audit, both of which read every advertised branch.
+Same-repository PR updates go through a read-only admission job. Each PR's
+new run cancels the previous one, and title and description edits don't request
+another audit. An external PR gets no App verdict until a maintainer reviews
+its exact head and runs **History privacy** from `main` with `audit_pr` set to
+the PR number and `audit_head` set to the full reviewed SHA. A changed head
+requires fresh authorization. A PR retargeted to `main` can use the same
+procedure if its current head lacks checks.
+
+PR admission caps commits beyond the PR base at 512, the incoming Git pack
+at 256 MiB, and the audited range at 75,000 objects, 32 MiB per object and
+4 GiB total inflated bytes. Admission runs without protected secrets.
+The protected job rechecks the exact head and the same limits on its fresh
+fetch. The scheduled full owner-ref audit and the merge queue keep their
+existing scan scope.
 Incoming Git objects are fetched into a fresh bare repository as data. The audit
 never checks out incoming trees, runs their programs, installs their dependencies,
 loads their configuration or uploads their contents as artifacts. Git subprocesses
@@ -76,29 +89,24 @@ The protected History workflow publishes the authoritative identity verdict
 using pinned policy/code. The read-only `commit-privacy.yml` convenience check
 that repeated it on every pull-request push was removed; it could never satisfy
 the App-bound requirement.
-Read-only metadata API requests use the contents-read Actions token, while only
-check publication uses the dedicated App token.
-The audit's own `GITHUB_TOKEN` has contents read permission only.
+Read-only metadata API requests use the Actions token with contents and pull
+requests read permission. Check publication uses the dedicated App token.
 
 Provision the HMAC key and `HISTORY_PRIVACY_APP_PRIVATE_KEY` only as environment
 secrets, and `HISTORY_PRIVACY_APP_CLIENT_ID` as a repository variable. The
 `history-privacy` environment must use **selected branches and tags**, allowing
-only branch `main`. During initial rollout, the exact immutable tag
-`history-privacy-policy-20261016-v5-bootstrap` may also be allowed; remove that
-exception after the default workflow passes. Do not allow arbitrary protected
-branches, tag patterns, or merge-queue branches to access these credentials.
+only branch `main`. Remove any remaining bootstrap tag exception. Do not allow
+arbitrary protected branches, tag patterns, or merge-queue branches to access
+these credentials.
 Delete the superseded repository-level HMAC secret after migration.
 
 Keep admin enforcement enabled and force pushes disabled. Preserve active merge
 queues and their existing review rules. Provision credentials and verify a real
 App-published passing audit before enforcing the App-specific required check.
 
-Public fingerprint updates and scanner updates go through review. To update the
-pin, first commit the scanner, tests and policy, preserve the source with a new
-`history-privacy-policy-*` tag, then pin that commit in a second commit.
-A protected bootstrap dispatch may specify `audit_head` as an exact commit,
-including a merge-group candidate; ordinary dispatch without an input audits all
-owner refs. Never dispatch from an untrusted ref.
+A maintainer dispatch from `main` with just `audit_head` can also audit an exact
+owner commit or merge-group candidate. A dispatch without inputs audits all
+owner refs.
 Regenerate keyed fingerprints when rotating the key; do not rotate only
 the secret. A new redaction must add the replaced objects to the blocked set and
 extend local denylist coverage before refreshing the public policy.

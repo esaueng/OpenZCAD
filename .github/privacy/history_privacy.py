@@ -2,6 +2,7 @@
 """Inspect Git objects as data; never check out or execute incoming code."""
 
 import argparse
+from contextlib import contextmanager
 import hashlib
 import hmac
 import json
@@ -18,6 +19,11 @@ OID = re.compile(r"[0-9a-f]{40}")
 HEX256 = re.compile(r"[0-9a-f]{64}")
 OBJECT_REFERENCE = re.compile(rb"(?<![0-9a-f])[0-9a-f]{40}(?![0-9a-f])")
 CHUNK = 1024 * 1024
+PR_MAX_COMMITS = 512
+PR_MAX_PACK_BYTES = 256 * CHUNK
+PR_MAX_OBJECTS = 75_000
+PR_MAX_OBJECT_BYTES = 32 * CHUNK
+PR_MAX_INFLATED_BYTES = 4 * 1024 * CHUNK
 PUBLIC_REPOSITORIES = tuple(sorted((
     "esaueng/remus", "esaueng/OpenZCAD", "esaueng/OpenFEA",
     "esaueng/OpenLattice3D", "esaueng/glimpse", "esaueng/isitjunk",
@@ -99,15 +105,35 @@ class Policy:
                     raise PrivacyError("Removed identifier found in incoming Git data; details withheld.")
 
 
-def git(repo, *args, data=None):
+def git_environment():
     # Do not pass the fingerprint key or API token to Git subprocesses.
-    env = {k: v for k, v in os.environ.items() if k not in ("HISTORY_PRIVACY_HMAC_KEY", "GH_TOKEN")}
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("HISTORY_PRIVACY_HMAC_KEY", "GH_TOKEN", "GH_READ_TOKEN")}
     env.update(GIT_NO_REPLACE_OBJECTS="1", GIT_NO_LAZY_FETCH="1", GIT_TERMINAL_PROMPT="0")
+    return env
+
+
+def git(repo, *args, data=None):
     result = subprocess.run(["git", "-C", str(repo), *args], input=data,
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=git_environment())
     if result.returncode:
         raise PrivacyError("Git history is unavailable or incomplete; verification refused.")
     return result.stdout
+
+
+@contextmanager
+def stream_git(repo, *args, stdin):
+    # File-backed input avoids bidirectional pipe deadlocks. Never log output
+    # from Git except values already checked by the caller.
+    with subprocess.Popen(["git", "-C", str(repo), *args], stdin=stdin, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, env=git_environment()) as process:
+        try:
+            yield process.stdout
+            if process.wait():
+                raise PrivacyError("Git history is unavailable or incomplete; verification refused.")
+        finally:
+            if process.poll() is None:
+                process.kill()
 
 
 class TreeScanner:
@@ -136,7 +162,8 @@ class TreeScanner:
             raise PrivacyError("Truncated Git tree entry; verification refused.")
 
 
-def scan(repo, policy, heads, excludes=(), refs=()):
+@contextmanager
+def object_requests(repo, heads, excludes, max_objects=None):
     if not heads:
         raise PrivacyError("No history selected for verification.")
     for oid in [*heads, *excludes]:
@@ -144,13 +171,9 @@ def scan(repo, policy, heads, excludes=(), refs=()):
             raise PrivacyError("Invalid Git range.")
     if git(repo, "rev-parse", "--is-shallow-repository").strip() != b"false":
         raise PrivacyError("Shallow history cannot be verified.")
-    for ref in refs:
-        policy.check(ref.encode("utf-8"))
-    revisions = "\n".join([*heads, *("^" + oid for oid in excludes)]) + "\n"
-    objects = git(repo, "rev-list", "--objects", "--no-object-names", "--stdin", data=revisions.encode("ascii"))
-    ids = set(objects.decode("ascii").splitlines())
     # Explicitly include annotated tags (including nested tags), even if Git's
     # revision traversal peels them before emitting its object list.
+    explicit = set()
     for head in heads:
         oid = head
         seen = set()
@@ -158,39 +181,59 @@ def scan(repo, policy, heads, excludes=(), refs=()):
             if oid in seen:
                 raise PrivacyError("Invalid tag chain.")
             seen.add(oid)
-            ids.add(oid)
+            explicit.add(oid.encode("ascii") + b"\n")
             kind = git(repo, "cat-file", "-t", oid).strip()
             if kind != b"tag":
                 if kind != b"commit":
                     raise PrivacyError("References must resolve to commits.")
                 break
+            # Only owner-ref audits accept tag heads. Inspect tag contents in
+            # the same streaming pass as all other objects.
             tag = git(repo, "cat-file", "tag", oid)
-            policy.check(tag)
-            oid = tag.splitlines()[0].split()[1].decode("ascii")
+            target = tag.partition(b"\n")[0].removeprefix(b"object ")
+            oid = target.decode("ascii")
             if not OID.fullmatch(oid):
                 raise PrivacyError("Invalid tag target.")
-    ordered = sorted(ids)
-    for oid in ordered:
-        policy.check_oid(oid)
-    # Input and error streams are files to avoid pipe deadlocks and accidental
-    # printing of attacker-controlled paths/messages. Objects are streamed.
-    with tempfile.TemporaryFile() as requests, tempfile.TemporaryFile() as errors:
-        requests.write(("\n".join(ordered) + "\n").encode("ascii"))
+    with tempfile.TemporaryFile() as revisions, tempfile.TemporaryFile() as requests:
+        for oid in [*heads, *("^" + oid for oid in excludes)]:
+            revisions.write(oid.encode("ascii") + b"\n")
+        revisions.seek(0)
+        requests.writelines(sorted(explicit))
+        count = len(explicit)
+        with stream_git(repo, "rev-list", "--objects", "--no-object-names", "--stdin",
+                        stdin=revisions) as objects:
+            for line in objects:
+                if line not in explicit:
+                    count += 1
+                    if max_objects is not None and count > max_objects:
+                        raise PrivacyError("PR object count exceeds the admission limit.")
+                    requests.write(line)
         requests.seek(0)
-        env = {k: v for k, v in os.environ.items() if k not in ("HISTORY_PRIVACY_HMAC_KEY", "GH_TOKEN")}
-        env.update(GIT_NO_REPLACE_OBJECTS="1", GIT_NO_LAZY_FETCH="1", GIT_TERMINAL_PROMPT="0")
-        process = subprocess.Popen(["git", "-C", str(repo), "cat-file", "--batch"], stdin=requests,
-                                   stdout=subprocess.PIPE, stderr=errors, env=env)
-        try:
-            for oid in ordered:
-                header = process.stdout.readline().split()
-                if len(header) != 3 or header[0].decode("ascii") != oid or header[1] not in (b"commit", b"tree", b"blob", b"tag"):
+        yield requests
+
+
+def scan(repo, policy, heads, excludes=(), refs=()):
+    for ref in refs:
+        policy.check(ref.encode("utf-8"))
+    count = 0
+    with object_requests(repo, heads, excludes) as requests, tempfile.TemporaryFile() as input_file:
+        # Separate descriptors keep cat-file's input and our verification of
+        # its response order independent.
+        for line in requests:
+            policy.check_oid(line.rstrip(b"\n").decode("ascii"))
+            input_file.write(line)
+        input_file.seek(0)
+        requests.seek(0)
+        with stream_git(repo, "cat-file", "--batch", stdin=input_file) as objects:
+            for line in requests:
+                header = objects.readline().split()
+                if len(header) != 3 or header[0] != line.strip() or header[1] not in (b"commit", b"tree", b"blob", b"tag"):
                     raise PrivacyError("Git object could not be read completely.")
                 remaining = int(header[2])
                 tail = b""
                 tree = TreeScanner(policy) if header[1] == b"tree" else None
                 while remaining:
-                    block = process.stdout.read(min(CHUNK, remaining))
+                    block = objects.read(min(CHUNK, remaining))
                     if not block:
                         raise PrivacyError("Truncated Git object; verification refused.")
                     remaining -= len(block)
@@ -201,21 +244,34 @@ def scan(repo, policy, heads, excludes=(), refs=()):
                         tree.feed(block)
                 if tree is not None:
                     tree.feed(b"", final=True)
-                if process.stdout.read(1) != b"\n":
+                if objects.read(1) != b"\n":
                     raise PrivacyError("Invalid Git object framing.")
-            if process.wait():
-                raise PrivacyError("Git object scan failed.")
-        finally:
-            process.stdout.close()
-            if process.poll() is None:
-                process.terminate()
-                process.wait()
-    return len(ordered)
+                count += 1
+    return count
+
+
+def pr_target(name, event):
+    if name == "pull_request_target":
+        pr = event["pull_request"]
+        if (pr["head"]["repo"]["id"] != int(os.environ["GITHUB_REPOSITORY_ID"])
+                or pr["base"]["ref"] != "main"):
+            raise PrivacyError("External PR requires exact-head approval.")
+        return pr
+    if name != "workflow_dispatch" or not event.get("inputs", {}).get("audit_pr"):
+        return None
+    inputs = event["inputs"]
+    number, head = inputs["audit_pr"], inputs.get("audit_head", "")
+    if not re.fullmatch(r"[1-9][0-9]{0,9}", number) or not OID.fullmatch(head):
+        raise PrivacyError("Approval requires a PR number and a full commit ID.")
+    pr = api("GET", "/pulls/" + number)
+    if pr["state"] != "open" or pr["base"]["ref"] != "main" or pr["head"]["sha"] != head:
+        raise PrivacyError("Approved PR head is stale or ineligible.")
+    return pr
 
 
 def select_event(name, event, default_head):
-    if name == "pull_request_target":
-        pr = event["pull_request"]
+    pr = pr_target(name, event)
+    if pr is not None:
         return [pr["head"]["sha"]], [pr["head"]["ref"]], pr["head"]["sha"]
     if name == "workflow_run":
         run = event["workflow_run"]
@@ -236,13 +292,14 @@ def select_event(name, event, default_head):
     raise PrivacyError("Unsupported privileged event; verification refused.")
 
 
-def api(method, path, body):
+def api(method, path, body=None):
     repository = os.environ["GITHUB_REPOSITORY"]
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
         raise PrivacyError("Invalid repository context.")
     request = urllib.request.Request("https://api.github.com/repos/" + repository + path,
-                                     data=json.dumps(body).encode("utf-8"), method=method, headers={
-                                         "Authorization": "Bearer " + os.environ["GH_TOKEN"],
+                                     data=json.dumps(body).encode("utf-8") if body is not None else None,
+                                     method=method, headers={
+                                         "Authorization": "Bearer " + os.environ["GH_READ_TOKEN" if method == "GET" else "GH_TOKEN"],
                                          "Accept": "application/vnd.github+json",
                                          "X-GitHub-Api-Version": "2022-11-28"})
     try:
@@ -259,9 +316,86 @@ def audit_all_refs(name, event):
             or (name == "workflow_run" and event["workflow_run"]["event"] == "push"))
 
 
+def prepare_repo(directory):
+    repository = os.environ["GITHUB_REPOSITORY"]
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
+        raise PrivacyError("Invalid repository context.")
+    git(directory, "init", "--bare", "--quiet", ".")
+    git(directory, "remote", "add", "origin", "https://github.com/" + repository + ".git")
+
+
+def fetch_oid(repo, oid, *, bounded=False):
+    if not OID.fullmatch(oid):
+        raise PrivacyError("Invalid fetch target.")
+    args = ["-c", "protocol.file.allow=never", "-c", "protocol.ext.allow=never",
+            "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "origin", oid]
+    if not bounded:
+        git(repo, *args)
+        return
+
+    import resource
+
+    # Keep incoming data packed even for a small fetch. The OS stops index-pack
+    # as it writes the pack, including any bases appended to fix a thin pack.
+    def limit_pack_file():
+        resource.setrlimit(resource.RLIMIT_FSIZE, (PR_MAX_PACK_BYTES, PR_MAX_PACK_BYTES))
+
+    result = subprocess.run(["git", "-C", str(repo), "-c", "fetch.unpackLimit=1", *args],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            env=git_environment(), preexec_fn=limit_pack_file)
+    if result.returncode:
+        raise PrivacyError("PR fetch failed or exceeded the pack limit.")
+
+
+def check_pr_budget(repo, baseline, base, head):
+    count = int(git(repo, "rev-list", "--count", f"--max-count={PR_MAX_COMMITS + 1}", head, "^" + base))
+    if count > PR_MAX_COMMITS:
+        raise PrivacyError("PR commit count exceeds the admission limit.")
+    total = 0
+    with object_requests(repo, [head], [baseline], PR_MAX_OBJECTS) as requests:
+        with stream_git(repo, "cat-file", "--batch-check=%(objectsize)", stdin=requests) as sizes:
+            for line in sizes:
+                if not line.strip().isdigit():
+                    raise PrivacyError("PR object size could not be verified.")
+                size = int(line)
+                total += size
+                if size > PR_MAX_OBJECT_BYTES or total > PR_MAX_INFLATED_BYTES:
+                    raise PrivacyError("PR inflated object bytes exceed the admission limit.")
+
+
+def fetch_pr(repo, baseline, pr):
+    base = pr["base"]["sha"]
+    head = pr["head"]["sha"]
+    for label, oid in (("baseline", baseline), ("base", base)):
+        fetch_oid(repo, oid)
+        # Fetch negotiation walks refs. Keep the trusted commits as pack bases
+        # so the bounded fetch only needs the incoming PR pack.
+        git(repo, "update-ref", "refs/admission/" + label, oid)
+    fetch_oid(repo, head, bounded=True)
+    check_pr_budget(repo, baseline, base, head)
+
+
+def admit_pr(policy_path):
+    event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+    pr = pr_target(os.environ["GITHUB_EVENT_NAME"], event)
+    if pr is None:
+        raise PrivacyError("No PR selected for admission.")
+    baseline = json.loads(Path(policy_path).read_text(encoding="utf-8"))["baseline"]
+    with tempfile.TemporaryDirectory(prefix="history-privacy-admission-") as directory:
+        prepare_repo(directory)
+        fetch_pr(directory, baseline, pr)
+    print("PR history met the admission limits.")
+
+
 def ci(policy_path):
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
-    heads, refs, report_head = select_event(os.environ["GITHUB_EVENT_NAME"], event, os.environ["GITHUB_SHA"])
+    name = os.environ["GITHUB_EVENT_NAME"]
+    pr = pr_target(name, event)
+    if pr is None:
+        heads, refs, report_head = select_event(name, event, os.environ["GITHUB_SHA"])
+    else:
+        report_head = pr["head"]["sha"]
+        heads, refs = [report_head], [pr["head"]["ref"]]
     if not heads:
         print("Reference deletion: no incoming history.")
         return
@@ -274,18 +408,14 @@ def ci(policy_path):
             check = api("POST", "/check-runs", {"name": "history-privacy", "head_sha": report_head, "status": "in_progress",
                     "details_url": "https://github.com/" + os.environ["GITHUB_REPOSITORY"] + "/actions/runs/" + os.environ.get("GITHUB_RUN_ID", "")})
         policy = Policy(policy_path, os.environ.get("HISTORY_PRIVACY_HMAC_KEY", ""))
-        repository = os.environ["GITHUB_REPOSITORY"]
-        if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
-            raise PrivacyError("Invalid repository context.")
         with tempfile.TemporaryDirectory(prefix="history-privacy-") as directory:
-            git(directory, "init", "--bare", "--quiet", ".")
-            git(directory, "remote", "add", "origin", "https://github.com/" + repository + ".git")
-            for oid in sorted(set([policy.baseline, *heads])):
-                if not OID.fullmatch(oid):
-                    raise PrivacyError("Invalid fetch target.")
-                git(directory, "-c", "protocol.file.allow=never", "-c", "protocol.ext.allow=never",
-                    "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "origin", oid)
-            full_audit = audit_all_refs(os.environ["GITHUB_EVENT_NAME"], event)
+            prepare_repo(directory)
+            if pr is None:
+                for oid in sorted(set([policy.baseline, *heads])):
+                    fetch_oid(directory, oid)
+            else:
+                fetch_pr(directory, policy.baseline, pr)
+            full_audit = audit_all_refs(name, event)
             if full_audit:
                 git(directory, "fetch", "--quiet", "--no-recurse-submodules", "origin",
                     "+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*")
@@ -312,19 +442,23 @@ def ci(policy_path):
                            "summary": "Replaced history and removed identifiers checked without executing incoming code. Audit: "
                            + "https://github.com/" + os.environ["GITHUB_REPOSITORY"] + "/actions/runs/"
                            + os.environ.get("GITHUB_RUN_ID", "")
-                           if passed else "History privacy verification failed. Values and object IDs are withheld; inspect the trusted audit job."}})
+                           if passed else "History privacy verification failed. Contact a repository maintainer."}})
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--policy", default=str(Path(__file__).with_name("policy.json")))
-    parser.add_argument("--ci", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--ci", action="store_true")
+    mode.add_argument("--admit-pr", action="store_true")
     parser.add_argument("--repo", default=".")
     parser.add_argument("--head", action="append", default=[])
     parser.add_argument("--full", action="store_true", help="Also inspect the trusted baseline ancestry")
     args = parser.parse_args()
     try:
-        if args.ci:
+        if args.admit_pr:
+            admit_pr(args.policy)
+        elif args.ci:
             ci(args.policy)
         else:
             policy = Policy(args.policy, os.environ.get("HISTORY_PRIVACY_HMAC_KEY", ""))
@@ -333,7 +467,8 @@ def main():
         return 0
     except (PrivacyError, KeyError, TypeError, ValueError, OSError, UnicodeError):
         # Never echo exceptions, Git diagnostics, names, filenames, or object IDs.
-        print("::error::History privacy verification failed; values and object IDs withheld.", file=sys.stderr)
+        print("::error::PR history admission failed or exceeded its limits." if args.admit_pr else
+              "::error::History privacy verification failed; details withheld.", file=sys.stderr)
         return 1
 
 

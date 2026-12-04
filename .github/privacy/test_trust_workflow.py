@@ -17,9 +17,30 @@ class WorkflowTrustTests(unittest.TestCase):
         self.assertIn('permission-checks: write', text)
         self.assertIn('GH_TOKEN: ${{ steps.publisher.outputs.token }}', text)
         self.assertRegex(text, r'uses: actions/create-github-app-token@[0-9a-f]{40}')
-        self.assertRegex(text, r'(?m)^          ref: [0-9a-f]{40}$')
+        self.assertEqual(text.count('ref: ${{ github.workflow_sha }}'), 2)
+        self.assertEqual(text.count("github.ref == 'refs/heads/main'"), 2)
         self.assertIn('persist-credentials: false', text)
-        self.assertNotIn('github.event.pull_request.head', text)
+        self.assertNotRegex(text, r'ref:.*pull_request\.head')
+
+    def test_only_successful_admission_can_open_protected_path_for_a_pr(self):
+        workflow = Path(__file__).parents[1] / 'workflows' / 'history-privacy.yml'
+        text = workflow.read_text()
+        admission, protected = text.split('  history-privacy-audit:', 1)
+        self.assertIn('github.event.pull_request.head.repo.id == github.event.repository.id', admission)
+        self.assertIn("github.event_name == 'workflow_dispatch' && inputs.audit_pr != ''", admission)
+        self.assertIn('--admit-pr', admission)
+        self.assertNotIn('secrets.', admission)
+        self.assertNotIn('environment:', admission)
+        self.assertIn('needs: pr-admission', protected)
+        self.assertIn("needs.pr-admission.result == 'success'", protected)
+        self.assertNotIn("'pull_request_target'", protected)
+
+    def test_metadata_edits_do_not_duplicate_pr_audits(self):
+        workflow = Path(__file__).parents[1] / 'workflows' / 'history-privacy.yml'
+        text = workflow.read_text()
+        self.assertNotIn('edited', text.split('  workflow_run:', 1)[0])
+        self.assertIn('github.event.pull_request.number || inputs.audit_pr || github.run_id', text)
+        self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request_target' }}", text)
 
     def test_requester_has_no_credentials_or_write_permissions(self):
         text = (Path(__file__).parents[1] / 'workflows' / 'history-privacy-request.yml').read_text()
@@ -30,7 +51,7 @@ class WorkflowTrustTests(unittest.TestCase):
             self.assertIn(event, text)
         # Pull-request heads are audited by pull_request_target alone; main,
         # tags and queue candidates must keep requesting the all-refs audit.
-        self.assertIn('  push:\n    branches: [main]\n    tags: ["**"]\n  merge_group:\n', text)
+        self.assertRegex(text, r"""  push:\n    branches: \[main\]\n    tags: \[['"]\*\*['"]\]\n  merge_group:\n""")
         self.assertNotRegex(text, r'(?m)^  pull_request')
 
     def test_identity_verdict_has_one_protected_publisher(self):
