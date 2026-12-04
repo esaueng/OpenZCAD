@@ -38,6 +38,7 @@ import { desktopFetch } from '../desktopBridge';
 import { inDeviceListRealm } from '../deploymentRealm';
 import {
   EncryptionFlowError,
+  awaitingApprovalGrant,
   openAccountKeyChain,
   operationContext,
   withHybridIdentityKey,
@@ -430,6 +431,14 @@ async function acceptList(
   response: E2eeContactsResponse
 ): Promise<{ list: VerifiedContactsList | null; confirmed: boolean }> {
   const userId = ctx.keys.userId;
+  // A device whose approval has not finished pins no contacts head of the
+  // server's choosing before the approver's arrives (#2618).
+  if (awaitingApprovalGrant(account)) {
+    throw new ContactsError(
+      'locked',
+      'Finish approving this device before reading your contacts list.'
+    );
+  }
   if (response.generation !== account.generation) {
     throw new ContactsError(
       'stale',

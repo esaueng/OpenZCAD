@@ -68,6 +68,21 @@ export interface StoredDevice {
       readonly confirmed: boolean;
     };
   } | null;
+  /**
+   * This device joins by approval and has not finished it (#2618): until
+   * the grant verifies and this device adopts the approver's contacts
+   * head, it stays pending even once a certifying entry lists it, and
+   * never unlocks by device. Cleared with the request when the grant is
+   * accepted, or when a recovery key or passkey enrolls it instead.
+   * Absent on records from before it existed.
+   */
+  readonly awaitingGrant?: boolean;
+  /**
+   * The listed device this one replaced because it lost its post-quantum
+   * keys (#2618): this browser's previous device id, whose entry the user
+   * removes once this one is certified. Informational only.
+   */
+  readonly replacesDeviceId?: string | null;
 }
 
 /** The parts of a device record that hold its private keys. */
@@ -229,6 +244,8 @@ function sameDeviceState(
     a.deviceId !== b.deviceId ||
     a.label !== b.label ||
     a.createdAt !== b.createdAt ||
+    (a.awaitingGrant === true) !== (b.awaitingGrant === true) ||
+    (a.replacesDeviceId ?? null) !== (b.replacesDeviceId ?? null) ||
     !sameBytes(a.signingPublicKey, b.signingPublicKey) ||
     !sameBytes(a.unlockPublicKey, b.unlockPublicKey)
   )

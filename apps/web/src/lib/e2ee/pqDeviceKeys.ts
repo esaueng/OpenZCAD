@@ -477,6 +477,44 @@ export async function getOrCreatePqDeviceKeys(
   );
 }
 
+/**
+ * Whether `list` certifies `device` with post-quantum keys this page does
+ * not hold (#2618): its record is gone, belongs to other keys (made again
+ * under the same id after the store was lost), or is a Keychain record the
+ * host no longer backs. Such a device can never open its Seal 2 wrap, and
+ * its id cannot be certified again with new keys; it needs replacing.
+ * False for a device listed without PQ keys (pending: it upgrades in place)
+ * and on a host that cannot hold PQ keys at all (`pqKeysUsableOn`).
+ */
+export async function certifiedPqKeysLost(
+  ctx: Pick<PqDeviceContext, 'pqKeys' | 'keychainHost'>,
+  list: AccountView['list'],
+  device: StoredDevice
+): Promise<boolean> {
+  const listed = list.devices.find(
+    (d) =>
+      d.deviceId === device.deviceId &&
+      toHex(d.signingKey) === toHex(device.signingPublicKey)
+  ) as
+    | {
+        readonly pq?: {
+          readonly mlKemKeyHash: Uint8Array;
+          readonly mlDsaKeyHash: Uint8Array;
+        } | null;
+      }
+    | undefined;
+  const pq = listed?.pq;
+  if (!pq || !pqKeysUsableOn(device, ctx)) return false;
+  const record = await loadPqDeviceKeys(ctx, device);
+  if (!record || !(await recordKeysHeld(ctx, device, record))) return true;
+  return (
+    toHex(await pqPublicKeyHash('ML-KEM-768', record.mlKemPublicKey)) !==
+      toHex(pq.mlKemKeyHash) ||
+    toHex(await pqPublicKeyHash('ML-DSA-65', record.mlDsaPublicKey)) !==
+      toHex(pq.mlDsaKeyHash)
+  );
+}
+
 export type PqAnnouncementOutcome =
   /** Stored now, or already stored under this identity. */
   | { readonly kind: 'announced'; readonly record: PqDeviceKeyRecord }
