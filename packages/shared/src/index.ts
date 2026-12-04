@@ -7358,21 +7358,30 @@ export interface UpdateAppSettingsRequest {
    * With `sealedSettings`: an account record write ("OZU", `record`
    * settings) over that record and `expectedRevision`, signed by a device
    * the account's newest device list certifies (hybrid after its
-   * post-quantum floor). Required with a sealed record: one without it is
-   * refused with `ACCOUNT_RECORD_SIGNATURE_REQUIRED_CODE` (#2667 question
-   * 4). A statement marked `reset` replaces the stored record whatever its
-   * sequence ("Reset cloud settings", question 9).
+   * post-quantum floor), for the account key the newest list names. A
+   * sealed record without it is not stored (#2667 question 4): the Worker
+   * saves the readable part alone and keeps the stored record, as for a
+   * readable-only save, so a browser from before signed writes keeps its
+   * private settings on its device and is never left with a save it can
+   * never finish. A statement marked `reset` replaces the stored record
+   * whatever its sequence ("Reset cloud settings", question 9).
    */
   recordSignature?: E2eeSignedStatementRecord;
 }
 
 /**
- * A sealed settings or project preference write without the signature of
- * a certified device (#2667 question 4): the browser predates signed
- * writes and must reload.
+ * A project preference write without the signature of a certified device
+ * (#2667 question 4): the browser predates signed writes and must reload.
+ * (An unsigned sealed settings write saves its readable part alone.)
  */
 export const ACCOUNT_RECORD_SIGNATURE_REQUIRED_CODE =
   'E2EE_RECORD_SIGNATURE_REQUIRED';
+
+/**
+ * A signed sealed settings write for an account key a rotation has since
+ * retired: the page reloads its keys and seals again.
+ */
+export const ACCOUNT_RECORD_KEY_STALE_CODE = 'E2EE_RECORD_KEY_STALE';
 
 /** Characters of a base64url sealed settings record the Worker stores. */
 export const MAX_SEALED_SETTINGS_CHARS = 64 * 1024;

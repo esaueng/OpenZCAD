@@ -2097,7 +2097,7 @@ async function resetCloudSettings(
     ...response,
     settings: withAccountServerSettings(settings, response.settings)
   };
-  accountSettingsReset(userId, adopted);
+  accountSettingsReset(userId, adopted, settings);
   return adopted;
 }
 

@@ -47,7 +47,7 @@ import {
   currentAccountKey,
   sealedResetAllowed,
   sealedSettingsHeader,
-  sealedSuccessorAllowed
+  sealedResettableSuccessorAllowed
 } from './sealedRecordSequence';
 import { admitAccountRecordWrite } from './accountRecordWrites';
 import { fromBase64Url } from '@openzcad/crypto';
@@ -1243,14 +1243,37 @@ export async function updateAppSettings(
     /** The admitting session; see `sessionGuard`. */
     liveSession?: SessionLiveCondition | null;
     /**
-     * The request's `recordSignature`, unchecked: required with a sealed
-     * record (`admitAccountRecordWrite`).
+     * The request's `recordSignature`, unchecked: required for a sealed
+     * record to be stored (`admitAccountRecordWrite`).
      */
     recordSignature?: unknown;
+    /** Internal: an unsigned sealed record was dropped from the request. */
+    unsignedRecordDropped?: boolean;
   } = {}
 ): Promise<AppSettingsUpdate> {
   if (!env.DB) {
     throw new HttpError(503, 'Account settings storage is unavailable.');
+  }
+  if (
+    request.sealedSettings !== undefined &&
+    (options.recordSignature === undefined || options.recordSignature === null)
+  ) {
+    // #2667 question 4: a sealed record is stored only with a certified
+    // device's signature. A browser from before signed writes sends none;
+    // refusing it left that browser a save it could never finish, which
+    // its sign-out waits on. Its readable part saves, as any session's may,
+    // and the stored record stays: that browser keeps its private settings
+    // on its device (it reads the stored record as older than its own).
+    return updateAppSettings(
+      userId,
+      {
+        settings: request.settings,
+        expectedRevision: request.expectedRevision
+      },
+      env,
+      email,
+      { ...options, recordSignature: undefined, unsignedRecordDropped: true }
+    );
   }
   const sealedReady = await isSealedSettingsStorageReady(env.DB);
   if ((options.libraryEncrypted || request.sealedSettings) && !sealedReady) {
@@ -1266,6 +1289,18 @@ export async function updateAppSettings(
     current.sealed === null &&
     !holdsOnlyAccountServerSettings(current.settings)
   ) {
+    if (
+      options.unsignedRecordDropped &&
+      current.revision === request.expectedRevision
+    ) {
+      // Unsigned, the record that would seal them first is not stored, and
+      // the readable part alone would reset them: nothing changes, and the
+      // browser that sent it keeps its settings on its device.
+      return {
+        response: await getAppSettings(userId, env, email),
+        previous: current.settings
+      };
+    }
     // Settings stored readable before the library was encrypted, and no
     // device has sealed them yet: a write without a record would reset them
     // to their defaults for every device. A device holding the account key
@@ -1342,7 +1377,7 @@ export async function updateAppSettings(
     if (
       signed.reset
         ? !sealedResetAllowed(next, key.commitment)
-        : !sealedSuccessorAllowed(stored, next, key.commitment)
+        : !sealedResettableSuccessorAllowed(stored, next, key.commitment)
     ) {
       throw new HttpError(
         409,

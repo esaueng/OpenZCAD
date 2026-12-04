@@ -45,6 +45,7 @@ async function write(
     reset: false,
     contentHash: await accountRecordContentHash(patternBytes(80, 3)),
     signerKeyHash,
+    accountKeyCommitment: patternBytes(32, 5),
     ...overrides
   };
 }
@@ -64,6 +65,8 @@ describe('account record writes', () => {
       MAX_ACCOUNT_RECORD_WRITE_BYTES
     );
     expect(decodeAccountRecordWrite(bytes)).toEqual(value);
+    // The account key commitment closes the statement.
+    expect([...bytes.subarray(-32)]).toEqual([...value.accountKeyCommitment]);
     // A reset byte other than 0 or 1 is not canonical.
     const altered = bytes.slice();
     altered[4 + 1 + 'user_1'.length + 1 + 8] = 2;
@@ -100,6 +103,7 @@ describe('account record writes', () => {
           reset: false,
           contentHash: both,
           signerKeyHash: hash,
+          accountKeyCommitment: patternBytes(32, 5),
           ...bad
         })
       ).toThrow(E2eeError);

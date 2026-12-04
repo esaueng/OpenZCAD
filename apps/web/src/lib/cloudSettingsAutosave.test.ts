@@ -6,7 +6,7 @@ import {
   type UpdateAppSettingsRequest
 } from '@openzcad/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ApiError } from './api';
+import { ApiError, SETTINGS_SEAL_DEFERRED_CODE } from './api';
 import {
   CloudSettingsAutosave,
   refreshSettingsAfterRouteMismatch,
@@ -302,6 +302,31 @@ describe('cloud settings autosave', () => {
 
     expect(test.autosave.hasPendingChanges).toBe(true);
     expect(test.autosave.syncedRevision).toBeNull();
+  });
+
+  it('lets sign-out go on when the account kept the rest on this device (review of #2701)', async () => {
+    // A locked or read-only device, or one that cannot open the account's
+    // record: the readable part saved, the rest stays here. Retrying never
+    // changes that, so a drain before sign-out must not wait on it.
+    const test = harness(async () => {
+      throw new ApiError(
+        423,
+        'Saved on this device · only a device in your device list can save your private settings to your account.',
+        SETTINGS_SEAL_DEFERRED_CODE
+      );
+    });
+    const edited = settings(1);
+    test.autosave.schedule(edited, 60_000);
+
+    await expect(test.autosave.flushPending()).resolves.toBeNull();
+
+    // Still this device's pending edit, kept where sign-out leaves it.
+    expect(test.updateSettings).toHaveBeenCalledOnce();
+    expect(test.autosave.hasPendingChanges).toBe(true);
+    expect(test.localWrites.at(-1)).toEqual({
+      settings: edited,
+      revision: null
+    });
   });
 
   it('allows profile erasure after a failed locked-device save without losing the device copy', async () => {

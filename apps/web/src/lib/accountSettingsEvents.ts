@@ -39,20 +39,27 @@ export function subscribeAccountSettingsMerged(listener: Listener): () => void {
   };
 }
 
-type ResetListener = (userId: string, account: AppSettingsResponse) => void;
+type ResetListener = (
+  userId: string,
+  account: AppSettingsResponse,
+  sealed: AppSettings
+) => void;
 
 const resetListeners = new Set<ResetListener>();
 
 /**
- * "Reset cloud settings" replaced the account's sealed settings with what
- * this device shows (`account.settings`): the page adopts that copy and its
- * revision, so its next save follows the reset instead of conflicting.
+ * "Reset cloud settings" replaced the account's sealed settings with
+ * `sealed`, this device's settings as the reset read them (`account` is
+ * the account's answer): the page adopts that copy and its revision, so
+ * its next save follows the reset instead of conflicting, and an edit made
+ * while the reset was on its way is kept and saved on top of it.
  */
 export function accountSettingsReset(
   userId: string,
-  account: AppSettingsResponse
+  account: AppSettingsResponse,
+  sealed: AppSettings
 ): void {
-  for (const listener of resetListeners) listener(userId, account);
+  for (const listener of resetListeners) listener(userId, account, sealed);
 }
 
 export function subscribeAccountSettingsReset(

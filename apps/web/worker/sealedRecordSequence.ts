@@ -152,6 +152,26 @@ export function sealedSuccessorAllowed(
 }
 
 /**
+ * `sealedSuccessorAllowed` for a record that can be reset (the sealed
+ * settings record, #2667 question 9): an ordinary write never moves past
+ * `SEALED_SEQUENCE_RESET_CEILING` either. A reset lands at or below the
+ * ceiling, so were ordinary writes after it to climb past the ceiling, a
+ * device that pinned one could no longer reset, and a reset from another
+ * device would read to it as a rollback. Honest devices move one per
+ * write; two billion writes are out of reach.
+ */
+export function sealedResettableSuccessorAllowed(
+  stored: SealedRecordStamp | null,
+  next: SealedRecordStamp,
+  current: string | null
+): boolean {
+  return (
+    next.sequence <= SEALED_SEQUENCE_RESET_CEILING &&
+    sealedSuccessorAllowed(stored, next, current)
+  );
+}
+
+/**
  * Whether a signed, user-confirmed reset (`next`, "Reset cloud settings",
  * #2667 question 9) may replace whatever record is stored: it must be
  * sealed under the current account key and start at or below

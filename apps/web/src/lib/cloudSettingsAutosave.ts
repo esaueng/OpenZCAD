@@ -3,7 +3,11 @@ import type {
   AppSettingsResponse,
   UpdateAppSettingsRequest
 } from '@openzcad/shared';
-import { accountSettingsAdopted, ApiError } from './api';
+import {
+  accountSettingsAdopted,
+  ApiError,
+  SETTINGS_SEAL_DEFERRED_CODE
+} from './api';
 
 export const SETTINGS_AUTOSAVE_DELAY_MS = 450;
 export const SETTINGS_AUTOSAVE_RETRY_DELAY_MS = 2_000;
@@ -33,6 +37,13 @@ export interface CloudSettingsAutosaveOptions {
   retryDelayMs?: number;
   maxAutomaticRetries?: number;
   isConflict?: (error: unknown) => boolean;
+  /**
+   * A failure that is an answer, not an outage: the readable part saved
+   * and the rest stays on this device (`SETTINGS_SEAL_DEFERRED`, a locked
+   * or read-only device, or a record it cannot open). The edit stays
+   * pending, but a drain before sign-out does not wait on it.
+   */
+  isKeptOnDevice?: (error: unknown) => boolean;
   onAccountSettings?: (response: AppSettingsResponse) => void;
   onLocalSettings?: (
     settings: AppSettings,
@@ -81,6 +92,12 @@ function defaultConflictCheck(error: unknown): boolean {
   return error instanceof ApiError && error.status === 409;
 }
 
+function defaultKeptOnDeviceCheck(error: unknown): boolean {
+  return (
+    error instanceof ApiError && error.code === SETTINGS_SEAL_DEFERRED_CODE
+  );
+}
+
 /**
  * Serializes and coalesces cloud settings writes while keeping the device copy
  * authoritative until the server acknowledges the latest edit.
@@ -96,6 +113,7 @@ export class CloudSettingsAutosave {
   readonly #retryDelayMs: number;
   readonly #maxAutomaticRetries: number;
   readonly #isConflict: (error: unknown) => boolean;
+  readonly #isKeptOnDevice: (error: unknown) => boolean;
 
   #session: ActiveSession | null = null;
   #sessionEpoch = 0;
@@ -109,6 +127,8 @@ export class CloudSettingsAutosave {
   #queue: Promise<SaveResult> = Promise.resolve({ state: 'stale' });
   #automaticRetries = 0;
   #lastFailedEditEpoch: number | null = null;
+  /** The last failure kept the edit on this device by design. */
+  #lastFailureKeptOnDevice = false;
   #savesInFlight = 0;
   #disposed = false;
   #unsubscribeConnectivity: () => void;
@@ -122,6 +142,7 @@ export class CloudSettingsAutosave {
       options.retryDelayMs ?? SETTINGS_AUTOSAVE_RETRY_DELAY_MS;
     this.#maxAutomaticRetries = options.maxAutomaticRetries ?? 3;
     this.#isConflict = options.isConflict ?? defaultConflictCheck;
+    this.#isKeptOnDevice = options.isKeptOnDevice ?? defaultKeptOnDeviceCheck;
     this.#currentSettings = options.initialSettings;
     this.#syncedRevision = options.initialSyncedRevision;
     this.#unsubscribeConnectivity = this.#connectivity.subscribe((online) =>
@@ -308,6 +329,10 @@ export class CloudSettingsAutosave {
         throw new Error('Cloud settings cannot be flushed while offline.');
       }
       if (this.#lastFailedEditEpoch === this.#pending.editEpoch) {
+        // Not an outage: the account took what it could and the rest is
+        // on this device, where sign-out leaves it. Waiting would never
+        // end (an older desktop build, a read-only device).
+        if (this.#lastFailureKeptOnDevice) return latest;
         throw new Error(
           'Cloud settings could not be saved. The device copy remains pending.'
         );
@@ -398,6 +423,7 @@ export class CloudSettingsAutosave {
         this.#pending = next;
         this.#automaticRetries += 1;
         this.#lastFailedEditEpoch = next.editEpoch;
+        this.#lastFailureKeptOnDevice = this.#isKeptOnDevice(error);
       }
       this.#syncedRevision = null;
       this.#options.onLocalSettings?.(this.#currentSettings, null);

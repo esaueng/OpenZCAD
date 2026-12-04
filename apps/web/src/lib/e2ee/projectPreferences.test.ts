@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  accountKeyCommitment,
   decodeProjectPreferences,
   encodeProjectPreferences,
   fromBase64Url,
@@ -424,6 +425,36 @@ describe('after the floor, a record names the key it is MAC’d under (#2618)', 
       encryptNewProjects: false,
       olderKey: true
     });
+  });
+
+  it('signs each write for the account key that MACs it (review of #2701)', async () => {
+    const srv = server(null);
+    const accountKey = key();
+    const signWrite = vi.fn(async () => ({
+      statement: 'signed-statement',
+      signature: 'signed-signature'
+    }));
+    await saveProjectPreference(
+      {
+        userId: USER,
+        accountKey,
+        api: srv.api,
+        pins: memoryPreferencePins(),
+        signWrite
+      },
+      true,
+      0
+    );
+    // The Worker stores it only while its newest list names that key, so
+    // a write signed before a rotation cannot land after it.
+    expect(signWrite).toHaveBeenCalledOnce();
+    const [write] = signWrite.mock.calls[0] as unknown as [
+      { record: string; accountKeyCommitment: Uint8Array }
+    ];
+    expect(write.record).toBe('project-preferences');
+    expect([...write.accountKeyCommitment]).toEqual([
+      ...(await accountKeyCommitment(accountKey))
+    ]);
   });
 
   it('keeps a classical account’s records version 1', async () => {

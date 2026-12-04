@@ -32,6 +32,7 @@ import {
   type PqAccount
 } from './support/e2ee-pq';
 import {
+  headCommitment,
   signRecordWrite,
   signedPreference,
   type RecordSigner
@@ -110,11 +111,16 @@ const storedSequence = (srv: Server) =>
       .get(USER) as { sequence: number } | undefined
   )?.sequence ?? null;
 
-/** Signed `body` for the preference write, `hybrid` or not. */
+/**
+ * Signed `body` for the preference write, `hybrid` or not, for the account
+ * key `commitment` (the one the newest entry of `srv` names by default).
+ */
 async function signedAs(
   signer: RecordSigner,
   body: { record: string; recordMac: string },
-  hybrid: boolean
+  hybrid: boolean,
+  commitment?: Uint8Array,
+  srv?: Server
 ) {
   return {
     ...body,
@@ -125,7 +131,8 @@ async function signedAs(
         record: 'project-preferences',
         content: fromBase64Url(body.record),
         mac: fromBase64Url(body.recordMac),
-        expectedRevision: 0
+        expectedRevision: 0,
+        accountKeyCommitment: commitment ?? headCommitment(srv!.db, USER)
       },
       hybrid
     )
@@ -165,7 +172,13 @@ describe('signed preference writes before the post-quantum floor', () => {
   it('binds the record and its MAC, and refuses a signature that does not verify', async () => {
     const { srv, account } = await setUp();
     const dev = account.devices.get('dev_a')!;
-    const signed = await signedAs(dev, await preference(srv, 1), false);
+    const signed = await signedAs(
+      dev,
+      await preference(srv, 1),
+      false,
+      undefined,
+      srv
+    );
     const invalid = { status: 400, code: 'E2EE_SIGNATURE_INVALID' };
     // The MAC swapped: a reader could no longer verify the record.
     expect(await put(srv, { ...signed, recordMac: 'B'.repeat(43) })).toEqual(
@@ -180,8 +193,12 @@ describe('signed preference writes before the post-quantum floor', () => {
     ).toEqual(invalid);
     // A hybrid signature before the floor.
     expect(
-      (await put(srv, await signedAs(dev, await preference(srv, 1), true)))
-        .status
+      (
+        await put(
+          srv,
+          await signedAs(dev, await preference(srv, 1), true, undefined, srv)
+        )
+      ).status
     ).toBe(400);
     expect(storedSequence(srv)).toBeNull();
   });
@@ -190,7 +207,16 @@ describe('signed preference writes before the post-quantum floor', () => {
     const { srv, account } = await setUp();
     const outsider = await pqDevice('dev_outsider');
     expect(
-      await put(srv, await signedAs(outsider, await preference(srv, 1), false))
+      await put(
+        srv,
+        await signedAs(
+          outsider,
+          await preference(srv, 1),
+          false,
+          undefined,
+          srv
+        )
+      )
     ).toEqual({ status: 403, code: 'E2EE_DEVICE_NOT_CERTIFIED' });
     const removed = account.devices.get('dev_b')!;
     await seedClassicalEntry(
@@ -199,7 +225,10 @@ describe('signed preference writes before the post-quantum floor', () => {
       await nextClassicalRevocation(account, 'dev_b')
     );
     expect(
-      await put(srv, await signedAs(removed, await preference(srv, 1), false))
+      await put(
+        srv,
+        await signedAs(removed, await preference(srv, 1), false, undefined, srv)
+      )
     ).toEqual({ status: 403, code: 'E2EE_DEVICE_NOT_CERTIFIED' });
     expect(storedSequence(srv)).toBeNull();
     expect(
@@ -209,11 +238,63 @@ describe('signed preference writes before the post-quantum floor', () => {
           await signedAs(
             account.devices.get('dev_a')!,
             await preference(srv, 1),
-            false
+            false,
+            undefined,
+            srv
           )
         )
       ).status
     ).toBe(200);
+  });
+});
+
+describe('a write signed before an account-key rotation (review of #2701)', () => {
+  it('is refused after it, though its signer is still certified', async () => {
+    const { srv, account } = await setUp();
+    const dev = account.devices.get('dev_a')!;
+    // Signed under K₁, the record MAC'd under it, sent late.
+    const before = await signedAs(
+      dev,
+      await preference(srv, 1),
+      false,
+      undefined,
+      srv
+    );
+    // Removing dev_b rotates the account key; dev_a stays certified.
+    await seedClassicalEntry(
+      srv.db,
+      account,
+      await nextClassicalRevocation(account, 'dev_b')
+    );
+    expect(await put(srv, before)).toEqual({
+      status: 409,
+      code: 'E2EE_PQ_PREFERENCE_KEY_STALE'
+    });
+    expect(storedSequence(srv)).toBeNull();
+    // Signed for the key the list now names, it lands.
+    expect(
+      (
+        await put(
+          srv,
+          await signedAs(dev, await preference(srv, 1), false, undefined, srv)
+        )
+      ).status
+    ).toBe(200);
+  });
+
+  it('is never admitted for a key the list does not name', async () => {
+    const { srv, account } = await setUp();
+    const stale = await signedAs(
+      account.devices.get('dev_a')!,
+      await preference(srv, 1),
+      false,
+      new Uint8Array(32).fill(7)
+    );
+    expect(await put(srv, stale)).toEqual({
+      status: 409,
+      code: 'E2EE_PQ_PREFERENCE_KEY_STALE'
+    });
+    expect(storedSequence(srv)).toBeNull();
   });
 });
 
@@ -224,7 +305,9 @@ describe('signed writes after the post-quantum floor', () => {
     const dev = account.devices.get('dev_a')!;
     const body = await preference(srv, 1);
     // A version 1 signature, as a classical-era signer would make.
-    expect(await put(srv, await signedAs(dev, body, false))).toEqual({
+    expect(
+      await put(srv, await signedAs(dev, body, false, undefined, srv))
+    ).toEqual({
       status: 400,
       code: PQ_FLOOR_HYBRID_REQUIRED_CODE
     });
@@ -233,15 +316,32 @@ describe('signed writes after the post-quantum floor', () => {
     expect(
       await put(
         srv,
-        await signedAs({ ...dev, mlDsa: stranger.mlDsa }, body, true)
+        await signedAs(
+          { ...dev, mlDsa: stranger.mlDsa },
+          body,
+          true,
+          undefined,
+          srv
+        )
       )
     ).toEqual({ status: 400, code: 'E2EE_SIGNATURE_INVALID' });
     // A device the switch left pending signs nothing new.
     expect(
-      await put(srv, await signedAs(account.devices.get('dev_b')!, body, true))
+      await put(
+        srv,
+        await signedAs(
+          account.devices.get('dev_b')!,
+          body,
+          true,
+          undefined,
+          srv
+        )
+      )
     ).toEqual({ status: 403, code: 'E2EE_DEVICE_NOT_CERTIFIED' });
     expect(storedSequence(srv)).toBeNull();
-    expect((await put(srv, await signedAs(dev, body, true))).status).toBe(200);
+    expect(
+      (await put(srv, await signedAs(dev, body, true, undefined, srv))).status
+    ).toBe(200);
     expect(storedSequence(srv)).toBe(1);
   });
 
@@ -251,19 +351,30 @@ describe('signed writes after the post-quantum floor', () => {
     const dev = account.devices.get('dev_a')!;
     // Opted in, so the library is encrypted and its settings are sealed.
     expect(
-      (await put(srv, await signedAs(dev, await preference(srv, 1), true)))
-        .status
+      (
+        await put(
+          srv,
+          await signedAs(dev, await preference(srv, 1), true, undefined, srv)
+        )
+      ).status
     ).toBe(200);
     const bytes = new Uint8Array(1 + 32 + 4 + 12 + 16).fill(5);
     bytes[0] = 1;
     bytes.set(account.entries.at(-1)!.accountKeyCommitment, 1);
     new DataView(bytes.buffer).setUint32(33, 1);
     const sealedSettings = toBase64Url(bytes);
+    const revision = () =>
+      (
+        srv.db
+          .prepare('SELECT revision FROM user_settings WHERE user_id = ?')
+          .get(USER) as { revision: number } | undefined
+      )?.revision ?? 0;
     const patch = async (hybrid: boolean | null) => {
+      const expectedRevision = revision();
       const response = await srv.call('PATCH', '/api/settings', {
         user: USER,
         body: {
-          expectedRevision: 0,
+          expectedRevision,
           settings: accountServerSettings(DEFAULT_APP_SETTINGS),
           sealedSettings,
           ...(hybrid === null
@@ -275,7 +386,8 @@ describe('signed writes after the post-quantum floor', () => {
                     userId: USER,
                     record: 'settings',
                     content: bytes,
-                    expectedRevision: 0
+                    expectedRevision,
+                    accountKeyCommitment: headCommitment(srv.db, USER)
                   },
                   hybrid
                 )
@@ -287,10 +399,17 @@ describe('signed writes after the post-quantum floor', () => {
         code: ((await response.json()) as { code?: string }).code
       };
     };
-    expect(await patch(null)).toEqual({
-      status: 400,
-      code: ACCOUNT_RECORD_SIGNATURE_REQUIRED_CODE
-    });
+    // Unsigned, only the readable part saves (an older browser's save).
+    expect((await patch(null)).status).toBe(200);
+    const sealedNow = () =>
+      (
+        srv.db
+          .prepare(
+            'SELECT sealed_settings FROM user_settings WHERE user_id = ?'
+          )
+          .get(USER) as { sealed_settings: string | null }
+      ).sealed_settings;
+    expect(sealedNow()).toBeNull();
     expect(await patch(false)).toEqual({
       status: 400,
       code: PQ_FLOOR_HYBRID_REQUIRED_CODE

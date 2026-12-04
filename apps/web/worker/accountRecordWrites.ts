@@ -12,12 +12,16 @@
  * floor, and hybrid after it, by a device whose post-quantum keys that list
  * certifies, as every post-floor account-scoped statement is. The
  * statement binds the account, which record, the exact bytes stored and,
- * for settings, the revision replaced. It is checked here and not stored;
- * readers still authenticate the record under the account key.
+ * for settings, the revision replaced, and the commitment of the account
+ * key the record is authenticated under, which must be the one the newest
+ * device list names. It is checked here and not stored; readers still
+ * authenticate the record under the account key.
  *
  * The caller puts the returned `fence` in its write, so a removal of the
  * signing device (or any other device-list change) landing between this
- * check and the write refuses it.
+ * check and the write refuses it. Checked again under a newer list (a
+ * caller's retry), a write signed before an account-key rotation is
+ * refused as stale: its record is authenticated under the retired key.
  */
 import {
   accountRecordContentHash,
@@ -35,6 +39,7 @@ import {
   verifyHybridAccountRecordWrite
 } from '@openzcad/crypto/post-quantum';
 import {
+  ACCOUNT_RECORD_KEY_STALE_CODE,
   ACCOUNT_RECORD_SIGNATURE_REQUIRED_CODE,
   type E2eeSignedStatementRecord
 } from '@openzcad/shared';
@@ -43,6 +48,7 @@ import {
   requireCertifiedAccountSigner
 } from './e2eeProjects';
 import { PQ_FLOOR_HYBRID_REQUIRED_CODE } from './e2eePqKeys';
+import { STALE_PREFERENCE_KEY } from './e2eePqAccountKeys';
 import { storedMlDsaPublicKey } from './e2eePqIdentity';
 
 /** A refused write: the answer the route returns. */
@@ -221,6 +227,19 @@ export async function admitAccountRecordWrite(
       return SIGNATURE_INVALID;
     }
     throw error;
+  }
+  // Signed for the account key the newest list names: one a rotation has
+  // since retired is stale, whoever signed it.
+  if (
+    toHex(write.accountKeyCommitment) !== toHex(signer.accountKeyCommitment)
+  ) {
+    return expected.record === 'project-preferences'
+      ? { refusal: STALE_PREFERENCE_KEY }
+      : refusal(
+          409,
+          ACCOUNT_RECORD_KEY_STALE_CODE,
+          'Your account key changed since this was saved. Reload and try again.'
+        );
   }
   return { reset: write.reset, fence: deviceListUnchanged(userId, signer) };
 }

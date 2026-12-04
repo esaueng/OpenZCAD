@@ -15,7 +15,13 @@ import {
   subscribeAccountSettingsMerged,
   subscribeAccountSettingsReset
 } from './accountSettingsEvents';
-import { openSettings, sealSettings } from './e2ee/sealedSettings';
+import {
+  SETTINGS_RESET_FALLBACK_SEQUENCE,
+  SETTINGS_RESET_SEQUENCE_CEILING,
+  openSettings,
+  sealSettings,
+  sealSettingsForReset
+} from './e2ee/sealedSettings';
 import { saveLocalAppSettings } from './appSettings';
 import { desktopFetch } from './desktopBridge';
 
@@ -1152,8 +1158,11 @@ describe('signed sealed settings writes (#2667 questions 4 and 9)', () => {
       const adopted = await api.resetCloudSettings(state.userId);
       expect(patches).toHaveLength(1);
       const [sent] = patches;
-      // Capped at the reset ceiling, signed as a reset at revision 1.
-      expect(sequenceOf(sent!.sealedSettings)).toBe(0x7fffffff);
+      // Replaced from below the ceiling, with room for saves after it,
+      // signed as a reset at revision 1.
+      expect(sequenceOf(sent!.sealedSettings)).toBe(
+        SETTINGS_RESET_FALLBACK_SEQUENCE
+      );
       expect(signing.calls).toEqual([
         {
           userId: state.userId,
@@ -1189,11 +1198,63 @@ describe('signed sealed settings writes (#2667 questions 4 and 9)', () => {
         expectedRevision: 2
       });
       expect(patches).toHaveLength(2);
-      expect(sequenceOf(patches[1]!.sealedSettings)).toBe(0x80000000);
+      expect(sequenceOf(patches[1]!.sealedSettings)).toBe(
+        SETTINGS_RESET_FALLBACK_SEQUENCE + 1
+      );
       expect(signing.calls.at(-1)?.reset).toBe(false);
     } finally {
       stop();
     }
+  });
+
+  it('keeps a reset possible after a reset and a save, from any device, and never a rollback (review of #2701)', async () => {
+    const device = () => {
+      let pin = 0;
+      return {
+        accountKey: ACCOUNT_KEY,
+        userId: state.userId,
+        pins: {
+          read: () => pin,
+          write: (next: number) => {
+            pin = next;
+          }
+        }
+      };
+    };
+    const laptop = device();
+    const phone = device();
+    // The laptop resets a record forged at the top of the range, then
+    // saves once.
+    const reset = await sealSettingsForReset(
+      laptop,
+      privateSettings(),
+      0xfffffffe
+    );
+    reset.commit();
+    const saved = await sealSettings(
+      laptop,
+      privateSettings(),
+      sequenceOf(reset.record)
+    );
+    saved.commit();
+    const stored = sequenceOf(saved.record);
+    expect(laptop.pins.read()).toBe(stored);
+    // The laptop, which pinned that save, can reset again under the
+    // ceiling the Worker holds every record to.
+    const again = await sealSettingsForReset(laptop, privateSettings(), stored);
+    expect(sequenceOf(again.record)).toBe(stored + 1);
+    expect(sequenceOf(again.record)).toBeLessThanOrEqual(
+      SETTINGS_RESET_SEQUENCE_CEILING
+    );
+    // A phone that never opened anything resets above the stored record,
+    // so the laptop opens the phone's reset as newer, not as a rollback.
+    const fromPhone = await sealSettingsForReset(
+      phone,
+      privateSettings(),
+      stored
+    );
+    expect(sequenceOf(fromPhone.record)).toBe(stored + 1);
+    expect(await openSettings(laptop, fromPhone.record)).not.toBeNull();
   });
 
   it('refuses to reset on a device that may not sign for the account', async () => {

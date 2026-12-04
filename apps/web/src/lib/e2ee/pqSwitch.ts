@@ -128,6 +128,7 @@ import {
   holdHistoricalKey,
   type HistoricalAccess
 } from './historicalAccess';
+import type { AccountRecordWriteSigner } from './accountRecordSigning';
 import type { ProjectGroupAccount } from './projectGroups';
 import type {
   PreferencePinStore,
@@ -1472,6 +1473,11 @@ export interface CommitPqSwitchOptions {
   readonly preferences?: {
     readonly api: ProjectPreferenceApi;
     readonly pins: PreferencePinStore;
+    /**
+     * Signs the carried-over record (#2667 question 4): this device through
+     * the switch's key context by default. Injectable for regression tests.
+     */
+    readonly signWrite?: AccountRecordWriteSigner;
   } | null;
 }
 
@@ -1648,7 +1654,7 @@ export async function commitPqSwitch(
       // find a record no quantum forger can make. Best effort: the switch
       // has landed, and a later load reseals an "on" it finds.
       await resealPreferenceAtFloor(
-        ctx.userId,
+        ctx,
         keys.previousKey,
         keys.accountKey,
         options.preferences,
@@ -1740,7 +1746,7 @@ export async function seedRepairs(
  * K₂ (`accountKeyId`, #2618): the floor entry introduces it.
  */
 async function resealPreferenceAtFloor(
-  userId: string,
+  ctx: E2eeContext,
   previousKey: Bytes,
   accountKey: Bytes,
   preferences: CommitPqSwitchOptions['preferences'],
@@ -1748,12 +1754,21 @@ async function resealPreferenceAtFloor(
   assertActive: () => void
 ): Promise<void> {
   if (preferences === null) return;
+  const userId = ctx.userId;
   try {
-    const module = await import('./projectPreferences');
+    const [module, signing] = await Promise.all([
+      import('./projectPreferences'),
+      import('./accountRecordSigning')
+    ]);
     await module.resealProjectPreference(
       {
         userId,
         accountKey,
+        // Signed by this device through the switch's own key context, now
+        // past the floor: hybrid (#2667 question 4).
+        signWrite:
+          preferences?.signWrite ??
+          ((write) => signing.signAccountRecordWrite(write, ctx)),
         accountKeyId: async () => accountKeyId,
         api: preferences?.api ?? module.createProjectPreferenceApi(),
         pins: preferences?.pins ?? module.localStoragePreferencePins(),

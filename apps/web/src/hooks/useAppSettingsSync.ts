@@ -268,19 +268,27 @@ export function useAppSettingsSync({
     []
   );
 
-  // "Reset cloud settings" sealed what this device shows as the account's
+  // "Reset cloud settings" sealed what this device showed as the account's
   // settings: adopt that copy and its revision, so the next save follows it.
+  // An edit made while the reset was on its way is not the reset's to
+  // discard: it stays on the page and is queued on top of the reset.
   useEffect(
     () =>
-      subscribeAccountSettingsReset((userId, account) => {
+      subscribeAccountSettingsReset((userId, account, sealed) => {
         if (cloudSettingsSessionUserRef.current !== userId) return;
-        appSettingsRef.current = account.settings;
-        setAppSettings(account.settings);
-        cloudSettingsAutosaveRef.current?.adoptSyncedSettings(
-          account.settings,
-          account
+        const next = mergeSettingsOntoAccount(
+          sealed,
+          appSettingsRef.current,
+          account.settings
         );
+        appSettingsRef.current = next;
+        setAppSettings(next);
+        const controller = cloudSettingsAutosaveRef.current;
+        controller?.adoptSyncedSettings(account.settings, account);
         callbacksRef.current.onAccountSettings(account);
+        if (controller && !sameSettings(next, account.settings)) {
+          controller.schedule(next);
+        }
       }),
     []
   );

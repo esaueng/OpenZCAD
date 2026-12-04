@@ -10,6 +10,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import {
   EnvelopeKey,
   accountKeyCommitment,
+  accountRecordContentHash,
   accountKeySequences,
   decodeProjectPreferences,
   decryptProjectEnvelope,
@@ -27,6 +28,7 @@ import {
   generateRecoveryKey,
   generateSymmetricKey,
   publicKeyHash,
+  signAccountRecordWrite,
   toBase64Url,
   toHex,
   wrapKey
@@ -37,6 +39,7 @@ import {
   generateMlDsa65KeyPair,
   generateMlKem768KeyPair,
   pqPublicKeyHash,
+  signHybridAccountRecordWrite,
   signPqKeyAnnouncement
 } from '@openzcad/crypto/post-quantum';
 import type * as PostQuantum from '@openzcad/crypto/post-quantum';
@@ -124,6 +127,7 @@ import {
   holdHistoricalKey
 } from '../apps/web/src/lib/e2ee/historicalAccess';
 import {
+  isPqSwitchedAccount,
   localStoragePqFloorMarkers,
   PqDowngradeError,
   refuseClassicalAfterFloor,
@@ -175,6 +179,7 @@ import {
   olderAccountKeys,
   type ProjectPreferenceApi
 } from '../apps/web/src/lib/e2ee/projectPreferences';
+import type { AccountRecordWriteSigner } from '../apps/web/src/lib/e2ee/accountRecordSigning';
 import {
   invalidateAccountKeyReads,
   rememberUnlockedAccount,
@@ -1270,7 +1275,14 @@ function preferenceServer() {
   let preference: Preference | null = null;
   const api = {
     load: async () => ({ preference }),
-    save: async (body: { record: string; recordMac: string }) => {
+    save: async (body: {
+      record: string;
+      recordMac: string;
+      recordSignature?: unknown;
+    }) => {
+      // As the Worker: no record without a device's signature (#2667
+      // question 4), which `laptopSigner` makes with the fixture's keys.
+      if (!body.recordSignature) throw new Error('unsigned preference write');
       const decoded = decodeProjectPreferences(fromBase64Url(body.record));
       if (preference && decoded.sequence <= preference.sequence)
         throw new Error('sequence not above the stored one');
@@ -1286,8 +1298,42 @@ function preferenceServer() {
   return { api, stored: () => preference };
 }
 
+/**
+ * The laptop's signature over a preference write: version 1 before the
+ * floor, hybrid with its announced ML-DSA key after it, as
+ * `accountRecordSigning.ts` signs.
+ */
+function laptopSigner(f: Fixture): AccountRecordWriteSigner {
+  return async (write) => {
+    const device = (await f.laptop.store.loadDevice(USER))!;
+    const value = {
+      userId: write.userId,
+      record: write.record,
+      expectedRevision: write.expectedRevision,
+      reset: write.reset === true,
+      contentHash: await accountRecordContentHash(write.content, write.mac),
+      signerKeyHash: await publicKeyHash(device.signingPublicKey),
+      accountKeyCommitment: write.accountKeyCommitment
+    };
+    const signed = isPqSwitchedAccount(USER)
+      ? await signHybridAccountRecordWrite(
+          {
+            ecdsaPrivateKey: device.signing.privateKey,
+            mlDsaSeed: f.laptopPq!.mlDsa.seed.slice()
+          },
+          value
+        )
+      : await signAccountRecordWrite(device.signing.privateKey, value);
+    return {
+      statement: toBase64Url(signed.statement),
+      signature: toBase64Url(signed.signature)
+    };
+  };
+}
+
 /** The opt-in as this browser saves it, under the current account key. */
 async function choose(
+  f: Fixture,
   srv: ReturnType<typeof preferenceServer>,
   encryptNewProjects: boolean
 ) {
@@ -1298,7 +1344,8 @@ async function choose(
       userId: USER,
       accountKey: unlockedAccount(USER)!.accountKey,
       api: srv.api,
-      pins: memoryPreferencePins()
+      pins: memoryPreferencePins(),
+      signWrite: laptopSigner(f)
     },
     encryptNewProjects,
     0
@@ -1362,7 +1409,7 @@ describe('a key session that ends while unlocking', () => {
   it('keeps no K₂ when the account locks while the preference is resealed', async () => {
     const f = await fixture();
     const prefs = preferenceServer();
-    await choose(prefs, false);
+    await choose(f, prefs, false);
     const ctx: E2eeContext = {
       ...f.laptop,
       pqDeviceRecipient: laptopRecipient(f)
@@ -1376,7 +1423,14 @@ describe('a key session that ends while unlocking', () => {
       }
     };
     await expect(
-      commit(f, { ctx, preferences: { api, pins: memoryPreferencePins() } })
+      commit(f, {
+        ctx,
+        preferences: {
+          api,
+          pins: memoryPreferencePins(),
+          signWrite: laptopSigner(f)
+        }
+      })
     ).rejects.toHaveProperty('name', 'AbortError');
     expect(unlockedAccount(USER)).toBeUndefined();
   });
@@ -1384,7 +1438,7 @@ describe('a key session that ends while unlocking', () => {
   it('sends no resealed preference after a lock during its read (#2619 final 2a)', async () => {
     const f = await fixture();
     const prefs = preferenceServer();
-    await choose(prefs, false);
+    await choose(f, prefs, false);
     const ctx: E2eeContext = {
       ...f.laptop,
       pqDeviceRecipient: laptopRecipient(f)
@@ -1404,7 +1458,14 @@ describe('a key session that ends while unlocking', () => {
       }
     };
     await expect(
-      commit(f, { ctx, preferences: { api, pins: memoryPreferencePins() } })
+      commit(f, {
+        ctx,
+        preferences: {
+          api,
+          pins: memoryPreferencePins(),
+          signWrite: laptopSigner(f)
+        }
+      })
     ).rejects.toHaveProperty('name', 'AbortError');
     expect(saves).toBe(0);
     expect(unlockedAccount(USER)).toBeUndefined();
@@ -1444,7 +1505,7 @@ describe('a key session that ends while unlocking', () => {
   it('leaves a newer view’s K₂ in place when its own view closed after the floor', async () => {
     const f = await fixture();
     const prefs = preferenceServer();
-    await choose(prefs, false);
+    await choose(f, prefs, false);
     const scope = {};
     let newer: ReturnType<typeof unlockedAccount> = undefined;
     const api: ProjectPreferenceApi = {
@@ -1464,7 +1525,11 @@ describe('a key session that ends while unlocking', () => {
     await expect(
       commit(f, {
         ctx: { ...f.laptop, readScope: scope },
-        preferences: { api, pins: memoryPreferencePins() }
+        preferences: {
+          api,
+          pins: memoryPreferencePins(),
+          signWrite: laptopSigner(f)
+        }
       })
     ).rejects.toHaveProperty('name', 'AbortError');
     expect(unlockedAccount(USER)).toBe(newer);
@@ -1829,6 +1894,7 @@ describe('the "Encrypt new projects" record across key rotations', () => {
       accountKey: unlockedAccount(USER)!.accountKey,
       api: srv.api,
       pins: memoryPreferencePins(),
+      signWrite: laptopSigner(f),
       olderAccountKeys: () => olderAccountKeys(USER, f.laptop),
       // After the floor a reseal names the current key (#2618).
       accountKeyId: () =>
@@ -1838,9 +1904,13 @@ describe('the "Encrypt new projects" record across key rotations', () => {
   it('is MAC’d again under K₂ by the switch itself, "off" included', async () => {
     const f = await fixture();
     const prefs = preferenceServer();
-    await choose(prefs, false);
+    await choose(f, prefs, false);
     const committed = await commit(f, {
-      preferences: { api: prefs.api, pins: memoryPreferencePins() }
+      preferences: {
+        api: prefs.api,
+        pins: memoryPreferencePins(),
+        signWrite: laptopSigner(f)
+      }
     });
     // Version 2, naming K₂: the floor entry introduces it (#2618).
     expect(
@@ -1858,7 +1928,8 @@ describe('the "Encrypt new projects" record across key rotations', () => {
         userId: USER,
         accountKey: unlockedAccount(USER)!.accountKey,
         api: prefs.api,
-        pins: memoryPreferencePins()
+        pins: memoryPreferencePins(),
+        signWrite: laptopSigner(f)
       })
     ).toMatchObject({
       kind: 'verified',
@@ -1870,7 +1941,7 @@ describe('the "Encrypt new projects" record across key rotations', () => {
   it('names K₂, which MACs it, when the reload after the floor already shows a later key (#2622)', async () => {
     const f = await fixture();
     const prefs = preferenceServer();
-    await choose(prefs, false);
+    await choose(f, prefs, false);
     const floorSequence = f.account.list.head.sequence + 1;
     // Once the floor append has committed, the list the switch reloads
     // already shows a later rotation to K₃.
@@ -1889,7 +1960,11 @@ describe('the "Encrypt new projects" record across key rotations', () => {
     // reseal may refuse it, which is not what this test is about.
     await commit(f, {
       ctx,
-      preferences: { api: prefs.api, pins: memoryPreferencePins() }
+      preferences: {
+        api: prefs.api,
+        pins: memoryPreferencePins(),
+        signWrite: laptopSigner(f)
+      }
     }).catch(() => undefined);
     expect(laterRotation.armed).toBe(false);
     expect(
@@ -1906,7 +1981,7 @@ describe('the "Encrypt new projects" record across key rotations', () => {
   it('after the floor, fails safe on a K₁-only "off": encrypted by default, not pinned', async () => {
     const f = await fixture();
     const prefs = preferenceServer();
-    await choose(prefs, false);
+    await choose(f, prefs, false);
     // The carry-over at the switch never happened (a lost answer, say).
     await commit(f, { preferences: null });
     const state = await freshLoad(f, prefs);
@@ -1921,7 +1996,7 @@ describe('the "Encrypt new projects" record across key rotations', () => {
   it('after the floor, accepts a K₁-only "on" and MACs it under K₂', async () => {
     const f = await fixture();
     const prefs = preferenceServer();
-    await choose(prefs, true);
+    await choose(f, prefs, true);
     await commit(f, { preferences: null });
     expect(await freshLoad(f, prefs)).toMatchObject({
       kind: 'verified',
@@ -1933,7 +2008,8 @@ describe('the "Encrypt new projects" record across key rotations', () => {
         userId: USER,
         accountKey: unlockedAccount(USER)!.accountKey,
         api: prefs.api,
-        pins: memoryPreferencePins()
+        pins: memoryPreferencePins(),
+        signWrite: laptopSigner(f)
       })
     ).toMatchObject({ kind: 'verified', encryptNewProjects: true });
   });
@@ -1941,7 +2017,7 @@ describe('the "Encrypt new projects" record across key rotations', () => {
   it('on a classical account, verifies a record from before a passkey removal through the history', async () => {
     const f = await fixture({ announce: false });
     const prefs = preferenceServer();
-    await choose(prefs, false);
+    await choose(f, prefs, false);
     const before = toHex(unlockedAccount(USER)!.accountKey);
     await removePasskey(f.laptop, f.account, OLD, f.recovery.secret);
     expect(toHex(unlockedAccount(USER)!.accountKey)).not.toBe(before);
@@ -1951,7 +2027,8 @@ describe('the "Encrypt new projects" record across key rotations', () => {
         userId: USER,
         accountKey: unlockedAccount(USER)!.accountKey,
         api: prefs.api,
-        pins: memoryPreferencePins()
+        pins: memoryPreferencePins(),
+        signWrite: laptopSigner(f)
       })
     ).toMatchObject({ kind: 'refused', reason: 'unverified' });
     // No floor: "off" under the replaced key is trusted, and resealed.

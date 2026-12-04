@@ -12,7 +12,10 @@ import type {
   CloudSettingsAutosaveOptions,
   CloudSettingsAutosaveStatus
 } from '../lib/cloudSettingsAutosave';
-import { accountSettingsMerged } from '../lib/accountSettingsEvents';
+import {
+  accountSettingsMerged,
+  accountSettingsReset
+} from '../lib/accountSettingsEvents';
 import {
   useAppSettingsSync,
   type AppSettingsSyncInput
@@ -30,6 +33,7 @@ interface ControllerStub {
   endSession: ReturnType<typeof vi.fn>;
   schedule: ReturnType<typeof vi.fn>;
   rebaseUnsent: ReturnType<typeof vi.fn>;
+  adoptSyncedSettings: ReturnType<typeof vi.fn>;
   dispose: ReturnType<typeof vi.fn>;
   syncedRevision: number | null;
   hasPendingChanges: boolean;
@@ -57,6 +61,7 @@ vi.mock('../lib/cloudSettingsAutosave', () => {
     readonly endSession = vi.fn();
     readonly schedule = vi.fn();
     readonly rebaseUnsent = vi.fn();
+    readonly adoptSyncedSettings = vi.fn();
     readonly dispose = vi.fn();
 
     constructor(options: CloudSettingsAutosaveOptions) {
@@ -640,6 +645,74 @@ describe('a save merged onto the account’s sealed settings', () => {
       'deployment'
     );
     expect(shown).not.toHaveBeenCalled();
+  });
+});
+
+describe('a confirmed "Reset cloud settings" (#2667 question 9)', () => {
+  function connected() {
+    const view = render();
+    const controller = latestController();
+    act(() =>
+      view.result.current.syncCloudSettingsSession('u1', accountResponse(3))
+    );
+    return { ...view, controller };
+  }
+
+  function resetAnswer(sealed: AppSettings): AppSettingsResponse {
+    return { ...accountResponse(4), settings: structuredClone(sealed) };
+  }
+
+  it('adopts the reset copy and its revision, queuing nothing more', () => {
+    const { result, controller, onAccountSettings } = connected();
+    const sealed = result.current.appSettings;
+    const answer = resetAnswer(sealed);
+
+    act(() => accountSettingsReset('u1', answer, sealed));
+
+    expect(result.current.appSettings).toEqual(sealed);
+    expect(controller.adoptSyncedSettings).toHaveBeenCalledWith(
+      answer.settings,
+      answer
+    );
+    expect(onAccountSettings).toHaveBeenCalledWith(answer);
+    expect(controller.schedule).not.toHaveBeenCalled();
+  });
+
+  it('keeps an edit made while the reset was on its way, and saves it on top (review of #2701)', () => {
+    const { result, controller } = connected();
+    // The reset seals what the page showed when it started.
+    const sealed = result.current.appSettings;
+    // The user changes a setting before the reset answers.
+    const edited = structuredClone(sealed);
+    edited.general.defaultUnits = 'cm';
+    act(() => result.current.handleAppSettingsChange(edited));
+    controller.schedule.mockClear();
+    const order: string[] = [];
+    controller.adoptSyncedSettings.mockImplementation(() =>
+      order.push('adopt')
+    );
+    controller.schedule.mockImplementation(() => order.push('schedule'));
+    const answer = resetAnswer(sealed);
+
+    act(() => accountSettingsReset('u1', answer, sealed));
+
+    const next = result.current.appSettings;
+    expect(next.general.defaultUnits).toBe('cm');
+    // Adopted first (which drops the save the reset overtook), then the
+    // edit queued again on top of the reset's revision.
+    expect(order).toEqual(['adopt', 'schedule']);
+    expect(controller.schedule).toHaveBeenCalledWith(next);
+  });
+
+  it('leaves another account’s page alone', () => {
+    const { result, controller } = connected();
+    const sealed = structuredClone(result.current.appSettings);
+    sealed.general.defaultUnits = 'cm';
+
+    act(() => accountSettingsReset('u2', resetAnswer(sealed), sealed));
+
+    expect(result.current.appSettings.general.defaultUnits).not.toBe('cm');
+    expect(controller.adoptSyncedSettings).not.toHaveBeenCalled();
   });
 });
 

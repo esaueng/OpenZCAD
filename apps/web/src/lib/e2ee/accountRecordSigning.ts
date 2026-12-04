@@ -13,8 +13,10 @@
  * record as it is, as for a device with locked keys.
  */
 import {
+  ACCOUNT_SETTINGS_RECORD,
   accountRecordContentHash,
   fromBase64Url,
+  readSealedRecordHeader,
   publicKeyHash,
   signAccountRecordWrite as signClassical,
   toBase64Url,
@@ -36,6 +38,12 @@ export interface AccountRecordWriteRequest {
   readonly expectedRevision: number;
   /** A user-confirmed "Reset cloud settings" (settings only). */
   readonly reset?: boolean;
+  /**
+   * The commitment of the account key `content` is sealed or MAC'd under.
+   * The Worker stores the write only while its newest device list names
+   * that key, so a write signed before a rotation cannot land after it.
+   */
+  readonly accountKeyCommitment: Uint8Array;
 }
 
 /** This device cannot sign for the account: not certified, or no keys. */
@@ -104,20 +112,21 @@ export async function signAccountRecordWrite(
     expectedRevision: write.expectedRevision,
     reset: write.reset === true,
     contentHash: await accountRecordContentHash(write.content, write.mac),
-    signerKeyHash: await publicKeyHash(device.signingPublicKey)
+    signerKeyHash: await publicKeyHash(device.signingPublicKey),
+    accountKeyCommitment: write.accountKeyCommitment
   };
   let signed: SignedStatement;
   const floor = (list as { readonly floor?: unknown }).floor;
   if (floor) {
     // After the floor: hybrid, with this device's certified ML-DSA key.
     const pqKeys = await import('./pqDeviceKeys');
-    const record = await pqKeys.loadPqDeviceKeys({}, device);
+    const record = await pqKeys.loadPqDeviceKeys(ctx, device);
     if (!record) {
       throw new AccountRecordSignerUnavailable(
         'This device has no post-quantum keys, so it cannot save encrypted account settings.'
       );
     }
-    const keys = await pqKeys.openPqDevicePrivateKeys({}, device, record);
+    const keys = await pqKeys.openPqDevicePrivateKeys(ctx, device, record);
     try {
       const { signHybridAccountRecordWrite } =
         await import('@openzcad/crypto/post-quantum');
@@ -148,13 +157,19 @@ export async function signSealedSettingsWrite(
   expectedRevision: number,
   reset = false
 ): Promise<E2eeSignedStatementRecord | null> {
+  const content = fromBase64Url(record);
   try {
     return await signAccountRecordWrite({
       userId,
       record: 'settings',
-      content: fromBase64Url(record),
+      content,
       expectedRevision,
-      reset
+      reset,
+      // The key the record is sealed under, as its header commits to.
+      accountKeyCommitment: readSealedRecordHeader(
+        ACCOUNT_SETTINGS_RECORD,
+        content
+      ).commitment
     });
   } catch (error) {
     if (error instanceof AccountRecordSignerUnavailable) return null;

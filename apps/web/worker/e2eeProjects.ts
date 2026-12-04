@@ -694,6 +694,8 @@ export async function requireCertifiedAccountSigner(
   CurrentAccountKey & {
     postFloor: boolean;
     pq: { mlDsaKeyHash: Uint8Array; mlKemKeyHash: Uint8Array } | null;
+    /** The newest entry's account key commitment. */
+    accountKeyCommitment: Uint8Array;
   }
 > {
   return certifiedDevice(db, userId, async (device) => {
@@ -716,6 +718,8 @@ async function certifiedDevice(
   CurrentAccountKey & {
     postFloor: boolean;
     pq: { mlDsaKeyHash: Uint8Array; mlKemKeyHash: Uint8Array } | null;
+    /** The newest entry's account key commitment. */
+    accountKeyCommitment: Uint8Array;
   }
 > {
   const head = await db
@@ -731,11 +735,13 @@ async function certifiedDevice(
   let listed: Uint8Array | null = null;
   let postFloor = false;
   let pq: { mlDsaKeyHash: Uint8Array; mlKemKeyHash: Uint8Array } | null = null;
+  let accountKeyCommitment: Uint8Array = new Uint8Array(0);
   if (head) {
     try {
       // A switched account's head is a version 4 entry.
       const entry = decodeStoredEntry(fromBase64Url(head.entry));
       postFloor = isPqDeviceListEntry(entry);
+      accountKeyCommitment = entry.accountKeyCommitment;
       for (const device of entry.devices) {
         if (await matches(device)) {
           listed = device.signingKey;
@@ -759,7 +765,8 @@ async function certifiedDevice(
     headSequence: head.sequence,
     signingKey: listed,
     postFloor,
-    pq
+    pq,
+    accountKeyCommitment
   };
 }
 

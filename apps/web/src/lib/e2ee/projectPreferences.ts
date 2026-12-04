@@ -626,7 +626,8 @@ async function saveOwnedProjectPreference(
     record: 'project-preferences',
     content: record,
     mac,
-    expectedRevision: 0
+    expectedRevision: 0,
+    accountKeyCommitment: await accountKeyCommitment(ctx.accountKey)
   });
   check();
   // Checked again where the transport hands the request off.

@@ -1,7 +1,9 @@
 import type { DatabaseSync } from 'node:sqlite';
 import {
+  ACCOUNT_SETTINGS_RECORD,
   accountRecordContentHash,
   fromBase64Url,
+  readSealedRecordHeader,
   publicKeyHash,
   signAccountRecordWrite,
   toBase64Url,
@@ -30,6 +32,21 @@ export interface RecordWrite {
   readonly mac?: Uint8Array;
   readonly expectedRevision: number;
   readonly reset?: boolean;
+  /** The account key the record is under (`headCommitment` by default). */
+  readonly accountKeyCommitment: Uint8Array;
+}
+
+/** The account key commitment of the account's newest stored entry. */
+export function headCommitment(db: DatabaseSync, userId: string): Uint8Array {
+  const row = db
+    .prepare(
+      `SELECT entry FROM e2ee_device_list_entries
+       WHERE user_id = ? AND generation =
+         (SELECT MAX(generation) FROM e2ee_identities WHERE user_id = ?)
+       ORDER BY sequence DESC LIMIT 1`
+    )
+    .get(userId, userId) as { entry: string };
+  return decodeStoredEntry(fromBase64Url(row.entry)).accountKeyCommitment;
 }
 
 /** Whether the account's newest stored entry is a version 4 (post-floor) one. */
@@ -64,7 +81,8 @@ export async function signRecordWrite(
     expectedRevision: write.expectedRevision,
     reset: write.reset === true,
     contentHash: await accountRecordContentHash(write.content, write.mac),
-    signerKeyHash: await publicKeyHash(signer.signingRaw)
+    signerKeyHash: await publicKeyHash(signer.signingRaw),
+    accountKeyCommitment: write.accountKeyCommitment
   };
   const signed = hybrid
     ? await signHybridAccountRecordWrite(
@@ -102,7 +120,8 @@ export async function signedPreference<
         record: 'project-preferences',
         content: fromBase64Url(body.record),
         mac: fromBase64Url(body.recordMac),
-        expectedRevision: 0
+        expectedRevision: 0,
+        accountKeyCommitment: headCommitment(db, userId)
       },
       pastFloor(db, userId)
     )
@@ -131,7 +150,12 @@ export async function signedSettings<
         record: 'settings',
         content: fromBase64Url(body.sealedSettings),
         expectedRevision: body.expectedRevision,
-        reset: options.reset
+        reset: options.reset,
+        // The key the record's header commits to.
+        accountKeyCommitment: readSealedRecordHeader(
+          ACCOUNT_SETTINGS_RECORD,
+          fromBase64Url(body.sealedSettings)
+        ).commitment
       },
       pastFloor(db, userId)
     )
