@@ -8,7 +8,7 @@ import type {
 } from '../../lib/motionExport/animationExport';
 import { downloadBlob } from '../../lib/saveFile';
 
-type ExportModule = typeof import('../../lib/motionExport/animationExport');
+import type * as ExportModule from '../../lib/motionExport/animationExport';
 
 export interface MotionStudyExportTarget {
   projectName: string;
@@ -51,7 +51,7 @@ function MotionExportDialog({
   const title = useId();
   const dialog = useRef<HTMLDialogElement>(null);
   const controller = useRef<AbortController | null>(null);
-  const [encoder, setEncoder] = useState<ExportModule | null>(null);
+  const [encoder, setEncoder] = useState<typeof ExportModule | null>(null);
   const [formats, setFormats] = useState<AnimationFormat[]>([]);
   const [format, setFormat] = useState<AnimationFormat>('gif');
   const [size, setSize] = useState<AnimationSize>('720');

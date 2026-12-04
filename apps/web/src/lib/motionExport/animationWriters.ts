@@ -21,7 +21,7 @@ export function frameScheduleYield(
     }, ms);
     function abort() {
       window.clearTimeout(timer);
-      reject(signal.reason);
+      reject(new DOMException('Animation export cancelled.', 'AbortError'));
     }
     signal.addEventListener('abort', abort, { once: true });
   });
@@ -52,9 +52,9 @@ export function gifWriter(
       }
       function abort() {
         cleanup();
-        reject(signal.reason);
+        reject(new DOMException('Animation export cancelled.', 'AbortError'));
       }
-      function fail(error: unknown) {
+      function fail(error: Error) {
         cleanup();
         reject(error);
       }
@@ -69,7 +69,11 @@ export function gifWriter(
       try {
         worker.postMessage(request, transfer);
       } catch (error) {
-        fail(error);
+        fail(
+          error instanceof Error
+            ? error
+            : new Error('The GIF worker could not receive the frame.')
+        );
       }
     });
   }
@@ -179,7 +183,8 @@ export function webmWriter(
       );
       if (failure) throw failure;
       await new Promise<void>((resolve, reject) => {
-        const abort = () => reject(signal.reason);
+        const abort = () =>
+          reject(new DOMException('Animation export cancelled.', 'AbortError'));
         signal.addEventListener('abort', abort, { once: true });
         recorder.onstop = () => {
           signal.removeEventListener('abort', abort);
