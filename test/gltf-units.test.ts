@@ -352,6 +352,21 @@ describe('GLB import placement', () => {
     return out;
   }
 
+  it.each([
+    ['chunk', ' '.repeat(8 * 1024 * 1024) + 'null', /JSON chunk size limit/],
+    ['string', `"${'x'.repeat(1024 * 1024 + 1)}"`, /string byte limit/],
+    ['depth', '['.repeat(64) + '0' + ']'.repeat(64), /structural limit/],
+    ['values', `[${'0,'.repeat(1_000_000)}0]`, /structural limit/]
+  ] as const)(
+    'checks the GLB %s budget before parsing',
+    (_name, metadata, error) => {
+      const glb = rewriteJson(glbFixture(1), (source) =>
+        source.replace(/^\{/, `{"extras":${metadata || 'null'},`)
+      );
+      expect(() => glbPlacement(glb)).toThrow(error);
+    }
+  );
+
   /** The 2 × 3 × 4 fixture box with its scene rewritten. */
   function withScene(
     mutate: (json: {

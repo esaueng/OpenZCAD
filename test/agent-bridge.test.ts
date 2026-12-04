@@ -1,3 +1,5 @@
+import crypto from 'node:crypto';
+import { syncBuiltinESMExports } from 'node:module';
 import {
   chmod,
   mkdir,
@@ -12,7 +14,7 @@ import {
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CommandManager, commandFactories } from '@openzcad/command-system';
 import {
   addPrimitiveFeature,
@@ -113,6 +115,43 @@ describe('openzcad-mcp file grants', () => {
     await chmod(path, 0o600);
     return path;
   }
+
+  it('checks the backup structure while reading and rejects extra fields', async () => {
+    const nesting = '['.repeat(73) + 'null' + ']'.repeat(73);
+    const path = await project('bounded.openzcad', `{"document":${nesting}}`);
+    const workspace = new FileWorkspace(await openGrants([path]), noKernel);
+    await expect(workspace.load('bounded')).rejects.toThrow(/structural limit/);
+    await writeFile(
+      path,
+      backupText(blockDocument()).replace(/}$/, ',"extra":true}')
+    );
+    await expect(workspace.load('bounded')).rejects.toThrow(/unknown field/);
+  });
+
+  it('shares an in-flight read across list and load, then sees subsequent file changes', async () => {
+    const path = await project('same.openzcad');
+    const workspace = new FileWorkspace(await openGrants([path]), noKernel);
+    const hashes = vi.spyOn(crypto, 'createHash');
+    syncBuiltinESMExports();
+    try {
+      const [summaries, loaded] = await Promise.all([
+        workspace.projects(),
+        workspace.load('same')
+      ]);
+      expect(summaries[0]?.projectId).toBe(loaded.document.projectId);
+      expect(
+        hashes.mock.calls.filter(([algorithm]) => algorithm === 'sha256')
+      ).toHaveLength(1);
+      await writeFile(
+        path,
+        backupText({ ...blockDocument(), name: 'Updated' })
+      );
+      expect((await workspace.load('same')).document.name).toBe('Updated');
+    } finally {
+      hashes.mockRestore();
+      syncBuiltinESMExports();
+    }
+  });
 
   it('resolves symlinks once and gives each file a distinct alias', async () => {
     const first = await project('My Bracket.openzcad');

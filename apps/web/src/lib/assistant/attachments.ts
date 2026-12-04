@@ -12,6 +12,12 @@ import {
   MAX_ASSISTANT_ATTACHMENT_BYTES,
   type AssistantAttachmentMediaType
 } from '@openzcad/ai-contracts';
+import {
+  MAX_REFERENCE_IMAGE_BYTES,
+  MAX_REFERENCE_IMAGE_PIXELS,
+  referenceImageHeaderSize,
+  sniffReferenceImageType
+} from '@openzcad/shared';
 import type { AssistantAttachmentPreview } from './conversation';
 import { PDFJS_ASSET_BASE } from './pdfjsAssets';
 
@@ -108,10 +114,92 @@ async function loadImage(file: File): Promise<HTMLImageElement> {
   }
 }
 
+// A 4096² raster already takes 64 MiB of RGBA before downsampling.
+const MAX_ATTACHMENT_DECODED_PIXELS = (ATTACHMENT_MAX_EDGE * 2) ** 2;
+
+/** Reads a still WebP's coded dimensions without opening an image decoder. */
+function webpSize(bytes: Uint8Array): { width: number; height: number } | null {
+  if (bytes.length < 20) return null;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const tag = (at: number) => view.getUint32(at);
+  const riffEnd = view.getUint32(4, true) + 8;
+  // RIFF, WEBP
+  if (
+    tag(0) !== 0x52494646 ||
+    tag(8) !== 0x57454250 ||
+    riffEnd !== bytes.length
+  )
+    return null;
+  let canvas: { width: number; height: number } | undefined;
+  let image: { width: number; height: number } | undefined;
+  for (let at = 12; at + 8 <= riffEnd;) {
+    const kind = tag(at);
+    const size = view.getUint32(at + 4, true);
+    const start = at + 8;
+    at = start + size + (size % 2);
+    if (at > riffEnd) return null;
+    if (kind === 0x56503858) {
+      // VP8X
+      if (canvas || size !== 10 || bytes[start]! & 2) return null;
+      const u24 = (offset: number) =>
+        bytes[offset]! | (bytes[offset + 1]! << 8) | (bytes[offset + 2]! << 16);
+      canvas = { width: 1 + u24(start + 4), height: 1 + u24(start + 7) };
+    } else if (kind === 0x56503820) {
+      // VP8
+      if (
+        image ||
+        size < 10 ||
+        bytes[start + 3] !== 0x9d ||
+        bytes[start + 4] !== 1 ||
+        bytes[start + 5] !== 0x2a
+      )
+        return null;
+      image = {
+        width: view.getUint16(start + 6, true) & 0x3fff,
+        height: view.getUint16(start + 8, true) & 0x3fff
+      };
+    } else if (kind === 0x5650384c) {
+      // VP8L
+      if (image || size < 5 || bytes[start] !== 0x2f) return null;
+      const packed = view.getUint32(start + 1, true);
+      image = {
+        width: (packed & 0x3fff) + 1,
+        height: ((packed >>> 14) & 0x3fff) + 1
+      };
+    } else if (kind === 0x414e494d || kind === 0x414e4d46) {
+      // ANIM, ANMF
+      return null;
+    }
+  }
+  if (
+    canvas &&
+    (canvas.width !== image?.width || canvas.height !== image.height)
+  )
+    return null;
+  return image ?? null;
+}
+
 async function fromImageFile(
   file: File,
   id: string
 ): Promise<AssistantAttachmentPreview[]> {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const size =
+    file.type === 'image/webp'
+      ? webpSize(bytes)
+      : sniffReferenceImageType(bytes) === file.type
+        ? referenceImageHeaderSize(bytes)
+        : null;
+  if (!size)
+    throw new AttachmentError(
+      `${file.name} could not be read as a still PNG, JPEG, or WebP image.`
+    );
+  if (
+    Math.min(size.width, size.height) < 1 ||
+    Math.max(size.width, size.height) > MAX_REFERENCE_IMAGE_PIXELS ||
+    size.width * size.height > MAX_ATTACHMENT_DECODED_PIXELS
+  )
+    throw new AttachmentError(`${file.name} exceeds the drawing pixel limit.`);
   const image = await loadImage(file);
   const scale = fitScale(image.naturalWidth, image.naturalHeight);
   const canvas = canvasOf(
@@ -167,6 +255,7 @@ async function fromPdfFile(
   const data = new Uint8Array(await file.arrayBuffer());
   const loading = pdfjs.getDocument({
     data,
+    maxImageSize: MAX_ATTACHMENT_DECODED_PIXELS,
     // Served by the `openzcad-pdfjs-assets` Vite plugin. `standardFontDataUrl`
     // is not optional: a sheet using Helvetica renders forever without it.
     standardFontDataUrl: `${PDFJS_ASSET_BASE}standard_fonts/`,
@@ -180,9 +269,17 @@ async function fromPdfFile(
       `${file.name} could not be opened as a PDF.`
     );
     const pages = Math.min(pdf.numPages, Math.max(1, pageBudget));
+    if (pdf.numPages > pages) {
+      throw new AttachmentError(
+        `${file.name} has ${pdf.numPages} pages; only the first ${pages} fit in one request. Split it or attach the sheet you need.`
+      );
+    }
     const rendered: AssistantAttachmentPreview[] = [];
     for (let pageNumber = 1; pageNumber <= pages; pageNumber += 1) {
-      const page = await pdf.getPage(pageNumber);
+      const page = await withTimeout(
+        pdf.getPage(pageNumber),
+        `Page ${pageNumber} of ${file.name} could not be opened.`
+      );
       const base = page.getViewport({ scale: PDF_RENDER_SCALE });
       const viewport = page.getViewport({
         scale: PDF_RENDER_SCALE * fitScale(base.width, base.height)
@@ -214,11 +311,6 @@ async function fromPdfFile(
         ...(await encode(canvas))
       });
     }
-    if (pdf.numPages > pages) {
-      throw new AttachmentError(
-        `${file.name} has ${pdf.numPages} pages; only the first ${pages} fit in one request. Split it or attach the sheet you need.`
-      );
-    }
     return rendered;
   } finally {
     // The shared external worker stays alive; this releases only the document.
@@ -235,6 +327,10 @@ export async function attachmentsFromFile(
   id: string,
   remainingSlots = MAX_ASSISTANT_ATTACHMENTS
 ): Promise<AssistantAttachmentPreview[]> {
+  if (file.size > MAX_REFERENCE_IMAGE_BYTES)
+    throw new AttachmentError(
+      `${file.name} exceeds the ${MAX_REFERENCE_IMAGE_BYTES / (1024 * 1024)} MB drawing source limit.`
+    );
   if (remainingSlots <= 0) {
     throw new AttachmentError(
       `A request carries at most ${MAX_ASSISTANT_ATTACHMENTS} drawings.`

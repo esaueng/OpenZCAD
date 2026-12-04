@@ -22,6 +22,7 @@ import {
   TokenBucket,
   boundedRateLimits,
   DEFAULT_KERNEL_TIMEOUT_MS,
+  MAX_CONCURRENT_AGENT_CALLS,
   type AgentRateLimits,
   type KernelDeadline
 } from './limits';
@@ -430,6 +431,7 @@ export function createAgentApi(options: AgentApiOptions): AgentApi {
   const limits = boundedRateLimits(options.limits);
   const now = options.now ?? Date.now;
   const reads = new TokenBucket(limits.readBurst, limits.readPerMinute, now);
+  let activeCalls = 0;
   const kernelCalls = new TokenBucket(
     limits.kernelBurst,
     limits.kernelPerMinute,
@@ -752,7 +754,18 @@ export function createAgentApi(options: AgentApiOptions): AgentApi {
           );
         reads.take('read');
         const args = argumentsRecord(definition, rawArgs);
-        return textResult(await handlers[name]!(args));
+        if (activeCalls >= MAX_CONCURRENT_AGENT_CALLS)
+          throw new AgentToolError(
+            'busy',
+            'The agent is busy with other calls. Retry when one finishes.',
+            1_000
+          );
+        activeCalls += 1;
+        try {
+          return textResult(await handlers[name]!(args));
+        } finally {
+          activeCalls -= 1;
+        }
       } catch (error) {
         const refusal =
           error instanceof AgentToolError

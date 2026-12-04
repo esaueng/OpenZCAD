@@ -948,6 +948,54 @@ describe('durable multipart quota accounting', () => {
     ).rejects.toThrow('out of range');
   });
 
+  it.each([
+    [8193, 8193, 'image/png', false],
+    [640, 641, 'image/png', false],
+    [640, 640, 'image/jpeg', false],
+    [640, 640, 'image/png', true]
+  ])(
+    'checks reference image bytes and metadata at finalization (%d, %d, %s)',
+    async (width, pixelWidth, contentType, valid) => {
+      const bytes = new Uint8Array(33);
+      bytes.set([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82]);
+      const view = new DataView(bytes.buffer);
+      view.setUint32(16, width);
+      view.setUint32(20, 480);
+      const { session } = await service.createUploadSession(OWNER, {
+        projectId: PROJECT,
+        fileName: 'reference',
+        kind: 'reference-image',
+        contentType,
+        metadata: { pixelWidth, pixelHeight: 480 }
+      });
+      const { uploadId } = await service.createMultipartUpload(
+        OWNER,
+        session.uploadSessionId
+      );
+      const part = await service.putUploadPart(
+        OWNER,
+        session.uploadSessionId,
+        uploadId,
+        1,
+        bytes.buffer
+      );
+      await service.completeMultipartUpload(OWNER, session.uploadSessionId, {
+        uploadId,
+        parts: [part]
+      });
+      const finalized = service.finalizeArtifact(OWNER, {
+        projectId: PROJECT,
+        uploadSessionId: session.uploadSessionId,
+        artifactId: session.artifactId
+      });
+      if (valid)
+        await expect(finalized).resolves.toMatchObject({
+          bytes: bytes.byteLength
+        });
+      else await expect(finalized).rejects.toThrow(/Reference image artifact/);
+    }
+  );
+
   it('atomically converts a completed reservation and makes finalize retryable', async () => {
     const { session, uploadId } = await createMultipart(service);
     const part = await service.putUploadPart(

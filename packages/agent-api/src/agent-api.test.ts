@@ -131,6 +131,36 @@ function api(overrides: Partial<AgentApiOptions> = {}) {
 const parsed = (result: { content: { text: string }[] }) =>
   JSON.parse(result.content[0]!.text) as Record<string, unknown>;
 
+it('bounds a burst of parallel project reads and releases slots when they settle', async () => {
+  const workspace = new MemoryWorkspace(boxDocument());
+  const list = workspace.projects.bind(workspace);
+  let release!: () => void;
+  const blocked = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let reads = 0;
+  workspace.projects = async () => {
+    reads += 1;
+    await blocked;
+    return list();
+  };
+  let now = 0;
+  const { api: server } = api({ workspace, now: () => now });
+  const pending = Array.from({ length: 30 }, () =>
+    server.call('list_projects', {})
+  );
+  try {
+    expect(reads).toBe(2);
+    const denied = await pending[2]!;
+    expect(parsed(denied).error).toBe('busy');
+  } finally {
+    release();
+    await Promise.all(pending);
+  }
+  now = 1_000;
+  expect((await server.call('list_projects', {})).isError).toBe(false);
+});
+
 describe('agent API scope', () => {
   it('lists only the tools the granted scope allows', () => {
     const names = (scope: 'read' | 'preflight' | 'edit') =>

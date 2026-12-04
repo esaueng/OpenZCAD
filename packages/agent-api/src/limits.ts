@@ -22,6 +22,9 @@ export const DEFAULT_AGENT_RATE_LIMITS: Readonly<AgentRateLimits> =
     kernelBurst: 4
   });
 
+/** Two overlapping calls can share a granted-file read without admitting a burst of large backups. */
+export const MAX_CONCURRENT_AGENT_CALLS = 2;
+
 /** A derivation is cancelled after this long. */
 export const DEFAULT_KERNEL_TIMEOUT_MS = 120_000;
 

@@ -86,7 +86,7 @@ beforeEach(() => {
   store.puts = [];
   store.deleted = [];
   measure.mockClear();
-  resolver.resolveExactSourceBytes.mockClear();
+  resolver.resolveExactSourceBytes.mockReset().mockResolvedValue(PNG);
 });
 
 describe('prepareReferenceImage', () => {
@@ -294,6 +294,25 @@ describe('reference-image capacity', () => {
 });
 
 describe('loadReferenceImageBlob', () => {
+  it('withholds remote image bytes with oversized or mismatched headers', async () => {
+    const { image } = await prepareReferenceImage({
+      file: file(PNG),
+      document: createProjectDocument('Images', toUserId('test')),
+      plane,
+      archive: async () => 'artifact_cloud',
+      measure
+    });
+    store.blobs.clear();
+    for (const bytes of [
+      pngHeader(8193, 480),
+      pngHeader(641, 480),
+      new Uint8Array(PNG.byteLength)
+    ]) {
+      resolver.resolveExactSourceBytes.mockResolvedValueOnce(bytes);
+      expect(await loadReferenceImageBlob([image])).toBeNull();
+    }
+  });
+
   it('reads this device first, then the archived artifact, never a local id remotely', async () => {
     const { image } = await prepareReferenceImage({
       file: file(PNG),
@@ -307,7 +326,7 @@ describe('loadReferenceImageBlob', () => {
     expect(resolver.resolveExactSourceBytes).not.toHaveBeenCalled();
     store.blobs.clear();
     const remote = await loadReferenceImageBlob([image]);
-    expect(remote?.size).toBe(2);
+    expect(remote?.size).toBe(PNG.byteLength);
     expect(resolver.resolveExactSourceBytes).toHaveBeenCalledWith(
       image.source,
       expect.objectContaining({ artifactId: 'artifact_cloud' })
@@ -322,7 +341,7 @@ describe('loadReferenceImageBlob', () => {
     // The same picture placed twice: a device-only first record does not
     // hide the second record's archive.
     const both = await loadReferenceImageBlob([deviceOnly, image]);
-    expect(both?.size).toBe(2);
+    expect(both?.size).toBe(PNG.byteLength);
     expect(resolver.resolveExactSourceBytes).toHaveBeenCalledWith(
       image.source,
       expect.objectContaining({ artifactId: 'artifact_cloud' })

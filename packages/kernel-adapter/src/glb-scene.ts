@@ -23,6 +23,8 @@
  * metres by any other tool comes in at its real size and the right way up.
  */
 
+import { JsonComplexityGuard, MAX_GLB_JSON_BYTES } from '@openzcad/shared';
+
 /** Millimetres per glTF unit. */
 const MILLIMETRES_PER_METRE = 1000;
 
@@ -84,10 +86,16 @@ function readGlbChunks(data: Uint8Array): GlbChunks {
 }
 
 function decodeGlbJson(jsonBytes: Uint8Array): string {
-  return new TextDecoder('utf-8', {
+  if (jsonBytes.byteLength > MAX_GLB_JSON_BYTES)
+    throw new Error('GLB metadata exceeds the JSON chunk size limit.');
+  const text = new TextDecoder('utf-8', {
     fatal: true,
     ignoreBOM: true
   }).decode(jsonBytes);
+  // Separators bound the aggregate number of entries, including unused extensions.
+  // A single name or extension string has no reason to use the whole metadata budget.
+  new JsonComplexityGuard(64, 1_000_000, MAX_GLB_JSON_BYTES / 8).consume(text);
+  return text;
 }
 
 function readGlb(data: Uint8Array) {
@@ -467,21 +475,13 @@ function identityNodeJson(source: string): string | null {
  * the authored geometry rather than to wherever a scene scale puts it.
  *
  * Only numeric transform values change. The reader still parses the original
- * header, property names, all other values, and BIN chunk. A file this cannot
- * read as a version-2 GLB is returned unchanged, for the reader's own named
- * refusal. A second JSON chunk is
+ * header, property names, all other values, and BIN chunk. A second JSON chunk is
  * refused here: the reader takes the last JSON chunk and this the first, so
  * the two would otherwise disagree about what the scene is.
  */
 export function glbWithIdentityNodes(data: Uint8Array): Uint8Array {
-  let chunks: GlbChunks;
-  try {
-    chunks = readGlbChunks(data);
-  } catch {
-    return data;
-  }
-  const { version, jsonBytes, rest } = chunks;
-  if (version !== 2) return data;
+  const { version, jsonBytes, rest } = readGlbChunks(data);
+  if (version !== 2) throw new Error('This file is not a version 2 GLB.');
   const trailing = new DataView(rest.buffer, rest.byteOffset, rest.byteLength);
   for (let offset = 0; offset + 8 <= rest.byteLength;) {
     const length = trailing.getUint32(offset, true);
@@ -490,12 +490,12 @@ export function glbWithIdentityNodes(data: Uint8Array): Uint8Array {
     }
     offset += 8 + length;
   }
+  const text = decodeGlbJson(jsonBytes);
   let identitySource: string | null;
   try {
-    identitySource = identityNodeJson(decodeGlbJson(jsonBytes));
+    identitySource = identityNodeJson(text);
   } catch {
-    // Leave invalid UTF-8 or JSON tokens to the reader's diagnostics.
-    return data;
+    return data; // A malformed property name is diagnosed by the reader.
   }
   if (identitySource === null) return data;
   const identityGlb = new Uint8Array(data);

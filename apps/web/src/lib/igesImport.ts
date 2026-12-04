@@ -8,17 +8,30 @@
 import { saveCadTextFile } from './desktopBridge';
 import { observeWorker } from './diagnosticSignal';
 
-import type { BodyId, ProjectDocument } from '@openzcad/shared';
+import {
+  MAX_SOURCE_IMPORT_BYTES,
+  type BodyId,
+  type ProjectDocument
+} from '@openzcad/shared';
 import type { GeometryWorkerApi } from '../hooks/useGeometryWorker';
-import type { IgesConversionResult } from '../worker/igesImportWorker';
+import type {
+  IgesConversionRequest,
+  IgesConversionResult
+} from '../worker/igesImportWorker';
 import type { MeshExportJob } from './meshExportPackage';
 import type { ActiveRowOverride } from '@openzcad/kernel-adapter/row-substitution';
 
 /** The IGES file as the STEP file the import reads, keeping its name. */
 export function igesAsStepFile(
   file: File,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  maxBytes = MAX_SOURCE_IMPORT_BYTES
 ): Promise<File> {
+  const limit = Math.min(maxBytes, MAX_SOURCE_IMPORT_BYTES);
+  if (file.size > limit)
+    return Promise.reject(
+      new Error('IGES source exceeds the import size limit.')
+    );
   const cancelled = () =>
     new DOMException('IGES conversion was cancelled.', 'AbortError');
   if (signal?.aborted) return Promise.reject(cancelled());
@@ -53,9 +66,11 @@ export function igesAsStepFile(
     worker.onmessage = (event: MessageEvent<IgesConversionResult>) => {
       const result = event.data;
       finish(() => {
-        if (result.ok)
+        if (result.ok && result.step.byteLength > limit)
+          reject(new Error('Translated STEP exceeds the import size limit.'));
+        else if (result.ok)
           resolve(
-            new File([Uint8Array.from(result.step)], file.name, {
+            new File([result.step], file.name, {
               type: 'model/step',
               lastModified: file.lastModified
             })
@@ -64,7 +79,8 @@ export function igesAsStepFile(
           reject(new Error(`${file.name} was not imported: ${result.error}`));
       });
     };
-    worker.postMessage(file);
+    const request: IgesConversionRequest = { file, maxBytes: limit };
+    worker.postMessage(request);
   });
 }
 

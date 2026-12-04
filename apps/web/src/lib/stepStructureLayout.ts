@@ -63,7 +63,9 @@ export function stepStructureLayout(input: {
   const solidsAt = new Map<number | null, number[]>();
   for (const index of accepted) {
     const node = structure.solids[index]!.node;
-    solidsAt.set(node, [...(solidsAt.get(node) ?? []), index]);
+    const bucket = solidsAt.get(node);
+    if (bucket) bucket.push(index);
+    else solidsAt.set(node, [index]);
   }
   const hasAssembly = childCount.some((count) => count > 0);
   const hasColour = accepted.some((index) => {
@@ -104,12 +106,12 @@ export function stepStructureLayout(input: {
       folders += 1;
     }
   });
-  const folderOf = (node: number | null): number | null => {
-    for (let at = node; at !== null; at = nodes[at]!.parent) {
-      if (isFolder[at]) return at;
-    }
-    return null;
-  };
+  const nearestFolder: Array<number | null> = [];
+  nodes.forEach(({ parent }, index) => {
+    nearestFolder.push(
+      isFolder[index] ? index : parent === null ? null : nearestFolder[parent]!
+    );
+  });
 
   const planned: PlannedBody[] = [];
   for (const [node, indices] of solidsAt) {
@@ -125,7 +127,7 @@ export function stepStructureLayout(input: {
         solidIndex,
         color: solid.color ?? solid.faceColor,
         // A part's own node is a folder only when it holds several solids.
-        folder: folderOf(node)
+        folder: node === null ? null : nearestFolder[node]!
       });
     });
   }
