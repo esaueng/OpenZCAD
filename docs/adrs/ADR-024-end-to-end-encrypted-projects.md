@@ -1244,7 +1244,9 @@ Decided 2026-10-19, on the evidence of the library spike
   module Worker on cipher suite 0x0002. Every MLS crate is pinned to an exact
   version (`=0.56.0` and its matching companions). A version bump is a
   reviewed change of its own, never a range update. Licences are
-  permissive (the spike found no copyleft in the dependency tree).
+  permissive (the spike found no copyleft in the dependency tree). The
+  current 0.58.0 pin uses the [vendored crates.io release](../../packages/mls/crate/vendor/README.md)
+  while the ReInit member-count fix awaits an upstream release.
 - **Why `mls-rs`.** The spike ran every scenario, including all the rejoin
   rules, in Node, Chrome, WebKit and Safari. Compared with OpenMLS it has
   smaller state (about 4 KB against 25–30 KB) and a smaller lazy WASM (407 KB
@@ -4288,7 +4290,8 @@ committed WASM package, Worker route, migration or flag.
      creates such blanks whenever a removed leaf has a surviving leaf to
      its right, so as released the ReInit path fails for most real
      projects.
-   - **The patch** (`reinit-member-count.patch`) compares member counts
+   - **The patch** (upstream [awslabs/mls-rs#424](https://github.com/awslabs/mls-rs/pull/424),
+     carried in `packages/mls/crate/vendor/mls-rs`) compares member counts
      (`members_iter().count()`) instead. RFC 9420 requires the old members
      to be in the new group; it does not require the same tree width. With
      it, every sparse layout reaches epoch 1 with all members agreeing, the
@@ -4478,9 +4481,10 @@ amendment, which the owner accepted on 2026-12-03.
   dependencies. The amendment flags them as such.
 - **ReInit route: carry the member-count patch.** mls-rs is patched with
   the one-line `NotASubgroup` member-count fix
-  (`reinit-member-count.patch`). The patch is pinned: a
-  `[patch.crates-io]` entry against a fixed commit of a fork. The fix is
-  sent upstream, and the patch is dropped once a release contains it. The
+  (upstream awslabs/mls-rs#424; see `packages/mls/crate/vendor/README.md`).
+  A local `[patch.crates-io]` entry selects
+  the checksum-verified 0.58.0 release with the fix applied. The patch is
+  dropped in the reviewed bump to a release that includes the fix. The
   transition keeps the reinit PSK. The fresh-group fallback is not used.
 - **Sizes: shrink both ways.** PQ leaves keep the version 2 leaf
   certification (73 bytes), and the ratchet tree travels outside the
@@ -4714,18 +4718,17 @@ amendment governs.
   - It is offered upstream as
     [awslabs/mls-rs#424](https://github.com/awslabs/mls-rs/pull/424), with
     a regression test that fails without it.
-  - Until a release contains it, `packages/mls/crate/Cargo.toml` takes
-    mls-rs from a fork through `[patch.crates-io]`, pinned to one commit:
-    `petertoday/mls-rs` at `081ba1345451bb7ce37a2dddd54a2f7f7fd350f8`,
-    which is the 0.58.0 tag plus that one commit (branch
-    `v0.58.0-reinit-member-count`). `Cargo.lock` records the commit.
+  - Until a release contains it, `packages/mls/crate/Cargo.toml` uses a
+    local `[patch.crates-io]` entry pointing to `packages/mls/crate/vendor/mls-rs`.
+    It contains the checksum-verified crates.io 0.58.0 source with the
+    #424 patch applied. The [vendoring notes](../../packages/mls/crate/vendor/README.md)
+    record the checksum, licenses, and bump procedure.
   - A crate test in `packages/mls/crate` runs a ReInit from an old tree
     with an interior blank leaf. It fails if a later bump drops the patch
     before upstream has the fix.
   - The patch is removed in the bump to the first mls-rs release that
-    contains the fix. If upstream declines it, the fork stays pinned, and
-    each later mls-rs bump re-applies the one commit and re-runs that
-    test.
+    contains the fix. Each bump to a release that still needs the fix
+    re-vendors the new source, reapplies the patch, and reruns the test.
 - **The PQ provider**: the spike's `pq.rs`, moved into
   `packages/mls/crate`.
   - It wraps `mls-rs-crypto-rustcrypto` and serves the private-use suite
@@ -4738,7 +4741,8 @@ amendment governs.
 - **New dependencies** — accepted by the owner, 2026-12-03, and flagged
   here as **unaudited**: `hpke` 0.15.2 (rust-hpke), `ml-kem` 0.3.4 and
   `p256` 0.14, pure Rust, pinned exactly.
-  - They join the outside review's scope, with the pinned fork commit.
+  - They join the outside review's scope, along with the vendored mls-rs
+    release and its applied patch.
   - With mls-rs 0.58.0 the build carries one `p256` version.
   - KEM 0x0050 follows a draft. If the final RFC changes the combiner or
     its encoding, the new form gets a new private-use suite and projects
@@ -5143,5 +5147,5 @@ These add to the working design's Required tests.
 - This amendment had an independent review in PR #2610 and was accepted
   by the owner on 2026-12-03. Each implementation PR gets its own.
 - The outside review's scope gains `hpke` 0.15.2, `ml-kem` 0.3.4,
-  `p256` 0.14, mls-rs 0.58.0 with the pinned fork commit, and the 0xF002
+  `p256` 0.14, the vendored mls-rs 0.58.0 with the ReInit patch, and the 0xF002
   provider.
