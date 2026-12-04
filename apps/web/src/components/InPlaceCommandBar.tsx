@@ -277,6 +277,11 @@ export interface InPlaceCommandBarProps {
     bodies: readonly BodyPick[];
     name(id: BodyPick['bodyId']): string | undefined;
     remove(body: BodyPick): void;
+    /**
+     * M11: whether the viewport labels each operand Base or Tool, and the
+     * switch that hides or shows those labels for this command.
+     */
+    labels?: { shown: boolean; onToggle(): void };
   };
   /** Exact numbers behind the same disclosure, each opening the keypad. */
   values?: readonly InPlaceOptionValue[];
@@ -880,6 +885,16 @@ export function InPlaceCommandBar({
                   );
                 })}
               </ol>
+            ) : null}
+            {booleanOperands?.labels && booleanOperands.bodies.length > 0 ? (
+              <label className="boolean-operand-labels">
+                <input
+                  type="checkbox"
+                  checked={booleanOperands.labels.shown}
+                  onChange={booleanOperands.labels.onToggle}
+                />
+                Base and Tool labels on the model
+              </label>
             ) : null}
             {summary ? (
               <p className="in-place-params-summary">{summary}</p>

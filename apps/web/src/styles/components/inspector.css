@@ -404,6 +404,23 @@ fieldset.field > legend {
   background: var(--color-surface-hover);
 }
 
+/* M11: whether a Boolean's Base and Tool labels stand on the model. */
+.boolean-operand-labels {
+  min-height: 28px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: -6px 0 10px;
+  color: var(--color-text-muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.boolean-operand-labels input {
+  margin: 0;
+  accent-color: var(--color-accent);
+}
+
 .edge-pick-remove:disabled {
   opacity: var(--opacity-disabled);
 }

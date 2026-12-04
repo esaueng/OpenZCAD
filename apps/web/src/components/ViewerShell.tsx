@@ -179,6 +179,8 @@ interface ViewerShellProps {
   selectedBodyIds: string[];
   /** U11: each picked body's role in the running command (Base, Tool). */
   bodyPickRoles?: Readonly<Record<string, ViewerBodyPickRole>> | null;
+  /** M11: the picked bodies' own labels are hidden (the command's switch). */
+  bodyPickLabelsHidden?: boolean;
   selectedTopology: TopologySelection | null;
   previewFaceHighlights: TopologySelection[];
   selectedEdges: TopologySelection[];
@@ -545,6 +547,7 @@ export function ViewerShell({
   projectThumbnailSync,
   selectedBodyIds,
   bodyPickRoles = null,
+  bodyPickLabelsHidden = false,
   selectedTopology,
   previewFaceHighlights,
   selectedEdges,
@@ -1038,6 +1041,7 @@ export function ViewerShell({
         pmiLabels={pmiLabels}
         selectedBodyIds={selectedBodyIds}
         bodyPickRoles={bodyPickRoles}
+        bodyPickLabelsHidden={bodyPickLabelsHidden}
         selectedTopology={selectedTopology}
         previewFaceHighlights={previewFaceHighlights}
         selectionCallout={selectionCallout}

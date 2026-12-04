@@ -252,5 +252,6 @@
   "history-reorder-consumed-cutter.spec.ts": 10,
   "phone-panel-conflicts.spec.ts": 12,
   "refusal-toast.spec.ts": 45,
-  "sketch-arc-tangency.spec.ts": 30
+  "sketch-arc-tangency.spec.ts": 30,
+  "boolean-card-repick.spec.ts": 60
 }

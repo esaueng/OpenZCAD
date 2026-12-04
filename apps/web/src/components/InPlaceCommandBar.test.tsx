@@ -79,6 +79,66 @@ describe('InPlaceCommandBar', () => {
     expect(remove).toHaveBeenCalledExactlyOnceWith(tool);
   });
 
+  it('shows a refused re-pick whole, naming what reads the moved operand (M11)', () => {
+    const sentence =
+      'Subtract cannot change its bodies this way: Offset face uses faces or edges from Post Body, which would move onto another body. Edit or delete Offset face first.';
+    render(
+      <InPlaceCommandBar
+        title="Edit Subtract"
+        hint="2 bodies"
+        canFinish={false}
+        refusal={sentence}
+        refusalFeatureName="Subtract"
+        onDone={vi.fn()}
+        onCancel={vi.fn()}
+      />
+    );
+    const bar = screen.getByRole('group', { name: 'Edit Subtract command' });
+    expect(within(bar).getByRole('status')).toHaveTextContent(sentence);
+    expect(within(bar).getByRole('button', { name: /Done/ })).toBeDisabled();
+  });
+
+  it('switches the Base and Tool labels on the model off and on (M11)', () => {
+    const base = {
+      bodyId: toBodyId('plate'),
+      min: { x: 0, y: 0, z: 0 },
+      max: { x: 10, y: 10, z: 10 }
+    };
+    const onToggle = vi.fn();
+    const command = (shown: boolean, bodies = [base]) => (
+      <InPlaceCommandBar
+        title="Subtract"
+        hint="1 body"
+        canFinish={false}
+        booleanOperands={{
+          bodies,
+          name: () => 'Plate',
+          remove: vi.fn(),
+          labels: { shown, onToggle }
+        }}
+        onDone={vi.fn()}
+        onCancel={vi.fn()}
+      />
+    );
+    const { rerender } = render(command(true));
+    screen.getByLabelText('Subtract options').closest('details')!.open = true;
+    const box = screen.getByRole('checkbox', {
+      name: 'Base and Tool labels on the model'
+    });
+    expect(box).toBeChecked();
+    fireEvent.click(box);
+    expect(onToggle).toHaveBeenCalledOnce();
+    rerender(command(false));
+    expect(box).not.toBeChecked();
+    // Nothing picked, nothing to label: no switch.
+    rerender(command(true, []));
+    expect(
+      screen.queryByRole('checkbox', {
+        name: 'Base and Tool labels on the model'
+      })
+    ).toBeNull();
+  });
+
   it('confirms from the focused instructions only when ready and leaves child controls their Enter key', () => {
     const onDone = vi.fn();
     const command = (canFinish: boolean, locked = false) => (
