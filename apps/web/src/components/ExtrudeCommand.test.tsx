@@ -65,7 +65,7 @@ function setup(overrides: Partial<Parameters<typeof ExtrudeCommand>[0]> = {}) {
 }
 
 async function openOptions(user: ReturnType<typeof userEvent.setup>) {
-  await user.click(screen.getByLabelText('Extrude options'));
+  await user.click(screen.getByLabelText(/^Extrude options, /));
 }
 
 function choice(group: string, label: string) {
@@ -807,7 +807,7 @@ describe('in-place Extrude bar', () => {
     expect(
       screen.getByText('Base corner fillets: a selected edge no longer exists.')
     ).toBeVisible();
-    await user.click(screen.getByLabelText('Edit Post options'));
+    await user.click(screen.getByLabelText('Edit Post options, Cut'));
     expect(choice('Operation', 'Cut')).toHaveAttribute('aria-checked', 'true');
     expect(
       within(screen.getByRole('radiogroup', { name: 'Operation' })).queryByRole(

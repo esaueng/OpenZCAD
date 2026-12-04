@@ -31106,11 +31106,16 @@ export function App() {
    */
   function inPlaceCommandFor(
     request: InPlaceRequest,
-    name: string
+    name: string,
+    resultIds?: ReturnType<typeof createBodyFeatureIds>
   ): AnyCommand {
     const definition = requestNewAxis(request);
     if (!definition) {
-      return inPlaceResolvedCommand(resolveNewAxis(request, null)!, name);
+      return inPlaceResolvedCommand(
+        resolveNewAxis(request, null)!,
+        name,
+        resultIds
+      );
     }
     const ids = createFeatureOnlyIds();
     const datum = commandFactories.addDatumAxis({
@@ -31120,13 +31125,15 @@ export function App() {
     });
     const command = inPlaceResolvedCommand(
       resolveNewAxis(request, ids.featureId)!,
-      name
+      name,
+      resultIds
     );
     return composeCommands(command.label, [datum, command]);
   }
   function inPlaceResolvedCommand(
     request: ResolvedInPlaceRequest,
-    name: string
+    name: string,
+    resultIds?: ReturnType<typeof createBodyFeatureIds>
   ): AnyCommand {
     const bodyName = newBodyName(name);
     switch (request.tool) {
@@ -31134,6 +31141,8 @@ export function App() {
         return commandFactories.revolveSketch({
           name,
           bodyName,
+          ...request.profileOperation,
+          ...(resultIds ? { ids: resultIds } : {}),
           sketchId: request.sketchId,
           profile: request.profile,
           ...('axis' in request.axis
@@ -31155,6 +31164,8 @@ export function App() {
         return commandFactories.loftSections({
           name,
           bodyName,
+          ...request.profileOperation,
+          ...(resultIds ? { ids: resultIds } : {}),
           sections: request.sections,
           mode: request.mode,
           ...(request.endPoint ? { endPoint: request.endPoint } : {}),
@@ -31171,6 +31182,8 @@ export function App() {
         return commandFactories.sweepProfile({
           name,
           bodyName,
+          ...request.profileOperation,
+          ...(resultIds ? { ids: resultIds } : {}),
           profile: request.profile,
           path: {
             sketchId: request.path.sketchId,
@@ -31720,7 +31733,7 @@ export function App() {
           : undefined,
         { signal }
       ),
-    buildCommand: (request, title, edit) => {
+    buildCommand: (request, title, edit, inputs) => {
       if (edit) {
         const command = inPlaceEditCommand(request, edit);
         // R01: an edited point or system has no body; its own resolution,
@@ -31779,12 +31792,15 @@ export function App() {
           }
         };
       }
-      // A pattern's frame is named as its commit names it, so Done can land
-      // this very command and keep the rebuild the frame already made.
-      const command = inPlaceCommandFor(
-        request,
-        request.tool === 'pattern' ? newFeatureName(title) : title
-      );
+      const profileTool =
+        request.tool === 'revolve' ||
+        request.tool === 'sweep' ||
+        request.tool === 'loft';
+      const name =
+        profileTool || request.tool === 'pattern'
+          ? newFeatureName(title)
+          : title;
+      const command = inPlaceCommandFor(request, name);
       const datum = inPlaceDatum(request, command);
       const base = managerRef.current?.document;
       return {
@@ -31792,6 +31808,25 @@ export function App() {
         validate: (document) => command.validate(document),
         apply: (document) => command.apply(document),
         resultBodyId: inPlaceResultBodyId(request, command),
+        ...(profileTool && !request.profileOperation && base && inputs
+          ? {
+              resolvePreview: async (signal?: AbortSignal) => {
+                const { resolveInPlaceProfileOperation } =
+                  await extrudeInference();
+                return resolveInPlaceProfileOperation({
+                  base,
+                  request,
+                  inputs,
+                  command,
+                  commandFor: inPlaceCommandFor,
+                  name,
+                  derive: (document) =>
+                    syncCandidate(document, undefined, undefined, { signal }),
+                  signal
+                });
+              }
+            }
+          : {}),
         ...(datum
           ? {
               check: (derived: ProjectDocument['derived']) =>
@@ -31840,9 +31875,19 @@ export function App() {
         }).then((outcome) => outcome === 'committed');
       }
       // The frame Done was pressed on built this pattern already; see below.
+      const profileTool =
+        request.tool === 'revolve' ||
+        request.tool === 'sweep' ||
+        request.tool === 'loft';
+      if (profileTool && !previewed?.built.command) {
+        setStatus('Wait for the preview to finish updating.');
+        return Promise.resolve(false);
+      }
       const previewedPattern =
         request.tool === 'pattern' ? (previewed?.built.command ?? null) : null;
-      const command = previewedPattern ?? inPlaceCommandFor(request, name);
+      const command =
+        (profileTool ? previewed?.built.command : previewedPattern) ??
+        inPlaceCommandFor(request, name);
       const datum = inPlaceDatum(request, command);
       if (datum) {
         // A datum has no body to validate: its resolved frame or line is
@@ -32074,6 +32119,12 @@ export function App() {
   const commandSetterRef = useRef<
     ((valueId: string, value: number) => void) | null
   >(null);
+  const profileOperationTool =
+    inPlace.tool === 'revolve' ||
+    inPlace.tool === 'sweep' ||
+    inPlace.tool === 'loft'
+      ? inPlace.tool
+      : null;
   const inPlaceSpec = inPlace.spec;
   const inPlaceUnits = doc?.units ?? 'mm';
   // I03: in-place lengths read in the display unit; values stay stored.
@@ -46295,6 +46346,17 @@ export function App() {
                     ...option,
                     value: inPlace.options[option.id] ?? option.initial
                   }))}
+                  profileOperation={
+                    profileOperationTool
+                      ? {
+                          document: doc,
+                          editing: inPlace.editing?.featureId,
+                          operation: inPlace.options.profileOperation,
+                          target: inPlace.options.profileTarget,
+                          inferred: inPlace.inferredProfileOperation
+                        }
+                      : undefined
+                  }
                   onOption={inPlace.setOption}
                   onPreciseValues={
                     inPlace.tool === 'hole'

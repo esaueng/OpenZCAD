@@ -15,6 +15,7 @@ import type {
   ParamValue,
   ParametricVector3,
   ProjectDocument,
+  ProfileOperationData,
   UnitSystem,
   Vector3
 } from '@openzcad/shared';
@@ -80,6 +81,12 @@ import {
 
 /** A built command, reduced to what preview and commit need from it. */
 export interface InPlaceBuiltCommand {
+  resolvePreview?(signal?: AbortSignal): Promise<{
+    command: AnyCommand;
+    document: ProjectDocument;
+    derived: ProjectDocument['derived'];
+    profileOperation: ProfileOperationData;
+  }>;
   validate(document: ProjectDocument): void;
   apply(document: ProjectDocument): ProjectDocument;
   resultBodyId: BodyId | undefined;
@@ -176,7 +183,8 @@ export interface UseInPlaceCommandOptions extends InPlaceContext {
   buildCommand(
     request: InPlaceRequest,
     title: string,
-    edit: InPlaceEditSeed | null
+    edit: InPlaceEditSeed | null,
+    inputs?: { slots: InPlaceSlots; context: InPlaceContext }
   ): InPlaceBuiltCommand;
   /**
    * Commits a request through the validated-feature path. An edit reports
@@ -447,6 +455,7 @@ export interface InPlaceCommand {
   editing: InPlaceEditSeed | null;
   /** What Done would build now, or null while a slot is still empty. */
   request: InPlaceRequest | null;
+  inferredProfileOperation?: ProfileOperationData;
   hint: string;
   refusal: string | null;
   /**
@@ -1011,13 +1020,29 @@ export function useInPlaceCommand(
     return out;
   }, [heldValues, session?.raws]);
   const chosen = useMemo(() => session?.options ?? {}, [session?.options]);
-  const request = useMemo(
-    () =>
-      spec && !targetMissingSentence && spec.ready(slots, chosen, ctx)
-        ? spec.request(slots, paramValues, chosen, ctx, numbers)
-        : null,
-    [spec, targetMissingSentence, slots, paramValues, chosen, ctx, numbers]
-  );
+  const request = useMemo<InPlaceRequest | null>(() => {
+    if (!spec || targetMissingSentence || !spec.ready(slots, chosen, ctx))
+      return null;
+    const request = spec.request(slots, paramValues, chosen, ctx, numbers);
+    if (!request || !('profileOperation' in chosen)) return request;
+    if (
+      request.tool !== 'revolve' &&
+      request.tool !== 'loft' &&
+      request.tool !== 'sweep'
+    )
+      return request;
+    const operation = chosen.profileOperation;
+    if (operation === 'new-body')
+      return { ...request, profileOperation: { operation } };
+    if (operation !== 'add' && operation !== 'cut') return request;
+    return {
+      ...request,
+      profileOperation: {
+        operation,
+        targetBodyId: (chosen.profileTarget || undefined) as BodyId | undefined
+      }
+    };
+  }, [spec, targetMissingSentence, slots, paramValues, chosen, ctx, numbers]);
   const requestRef = useRef(request);
   requestRef.current = request;
   /** The values {@link request} was made from, read with it at a build. */
@@ -1035,6 +1060,11 @@ export function useInPlaceCommand(
   requestKeyRef.current = requestKey;
   /** The request the last valid preview showed; Done commits only that. */
   const [previewedKey, setPreviewedKey] = useState<string | null>(null);
+  const [previewedBaseVersion, setPreviewedBaseVersion] = useState<
+    number | null
+  >(null);
+  const [inferredProfileOperation, setInferredProfileOperation] =
+    useState<ProfileOperationData>();
   /**
    * The request each built document was built for, and the body it adds. A
    * frame LivePreview republishes from its cache is that same document, so
@@ -1056,6 +1086,8 @@ export function useInPlaceCommand(
         /** The base version the frame was built on. */
         base: number | null | undefined;
         built: InPlaceBuiltCommand;
+        resolvedDocument?: ProjectDocument;
+        profileOperation?: ProfileOperationData;
         request: InPlaceRequest;
         /** The values the request was made from. */
         values: Readonly<Record<string, number>>;
@@ -1217,11 +1249,18 @@ export function useInPlaceCommand(
           return frame;
         }
         if (!current || !base) return null;
-        const command = optionsRef.current.buildCommand(
-          current,
-          title,
-          editRef.current
-        );
+        const context = optionsRef.current;
+        const edit = editRef.current;
+        const tool = current.tool;
+        const command =
+          !edit &&
+          (tool === 'revolve' || tool === 'sweep' || tool === 'loft') &&
+          !current.profileOperation
+            ? context.buildCommand(current, title, edit, {
+                slots: requestPicksRef.current.slots,
+                context
+              })
+            : context.buildCommand(current, title, edit);
         command.validate(base);
         const built = command.apply(base);
         builtFrames.set(built, {
@@ -1236,7 +1275,17 @@ export function useInPlaceCommand(
         });
         return built;
       },
-      derive: (document, signal) => optionsRef.current.derive(document, signal),
+      derive: async (document, signal) => {
+        const frame = builtFrames.get(document);
+        if (!frame?.built.resolvePreview) {
+          return optionsRef.current.derive(document, signal);
+        }
+        const resolved = await frame.built.resolvePreview(signal);
+        frame.built.command = resolved.command;
+        frame.resolvedDocument = resolved.document;
+        frame.profileOperation = resolved.profileOperation;
+        return resolved.derived;
+      },
       publish: (result) => {
         const rest = result ? restFrames.get(result.document) : undefined;
         if (rest) {
@@ -1265,6 +1314,9 @@ export function useInPlaceCommand(
             ? built
             : undefined;
         if (built && !frame) return;
+        if (result && frame?.resolvedDocument) {
+          result = { ...result, document: frame.resolvedDocument };
+        }
         const bodyId = frame?.bodyId;
         // Use the same attributed, occurrence-counted rule as other commit
         // gates: advisories describe usable geometry; only failures and
@@ -1352,6 +1404,10 @@ export function useInPlaceCommand(
         shownKey.current = result ? (frame?.key ?? null) : null;
         setPreviewValid(valid);
         setPreviewedKey(valid ? (frame?.key ?? null) : null);
+        setPreviewedBaseVersion(valid ? (frame?.base ?? null) : null);
+        setInferredProfileOperation(
+          valid ? frame?.profileOperation : undefined
+        );
         lastValidFrame.current =
           valid && result && frame && typeof frame.base === 'number'
             ? {
@@ -2779,13 +2835,17 @@ export function useInPlaceCommand(
     session?.planeEdges?.refused && session.options.planeMode !== 'typed'
       ? SPLIT_EDGE_PLANE_SENTENCES[session.planeEdges.refused]
       : null;
+  const previewIsCurrent =
+    previewValid &&
+    previewedKey !== null &&
+    previewedKey === requestKey &&
+    previewedBaseVersion === (options.baseVersion ?? null);
   const canFinish = Boolean(
     !committing &&
     entryRefusals.length === 0 &&
     planeEdgeRefusal === null &&
     request &&
-    (instant ||
-      (previewValid && previewedKey !== null && previewedKey === requestKey))
+    (instant || previewIsCurrent)
   );
 
   const done = useCallback(() => {
@@ -3023,6 +3083,9 @@ export function useInPlaceCommand(
     keptValues:
       refusal === null || refusalInputs.length === 0 ? null : keptValues,
     canFinish,
+    inferredProfileOperation: previewIsCurrent
+      ? inferredProfileOperation
+      : undefined,
     edit,
     start,
     pickProfile,
