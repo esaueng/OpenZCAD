@@ -813,6 +813,22 @@ describe('whether a stored STEP translation may stand in for its source (W01)', 
     );
   });
 
+  it('confirms a gzip STEP archive by the length it serves, not its stored size', async () => {
+    const ref = await reference();
+    const fetcher = metadata({
+      artifactId: cloud.artifactId,
+      kind: 'step-import',
+      bytes: 12,
+      metadata: {
+        stepSourceEncoding: 'gzip-v1',
+        logicalBytes: source.byteLength
+      }
+    });
+    await expect(
+      confirmExactSourceAvailable(ref, cloud, fetcher)
+    ).resolves.toBe(true);
+  });
+
   it.each([
     ['a denial', metadata({ error: 'Forbidden' }, 403)],
     ['a missing artifact', metadata(null, 404)],
@@ -821,6 +837,24 @@ describe('whether a stored STEP translation may stand in for its source (W01)', 
       metadata({ artifactId: 'artifact_cloud_source', bytes: 3 })
     ],
     ['another artifact', metadata({ artifactId: 'artifact_other', bytes: 30 })],
+    [
+      'a gzip archive of another source length',
+      metadata({
+        artifactId: 'artifact_cloud_source',
+        kind: 'step-import',
+        bytes: 12,
+        metadata: { stepSourceEncoding: 'gzip-v1', logicalBytes: 99 }
+      })
+    ],
+    [
+      'a damaged archive record',
+      metadata({
+        artifactId: 'artifact_cloud_source',
+        kind: 'step-import',
+        bytes: 12,
+        metadata: { stepSourceEncoding: 'gzip-v1' }
+      })
+    ],
     [
       'no network',
       vi.fn<typeof fetch>().mockRejectedValue(new TypeError('offline'))
