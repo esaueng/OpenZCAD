@@ -913,6 +913,16 @@ export function removalParticipant(
           }
           guard();
           const state = await joinProjectGroup(groups, project.projectId);
+          // A viewer's rotation can wait on a pending change only an owner
+          // or editor settles (ADR-024, Amendment 2026-12-04): still due.
+          if ((await groups.api.group(project.projectId)).group.rotationDue) {
+            left.push({
+              projectId: project.projectId,
+              reason:
+                'Waiting for an owner or editor to settle a pending change: rotated after that.'
+            });
+            continue;
+          }
           rotated.push(project.projectId);
           const named = predicted.get(project.projectId);
           if (named && state.keyEpoch > named.cutoffEpoch) {

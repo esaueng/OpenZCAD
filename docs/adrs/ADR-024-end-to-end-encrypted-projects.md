@@ -5300,7 +5300,15 @@ hash, after checking that hash, with that suite's signature and hash. No
   (`commitPendingDepartures`, and `ensureProjectRotated` when a device
   opens the project) return without a Commit, leaving a due rotation until
   the proposal is settled; a Commit the viewer asked for fails with
-  `role-forbidden` before it is sent.
+  `role-forbidden` before it is sent. While the viewer's own rotation (a
+  removal of one of its devices) waits like this, the browser seals
+  nothing new under the current key, which the removed device may hold:
+  comments, view state and every other write fail with 409
+  `E2EE_MEMBER_ROTATION_PENDING` before an envelope is sent, and succeed
+  once the rotation lands. The removal reports the project as left, not
+  rotated. The Worker does not fence the member's own writes on its own
+  due rotation (it fences co-members' writes, slice 5-7): a browser that
+  sent one anyway would expose only that account's own write.
 - Everything else is as before: every member processes and settles the
   proposals pending in its epoch before its Commit (a viewer by applying
   them), and an External Commit waits while one is pending (409
@@ -5378,6 +5386,11 @@ This narrows `csf_4113490f`. It does not close it.
   - a viewer facing a proposal its engine refuses, with a rotation due,
     sends no Commit from `commitPendingDepartures`, and the proposal stays
     pending;
+  - `test/e2ee-shared-device-removal.test.ts`: a viewer that removes one of
+    its devices while such a proposal waits reports the project as left,
+    seals no view state under the current key (409
+    `E2EE_MEMBER_ROTATION_PENDING`), and seals it under the new epoch once
+    the owner has settled the proposal and the rotation has landed;
   - a viewer's own-leaf update that states a member's signed departure as
     rejected is refused with 403, and the proposal stays pending until the
     viewer's honest Commit applies it; an editor's Commit that rejects one
