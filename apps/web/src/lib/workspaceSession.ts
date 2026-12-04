@@ -5,7 +5,7 @@ import type {
   ViewportCameraState
 } from '@openzcad/viewport';
 import type { UnitSystem } from '@openzcad/shared';
-import { isStoredSectionView } from './storedSectionView';
+import { isStoredSectionView, storableSectionView } from './storedSectionView';
 import { isStoredUnit } from './storedUnitView';
 
 export type { ViewportCameraState };
@@ -264,6 +264,19 @@ function withoutMalformedSection(settings: ViewerSettings): ViewerSettings {
   return rest;
 }
 
+/**
+ * The settings as they are written: a face, datum or sketch cut whose basis
+ * is gone is kept as the axis cut it shows, so the next load restores that
+ * cut rather than dropping it (see `storableSectionView`).
+ */
+function withStorableSection(settings: ViewerSettings): ViewerSettings {
+  if (settings.sectionView === undefined) return settings;
+  const section = storableSectionView(settings.sectionView);
+  if (section === settings.sectionView) return settings;
+  const { sectionView: _unusable, ...rest } = settings;
+  return section ? { ...rest, sectionView: section } : rest;
+}
+
 function withSketchVisibility(
   visibility: Record<string, boolean> | undefined
 ): Pick<ProjectViewState, 'sketchVisibility'> {
@@ -473,7 +486,11 @@ export function saveProjectView(
   const session = readSession(storage);
   const views = {
     ...session.views,
-    [projectId]: { ...view, updatedAt: Date.now() }
+    [projectId]: {
+      ...view,
+      settings: withStorableSection(view.settings),
+      updatedAt: Date.now()
+    }
   };
   const limitedViews = Object.fromEntries(
     Object.entries(views)

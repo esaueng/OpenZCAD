@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isStoredSectionView } from './storedSectionView';
+import { isStoredSectionView, storableSectionView } from './storedSectionView';
 
 const point = (x: number, y: number, z: number) => ({ x, y, z });
 const frame = {
@@ -144,6 +144,70 @@ describe('stored section views', () => {
     }
     // A basis means nothing without a source to have resolved it.
     expect(isStoredSectionView({ plane: 'XY', offset: 0, basis })).toBe(false);
+  });
+
+  it('rejects finite numbers whose cut is at infinity', () => {
+    const max = Number.MAX_VALUE;
+    // origin + offset * normal and normal . origin + offset both overflow.
+    expect(
+      isStoredSectionView({
+        ...faceCut,
+        offset: max,
+        basis: { origin: [0, 0, max], normal: [0, 0, 1] }
+      })
+    ).toBe(false);
+    // normal . origin overflows on its own.
+    expect(
+      isStoredSectionView({
+        ...faceCut,
+        offset: 0,
+        basis: { origin: [max, max, 0], normal: [1, 1, 0] }
+      })
+    ).toBe(false);
+    // The same plane cut short of infinity is a cut.
+    expect(
+      isStoredSectionView({
+        ...faceCut,
+        offset: -max,
+        basis: { origin: [0, 0, max], normal: [0, 0, 1] }
+      })
+    ).toBe(true);
+  });
+
+  it('stores a cut it would reject as its axis cut, or not at all', () => {
+    const older = { plane: 'YZ' as const, offset: -2.5, flipped: true };
+    expect(storableSectionView(undefined)).toBeUndefined();
+    expect(storableSectionView(older)).toBe(older);
+    const face = faceCut as Parameters<typeof storableSectionView>[0];
+    expect(storableSectionView(face)).toBe(face);
+    for (const basis of [
+      undefined,
+      { origin: [0, 0, 0], normal: [0, 0, 0] },
+      { origin: [0, 0, Number.MAX_VALUE], normal: [0, 0, 1] }
+    ]) {
+      const cut = {
+        ...faceCut,
+        offset: Number.MAX_VALUE,
+        basis
+      } as Parameters<typeof storableSectionView>[0];
+      expect(storableSectionView(cut)).toEqual({
+        plane: 'XY',
+        offset: Number.MAX_VALUE,
+        flipped: true
+      });
+    }
+    const { flipped: _flipped, ...unflipped } = faceCut;
+    expect(
+      storableSectionView({ ...unflipped, basis: undefined } as never)
+    ).toEqual({ plane: 'XY', offset: -0.5 });
+    // Nothing to keep: the plane or offset itself is unusable.
+    for (const value of [
+      { plane: 'XY', offset: Number.NaN },
+      { plane: 'xy', offset: 1, source: faceCut.source },
+      { ...faceCut, flipped: 'yes' }
+    ]) {
+      expect(storableSectionView(value as never)).toBeUndefined();
+    }
   });
 
   it('still rejects what the older shape rejected', () => {

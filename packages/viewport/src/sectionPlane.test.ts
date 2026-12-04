@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import type { FeatureId, SketchId } from '@openzcad/shared';
 import {
+  isFiniteSectionPlane,
   nearestSectionAxis,
   sectionBasisGeometry,
   sectionCutPoint,
@@ -317,6 +318,47 @@ describe('a section cut on a stored basis', () => {
     expect(
       sectionPlaneGeometry({ plane: 'XZ', source: sketch }).normal
     ).toEqual([0, 1, 0]);
+  });
+
+  it('falls back to the axis on finite numbers that cut at infinity', () => {
+    const max = Number.MAX_VALUE;
+    // The origin's own constant overflows: normal . origin = sqrt(2) * max.
+    const overflowing: SectionViewSettings = {
+      plane: 'XY',
+      offset: 0,
+      source: datum,
+      basis: { origin: [max, max, 0], normal: [1, 1, 0] }
+    };
+    // Each number is finite, and so is the plane, but the cut at this
+    // offset is not: origin + offset * normal = (0, 0, Infinity).
+    const farOffset: SectionViewSettings = {
+      plane: 'XY',
+      offset: max,
+      source: sketch,
+      basis: { origin: [0, 0, max], normal: [0, 0, 1] }
+    };
+    for (const section of [overflowing, farOffset]) {
+      expect(sectionBasisGeometry(section)).toBeNull();
+      expect(sectionPlaneGeometry(section)).toEqual({
+        origin: [0, 0, 0],
+        normal: [0, 0, 1]
+      });
+      const clip = sectionClippingPlane(section);
+      expect(Number.isFinite(clip.constant)).toBe(true);
+      expect(
+        [clip.normal.x, clip.normal.y, clip.normal.z].every(Number.isFinite)
+      ).toBe(true);
+    }
+    // The far one is a plane; only its cut at that offset is not.
+    expect(sectionBasisGeometry({ ...farOffset, offset: 0 })?.origin).toEqual([
+      0,
+      0,
+      max
+    ]);
+    const plane = sectionPlaneThrough([0, 0, max], [0, 0, 1]);
+    expect(isFiniteSectionPlane(plane)).toBe(true);
+    expect(isFiniteSectionPlane(plane, -max)).toBe(true);
+    expect(isFiniteSectionPlane(plane, max)).toBe(false);
   });
 
   it.each(['XY', 'XZ', 'YZ'] as const)(

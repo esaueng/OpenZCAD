@@ -8,7 +8,7 @@ import type {
   SectionViewSettings,
   ViewportCameraState
 } from '@openzcad/viewport';
-import { isStoredSectionView } from './storedSectionView';
+import { isStoredSectionView, storableSectionView } from './storedSectionView';
 import {
   isStoredUnit,
   scaledCameraPose,
@@ -234,12 +234,22 @@ export function saveView(
   const taken = new Set(existing.map((entry) => entry.name));
   let n = 1;
   while (taken.has(`View ${n}`)) n += 1;
+  // Written as it will be read back: a face, datum or sketch cut whose
+  // basis is gone is kept as the axis cut it shows, rather than written as
+  // one the next load drops the whole view for.
+  const { sectionView, ...rest } = view;
+  const section = storableSectionView(sectionView);
   const saved: SavedView = {
-    ...view,
+    ...rest,
+    ...(section ? { sectionView: section } : {}),
     id: options.id ?? `view_${Math.random().toString(36).slice(2, 10)}`,
     name: `View ${n}`,
     savedAt: options.now ?? Date.now()
   };
+  if (!isSavedView(saved)) {
+    // It would be written and then never offered again.
+    return { ok: false, reason: 'This view cannot be saved.' };
+  }
   const views = [...existing, saved];
   return write(projectId, views, storage)
     ? { ok: true, views, view: saved }

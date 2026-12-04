@@ -43,10 +43,12 @@ const AXIS_PLANES: Record<SectionViewSettings['plane'], SectionPlaneGeometry> =
  * The plane a section setting cuts on, before its offset: the stored
  * `basis` of a cut on a face, datum or sketch, else the `plane` axis. A
  * basis that is not a plane (a non-finite origin, a degenerate or
- * non-finite normal) falls back to the axis rather than cutting on nothing.
+ * non-finite normal, or one whose cut lands at a non-finite point or
+ * clipping constant, at `offset` when given) falls back to the axis rather
+ * than cutting on nothing.
  */
 export function sectionPlaneGeometry(
-  section: SectionPlaneSelection
+  section: SectionPlaneSelection & { offset?: number }
 ): SectionPlaneGeometry {
   const stored = sectionBasisGeometry(section);
   if (stored) return stored;
@@ -58,10 +60,12 @@ export function sectionPlaneGeometry(
 /**
  * The plane a non-axis section source's stored basis describes, with a unit
  * normal; null for an axis cut, a missing basis, or one that is not a plane.
- * {@link sectionPlaneGeometry} cuts on it whenever it is not null.
+ * With `offset`, also null when the cut there is not a finite plane (see
+ * {@link isFiniteSectionPlane}). {@link sectionPlaneGeometry} cuts on it
+ * whenever it is not null.
  */
 export function sectionBasisGeometry(
-  section: SectionPlaneSelection
+  section: SectionPlaneSelection & { offset?: number }
 ): SectionPlaneGeometry | null {
   const { source, basis } = section;
   if (!source || source.kind === 'axis' || !basis) return null;
@@ -75,12 +79,36 @@ export function sectionBasisGeometry(
   ) {
     return null;
   }
+  let geometry: SectionPlaneGeometry;
   try {
-    return sectionPlaneThrough([origin[0], origin[1], origin[2]], basis.normal);
+    geometry = sectionPlaneThrough(
+      [origin[0], origin[1], origin[2]],
+      basis.normal
+    );
   } catch {
     // The same refusal the exact section gives a degenerate normal.
     return null;
   }
+  return isFiniteSectionPlane(geometry, section.offset) ? geometry : null;
+}
+
+/**
+ * Whether `geometry` cuts at a finite place: its own constant
+ * (`normal . origin`) is finite and, with a finite `offset`, so are the cut
+ * point and the clipping constant there. Finite components can still
+ * overflow (an origin near `Number.MAX_VALUE` moved further along the
+ * normal), and a plane at infinity clips everything or nothing.
+ */
+export function isFiniteSectionPlane(
+  geometry: SectionPlaneGeometry,
+  offset?: number
+): boolean {
+  if (!Number.isFinite(sectionPlaneConstant(geometry, 0))) return false;
+  if (offset === undefined || !Number.isFinite(offset)) return true;
+  return (
+    Number.isFinite(sectionPlaneConstant(geometry, offset)) &&
+    sectionCutPoint(geometry, offset).every((value) => Number.isFinite(value))
+  );
 }
 
 /**

@@ -1,3 +1,7 @@
+import {
+  isFiniteSectionPlane,
+  sectionPlaneThrough
+} from '@openzcad/viewport/section-plane';
 import type { SectionViewSettings } from '@openzcad/viewport/types';
 
 /**
@@ -16,8 +20,31 @@ export function isStoredSectionView(
     SECTION_PLANES.includes(value.plane) &&
     isFiniteNumber(value.offset) &&
     (value.flipped === undefined || typeof value.flipped === 'boolean') &&
-    isSourceAndBasis(value.plane, value.source, value.basis)
+    isSourceAndBasis(value.plane, value.source, value.basis, value.offset)
   );
+}
+
+/**
+ * The cut to write to this device's storage, so that what is written is what
+ * {@link isStoredSectionView} reads back: the cut itself when it passes; a
+ * plain cut on its `plane` axis (its source and basis dropped, its offset and
+ * direction kept) when only the source or basis fails, which is the cut the
+ * viewport already shows for it; undefined when the plane, offset or
+ * direction itself is unusable.
+ */
+export function storableSectionView(
+  value: SectionViewSettings | undefined
+): SectionViewSettings | undefined {
+  // Read as untyped: the value may come from anywhere at run time.
+  const cut: unknown = value;
+  if (cut === undefined || isStoredSectionView(cut)) return cut;
+  if (!isRecord(cut)) return undefined;
+  const axis = {
+    plane: cut.plane,
+    offset: cut.offset,
+    ...(cut.flipped === undefined ? {} : { flipped: cut.flipped })
+  };
+  return isStoredSectionView(axis) ? axis : undefined;
 }
 
 const SECTION_PLANES: readonly unknown[] = ['XY', 'XZ', 'YZ'];
@@ -97,7 +124,8 @@ function isPlaneRef(value: unknown): boolean {
 function isSourceAndBasis(
   plane: unknown,
   source: unknown,
-  basis: unknown
+  basis: unknown,
+  offset: number
 ): boolean {
   if (source === undefined) return basis === undefined;
   if (!isRecord(source)) return false;
@@ -105,19 +133,36 @@ function isSourceAndBasis(
     case 'axis':
       return source.plane === plane && basis === undefined;
     case 'reference':
-      return isLabel(source.label) && isPlaneRef(source.ref) && isBasis(basis);
+      return (
+        isLabel(source.label) &&
+        isPlaneRef(source.ref) &&
+        isBasis(basis, offset)
+      );
     case 'sketch':
-      return isLabel(source.label) && isId(source.sketchId) && isBasis(basis);
+      return (
+        isLabel(source.label) && isId(source.sketchId) && isBasis(basis, offset)
+      );
     default:
       return false;
   }
 }
 
-function isBasis(value: unknown): boolean {
+/**
+ * A basis the viewport cuts on at `offset`: finite tuples, a normal that is
+ * a direction (the refusal `sectionPlaneThrough` gives a degenerate one),
+ * and a cut point and clipping constant that stay finite. Finite numbers can
+ * still overflow there, and a plane at infinity is no cut.
+ */
+function isBasis(value: unknown, offset: number): boolean {
   if (!isRecord(value) || !isTuple(value.origin) || !isTuple(value.normal)) {
     return false;
   }
-  const length = Math.hypot(...value.normal);
-  // The refusal `sectionPlaneThrough` gives a degenerate normal.
-  return length > 1e-12 && Number.isFinite(length);
+  try {
+    return isFiniteSectionPlane(
+      sectionPlaneThrough(value.origin, value.normal),
+      offset
+    );
+  } catch {
+    return false;
+  }
 }

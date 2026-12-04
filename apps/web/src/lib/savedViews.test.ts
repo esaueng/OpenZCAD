@@ -334,6 +334,108 @@ describe('saved view upkeep', () => {
     ]);
   });
 
+  it('reads back every view it accepts, a cut without its basis on its axis', () => {
+    const storage = memoryStorage();
+    const sketch = {
+      kind: 'sketch' as const,
+      sketchId: 'sketch_1' as SketchId,
+      label: 'Sketch 1'
+    };
+    const reference = {
+      kind: 'reference' as const,
+      ref: { type: 'datum' as const, datumFeatureId: 'feat_d' as FeatureId },
+      label: 'Datum plane 1'
+    };
+    const cuts = [
+      { plane: 'XY' as const, offset: 3 },
+      { plane: 'XZ' as const, offset: -1, flipped: true },
+      // A sketch or datum the viewport could not resolve: it shows the axis.
+      { plane: 'XY' as const, offset: 2, flipped: true, source: sketch },
+      { plane: 'YZ' as const, offset: 1, source: reference },
+      {
+        plane: 'XY' as const,
+        offset: 0,
+        source: sketch,
+        basis: {
+          origin: [0, 0, 0] as [number, number, number],
+          normal: [0, 0, 0] as [number, number, number]
+        }
+      },
+      // Finite numbers whose cut is not: origin + offset overflows.
+      {
+        plane: 'XY' as const,
+        offset: Number.MAX_VALUE,
+        source: reference,
+        basis: {
+          origin: [0, 0, Number.MAX_VALUE] as [number, number, number],
+          normal: [0, 0, 1] as [number, number, number]
+        }
+      },
+      {
+        plane: 'XY' as const,
+        offset: 0.5,
+        source: sketch,
+        basis: {
+          origin: [1, 2, 3] as [number, number, number],
+          normal: [0, 0.6, 0.8] as [number, number, number]
+        }
+      }
+    ];
+    const accepted = cuts.flatMap((sectionView, index) => {
+      const result = saveView(
+        'p1',
+        { ...pose(index + 1), sectionView },
+        { storage, now: index, id: `v${index}` }
+      );
+      return result.ok ? [result.view] : [];
+    });
+    expect(accepted).toHaveLength(cuts.length);
+    const loaded = loadSavedViews('p1', storage);
+    expect(loaded).toEqual(accepted);
+    expect(loaded.map((view) => view.sectionView)).toEqual([
+      cuts[0],
+      cuts[1],
+      { plane: 'XY', offset: 2, flipped: true },
+      { plane: 'YZ', offset: 1 },
+      { plane: 'XY', offset: 0 },
+      { plane: 'XY', offset: Number.MAX_VALUE },
+      cuts[6]
+    ]);
+  });
+
+  it('refuses a view it would never read back, keeping the rest', () => {
+    const storage = memoryStorage();
+    saveView('p1', pose(1), { storage, id: 'a' });
+    const result = saveView(
+      'p1',
+      {
+        ...pose(2),
+        sectionView: { plane: 'XY', offset: Number.NaN }
+      },
+      { storage, id: 'nan' }
+    );
+    // A cut with no usable offset is no cut: the view is kept without it.
+    expect(result.ok).toBe(true);
+    expect(loadSavedViews('p1', storage).map((view) => view.id)).toEqual([
+      'a',
+      'nan'
+    ]);
+    expect(loadSavedViews('p1', storage)[1]).not.toHaveProperty('sectionView');
+    const broken = saveView(
+      'p1',
+      {
+        ...pose(3),
+        camera: { ...pose(3).camera, orthographicZoom: 0 }
+      },
+      { storage, id: 'zoom' }
+    );
+    expect(broken.ok).toBe(false);
+    expect(loadSavedViews('p1', storage).map((view) => view.id)).toEqual([
+      'a',
+      'nan'
+    ]);
+  });
+
   it('keeps X-ray with the view and drops a malformed flag', () => {
     const storage = memoryStorage();
     saveView('p1', { ...pose(1), xray: true }, { storage, now: 1, id: 'x' });

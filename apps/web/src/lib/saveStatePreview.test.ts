@@ -18,6 +18,7 @@ import {
   viewportStoredUnits,
   type PreviewLiveOutput
 } from './saveStatePreview';
+import { carrySectionOffset, sectionRangeForBodies } from './sectionAxisRange';
 
 describe('save-state preview', () => {
   it('sizes the viewport by the previewed version’s stored unit (#2365)', () => {
@@ -99,6 +100,62 @@ describe('save-state preview', () => {
     );
     // Scaling never edits the cut it was given.
     expect(live.basis.origin).toEqual([2, -1, 0.5]);
+  });
+});
+
+describe("a stored basis's slider over a version in another unit", () => {
+  const app = readFileSync(resolve(__dirname, '../App.tsx'), 'utf8');
+  // The project keeps millimetres; the version on screen stores inches,
+  // and its one body spans z = 0 to 2 in.
+  const bodies = [
+    { bbox: { min: { x: 0, y: 0, z: 0 }, max: { x: 1, y: 1, z: 2 } } }
+  ];
+  const kept = {
+    plane: 'XY' as const,
+    offset: 0,
+    source: {
+      kind: 'sketch' as const,
+      sketchId: 'sketch_1' as SketchId,
+      label: 'Sketch 1'
+    },
+    basis: {
+      origin: [0, 0, 25.4] as [number, number, number],
+      normal: [0, 0, 1] as [number, number, number]
+    }
+  };
+
+  it('spans the body along the plane the viewport cuts on', () => {
+    const shown = viewportSectionView(kept, 'mm', 'inch');
+    // The cut clips at z = 1 in, so the slider runs from the body's bottom
+    // to its top measured from there.
+    const range = sectionRangeForBodies(shown, bodies)!;
+    expect(range.min).toBeCloseTo(-1, 12);
+    expect(range.max).toBeCloseTo(1, 12);
+    // Measured from the unscaled origin, the slider would offer cuts
+    // nowhere near the body.
+    expect(sectionRangeForBodies(kept, bodies)!.min).toBeCloseTo(-25.4, 12);
+    // Switching planes carries the thumb from where it is on that range.
+    expect(
+      carrySectionOffset({ offset: shown.offset, range }, { min: 0, max: 1 })
+    ).toBeCloseTo(0.5, 12);
+  });
+
+  it('is what App measures a kept cut against, for the slider and a plane switch', () => {
+    // Every range of a cut the project keeps is taken on the viewport's cut.
+    expect(app).toMatch(
+      /function keptSectionRange\(\s*section: SectionViewSettings\s*\)[^}]*\}[^{]*\{\s*return sectionRange\(sectionToViewport\(section\)\);/
+    );
+    expect(app).not.toMatch(
+      /\bsectionRange\(\s*(?:viewerSettings(?:Ref\.current)?\.sectionView|previous|kept|remembered)\b/
+    );
+    expect(app).toMatch(/range: keptSectionRange\(previous\)/);
+    expect(app).toMatch(
+      /sectionRange=\{\s*viewerSettings\.sectionView\s*\?\s*keptSectionRange\(viewerSettings\.sectionView\)/
+    );
+    // The compact tray is handed the viewport's cut and measures it as is.
+    expect(app).toMatch(
+      /current: viewportViewerSettings\.sectionView \?\? null,\s*rangeFor: sectionRange,/
+    );
   });
 });
 

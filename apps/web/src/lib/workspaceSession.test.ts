@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { SketchId } from '@openzcad/shared';
 import {
   WORKSPACE_SESSION_STORAGE_KEY,
   clearActiveProject,
@@ -170,6 +171,44 @@ describe('workspace session persistence', () => {
     const withCut = { ...view, settings: { ...view.settings, sectionView } };
     saveProjectView('project-1', withCut, storage);
     expect(loadProjectView('project-1', storage)).toEqual(withCut);
+  });
+
+  it('writes a cut without its basis as the axis cut it shows', () => {
+    const storage = new MemoryStorage();
+    const source = {
+      kind: 'sketch' as const,
+      sketchId: 'sketch_1' as SketchId,
+      label: 'Sketch 1'
+    };
+    const cuts = [
+      [
+        { plane: 'XY' as const, offset: 2, flipped: true, source },
+        { plane: 'XY', offset: 2, flipped: true }
+      ],
+      [
+        {
+          plane: 'YZ' as const,
+          offset: Number.MAX_VALUE,
+          source,
+          basis: {
+            origin: [0, 0, Number.MAX_VALUE] as [number, number, number],
+            normal: [0, 0, 1] as [number, number, number]
+          }
+        },
+        { plane: 'YZ', offset: Number.MAX_VALUE }
+      ]
+    ] as const;
+    for (const [sectionView, axis] of cuts) {
+      saveProjectView(
+        'project-1',
+        { ...view, settings: { ...view.settings, sectionView } },
+        storage
+      );
+      expect(loadProjectView('project-1', storage)?.settings).toEqual({
+        ...view.settings,
+        sectionView: axis
+      });
+    }
   });
 
   it('loads a view without a malformed cut, and an older cut unchanged', () => {
