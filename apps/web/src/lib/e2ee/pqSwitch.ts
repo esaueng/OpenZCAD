@@ -1487,6 +1487,12 @@ function summaryOf(
 
 // --- Commit ---------------------------------------------------------------------
 
+/** Where a floor append's entry goes: its generation and sequence. */
+export interface PqFloorSlot {
+  readonly generation: number;
+  readonly sequence: number;
+}
+
 export interface CommitPqSwitchOptions {
   readonly ctx: E2eeContext;
   /** The unlocked account view the preparation ran on. */
@@ -1510,8 +1516,12 @@ export interface CommitPqSwitchOptions {
   readonly readContactsFence?: () => Promise<PqContactsFence>;
   /** How often a contacts conflict restages the floor (default 3). */
   readonly contactsAttempts?: number;
-  /** Called right before each append is sent (the page marks it in flight). */
-  readonly onAppend?: () => void;
+  /**
+   * Called right before each append is sent, with where its entry goes:
+   * the Worker stores it only while the head is `sequence - 1` in that
+   * identity generation (the page records it to settle a lost answer).
+   */
+  readonly onAppend?: (slot: PqFloorSlot) => void;
   readonly markers?: PqFloorMarkerStore;
   /**
    * Where the "Encrypt new projects" record is carried over to K₂ right
@@ -1618,7 +1628,10 @@ export async function commitPqSwitch(
         // Set where the transport's send check passes: the request left.
         let dispatched = false;
         try {
-          options.onAppend?.();
+          options.onAppend?.({
+            generation: account.generation,
+            sequence: staged.entry.sequence
+          });
           response = await writeRequest(
             ctx,
             () => ctx.api.appendDeviceList(staged.request),
@@ -1753,14 +1766,13 @@ export async function commitPqSwitch(
  * connection or a server error): the Worker may have stored the floor
  * anyway. The same verified load a page reload runs, so a floor it finds
  * is adopted as a reload would adopt it (marker, then pin). Resolves the
- * reloaded state when the account has switched, or null when it has not;
- * rejects when the list cannot be read or verified, and the outcome stays
- * unknown.
+ * verified state, switched or not; rejects when the list cannot be read or
+ * verified, and the outcome stays unknown.
  */
 export async function readBackPqSwitch(
   ctx: E2eeContext,
   account: AccountView
-): Promise<EncryptionState | null> {
+): Promise<Extract<EncryptionState, { kind: 'ready' }>> {
   const state = await loadEncryption(operationContext(ctx));
   if (state.kind !== 'ready' || state.account.userId !== account.userId) {
     throw new EncryptionFlowError(
@@ -1768,7 +1780,7 @@ export async function readBackPqSwitch(
       'Your account could not be read back. Refresh to check it.'
     );
   }
-  return isSwitchedList(state.account.list) ? state : null;
+  return state;
 }
 
 /**

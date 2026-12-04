@@ -150,7 +150,8 @@ import {
   reachableFromHistorical,
   type E2eePqDeviceListAppendRequest,
   type PqContactsFence,
-  type PqCredential
+  type PqCredential,
+  type PqFloorSlot
 } from '../apps/web/src/lib/e2ee/pqSwitch';
 import type { PreparedPqSwitch } from '../apps/web/src/lib/e2ee/pqSwitchPrepare';
 import { memoryPqKeyStore } from '../apps/web/src/lib/e2ee/pqKeyStore';
@@ -1663,20 +1664,60 @@ describe('an interrupted switch', () => {
     expect(markers.load(USER)).toBeNull();
     // What Settings runs after a commit with no answer.
     const state = await readBackPqSwitch(f.laptop, f.account);
-    expect(state).not.toBeNull();
-    expect(isSwitchedList(ready(state!).list)).toBe(true);
+    expect(isSwitchedList(state.account.list)).toBe(true);
     expect(markers.load(USER)).not.toBeNull();
   });
 
-  it('reads back no floor when the append never reached the Worker', async () => {
+  it('reads back no floor, with the slot the lost append needs still open', async () => {
     const f = await fixture();
     f.srv.failAppends.push(new TypeError('Failed to fetch'));
-    await expect(commit(f)).rejects.toMatchObject({
-      name: 'PqSwitchUnanswered',
-      stored: false
-    });
-    await expect(readBackPqSwitch(f.laptop, f.account)).resolves.toBeNull();
+    const slots: PqFloorSlot[] = [];
+    await expect(
+      commit(f, { onAppend: (slot) => slots.push(slot) })
+    ).rejects.toMatchObject({ name: 'PqSwitchUnanswered', stored: false });
+    expect(slots).toEqual([
+      {
+        generation: f.account.generation,
+        sequence: f.account.list.head.sequence + 1
+      }
+    ]);
+    const state = await readBackPqSwitch(f.laptop, f.account);
+    expect(isSwitchedList(state.account.list)).toBe(false);
+    // The head is still the one it extends: it may yet be stored, so this
+    // read-back settles nothing.
+    expect(state.account.generation).toBe(slots[0]!.generation);
+    expect(state.account.list.head.sequence).toBe(slots[0]!.sequence - 1);
     expect(markers.load(USER)).toBeNull();
+  });
+
+  it('closes a lost append’s slot once another append moves the head', async () => {
+    const f = await fixture();
+    f.srv.failAppends.push(new TypeError('Failed to fetch'));
+    const slots: PqFloorSlot[] = [];
+    await expect(
+      commit(f, { onAppend: (slot) => slots.push(slot) })
+    ).rejects.toMatchObject({ name: 'PqSwitchUnanswered' });
+    // Another browser certifies a passkey: the Worker's fence now refuses
+    // any copy of the lost append, which extends the old head.
+    const racer: E2eeContext = {
+      ...f.laptop,
+      store: memoryDeviceStore(),
+      passkeys: fakePasskeys()
+    };
+    (racer.passkeys as ReturnType<typeof fakePasskeys>).use('pk_racer');
+    await addPasskey(
+      racer,
+      ready(await loadEncryption(racer)),
+      f.recovery.secret
+    );
+    const state = await readBackPqSwitch(f.laptop, f.account);
+    expect(isSwitchedList(state.account.list)).toBe(false);
+    expect(state.account.list.head.sequence).toBe(slots[0]!.sequence);
+    expect(
+      await f.srv.real
+        .appendDeviceList(f.srv.appends[0]!)
+        .catch((caught: unknown) => caught)
+    ).toMatchObject({ status: 409, code: 'E2EE_DEVICE_LIST_CONFLICT' });
   });
 
   it('rejects the read-back when the account cannot be read, so the outcome stays unknown', async () => {
@@ -1776,7 +1817,7 @@ describe('an interrupted switch', () => {
     expect(await v4Entries(f.srv)).toBe(1);
     // …and the read-back that follows verifies the first one.
     const state = await readBackPqSwitch(f.laptop, f.account);
-    expect(isSwitchedList(ready(state!).list)).toBe(true);
+    expect(isSwitchedList(state.account.list)).toBe(true);
   });
 
   it('treats a native transport rejecting with a string as unanswered (the macOS host)', async () => {
@@ -1804,7 +1845,7 @@ describe('an interrupted switch', () => {
     });
     f.laptop.store.savePin = savePin;
     const state = await readBackPqSwitch(f.laptop, f.account);
-    expect(isSwitchedList(ready(state!).list)).toBe(true);
+    expect(isSwitchedList(state.account.list)).toBe(true);
   });
 
   it('keeps a Worker refusal as it is: only an unanswered append is read back', async () => {

@@ -24,6 +24,7 @@ import {
   SWITCHED_ACCOUNT_TEXT
 } from './PostQuantumSettings';
 import { testRun } from '../../test/encryptionRun';
+import { announceKeySessionChange } from '../../lib/e2ee/keySession';
 
 const account = {
   userId: 'user-1',
@@ -40,9 +41,24 @@ const account = {
     devices: [
       { deviceId: 'dev-laptop', label: 'Laptop' },
       { deviceId: 'dev-tablet', label: 'Tablet' }
-    ]
+    ],
+    head: { sequence: 3 }
   }
 } as unknown as AccountView;
+
+/** A verified read-back of `account` with the head at `sequence`. */
+const readBackAt = (sequence: number, floor = false) =>
+  ({
+    kind: 'ready',
+    account: {
+      ...account,
+      list: {
+        ...account.list,
+        head: { sequence },
+        ...(floor ? { floor: { sequence } } : {})
+      }
+    }
+  }) as never;
 
 const unswitched: PqAccountStatus = {
   switched: false,
@@ -102,7 +118,7 @@ function stubActions(
     status: () => unswitched,
     prepare: vi.fn(async () => coverage([])),
     commit: vi.fn(async () => undefined as never),
-    readBack: vi.fn(async () => null),
+    readBack: vi.fn(async () => readBackAt(3)),
     migrate: vi.fn(async () => undefined as never),
     passkey: vi.fn(async () => ({
       targetId: 'pk-bbbbbbbbbbbbbbbb',
@@ -492,14 +508,20 @@ describe('Settings › Encryption › Post-quantum protection', () => {
         status: 409,
         code: 'E2EE_DEVICE_LIST_CONFLICT'
       });
-    const switchedState = { kind: 'ready', account } as never;
+    /** The floor a lost append (into `SLOT`) or another device stored. */
+    const switchedState = readBackAt(4, true);
+    /** No floor, and the head the lost append extends: it may still land. */
+    const noFloor = readBackAt(3);
+    /** No floor, and another head: the lost append can never land. */
+    const moved = readBackAt(4);
+    const SLOT = { generation: 1, sequence: 4 };
     const STILL_FINISHING =
       'No switch is stored yet, but it may still be finishing. Refresh in a moment, or try again.';
     /** A commit that sends its append, then fails with `error`. */
     const sendsThen =
       (error: unknown): PqSwitchActions['commit'] =>
       async (_account, _prepared, options) => {
-        options.onAppend?.();
+        options.onAppend?.(SLOT);
         throw error;
       };
 
@@ -545,7 +567,7 @@ describe('Settings › Encryption › Post-quantum protection', () => {
     });
 
     it('never calls a read-back with no floor "not switched": it offers Refresh and Try again', async () => {
-      const readBack = vi.fn<PqSwitchActions['readBack']>(async () => null);
+      const readBack = vi.fn<PqSwitchActions['readBack']>(async () => noFloor);
       await commitWith(
         stubActions({ commit: sendsThen(unanswered()), readBack })
       );
@@ -565,7 +587,7 @@ describe('Settings › Encryption › Post-quantum protection', () => {
     it('settles a switch that landed when Try again is refused for a moved list', async () => {
       const readBack = vi
         .fn<PqSwitchActions['readBack']>()
-        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(noFloor)
         .mockResolvedValueOnce(switchedState);
       const commit = vi
         .fn<PqSwitchActions['commit']>()
@@ -587,7 +609,7 @@ describe('Settings › Encryption › Post-quantum protection', () => {
     it('reads back when Try again is refused before it sends (a stale view)', async () => {
       const readBack = vi
         .fn<PqSwitchActions['readBack']>()
-        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(noFloor)
         .mockResolvedValueOnce(switchedState);
       const commit = vi
         .fn<PqSwitchActions['commit']>()
@@ -614,7 +636,7 @@ describe('Settings › Encryption › Post-quantum protection', () => {
       const readBack = vi
         .fn<PqSwitchActions['readBack']>()
         .mockRejectedValueOnce(new TypeError('Failed to fetch'))
-        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(noFloor)
         .mockResolvedValueOnce(switchedState);
       const actions = stubActions({
         commit: sendsThen(unanswered()),
@@ -647,13 +669,13 @@ describe('Settings › Encryption › Post-quantum protection', () => {
       let fail!: (error: unknown) => void;
       const commit = vi.fn<PqSwitchActions['commit']>(
         (_account, _prepared, options) => {
-          options.onAppend?.();
+          options.onAppend?.(SLOT);
           return new Promise((_resolve, reject) => {
             fail = reject;
           });
         }
       );
-      const actions = stubActions({ commit, readBack: async () => null });
+      const actions = stubActions({ commit, readBack: async () => noFloor });
       const view = await commitWith(actions);
       await waitFor(() => expect(commit).toHaveBeenCalledOnce());
       // Settings closes while the append is in flight, and opens again.
@@ -708,6 +730,88 @@ describe('Settings › Encryption › Post-quantum protection', () => {
       expect(readBack).toHaveBeenCalledTimes(2);
     });
 
+    it('settles "not switched" once the head moved past the lost append', async () => {
+      await commitWith(
+        stubActions({
+          commit: sendsThen(unanswered()),
+          readBack: async () => moved
+        })
+      );
+      expect(
+        await screen.findByText('Your account was not switched.')
+      ).toBeVisible();
+      expect(screen.getByRole('button', { name: 'Switch…' })).toBeVisible();
+    });
+
+    it.each([
+      ['a closed rollout (403)', 403],
+      ['the macOS host’s own 401', 401]
+    ])(
+      'keeps it unknown when Try again meets %s and the head has not moved',
+      async (_name, status) => {
+        const commit = vi
+          .fn<PqSwitchActions['commit']>()
+          .mockImplementationOnce(sendsThen(unanswered()))
+          .mockImplementationOnce(
+            sendsThen(
+              Object.assign(new Error('Refused'), {
+                name: 'E2eeApiError',
+                status
+              })
+            )
+          );
+        const readBack = vi.fn<PqSwitchActions['readBack']>(
+          async () => noFloor
+        );
+        await commitWith(stubActions({ commit, readBack }));
+        expect(await screen.findByText(STILL_FINISHING)).toBeVisible();
+        fireEvent.click(inDialog('Try again'));
+        fireEvent.click(
+          await screen.findByRole('button', { name: 'Switch to post-quantum' })
+        );
+        await waitFor(() => expect(readBack).toHaveBeenCalledTimes(2));
+        // The first append may be stalled past the Worker's checks.
+        expect(await screen.findByText(STILL_FINISHING)).toBeVisible();
+        expect(screen.queryByText('Your account was not switched.')).toBeNull();
+        expect(screen.queryByRole('button', { name: 'Switch…' })).toBeNull();
+      }
+    );
+
+    it('leaves "sending" as soon as a 409 answers, before its read-back', async () => {
+      const actions = stubActions({
+        commit: sendsThen(conflict()),
+        // A read-back that never finishes.
+        readBack: () => new Promise(() => {})
+      });
+      const view = await commitWith(actions);
+      await screen.findByText('Checking your account…');
+      view.unmount();
+      renderPanel(actions);
+      expect(
+        await screen.findByRole('button', { name: 'Refresh' })
+      ).toBeEnabled();
+      expect(screen.queryByText('Switching…')).toBeNull();
+    });
+
+    it('forgets a pending switch when the key session changes (a sign-out)', async () => {
+      await commitWith(
+        stubActions({
+          commit: sendsThen(unanswered()),
+          readBack: async () => noFloor
+        })
+      );
+      expect(await screen.findByText(STILL_FINISHING)).toBeVisible();
+      fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+      expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled();
+      act(() => {
+        announceKeySessionChange();
+      });
+      expect(
+        await screen.findByRole('button', { name: 'Switch…' })
+      ).toBeVisible();
+      expect(screen.queryByRole('button', { name: 'Refresh' })).toBeNull();
+    });
+
     it('shows the switch another device stored when the list moved', async () => {
       await commitWith(
         stubActions({
@@ -724,7 +828,7 @@ describe('Settings › Encryption › Post-quantum protection', () => {
       await commitWith(
         stubActions({
           commit: sendsThen(conflict()),
-          readBack: async () => null
+          readBack: async () => noFloor
         })
       );
       expect(

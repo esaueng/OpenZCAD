@@ -28,6 +28,7 @@ import {
   readPqContactsFence,
   type PqAccountStatus,
   type PqCredential,
+  type PqFloorSlot,
   type StagedPqSwitchSummary
 } from './pqSwitch';
 import {
@@ -39,6 +40,7 @@ import { desktopFetch } from '../desktopBridge';
 
 export type {
   PqAccountStatus,
+  PqFloorSlot,
   PqCredential,
   PqSwitchPrepareProgress,
   PreparedPqSwitch,
@@ -66,16 +68,17 @@ export interface PqSwitchActions {
         staged: StagedPqSwitchSummary
       ) => Promise<PqCredential>;
       readonly acknowledgedNotCovered: boolean;
-      /** Called right before the append is sent. */
-      readonly onAppend?: () => void;
+      /** Called right before each append is sent, with its entry's slot. */
+      readonly onAppend?: (slot: PqFloorSlot) => void;
     }
   ): Promise<EncryptionState>;
   /**
    * After a commit that got no answer: the account read back and
-   * verified, its reloaded state if it switched, null if it did not.
-   * Rejects when it cannot be read.
+   * verified, switched or not. Rejects when it cannot be read.
    */
-  readBack(account: AccountView): Promise<EncryptionState | null>;
+  readBack(
+    account: AccountView
+  ): Promise<Extract<EncryptionState, { kind: 'ready' }>>;
   migrate(
     account: AccountView,
     migrated: PqCredential,
