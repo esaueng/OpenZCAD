@@ -100,6 +100,7 @@ import type {
 } from '@openzcad/crypto/post-quantum';
 import { sendingWith } from '../sendChecks';
 import {
+  beforeAccountKeyRotation,
   keyOperationGuard,
   lockAccount,
   captureAccountKeyRead,
@@ -2431,6 +2432,9 @@ async function rotateAccountKeys(
   authorization: UnlockAuthorization,
   participant?: RemovalParticipantStep
 ): Promise<EncryptionState> {
+  // The account's records as they are under the key this replaces, so this
+  // page carries over what the account holds (#2618). Best effort, bounded.
+  await beforeAccountKeyRotation(ctx.userId);
   return ctx.store.withDeviceLock(ctx.userId, async () => {
     requireActiveKeyContext(ctx);
     return rotateAccountKeysLocked(
@@ -2717,6 +2721,8 @@ export async function replaceRecoveryKey(
   // After the floor, one key operation from the start: captured before the
   // wait for the device lock, so a lock during that wait stops it too.
   const operation = operationContext(ctx);
+  // As for `rotateAccountKeys`: the records under the key this replaces.
+  await beforeAccountKeyRotation(ctx.userId);
   return ctx.store.withDeviceLock(ctx.userId, async () => {
     requireActiveKeyContext(ctx);
     return replaceRecoveryKeyLocked(

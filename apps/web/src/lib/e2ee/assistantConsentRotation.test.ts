@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { generateEncryptionKeyPair } from '@openzcad/crypto';
 import {
   decodeAssistantConsent,
   encodeAssistantConsent,
@@ -11,6 +12,8 @@ import {
   type E2eeAssistantConsentRecord
 } from '@openzcad/shared';
 import {
+  ASSISTANT_CONSENT_KEY_CHANGED_CODE,
+  assistantConsentContext,
   loadAssistantConsent,
   memoryConsentPins,
   resealConsentsAfterRotation,
@@ -20,6 +23,7 @@ import {
   type ConsentPinStore
 } from './assistantConsent';
 import { E2eeApiError } from './e2eeApi';
+import { lockAccount, rememberUnlockedAccount } from './unlockedKeys';
 
 /**
  * #2618: consents are MAC'd under the account key, which every device or
@@ -130,7 +134,9 @@ describe('assistant consents across an account-key rotation', () => {
     );
     // A removal (or the post-quantum switch) replaces K₁ with K₂ on this
     // page, which still holds K₁ a moment.
-    await resealConsentsAfterRotation(device(api, K2, { pins }), K1.slice());
+    expect(
+      await resealConsentsAfterRotation(device(api, K2, { pins }), K1.slice())
+    ).toBe(true);
     expect(api.rows.get(PROJECT)?.sequence).toBe(2);
     // Every device, even one that never saw K₁'s record, verifies it.
     const fresh = await loadAssistantConsent(device(api, K2), PROJECT);
@@ -187,6 +193,101 @@ describe('assistant consents across an account-key rotation', () => {
     }
     // Nothing was MAC'd again on its behalf.
     expect(api.saves).toBe(2);
+  });
+
+  it('carries over with the page’s previous key only the record it last verified (#2618 review)', async () => {
+    const api = memoryApi();
+    const laptop = memoryConsentPins();
+    await saveAssistantConsent(
+      device(api, K1, { pins: laptop }),
+      PROJECT,
+      { allowed: false, route: '' },
+      0
+    );
+    // Before this page sees the rotation, a removed device MACs an Allow
+    // for its own route under K₁, past this device's pin.
+    await forge(api, K1, 2);
+    // The page still held K₁ until now; that key vouches for nothing new.
+    expect(
+      await resealConsentsAfterRotation(
+        device(api, K2, { pins: laptop, older: [K1] }),
+        K1.slice()
+      )
+    ).toBe(true);
+    expect(api.saves).toBe(2);
+    expect(
+      await loadAssistantConsent(device(api, K2, { pins: laptop }), PROJECT)
+    ).toMatchObject({ kind: 'refused', reason: 'unverified' });
+    // Choosing again writes a fresh consent under K₂: no device is stuck.
+    const fresh = await saveAssistantConsent(
+      device(api, K2, { pins: laptop }),
+      PROJECT,
+      { allowed: true, route: ROUTE },
+      2
+    );
+    expect(fresh).toMatchObject({
+      kind: 'verified',
+      route: ROUTE,
+      sequence: 3
+    });
+  });
+
+  it('refuses a save whose context outlived a rotation, and never MACs under zeros (#2618 review)', async () => {
+    const api = memoryApi();
+    const userId = `${USER}_rotating`;
+    const pins = memoryConsentPins();
+    const { privateKey } = await generateEncryptionKeyPair(false);
+    const cached = K1.slice();
+    rememberUnlockedAccount(userId, {
+      generation: 1,
+      commitment: 'k1',
+      accountKey: cached,
+      encryptionPrivateKey: privateKey
+    });
+    try {
+      const ctx = assistantConsentContext(userId, api, pins)!;
+      const saved = await saveAssistantConsent(
+        ctx,
+        PROJECT,
+        { allowed: true, route: ROUTE },
+        0
+      );
+      expect(saved).toMatchObject({ kind: 'verified' });
+      // The gate reads the consent, and the page rotates meanwhile: K₁'s
+      // cached buffer is zeroed in place, K₂ takes its place.
+      rememberUnlockedAccount(userId, {
+        generation: 1,
+        commitment: 'k2',
+        accountKey: K2.slice(),
+        encryptionPrivateKey: privateKey
+      });
+      expect(cached.every((byte) => byte === 0)).toBe(true);
+      await expect(
+        saveAssistantConsent(ctx, PROJECT, { allowed: false, route: '' }, 1)
+      ).rejects.toMatchObject({ code: ASSISTANT_CONSENT_KEY_CHANGED_CODE });
+      // Nothing was stored over the valid consent.
+      expect(api.saves).toBe(1);
+      // A context without a live source refuses a zeroed key too.
+      await expect(
+        saveAssistantConsent(
+          device(api, new Uint8Array(32), { pins }),
+          PROJECT,
+          { allowed: false, route: '' },
+          1
+        )
+      ).rejects.toMatchObject({ code: ASSISTANT_CONSENT_KEY_CHANGED_CODE });
+      // The next action makes its context from the key the page holds now.
+      expect(
+        await saveAssistantConsent(
+          assistantConsentContext(userId, api, pins)!,
+          PROJECT,
+          { allowed: false, route: '' },
+          1
+        )
+      ).toMatchObject({ kind: 'verified', allowed: false, sequence: 2 });
+    } finally {
+      lockAccount(userId);
+    }
   });
 
   it('MACs from its own copy: a key zeroed in place mid-save is not read', async () => {

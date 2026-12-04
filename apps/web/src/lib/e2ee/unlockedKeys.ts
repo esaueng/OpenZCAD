@@ -80,30 +80,73 @@ export function unlockedAccount(userId: string): UnlockedAccount | undefined {
 }
 
 /**
- * Told when this page's account key is replaced by another one of the same
- * account (a device or passkey removal, a recovery-key replacement, the
- * post-quantum switch), with a copy of the key it held until now, which the
- * listener owns and zeroes. The page reseals its account records under the
- * new key (`accountRecordRotation.ts`): this browser held the old key as
- * its current one a moment ago, so what it opens under it is as trusted as
- * before the rotation (#2618).
+ * Told whenever an account key enters this page's cache: every unlock, and
+ * every rotation (a device or passkey removal, a recovery-key replacement,
+ * the post-quantum switch). When it replaced another key of the same
+ * account, `previous` is a copy of that key, which the listener owns and
+ * zeroes. The page carries its account records over to the new key
+ * (`accountRecordRotation.ts`, #2618), and on a later unlock finishes a
+ * carry-over that a closed page left undone.
  */
-export type AccountKeyReplacedListener = (
+export type AccountKeyRememberedListener = (
   userId: string,
-  previous: { readonly accountKey: Uint8Array; readonly commitment: string },
-  next: UnlockedAccount
+  next: UnlockedAccount,
+  previous: {
+    readonly accountKey: Uint8Array;
+    readonly commitment: string;
+  } | null
 ) => void;
 
-let accountKeyReplaced: AccountKeyReplacedListener | null = null;
+let accountKeyRemembered: AccountKeyRememberedListener | null = null;
 
 /** Installs the page's listener (one per page); returns its removal. */
-export function onAccountKeyReplaced(
-  listener: AccountKeyReplacedListener
+export function onAccountKeyRemembered(
+  listener: AccountKeyRememberedListener
 ): () => void {
-  accountKeyReplaced = listener;
+  accountKeyRemembered = listener;
   return () => {
-    if (accountKeyReplaced === listener) accountKeyReplaced = null;
+    if (accountKeyRemembered === listener) accountKeyRemembered = null;
   };
+}
+
+/**
+ * Runs before a rotation of the account key commits, while the key it
+ * replaces is still current (`accountRecordRotation.ts`): the page reads
+ * its account records, so what it then carries over is what the account
+ * held, not only what this device last saw.
+ */
+export type BeforeAccountKeyRotation = (userId: string) => Promise<unknown>;
+
+let beforeRotation: BeforeAccountKeyRotation | null = null;
+/** At most this long: a removal must not wait on a slow network. */
+export const BEFORE_ROTATION_MS = 10_000;
+
+export function onBeforeAccountKeyRotation(
+  hook: BeforeAccountKeyRotation
+): () => void {
+  beforeRotation = hook;
+  return () => {
+    if (beforeRotation === hook) beforeRotation = null;
+  };
+}
+
+/** The rotations call it first. Best effort; never throws. */
+export async function beforeAccountKeyRotation(userId: string): Promise<void> {
+  const hook = beforeRotation;
+  if (!hook) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      hook(userId),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, BEFORE_ROTATION_MS);
+      })
+    ]);
+  } catch {
+    // The rotation goes ahead: each device still carries over what it saw.
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }
 
 export function rememberUnlockedAccount(
@@ -121,8 +164,9 @@ export function rememberUnlockedAccount(
     );
   }
   const before = unlockedAccounts.get(userId);
-  const replaced =
-    accountKeyReplaced &&
+  const listener = accountKeyRemembered;
+  const previous =
+    listener &&
     before &&
     before.commitment !== account.commitment &&
     !before.accountKey.every((byte) => byte === 0)
@@ -130,12 +174,11 @@ export function rememberUnlockedAccount(
       : null;
   clearCachedAccountKeys(userId);
   unlockedAccounts.set(userId, account);
-  if (replaced) {
-    try {
-      accountKeyReplaced!(userId, replaced, account);
-    } catch {
-      replaced.accountKey.fill(0);
-    }
+  if (!listener) return;
+  try {
+    listener(userId, account, previous);
+  } catch {
+    previous?.accountKey.fill(0);
   }
 }
 

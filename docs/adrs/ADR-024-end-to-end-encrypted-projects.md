@@ -1618,15 +1618,25 @@ account whose library is encrypted (the rule above) stores them sealed.
   settings, as accounts that store them readable always have. A save that
   merged becomes the new base, so an edit queued behind it merges too, and the
   state survives a reload; the page folds the merged result into what it
-  shows, keeping edits made meanwhile. The page that sees its account key
-  replaced reseals the record under the new key at once, opening it with the
-  key it held until then. Otherwise a record sealed before an account-key
-  rotation is opened with that older key through the account-key history
-  (each replaced key is wrapped under its successor) only when it is the very
-  record this device last opened or wrote, and is resealed under the current
-  one at once. Any other record under a replaced key is refused (#2618): a
-  removed device, or a K₁ recovered from a Seal 1 copy, could otherwise write
-  settings, custom instructions included, that every device adopts. The
+  shows, keeping edits made meanwhile. A record sealed under a replaced
+  account key opens only when it is exactly the record this device last
+  opened or wrote (its digest is kept in device storage, and a read with
+  locked keys leaves it alone), with the key the page held until it saw the
+  rotation or through the account-key history across identity generations
+  (each replaced key is wrapped under its successor), and is resealed under
+  the current key at once. The replaced key vouches for nothing else,
+  whatever its sequence (#2618): a removed device, or a K₁ recovered from a
+  Seal 1 copy, could otherwise write settings, custom instructions included,
+  that every device adopts. Such a record is superseded: the device keeps
+  its own values, and its next save replaces the record rather than waiting
+  for a device that may never come back, past the record's sequence unless
+  that is above the Worker's restart ceiling (it can then only be forged).
+  The carry-over is per device and durable (`accountRecordRotation.ts`):
+  the page about to rotate reads the records first, under the key it is
+  replacing; once its key changes it carries what it accepted over; and the
+  commitment it last carried the records to is kept, so a later unlock under
+  any other key (a closed page, a rotation on another device) carries them
+  over through the history until every record kind succeeds. The
   Worker stores a sealed record only when its header's commitment names the
   key the device-list head certifies, fenced on that head in the same
   statement (`sealedRecordSequence.ts`), and answers 409; the browser then reads the account
@@ -2023,16 +2033,20 @@ settings, which an account whose library is not encrypted stores readable.
   and a record below the pin is not merged but replaced by its own copy at a
   higher sequence. The Worker also refuses any write whose header sequence
   is not above the stored one, so no device or replayed request lowers it.
-- **Account-key rotation.** The page that sees its account key replaced (a
-  removal, a recovery-key replacement, the post-quantum switch) reseals the
-  names under the new key at once, opening them with the key it held until
-  then. Otherwise a record whose commitment names an older account key is
-  opened with that key through the account-key history, across identity
-  generations (a recovery-key replacement keeps the old key only there),
-  only when its sequence is this browser's pin: content it already accepted
-  under its key of the time, which it then reseals. Newer content under a
-  replaced key is refused (#2618): a removed device, or a K₁ recovered from
-  a Seal 1 copy, could write it. The Worker stores a record only when its
+- **Account-key rotation.** A record whose commitment names a key this
+  account replaced (a removal, a recovery-key replacement, the post-quantum
+  switch) is opened, with the key the page held until it saw the rotation or
+  through the account-key history across identity generations (a
+  recovery-key replacement keeps the old key only there), only when it is
+  exactly the record this browser last opened or wrote, by digest: content
+  it already accepted under its key of the time, which it then reseals. Any
+  other record under a replaced key, at this browser's pin or past it, is
+  superseded (#2618): a removed device, or a K₁ recovered from a Seal 1
+  copy, could write it. The browser shows its own copy, and its next save
+  replaces the record with that copy; the carry-over after a rotation
+  (`accountRecordRotation.ts`, as for settings) also adds names the browser
+  holds that the record lacks, so a browser whose names another replaced
+  puts them back. The Worker stores a record only when its
   commitment names the key the device-list head certifies, fenced on that
   head in the same statement, as for settings and cancelled invitations. A
   record sealed under any key this browser cannot reach now is treated as
@@ -2306,7 +2320,15 @@ version 1 to 3 statement is a chain of one: its own `issuedAt` begins it.
   device that cannot read the record (keys locked, an account key it cannot
   reach, altered bytes, a sequence below its pin, or no record where it has
   seen one) renews nothing and adds nobody: it fails closed. While that
-  lasts, it cannot cancel either; the dialog says so.
+  lasts, it cannot cancel either; the dialog says so. After an account-key
+  rotation, a record under the replaced key counts only when it is exactly
+  the one this device accepted, by digest, and is then sealed under the new
+  key (#2618). Any other record under a replaced key, at the device's pin
+  or past it, vouches for nothing: the device answers from its own copy,
+  which holds every record it accepted (what the server could already make
+  it use by serving the last of them), and its next cancellation replaces
+  the record. The carry-over (`accountRecordRotation.ts`) also seals in
+  cancellations the device holds that the record lacks.
 
 **What remains.** As with every sealed record, the server can withhold the
 record from, or roll it back for, a device that never saw the newer copy (a
@@ -2943,12 +2965,16 @@ I audited every statement kind in `packages/crypto/src` against this rule:
 Assistant consent, account records and library folders use HMAC or AEAD
 under symmetric keys, not signatures, so their algorithms need no change.
 Their keys do: every one derives from the account key, which the switch
-replaces (K₁ to K₂), and K₁ keeps Seal 1 copies. So the switch, like every
-rotation, MACs or reseals them under K₂ (settings, link names, cancelled
-invitations and assistant consents from the page that rotated; the project
-preference through `resealProjectPreference`), and readers refuse a record
-under a replaced key unless it is the very one they last accepted (#2618).
-Library folders are rebuilt from each device's own copy instead.
+replaces (K₁ to K₂), and K₁ keeps Seal 1 copies. So after the switch, as
+after every rotation, each device MACs or reseals under K₂ exactly the
+records it accepted under K₁ (settings, link names, cancelled invitations
+and assistant consents, `accountRecordRotation.ts`, durable across a closed
+page; the project preference through `resealProjectPreference`). K₁ vouches
+for no other record, whatever its sequence, on the device that rotated or
+any other (#2618): readers treat such a record as superseded, and a device's
+next save (for a consent, choosing again) replaces it, so none waits on a
+device that may never return. Library folders are rebuilt from each
+device's own copy instead.
 
 **Why project records wait.** A switched author's version log and key
 archives mix pre-floor and post-floor records. Nothing authenticated says

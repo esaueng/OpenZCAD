@@ -142,6 +142,7 @@ import {
   type StoredPqFloorMarker
 } from './pqFloorMarker';
 import {
+  beforeAccountKeyRotation,
   clearCachedAccountKeys,
   keyOperationGuard,
   rememberUnlockedAccount,
@@ -1509,6 +1510,9 @@ export async function commitPqSwitch(
   // page afterwards.
   const requireSession = keyOperationGuard(ctx.userId, ctx.readScope);
   await requirePqSwitchEnabled(ctx.api);
+  // The account's records as they are under K₁, so this page carries over
+  // what the account holds to K₂ (#2618). Best effort, bounded.
+  await beforeAccountKeyRotation(ctx.userId);
   if (account.userId !== ctx.userId) {
     throw new EncryptionFlowError(
       'invalid-request',

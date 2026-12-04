@@ -105,6 +105,7 @@ import {
   type EncryptedProjectPinStore
 } from './e2ee/encryptedProjectPins';
 import { unlockedAccount } from './e2ee/unlockedKeys';
+import { acceptedRecords, recordDigest } from './e2ee/acceptedRecords';
 import type { EncryptedProjectStore } from './e2ee/encryptedProjectStore';
 import { getKeySessionRevision, isCurrentKeySession } from './e2ee/keySession';
 import { prioritizeShelfEntries } from './projectShelf';
@@ -1532,31 +1533,34 @@ async function sessionUserId(): Promise<string | null> {
  */
 async function sealedSettingsKeys(
   userId: string | null,
-  options: { previousKey?: Uint8Array } = {}
+  options: { previousKey?: Uint8Array | null } = {}
 ) {
   const account = userId === null ? undefined : unlockedAccount(userId);
   if (!userId || !account) return null;
   const revision = getKeySessionRevision();
   const accountKey = account.accountKey.slice();
   let sealing: typeof SealedSettings;
+  let accepted: ReturnType<typeof acceptedRecords>;
   try {
     sealing = await import('./e2ee/sealedSettings');
+    accepted = await acceptedSettingsRecord(userId);
   } catch (error) {
     accountKey.fill(0);
     throw error;
   }
-  const state = loadMergeState(userId);
   return {
     sealing,
     keys: {
       accountKey,
       userId,
       pins: sealing.localStorageSettingsSequencePins(userId),
+      // Every identity generation: a recovery-key replacement keeps the
+      // old account key only in the history.
       olderKey: (commitment: Uint8Array) =>
-        sealing.olderAccountKey(userId, commitment),
-      // Only a record this device opened (or wrote) may be adopted from a
-      // replaced key, and only to be resealed under the current one.
-      seenRecord: state?.theirs ? state.record : null,
+        sealing.accountKeyByCommitment(userId, commitment),
+      // Only the record this device opened (or wrote) may be opened under
+      // a replaced key, and only to be resealed under the current one.
+      accepted,
       ...(options.previousKey ? { previousKey: options.previousKey } : {})
     },
     current: () =>
@@ -1565,6 +1569,21 @@ async function sealedSettingsKeys(
       unlockedAccount(userId)?.generation === account.generation,
     wipe: () => accountKey.fill(0)
   };
+}
+
+/**
+ * The sealed-settings record this device last opened or wrote
+ * (`acceptedRecords.ts`). A merge state kept before the digest was kept
+ * names it as the record it opened (`theirs`), and seeds it once. Never
+ * cleared by a read that cannot open the record (keys locked): that read
+ * proves nothing about it.
+ */
+async function acceptedSettingsRecord(userId: string) {
+  const accepted = acceptedRecords('settings', userId);
+  const state = loadMergeState(userId);
+  if (!accepted.read() && state?.theirs && state.record)
+    accepted.write(await recordDigest(state.record));
+  return accepted;
 }
 
 /** A sealed save whose key was replaced or locked while it was sealed. */
@@ -1775,7 +1794,15 @@ function sealDeferred(locked: boolean): ApiError {
  * on the first read that can, once per visit.
  */
 async function readAccountSettings(
-  options: { previousKey?: Uint8Array } = {}
+  options: {
+    previousKey?: Uint8Array | null;
+    /**
+     * The carry-over after a rotation (`carryOverAccountSettings`): throw
+     * when the keys are locked or a record under a replaced key could not
+     * be resealed, so it is tried again.
+     */
+    strict?: boolean;
+  } = {}
 ): Promise<AppSettingsResponse> {
   const response = await requestJson<AppSettingsResponse>('/api/settings');
   const userId = await sessionUserId();
@@ -1783,8 +1810,12 @@ async function readAccountSettings(
   if (response.sealedSettings) {
     const local = loadLocalAppSettings();
     if (!userId) return { ...response, settings: local };
+    // Before this read records anything over the merge state.
+    await acceptedSettingsRecord(userId);
     const sealed = await sealedSettingsKeys(userId, options);
-    let record: SealedSettings.OpenedSettings | null;
+    if (!sealed && options.strict)
+      throw new Error('Unlock encryption to carry your settings over.');
+    let record: SealedSettings.SettingsRecordOutcome | null;
     try {
       const { sealedSettingsSequence } =
         sealed?.sealing ?? (await import('./e2ee/sealedSettings'));
@@ -1801,7 +1832,7 @@ async function readAccountSettings(
     } finally {
       sealed?.wipe();
     }
-    const opened = record?.settings ?? null;
+    const opened = record?.kind === 'opened' ? record.settings : null;
     const earlier = loadMergeState(userId);
     // Whatever this device shows in place of a record it cannot open is its
     // own, and stays the merge base until the page adopts an account copy it
@@ -1835,18 +1866,19 @@ async function readAccountSettings(
         response.settings
       )
     };
-    if (!record?.underOlderKey) return shown;
-    // Opened under a replaced account key (the one this device accepted
-    // before a rotation, or this page's own until a rotation it just
-    // made): reseal it under the current key now, so no device needs the
-    // older key for it again (#2618). A failed write keeps what was read,
-    // and the next read tries again.
+    if (record?.kind !== 'opened' || !record.underOlderKey) return shown;
+    // Opened under a replaced account key, being exactly the record this
+    // device accepted before the rotation: reseal it under the current key
+    // now, so no device needs the older key for it again (#2618). A failed
+    // write keeps what was read, and the next read (or carry-over) tries
+    // again.
     try {
       return await writeAccountSettings(
         { settings: shown.settings, expectedRevision: response.revision },
         true
       );
-    } catch {
+    } catch (error) {
+      if (options.strict) throw error;
       return shown;
     }
   }
@@ -1885,16 +1917,22 @@ async function readAccountSettings(
 }
 
 /**
- * Reseals the account's settings under the current account key after a
- * rotation this page witnessed (`accountRecordRotation.ts`), opening a
- * record under `previousKey`, the key the page held until then. A record
- * already under the current key is left as it is. The caller owns
- * `previousKey`.
+ * Carries the account's settings over to the current account key after a
+ * rotation (`accountRecordRotation.ts`): the record this device accepted,
+ * still under the replaced key, is opened (under `previousKey`, the key the
+ * page held until it saw the rotation, or through the history) and sealed
+ * again under the current one. A record under the current key, or one this
+ * device does not vouch for, is left as it is. Throws when it should be
+ * tried again. The caller owns `previousKey`.
  */
-export async function resealAccountSettingsAfterRotation(
-  previousKey: Uint8Array
+export async function carryOverAccountSettings(
+  userId: string,
+  previousKey?: Uint8Array | null
 ): Promise<void> {
-  await readAccountSettings({ previousKey });
+  // The settings routes are the signed-in account's: never another's.
+  if ((await sessionUserId()) !== userId)
+    throw new Error('Another account is signed in.');
+  await readAccountSettings({ previousKey, strict: true });
 }
 
 /**
@@ -1976,14 +2014,30 @@ async function writeSealedAccountSettings(
     }
   }
   let theirs: AppSettings | null = null;
+  // Under a replaced account key and not a record this device accepted: it
+  // vouches for nothing, so this save replaces it with what the device
+  // shows rather than waiting on a device that may never come back.
+  let superseded = false;
+  let supersededSequence = 0;
   if (sealed && state?.record) {
     noteAccountRecord(
       sealed.keys.userId,
       sealed.sealing.sealedSettingsSequence(state.record)
     );
-    theirs =
-      state.theirs ??
-      (await sealed.sealing.openSettings(sealed.keys, state.record));
+    if (state.theirs) {
+      theirs = state.theirs;
+    } else {
+      const outcome = await sealed.sealing.openSettingsRecord(
+        sealed.keys,
+        state.record
+      );
+      if (outcome.kind === 'opened') theirs = outcome.settings;
+      if (outcome.kind === 'superseded') {
+        superseded = true;
+        supersededSequence =
+          sealed.sealing.sealedSettingsSequence(state.record) ?? 0;
+      }
+    }
     // The account's sharing switch and route are the Worker's readable
     // copy, not what the record last sealed: a locked device's save
     // changes the one and keeps the other, and merging onto the sealed
@@ -1993,7 +2047,8 @@ async function writeSealedAccountSettings(
       theirs = withAccountServerSettings(theirs, state.readable);
   }
   // The account holds a record this device has not opened: keep it.
-  const keepRecord = !sealed || (Boolean(state?.record) && !theirs);
+  const keepRecord =
+    !sealed || (Boolean(state?.record) && !theirs && !superseded);
   const readablePatch = (settings: AppSettings, sealedSettings?: string) =>
     requestJson<AppSettingsResponse>('/api/settings', {
       method: 'PATCH',
@@ -2012,10 +2067,20 @@ async function writeSealedAccountSettings(
       ? mergeSettingsOntoAccount(state.base, payload.settings, theirs)
       : payload.settings;
   if (!sealed.current()) throw settingsKeyChanged();
+  // Past every record this page saw the account hold, so the Worker takes
+  // it. Replacing a superseded record, only past that one, and only when
+  // no device could have counted that high: the Worker starts the sequence
+  // again for the first record under a new key, which is how a forged
+  // top-of-range record under the old one is left behind.
+  const floor = superseded
+    ? supersededSequence <= sealed.sealing.SEALED_SEQUENCE_RESET_CEILING
+      ? supersededSequence
+      : 0
+    : (accountRecordSequences.get(sealed.keys.userId) ?? 0);
   const sealing = await sealed.sealing.sealSettings(
     sealed.keys,
     settings,
-    accountRecordSequences.get(sealed.keys.userId) ?? 0
+    floor
   );
   // Sealed under the key this save started with: send it only while the
   // page still holds that key in the same session. A lock or a rotation

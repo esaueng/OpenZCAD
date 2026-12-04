@@ -48,36 +48,63 @@ describe('account read lifetimes', () => {
 });
 
 describe('a rotation of the cached account key (#2618)', () => {
-  it('hands the listener a copy of the replaced key, and only on a rotation', async () => {
+  it('tells the listener of every unlock, with a copy of a replaced key', async () => {
     const keys = await import('./unlockedKeys');
     const { privateKey } = await generateEncryptionKeyPair(false);
-    const seen: { userId: string; key: Uint8Array; next: string }[] = [];
-    const remove = keys.onAccountKeyReplaced((userId, previous, next) =>
-      seen.push({ userId, key: previous.accountKey, next: next.commitment })
-    );
+    const seen: { next: string; key: Uint8Array | null }[] = [];
+    const remove = keys.onAccountKeyRemembered((userId, next, previous) => {
+      expect(userId).toBe('account');
+      seen.push({ next: next.commitment, key: previous?.accountKey ?? null });
+    });
     const account = (fill: number, commitment: string) => ({
       generation: 1,
       commitment,
       accountKey: new Uint8Array(32).fill(fill),
       encryptionPrivateKey: privateKey
     });
-    const k1 = account(1, 'k1');
-    keys.rememberUnlockedAccount('account', k1);
-    // The same key unlocked again: no rotation.
     keys.rememberUnlockedAccount('account', account(1, 'k1'));
-    expect(seen).toEqual([]);
+    // The same key unlocked again: told, but nothing was replaced.
+    keys.rememberUnlockedAccount('account', account(1, 'k1'));
+    expect(seen).toEqual([
+      { next: 'k1', key: null },
+      { next: 'k1', key: null }
+    ]);
     // K₂ replaces K₁ (a removal, a recovery-key replacement, the switch).
     keys.rememberUnlockedAccount('account', account(2, 'k2'));
-    expect(seen).toHaveLength(1);
-    expect(seen[0]).toMatchObject({ userId: 'account', next: 'k2' });
     // The listener's own copy, intact while the cache's buffer is zeroed.
-    expect(seen[0]!.key).toEqual(new Uint8Array(32).fill(1));
-    // After a lock nothing is replaced: the next unlock is no rotation.
+    expect(seen[2]).toEqual({ next: 'k2', key: new Uint8Array(32).fill(1) });
+    // After a lock nothing is replaced in this page, though the key moved:
+    // the listener still hears of it (`accountRecordRotation.ts` compares
+    // the key with the one it last carried the records to).
     keys.lockAccount('account');
     keys.rememberUnlockedAccount('account', account(3, 'k3'));
-    expect(seen).toHaveLength(1);
+    expect(seen[3]).toEqual({ next: 'k3', key: null });
     remove();
     keys.rememberUnlockedAccount('account', account(4, 'k4'));
-    expect(seen).toHaveLength(1);
+    expect(seen).toHaveLength(4);
+  });
+
+  it('runs the pre-rotation hook, bounded and never throwing', async () => {
+    vi.useFakeTimers();
+    try {
+      const keys = await import('./unlockedKeys');
+      // None installed: nothing to wait for.
+      await keys.beforeAccountKeyRotation('account');
+      const calls: string[] = [];
+      const remove = keys.onBeforeAccountKeyRotation(async (userId) => {
+        calls.push(userId);
+        throw new Error('offline');
+      });
+      await keys.beforeAccountKeyRotation('account');
+      remove();
+      // A hook that never settles holds a rotation up only so long.
+      keys.onBeforeAccountKeyRotation(() => new Promise(() => undefined));
+      const waiting = keys.beforeAccountKeyRotation('account');
+      await vi.advanceTimersByTimeAsync(keys.BEFORE_ROTATION_MS);
+      await waiting;
+      expect(calls).toEqual(['account']);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -3,12 +3,14 @@ import {
   accountKeyCommitment,
   fromBase64Url,
   INVITATION_TOMBSTONES_RECORD,
+  openRecord,
   readSealedRecordHeader,
   sealRecord,
   toBase64Url,
   toHex
 } from '@openzcad/crypto';
 import type { E2eeInvitationTombstonesSnapshot } from '@openzcad/shared';
+import { recordDigest } from './acceptedRecords';
 import {
   InvitationTombstonesUnavailable,
   sealedInvitationTombstones
@@ -17,14 +19,16 @@ import { memoryInvitationStore } from './invitationStore';
 
 /**
  * #2618: a cancelled-invitations record sealed under a replaced account key
- * is used only when it is the one this device already accepted (its pin),
- * and is then resealed under the current key. Newer content under a
- * replaced key (a removed device's, or a K₁ recovered from a Seal 1 copy)
- * is refused.
+ * is used only when it is exactly the record this device accepted (by
+ * digest), and is then sealed again under the current key. Any other
+ * record under a replaced key, whatever its sequence (a removed device's,
+ * or one from a K₁ recovered from a Seal 1 copy), vouches for nothing:
+ * this device answers from its own copy and its next write replaces it.
  */
 const USER = 'user_alice';
 const CURRENT = Uint8Array.from({ length: 32 }, (_, i) => i + 1);
 const REPLACED = Uint8Array.from({ length: 32 }, (_, i) => 0x80 + i);
+const NEWER = Uint8Array.from({ length: 32 }, (_, i) => 0x40 + i);
 
 async function sealedBook(
   key: Uint8Array,
@@ -42,15 +46,31 @@ async function sealedBook(
   );
 }
 
+async function bookOf(record: string, key = CURRENT) {
+  const { plaintext } = await openRecord(
+    INVITATION_TOMBSTONES_RECORD,
+    key,
+    USER,
+    fromBase64Url(record)
+  );
+  return (
+    JSON.parse(new TextDecoder().decode(plaintext)) as {
+      invitations: Record<string, number>;
+    }
+  ).invitations;
+}
+
 function memoryApi(stored: E2eeInvitationTombstonesSnapshot) {
   const api = {
     stored,
     saves: 0,
+    failing: false,
     tombstones: async () => ({ ...api.stored }),
     async saveTombstones(request: {
       expectedRevision: number;
       record: string;
     }) {
+      if (api.failing) throw new Error('offline');
       const { sequence } = readSealedRecordHeader(
         INVITATION_TOMBSTONES_RECORD,
         fromBase64Url(request.record)
@@ -70,10 +90,15 @@ function memoryApi(stored: E2eeInvitationTombstonesSnapshot) {
 
 function deps(
   api: ReturnType<typeof memoryApi>,
-  pin: number,
-  extra: { previousKey?: Uint8Array } = {}
+  options: {
+    pin?: number;
+    accepted?: string | null;
+    previousKey?: Uint8Array;
+    local?: Record<string, number>;
+  } = {}
 ) {
-  let pinned = pin;
+  let pinned = options.pin ?? 0;
+  let accepted = options.accepted ?? null;
   const keyFor = vi.fn(async (commitment: Uint8Array) => {
     const hex = toHex(commitment);
     if (hex === toHex(await accountKeyCommitment(CURRENT)))
@@ -82,24 +107,39 @@ function deps(
       return REPLACED.slice();
     return null;
   });
+  const local = memoryInvitationStore();
+  const seeded = Promise.all(
+    Object.entries(options.local ?? {}).map(([invitationId, cancelledAt]) =>
+      local.rememberCancelled(USER, { invitationId, cancelledAt })
+    )
+  );
+  const tombstones = sealedInvitationTombstones({
+    userId: USER,
+    api,
+    local,
+    pins: {
+      read: () => pinned,
+      write: (sequence: number) => {
+        pinned = Math.max(pinned, sequence);
+      }
+    },
+    accepted: {
+      read: () => accepted,
+      write: (digest: string) => {
+        accepted = digest;
+      }
+    },
+    currentKey: () => CURRENT.slice(),
+    keyFor,
+    now: () => 1_000,
+    ...(options.previousKey ? { previousKey: options.previousKey } : {})
+  });
   return {
     keyFor,
     pin: () => pinned,
-    tombstones: sealedInvitationTombstones({
-      userId: USER,
-      api,
-      local: memoryInvitationStore(),
-      pins: {
-        read: () => pinned,
-        write: (sequence: number) => {
-          pinned = Math.max(pinned, sequence);
-        }
-      },
-      currentKey: () => CURRENT.slice(),
-      keyFor,
-      now: () => 1_000,
-      ...extra
-    })
+    seeded,
+    tombstones,
+    accepted: () => accepted
   };
 }
 
@@ -111,25 +151,55 @@ const sealedUnder = async (record: string | null) =>
 
 describe('cancelled invitations across an account-key rotation', () => {
   it('uses the record it accepted before the rotation and reseals it', async () => {
+    const record = await sealedBook(REPLACED, 4, { inv_before: 500 });
     const api = memoryApi({
       revision: 3,
       sequence: 4,
-      record: await sealedBook(REPLACED, 4, { inv_before: 500 }),
+      record,
       updatedAt: null
     });
-    const device = deps(api, 4);
+    const device = deps(api, { pin: 4, accepted: await recordDigest(record) });
     expect([...(await device.tombstones.cancelled())]).toEqual(['inv_before']);
     expect(api.saves).toBe(1);
     expect(api.stored.sequence).toBe(5);
     expect(await sealedUnder(api.stored.record)).toBe(
       toHex(await accountKeyCommitment(CURRENT))
     );
+    expect(device.accepted()).toBe(await recordDigest(api.stored.record!));
     // Read again: under the current key now, nothing more to write.
     expect([...(await device.tombstones.cancelled())]).toEqual(['inv_before']);
     expect(api.saves).toBe(1);
   });
 
-  it('refuses newer content sealed under a replaced key', async () => {
+  it('never takes a substituted record at the sequence it pinned (#2618 review)', async () => {
+    // This device accepted record 5 under K₁. The server, with a removed
+    // device, serves other content under K₁ at the same sequence: a
+    // pending invitation passed off as cancelled.
+    const accepted = await sealedBook(REPLACED, 5, { inv_real: 400 });
+    const substituted = await sealedBook(REPLACED, 5, {
+      inv_real: 400,
+      inv_pending: 900
+    });
+    const api = memoryApi({
+      revision: 3,
+      sequence: 5,
+      record: substituted,
+      updatedAt: null
+    });
+    const device = deps(api, {
+      pin: 5,
+      accepted: await recordDigest(accepted),
+      // This device's own copy holds what it accepted.
+      local: { inv_real: 400 }
+    });
+    await device.seeded;
+    expect([...(await device.tombstones.cancelled())]).toEqual(['inv_real']);
+    // Nothing of it is kept here, or sealed under the current key.
+    expect(api.saves).toBe(0);
+    expect([...(await device.tombstones.cancelled())]).toEqual(['inv_real']);
+  });
+
+  it('answers from its own copy for newer content under a replaced key, and its next cancellation replaces it', async () => {
     for (const pin of [0, 4]) {
       const api = memoryApi({
         revision: 3,
@@ -137,32 +207,112 @@ describe('cancelled invitations across an account-key rotation', () => {
         record: await sealedBook(REPLACED, 5, { inv_forged: 900 }),
         updatedAt: null
       });
-      const device = deps(api, pin);
-      await expect(device.tombstones.cancelled()).rejects.toBeInstanceOf(
-        InvitationTombstonesUnavailable
-      );
-      expect(device.keyFor).not.toHaveBeenCalled();
+      const device = deps(api, { pin, local: { inv_mine: 300 } });
+      await device.seeded;
+      // Not stuck: renewal goes on with what this device itself accepted.
+      expect([...(await device.tombstones.cancelled())]).toEqual(['inv_mine']);
       expect(device.pin()).toBe(pin);
       expect(api.saves).toBe(0);
+      // A cancellation here replaces the record, past its sequence.
+      await device.tombstones.cancel('inv_new');
+      expect(api.stored.sequence).toBe(6);
+      expect(Object.keys(await bookOf(api.stored.record!)).sort()).toEqual([
+        'inv_mine',
+        'inv_new'
+      ]);
     }
   });
 
-  it('opens under the key this page held until a rotation, at or above the pin', async () => {
-    const api = memoryApi({
+  it('opens under the key this page held until a rotation only the record it accepted', async () => {
+    const accepted = await sealedBook(REPLACED, 4, { inv_accepted: 700 });
+    const later = await sealedBook(REPLACED, 6, { inv_later: 800 });
+    // The page's previous key opens the later record, but vouches for none
+    // of it.
+    const forgedApi = memoryApi({
       revision: 1,
-      sequence: 4,
-      record: await sealedBook(REPLACED, 4, { inv_just_before: 700 }),
+      sequence: 6,
+      record: later,
       updatedAt: null
     });
     const previousKey = REPLACED.slice();
-    const device = deps(api, 2, { previousKey });
-    expect([...(await device.tombstones.cancelled())]).toEqual([
-      'inv_just_before'
-    ]);
-    expect(await sealedUnder(api.stored.record)).toBe(
-      toHex(await accountKeyCommitment(CURRENT))
-    );
+    const device = deps(forgedApi, {
+      pin: 4,
+      accepted: await recordDigest(accepted),
+      previousKey
+    });
+    expect([...(await device.tombstones.cancelled())]).toEqual([]);
+    expect(forgedApi.saves).toBe(0);
+    // The record it accepted opens under it and is carried over.
+    const api = memoryApi({
+      revision: 1,
+      sequence: 4,
+      record: accepted,
+      updatedAt: null
+    });
+    const carrier = deps(api, {
+      pin: 4,
+      accepted: await recordDigest(accepted),
+      previousKey
+    });
+    await carrier.tombstones.carryOver();
+    expect(await bookOf(api.stored.record!)).toEqual({ inv_accepted: 700 });
     // The caller's copy is its own to wipe.
     expect(previousKey).toEqual(REPLACED);
+  });
+
+  it('carries over what it holds, leaves a record it cannot vouch for when it has nothing, and reports a failed write', async () => {
+    // Nothing of its own: the unvouched record stays for a device that
+    // accepted it.
+    const unvouched = await sealedBook(REPLACED, 3, { inv_other: 100 });
+    const idle = memoryApi({
+      revision: 1,
+      sequence: 3,
+      record: unvouched,
+      updatedAt: null
+    });
+    await deps(idle).tombstones.carryOver();
+    expect(idle.saves).toBe(0);
+    // Under the current key but lacking a cancellation this device holds:
+    // added, so a device whose copy another overwrote puts it back.
+    const current = memoryApi({
+      revision: 1,
+      sequence: 2,
+      record: await sealedBook(CURRENT, 2, { inv_a: 100 }),
+      updatedAt: null
+    });
+    const holder = deps(current, { pin: 2, local: { inv_b: 200 } });
+    await holder.seeded;
+    await holder.tombstones.carryOver();
+    expect(await bookOf(current.stored.record!)).toEqual({
+      inv_a: 100,
+      inv_b: 200
+    });
+    // A write that fails is reported, so the carry-over runs again.
+    const accepted = await sealedBook(REPLACED, 4, { inv_c: 100 });
+    const offline = memoryApi({
+      revision: 1,
+      sequence: 4,
+      record: accepted,
+      updatedAt: null
+    });
+    offline.failing = true;
+    await expect(
+      deps(offline, {
+        pin: 4,
+        accepted: await recordDigest(accepted)
+      }).tombstones.carryOver()
+    ).rejects.toThrow('offline');
+  });
+
+  it('fails closed on a record under a key this device cannot reach', async () => {
+    const api = memoryApi({
+      revision: 1,
+      sequence: 9,
+      record: await sealedBook(NEWER, 9, { inv_x: 1 }),
+      updatedAt: null
+    });
+    await expect(deps(api).tombstones.cancelled()).rejects.toBeInstanceOf(
+      InvitationTombstonesUnavailable
+    );
   });
 });

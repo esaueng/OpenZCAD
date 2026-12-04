@@ -13,6 +13,7 @@ import {
 import type { AppSettings } from '@openzcad/shared';
 import { normalizeAppSettings } from '../appSettings';
 import { realmStorageName } from '../deploymentRealm';
+import { recordDigest, type AcceptedRecords } from './acceptedRecords';
 
 /**
  * Account settings sealed under the account key (ADR-024 amendment
@@ -67,31 +68,60 @@ export interface SealedSettingsKeys {
   accountKey: Uint8Array;
   userId: string;
   pins: SettingsSequencePins;
-  /** An older account key by its commitment (`olderAccountKey`). */
+  /**
+   * An account key of this account by its commitment, from any identity
+   * generation (`accountKeyByCommitment`): null for a key the account never
+   * had, or a newer one this page has not caught up with; throws when it
+   * cannot tell.
+   */
   olderKey?: (commitment: Uint8Array) => Promise<Uint8Array | null>;
   /**
-   * The record this device last opened or wrote (the merge state's), or
-   * null. A record sealed under a replaced account key is adopted through
-   * the key history only when it is exactly this one: content this device
-   * already accepted under its key of the time, resealed at once. Anything
-   * else under a replaced key may come from a removed device, or from a
-   * K₁ recovered from a Seal 1 copy, and is refused (#2618).
+   * The record this device last opened or wrote (`acceptedRecords.ts`). A
+   * record sealed under a replaced account key is opened only when it is
+   * exactly this one: content this device already accepted under its key
+   * of the time, resealed at once. Anything else under a replaced key may
+   * come from a removed device, or from a K₁ recovered from a Seal 1 copy,
+   * whatever its sequence (#2618). Without it, nothing under a replaced
+   * key opens.
    */
-  seenRecord?: string | null;
+  accepted?: AcceptedRecords;
   /**
-   * The key this page held as current until a rotation it just witnessed
-   * (`accountRecordRotation.ts`): a record under it opens at or above the
-   * pin, as it did a moment ago, so the rotation can reseal it.
+   * The key this page held until a rotation, tried before `olderKey` for
+   * the record this device accepted. A key source only: it vouches for
+   * nothing.
    */
   previousKey?: Uint8Array | null;
 }
 
-/** An opened record, and whether a replaced account key sealed it. */
-export interface OpenedSettings {
-  readonly settings: AppSettings;
-  /** Sealed under a replaced key: the caller reseals it under the current one. */
-  readonly underOlderKey: boolean;
-}
+/** What a stored record gives this device. */
+export type SettingsRecordOutcome =
+  | {
+      readonly kind: 'opened';
+      readonly settings: AppSettings;
+      /** Sealed under a replaced key: the caller reseals it under the current one. */
+      readonly underOlderKey: boolean;
+    }
+  /**
+   * Sealed under an account key this account replaced, and not the record
+   * this device accepted: it vouches for nothing. This device keeps its own
+   * values, and its next save replaces the record.
+   */
+  | { readonly kind: 'superseded' }
+  /**
+   * Not usable and not to be sealed over: altered, older than this
+   * device's pin, or under a key this device cannot reach now (a newer one,
+   * or a history that failed to load).
+   */
+  | { readonly kind: 'refused' };
+
+/**
+ * The Worker's cap on the sequence of the first record sealed under a new
+ * account key (`SEALED_SEQUENCE_RESET_CEILING` in
+ * `worker/sealedRecordSequence.ts`): a record under a replaced key above it
+ * can only be forged, and a save replacing it starts from this device's
+ * own pin instead.
+ */
+export const SEALED_SEQUENCE_RESET_CEILING = 0x7fffffff;
 
 /**
  * The sequence a sealed record carries, readable without the key, or null
@@ -128,31 +158,31 @@ export async function sealSettings(
     sequence,
     new TextEncoder().encode(JSON.stringify(normalizeAppSettings(settings)))
   );
+  const record = toBase64Url(sealed);
+  const digest = await recordDigest(record);
   return {
-    record: toBase64Url(sealed),
+    record,
     commit: () => {
       if (keys.pins.read() < sequence) keys.pins.write(sequence);
+      keys.accepted?.write(digest);
     }
   };
 }
 
 /**
- * The settings in a sealed record, or null when this device cannot use it:
- * another account key sealed it that this device may not adopt (see
- * below), it is older than a record this device already opened or wrote (a
- * rollback), or it fails authentication. The caller then keeps this
- * device's own values.
- *
- * A record sealed under a replaced account key opens only when it is the
- * one this device last accepted (`seenRecord`), or under the key this page
- * held until a rotation it just witnessed (`previousKey`). Never new
- * content from an older key: a removed device, or a K₁ recovered from a
- * Seal 1 copy, could otherwise write a record every device adopts (#2618).
+ * What a sealed record gives this device (`SettingsRecordOutcome`). It
+ * opens under the current account key at or above this device's pin. A
+ * record sealed under a replaced account key opens only when it is exactly
+ * the one this device accepted (`accepted`), never new content from an
+ * older key, whatever its sequence: a removed device, or a K₁ recovered
+ * from a Seal 1 copy, could otherwise write a record every device adopts
+ * (#2618).
  */
 export async function openSettingsRecord(
   keys: SealedSettingsKeys,
   record: string
-): Promise<OpenedSettings | null> {
+): Promise<SettingsRecordOutcome> {
+  const refused = { kind: 'refused' } as const;
   let older: Uint8Array | null = null;
   try {
     let sealed: Uint8Array;
@@ -168,18 +198,23 @@ export async function openSettingsRecord(
           commitment === toHex(await accountKeyCommitment(keys.previousKey))
         ) {
           older = keys.previousKey.slice();
-        } else if (keys.seenRecord === record) {
-          // Sealed before an account-key rotation, and accepted here then:
-          // open it with that older key, through the account-key history.
-          older = (await keys.olderKey?.(header.commitment)) ?? null;
+        } else {
+          try {
+            older = (await keys.olderKey?.(header.commitment)) ?? null;
+          } catch {
+            return refused;
+          }
         }
-        if (!older) return null;
+        // Not a key of this account's history: a newer one, left alone.
+        if (!older) return refused;
+        if (keys.accepted?.read() !== (await recordDigest(record)))
+          return { kind: 'superseded' };
         accountKey = older;
       }
-      if (header.sequence < keys.pins.read()) return null;
+      if (header.sequence < keys.pins.read()) return refused;
       sequence = header.sequence;
     } catch (error) {
-      if (isE2eeError(error) || error instanceof Error) return null;
+      if (isE2eeError(error) || error instanceof Error) return refused;
       throw error;
     }
     let plaintext: Uint8Array;
@@ -191,7 +226,7 @@ export async function openSettingsRecord(
         sealed
       ));
     } catch (error) {
-      if (isE2eeError(error)) return null;
+      if (isE2eeError(error)) return refused;
       throw error;
     }
     let settings: AppSettings;
@@ -200,70 +235,24 @@ export async function openSettingsRecord(
         JSON.parse(new TextDecoder().decode(plaintext))
       );
     } catch {
-      return null;
+      return refused;
     }
     keys.pins.write(sequence);
-    return { settings, underOlderKey: older !== null };
+    keys.accepted?.write(await recordDigest(record));
+    return { kind: 'opened', settings, underOlderKey: older !== null };
   } finally {
     // Every exit, a rolled-back record included, wipes the older key.
     older?.fill(0);
   }
 }
 
-/** `openSettingsRecord`'s settings alone. */
+/** `openSettingsRecord`'s settings alone, or null. */
 export async function openSettings(
   keys: SealedSettingsKeys,
   record: string
 ): Promise<AppSettings | null> {
-  return (await openSettingsRecord(keys, record))?.settings ?? null;
-}
-
-/**
- * The account key, older than the current one, whose commitment is
- * `commitment`, opened through the account-key history (each replaced key
- * is wrapped under its successor), or null when this device cannot: keys
- * locked, another identity generation, or a history the server withholds.
- * The caller zeroes the copy.
- */
-export async function olderAccountKey(
-  userId: string,
-  commitment: Uint8Array
-): Promise<Uint8Array | null> {
-  try {
-    const [accountKeys, { createE2eeApi }, { deviceKeyStore }, keySession] =
-      await Promise.all([
-        import('./accountKeys'),
-        import('./e2eeApi'),
-        import('./keychainDeviceKeys'),
-        import('./keySession')
-      ]);
-    const revision = keySession.getKeySessionRevision();
-    const ctx = {
-      userId,
-      api: createE2eeApi(),
-      store: deviceKeyStore(),
-      isCurrent: () => keySession.getKeySessionRevision() === revision
-    };
-    const state = await accountKeys.loadEncryption(ctx);
-    if (state.kind !== 'ready' || !state.account.unlocked) return null;
-    const target = toHex(commitment);
-    const keySequence = accountKeySequences(state.account.list).find(
-      (sequence) =>
-        state.account.list.entries.some(
-          ({ entry }) =>
-            entry.sequence === sequence &&
-            toHex(entry.accountKeyCommitment) === target
-        )
-    );
-    if (keySequence === undefined) return null;
-    return await accountKeys.openAccountKeyChain(
-      ctx,
-      state.account,
-      keySequence
-    );
-  } catch {
-    return null;
-  }
+  const outcome = await openSettingsRecord(keys, record);
+  return outcome.kind === 'opened' ? outcome.settings : null;
 }
 
 /**

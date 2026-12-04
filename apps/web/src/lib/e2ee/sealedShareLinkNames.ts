@@ -11,6 +11,12 @@ import {
 } from '@openzcad/crypto';
 import { normalizeShareLinkLabel } from '@openzcad/shared';
 import { realmStorageName } from '../deploymentRealm';
+import {
+  acceptedRecords,
+  forgetAcceptedRecord,
+  recordDigest,
+  type AcceptedRecords
+} from './acceptedRecords';
 
 /**
  * The owner's names for the share links of end-to-end encrypted projects,
@@ -25,6 +31,12 @@ import { realmStorageName } from '../deploymentRealm';
  * record cannot be opened here (keys locked, another account key this
  * device cannot reach, altered bytes), this device keeps and shows its own
  * copy, and does not overwrite a record it could not read.
+ *
+ * After a rotation of the account key, a record under the replaced key is
+ * opened only when it is exactly the one this device accepted, and then
+ * sealed under the new key (#2618). Any other record under a replaced key
+ * is `superseded`: it vouches for nothing, this device shows its own copy,
+ * and its next save replaces it.
  */
 
 /** A link's name, or a tombstone where it was cleared or the link revoked. */
@@ -369,6 +381,7 @@ function mergeWithVisit(
  */
 export function forgetShareLinkNames(userId: string): void {
   deviceCopies.delete(userId);
+  forgetAcceptedRecord('share-link-names', userId);
   try {
     globalThis.localStorage?.removeItem(`${DEVICE_PREFIX}:${userId}`);
   } catch {
@@ -407,18 +420,24 @@ export interface ShareLinkNameKeys {
   pins: ShareLinkNameSequencePins;
   device: ShareLinkNameDeviceCopy;
   /**
-   * Another account key by its commitment (`accountKeyByCommitment`). A
-   * record under a replaced key opens through it only at exactly this
-   * device's pin: content it already accepted under its key of the time,
-   * which it then reseals (#2618).
+   * Another account key by its commitment (`accountKeyByCommitment`): null
+   * for a key this account never had (or a newer one this page has not
+   * caught up with). A record under a replaced key opens through it only
+   * when it is the record this device accepted (`accepted`), which it then
+   * reseals (#2618).
    */
   olderKey?: (commitment: Uint8Array) => Promise<Uint8Array | null>;
   /**
-   * The key this page held as current until a rotation it just witnessed
-   * (`accountRecordRotation.ts`): a record under it opens at or above the
-   * pin, as it did a moment ago, so the rotation can reseal it.
+   * The key this page held until a rotation, tried before `olderKey` for
+   * the record this device accepted. A key source only: it vouches for
+   * nothing.
    */
   previousKey?: Uint8Array | null;
+  /**
+   * The record this device last opened or wrote (`acceptedRecords.ts`).
+   * Without it no record under a replaced key is opened.
+   */
+  accepted?: AcceptedRecords;
   /**
    * The session's account key as it is now, for sealing: an unlock of the
    * same key may have replaced the buffer `accountKey` names (and zeroed
@@ -460,6 +479,10 @@ function isZeroed(key: Uint8Array): boolean {
  *   key this device has not caught up with, or an older one whose history
  *   failed to load, so overwriting it could lose another device's names
  *   (PR 1921 review).
+ * - `superseded`: sealed under an account key this account replaced, and
+ *   not the record this device accepted. A removed device, or a K₁
+ *   recovered from a Seal 1 copy, could have written it, so it vouches for
+ *   nothing (#2618): this device shows its own copy, and a save replaces it.
  */
 export type OpenedShareLinkNames =
   | {
@@ -469,7 +492,8 @@ export type OpenedShareLinkNames =
       readonly underOlderKey?: true;
     }
   | { readonly kind: 'replace' }
-  | { readonly kind: 'unreadable' };
+  | { readonly kind: 'unreadable' }
+  | { readonly kind: 'superseded' };
 
 export async function openShareLinkNames(
   keys: ShareLinkNameKeys,
@@ -489,20 +513,16 @@ export async function openShareLinkNames(
     if (header.sequence < pinned) return { kind: 'replace' };
     let accountKey = (keys.liveKey ? keys.liveKey() : null) ?? keys.accountKey;
     const commitment = toHex(header.commitment);
+    const digest = await recordDigest(record);
     if (commitment !== toHex(await accountKeyCommitment(accountKey))) {
-      // Sealed under another account key. The key this page held until a
-      // rotation it just witnessed opens what it opened a moment ago. Any
-      // other key, through the account-key history, opens only the record
-      // this device already accepted (its pin), never newer content: a
-      // removed device, or a K₁ recovered from a Seal 1 copy, could write
-      // that. Otherwise leave it alone: it may also be a newer key this
-      // device has not caught up with (#2618).
+      // Sealed under another account key: one this account replaced, or a
+      // newer one this device has not caught up with (left alone).
       if (
         keys.previousKey &&
         commitment === toHex(await accountKeyCommitment(keys.previousKey))
       ) {
         older = keys.previousKey.slice();
-      } else if (pinned > 0 && header.sequence === pinned) {
+      } else {
         try {
           older = (await keys.olderKey?.(header.commitment)) ?? null;
         } catch {
@@ -510,6 +530,9 @@ export async function openShareLinkNames(
         }
       }
       if (!older) return { kind: 'unreadable' };
+      // A replaced key vouches only for the record this device accepted
+      // under it, never for other content, whatever its sequence (#2618).
+      if (keys.accepted?.read() !== digest) return { kind: 'superseded' };
       accountKey = older;
     }
     let plaintext: Uint8Array;
@@ -534,6 +557,7 @@ export async function openShareLinkNames(
     }
     if (!book) return { kind: 'unreadable' };
     keys.pins.write(header.sequence);
+    keys.accepted?.write(digest);
     return older
       ? { kind: 'opened', book, underOlderKey: true }
       : { kind: 'opened', book };
@@ -657,8 +681,9 @@ export async function changeShareLinkNames(
       accountKey.fill(0);
     }
     requireActive(keys);
+    const written = toBase64Url(sealed);
     try {
-      await api.save(snapshot.revision, toBase64Url(sealed));
+      await api.save(snapshot.revision, written);
     } catch (error) {
       if (error instanceof ShareLinkNamesConflict && attempt < SAVE_ATTEMPTS) {
         snapshot = error.current;
@@ -667,6 +692,7 @@ export async function changeShareLinkNames(
       throw error;
     }
     keys.pins.write(sequence);
+    keys.accepted?.write(await recordDigest(written));
     if (!speculative) {
       requireActive(keys);
       keys.device.write(mergeShareLinkNameBooks(keys.device.read(), next));
@@ -734,6 +760,7 @@ async function pageKeys(userId: string): Promise<ShareLinkNameKeys | null> {
     userId,
     pins: localStorageShareLinkNamePins(userId),
     device: localStorageShareLinkNameCopy(userId),
+    accepted: acceptedRecords('share-link-names', userId),
     // Across identity generations: a recovery-key replacement keeps the
     // old account key only in the history (PR 1921 review).
     olderKey: (commitment) => accountKeyByCommitment(userId, commitment),
@@ -842,18 +869,69 @@ export async function renamePageShareLink(
   );
 }
 
+/** Whether `book` already holds every live entry of `device`. */
+function coveredBy(
+  device: ShareLinkNameBook,
+  book: ShareLinkNameBook,
+  now: number
+): boolean {
+  for (const [projectId, links] of Object.entries(device.projects)) {
+    for (const [shareId, entry] of Object.entries(links)) {
+      if (
+        'deleted' in entry &&
+        now - entry.stamp > SHARE_LINK_NAME_TOMBSTONE_MS
+      )
+        continue;
+      const theirs = book.projects[projectId]?.[shareId];
+      if (!theirs || newer(theirs, entry) !== theirs) return false;
+    }
+  }
+  return true;
+}
+
 /**
- * Reseals the account's link names under the current account key after a
- * rotation this page witnessed (`accountRecordRotation.ts`), opening a
- * record under `previousKey`, the key the page held until then. A record
- * already under the current key is only read. The caller owns
- * `previousKey`.
+ * Carries the account's link names over to the current account key after a
+ * rotation (`accountRecordRotation.ts`): the record this device accepted
+ * is sealed again under the current key (opened under `keys.previousKey`,
+ * the key the page held until it saw the rotation, or the history), and
+ * names this device holds that the record lacks are added. A record under
+ * a replaced key that this device does not vouch for is replaced only when
+ * this device has names of its own to put there. Throws when a write
+ * failed or the record could not be read, so the carry-over is tried
+ * again.
  */
-export async function resealPageShareLinkNamesAfterRotation(
+export async function carryOverShareLinkNames(
+  keys: ShareLinkNameKeys,
+  api: ShareLinkNamesApi
+): Promise<void> {
+  requireActive(keys);
+  const snapshot = await api.load();
+  const opened =
+    snapshot.record === null
+      ? null
+      : await openShareLinkNames(keys, snapshot.record);
+  if (opened?.kind === 'unreadable') throw new ShareLinkNamesKeptOnDevice();
+  requireActive(keys);
+  const device = keys.device.read();
+  const now = (keys.now ?? Date.now)();
+  if (opened?.kind === 'opened') {
+    keys.device.write(mergeShareLinkNameBooks(device, opened.book));
+    if (!opened.underOlderKey && coveredBy(device, opened.book, now)) return;
+  } else if (coveredBy(device, EMPTY_SHARE_LINK_NAME_BOOK, now)) {
+    return;
+  }
+  await changeShareLinkNames(keys, api, (book) => book, { speculative: false });
+}
+
+/** `carryOverShareLinkNames` with this page's keys and the Worker's route. */
+export async function carryOverPageShareLinkNames(
   userId: string,
-  previousKey: Uint8Array
+  previousKey?: Uint8Array | null
 ): Promise<void> {
   const keys = await pageKeys(userId);
-  if (!keys) return;
-  await readShareLinkNames({ ...keys, previousKey }, await pageApi());
+  if (!keys) throw new ShareLinkNamesSessionEnded();
+  await carryOverShareLinkNames(
+    previousKey ? { ...keys, previousKey } : keys,
+    await pageApi()
+  );
 }
