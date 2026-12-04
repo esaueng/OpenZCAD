@@ -144,6 +144,16 @@ describe('the compact library', () => {
     expect(screen.queryByRole('group', { name: 'Shelves' })).toBeNull();
   });
 
+  it('heads the page with the product, not the shelf', async () => {
+    const { container } = await renderCompact();
+    const head = container.querySelector<HTMLElement>('.compact-library-head');
+    const title = within(head!).getByRole('heading', { level: 1 });
+    // The mark and the wordmark; the shelf keeps its own name in the
+    // segmented control below.
+    expect(title).toHaveTextContent(/^OpenZCAD$/);
+    expect(title.querySelector('svg')).not.toBeNull();
+  });
+
   it('switches shelves from the segmented control, Shared among them', async () => {
     await renderCompact();
     const shelves = within(screen.getByRole('group', { name: 'Shelves' }));

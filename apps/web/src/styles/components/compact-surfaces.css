@@ -112,10 +112,21 @@
 .compact-library-title {
   flex: 1 1 auto;
   min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
   margin: 0;
   font-size: 22px;
   font-weight: var(--fw-semibold);
   color: var(--color-text);
+}
+
+/* The product mark ahead of the wordmark, sized to the title's cap height
+   as the workspace brand is to its own. */
+.compact-library-title > svg {
+  flex: none;
+  width: 26px;
+  height: 26px;
 }
 
 .compact-library-layout {

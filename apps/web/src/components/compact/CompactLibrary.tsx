@@ -7,6 +7,7 @@ import {
   type RefObject
 } from 'react';
 import { createPortal } from 'react-dom';
+import { BrandMark } from '../BrandMark';
 import { SwipeActionTaps } from './swipeActionTap';
 
 /** The compact library's shelves: the three stores, and Shared beside them. */
@@ -337,7 +338,12 @@ export default function CompactLibrary({
       <div className="compact-library-scrim" aria-hidden="true" />
       <div className="compact-library-head">
         <div className="compact-library-top">
-          <h1 className="compact-library-title">Projects</h1>
+          {/* The product, not the shelf: the segmented shelves under the
+              search already say Projects, Shared, Archive or Trash. */}
+          <h1 className="compact-library-title">
+            <BrandMark compact />
+            OpenZCAD
+          </h1>
           <div
             className="compact-library-layout"
             role="group"
