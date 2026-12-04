@@ -493,7 +493,7 @@ import {
   measurementTopologyOf,
   projectionSignature,
   referenceMeshesDigest,
-  referenceMeshesWellFormed,
+  buildShapesWellFormed,
   restoreKernelSnapshot,
   reuseStateDigest,
   snapshotKernel,
@@ -5054,11 +5054,12 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     ) {
       let restored: RemusKernel | null = null;
       try {
-        // Mesh references are shown as stored: refused unless they are
-        // well formed and the digest captured with them holds (see
-        // `referenceMeshDigest`). The session matched this document, so its
-        // refusal is a rejected restore.
-        const meshDigest = referenceMeshesWellFormed(offered.build)
+        // The stored shapes are read below and mesh references are shown as
+        // stored: refused unless they are well formed and the digest
+        // captured with the meshes holds (see `referenceMeshDigest`). The
+        // session matched this document, so its refusal is a rejected
+        // restore.
+        const meshDigest = buildShapesWellFormed(offered.build)
           ? referenceMeshesDigest(offered.build)
           : undefined;
         if (
@@ -5066,7 +5067,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           (meshDigest !== null && meshDigest !== offered.referenceMeshDigest)
         )
           throw this.rejectSessionRestore(
-            'The session mesh references are damaged or disagree with their digest.'
+            'The session shapes are damaged or their meshes disagree with their digest.'
           );
         restored = restoreKernelSnapshot(offered);
         const checkpointId = restored.checkpoint();

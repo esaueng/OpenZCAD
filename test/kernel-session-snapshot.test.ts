@@ -685,6 +685,24 @@ describe.skipIf(!supported)('persisted history sessions', () => {
     expect(events[0]!.sessionRestore).toBe('restored');
   });
 
+  it('rejects a session whose stored build lost a shape', async () => {
+    const document = await filletedPart();
+    const captured = await capturedSession(document);
+    const shapes = new Map(captured.build.shapes);
+    // Storage damage the session's shape check does not read.
+    shapes.set(
+      [...shapes.keys()][0]!,
+      null as unknown as ReturnType<typeof shapes.get> & object
+    );
+    const session = { ...captured, build: { ...captured.build, shapes } };
+    expect(isPersistedHistorySession(session)).toBe(true);
+    const { derived, events } = await reopen(document, session);
+    expect(events[0]!.sessionRestore).toBe('rejected');
+    expect(comparable(derived)).toEqual(
+      comparable(await freshReplay(document))
+    );
+  });
+
   it('shows nothing before the complete projection unless asked to show it body by body', async () => {
     // A project with no remembered camera frames its first bodies: the
     // viewer would remember that partial fit. Its restore publishes nothing

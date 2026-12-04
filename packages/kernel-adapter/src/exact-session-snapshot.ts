@@ -164,16 +164,20 @@ export function reuseStateDigest(state: PrimitiveReuseState): string | null {
 }
 
 /**
- * Whether every mesh reference in a build has the arrays
- * {@link referenceMeshesDigest} reads, of the types it is used as. A stored
- * session's shape check does not read inside a mesh reference, so storage
- * damage there (a missing array) is found here, before the digest.
+ * Whether every shape a stored build lists is an object and every mesh
+ * reference has the arrays {@link referenceMeshesDigest} reads, of the
+ * types it is used as. A stored session's shape check does not read inside
+ * these, so storage damage there (a lost shape, a missing array) is found
+ * here, before anything reads them.
  */
-export function referenceMeshesWellFormed(
+export function buildShapesWellFormed(
   build: Pick<ExactBuildResult, 'shapes'>
 ): boolean {
-  for (const shape of build.shapes.values()) {
-    const mesh: unknown = shape.referenceMesh;
+  if (!(build.shapes instanceof Map)) return false;
+  for (const entry of build.shapes.values()) {
+    const shape: unknown = entry;
+    if (!isObject(shape)) return false;
+    const mesh = shape.referenceMesh;
     if (mesh === undefined || mesh === null) continue;
     if (
       !isObject(mesh) ||
