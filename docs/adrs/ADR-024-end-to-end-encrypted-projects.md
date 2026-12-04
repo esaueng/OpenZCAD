@@ -5296,9 +5296,11 @@ hash, after checking that hash, with that suite's signature and hash. No
   concurrent change could give.
 - **A viewer does not reject.** A viewer whose engine refuses a stored
   proposal cannot settle its epoch, so it commits nothing until an owner
-  or editor has rejected it: `commitPendingDepartures` returns without a
-  Commit, and a Commit the viewer asked for fails with `role-forbidden`
-  before it is sent.
+  or editor has rejected it. The sweeps of what is due
+  (`commitPendingDepartures`, and `ensureProjectRotated` when a device
+  opens the project) return without a Commit, leaving a due rotation until
+  the proposal is settled; a Commit the viewer asked for fails with
+  `role-forbidden` before it is sent.
 - Everything else is as before: every member processes and settles the
   proposals pending in its epoch before its Commit (a viewer by applying
   them), and an External Commit waits while one is pending (409
@@ -5371,7 +5373,11 @@ This narrows `csf_4113490f`. It does not close it.
     states and references does not verify as its member's, or when its
     reference does not match the stored SelfRemove. After the mismatch,
     its honest Commit lands. After the forged signature, its honest client
-    waits, and the owner rejects the proposal;
+    sends nothing (its own update fails locally), and the owner rejects
+    the proposal;
+  - a viewer facing a proposal its engine refuses, with a rotation due,
+    sends no Commit from `commitPendingDepartures`, and the proposal stays
+    pending;
   - a viewer's own-leaf update that states a member's signed departure as
     rejected is refused with 403, and the proposal stays pending until the
     viewer's honest Commit applies it; an editor's Commit that rejects one

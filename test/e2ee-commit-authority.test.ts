@@ -371,6 +371,15 @@ function referenceAt(message: Uint8Array) {
 }
 
 /** The departing member's SelfRemove as it sent it, held back unsent. */
+/** Counts the Commits `d` sends, from now on. */
+function countCommitRequests(d: Device) {
+  let sent = 0;
+  d.before = async (path, init) => {
+    if (init.method === 'POST' && path.endsWith('/mls/commits')) sent++;
+  };
+  return () => sent;
+}
+
 async function heldSelfRemove(d: Device, projectId: string) {
   let held: { message: string; epoch: number } | null = null;
   d.before = async (path, init) => {
@@ -628,15 +637,15 @@ describe('Commit authority by role', { timeout: 120_000 }, () => {
     // The viewer's engine refuses the forged proposal, which only an owner
     // or editor may reject: its honest client waits, sending nothing, and
     // refuses an update of its own it cannot send while one is pending.
-    viewer.before = undefined;
-    const sent = commits(srv, projectId).length;
+    const sent = countCommitRequests(viewer);
     await commitPendingDepartures(viewer.groups, projectId);
     await failsWith(
       commitProjectGroup(viewer.groups, projectId),
       'role-forbidden'
     );
-    expect(commits(srv, projectId)).toHaveLength(sent);
+    expect(sent()).toBe(0);
     expect(pendingProposals(srv, projectId)).toBe(1);
+    viewer.before = undefined;
 
     // The owner rejects it.
     await commitPendingDepartures(laptop.groups, projectId);
@@ -648,6 +657,38 @@ describe('Commit authority by role', { timeout: 120_000 }, () => {
         projectId
       )
     ).toEqual([{ outcome: 'rejected' }]);
+  });
+
+  it('leaves what is due, a rotation included, while a viewer waits on a proposal its engine refused', async () => {
+    const { srv, viewer, projectId } = await project();
+    // A proposal no engine accepts, stored for the viewer's epoch, and a
+    // rotation the server reports due for the viewer.
+    storeProposal(
+      srv.db,
+      projectId,
+      serverKeyEpoch(srv, projectId),
+      'f'.repeat(64),
+      THIRD
+    );
+    viewer.answer = async (path, init, response) => {
+      if (
+        (init.method ?? 'GET') !== 'GET' ||
+        !path.endsWith('/mls/group-info')
+      ) {
+        return response;
+      }
+      const body = (await response.json()) as { group: object };
+      return Response.json({
+        ...body,
+        group: { ...body.group, rotationDue: true }
+      });
+    };
+    const sent = countCommitRequests(viewer);
+    const before = serverKeyEpoch(srv, projectId);
+    await commitPendingDepartures(viewer.groups, projectId);
+    expect(sent()).toBe(0);
+    expect(serverKeyEpoch(srv, projectId)).toBe(before);
+    expect(pendingProposals(srv, projectId)).toBe(1);
   });
 
   it('refuses a viewer’s Commit that rejects a member’s signed departure, which stays pending', async () => {

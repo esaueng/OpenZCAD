@@ -3138,8 +3138,12 @@ export async function ensureProjectRotated(
       return caught;
     }
   }
-  return commitLoop(ctx, projectId, (status, group, departures) =>
-    dueCommit(ctx, projectId, status, group, departures)
+  return commitLoop(
+    ctx,
+    projectId,
+    (status, group, departures) =>
+      dueCommit(ctx, projectId, status, group, departures),
+    { sweep: true }
   );
 }
 
@@ -3148,14 +3152,19 @@ export async function ensureProjectRotated(
  * departures pending in this epoch (any member may commit them, a viewer
  * included), a removal's rotation, and for the owner the identities that
  * left and hold no leaf, dropped from the roles. Resolves at once when
- * nothing is due.
+ * nothing is due, or when a viewer waits for an owner or editor to reject a
+ * proposal its engine refused (ADR-024, Amendment 2026-12-04).
  */
 export function commitPendingDepartures(
   ctx: ProjectGroupContext,
   projectId: string
 ): Promise<ProjectGroupState> {
-  return commitLoop(ctx, projectId, (status, group, departures) =>
-    dueCommit(ctx, projectId, status, group, departures)
+  return commitLoop(
+    ctx,
+    projectId,
+    (status, group, departures) =>
+      dueCommit(ctx, projectId, status, group, departures),
+    { sweep: true }
   );
 }
 
@@ -3529,7 +3538,8 @@ async function withDueRotation(
  * epoch's material, and rebase onto a winner up to `attempts` times. A null
  * build means nothing needs committing, unless proposals are pending in the
  * epoch (slice 5-5): every Commit settles those, and one is then sent to do
- * just that.
+ * just that. A `sweep` (what is due, rather than a change the caller asked
+ * for) returns quietly when a viewer has to wait for an owner or editor.
  */
 async function commitLoop(
   ctx: ProjectGroupContext,
@@ -3538,7 +3548,8 @@ async function commitLoop(
     status: SessionStatus,
     group: E2eeProjectGroupRecord,
     departures: Departures
-  ) => Promise<BuiltCommit | null>
+  ) => Promise<BuiltCommit | null>,
+  options: { readonly sweep?: boolean } = {}
 ): Promise<ProjectGroupState> {
   const device = requireDevice(ctx);
   const ref = refOf(ctx, device, projectId);
@@ -3558,11 +3569,14 @@ async function commitLoop(
     );
     // Only an owner or editor rejects a stored proposal (ADR-024, Amendment
     // 2026-12-04): a viewer whose engine refused one cannot settle the
-    // epoch, so it commits nothing until an owner or editor has.
+    // epoch, so it commits nothing until an owner or editor has. A sweep
+    // leaves what is due, a rotation included, until then; a change the
+    // viewer asked for fails here, before anything is sent.
     const waits =
       departures.rejected.length > 0 &&
       status.roles?.users.find((user) => user.userId === ctx.account.userId)
         ?.role === 'viewer';
+    if (waits && options.sweep) return caught;
     const asked = waits
       ? await build(status, group, NO_DEPARTURES)
       : ((await build(status, group, departures)) ??
