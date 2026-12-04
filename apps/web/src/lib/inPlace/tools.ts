@@ -741,9 +741,9 @@ export type InPlaceRequest =
       mirrorPlane?: ModelingPlaneReference;
       /** M02 (schema v120): a linear pattern's spacing is its total. */
       spacingMode?: 'total';
-      /** M02 (schema v159): a circular pattern's copies keep their orientation. */
+      /** M02 (schema v163): a circular pattern's copies keep their orientation. */
       orientation?: 'rotated' | 'uniform';
-      /** M02 (schema v159): a grid's third direction. */
+      /** M02 (schema v163): a grid's third direction. */
       axis3?: 'x' | 'y' | 'z';
       spacing3?: ParamValue;
       count3?: ParamValue;
@@ -6511,7 +6511,7 @@ function rowCopies(count: number, at: (index: number) => Vector3) {
 /**
  * Each copy of a grid, column-major as the build labels them, layer by
  * layer: the first layer's copies are `c-r`, a third direction's layer `k`
- * (k ≥ 1) adds `-k` (M02, schema v159).
+ * (k ≥ 1) adds `-k` (M02, schema v163).
  */
 function gridCopies(
   columns: number,
@@ -6780,7 +6780,7 @@ const linearPattern: InPlaceToolSpec = {
 };
 
 /**
- * M02 (schema v159): whether a circular pattern's copies turn with the ring
+ * M02 (schema v163): whether a circular pattern's copies turn with the ring
  * or keep the original's orientation, only moved round it.
  */
 const CIRCULAR_ORIENTATION_OPTION: OptionSpec = {
@@ -6801,7 +6801,7 @@ const CIRCULAR_ORIENTATION_OPTION: OptionSpec = {
   initial: 'rotated'
 };
 
-/** M02 (schema v159): a grid's third direction, or none. */
+/** M02 (schema v163): a grid's third direction, or none. */
 const GRID_THIRD_AXIS_OPTION: OptionSpec = {
   id: 'axis3',
   // Under its own "Third" heading, as First's reads (preview: "Then along"
@@ -6814,7 +6814,7 @@ const GRID_THIRD_AXIS_OPTION: OptionSpec = {
   initial: 'none'
 };
 
-/** M02 (schema v159): how a grid's third direction's depth is given. */
+/** M02 (schema v163): how a grid's third direction's depth is given. */
 const GRID_THIRD_EXTENT_OPTION: OptionSpec = {
   id: 'extent3',
   label: 'Spacing',
@@ -6935,7 +6935,7 @@ const circularPattern: InPlaceToolSpec = {
       ],
       initial: 'equal'
     },
-    // M02 (schema v159).
+    // M02 (schema v163).
     CIRCULAR_ORIENTATION_OPTION
   ],
   hint(slots, options) {
@@ -7513,7 +7513,7 @@ const gridPattern: InPlaceToolSpec = {
       max: 100,
       integer: true
     },
-    // M02 (schema v159): the third direction's layers.
+    // M02 (schema v163): the third direction's layers.
     {
       id: 'spacing3',
       label: 'Spacing 3',
@@ -7618,7 +7618,7 @@ const gridPattern: InPlaceToolSpec = {
         ? {}
         : { spacing2: values.spacing2 ?? 20 }),
       ...(follows('count2', 'count') ? {} : { count2: values.count2 ?? 3 }),
-      // M02 (schema v159): the third direction, with its count and spacing
+      // M02 (schema v163): the third direction, with its count and spacing
       // or total depth.
       ...(third
         ? {
@@ -7690,7 +7690,7 @@ const gridPattern: InPlaceToolSpec = {
         label: along(second, 'count'),
         params: { anchor: body.min }
       },
-      // M02 (schema v159): the third direction's arrow and count, off the
+      // M02 (schema v163): the third direction's arrow and count, off the
       // body's far corner.
       ...(third
         ? [

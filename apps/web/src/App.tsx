@@ -31240,7 +31240,7 @@ export function App() {
           ...(request.path ? { path: request.path } : {}),
           ...(request.mirrorPlane ? { mirrorPlane: request.mirrorPlane } : {}),
           ...(request.spacingMode ? { spacingMode: request.spacingMode } : {}),
-          // M02 (schema v159).
+          // M02 (schema v163).
           ...(request.orientation ? { orientation: request.orientation } : {}),
           ...(request.axis3
             ? {

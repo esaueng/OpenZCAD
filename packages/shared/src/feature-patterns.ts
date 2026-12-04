@@ -25,7 +25,7 @@ export function patternInstanceLabel(
   index: number,
   rows = 1,
   /**
-   * M02 (schema v159): a three-direction grid's columns, so its copies are
+   * M02 (schema v163): a three-direction grid's columns, so its copies are
    * numbered layer by layer. Copies in the first layer keep the `c-r` label
    * a two-direction grid gives them; layer `k` (k ≥ 1) adds `-k`.
    */
@@ -51,10 +51,10 @@ export function patternOriginalLabel(kind: PatternKind): string {
 const POINT_ID = /^[A-Za-z0-9_-]{1,128}$/;
 
 const LINEAR_LABEL = /^(0|[1-9]\d{0,2})$/;
-// M02 (schema v159): a third direction's layers past the first add `-k`.
+// M02 (schema v163): a third direction's layers past the first add `-k`.
 const GRID_LABEL = /^(0|[1-9]\d{0,2})-(0|[1-9]\d{0,2})(-[1-9]\d{0,2})?$/;
 
-/** Whether a grid copy's label names a layer past the first (v159). */
+/** Whether a grid copy's label names a layer past the first (v163). */
 export function isThirdAxisPatternLabel(label: string): boolean {
   return /^\d+-\d+-\d+$/.test(label);
 }
@@ -246,7 +246,7 @@ export function patternSpacingModeProblem(data: {
 }
 
 /**
- * M02 (schema v159): why a pattern's orientation cannot be stored, else
+ * M02 (schema v163): why a pattern's orientation cannot be stored, else
  * null: `'rotated'` or `'uniform'`, on a circular pattern only.
  */
 export function patternOrientationProblem(data: {
@@ -265,7 +265,7 @@ export function patternOrientationProblem(data: {
 const AXES: readonly unknown[] = ['x', 'y', 'z'];
 
 /**
- * M02 (schema v159): why a pattern's third direction cannot be stored, else
+ * M02 (schema v163): why a pattern's third direction cannot be stored, else
  * null. Only a grid has one; `axis3`, `count3` and `spacing3` come
  * together, and `spacingMode3` only with them. A third axis that is one of
  * the grid's own two would stack its layers in their plane. Whether a count

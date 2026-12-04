@@ -1704,7 +1704,7 @@ describe('patterns', () => {
   });
 });
 
-describe('M02 (schema v159) orientation and a third grid direction', () => {
+describe('M02 (schema v163) orientation and a third grid direction', () => {
   const zAxis = {
     id: 'world-z',
     label: 'Z axis',

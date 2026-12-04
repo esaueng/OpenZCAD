@@ -30,7 +30,7 @@ import {
 } from '@openzcad/shared';
 
 /**
- * M02 (schema v159): a circular pattern's copies turned with the ring
+ * M02 (schema v163): a circular pattern's copies turned with the ring
  * (`orientation` absent or `'rotated'`) or moved round it keeping the
  * original's orientation (`'uniform'`), and a grid pattern's third
  * direction (`axis3`, `count3`, `spacing3`, `spacingMode3`), whose layers
@@ -200,8 +200,8 @@ describe('M02 orientation and third direction: labels', () => {
 
 describe('M02 orientation and third direction: document contract', () => {
   const cubeDocument = block(cube);
-  it(`stores both at schema v159 (now v${PROJECT_DOCUMENT_SCHEMA_VERSION})`, () => {
-    expect(PROJECT_DOCUMENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(159);
+  it(`stores both at schema v163 (now v${PROJECT_DOCUMENT_SCHEMA_VERSION})`, () => {
+    expect(PROJECT_DOCUMENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(163);
     const uniform = ring(block(cube, { x: 20, y: 0 }), {
       orientation: 'uniform'
     });
@@ -284,14 +284,14 @@ describe('M02 orientation and third direction: document contract', () => {
     expect(make).toThrow(message);
   });
 
-  it('refuses either field, and a third-layer skip, on a v158 document', () => {
+  it('refuses either field, and a third-layer skip, on a v162 document', () => {
     const older = (document: ProjectDocument) =>
-      ({ ...document, schemaVersion: 158 }) as unknown as ProjectDocument;
+      ({ ...document, schemaVersion: 162 }) as unknown as ProjectDocument;
     expect(() =>
       ring(older(block(cube, { x: 20, y: 0 })), { orientation: 'uniform' })
-    ).toThrow(/require project schema v159/);
+    ).toThrow(/require project schema v163/);
     expect(() => stack(older(block(cube)))).toThrow(
-      /require project schema v159/
+      /require project schema v163/
     );
     expect(() =>
       patternBody(older(cubeDocument), {
@@ -303,7 +303,7 @@ describe('M02 orientation and third direction: document contract', () => {
         spacing: 20,
         skippedInstances: ['1-1-1']
       })
-    ).toThrow(/require project schema v159/);
+    ).toThrow(/require project schema v163/);
   });
 
   it('refuses an orientation on another kind when a document loads', () => {
@@ -330,16 +330,16 @@ describe('M02 orientation and third direction: document contract', () => {
           patternKind: 'points',
           skippedInstances: ['1-2-3']
         },
-        158
+        162
       )
     ).not.toThrow();
     // A sweep's own orientation, in a patch that does not name its kind.
     expect(() =>
-      assertPatternContentSchema({ orientation: 'parallel' }, 158, true)
+      assertPatternContentSchema({ orientation: 'parallel' }, 162, true)
     ).not.toThrow();
     expect(() =>
-      assertPatternContentSchema({ orientation: 'uniform' }, 158, true)
-    ).toThrow(/require project schema v159/);
+      assertPatternContentSchema({ orientation: 'uniform' }, 162, true)
+    ).toThrow(/require project schema v163/);
   });
 
   it('takes a patch that changes one third-direction field (review)', () => {
@@ -355,7 +355,7 @@ describe('M02 orientation and third direction: document contract', () => {
     });
   });
 
-  it('refuses a layer skip added by a kind-less patch on a v158 document', () => {
+  it('refuses a layer skip added by a kind-less patch on a v162 document', () => {
     const flat = patternBody(cubeDocument, {
       name: 'Grid',
       targetBodyId: last(cubeDocument),
@@ -364,13 +364,13 @@ describe('M02 orientation and third direction: document contract', () => {
       axis: 'x',
       spacing: 20
     }).document;
-    const older = { ...flat, schemaVersion: 158 } as unknown as ProjectDocument;
+    const older = { ...flat, schemaVersion: 162 } as unknown as ProjectDocument;
     expect(() =>
       updateFeature(older, {
         featureId: lastFeature(older),
         data: { skippedInstances: ['1-1-1'] }
       })
-    ).toThrow(/require project schema v159/);
+    ).toThrow(/require project schema v163/);
   });
 
   it('clears the orientation and the third direction', () => {

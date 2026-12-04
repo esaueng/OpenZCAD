@@ -1560,7 +1560,7 @@ describe('an untouched edit writes the feature back as stored', () => {
     expect(update).not.toHaveProperty('clearData');
   });
 
-  it('M02 (v159) uniform ring and third grid direction: reopen, write back unchanged, or clear', () => {
+  it('M02 (v163) uniform ring and third grid direction: reopen, write back unchanged, or clear', () => {
     const ctx = (data: FeatureData) => ({
       sketchViews: [],
       datumAxes: undefined,

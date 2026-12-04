@@ -303,7 +303,7 @@ describe('featureValueSummary', () => {
         'mm'
       )
     ).toBe('3 × 2 · 2 skipped');
-    // M02 (schema v159): a third direction's layers, and a uniform ring.
+    // M02 (schema v163): a third direction's layers, and a uniform ring.
     expect(
       featureValueSummary(
         feature({

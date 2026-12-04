@@ -1235,7 +1235,7 @@ export function inPlaceEditSeed(
         seed.slots.axisId = data.axisRef
           ? `datum:${data.axisRef.datumFeatureId}`
           : `world-${data.axis}`;
-        // M02 (schema v159).
+        // M02 (schema v163).
         if (data.orientation === 'uniform')
           seed.options.orientation = 'uniform';
       } else {
@@ -1247,7 +1247,7 @@ export function inPlaceEditSeed(
         value('count2', data.count2);
         seed.options.axis = data.axis;
         seed.options.axis2 = data.axis2 ?? 'y';
-        // M02 (schema v159): the third direction, its depth as stored.
+        // M02 (schema v163): the third direction, its depth as stored.
         if (data.axis3) {
           seed.options.axis3 = data.axis3;
           value('count3', data.count3);
@@ -1849,7 +1849,7 @@ export function inPlaceFeatureUpdate(
           ...(request.path ? { path: request.path } : {}),
           ...(request.mirrorPlane ? { mirrorPlane: request.mirrorPlane } : {}),
           ...(request.spacingMode ? { spacingMode: request.spacingMode } : {}),
-          // M02 (schema v159): an orientation stored as 'rotated' stays so
+          // M02 (schema v163): an orientation stored as 'rotated' stays so
           // while the edit keeps the copies turned.
           ...(orientation ? { orientation } : {}),
           ...(request.axis3
@@ -1884,7 +1884,7 @@ export function inPlaceFeatureUpdate(
             ...(saved.spacingMode && !request.spacingMode
               ? ['spacingMode']
               : []),
-            // M02 (schema v159): turned again, and back to one layer or to
+            // M02 (schema v163): turned again, and back to one layer or to
             // the spacing between layers.
             ...(saved.orientation && !orientation ? ['orientation'] : []),
             ...(['axis3', 'count3', 'spacing3'] as const).filter(

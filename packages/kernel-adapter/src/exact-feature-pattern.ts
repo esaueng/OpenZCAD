@@ -493,7 +493,7 @@ function sourceTools(
 }
 
 /**
- * M02 (schema v159): where a uniform circular feature pattern's copies are
+ * M02 (schema v163): where a uniform circular feature pattern's copies are
  * placed from: the centre of the bounding box of every repeated feature's
  * tool at its own place, with a repeated fillet's or chamfer's edges. One
  * point for all the features, so a boss and its fillet move together.

@@ -4712,7 +4712,7 @@ function circularPatternArm(
 }
 
 /**
- * M02 (schema v159): a grid's third direction. The arm's own instances form
+ * M02 (schema v163): a grid's third direction. The arm's own instances form
  * the first layer and keep their labels and order, so instance 0 stays the
  * original and every `c-r` label names the same copy it did with two
  * directions; layer `k` (k ≥ 1) repeats them `k` steps along `layer`,
@@ -4745,7 +4745,7 @@ export function layeredPatternArm(
 }
 
 /**
- * M02 (schema v159): a ring whose copies keep the original's orientation.
+ * M02 (schema v163): a ring whose copies keep the original's orientation.
  * Copy `i` is translated by where the ring's own placement carries `anchor`
  * (`R·a + t − a`), so the anchor lands where a turned copy's would and the
  * copy is not turned. No kernel entry point moves copies round a ring
@@ -5097,7 +5097,7 @@ function buildPatternFeature(
   if (data.patternKind === 'grid' && (count2 < 2 || count2 > 100)) {
     throw new Error('Pattern count must be between 2 and 100.');
   }
-  // M02 (schema v159): a grid's third direction, its layers multiplying
+  // M02 (schema v163): a grid's third direction, its layers multiplying
   // the instance total too.
   const layered = data.patternKind === 'grid' && data.axis3 !== undefined;
   const count3 = layered
@@ -5192,7 +5192,7 @@ function buildPatternFeature(
       }
       arm = layeredPatternArm(arm, {
         direction: direction3,
-        // M02 (schema v159): a total depth is shared out between layers.
+        // M02 (schema v163): a total depth is shared out between layers.
         spacing: data.spacingMode3 === 'total' ? raw3 / (count3 - 1) : raw3,
         count: count3
       });
@@ -5231,7 +5231,7 @@ function buildPatternFeature(
           count
         )
       : circularPatternArm(kernel, data.axis, angle, count);
-    // M02 (schema v159): copies moved round the ring, not turned with it.
+    // M02 (schema v163): copies moved round the ring, not turned with it.
     if (data.orientation === 'uniform') {
       arm = uniformPatternArm(
         arm,

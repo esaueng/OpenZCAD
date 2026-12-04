@@ -958,13 +958,13 @@ export interface PatternInput {
   mirrorPlane?: ModelingPlaneReference;
   /** M02 (schema v120): a linear pattern's spacing is its total length. */
   spacingMode?: 'total';
-  /** M02 (schema v159), circular only: turn the copies or keep them square. */
+  /** M02 (schema v163), circular only: turn the copies or keep them square. */
   orientation?: PatternOrientation;
-  /** M02 (schema v159), grid only: a third repeat axis, with its count and spacing. */
+  /** M02 (schema v163), grid only: a third repeat axis, with its count and spacing. */
   axis3?: AxisId;
   spacing3?: ParamValue;
   count3?: ParamValue;
-  /** M02 (schema v159), with `axis3`: `spacing3` is the layers' total depth. */
+  /** M02 (schema v163), with `axis3`: `spacing3` is the layers' total depth. */
   spacingMode3?: 'total';
   ids?: BodyFeatureIds;
 }
@@ -5947,7 +5947,7 @@ export function validatePatternDefinition(
   if (data.path) validatePatternPath(document, data.path, ownFeatureId);
   const spacingModeProblem = patternSpacingModeProblem(data);
   if (spacingModeProblem) throw new Error(spacingModeProblem);
-  // M02 (schema v159).
+  // M02 (schema v163).
   const orientationProblem = patternOrientationProblem(data);
   if (orientationProblem) throw new Error(orientationProblem);
   const thirdAxisProblem = patternThirdAxisProblem(data);
@@ -7140,7 +7140,7 @@ const FEATURE_DATA_CLEARABLE_KEYS: Partial<
   // R01: clearing a datum axis returns to the sketch or world axis.
   // U09: clearing a revolve's region returns it to the first-object profile.
   revolve: ['axisRef', 'profile'],
-  // M02 (schema v159): clearing the orientation turns the copies again, and
+  // M02 (schema v163): clearing the orientation turns the copies again, and
   // clearing the third axis's four fields returns to one layer.
   pattern: [
     'axisRef',
@@ -7441,7 +7441,7 @@ export function updateFeature(
   validateFeatureDatumAxisRefs(next, feature.data, feature.featureId);
   if (feature.data.featureKind === 'pattern') {
     // The merged pattern, whole: a patch may add a third layer's skipped
-    // copy to a grid without naming its kind (M02, schema v159).
+    // copy to a grid without naming its kind (M02, schema v163).
     assertPatternContentSchema(feature.data, next.schemaVersion);
     validatePatternDefinition(next, feature.data, feature.featureId);
   }

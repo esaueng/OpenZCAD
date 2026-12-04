@@ -24,7 +24,7 @@ import {
 } from './openzcad-fixtures';
 
 /**
- * M02 (schema v159), with U11's pick-and-drag interaction: a Grid pattern
+ * M02 (schema v163), with U11's pick-and-drag interaction: a Grid pattern
  * given a third direction in Options drags its layer spacing and skips a
  * copy of the second layer by its chip; a Circular pattern set to Uniform
  * keeps each copy's orientation. Both survive undo, redo and reload.

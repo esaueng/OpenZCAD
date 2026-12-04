@@ -417,7 +417,7 @@ export function assertPatternContentSchema(
     });
     if (problem) throw new Error(problem);
   }
-  // M02 (schema v159): a uniform circular pattern and a grid's third
+  // M02 (schema v163): a uniform circular pattern and a grid's third
   // direction. An older reader would turn every copy, or build one layer.
   const whole = !patch && typeof data.patternKind === 'string';
   // A patch that does not name its kind may be a sweep's, whose own
@@ -430,7 +430,7 @@ export function assertPatternContentSchema(
       data.orientation === 'uniform' ||
       data.orientation === 'rotated');
   if (patternOrientation) {
-    assertMinimumProjectSchema(version, 159, 'Circular pattern orientation');
+    assertMinimumProjectSchema(version, 163, 'Circular pattern orientation');
     // A feature update's patch may leave the kind out; the merged pattern
     // is checked whole by `validatePatternDefinition`.
     const problem =
@@ -441,7 +441,7 @@ export function assertPatternContentSchema(
       });
     if (problem) throw new Error(problem);
   }
-  // A skipped copy past the first layer is v159 too, even once the third
+  // A skipped copy past the first layer is v163 too, even once the third
   // axis is gone (the build then ignores it with an advisory). Only a
   // grid's: a points pattern's sketch point id may read `1-2-3` (review).
   const thirdLabel =
@@ -457,7 +457,7 @@ export function assertPatternContentSchema(
     data.spacing3 !== undefined ||
     data.spacingMode3 !== undefined
   ) {
-    assertMinimumProjectSchema(version, 159, 'Third grid pattern direction');
+    assertMinimumProjectSchema(version, 163, 'Third grid pattern direction');
     const problem =
       whole &&
       patternThirdAxisProblem({

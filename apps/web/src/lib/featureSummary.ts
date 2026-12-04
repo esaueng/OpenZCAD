@@ -590,14 +590,14 @@ export function featureValueSummary(
       if (data.patternKind === 'grid') {
         // Absent count2 reads as count (see FeatureData).
         const count2 = data.count2 === undefined ? count : num(data.count2);
-        // M02 (schema v159): a third direction's layers multiply on.
+        // M02 (schema v163): a third direction's layers multiply on.
         const count3 = data.axis3 === undefined ? null : num(data.count3);
         if (data.axis3 !== undefined && count3 === null) return null;
         return count2 === null
           ? null
           : `${count} × ${count2}${count3 === null ? '' : ` × ${count3}`}${gap}`;
       }
-      // M02 (schema v159): copies that keep the original's orientation.
+      // M02 (schema v163): copies that keep the original's orientation.
       if (data.patternKind === 'circular' && data.orientation === 'uniform') {
         return `× ${count} uniform${gap}`;
       }

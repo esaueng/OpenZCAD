@@ -406,7 +406,7 @@ function previewPreparedParameter(
           d.patternKind === 'mirror' ||
           d.sourceFeatureIds !== undefined ||
           d.skippedInstances !== undefined ||
-          // M02 (schema v159): a grid's layers are the exact build's to show.
+          // M02 (schema v163): a grid's layers are the exact build's to show.
           d.axis3 !== undefined
         )
           return null;

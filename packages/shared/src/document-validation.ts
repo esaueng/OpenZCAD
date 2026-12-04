@@ -344,7 +344,7 @@ const FEATURE_ENUM_FIELDS = {
     axis2: AXIS_IDS,
     // M02 (schema v120).
     spacingMode: valuesOf<'total'>({ total: true }),
-    // M02 (schema v159).
+    // M02 (schema v163).
     orientation: valuesOf<PatternOrientation>({ rotated: true, uniform: true }),
     axis3: AXIS_IDS,
     spacingMode3: valuesOf<'total'>({ total: true })
