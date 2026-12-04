@@ -1125,8 +1125,21 @@ export function assertDocumentContentCommandSchema(
       record(command.payload) &&
       record(command.payload.coupling) &&
       command.payload.coupling.kind !== undefined
-    )
+    ) {
       assertAssemblyScrewCouplingSchema(document.schemaVersion);
+      // Refused here as replay refuses it, so a log that validates replays.
+      const { kind, gears } = command.payload.coupling;
+      if (kind !== 'screw')
+        throw new Error(
+          `A logged coupling has an unknown kind${
+            typeof kind === 'string' ? ` "${kind.slice(0, 40)}"` : ''
+          }; only "screw" is known.`
+        );
+      if (gears !== undefined)
+        throw new Error(
+          'A logged coupling cannot be both a screw and a gear pair.'
+        );
+    }
     if (command.kind === 'assembly.explode.set')
       assertAssemblyExplodeSchema(document.schemaVersion);
     if (

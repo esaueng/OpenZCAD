@@ -784,6 +784,40 @@ describe('screw and ratio coupling commands (AS08)', () => {
     ).toBe('Coupling c cannot be both a screw and a gear pair.');
   });
 
+  it('refuses in storage a logged coupling kind that replay refuses', () => {
+    const manager = assembled();
+    addScrew(manager);
+    const saved = JSON.parse(
+      JSON.stringify(manager.document)
+    ) as ProjectDocument;
+    expect(() => assertStorableDocument(saved)).not.toThrow();
+    const logged = (edit: (coupling: Record<string, unknown>) => void) => {
+      const copy = structuredClone(saved);
+      const entry = copy.commandLog.find(
+        (c) => c.kind === 'assembly.coupling.add'
+      )!;
+      edit((entry.payload as { coupling: Record<string, unknown> }).coupling);
+      return copy;
+    };
+    // The live assembly stays valid; only the logged command is wrong.
+    const worm = logged((coupling) => (coupling.kind = 'worm'));
+    expect(() => assertStorableDocument(worm)).toThrow(
+      'A logged coupling has an unknown kind "worm"; only "screw" is known.'
+    );
+    expect(() =>
+      replayCommands(createProjectDocument('Vice', owner), worm.commandLog)
+    ).toThrow();
+    const geared = logged(
+      (coupling) => (coupling.gears = { driver: 'screw', driven: 'nut' })
+    );
+    expect(() => assertStorableDocument(geared)).toThrow(
+      'A logged coupling cannot be both a screw and a gear pair.'
+    );
+    expect(() =>
+      replayCommands(createProjectDocument('Vice', owner), geared.commandLog)
+    ).toThrow();
+  });
+
   it('needs schema v160 for a screw; ratios open in older documents', () => {
     const manager = assembled();
     addScrew(manager);
