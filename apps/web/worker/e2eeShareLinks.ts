@@ -503,6 +503,20 @@ const sessionRequired: () => never = () =>
 const changed = (result: { meta?: { changes?: number } } | undefined) =>
   (result?.meta?.changes ?? 0) > 0;
 
+/**
+ * Whether the request's session is still live as this runs (by the
+ * database's clock), for a fallback that answers or cleans up after its
+ * guarded write changed nothing: an expired session gets 401 there too.
+ */
+async function sessionStillLive(ctx: Context): Promise<boolean> {
+  const live = executionAuthorization(ctx.authorization);
+  const row = await ctx.db
+    .prepare(`SELECT 1 AS live WHERE ${live.sql}`)
+    .bind(...live.binds)
+    .first<{ live: number }>();
+  return row?.live === 1;
+}
+
 // --- Delegation --------------------------------------------------------------
 
 async function putDelegation(
@@ -778,7 +792,9 @@ async function forgetLink(
     refuse(404, 'E2EE_SHARE_LINK_NOT_FOUND', 'This share link does not exist.');
   }
   if (row.revoked_at !== null) {
-    // Asked again: what a failed delete left behind is retried.
+    // Asked again: what a failed delete left behind is retried, under a
+    // session that is still live.
+    if (!(await sessionStillLive(ctx))) sessionRequired();
     await reclaimForgottenSnapshots(ctx, projectId, shareId);
     return json({ ok: true });
   }
@@ -844,6 +860,9 @@ async function forgetLink(
       .bind(projectId, shareId, projectId, shareId, now)
   ]);
   if (!changed(results[0])) {
+    // Nothing changed: an expired session neither cleans up after another
+    // request's forget nor learns how the link stands.
+    if (!(await sessionStillLive(ctx))) sessionRequired();
     const after = await linkRow(ctx.db, projectId, shareId);
     if (after?.revoked_at) {
       await forgetLinkComments(ctx.db, projectId, shareId);
@@ -940,12 +959,17 @@ async function postKey(
   ) {
     refuseDeviceListMoved();
   }
+  // The stored wrap (this one, or the first one stored), served only under
+  // a session that is still live as it is read: one that expired after
+  // admission gets 401, not another member's ciphertext.
+  const live = executionAuthorization(ctx.authorization);
   const stored = await ctx.db
     .prepare(
       `SELECT key_epoch, wrapped FROM e2ee_share_keys
-       WHERE project_id = ? AND share_id = ? AND key_epoch = ?`
+       WHERE project_id = ? AND share_id = ? AND key_epoch = ?
+         AND ${live.sql}`
     )
-    .bind(projectId, shareId, keyEpoch)
+    .bind(projectId, shareId, keyEpoch, ...live.binds)
     .first<{ key_epoch: number; wrapped: string }>();
   if (!stored) {
     const after = await currentKeyEpoch(ctx.db, projectId);
