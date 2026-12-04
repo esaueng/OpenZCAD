@@ -959,8 +959,19 @@ export async function publishEncryptedThumbnail(
  * The page's invitations to encrypted projects (slice 5-3b): the sharing
  * dialog's encrypted branch and Settings › Encryption › Invitations.
  */
-export async function encryptedInvitations(): Promise<InvitationContext> {
-  return (await openedForSession()).invitations;
+export async function encryptedInvitations(
+  /** Refuse unless the page's session is still this account. */
+  expectedUserId?: string
+): Promise<InvitationContext> {
+  return (
+    await openedForSession(
+      expectedUserId === undefined
+        ? undefined
+        : (userId) => {
+            if (userId !== expectedUserId) throw locked();
+          }
+    )
+  ).invitations;
 }
 
 /** The page's share links of encrypted projects (slice 5-10). */

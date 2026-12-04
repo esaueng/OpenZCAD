@@ -62,11 +62,18 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 /**
  * Every request the page sends; each answers success. The session names
  * its account: without one nothing new is created in plaintext (#2618).
+ * The encryption config says closed: an object without `enabled` is not an
+ * answer, and would refuse a plaintext create.
  */
 const network = vi.fn(
-  async (_input: RequestInfo | URL, _init?: RequestInit) =>
+  async (input: RequestInfo | URL, _init?: RequestInit) =>
     new Response(
       JSON.stringify({
+        ...(String(input instanceof Request ? input.url : input).endsWith(
+          '/api/e2ee/config'
+        )
+          ? { enabled: false }
+          : {}),
         ok: true,
         userId: 'user_ctx',
         uploadId: 'mp_1',

@@ -55,6 +55,7 @@ import type {
 import { desktopFetch } from '../desktopBridge';
 import { attachSendCheck, sendingWith } from '../sendChecks';
 import type { AccountView } from './accountKeys';
+import type { EncryptedDocumentsApi } from './encryptedDocumentsApi';
 import { E2eeApiError } from './e2eeApi';
 import {
   catchUpProjectGroup,
@@ -441,6 +442,17 @@ export interface RemovalParticipantOptions {
   groups(account: AccountView, check?: () => void): ProjectGroupContext;
   /** This browser's accepted heads, if it keeps any. */
   readonly pins?: VersionPinStore;
+  /**
+   * Fetches the project's current head and verifies it, and the history
+   * joining it to this browser's pin, then advances the pin (the encrypted
+   * project store's load). A cutoff names only a head this verified
+   * (`cutoffHead`); without it, only heads already pinned are signed.
+   */
+  verifyHead?(
+    account: AccountView,
+    projectId: string,
+    check?: () => void
+  ): Promise<void>;
   /** Statements whose store failed, sent again later; localStorage by default. */
   readonly pending?: PendingCutoffStore;
   readonly now?: () => number;
@@ -455,13 +467,27 @@ const describe = (error: unknown) =>
 const isAbort = (error: unknown) =>
   (error as { name?: unknown } | null)?.name === 'AbortError';
 
+/** The server lists a head for a project that this browser has not verified. */
+export class CutoffHeadUnverifiedError extends Error {
+  override readonly name = 'CutoffHeadUnverifiedError';
+  constructor(readonly projectId: string) {
+    super(
+      'An encrypted project’s newest version could not be checked on this device, so no cutoff was signed for it. Nothing was changed; try again.'
+    );
+  }
+}
+
 /**
- * The newest head the removing browser knows for a project: its pin, or
- * the server's head when that is newer (the revocation is stored by now,
- * so the server accepts nothing more from the removed device, and its
- * earlier versions stay readable). At the same version the pin wins: a
- * server head that differs there is a fork this browser never accepted,
- * and the cutoff must not sign it in.
+ * The head a cutoff names for a project: the newest one this browser
+ * verified and pinned. The identity key signs it as the last version the
+ * revoked device may have written, so it is never a head only the server
+ * reported (audit csf_69bca57f): a server colluding with the stolen device
+ * could list a fork it wrote there. A server head newer than the pin (or
+ * any server head without one) is refused with `CutoffHeadUnverifiedError`
+ * until the browser verifies it (`RemovalParticipantOptions.verifyHead`),
+ * which moves the pin to it. At the same version the pin wins: a server
+ * head that differs there is a fork this browser never accepted, which the
+ * Worker then refuses as an incomplete cutoff.
  */
 export async function cutoffHead(
   pins: VersionPinStore | undefined,
@@ -479,6 +505,73 @@ export async function cutoffHead(
       versionHash: fromHex(pin.headHash)
     };
   }
+  if (!server) return undefined;
+  throw new CutoffHeadUnverifiedError(project.projectId);
+}
+
+/** Whether `error` is the server refusing a read (403 or 404). */
+function readRefused(error: unknown): boolean {
+  const status =
+    error !== null && typeof error === 'object'
+      ? (error as { status?: unknown }).status
+      : undefined;
+  return status === 403 || status === 404;
+}
+
+/**
+ * The project cannot be read by this account at all: the verifier's first
+ * document read was refused (`loadForVerification`).
+ */
+export class ProjectReadRefusedError extends Error {
+  override readonly name = 'ProjectReadRefusedError';
+  constructor(readonly projectId: string) {
+    super(`This account cannot read the encrypted project ${projectId}.`);
+  }
+}
+
+/**
+ * Runs a `verifyHead` load (the encrypted project store's) over `api`. A
+ * refusal (403 or 404) of its first document read, before any succeeded,
+ * becomes `ProjectReadRefusedError`, on which a removal names the server's
+ * head. Every other failure, a refusal after the document was read (of a
+ * version-history page, say) included, is thrown as it is, so the removal
+ * refuses rather than sign a head it did not verify.
+ */
+export async function loadForVerification(
+  projectId: string,
+  api: EncryptedDocumentsApi,
+  load: (api: EncryptedDocumentsApi) => Promise<unknown>
+): Promise<void> {
+  let read = false;
+  let refused = false;
+  const watched: EncryptedDocumentsApi = {
+    ...api,
+    loadDocument: async (id, since) => {
+      try {
+        const document = await api.loadDocument(id, since);
+        read = true;
+        return document;
+      } catch (error) {
+        if (!read && readRefused(error)) refused = true;
+        throw error;
+      }
+    }
+  };
+  try {
+    await load(watched);
+  } catch (error) {
+    if (refused && !read && !isAbort(error)) {
+      throw new ProjectReadRefusedError(projectId);
+    }
+    throw error;
+  }
+}
+
+/** The head the server reported for `project`, unverified. */
+function serverHead(
+  project: E2eeRemovalProjectRecord
+): ProjectRevocationCutoff['head'] {
+  const server = project.head;
   return server
     ? {
         documentVersion: server.documentVersion,
@@ -494,7 +587,46 @@ export function removalParticipant(
   const pending = options.pending ?? localPendingCutoffs();
   // What `prepare` listed, for `written` to sign without a request.
   let listed: E2eeRemovalProjectRecord[] | null = null;
+  // The account `prepare` ran with: the one that still opens the projects'
+  // current keys until the removal's rotations land.
+  let prepared: AccountView | null = null;
   const now = options.now ?? Date.now;
+  /**
+   * `cutoffHead`, verifying a server head newer than the pin first (which
+   * moves the pin to it). Throws `CutoffHeadUnverifiedError` when it still
+   * cannot name a verified head.
+   */
+  const verifiedHead = async (
+    account: AccountView | null,
+    userId: string,
+    project: E2eeRemovalProjectRecord,
+    check?: () => void
+  ): Promise<ProjectRevocationCutoff['head']> => {
+    try {
+      return await cutoffHead(options.pins, userId, project);
+    } catch (error) {
+      if (!(error instanceof CutoffHeadUnverifiedError)) throw error;
+      if (!account || !options.verifyHead) throw error;
+    }
+    // Every project is verified whatever the listing says of it: its
+    // `trashed` and `member` labels come from the same server as its head.
+    try {
+      await options.verifyHead(account, project.projectId, check);
+    } catch (error) {
+      if (isAbort(error)) throw error;
+      // A project this account cannot read at all (a member's, in its
+      // owner's recycle bin, say: its first document read is refused) can
+      // never be verified here, and refusing would let it block every
+      // removal. It names the server's head, as every project did before
+      // the audit fix. Residual: a server can withhold a project (refuse
+      // that read) to keep its head unverified, which is no worse than
+      // before. Any failure once the document was read (a history page
+      // refused, say) refuses the removal.
+      if (error instanceof ProjectReadRefusedError) return serverHead(project);
+      throw new CutoffHeadUnverifiedError(project.projectId);
+    }
+    return cutoffHead(options.pins, userId, project);
+  };
   /**
    * The statement of `step`'s entry, from the projects listed now; only
    * when that request fails does the listing from before the identity key
@@ -513,7 +645,15 @@ export function removalParticipant(
     if (current.length === 0) return undefined;
     const cutoffs: ProjectRevocationCutoff[] = [];
     for (const project of current) {
-      const head = await cutoffHead(options.pins, step.userId, project);
+      // Verified (and pinned) before the identity key signs it; one that
+      // cannot be leaves the entry without cutoffs, which the Worker
+      // refuses, so nothing is changed.
+      const head = await verifiedHead(
+        prepared,
+        step.userId,
+        project,
+        step.assertActive
+      );
       cutoffs.push({
         projectId: project.projectId,
         // The next epoch: the rotation's, which the revoked device never
@@ -551,6 +691,7 @@ export function removalParticipant(
         () => undefined
       );
       listed = null;
+      prepared = account;
       let projects: E2eeRemovalProjectRecord[];
       try {
         projects = (await api.list()).projects;
@@ -574,10 +715,22 @@ export function removalParticipant(
         ...options.groups(account),
         revocations: revocationStatements(api, account)
       };
-      if (!groups.device) return;
+      if (groups.device) {
+        for (const project of projects) {
+          await catchUpProjectGroup(groups, project.projectId).catch(
+            () => undefined
+          );
+        }
+      }
+      // Each listed head verified and pinned now, while the removed device
+      // is still certified, so the cutoffs signed later name it. One that
+      // fails here is tried again when they are signed, and a device
+      // removal stops there rather than sign what the server reported.
       for (const project of projects) {
-        await catchUpProjectGroup(groups, project.projectId).catch(
-          () => undefined
+        await verifiedHead(account, account.userId, project).catch(
+          (error: unknown) => {
+            if (isAbort(error)) throw error;
+          }
         );
       }
     },
@@ -688,13 +841,26 @@ export function removalParticipant(
         statements.forget();
         cutoffsStored = true;
       };
+      // A head this browser could not verify is never signed in: the
+      // statement stored with the entry (whose heads were verified) stands,
+      // and the rotations below still go ahead.
+      let unverified = false;
       if (signs) {
         for (const project of projects) {
-          const head = await cutoffHead(
-            options.pins,
-            step.account.userId,
-            project
-          );
+          let head: ProjectRevocationCutoff['head'];
+          try {
+            head = await verifiedHead(
+              step.account,
+              step.account.userId,
+              project,
+              guard
+            );
+          } catch (error) {
+            if (isAbort(error)) throw error;
+            unverified = true;
+            left.push({ projectId: '*', reason: describe(error) });
+            break;
+          }
           predicted.set(project.projectId, {
             projectId: project.projectId,
             // The next epoch: the rotation's, which the revoked device
@@ -703,6 +869,9 @@ export function removalParticipant(
             ...(head ? { head } : {})
           });
         }
+      }
+      if (signs && unverified) predicted.clear();
+      if (signs && !unverified) {
         try {
           await store([...predicted.values()]);
         } catch (error) {
@@ -758,6 +927,7 @@ export function removalParticipant(
       }
       if (
         signs &&
+        !unverified &&
         [...corrected].some(
           ([id, c]) => c.cutoffEpoch !== predicted.get(id)!.cutoffEpoch
         )

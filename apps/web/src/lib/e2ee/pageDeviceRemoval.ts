@@ -13,6 +13,7 @@ import {
 } from './accountKeys';
 import {
   createRevocationCutoffsApi,
+  loadForVerification,
   removalParticipant,
   revocationStatements,
   type RemovalOutcome,
@@ -101,6 +102,34 @@ export function pageRemovalParticipant(
         check ? checkedFetch(check, desktopFetch) : desktopFetch
       ),
     pins: versionPins(),
+    // A cutoff names only a head this page verified: the encrypted
+    // project store's load checks it and the history from the pin, then
+    // moves the pin (audit csf_69bca57f).
+    verifyHead: async (account, projectId, check) => {
+      const [{ createEncryptedProjectStore }, { createBlobReferenceRegistry }] =
+        await Promise.all([
+          import('./encryptedProjectStore'),
+          import('./blobReferences')
+        ]);
+      const fetcher = check ? checkedFetch(check, desktopFetch) : desktopFetch;
+      const groups = pageGroups(e2ee, account, fetcher);
+      const references = createBlobReferenceRegistry();
+      try {
+        await loadForVerification(
+          projectId,
+          createEncryptedDocumentsApi(fetcher),
+          (api) =>
+            createEncryptedProjectStore({
+              groups,
+              pins: versionPins(),
+              blobReferences: references,
+              api
+            }).loadProject(projectId)
+        );
+      } finally {
+        references.clear();
+      }
+    },
     onOutcome
   });
   // While encrypted projects are closed to the account there is nothing to

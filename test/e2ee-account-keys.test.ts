@@ -1902,6 +1902,133 @@ describe('replacing the recovery key', () => {
     expect(generation()).toMatchObject({ generation: 2 });
   });
 
+  it('keeps a device that signed another owner’s encrypted project out of a replacement (audit csf_44a613fd)', async () => {
+    const srv = server();
+    const { laptop, recovery } = await setUp(srv);
+    const phone = await enrolled(srv, recovery.secret, 'Phone');
+    const phoneId = phone.account.device!.deviceId;
+    const now = '2026-10-25T00:00:00.000Z';
+    srv.db
+      .prepare('INSERT INTO users (id, email, created_at) VALUES (?, ?, ?)')
+      .run('user_bob', 'bob@example.com', now);
+    srv.db
+      .prepare('INSERT INTO users (id, email, created_at) VALUES (?, ?, ?)')
+      .run('user_eve', 'eve@example.com', now);
+    // Bob's encrypted project, where this account's phone held a leaf as
+    // an editor (and still does in the registry after a removal).
+    const project = (id: string) => {
+      srv.db
+        .prepare(
+          `INSERT INTO projects (id, user_id, name, document_json,
+             document_version, updated_at, storage_format)
+           VALUES (?, 'user_bob', '', '{}', 1, ?, 2)`
+        )
+        .run(id, now);
+      srv.db
+        .prepare(
+          `INSERT INTO e2ee_project_leaves (project_id, user_id, device_id,
+             leaf_key, certification, created_at)
+           VALUES (?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          id,
+          USER,
+          phoneId,
+          id.padEnd(87, 'k').slice(0, 87),
+          'c'.repeat(98),
+          now
+        );
+    };
+    const replace = async () =>
+      replaceRecoveryKey(
+        laptop,
+        ready(await loadEncryption(laptop)),
+        (await generateRecoveryKey()).secret,
+        recovery.secret
+      );
+    const generation = () =>
+      srv.db
+        .prepare(
+          'SELECT MAX(generation) AS generation FROM e2ee_identities WHERE user_id = ?'
+        )
+        .get(USER);
+    const clear = (id: string) =>
+      srv.db.prepare('DELETE FROM projects WHERE id = ?').run(id);
+
+    // A version the phone signed there, as the editor it was.
+    project('proj_bob_version');
+    srv.db
+      .prepare(
+        `INSERT INTO e2ee_project_versions (project_id, document_version,
+           version_hash, key_epoch, prefix, signature, signer_user_id,
+           signer_device_id, envelope_inline, envelope_bytes,
+           wrapped_version_key, created_at)
+         VALUES ('proj_bob_version', 1, ?, 0, ?, ?, ?, ?, 'e', 1, ?, ?)`
+      )
+      .run(
+        'v'.repeat(64),
+        'p'.repeat(11),
+        's'.repeat(98),
+        USER,
+        phoneId,
+        'w'.repeat(55),
+        now
+      );
+    expect((await refusal(replace())).code).toBe('E2EE_DEVICE_SIGNED_PROJECTS');
+    expect(generation()).toMatchObject({ generation: 1 });
+    clear('proj_bob_version');
+
+    // Project info the phone signed there.
+    project('proj_bob_info');
+    srv.db
+      .prepare(
+        `INSERT INTO e2ee_project_envelopes (project_id, kind, scope, sequence,
+           key_epoch, envelope, wrapped_version_key, signature,
+           signer_device_id, updated_at)
+         VALUES ('proj_bob_info', 'project-info', '', 1, 0, 'e', ?, ?, ?, ?)`
+      )
+      .run('w'.repeat(55), 's'.repeat(98), phoneId, now);
+    expect((await refusal(replace())).code).toBe('E2EE_DEVICE_SIGNED_PROJECTS');
+    expect(generation()).toMatchObject({ generation: 1 });
+    clear('proj_bob_info');
+
+    // A key archive the phone signed there.
+    project('proj_bob_archive');
+    srv.db
+      .prepare(
+        `INSERT INTO e2ee_key_archives (project_id, key_epoch, envelope,
+           wrapped_version_key, signature, signer_device_id, created_at)
+         VALUES ('proj_bob_archive', 1, 'e', ?, ?, ?, ?)`
+      )
+      .run('w'.repeat(55), 's'.repeat(98), phoneId, now);
+    expect((await refusal(replace())).code).toBe('E2EE_DEVICE_SIGNED_PROJECTS');
+    expect(generation()).toMatchObject({ generation: 1 });
+    clear('proj_bob_archive');
+
+    // Another account's device that happens to share the id signs nothing
+    // of this account's: Eve's version in Bob's project, where the phone
+    // holds a leaf but signed nothing, does not hold the replacement up.
+    project('proj_bob_other');
+    srv.db
+      .prepare(
+        `INSERT INTO e2ee_project_versions (project_id, document_version,
+           version_hash, key_epoch, prefix, signature, signer_user_id,
+           signer_device_id, envelope_inline, envelope_bytes,
+           wrapped_version_key, created_at)
+         VALUES ('proj_bob_other', 1, ?, 0, ?, ?, 'user_eve', ?, 'e', 1, ?, ?)`
+      )
+      .run(
+        'v'.repeat(64),
+        'p'.repeat(11),
+        's'.repeat(98),
+        phoneId,
+        'w'.repeat(55),
+        now
+      );
+    ready(await replace());
+    expect(generation()).toMatchObject({ generation: 2 });
+  });
+
   it('keeps a removed device that signed encrypted projects out of a replacement too (#894 review)', async () => {
     const srv = server();
     const { laptop, recovery } = await setUp(srv);
