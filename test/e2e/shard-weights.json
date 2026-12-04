@@ -47,6 +47,7 @@
   "encryption-device-approval.spec.ts": 40,
   "encryption-passkeys.spec.ts": 10,
   "encryption-pins.spec.ts": 6,
+  "encryption-pq-switch.spec.ts": 55,
   "encryption-session.spec.ts": 6,
   "encryption-settings.spec.ts": 7,
   "exact-section.spec.ts": 16,
