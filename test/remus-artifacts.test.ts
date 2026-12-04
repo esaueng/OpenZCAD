@@ -696,12 +696,16 @@ describe('deploy paths run the release build check', () => {
   };
 
   it('rebuilds and checks before migrating or publishing', () => {
-    const beta = scripts('apps/web/package.json')['deploy:beta']!;
-    expect(
-      beta.startsWith(`pnpm -w run build && ${RELEASE_BUILD_CHECK} && `)
-    ).toBe(true);
-    expect(beta.indexOf('check:release-build')).toBeLessThan(
-      beta.indexOf('apply-beta-migrations')
+    for (const channel of ['beta', 'stable']) {
+      const deploy = scripts('apps/web/package.json')[`deploy:${channel}`]!;
+      expect(
+        deploy.startsWith(
+          `pnpm -w run build:official && ${RELEASE_BUILD_CHECK} && node ../../scripts/apply-beta-migrations.mjs`
+        )
+      ).toBe(true);
+    }
+    expect(scripts('package.json')['build:official']).toBe(
+      'OZ_REQUIRE_E2EE_CONFIG=1 VITE_E2E=0 pnpm build'
     );
     const selfhost = scripts('package.json')['deploy:selfhost']!;
     expect(selfhost).toContain('pnpm build && pnpm check:release-build && ');

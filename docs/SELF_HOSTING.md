@@ -342,6 +342,16 @@ delete` as part of an update.
 
 ## End-to-end encryption
 
+Build self-hosted web assets with `pnpm build` or use `pnpm deploy:selfhost`.
+These builds still support plaintext-only hosts where `/api/e2ee/config`
+returns 404 or a static HTML page.
+
+The hosted beta and stable deploys use `pnpm build:official`, which
+compiles `OZ_REQUIRE_E2EE_CONFIG=1` into the web client. Desktop and iOS
+bundles that use the hosted API enable the same requirement automatically
+at build time. The server and the app URL cannot change this setting.
+Local Vite development and Playwright builds use the self-hosted behavior.
+
 OpenZCAD can encrypt project data in the browser before it reaches your
 Worker ([ADR-024](adrs/ADR-024-end-to-end-encrypted-projects.md)). Every
 encryption flag ships closed in `wrangler.selfhost.example.jsonc`. (The

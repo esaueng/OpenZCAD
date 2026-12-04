@@ -1564,6 +1564,22 @@ that may be "Keep both" or recovery copies of them.
   (`E2EE_PREFERENCE_UNVERIFIED`) rather than reading as no. A folder sync
   that meets the refusal mid-visit seals from its next round.
 
+### Encryption config on first use
+
+The hosted beta and stable web builds and their desktop and iOS bundles
+require a successful JSON response from `/api/e2ee/config` with a boolean
+`enabled` before a device without a pinned opt-in or post-quantum floor
+creates an account project or writes a library record. Either boolean is
+a valid answer and the normal encryption decision follows. A 404, HTML
+page or malformed reply stops the write. For a new project, the client shows
+“Can’t reach the encryption service” and offers Retry, which requests fresh
+config. Existing device pins continue to apply.
+
+The client selects this policy at build time with
+`OZ_REQUIRE_E2EE_CONFIG`. Self-hosted web builds leave it off so a missing
+encryption route still supports plaintext-only deployments. See
+[Self-hosting](../SELF_HOSTING.md#end-to-end-encryption).
+
 ### Account settings
 
 Settings are the user's own words and habits: custom assistant

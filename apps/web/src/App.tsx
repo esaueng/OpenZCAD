@@ -609,6 +609,7 @@ import {
   api,
   assistantHeldUnsettled,
   carryEncryptionRequirement,
+  E2EE_CONFIG_UNAVAILABLE_CODE,
   encryptedPinProblem,
   encryptedPinsResetElsewhere,
   encryptedProjectResetElsewhere,
@@ -18470,7 +18471,8 @@ export function App() {
   /** Resolves true once the new project is the one on screen. */
   async function handleCreateProject(
     name: string,
-    units: UnitSystem
+    units: UnitSystem,
+    offerRetry = false
   ): Promise<boolean> {
     let opened = false;
     const isCurrent = beginProjectNavigation();
@@ -18553,6 +18555,23 @@ export function App() {
         ) {
           setCloudAvailable(true);
           setStatus(errorMessage(error, 'Could not create the project.'));
+          if (error.code === E2EE_CONFIG_UNAVAILABLE_CODE && offerRetry) {
+            const userId = session?.userId;
+            announce(
+              error.message,
+              {
+                label: 'Retry',
+                run: () => {
+                  if (
+                    onStartScreenRef.current &&
+                    sessionRef.current?.userId === userId
+                  )
+                    void handleCreateProject(name, units, true);
+                }
+              },
+              { tone: 'warning' }
+            );
+          }
           return false;
         }
         const sessionExpired =
@@ -41061,7 +41080,9 @@ export function App() {
           demos={START_SCREEN_DEMOS}
           defaultUnits={appSettings.general.defaultUnits}
           cardSize={appSettings.appearance.libraryCardSize}
-          onCreate={(name, units) => void handleCreateProject(name, units)}
+          onCreate={(name, units) =>
+            void handleCreateProject(name, units, true)
+          }
           onOpen={(projectId) => void handleOpenProject(projectId)}
           onOpenDemo={handleOpenDemo}
           onCopyDemo={handleCopyDemo}
