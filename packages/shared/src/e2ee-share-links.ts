@@ -436,7 +436,8 @@ export function createE2eeShareLinksApi(fetcher: Fetch): E2eeShareLinksApi {
         credentials: 'omit',
         headers: {
           [SHARE_LINK_TOKEN_HEADER]: token,
-          'content-type': 'application/json'
+          'content-type': 'application/json',
+          prefer: 'return=representation'
         },
         body: JSON.stringify(request)
       });

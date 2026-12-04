@@ -196,7 +196,18 @@ export interface AssemblyCoupling {
    * coupling goes when either part leaves the assembly.
    */
   gears?: AssemblyCouplingGears;
+  /**
+   * AS08 (schema v160): what the coupling was made as, when not a gear pair
+   * or a plain ratio. `screw`: a revolute joint's turn driving a slider by a
+   * thread's lead; the ratio is ±lead / 360 and holds the thread's hand. A
+   * ratio typed between the same joints stores the same relation, so the
+   * kind is what tells them apart. Absent: a gear pair (`gears`) or a ratio.
+   */
+  kind?: AssemblyCouplingKind;
 }
+
+/** What a coupling was made as, beyond a gear pair or a plain ratio. */
+export type AssemblyCouplingKind = 'screw';
 
 /** Component ids of a coupled gear pair. */
 export interface AssemblyCouplingGears {
@@ -728,6 +739,12 @@ function couplingsError(
       for (const componentId of [gears.driver, gears.driven])
         if (!set.components.some((c) => c.id === componentId))
           return `Coupling ${id} names gear ${componentId}, which is not in the assembly.`;
+    }
+    if (coupling.kind !== undefined) {
+      if (coupling.kind !== 'screw')
+        return `Coupling ${id} has an unknown kind.`;
+      if (coupling.gears !== undefined)
+        return `Coupling ${id} cannot be both a screw and a gear pair.`;
     }
     const a = find(couplingEndKey(driver));
     const b = find(couplingEndKey(driven));

@@ -54,6 +54,9 @@
       "@openzcad/viewport/move-transform": [
         "./packages/viewport/src/gizmo/moveTransform.ts"
       ],
+      "@openzcad/viewport/section-plane": [
+        "./packages/viewport/src/sectionPlane.ts"
+      ],
       "@openzcad/viewport/space-mouse": [
         "./packages/viewport/src/input/spaceMouse.ts"
       ],

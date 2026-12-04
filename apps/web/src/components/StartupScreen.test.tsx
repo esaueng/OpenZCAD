@@ -102,9 +102,83 @@ describe('startup screen', () => {
     await act(async () => vi.advanceTimersByTimeAsync(5900));
     expect(screen.queryByText(/take longer to rebuild/)).toBeNull();
     await act(async () => vi.advanceTimersByTimeAsync(200));
-    expect(screen.getByText(/take longer to rebuild/)).toBeVisible();
+    expect(screen.getByText(/take longer to rebuild/)).toHaveTextContent(
+      'Complex models take longer to rebuild. 6 s elapsed.'
+    );
+    await act(async () => vi.advanceTimersByTimeAsync(94_000));
+    expect(screen.getByText(/take longer to rebuild/)).toHaveTextContent(
+      '1 min 40 s elapsed.'
+    );
     rerender(<StartupScreen stage="panels" />);
     expect(screen.queryByText(/take longer to rebuild/)).toBeNull();
+    // A new model build counts from zero again.
+    rerender(<StartupScreen stage="model" />);
+    expect(screen.queryByText(/take longer to rebuild/)).toBeNull();
+    await act(async () => vi.advanceTimersByTimeAsync(6000));
+    expect(screen.getByText(/6 s elapsed/)).toBeVisible();
+  });
+
+  // Large-step plan cause 6: a 100 s open read "Building the model" the
+  // whole time although the worker reported every body.
+  it('shows the worker’s stage and body count while the model builds', async () => {
+    vi.useFakeTimers();
+    const { rerender } = render(
+      <StartupScreen
+        projectName="Bracket"
+        stage="model"
+        progress={{
+          stage: 'sources',
+          name: 'Loading imported sources',
+          index: 0,
+          total: 0,
+          status: 'started'
+        }}
+      />
+    );
+    const status = screen.getByRole('status', { name: 'Restoring workspace' });
+    // An ordinary open never flashes through the worker's stages: the
+    // sources stage is reported by every rebuild, imported files or not.
+    expect(status).toHaveTextContent('Building the model');
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expect(status).toHaveTextContent('Loading imported files');
+    const detail = screen.getByText('Loading imported files');
+    rerender(
+      <StartupScreen
+        projectName="Bracket"
+        stage="model"
+        progress={{
+          stage: 'measurement',
+          name: 'Body 7',
+          index: 7,
+          total: 25,
+          status: 'started'
+        }}
+      />
+    );
+    expect(status).toHaveTextContent('Measuring body 7 of 25');
+    expect(status).not.toHaveTextContent('Building the model');
+    // The same element: a new count does not replay the entrance animation.
+    expect(screen.getByText('Measuring body 7 of 25')).toBe(detail);
+    rerender(<StartupScreen projectName="Bracket" stage="model" />);
+    expect(status).toHaveTextContent('Building the model');
+  });
+
+  it('keeps the panel and offline copy whatever the worker last said', () => {
+    const progress = {
+      stage: 'measurement' as const,
+      name: 'Body 2',
+      index: 2,
+      total: 3,
+      status: 'completed' as const
+    };
+    const { rerender } = render(
+      <StartupScreen stage="panels" progress={progress} />
+    );
+    expect(screen.getByText('Loading tools and panels')).toBeVisible();
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+    rerender(<StartupScreen stage="model" progress={progress} loadingChunks />);
+    expect(screen.getByText(/You’re offline/)).toBeVisible();
+    expect(screen.queryByText('Measuring body 2 of 3')).toBeNull();
   });
 
   it('phase-locks the building mark to the page clock across remounts', () => {

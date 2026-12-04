@@ -303,17 +303,25 @@ export function parseCommentLog(
  * the latest resolution by its author or the owner; the owner's `hidden`
  * list removes comments (a thread with its replies); a reply whose thread
  * is gone is dropped. Ordered by time, then id.
+ *
+ * `ownerUserId` must come from the project's verified roles, never from a
+ * document any editor can write (#2618). Null, while the owner is not
+ * known, gives nobody the owner's powers: no log's `hidden` list applies
+ * and only a thread's author resolves it.
  */
 export function mergeCommentLogs(
   logs: readonly { userId: string; record: CommentLogRecord }[],
-  ownerUserId: string,
+  ownerUserId: string | null,
   /**
    * Commenter-link visitors' comments (L08, plan decision 2): threads and
    * replies like members', resolved only by the owner.
    */
   visitors: readonly ProjectComment[] = []
 ): ProjectComment[] {
-  const owner = logs.find((log) => log.userId === ownerUserId);
+  const owner =
+    ownerUserId === null
+      ? undefined
+      : logs.find((log) => log.userId === ownerUserId);
   const hidden = new Set(owner?.record.hidden ?? []);
   const all: ProjectComment[] = [];
   const authors = new Map<string, string>();
@@ -340,7 +348,7 @@ export function mergeCommentLogs(
   for (const comment of visitors) {
     if (authors.has(comment.commentId)) continue;
     // No member wrote it: only the owner's resolutions count.
-    authors.set(comment.commentId, ownerUserId);
+    authors.set(comment.commentId, ownerUserId ?? '');
     all.push({ ...comment, resolvedAt: null, resolvedByName: null });
   }
   const threads = new Set(
@@ -357,7 +365,11 @@ export function mergeCommentLogs(
     for (const resolution of log.record.resolutions) {
       const author = authors.get(resolution.threadId);
       if (author === undefined) continue;
-      if (log.userId !== author && log.userId !== ownerUserId) continue;
+      if (
+        log.userId !== author &&
+        (ownerUserId === null || log.userId !== ownerUserId)
+      )
+        continue;
       const current = latest.get(resolution.threadId);
       if (!current || resolution.at > current.at)
         latest.set(resolution.threadId, {

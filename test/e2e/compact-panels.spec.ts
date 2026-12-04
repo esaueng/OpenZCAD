@@ -3,7 +3,8 @@ import {
   dropTapAfterFling,
   expectReachable,
   openCompactSearch,
-  smallTargets
+  smallTargets,
+  newCompactProject
 } from './compactHelpers';
 import { expect, stubApi, test } from './openzcad-fixtures';
 
@@ -39,18 +40,11 @@ async function preferCompact(page: Page) {
   }, LAYOUT_KEY);
 }
 
-async function openCompactProject(page: Page, name: string) {
+async function openCompactProject(page: Page) {
   await stubApi(page);
   await preferCompact(page);
   await page.goto('/');
-  await page.getByLabel('Project name').fill(name);
-  await page.getByRole('button', { name: 'New project' }).tap();
-  await expect(page.locator('.app-shell[data-shell="compact"]')).toBeVisible({
-    timeout: 60_000
-  });
-  await expect(page.locator('.viewer-host canvas')).toBeVisible({
-    timeout: 60_000
-  });
+  await newCompactProject(page);
 }
 
 const sheet = (page: Page) => page.locator('.compact-sheet');
@@ -349,7 +343,7 @@ test.describe('the compact workspace panels', () => {
       async ({ page }) => {
         test.setTimeout(120_000);
         await page.setViewportSize(size);
-        await openCompactProject(page, `Panels ${size.width}`);
+        await openCompactProject(page);
         const layoutBefore = await page.evaluate(() =>
           localStorage.getItem('openzcad-panel-layout:v1')
         );
@@ -439,7 +433,7 @@ test.describe('the compact workspace panels', () => {
     async ({ page }) => {
       test.setTimeout(150_000);
       await page.setViewportSize({ width: 360, height: 640 });
-      await openCompactProject(page, 'Panels history');
+      await openCompactProject(page);
       await placeBox(page);
       await placeBox(page);
       await placeBox(page);
@@ -559,7 +553,7 @@ test.describe('the compact workspace panels', () => {
   }) => {
     test.setTimeout(120_000);
     await page.setViewportSize({ width: 360, height: 640 });
-    await openCompactProject(page, 'Panels parameters');
+    await openCompactProject(page);
     await placeBox(page);
     await openPanelsFromMore(page);
     await panelButton(page, 'Parameters').tap();
@@ -637,7 +631,7 @@ test.describe('the compact workspace panels', () => {
   }) => {
     test.setTimeout(120_000);
     await page.setViewportSize({ width: 844, height: 390 });
-    await openCompactProject(page, 'Panels landscape');
+    await openCompactProject(page);
     await placeBox(page);
     await openPanelsFromMore(page);
     const actions = await holdRow(
@@ -671,7 +665,7 @@ test.describe('the compact workspace panels', () => {
   }) => {
     test.setTimeout(150_000);
     await page.setViewportSize({ width: 390, height: 844 });
-    await openCompactProject(page, 'Panels selection');
+    await openCompactProject(page);
     await placeBox(page);
 
     // A hold on empty stage: the viewport's menu, as an action sheet.

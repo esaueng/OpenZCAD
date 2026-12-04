@@ -183,7 +183,8 @@ export function reportingEncryptedProjectStore(
     replaced: assertActive
       ? {
           seal: (...args) => active(() => store.replaced.seal(...args)),
-          open: (...args) => active(() => store.replaced.open(...args))
+          open: (...args) => active(() => store.replaced.open(...args)),
+          owner: (projectId) => active(() => store.replaced.owner(projectId))
         }
       : store.replaced,
     roomAccess,

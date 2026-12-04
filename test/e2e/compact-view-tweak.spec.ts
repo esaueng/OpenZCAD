@@ -26,7 +26,8 @@ import {
   compactModeItem,
   compactModeMenu,
   compactModePill,
-  openCompactSearch
+  openCompactSearch,
+  newCompactProject
 } from './compactHelpers';
 
 /**
@@ -600,11 +601,8 @@ test.describe('View and Tweak in the compact sheet', () => {
         );
         await preferCompact(page);
         await page.goto('/');
-        await page.getByLabel('Project name').fill(document.name);
-        await page.getByRole('button', { name: 'New project' }).tap();
-        await expect(
-          page.locator('.app-shell[data-shell="compact"]')
-        ).toBeVisible({ timeout: 60_000 });
+        // The stubbed create names the project after its document.
+        await newCompactProject(page);
 
         // Draft analysis on, left on from View's Display page.
         await tapMode(page, 'View');
@@ -780,11 +778,7 @@ test.describe('View and Tweak in the compact sheet', () => {
     await stubApi(page);
     await preferCompact(page);
     await page.goto('/');
-    await page.getByLabel('Project name').fill('Compact view entries');
-    await page.getByRole('button', { name: 'New project' }).click();
-    await expect(page.locator('.viewer-host canvas')).toBeVisible({
-      timeout: 60_000
-    });
+    await newCompactProject(page, { tap: false });
     // A box to look at, placed from More › Search.
     await openCompactSearch(page, { tap: true });
     await page.getByRole('combobox', { name: 'Search commands' }).fill('Box');

@@ -13,6 +13,16 @@ import { isConsentVersionReady } from './glimpseCensus';
 import { isSealedSettingsStorageReady } from './settings';
 import { DEVICE_LAST_USED_EXPORT_SQL } from './e2eeDeviceLastUsed';
 
+const ACCOUNT_EXPORT_IDLE_MS = 60_000;
+
+// These tables are WITHOUT ROWID. The export's WHERE already fixes the
+// account, so the remaining key columns uniquely order its rows.
+const EXPORT_KEYS: Record<string, readonly [string, string?]> = {
+  ai_data_consents: ['user_id'],
+  glimpse_account_consent: ['user_id'],
+  e2ee_contact_entries: ['generation', 'sequence']
+};
+
 /** Explicit projections keep credentials, token hashes and other users' data
  * out of the export. Project contents travel through the existing authorized
  * readers, and encrypted contents are opened only in the browser.
@@ -28,9 +38,20 @@ export async function exportAccountData(
     PROJECT_SHARING_ENABLED: String(
       projectCollaborationRollout(env, session.email).sharingEnabled
     )
-  })
-): Promise<Record<string, unknown>> {
-  if (!env.DB) return { profile: session, records: {} };
+  }),
+  onFinish?: () => void
+): Promise<Response> {
+  const headers = {
+    'content-type': 'application/json',
+    'cache-control': 'private, no-store',
+    vary: 'Cookie, Authorization'
+  };
+  if (!env.DB) {
+    onFinish?.();
+    return new Response(JSON.stringify({ profile: session, records: {} }), {
+      headers
+    });
+  }
   const db = env.DB;
   const tables = new Set(
     (
@@ -160,33 +181,119 @@ export async function exportAccountData(
       [session.userId]
     ]
   ];
-  const records: Record<string, unknown[]> = {};
-  // Sequential queries avoid holding many D1 response buffers at once.
+  const chunks = accountExportChunks(db, session, persistence, tables, queries);
+  const encoder = new TextEncoder();
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
+  let finished = false;
+  const finish = () => {
+    if (finished) return;
+    finished = true;
+    clearTimeout(idleTimer);
+    onFinish?.();
+  };
+  const resetIdleDeadline = (
+    controller: ReadableStreamDefaultController<Uint8Array>
+  ) => {
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => {
+      finish();
+      controller.error(
+        new Error('The account export timed out waiting for progress.')
+      );
+      // An in-flight D1 read can finish after the deadline. Stop the
+      // generator without waiting to release the response and its permit.
+      void chunks.return(undefined).catch(() => undefined);
+    }, ACCOUNT_EXPORT_IDLE_MS);
+  };
+  const body = new ReadableStream<Uint8Array>(
+    {
+      start: resetIdleDeadline,
+      async pull(controller) {
+        try {
+          const chunk = await chunks.next();
+          if (finished) return;
+          if (!chunk.done) {
+            controller.enqueue(encoder.encode(chunk.value));
+            resetIdleDeadline(controller);
+            return;
+          }
+          finish();
+          controller.close();
+        } catch (error) {
+          if (finished) return;
+          finish();
+          controller.error(error);
+        }
+      },
+      async cancel() {
+        finish();
+        await chunks.return(undefined);
+      }
+    },
+    { highWaterMark: 0 }
+  );
+  return new Response(body, { headers });
+}
+
+async function* accountExportChunks(
+  db: D1Database,
+  session: AuthSession,
+  persistence: Pick<PersistenceService, 'requireProjectRead'>,
+  tables: ReadonlySet<string>,
+  queries: readonly [string, string, unknown[]][]
+): AsyncGenerator<string, void> {
+  yield `{"profile":${JSON.stringify(session)},"records":{`;
+  let firstTable = true;
+  // Each pull serializes one row. A single D1 page remains live while the
+  // consumer drains it. The private cursor never enters the export.
   for (const [table, sql, bindings] of queries) {
     if (!tables.has(table)) continue;
-    const rows =
-      (
-        await db
-          .prepare(sql)
-          .bind(...bindings)
-          .all()
-      ).results ?? [];
-    if (table === 'project_measurements') {
-      const readable = [];
-      for (const row of rows) {
-        if (typeof row.project_id !== 'string')
-          throw new Error('Invalid measurement project ID.');
-        try {
-          // Reuse the same owner, membership, Trash and sharing-preference
-          // authorization as the project's measurement endpoint.
-          await persistence.requireProjectRead(session.userId, row.project_id);
-          readable.push(row);
-        } catch (error) {
-          if (!(error instanceof ProjectNotFoundError)) throw error;
+    yield `${firstTable ? '' : ','}${JSON.stringify(table)}:[`;
+    firstTable = false;
+    let firstRow = true;
+    const pageSize =
+      table === 'project_measurements'
+        ? 4
+        : table === 'project_workspace_sessions' ||
+            table === 'e2ee_contact_entries'
+          ? 16
+          : 64;
+    const [key, tie] = EXPORT_KEYS[table] ?? ['rowid'];
+    const query = sql.replace(
+      /^SELECT /,
+      `SELECT ${key} AS export_key, ${tie ?? 'NULL'} AS export_tie, `
+    );
+    let cursor: unknown[] = [];
+    while (true) {
+      const { results } = await db
+        .prepare(
+          `SELECT * FROM (${query})
+           ${cursor.length ? (tie ? 'WHERE (export_key, export_tie) > (?, ?)' : 'WHERE export_key > ?') : ''}
+           ORDER BY ${tie ? 'export_key, export_tie' : 'export_key'} LIMIT ?`
+        )
+        .bind(...bindings, ...cursor, pageSize)
+        .all();
+      for (const { export_key, export_tie, ...row } of results ?? []) {
+        cursor = tie ? [export_key, export_tie] : [export_key];
+        if (table === 'project_measurements') {
+          if (typeof row.project_id !== 'string')
+            throw new Error('Invalid measurement project ID.');
+          try {
+            await persistence.requireProjectRead(
+              session.userId,
+              row.project_id
+            );
+          } catch (error) {
+            if (error instanceof ProjectNotFoundError) continue;
+            throw error;
+          }
         }
+        yield `${firstRow ? '' : ','}${JSON.stringify(row)}`;
+        firstRow = false;
       }
-      records[table] = readable;
-    } else records[table] = rows;
+      if (!results || results.length < pageSize) break;
+    }
+    yield ']';
   }
-  return { profile: session, records };
+  yield '}}';
 }

@@ -21,8 +21,8 @@ import { booleanConsumedBodyIds, findBodyNode } from './index';
  * - Hole, shell, solid offset, draft, fillet, chamfer, pattern and thread
  *   consume `targetBodyId` and replace it. A suppressed pattern leaves its
  *   seed.
- * - An add, cut or intersect extrude consumes `targetBodyId`; its tool comes
- *   from a sketch, so no other body is involved. A new-body extrude has no
+ * - A profile feature that adds, cuts or intersects consumes `targetBodyId`; its tool comes
+ *   from a sketch, so no other body is involved. A new-body profile feature has no
  *   input.
  * - A boolean replaces its first operand — the target of a subtract, the
  *   first body of a union or intersect. Its tools are consumed too (see
@@ -40,7 +40,7 @@ import { booleanConsumedBodyIds, findBodyNode } from './index';
  *   standing the input in for the copy would show the same material twice.
  * - Split consumes its input but yields two halves, and neither is the
  *   input; handing the whole body to both would double it.
- * - Primitives, sketches, revolves, lofts, sweeps and imports make a body
+ * - Primitives, sketches and imports make a body
  *   from nothing, so there is nothing to pass on.
  *
  * Pass-through supplies a BODY only. Dependents still resolve their face and
@@ -66,6 +66,9 @@ export function replacedInputBodyId(data: FeatureData): BodyId | null {
       // Teeth cut into a body replace it; a new gear has no input body.
       return data.targetBodyId ?? null;
     case 'extrude':
+    case 'revolve':
+    case 'loft':
+    case 'sweep':
       return (data.operation ?? 'new-body') === 'new-body'
         ? null
         : (data.targetBodyId ?? null);
@@ -80,9 +83,6 @@ export function replacedInputBodyId(data: FeatureData): BodyId | null {
     case 'split':
     case 'primitive':
     case 'sketch':
-    case 'revolve':
-    case 'loft':
-    case 'sweep':
     case 'helical-sweep':
     case 'sheet-metal':
     case 'standard-part':
@@ -227,6 +227,9 @@ function addsOtherMaterial(
 ): boolean {
   switch (data.featureKind) {
     case 'extrude':
+    case 'revolve':
+    case 'loft':
+    case 'sweep':
       return data.operation === 'add' && data.targetBodyId !== undefined;
     case 'rib':
     case 'custom-feature':

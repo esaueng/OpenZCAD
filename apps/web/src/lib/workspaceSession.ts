@@ -5,6 +5,7 @@ import type {
   ViewportCameraState
 } from '@openzcad/viewport';
 import type { UnitSystem } from '@openzcad/shared';
+import { isStoredSectionView, storableSectionView } from './storedSectionView';
 import { isStoredUnit } from './storedUnitView';
 
 export type { ViewportCameraState };
@@ -234,7 +235,7 @@ function parseStoredView(value: unknown): StoredProjectView | null {
     },
     projection: candidate.projection,
     settings: {
-      ...settings,
+      ...withoutMalformedSection(settings),
       ...(settings.xray === undefined || typeof settings.xray === 'boolean'
         ? {}
         : { xray: false })
@@ -245,6 +246,35 @@ function parseStoredView(value: unknown): StoredProjectView | null {
     ...(isStoredUnit(candidate.units) ? { units: candidate.units } : {}),
     updatedAt: candidate.updatedAt
   };
+}
+
+/**
+ * The settings without a section cut this client cannot make (a malformed
+ * plane, offset, source or basis): the rest of the view still loads, and the
+ * cut is simply off rather than placed on garbage.
+ */
+function withoutMalformedSection(settings: ViewerSettings): ViewerSettings {
+  if (
+    settings.sectionView === undefined ||
+    isStoredSectionView(settings.sectionView)
+  ) {
+    return settings;
+  }
+  const { sectionView: _malformed, ...rest } = settings;
+  return rest;
+}
+
+/**
+ * The settings as they are written: a face, datum or sketch cut whose basis
+ * is gone is kept as the axis cut it shows, so the next load restores that
+ * cut rather than dropping it (see `storableSectionView`).
+ */
+function withStorableSection(settings: ViewerSettings): ViewerSettings {
+  if (settings.sectionView === undefined) return settings;
+  const section = storableSectionView(settings.sectionView);
+  if (section === settings.sectionView) return settings;
+  const { sectionView: _unusable, ...rest } = settings;
+  return section ? { ...rest, sectionView: section } : rest;
 }
 
 function withSketchVisibility(
@@ -456,7 +486,11 @@ export function saveProjectView(
   const session = readSession(storage);
   const views = {
     ...session.views,
-    [projectId]: { ...view, updatedAt: Date.now() }
+    [projectId]: {
+      ...view,
+      settings: withStorableSection(view.settings),
+      updatedAt: Date.now()
+    }
   };
   const limitedViews = Object.fromEntries(
     Object.entries(views)

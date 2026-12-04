@@ -144,6 +144,374 @@ describe('the compact library', () => {
     expect(screen.queryByRole('group', { name: 'Shelves' })).toBeNull();
   });
 
+  it('heads the page with the product, not the shelf', async () => {
+    const { container } = await renderCompact();
+    const head = container.querySelector<HTMLElement>('.compact-library-head');
+    const title = within(head!).getByRole('heading', { level: 1 });
+    // The mark and the wordmark; the shelf keeps its own name in the
+    // segmented control below.
+    expect(title).toHaveTextContent(/^OpenZCAD$/);
+    expect(title.querySelector('svg')).not.toBeNull();
+  });
+
+  // 4 Dec 2026 start page review: New project, its name and units, Import,
+  // a lone "All" tab and the order picker stood between the head and the
+  // first project. On a phone the head's + creates under the suggested name
+  // and the default units, and the rest folds into the head's ⋯ sheet.
+  it('creates from the head without asking for a name or units', async () => {
+    const { container, props: given } = await renderCompact({
+      defaultUnits: 'inch'
+    });
+    expect(screen.queryByRole('textbox', { name: 'Project name' })).toBeNull();
+    expect(screen.queryByRole('combobox', { name: 'Units' })).toBeNull();
+    expect(container.querySelector('.start-launch')).toBeNull();
+    const head = container.querySelector<HTMLElement>('.compact-library-head')!;
+    fireEvent.click(within(head).getByRole('button', { name: 'New project' }));
+    expect(given.onCreate).toHaveBeenCalledTimes(1);
+    const [name, units] = vi.mocked(given.onCreate).mock.calls[0]!;
+    expect(name.trim()).not.toBe('');
+    expect(units).toBe('inch');
+  });
+
+  // Review: a blank or typed draft from the regular layout's name field
+  // left the + disabled, or created under a name the phone never showed.
+  for (const draft of [
+    { name: '', units: 'cm', suggested: false },
+    { name: 'Typed in the full layout', units: 'cm', suggested: false }
+  ]) {
+    it(`creates under a fresh suggestion over a draft named "${draft.name}"`, async () => {
+      sessionStorage.setItem('openzcad.start.draft', JSON.stringify(draft));
+      const { container, props: given } = await renderCompact();
+      const create = within(
+        container.querySelector<HTMLElement>('.compact-library-head')!
+      ).getByRole('button', { name: 'New project' });
+      expect(create).toBeEnabled();
+      fireEvent.click(create);
+      const [name, units] = vi.mocked(given.onCreate).mock.calls[0]!;
+      expect(name.trim()).not.toBe('');
+      expect(name).not.toBe(draft.name);
+      expect(units).toBe('mm');
+    });
+  }
+
+  it('closes the ⋯ sheet on Tab and keeps a focused row in view', async () => {
+    await renderCompact();
+    // A tap in Safari does not focus the button it lands on, so focus is
+    // still wherever it was: the sheet must still return it to ⋯.
+    screen.getAllByRole('button', { name: 'Open settings' })[0]!.focus();
+    const opener = screen.getByRole('button', { name: 'Library options' });
+    fireEvent.click(opener);
+    const menu = screen.getByRole('menu', { name: 'Library options' });
+    const row = within(menu).getByRole('menuitemradio', { name: 'Name' });
+    const scrolled = vi.fn();
+    row.scrollIntoView = scrolled;
+    act(() => row.focus());
+    expect(scrolled).toHaveBeenCalledWith({ block: 'nearest' });
+    fireEvent.keyDown(row, { key: 'Tab' });
+    expect(screen.queryByRole('menu', { name: 'Library options' })).toBeNull();
+    await waitFor(() => expect(opener).toHaveFocus());
+  });
+
+  it("keeps the order, the layout and Import in the head's ⋯ sheet", async () => {
+    const onImportProject = vi.fn();
+    const { container } = await renderCompact({ onImportProject });
+    // The shelf draws no tools of its own.
+    expect(
+      screen.queryByRole('combobox', { name: 'Sort projects' })
+    ).toBeNull();
+    expect(screen.queryByRole('group', { name: 'Layout' })).toBeNull();
+
+    const open = () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Library options' }));
+      return within(screen.getByRole('menu', { name: 'Library options' }));
+    };
+    let sheet = open();
+    expect(sheet.getByRole('menuitemradio', { name: 'Grid' })).toHaveAttribute(
+      'aria-checked',
+      'true'
+    );
+    expect(
+      sheet.getByRole('menuitemradio', { name: 'Custom order' })
+    ).toHaveAttribute('aria-checked', 'true');
+    fireEvent.click(sheet.getByRole('menuitemradio', { name: 'List' }));
+    expect(screen.queryByRole('menu', { name: 'Library options' })).toBeNull();
+    expect(container.querySelector('.start-tile-grid.is-list')).not.toBeNull();
+
+    sheet = open();
+    fireEvent.click(sheet.getByRole('menuitemradio', { name: 'Name' }));
+    sheet = open();
+    expect(sheet.getByRole('menuitemradio', { name: 'Name' })).toHaveAttribute(
+      'aria-checked',
+      'true'
+    );
+
+    // Import opens the picker in the row's own click.
+    const input = screen.getByLabelText<HTMLInputElement>(
+      'Import project backup'
+    );
+    const pick = vi.spyOn(input, 'click').mockImplementation(() => {});
+    fireEvent.click(sheet.getByRole('menuitem', { name: 'Import project' }));
+    expect(pick).toHaveBeenCalledTimes(1);
+    const file = new File(['{}'], 'part.openzcad');
+    fireEvent.change(input, { target: { files: [file] } });
+    expect(onImportProject).toHaveBeenCalledWith(file);
+  });
+
+  it('offers no order to a shelf of one', async () => {
+    await renderCompact({ projects: [bracket] });
+    fireEvent.click(screen.getByRole('button', { name: 'Library options' }));
+    const sheet = within(screen.getByRole('menu', { name: 'Library options' }));
+    expect(sheet.getByRole('menuitemradio', { name: 'List' })).toBeVisible();
+    expect(sheet.queryByRole('menuitemradio', { name: 'Name' })).toBeNull();
+  });
+
+  it('draws no lone "All" tab, and the filters once there is a choice', async () => {
+    const { container, rerender, props: given } = await renderCompact();
+    expect(container.querySelector('.start-filters')).toBeNull();
+    // Nor the count the tab carried: the shelf's segment has it.
+    expect(container.querySelector('.start-section-note')).toBeNull();
+    rerender(
+      <StartScreen
+        {...given}
+        projects={[
+          {
+            ...bracket,
+            organization: { status: 'active', pinned: true, sortOrder: 0 }
+          },
+          gear,
+          old
+        ]}
+      />
+    );
+    expect(
+      within(container.querySelector<HTMLElement>('.start-filters')!).getByRole(
+        'button',
+        { name: /Pinned/ }
+      )
+    ).toBeVisible();
+  });
+
+  // Review: with the pin hidden, Right Arrow from Open tried to focus it
+  // and went nowhere; it walks to the drawn controls instead.
+  it('walks a row by arrows past the controls a phone does not draw', async () => {
+    await renderCompact();
+    const tile = tileOf('Bracket');
+    const open = tile.querySelector<HTMLElement>('.start-tile-open')!;
+    const select = tile.querySelector<HTMLElement>('.start-tile-select')!;
+    const pin = tile.querySelector<HTMLElement>('.start-tile-pin')!;
+    const menu = within(tile).getByRole('button', {
+      name: 'Actions for Bracket'
+    });
+    // happy-dom lays nothing out: the pin is the control not drawn.
+    const drawn = (element: HTMLElement, isDrawn: boolean) =>
+      vi
+        .spyOn(element, 'getClientRects')
+        .mockReturnValue(
+          (isDrawn ? [new DOMRect(0, 0, 44, 44)] : []) as unknown as DOMRectList
+        );
+    for (const control of [open, select, menu]) drawn(control, true);
+    drawn(pin, false);
+    open.focus();
+    fireEvent.keyDown(open, { key: 'ArrowRight' });
+    expect(select).toHaveFocus();
+    fireEvent.keyDown(select, { key: 'ArrowRight' });
+    expect(menu).toHaveFocus();
+    // The walk marks the row, which draws its checkbox until focus leaves
+    // the row (compact-surfaces.css): not a focus selector, which undrew
+    // the box between Open's blur and its own focus.
+    expect(tile).toHaveAttribute('data-walk');
+    act(() =>
+      tileOf('Gear').querySelector<HTMLElement>('.start-tile-open')!.focus()
+    );
+    expect(tile).not.toHaveAttribute('data-walk');
+  });
+
+  it("pins a project from its ⋯ sheet, the phone's only pin until it is pinned", async () => {
+    const { props: given, rerender } = await renderCompact();
+    fireEvent.click(
+      within(tileOf('Bracket')).getByRole('button', {
+        name: 'Actions for Bracket'
+      })
+    );
+    fireEvent.click(
+      within(
+        screen.getByRole('menu', { name: 'Actions for Bracket' })
+      ).getByRole('menuitem', { name: 'Pin' })
+    );
+    expect(given.onTogglePin).toHaveBeenCalledWith(bracket);
+    // The write lands later than a frame, and the tile moves to Pinned as
+    // a new element: focus follows it there rather than falling to the page.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const pinned = project('project_bracket', 'Bracket', {
+      organization: { status: 'active', pinned: true, sortOrder: 0 }
+    });
+    rerender(<StartScreen {...given} projects={[pinned, gear, old]} />);
+    await waitFor(() =>
+      expect(
+        within(tileOf('Bracket')).getByRole('button', {
+          name: 'Actions for Bracket'
+        })
+      ).toHaveFocus()
+    );
+  });
+
+  const pinnedOf = (entry: ProjectSummary) => ({
+    ...entry,
+    organization: { status: 'active' as const, pinned: true, sortOrder: 0 }
+  });
+
+  function pinFromSheet(name: string) {
+    fireEvent.click(
+      within(tileOf(name)).getByRole('button', { name: `Actions for ${name}` })
+    );
+    fireEvent.click(
+      within(
+        screen.getByRole('menu', { name: `Actions for ${name}` })
+      ).getByRole('menuitem', { name: 'Pin' })
+    );
+  }
+
+  it('keeps focus on the project it moved to while a pin is saving', async () => {
+    // The first pin draws the Pinned and Others groups, which remounts
+    // every tile: focus stays where the keyboard took it meanwhile.
+    const { props: given, rerender } = await renderCompact();
+    pinFromSheet('Bracket');
+    const gearOpen = () =>
+      tileOf('Gear').querySelector<HTMLElement>('.start-tile-open')!;
+    act(() => gearOpen().focus());
+    rerender(
+      <StartScreen {...given} projects={[pinnedOf(bracket), gear, old]} />
+    );
+    await waitFor(() => expect(gearOpen()).toHaveFocus());
+  });
+
+  it('follows the last of two pins made before either is saved', async () => {
+    const { props: given, rerender } = await renderCompact();
+    pinFromSheet('Bracket');
+    pinFromSheet('Gear');
+    const gearMenu = () =>
+      within(tileOf('Gear')).getByRole('button', { name: 'Actions for Gear' });
+    expect(gearMenu()).toHaveFocus();
+    rerender(
+      <StartScreen {...given} projects={[pinnedOf(bracket), gear, old]} />
+    );
+    await waitFor(() => expect(gearMenu()).toHaveFocus());
+    rerender(
+      <StartScreen
+        {...given}
+        projects={[pinnedOf(bracket), pinnedOf(gear), old]}
+      />
+    );
+    await waitFor(() => expect(gearMenu()).toHaveFocus());
+  });
+
+  it('keeps the same item of an open sheet when a pin remounts its tile', async () => {
+    const { props: given, rerender } = await renderCompact();
+    pinFromSheet('Bracket');
+    fireEvent.click(
+      within(tileOf('Gear')).getByRole('button', { name: 'Actions for Gear' })
+    );
+    const sheet = () => screen.getByRole('menu', { name: 'Actions for Gear' });
+    act(() =>
+      within(sheet()).getByRole('menuitem', { name: 'Archive' }).focus()
+    );
+    rerender(
+      <StartScreen {...given} projects={[pinnedOf(bracket), gear, old]} />
+    );
+    await waitFor(() =>
+      expect(
+        within(sheet()).getByRole('menuitem', { name: 'Archive' })
+      ).toHaveFocus()
+    );
+  });
+
+  it("falls back to the tile's ⋯ for a control the new tile does not draw", async () => {
+    const { props: given, rerender } = await renderCompact();
+    pinFromSheet('Bracket');
+    act(() =>
+      tileOf('Gear').querySelector<HTMLElement>('.start-tile-select')!.focus()
+    );
+    // The checkbox shows only while its tile holds keyboard focus, so the
+    // remounted one takes none.
+    const focus = HTMLElement.prototype.focus;
+    const spy = vi
+      .spyOn(HTMLElement.prototype, 'focus')
+      .mockImplementation(function (this: HTMLElement, options) {
+        if (!this.classList.contains('start-tile-select'))
+          focus.call(this, options);
+      });
+    try {
+      rerender(
+        <StartScreen {...given} projects={[pinnedOf(bracket), gear, old]} />
+      );
+      await waitFor(() =>
+        expect(
+          within(tileOf('Gear')).getByRole('button', {
+            name: 'Actions for Gear'
+          })
+        ).toHaveFocus()
+      );
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("keeps a pinned project's Open button though its name changed", async () => {
+    const { props: given, rerender } = await renderCompact();
+    pinFromSheet('Bracket');
+    const bracketOpen = () =>
+      tileOf('Bracket').querySelector<HTMLElement>('.start-tile-open')!;
+    act(() => bracketOpen().focus());
+    rerender(
+      <StartScreen {...given} projects={[pinnedOf(bracket), gear, old]} />
+    );
+    await waitFor(() => expect(bracketOpen()).toHaveFocus());
+  });
+
+  it('lets a scroll away forget the pinned project', async () => {
+    const { props: given, rerender } = await renderCompact();
+    pinFromSheet('Bracket');
+    fireEvent.wheel(document, { deltaY: 400 });
+    rerender(
+      <StartScreen {...given} projects={[pinnedOf(bracket), gear, old]} />
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(
+      within(tileOf('Bracket')).getByRole('button', {
+        name: 'Actions for Bracket'
+      })
+    ).not.toHaveFocus();
+  });
+
+  it("keeps an open sheet's place through a scroll of the sheet itself", async () => {
+    const { props: given, rerender } = await renderCompact();
+    pinFromSheet('Bracket');
+    fireEvent.click(
+      within(tileOf('Gear')).getByRole('button', { name: 'Actions for Gear' })
+    );
+    const sheet = () => screen.getByRole('menu', { name: 'Actions for Gear' });
+    const archive = () =>
+      within(sheet()).getByRole('menuitem', { name: 'Archive' });
+    act(() => archive().focus());
+    fireEvent.wheel(archive(), { deltaY: 120 });
+    rerender(
+      <StartScreen {...given} projects={[pinnedOf(bracket), gear, old]} />
+    );
+    await waitFor(() => expect(archive()).toHaveFocus());
+  });
+
+  it('leaves focus alone after a tap away from the pinned project', async () => {
+    const { props: given, rerender } = await renderCompact();
+    pinFromSheet('Bracket');
+    fireEvent.pointerDown(document.body);
+    act(() => (document.activeElement as HTMLElement | null)?.blur());
+    rerender(
+      <StartScreen {...given} projects={[pinnedOf(bracket), gear, old]} />
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(document.body).toHaveFocus();
+  });
+
   it('switches shelves from the segmented control, Shared among them', async () => {
     await renderCompact();
     const shelves = within(screen.getByRole('group', { name: 'Shelves' }));
@@ -188,10 +556,8 @@ describe('the compact library', () => {
     expect(
       screen.queryByRole('button', { name: 'Create a project' })
     ).toBeNull();
-    // With its own prompt gone, New project leads the page again.
-    expect(screen.getByRole('button', { name: 'New project' })).toHaveClass(
-      'primary'
-    );
+    // With its own prompt gone, the head's New project is the way in.
+    expect(screen.getByRole('button', { name: 'New project' })).toBeEnabled();
 
     fireEvent.click(shelves.getByRole('button', { name: 'Projects' }));
     expect(screen.getByText('No projects yet')).toBeVisible();

@@ -1,6 +1,8 @@
-import { commandFactories } from '@openzcad/command-system';
+import { commandFactories, type AnyCommand } from '@openzcad/command-system';
 import {
+  findSketch,
   numberedFeatureName,
+  type createBodyFeatureIds,
   type ExtrudeInput
 } from '@openzcad/document-core';
 import {
@@ -20,6 +22,13 @@ import type {
   SketchProfileReference
 } from '@openzcad/shared';
 import { refusingWarning } from './featureValidation';
+
+import { profileTravelDirection } from './inPlace/profileTravelDirection';
+import type {
+  InPlaceContext,
+  InPlaceRequest,
+  InPlaceSlots
+} from './inPlace/tools';
 
 type DerivedState = ProjectDocument['derived'];
 type ExtrudeCommand = ReturnType<typeof commandFactories.extrudeSketch>;
@@ -71,7 +80,12 @@ export interface ResolveExtrudeOptions {
    * exactly at the sketched face and shares no volume at all, so the
    * measurement says new-body while the gesture means join.
    */
-  faceAttachment?: { bodyId: BodyId; direction: 'into' | 'away' };
+  faceAttachment?: ProfileFaceAttachment;
+}
+
+export interface ProfileFaceAttachment {
+  bodyId: BodyId;
+  direction: 'into' | 'away' | 'unknown';
 }
 
 const EXPLICIT_OPERATION_LABELS = {
@@ -133,10 +147,11 @@ function isMeasuredZeroOverlap(
   derived: DerivedState,
   featureName: string,
   target: ExtrudeInferenceBody,
-  baselineWarnings: readonly string[]
+  baselineWarnings: readonly string[],
+  toolName: string
 ): boolean {
   const expected =
-    `Feature "${featureName}": Stored add extrusion no longer overlaps ` +
+    `Feature "${featureName}": Stored add ${toolName} no longer overlaps ` +
     `${target.name}; operation was not re-inferred.`;
   // The refused add hands its target through, consuming it (ADR-017), so
   // only the refusal itself says the two shared nothing.
@@ -279,36 +294,162 @@ export async function resolveExtrudeOperation(
     };
   }
 
-  const newBodyCommand = commandFactories.extrudeSketch(
-    withOperation(reserved, 'new-body')
-  );
-  newBodyCommand.validate(options.base);
-  const newBodyDocument = newBodyCommand.apply(options.base);
+  return inferProfileOperation({
+    base: options.base,
+    toolName: 'extrusion',
+    result: reservedResult,
+    commandFor: (operation, target) =>
+      commandFactories.extrudeSketch(
+        withOperation(reserved, operation, target)
+      ),
+    derive: options.derive,
+    faceAttachment: options.faceAttachment
+  });
+}
+
+type InPlaceProfileRequest = Extract<
+  InPlaceRequest,
+  { tool: 'revolve' | 'sweep' | 'loft' }
+>;
+type ProfileResultIds = ReturnType<typeof createBodyFeatureIds>;
+
+/** Publish the automatic card preview with the exact command that built it. */
+export async function resolveInPlaceProfileOperation(options: {
+  base: ProjectDocument;
+  request: InPlaceProfileRequest;
+  inputs: { slots: InPlaceSlots; context: InPlaceContext };
+  command: AnyCommand;
+  commandFor(
+    request: InPlaceProfileRequest,
+    name: string,
+    ids: ProfileResultIds
+  ): AnyCommand;
+  name: string;
+  derive(document: ProjectDocument): Promise<DerivedState>;
+  signal?: AbortSignal;
+}) {
+  const { base, request, inputs, command, name, derive, signal } = options;
+  signal?.throwIfAborted();
+  const leaf = command.commands?.at(-1) ?? command;
+  const ids = (leaf.payload as { ids?: ProfileResultIds }).ids;
+  if (!ids) throw new Error('The profile could not reserve a result body.');
+  const start =
+    request.tool === 'revolve'
+      ? request.sketchId
+      : request.tool === 'sweep'
+        ? request.profile.sketchId
+        : request.sections[0]?.sketchId;
+  const plane = start ? findSketch(base, start)?.planeRef : undefined;
+  const resolved = await inferProfileOperation({
+    base,
+    result: { ...ids, name },
+    toolName: request.tool,
+    commandFor: (operation, targetBodyId) =>
+      operation === 'new-body'
+        ? command
+        : options.commandFor(
+            { ...request, profileOperation: { operation, targetBodyId } },
+            name,
+            ids
+          ),
+    derive,
+    signal,
+    faceAttachment:
+      plane?.type === 'face'
+        ? {
+            bodyId: plane.bodyId,
+            direction: profileTravelDirection(
+              request,
+              inputs.slots,
+              inputs.context
+            )
+          }
+        : undefined
+  });
+  const { operation, targetBodyId } = resolved.inference;
+  return {
+    ...resolved,
+    profileOperation: {
+      operation: operation === 'intersect' ? ('new-body' as const) : operation,
+      targetBodyId
+    }
+  };
+}
+
+interface ProfileCommand {
+  validate(base: ProjectDocument): void;
+  apply(base: ProjectDocument): ProjectDocument;
+}
+
+/** Resolve a profile tool once, using its stored Add preview to measure overlap. */
+export async function inferProfileOperation<
+  Command extends ProfileCommand
+>(options: {
+  base: ProjectDocument;
+  toolName: string;
+  result: { bodyId: BodyId; featureId: FeatureId; name: string };
+  commandFor(operation: 'new-body' | 'add' | 'cut', target?: BodyId): Command;
+  derive(document: ProjectDocument): Promise<DerivedState>;
+  faceAttachment?: ProfileFaceAttachment;
+  signal?: AbortSignal;
+}): Promise<
+  Omit<ResolvedExtrude, 'command' | 'extraCommands'> & { command: Command }
+> {
+  const {
+    base,
+    toolName,
+    result: reservedResult,
+    commandFor,
+    signal
+  } = options;
+  const newBodyCommand = commandFor('new-body');
+  newBodyCommand.validate(base);
+  const newBodyDocument = newBodyCommand.apply(base);
   const newBodyDerived = await options.derive(newBodyDocument);
   const extrusion = builtResult(newBodyDerived, reservedResult);
   if (!extrusion) {
-    throw new Error('Extrude preview did not produce an exact result body.');
+    if (toolName === 'extrusion') {
+      throw new Error('Extrude preview did not produce an exact result body.');
+    }
+    throw new Error(
+      refusingWarning(
+        reservedResult.name,
+        newBodyDerived.warnings,
+        newBodyDerived.featureWarnings,
+        reservedResult.featureId
+      ) ?? 'The profile did not produce an exact result body.'
+    );
   }
-
-  const liveTargets = options.base.bodyOrder.flatMap((bodyId) => {
+  const liveTargets = base.bodyOrder.flatMap((bodyId) => {
     const body = inferenceBody(bodyId, newBodyDerived);
     const rendered = ownEntry(newBodyDerived.bodyRepresentations, bodyId);
-    return body && rendered && !rendered.consumed ? [body] : [];
+    return body &&
+      rendered &&
+      !rendered.consumed &&
+      (toolName === 'extrusion' || !rendered.meshReference)
+      ? [body]
+      : [];
   });
   const candidates = liveTargets.filter((target) =>
     extrudeBoundsCanShareVolume(extrusion.bbox, target.bbox)
   );
   const measurements: ExtrudeUnionMeasurement[] = [];
   const unresolved: ExtrudeInferenceBody[] = [];
-  const addPreviews = new Map<BodyId, ResolvedExtrude>();
+  const addPreviews = new Map<
+    BodyId,
+    {
+      command: Command;
+      document: ProjectDocument;
+      derived: DerivedState;
+    }
+  >();
 
   for (const target of candidates) {
     try {
-      const command = commandFactories.extrudeSketch(
-        withOperation(reserved, 'add', target.bodyId)
-      );
-      command.validate(options.base);
-      const document = command.apply(options.base);
+      signal?.throwIfAborted();
+      const command = commandFor('add', target.bodyId);
+      command.validate(base);
+      const document = command.apply(base);
       const derived = await options.derive(document);
       const result = builtResult(derived, reservedResult);
       if (!result) {
@@ -319,9 +460,10 @@ export async function resolveExtrudeOperation(
         if (
           isMeasuredZeroOverlap(
             derived,
-            command.payload.name,
+            reservedResult.name,
             target,
-            newBodyDerived.warnings
+            newBodyDerived.warnings,
+            toolName
           )
         ) {
           measurements.push({
@@ -333,31 +475,20 @@ export async function resolveExtrudeOperation(
         throw new Error('Stored add preview produced no exact result body.');
       }
       measurements.push({ target, unionVolume: result.volume });
-      addPreviews.set(target.bodyId, {
-        command,
-        document,
-        derived,
-        toolBounds: extrusion.solidBounds,
-        inference: {
-          operation: 'add',
-          targetBodyId: target.bodyId,
-          targetBodyName: target.name,
-          reason: 'partial-overlap',
-          tolerance: 0
-        },
-        baseVersion: options.base.version
-      });
+      addPreviews.set(target.bodyId, { command, document, derived });
     } catch {
+      signal?.throwIfAborted();
       unresolved.push(target);
     }
   }
 
-  let inference = classifyExtrudeOperation(
+  const measured = classifyExtrudeOperation(
     extrusion,
     measurements,
     unresolved,
     liveTargets.length
   );
+  let inference = measured;
   const attachment = options.faceAttachment;
   if (attachment?.direction === 'into') {
     if (
@@ -366,7 +497,7 @@ export async function resolveExtrudeOperation(
     ) {
       inference = { ...inference, operation: 'cut', reason: 'into-face-body' };
     }
-  } else if (attachment?.direction === 'away') {
+  } else if (attachment) {
     // A boss touching only at the sketched face never reaches the candidate
     // list — tangency fails the bounds test — so the target is taken from the
     // live bodies directly. The exact rebuild still has the final say: it
@@ -389,35 +520,60 @@ export async function resolveExtrudeOperation(
       }
     }
   }
-  if (inference.operation === 'new-body') {
+  const standalone = () => {
     return {
       command: newBodyCommand,
       document: newBodyDocument,
       derived: newBodyDerived,
       toolBounds: extrusion.solidBounds,
-      inference,
-      baseVersion: options.base.version
+      inference: measured,
+      baseVersion: base.version
     };
-  }
+  };
+  if (inference.operation === 'new-body') return standalone();
 
   if (inference.operation === 'add' && inference.targetBodyId) {
     const preview = addPreviews.get(inference.targetBodyId);
     if (preview) {
-      return { ...preview, inference };
+      return {
+        ...preview,
+        inference,
+        toolBounds: extrusion.solidBounds,
+        baseVersion: base.version
+      };
     }
   }
 
   if (!inference.targetBodyId) {
-    throw new Error('Inferred extrusion operation has no target body.');
+    throw new Error('The inferred operation has no target body.');
   }
-  const command = commandFactories.extrudeSketch(
-    withOperation(reserved, inference.operation, inference.targetBodyId)
-  );
-  command.validate(options.base);
-  const document = command.apply(options.base);
+  // The shared classifier only infers these two replacement modes.
+  const operation = inference.operation === 'cut' ? 'cut' : 'add';
+  const command = commandFor(operation, inference.targetBodyId);
+  command.validate(base);
+  const document = command.apply(base);
   const derived = await options.derive(document);
   if (!builtResult(derived, reservedResult)) {
-    throw new Error('Inferred extrusion did not produce an exact result body.');
+    if (toolName === 'extrusion') {
+      throw new Error(
+        'Inferred extrusion did not produce an exact result body.'
+      );
+    }
+    // With no reliable direction, a face-attached profile may have moved
+    // away from its source face (for example a path seating a sweep elsewhere).
+    if (
+      attachment?.direction === 'unknown' &&
+      inference.reason === 'onto-face-body'
+    )
+      return standalone();
+    throw new Error(
+      refusingWarning(
+        reservedResult.name,
+        derived.warnings,
+        derived.featureWarnings,
+        reservedResult.featureId
+      ) ?? 'The inferred operation did not produce an exact result body.'
+    );
   }
   return {
     command,
@@ -425,7 +581,7 @@ export async function resolveExtrudeOperation(
     derived,
     toolBounds: extrusion.solidBounds,
     inference,
-    baseVersion: options.base.version
+    baseVersion: base.version
   };
 }
 

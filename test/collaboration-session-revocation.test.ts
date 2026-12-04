@@ -82,6 +82,7 @@ class SessionTestRoom extends ProjectCollaborationRoom {
   }
 }
 
+const BROWSER_TOKEN = 'b'.repeat(43);
 const hash = (token: string) =>
   createHash('sha256').update(token).digest('hex');
 
@@ -272,9 +273,9 @@ describe('socket tickets are bound to the session that requested them', () => {
 
     it(`refuses ${kind} room ticket redeemed after its browser session signed out`, async () => {
       const { db, room } = fixture({ encrypted });
-      const credential = browserSession(db, 'browser-token');
+      const credential = browserSession(db, BROWSER_TOKEN);
       const ticket = await issueTicket(room, credential, encrypted);
-      signOut(db, 'browser-token');
+      signOut(db, BROWSER_TOKEN);
 
       const response = await redeem(room, ticket);
       expect(response.status).toBe(401);
@@ -359,14 +360,14 @@ describe('open sockets end with their session', () => {
     const { db, room, livenessReads } = fixture();
     const socket = await openDirect(
       room,
-      browserSession(db, 'browser-token'),
+      browserSession(db, BROWSER_TOKEN),
       'client_a'
     );
     const readsAfterHello = livenessReads();
     expect(readsAfterHello).toBe(1);
 
     // Within the interval the verdict is reused: no read, no close.
-    signOut(db, 'browser-token');
+    signOut(db, BROWSER_TOKEN);
     await socket.receive(presence('client_a'));
     expect(socket.closed).toBeNull();
     expect(livenessReads()).toBe(readsAfterHello);
@@ -386,7 +387,7 @@ describe('open sockets end with their session', () => {
     );
     const other = await openDirect(
       room,
-      browserSession(db, 'browser-token'),
+      browserSession(db, BROWSER_TOKEN),
       'client_browser'
     );
     db.prepare(
@@ -408,14 +409,14 @@ describe('open sockets end with their session', () => {
     const { db, room } = fixture({ encrypted: true });
     const socket = await openDirect(
       room,
-      browserSession(db, 'browser-token'),
+      browserSession(db, BROWSER_TOKEN),
       'client_e2ee',
       true
     );
     expect(socket.frames()[0]?.type).toBe('e2ee-state');
     db.prepare(
       'UPDATE auth_sessions SET expires_at = ? WHERE token_hash = ?'
-    ).run(nowSeconds() - 1, hash('browser-token'));
+    ).run(nowSeconds() - 1, hash(BROWSER_TOKEN));
     advance(RECHECK_MS + 1);
 
     await socket.receive(presence('client_e2ee'));
@@ -426,7 +427,7 @@ describe('open sockets end with their session', () => {
     const { db, room } = fixture();
     const socket = await openDirect(
       room,
-      browserSession(db, 'browser-token'),
+      browserSession(db, BROWSER_TOKEN),
       'client_erased'
     );
     db.prepare(
@@ -442,7 +443,7 @@ describe('open sockets end with their session', () => {
     const { db, room, livenessReads } = fixture();
     const socket = await openDirect(
       room,
-      browserSession(db, 'browser-token'),
+      browserSession(db, BROWSER_TOKEN),
       'client_live'
     );
     for (let index = 0; index < 5; index += 1) {
@@ -475,13 +476,13 @@ describe('the Worker names the requesting session to every room', () => {
   it('sends a plaintext room the browser session by its hash, never the token', async () => {
     const headers = await collaborationRoomHeaders(
       new Request('https://example.com/', {
-        headers: { cookie: '__Host-openzcad_session=browser-token' }
+        headers: { cookie: `__Host-openzcad_session=${BROWSER_TOKEN}` }
       }),
       access(1),
       true
     );
     expect(headers).toEqual({
-      'x-openzcad-write-credential': `auth_sessions:${hash('browser-token')}`
+      'x-openzcad-write-credential': `auth_sessions:${hash(BROWSER_TOKEN)}`
     });
   });
 

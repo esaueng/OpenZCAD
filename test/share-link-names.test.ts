@@ -146,12 +146,18 @@ describe('share link name storage (migration 0067)', () => {
     const d1 = await withUsers('owner', 'other');
     await saveShareLinkNames(d1, 'owner', save(0, 1));
     await saveShareLinkNames(d1, 'other', save(0, 3, 2, 'other'));
-    const exported = await exportAccountData(
-      { userId: toUserId('owner'), displayName: 'Owner', mode: 'development' },
+    const exportedResponse = await exportAccountData(
+      {
+        userId: toUserId('owner'),
+        displayName: 'Owner',
+        mode: 'development'
+      },
       { DB: d1 }
     );
-    const rows = (exported.records as Record<string, unknown[]>)
-      .e2ee_share_link_names;
+    const exported = (await exportedResponse.json()) as {
+      records: Record<string, unknown[]>;
+    };
+    const rows = exported.records.e2ee_share_link_names;
     expect(rows).toEqual([
       expect.objectContaining({ revision: 1, sequence: 1, record: sealed(1) })
     ]);
