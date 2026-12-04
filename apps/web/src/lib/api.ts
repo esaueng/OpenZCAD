@@ -1231,12 +1231,14 @@ export async function encryptsNewProjects(): Promise<boolean> {
 async function newProjectsAnswer(): Promise<{
   readonly encrypt: boolean;
   readonly decided: NewPlaintextProject;
+  readonly unverifiedOff: boolean;
 }> {
   const decision = await newProjectsDecision();
   const decided = {
     userId: decision.userId,
     afterFloor: decision.switched && decision.verifiedOff
   };
+  const unverifiedOff = decision.unverifiedOff;
   // ADR-024 stage (b): once this browser knows the account's post-quantum
   // floor, nothing short of a record verified under a post-floor key
   // saying "off" yields plaintext. Unset, unverified or anything else
@@ -1250,10 +1252,14 @@ async function newProjectsAnswer(): Promise<{
   // plaintext answer stays an answer for what is not a new project (a
   // settings save), and the send gate refuses a plaintext create, adoption
   // or copy that names no account (#2618).
-  if (decision.userId === null) return { encrypt: decision.encrypt, decided };
+  if (decision.userId === null) {
+    return { encrypt: decision.encrypt, decided, unverifiedOff };
+  }
   const switchedNow = decision.switched || isPqSwitchedAccount(decision.userId);
-  if (switchedNow && !decided.afterFloor) return { encrypt: true, decided };
-  return { encrypt: decision.encrypt, decided };
+  if (switchedNow && !decided.afterFloor) {
+    return { encrypt: true, decided, unverifiedOff: false };
+  }
+  return { encrypt: decision.encrypt, decided, unverifiedOff };
 }
 
 /**
@@ -1262,11 +1268,25 @@ async function newProjectsAnswer(): Promise<{
  * that account switched, so nothing is sent (#2618). The send gate refuses
  * the same; `encryptsNewProjects` alone does not, so a settings save still
  * goes out without the session (#2622).
+ *
+ * Nor does an "off" this device could not verify send a new project's
+ * content (audit csf_015639e7): the account's stored record is MAC'd under
+ * the account key, which the Worker cannot check, so any session can store
+ * an "off" there. A device that holds no account key and pinned no opt-in
+ * cannot tell a forged "off" from the account's own; it refuses until
+ * encryption is unlocked here (which verifies the record) rather than
+ * upload the document readable. An account that never stored a record
+ * still creates plaintext projects: no session can withdraw a record.
  */
 function plaintextNamesAccount<
-  T extends { readonly encrypt: boolean; readonly decided: NewPlaintextProject }
+  T extends {
+    readonly encrypt: boolean;
+    readonly decided: NewPlaintextProject;
+    readonly unverifiedOff: boolean;
+  }
 >(answer: T): T {
   if (!answer.encrypt && !answer.decided.userId) throw preferenceUnverified();
+  if (!answer.encrypt && answer.unverifiedOff) throw preferenceUnverified();
   return answer;
 }
 
@@ -1278,6 +1298,8 @@ function plaintextNamesAccount<
 async function newProjectsDecision(): Promise<{
   readonly encrypt: boolean;
   readonly verifiedOff: boolean;
+  /** "Off" read from the account's copy without verifying its MAC. */
+  readonly unverifiedOff: boolean;
   readonly switched: boolean;
   readonly userId: string | null;
 }> {
@@ -1294,9 +1316,14 @@ async function newProjectsDecision(): Promise<{
   // A deployment-wide requirement overrides the beta opt-in. Choose the
   // encrypted path before any plaintext request; locked keys or inconsistent
   // availability must fail there instead of sending a document first.
-  const answer = (encrypt: boolean, verifiedOff = false) => ({
+  const answer = (
+    encrypt: boolean,
+    verifiedOff = false,
+    unverifiedOff = false
+  ) => ({
     encrypt,
     verifiedOff,
+    unverifiedOff,
     switched,
     userId
   });
@@ -1377,7 +1404,9 @@ async function newProjectsDecision(): Promise<{
   // account there is no pinned opt-in, floor or key to consult, so only
   // an answer that encrypts stands. Refuse rather than send plaintext.
   if (!encrypt && userId === null) throw preferenceUnverified();
-  return answer(encrypt);
+  // A stored "off" nothing here verified: an answer for what is not a new
+  // project (a settings save), never for sending one (`plaintextNamesAccount`).
+  return answer(encrypt, false, !encrypt && preference != null);
 }
 
 /**
@@ -1403,10 +1432,15 @@ export async function encryptsAccountLibrary(): Promise<boolean> {
 async function accountLibraryAnswer(): Promise<{
   readonly encrypt: boolean;
   readonly decided: NewPlaintextProject;
+  readonly unverifiedOff: boolean;
 }> {
   const answer = await newProjectsAnswer();
   if (answer.encrypt) return answer;
-  const library = (encrypt: boolean) => ({ encrypt, decided: answer.decided });
+  const library = (encrypt: boolean) => ({
+    encrypt,
+    decided: answer.decided,
+    unverifiedOff: answer.unverifiedOff
+  });
   // The preferences route answers first, and a yes from it always stands:
   // the general config can only decide when that route gives no answer. The
   // Worker answers it (with the library rule) even while encrypted projects
