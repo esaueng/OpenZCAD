@@ -650,6 +650,10 @@ export function SectionToolbox({
             onOffset(offset);
           }}
           onPointerDown={(event) => {
+            // Only the primary pointer drags the slider. A second button
+            // pressed mid-drag is not a new drag, and one pressed on its own
+            // never gets the slider's release.
+            if (!event.isPrimary || event.button !== 0) return;
             sliderPointer.current = event.pointerId;
           }}
           onPointerUp={(event) => {
@@ -662,6 +666,12 @@ export function SectionToolbox({
             if (sliderPointer.current === event.pointerId) {
               sliderPointer.current = null;
             }
+            commitSlider();
+          }}
+          onLostPointerCapture={(event) => {
+            // The drag's pointer let go somewhere the slider never heard.
+            if (sliderPointer.current !== event.pointerId) return;
+            sliderPointer.current = null;
             commitSlider();
           }}
           onKeyUp={(event) => {

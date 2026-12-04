@@ -68,7 +68,7 @@ describe('the section slider steps on round values', () => {
     // ending the drag's hold on the settle passes while the pointer was down.
     const { onCommit } = setup();
     const slider = screen.getByRole('slider');
-    fireEvent.pointerDown(slider, { pointerId: 1 });
+    fireEvent.pointerDown(slider, { pointerId: 1, button: 0, isPrimary: true });
     fireEvent.change(slider, { target: { value: '5' } });
     fireEvent.keyUp(slider, { key: 'Shift' });
     expect(onCommit).not.toHaveBeenCalled();
@@ -77,6 +77,24 @@ describe('the section slider steps on round values', () => {
     // A key that is not the slider's commits nothing on its own either.
     fireEvent.keyUp(slider, { key: 'Shift' });
     expect(onCommit).toHaveBeenCalledOnce();
+  });
+
+  it('lets keys commit after a drag ends anywhere, or another button was pressed', () => {
+    const { onOffset, onCommit } = setup();
+    const slider = screen.getByRole('slider');
+    // The drag's pointer lost capture: released where the slider never saw.
+    fireEvent.pointerDown(slider, { pointerId: 1, button: 0, isPrimary: true });
+    fireEvent.change(slider, { target: { value: '5' } });
+    fireEvent.lostPointerCapture(slider, { pointerId: 1 });
+    expect(onCommit).toHaveBeenLastCalledWith(5);
+    // A right-button press holds nothing: the keys still commit.
+    fireEvent.pointerDown(slider, { pointerId: 1, button: 2, isPrimary: true });
+    // (The section prop stays at -2.125 here, so one step lands on -2.)
+    fireEvent.keyDown(slider, { key: 'ArrowRight' });
+    expect(onOffset).toHaveBeenLastCalledWith(-2);
+    fireEvent.keyUp(slider, { key: 'ArrowRight' });
+    expect(onCommit).toHaveBeenLastCalledWith(-2);
+    expect(onCommit).toHaveBeenCalledTimes(2);
   });
 });
 
