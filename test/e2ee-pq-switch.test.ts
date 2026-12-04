@@ -1714,7 +1714,6 @@ function laptopSigner(f: Fixture): AccountRecordWriteSigner {
       userId: write.userId,
       record: write.record,
       expectedRevision: write.expectedRevision,
-      reset: write.reset === true,
       contentHash: await accountRecordContentHash(write.content, write.mac),
       signerKeyHash: await publicKeyHash(device.signingPublicKey),
       accountKeyCommitment: write.accountKeyCommitment

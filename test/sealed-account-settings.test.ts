@@ -128,7 +128,7 @@ const unsignedPatch = (body: unknown) =>
  */
 async function patch(
   body: Record<string, unknown>,
-  options: { signer?: RecordSigner; reset?: boolean } = {}
+  options: { signer?: RecordSigner } = {}
 ): Promise<Request> {
   if (typeof body.sealedSettings !== 'string') return unsignedPatch(body);
   try {
@@ -137,8 +137,7 @@ async function patch(
         db!,
         USER,
         options.signer ?? signer,
-        body as { sealedSettings: string; expectedRevision: number },
-        { reset: options.reset }
+        body as { sealedSettings: string; expectedRevision: number }
       )
     );
   } catch {
@@ -740,84 +739,6 @@ describe('signed sealed settings writes (#2667 questions 4 and 9)', () => {
         )
       ).status
     ).toBe(200);
-  });
-
-  it('replaces any stored record with a signed reset, and only with one', async () => {
-    const d1 = await seed(true);
-    expect(
-      (
-        await send(
-          await patch({
-            expectedRevision: 0,
-            settings: server(),
-            sealedSettings: sealedShape(10)
-          }),
-          d1
-        )
-      ).status
-    ).toBe(200);
-    // A record no device can follow: at the top of the range, under the
-    // current key (stored before writes were signed, or by the server).
-    db!
-      .prepare('UPDATE user_settings SET sealed_settings = ? WHERE user_id = ?')
-      .run(sealedShape(0xffffffff), USER);
-    const write = (sequence: number, reset: boolean, commitment = current) =>
-      patch(
-        {
-          expectedRevision: stored()!.revision,
-          settings: server(),
-          sealedSettings: sealedShape(sequence, commitment)
-        },
-        { reset }
-      );
-    // An ordinary save cannot replace it.
-    expect((await send(await write(11, false), d1)).status).toBe(409);
-    // A reset must still be under the current key and below the ceiling.
-    expect(
-      (await send(await write(11, true, new Uint8Array(32).fill(1)), d1)).status
-    ).toBe(409);
-    expect((await send(await write(0x80000000, true), d1)).status).toBe(409);
-    expect(stored()!.sealed_settings).toBe(sealedShape(0xffffffff));
-    // The confirmed reset lands, and saves follow it again.
-    const reset = await write(0x7f000000, true);
-    const replay = reset.clone();
-    expect((await send(reset, d1)).status).toBe(200);
-    expect(stored()).toMatchObject({
-      revision: 2,
-      sealed_settings: sealedShape(0x7f000000)
-    });
-    expect((await send(await write(0x7f000001, false), d1)).status).toBe(200);
-    // The reset's request, replayed later, names a revision that is gone.
-    expect((await send(replay, d1)).status).toBe(409);
-    expect(stored()).toMatchObject({
-      revision: 3,
-      sealed_settings: sealedShape(0x7f000001)
-    });
-  });
-
-  it('keeps every sealed settings record under the ceiling, so a reset always has room above it (review of #2701)', async () => {
-    const d1 = await seed(true);
-    const write = (sequence: number, reset = false) =>
-      patch(
-        {
-          expectedRevision: stored()?.revision ?? 0,
-          settings: server(),
-          sealedSettings: sealedShape(sequence)
-        },
-        { reset }
-      );
-    // A reset at the ceiling, as the first version of the reset sealed.
-    expect((await send(await write(0x7fffffff, true), d1)).status).toBe(200);
-    // An ordinary save past it would put a device's pin out of a reset's
-    // reach: refused.
-    expect((await send(await write(0x80000000), d1)).status).toBe(409);
-    expect(stored()!.sealed_settings).toBe(sealedShape(0x7fffffff));
-    // Below the ceiling, a reset one past the stored record lands, and so
-    // does the save after it, and the next reset one past that.
-    expect((await send(await write(0x7ffffff0, true), d1)).status).toBe(200);
-    expect((await send(await write(0x7ffffff1), d1)).status).toBe(200);
-    expect((await send(await write(0x7ffffff2, true), d1)).status).toBe(200);
-    expect(stored()!.sealed_settings).toBe(sealedShape(0x7ffffff2));
   });
 });
 

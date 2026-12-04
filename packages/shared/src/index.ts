@@ -7363,8 +7363,7 @@ export interface UpdateAppSettingsRequest {
    * saves the readable part alone and keeps the stored record, as for a
    * readable-only save, so a browser from before signed writes keeps its
    * private settings on its device and is never left with a save it can
-   * never finish. A statement marked `reset` replaces the stored record
-   * whatever its sequence ("Reset cloud settings", question 9).
+   * never finish.
    */
   recordSignature?: E2eeSignedStatementRecord;
 }

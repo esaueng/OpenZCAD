@@ -31,7 +31,6 @@ export interface RecordWrite {
   readonly content: Uint8Array;
   readonly mac?: Uint8Array;
   readonly expectedRevision: number;
-  readonly reset?: boolean;
   /** The account key the record is under (`headCommitment` by default). */
   readonly accountKeyCommitment: Uint8Array;
 }
@@ -79,7 +78,6 @@ export async function signRecordWrite(
     userId: write.userId,
     record: write.record,
     expectedRevision: write.expectedRevision,
-    reset: write.reset === true,
     contentHash: await accountRecordContentHash(write.content, write.mac),
     signerKeyHash: await publicKeyHash(signer.signingRaw),
     accountKeyCommitment: write.accountKeyCommitment
@@ -138,8 +136,7 @@ export async function signedSettings<
   db: DatabaseSync,
   userId: string,
   signer: RecordSigner,
-  body: T,
-  options: { reset?: boolean } = {}
+  body: T
 ): Promise<T & { recordSignature: E2eeSignedStatementRecord }> {
   return {
     ...body,
@@ -150,7 +147,6 @@ export async function signedSettings<
         record: 'settings',
         content: fromBase64Url(body.sealedSettings),
         expectedRevision: body.expectedRevision,
-        reset: options.reset,
         // The key the record's header commits to.
         accountKeyCommitment: readSealedRecordHeader(
           ACCOUNT_SETTINGS_RECORD,

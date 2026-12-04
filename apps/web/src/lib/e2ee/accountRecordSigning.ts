@@ -36,8 +36,6 @@ export interface AccountRecordWriteRequest {
   readonly mac?: Uint8Array;
   /** The settings revision replaced; 0 for preferences. */
   readonly expectedRevision: number;
-  /** A user-confirmed "Reset cloud settings" (settings only). */
-  readonly reset?: boolean;
   /**
    * The commitment of the account key `content` is sealed or MAC'd under.
    * The Worker stores the write only while its newest device list names
@@ -110,7 +108,6 @@ export async function signAccountRecordWrite(
     userId: write.userId,
     record: write.record,
     expectedRevision: write.expectedRevision,
-    reset: write.reset === true,
     contentHash: await accountRecordContentHash(write.content, write.mac),
     signerKeyHash: await publicKeyHash(device.signingPublicKey),
     accountKeyCommitment: write.accountKeyCommitment
@@ -154,8 +151,7 @@ export async function signAccountRecordWrite(
 export async function signSealedSettingsWrite(
   userId: string,
   record: string,
-  expectedRevision: number,
-  reset = false
+  expectedRevision: number
 ): Promise<E2eeSignedStatementRecord | null> {
   const content = fromBase64Url(record);
   try {
@@ -164,7 +160,6 @@ export async function signSealedSettingsWrite(
       record: 'settings',
       content,
       expectedRevision,
-      reset,
       // The key the record is sealed under, as its header commits to.
       accountKeyCommitment: readSealedRecordHeader(
         ACCOUNT_SETTINGS_RECORD,

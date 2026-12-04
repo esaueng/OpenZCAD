@@ -67,12 +67,6 @@ export interface AccountRecordWrite {
    * carries its own sequence.
    */
   readonly expectedRevision: number;
-  /**
-   * An explicit, user-confirmed reset of the account's sealed settings
-   * (question 9): it may replace a stored record of any sequence. Settings
-   * only.
-   */
-  readonly reset: boolean;
   /** `accountRecordContentHash` of exactly what is stored. */
   readonly contentHash: Uint8Array;
   /** `publicKeyHash` of the signing device's P-256 key. */
@@ -86,7 +80,7 @@ export interface AccountRecordWrite {
 
 /** Largest canonical statement. */
 export const MAX_ACCOUNT_RECORD_WRITE_BYTES =
-  3 + 1 + 1 + MAX_ID_BYTES + 1 + 8 + 1 + HASH_BYTES + HASH_BYTES + HASH_BYTES;
+  3 + 1 + 1 + MAX_ID_BYTES + 1 + 8 + HASH_BYTES + HASH_BYTES + HASH_BYTES;
 
 /**
  * What a write statement names as its content: SHA-256 of the sealed
@@ -121,12 +115,8 @@ function check(value: AccountRecordWrite, code: E2eeErrorCode): void {
   if (!isUint(value.expectedRevision, Number.MAX_SAFE_INTEGER)) {
     fail('expectedRevision must be a non-negative integer');
   }
-  if (typeof value.reset !== 'boolean') fail('reset must be a boolean');
-  if (
-    value.record === 'project-preferences' &&
-    (value.expectedRevision !== 0 || value.reset)
-  ) {
-    fail('A preference write names no revision and is never a reset');
+  if (value.record === 'project-preferences' && value.expectedRevision !== 0) {
+    fail('A preference write names no revision');
   }
   if (!isHash(value.contentHash)) fail('contentHash must be 32 bytes');
   if (!isHash(value.signerKeyHash)) fail('signerKeyHash must be 32 bytes');
@@ -137,8 +127,8 @@ function check(value: AccountRecordWrite, code: E2eeErrorCode): void {
 
 /**
  * Canonical bytes: `"OZU" | u8 1 | u8 length + user id | u8 record (1
- * settings, 2 project preferences) | u64 expectedRevision | u8 reset (0|1)
- * | 32-byte content hash | 32-byte signer key hash | 32-byte account key
+ * settings, 2 project preferences) | u64 expectedRevision | 32-byte content
+ * hash | 32-byte signer key hash | 32-byte account key
  * commitment`.
  */
 export function encodeAccountRecordWrite(value: AccountRecordWrite): Bytes {
@@ -150,7 +140,6 @@ export function encodeAccountRecordWrite(value: AccountRecordWrite): Bytes {
   return writer
     .u8(TARGET_CODES[value.record])
     .u64(value.expectedRevision)
-    .u8(value.reset ? 1 : 0)
     .bytes(value.contentHash)
     .bytes(value.signerKeyHash)
     .bytes(value.accountKeyCommitment)
@@ -187,8 +176,6 @@ export function decodeAccountRecordWrite(
     throw new E2eeError('malformed', 'Unknown account record');
   }
   const expectedRevision = reader.u64();
-  const resetByte = reader.u8();
-  if (resetByte > 1) throw new E2eeError('malformed', 'reset is 0 or 1');
   const contentHash = copyBytes(reader.bytes(HASH_BYTES));
   const signerKeyHash = copyBytes(reader.bytes(HASH_BYTES));
   const accountKeyCommitment = copyBytes(reader.bytes(HASH_BYTES));
@@ -197,7 +184,6 @@ export function decodeAccountRecordWrite(
     userId,
     record,
     expectedRevision,
-    reset: resetByte === 1,
     contentHash,
     signerKeyHash,
     accountKeyCommitment

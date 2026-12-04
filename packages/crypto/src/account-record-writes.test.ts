@@ -42,7 +42,6 @@ async function write(
     userId: 'user_1',
     record: 'settings',
     expectedRevision: 7,
-    reset: false,
     contentHash: await accountRecordContentHash(patternBytes(80, 3)),
     signerKeyHash,
     accountKeyCommitment: patternBytes(32, 5),
@@ -53,7 +52,7 @@ async function write(
 describe('account record writes', () => {
   it('round-trips canonical bytes and pins the layout', async () => {
     const { hash } = await device();
-    const value = await write(hash, { reset: true });
+    const value = await write(hash);
     const bytes = encodeAccountRecordWrite(value);
     expect([...bytes.subarray(0, 4)]).toEqual([
       0x4f,
@@ -61,15 +60,17 @@ describe('account record writes', () => {
       0x55,
       ACCOUNT_RECORD_WRITE_VERSION_1
     ]);
+    // Magic, version, id, record, revision and three 32-byte hashes.
+    expect(bytes.byteLength).toBe(4 + 1 + 'user_1'.length + 1 + 8 + 3 * 32);
     expect(bytes.byteLength).toBeLessThanOrEqual(
       MAX_ACCOUNT_RECORD_WRITE_BYTES
     );
     expect(decodeAccountRecordWrite(bytes)).toEqual(value);
     // The account key commitment closes the statement.
     expect([...bytes.subarray(-32)]).toEqual([...value.accountKeyCommitment]);
-    // A reset byte other than 0 or 1 is not canonical.
+    // A record code other than settings (1) or preferences (2) is refused.
     const altered = bytes.slice();
-    altered[4 + 1 + 'user_1'.length + 1 + 8] = 2;
+    altered[4 + 1 + 'user_1'.length] = 3;
     expect(() => decodeAccountRecordWrite(altered)).toThrow(E2eeError);
     // Trailing bytes are refused.
     expect(() => decodeAccountRecordWrite(Uint8Array.of(...bytes, 0))).toThrow(
@@ -77,7 +78,7 @@ describe('account record writes', () => {
     );
   });
 
-  it('binds a preference write to its record and MAC, with no revision or reset', async () => {
+  it('binds a preference write to its record and MAC, with no revision', async () => {
     const { hash } = await device();
     const record = patternBytes(40, 1);
     const mac = patternBytes(32, 9);
@@ -94,20 +95,16 @@ describe('account record writes', () => {
         )
       ).record
     ).toBe('project-preferences');
-    for (const bad of [{ expectedRevision: 3 }, { reset: true }]) {
-      expect(() =>
-        encodeAccountRecordWrite({
-          userId: 'user_1',
-          record: 'project-preferences',
-          expectedRevision: 0,
-          reset: false,
-          contentHash: both,
-          signerKeyHash: hash,
-          accountKeyCommitment: patternBytes(32, 5),
-          ...bad
-        })
-      ).toThrow(E2eeError);
-    }
+    expect(() =>
+      encodeAccountRecordWrite({
+        userId: 'user_1',
+        record: 'project-preferences',
+        expectedRevision: 3,
+        contentHash: both,
+        signerKeyHash: hash,
+        accountKeyCommitment: patternBytes(32, 5)
+      })
+    ).toThrow(E2eeError);
   });
 
   it('verifies a version 1 signature only under the device it names', async () => {

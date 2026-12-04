@@ -45,9 +45,8 @@ import { HttpError } from './validation';
 import { SharingRequestError } from './sharing';
 import {
   currentAccountKey,
-  sealedResetAllowed,
   sealedSettingsHeader,
-  sealedResettableSuccessorAllowed
+  sealedSuccessorAllowed
 } from './sealedRecordSequence';
 import { admitAccountRecordWrite } from './accountRecordWrites';
 import { fromBase64Url } from '@openzcad/crypto';
@@ -1370,15 +1369,7 @@ export async function updateAppSettings(
       sql: `(${key.fence.sql}) AND (${signed.fence.sql})`,
       binds: [...key.fence.binds, ...signed.fence.binds]
     };
-    // A signed reset (question 9: "Reset cloud settings", which the user
-    // confirms) replaces the stored record whatever its sequence, so a
-    // record no device can open or follow is not there for good; it is
-    // still sealed under the current key and starts below the ceiling.
-    if (
-      signed.reset
-        ? !sealedResetAllowed(next, key.commitment)
-        : !sealedResettableSuccessorAllowed(stored, next, key.commitment)
-    ) {
+    if (!sealedSuccessorAllowed(stored, next, key.commitment)) {
       throw new HttpError(
         409,
         'Settings changed elsewhere. Reload and try again.'

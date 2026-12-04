@@ -60,8 +60,6 @@ export interface AccountRecordWriteRefusal {
 
 /** An admitted write. */
 export interface AdmittedAccountRecordWrite {
-  /** The statement asked for an explicit reset (settings only). */
-  readonly reset: boolean;
   /** SQL the write must hold: the signer's device list is unchanged. */
   readonly fence: { sql: string; binds: (string | number)[] };
 }
@@ -241,5 +239,5 @@ export async function admitAccountRecordWrite(
           'Your account key changed since this was saved. Reload and try again.'
         );
   }
-  return { reset: write.reset, fence: deviceListUnchanged(userId, signer) };
+  return { fence: deviceListUnchanged(userId, signer) };
 }
