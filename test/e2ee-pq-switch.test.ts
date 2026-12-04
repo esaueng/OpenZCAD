@@ -142,6 +142,7 @@ import {
   openHistoricalAccountKey,
   openTargetIdentityPq,
   PqSwitchError,
+  PqSwitchUnansweredError,
   PQ_SWITCH_CLOSED_CODE,
   readBackPqSwitch,
   readPqAccountStatus,
@@ -1493,7 +1494,14 @@ describe('a key session that ends while unlocking', () => {
         }
       }
     };
-    await expect(commit(f, { ctx })).rejects.toThrow('A newer pin is stored.');
+    // Stored on the Worker: the page reads the account back.
+    const error = await commit(f, { ctx }).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(PqSwitchUnansweredError);
+    expect(error).toMatchObject({ stored: true });
+    expect((error as PqSwitchUnansweredError).cause).toHaveProperty(
+      'message',
+      'A newer pin is stored.'
+    );
     expect(unlockedAccount(USER)).toBe(newer);
   });
 
@@ -1598,7 +1606,10 @@ describe('an interrupted switch', () => {
   it('loses the network before the append: nothing is written, and a retry completes it', async () => {
     const f = await fixture();
     f.srv.failAppends.push(new TypeError('Failed to fetch'));
-    await expect(commit(f)).rejects.toThrow('Failed to fetch');
+    await expect(commit(f)).rejects.toMatchObject({
+      name: 'PqSwitchUnanswered',
+      stored: false
+    });
     expect(await v4Entries(f.srv)).toBe(0);
     expect(markers.load(USER)).toBeNull();
     // Resumed with the same preparation: the head has not moved.
@@ -1610,7 +1621,10 @@ describe('an interrupted switch', () => {
   it('loses the answer after the Worker stored the floor (a killed browser): a reload adopts it', async () => {
     const f = await fixture();
     f.srv.dropResponses = 1;
-    await expect(commit(f)).rejects.toThrow('Failed to fetch');
+    await expect(commit(f)).rejects.toMatchObject({
+      name: 'PqSwitchUnanswered',
+      stored: false
+    });
     expect(await v4Entries(f.srv)).toBe(1);
     // The page that died never kept the marker; the reload (same device
     // store, so the pre-floor pin) verifies the floor and keeps it.
@@ -1638,7 +1652,10 @@ describe('an interrupted switch', () => {
   it('reads back a floor stored behind a lost answer on the same page, and adopts it', async () => {
     const f = await fixture();
     f.srv.dropResponses = 1;
-    await expect(commit(f)).rejects.toThrow('Failed to fetch');
+    await expect(commit(f)).rejects.toMatchObject({
+      name: 'PqSwitchUnanswered',
+      stored: false
+    });
     expect(markers.load(USER)).toBeNull();
     // What Settings runs after a commit with no answer.
     const state = await readBackPqSwitch(f.laptop, f.account);
@@ -1650,7 +1667,10 @@ describe('an interrupted switch', () => {
   it('reads back no floor when the append never reached the Worker', async () => {
     const f = await fixture();
     f.srv.failAppends.push(new TypeError('Failed to fetch'));
-    await expect(commit(f)).rejects.toThrow('Failed to fetch');
+    await expect(commit(f)).rejects.toMatchObject({
+      name: 'PqSwitchUnanswered',
+      stored: false
+    });
     await expect(readBackPqSwitch(f.laptop, f.account)).resolves.toBeNull();
     expect(markers.load(USER)).toBeNull();
   });
@@ -1658,7 +1678,10 @@ describe('an interrupted switch', () => {
   it('rejects the read-back when the account cannot be read, so the outcome stays unknown', async () => {
     const f = await fixture();
     f.srv.dropResponses = 1;
-    await expect(commit(f)).rejects.toThrow('Failed to fetch');
+    await expect(commit(f)).rejects.toMatchObject({
+      name: 'PqSwitchUnanswered',
+      stored: false
+    });
     const offline: E2eeContext = {
       ...f.laptop,
       api: {
@@ -1671,6 +1694,47 @@ describe('an interrupted switch', () => {
     await expect(readBackPqSwitch(offline, f.account)).rejects.toThrow(
       'Failed to fetch'
     );
+  });
+
+  it('treats a native transport rejecting with a string as unanswered (the macOS host)', async () => {
+    const f = await fixture();
+    f.srv.failAppends.push('error sending request: connection closed' as never);
+    const error = await commit(f).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(PqSwitchUnansweredError);
+    expect(error).toMatchObject({ stored: false });
+  });
+
+  it('reports a device-side failure after the Worker stored the floor as stored, and the read-back adopts it', async () => {
+    const f = await fixture();
+    const savePin = f.laptop.store.savePin.bind(f.laptop.store);
+    let failed = false;
+    f.laptop.store.savePin = async (userId, list, options) => {
+      if (!failed && isSwitchedList(list)) {
+        failed = true;
+        throw new Error('QuotaExceededError');
+      }
+      return savePin(userId, list, options);
+    };
+    await expect(commit(f)).rejects.toMatchObject({
+      name: 'PqSwitchUnanswered',
+      stored: true
+    });
+    f.laptop.store.savePin = savePin;
+    const state = await readBackPqSwitch(f.laptop, f.account);
+    expect(isSwitchedList(ready(state!).list)).toBe(true);
+  });
+
+  it('keeps a Worker refusal as it is: only an unanswered append is read back', async () => {
+    const f = await fixture();
+    f.srv.failAppends.push(
+      new E2eeApiError(403, 'Forbidden', 'E2EE_FORBIDDEN')
+    );
+    await expect(commit(f)).rejects.toBeInstanceOf(E2eeApiError);
+    f.srv.failAppends.push(new E2eeApiError(503, 'Unavailable'));
+    await expect(commit(f)).rejects.toMatchObject({
+      name: 'PqSwitchUnanswered',
+      stored: false
+    });
   });
 
   it('loses to a device that appends during the commit: nothing lands, and the preparation is stale', async () => {
