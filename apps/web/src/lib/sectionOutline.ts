@@ -14,6 +14,7 @@ import {
 import type { GeometryWorkerApi } from '../hooks/useGeometryWorker';
 import type { MeasurementViewportAnnotation } from './measurements';
 import { formatMeasuredQuantity } from './model';
+import { sectionName } from './sectionPlaneLabels';
 import type {
   ExactSectionRegionDisplay,
   SectionViewSettings
@@ -623,7 +624,7 @@ export async function writeSectionDxf(
         : '';
     announce(
       saved
-        ? `Exported the ${section.plane} section to ${fileName}.${curves}`
+        ? `Exported the ${sectionName(section)} section to ${fileName}.${curves}`
         : 'DXF export cancelled.'
     );
   } catch (error) {

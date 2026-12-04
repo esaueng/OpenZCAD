@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
+import type { FeatureId, SketchId } from '@openzcad/shared';
 import {
+  nearestSectionAxis,
+  sectionBasisGeometry,
   sectionCutPoint,
   sectionOffsetRange,
   sectionOffsetRangeOfBoxes,
@@ -10,6 +13,7 @@ import {
 } from './sectionPlane';
 import { sectionClippingPlane, sectionClippingPlaneFor } from './scene/objects';
 import { sectionCapGeometry } from './scene/sectionCaps';
+import type { SectionPlaneSource, SectionViewSettings } from './types';
 
 /** The planes the section view cut on before any other plane could exist. */
 const LEGACY: Record<'XY' | 'XZ' | 'YZ', THREE.Vector3> = {
@@ -224,5 +228,130 @@ describe('an oblique section clipping plane', () => {
       min: -1,
       max: 9
     });
+  });
+});
+
+describe('a section cut on a stored basis', () => {
+  const datum: SectionPlaneSource = {
+    kind: 'reference',
+    ref: { type: 'datum', datumFeatureId: 'feat_datum' as FeatureId },
+    label: 'Datum plane 1'
+  };
+  const sketch: SectionPlaneSource = {
+    kind: 'sketch',
+    sketchId: 'sketch_1' as SketchId,
+    label: 'Sketch 1'
+  };
+
+  it('cuts on the basis of a reference or sketch source', () => {
+    for (const source of [datum, sketch]) {
+      const section: SectionViewSettings = {
+        plane: 'XY',
+        offset: 2,
+        source,
+        basis: { origin: [1, 2, 3], normal: [0, 3, 4] }
+      };
+      const geometry = sectionPlaneGeometry(section);
+      expect(geometry.origin).toEqual([1, 2, 3]);
+      expect(geometry.normal[0]).toBe(0);
+      expect(geometry.normal[1]).toBeCloseTo(0.6, 15);
+      expect(geometry.normal[2]).toBeCloseTo(0.8, 15);
+      expect(sectionBasisGeometry(section)).toEqual(geometry);
+      // The viewport clips on it: the cut passes through
+      // origin + 2 * normal = (1, 3.2, 4.6) and removes the normal's side.
+      const clip = sectionClippingPlane(section);
+      expect(clip.distanceToPoint(new THREE.Vector3(1, 3.2, 4.6))).toBeCloseTo(
+        0,
+        12
+      );
+      expect(
+        clip.distanceToPoint(new THREE.Vector3(1, 3.2 + 0.6, 4.6 + 0.8))
+      ).toBeLessThan(0);
+      expect(
+        sectionClippingPlane({ ...section, flipped: true }).distanceToPoint(
+          new THREE.Vector3(1, 3.2 + 0.6, 4.6 + 0.8)
+        )
+      ).toBeGreaterThan(0);
+    }
+  });
+
+  it('never lets the caller move the plane it returned', () => {
+    const basis = {
+      origin: [1, 2, 3] as [number, number, number],
+      normal: [0, 0, 2] as [number, number, number]
+    };
+    const geometry = sectionPlaneGeometry({
+      plane: 'XY',
+      source: sketch,
+      basis
+    });
+    (geometry.origin as unknown as number[])[0] = 99;
+    expect(basis.origin).toEqual([1, 2, 3]);
+    expect(
+      sectionPlaneGeometry({ plane: 'XY', source: sketch, basis })
+    ).toEqual({ origin: [1, 2, 3], normal: [0, 0, 1] });
+  });
+
+  it('falls back to the axis on a basis that is not a plane', () => {
+    for (const basis of [
+      { origin: [0, 0, 0], normal: [0, 0, 0] },
+      { origin: [0, 0, 0], normal: [1e-13, 0, 0] },
+      { origin: [0, 0, 0], normal: [NaN, 0, 1] },
+      { origin: [0, 0, 0], normal: [Infinity, 0, 0] },
+      { origin: [NaN, 0, 0], normal: [0, 0, 1] },
+      { origin: [0, Infinity, 0], normal: [0, 0, 1] }
+    ] as const) {
+      const section: SectionViewSettings = {
+        plane: 'YZ',
+        offset: 3,
+        source: datum,
+        basis
+      };
+      expect(sectionBasisGeometry(section)).toBeNull();
+      expect(sectionPlaneGeometry(section)).toEqual({
+        origin: [0, 0, 0],
+        normal: [1, 0, 0]
+      });
+    }
+    // No basis at all: the axis too.
+    expect(
+      sectionPlaneGeometry({ plane: 'XZ', source: sketch }).normal
+    ).toEqual([0, 1, 0]);
+  });
+
+  it.each(['XY', 'XZ', 'YZ'] as const)(
+    'keeps the %s cut bit-identical with an axis source or a stray basis',
+    (plane) => {
+      for (const extra of [
+        { source: { kind: 'axis', plane } as const },
+        // A basis without a face, datum or sketch to have resolved it.
+        { basis: { origin: [5, 5, 5], normal: [1, 1, 1] } as const },
+        {
+          source: { kind: 'axis', plane } as const,
+          basis: { origin: [5, 5, 5], normal: [1, 1, 1] } as const
+        }
+      ]) {
+        for (const offset of [0, -0, 1, -2.5]) {
+          const expected = sectionClippingPlane({ plane, offset });
+          const actual = sectionClippingPlane({ plane, offset, ...extra });
+          for (const axis of ['x', 'y', 'z'] as const) {
+            expect(Object.is(actual.normal[axis], expected.normal[axis])).toBe(
+              true
+            );
+          }
+          expect(Object.is(actual.constant, expected.constant)).toBe(true);
+        }
+      }
+    }
+  );
+
+  it('names the axis nearest a normal', () => {
+    expect(nearestSectionAxis([0, 0, 1])).toBe('XY');
+    expect(nearestSectionAxis([0, 0, -1])).toBe('XY');
+    expect(nearestSectionAxis([0, -0.8, 0.6])).toBe('XZ');
+    expect(nearestSectionAxis([0.9, 0.3, -0.3])).toBe('YZ');
+    expect(nearestSectionAxis([1, 1, 1])).toBe('XY');
+    expect(nearestSectionAxis([1, 1, 0])).toBe('XZ');
+    expect(nearestSectionAxis([NaN, 0, 0.1])).toBe('XY');
   });
 });

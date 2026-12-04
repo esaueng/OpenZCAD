@@ -834,7 +834,7 @@ import {
   ViewportDockExtras,
   WorkspaceReadout
 } from './components/WorkspaceReadout';
-import { SECTION_PLANE_LABELS } from './lib/sectionPlaneLabels';
+import { sectionLabel, sectionName } from './lib/sectionPlaneLabels';
 import { StatusActivityLog } from './components/StatusActivityLog';
 import { recordActivity } from './lib/activityLog';
 import { reportProjectListingFailure } from './lib/projectListingFailure';
@@ -16986,7 +16986,7 @@ export function App() {
       persistSectionView(remembered);
       void requestExactSection(remembered);
       setStatus(
-        `Section view on: ${remembered.plane} plane · the model is untouched.`,
+        `Section view on: ${sectionLabel(remembered)} · the model is untouched.`,
         { immediate: true }
       );
     } else {
@@ -41524,7 +41524,7 @@ export function App() {
       // nothing, so the only way in was an unlabelled dock icon.
       id: 'view-section',
       label: viewerSettings.sectionView
-        ? `Section view: off (now ${viewerSettings.sectionView.plane})`
+        ? `Section view: off (now ${sectionName(viewerSettings.sectionView)})`
         : 'Section view: on',
       group: 'View',
       keywords: ['section', 'cut', 'clip', 'plane'],
@@ -45959,9 +45959,7 @@ export function App() {
             section={
               viewerSettings.sectionView
                 ? {
-                    label: `Section · ${
-                      SECTION_PLANE_LABELS[viewerSettings.sectionView.plane]
-                    }`,
+                    label: `Section · ${sectionLabel(viewerSettings.sectionView)}`,
                     note: sectionOverlapNote,
                     onTurnOff: toggleSectionView,
                     controlsShown: !(

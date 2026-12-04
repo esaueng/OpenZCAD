@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import type { SketchId } from '@openzcad/shared';
 import {
   PREVIEW_LIVE_OUTPUTS,
   SAVE_PREVIEW_ACCOUNT_REASON,
@@ -68,6 +69,36 @@ describe('save-state preview', () => {
     expect(kept.offset).toBeCloseTo(10 / 25.4);
     expect(kept).toMatchObject({ plane: 'XY', flipped: true });
     expect(projectSectionView(moved, 'mm', 'mm')).toBe(moved);
+  });
+
+  it("carries a face cut's basis to the version's unit and back", () => {
+    const live = {
+      plane: 'XY' as const,
+      offset: 1,
+      source: {
+        kind: 'sketch' as const,
+        sketchId: 'sketch_1' as SketchId,
+        label: 'Sketch 1'
+      },
+      basis: {
+        origin: [2, -1, 0.5] as [number, number, number],
+        normal: [0, 0.6, 0.8] as [number, number, number]
+      }
+    };
+    const shown = viewportSectionView(live, 'inch', 'mm');
+    expect(shown.offset).toBeCloseTo(25.4, 12);
+    expect(shown.source).toEqual(live.source);
+    expect(shown.basis?.origin[0]).toBeCloseTo(50.8, 12);
+    expect(shown.basis?.origin[1]).toBeCloseTo(-25.4, 12);
+    expect(shown.basis?.origin[2]).toBeCloseTo(12.7, 12);
+    expect(shown.basis?.normal).toEqual([0, 0.6, 0.8]);
+    const back = projectSectionView(shown, 'inch', 'mm');
+    expect(back.offset).toBeCloseTo(1, 12);
+    back.basis!.origin.forEach((value, axis) =>
+      expect(value).toBeCloseTo(live.basis.origin[axis]!, 12)
+    );
+    // Scaling never edits the cut it was given.
+    expect(live.basis.origin).toEqual([2, -1, 0.5]);
   });
 });
 

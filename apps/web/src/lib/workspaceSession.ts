@@ -5,6 +5,7 @@ import type {
   ViewportCameraState
 } from '@openzcad/viewport';
 import type { UnitSystem } from '@openzcad/shared';
+import { isStoredSectionView } from './storedSectionView';
 import { isStoredUnit } from './storedUnitView';
 
 export type { ViewportCameraState };
@@ -234,7 +235,7 @@ function parseStoredView(value: unknown): StoredProjectView | null {
     },
     projection: candidate.projection,
     settings: {
-      ...settings,
+      ...withoutMalformedSection(settings),
       ...(settings.xray === undefined || typeof settings.xray === 'boolean'
         ? {}
         : { xray: false })
@@ -245,6 +246,22 @@ function parseStoredView(value: unknown): StoredProjectView | null {
     ...(isStoredUnit(candidate.units) ? { units: candidate.units } : {}),
     updatedAt: candidate.updatedAt
   };
+}
+
+/**
+ * The settings without a section cut this client cannot make (a malformed
+ * plane, offset, source or basis): the rest of the view still loads, and the
+ * cut is simply off rather than placed on garbage.
+ */
+function withoutMalformedSection(settings: ViewerSettings): ViewerSettings {
+  if (
+    settings.sectionView === undefined ||
+    isStoredSectionView(settings.sectionView)
+  ) {
+    return settings;
+  }
+  const { sectionView: _malformed, ...rest } = settings;
+  return rest;
 }
 
 function withSketchVisibility(

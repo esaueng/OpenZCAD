@@ -8,6 +8,7 @@ import type {
   SectionViewSettings,
   ViewportCameraState
 } from '@openzcad/viewport';
+import { isStoredSectionView } from './storedSectionView';
 import {
   isStoredUnit,
   scaledCameraPose,
@@ -100,20 +101,12 @@ const DISPLAY_MODES: readonly unknown[] = [
   'shaded',
   'wireframe'
 ];
-const SECTION_PLANES: readonly unknown[] = ['XY', 'XZ', 'YZ'];
-
-/** Absent, or a canonical plane at a finite offset. */
-const isSection = (value: unknown): boolean => {
-  if (value === undefined) return true;
-  const section = value as SectionViewSettings | null;
-  return Boolean(
-    section &&
-    SECTION_PLANES.includes(section.plane) &&
-    typeof section.offset === 'number' &&
-    Number.isFinite(section.offset) &&
-    (section.flipped === undefined || typeof section.flipped === 'boolean')
-  );
-};
+/**
+ * Absent, or a cut this client can make: a canonical plane at a finite
+ * offset, or a face, datum or sketch cut with its label and basis.
+ */
+const isSection = (value: unknown): boolean =>
+  value === undefined || isStoredSectionView(value);
 
 /**
  * A malformed entry would hand the camera NaN transforms and leave the
