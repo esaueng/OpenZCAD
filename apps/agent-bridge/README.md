@@ -78,6 +78,8 @@ does not apply here: granting a file to an agent is that consent.
 
 ## Limitations
 
+- Project grants require POSIX ownership, permissions and no-follow file
+  access, as available on macOS and Linux. The server refuses grants on Windows.
 - Drawing-sheet operations are not available yet.
 - Text features need the app's fonts, which the server does not load; a
   project with text features may not derive.
