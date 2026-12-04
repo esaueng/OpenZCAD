@@ -32,6 +32,7 @@ import type {
   SketchProjectionState
 } from '@openzcad/shared';
 import {
+  assertStepImportBodyBudget,
   buildRecordIsClean,
   modelPmiName,
   solveAssembly,
@@ -501,11 +502,14 @@ export {
   type PersistedHistorySession
 } from './exact-session-snapshot';
 import {
-  groupedDisplayMesh,
   ownedMeshPositions,
   ownedMeshIndices,
   ownedMeshFaceOffsets
 } from './owned-mesh-output';
+import {
+  documentDisplayMesh,
+  millimetreVolume
+} from './millimetre-measurement';
 import { PrimitiveBuildCache } from './exact-primitive-cache';
 
 /** A session's reuse tables with their digest, or nothing to store. */
@@ -1029,7 +1033,7 @@ export interface ExactKernelAdapter {
    * millimetres, the exact source the STEP import path then reads. Refuses
    * surface models and entities outside the qualified IGES subset by name.
    */
-  igesAsStep(data: ArrayBuffer): Promise<Uint8Array>;
+  igesAsStep(data: ArrayBuffer, maxBytes?: number): Promise<Uint8Array>;
   /**
    * The same STEP as {@link exportStep}, of every body the document shows
    * that has an exact solid, with how many solids each body wrote — in file
@@ -5488,7 +5492,12 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
             const projection = projectShapeMesh(
               activeKernel,
               shape,
-              remainingBytes
+              remainingBytes,
+              [],
+              undefined,
+              false,
+              false,
+              1 / millimetresPerUnit(document.units)
             );
             remainingBytes -=
               projection.mesh.vertices.byteLength +
@@ -6155,11 +6164,12 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           meshTessellation.angularDeflection
         ) ??
         takePatternMesh(kernel, solid, meshTessellation) ??
-        groupedDisplayMesh(
+        documentDisplayMesh(
           kernel,
           solid,
           meshTessellation.linearDeflection,
-          meshTessellation.angularDeflection
+          meshTessellation.angularDeflection,
+          millimetre
         );
       try {
         const faceOffsets = Array.from(ownedMeshFaceOffsets(mesh));
@@ -6253,7 +6263,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
               faceTopologyByHandle.get(handle)?.geometry?.surfaceType ?? ''
           ),
           meshTessellation,
-          !draftDisplay
+          !draftDisplay,
+          millimetre
         );
         // The kernel's fast volume misreads some toroidal sweeps (see
         // solid-volume.ts); this solid's own display mesh screens for it.
@@ -6498,7 +6509,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       analysisJobs.push(() => {
         const done = onStage?.('Volume');
         volume += reconcileVolume(
-          kernel.volume(solid, MEASUREMENT_DEFLECTION),
+          millimetreVolume(kernel, solid, millimetre),
           displayMeshVolume,
           () => exactIntegralVolume(kernel, solid)
         );
@@ -7272,7 +7283,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
                   this.heldDisplayDeflections.get(bodyId),
                   strict ? strictVerdicts : undefined,
                   true,
-                  dragMesh
+                  dragMesh,
+                  1 / millimetresPerUnit(document.units)
                 )
               )
             );
@@ -7552,7 +7564,12 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
             try {
               complete = withSyncReadMemo(readMemo, () =>
                 profileDirectEditStage('draftRefinement', () =>
-                  refineDraftDisplay(kernel, shape, draft)
+                  refineDraftDisplay(
+                    kernel,
+                    shape,
+                    draft,
+                    1 / millimetresPerUnit(document.units)
+                  )
                 )
               );
             } catch {
@@ -8897,13 +8914,22 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     return { text, shellWarnings, bodyCount: writtenBodyCount(bodies) };
   }
 
-  async igesAsStep(data: ArrayBuffer): Promise<Uint8Array> {
+  async igesAsStep(
+    data: ArrayBuffer,
+    maxBytes = EXACT_IMPORT_BUDGETS.maxInputBytes
+  ): Promise<Uint8Array> {
+    const limit = Math.min(maxBytes, EXACT_IMPORT_BUDGETS.maxInputBytes);
+    if (data.byteLength > limit)
+      throw new Error('IGES source exceeds the import size limit.');
     const io = await loadRemusTranslators();
-    return io.igesBrepAsStep(
+    const step = io.igesBrepAsStep(
       new Uint8Array(data),
-      EXACT_IMPORT_BUDGETS.maxInputBytes,
+      limit,
       EXACT_IMPORT_BUDGETS.maxEntities
     );
+    if (step.byteLength > limit)
+      throw new Error('Translated STEP exceeds the import size limit.');
+    return step;
   }
 
   async exportStep(
@@ -11035,13 +11061,17 @@ export async function discoverStepLayout(
       // Empty discovery lets the commit validator present the reader's refusal.
       return { solidIndices: [] };
     }
-    const solidIndices = Array.from(imported.solids).flatMap((solid, index) =>
-      importedSolidRejection(
-        importedSolidBoundary(kernel, solid, index + 1)
-      ) === undefined
-        ? [index]
-        : []
-    );
+    const solidIndices: number[] = [];
+    for (const [index, solid] of imported.solids.entries()) {
+      if (
+        importedSolidRejection(
+          importedSolidBoundary(kernel, solid, index + 1)
+        ) !== undefined
+      )
+        continue;
+      assertStepImportBodyBudget(solidIndices.length + 1);
+      solidIndices.push(index);
+    }
     return {
       solidIndices,
       ...(imported.structure ? { structure: imported.structure } : {}),

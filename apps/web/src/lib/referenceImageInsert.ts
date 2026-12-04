@@ -5,6 +5,7 @@ import {
   MAX_REFERENCE_IMAGE_PIXELS,
   referenceImageHeaderSize,
   sniffReferenceImageType,
+  validateReferenceImageBytes,
   millimetresPerUnit,
   type ArtifactId,
   type ProjectDocument,
@@ -166,7 +167,11 @@ export async function prepareReferenceImage({
       contentType,
       kind: 'reference-image',
       body,
-      metadata: { checksumSha256: source.checksumSha256 }
+      metadata: {
+        checksumSha256: source.checksumSha256,
+        pixelWidth: size.width,
+        pixelHeight: size.height
+      }
     });
   } catch {
     // Kept on this device; the next account save archives it.
@@ -243,7 +248,15 @@ export async function loadReferenceImageBlob(
       sourceName: image.name
     }).catch(() => null);
   }
-  return bytes
-    ? new Blob([bytes as Uint8Array<ArrayBuffer>], { type: first.contentType })
-    : null;
+  if (
+    !bytes ||
+    bytes.byteLength !== first.source.logicalBytes ||
+    !images.every((image) =>
+      validateReferenceImageBytes(bytes, image.contentType, image)
+    )
+  )
+    return null;
+  return new Blob([bytes as Uint8Array<ArrayBuffer>], {
+    type: first.contentType
+  });
 }

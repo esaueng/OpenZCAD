@@ -108,6 +108,7 @@ import {
   MAX_CHECKPOINT_REASON_LENGTH,
   THUMBNAIL_CONTENT_TYPE,
   isAcceptableReferenceImageArtifact,
+  validateReferenceImageBytes,
   nowIso,
   isProjectCheckpoint,
   isRevisionRecord,
@@ -7854,13 +7855,30 @@ export class D1R2PersistenceService implements PersistenceService {
         'Thumbnail artifact is invalid or too large.'
       );
     }
-    if (
-      artifact.kind === 'reference-image' &&
-      !isAcceptableReferenceImageArtifact(artifact.contentType, stored.size)
-    ) {
-      throw new ArtifactStorageError(
-        'Reference image artifact is not a PNG or JPEG within the size limit.'
-      );
+    if (artifact.kind === 'reference-image') {
+      const invalidPicture = () =>
+        new ArtifactStorageError(
+          'Reference image artifact is not a PNG or JPEG within the size and pixel limits, or its metadata does not match.'
+        );
+      if (
+        !isAcceptableReferenceImageArtifact(artifact.contentType, stored.size)
+      )
+        throw invalidPicture();
+      const object = await this.env.ARTIFACTS!.get(upload.objectKey);
+      if (!object || object.size !== stored.size) throw invalidPicture();
+      const { pixelWidth, pixelHeight } = artifact.metadata ?? {};
+      const expected =
+        pixelWidth === undefined && pixelHeight === undefined
+          ? undefined
+          : { pixelWidth, pixelHeight };
+      if (
+        !validateReferenceImageBytes(
+          new Uint8Array(await object.arrayBuffer()),
+          artifact.contentType,
+          expected
+        )
+      )
+        throw invalidPicture();
     }
     const encodingProblem = stepSourceArchiveMetadataProblem(
       artifact.kind,
@@ -10545,7 +10563,17 @@ const ROOM_SOURCE_ARCHIVES_KEY = 'room:source-archives';
 const LEGACY_ROOM_STATE_KEY = 'room-state';
 const ROOM_STORAGE_SCHEMA = 1;
 const MAX_ROOM_HISTORY = 20;
+/**
+ * The room-wide ceiling on pending socket tickets. Tickets are partitioned
+ * by the identity they were issued to: one identity's requests only ever
+ * replace that identity's own oldest tickets
+ * ({@link MAX_PENDING_SOCKET_TICKETS_PER_USER}), never another member's,
+ * and a room full of other identities' tickets refuses the issue (429)
+ * rather than evicting one.
+ */
 const MAX_PENDING_SOCKET_TICKETS = 32;
+/** Pending tickets one identity holds in a room (tabs, retries). */
+const MAX_PENDING_SOCKET_TICKETS_PER_USER = 4;
 const SOCKET_TICKET_TTL_MS = 30_000;
 /**
  * How long an open socket's session stays trusted before the room asks the
@@ -11691,12 +11719,37 @@ export class ProjectCollaborationRoom extends DurableObject {
         (await this.roomContext.storage.get<CollaborationSocketTickets>(
           ROOM_SOCKET_TICKETS_KEY
         )) ?? {};
-      const pending = Object.fromEntries(
-        Object.entries(stored)
-          .filter(([, claim]) => claim.expiresAt > now)
-          .sort((left, right) => right[1].expiresAt - left[1].expiresAt)
-          .slice(0, MAX_PENDING_SOCKET_TICKETS - 1)
+      const live = Object.entries(stored).filter(
+        ([, claim]) => claim.expiresAt > now
       );
+      // Another member's pending ticket is never evicted for this one: a
+      // viewer issuing in a burst would otherwise make an editor's or the
+      // owner's upgrade fail. Only this identity's own oldest tickets make
+      // room, within its own cap and what the room has left.
+      const others = live.filter(([, claim]) => claim.userId !== userId);
+      const room = MAX_PENDING_SOCKET_TICKETS - 1 - others.length;
+      if (room < 0) {
+        return new Response(
+          'Too many collaboration tickets are pending. Try again shortly.',
+          {
+            status: 429,
+            headers: {
+              'cache-control': 'no-store',
+              'retry-after': String(Math.ceil(SOCKET_TICKET_TTL_MS / 1000))
+            }
+          }
+        );
+      }
+      // Oldest first: by expiry, and among equal expiries (tickets issued
+      // within one clock tick) by issue order, which the stored map keeps
+      // as its insertion order. The newest `keep` stay.
+      const keep = Math.min(MAX_PENDING_SOCKET_TICKETS_PER_USER - 1, room);
+      const ownOldestFirst = live
+        .filter(([, claim]) => claim.userId === userId)
+        .sort((left, right) => left[1].expiresAt - right[1].expiresAt);
+      const own =
+        keep > 0 ? ownOldestFirst.slice(-keep) : ([] as typeof ownOldestFirst);
+      const pending = Object.fromEntries([...others, ...own]);
       const expiresAt = now + SOCKET_TICKET_TTL_MS;
       pending[ticketHash] = {
         projectId,

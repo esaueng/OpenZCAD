@@ -12,6 +12,8 @@ ml-dsa = { version = "=0.1.2", default-features = false, features = ["alloc", "z
 zeroize = "1.8.1"
 
 [dev-dependencies]
+aes-gcm = { version = "=0.11.1", default-features = false, features = ["aes", "alloc"] }
+hkdf = { version = "=0.13.0", default-features = false }
 sha2 = { version = "0.11.1", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]

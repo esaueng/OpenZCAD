@@ -1,5 +1,6 @@
 export {
   DEFAULT_SHAPR_IMPORT_LIMITS,
+  SHAPR_INSPECTION_TIMEOUT_MS,
   resolveShaprImportLimits,
   type ShaprImportLimits
 } from './limits';
