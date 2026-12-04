@@ -107,6 +107,7 @@ import {
   MAX_CHECKPOINT_REASON_LENGTH,
   THUMBNAIL_CONTENT_TYPE,
   isAcceptableReferenceImageArtifact,
+  validateReferenceImageBytes,
   nowIso,
   isProjectCheckpoint,
   isRevisionRecord,
@@ -393,6 +394,8 @@ export interface CloudflareEnv {
   AI_ZDR_FALLBACK_PROVIDER_ORDER?: string;
   /** Per-request OpenRouter price ceilings, US dollars per million tokens. */
   AI_ZDR_MAX_PROMPT_PRICE?: string;
+  /** Upper bound on either pinned endpoint's prompt context, including images. */
+  AI_ZDR_MAX_INPUT_TOKENS?: string;
   AI_ZDR_MAX_COMPLETION_PRICE?: string;
   /**
    * Older names of the `AI_ZDR_*` route (#2519, when only Premium took it).
@@ -7838,13 +7841,30 @@ export class D1R2PersistenceService implements PersistenceService {
         'Thumbnail artifact is invalid or too large.'
       );
     }
-    if (
-      artifact.kind === 'reference-image' &&
-      !isAcceptableReferenceImageArtifact(artifact.contentType, stored.size)
-    ) {
-      throw new ArtifactStorageError(
-        'Reference image artifact is not a PNG or JPEG within the size limit.'
-      );
+    if (artifact.kind === 'reference-image') {
+      const invalidPicture = () =>
+        new ArtifactStorageError(
+          'Reference image artifact is not a PNG or JPEG within the size and pixel limits, or its metadata does not match.'
+        );
+      if (
+        !isAcceptableReferenceImageArtifact(artifact.contentType, stored.size)
+      )
+        throw invalidPicture();
+      const object = await this.env.ARTIFACTS!.get(upload.objectKey);
+      if (!object || object.size !== stored.size) throw invalidPicture();
+      const { pixelWidth, pixelHeight } = artifact.metadata ?? {};
+      const expected =
+        pixelWidth === undefined && pixelHeight === undefined
+          ? undefined
+          : { pixelWidth, pixelHeight };
+      if (
+        !validateReferenceImageBytes(
+          new Uint8Array(await object.arrayBuffer()),
+          artifact.contentType,
+          expected
+        )
+      )
+        throw invalidPicture();
     }
     const encodingProblem = stepSourceArchiveMetadataProblem(
       artifact.kind,

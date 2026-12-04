@@ -4,8 +4,13 @@ import {
   createProjectDocument,
   listNodesByKind
 } from '@openzcad/document-core';
-import { toUserId, type ProjectDocument } from '@openzcad/shared';
+import {
+  MAX_STEP_IMPORT_BODIES,
+  toUserId,
+  type ProjectDocument
+} from '@openzcad/shared';
 import { createInFlightImportChecksums } from './importArchival';
+import { stepStructureLayout } from './stepStructureLayout';
 import type * as StepImportWorkerClient from './stepImportWorkerClient';
 import {
   settledOrAborted,
@@ -27,10 +32,10 @@ vi.mock('./stepImportWorkerClient', async (importOriginal) => ({
   stepInspectionWritesSettled: () => inspectionWrites.settled()
 }));
 
-vi.mock('./igesImport', () => ({
-  igesAsStepFile: async (file: File) =>
-    new File([STEP_TEXT], file.name, { type: 'model/step' })
-}));
+const convertIges = vi.fn(
+  async (file: File) => new File([STEP_TEXT], file.name, { type: 'model/step' })
+);
+vi.mock('./igesImport', () => ({ igesAsStepFile: convertIges }));
 
 // A CAD exporter's generic top-level product name, as in the reported part.
 const STEP_TEXT = [
@@ -93,6 +98,71 @@ describe('runStepImport naming', () => {
 });
 
 describe('runStepImport layout', () => {
+  it('lays out a 3,000-body assembly with repeated part names', () => {
+    const count = 3_000;
+    expect(MAX_STEP_IMPORT_BODIES).toBeGreaterThanOrEqual(count);
+    const solidIndices = Array.from({ length: count }, (_, i) => i);
+    const layout = stepStructureLayout({
+      document: null,
+      fileStem: 'frame',
+      solidIndices,
+      structure: {
+        nodes: [
+          { name: 'Frame', parent: null },
+          { name: 'Fasteners', parent: 0 }
+        ],
+        solids: solidIndices.map(() => ({
+          node: 1,
+          name: 'Bolt',
+          color: null,
+          faceColor: null
+        }))
+      }
+    });
+    expect(layout?.bodies).toHaveLength(count);
+    expect(layout?.bodies[0]).toEqual({ name: 'Bolt', solidIndices: [0] });
+    expect(layout?.bodies.at(-1)).toEqual({
+      name: 'Bolt 3000',
+      solidIndices: [2999]
+    });
+  });
+
+  it('refuses an over-budget solid list before laying out bodies', async () => {
+    const layout = vi.fn();
+    const status = vi.fn<(message: string) => void>();
+    const run = vi.fn();
+    const document = createProjectDocument(
+      'Target',
+      toUserId('user_step_limit')
+    );
+    await runStepImport({
+      file: new File([STEP_TEXT], 'many.step'),
+      contentType: 'model/step',
+      inspectSolids: async () =>
+        Array.from({ length: MAX_STEP_IMPORT_BODIES + 1 }, (_, i) => i),
+      layout,
+      store: {
+        ...localStepImportSourceStore,
+        ensureLocalProjectStorage: async () => 'unavailable'
+      },
+      archive: async () => 'unused',
+      validatedFeature: { reserve: () => ({ release() {} }), run },
+      status: { setStatus: status, setFeatureFormError() {} },
+      marks: {
+        inFlight: createInFlightImportChecksums(),
+        abandoned: new Set()
+      },
+      currentDocument: () => document,
+      editDisabledReason: () => null,
+      newId: () => crypto.randomUUID()
+    });
+    expect(layout).not.toHaveBeenCalled();
+    expect(run).not.toHaveBeenCalled();
+    expect(
+      status.mock.calls.some(([message]) => message.includes('bodies per file'))
+    ).toBe(true);
+  });
+
   it('groups solids into the bodies a layout names, with its extras, in one step', async () => {
     const manager = new CommandManager(
       createProjectDocument('Target', toUserId('user_step_layout'))
@@ -229,6 +299,31 @@ describe('runStepImport project guard', () => {
 });
 
 describe('IGES import naming (#2103, #2380)', () => {
+  it('rejects an oversized source before calling the converter', async () => {
+    convertIges.mockClear();
+    const refuse = vi.fn();
+    await runCadFileImport({
+      file: new File(['12345'], 'large.iges'),
+      contentType: 'model/iges',
+      limits: { maxSourceBytes: 4 },
+      archive: async () => 'unused',
+      validatedFeature: { reserve: () => null, run: vi.fn() },
+      status: { setStatus() {}, setFeatureFormError() {} },
+      marks: {
+        inFlight: createInFlightImportChecksums(),
+        abandoned: new Set()
+      },
+      currentDocument: () => null,
+      editDisabledReason: () => null,
+      newId: () => 'unused',
+      refuse
+    });
+    expect(refuse).toHaveBeenCalledWith(
+      expect.stringContaining('IGES import is limited')
+    );
+    expect(convertIges).not.toHaveBeenCalled();
+  });
+
   it('names the IGES format, and archives its STEP translation as STEP', async () => {
     const manager = new CommandManager(
       createProjectDocument('Plate', toUserId('user_iges_naming'))

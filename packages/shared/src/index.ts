@@ -7346,6 +7346,9 @@ export function holdsOnlyAccountServerSettings(settings: AppSettings): boolean {
 
 export interface SaveAssistantCredentialRequest {
   token: string;
+  expectedRevision: number;
+  provider: AssistantProvider;
+  baseUrl?: string;
 }
 
 export interface CollaborationMember {

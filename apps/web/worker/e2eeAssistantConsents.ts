@@ -166,14 +166,25 @@ export async function liveAssistantConsent(
   userId: string,
   projectId: string
 ): Promise<AssistantConsentVersion | null> {
+  return liveAssistantConsentRead(
+    db,
+    userId,
+    projectId
+  ).first<AssistantConsentVersion>();
+}
+
+export function liveAssistantConsentRead(
+  db: D1Database,
+  userId: string,
+  projectId: string
+): D1PreparedStatement {
   return db
     .prepare(
       `SELECT route, sequence, copy_version AS copyVersion FROM e2ee_assistant_consents
        WHERE user_id = ? AND project_id = ? AND allowed = 1
          AND revoked_at IS NULL AND copy_version >= ?`
     )
-    .bind(userId, projectId, ASSISTANT_CONSENT_COPY_VERSION)
-    .first<AssistantConsentVersion>();
+    .bind(userId, projectId, ASSISTANT_CONSENT_COPY_VERSION);
 }
 
 /** Profile erasure removes the account's consents with the key tables. */

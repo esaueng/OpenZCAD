@@ -131,6 +131,71 @@ function api(overrides: Partial<AgentApiOptions> = {}) {
 const parsed = (result: { content: { text: string }[] }) =>
   JSON.parse(result.content[0]!.text) as Record<string, unknown>;
 
+it('queues parallel project reads and does not charge a refused call', async () => {
+  const workspace = new MemoryWorkspace(boxDocument());
+  const list = workspace.projects.bind(workspace);
+  let release!: () => void;
+  const blocked = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let started = 0;
+  workspace.projects = async () => {
+    started += 1;
+    await blocked;
+    return list();
+  };
+  const { api: server } = api({
+    workspace,
+    now: () => 0,
+    limits: { readBurst: 7 }
+  });
+  const pending = Array.from({ length: 6 }, () =>
+    server.call('list_projects', {})
+  );
+  try {
+    expect(started).toBe(2);
+    expect(parsed(await server.call('list_projects', {})).error).toBe('busy');
+  } finally {
+    release();
+  }
+  expect((await Promise.all(pending)).every((result) => !result.isError)).toBe(
+    true
+  );
+  expect(started).toBe(6);
+  expect((await server.call('list_projects', {})).isError).toBe(false);
+  expect(parsed(await server.call('list_projects', {})).error).toBe(
+    'rate_limited'
+  );
+});
+
+it('keeps file reads available while two calls wait on the exact kernel', async () => {
+  const workspace = new MemoryWorkspace(boxDocument());
+  const derive = workspace.derive.bind(workspace);
+  let release!: () => void;
+  let entered!: () => void;
+  const started = new Promise<void>((resolve) => {
+    entered = resolve;
+  });
+  const blocked = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  workspace.derive = async (...args) => {
+    entered();
+    await blocked;
+    return derive(...args);
+  };
+  const { api: server } = api({ workspace });
+  const running = server.call('get_digest', { project: 'block' });
+  await started;
+  const queued = server.call('get_digest', { project: 'block' });
+  try {
+    expect((await server.call('list_projects', {})).isError).toBe(false);
+  } finally {
+    release();
+    await Promise.all([running, queued]);
+  }
+});
+
 describe('agent API scope', () => {
   it('lists only the tools the granted scope allows', () => {
     const names = (scope: 'read' | 'preflight' | 'edit') =>

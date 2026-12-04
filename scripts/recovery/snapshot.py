@@ -110,7 +110,9 @@ def load_sql(data: bytes):
 REVIEWED_AFTER_0050 = frozenset({
     53, 54, 55, 56, 57, 58, 59, 60, 61, 64,
     65, 66, 67, 68, 69, 70, 71, 72, 73, 74,
-    75, 83,  # Upload grants and their admission/cleanup accounting, no new R2 objects.
+    75,
+    83,  # Upload grants and their admission/cleanup accounting. No new R2 objects.
+    84,  # Two inline credential-binding columns. No object references.
 })
 
 

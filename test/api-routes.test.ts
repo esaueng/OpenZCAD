@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import worker from '../apps/web/worker/index';
 import {
@@ -30,7 +31,8 @@ import {
   type ProjectDocument,
   type ProjectSummary
 } from '@openzcad/shared';
-import { encryptAssistantCredential } from '../apps/web/worker/settings';
+import { saveAssistantCredential } from '../apps/web/worker/settings';
+import { d1Database, migratedDatabase } from './d1-sqlite';
 
 const env = {
   ENVIRONMENT: 'development' as const,
@@ -209,58 +211,83 @@ function projectMeasurementRouteDb() {
   return { prepare } as unknown as D1Database;
 }
 
+const assistantDatabases: ReturnType<typeof migratedDatabase>[] = [];
+
+const TEST_SESSION_TOKEN = 's'.repeat(43);
+
+function assistantDatabase(
+  userId: string,
+  settings: typeof DEFAULT_APP_SETTINGS
+) {
+  const sqlite = migratedDatabase();
+  assistantDatabases.push(sqlite);
+  const now = Math.floor(Date.now() / 1_000);
+  sqlite
+    .prepare('INSERT INTO users (id, email, created_at) VALUES (?, ?, ?)')
+    .run(userId, 'allowed@example.com', new Date().toISOString());
+  sqlite
+    .prepare(
+      `INSERT INTO user_settings (user_id, settings_json, revision, updated_at)
+    VALUES (?, ?, 1, ?)`
+    )
+    .run(userId, JSON.stringify(settings), new Date().toISOString());
+  sqlite
+    .prepare(
+      `INSERT INTO auth_sessions (token_hash, user_id, created_at, expires_at)
+    VALUES (?, ?, ?, ?)`
+    )
+    .run(
+      createHash('sha256').update(TEST_SESSION_TOKEN).digest('hex'),
+      userId,
+      now,
+      now + 3600
+    );
+  sqlite
+    .prepare(
+      `INSERT INTO ai_data_consents (user_id, consent, copy_version, updated_at)
+    VALUES (?, 'allowed', ?, ?)`
+    )
+    .run(userId, BUILT_IN_ASSISTANT_CONSENT_VERSION, now);
+  return { sqlite, db: d1Database(sqlite) };
+}
+
 function withEnabledDeploymentAssistant<T extends Record<string, unknown>>(
-  overrides: T
+  overrides: T,
+  missingUsageGuard = false
 ) {
   const settings = structuredClone(DEFAULT_APP_SETTINGS);
   settings.assistant.enabled = true;
-  const DB = {
-    prepare(query: string) {
-      return {
-        bind() {
-          return {
-            async first() {
-              if (query.includes('FROM auth_sessions')) {
-                return {
-                  user_id: 'user_allowed_test',
-                  email: 'allowed@example.com',
-                  expires_at: 4_000_000_000
-                };
-              }
-              // A signed-in read is counted against the account's read
-              // budget, which has room.
-              if (query.includes('INSERT INTO auth_rate_limits')) {
-                return { request_count: 1 };
-              }
-              // The account answered the built-in assistant's opt-in with
-              // "Use AI" (its own record, migration 0071).
-              if (query.includes("pragma_table_info('ai_data_consents')")) {
-                return { columns: 11 };
-              }
-              if (query.includes('FROM ai_data_consents')) {
-                return {
-                  consent: 'allowed',
-                  copy_version: BUILT_IN_ASSISTANT_CONSENT_VERSION,
-                  updated_at: 1,
-                  revision: 1
-                };
-              }
-              return query.includes('FROM user_settings')
-                ? {
-                    settings_json: JSON.stringify(settings),
-                    revision: 1
-                  }
-                : null;
-            }
-          };
-        }
-      };
-    }
+  const { sqlite, db } = assistantDatabase('user_beta_dev', settings);
+  if (missingUsageGuard) sqlite.exec('DROP TABLE ai_concurrency_leases');
+  return { ...env, ...overrides, DB: db } as never;
+}
+
+async function personalAssistantFixture(provider: 'openai' | 'openrouter') {
+  const settings = structuredClone(DEFAULT_APP_SETTINGS);
+  settings.assistant.enabled = true;
+  settings.assistant.credentialSource = 'personal';
+  settings.assistant.provider = provider;
+  const user = toUserId('user_beta_dev');
+  const { sqlite, db } = assistantDatabase(user, settings);
+  const workerEnv = {
+    ...env,
+    DB: db,
+    SETTINGS_ENCRYPTION_KEY: settingsEncryptionSecret()
   };
-  return { ...env, ...overrides, DB } as never;
+  const token = 'personal-test-api-key';
+  await saveAssistantCredential(
+    user,
+    { token, expectedRevision: 1, provider },
+    workerEnv
+  );
+  sqlite
+    .prepare('UPDATE user_ai_credentials SET last_validated_at = ?')
+    .run('2026-08-30T12:00:00.000Z');
+  return { settings, sqlite, workerEnv: workerEnv as never, token };
 }
 
 afterEach(() => {
+  for (const database of assistantDatabases.splice(0)) database.close();
   vi.unstubAllGlobals();
 });
 
@@ -577,7 +604,7 @@ describe('worker api routes', () => {
 
     const authenticated = await worker.fetch(
       new Request('https://example.com/api/collaboration/config', {
-        headers: { cookie: `__Host-openzcad_session=${'s'.repeat(43)}` }
+        headers: { cookie: `__Host-openzcad_session=${TEST_SESSION_TOKEN}` }
       }),
       canaryEnv
     );
@@ -865,68 +892,20 @@ describe('worker api routes', () => {
   });
 
   it.each(['openai', 'openrouter'] as const)(
-    'removes the %s credential before switching to Anthropic',
+    'removes the %s credential atomically when switching to Anthropic',
     async (provider) => {
-      let settings = structuredClone(DEFAULT_APP_SETTINGS);
-      settings.assistant.enabled = true;
-      settings.assistant.credentialSource = 'personal';
-      settings.assistant.provider = provider;
-      let revision = 1;
-      let credentialStored = true;
-      const writes: string[] = [];
-      const prepare = vi.fn((query: string) => {
-        let values: unknown[] = [];
-        const statement = {
-          bind(...next: unknown[]) {
-            values = next;
-            return statement;
-          },
-          async first() {
-            if (query.includes('FROM user_settings'))
-              return { settings_json: JSON.stringify(settings), revision };
-            if (query.includes('FROM user_ai_credentials'))
-              return credentialStored
-                ? {
-                    ciphertext: 'other-provider-secret',
-                    iv: 'iv',
-                    key_version: 1,
-                    token_hint: '••••test',
-                    updated_at: '2026-08-30T11:00:00.000Z',
-                    last_validated_at: '2026-08-30T12:00:00.000Z'
-                  }
-                : null;
-            return null;
-          },
-          async run() {
-            if (query.includes('DELETE FROM user_ai_credentials')) {
-              credentialStored = false;
-              writes.push('delete credential');
-            }
-            if (query.includes('UPDATE user_settings')) {
-              expect(credentialStored).toBe(false);
-              settings = JSON.parse(String(values[0])) as typeof settings;
-              revision = Number(values[1]);
-              writes.push('update route');
-            }
-            return { meta: { changes: 1 } };
-          }
-        };
-        return statement;
-      });
-      const changed = structuredClone(settings);
-      changed.assistant.provider = 'anthropic';
-      changed.assistant.model = 'claude-sonnet-5-5';
-      const workerEnv = {
-        ...env,
-        DB: { prepare },
-        SETTINGS_ENCRYPTION_KEY: settingsEncryptionSecret()
-      } as never;
+      const { settings, sqlite, workerEnv } =
+        await personalAssistantFixture(provider);
+      settings.assistant.provider = 'anthropic';
+      settings.assistant.model = 'claude-sonnet-5-5';
       const response = await worker.fetch(
-        patch('/api/settings', { settings: changed, expectedRevision: 1 }),
+        patch('/api/settings', { settings, expectedRevision: 1 }),
         workerEnv
       );
       expect(response.status).toBe(200);
-      expect(writes).toEqual(['delete credential', 'update route']);
+      expect(sqlite.prepare('SELECT * FROM user_ai_credentials').all()).toEqual(
+        []
+      );
       const payload = (await response.json()) as {
         credential: Record<string, unknown>;
         effectiveAssistant: { configured: boolean };
@@ -946,71 +925,17 @@ describe('worker api routes', () => {
   );
 
   it('invalidates a completed connection test when connection settings change', async () => {
-    let storedSettings = structuredClone(DEFAULT_APP_SETTINGS);
-    storedSettings.assistant.enabled = true;
-    storedSettings.assistant.credentialSource = 'personal';
-    let storedRevision = 1;
-    let lastValidatedAt: string | null = '2026-08-30T12:00:00.000Z';
-    const prepare = vi.fn((query: string) => {
-      let values: unknown[] = [];
-      const statement = {
-        bind(...next: unknown[]) {
-          values = next;
-          return statement;
-        },
-        async first() {
-          if (query.includes('FROM user_settings')) {
-            return {
-              settings_json: JSON.stringify(storedSettings),
-              revision: storedRevision
-            };
-          }
-          if (query.includes('FROM user_ai_credentials')) {
-            return {
-              ciphertext: 'ciphertext',
-              iv: 'iv',
-              key_version: 1,
-              token_hint: '••••test',
-              updated_at: '2026-08-30T11:00:00.000Z',
-              last_validated_at: lastValidatedAt
-            };
-          }
-          return null;
-        },
-        async run() {
-          if (query.includes('UPDATE user_settings')) {
-            storedSettings = JSON.parse(
-              String(values[0])
-            ) as typeof storedSettings;
-            storedRevision = Number(values[1]);
-            return { meta: { changes: 1 } };
-          }
-          if (query.includes('SET last_validated_at = NULL')) {
-            lastValidatedAt = null;
-            return { meta: { changes: 1 } };
-          }
-          return { meta: { changes: 0 } };
-        }
-      };
-      return statement;
-    });
-    const changed = structuredClone(storedSettings);
-    changed.assistant.model = 'openai/gpt-5.6-terra';
-
+    const { settings, sqlite, workerEnv } =
+      await personalAssistantFixture('openrouter');
+    settings.assistant.model = 'openai/gpt-5.6-terra';
     const response = await worker.fetch(
-      patch('/api/settings', {
-        settings: changed,
-        expectedRevision: 1
-      }),
-      {
-        ...env,
-        DB: { prepare },
-        SETTINGS_ENCRYPTION_KEY: settingsEncryptionSecret()
-      } as never
+      patch('/api/settings', { settings, expectedRevision: 1 }),
+      workerEnv
     );
-
     expect(response.status).toBe(200);
-    expect(lastValidatedAt).toBeNull();
+    expect(
+      sqlite.prepare('SELECT last_validated_at FROM user_ai_credentials').get()
+    ).toEqual({ last_validated_at: null });
     const payload = (await response.json()) as {
       revision: number;
       credential: Record<string, unknown>;
@@ -1020,55 +945,11 @@ describe('worker api routes', () => {
       credential: { stored: true }
     });
     expect(payload.credential).not.toHaveProperty('lastValidatedAt');
-    expect(
-      prepare.mock.calls.some(([query]) =>
-        query.includes('SET last_validated_at = NULL')
-      )
-    ).toBe(true);
   });
 
   it('returns safe connection diagnostics and clears stale validation', async () => {
-    const secret = settingsEncryptionSecret();
-    const userId = toUserId('user_beta_dev');
-    const token = 'personal-openrouter-key';
-    const encrypted = await encryptAssistantCredential(token, userId, secret);
-    const settings = structuredClone(DEFAULT_APP_SETTINGS);
-    settings.assistant.enabled = true;
-    settings.assistant.credentialSource = 'personal';
-    let lastValidatedAt: string | null = '2026-08-30T12:00:00.000Z';
-    const prepare = vi.fn((query: string) => {
-      const statement = {
-        bind() {
-          return statement;
-        },
-        async first() {
-          if (query.includes('FROM user_settings')) {
-            return {
-              settings_json: JSON.stringify(settings),
-              revision: 1
-            };
-          }
-          if (query.includes('FROM user_ai_credentials')) {
-            return {
-              ...encrypted,
-              key_version: 1,
-              token_hint: '••••-key',
-              updated_at: '2026-08-30T11:00:00.000Z',
-              last_validated_at: lastValidatedAt
-            };
-          }
-          return null;
-        },
-        async run() {
-          if (query.includes('SET last_validated_at = NULL')) {
-            lastValidatedAt = null;
-            return { meta: { changes: 1 } };
-          }
-          return { meta: { changes: 0 } };
-        }
-      };
-      return statement;
-    });
+    const { sqlite, workerEnv, token } =
+      await personalAssistantFixture('openrouter');
     const rawProviderMessage = 'provider rejected secret prompt details';
     vi.stubGlobal(
       'fetch',
@@ -1093,11 +974,7 @@ describe('worker api routes', () => {
 
     const response = await worker.fetch(
       post('/api/settings/assistant/test', {}),
-      {
-        ...env,
-        DB: { prepare },
-        SETTINGS_ENCRYPTION_KEY: secret
-      } as never
+      workerEnv
     );
     const payload = (await response.json()) as Record<string, unknown>;
 
@@ -1118,7 +995,9 @@ describe('worker api routes', () => {
       rawProviderMessage
     );
     expect(JSON.stringify(consoleError.mock.calls)).not.toContain(token);
-    expect(lastValidatedAt).toBeNull();
+    expect(
+      sqlite.prepare('SELECT last_validated_at FROM user_ai_credentials').get()
+    ).toEqual({ last_validated_at: null });
   });
 
   it('notifies every owned room when the owner disables collaboration', async () => {
@@ -1694,7 +1573,7 @@ describe('worker api routes', () => {
   it('reports deployment assistant availability to an allowlisted session', async () => {
     const response = await worker.fetch(
       new Request('https://example.com/api/assistant/status', {
-        headers: { cookie: `__Host-openzcad_session=${'s'.repeat(43)}` }
+        headers: { cookie: `__Host-openzcad_session=${TEST_SESSION_TOKEN}` }
       }),
       withEnabledDeploymentAssistant({
         ENVIRONMENT: 'beta',
@@ -1715,7 +1594,7 @@ describe('worker api routes', () => {
   it('reports free built-in availability to a signed-in Free account without an allowlist', async () => {
     const response = await worker.fetch(
       new Request('https://example.com/api/assistant/status', {
-        headers: { cookie: `__Host-openzcad_session=${'s'.repeat(43)}` }
+        headers: { cookie: `__Host-openzcad_session=${TEST_SESSION_TOKEN}` }
       }),
       withEnabledDeploymentAssistant({
         ENVIRONMENT: 'beta',
@@ -1740,7 +1619,7 @@ describe('worker api routes', () => {
     async (baseUrl) => {
       const response = await worker.fetch(
         new Request('https://example.com/api/assistant/status', {
-          headers: { cookie: `__Host-openzcad_session=${'s'.repeat(43)}` }
+          headers: { cookie: `__Host-openzcad_session=${TEST_SESSION_TOKEN}` }
         }),
         withEnabledDeploymentAssistant({
           ENVIRONMENT: 'beta',
@@ -1767,7 +1646,7 @@ describe('worker api routes', () => {
   it('denies deployment assistant funding when no allowlist is configured', async () => {
     const response = await worker.fetch(
       new Request('https://example.com/api/assistant/status', {
-        headers: { cookie: `__Host-openzcad_session=${'s'.repeat(43)}` }
+        headers: { cookie: `__Host-openzcad_session=${TEST_SESSION_TOKEN}` }
       }),
       withEnabledDeploymentAssistant({
         ENVIRONMENT: 'beta',
@@ -2517,20 +2396,23 @@ describe('worker api routes', () => {
         })
     );
     vi.stubGlobal('fetch', providerFetch);
-    const publicEnv = withEnabledDeploymentAssistant({
-      AI_PROVIDER: 'responses-compatible',
-      ENVIRONMENT: 'beta',
-      AUTH_MODE: 'email-code',
-      AI_IDENTITY_PEPPER: 'route-test-pepper',
-      AI_DEPLOYMENT_ALLOWED_EMAILS: 'allowed@example.com',
-      AI_API_KEY: 'test-key',
-      AI_BASE_URL: 'https://models.example.test/v1/responses'
-    });
+    const publicEnv = withEnabledDeploymentAssistant(
+      {
+        AI_PROVIDER: 'responses-compatible',
+        ENVIRONMENT: 'beta',
+        AUTH_MODE: 'email-code',
+        AI_IDENTITY_PEPPER: 'route-test-pepper',
+        AI_DEPLOYMENT_ALLOWED_EMAILS: 'allowed@example.com',
+        AI_API_KEY: 'test-key',
+        AI_BASE_URL: 'https://models.example.test/v1/responses'
+      },
+      true
+    );
     const response = await worker.fetch(
       new Request('https://example.com/api/assistant/proposals', {
         method: 'POST',
         headers: {
-          cookie: `__Host-openzcad_session=${'s'.repeat(43)}`,
+          cookie: `__Host-openzcad_session=${TEST_SESSION_TOKEN}`,
           'cf-connecting-ip': '203.0.113.42'
         },
         body: JSON.stringify({
