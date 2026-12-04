@@ -599,7 +599,7 @@ describe('the arc form of the tangent constraint the fillet records', () => {
       (id) => !sketch.objectIds.includes(id)
     )!;
 
-    // S07 (v161): with no contact point the line touches the arc's circle.
+    // S07 (v162): with no contact point the line touches the arc's circle.
     expect(() =>
       addTangent(next, sketchId, {
         constraintKind: 'tangent',

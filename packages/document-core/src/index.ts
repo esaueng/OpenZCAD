@@ -2433,8 +2433,8 @@ export function validateSketchConstraint(
     case 'tangent': {
       // Line↔circle is point-free (a centre-to-line distance). Line↔arc is
       // stated at a named arc end (`at`, what a fillet records) or, S07
-      // (v161), point-free against the arc's circle. Two curves touch at an
-      // arc end (S05, v141) or, S07 (v161), anywhere along them, with the
+      // (v162), point-free against the arc's circle. Two curves touch at an
+      // arc end (S05, v141) or, S07 (v162), anywhere along them, with the
       // recorded `side` saying which way.
       const a = requireConstrainableObject(document, sketch, data.a, [
         'line',
@@ -2527,7 +2527,7 @@ export function validateSketchConstraint(
         }
         break;
       }
-      // S07 (v161): no `at` holds the line on the arc's circle anywhere.
+      // S07 (v162): no `at` holds the line on the arc's circle anywhere.
       if (!data.at) break;
       if (data.at.objectId !== arcSide) {
         throw new Error(

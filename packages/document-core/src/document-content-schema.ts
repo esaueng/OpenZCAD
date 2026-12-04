@@ -199,20 +199,20 @@ function isCurvedTangent(
 }
 
 /**
- * S07 (schema v161): arc tangency anywhere along a curve and the diameter
+ * S07 (schema v162): arc tangency anywhere along a curve and the diameter
  * dimension. An older reader refuses the point-free forms and reads a
  * diameter as a radius.
  */
 export function assertArcTangencyDiameterSchema(version: unknown): void {
   assertMinimumProjectSchema(
     version,
-    161,
+    162,
     'Arc tangency and diameter dimensions'
   );
 }
 
 /**
- * True for a v161 relation: a tangent that records its side, a point-free
+ * True for a v162 relation: a tangent that records its side, a point-free
  * tangent with an arc in it, and a diameter dimension. `nodes` may be
  * empty (a command checked on its own), when only the recorded fields
  * decide.
@@ -1109,7 +1109,7 @@ export function assertDocumentContentCommandSchema(
   > & {
     /**
      * The entities commands may name, when known: an S07 point-free tangent
-     * needs v161 only when one side is an arc, which the command alone does
+     * needs v162 only when one side is an arc, which the command alone does
      * not say.
      */
     nodes?: Record<string, unknown>;

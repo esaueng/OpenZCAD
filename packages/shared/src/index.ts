@@ -628,15 +628,15 @@ export type SketchCompositeId = Brand<string, 'SketchCompositeId'>;
 // relation. An older client would reopen and edit a screw as a ratio, so it
 // must refuse the document. Additive: earlier documents open unchanged.
 // Builds on v157 on main (v158 and v159 are claimed by #2659 and #2669).
-// v161 adds S07 arc tangency and the diameter dimension: a sketch tangent
+// v162 adds S07 arc tangency and the diameter dimension: a sketch tangent
 // between a line and an arc with no contact point, or between two curves
 // (arcs or circles) anywhere along them with the recorded `side`, and a
 // radius dimension with `diameter`, whose value is the diameter. An older
 // client would refuse the point-free tangents and read a diameter as a
 // radius, drawing the circle twice its size, so it must refuse the
-// document. Additive: earlier documents open unchanged. Builds on v160
-// (v158 and v159 are claimed by #2659 and #2669).
-export const PROJECT_DOCUMENT_SCHEMA_VERSION = 161 as const;
+// document. Additive: earlier documents open unchanged. Builds on v161
+// (F01, #2659).
+export const PROJECT_DOCUMENT_SCHEMA_VERSION = 162 as const;
 /** M04 (v133): a section vertex a loft connection starts from. */
 export type LoftConnectionVertex =
   | {
@@ -2234,7 +2234,7 @@ export interface SketchNode extends BaseNode {
   promotions?: SketchPromotion[];
 }
 
-/** S07 (v161): which way two tangent curves touch. */
+/** S07 (v162): which way two tangent curves touch. */
 export type SketchTangentSide = 'external' | 'internal';
 
 export interface SketchDimensionLabelPosition {
@@ -2284,7 +2284,7 @@ export type SketchConstraintData =
    * S05 (v141): an arc may also touch another arc or a circle at `at`, an end
    * of an arc in the pair — what a fillet records against a curved leg.
    *
-   * S07 (v161): a line may touch an arc's circle with no `at` (point-free,
+   * S07 (v162): a line may touch an arc's circle with no `at` (point-free,
    * like the circle form), and two curves (arcs or circles) may touch with
    * no `at` anywhere along them. A curve pair records `side`: `external`
    * when each lies outside the other (centres `rA + rB` apart), `internal`
@@ -2309,7 +2309,7 @@ export type SketchConstraintData =
       value: ParamValue;
     }
   /**
-   * A circle's or arc's driving radius. S07 (v161): with `diameter`, `value`
+   * A circle's or arc's driving radius. S07 (v162): with `diameter`, `value`
    * is the diameter — the number or expression the user typed and the label
    * shows — and the solver holds half of it. Absent is a radius, as before.
    */

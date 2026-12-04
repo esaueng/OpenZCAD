@@ -805,7 +805,7 @@ export function solveSketchWithGcs(
     }
   };
 
-  // S07 (v161): two curves recorded as touching from outside or inside,
+  // S07 (v162): two curves recorded as touching from outside or inside,
   // read back after the solve. The equations hold either way round; one that
   // settled on the other side fails its relation rather than flip the sketch.
   const tangentChecks: {

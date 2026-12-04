@@ -2,8 +2,8 @@
 row: S07
 ---
 
-Arc tangency and the diameter dimension (schema v161; v158 and v159 are claimed by
-#2659 and #2669). Tangent now takes a line with a circle or an arc, or any two circles
+Arc tangency and the diameter dimension (schema v162, built on v161 claimed by F01
+#2659). Tangent now takes a line with a circle or an arc, or any two circles
 or arcs, from the same rail slot, so the rail keeps its layout. The pick
 sequence chooses the form from the sketch as it stands. A line and an arc
 joined by a coincidence are tangent at that arc end (the fillet form).
@@ -34,7 +34,7 @@ through it, and arc–circle from outside lands at d = 5. Arcs from inside land
 at d = 7, and two circles at d = rA + rB. Two locked circles touching inside
 under an `external` relation are reported unsatisfied. The joined line–arc
 and arc–arc forms are covered, along with the diameter holding r = 6 for Ø 12
-and r = 5 for `20 / 2`, the refusals, and the v161 boundary.
+and r = 5 for `20 / 2`, the refusals, and the v162 boundary.
 `lib/sketch/constraints.test.ts`, `dimensionAnnotations.test.ts`,
 `keypad.test.ts` and `edits.test.ts` cover the pick refusals, the arc's offer,
 the Ø label across the centre and the radial entry round trip.
