@@ -488,6 +488,16 @@ function participantFor(d: Device) {
     api: createRevocationCutoffsApi((path, init) => d.fetcher(path, init)),
     groups: (account) => groupsFor(d, account),
     pins: d.pins,
+    // As the page does: verify a listed head (and pin it) before a cutoff
+    // names it.
+    verifyHead: async (account, projectId) => {
+      await createEncryptedProjectStore({
+        groups: groupsFor(d, account),
+        api: createEncryptedDocumentsApi((path, init) => d.fetcher(path, init)),
+        blobReferences: createBlobReferenceRegistry(),
+        pins: d.pins
+      }).loadProject(projectId);
+    },
     onOutcome: (outcome) => {
       seen.outcome = outcome;
     }
