@@ -2775,32 +2775,49 @@ describe('reverse migration after the post-quantum floor (#2618)', () => {
   );
 
   it.each([
-    ['start', /INSERT INTO e2ee_project_migrations/],
-    ['cutover', /SET state = 'cutover'/]
-  ] as const)(
-    'refuses the %s batch when the floor commits just before it',
-    async (step, write) => {
+    { step: 'start', change: 'floor commits' },
+    { step: 'cutover', change: 'floor commits' },
+    { step: 'cutover', change: 'off record disappears' }
+  ])(
+    'refuses the $step batch when the $change immediately before it',
+    async ({ step, change }) => {
       const srv = switchableServer();
       const { projectId } = await encryptedProject(srv, { revisions: 1 });
       const commitFloor = await prepareSwitch(srv);
+      const removePreference = change === 'off record disappears';
+      if (removePreference) {
+        await commitFloor();
+        await turnOff(srv, true);
+      }
+      const write =
+        step === 'start'
+          ? /INSERT INTO e2ee_project_migrations/
+          : /SET state = 'cutover'/;
       const db = srv.env.DB as D1Database;
       const batch = db.batch.bind(db);
       const projectRow = () =>
         srv.db.prepare('SELECT * FROM projects WHERE id = ?').get(projectId);
-      let switched = false;
+      let raced = false;
       db.batch = async (statements) => {
         if (
-          !switched &&
+          !raced &&
           statements.some((statement) =>
             write.test((statement as unknown as { sql?: string }).sql ?? '')
           )
         ) {
-          switched = true;
+          raced = true;
           const project = projectRow();
           const migration = migrationRow(srv, projectId);
           const previousUsage = usage(srv);
           const revisions = count(srv, 'revisions', projectId);
-          await commitFloor();
+          if (removePreference) {
+            // A missing off record leaves the device-list fence satisfied.
+            srv.db
+              .prepare('DELETE FROM e2ee_project_preferences WHERE user_id = ?')
+              .run(OWNER);
+          } else {
+            await commitFloor();
+          }
           const result = await batch(statements);
           expect(projectRow()).toEqual(project);
           expect(migrationRow(srv, projectId)).toEqual(migration);
@@ -2814,7 +2831,7 @@ describe('reverse migration after the post-quantum floor (#2618)', () => {
       await expect(decryptFully(desktop, projectId)).rejects.toMatchObject(
         floorRefusal
       );
-      expect(switched).toBe(true);
+      expect(raced).toBe(true);
       expect(formatOf(srv, projectId)).toBe(2);
       expect(migrationRow(srv, projectId)?.state).toBe(
         step === 'start' ? 'done' : 'staging'
