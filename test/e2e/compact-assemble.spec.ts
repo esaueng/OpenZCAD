@@ -555,11 +555,11 @@ test.describe('Assemble in the compact sheet', () => {
     async ({ page }) => {
       test.setTimeout(120_000);
       await page.setViewportSize({ width: 390, height: 844 });
-      const document = joinedPair('Animation export');
-      const study = document.assembly!.studies[0]!;
+      const project = joinedPair('Animation export');
+      const study = project.assembly!.studies[0]!;
       await openCompactDocument(
         page,
-        setAssemblyStudy(document, {
+        setAssemblyStudy(project, {
           study: {
             ...study,
             durationS: 0.4,
@@ -659,6 +659,7 @@ test.describe('Assemble in the compact sheet', () => {
         const player = document.createElement('video');
         player.muted = true;
         player.src = url;
+        document.body.append(player);
         try {
           const ended = new Promise<void>((resolve) => {
             player.onended = () => resolve();
@@ -671,6 +672,7 @@ test.describe('Assemble in the compact sheet', () => {
             frames: player.getVideoPlaybackQuality().totalVideoFrames
           };
         } finally {
+          player.remove();
           player.removeAttribute('src');
           player.load();
           URL.revokeObjectURL(url);
