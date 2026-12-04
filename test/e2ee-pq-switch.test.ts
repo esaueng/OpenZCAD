@@ -143,6 +143,7 @@ import {
   openTargetIdentityPq,
   PqSwitchError,
   PQ_SWITCH_CLOSED_CODE,
+  readBackPqSwitch,
   readPqAccountStatus,
   readPqContactsFence,
   reachableFromHistorical,
@@ -1631,6 +1632,44 @@ describe('an interrupted switch', () => {
     );
     expect(toHex(await accountKeyCommitment(opened.accountKey))).toBe(
       toHex(account.list.head.accountKeyCommitment)
+    );
+  });
+
+  it('reads back a floor stored behind a lost answer on the same page, and adopts it', async () => {
+    const f = await fixture();
+    f.srv.dropResponses = 1;
+    await expect(commit(f)).rejects.toThrow('Failed to fetch');
+    expect(markers.load(USER)).toBeNull();
+    // What Settings runs after a commit with no answer.
+    const state = await readBackPqSwitch(f.laptop, f.account);
+    expect(state).not.toBeNull();
+    expect(isSwitchedList(ready(state!).list)).toBe(true);
+    expect(markers.load(USER)).not.toBeNull();
+  });
+
+  it('reads back no floor when the append never reached the Worker', async () => {
+    const f = await fixture();
+    f.srv.failAppends.push(new TypeError('Failed to fetch'));
+    await expect(commit(f)).rejects.toThrow('Failed to fetch');
+    await expect(readBackPqSwitch(f.laptop, f.account)).resolves.toBeNull();
+    expect(markers.load(USER)).toBeNull();
+  });
+
+  it('rejects the read-back when the account cannot be read, so the outcome stays unknown', async () => {
+    const f = await fixture();
+    f.srv.dropResponses = 1;
+    await expect(commit(f)).rejects.toThrow('Failed to fetch');
+    const offline: E2eeContext = {
+      ...f.laptop,
+      api: {
+        ...f.laptop.api,
+        account: async () => {
+          throw new TypeError('Failed to fetch');
+        }
+      }
+    };
+    await expect(readBackPqSwitch(offline, f.account)).rejects.toThrow(
+      'Failed to fetch'
     );
   });
 

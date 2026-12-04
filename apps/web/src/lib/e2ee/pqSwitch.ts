@@ -1680,6 +1680,29 @@ export async function commitPqSwitch(
 }
 
 /**
+ * Reads the account back after a commit whose answer never came (a lost
+ * connection or a server error): the Worker may have stored the floor
+ * anyway. The same verified load a page reload runs, so a floor it finds
+ * is adopted as a reload would adopt it (marker, then pin). Resolves the
+ * reloaded state when the account has switched, or null when it has not;
+ * rejects when the list cannot be read or verified, and the outcome stays
+ * unknown.
+ */
+export async function readBackPqSwitch(
+  ctx: E2eeContext,
+  account: AccountView
+): Promise<EncryptionState | null> {
+  const state = await loadEncryption(operationContext(ctx));
+  if (state.kind !== 'ready' || state.account.userId !== account.userId) {
+    throw new EncryptionFlowError(
+      'invalid-request',
+      'Your account could not be read back. Refresh to check it.'
+    );
+  }
+  return isSwitchedList(state.account.list) ? state : null;
+}
+
+/**
  * `identity-pq-key` wraps for the targets `entry` lists as migrated that
  * hold none on the server (`account.wraps`), sealed to their certified
  * ECDH and ML-KEM keys. `skip` names targets the append keys anyway, so no

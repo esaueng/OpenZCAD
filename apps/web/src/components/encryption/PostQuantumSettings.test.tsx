@@ -18,6 +18,7 @@ import type {
 } from '../../lib/e2ee/pagePqSwitch';
 import {
   FIND_RECOVERY_KEY_TEXT,
+  loadPqActions,
   PostQuantumSettings,
   SWITCHED_ACCOUNT_TEXT
 } from './PostQuantumSettings';
@@ -100,6 +101,7 @@ function stubActions(
     status: () => unswitched,
     prepare: vi.fn(async () => coverage([])),
     commit: vi.fn(async () => undefined as never),
+    readBack: vi.fn(async () => null),
     migrate: vi.fn(async () => undefined as never),
     passkey: vi.fn(async () => ({
       targetId: 'pk-bbbbbbbbbbbbbbbb',
@@ -112,7 +114,7 @@ function stubActions(
 
 function renderPanel(
   actions: PqSwitchActions | null,
-  props: { certified?: boolean } = {}
+  props: { certified?: boolean; canSwitch?: boolean } = {}
 ) {
   return render(
     <PostQuantumSettings
@@ -122,7 +124,9 @@ function renderPanel(
       account={account}
       certified={props.certified ?? true}
       canUsePasskey
-      load={async () => actions}
+      load={async () =>
+        actions && { actions, canSwitch: props.canSwitch ?? true }
+      }
     />
   );
 }
@@ -425,5 +429,162 @@ describe('Settings › Encryption › Post-quantum protection', () => {
       await screen.findByText('Choose Passkey 2 when your browser asks.')
     ).toBeVisible();
     expect(migrate).not.toHaveBeenCalled();
+  });
+
+  describe('while the rollout is paused', () => {
+    it('keeps a switched account’s management, passkey upgrades included', async () => {
+      renderPanel(stubActions({ status: () => switched }), {
+        canSwitch: false
+      });
+      expect(await screen.findByText(SWITCHED_ACCOUNT_TEXT)).toBeVisible();
+      expect(
+        screen.getByRole('button', { name: 'Upgrade Passkey 2' })
+      ).toBeEnabled();
+      expect(screen.getByRole('button', { name: 'Show' })).toBeEnabled();
+    });
+
+    it('offers an unswitched account no switch', async () => {
+      const status = vi.fn(() => unswitched);
+      const { container } = renderPanel(stubActions({ status }), {
+        canSwitch: false
+      });
+      await waitFor(() => expect(status).toHaveBeenCalled());
+      expect(container).toBeEmptyDOMElement();
+      expect(screen.queryByRole('button', { name: 'Switch…' })).toBeNull();
+    });
+
+    const ctxWith = (config: Record<string, unknown>) =>
+      ({ api: { config: async () => config } }) as unknown as E2eeContext;
+
+    it('loads no post-quantum code for an unswitched account', async () => {
+      await expect(
+        loadPqActions(ctxWith({ enabled: true }), { switched: false })
+      ).resolves.toBeNull();
+    });
+
+    it('loads the actions, without the switch, for a switched account', async () => {
+      const loaded = await loadPqActions(ctxWith({ enabled: true }), {
+        switched: true
+      });
+      expect(loaded?.canSwitch).toBe(false);
+      expect(typeof loaded?.actions.migrate).toBe('function');
+      await expect(
+        loadPqActions(ctxWith({ enabled: true, pqSwitchEnabled: true }), {
+          switched: false
+        })
+      ).resolves.toMatchObject({ canSwitch: true });
+    });
+  });
+
+  describe('a switch that gets no answer', () => {
+    const lost = () => new TypeError('Failed to fetch');
+
+    async function commitWith(actions: PqSwitchActions) {
+      const recovery = await generateRecoveryKey();
+      renderPanel(actions);
+      fireEvent.click(await screen.findByRole('button', { name: 'Switch…' }));
+      await typeKey('Your recovery key', recovery.formatted);
+      fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+      fireEvent.click(
+        await screen.findByRole('button', { name: 'Switch to post-quantum' })
+      );
+    }
+
+    it('reads the account back and shows the switch it finds', async () => {
+      const readBack = vi.fn<PqSwitchActions['readBack']>(
+        async () => ({ kind: 'ready', account }) as never
+      );
+      await commitWith(
+        stubActions({ commit: vi.fn().mockRejectedValue(lost()), readBack })
+      );
+      expect(
+        await screen.findByText('Post-quantum protection is on.')
+      ).toBeVisible();
+      expect(readBack).toHaveBeenCalledOnce();
+      expect(screen.queryByText('Your account was not switched.')).toBeNull();
+    });
+
+    it('says the account was not switched when the read-back finds no floor', async () => {
+      const readBack = vi.fn<PqSwitchActions['readBack']>(async () => null);
+      await commitWith(
+        stubActions({
+          commit: vi.fn().mockRejectedValue(
+            Object.assign(new Error('Internal error'), {
+              name: 'E2eeApiError',
+              status: 503
+            })
+          ),
+          readBack
+        })
+      );
+      expect(
+        await screen.findByText('Your account was not switched.')
+      ).toBeVisible();
+      expect(readBack).toHaveBeenCalledOnce();
+    });
+
+    it('leaves the outcome unknown when the read-back fails, then refreshes', async () => {
+      const readBack = vi
+        .fn<PqSwitchActions['readBack']>()
+        .mockRejectedValueOnce(lost())
+        .mockResolvedValueOnce({ kind: 'ready', account } as never);
+      await commitWith(
+        stubActions({ commit: vi.fn().mockRejectedValue(lost()), readBack })
+      );
+      expect(
+        await screen.findByText(/Your account may have switched/)
+      ).toBeVisible();
+      expect(screen.queryByText('Your account was not switched.')).toBeNull();
+      expect(
+        screen.queryByRole('button', { name: 'Prepare again' })
+      ).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+      expect(
+        await screen.findByText('Post-quantum protection is on.')
+      ).toBeVisible();
+      expect(readBack).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps today’s message for a refusal, with no read-back', async () => {
+      const readBack = vi.fn<PqSwitchActions['readBack']>();
+      await commitWith(
+        stubActions({
+          commit: vi.fn().mockRejectedValue(
+            Object.assign(new Error('Your account changed. Prepare again.'), {
+              name: 'PqSwitchError',
+              code: 'stale-preparation'
+            })
+          ),
+          readBack
+        })
+      );
+      expect(
+        await screen.findByText('Your account changed. Prepare again.')
+      ).toBeVisible();
+      expect(screen.getByText('Your account was not switched.')).toBeVisible();
+      expect(
+        screen.getByRole('button', { name: 'Prepare again' })
+      ).toBeEnabled();
+      expect(readBack).not.toHaveBeenCalled();
+    });
+
+    it('treats a 409 from the Worker as a refusal', async () => {
+      const readBack = vi.fn<PqSwitchActions['readBack']>();
+      await commitWith(
+        stubActions({
+          commit: vi.fn().mockRejectedValue(
+            Object.assign(new Error('The device list changed.'), {
+              name: 'E2eeApiError',
+              status: 409
+            })
+          ),
+          readBack
+        })
+      );
+      expect(
+        await screen.findByText('Your account was not switched.')
+      ).toBeVisible();
+      expect(readBack).not.toHaveBeenCalled();
+    });
   });
 });

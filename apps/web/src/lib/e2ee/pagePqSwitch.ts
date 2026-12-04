@@ -5,8 +5,8 @@
  * projects and contacts; the commit phase (`commitPqSwitch`) and
  * per-credential migration (`migratePqCredential`); the account's status;
  * the optional version 2 fingerprint. Loaded lazily by Settings, only while
- * `E2EE_PQ_SWITCH_ENABLED` is on, so ML-KEM and ML-DSA stay out of every
- * other chunk.
+ * `E2EE_PQ_SWITCH_ENABLED` is on or the account has already switched, so
+ * ML-KEM and ML-DSA stay out of every other chunk.
  */
 import { identityFingerprintV2FromHashes } from '@openzcad/crypto/post-quantum';
 import {
@@ -23,6 +23,7 @@ import {
   commitPqSwitch,
   isSwitchedList,
   migratePqCredential,
+  readBackPqSwitch,
   readPqAccountStatus,
   readPqContactsFence,
   type PqAccountStatus,
@@ -67,6 +68,12 @@ export interface PqSwitchActions {
       readonly acknowledgedNotCovered: boolean;
     }
   ): Promise<EncryptionState>;
+  /**
+   * After a commit that got no answer: the account read back and
+   * verified, its reloaded state if it switched, null if it did not.
+   * Rejects when it cannot be read.
+   */
+  readBack(account: AccountView): Promise<EncryptionState | null>;
   migrate(
     account: AccountView,
     migrated: PqCredential,
@@ -123,6 +130,7 @@ export function pagePqSwitchActions(
             readPqContactsFence(ctx, account, createContactsApi(fetcher))
         })
       ).state,
+    readBack: (account) => readBackPqSwitch(ctx, account),
     migrate: (account, migrated, credential) =>
       migratePqCredential({
         ctx: operationContext(ctx),
