@@ -2675,15 +2675,16 @@ stage (b) gate.
 - The vectors are checked by three independent implementations:
   - `@openzcad/crypto` (noble),
   - the desktop host (RustCrypto),
-  - a third one not derived from either, for example Go `crypto/mlkem` or
-    Python with a FIPS 203 library.
+  - the independent [Go standard-library checker](../../tools/seal2-check/README.md).
 - Negative vectors cover:
   - a swapped ML-KEM ciphertext,
   - a wrong recipient ML-KEM key hash,
   - a Seal 1 record presented for an account that has a PQ floor,
   - truncation at every field boundary.
-- The vectors live beside the existing ones in
-  `packages/crypto/src/vectors.test.ts`.
+- The [shared fixture](../../apps/desktop/device-keys/src/seal2_vectors.txt)
+  preserves the fixed Seal 2 records originally pinned in
+  `packages/crypto/src/vectors.test.ts`. CI checks all three implementations
+  in `checks / validate` when the Seal 2 inputs change.
 
 ### Open issues for stage (b)
 
@@ -3592,9 +3593,10 @@ own device that was offline at the switch, or to a contact.
 - **Epochs after the switch** (`test/e2ee-account-keys.test.ts`): the
   historical unlock reads exactly the epoch keys reachable from K₁,
   including a version saved after the switch in such an epoch.
-- The cross-implementation Seal 2 vectors (three independent
-  implementations), the hybrid-signature vectors, and ACVP vectors for
-  ML-DSA-65 and for any WebCrypto backend.
+- **Seal 2 interoperability covered** by the shared vectors in noble,
+  RustCrypto and the Go standard library (PR #2658, [Seal 2](#seal-2)).
+- The hybrid-signature vectors and ACVP vectors for ML-DSA-65 and for any
+  WebCrypto backend.
 - One test per open issue for stage (b), in the PR that closes it.
 
 ### Stage (c): post-quantum MLS

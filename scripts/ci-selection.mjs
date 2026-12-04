@@ -128,6 +128,34 @@ export function selectCI(
   };
 }
 
+const seal2Directories = [
+  'tools/seal2-check/',
+  'apps/desktop/device-keys/',
+  'packages/crypto/'
+];
+const seal2Files = new Set([
+  'apps/web/worker/e2eePqAccountKeys.ts',
+  'test/seal2-interop.test.ts',
+  'docs/adrs/ADR-024-end-to-end-encrypted-projects.md',
+  '.github/workflows/ci.yml',
+  '.github/workflows/checks.yml',
+  'scripts/ci-selection.mjs',
+  'package.json',
+  'pnpm-lock.yaml'
+]);
+
+// Missing comparison history must still run the native readers.
+export function selectSeal2(paths) {
+  return (
+    paths.length === 0 ||
+    paths.some(
+      (path) =>
+        seal2Files.has(path) ||
+        seal2Directories.some((directory) => path.startsWith(directory))
+    )
+  );
+}
+
 export function changedBrowserSpecs(base, all, cwd = process.cwd()) {
   if (!base) return [];
   return browserSpecsFromChanges(changedPaths(base, cwd), all);
@@ -187,7 +215,7 @@ if (
         deletedPaths,
         manifestAdditions
       });
-  const output = `base=${base ?? ''}\nunit=${plan.unit}\ne2e=${plan.e2e}\n`;
+  const output = `base=${base ?? ''}\nunit=${plan.unit}\ne2e=${plan.e2e}\nseal2=${selectSeal2(paths)}\n`;
   process.stdout.write(output);
   if (process.env.GITHUB_OUTPUT)
     appendFileSync(process.env.GITHUB_OUTPUT, output);

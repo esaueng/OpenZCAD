@@ -1091,9 +1091,15 @@ checked by raw WebCrypto, a version 2 document body, and the `share-key` and
 recorded signature. It also re-derives the nonce layout, both envelope classes, the content
 blob hash, the wrap and the epoch binding with raw WebCrypto. A
 change to a vector is a format change and needs a new version byte.
-`vectors.test.ts` also pins a Seal 2 record (fixed ephemeral key, ML-KEM
-seed, ML-KEM randomness and IV) and opens it with raw WebCrypto and the
-FIPS 203 functions. `ml-kem.test.ts` checks the ML-KEM-768 dependency
+The [shared Seal 2 vectors](../../apps/desktop/device-keys/src/seal2_vectors.txt)
+pin the account-key and identity-PQ-key records and their intermediate
+values. The noble and WebCrypto checks in
+[`test/seal2-interop.test.ts`](../../test/seal2-interop.test.ts),
+the desktop device-key crate's RustCrypto test, and the
+[standard-library Go checker](../../tools/seal2-check/README.md) open the
+same records and reject the same negative cases. Run the Go checker with
+`pnpm check:seal2-interop` from the repository root. `ml-kem.test.ts` checks
+the ML-KEM-768 dependency
 against NIST ACVP known answers (key generation from the seed,
 encapsulation with fixed randomness, decapsulation including implicit
 rejection, and the encapsulation-key check), trimmed from the ACVP-Server
