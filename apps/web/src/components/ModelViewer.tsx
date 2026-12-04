@@ -1060,6 +1060,10 @@ const SECTION_OVERLAP_SETTLE_MS = 150;
  * {@link SECTION_OVERLAP_SETTLE_MS} over and over.
  */
 const SECTION_OVERLAP_HELD_MS = 1000;
+/** A section plane as text, to tell whether the cut has moved. */
+function sectionPlaneKey(plane: THREE.Plane | null): string {
+  return plane ? plane.normal.toArray().concat(plane.constant).join(',') : '';
+}
 /** How far inside the canvas edge a command chip is kept, in CSS pixels. */
 const COMMAND_CHIP_MARGIN_PX = 12;
 /** How far an axis name tag sits along its line from the line's origin. */
@@ -16570,12 +16574,34 @@ export function ModelViewer({
     );
     // Rebuilt bodies and freshly created highlight geometry arrive without
     // clip planes; reapply so an active section survives both.
+    const rebuiltPlane = sectionViewRef.current
+      ? sectionClippingPlane(sectionViewRef.current)
+      : null;
+    const rebuiltPlaneKey = sectionPlaneKey(rebuiltPlane);
+    // The overlap is found here only for a plane at rest. A plane moved in
+    // this same commit is cut by the section effect after this one, which
+    // reschedules the overlap for its own plane; a gesture still holding the
+    // plane waits as well. Either way a pass is left pending, so a rebuild
+    // never leaves the overlap off.
+    const overlapsNow =
+      sectionOverlapTimerRef.current === null &&
+      rebuiltPlaneKey === sectionOverlapPlaneRef.current &&
+      !sectionMovingRef.current;
+    if (
+      rebuiltPlane &&
+      !overlapsNow &&
+      sectionOverlapTimerRef.current === null
+    ) {
+      sectionOverlapTimingRef.current.schedule(
+        sectionMovingRef.current
+          ? SECTION_OVERLAP_HELD_MS
+          : SECTION_OVERLAP_SETTLE_MS
+      );
+    }
     reportSectionOverlap(
       applySectionPlane(
         context.bodyGroup,
-        sectionViewRef.current
-          ? sectionClippingPlane(sectionViewRef.current)
-          : null,
+        rebuiltPlane,
         exactSectionRef.current
           ? {
               regions: exactSectionRef.current,
@@ -16585,7 +16611,7 @@ export function ModelViewer({
           : null,
         // An overlap pass still waiting for the plane to rest finds it then,
         // from the caps this pass builds.
-        { overlaps: sectionOverlapTimerRef.current === null }
+        { overlaps: overlapsNow }
       )
     );
 
@@ -19751,9 +19777,7 @@ export function ModelViewer({
     // An exact section arriving for a plane already cut changes the cut's
     // fill, not where the plane is: that plane is at rest, so its overlap is
     // drawn again at once rather than left blank under a note naming it.
-    const planeKey = sectionPlane
-      ? sectionPlane.normal.toArray().concat(sectionPlane.constant).join(',')
-      : '';
+    const planeKey = sectionPlaneKey(sectionPlane);
     const planeMoved = planeKey !== sectionOverlapPlaneRef.current;
     sectionOverlapPlaneRef.current = planeKey;
     const deferOverlap = sectionPlane !== null && planeMoved;

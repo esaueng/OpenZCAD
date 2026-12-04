@@ -119,6 +119,8 @@ const rigEvents = vi.hoisted(() => [] as string[]);
 const madeLabels = vi.hoisted(() => [] as HTMLElement[]);
 /** The section overlap passes the viewer ran, by when (fake-clock ms). */
 const overlapPasses = vi.hoisted(() => [] as number[]);
+/** Each section cut the viewer made: whether it found the overlap with it. */
+const sectionCuts = vi.hoisted(() => [] as boolean[]);
 vi.mock('@openzcad/viewport', async (importOriginal) => {
   const actual = await importOriginal<typeof Viewport>();
   const track = (rig: ReturnType<typeof actual.buildOffsetFaceHandle>) => {
@@ -136,6 +138,12 @@ vi.mock('@openzcad/viewport', async (importOriginal) => {
   };
   return {
     ...actual,
+    applySectionPlane: (
+      ...args: Parameters<typeof actual.applySectionPlane>
+    ) => {
+      if (args[1]) sectionCuts.push(args[3]?.overlaps !== false);
+      return actual.applySectionPlane(...args);
+    },
     applySectionOverlaps: (
       ...args: Parameters<typeof actual.applySectionOverlaps>
     ) => {
@@ -363,6 +371,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
   madeLabels.length = 0;
   overlapPasses.length = 0;
+  sectionCuts.length = 0;
   rigEvents.length = 0;
   gl.state.created = 0;
   gl.state.disposed = 0;
@@ -880,6 +889,72 @@ describe('ModelViewer lifecycle', () => {
       } else {
         delete (window as { devicePixelRatio?: number }).devicePixelRatio;
       }
+    }
+  });
+
+  it('leaves the overlap to the rest when bodies land with the first held step', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const props = idleProps();
+    const plate = {
+      bodyId: 'plate',
+      name: 'Plate',
+      source: 'primitive',
+      color: '#334455',
+      faceCount: 1,
+      consumed: false,
+      exportableStep: true,
+      bbox: { min: { x: -20, y: -20, z: -1 }, max: { x: 20, y: 20, z: 1 } },
+      mesh: {
+        kind: 'mesh',
+        vertices: Float32Array.of(-20, -20, -1, 20, -20, 1, 20, 20, 1),
+        indices: Uint32Array.of(0, 1, 2)
+      }
+    } as unknown as ModelViewerProps['bodies'][number];
+    // One settings object per position, as the app keeps it.
+    const settings = new Map<number, ModelViewerProps['settings']>();
+    const at = (
+      offset: number,
+      sectionMoving: boolean,
+      bodies: ModelViewerProps['bodies']
+    ) => {
+      if (!settings.has(offset)) {
+        settings.set(offset, {
+          ...props.settings,
+          sectionView: { plane: 'XY', offset }
+        });
+      }
+      return createElement(ModelViewer, {
+        ...props,
+        bodies,
+        settings: settings.get(offset)!,
+        sectionMoving
+      });
+    };
+    const view = render(at(0, false, []));
+    try {
+      act(() => {
+        vi.advanceTimersByTime(150);
+      });
+      expect(overlapPasses).toHaveLength(1);
+      sectionCuts.length = 0;
+      // A rebuild landing in the same commit as the drag's first step: the
+      // body pass runs before the section effect sees the plane move.
+      view.rerender(at(0.5, true, [plate]));
+      expect(sectionCuts.length).toBeGreaterThan(0);
+      expect(sectionCuts).not.toContain(true);
+      act(() => {
+        vi.advanceTimersByTime(999);
+      });
+      expect(overlapPasses).toHaveLength(1);
+      view.rerender(at(0.5, false, [plate]));
+      act(() => {
+        vi.advanceTimersByTime(150);
+      });
+      expect(overlapPasses).toHaveLength(2);
+      expect(sectionCuts).not.toContain(true);
+    } finally {
+      view.unmount();
+      vi.useRealTimers();
     }
   });
 

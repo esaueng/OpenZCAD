@@ -188,6 +188,18 @@ function stageTopEdge(
   return host.getBoundingClientRect().top + clearance;
 }
 
+/** The keys that move the offset slider; their release commits the cut. */
+const SLIDER_KEYS = new Set([
+  'ArrowRight',
+  'ArrowUp',
+  'ArrowLeft',
+  'ArrowDown',
+  'PageUp',
+  'PageDown',
+  'Home',
+  'End'
+]);
+
 export function SectionToolbox({
   section,
   range,
@@ -214,6 +226,9 @@ export function SectionToolbox({
   // still an edit, and is committed exactly.
   const edited = useRef(false);
   const pendingSliderOffset = useRef<number | null>(null);
+  // The pointer holding the slider. A key released meanwhile (Shift, say)
+  // does not end that drag: only the pointer's own release commits it.
+  const sliderPointer = useRef<number | null>(null);
   // A drag reports a position on every pointer move, and each one re-cuts
   // every body on screen. The thumb follows the pointer from this
   // component's own state; the cut follows at most once per frame, and the
@@ -634,10 +649,30 @@ export function SectionToolbox({
             pendingSliderOffset.current = offset;
             onOffset(offset);
           }}
-          onPointerUp={commitSlider}
-          onPointerCancel={commitSlider}
-          onKeyUp={commitSlider}
-          onBlur={commitSlider}
+          onPointerDown={(event) => {
+            sliderPointer.current = event.pointerId;
+          }}
+          onPointerUp={(event) => {
+            if (sliderPointer.current === event.pointerId) {
+              sliderPointer.current = null;
+            }
+            commitSlider();
+          }}
+          onPointerCancel={(event) => {
+            if (sliderPointer.current === event.pointerId) {
+              sliderPointer.current = null;
+            }
+            commitSlider();
+          }}
+          onKeyUp={(event) => {
+            if (sliderPointer.current !== null) return;
+            if (!SLIDER_KEYS.has(event.key)) return;
+            commitSlider();
+          }}
+          onBlur={() => {
+            sliderPointer.current = null;
+            commitSlider();
+          }}
           aria-label="Section plane offset"
           aria-valuetext={`${formatSectionOffset(shownOffset)} ${units}`}
         />

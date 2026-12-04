@@ -156,6 +156,21 @@ describe('section overlap (M09 display-only first slice)', () => {
     expect(capCalls.cutOutside).toBe(0);
   });
 
+  it('drops an overlap when a body gets a new position attribute', () => {
+    // A replaced attribute starts at the version of the one it replaced, so
+    // the cached flat cap must be keyed on the attribute itself.
+    const { root, meshes } = scene(0, 5);
+    expect(applySectionPlane(root, cut())[0]!.area).toBeCloseTo(50, 6);
+    const geometry = meshes[1]!.geometry;
+    const original = geometry.getAttribute('position') as THREE.BufferAttribute;
+    const moved = original.clone();
+    for (let i = 0; i < moved.count; i += 1) moved.setZ(i, moved.getZ(i) + 20);
+    moved.version = original.version;
+    geometry.setAttribute('position', moved);
+    expect(applySectionPlane(root, cut())).toEqual([]);
+    expect(overlays(root)).toEqual([]);
+  });
+
   it('finds the overlap of two finely tessellated bodies', () => {
     // Two finely tessellated slabs, offset so many triangles straddle cells.
     const fine = (bodyId: string, x: number, root: THREE.Object3D) => {

@@ -62,6 +62,22 @@ describe('the section slider steps on round values', () => {
     fireEvent.keyDown(slider, { key: 'End' });
     expect(onOffset).toHaveBeenLastCalledWith(20);
   });
+
+  it('keeps a pointer drag going through an unrelated key release', () => {
+    // Releasing Shift with the slider focused committed the cut mid-drag,
+    // ending the drag's hold on the settle passes while the pointer was down.
+    const { onCommit } = setup();
+    const slider = screen.getByRole('slider');
+    fireEvent.pointerDown(slider, { pointerId: 1 });
+    fireEvent.change(slider, { target: { value: '5' } });
+    fireEvent.keyUp(slider, { key: 'Shift' });
+    expect(onCommit).not.toHaveBeenCalled();
+    fireEvent.pointerUp(slider, { pointerId: 1 });
+    expect(onCommit).toHaveBeenCalledExactlyOnceWith(5);
+    // A key that is not the slider's commits nothing on its own either.
+    fireEvent.keyUp(slider, { key: 'Shift' });
+    expect(onCommit).toHaveBeenCalledOnce();
+  });
 });
 
 describe('compact section controls', () => {
