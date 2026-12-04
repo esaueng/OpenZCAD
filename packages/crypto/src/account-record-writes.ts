@@ -25,7 +25,7 @@ import type { SigningPrivateKey } from './external-keys';
 
 /**
  * A certified device's consent to one write of an account record the
- * Worker stores but cannot open (#2667 questions 4 and 9): the sealed
+ * Worker stores but cannot open (#2667 question 4): the sealed
  * settings record, or the "Encrypt new projects" preference record and its
  * MAC. Both are authenticated under the account key, which the Worker
  * never holds, so before this statement a session alone could store any

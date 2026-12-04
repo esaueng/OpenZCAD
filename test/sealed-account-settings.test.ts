@@ -495,7 +495,7 @@ describe('PATCH /api/settings for an encrypted library', () => {
   });
 });
 
-describe('signed sealed settings writes (#2667 questions 4 and 9)', () => {
+describe('signed sealed settings writes (#2667 question 4)', () => {
   const server = () => accountServerSettings(privateSettings());
   const stored = () =>
     db!

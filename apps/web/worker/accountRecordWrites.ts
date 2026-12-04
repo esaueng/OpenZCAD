@@ -1,6 +1,6 @@
 /**
  * Signed writes of the account records the Worker stores but cannot open
- * (#2667 questions 4 and 9): the sealed settings record and the "Encrypt
+ * (#2667 question 4): the sealed settings record and the "Encrypt
  * new projects" preference record. Each is authenticated under the account
  * key, which the Worker never holds, so a session alone could once store
  * any bytes shaped like one, a forged maximum-sequence record included,
