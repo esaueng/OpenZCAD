@@ -1560,6 +1560,125 @@ describe('an untouched edit writes the feature back as stored', () => {
     expect(update).not.toHaveProperty('clearData');
   });
 
+  it('M02 (v159) uniform ring and third grid direction: reopen, write back unchanged, or clear', () => {
+    const ctx = (data: FeatureData) => ({
+      sketchViews: [],
+      datumAxes: undefined,
+      datumLabel: () => 'Axis',
+      saved: data
+    });
+    const roundTrip = (
+      data: FeatureData,
+      change: {
+        values?: Record<string, number>;
+        options?: Record<string, string>;
+      } = {}
+    ) => {
+      const node = feature(data, 'body_t' as BodyId);
+      const armed = inPlaceEditSeed(node, EDIT_CTX)!;
+      const spec = IN_PLACE_TOOL_SPECS[armed.tool];
+      const slots = {
+        ...armed.seed.slots,
+        axis:
+          armed.tool === 'circular-pattern'
+            ? {
+                id: 'world-z',
+                label: 'Z axis',
+                origin: { x: 0, y: 0, z: 0 },
+                direction: { x: 0, y: 0, z: 1 },
+                choice: { world: 'z' as const }
+              }
+            : null,
+        refs: [],
+        image: null
+      };
+      const values = { ...armed.seed.values, ...change.values };
+      const request = spec.request(
+        slots,
+        values,
+        { ...armed.seed.options, ...change.options },
+        ctx(data),
+        values
+      ) as Extract<ResolvedInPlaceRequest, { tool: 'pattern' }>;
+      return {
+        armed,
+        update: inPlaceFeatureUpdate(
+          { featureId: node.featureId, name: node.name, data },
+          request
+        )
+      };
+    };
+    const ring = (orientation?: 'rotated' | 'uniform'): FeatureData => ({
+      featureKind: 'pattern',
+      targetBodyId: BODY,
+      patternKind: 'circular',
+      count: 4,
+      axis: 'z',
+      spacing: 10,
+      angleDeg: 360,
+      ...(orientation ? { orientation } : {})
+    });
+    const uniform = roundTrip(ring('uniform'));
+    expect(uniform.armed.seed.options.orientation).toBe('uniform');
+    expect(uniform.update?.data).toMatchObject({ orientation: 'uniform' });
+    // (A world-axis ring always clears the absent datum axis.)
+    expect(uniform.update?.clearData ?? []).not.toContain('orientation');
+    // A stored 'rotated' is kept while the copies stay turned.
+    const rotated = roundTrip(ring('rotated'));
+    expect(rotated.update?.data).toMatchObject({ orientation: 'rotated' });
+    expect(rotated.update?.clearData ?? []).not.toContain('orientation');
+    // Switched back to Turned, a uniform ring clears the field.
+    expect(
+      roundTrip(ring('uniform'), { options: { orientation: 'rotated' } }).update
+        ?.clearData
+    ).toContain('orientation');
+    expect(roundTrip(ring()).update?.data).not.toHaveProperty('orientation');
+
+    const grid: FeatureData = {
+      featureKind: 'pattern',
+      targetBodyId: BODY,
+      patternKind: 'grid',
+      count: 2,
+      axis: 'x',
+      spacing: 20,
+      angleDeg: 360,
+      axis2: 'y',
+      spacing2: 20,
+      count2: 2,
+      axis3: 'z',
+      count3: 3,
+      spacing3: 40,
+      spacingMode3: 'total',
+      skippedInstances: ['1-1-2']
+    };
+    const layered = roundTrip(grid);
+    expect(layered.armed.seed.options).toMatchObject({
+      axis3: 'z',
+      extent3: 'total'
+    });
+    expect(layered.armed.seed.values).toMatchObject({ count3: 3, total3: 40 });
+    expect(layered.update?.data).toMatchObject({
+      axis3: 'z',
+      count3: 3,
+      spacing3: 40,
+      spacingMode3: 'total',
+      skippedInstances: ['1-1-2']
+    });
+    expect(layered.update).not.toHaveProperty('clearData');
+    // Back to one layer: the four fields and the layer's skip go.
+    expect(
+      roundTrip(grid, { options: { axis3: 'none' } }).update
+    ).toMatchObject({
+      clearData: [
+        'skippedInstances',
+        'axis3',
+        'count3',
+        'spacing3',
+        'spacingMode3'
+      ]
+    });
+  });
+
   it('M02 total-length pattern: reopens as Total and writes back unchanged, or clears', () => {
     const data: FeatureData = {
       featureKind: 'pattern',

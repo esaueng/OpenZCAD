@@ -137,7 +137,9 @@ import {
   isReservedRecordKey,
   ownEntry,
   patternMirrorProblem,
+  patternOrientationProblem,
   patternSpacingModeProblem,
+  patternThirdAxisProblem,
   filletVertexRadiiProblem,
   filletRadiusStationsProblem,
   patternPathProblem,
@@ -245,6 +247,7 @@ import {
   type ModelingPlaneReference,
   type ParamValue,
   type PatternKind,
+  type PatternOrientation,
   type PlaneId,
   type PrimitiveKind,
   type ProjectDocument,
@@ -955,6 +958,14 @@ export interface PatternInput {
   mirrorPlane?: ModelingPlaneReference;
   /** M02 (schema v120): a linear pattern's spacing is its total length. */
   spacingMode?: 'total';
+  /** M02 (schema v159), circular only: turn the copies or keep them square. */
+  orientation?: PatternOrientation;
+  /** M02 (schema v159), grid only: a third repeat axis, with its count and spacing. */
+  axis3?: AxisId;
+  spacing3?: ParamValue;
+  count3?: ParamValue;
+  /** M02 (schema v159), with `axis3`: `spacing3` is the layers' total depth. */
+  spacingMode3?: 'total';
   ids?: BodyFeatureIds;
 }
 
@@ -5726,7 +5737,12 @@ export function patternBody(
       ...(input.mirrorPlane
         ? { mirrorPlane: deepClone(input.mirrorPlane) }
         : {}),
-      ...(input.spacingMode ? { spacingMode: input.spacingMode } : {})
+      ...(input.spacingMode ? { spacingMode: input.spacingMode } : {}),
+      ...(input.orientation ? { orientation: input.orientation } : {}),
+      ...(input.axis3 ? { axis3: input.axis3 } : {}),
+      ...(input.spacing3 !== undefined ? { spacing3: input.spacing3 } : {}),
+      ...(input.count3 !== undefined ? { count3: input.count3 } : {}),
+      ...(input.spacingMode3 ? { spacingMode3: input.spacingMode3 } : {})
     },
     suppliedIds(input.ids)
   );
@@ -5907,6 +5923,14 @@ export function validatePatternDefinition(
     | 'path'
     | 'mirrorPlane'
     | 'spacingMode'
+    | 'orientation'
+    | 'axis'
+    | 'axis2'
+    | 'direction'
+    | 'axis3'
+    | 'count3'
+    | 'spacing3'
+    | 'spacingMode3'
   >,
   ownFeatureId: FeatureId | null
 ): void {
@@ -5923,6 +5947,11 @@ export function validatePatternDefinition(
   if (data.path) validatePatternPath(document, data.path, ownFeatureId);
   const spacingModeProblem = patternSpacingModeProblem(data);
   if (spacingModeProblem) throw new Error(spacingModeProblem);
+  // M02 (schema v159).
+  const orientationProblem = patternOrientationProblem(data);
+  if (orientationProblem) throw new Error(orientationProblem);
+  const thirdAxisProblem = patternThirdAxisProblem(data);
+  if (thirdAxisProblem) throw new Error(thirdAxisProblem);
   const mirrorProblem = patternMirrorProblem(data);
   if (mirrorProblem) throw new Error(mirrorProblem);
   if (data.mirrorPlane) {
@@ -6991,7 +7020,12 @@ const FEATURE_DATA_KEYS: Record<FeatureKind, readonly string[]> = {
     'points',
     'path',
     'mirrorPlane',
-    'spacingMode'
+    'spacingMode',
+    'orientation',
+    'axis3',
+    'spacing3',
+    'count3',
+    'spacingMode3'
   ],
   gear: [
     'gearType',
@@ -7106,7 +7140,19 @@ const FEATURE_DATA_CLEARABLE_KEYS: Partial<
   // R01: clearing a datum axis returns to the sketch or world axis.
   // U09: clearing a revolve's region returns it to the first-object profile.
   revolve: ['axisRef', 'profile'],
-  pattern: ['axisRef', 'sourceFeatureIds', 'skippedInstances', 'spacingMode'],
+  // M02 (schema v159): clearing the orientation turns the copies again, and
+  // clearing the third axis's four fields returns to one layer.
+  pattern: [
+    'axisRef',
+    'sourceFeatureIds',
+    'skippedInstances',
+    'spacingMode',
+    'orientation',
+    'axis3',
+    'spacing3',
+    'count3',
+    'spacingMode3'
+  ],
   transform: ['axisRotation'],
   // M01: clearing a hole's sketch points (schema v64) drills it at its one
   // stored position again; clearing its standard (schema v65) drills its

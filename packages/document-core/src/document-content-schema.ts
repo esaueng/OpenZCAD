@@ -3,7 +3,11 @@ import {
   filletRadiusStationsProblem,
   filletVertexRadiiProblem,
   MESH_PAYLOAD_UNITS_SCHEMA_VERSION,
+  isThirdAxisPatternLabel,
+  patternOrientationProblem,
   patternSpacingModeProblem,
+  patternThirdAxisProblem,
+  type AxisId,
   type FeatureData,
   type PatternKind,
   type ProjectDocument,
@@ -405,6 +409,50 @@ export function assertPatternContentSchema(
       patternKind: data.patternKind as PatternKind,
       spacingMode: data.spacingMode
     });
+    if (problem) throw new Error(problem);
+  }
+  // M02 (schema v159): a uniform circular pattern and a grid's third
+  // direction. An older reader would turn every copy, or build one layer.
+  const whole = typeof data.patternKind === 'string';
+  if (data.orientation !== undefined) {
+    assertMinimumProjectSchema(version, 159, 'Circular pattern orientation');
+    // A feature update's patch may leave the kind out; the merged pattern
+    // is checked whole by `validatePatternDefinition`.
+    const problem =
+      whole &&
+      patternOrientationProblem({
+        patternKind: data.patternKind as PatternKind,
+        orientation: data.orientation
+      });
+    if (problem) throw new Error(problem);
+  }
+  // A skipped copy past the first layer is v159 too, even once the third
+  // axis is gone (the build then ignores it with an advisory).
+  const thirdLabel =
+    Array.isArray(data.skippedInstances) &&
+    data.skippedInstances.some(
+      (label) => typeof label === 'string' && isThirdAxisPatternLabel(label)
+    );
+  if (
+    thirdLabel ||
+    data.axis3 !== undefined ||
+    data.count3 !== undefined ||
+    data.spacing3 !== undefined ||
+    data.spacingMode3 !== undefined
+  ) {
+    assertMinimumProjectSchema(version, 159, 'Third grid pattern direction');
+    const problem =
+      whole &&
+      patternThirdAxisProblem({
+        patternKind: data.patternKind as PatternKind,
+        axis: data.axis as AxisId | undefined,
+        axis2: data.axis2 as AxisId | undefined,
+        direction: data.direction,
+        axis3: data.axis3,
+        count3: data.count3,
+        spacing3: data.spacing3,
+        spacingMode3: data.spacingMode3
+      });
     if (problem) throw new Error(problem);
   }
 }

@@ -303,6 +303,35 @@ describe('featureValueSummary', () => {
         'mm'
       )
     ).toBe('3 × 2 · 2 skipped');
+    // M02 (schema v159): a third direction's layers, and a uniform ring.
+    expect(
+      featureValueSummary(
+        feature({
+          featureKind: 'pattern',
+          patternKind: 'grid',
+          count: 3,
+          count2: 2,
+          axis3: 'z',
+          count3: 4,
+          spacing3: 10,
+          skippedInstances: ['1-1-1']
+        }),
+        {},
+        'mm'
+      )
+    ).toBe('3 × 2 × 4 · 1 skipped');
+    expect(
+      featureValueSummary(
+        feature({
+          featureKind: 'pattern',
+          patternKind: 'circular',
+          count: 6,
+          orientation: 'uniform'
+        }),
+        {},
+        'mm'
+      )
+    ).toBe('× 6 uniform');
     // M02 (schema v120): a row spaced over its total length says so.
     expect(
       featureValueSummary(

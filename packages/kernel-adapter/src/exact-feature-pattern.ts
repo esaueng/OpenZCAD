@@ -356,6 +356,201 @@ function requirePatternBores(
 }
 
 /**
+ * A repeated hole's, boss's, cut's, wrap's or rib's tool solids at the
+ * feature's own place: what the pattern repeats to each copy. A through
+ * hole or cut reaches across the target from wherever each of `copies`
+ * lands.
+ */
+function sourceTools(
+  ctx: FeatureBuildContext,
+  source: FeatureNode,
+  targetBounds: ArrayLike<number>,
+  copies: readonly FeaturePatternCopy[],
+  holeSpec: (data: FeatureDataOf<'hole'>) => {
+    bores: readonly { spec: HoleToolSpec; pointId: string | null }[];
+  },
+  warn: (message: string) => void
+): {
+  seed: number[];
+  operation: 'add' | 'cut';
+  bores: { spec: HoleToolSpec; pointId: string | null }[];
+  /** A boss, cut, wrap or rib, whose copies' faces are named after its. */
+  shaped: boolean;
+} {
+  const { kernel, document, result } = ctx;
+  const sourceData = source.data;
+  let seed: number[];
+  let operation: 'add' | 'cut';
+  let bores: { spec: HoleToolSpec; pointId: string | null }[] = [];
+  let shaped = false;
+  if (sourceData.featureKind === 'hole') {
+    // A through hole drills clear of the body from its own entry point; a
+    // copy needs the same from where it lands, so the one tool all copies
+    // share reaches the furthest of those. A hole on sketch points (M01)
+    // brings one tool per bore, all repeated together.
+    bores = holeSpec(sourceData).bores.map(({ spec, pointId }) => {
+      let depth = spec.depth;
+      if (sourceData.depthMode === 'through') {
+        for (const copy of copies) {
+          const point = applyPoint(copy.matrix, spec.surfacePoint);
+          const axis = applyDirection(copy.matrix, spec.axis);
+          for (const corner of corners(targetBounds)) {
+            depth = Math.max(
+              depth,
+              dot(
+                {
+                  x: corner.x - point.x,
+                  y: corner.y - point.y,
+                  z: corner.z - point.z
+                },
+                axis
+              )
+            );
+          }
+        }
+      }
+      return { spec: { ...spec, depth }, pointId };
+    });
+    seed = bores.flatMap(({ spec }) => holeToolSolids(kernel, spec));
+    operation = 'cut';
+  } else if (sourceData.featureKind === 'extrude') {
+    // The source's own stored extent, checked as its rebuild checks it: a
+    // copy never builds an extent the source refuses (a start offset a
+    // parameter moved off zero beside through all, say).
+    validateExtrudeExtent(
+      sourceData,
+      extrudeParamResolver(document, ctx.scope)
+    );
+    operation = sourceData.operation === 'add' ? 'add' : 'cut';
+    shaped = true;
+    const sweepFeature =
+      sourceData.endCondition === 'through-all'
+        ? throughAllToolFeature(ctx, source, sourceData, targetBounds, copies)
+        : source;
+    seed = buildSweep(
+      kernel,
+      document,
+      sweepFeature,
+      ctx.scope,
+      result.sketchBases,
+      warn
+    ).solids;
+  } else if (sourceData.featureKind === 'wrap') {
+    // M02: the wrap's material made again from the cylinder or cone its
+    // build resolved, and repeated as a boss (emboss) or a cut (engrave).
+    operation = sourceData.mode === 'emboss' ? 'add' : 'cut';
+    shaped = true;
+    const frame = result.wrapFrames?.get(source.featureId);
+    const basis = result.sketchBases.get(sourceData.sketchId);
+    if (!frame || !basis) {
+      throw new Error(
+        `${source.name} did not build, so a pattern cannot repeat it; fix ${source.name} first.`
+      );
+    }
+    seed = buildWrapSolids(
+      kernel,
+      document,
+      sourceData,
+      frame,
+      basis,
+      ctx.scope,
+      warn,
+      source.name
+    );
+  } else if (sourceData.featureKind === 'rib') {
+    // M02: the rib's material made again against the body it was made on,
+    // as its build makes it, and repeated as a boss.
+    operation = 'add';
+    shaped = true;
+    const before = result.shapes.get(sourceData.targetBodyId);
+    const basis = result.sketchBases.get(sourceData.profile.sketchId);
+    if (
+      !result.builtRibs?.has(source.featureId) ||
+      before?.solids.length !== 1 ||
+      !basis
+    ) {
+      throw new Error(
+        `${source.name} did not build, so a pattern cannot repeat it; fix ${source.name} first.`
+      );
+    }
+    seed = [
+      buildRibSolid(
+        kernel,
+        document,
+        sourceData,
+        before.solids[0]!,
+        basis,
+        ctx.scope,
+        warn
+      )
+    ];
+  } else {
+    throw new Error(
+      `${source.name} is not a hole, boss, cut, fillet, chamfer, wrap or rib, so a feature pattern cannot repeat it.`
+    );
+  }
+  return { seed, operation, bores, shaped };
+}
+
+/**
+ * M02 (schema v159): where a uniform circular feature pattern's copies are
+ * placed from: the centre of the bounding box of every repeated feature's
+ * tool at its own place, with a repeated fillet's or chamfer's edges. One
+ * point for all the features, so a boss and its fillet move together.
+ */
+export function featurePatternAnchor(
+  ctx: FeatureBuildContext,
+  feature: FeatureNode,
+  data: FeatureDataOf<'pattern'>,
+  target: ExactShape,
+  holeSpec: (data: FeatureDataOf<'hole'>) => {
+    bores: readonly { spec: HoleToolSpec; pointId: string | null }[];
+  }
+): Vec3 {
+  const { kernel, result } = ctx;
+  const sources = patternSources(ctx.document, feature, data);
+  const targetBounds = unionBounds(
+    target.solids.map((solid) => Array.from<number>(kernel.boundingBox(solid)))
+  );
+  const boxes: ArrayLike<number>[] = [];
+  const point = (at: Vec3) => boxes.push([at.x, at.y, at.z, at.x, at.y, at.z]);
+  for (const source of sources) {
+    const kind = source.data.featureKind;
+    if (kind === 'fillet' || kind === 'chamfer') {
+      for (const witness of result.blendEdgeWitnesses?.get(source.featureId) ??
+        []) {
+        if (witness.closed) point(dequantized(witness.center));
+        else for (const end of witness.endpoints) point(dequantized(end));
+      }
+      continue;
+    }
+    // Warnings are the build's own to raise, once.
+    const { seed } = sourceTools(
+      ctx,
+      source,
+      targetBounds,
+      [],
+      holeSpec,
+      () => undefined
+    );
+    for (const solid of seed) {
+      boxes.push(Array.from<number>(kernel.boundingBox(solid)));
+    }
+  }
+  const box = boxes.length > 0 ? unionBounds(boxes) : null;
+  if (!box || box.some((value) => !Number.isFinite(value))) {
+    throw new Error(
+      'A uniform circular pattern needs to find where the features it repeats stand, and could not.'
+    );
+  }
+  return {
+    x: (box[0]! + box[3]!) / 2,
+    y: (box[1]! + box[4]!) / 2,
+    z: (box[2]! + box[5]!) / 2
+  };
+}
+
+/**
  * Builds a feature pattern's body: the target with every kept copy of each
  * repeated feature cut into it or fused onto it, in history order.
  */
@@ -403,9 +598,6 @@ export function buildFeaturePattern(
   let prefix: ReturnType<typeof patternCutPrefix>;
   for (const source of sources) {
     const sourceData = source.data;
-    let seed: number[];
-    let operation: 'add' | 'cut';
-    let bores: { spec: HoleToolSpec; pointId: string | null }[] = [];
     // M02: a fillet or chamfer is applied again where each copy holds the
     // edges it rounded, found by its stored edges moved with the copy.
     if (
@@ -444,112 +636,16 @@ export function buildFeaturePattern(
       }
       continue;
     }
-    if (sourceData.featureKind === 'hole') {
-      // A through hole drills clear of the body from its own entry point; a
-      // copy needs the same from where it lands, so the one tool all copies
-      // share reaches the furthest of those. A hole on sketch points (M01)
-      // brings one tool per bore, all repeated together.
-      bores = holeSpec(sourceData).bores.map(({ spec, pointId }) => {
-        let depth = spec.depth;
-        if (sourceData.depthMode === 'through') {
-          for (const copy of copies) {
-            const point = applyPoint(copy.matrix, spec.surfacePoint);
-            const axis = applyDirection(copy.matrix, spec.axis);
-            for (const corner of corners(targetBounds)) {
-              depth = Math.max(
-                depth,
-                dot(
-                  {
-                    x: corner.x - point.x,
-                    y: corner.y - point.y,
-                    z: corner.z - point.z
-                  },
-                  axis
-                )
-              );
-            }
-          }
-        }
-        return { spec: { ...spec, depth }, pointId };
-      });
-      seed = bores.flatMap(({ spec }) => holeToolSolids(kernel, spec));
-      operation = 'cut';
-    } else if (sourceData.featureKind === 'extrude') {
-      // The source's own stored extent, checked as its rebuild checks it: a
-      // copy never builds an extent the source refuses (a start offset a
-      // parameter moved off zero beside through all, say).
-      validateExtrudeExtent(
-        sourceData,
-        extrudeParamResolver(document, ctx.scope)
-      );
-      operation = sourceData.operation === 'add' ? 'add' : 'cut';
-      shapedSources.push(source.featureId);
-      const sweepFeature =
-        sourceData.endCondition === 'through-all'
-          ? throughAllToolFeature(ctx, source, sourceData, targetBounds, copies)
-          : source;
-      seed = buildSweep(
-        kernel,
-        document,
-        sweepFeature,
-        ctx.scope,
-        result.sketchBases,
-        (message) => raiseFeatureWarning(result, feature, message, 'advisory')
-      ).solids;
-    } else if (sourceData.featureKind === 'wrap') {
-      // M02: the wrap's material made again from the cylinder or cone its
-      // build resolved, and repeated as a boss (emboss) or a cut (engrave).
-      operation = sourceData.mode === 'emboss' ? 'add' : 'cut';
-      shapedSources.push(source.featureId);
-      const frame = result.wrapFrames?.get(source.featureId);
-      const basis = result.sketchBases.get(sourceData.sketchId);
-      if (!frame || !basis) {
-        throw new Error(
-          `${source.name} did not build, so a pattern cannot repeat it; fix ${source.name} first.`
-        );
-      }
-      seed = buildWrapSolids(
-        kernel,
-        document,
-        sourceData,
-        frame,
-        basis,
-        ctx.scope,
-        (message) => raiseFeatureWarning(result, feature, message, 'advisory'),
-        source.name
-      );
-    } else if (sourceData.featureKind === 'rib') {
-      // M02: the rib's material made again against the body it was made on,
-      // as its build makes it, and repeated as a boss.
-      operation = 'add';
-      shapedSources.push(source.featureId);
-      const before = result.shapes.get(sourceData.targetBodyId);
-      const basis = result.sketchBases.get(sourceData.profile.sketchId);
-      if (
-        !result.builtRibs?.has(source.featureId) ||
-        before?.solids.length !== 1 ||
-        !basis
-      ) {
-        throw new Error(
-          `${source.name} did not build, so a pattern cannot repeat it; fix ${source.name} first.`
-        );
-      }
-      seed = [
-        buildRibSolid(
-          kernel,
-          document,
-          sourceData,
-          before.solids[0]!,
-          basis,
-          ctx.scope,
-          (message) => raiseFeatureWarning(result, feature, message, 'advisory')
-        )
-      ];
-    } else {
-      throw new Error(
-        `${source.name} is not a hole, boss, cut, fillet, chamfer, wrap or rib, so a feature pattern cannot repeat it.`
-      );
-    }
+    const tools = sourceTools(
+      ctx,
+      source,
+      targetBounds,
+      copies,
+      holeSpec,
+      (message) => raiseFeatureWarning(result, feature, message, 'advisory')
+    );
+    const { seed, operation, bores } = tools;
+    if (tools.shaped) shapedSources.push(source.featureId);
     // The exact mesh of the finished plate can run alongside bore and lineage checks.
     const stock =
       sourceData.featureKind === 'hole'

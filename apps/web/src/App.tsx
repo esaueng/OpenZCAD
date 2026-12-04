@@ -31239,7 +31239,23 @@ export function App() {
           ...(request.points ? { points: request.points } : {}),
           ...(request.path ? { path: request.path } : {}),
           ...(request.mirrorPlane ? { mirrorPlane: request.mirrorPlane } : {}),
-          ...(request.spacingMode ? { spacingMode: request.spacingMode } : {})
+          ...(request.spacingMode ? { spacingMode: request.spacingMode } : {}),
+          // M02 (schema v159).
+          ...(request.orientation ? { orientation: request.orientation } : {}),
+          ...(request.axis3
+            ? {
+                axis3: request.axis3,
+                ...(request.count3 !== undefined
+                  ? { count3: request.count3 }
+                  : {}),
+                ...(request.spacing3 !== undefined
+                  ? { spacing3: request.spacing3 }
+                  : {}),
+                ...(request.spacingMode3
+                  ? { spacingMode3: request.spacingMode3 }
+                  : {})
+              }
+            : {})
         });
       case 'edge-modifier':
         // Through the card's own command, so a fillet or chamfer made in

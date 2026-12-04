@@ -4,6 +4,7 @@
  * or a repeated feature the others would refuse.
  */
 import type {
+  AxisId,
   FeatureData,
   PatternKind,
   ModelingPlaneReference,
@@ -22,10 +23,20 @@ export const MAX_PATTERN_INSTANCES = 100;
 export function patternInstanceLabel(
   kind: PatternKind,
   index: number,
-  rows = 1
+  rows = 1,
+  /**
+   * M02 (schema v159): a three-direction grid's columns, so its copies are
+   * numbered layer by layer. Copies in the first layer keep the `c-r` label
+   * a two-direction grid gives them; layer `k` (k ≥ 1) adds `-k`.
+   */
+  columns?: number
 ): string {
   if (kind !== 'grid') return String(index);
-  return `${Math.floor(index / rows)}-${index % rows}`;
+  const perLayer = columns === undefined ? Infinity : columns * rows;
+  const layer = Math.floor(index / perLayer) || 0;
+  const within = layer === 0 ? index : index - layer * perLayer;
+  const label = `${Math.floor(within / rows)}-${within % rows}`;
+  return layer === 0 ? label : `${label}-${layer}`;
 }
 
 /**
@@ -40,7 +51,13 @@ export function patternOriginalLabel(kind: PatternKind): string {
 const POINT_ID = /^[A-Za-z0-9_-]{1,128}$/;
 
 const LINEAR_LABEL = /^(0|[1-9]\d{0,2})$/;
-const GRID_LABEL = /^(0|[1-9]\d{0,2})-(0|[1-9]\d{0,2})$/;
+// M02 (schema v159): a third direction's layers past the first add `-k`.
+const GRID_LABEL = /^(0|[1-9]\d{0,2})-(0|[1-9]\d{0,2})(-[1-9]\d{0,2})?$/;
+
+/** Whether a grid copy's label names a layer past the first (v159). */
+export function isThirdAxisPatternLabel(label: string): boolean {
+  return /^\d+-\d+-\d+$/.test(label);
+}
 
 /**
  * Whether `label` is written as a copy of this kind of pattern names it,
@@ -226,6 +243,82 @@ export function patternSpacingModeProblem(data: {
   return data.patternKind === 'linear'
     ? null
     : 'Only a linear pattern spaces its copies over a total length.';
+}
+
+/**
+ * M02 (schema v159): why a pattern's orientation cannot be stored, else
+ * null: `'rotated'` or `'uniform'`, on a circular pattern only.
+ */
+export function patternOrientationProblem(data: {
+  patternKind: PatternKind;
+  orientation?: unknown;
+}): string | null {
+  if (data.orientation === undefined) return null;
+  if (data.orientation !== 'rotated' && data.orientation !== 'uniform') {
+    return `${JSON.stringify(data.orientation)} is not a circular pattern orientation.`;
+  }
+  return data.patternKind === 'circular'
+    ? null
+    : 'Only a circular pattern turns or keeps the orientation of its copies.';
+}
+
+const AXES: readonly unknown[] = ['x', 'y', 'z'];
+
+/**
+ * M02 (schema v159): why a pattern's third direction cannot be stored, else
+ * null. Only a grid has one; `axis3`, `count3` and `spacing3` come
+ * together, and `spacingMode3` only with them. A third axis that is one of
+ * the grid's own two would stack its layers in their plane. Whether a count
+ * expression reaches at least two, and whether a free first direction is
+ * independent of the other two, are the build's to say.
+ */
+export function patternThirdAxisProblem(data: {
+  patternKind: PatternKind;
+  axis?: AxisId | undefined;
+  axis2?: AxisId | undefined;
+  direction?: unknown;
+  axis3?: unknown;
+  count3?: unknown;
+  spacing3?: unknown;
+  spacingMode3?: unknown;
+}): string | null {
+  const any =
+    data.axis3 !== undefined ||
+    data.count3 !== undefined ||
+    data.spacing3 !== undefined ||
+    data.spacingMode3 !== undefined;
+  if (!any) return null;
+  if (data.patternKind !== 'grid') {
+    return 'Only a grid pattern repeats along a third direction.';
+  }
+  if (data.axis3 === undefined) {
+    return "A grid pattern's third count and spacing go with its third axis.";
+  }
+  if (!AXES.includes(data.axis3)) {
+    return `${JSON.stringify(data.axis3)} is not an axis.`;
+  }
+  if (data.count3 === undefined || data.spacing3 === undefined) {
+    return "A grid pattern's third direction needs its count and spacing.";
+  }
+  if (
+    typeof data.count3 === 'number' &&
+    (!Number.isInteger(data.count3) || data.count3 < 2)
+  ) {
+    return "A grid pattern's third count is a whole number of at least 2.";
+  }
+  if (data.spacing3 === 0) {
+    return 'Pattern spacing cannot be zero.';
+  }
+  if (data.spacingMode3 !== undefined && data.spacingMode3 !== 'total') {
+    return `${JSON.stringify(data.spacingMode3)} is not a pattern spacing mode.`;
+  }
+  if (
+    data.axis3 === (data.axis2 ?? 'y') ||
+    (data.direction === undefined && data.axis3 === data.axis)
+  ) {
+    return "A grid pattern's third direction must leave the plane of the other two.";
+  }
+  return null;
 }
 
 /**
