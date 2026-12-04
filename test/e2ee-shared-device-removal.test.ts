@@ -79,6 +79,7 @@ import {
 } from '../apps/web/src/lib/e2ee/projectGroups';
 import {
   createRevocationCutoffsApi,
+  loadForVerification,
   removalParticipant,
   revocationStatements,
   type RemovalOutcome
@@ -94,7 +95,10 @@ import {
   EncryptedProjectIntegrityError,
   type EncryptedProjectStore
 } from '../apps/web/src/lib/e2ee/encryptedProjectStore';
-import { createEncryptedDocumentsApi } from '../apps/web/src/lib/e2ee/encryptedDocumentsApi';
+import {
+  createEncryptedDocumentsApi,
+  type EncryptedDocumentsApi
+} from '../apps/web/src/lib/e2ee/encryptedDocumentsApi';
 import {
   memoryVersionPins,
   type VersionPinStore
@@ -482,7 +486,11 @@ function wrapSequences(
 }
 
 /** The participant, keeping the outcome for tests. */
-function participantFor(d: Device) {
+function participantFor(
+  d: Device,
+  documents: (api: EncryptedDocumentsApi) => EncryptedDocumentsApi = (api) =>
+    api
+) {
   const seen: { outcome: RemovalOutcome | null } = { outcome: null };
   const participant = removalParticipant({
     api: createRevocationCutoffsApi((path, init) => d.fetcher(path, init)),
@@ -491,12 +499,19 @@ function participantFor(d: Device) {
     // As the page does: verify a listed head (and pin it) before a cutoff
     // names it.
     verifyHead: async (account, projectId) => {
-      await createEncryptedProjectStore({
-        groups: groupsFor(d, account),
-        api: createEncryptedDocumentsApi((path, init) => d.fetcher(path, init)),
-        blobReferences: createBlobReferenceRegistry(),
-        pins: d.pins
-      }).loadProject(projectId);
+      await loadForVerification(
+        projectId,
+        documents(
+          createEncryptedDocumentsApi((path, init) => d.fetcher(path, init))
+        ),
+        (api) =>
+          createEncryptedProjectStore({
+            groups: groupsFor(d, account),
+            api,
+            blobReferences: createBlobReferenceRegistry(),
+            pins: d.pins
+          }).loadProject(projectId)
+      );
     },
     onOutcome: (outcome) => {
       seen.outcome = outcome;
@@ -1400,14 +1415,17 @@ describe('device removal across shared encrypted projects (slice 5-7)', () => {
       groups: (account) => groupsFor(bob, account),
       pins: bob.pins,
       verifyHead: async (account, id) => {
-        await createEncryptedProjectStore({
-          groups: groupsFor(bob, account),
-          api: createEncryptedDocumentsApi((path, init) =>
-            bob.fetcher(path, init)
-          ),
-          blobReferences: createBlobReferenceRegistry(),
-          pins: bob.pins
-        }).loadProject(id);
+        await loadForVerification(
+          id,
+          createEncryptedDocumentsApi((path, init) => bob.fetcher(path, init)),
+          (api) =>
+            createEncryptedProjectStore({
+              groups: groupsFor(bob, account),
+              api,
+              blobReferences: createBlobReferenceRegistry(),
+              pins: bob.pins
+            }).loadProject(id)
+        );
       }
     });
     await expect(
@@ -1429,6 +1447,72 @@ describe('device removal across shared encrypted projects (slice 5-7)', () => {
     expect((await bob.pins.read(BOB, projectId))!.headHash).toBe(
       pinned.version_hash
     );
+  });
+
+  it('refuses removal when a read after the document read is refused, rather than sign an unverified head (review of audit csf_69bca57f)', async () => {
+    const { srv, alice, bob, bobRecovery, bobPhone } = await people();
+    const projectId = await createEncrypted(alice, 'Active');
+    await share(alice, projectId, bob, 'editor');
+    await catchUpProjectGroup(bob.groups, projectId);
+    await joinProjectGroup(bobPhone.groups, projectId);
+    await bob.store.loadProject(projectId);
+    // The phone saves a version Bob's laptop has not seen: verifying the
+    // head means reading the history from Bob's pin.
+    await saveEdit(bobPhone, projectId, 'Phone edit');
+    const pinned = await bob.pins.read(BOB, projectId);
+    const before = srv.db
+      .prepare(
+        'SELECT COUNT(*) AS n FROM e2ee_device_list_entries WHERE user_id = ?'
+      )
+      .get(BOB);
+    // The document read succeeds; the history page it needs is refused.
+    let documentRead = false;
+    let historyRefused = false;
+    const { participant } = participantFor(bob, (api) => ({
+      ...api,
+      loadDocument: async (id, since) => {
+        const document = await api.loadDocument(id, since);
+        documentRead = true;
+        return {
+          ...document,
+          metadata: { ...document.metadata, more: true }
+        };
+      },
+      versions: async () => {
+        historyRefused = true;
+        throw Object.assign(new Error('Project not found.'), {
+          status: 404,
+          code: 'PROJECT_NOT_FOUND'
+        });
+      }
+    }));
+    await expect(
+      removeDevice(
+        bob.e2ee,
+        bob.account,
+        deviceIdOf(bobPhone),
+        bobRecovery,
+        participant
+      )
+    ).rejects.toMatchObject({ status: 409, code: 'E2EE_CUTOFFS_REQUIRED' });
+    expect(documentRead).toBe(true);
+    expect(historyRefused).toBe(true);
+    // Nothing stored: no statement, no device-list entry, the pin unmoved.
+    expect(
+      srv.db
+        .prepare(
+          'SELECT COUNT(*) AS n FROM e2ee_revocation_cutoffs WHERE user_id = ?'
+        )
+        .get(BOB)
+    ).toEqual({ n: 0 });
+    expect(
+      srv.db
+        .prepare(
+          'SELECT COUNT(*) AS n FROM e2ee_device_list_entries WHERE user_id = ?'
+        )
+        .get(BOB)
+    ).toEqual(before);
+    expect(await bob.pins.read(BOB, projectId)).toEqual(pinned);
   });
 
   it('lets another of the member’s devices finish a removal that went offline part-way, in owned and shared projects', async () => {

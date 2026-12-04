@@ -80,6 +80,7 @@ import {
 import {
   DeviceRemovalError,
   createRevocationCutoffsApi,
+  loadForVerification,
   cutoffHead,
   CutoffHeadUnverifiedError,
   memoryPendingCutoffs,
@@ -420,12 +421,17 @@ function participantFor(d: Device, pending?: PendingCutoffStore) {
     // As the page does: verify a listed head (and pin it) before a cutoff
     // names it.
     verifyHead: async (account, projectId) => {
-      await createEncryptedProjectStore({
-        groups: groupsFor(d, account),
-        api: createEncryptedDocumentsApi((path, init) => d.fetcher(path, init)),
-        blobReferences: d.references,
-        pins: d.pins
-      }).loadProject(projectId);
+      await loadForVerification(
+        projectId,
+        createEncryptedDocumentsApi((path, init) => d.fetcher(path, init)),
+        (api) =>
+          createEncryptedProjectStore({
+            groups: groupsFor(d, account),
+            api,
+            blobReferences: d.references,
+            pins: d.pins
+          }).loadProject(projectId)
+      );
     },
     pending: pending ?? memoryPendingCutoffs(),
     onOutcome: (outcome) => {

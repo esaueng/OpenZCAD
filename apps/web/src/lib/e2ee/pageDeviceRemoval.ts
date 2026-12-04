@@ -13,6 +13,7 @@ import {
 } from './accountKeys';
 import {
   createRevocationCutoffsApi,
+  loadForVerification,
   removalParticipant,
   revocationStatements,
   type RemovalOutcome,
@@ -114,12 +115,17 @@ export function pageRemovalParticipant(
       const groups = pageGroups(e2ee, account, fetcher);
       const references = createBlobReferenceRegistry();
       try {
-        await createEncryptedProjectStore({
-          groups,
-          pins: versionPins(),
-          blobReferences: references,
-          api: createEncryptedDocumentsApi(fetcher)
-        }).loadProject(projectId);
+        await loadForVerification(
+          projectId,
+          createEncryptedDocumentsApi(fetcher),
+          (api) =>
+            createEncryptedProjectStore({
+              groups,
+              pins: versionPins(),
+              blobReferences: references,
+              api
+            }).loadProject(projectId)
+        );
       } finally {
         references.clear();
       }

@@ -55,6 +55,7 @@ import type {
 import { desktopFetch } from '../desktopBridge';
 import { attachSendCheck, sendingWith } from '../sendChecks';
 import type { AccountView } from './accountKeys';
+import type { EncryptedDocumentsApi } from './encryptedDocumentsApi';
 import { E2eeApiError } from './e2eeApi';
 import {
   catchUpProjectGroup,
@@ -517,6 +518,55 @@ function readRefused(error: unknown): boolean {
   return status === 403 || status === 404;
 }
 
+/**
+ * The project cannot be read by this account at all: the verifier's first
+ * document read was refused (`loadForVerification`).
+ */
+export class ProjectReadRefusedError extends Error {
+  override readonly name = 'ProjectReadRefusedError';
+  constructor(readonly projectId: string) {
+    super(`This account cannot read the encrypted project ${projectId}.`);
+  }
+}
+
+/**
+ * Runs a `verifyHead` load (the encrypted project store's) over `api`. A
+ * refusal (403 or 404) of its first document read, before any succeeded,
+ * becomes `ProjectReadRefusedError`, on which a removal names the server's
+ * head. Every other failure, a refusal after the document was read (of a
+ * version-history page, say) included, is thrown as it is, so the removal
+ * refuses rather than sign a head it did not verify.
+ */
+export async function loadForVerification(
+  projectId: string,
+  api: EncryptedDocumentsApi,
+  load: (api: EncryptedDocumentsApi) => Promise<unknown>
+): Promise<void> {
+  let read = false;
+  let refused = false;
+  const watched: EncryptedDocumentsApi = {
+    ...api,
+    loadDocument: async (id, since) => {
+      try {
+        const document = await api.loadDocument(id, since);
+        read = true;
+        return document;
+      } catch (error) {
+        if (!read && readRefused(error)) refused = true;
+        throw error;
+      }
+    }
+  };
+  try {
+    await load(watched);
+  } catch (error) {
+    if (refused && !read && !isAbort(error)) {
+      throw new ProjectReadRefusedError(projectId);
+    }
+    throw error;
+  }
+}
+
 /** The head the server reported for `project`, unverified. */
 function serverHead(
   project: E2eeRemovalProjectRecord
@@ -564,13 +614,15 @@ export function removalParticipant(
       await options.verifyHead(account, project.projectId, check);
     } catch (error) {
       if (isAbort(error)) throw error;
-      // A project this account cannot read (a member's, in its owner's
-      // recycle bin, say) can never be verified here, and refusing would
-      // let it block every removal. It names the server's head, as every
-      // project did before the audit fix. Residual: a server can withhold
-      // a project (answer 403 or 404) to keep its head unverified, which
-      // is no worse than before.
-      if (readRefused(error)) return serverHead(project);
+      // A project this account cannot read at all (a member's, in its
+      // owner's recycle bin, say: its first document read is refused) can
+      // never be verified here, and refusing would let it block every
+      // removal. It names the server's head, as every project did before
+      // the audit fix. Residual: a server can withhold a project (refuse
+      // that read) to keep its head unverified, which is no worse than
+      // before. Any failure once the document was read (a history page
+      // refused, say) refuses the removal.
+      if (error instanceof ProjectReadRefusedError) return serverHead(project);
       throw new CutoffHeadUnverifiedError(project.projectId);
     }
     return cutoffHead(options.pins, userId, project);
