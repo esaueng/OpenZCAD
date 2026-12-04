@@ -15,6 +15,7 @@ import {
   ownedMeshIndices,
   ownedMeshFaceOffsets
 } from './owned-mesh-output';
+import { millimetreDisplayMesh } from './millimetre-measurement';
 import {
   takeUnionDisplayMeshForMeasurement,
   type StrictUnionVerdict
@@ -28,7 +29,9 @@ export function projectShapeMesh(
   heldLinearDeflections: readonly number[] = [],
   verdicts?: ReadonlyMap<number, StrictUnionVerdict>,
   includeFaces = false,
-  preview = false
+  preview = false,
+  /** One millimetre in document units; see millimetre-measurement.ts. */
+  millimetre = 1
 ): Pick<BodyRepresentation, 'mesh' | 'bbox'> & {
   linearDeflections: number[];
   closureValidated: boolean;
@@ -79,6 +82,13 @@ export function projectShapeMesh(
     );
     const mesh =
       retained ??
+      millimetreDisplayMesh(
+        kernel,
+        solid,
+        tess.linearDeflection,
+        tess.angularDeflection,
+        millimetre
+      ) ??
       groupedDisplayMesh(
         kernel,
         solid,

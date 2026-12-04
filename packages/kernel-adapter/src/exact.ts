@@ -506,6 +506,10 @@ import {
   ownedMeshIndices,
   ownedMeshFaceOffsets
 } from './owned-mesh-output';
+import {
+  millimetreDisplayMesh,
+  millimetreVolume
+} from './millimetre-measurement';
 import { PrimitiveBuildCache } from './exact-primitive-cache';
 
 /** A session's reuse tables with their digest, or nothing to store. */
@@ -5488,7 +5492,12 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
             const projection = projectShapeMesh(
               activeKernel,
               shape,
-              remainingBytes
+              remainingBytes,
+              [],
+              undefined,
+              false,
+              false,
+              1 / millimetresPerUnit(document.units)
             );
             remainingBytes -=
               projection.mesh.vertices.byteLength +
@@ -6155,6 +6164,13 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           meshTessellation.angularDeflection
         ) ??
         takePatternMesh(kernel, solid, meshTessellation) ??
+        millimetreDisplayMesh(
+          kernel,
+          solid,
+          meshTessellation.linearDeflection,
+          meshTessellation.angularDeflection,
+          millimetre
+        ) ??
         groupedDisplayMesh(
           kernel,
           solid,
@@ -6498,7 +6514,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       analysisJobs.push(() => {
         const done = onStage?.('Volume');
         volume += reconcileVolume(
-          kernel.volume(solid, MEASUREMENT_DEFLECTION),
+          millimetreVolume(kernel, solid, millimetre),
           displayMeshVolume,
           () => exactIntegralVolume(kernel, solid)
         );
@@ -7272,7 +7288,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
                   this.heldDisplayDeflections.get(bodyId),
                   strict ? strictVerdicts : undefined,
                   true,
-                  dragMesh
+                  dragMesh,
+                  1 / millimetresPerUnit(document.units)
                 )
               )
             );
