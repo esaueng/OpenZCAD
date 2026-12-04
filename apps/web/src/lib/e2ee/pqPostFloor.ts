@@ -850,7 +850,14 @@ export async function certifyOwnDevicePq(
         ctx.userId,
         request,
         certification.entry,
-        opened.identity,
+        // Checked between the signature's halves and before K₂ is sealed.
+        {
+          ...opened.identity,
+          assertActive: () => {
+            opened.identity.assertActive?.();
+            requireActiveKeyContext(ctx);
+          }
+        },
         opened.accountKey
       )
     );
@@ -1053,12 +1060,18 @@ async function currentAccountKeyPq(
       `The server has no account-key for ${device.deviceId}.`
     );
   }
-  const stored = ctx.pqDeviceRecipient ? null : storedPqDeviceRecipient(ctx);
+  // The operation's guard runs after the device-record read, before the
+  // stored seeds open, and again before the account-key wrap opens: a lock
+  // during the read opens neither.
+  const guarded = { ...ctx, assertActive: () => requireActiveKeyContext(ctx) };
+  const stored = ctx.pqDeviceRecipient
+    ? null
+    : storedPqDeviceRecipient(guarded);
   let accountKey: Bytes;
   try {
     accountKey = await openDeviceAccountKeyPq(
       {
-        ...ctx,
+        ...guarded,
         pqDeviceRecipient: ctx.pqDeviceRecipient ?? stored!.recipient
       },
       account.list,
@@ -1139,7 +1152,9 @@ export async function replaceRecoveryKeyPq(
       // Checked right before the stored seeds are opened.
       requireActiveKeyContext(ctx);
       deviceKeys = await openPqDevicePrivateKeys(ctx, device, own);
-      signer = hybridDeviceSigningKey(device, deviceKeys);
+      signer = hybridDeviceSigningKey(device, deviceKeys, () =>
+        requireActiveKeyContext(ctx)
+      );
       signerKey = device.signingPublicKey;
       signerMlDsaKeyHash = hashes.mlDsaKeyHash;
       signerKind = 'device';
@@ -1213,7 +1228,8 @@ export async function replaceRecoveryKeyPq(
     };
     const newIdentity: HybridSigningKey = {
       ecdsaPrivateKey: identity.privateKey,
-      mlDsaSeed: identityMlDsa.seed
+      mlDsaSeed: identityMlDsa.seed,
+      assertActive: () => requireActiveKeyContext(ctx)
     };
     const signed = await signing(ctx, () =>
       signPqDeviceListEntry(newIdentity, entry)

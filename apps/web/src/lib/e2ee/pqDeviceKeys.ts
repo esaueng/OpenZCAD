@@ -281,14 +281,20 @@ export async function openPqDevicePrivateKeys(
   };
 }
 
-/** The hybrid signing key of this device, for an approval grant. */
+/**
+ * The hybrid signing key of this device, for an approval grant. `assertActive`
+ * (the operation's guard) is checked as each signature starts and between
+ * its halves.
+ */
 export function hybridDeviceSigningKey(
   device: StoredDevice,
-  keys: PqDevicePrivateKeys
+  keys: PqDevicePrivateKeys,
+  assertActive?: () => void
 ): HybridSigningKey {
   return {
     ecdsaPrivateKey: device.signing.privateKey,
-    mlDsaSeed: keys.mlDsa
+    mlDsaSeed: keys.mlDsa,
+    ...(assertActive ? { assertActive } : {})
   };
 }
 
@@ -393,13 +399,21 @@ export interface StoredPqDeviceRecipient {
  * passkey as before.
  */
 export function storedPqDeviceRecipient(
-  ctx: Pick<PqDeviceContext, 'pqKeys' | 'keychainHost'>
+  ctx: Pick<PqDeviceContext, 'pqKeys' | 'keychainHost'> & {
+    /**
+     * The operation's guard: throws to stop. Checked after the record read,
+     * before a stored seed is opened, and again before the recipient is
+     * handed back, so a lock during either await opens no account key.
+     */
+    readonly assertActive?: () => void;
+  }
 ): StoredPqDeviceRecipient {
   const opened: PqDevicePrivateKeys[] = [];
   return {
     recipient: async (device) => {
       const record = await loadPqDeviceKeys(ctx, device);
       if (!record) return null;
+      ctx.assertActive?.();
       const keys =
         record.secret.kind === 'keychain'
           ? await keychainPrivateKeys(
@@ -412,6 +426,8 @@ export function storedPqDeviceRecipient(
       if (!keys) return null;
       opened.push(keys);
       if (keys.mlDsa instanceof Uint8Array) keys.mlDsa.fill(0);
+      // `wipe` zeroes what was opened even when this throws.
+      ctx.assertActive?.();
       return sealV2DeviceRecipient(device, record, keys);
     },
     wipe: () => {

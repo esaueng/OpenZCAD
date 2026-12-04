@@ -278,7 +278,9 @@ async function signCutoffs(
     return signHybridRevocationCutoffs(
       {
         ecdsaPrivateKey: step.identityPrivateKey,
-        mlDsaSeed: step.identityMlDsaSeed
+        mlDsaSeed: step.identityMlDsaSeed,
+        // And between the signature's halves.
+        assertActive: guard
       },
       value
     );

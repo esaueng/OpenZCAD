@@ -80,6 +80,13 @@ export interface HybridSigningKey {
    * same context string).
    */
   readonly mlDsaSeed: Uint8Array | ExternalMlDsaSigningKey;
+  /**
+   * The caller's operation guard: throws to stop the signature. Checked
+   * synchronously as signing starts and again between the ECDSA and the
+   * ML-DSA half, so an operation that ends (a lock) while the first half
+   * runs starts no second one. Optional; never part of a signature.
+   */
+  readonly assertActive?: () => void;
 }
 
 /** Verifies a hybrid signature: both public halves of one signer. */
@@ -138,6 +145,13 @@ export async function signHybridWith(
     );
   }
   const mlDsaKey = signer.mlDsaSeed;
+  const assertActive = signer.assertActive;
+  if (assertActive !== undefined && typeof assertActive !== 'function') {
+    throw new E2eeError('invalid-argument', 'A signer guard is a function');
+  }
+  // Before either half: a caller's earlier awaits may have outlived its
+  // operation.
+  assertActive?.();
   if (isExternalMlDsaSigningKey(mlDsaKey)) {
     // The native host draws the hedging randomness itself; `random` is
     // only for a seed signed here. Its half is verified against the public
@@ -146,6 +160,7 @@ export async function signHybridWith(
     // by a verifier later.
     const publicKey = snapshotMlDsaPublicKey(mlDsaKey.publicKey);
     const rs = await ecdsaSign(ecdsaPrivateKey, message);
+    assertActive?.();
     const pq = await externalMlDsaSign(mlDsaKey, message, ML_DSA_CONTEXT);
     if (!(await mlDsa65.verify(publicKey, message, pq, ML_DSA_CONTEXT))) {
       throw new E2eeError(
@@ -169,6 +184,8 @@ export async function signHybridWith(
       );
     }
     const rs = await ecdsaSign(ecdsaPrivateKey, message);
+    // Between the halves: the seed is not used once the operation ended.
+    assertActive?.();
     const pq = await mlDsa65.sign(seed, message, ML_DSA_CONTEXT, randomness);
     if (pq.byteLength !== ML_DSA_65_SIGNATURE_BYTES) {
       throw new E2eeError(

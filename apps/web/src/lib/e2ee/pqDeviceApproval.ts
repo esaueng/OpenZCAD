@@ -350,7 +350,8 @@ export async function hybridCertification(
 
 /**
  * Signs the certifying entry with the identity pair and seals K₂ to the
- * device by Seal 2, the only way K₂ is ever delivered.
+ * device by Seal 2, the only way K₂ is ever delivered. The pair's guard
+ * (`assertActive`) is checked by the signature and again before the seal.
  */
 export async function signHybridCertification(
   userId: string,
@@ -363,6 +364,9 @@ export async function signHybridCertification(
   readonly wrapped: Bytes;
 }> {
   const signed = await signPqDeviceListEntry(identity, entry);
+  // After the signature's await: once the operation ended, K₂ is sealed to
+  // nobody.
+  identity.assertActive?.();
   const wrapped = await sealKeyV2(
     {
       ecdhPublicKey: request.keys.unlockKey,

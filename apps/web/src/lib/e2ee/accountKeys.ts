@@ -1452,6 +1452,27 @@ export interface OpenedHybridIdentity {
   readonly accountKey: Bytes;
 }
 
+/**
+ * `signer` with `guard` checked too, as each signature starts and between
+ * its halves, after any guard the signer already carries.
+ */
+function withGuard<S extends HybridSigningKey>(
+  signer: S,
+  guard: () => void
+): S {
+  const own = signer.assertActive;
+  return {
+    ...signer,
+    assertActive:
+      own && own !== guard
+        ? () => {
+            own();
+            guard();
+          }
+        : guard
+  };
+}
+
 export async function openHybridIdentity(
   ctx: E2eeContext,
   account: AccountView,
@@ -1471,7 +1492,10 @@ export async function openHybridIdentity(
     identityPrivateKey: opened.identityPrivateKey,
     identity: {
       ecdsaPrivateKey: opened.identityPrivateKey,
-      mlDsaSeed: opened.identityMlDsaSeed
+      mlDsaSeed: opened.identityMlDsaSeed,
+      // Every signature with this pair checks the operation, as it starts
+      // and between its halves (`signHybrid`).
+      assertActive: () => requireActiveKeyContext(ctx)
     },
     identityPkcs8: opened.identityPkcs8,
     accountKey: opened.accountKey
@@ -4611,16 +4635,20 @@ async function approveHybridDevice(
         'Confirm with your passkey or recovery key to approve this device.'
       );
     }
+    // The approval's guard reaches each key the credential opens, both
+    // signature halves and the Seal 2 wrap after them.
+    assertComparison();
     const opened = await access.openHybridIdentity(
       account,
-      input.authorization
+      input.authorization,
+      assertComparison
     );
     try {
       const { signed, wrapped } = await pqApproval.signHybridCertification(
         ctx.userId,
         request,
         certification.entry,
-        opened.identity,
+        withGuard(opened.identity, assertComparison),
         opened.accountKey
       );
       assertComparison();
@@ -4640,6 +4668,8 @@ async function approveHybridDevice(
     }
   }
   const contacts = await approverContactsHead(ctx, current);
+  // After the contacts read: a lock meanwhile opens no stored seed.
+  assertComparison();
   const ownKeys = await pqKeys.openPqDevicePrivateKeys(ctx, device, own);
   let grant: SignedStatement;
   try {
@@ -4650,7 +4680,7 @@ async function approveHybridDevice(
       {
         signingPublicKey: device.signingPublicKey,
         mlDsaPublicKey: own.mlDsaPublicKey,
-        signer: pqKeys.hybridDeviceSigningKey(device, ownKeys)
+        signer: pqKeys.hybridDeviceSigningKey(device, ownKeys, assertComparison)
       },
       contacts,
       now(ctx)

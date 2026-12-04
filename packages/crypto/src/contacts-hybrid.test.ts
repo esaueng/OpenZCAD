@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   contactsEntryHash,
   decodeContactsEntry,
@@ -29,7 +29,7 @@ import {
 import { isE2eeError } from './errors';
 import type { HybridSigningKey, HybridVerifyingKeys } from './hybrid-signature';
 import { exportPublicKey, generateSigningKeyPair } from './keys';
-import { generateMlDsa65KeyPair } from './ml-dsa';
+import { generateMlDsa65KeyPair, mlDsa65 } from './ml-dsa';
 import { patternBytes } from './test-support';
 
 const ALICE = 'user_alice';
@@ -729,5 +729,124 @@ describe('hybrid sealed contacts lists under a PQ floor', () => {
         signSealedContactsRecordHybrid(identity.signer, patternBytes(40))
       )
     ).toBe('malformed');
+  });
+});
+
+describe('the sealing guard (#2618)', () => {
+  const locked = () =>
+    new DOMException('The encryption session ended.', 'AbortError');
+
+  it.each([
+    ['the input', 'input'],
+    ['the signer', 'signer']
+  ] as const)(
+    'signs nothing once the guard on %s fails during a record’s encryption',
+    async (_where, where) => {
+      const identity = await identityPair();
+      const [first, second] = entries([
+        verifyContact(BOB, 0x10),
+        verifyContact(CAROL, 0x20)
+      ]);
+      let ended = false;
+      const assertActive = () => {
+        if (ended) throw locked();
+      };
+      const subtle = crypto.subtle;
+      const encrypt = subtle.encrypt.bind(subtle);
+      const encrypts = vi
+        .spyOn(subtle, 'encrypt')
+        .mockImplementation((...args) => {
+          // The operation ends while the first record is encrypted.
+          ended = true;
+          return encrypt(...args);
+        });
+      const ecdsaSigns = vi.spyOn(subtle, 'sign');
+      const mlDsaSigns = vi.spyOn(mlDsa65, 'sign');
+      try {
+        const error = await sealContactsEntriesHybrid(
+          where === 'signer'
+            ? { ...identity.signer, assertActive }
+            : identity.signer,
+          patternBytes(32, 0xa0),
+          {
+            userId: ALICE,
+            accountKeySequence: 0,
+            previous: null,
+            entries: [first!, second!],
+            ...(where === 'input' ? { assertActive } : {})
+          }
+        ).then(
+          () => null,
+          (e: unknown) => e
+        );
+        expect((error as DOMException | null)?.name).toBe('AbortError');
+        // One record encrypted, then nothing: no signature half, no
+        // second record.
+        expect(encrypts).toHaveBeenCalledTimes(1);
+        expect(ecdsaSigns).not.toHaveBeenCalled();
+        expect(mlDsaSigns).not.toHaveBeenCalled();
+      } finally {
+        encrypts.mockRestore();
+        ecdsaSigns.mockRestore();
+        mlDsaSigns.mockRestore();
+      }
+    }
+  );
+
+  it('seals no further record once the guard fails after a signature', async () => {
+    const identity = await identityPair();
+    const [first, second] = entries([
+      verifyContact(BOB, 0x10),
+      verifyContact(CAROL, 0x20)
+    ]);
+    let ended = false;
+    const mlDsaSign = mlDsa65.sign.bind(mlDsa65);
+    const mlDsaSigns = vi
+      .spyOn(mlDsa65, 'sign')
+      .mockImplementation(async (...args) => {
+        const signature = await mlDsaSign(...args);
+        ended = true;
+        return signature;
+      });
+    const encrypts = vi.spyOn(crypto.subtle, 'encrypt');
+    try {
+      const error = await sealContactsEntriesHybrid(
+        identity.signer,
+        patternBytes(32, 0xa0),
+        {
+          userId: ALICE,
+          accountKeySequence: 0,
+          previous: null,
+          entries: [first!, second!],
+          assertActive: () => {
+            if (ended) throw locked();
+          }
+        }
+      ).then(
+        () => null,
+        (e: unknown) => e
+      );
+      expect((error as DOMException | null)?.name).toBe('AbortError');
+      expect(mlDsaSigns).toHaveBeenCalledTimes(1);
+      expect(encrypts).toHaveBeenCalledTimes(1);
+    } finally {
+      mlDsaSigns.mockRestore();
+      encrypts.mockRestore();
+    }
+  });
+
+  it('refuses a guard that is not a function', async () => {
+    const identity = await identityPair();
+    expect(
+      await code(
+        sealContactsEntriesHybrid(identity.signer, patternBytes(32, 0xa0), {
+          userId: ALICE,
+          accountKeySequence: 0,
+          previous: null,
+          entries: entries([verifyContact(BOB, 0x10)]),
+          assertActive: 1 as unknown as () => void
+        })
+      )
+    ).toBe('invalid-argument');
   });
 });

@@ -1258,11 +1258,18 @@ async function openPqCredentialRecords(
   expectedCommitment: Uint8Array,
   records: TargetRecords,
   secret: Uint8Array,
-  exportIdentity = false
+  exportIdentity = false,
+  /**
+   * The operation's guard: throws to stop. Checked right before each key
+   * is opened, so a lock during any earlier await (the account-key wrap's
+   * open among them) opens nothing after it.
+   */
+  assertActive?: () => void
 ): Promise<OpenedPqCredential> {
   const method = targetMethod(target);
   let halves: { ecdhPrivateKey: Bytes; mlKemSeed: Bytes };
   try {
+    assertActive?.();
     halves = await unwrapUnlockTargetKeyV2(
       secret,
       records.unlockTargetKey,
@@ -1281,6 +1288,7 @@ async function openPqCredentialRecords(
   }
   const opened: Bytes[] = [];
   try {
+    assertActive?.();
     const mlKemPublicKey = await mlKem768PublicKey(halves.mlKemSeed);
     if (
       !sameBytes(
@@ -1297,6 +1305,7 @@ async function openPqCredentialRecords(
         'The unlock target does not match the device list.'
       );
     }
+    assertActive?.();
     const recipient: SealV2Recipient = {
       ecdhPrivateKey: await importEncryptionPrivateKey(
         halves.ecdhPrivateKey,
@@ -1306,12 +1315,14 @@ async function openPqCredentialRecords(
       mlKemSeed: halves.mlKemSeed,
       mlKemPublicKey
     };
+    assertActive?.();
     const accountKey = await openSealedKeyV2(
       recipient,
       records.accountKey,
       sealContext('account-key', userId, method, target.targetId)
     );
     opened.push(accountKey);
+    assertActive?.();
     if (
       !sameBytes(await accountKeyCommitment(accountKey), expectedCommitment)
     ) {
@@ -1320,6 +1331,9 @@ async function openPqCredentialRecords(
         'The account key does not match the one your device list certifies.'
       );
     }
+    // After the account key's open and check: a lock meanwhile opens
+    // neither identity half.
+    assertActive?.();
     const identityPkcs8 = await openSealedKeyV2(
       recipient,
       records.identityKey,
@@ -1337,6 +1351,7 @@ async function openPqCredentialRecords(
         'The identity key does not match the device list.'
       );
     }
+    assertActive?.();
     const identityMlDsaSeed = await openSealedKeyV2(
       recipient,
       records.identityPqKey,
@@ -1357,6 +1372,7 @@ async function openPqCredentialRecords(
         'The identity’s post-quantum key does not match the device list.'
       );
     }
+    assertActive?.();
     const identityPrivateKey = await importSigningPrivateKey(
       identityPkcs8,
       exportIdentity
@@ -1402,7 +1418,9 @@ async function recoveryTest(
       keys.identityMlDsaKeyHash,
       staged.entry.accountKeyCommitment,
       recordsOf(staged.request.wraps, target.targetId),
-      credential.secret
+      credential.secret,
+      false,
+      ctx.assertActive
     );
     opened.identityPkcs8.fill(0);
     opened.identityMlDsaSeed.fill(0);
@@ -2038,7 +2056,9 @@ export async function migratePqCredential(
       identityMlDsaKeyHash,
       list.head.accountKeyCommitment,
       recordsOf(account.wraps, migratedTarget.targetId),
-      options.migrated.secret
+      options.migrated.secret,
+      false,
+      ctx.assertActive
     );
     const secret = new Uint8Array(options.credential.secret);
     let ecdhPkcs8: Bytes | null = null;
@@ -2072,7 +2092,8 @@ export async function migratePqCredential(
       const signed = await signPqDeviceListEntry(
         {
           ecdsaPrivateKey: identity.identityPrivateKey,
-          mlDsaSeed: identity.identityMlDsaSeed
+          mlDsaSeed: identity.identityMlDsaSeed,
+          ...(ctx.assertActive ? { assertActive: ctx.assertActive } : {})
         },
         entry
       );
@@ -2236,7 +2257,8 @@ export async function openTargetIdentityPq(
     list.head.accountKeyCommitment,
     records,
     secret,
-    exportIdentity
+    exportIdentity,
+    ctx.assertActive
   );
 }
 
@@ -2273,6 +2295,9 @@ export async function openDeviceAccountKeyPq(
       'This device has no post-quantum keys yet. Unlock it with your recovery key or a passkey.'
     );
   }
+  // After the recipient's awaits (a device-record read, a seed open): an
+  // operation that ended meanwhile opens no account key.
+  ctx.assertActive?.();
   return openSealedKeyV2(recipient, sealed, {
     purpose: 'account-key',
     userId: ctx.userId,

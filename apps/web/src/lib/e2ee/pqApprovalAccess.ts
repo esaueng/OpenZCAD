@@ -43,7 +43,12 @@ export interface PqApprovalAccess {
    */
   openHybridIdentity(
     account: AccountView,
-    authorization: UnlockAuthorization
+    authorization: UnlockAuthorization,
+    /**
+     * The approval's guard: throws to stop. Checked before each key the
+     * credential opens; the returned pair carries it into every signature.
+     */
+    assertActive?: () => void
   ): Promise<{
     /** An account identity's ML-DSA key is always an opened seed. */
     readonly identity: HybridSigningKey & { readonly mlDsaSeed: Bytes };

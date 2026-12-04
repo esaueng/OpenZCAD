@@ -134,7 +134,10 @@ async function upgradeInPlace(
     certification.entry,
     {
       ecdsaPrivateKey: opened.identityPrivateKey,
-      mlDsaSeed: opened.identityMlDsaSeed
+      mlDsaSeed: opened.identityMlDsaSeed,
+      // As the signature starts, between its halves and before K₂ is
+      // sealed to this device.
+      ...(ctx.assertActive ? { assertActive: ctx.assertActive } : {})
     },
     opened.accountKey
   );

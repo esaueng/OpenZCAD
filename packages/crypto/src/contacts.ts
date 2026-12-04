@@ -1088,6 +1088,12 @@ export interface SealContactsEntriesInput {
   readonly accountKeySequence: number;
   readonly previous: SealedContactsHead | null;
   readonly entries: readonly ContactsEntry[];
+  /**
+   * The caller's operation guard: throws to stop. Checked before each
+   * record is sealed and again after, before it is signed, so an
+   * operation that ends during the encryption signs nothing more.
+   */
+  readonly assertActive?: () => void;
 }
 
 /** @internal `sealContactsEntries` with any record signature. */
@@ -1098,13 +1104,20 @@ export async function sealContactsEntriesUnder(
 ): Promise<SignedContactsEntry[]> {
   const signed: SignedContactsEntry[] = [];
   let previous = input.previous;
+  const assertActive = input.assertActive;
+  if (assertActive !== undefined && typeof assertActive !== 'function') {
+    throw new E2eeError('invalid-argument', 'A sealing guard is a function');
+  }
   for (const entry of input.entries) {
+    assertActive?.();
     const record = await sealContactsEntry(accountKey, {
       userId: input.userId,
       accountKeySequence: input.accountKeySequence,
       previous,
       entry
     });
+    // After the encryption's await, before the signer starts.
+    assertActive?.();
     signed.push(await sign(record));
     previous = {
       sequence: entry.sequence,
