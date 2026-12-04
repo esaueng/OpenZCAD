@@ -62,6 +62,22 @@ describe('the section slider steps on round values', () => {
     fireEvent.keyDown(slider, { key: 'End' });
     expect(onOffset).toHaveBeenLastCalledWith(20);
   });
+
+  it('keeps a pointer drag going through an unrelated key release', () => {
+    // Releasing Shift with the slider focused committed the cut mid-drag,
+    // ending the drag's hold on the settle passes while the pointer was down.
+    const { onCommit } = setup();
+    const slider = screen.getByRole('slider');
+    fireEvent.pointerDown(slider);
+    fireEvent.change(slider, { target: { value: '5' } });
+    fireEvent.keyUp(slider, { key: 'Shift' });
+    expect(onCommit).not.toHaveBeenCalled();
+    fireEvent.pointerUp(slider);
+    expect(onCommit).toHaveBeenCalledExactlyOnceWith(5);
+    // A key that is not the slider's commits nothing on its own either.
+    fireEvent.keyUp(slider, { key: 'Shift' });
+    expect(onCommit).toHaveBeenCalledOnce();
+  });
 });
 
 describe('compact section controls', () => {
@@ -78,7 +94,9 @@ describe('compact section controls', () => {
       const slider = screen.getByRole('slider');
       // Off the 0.2 mm grid a 30 mm model steps on: placed on it (I54).
       fireEvent.change(slider, { target: { value: '3.125' } });
-      fireEvent[release](slider);
+      // A key's release commits only for the slider's own keys.
+      fireEvent[release](slider, release === 'keyUp' ? { key: 'End' } : {});
+      expect(onCommit).toHaveBeenCalledExactlyOnceWith(3.2);
       fireEvent.blur(slider);
       expect(onCommit).toHaveBeenCalledExactlyOnceWith(3.2);
     }
@@ -320,6 +338,91 @@ describe('inline in the compact sheet (U12 slice 7)', () => {
     const floating = panel(false);
     expect(floating.element).toHaveAttribute('data-rail-flyout', '');
     expect(floating.element).not.toHaveClass('is-inline');
+  });
+});
+
+describe('placement beside the rail', () => {
+  it('places itself again from the layout it has when only its content resizes', async () => {
+    const observers: { callback: ResizeObserverCallback }[] = [];
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(readonly callback: ResizeObserverCallback) {
+          observers.push(this);
+        }
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      }
+    );
+    const { container, unmount } = render(
+      <div className="viewer-area">
+        <SectionToolbox
+          section={{ plane: 'XZ', offset: 5 }}
+          range={{ min: 0, max: 10 }}
+          outline={{ kind: 'clipping' }}
+          units="mm"
+          onSwitch={vi.fn()}
+          onPlane={vi.fn()}
+          onOffset={vi.fn()}
+          onCommit={vi.fn()}
+          onExport={vi.fn()}
+        />
+      </div>
+    );
+    const stage = container.querySelector<HTMLElement>('.viewer-area')!;
+    const panel = container.querySelector<HTMLElement>('.rail-section-panel')!;
+    // Layout puts the controls at (500, 600), height `natural`; the painted
+    // box moves with their own translate, as a browser's does.
+    let natural = 200;
+    const shift = () =>
+      (panel.style.translate || '0px 0px')
+        .split(' ')
+        .map((part) => Number.parseFloat(part));
+    panel.getBoundingClientRect = () => {
+      const [x = 0, y = 0] = shift();
+      return new DOMRect(500 + x, 600 + y, 300, natural);
+    };
+    const resize = (target: Element) =>
+      act(() =>
+        observers[0]!.callback(
+          [{ target } as ResizeObserverEntry],
+          observers[0] as unknown as ResizeObserver
+        )
+      );
+    try {
+      // Mounted before the box was stubbed: place again against it.
+      resize(stage);
+      await act(() => new Promise((done) => requestAnimationFrame(done)));
+      const bottom = window.innerHeight;
+      // Clear of the footer: the bottom edge 48 px above the window's.
+      expect(shift()).toEqual([0, bottom - 48 - 200 - 600]);
+      const probes = vi.spyOn(stage, 'appendChild');
+      const writes: MutationRecord[] = [];
+      const watch = new MutationObserver((records) => writes.push(...records));
+      watch.observe(panel, { attributes: true, attributeFilter: ['style'] });
+      // A note under the slider comes and goes mid-drag: the controls'
+      // own size changes, nothing they are placed against does. No probe
+      // in the stage, and no style written back and forth to measure.
+      resize(panel);
+      await Promise.resolve();
+      expect(probes).not.toHaveBeenCalled();
+      expect(writes).toEqual([]);
+      expect(shift()).toEqual([0, bottom - 48 - 200 - 600]);
+      natural = 260;
+      resize(panel);
+      await Promise.resolve();
+      expect(probes).not.toHaveBeenCalled();
+      expect(writes).toHaveLength(1);
+      expect(shift()).toEqual([0, bottom - 48 - 260 - 600]);
+      // The stage itself moving reads its clearance again.
+      resize(stage);
+      expect(probes).toHaveBeenCalled();
+      watch.disconnect();
+    } finally {
+      unmount();
+      vi.unstubAllGlobals();
+    }
   });
 });
 
