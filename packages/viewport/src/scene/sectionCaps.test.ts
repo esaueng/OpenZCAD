@@ -319,22 +319,53 @@ describe('display-only solid section caps', () => {
     expect(first.material.visible).toBe(true);
     const disposeGeometry = vi.spyOn(first.geometry, 'dispose');
     const disposeMaterial = vi.spyOn(first.material, 'dispose');
+    const material = first.material;
     applySectionPlane(root, xy(1));
+    // A moved plane replaces only the cut geometry. The cap and its hatched
+    // material stay, so its shader program is not released and compiled
+    // again on every step of a slider drag.
     expect(disposeGeometry).toHaveBeenCalledOnce();
-    expect(disposeMaterial).toHaveBeenCalledOnce();
-    expect(capOf(mesh)).not.toBe(first);
-    const second = capOf(mesh)!;
+    expect(disposeMaterial).not.toHaveBeenCalled();
+    expect(capOf(mesh)).toBe(first);
+    expect(first.material).toBe(material);
+    const secondGeometry = first.geometry;
+    expect(secondGeometry.getAttribute('position').getZ(0)).toBeCloseTo(1);
     mesh.geometry.scale(2, 1, 1);
     applySectionPlane(root, xy(1));
-    expect(capOf(mesh)).not.toBe(second);
+    expect(capOf(mesh)!.geometry).not.toBe(secondGeometry);
     expect(area(capOf(mesh)!.geometry)).toBeCloseTo(200);
+    // A plane clear of the body takes its cap away with its material.
+    applySectionPlane(root, xy(50));
+    expect(capOf(mesh)).toBeUndefined();
+    expect(disposeMaterial).toHaveBeenCalledOnce();
+    applySectionPlane(root, xy(1));
+    const disposeAgain = vi.spyOn(capOf(mesh)!.material, 'dispose');
     applySectionPlane(root, null);
     expect(capOf(mesh)).toBeUndefined();
+    expect(disposeAgain).toHaveBeenCalledOnce();
     expect(mesh.material.side).toBe(THREE.FrontSide);
     applySectionPlane(root, xy());
     const finalDispose = vi.spyOn(capOf(mesh)!.geometry, 'dispose');
     clearGroup(root);
     expect(finalDispose).toHaveBeenCalledOnce();
+  });
+  it('flags materials for a new program only when the cut turns on or off', () => {
+    // A moved plane is read by three.js every frame. Flagging every material
+    // on every step of a drag made the renderer re-derive each program.
+    const mesh = new THREE.Mesh(box(), new THREE.MeshPhongMaterial());
+    const root = new THREE.Group().add(mesh);
+    const version = mesh.material.version;
+    applySectionPlane(root, xy());
+    const on = mesh.material.version;
+    expect(on).toBeGreaterThan(version);
+    expect(mesh.material.clippingPlanes).toHaveLength(1);
+    applySectionPlane(root, xy(1));
+    applySectionPlane(root, xy(2));
+    expect(mesh.material.version).toBe(on);
+    expect(mesh.material.clippingPlanes![0]!.constant).toBe(2);
+    applySectionPlane(root, null);
+    expect(mesh.material.version).toBeGreaterThan(on);
+    expect(mesh.material.clippingPlanes).toBeNull();
   });
   it('respects transformed bodies and hidden/translucent materials', () => {
     const mesh = new THREE.Mesh(

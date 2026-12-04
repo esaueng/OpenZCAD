@@ -87,6 +87,24 @@ const report = (
   }) as unknown as Parameters<typeof sectionOutlineFromReport>[0];
 
 describe('the exact section asks about the bodies on screen', () => {
+  it('hands the signal to the worker so a superseded cut is dropped', async () => {
+    const sectionOutline = vi.fn(async () => report([region('body_a', 540)]));
+    const visible: BodyId[] = [toBodyId('body_a')];
+    const signal = new AbortController().signal;
+    await resolveSectionOutline(
+      { sectionOutline },
+      onScreen(document, visible),
+      plane,
+      signal
+    );
+    expect(sectionOutline).toHaveBeenCalledWith(
+      document,
+      { origin: [0, 0, 3], normal: [0, 0, 1] },
+      visible,
+      { signal }
+    );
+  });
+
   it("sends the caller's visible body list to the kernel", async () => {
     const sectionOutline = vi.fn(async () => report([region('body_a', 540)]));
     const visible: BodyId[] = [toBodyId('body_a')];

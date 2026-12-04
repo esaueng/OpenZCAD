@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { findBodyId, type ViewerMesh } from '../pick/meshes';
-import { sectionCapGeometry } from './sectionCaps';
+import { builtSectionCap, sectionCapGeometry } from './sectionCaps';
 
 /**
  * M09 first slice: where two bodies overlap inside the section cut, drawn
@@ -101,7 +101,11 @@ function flatCap(
   const local = worldPlane
     .clone()
     .applyMatrix4(mesh.matrixWorld.clone().invert());
-  const cap = sectionCapGeometry(geometry, local);
+  // The section pass has just cut this mesh at this plane for its display
+  // cap; cutting it a second time here doubled the cost of every step of a
+  // slider drag. Only a body the exact section replaced has no cap built.
+  const built = builtSectionCap(mesh, local);
+  const cap = built === undefined ? sectionCapGeometry(geometry, local) : built;
   if (cap) {
     const point = new THREE.Vector3();
     const positions = cap.getAttribute('position');
@@ -110,7 +114,8 @@ function flatCap(
       point.sub(frame.origin);
       coordinates.push(point.dot(frame.u), point.dot(frame.v));
     }
-    cap.dispose();
+    // A cap the section pass built is still on screen; only our own goes.
+    if (built === undefined) cap.dispose();
   }
   flatCaps.set(mesh, {
     geometry,
@@ -244,6 +249,71 @@ function boxesOverlap(
   );
 }
 
+interface TriangleGrid {
+  /**
+   * Fills `out` with the triangles whose boxes share a cell with the box at
+   * `boxes[offset]`, ascending, each once: every triangle whose box
+   * overlaps it is among them, so the caller's own box test decides.
+   */
+  candidates(boxes: ArrayLike<number>, offset: number, out: number[]): void;
+}
+const triangleGrids = new WeakMap<Region2d, TriangleGrid>();
+
+/**
+ * A uniform grid over a region's triangle boxes, built once per region. The
+ * overlap test was every triangle of one body against every triangle of
+ * the other; a dense cap against a dense cap is then millions of box tests
+ * on every step of a slider drag. The candidates come back in ascending
+ * order, so the pieces, and the area summed over them, are what the plain
+ * loop produced.
+ */
+function triangleGrid(region: Region2d): TriangleGrid {
+  const cached = triangleGrids.get(region);
+  if (cached) return cached;
+  const count = region.triangles.length / 6;
+  const [minX, minY, maxX, maxY] = region.box;
+  const cells = Math.max(1, Math.min(256, Math.ceil(Math.sqrt(count))));
+  const width = (maxX - minX) / cells || 1;
+  const height = (maxY - minY) / cells || 1;
+  const column = (x: number) =>
+    Math.min(cells - 1, Math.max(0, Math.floor((x - minX) / width)));
+  const row = (y: number) =>
+    Math.min(cells - 1, Math.max(0, Math.floor((y - minY) / height)));
+  const buckets: number[][] = Array.from({ length: cells * cells }, () => []);
+  const boxes = region.boxes;
+  for (let t = 0; t < count; t += 1) {
+    const x1 = column(boxes[t * 4 + 2]!);
+    const y1 = row(boxes[t * 4 + 3]!);
+    for (let x = column(boxes[t * 4]!); x <= x1; x += 1) {
+      for (let y = row(boxes[t * 4 + 1]!); y <= y1; y += 1) {
+        buckets[y * cells + x]!.push(t);
+      }
+    }
+  }
+  const seen = new Uint32Array(count);
+  let stamp = 0;
+  const grid: TriangleGrid = {
+    candidates(query, offset, out) {
+      out.length = 0;
+      stamp += 1;
+      const x1 = column(query[offset + 2]!);
+      const y1 = row(query[offset + 3]!);
+      for (let x = column(query[offset]!); x <= x1; x += 1) {
+        for (let y = row(query[offset + 1]!); y <= y1; y += 1) {
+          for (const t of buckets[y * cells + x]!) {
+            if (seen[t] === stamp) continue;
+            seen[t] = stamp;
+            out.push(t);
+          }
+        }
+      }
+      out.sort((p, q) => p - q);
+    }
+  };
+  triangleGrids.set(region, grid);
+  return grid;
+}
+
 /**
  * The overlap of two cap regions: polygons in the plane frame, and their
  * total area. Each region's triangles tile it without overlapping, so the
@@ -256,11 +326,13 @@ function overlapOf(a: Region2d, b: Region2d, minArea: number) {
   let area = 0;
   if (!boxesOverlap(a.box, 0, b.box, 0)) return { pieces, area };
   const countA = a.triangles.length / 6;
-  const countB = b.triangles.length / 6;
+  const grid = triangleGrid(b);
+  const candidates: number[] = [];
   for (let i = 0; i < countA; i += 1) {
     if (!boxesOverlap(a.boxes, i * 4, b.box, 0)) continue;
     let subject: Point[] | null = null;
-    for (let j = 0; j < countB; j += 1) {
+    grid.candidates(a.boxes, i * 4, candidates);
+    for (const j of candidates) {
       if (!boxesOverlap(a.boxes, i * 4, b.boxes, j * 4)) continue;
       subject ??= triangleAt(a, i);
       const piece = clipConvex(subject, triangleAt(b, j));

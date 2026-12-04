@@ -3969,9 +3969,7 @@ export function App() {
    * built, offered to the user once to export using the active
    * configuration. Never kept past that one export.
    */
-  const [rowOverride, setRowOverride] = useState<RowOverrideOffer | null>(
-    null
-  );
+  const [rowOverride, setRowOverride] = useState<RowOverrideOffer | null>(null);
   const rowOverrideRunRef = useRef(
     {} as {
       /** The document these handlers export. */
@@ -4904,6 +4902,13 @@ export function App() {
   // one set of visible bodies. Everything that invalidates it bumps this
   // token, and an answer that arrives under an old token is dropped.
   const sectionTokenRef = useRef(0);
+  /**
+   * Withdraws the exact section request still waiting in the worker when a
+   * newer cut supersedes it. The token only drops a late answer; without
+   * this every release of the slider queued a full section of the model,
+   * and the newest waited behind each one the user had already moved past.
+   */
+  const sectionRequestAbortRef = useRef<AbortController | null>(null);
   // M09: the viewport's overlap note for the cut on screen, which the status
   // line carries while the section controls are put away.
   const [sectionOverlapNote, setSectionOverlapNote] = useState<string | null>(
@@ -16740,8 +16745,12 @@ export function App() {
     // Taken before the await: whatever this call decides, an answer already
     // in flight is about a cut that has moved on.
     const token = ++sectionTokenRef.current;
+    sectionRequestAbortRef.current?.abort();
+    const request = new AbortController();
+    sectionRequestAbortRef.current = request;
     const { resolveSectionOutline, sectionSourceOf } =
       await import('./lib/sectionOutline');
+    if (request.signal.aborted) return;
     if (!sectionSourceOf(view).document) {
       // Nothing on screen has an exact section to ask for — a stand-in is
       // drawn over the model. The clipped preview stays and says so, rather
@@ -16749,8 +16758,16 @@ export function App() {
       return;
     }
     setSectionOutline({ kind: 'computing' });
-    const next = await resolveSectionOutline(geometry, view, section);
-    if (token === sectionTokenRef.current) {
+    const next = await resolveSectionOutline(
+      geometry,
+      view,
+      section,
+      request.signal
+    );
+    if (sectionRequestAbortRef.current === request) {
+      sectionRequestAbortRef.current = null;
+    }
+    if (token === sectionTokenRef.current && !request.signal.aborted) {
       if (
         restoredSectionRequestTokenRef.current === token &&
         pendingSectionRestoreRef.current === view.document.projectId
@@ -16768,6 +16785,8 @@ export function App() {
    */
   function clearSectionOutline() {
     sectionTokenRef.current += 1;
+    sectionRequestAbortRef.current?.abort();
+    sectionRequestAbortRef.current = null;
     setSectionOutline((current) =>
       current.kind === 'clipping' ? current : { kind: 'clipping' }
     );
@@ -17013,20 +17032,33 @@ export function App() {
 
   function setSectionOffset(offset: number) {
     pendingSectionRestoreRef.current = null;
-    // The cut has moved, so the exact section that was on screen belongs to
-    // a plane that is no longer there. Back to the clipped preview.
-    clearSectionOutline();
-    setViewerSettings((current) =>
-      current.sectionView
+    const moved = (settings: typeof viewerSettings): typeof viewerSettings =>
+      settings.sectionView
         ? {
-            ...current,
+            ...settings,
             sectionView: sectionToProject({
-              ...sectionToViewport(current.sectionView),
+              ...sectionToViewport(settings.sectionView),
               offset
             })
           }
-        : current
-    );
+        : settings;
+    const shown = viewerSettingsRef.current;
+    // A drag lands on a grid of about 200 positions, so most pointer moves
+    // repeat the offset already shown. Each one re-rendered the workspace and
+    // re-cut every body, and threw away an exact section that still holds.
+    if (
+      shown.sectionView &&
+      sectionToViewport(shown.sectionView).offset === offset
+    ) {
+      return;
+    }
+    // The cut has moved, so the exact section that was on screen belongs to
+    // a plane that is no longer there. Back to the clipped preview.
+    clearSectionOutline();
+    // Ahead of the render, so a second move before it compares against
+    // this one rather than the offset still on screen.
+    viewerSettingsRef.current = moved(shown);
+    setViewerSettings(moved);
   }
 
   function flipSectionDirection() {
@@ -24327,8 +24359,7 @@ export function App() {
     const row = rowId === undefined ? shownExportRowId : rowId;
     const asked = exactExportRequest(row);
     const activeRowFor = activeRowPairs(chosen);
-    const request =
-      asked && activeRowFor ? { ...asked, activeRowFor } : asked;
+    const request = asked && activeRowFor ? { ...asked, activeRowFor } : asked;
     const reason = exactExportSyncReason(row);
     if (!managerRef.current) return;
     if (!doc || !request || reason !== null) {

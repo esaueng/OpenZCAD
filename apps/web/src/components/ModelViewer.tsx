@@ -125,6 +125,7 @@ import {
   RightClickGestureTracker,
   viewDirectionFor,
   applyDisplayMode,
+  applySectionOverlaps,
   applySectionPlane,
   type SectionOverlapPair,
   exactSectionSnapshot,
@@ -1046,6 +1047,11 @@ function markCommandChipWarning(entry: CommandRigEntry, warning: boolean) {
  * longer than any reveal, short of a cover left up by a failed load.
  */
 const OPENING_FOLLOW_MS = 15_000;
+/**
+ * How long a section plane rests before the display overlap between bodies
+ * is found: past one slider step, short enough to read as immediate.
+ */
+const SECTION_OVERLAP_SETTLE_MS = 150;
 /** How far inside the canvas edge a command chip is kept, in CSS pixels. */
 const COMMAND_CHIP_MARGIN_PX = 12;
 /** How far an axis name tag sits along its line from the line's origin. */
@@ -19675,27 +19681,44 @@ export function ModelViewer({
       : null;
     // An offset ghost stands outside the body group: cut it the same way.
     offsetGhostClipRef.current?.(sectionPlane);
-    reportSectionOverlap(
-      applySectionPlane(
-        context.bodyGroup,
-        sectionPlane,
-        // The mode is read from the ref, not the deps: the display-mode effect
-        // owns a mode CHANGE, and re-running this one for it would rebuild the
-        // section geometry to no purpose.
-        exactSection
-          ? {
-              regions: exactSection,
-              displayMode: displayModeRef.current,
-              xray: xrayRef.current
-            }
-          : null
-      )
+    const pairs = applySectionPlane(
+      context.bodyGroup,
+      sectionPlane,
+      // The mode is read from the ref, not the deps: the display-mode effect
+      // owns a mode CHANGE, and re-running this one for it would rebuild the
+      // section geometry to no purpose.
+      exactSection
+        ? {
+            regions: exactSection,
+            displayMode: displayModeRef.current,
+            xray: xrayRef.current
+          }
+        : null,
+      // A moving plane draws only the cut. The overlap between bodies costs
+      // more than the cut on a large model, so it is found once the plane
+      // has rested, and the note beside the slider keeps its last answer
+      // until then rather than flickering through every step of a drag.
+      { overlaps: sectionPlane === null }
     );
+    let overlapTimer: ReturnType<typeof setTimeout> | undefined;
+    if (sectionPlane === null) {
+      reportSectionOverlap(pairs);
+    } else {
+      overlapTimer = setTimeout(() => {
+        const live = contextRef.current;
+        if (!live) return;
+        reportSectionOverlap(
+          applySectionOverlaps(live.bodyGroup, sectionPlane)
+        );
+        live.requestRender();
+      }, SECTION_OVERLAP_SETTLE_MS);
+    }
     // The frozen ground shadow must follow the cut, not the uncut silhouette.
     context.refreshShadowMap();
     context.requestRender();
     // A radius proxy held through the change: say again what it draws.
     cylinderRadiusProxyReportRef.current?.();
+    return () => clearTimeout(overlapTimer);
   }, [settings.sectionView, exactSection]);
 
   useEffect(() => {

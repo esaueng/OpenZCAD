@@ -538,6 +538,32 @@ describe('planes that break a naive section', () => {
     expect(outcome.reason).toBe('plane-misses-body');
   });
 
+  it('answers a plane clear of the box without tessellating the solid', () => {
+    // A section of a many-solid import asked every solid for a whole-solid
+    // witness mesh, though most lie clear of any one plane.
+    const bar = kernel.makeBox(20, 10, 6);
+    const tessellate = vi.spyOn(kernel, 'tessellateSolid');
+    try {
+      for (const cut of [
+        plane([0, 0, 6.5], [0, 0, 1]),
+        plane([0, -0.5, 0], [0, -1, 0]),
+        plane([40, 0, 0], [1, 1, 0])
+      ]) {
+        const outcome = exactSolidSection(kernel, bar, cut);
+        expect(outcome.status).toBe('refused');
+        if (outcome.status !== 'refused') return;
+        expect(outcome.reason).toBe('plane-misses-body');
+      }
+      expect(tessellate).not.toHaveBeenCalled();
+      // Flush with a face, or through the solid, it is still measured.
+      exactSolidSection(kernel, bar, plane([0, 0, 6], [0, 0, 1]));
+      expectOk(exactSolidSection(kernel, bar, plane([0, 0, 3], [0, 0, 1])));
+      expect(tessellate).toHaveBeenCalledTimes(2);
+    } finally {
+      tessellate.mockRestore();
+    }
+  });
+
   it('refuses a plane flush with a planar face rather than outlining it', () => {
     const bar = kernel.makeBox(20, 10, 6);
     // The kernel hands back the top face here: full 200 mm^2, nothing cut.

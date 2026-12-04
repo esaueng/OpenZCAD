@@ -59,25 +59,45 @@ export function sectionCapGeometry(
   const origin = plane.coplanarPoint(new THREE.Vector3());
   const points: THREE.Vector2[] = [];
   const neighbors: Set<number>[] = [];
-  const buckets = new Map<string, number[]>();
-  const weld = (point: THREE.Vector3) => {
-    const relative = point.clone().sub(origin);
-    const p = new THREE.Vector2(relative.dot(u), relative.dot(v));
-    const x = Math.floor(p.x / tolerance);
-    const y = Math.floor(p.y / tolerance);
+  // Welding runs for every crossing of every frame of a slider drag, so the
+  // grid is keyed by number (column, then row) and a point is a Vector2 only
+  // once it is new. The arithmetic is `sub`, `dot` and `distanceToSquared`
+  // written out on the same values in the same order.
+  const buckets = new Map<number, Map<number, number[]>>();
+  const { x: ox, y: oy, z: oz } = origin;
+  const { x: ux, y: uy, z: uz } = u;
+  const { x: vx, y: vy, z: vz } = v;
+  const toleranceSquared = tolerance * tolerance;
+  const weld = (px: number, py: number, pz: number) => {
+    const rx = px - ox;
+    const ry = py - oy;
+    const rz = pz - oz;
+    const pu = rx * ux + ry * uy + rz * uz;
+    const pv = rx * vx + ry * vy + rz * vz;
+    const x = Math.floor(pu / tolerance);
+    const y = Math.floor(pv / tolerance);
     for (let dx = -1; dx <= 1; dx++) {
+      const column = buckets.get(x + dx);
+      if (!column) continue;
       for (let dy = -1; dy <= 1; dy++) {
-        for (const id of buckets.get(`${x + dx},${y + dy}`) ?? []) {
-          if (points[id]!.distanceToSquared(p) <= tolerance * tolerance)
-            return id;
+        const bucket = column.get(y + dy);
+        if (!bucket) continue;
+        for (const id of bucket) {
+          const point = points[id]!;
+          const du = point.x - pu;
+          const dv = point.y - pv;
+          if (du * du + dv * dv <= toleranceSquared) return id;
         }
       }
     }
     const id = points.length;
-    points.push(p);
+    points.push(new THREE.Vector2(pu, pv));
     neighbors.push(new Set());
-    const key = `${x},${y}`;
-    buckets.set(key, [...(buckets.get(key) ?? []), id]);
+    let column = buckets.get(x);
+    if (!column) buckets.set(x, (column = new Map<number, number[]>()));
+    const bucket = column.get(y);
+    if (bucket) bucket.push(id);
+    else column.set(y, [id]);
     return id;
   };
   const index = geometry.index;
@@ -126,7 +146,7 @@ export function sectionCapGeometry(
     // Wholly on one side (zero counts as below): no contour edge.
     const above = distances[0]! > 0;
     if (above === distances[1]! > 0 && above === distances[2]! > 0) continue;
-    const intersections: THREE.Vector3[] = [];
+    const crossings: number[] = [];
     for (let j = 0; j < 3; j++) {
       const k = (j + 1) % 3;
       const a = distances[j]!;
@@ -134,11 +154,21 @@ export function sectionCapGeometry(
       // Half-open classification avoids double edges when the plane passes
       // through a tessellation vertex/edge. Coplanar triangles add no contour.
       if (a > 0 === b > 0) continue;
-      intersections.push(vertices[j]!.clone().lerp(vertices[k]!, a / (a - b)));
+      // `Vector3.lerp` written out: from vertex j toward vertex k.
+      const from = vertices[j]!;
+      const to = vertices[k]!;
+      const t = a / (a - b);
+      crossings.push(
+        weld(
+          from.x + (to.x - from.x) * t,
+          from.y + (to.y - from.y) * t,
+          from.z + (to.z - from.z) * t
+        )
+      );
     }
-    if (intersections.length !== 2) continue;
-    const a = weld(intersections[0]!);
-    const b = weld(intersections[1]!);
+    if (crossings.length !== 2) continue;
+    const a = crossings[0]!;
+    const b = crossings[1]!;
     if (a === b) continue;
     neighbors[a]!.add(b);
     neighbors[b]!.add(a);
@@ -192,12 +222,38 @@ export function sectionCapGeometry(
     return inside;
   };
   const areas = loops.map((loop) => Math.abs(THREE.ShapeUtils.area(loop)));
+  // A point strictly outside a loop's box is outside the loop: a model with
+  // many separate contours (a stack of parts, a perforated plate) then
+  // tests containment only against the loops that could hold it.
+  const boxes = loops.map((loop) => {
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const point of loop) {
+      if (point.x < minX) minX = point.x;
+      if (point.x > maxX) maxX = point.x;
+      if (point.y < minY) minY = point.y;
+      if (point.y > maxY) maxY = point.y;
+    }
+    return [minX, minY, maxX, maxY] as const;
+  });
+  const inBox = (j: number, point: THREE.Vector2) => {
+    const box = boxes[j]!;
+    return (
+      point.x >= box[0] &&
+      point.x <= box[2] &&
+      point.y >= box[1] &&
+      point.y <= box[3]
+    );
+  };
   const parents = loops.map((loop, i) => {
     let parent = -1;
     for (let j = 0; j < loops.length; j++) {
       if (
         areas[j]! > areas[i]! &&
         (parent < 0 || areas[j]! < areas[parent]!) &&
+        inBox(j, loop[0]!) &&
         contains(loops[j]!, loop[0]!)
       )
         parent = j;
@@ -246,6 +302,55 @@ interface CapState {
 }
 const caps = new WeakMap<ViewerMesh, CapState>();
 
+function positionVersionOf(
+  position: THREE.BufferAttribute | THREE.InterleavedBufferAttribute | undefined
+) {
+  return position instanceof THREE.InterleavedBufferAttribute
+    ? position.data.version
+    : position?.version;
+}
+
+/** True while `state` was built from this mesh's current geometry at `plane`. */
+function capStateCurrent(
+  state: CapState | undefined,
+  mesh: ViewerMesh,
+  plane: THREE.Plane
+): state is CapState {
+  const position = mesh.geometry.getAttribute('position');
+  const index = mesh.geometry.index;
+  return (
+    state !== undefined &&
+    state.geometry === mesh.geometry &&
+    state.position === position &&
+    state.positionVersion === positionVersionOf(position) &&
+    state.index === index &&
+    state.indexVersion === (index?.version ?? 0) &&
+    state.plane.equals(plane)
+  );
+}
+
+/**
+ * The cap geometry the last section pass built for `mesh` at `localPlane`
+ * (the plane in the mesh's own frame): `null` when that pass found nothing
+ * to fill, `undefined` when no pass has built one for this plane and this
+ * geometry. The overlap pass reads it rather than cutting the mesh again.
+ */
+export function builtSectionCap(
+  mesh: ViewerMesh,
+  localPlane: THREE.Plane
+): THREE.BufferGeometry | null | undefined {
+  const state = caps.get(mesh);
+  return capStateCurrent(state, mesh, localPlane)
+    ? (state.cap?.geometry ?? null)
+    : undefined;
+}
+
+function retireCap(mesh: ViewerMesh, cap: ViewerMesh) {
+  mesh.remove(cap);
+  cap.geometry.dispose();
+  cap.material.dispose();
+}
+
 export function updateSectionCap(
   mesh: ViewerMesh,
   worldPlane: THREE.Plane | null
@@ -255,35 +360,30 @@ export function updateSectionCap(
     ?.clone()
     .applyMatrix4(mesh.matrixWorld.clone().invert());
   const position = mesh.geometry.getAttribute('position');
-  const positionVersion =
-    position instanceof THREE.InterleavedBufferAttribute
-      ? position.data.version
-      : position?.version;
   const index = mesh.geometry.index;
-  const unchanged =
-    previous &&
-    plane &&
-    previous.geometry === mesh.geometry &&
-    previous.position === position &&
-    previous.positionVersion === positionVersion &&
-    previous.index === index &&
-    previous.indexVersion === (index?.version ?? 0) &&
-    previous.plane.equals(plane);
-  if (!unchanged) {
-    if (previous?.cap) {
-      mesh.remove(previous.cap);
-      previous.cap.geometry.dispose();
-      previous.cap.material.dispose();
-    }
+  if (!plane || !capStateCurrent(previous, mesh, plane)) {
     caps.delete(mesh);
-    if (!plane || !position) return;
+    if (!plane || !position) {
+      if (previous?.cap) retireCap(mesh, previous.cap);
+      return;
+    }
     const geometry = sectionCapGeometry(mesh.geometry, plane);
-    // Hatched and shaded down like the exact cut (sectionHatch.ts), so the
-    // cap reads as the inside of the body rather than more of its outside.
-    const cap = geometry
-      ? new THREE.Mesh(geometry, withSectionHatch(mesh.material.clone()))
-      : null;
-    if (cap) {
+    let cap = previous?.cap ?? null;
+    if (cap && (!geometry || cap.material.type !== mesh.material.type)) {
+      retireCap(mesh, cap);
+      cap = null;
+    }
+    if (cap && geometry) {
+      // Only the geometry moves with the plane. The cap and its hatched
+      // material stay: a new material per position released the hatch
+      // program with the last old cap, and three.js compiled it again for
+      // every step of a slider drag.
+      cap.geometry.dispose();
+      cap.geometry = geometry;
+    } else if (geometry) {
+      // Hatched and shaded down like the exact cut (sectionHatch.ts), so the
+      // cap reads as the inside of the body rather than more of its outside.
+      cap = new THREE.Mesh(geometry, withSectionHatch(mesh.material.clone()));
       cap.name = SECTION_CAP;
       cap.userData.sectionCap = true;
       cap.raycast = () => undefined;
@@ -293,7 +393,7 @@ export function updateSectionCap(
     caps.set(mesh, {
       geometry: mesh.geometry,
       position,
-      positionVersion,
+      positionVersion: positionVersionOf(position)!,
       index,
       indexVersion: index?.version ?? 0,
       plane,

@@ -84,6 +84,26 @@ describe('compact section controls', () => {
     }
   );
 
+  it('moves the cut at most once a frame while the thumb follows every move', async () => {
+    // Every pointer move re-cut every body on screen; on a large model the
+    // cut fell seconds behind the thumb.
+    const { onOffset, onCommit } = setup();
+    const slider = screen.getByRole('slider');
+    for (const value of ['3', '3.4', '5.2', '7.6'])
+      fireEvent.change(slider, { target: { value } });
+    expect(slider).toHaveValue('7.6');
+    expect(onOffset).not.toHaveBeenCalled();
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    expect(onOffset).toHaveBeenCalledExactlyOnceWith(7.6);
+    fireEvent.change(slider, { target: { value: '9' } });
+    fireEvent.pointerUp(slider);
+    expect(onOffset).toHaveBeenLastCalledWith(9);
+    expect(onCommit).toHaveBeenCalledExactlyOnceWith(9);
+    // Nothing is left queued to land after the commit.
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    expect(onOffset).toHaveBeenCalledTimes(2);
+  });
+
   it('commits on blur only if the changed slider has not been released', () => {
     const { onCommit } = setup();
     const slider = screen.getByRole('slider');
