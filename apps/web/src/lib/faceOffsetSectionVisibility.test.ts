@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { BoundingBox } from '@openzcad/shared';
+import type { SectionViewSettings } from '@openzcad/viewport';
 import {
   faceMeshBounds,
   offsetFaceExtents,
@@ -200,6 +201,51 @@ describe('sectionHidesFaceOffset', () => {
         { plane: 'XY', offset: 0.5 }
       )
     ).toBe(true);
+  });
+});
+
+describe('sectionHidesFaceOffset on an oblique cut', () => {
+  // A cut on a picked face: the plane y - z = 5, keeping y - z <= 5. The
+  // side face's corner (20, 10, 0) lies past it; its two opposite corners,
+  // (20, 0, 0) and (20, 10, 8), are both on the kept side.
+  const tilted = (offset: number, flipped = false): SectionViewSettings => ({
+    plane: 'XZ',
+    source: {
+      kind: 'reference',
+      ref: {
+        type: 'frame',
+        frame: {
+          origin: { x: 0, y: 5, z: 0 },
+          xAxis: { x: 1, y: 0, z: 0 },
+          yAxis: { x: 0, y: Math.SQRT1_2, z: Math.SQRT1_2 },
+          zAxis: { x: 0, y: Math.SQRT1_2, z: -Math.SQRT1_2 }
+        }
+      },
+      label: 'Face 3 · Body 1'
+    },
+    basis: { origin: [0, 5, 0], normal: [0, Math.SQRT1_2, -Math.SQRT1_2] },
+    offset,
+    ...(flipped ? { flipped } : {})
+  });
+
+  it('reports a face the cut crosses between its opposite corners', () => {
+    expect(sectionHidesFaceOffset(still, tilted(0))).toBe(true);
+  });
+
+  it('is silent once the oblique cut clears the face', () => {
+    // y - z = 10 * sqrt(2) / sqrt(2) + 5 = 15 > 10 at every corner.
+    expect(sectionHidesFaceOffset(still, tilted(10 * Math.SQRT1_2))).toBe(
+      false
+    );
+  });
+
+  it('follows the kept side of a flipped oblique cut', () => {
+    // Flipped, y - z >= 5 is kept: the corners below it go.
+    expect(sectionHidesFaceOffset(still, tilted(0, true))).toBe(true);
+    // Moved to y - z = -8 and flipped, every corner is kept.
+    expect(
+      sectionHidesFaceOffset(still, tilted(-13 * Math.SQRT1_2, true))
+    ).toBe(false);
   });
 });
 
