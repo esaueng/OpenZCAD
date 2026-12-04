@@ -257,6 +257,7 @@ const COMMAND_BAR_ONLY: readonly (readonly [id: string, label: string])[] = [
   ['view-show-all', 'Show all bodies'],
   ['view-isolate-body', 'Isolate selected body'],
   ['view-section', 'Section view'],
+  ['view-section-pick', 'Section: pick a plane'],
   ['file-export-project', 'Export project'],
   ['file-import-project', 'Import project'],
   ['file-insert-project', 'Insert project'],
