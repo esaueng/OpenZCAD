@@ -22,6 +22,8 @@ import {
 import { CommandManager, commandFactories } from '@openzcad/command-system';
 import {
   fromBase64Url,
+  EnvelopeKey,
+  encryptContentBlob,
   signShareDelegation,
   toBase64Url,
   type ContentBlobReference
@@ -81,6 +83,7 @@ import {
   type DeviceOptions,
   type Server
 } from './support/e2ee-documents';
+import { sqliteD1 } from './support/sqlite-d1';
 import { sharedProject } from './support/e2ee-members';
 import {
   putRawSnapshot,
@@ -809,6 +812,105 @@ describe('the anonymous blob route (slice 5-11)', { timeout: 120_000 }, () => {
     expect(srv.bucket.objects.has(`e2ee/${projectId}/${orphan!.blobId}`)).toBe(
       false
     );
+  });
+
+  it('releases the editor budget for a blob referenced only by a snapshot', async () => {
+    const shared = await sharedWithImport();
+    const { srv, projectId } = shared;
+    srv.env.PREMIUM_USER_EMAILS = 'premium@example.com';
+    srv.env.PREMIUM_STORAGE_LIMIT_BYTES = String(3 * 1024 ** 3);
+    srv.db
+      .prepare(
+        'UPDATE users SET email = ?, artifact_limit_bytes = ?, project_storage_limit_bytes = ? WHERE id = ?'
+      )
+      .run('premium@example.com', 3 * 1024 ** 3, 3 * 1024 ** 3, OWNER);
+    const [retained] = committedBlobs(srv, projectId, 1);
+    await r2Snapshot(shared, [retained!], '203.0.113.22');
+    srv.db.exec('DROP TRIGGER e2ee_content_blob_immutable');
+    srv.db
+      .prepare(
+        'UPDATE e2ee_content_blobs SET uploader_user_id = ?, ciphertext_bytes = ? WHERE blob_id = ?'
+      )
+      .run(OTHER, 1024 ** 3, retained!.blobId);
+
+    const incoming = await encryptContentBlob(
+      EnvelopeKey.generate(),
+      'import-source',
+      new Uint8Array([42])
+    );
+    const start = await srv.call(
+      'POST',
+      `/api/e2ee/projects/${projectId}/blobs/uploads`,
+      {
+        user: OTHER,
+        body: { blobId: incoming.reference.blobId, kind: 'import-source' }
+      }
+    );
+    expect(start.status).toBe(201);
+    const { session } = (await start.json()) as {
+      session: { uploadSessionId: string; uploadUrl: string };
+    };
+    expect(
+      (
+        await srv.call('PUT', session.uploadUrl, {
+          user: OTHER,
+          raw: incoming.envelope
+        })
+      ).status
+    ).toBe(204);
+    const finalized = await srv.call(
+      'POST',
+      `/api/e2ee/projects/${projectId}/blobs/${incoming.reference.blobId}/finalize`,
+      {
+        user: OTHER,
+        body: { uploadSessionId: session.uploadSessionId }
+      }
+    );
+    expect(finalized.status).toBe(200);
+  });
+
+  it('leaves the R2 bytes intact when an old snapshot writer races the final D1 delete', async () => {
+    const { srv, laptop, document, projectId } = await sharedWithImport();
+    const link = await createShareLink(laptop.shareLinks, projectId, 'view');
+    const [blob] = committedBlobs(srv, projectId, 1);
+    const sealed = await sealRawSnapshot(srv, laptop, projectId, link.shareId, {
+      document,
+      blobs: [blob!]
+    });
+    let raced = false;
+    srv.env.DB = sqliteD1(srv.db, {
+      onStatement(sql) {
+        if (raced || !sql.includes('DELETE FROM e2ee_content_blobs')) return;
+        raced = true;
+        // An older publication can replace the envelope while leaving the index behind.
+        srv.db
+          .prepare(
+            `UPDATE e2ee_share_snapshots
+          SET snapshot_hash = ?, envelope_inline = ?, envelope_key = NULL, envelope_bytes = ?, signature = ?
+          WHERE project_id = ? AND share_id = ?`
+          )
+          .run(
+            createHash('sha256').update(sealed.envelope).digest('hex'),
+            toBase64Url(sealed.envelope),
+            sealed.envelope.byteLength,
+            sealed.metadata.signature!,
+            projectId,
+            link.shareId
+          );
+      }
+    });
+    await srv.call('DELETE', `/api/e2ee/projects/${projectId}/blobs`);
+    expect(raced).toBe(true);
+    expect(srv.bucket.objects.has(`e2ee/${projectId}/${blob!.blobId}`)).toBe(
+      true
+    );
+    expect(
+      rows(
+        srv,
+        'SELECT blob_id FROM e2ee_content_blobs WHERE blob_id = ?',
+        blob!.blobId
+      )
+    ).toEqual([{ blob_id: blob!.blobId }]);
   });
 
   it('refuses to publish a snapshot once collection has claimed one of its files', async () => {

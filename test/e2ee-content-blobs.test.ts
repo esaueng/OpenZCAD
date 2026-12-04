@@ -33,6 +33,10 @@ import {
   createBlobReferenceRegistry,
   sessionBoundReferences
 } from '../apps/web/src/lib/e2ee/blobReferences';
+import {
+  publishThumbnail,
+  withExport
+} from '../apps/web/src/lib/e2ee/encryptedProjectInfo';
 import { forgetAllProjectKeys } from '../apps/web/src/lib/e2ee/unlockedProjectKeys';
 import {
   OTHER,
@@ -654,6 +658,180 @@ describe('pending encrypted files', () => {
         next.reference.blobId
       )
     ).toEqual([{ uploader_user_id: OTHER }]);
+  });
+
+  it('releases the editor budget when archived exports are attached to project info', async () => {
+    const { srv, laptop, projectId } = await projectWithEditors();
+    // Account for eight maximum-size files without allocating a GiB in the test.
+    srv.db.exec('DROP TRIGGER e2ee_content_blob_immutable');
+    for (let index = 0; index < 8; index++) {
+      const exported = await encryptContentBlob(
+        EnvelopeKey.generate(),
+        'export',
+        text(`export ${index}`)
+      );
+      expect(
+        (
+          await uploadRaw(
+            srv,
+            projectId,
+            exported.reference.blobId,
+            exported.envelope,
+            'export',
+            OTHER
+          )
+        ).status
+      ).toBe(200);
+      srv.db
+        .prepare(
+          'UPDATE e2ee_content_blobs SET ciphertext_bytes = ? WHERE blob_id = ?'
+        )
+        .run(128 * 1024 ** 2, exported.reference.blobId);
+      const archived = await laptop.files.info.update(
+        projectId,
+        (current) =>
+          current &&
+          withExport(current, {
+            ref: exported.reference,
+            fileName: `export-${index}.step`,
+            contentType: 'model/step',
+            metadata: {
+              artifactKind: 'step-export',
+              createdAt: new Date().toISOString()
+            }
+          })
+      );
+      expect(archived?.exports).toHaveLength(index + 1);
+    }
+    const imported = await encryptContentBlob(
+      EnvelopeKey.generate(),
+      'import-source',
+      stepBytes('next import')
+    );
+    expect(
+      (
+        await uploadRaw(
+          srv,
+          projectId,
+          imported.reference.blobId,
+          imported.envelope,
+          'import-source',
+          OTHER
+        )
+      ).status
+    ).toBe(200);
+  });
+
+  it('clears an editor’s attribution during account deletion while the owner’s erasure is open', async () => {
+    const { srv, projectId } = await projectWithEditors();
+    const imported = await encryptContentBlob(
+      EnvelopeKey.generate(),
+      'import-source',
+      stepBytes('editor deletion')
+    );
+    expect(
+      (
+        await uploadRaw(
+          srv,
+          projectId,
+          imported.reference.blobId,
+          imported.envelope,
+          'import-source',
+          OTHER
+        )
+      ).status
+    ).toBe(200);
+    srv.db
+      .prepare(
+        "INSERT INTO account_erasure_requests (user_id, scope, started_at, updated_at) VALUES (?, 'all', 1, 1)"
+      )
+      .run(OWNER);
+    const response = await srv.call('POST', '/api/account/delete-data', {
+      user: OTHER,
+      body: { scope: 'all', confirmation: 'DELETE ALL CLOUD DATA' }
+    });
+    expect(response.status).toBe(200);
+    expect(rows(srv, 'SELECT id FROM users WHERE id = ?', OTHER)).toEqual([]);
+    expect(
+      rows(
+        srv,
+        'SELECT uploader_user_id FROM e2ee_content_blobs WHERE blob_id = ?',
+        imported.reference.blobId
+      )
+    ).toEqual([{ uploader_user_id: null }]);
+    expect(
+      srv.bucket.objects.has(`e2ee/${projectId}/${imported.reference.blobId}`)
+    ).toBe(true);
+  });
+
+  it('does not let projects with only a current thumbnail fill the cron batch', async () => {
+    const srv = server();
+    const laptop = device(srv, owner, 'owner_laptop');
+    const projects = [];
+    for (let index = 0; index < 9; index++) {
+      projects.push(
+        (await createEncrypted(laptop, `Cron ${index}`)).document.projectId
+      );
+    }
+    projects.sort();
+    const target = projects.pop()!;
+    for (const projectId of projects) {
+      await publishThumbnail(
+        laptop.files,
+        projectId,
+        new Blob([text('thumbnail')])
+      );
+    }
+    const orphan = await laptop.blobs.archive(
+      target,
+      stepInput(stepBytes('cron orphan'))
+    );
+    vi.useFakeTimers({
+      now: Date.now() + E2EE_UNREFERENCED_BLOB_GRACE_MS + 60_000,
+      toFake: ['Date']
+    });
+    await worker.scheduled({}, srv.env);
+    expect(blobRows(srv, target)).toEqual([]);
+    expect(srv.bucket.objects.has(`e2ee/${target}/${orphan}`)).toBe(false);
+    for (const projectId of projects)
+      expect(blobRows(srv, projectId)).toHaveLength(1);
+  });
+
+  it('leaves a retry record if deleting the unindexed R2 bytes fails', async () => {
+    const { srv, laptop, projectId } = await encryptedProject();
+    const blobId = await laptop.blobs.archive(
+      projectId,
+      stepInput(stepBytes('retry R2'))
+    );
+    const key = `e2ee/${projectId}/${blobId}`;
+    srv.bucket.delete.mockRejectedValueOnce(new Error('temporary R2 failure'));
+    const result = await srv.call(
+      'DELETE',
+      `/api/e2ee/projects/${projectId}/blobs`
+    );
+    expect(result.status).toBe(200);
+    expect(blobRows(srv, projectId)).toEqual([]);
+    expect(
+      rows(
+        srv,
+        'SELECT object_key FROM r2_pending_objects WHERE object_key = ?',
+        key
+      )
+    ).toEqual([{ object_key: key }]);
+    expect(srv.bucket.objects.has(key)).toBe(true);
+    vi.useFakeTimers({
+      now: Date.now() + E2EE_UNREFERENCED_BLOB_GRACE_MS,
+      toFake: ['Date']
+    });
+    await worker.scheduled({}, srv.env);
+    expect(srv.bucket.objects.has(key)).toBe(false);
+    expect(
+      rows(
+        srv,
+        'SELECT object_key FROM r2_pending_objects WHERE object_key = ?',
+        key
+      )
+    ).toEqual([]);
   });
 
   it('lets the owner remove unused uploads immediately and preserves saved files', async () => {

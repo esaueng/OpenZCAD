@@ -1724,6 +1724,45 @@ export const isE2eePendingBlobBudgetReady = cachedSchemaProbe(
   0
 );
 
+/** SQL for a blob named by a retained version or an indexed live envelope. */
+export function e2eeBlobReferencedSql(blob: string, indexed = true): string {
+  return `(EXISTS (
+    SELECT 1 FROM e2ee_version_blobs refs
+    JOIN e2ee_project_versions versions
+      ON versions.project_id = refs.project_id
+     AND versions.version_hash = refs.version_hash
+    WHERE refs.project_id = ${blob}.project_id AND refs.blob_id = ${blob}.blob_id
+      AND (versions.envelope_key IS NOT NULL OR versions.envelope_inline IS NOT NULL)
+  )${
+    indexed
+      ? ` OR EXISTS (
+    SELECT 1 FROM e2ee_project_envelopes e, json_each(e.blob_references, '$.ids') named
+    WHERE e.project_id = ${blob}.project_id AND e.kind = 'project-info' AND e.scope = ''
+      AND json_extract(e.blob_references, '$.sequence') = e.sequence
+      AND named.value = ${blob}.blob_id
+  ) OR EXISTS (
+    SELECT 1 FROM e2ee_share_snapshots s, json_each(s.blob_references, '$.ids') named
+    WHERE s.project_id = ${blob}.project_id
+      AND json_extract(s.blob_references, '$.hash') = s.snapshot_hash
+      AND named.value = ${blob}.blob_id
+  )`
+      : ''
+  })`;
+}
+
+/** Unknown references must be indexed before deleting from a project. */
+export function e2eeBlobReferencesUnindexedSql(projectId: string): string {
+  return `(EXISTS (
+    SELECT 1 FROM e2ee_project_envelopes e
+    WHERE e.project_id = ${projectId} AND e.kind = 'project-info' AND e.scope = ''
+      AND json_extract(e.blob_references, '$.sequence') IS NOT e.sequence
+  ) OR EXISTS (
+    SELECT 1 FROM e2ee_share_snapshots s
+    WHERE s.project_id = ${projectId}
+      AND json_extract(s.blob_references, '$.hash') IS NOT s.snapshot_hash
+  ))`;
+}
+
 /** Enough for several maximum-size (128 MiB plus framing) encrypted imports. */
 export const E2EE_EDITOR_PENDING_BLOB_BYTES = 1024 * 1024 * 1024;
 
@@ -7847,15 +7886,7 @@ export class D1R2PersistenceService implements PersistenceService {
           sql: `? + (SELECT COALESCE(SUM(b.ciphertext_bytes), 0)
                  FROM e2ee_content_blobs b JOIN projects p ON p.id = b.project_id
                  WHERE b.uploader_user_id = ? AND p.user_id <> ?
-                   AND NOT EXISTS (
-                     SELECT 1 FROM e2ee_version_blobs refs
-                     JOIN e2ee_project_versions versions
-                       ON versions.project_id = refs.project_id
-                      AND versions.version_hash = refs.version_hash
-                     WHERE refs.project_id = b.project_id AND refs.blob_id = b.blob_id
-                       AND (versions.envelope_key IS NOT NULL
-                            OR versions.envelope_inline IS NOT NULL)
-                   )) <= ?`,
+                   AND NOT ${e2eeBlobReferencedSql('b')}) <= ?`,
           binds: [
             stored.size,
             uploader,

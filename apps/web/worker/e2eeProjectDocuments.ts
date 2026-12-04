@@ -77,6 +77,7 @@ import {
   type PendingObjectAdmission,
   recordPendingObject,
   isE2eeContentBlobStorageReady,
+  isE2eePendingBlobBudgetReady,
   isE2eeProjectGroupStorageReady,
   isE2eeProjectVersionStorageReady,
   isProjectStorageFormatReady,
@@ -1747,6 +1748,11 @@ async function createProject(
     invalid('The first version is written under key epoch 0');
   }
   const info = await infoInput(ctx, metadata.info, projectId);
+  const indexReady = await isE2eePendingBlobBudgetReady(ctx.db);
+  const blobIndex = indexReady
+    ? [JSON.stringify({ sequence: info.sequence, ids: info.blobIds })]
+    : [];
+
   if (info.keyEpoch !== 0 || info.signerDeviceId !== deviceId) {
     invalid(
       'The project info is written under key epoch 0 by the creating device'
@@ -1912,8 +1918,8 @@ async function createProject(
       .prepare(
         `INSERT INTO e2ee_project_envelopes
            (project_id, kind, scope, sequence, key_epoch, envelope,
-            wrapped_version_key, signature, signer_device_id, updated_at)
-         SELECT ?, 'project-info', '', ?, ?, ?, ?, ?, ?, ? WHERE ${CHAINED}`
+            wrapped_version_key, signature, signer_device_id, updated_at${indexReady ? ', blob_references' : ''})
+         SELECT ?, 'project-info', '', ?, ?, ?, ?, ?, ?, ?${indexReady ? ', ?' : ''} WHERE ${CHAINED}`
       )
       .bind(
         projectId,
@@ -1923,7 +1929,8 @@ async function createProject(
         info.wrappedVersionKey,
         info.signature,
         info.signerDeviceId,
-        now
+        now,
+        ...blobIndex
       )
   ];
   // Rows that may change other than one row each, by statement index.
@@ -2052,6 +2059,11 @@ async function saveInfo(
   request: Request
 ): Promise<Response> {
   const info = await infoInput(ctx, await readJson(request), projectId);
+  const indexReady = await isE2eePendingBlobBudgetReady(ctx.db);
+  const blobIndex = indexReady
+    ? [JSON.stringify({ sequence: info.sequence, ids: info.blobIds })]
+    : [];
+
   if (info.sequence < 1) invalid('info.sequence must be at least 1');
   const keyEpoch = await currentKeyEpoch(ctx.db, projectId);
   if (info.keyEpoch !== keyEpoch) {
@@ -2108,8 +2120,8 @@ async function saveInfo(
       .prepare(
         `INSERT INTO e2ee_project_envelopes
            (project_id, kind, scope, sequence, key_epoch, envelope,
-            wrapped_version_key, signature, signer_device_id, updated_at)
-         SELECT ?, 'project-info', '', ?, ?, ?, ?, ?, ?, ?
+            wrapped_version_key, signature, signer_device_id, updated_at${indexReady ? ', blob_references' : ''})
+         SELECT ?, 'project-info', '', ?, ?, ?, ?, ?, ?, ?${indexReady ? ', ?' : ''}
          WHERE ${ctx.authorization.sql} AND ${writer.sql}
            AND EXISTS (SELECT 1 FROM e2ee_project_groups
                        WHERE project_id = ? AND key_epoch_base + epoch = ?)
@@ -2122,7 +2134,7 @@ async function saveInfo(
            wrapped_version_key = excluded.wrapped_version_key,
            signature = excluded.signature,
            signer_device_id = excluded.signer_device_id,
-           updated_at = excluded.updated_at
+           updated_at = excluded.updated_at${indexReady ? ', blob_references = excluded.blob_references' : ''}
          WHERE excluded.sequence > e2ee_project_envelopes.sequence
            AND e2ee_project_envelopes.sequence = ?`
       )
@@ -2135,6 +2147,7 @@ async function saveInfo(
         info.signature,
         info.signerDeviceId,
         now,
+        ...blobIndex,
         ...ctx.authorization.binds,
         ...writer.binds,
         projectId,
