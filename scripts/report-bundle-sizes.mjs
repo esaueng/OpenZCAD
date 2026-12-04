@@ -89,7 +89,8 @@ const CHECK = process.argv.includes('--check');
 // loads nothing, so it works offline), Settings' Sign out after its guard
 // and Delete cloud data, the account-copy check and restore after an
 // unreadable copy, Redraw project cards and the interaction log export.
-// Entry chunk 1,128,721 → 1,120,449 bytes.
+// Entry chunk 1,128,721 → 1,120,449 bytes then; on main 55b733d76,
+// 1,115,585 → 1,107,312.
 const DEFAULT_RAW_BUDGET = (1024 + 80) * 1024;
 const APPROVED_LAZY_ASSETS = [
   {
