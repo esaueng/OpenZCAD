@@ -55,9 +55,12 @@ import {
 
 /** Autosave waits out a 3 s idle delay; the MLS Worker starts on first use. */
 const SYNC_BUDGET_MS = 30_000;
+/** Past autosave's 3 s idle delay and an upload, had one been allowed. */
+const SAVE_SETTLE_MS = 8_000;
 /** Preparation catches every project up and reads each wrap back. */
 const SWITCH_BUDGET_MS = 90_000;
 const PROJECT_NAME = 'Pre-switch bracket';
+const POST_SWITCH_PROJECT_NAME = 'Post-switch bracket';
 /** Base64url of `"OZD" | u8 4`: every version 4 entry's stored text. */
 const VERSION_4_ENTRY_PREFIX = 'T1pEB';
 
@@ -116,13 +119,32 @@ async function gatePlaintextRoutes(page: Page, server: E2eeServer) {
   );
 }
 
+/**
+ * A project's saved view state from another browser or an earlier page can
+ * be offered on open, at any point of its asynchronous handoff: open with
+ * the default view whenever it is.
+ */
+async function declineResumeOffers(page: Page) {
+  const resume = page.getByRole('dialog', {
+    name: 'Resume where you left off?'
+  });
+  await page.addLocatorHandler(resume, async () => {
+    await resume
+      .getByRole('button', { name: 'Open with default view' })
+      .click();
+  });
+}
+
 /** A browser profile of the account, with its own IndexedDB. */
 async function openBrowser(
   browser: Browser,
   server: E2eeServer
 ): Promise<{ context: BrowserContext; page: Page }> {
   const context = await browser.newContext({ colorScheme: 'dark' });
+  // Bounded actions and navigations, so a stuck step fails by name.
+  context.setDefaultTimeout(SWITCH_BUDGET_MS);
   const page = await context.newPage();
+  await declineResumeOffers(page);
   await stubApi(page);
   await installE2eeServer(context, server);
   await gatePlaintextRoutes(page, server);
@@ -196,23 +218,82 @@ const pqGroup = (settings: Locator) =>
     .filter({ hasText: 'Post-quantum protection' })
     .first();
 
-/** Opens the pre-switch project from the shelf and waits for it to load. */
-async function openPreSwitchProject(page: Page) {
+/** Opens a project from the shelf and waits for it to load. */
+async function openProject(page: Page, name: string) {
   const settings = page.getByRole('dialog', { name: 'Settings' });
   if (await settings.isVisible()) {
     await page.keyboard.press('Escape');
     await expect(settings).toHaveCount(0);
   }
-  const card = page.locator('.start-tile-project', { hasText: PROJECT_NAME });
+  const card = page.locator('.start-tile-project', { hasText: name });
   await expect(card).toBeVisible({ timeout: SYNC_BUDGET_MS });
   await card.locator('.start-tile-open').click();
   await expect(page.locator('.workspace-reveal')).toHaveClass(/is-ready/, {
     timeout: SYNC_BUDGET_MS
   });
   await expect(page.locator('.topbar-identity .breadcrumb strong')).toHaveText(
-    PROJECT_NAME,
+    name,
     { timeout: SYNC_BUDGET_MS }
   );
+}
+
+const openPreSwitchProject = (page: Page) => openProject(page, PROJECT_NAME);
+
+/**
+ * Empties one object store of this browser's key database: `devices` (its
+ * device keys) or `pins` (its device-list pins). The PQ floor marker lives
+ * apart, in localStorage, and is untouched.
+ */
+async function clearKeyStore(page: Page, store: 'devices' | 'pins') {
+  await page.evaluate(
+    (name) =>
+      new Promise<void>((resolve, reject) => {
+        const request = indexedDB.open('openzcad-e2ee', 1);
+        request.onsuccess = () => {
+          const db = request.result;
+          const tx = db.transaction(name, 'readwrite');
+          tx.objectStore(name).clear();
+          tx.oncomplete = () => {
+            db.close();
+            resolve();
+          };
+          tx.onerror = () =>
+            reject(new Error(tx.error?.message ?? 'clear failed'));
+        };
+        request.onerror = () =>
+          reject(new Error(request.error?.message ?? 'open failed'));
+      }),
+    store
+  );
+}
+
+/** The browser's stored PQ floor markers (localStorage), parsed. */
+async function floorMarkers(page: Page) {
+  return page.evaluate(() =>
+    Object.keys(localStorage)
+      .filter((key) => key.includes('e2ee-pq-floor-marker'))
+      .map(
+        (key) =>
+          JSON.parse(localStorage.getItem(key)!) as {
+            userId: string;
+            floorEntryHash: string;
+          }
+      )
+  );
+}
+
+/** Every encrypted project's stored revision, as the Worker keeps it. */
+function storedRevisions(server: E2eeServer) {
+  return server.db
+    .prepare(
+      `SELECT id, revision_count, last_revision_id FROM projects
+       WHERE user_id = ? AND storage_format = 2`
+    )
+    .all(E2E_USER_ID) as {
+    id: string;
+    revision_count: number;
+    last_revision_id: string | null;
+  }[];
 }
 
 /**
@@ -292,6 +373,8 @@ test(
   { tag: '@pq-stage-b' },
   async ({ page, context, browser, baseURL }) => {
     test.setTimeout(600_000);
+    context.setDefaultTimeout(SWITCH_BUDGET_MS);
+    await declineResumeOffers(page);
     const errors: string[] = [];
     page.on('pageerror', (error) => errors.push(`laptop: ${error.message}`));
 
@@ -406,6 +489,12 @@ test(
         await page.getByTitle('Back to projects').click();
       });
 
+      // The account as the Worker served it before the floor, for a replay.
+      const preFloorAccount = await desktop.page.evaluate(async () => {
+        const response = await fetch('/api/e2ee/account');
+        return response.text();
+      });
+
       await test.step('prepare with the recovery key, then commit the switch (4A, 4B, 4C)', async () => {
         laptop = await openEncryptionSettings(page);
         // Before the switch the account's copy of the setting verifies.
@@ -490,10 +579,28 @@ test(
           ])
         );
         // Account-scoped sealed settings stay readable across the rotation
-        // to K₂ (the laptop chose "Encrypt new projects" before the switch).
-        await expect
-          .soft(laptop.getByText('did not verify with your keys'))
-          .toHaveCount(0);
+        // to K₂: after a reload the laptop reads back the "Encrypt new
+        // projects" choice it made before the switch, verified (a setting
+        // that did not verify would read "Unknown" and raise an alert).
+        await page.reload();
+        laptop = await openEncryptionSettings(page);
+        await expect(laptop.getByText('Unlocked', { exact: true })).toBeVisible(
+          { timeout: SYNC_BUDGET_MS }
+        );
+        const preference = laptop.getByRole('checkbox', {
+          name: 'Encrypt new projects'
+        });
+        await expect(preference).toBeEnabled({ timeout: SYNC_BUDGET_MS });
+        await expect(preference).toBeChecked();
+        await expect(
+          laptop.getByText('Applies to new cloud projects.', { exact: false })
+        ).toBeVisible();
+        await expect(
+          laptop.getByText(/^Unknown: the stored setting/)
+        ).toHaveCount(0);
+        await expect(
+          laptop.getByText('did not verify with your keys')
+        ).toHaveCount(0);
         await expect(
           pqGroup(laptop).getByRole('button', { name: 'Upgrade Passkey 1' })
         ).toBeVisible();
@@ -518,6 +625,49 @@ test(
 
       await test.step('a project created before the switch is still readable', async () => {
         await openPreSwitchProject(desktop.page);
+        await desktop.page.getByTitle('Back to projects').click();
+      });
+
+      await test.step('the floor marker alone refuses a replayed pre-floor list', async () => {
+        const floorHash = storedHead(server).entry_hash;
+        expect(await floorMarkers(desktop.page)).toEqual([
+          expect.objectContaining({
+            userId: E2E_USER_ID,
+            floorEntryHash: floorHash
+          })
+        ]);
+        // Lose the device-list pin, keep the marker, and have the server
+        // replay the account as it was before the floor.
+        await clearKeyStore(desktop.page, 'pins');
+        const accountRoute = /\/api\/e2ee\/account(\?.*)?$/;
+        await desktop.page.route(accountRoute, (route) =>
+          route.fulfill({
+            contentType: 'application/json',
+            body: preFloorAccount
+          })
+        );
+        await desktop.page.reload();
+        desktopSettings = await openEncryptionSettings(desktop.page);
+        await expect(
+          desktopSettings.getByText('Device list did not verify', {
+            exact: true
+          })
+        ).toBeVisible({ timeout: SYNC_BUDGET_MS });
+        // With the pin gone, only the marker knows this list is older.
+        await expect(desktopSettings.getByRole('alert')).toContainText(
+          'an older or different device list than it has already seen'
+        );
+        await expect(
+          desktopSettings.getByText('Unlocked', { exact: true })
+        ).toHaveCount(0);
+        expect(await floorMarkers(desktop.page)).toHaveLength(1);
+        // The real list, which extends the floor, is accepted again.
+        await desktop.page.unroute(accountRoute);
+        await desktop.page.reload();
+        desktopSettings = await openEncryptionSettings(desktop.page);
+        await expect(
+          desktopSettings.getByText('Unlocked', { exact: true })
+        ).toBeVisible({ timeout: SYNC_BUDGET_MS });
       });
 
       await test.step('a classical device-list write is refused after the floor (3A)', async () => {
@@ -658,25 +808,7 @@ test(
       await test.step('an un-migrated passkey keeps read-only historical access (4B, 4C)', async () => {
         // A fresh browser state on the laptop: its device keys are gone, its
         // pin, floor marker and authenticator stay.
-        await page.evaluate(
-          () =>
-            new Promise<void>((resolve, reject) => {
-              const request = indexedDB.open('openzcad-e2ee', 1);
-              request.onsuccess = () => {
-                const db = request.result;
-                const tx = db.transaction('devices', 'readwrite');
-                tx.objectStore('devices').clear();
-                tx.oncomplete = () => {
-                  db.close();
-                  resolve();
-                };
-                tx.onerror = () =>
-                  reject(new Error(tx.error?.message ?? 'clear failed'));
-              };
-              request.onerror = () =>
-                reject(new Error(request.error?.message ?? 'open failed'));
-            })
-        );
+        await clearKeyStore(page, 'devices');
         await page.reload();
         laptop = await openEncryptionSettings(page);
         await laptop
@@ -688,7 +820,6 @@ test(
           .click();
         // Read-only: the historical unlock opens K₁ only (never K₂), so the
         // browser stays uncertified and Settings says what it can open.
-        await expect(unlock.or(page.getByRole('alert')).first()).toBeVisible();
         await expect(
           unlock,
           'the un-migrated passkey unlocks (historical, read-only)'
@@ -706,8 +837,15 @@ test(
         );
         // Nothing was written: no device was added for this browser.
         expect(devicesInHead(server)).toHaveLength(3);
-        // "Can open what was saved before it."
+        // "Can open what was saved before it", "and can't save".
+        const before = storedRevisions(server);
         await openPreSwitchProject(page);
+        await createPrimitiveInPlace(page, 'box');
+        await page.waitForTimeout(SAVE_SETTLE_MS);
+        await expect(
+          page.getByRole('status', { name: 'Saved', exact: true })
+        ).toHaveCount(0);
+        expect(storedRevisions(server)).toEqual(before);
         await page.getByTitle('Back to projects').click();
       });
 
@@ -769,6 +907,50 @@ test(
             (t) => t.mlKemKeyHash !== null
           )
         ).toBe(true);
+      });
+
+      await test.step('the upgraded passkey fully unlocks a fresh browser state (4B, 6B)', async () => {
+        // A project saved after the switch, under K₂ only.
+        await page.keyboard.press('Escape');
+        await expect(laptop).toHaveCount(0);
+        await page.getByLabel('Project name').fill(POST_SWITCH_PROJECT_NAME);
+        await page.getByRole('button', { name: 'New project' }).click();
+        await expect(page.locator('.workspace-reveal')).toHaveClass(
+          /is-ready/,
+          { timeout: SYNC_BUDGET_MS }
+        );
+        await createPrimitiveInPlace(page, 'box');
+        await expect(
+          page.getByRole('status', { name: 'Saved', exact: true })
+        ).toBeVisible({ timeout: SYNC_BUDGET_MS });
+        await page.getByTitle('Back to projects').click();
+
+        await clearKeyStore(page, 'devices');
+        await page.reload();
+        laptop = await openEncryptionSettings(page);
+        await laptop
+          .getByRole('button', { name: 'Unlock with passkey', exact: true })
+          .click();
+        const unlock = page.getByRole('dialog', { name: 'Unlock this device' });
+        await unlock
+          .getByRole('button', { name: 'Confirm with passkey', exact: true })
+          .click();
+        await expect(
+          unlock,
+          await unlock.innerText().catch(() => '')
+        ).toHaveCount(0, { timeout: SWITCH_BUDGET_MS });
+        await expect(laptop.getByText('Unlocked', { exact: true })).toBeVisible(
+          { timeout: SYNC_BUDGET_MS }
+        );
+        await expect(
+          laptop.getByText('Older projects only', { exact: true })
+        ).toHaveCount(0);
+        // A full unlock certifies this browser state as its own PQ device.
+        expect(devicesInHead(server)).toHaveLength(5);
+        expect(
+          devicesInHead(server).every((device) => device.postQuantum)
+        ).toBe(true);
+        await openProject(page, POST_SWITCH_PROJECT_NAME);
       });
 
       expect(errors).toEqual([]);
