@@ -25,6 +25,7 @@ import {
 import {
   createKeychainDeviceKeys,
   keychainDeviceStore,
+  keychainKeyIdOf,
   keychainPqKeys,
   tauriKeychainHost,
   type KeychainHost
@@ -224,6 +225,29 @@ describe('Keychain device store', () => {
     await store.deleteDevice(USER);
     expect(await store.loadDevice(USER)).toBeNull();
     expect(live.size).toBe(0);
+  });
+
+  it('removes the keys of the device it replaced when the device is removed first (#2618)', async () => {
+    const { host: keychain, live } = host();
+    const store = keychainDeviceStore(cloningStore(), keychain);
+    await store.saveDevice(await device(keychain, 'dev_old'));
+    const old = (await store.loadDevice(USER))!;
+    // "Replace this device" keeps the old item until its entry is removed.
+    const replacement = {
+      ...(await device(keychain, 'dev_new')),
+      replacesDeviceId: old.deviceId,
+      replacedKeychainKeyId: keychainKeyIdOf(old)
+    };
+    expect(
+      await store.replaceDeviceIfCurrent(old, replacement, {
+        keepReplacedKeys: true
+      })
+    ).toBe(true);
+    expect(live.size).toBe(2);
+    // Signing out before that removal leaves no item behind.
+    await store.deleteDevice(USER);
+    expect(live.size).toBe(0);
+    expect(await store.loadDevice(USER)).toBeNull();
   });
 
   it('removes freshly created keys when their public keys cannot be imported', async () => {

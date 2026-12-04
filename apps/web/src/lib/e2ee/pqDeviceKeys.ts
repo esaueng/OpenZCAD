@@ -530,6 +530,95 @@ export async function getOrCreatePqDeviceKeys(
   );
 }
 
+/**
+ * Where this page stands with the post-quantum keys `list` certifies for
+ * `device` (#2618):
+ * - `none`: not certified with PQ keys (pending: it upgrades in place), or
+ *   on a host that cannot hold PQ keys at all (`pqKeysUsableOn`);
+ * - `held`: its stored record holds exactly the certified keys;
+ * - `restored`: a desktop device whose record was missing or stale while
+ *   the Keychain still holds the certified keys: the record is rebuilt
+ *   from the host, and the next load opens K₂ by device;
+ * - `lost`: nothing here holds them (the browser's store was cleared, keys
+ *   were made again under the same id, or the Keychain lost them). Such a
+ *   device never opens its Seal 2 wrap and its id cannot be certified
+ *   again with new keys: it needs replacing.
+ */
+export async function checkCertifiedPqKeys(
+  ctx: Pick<PqDeviceContext, 'pqKeys' | 'keychainHost' | 'now'>,
+  list: AccountView['list'],
+  device: StoredDevice,
+  /**
+   * The operation's guard (`GuardOptions`): around every hash, the record's
+   * key check and the host's answer, before the cache is rebuilt.
+   */
+  guard?: GuardOptions
+): Promise<'none' | 'held' | 'restored' | 'lost'> {
+  const listed = list.devices.find(
+    (d) =>
+      d.deviceId === device.deviceId &&
+      toHex(d.signingKey) === toHex(device.signingPublicKey)
+  ) as
+    | {
+        readonly pq?: {
+          readonly mlKemKeyHash: Uint8Array;
+          readonly mlDsaKeyHash: Uint8Array;
+        } | null;
+      }
+    | undefined;
+  const pq = listed?.pq;
+  if (!pq || !pqKeysUsableOn(device, ctx)) return 'none';
+  const p = primitivesFor(guard);
+  const certifies = async (keys: DevicePqPublicKeys) =>
+    toHex(await pqPublicKeyHash('ML-KEM-768', keys.mlKemPublicKey, p)) ===
+      toHex(pq.mlKemKeyHash) &&
+    toHex(await pqPublicKeyHash('ML-DSA-65', keys.mlDsaPublicKey, p)) ===
+      toHex(pq.mlDsaKeyHash);
+  const record = await loadPqDeviceKeys(ctx, device, p);
+  if (
+    record &&
+    (await recordKeysHeld(ctx, device, record, p)) &&
+    (await certifies(record))
+  )
+    return 'held';
+  // Desktop: IndexedDB only caches the public halves of Keychain keys. A
+  // lost or stale cache is not lost keys; ask the host before saying so.
+  const keyId = keychainKeyIdOf(device);
+  const host = ctx.keychainHost ?? tauriKeychainHost;
+  if (keyId === null || !host.pqPublicKeys) return 'lost';
+  const held = await p.step(() => host.pqPublicKeys!(keyId, p.hostGuard));
+  if (!held) return 'lost';
+  const publics = {
+    mlKemPublicKey: new Uint8Array(held.mlKemPublicKey),
+    mlDsaPublicKey: new Uint8Array(held.mlDsaPublicKey)
+  };
+  if (!(await certifies(publics))) return 'lost';
+  const store = ctx.pqKeys ?? pqKeyStore();
+  const cached = await store.loadKeys(device.userId);
+  await store.replaceKeysIfCurrent(cached, {
+    userId: device.userId,
+    deviceId: device.deviceId,
+    signingKeyHash: toHex(await publicKeyHash(device.signingPublicKey, p)),
+    ...publics,
+    secret: { kind: 'keychain', keychainKeyId: keyId },
+    announcedFor: null,
+    createdAt: (ctx.now ?? Date.now)()
+  });
+  // Another tab wrote meanwhile: it holds the same host keys or newer
+  // ones, and the next check sees which.
+  return 'restored';
+}
+
+/** Whether `checkCertifiedPqKeys` finds this device's PQ keys lost. */
+export async function certifiedPqKeysLost(
+  ctx: Pick<PqDeviceContext, 'pqKeys' | 'keychainHost' | 'now'>,
+  list: AccountView['list'],
+  device: StoredDevice,
+  guard?: GuardOptions
+): Promise<boolean> {
+  return (await checkCertifiedPqKeys(ctx, list, device, guard)) === 'lost';
+}
+
 export type PqAnnouncementOutcome =
   /** Stored now, or already stored under this identity. */
   | { readonly kind: 'announced'; readonly record: PqDeviceKeyRecord }

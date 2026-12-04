@@ -867,7 +867,9 @@ export async function certifyOwnDevicePq(
     readonly identityPrivateKey: CryptoKey;
     readonly identity: HybridSigningKey;
     readonly accountKey: Uint8Array;
-  }
+  },
+  /** Runs once the device is certified, before the reload (#2618). */
+  afterCertified?: () => Promise<void>
 ): Promise<EncryptionState> {
   const { list } = requireSwitched(account);
   // The operation's guard reaches every primitive of the preparation.
@@ -937,6 +939,7 @@ export async function certifyOwnDevicePq(
       replaceIdentityFrom: account.persistedPin
     });
   }
+  await afterCertified?.();
   const next = await loadEncryption(ctx);
   await afterIdentityKey(ctx, next, opened.identityPrivateKey);
   return next;
