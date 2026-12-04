@@ -1262,19 +1262,19 @@ export function mergeCollaborationDocuments(
   const baseSources = new Set(
     base.assembly?.components.map((part) => part.bodyId)
   );
-  const latestSources = new Set(
-    latest.assembly?.components.map((part) => part.bodyId)
-  );
-  const latestIds = new Set(latest.assembly?.components.map((part) => part.id));
-  if (
-    incoming.assembly?.components.some(
-      (part) =>
-        !baseSources.has(part.bodyId) &&
-        latestSources.has(part.bodyId) &&
-        !latestIds.has(part.id)
-    )
-  )
-    return null;
+  const firstAdds = (document: ProjectDocument) => {
+    const sources = new Map<BodyId, string>();
+    for (const part of document.assembly?.components ?? []) {
+      if (!baseSources.has(part.bodyId) && !sources.has(part.bodyId))
+        sources.set(part.bodyId, part.id);
+    }
+    return sources;
+  };
+  const latestAdds = firstAdds(latest);
+  for (const [bodyId, instanceId] of firstAdds(incoming)) {
+    const other = latestAdds.get(bodyId);
+    if (other !== undefined && other !== instanceId) return null;
+  }
   // Each side is valid on its own, but a field-by-field merge can still
   // compose an invalid document: one fork deletes an Objects folder while
   // the other files a body in it. That is a conflict the submitter resolves,

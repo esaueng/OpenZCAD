@@ -326,7 +326,7 @@ describe('assembly commands (AS01/AS02, schema v54)', () => {
       normalizeDocument({
         ...after,
         schemaVersion: PROJECT_DOCUMENT_SCHEMA_VERSION - 1
-      })
+      } as unknown as ProjectDocument)
     ).toThrow(/Shared-source assembly instances/);
     manager.undo();
     expect(manager.document.assembly).toEqual(before);
