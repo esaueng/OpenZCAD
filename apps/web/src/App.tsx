@@ -2538,12 +2538,7 @@ import {
 } from './lib/departureRecoveryCopy';
 import { collaborationClientId } from './lib/collaborationProtocol';
 import { copyLineageNote, withCopyBranchPoint } from './lib/copyBranchPoint';
-import {
-  CONVERT_UNIT_WORDS,
-  unitsConvertCopyBranchReason,
-  unitsConversionCollaborationRefusal,
-  type UnitsConversionCollaborationState
-} from './lib/unitsConversion';
+import type { UnitsConversionCollaborationState } from './lib/unitsConversion';
 import type {
   ConvertCopyState,
   ConvertCopyStep,
@@ -30233,8 +30228,11 @@ export function App() {
           ? PROJECT_OPEN_ELSEWHERE_NOTICE
           : cannotSentence('convert stored units', reason)
       );
-    const { commitUnitsConversion, unitsConversionWriteAccess } =
-      await import('./lib/unitsConversion');
+    const {
+      CONVERT_UNIT_WORDS,
+      commitUnitsConversion,
+      unitsConversionWriteAccess
+    } = await import('./lib/unitsConversion');
     const result = await commitUnitsConversion(
       () => managerRef.current,
       prepared,
@@ -30299,6 +30297,8 @@ export function App() {
     const project =
       projects.find((summary) => summary.projectId === current.projectId) ??
       summarizeLocalDocument(current, DEFAULT_PROJECT_ORGANIZATION);
+    const { CONVERT_UNIT_WORDS, unitsConvertCopyBranchReason } =
+      await import('./lib/unitsConversion');
     onStep('copying');
     // The copy's status line is replaced by this run's outcome, so a
     // measurement-copy warning rides along in it (#2433).
@@ -41024,7 +41024,10 @@ export function App() {
   };
   const progressLabel =
     geometry.state.phase === 'rebuilding'
-      ? rebuildProgressLabel(geometry.state.progress)
+      ? rebuildProgressLabel(
+          geometry.state.progress,
+          geometry.state.rebuildElapsedMs
+        )
       : null;
   // The exact-geometry line while the model is not ready. It is a state, not
   // a message, so it never expires; and it is handed over beside the message
@@ -43705,6 +43708,13 @@ export function App() {
         displayedGeometryComplete ||
         viewerBodies.length > 0 ||
         geometry.state.phase === 'failed'
+      }
+      loadingProgress={
+        geometry.state.phase === 'rebuilding' &&
+        geometry.state.projectId === doc.projectId &&
+        geometry.state.version === doc.version
+          ? geometry.state.progress
+          : undefined
       }
       onLoadingBack={() => void handleGoHome()}
       workspaceRef={workspaceRef}
@@ -47150,12 +47160,11 @@ export function App() {
               stored={doc?.units ?? convertUnitsStored}
               shown={doc ? documentDisplayUnits(doc) : convertUnitsStored}
               {...(doc ? { nodes: doc.nodes } : {})}
+              collaboration={unitsConversionRoom}
               blockedReason={
-                unitsConversionCollaborationRefusal(unitsConversionRoom)
-                  ?.message ??
-                (editDisabledReason
+                editDisabledReason
                   ? cannotSentence('convert stored units', editDisabledReason)
-                  : null)
+                  : null
               }
               prepare={(to, signal) =>
                 prepareStoredUnitsConversionRef.current(to, signal)
