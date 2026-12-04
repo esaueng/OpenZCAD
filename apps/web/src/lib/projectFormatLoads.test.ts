@@ -1041,17 +1041,17 @@ describe('the encrypt-new-projects decision fails closed (D2)', () => {
   function account({
     open = true,
     defaultOn = false,
-    preference = () => json({ preference: null })
+    preference = () => json({ preference: null }),
+    config = () => json({ enabled: open, projectsEnabled: open, defaultOn })
   }: {
     open?: boolean;
     defaultOn?: boolean;
     preference?: () => Response;
+    config?: () => Response | Promise<Response>;
   } = {}) {
     vi.mocked(desktopFetch).mockImplementation(async (input) => {
       if (input === '/api/session') return json({ userId: 'user_1' });
-      if (input === '/api/e2ee/config') {
-        return json({ enabled: open, projectsEnabled: open, defaultOn });
-      }
+      if (input === '/api/e2ee/config') return config();
       if (input === '/api/e2ee/project-preferences') return preference();
       return json({ project: created.project }, 201);
     });
@@ -1126,6 +1126,34 @@ describe('the encrypt-new-projects decision fails closed (D2)', () => {
     await api.createProject({ name: 'Plain', initialDocument: device() });
     expect(sentPlaintextTo('/api/projects')).toBe(true);
   });
+
+  it.each([
+    ['answers 503', () => json({ error: 'down' }, 503)],
+    ['cannot be reached', () => Promise.reject(new TypeError('offline'))],
+    ['answers JSON that is not an object', () => json(null)]
+  ] as const)(
+    'sends no new project when the encryption config %s and the project route works (review of audit csf_015639e7)',
+    async (_, config) => {
+      // The config might have said encryption is required, or this
+      // account's "on" might be waiting for an unlock: a failed read is
+      // not "closed".
+      account({ config });
+      await sendsNothing('E2EE_PREFERENCE_UNVERIFIED');
+      await expect(
+        api.duplicateProject('proj_source', { document: device() })
+      ).rejects.toMatchObject({ code: 'E2EE_PREFERENCE_UNVERIFIED' });
+      expect(sentPlaintextTo('/api/projects')).toBe(false);
+      expect(encryptedModule.createEncryptedProject).not.toHaveBeenCalled();
+      // Not a new project: a settings save still reads plaintext (#2622).
+      await expect(encryptsNewProjects()).resolves.toBe(false);
+
+      // A Worker without the route still creates in plaintext.
+      vi.mocked(desktopFetch).mockClear();
+      account({ config: () => json({ error: 'Not found' }, 404) });
+      await api.createProject({ name: 'Plain', initialDocument: device() });
+      expect(sentPlaintextTo('/api/projects')).toBe(true);
+    }
+  );
 
   it('never falls back to plaintext when default-on encryption cannot open', async () => {
     account({ open: false, defaultOn: true });

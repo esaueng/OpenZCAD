@@ -1298,15 +1298,19 @@ function plaintextNamesAccount<
 async function newProjectsDecision(): Promise<{
   readonly encrypt: boolean;
   readonly verifiedOff: boolean;
-  /** "Off" read from the account's copy without verifying its MAC. */
+  /**
+   * Plaintext that nothing here verified: "off" read from the account's
+   * copy without its MAC, or an encryption config that could not be read.
+   */
   readonly unverifiedOff: boolean;
   readonly switched: boolean;
   readonly userId: string | null;
 }> {
-  const [session, config] = await Promise.all([
+  const [session, configAnswer] = await Promise.all([
     readOptionalJson('/api/session'),
-    readOptionalJson('/api/e2ee/config')
+    readJsonAnswer('/api/e2ee/config')
   ]);
+  const config = configAnswer.kind === 'ok' ? configAnswer.body : null;
   const userId = typeof session?.userId === 'string' ? session.userId : null;
   const pins = localStoragePreferencePins();
   const pinnedOptIn = userId !== null && (await pins.optedIn(userId));
@@ -1333,6 +1337,13 @@ async function newProjectsDecision(): Promise<{
     // refuse to create rather than create it in plaintext. Without the
     // session the send gate refuses a plaintext new project (#2618).
     if (pinnedOptIn || switched) throw preferenceUnverified();
+    // A config that failed (unreachable, a 5xx, a body that is not an
+    // object) may be hiding a deployment that requires encryption, or an
+    // account whose "on" this device would have unlocked to read: a
+    // settings save goes on in plaintext as before, but no new project's
+    // content leaves (`plaintextNamesAccount`). Only a Worker without the
+    // route (`absent`) or one answering "closed" decides plaintext.
+    if (configAnswer.kind === 'unavailable') return answer(false, false, true);
     return answer(false);
   }
   if (switched) {
