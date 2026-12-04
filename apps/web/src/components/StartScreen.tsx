@@ -1117,8 +1117,14 @@ export function StartScreen({
       if (!(event.target instanceof Node && tile?.contains(event.target)))
         tileFocus.current = null;
     };
-    // Scrolling away says the place is somewhere else now.
-    const onWheel = () => {
+    // Scrolling the shelf away says the place is somewhere else now;
+    // scrolling an open sheet's items does not.
+    const onWheel = (event: WheelEvent) => {
+      if (
+        event.target instanceof Element &&
+        event.target.closest('.start-tile-menu')
+      )
+        return;
       tileFocus.current = null;
     };
     doc.addEventListener('focusin', onFocusIn);

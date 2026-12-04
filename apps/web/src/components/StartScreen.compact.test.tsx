@@ -475,6 +475,23 @@ describe('the compact library', () => {
     ).not.toHaveFocus();
   });
 
+  it("keeps an open sheet's place through a scroll of the sheet itself", async () => {
+    const { props: given, rerender } = await renderCompact();
+    pinFromSheet('Bracket');
+    fireEvent.click(
+      within(tileOf('Gear')).getByRole('button', { name: 'Actions for Gear' })
+    );
+    const sheet = () => screen.getByRole('menu', { name: 'Actions for Gear' });
+    const archive = () =>
+      within(sheet()).getByRole('menuitem', { name: 'Archive' });
+    act(() => archive().focus());
+    fireEvent.wheel(archive(), { deltaY: 120 });
+    rerender(
+      <StartScreen {...given} projects={[pinnedOf(bracket), gear, old]} />
+    );
+    await waitFor(() => expect(archive()).toHaveFocus());
+  });
+
   it('leaves focus alone after a tap away from the pinned project', async () => {
     const { props: given, rerender } = await renderCompact();
     pinFromSheet('Bracket');
