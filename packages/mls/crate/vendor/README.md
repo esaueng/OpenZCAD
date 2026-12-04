@@ -20,6 +20,16 @@ recorded in the archived `.cargo_vcs_info.json`.
   the upstream patch. OpenZCAD's `../tests/reinit.rs` exercises the same
   case with the project's pinned RustCrypto provider in the MLS WASM CI job.
 
+## Security advisories
+
+Because `mls-rs` now resolves from a path, not the crates.io registry, tools
+that match advisories against registry packages (Dependabot alerts, a
+registry-scoped RustSec query) no longer flag it. Check the
+[RustSec advisories for mls-rs](https://rustsec.org/packages/mls-rs.html)
+and the upstream releases by hand on every MLS bump, and whenever an mls-rs
+security release is announced. A fixed release means re-vendoring by the
+steps below.
+
 ## Updating the pin
 
 1. In a reviewed version bump, obtain the new `.crate` from crates.io and

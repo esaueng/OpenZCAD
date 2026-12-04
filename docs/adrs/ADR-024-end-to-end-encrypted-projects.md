@@ -4290,7 +4290,8 @@ committed WASM package, Worker route, migration or flag.
      creates such blanks whenever a removed leaf has a surviving leaf to
      its right, so as released the ReInit path fails for most real
      projects.
-   - **The patch** (`reinit-member-count.patch`) compares member counts
+   - **The patch** (upstream [awslabs/mls-rs#424](https://github.com/awslabs/mls-rs/pull/424),
+     carried in `packages/mls/crate/vendor/mls-rs`) compares member counts
      (`members_iter().count()`) instead. RFC 9420 requires the old members
      to be in the new group; it does not require the same tree width. With
      it, every sparse layout reaches epoch 1 with all members agreeing, the
@@ -4480,7 +4481,8 @@ amendment, which the owner accepted on 2026-12-03.
   dependencies. The amendment flags them as such.
 - **ReInit route: carry the member-count patch.** mls-rs is patched with
   the one-line `NotASubgroup` member-count fix
-  (`reinit-member-count.patch`). A local `[patch.crates-io]` entry selects
+  (upstream awslabs/mls-rs#424; see `packages/mls/crate/vendor/README.md`).
+  A local `[patch.crates-io]` entry selects
   the checksum-verified 0.58.0 release with the fix applied. The patch is
   dropped in the reviewed bump to a release that includes the fix. The
   transition keeps the reinit PSK. The fresh-group fallback is not used.
