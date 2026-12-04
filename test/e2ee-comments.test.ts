@@ -5,7 +5,7 @@
  * member keeps one signed, encrypted comment log; the account stores
  * ciphertext only.
  */
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { fromBase64Url } from '../packages/crypto/src/bytes';
 import { parseVersionSignature } from '../packages/crypto/src/signing';
 import { forgetAllProjectKeys } from '../apps/web/src/lib/e2ee/unlockedProjectKeys';
@@ -18,6 +18,11 @@ import {
   type EncryptedComments
 } from '../apps/web/src/lib/e2ee/encryptedComments';
 import { ReplacedEnvelopeRollbackError } from '../apps/web/src/lib/e2ee/replacedEnvelopes';
+import { accountProjectRole } from '../apps/web/src/lib/e2ee/memberships';
+import {
+  commentPanelRole,
+  ownsProject
+} from '../apps/web/src/lib/projectOwnership';
 import {
   OTHER,
   OWNER,
@@ -298,6 +303,91 @@ describe('encrypted comments (L08)', () => {
   });
 
   describe('the owner comes from the project roles, not the document (#2618)', () => {
+    it('gives an editor neither the owner’s moderation nor owner controls in one project with a forged document', async () => {
+      const { laptop, member, projectId } = await sharedProject(
+        [owner, other],
+        owner,
+        other,
+        'editor'
+      );
+      // The editor signs a version naming themselves the owner. The copy
+      // they wrote is what an earlier build kept in their local cache, and
+      // it reaches the page without passing `openDocument`.
+      const opened = await member.store.loadProject(projectId);
+      const cached = {
+        ...edited(opened, 'Claimed by the editor'),
+        ownerUserId: OTHER as UserId
+      };
+      await member.store.saveProjectDocument({
+        projectId,
+        expectedVersion: opened.version,
+        document: cached
+      });
+      // In the same project, the editor's page that trusted that copy
+      // hides and resolves the owner's thread in its signed log.
+      const mine = comments(laptop);
+      const theirs = comments(member);
+      await mine.create(projectId, 'Olive', { anchor, text: 'Owner thread' });
+      await theirs.create(projectId, 'Ed', { anchor, text: 'Editor thread' });
+      const [ownerThread] = (await mine.list(projectId)).comments;
+      const claiming = comments(member, async () => OTHER);
+      await claiming.remove(projectId, 'Ed', ownerThread!.commentId);
+      await claiming.resolve(projectId, 'Ed', ownerThread!.commentId, true);
+
+      // What each page derives its roles from, read as the page reads it.
+      const page = async (
+        dev: typeof laptop,
+        document: { ownerUserId: string }
+      ) => {
+        const role = await accountProjectRole(dev.groups, projectId);
+        const listed = await comments(dev).list(projectId);
+        return {
+          role,
+          owns: ownsProject({
+            encrypted: true,
+            sessionUserId: dev.account.userId,
+            encryptedRole: role,
+            documentOwnerUserId: document.ownerUserId
+          }),
+          panel: commentPanelRole({
+            encrypted: true,
+            sessionUserId: dev.account.userId,
+            verifiedOwnerUserId: listed.ownerUserId,
+            collaborationRole: role,
+            documentOwnerUserId: document.ownerUserId
+          }),
+          shown: listed.comments.map((c) => [c.text, c.resolvedAt])
+        };
+      };
+      const unmoderated = [
+        ['Owner thread', null],
+        ['Editor thread', null]
+      ];
+      // The editor, from the cached copy and from the account's copy.
+      for (const document of [
+        cached,
+        await member.store.loadProject(projectId)
+      ])
+        expect(await page(member, document)).toEqual({
+          role: 'editor',
+          owns: false,
+          panel: 'viewer',
+          shown: unmoderated
+        });
+      // The owner keeps the owner's controls even from the forged copy, and
+      // knows it from this device's pin without asking the account.
+      expect(await page(laptop, cached)).toEqual({
+        role: 'owner',
+        owns: true,
+        panel: 'owner',
+        shown: unmoderated
+      });
+      const group = vi.spyOn(laptop.groups.api, 'group');
+      expect(await accountProjectRole(laptop.groups, projectId)).toBe('owner');
+      expect(group).not.toHaveBeenCalled();
+      group.mockRestore();
+    });
+
     it('opens an editor’s version naming themselves the owner with the real owner', async () => {
       const { laptop, member, projectId } = await sharedProject(
         [owner, other],

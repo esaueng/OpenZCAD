@@ -86,3 +86,37 @@ it('still reads on focus and on a refused write', async () => {
   act(() => refreshEncryptedMemberRole('project_role'));
   await vi.waitFor(() => expect(encryptedMemberRole).toHaveBeenCalledTimes(3));
 });
+
+// #2618: the owner's own project opens editable at once on a later open,
+// while a member's role, which may have moved, is read afresh.
+it('knows an owner it read at once on a later open, for that account only', async () => {
+  encryptedMemberRole.mockResolvedValue('owner');
+  const first = renderHook(() =>
+    useEncryptedMemberRole('project_owned', true, 'user_a')
+  );
+  await vi.waitFor(() => expect(first.result.current).toBe('owner'));
+  first.unmount();
+  encryptedMemberRole.mockReturnValue(new Promise(() => undefined));
+  const again = renderHook(() =>
+    useEncryptedMemberRole('project_owned', true, 'user_a')
+  );
+  expect(again.result.current).toBe('owner');
+  const otherAccount = renderHook(() =>
+    useEncryptedMemberRole('project_owned', true, 'user_b')
+  );
+  expect(otherAccount.result.current).toBeNull();
+});
+
+it('reads a member’s role afresh on a later open', async () => {
+  encryptedMemberRole.mockResolvedValue('editor');
+  const first = renderHook(() =>
+    useEncryptedMemberRole('project_shared', true, 'user_a')
+  );
+  await vi.waitFor(() => expect(first.result.current).toBe('editor'));
+  first.unmount();
+  encryptedMemberRole.mockReturnValue(new Promise(() => undefined));
+  const again = renderHook(() =>
+    useEncryptedMemberRole('project_shared', true, 'user_a')
+  );
+  expect(again.result.current).toBeNull();
+});

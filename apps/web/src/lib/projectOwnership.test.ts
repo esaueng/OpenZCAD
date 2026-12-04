@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { commentPanelRole } from './commentRole';
+import { commentPanelRole, ownsProject } from './projectOwnership';
 
 const OWNER = 'user_owner';
 const EDITOR = 'user_editor';
@@ -70,5 +70,43 @@ describe('commentPanelRole (L08, #2618)', () => {
         collaborationRole: null
       })
     ).toBe('viewer');
+  });
+});
+
+describe('ownsProject (#2618)', () => {
+  it('takes an encrypted project’s owner from the verified role, not the document', () => {
+    // A cached document an editor wrote, naming themselves the owner.
+    const forged = { encrypted: true, documentOwnerUserId: EDITOR };
+    expect(
+      ownsProject({ ...forged, sessionUserId: EDITOR, encryptedRole: 'editor' })
+    ).toBe(false);
+    expect(
+      ownsProject({ ...forged, sessionUserId: EDITOR, encryptedRole: 'viewer' })
+    ).toBe(false);
+    expect(
+      ownsProject({ ...forged, sessionUserId: OWNER, encryptedRole: 'owner' })
+    ).toBe(true);
+  });
+
+  it('makes nobody an encrypted project’s owner until the role is read', () => {
+    expect(
+      ownsProject({
+        encrypted: true,
+        sessionUserId: OWNER,
+        encryptedRole: null,
+        documentOwnerUserId: OWNER
+      })
+    ).toBe(false);
+  });
+
+  it('keeps a plaintext project’s owner as the document’s', () => {
+    const plain = {
+      encrypted: false,
+      encryptedRole: null,
+      documentOwnerUserId: OWNER
+    };
+    expect(ownsProject({ ...plain, sessionUserId: OWNER })).toBe(true);
+    expect(ownsProject({ ...plain, sessionUserId: EDITOR })).toBe(false);
+    expect(ownsProject({ ...plain, sessionUserId: null })).toBe(false);
   });
 });

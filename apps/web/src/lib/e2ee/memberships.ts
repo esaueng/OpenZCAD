@@ -25,6 +25,7 @@
 import type { ProjectAccessRole } from '@openzcad/shared';
 import { encryptedInvitations } from './encryptedProjects';
 import { recordRemovedMembers } from './invitations';
+import { pinnedProjectOwner } from './projectAuthority';
 import {
   ProjectGroupApiError,
   catchUpProjectGroup,
@@ -77,11 +78,27 @@ export async function ownProjectRole(
   );
 }
 
-/** This page's account's role in an encrypted project (`ownProjectRole`). */
+/**
+ * This account's role in an encrypted project, owner included: `owner` at
+ * once, with no request, when this device pinned this account as the
+ * project's owner (`pinnedProjectOwner`; ownership never moves, so an owner
+ * offline keeps editing), else `ownProjectRole`. Never a document's
+ * `ownerUserId`, which any editor writes (#2618).
+ */
+export async function accountProjectRole(
+  ctx: ProjectGroupContext,
+  projectId: string
+): Promise<ProjectAccessRole | null> {
+  const pinned = await pinnedProjectOwner(ctx, projectId).catch(() => null);
+  if (pinned === ctx.account.userId) return 'owner';
+  return ownProjectRole(ctx, projectId);
+}
+
+/** This page's account's role in an encrypted project (`accountProjectRole`). */
 export async function encryptedMemberRole(
   projectId: string
 ): Promise<ProjectAccessRole | null> {
-  return ownProjectRole((await encryptedInvitations()).groups, projectId);
+  return accountProjectRole((await encryptedInvitations()).groups, projectId);
 }
 
 /** The owner changes a member's role from this page (slice 5-4). */

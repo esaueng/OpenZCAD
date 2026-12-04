@@ -825,7 +825,11 @@ import {
 } from './components/LiveSessionNotice';
 import { ENCRYPTED_COMMENTS_UNAVAILABLE } from './lib/commentsAvailability';
 import type { MemberCommentContext } from './lib/memberComments';
-import { commentPanelRole } from './lib/commentRole';
+import {
+  COMMENT_OWNER_RETRY_MS,
+  commentPanelRole,
+  ownsProject
+} from './lib/projectOwnership';
 import type { LinkCommentsAccess } from './lib/e2ee/shareComments';
 import { WorkspaceEmptyState } from './components/WorkspaceEmptyState';
 import {
@@ -8080,22 +8084,36 @@ export function App() {
     (cloudProjectIds.has(doc.projectId) ||
       remoteVersionsRef.current.has(doc.projectId))
   );
-  // A member's copy of someone else's end-to-end encrypted project (ADR-024
-  // slice 5-4): its edits go through the encrypted store, which writes only
-  // on top of the head it read, not through the plaintext room. What the
-  // member may do comes from the project's MLS roles, not the room.
-  const encryptedMemberProject = Boolean(
+  // An end-to-end encrypted project in the account: this account's role in
+  // it is its verified role (the project's MLS roles, or the owner this
+  // device pinned), never the document's `ownerUserId`, which any editor
+  // writes and a copy cached by an earlier build may still name (#2618).
+  const encryptedAccountProject = Boolean(
     !shareSession &&
     activeProjectIsCloud &&
     session &&
     doc &&
-    doc.ownerUserId !== session.userId &&
     isEncryptedProject(doc.projectId)
   );
   const encryptedMemberRole = useEncryptedMemberRole(
-    encryptedMemberProject ? (doc?.projectId ?? null) : null,
-    encryptedMemberProject
+    encryptedAccountProject ? (doc?.projectId ?? null) : null,
+    encryptedAccountProject,
+    session?.userId ?? null
   );
+  /** Whether this account owns the open project (`ownsProject`). */
+  const ownsAccountDocument = ownsProject({
+    encrypted: !!doc && isEncryptedProject(doc.projectId),
+    sessionUserId: session?.userId ?? null,
+    encryptedRole: encryptedAccountProject ? encryptedMemberRole : null,
+    documentOwnerUserId: doc?.ownerUserId ?? null
+  });
+  // A member's copy of someone else's end-to-end encrypted project (ADR-024
+  // slice 5-4): its edits go through the encrypted store, which writes only
+  // on top of the head it read, not through the plaintext room. What the
+  // member may do comes from the project's MLS roles, not the room. Until
+  // the role is read, the owner's own project is held here too.
+  const encryptedMemberProject =
+    encryptedAccountProject && !ownsAccountDocument;
   const encryptedMemberRoleRef = useRef(encryptedMemberRole);
   encryptedMemberRoleRef.current = encryptedMemberRole;
   // Why an encrypted member cannot edit, if it cannot: a viewer, or a role
@@ -8114,7 +8132,7 @@ export function App() {
     !shareSession &&
     activeProjectIsCloud &&
     session &&
-    doc?.ownerUserId !== session.userId &&
+    !ownsAccountDocument &&
     !encryptedMemberProject
   );
   // Discovery may display the model before the optional capability read ends.
@@ -8327,10 +8345,7 @@ export function App() {
     collaboration.lease.expiresAt > Date.now()
   );
   const sharedProjectDisabled = Boolean(
-    !projectSharingPreferenceEnabled &&
-    doc &&
-    session &&
-    doc.ownerUserId !== session.userId
+    !projectSharingPreferenceEnabled && doc && session && !ownsAccountDocument
   );
   // Being moved to encrypted storage (ADR-024 Phase 7): held in View like a
   // read-only seat, since the account refuses its writes meanwhile and the
@@ -8354,7 +8369,7 @@ export function App() {
       session &&
       !shareSession &&
       activeProjectIsCloud &&
-      doc.ownerUserId === session.userId
+      ownsAccountDocument
     ),
     encryptedNow: encryptedProjectOpen,
     userId: session?.userId ?? null,
@@ -8868,8 +8883,10 @@ export function App() {
           : projectEditDisabledReason;
   const ownsOpenProject = Boolean(
     doc &&
-    (doc.ownerUserId === session?.userId ||
-      (!cloudAvailable && doc.ownerUserId === localUserId))
+    (ownsAccountDocument ||
+      (!cloudAvailable &&
+        !isEncryptedProject(doc.projectId) &&
+        doc.ownerUserId === localUserId))
   );
   // Editors keep rename in the modeling workspace only; Tweak is a reading
   // workspace like View, so it stays owner-only too.
@@ -25437,6 +25454,26 @@ export function App() {
     void loadComments(doc.projectId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [commentsOpen, doc?.projectId, commentsUnavailableReason]);
+  // An encrypted project's owner that could not be verified (#2618) is read
+  // again while the panel stays open, so the owner's moderation returns
+  // without reopening it.
+  const commentsOwnerUnverified = Boolean(
+    commentsOpen &&
+    doc &&
+    !commentsUnavailableReason &&
+    projectComments?.projectId === doc.projectId &&
+    projectComments.verifiedOwnerUserId === null
+  );
+  useEffect(() => {
+    if (!commentsOwnerUnverified || !doc) return;
+    const projectId = doc.projectId;
+    const timer = window.setTimeout(
+      () => void loadComments(projectId),
+      COMMENT_OWNER_RETRY_MS
+    );
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [commentsOwnerUnverified, projectComments, doc?.projectId]);
   function openComments() {
     if (compactShell) {
       openCompactPanel('comments');
@@ -43326,7 +43363,7 @@ export function App() {
                 : `${artifact.kind} · ${Math.max(1, Math.round(artifact.bytes / 1024))} KB`,
             download: () => void handleDownloadProjectArtifact(artifact)
           })),
-          ...(session?.userId === doc.ownerUserId && activeProjectIsCloud
+          ...(ownsAccountDocument && activeProjectIsCloud
             ? {
                 meshCleanup: {
                   document: doc,
@@ -43788,7 +43825,7 @@ export function App() {
           localOnlySourceCount={localOnlySources.length}
           artifacts={storedFiles}
           meshCleanup={
-            session?.userId === doc.ownerUserId && activeProjectIsCloud
+            ownsAccountDocument && activeProjectIsCloud
               ? {
                   document: doc,
                   getDocument: () => managerRef.current?.document ?? null,
@@ -46868,9 +46905,7 @@ export function App() {
                       // An encrypted project's sharing goes through its MLS
                       // group, not the room (slice 5-3b): its owner manages
                       // it even while no room confirms the role.
-                      (isEncryptedProject(doc.projectId) &&
-                      session &&
-                      doc.ownerUserId === session.userId
+                      (isEncryptedProject(doc.projectId) && ownsAccountDocument
                         ? 'owner'
                         : null))
                 }

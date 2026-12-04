@@ -205,6 +205,22 @@ export async function cachedProjectAuthorityState(
     : null;
 }
 /**
+ * The project's owner as this device pinned it: the owner it recorded on
+ * creating the project or accepting a verified owner invitation, else the
+ * owner its accepted authority record names. Null when it pinned none.
+ * Ownership never moves on an encrypted project (`memberships.ts`), so a
+ * pinned owner is final. Local only: no request.
+ */
+export async function pinnedProjectOwner(
+  ctx: ProjectGroupContext,
+  projectId: string
+): Promise<string | null> {
+  return (
+    pinnedOwner(await storeFor(ctx).read(ctx.account.userId, projectId))
+      ?.userId ?? null
+  );
+}
+/**
  * Whether a withdrawn authority belongs to an owner identity this account
  * no longer continues (issue #1704): the device independently pinned this
  * account as the project's owner under an identity key other than the
