@@ -6804,7 +6804,9 @@ const CIRCULAR_ORIENTATION_OPTION: OptionSpec = {
 /** M02 (schema v159): a grid's third direction, or none. */
 const GRID_THIRD_AXIS_OPTION: OptionSpec = {
   id: 'axis3',
-  label: 'Then along',
+  // Under its own "Third" heading, as First's reads (preview: "Then along"
+  // ran past the box's narrow label column).
+  label: 'Along',
   choices: [
     { value: 'none', label: 'None', tip: 'One layer' },
     ...AXIS_OPTION('z').choices

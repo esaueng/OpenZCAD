@@ -29,7 +29,7 @@ a third axis that is one of the other two (and, at build, one in the plane of a
 free first direction); and below v159 by the content gate, a skipped `c-r-k`
 label included. `clearData` takes `orientation` and the four third-direction
 fields. UI (U11 pick-and-drag): Circular pattern's Options gain Copies
-(Turned, Uniform); Grid pattern's gain a Third box (Then along: None, X, Y, Z;
+(Turned, Uniform); Grid pattern's gain a Third box (Along: None, X, Y, Z;
 Spacing: Between layers, Total depth; spacing or total and count), with a Z
 arrow for the layer spacing, a count chip and a skip chip on every copy of
 every layer. A History edit reopens with both and writes them back unchanged
