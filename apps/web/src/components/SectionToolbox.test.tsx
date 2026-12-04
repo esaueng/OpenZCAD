@@ -94,7 +94,9 @@ describe('compact section controls', () => {
       const slider = screen.getByRole('slider');
       // Off the 0.2 mm grid a 30 mm model steps on: placed on it (I54).
       fireEvent.change(slider, { target: { value: '3.125' } });
-      fireEvent[release](slider);
+      // A key's release commits only for the slider's own keys.
+      fireEvent[release](slider, release === 'keyUp' ? { key: 'End' } : {});
+      expect(onCommit).toHaveBeenCalledExactlyOnceWith(3.2);
       fireEvent.blur(slider);
       expect(onCommit).toHaveBeenCalledExactlyOnceWith(3.2);
     }
