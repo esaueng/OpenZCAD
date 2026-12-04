@@ -207,6 +207,7 @@ import {
   authenticateBrowserSession,
   authenticateRequest,
   clearRejectedEmailSession,
+  clearSessionCookie,
   dropRenewedSessionCookie,
   takeRenewedSessionCookie,
   approveDesktopAuthorization,
@@ -215,6 +216,7 @@ import {
   destroyDesktopAuthorization,
   destroyEmailSession,
   exchangeDesktopAuthorization,
+  getAuthConfig,
   getBrowserAuthConfig,
   provisionQaTurnstileCookie,
   getDesktopAuthConfig,
@@ -1262,12 +1264,21 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
 
   if (request.method === 'GET' && pathname === '/api/auth/desktop/config') {
     if (env.DB && desktopAuthFlagEnabled(env)) {
-      await enforcePublicRequestRateLimit(
-        request,
-        env,
-        'desktop-config',
-        'AUTH_REQUEST_LIMITER'
-      );
+      try {
+        await enforcePublicRequestRateLimit(
+          request,
+          env,
+          'desktop-config',
+          'AUTH_REQUEST_LIMITER'
+        );
+      } catch (error) {
+        if (!(error instanceof HttpError) || error.status !== 429) throw error;
+        // Discovery can report deployment configuration without probing D1.
+        // Every native authorization operation still tests schema readiness.
+        return json({ ...getAuthConfig(env), desktopAuthEnabled: true }, 200, {
+          'cache-control': 'no-store'
+        });
+      }
     }
     return json(await getDesktopAuthConfig(env));
   }
@@ -1972,15 +1983,21 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
   }
 
   if (request.method === 'POST' && pathname === '/api/auth/logout') {
-    await enforcePublicRequestRateLimit(
-      request,
-      env,
-      'auth-logout',
-      'AUTH_REQUEST_LIMITER'
-    );
-    return json({ ok: true }, 200, {
-      'set-cookie': await destroyEmailSession(request, env)
-    });
+    let cookie = clearSessionCookie();
+    try {
+      await enforcePublicRequestRateLimit(
+        request,
+        env,
+        'auth-logout',
+        'AUTH_REQUEST_LIMITER'
+      );
+      cookie = await destroyEmailSession(request, env);
+    } catch (error) {
+      if (!(error instanceof HttpError) || error.status !== 429) throw error;
+      // A shared address can exhaust server-side revocation. The browser
+      // still signs out locally and drops the credential and account state.
+    }
+    return json({ ok: true }, 200, { 'set-cookie': cookie });
   }
 
   if (request.method === 'GET' && pathname === '/api/assistant/status') {

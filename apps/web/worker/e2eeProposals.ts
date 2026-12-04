@@ -395,11 +395,7 @@ export async function postProposal(
     ))
   );
   const results = await runBatch(db, statements);
-  // Removing the unique membership can also expire its upload sessions.
-  if (
-    !allLanded(results, chained - 1) ||
-    (results[chained - 1]?.meta?.changes ?? 0) < 1
-  ) {
+  if (!allLanded(results, chained)) {
     const current = await groupPosition(db, projectId);
     if (current.epoch !== epoch) stale(current);
     refuse(

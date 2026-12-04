@@ -2533,6 +2533,8 @@ describe('upload admission', () => {
       'Too many active collaborator uploads'
     );
     await service.removeProjectMember(owner, first, outsider, 1);
+    // Rejoining as an editor must never revive a session from the old grant.
+    addEditor.run(first, outsider, owner);
     const revoked = four[0].session.uploadSessionId;
     await expect(
       service.putUpload(outsider, revoked, new ArrayBuffer(1))
