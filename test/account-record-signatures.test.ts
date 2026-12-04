@@ -399,17 +399,12 @@ describe('signed writes after the post-quantum floor', () => {
         code: ((await response.json()) as { code?: string }).code
       };
     };
-    // Unsigned, only the readable part saves (an older browser's save).
-    expect((await patch(null)).status).toBe(200);
-    const sealedNow = () =>
-      (
-        srv.db
-          .prepare(
-            'SELECT sealed_settings FROM user_settings WHERE user_id = ?'
-          )
-          .get(USER) as { sealed_settings: string | null }
-      ).sealed_settings;
-    expect(sealedNow()).toBeNull();
+    // Unsigned (an older browser's save): refused, and nothing stored.
+    expect(await patch(null)).toEqual({
+      status: 400,
+      code: ACCOUNT_RECORD_SIGNATURE_REQUIRED_CODE
+    });
+    expect(revision()).toBe(0);
     expect(await patch(false)).toEqual({
       status: 400,
       code: PQ_FLOOR_HYBRID_REQUIRED_CODE

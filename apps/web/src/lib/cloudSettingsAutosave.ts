@@ -331,7 +331,8 @@ export class CloudSettingsAutosave {
       if (this.#lastFailedEditEpoch === this.#pending.editEpoch) {
         // Not an outage: the account took what it could and the rest is
         // on this device, where sign-out leaves it. Waiting would never
-        // end (an older desktop build, a read-only device).
+        // end (a read-only device, or one that cannot open the account's
+        // record).
         if (this.#lastFailureKeptOnDevice) return latest;
         throw new Error(
           'Cloud settings could not be saved. The device copy remains pending.'

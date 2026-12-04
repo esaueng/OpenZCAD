@@ -7359,19 +7359,17 @@ export interface UpdateAppSettingsRequest {
    * settings) over that record and `expectedRevision`, signed by a device
    * the account's newest device list certifies (hybrid after its
    * post-quantum floor), for the account key the newest list names. A
-   * sealed record without it is not stored (#2667 question 4): the Worker
-   * saves the readable part alone and keeps the stored record, as for a
-   * readable-only save, so a browser from before signed writes keeps its
-   * private settings on its device and is never left with a save it can
-   * never finish.
+   * sealed record without it is refused with
+   * `ACCOUNT_RECORD_SIGNATURE_REQUIRED_CODE` and nothing of the request is
+   * stored (#2667 question 4).
    */
   recordSignature?: E2eeSignedStatementRecord;
 }
 
 /**
- * A project preference write without the signature of a certified device
- * (#2667 question 4): the browser predates signed writes and must reload.
- * (An unsigned sealed settings write saves its readable part alone.)
+ * A sealed settings or project preference write without the signature of
+ * a certified device (#2667 question 4): the browser predates signed writes
+ * and must reload or update. Nothing of the request is stored.
  */
 export const ACCOUNT_RECORD_SIGNATURE_REQUIRED_CODE =
   'E2EE_RECORD_SIGNATURE_REQUIRED';

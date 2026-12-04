@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  ACCOUNT_RECORD_SIGNATURE_REQUIRED_CODE,
   accountServerSettings,
   DEFAULT_APP_SETTINGS,
   holdsOnlyAccountServerSettings,
@@ -511,7 +512,7 @@ describe('signed sealed settings writes (#2667 question 4)', () => {
     };
   };
 
-  it('stores no unsigned sealed record, and saves the readable part as a browser from before sends it', async () => {
+  it('refuses an unsigned sealed record as a browser from before sends it, storing nothing of the request', async () => {
     const d1 = await seed(true);
     const signed = await send(
       await patch({
@@ -522,36 +523,34 @@ describe('signed sealed settings writes (#2667 question 4)', () => {
       d1
     );
     expect(signed.status).toBe(200);
-    // Unsigned: the readable part saves and the stored record stays, so
-    // the browser that sent it has nothing left it can never save (its
-    // sign-out drains its settings saves first; review of #2701).
+    const before = storedRow();
+    // Owner decision on #2701 (option A): refused, not partly saved. Its
+    // readable part does not save either, so the stored record, its
+    // sequence and the revision stay, and the browser keeps its edit
+    // pending until it reloads or updates.
     const changed = server();
     changed.collaboration.enabled = !changed.collaboration.enabled;
-    const unsigned = await worker.fetch(
-      unsignedPatch({
-        expectedRevision: 1,
-        settings: changed,
-        sealedSettings: sealedShape(2)
-      }),
-      env(d1, projectsOn)
-    );
-    expect(unsigned.status).toBe(200);
-    const answer = (await unsigned.json()) as AppSettingsResponse;
-    expect(answer.revision).toBe(2);
-    expect(answer.sealedSettings).toBe(sealedShape(1));
-    expect(answer.settings.collaboration.enabled).toBe(
-      changed.collaboration.enabled
-    );
+    expect(
+      await send(
+        unsignedPatch({
+          expectedRevision: 1,
+          settings: changed,
+          sealedSettings: sealedShape(2)
+        }),
+        d1
+      )
+    ).toEqual({ status: 400, code: ACCOUNT_RECORD_SIGNATURE_REQUIRED_CODE });
+    expect(storedRow()).toEqual(before);
     expect(stored()).toMatchObject({
-      revision: 2,
+      revision: 1,
       sealed_settings: sealedShape(1)
     });
-    // Signed by a certified device, the record lands.
+    // Signed by a certified device, the same write lands.
     expect(
       (
         await send(
           await patch({
-            expectedRevision: 2,
+            expectedRevision: 1,
             settings: changed,
             sealedSettings: sealedShape(2)
           }),
@@ -560,12 +559,12 @@ describe('signed sealed settings writes (#2667 question 4)', () => {
       ).status
     ).toBe(200);
     expect(stored()).toMatchObject({
-      revision: 3,
+      revision: 2,
       sealed_settings: sealedShape(2)
     });
   });
 
-  it('changes nothing for an unsigned record that would seal readable settings first', async () => {
+  it('refuses an unsigned record over readable settings no device has sealed, as before for a readable-only save', async () => {
     const d1 = await seed(true);
     // Stored readable before the library was encrypted, never sealed: a
     // readable-only save would reset them for every device.
@@ -576,17 +575,22 @@ describe('signed sealed settings writes (#2667 question 4)', () => {
       )
       .run(USER, JSON.stringify(privateSettings()), NOW);
     const before = storedRow();
-    const response = await worker.fetch(
-      unsignedPatch({
-        expectedRevision: 4,
-        settings: server(),
-        sealedSettings: sealedShape(1)
-      }),
-      env(d1, projectsOn)
-    );
-    expect(response.status).toBe(200);
-    expect(((await response.json()) as AppSettingsResponse).revision).toBe(4);
+    expect(
+      await send(
+        unsignedPatch({
+          expectedRevision: 4,
+          settings: server(),
+          sealedSettings: sealedShape(1)
+        }),
+        d1
+      )
+    ).toEqual({ status: 400, code: ACCOUNT_RECORD_SIGNATURE_REQUIRED_CODE });
+    // A readable-only save keeps main's answer: seal them first.
+    expect(
+      await send(unsignedPatch({ expectedRevision: 4, settings: server() }), d1)
+    ).toEqual({ status: 409, code: SETTINGS_SEAL_REQUIRED_CODE });
     expect(storedRow()).toEqual(before);
+    expect(stored()!.revision).toBe(4);
   });
 
   it('never lets a session alone store a forged record, at the top of the range or anywhere', async () => {
@@ -605,20 +609,19 @@ describe('signed sealed settings writes (#2667 question 4)', () => {
     ).toBe(200);
     // Under the old rule each of these landed: one step up, as far as the
     // bound allowed, repeated until the record reached the top.
-    // Now only their readable part saves.
-    let revision = 1;
     for (const sequence of [11, 10 + 65_536, 0xffffffff]) {
-      await send(
-        unsignedPatch({
-          expectedRevision: revision,
-          settings: server(),
-          sealedSettings: sealedShape(sequence)
-        }),
-        d1
-      );
-      revision += 1;
+      expect(
+        await send(
+          unsignedPatch({
+            expectedRevision: 1,
+            settings: server(),
+            sealedSettings: sealedShape(sequence)
+          }),
+          d1
+        )
+      ).toEqual({ status: 400, code: ACCOUNT_RECORD_SIGNATURE_REQUIRED_CODE });
       expect(stored()).toMatchObject({
-        revision,
+        revision: 1,
         sealed_settings: sealedShape(10)
       });
     }
