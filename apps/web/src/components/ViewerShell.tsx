@@ -1090,7 +1090,9 @@ export function ViewerShell({
         frameStatsRef={frameStatsRef}
         onSelectTopology={(selection, additive, detail) => {
           // D07: a new PMI entry's leader lands where its face was clicked.
+          // A section pick names a plane to cut on, never a selection.
           if (
+            !sectionPicking &&
             selection?.kind === 'face' &&
             selection.hash !== undefined &&
             detail?.point
