@@ -1126,8 +1126,63 @@ describe('encrypted invitations (slice 5-3a)', () => {
       expect(await json(removed)).toMatchObject({
         code: 'E2EE_WELCOME_NOT_FOUND'
       });
-      // The device still in the list reads its own.
-      expect((await read('other_laptop')).status).toBe(200);
+      // Its sibling's row holds the same Welcome bytes, which the removed
+      // device's KeyPackage key opens too (sessions are the account's, so
+      // it could ask for that row), so that row is refused as well: the
+      // surviving device joins through a new Add or an external rejoin.
+      const sibling = await read('other_laptop');
+      expect(sibling.status).toBe(404);
+      expect(await json(sibling)).toMatchObject({
+        code: 'E2EE_WELCOME_NOT_FOUND'
+      });
+    });
+
+    it('serves the Welcome while every device it added stays listed', async () => {
+      const { srv, laptop, projectId, add } = await readyToAdd();
+      const body = await heldCommit(laptop, projectId);
+      expect((await commit(srv, projectId, { ...body, add })).status).toBe(200);
+      for (const deviceId of ['other_laptop', 'other_desktop']) {
+        const read = await srv.call(
+          'GET',
+          `/api/e2ee/projects/${projectId}/welcome?deviceId=${deviceId}`,
+          { user: OTHER }
+        );
+        expect(read.status).toBe(200);
+      }
+    });
+
+    it('reads the Welcome and the device list in one statement', async () => {
+      // A removal landing between a certification check and the read
+      // would otherwise slip through: the decision is made on rows one
+      // statement read together.
+      const { srv, laptop, projectId, add } = await readyToAdd();
+      const body = await heldCommit(laptop, projectId);
+      expect((await commit(srv, projectId, { ...body, add })).status).toBe(200);
+      const real = srv.env.DB as D1Database;
+      const welcomeReads: string[] = [];
+      srv.env.DB = new Proxy(real, {
+        get(target, property) {
+          if (property === 'prepare') {
+            return (sql: string) => {
+              if (/FROM e2ee_welcomes/.test(sql)) welcomeReads.push(sql);
+              return target.prepare(sql);
+            };
+          }
+          const value = Reflect.get(target, property) as unknown;
+          return typeof value === 'function'
+            ? (value as (...args: unknown[]) => unknown).bind(target)
+            : value;
+        }
+      });
+      const response = await srv.call(
+        'GET',
+        `/api/e2ee/projects/${projectId}/welcome?deviceId=other_laptop`,
+        { user: OTHER }
+      );
+      srv.env.DB = real;
+      expect(response.status).toBe(200);
+      expect(welcomeReads).toHaveLength(1);
+      expect(welcomeReads[0]).toMatch(/e2ee_device_list_entries/);
     });
   });
 

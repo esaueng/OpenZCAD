@@ -121,6 +121,7 @@ import {
   E2EE_INVITATION_TOMBSTONES_ROUTE,
   handleInvitationTombstones
 } from './e2eeInvitationTombstones';
+import { decodeStoredEntry } from './e2eePqAccountKeys';
 
 const PROJECT_ROUTE =
   /^\/api\/e2ee\/projects\/([^/]+)\/(invitations|invitations\/[^/]+|invitations\/[^/]+\/acceptance|key-packages|key-packages\/claim|welcome)$/;
@@ -1348,30 +1349,28 @@ async function readWelcome(
 ): Promise<Response> {
   await requireEncryptedProjectAccess(db, userId, projectId, 'read');
   const deviceId = idField(url.searchParams.get('deviceId'), 'deviceId');
-  // A Welcome opens the project's keys to the device it names, so it goes
-  // only to a device the account's newest list still certifies: one
-  // removed after its KeyPackage was added (or while its Add was in
-  // flight) never receives it through the account's session.
-  try {
-    await requireCertifiedDevice(db, userId, deviceId);
-  } catch (error) {
-    if (
-      error instanceof RouteError &&
-      error.code === 'E2EE_DEVICE_NOT_CERTIFIED'
-    ) {
-      refuse(
-        404,
-        'E2EE_WELCOME_NOT_FOUND',
-        'No Welcome is waiting for this device.'
-      );
-    }
-    throw error;
-  }
+  // A Welcome opens the project's keys to every device its Add added: an
+  // Add of several devices stores the same Welcome bytes for each, and
+  // each device's KeyPackage key opens its own part of them. Sessions are
+  // the account's, not a device's, so a device removed since could ask
+  // for a sibling's row and read its own secrets there. So a Welcome is
+  // served only while every device it was stored for is still certified
+  // in the account's newest list (one revoked joins again through a new
+  // Add or an external rejoin), and the row and that list are read in one
+  // statement, so a removal landing meanwhile cannot slip between them.
   const row = await db
     .prepare(
-      `SELECT epoch, key_package_hash, welcome, created_at FROM e2ee_welcomes
-       WHERE project_id = ? AND user_id = ? AND device_id = ?
-       ORDER BY epoch DESC LIMIT 1`
+      `SELECT w.epoch, w.key_package_hash, w.welcome, w.created_at,
+         (SELECT json_group_array(w2.device_id) FROM e2ee_welcomes w2
+          WHERE w2.project_id = w.project_id AND w2.user_id = w.user_id
+            AND w2.epoch = w.epoch) AS devices,
+         (SELECT e.entry FROM e2ee_device_list_entries e
+          WHERE e.user_id = w.user_id AND e.generation =
+            (SELECT MAX(generation) FROM e2ee_identities WHERE user_id = w.user_id)
+          ORDER BY e.sequence DESC LIMIT 1) AS head_entry
+       FROM e2ee_welcomes w
+       WHERE w.project_id = ? AND w.user_id = ? AND w.device_id = ?
+       ORDER BY w.epoch DESC LIMIT 1`
     )
     .bind(projectId, userId, deviceId)
     .first<{
@@ -1379,8 +1378,10 @@ async function readWelcome(
       key_package_hash: string;
       welcome: string;
       created_at: string;
+      devices: string;
+      head_entry: string | null;
     }>();
-  if (!row) {
+  if (!row || !welcomeDevicesCertified(row.devices, row.head_entry)) {
     refuse(
       404,
       'E2EE_WELCOME_NOT_FOUND',
@@ -1395,6 +1396,34 @@ async function readWelcome(
       createdAt: row.created_at
     }
   } satisfies E2eeWelcomeResponse);
+}
+
+/**
+ * Whether every device a Welcome was stored for is listed in the account's
+ * newest device-list entry (`head`, base64url; null without one).
+ */
+function welcomeDevicesCertified(
+  devices: string,
+  head: string | null
+): boolean {
+  if (head === null) return false;
+  let listed: Set<string>;
+  let named: unknown;
+  try {
+    listed = new Set(
+      decodeStoredEntry(fromBase64Url(head)).devices.map(
+        (device) => device.deviceId
+      )
+    );
+    named = JSON.parse(devices);
+  } catch {
+    return false;
+  }
+  return (
+    Array.isArray(named) &&
+    named.length > 0 &&
+    named.every((id) => typeof id === 'string' && listed.has(id))
+  );
 }
 
 // --- The Add form of a Commit -----------------------------------------------
