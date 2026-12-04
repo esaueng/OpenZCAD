@@ -23,7 +23,12 @@ import {
  * device.
  */
 
-async function openBlock(page: Page) {
+/**
+ * Opens a 40×30×20 block. `compact` is a page whose layout preference is
+ * the phone's: its library's head + asks for no name, and the stubbed
+ * create names the project after its document either way.
+ */
+async function openBlock(page: Page, { compact = false } = {}) {
   await stubApi(page, { commandFoldClosed: true });
   const sketch = addSketchFeature(
     createProjectDocument('Touch fixture', toUserId('user_e2e')),
@@ -64,8 +69,15 @@ async function openBlock(page: Page) {
       : route.fulfill({ json: { projects: [] } })
   );
   await page.goto('/');
-  await page.getByLabel('Project name').fill(document.name);
-  await page.getByRole('button', { name: 'New project' }).click();
+  if (compact) {
+    await page
+      .locator('.compact-library-head')
+      .getByRole('button', { name: 'New project' })
+      .click();
+  } else {
+    await page.getByLabel('Project name').fill(document.name);
+    await page.getByRole('button', { name: 'New project' }).click();
+  }
   const canvas = page.locator('.viewer-host canvas').first();
   await expect(canvas).toHaveAttribute('data-e2e-camera-distance', /.+/, {
     timeout: 30_000
@@ -293,7 +305,7 @@ test.describe('touch on the 3D viewport', () => {
           (key) => localStorage.setItem(key, 'compact'),
           LAYOUT_PREFERENCE_STORAGE_KEY
         );
-        const canvas = await openBlock(page);
+        const canvas = await openBlock(page, { compact: true });
         const tray = page.locator('.compact-sheet.is-row');
         await expect(tray).toBeVisible();
         const bounds = (await tray.boundingBox())!;

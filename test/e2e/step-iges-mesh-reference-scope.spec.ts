@@ -599,8 +599,11 @@ test.describe('the compact project sheet at 390 px', () => {
           : route.fulfill({ json: { projects: [] } })
       );
       await page.goto('/');
-      await page.getByLabel('Project name').first().fill(document.name);
-      await page.getByRole('button', { name: 'New project' }).tap();
+      // The stubbed create names the project after its document.
+      await page
+        .locator('.compact-library-head')
+        .getByRole('button', { name: 'New project' })
+        .tap();
       await expect(
         page.locator('.app-shell[data-shell="compact"]')
       ).toBeVisible({ timeout: 60_000 });
