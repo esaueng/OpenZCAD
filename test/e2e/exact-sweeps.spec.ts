@@ -782,7 +782,7 @@ async function pickCurve(
 
 /** Choose an option in the bar's Options panel. */
 async function chooseOption(bar: Locator, name: string) {
-  const options = bar.locator('summary[aria-label$=" options"]');
+  const options = bar.locator('summary[aria-label*=" options"]');
   await options.click();
   await bar.getByRole('radio', { name, exact: true }).click();
   await options.click();
@@ -943,11 +943,11 @@ test('a picked L path takes a round corner with a typed radius, exactly (M04, v1
   await pickCurve(page, canvas, bar, [30, 0, 10], 'Path of 1');
   await pickCurve(page, canvas, bar, [40, 0, 20], 'Path of 2');
   await chooseOption(bar, 'Round');
-  await bar.locator('summary[aria-label$=" options"]').click();
+  await bar.locator('summary[aria-label*=" options"]').click();
   const radius = bar.getByRole('textbox', { name: /Corner radius/ });
   await radius.fill('5');
   await radius.press('Enter');
-  await bar.locator('summary[aria-label$=" options"]').click();
+  await bar.locator('summary[aria-label*=" options"]').click();
   await expect(bar.getByRole('button', { name: /Done/ })).toBeEnabled({
     timeout: 30_000
   });
@@ -1026,11 +1026,11 @@ test('a picked line and arc take a round corner beside the arc, exactly (M04, v1
   );
   await chooseOption(bar, 'Round');
   // A radius other than the default, so the typed value is what builds.
-  await bar.locator('summary[aria-label$=" options"]').click();
+  await bar.locator('summary[aria-label*=" options"]').click();
   const radius = bar.getByRole('textbox', { name: /Corner radius/ });
   await radius.fill('3');
   await radius.press('Enter');
-  await bar.locator('summary[aria-label$=" options"]').click();
+  await bar.locator('summary[aria-label*=" options"]').click();
   await expect(bar.getByRole('button', { name: /Done/ })).toBeEnabled({
     timeout: 30_000
   });
@@ -1080,11 +1080,11 @@ test('a path picked through the profile sweeps both ways from the crossing (M04,
     .toContain('Pick the path');
   await pickCurve(page, canvas, bar, [30, 0, 6], 'Path of 1');
   // Five choices: the row is a list.
-  await bar.locator('summary[aria-label$=" options"]').click();
+  await bar.locator('summary[aria-label*=" options"]').click();
   await bar.getByRole('combobox', { name: 'Profile at' }).selectOption({
     label: 'Crossing'
   });
-  await bar.locator('summary[aria-label$=" options"]').click();
+  await bar.locator('summary[aria-label*=" options"]').click();
   await expect(bar.getByRole('button', { name: /Done/ })).toBeEnabled({
     timeout: 30_000
   });
@@ -1137,11 +1137,11 @@ test('a picked arc that ends on the profile plane stands the profile at its cros
     .toContain('Pick the path');
   // The top of the arc: sketch (30, −10) is world (30, 0, 10).
   await pickCurve(page, canvas, bar, [30, 0, 10], 'Path of 1');
-  await bar.locator('summary[aria-label$=" options"]').click();
+  await bar.locator('summary[aria-label*=" options"]').click();
   await bar.getByRole('combobox', { name: 'Profile at' }).selectOption({
     label: 'Crossing'
   });
-  await bar.locator('summary[aria-label$=" options"]').click();
+  await bar.locator('summary[aria-label*=" options"]').click();
   await expect(bar.getByRole('button', { name: /Done/ })).toBeEnabled({
     timeout: 30_000
   });
