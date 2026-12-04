@@ -1986,6 +1986,21 @@ async function writeAccountSettings(
     owner,
     sealed.sealing.sealedSettingsSequence(sealing.record)
   );
+  // The page adopted a newer account copy while this answer was on its way
+  // (a "Reset cloud settings", or a read past this revision): this answer
+  // is older, so it neither replaces that merge state nor shows its merge
+  // over what the page adopted (review of #2701).
+  const adopted = loadMergeState(owner);
+  if (
+    adopted?.revision !== null &&
+    adopted?.revision !== undefined &&
+    adopted.revision > response.revision
+  ) {
+    return {
+      ...response,
+      settings: withAccountServerSettings(settings, response.settings)
+    };
+  }
   const caughtUp = sameSettings(settings, payload.settings);
   saveMergeState(owner, {
     // Caught up: the page sent what the account holds. Otherwise what it
@@ -2018,9 +2033,9 @@ async function writeAccountSettings(
  * What this device shows is sealed: its own values for the private part,
  * and the readable part (the sharing switch and the assistant's route) as
  * the account holds it, so the reset changes nothing the Worker acts on.
- * The sealed record starts one past the stored one, capped at the reset
- * ceiling (2³¹−1), so devices that pinned the stored record's sequence
- * open the new one. `accountId` is the account the page shows: another
+ * The sealed record starts a new sequence band above every record an
+ * honest device sealed (`settingsResetSequence`), so each device opens it
+ * as newer. `accountId` is the account the page shows: another
  * signed-in account is refused.
  */
 async function resetCloudSettings(
@@ -2055,10 +2070,19 @@ async function resetCloudSettings(
     loadLocalAppSettings(),
     current.settings
   );
+  // A record proven forged (one no device sealed) does not hold the
+  // reset back; any other, opened here or not, may be pinned elsewhere.
+  const forged = current.sealedSettings
+    ? await sealed.sealing.sealedSettingsForged(
+        sealed.keys,
+        current.sealedSettings
+      )
+    : false;
   const sealing = await sealed.sealing.sealSettingsForReset(
     sealed.keys,
     settings,
-    stored ?? 0
+    stored,
+    forged
   );
   const recordSignature = await signSettingsWrite(
     userId,

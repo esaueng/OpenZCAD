@@ -152,22 +152,36 @@ export function sealedSuccessorAllowed(
 }
 
 /**
+ * How many sequences a reset band spans (`SETTINGS_RESET_BAND` in the
+ * browser): "Reset cloud settings" starts the sealed settings record at
+ * the next band's start, and an ordinary write never leaves its band.
+ */
+export const SEALED_SETTINGS_RESET_BAND = 0x1000000;
+
+/**
  * `sealedSuccessorAllowed` for a record that can be reset (the sealed
- * settings record, #2667 question 9): an ordinary write never moves past
- * `SEALED_SEQUENCE_RESET_CEILING` either. A reset lands at or below the
- * ceiling, so were ordinary writes after it to climb past the ceiling, a
- * device that pinned one could no longer reset, and a reset from another
- * device would read to it as a rollback. Honest devices move one per
- * write; two billion writes are out of reach.
+ * settings record, #2667 question 9): an ordinary write also stays at or
+ * below `SEALED_SEQUENCE_RESET_CEILING` and in the band of the record it
+ * replaces under the same key. Every honest record then lies below the
+ * next band's start, where a reset from any device lands above all of
+ * them (never read as a rollback), and the ceiling is never reached by a
+ * save a reset could not follow. A band holds 2²⁴ saves.
  */
 export function sealedResettableSuccessorAllowed(
   stored: SealedRecordStamp | null,
   next: SealedRecordStamp,
   current: string | null
 ): boolean {
+  if (next.sequence > SEALED_SEQUENCE_RESET_CEILING) return false;
+  if (!sealedSuccessorAllowed(stored, next, current)) return false;
+  // A first record under the current key starts anywhere below the
+  // ceiling, as `sealedSuccessorAllowed` lets it.
+  if (stored === null || (current !== null && stored.commitment !== current)) {
+    return true;
+  }
   return (
-    next.sequence <= SEALED_SEQUENCE_RESET_CEILING &&
-    sealedSuccessorAllowed(stored, next, current)
+    Math.floor(next.sequence / SEALED_SETTINGS_RESET_BAND) ===
+    Math.floor(stored.sequence / SEALED_SETTINGS_RESET_BAND)
   );
 }
 

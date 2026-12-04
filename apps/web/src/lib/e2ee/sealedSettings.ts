@@ -115,44 +115,94 @@ export async function sealSettings(
 
 /**
  * The highest sequence a sealed settings record may take: the Worker's
- * ceiling for a reset, and for every ordinary write too
- * (`SEALED_SEQUENCE_RESET_CEILING`), so a reset always has room above
- * every record an honest device has pinned.
+ * `SEALED_SEQUENCE_RESET_CEILING`, for a reset and an ordinary write alike.
  */
 export const SETTINGS_RESET_SEQUENCE_CEILING = 0x7fffffff;
 
 /**
- * Where a reset starts when the stored record is above the ceiling: only a
- * record forged before writes were signed can be (#2667 question 4), so no
- * device pinned anything near it. 2²⁴ below the ceiling, so ordinary saves
- * after the reset have room.
+ * "Reset cloud settings" moves the record to the start of a new band of
+ * this many sequences, and an ordinary save never leaves the band of the
+ * record it replaces (the Worker refuses it). So every honest record lies
+ * below the next band's start, and a reset there is above all of them,
+ * whichever device makes it. 2²⁴ saves fit in a band; 127 resets fit
+ * under the ceiling.
  */
-export const SETTINGS_RESET_FALLBACK_SEQUENCE =
-  SETTINGS_RESET_SEQUENCE_CEILING - 0xffffff;
+export const SETTINGS_RESET_BAND = 0x1000000;
 
 /**
- * Seals the whole settings for "Reset cloud settings": one past both this
- * device's pin and `stored` (the sequence of the record being replaced,
- * opened or not), so every device that pinned the stored record, or any
- * before it, opens this one as newer. A stored record above the ceiling
- * (a forgery from before signed writes) is replaced from
- * `SETTINGS_RESET_FALLBACK_SEQUENCE` instead. Throws when this device's
- * own pin leaves no room under the ceiling (two billion saves; never
- * expected). `commit` pins it once the Worker stored it.
+ * The sequence a reset seals at: the start of the band above both this
+ * device's `pin` and the stored record's `stored` sequence, or null when
+ * no band is left under the ceiling. A record `forged` (proven not to be
+ * one any device sealed: `sealedSettingsForged`) does not count, as no
+ * honest device pinned it; one that merely cannot be opened here does.
+ */
+export function settingsResetSequence(
+  pin: number,
+  stored: number | null,
+  forged: boolean
+): number | null {
+  const base = Math.max(pin, forged || stored === null ? 0 : stored);
+  const next =
+    (Math.floor(base / SETTINGS_RESET_BAND) + 1) * SETTINGS_RESET_BAND;
+  return next <= SETTINGS_RESET_SEQUENCE_CEILING ? next : null;
+}
+
+/**
+ * Whether `record` is proven not to be one any device sealed: above the
+ * ceiling no write since signed writes can reach, or naming this account
+ * key and failing to open under it. A record under another key, which
+ * this device may simply not reach, is not proven forged.
+ */
+export async function sealedSettingsForged(
+  keys: SealedSettingsKeys,
+  record: string
+): Promise<boolean> {
+  let sealed: Uint8Array;
+  let header: ReturnType<typeof readSealedRecordHeader>;
+  try {
+    sealed = fromBase64Url(record);
+    header = readSealedRecordHeader(ACCOUNT_SETTINGS_RECORD, sealed);
+  } catch {
+    return true;
+  }
+  if (header.sequence > SETTINGS_RESET_SEQUENCE_CEILING) return true;
+  if (
+    toHex(header.commitment) !==
+    toHex(await accountKeyCommitment(keys.accountKey))
+  ) {
+    return false;
+  }
+  try {
+    await openRecord(
+      ACCOUNT_SETTINGS_RECORD,
+      keys.accountKey,
+      keys.userId,
+      sealed
+    );
+    return false;
+  } catch (error) {
+    if (isE2eeError(error)) return true;
+    throw error;
+  }
+}
+
+/**
+ * Seals the whole settings for "Reset cloud settings" at
+ * `settingsResetSequence`: above every record an honest device sealed, so
+ * each device opens it as newer, never as a rollback. Throws when no band
+ * is left (127 resets; never expected). `commit` pins it once the Worker
+ * stored it.
  */
 export async function sealSettingsForReset(
   keys: SealedSettingsKeys,
   settings: AppSettings,
-  stored: number
+  stored: number | null,
+  forged: boolean
 ): Promise<{ record: string; commit(): void }> {
-  const past =
-    stored + 1 <= SETTINGS_RESET_SEQUENCE_CEILING
-      ? stored + 1
-      : SETTINGS_RESET_FALLBACK_SEQUENCE;
-  const sequence = Math.max(keys.pins.read() + 1, past);
-  if (sequence > SETTINGS_RESET_SEQUENCE_CEILING) {
+  const sequence = settingsResetSequence(keys.pins.read(), stored, forged);
+  if (sequence === null) {
     throw new Error(
-      'Your cloud settings cannot be reset from this device. Reset them from another device in your device list.'
+      'Your cloud settings cannot be reset any more: every reset sequence is used.'
     );
   }
   const sealed = await sealRecord(
