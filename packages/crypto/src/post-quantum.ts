@@ -101,6 +101,10 @@ export {
   type VerifyPqDeviceListOptions
 } from './devices-pq';
 export {
+  signHybridAccountRecordWrite,
+  verifyHybridAccountRecordWrite
+} from './account-record-writes-hybrid';
+export {
   identityFingerprintV2,
   identityFingerprintV2FromHashes
 } from './fingerprint-v2';

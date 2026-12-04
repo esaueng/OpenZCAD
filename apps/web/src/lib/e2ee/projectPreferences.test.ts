@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   decodeProjectPreferences,
   encodeProjectPreferences,
@@ -19,6 +19,20 @@ import {
   localStoragePqFloorMarkers,
   setPqFloorMarkersForTesting
 } from './pqFloorMarker';
+
+// A certified device's signature over each sealed write (#2667 question 4);
+// the Worker stub does not verify it.
+vi.mock('./accountRecordSigning', () => ({
+  AccountRecordSignerUnavailable: class extends Error {},
+  signAccountRecordWrite: async () => ({
+    statement: 'signed-statement',
+    signature: 'signed-signature'
+  }),
+  signSealedSettingsWrite: async () => ({
+    statement: 'signed-statement',
+    signature: 'signed-signature'
+  })
+}));
 
 const USER = 'user_1';
 

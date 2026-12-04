@@ -5,6 +5,7 @@ import {
   accountServerSettings,
   DEFAULT_APP_SETTINGS,
   holdsOnlyAccountServerSettings,
+  ACCOUNT_RECORD_SIGNATURE_REQUIRED_CODE,
   SETTINGS_ENCRYPTION_REQUIRED_CODE,
   SETTINGS_SEAL_REQUIRED_CODE,
   toUserId,
@@ -17,8 +18,16 @@ import { exportAccountData } from '../apps/web/worker/accountExport';
 import { parseAssistantProposalRequest } from '../apps/web/worker/validation';
 import { withRequestCustomInstructions } from '../apps/web/worker/settings';
 import { d1Database, migratedDatabase } from './d1-sqlite';
-import { makeAccount } from './support/e2ee-documents';
-import { accountKeyCommitment } from '@openzcad/crypto';
+import { makeAccount, type Account } from './support/e2ee-documents';
+import {
+  signedSettings,
+  type RecordSigner
+} from './support/account-record-writes';
+import {
+  accountKeyCommitment,
+  exportPublicKey,
+  generateSigningKeyPair
+} from '@openzcad/crypto';
 
 /**
  * ADR-024 amendment 2026-11-14: an account whose library is encrypted keeps
@@ -28,10 +37,19 @@ import { accountKeyCommitment } from '@openzcad/crypto';
 const USER = 'user_beta_dev';
 const NOW = '2026-11-14T12:00:00.000Z';
 const projectsOn = { E2EE_KEYS_ENABLED: 'true', E2EE_PROJECTS_ENABLED: 'true' };
+/**
+ * The account `seed` sets up: one identity whose devices `dev_laptop` and
+ * `dev_phone` are certified, and `dev_laptop`, which signs every sealed
+ * write (#2667 question 4).
+ */
+let account: Account;
+let signer: RecordSigner;
+let current: Uint8Array;
+
 /** Shaped like a sealed settings record at `sequence` (header only). */
 function sealedShape(
   sequence: number,
-  commitment: Uint8Array = new Uint8Array(32).fill(5)
+  commitment: Uint8Array = current
 ): string {
   const bytes = new Uint8Array(1 + 32 + 4 + 12 + 16).fill(5);
   bytes[0] = 1;
@@ -39,7 +57,8 @@ function sealedShape(
   new DataView(bytes.buffer).setUint32(33, sequence);
   return Buffer.from(bytes).toString('base64url');
 }
-const SEALED = sealedShape(1);
+/** A first record under the account's current key. */
+const SEALED = () => sealedShape(1);
 
 let db: DatabaseSync | undefined;
 afterEach(() => {
@@ -47,13 +66,17 @@ afterEach(() => {
   db = undefined;
 });
 
-function seed(encryptedProject: boolean) {
+async function seed(encryptedProject: boolean) {
   db = migratedDatabase();
   db.prepare('INSERT INTO users (id, email, created_at) VALUES (?, ?, ?)').run(
     USER,
     `${USER}@example.com`,
     NOW
   );
+  account = await makeAccount(USER, ['dev_laptop', 'dev_phone']);
+  account.seed(db);
+  current = await accountKeyCommitment(account.accountKey);
+  signer = deviceSigner('dev_laptop');
   if (encryptedProject) {
     db.prepare(
       `INSERT INTO projects (id, user_id, name, document_json, updated_at, storage_format)
@@ -82,12 +105,47 @@ function privateSettings(): AppSettings {
   return settings;
 }
 
-const patch = (body: unknown) =>
+/** A device of `account` as a signer. */
+function deviceSigner(deviceId: string): RecordSigner {
+  return {
+    signing: account.signingPairs.get(deviceId)!,
+    signingRaw: account.list.entries[0]!.entry.devices.find(
+      (device) => device.deviceId === deviceId
+    )!.signingKey
+  };
+}
+
+const unsignedPatch = (body: unknown) =>
   new Request('https://example.com/api/settings', {
     method: 'PATCH',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body)
   });
+
+/**
+ * A PATCH as the browser sends it: a sealed record comes with `signer`'s
+ * signature over it and the revision it replaces. A record the helper
+ * cannot read is sent unsigned, for the Worker to refuse.
+ */
+async function patch(
+  body: Record<string, unknown>,
+  options: { signer?: RecordSigner; reset?: boolean } = {}
+): Promise<Request> {
+  if (typeof body.sealedSettings !== 'string') return unsignedPatch(body);
+  try {
+    return unsignedPatch(
+      await signedSettings(
+        db!,
+        USER,
+        options.signer ?? signer,
+        body as { sealedSettings: string; expectedRevision: number },
+        { reset: options.reset }
+      )
+    );
+  } catch {
+    return unsignedPatch(body);
+  }
+}
 const get = () => new Request('https://example.com/api/settings');
 
 function storedRow() {
@@ -127,12 +185,12 @@ describe('the server part of account settings', () => {
 
 describe('PATCH /api/settings for an encrypted library', () => {
   it('stores only the server part readable and the rest sealed', async () => {
-    const d1 = seed(true);
+    const d1 = await seed(true);
     const full = privateSettings();
 
     // A client that sends everything readable is refused, and nothing changes.
     const readable = await worker.fetch(
-      patch({ expectedRevision: 0, settings: full }),
+      await patch({ expectedRevision: 0, settings: full }),
       env(d1, projectsOn)
     );
     expect(readable.status).toBe(409);
@@ -142,16 +200,16 @@ describe('PATCH /api/settings for an encrypted library', () => {
     expect(storedRow()).toBeUndefined();
 
     const sealed = await worker.fetch(
-      patch({
+      await patch({
         expectedRevision: 0,
         settings: accountServerSettings(full),
-        sealedSettings: SEALED
+        sealedSettings: SEALED()
       }),
       env(d1, projectsOn)
     );
     expect(sealed.status).toBe(200);
     const row = storedRow();
-    expect(row.sealed_settings).toBe(SEALED);
+    expect(row.sealed_settings).toBe(SEALED());
     expect(row.settings_json).not.toContain('sliding clearances');
     expect(row.settings_json).not.toContain('inch');
     expect(JSON.parse(row.settings_json)).toMatchObject({
@@ -162,25 +220,25 @@ describe('PATCH /api/settings for an encrypted library', () => {
     const read = (await (
       await worker.fetch(get(), env(d1, projectsOn))
     ).json()) as AppSettingsResponse;
-    expect(read.sealedSettings).toBe(SEALED);
+    expect(read.sealedSettings).toBe(SEALED());
     expect(read.revision).toBe(1);
 
     // A device with locked keys saves the server part and keeps the record.
     const server = accountServerSettings(full);
     server.collaboration.enabled = true;
     const locked = await worker.fetch(
-      patch({ expectedRevision: 1, settings: server }),
+      await patch({ expectedRevision: 1, settings: server }),
       env(d1, projectsOn)
     );
     expect(locked.status).toBe(200);
-    expect(storedRow().sealed_settings).toBe(SEALED);
+    expect(storedRow().sealed_settings).toBe(SEALED());
     expect(JSON.parse(storedRow().settings_json)).toMatchObject({
       collaboration: { enabled: true }
     });
   });
 
   it('keeps readable settings from before until a device can seal them', async () => {
-    const d1 = seed(true);
+    const d1 = await seed(true);
     // Stored readable before the library was encrypted.
     db!
       .prepare(
@@ -191,7 +249,7 @@ describe('PATCH /api/settings for an encrypted library', () => {
     // A device with locked keys cannot seal them: its write would reset
     // them to defaults for every device, so it is refused.
     const locked = await worker.fetch(
-      patch({
+      await patch({
         expectedRevision: 1,
         settings: accountServerSettings(privateSettings())
       }),
@@ -204,10 +262,10 @@ describe('PATCH /api/settings for an encrypted library', () => {
     expect(storedRow().settings_json).toContain('sliding clearances');
     // A device holding the account key seals them.
     const sealed = await worker.fetch(
-      patch({
+      await patch({
         expectedRevision: 1,
         settings: accountServerSettings(privateSettings()),
-        sealedSettings: SEALED
+        sealedSettings: SEALED()
       }),
       env(d1, projectsOn)
     );
@@ -216,7 +274,7 @@ describe('PATCH /api/settings for an encrypted library', () => {
   });
 
   it('refuses a client that leaves fields to the stored copy', async () => {
-    const d1 = seed(true);
+    const d1 = await seed(true);
     const body = {
       expectedRevision: 0,
       settings: accountServerSettings(
@@ -226,12 +284,12 @@ describe('PATCH /api/settings for an encrypted library', () => {
     // A client from before shortcut remapping sends no keymap: the stored
     // one would be carried readable.
     delete body.settings.keymap;
-    const response = await worker.fetch(patch(body), env(d1, projectsOn));
+    const response = await worker.fetch(await patch(body), env(d1, projectsOn));
     expect(response.status).toBe(409);
   });
 
   it('never carries a stored reference display unit into the readable copy', async () => {
-    const d1 = seed(true);
+    const d1 = await seed(true);
     // Stored readable, with inches, before the library was encrypted.
     const before = privateSettings();
     before.sketching.referenceDisplayUnit = 'inch';
@@ -247,22 +305,26 @@ describe('PATCH /api/settings for an encrypted library', () => {
     };
     delete older.sketching.referenceDisplayUnit;
     const sealed = await worker.fetch(
-      patch({ expectedRevision: 1, settings: older, sealedSettings: SEALED }),
+      await patch({
+        expectedRevision: 1,
+        settings: older,
+        sealedSettings: SEALED()
+      }),
       env(d1, projectsOn)
     );
     expect(sealed.status).toBe(200);
-    expect(storedRow().sealed_settings).toBe(SEALED);
+    expect(storedRow().sealed_settings).toBe(SEALED());
     const readable = JSON.parse(storedRow().settings_json) as AppSettings;
     expect(readable.sketching.referenceDisplayUnit).toBe('document');
     expect(storedRow().settings_json).not.toContain('sliding clearances');
   });
 
   it('refuses a sealed record that does not move past the stored one (audit csf_6a502f01)', async () => {
-    const d1 = seed(true);
+    const d1 = await seed(true);
     const server = accountServerSettings(privateSettings());
-    const write = (expectedRevision: number, sealedSettings?: string) =>
+    const write = async (expectedRevision: number, sealedSettings?: string) =>
       worker.fetch(
-        patch({
+        await patch({
           expectedRevision,
           settings: server,
           ...(sealedSettings ? { sealedSettings } : {})
@@ -296,10 +358,7 @@ describe('PATCH /api/settings for an encrypted library', () => {
   });
 
   it('bounds the rise, takes only the current key’s records, and starts again after a rotation (review of audit csf_6a502f01)', async () => {
-    const d1 = seed(true);
-    const account = await makeAccount(USER, ['dev_laptop', 'dev_phone']);
-    account.seed(db!);
-    const current = await accountKeyCommitment(account.accountKey);
+    const d1 = await seed(true);
     const server = accountServerSettings(privateSettings());
     const revision = () =>
       (
@@ -310,7 +369,7 @@ describe('PATCH /api/settings for an encrypted library', () => {
     const write = async (sequence: number, commitment = current) =>
       (
         await worker.fetch(
-          patch({
+          await patch({
             expectedRevision: revision(),
             settings: server,
             sealedSettings: sealedShape(sequence, commitment)
@@ -344,10 +403,7 @@ describe('PATCH /api/settings for an encrypted library', () => {
   });
 
   it('refuses a record under a key a rotation retired between the check and the write (review of audit csf_6a502f01)', async () => {
-    const d1 = seed(true);
-    const account = await makeAccount(USER, ['dev_laptop', 'dev_phone']);
-    account.seed(db!);
-    const current = await accountKeyCommitment(account.accountKey);
+    const d1 = await seed(true);
     // The rotation's entry, signed ahead so it can land synchronously.
     const scratch = migratedDatabase();
     scratch
@@ -362,13 +418,13 @@ describe('PATCH /api/settings for an encrypted library', () => {
       .get(USER) as Record<string, string | number>;
     scratch.close();
     const server = accountServerSettings(privateSettings());
-    const write = (
+    const write = async (
       target: D1Database,
       expectedRevision: number,
       sequence: number
     ) =>
       worker.fetch(
-        patch({
+        await patch({
           expectedRevision,
           settings: server,
           sealedSettings: sealedShape(sequence, current)
@@ -417,9 +473,9 @@ describe('PATCH /api/settings for an encrypted library', () => {
   });
 
   it('refuses a malformed sealed record', async () => {
-    const d1 = seed(true);
+    const d1 = await seed(true);
     const response = await worker.fetch(
-      patch({
+      await patch({
         expectedRevision: 0,
         settings: accountServerSettings(DEFAULT_APP_SETTINGS),
         sealedSettings: 'not base64url!'
@@ -429,7 +485,7 @@ describe('PATCH /api/settings for an encrypted library', () => {
     expect(response.status).toBe(400);
     // Base64url, but no sealed record header.
     const unsealed = await worker.fetch(
-      patch({
+      await patch({
         expectedRevision: 0,
         settings: accountServerSettings(DEFAULT_APP_SETTINGS),
         sealedSettings: 'c2VhbGVkLXNldHRpbmdz'
@@ -441,18 +497,268 @@ describe('PATCH /api/settings for an encrypted library', () => {
   });
 });
 
+describe('signed sealed settings writes (#2667 questions 4 and 9)', () => {
+  const server = () => accountServerSettings(privateSettings());
+  const stored = () =>
+    db!
+      .prepare(
+        'SELECT revision, sealed_settings FROM user_settings WHERE user_id = ?'
+      )
+      .get(USER) as { revision: number; sealed_settings: string } | undefined;
+  const send = async (request: Request, d1: D1Database) => {
+    const response = await worker.fetch(request, env(d1, projectsOn));
+    return {
+      status: response.status,
+      code: ((await response.json()) as { code?: string }).code
+    };
+  };
+
+  it('refuses a sealed record without a signature, as a browser from before sends it', async () => {
+    const d1 = await seed(true);
+    const body = {
+      expectedRevision: 0,
+      settings: server(),
+      sealedSettings: SEALED()
+    };
+    expect(await send(unsignedPatch(body), d1)).toEqual({
+      status: 400,
+      code: ACCOUNT_RECORD_SIGNATURE_REQUIRED_CODE
+    });
+    expect(stored()).toBeUndefined();
+    // The same write, signed by a certified device, lands.
+    expect((await send(await patch(body), d1)).status).toBe(200);
+    expect(stored()).toMatchObject({ revision: 1, sealed_settings: SEALED() });
+    // A write that keeps the record (a locked device) needs no signature.
+    expect(
+      (
+        await send(
+          unsignedPatch({ expectedRevision: 1, settings: server() }),
+          d1
+        )
+      ).status
+    ).toBe(200);
+    expect(stored()).toMatchObject({ revision: 2, sealed_settings: SEALED() });
+  });
+
+  it('never lets a session alone store a forged record, at the top of the range or anywhere', async () => {
+    const d1 = await seed(true);
+    expect(
+      (
+        await send(
+          await patch({
+            expectedRevision: 0,
+            settings: server(),
+            sealedSettings: sealedShape(10)
+          }),
+          d1
+        )
+      ).status
+    ).toBe(200);
+    // Under the old rule each of these landed: one step up, as far as the
+    // bound allowed, repeated until the record reached the top.
+    for (const sequence of [11, 10 + 65_536]) {
+      expect(
+        await send(
+          unsignedPatch({
+            expectedRevision: 1,
+            settings: server(),
+            sealedSettings: sealedShape(sequence)
+          }),
+          d1
+        )
+      ).toEqual({ status: 400, code: ACCOUNT_RECORD_SIGNATURE_REQUIRED_CODE });
+    }
+    expect(stored()).toMatchObject({
+      revision: 1,
+      sealed_settings: sealedShape(10)
+    });
+  });
+
+  it('refuses a signature over another record, revision or device, or one that does not verify', async () => {
+    const d1 = await seed(true);
+    const body = {
+      expectedRevision: 0,
+      settings: server(),
+      sealedSettings: SEALED()
+    };
+    const invalid = { status: 400, code: 'E2EE_SIGNATURE_INVALID' };
+    // Signed for another record: the signature does not move to this one.
+    const other = await signedSettings(db!, USER, signer, {
+      ...body,
+      sealedSettings: sealedShape(2)
+    });
+    expect(
+      await send(
+        unsignedPatch({ ...body, recordSignature: other.recordSignature }),
+        d1
+      )
+    ).toEqual(invalid);
+    // Signed for another revision.
+    const later = await signedSettings(db!, USER, signer, {
+      ...body,
+      expectedRevision: 5
+    });
+    expect(
+      await send(
+        unsignedPatch({ ...body, recordSignature: later.recordSignature }),
+        d1
+      )
+    ).toEqual(invalid);
+    // Altered after signing.
+    const good = await signedSettings(db!, USER, signer, body);
+    const signature = Buffer.from(good.recordSignature.signature, 'base64url');
+    signature[signature.length - 1]! ^= 1;
+    expect(
+      await send(
+        unsignedPatch({
+          ...good,
+          recordSignature: {
+            ...good.recordSignature,
+            signature: signature.toString('base64url')
+          }
+        }),
+        d1
+      )
+    ).toEqual(invalid);
+    // Naming the phone, signed with the laptop's key.
+    const misnamed = await signedSettings(
+      db!,
+      USER,
+      {
+        signing: account.signingPairs.get('dev_laptop')!,
+        signingRaw: deviceSigner('dev_phone').signingRaw
+      },
+      body
+    );
+    expect(await send(unsignedPatch(misnamed), d1)).toEqual(invalid);
+    // Not a statement at all.
+    expect(
+      (
+        await send(
+          unsignedPatch({
+            ...body,
+            recordSignature: { statement: 'AAAA', signature: 'AAAA' }
+          }),
+          d1
+        )
+      ).status
+    ).toBe(400);
+    expect(stored()).toBeUndefined();
+  });
+
+  it('refuses a device the newest device list does not certify, or no longer does', async () => {
+    const d1 = await seed(true);
+    const body = {
+      expectedRevision: 0,
+      settings: server(),
+      sealedSettings: SEALED()
+    };
+    const outsiderPair = await generateSigningKeyPair(false);
+    const outsider: RecordSigner = {
+      signing: outsiderPair,
+      signingRaw: await exportPublicKey(outsiderPair.publicKey)
+    };
+    expect(await send(await patch(body, { signer: outsider }), d1)).toEqual({
+      status: 403,
+      code: 'E2EE_DEVICE_NOT_CERTIFIED'
+    });
+    // The phone, removed: its signature no longer counts, whichever key
+    // the record is sealed under.
+    const phone = deviceSigner('dev_phone');
+    const rotated = await accountKeyCommitment(
+      await account.revoke(db!, 'dev_phone')
+    );
+    for (const commitment of [rotated, current]) {
+      expect(
+        await send(
+          await patch(
+            { ...body, sealedSettings: sealedShape(1, commitment) },
+            { signer: phone }
+          ),
+          d1
+        )
+      ).toEqual({ status: 403, code: 'E2EE_DEVICE_NOT_CERTIFIED' });
+    }
+    expect(stored()).toBeUndefined();
+    // The laptop, still certified, writes under the new key.
+    expect(
+      (
+        await send(
+          await patch({ ...body, sealedSettings: sealedShape(1, rotated) }),
+          d1
+        )
+      ).status
+    ).toBe(200);
+  });
+
+  it('replaces any stored record with a signed reset, and only with one', async () => {
+    const d1 = await seed(true);
+    expect(
+      (
+        await send(
+          await patch({
+            expectedRevision: 0,
+            settings: server(),
+            sealedSettings: sealedShape(10)
+          }),
+          d1
+        )
+      ).status
+    ).toBe(200);
+    // A record no device can follow: at the top of the range, under the
+    // current key (stored before writes were signed, or by the server).
+    db!
+      .prepare('UPDATE user_settings SET sealed_settings = ? WHERE user_id = ?')
+      .run(sealedShape(0xffffffff), USER);
+    const write = (sequence: number, reset: boolean, commitment = current) =>
+      patch(
+        {
+          expectedRevision: stored()!.revision,
+          settings: server(),
+          sealedSettings: sealedShape(sequence, commitment)
+        },
+        { reset }
+      );
+    // An ordinary save cannot replace it.
+    expect((await send(await write(11, false), d1)).status).toBe(409);
+    // A reset must still be under the current key and below the ceiling.
+    expect(
+      (await send(await write(11, true, new Uint8Array(32).fill(1)), d1)).status
+    ).toBe(409);
+    expect((await send(await write(0x80000000, true), d1)).status).toBe(409);
+    expect(stored()!.sealed_settings).toBe(sealedShape(0xffffffff));
+    // The confirmed reset lands, and saves follow it again.
+    const reset = await write(0x7fffffff, true);
+    const replay = reset.clone();
+    expect((await send(reset, d1)).status).toBe(200);
+    expect(stored()).toMatchObject({
+      revision: 2,
+      sealed_settings: sealedShape(0x7fffffff)
+    });
+    expect((await send(await write(0x7fffffff + 1, false), d1)).status).toBe(
+      200
+    );
+    // The reset's request, replayed later, names a revision that is gone.
+    expect((await send(replay, d1)).status).toBe(409);
+    expect(stored()).toMatchObject({
+      revision: 3,
+      sealed_settings: sealedShape(0x80000000)
+    });
+  });
+});
+
 describe('PATCH /api/settings for a readable account', () => {
   it('stores everything as before and drops any sealed record', async () => {
-    const d1 = seed(false);
+    const d1 = await seed(false);
     const full = privateSettings();
     db!
       .prepare(
         `INSERT INTO user_settings (user_id, settings_json, revision, updated_at, sealed_settings)
        VALUES (?, ?, 1, ?, ?)`
       )
-      .run(USER, JSON.stringify(DEFAULT_APP_SETTINGS), NOW, SEALED);
+      .run(USER, JSON.stringify(DEFAULT_APP_SETTINGS), NOW, SEALED());
     const response = await worker.fetch(
-      patch({ expectedRevision: 1, settings: full }),
+      await patch({ expectedRevision: 1, settings: full }),
       env(d1, projectsOn)
     );
     expect(response.status).toBe(200);
@@ -467,9 +773,9 @@ describe('PATCH /api/settings for a readable account', () => {
   });
 
   it('leaves an encrypted library alone while the rollout flag is off', async () => {
-    const d1 = seed(true);
+    const d1 = await seed(true);
     const response = await worker.fetch(
-      patch({ expectedRevision: 0, settings: privateSettings() }),
+      await patch({ expectedRevision: 0, settings: privateSettings() }),
       env(d1)
     );
     expect(response.status).toBe(200);
@@ -478,12 +784,12 @@ describe('PATCH /api/settings for a readable account', () => {
 
 describe('the account export', () => {
   it('carries the sealed record as stored', async () => {
-    const d1 = seed(true);
+    const d1 = await seed(true);
     await worker.fetch(
-      patch({
+      await patch({
         expectedRevision: 0,
         settings: accountServerSettings(privateSettings()),
-        sealedSettings: SEALED
+        sealedSettings: SEALED()
       }),
       env(d1, projectsOn)
     );
@@ -496,7 +802,7 @@ describe('the account export', () => {
     };
     const rows = exported.records.user_settings;
     expect(rows).toHaveLength(1);
-    expect(rows![0]).toMatchObject({ sealed_settings: SEALED });
+    expect(rows![0]).toMatchObject({ sealed_settings: SEALED() });
   });
 });
 

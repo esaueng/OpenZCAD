@@ -45,9 +45,12 @@ import { HttpError } from './validation';
 import { SharingRequestError } from './sharing';
 import {
   currentAccountKey,
+  sealedResetAllowed,
   sealedSettingsHeader,
   sealedSuccessorAllowed
 } from './sealedRecordSequence';
+import { admitAccountRecordWrite } from './accountRecordWrites';
+import { fromBase64Url } from '@openzcad/crypto';
 import {
   sessionEnded,
   sessionStillLive,
@@ -1239,6 +1242,11 @@ export async function updateAppSettings(
     libraryEncrypted?: boolean;
     /** The admitting session; see `sessionGuard`. */
     liveSession?: SessionLiveCondition | null;
+    /**
+     * The request's `recordSignature`, unchecked: required with a sealed
+     * record (`admitAccountRecordWrite`).
+     */
+    recordSignature?: unknown;
   } = {}
 ): Promise<AppSettingsUpdate> {
   if (!env.DB) {
@@ -1296,13 +1304,45 @@ export async function updateAppSettings(
   };
   if (request.sealedSettings !== undefined) {
     const next = sealedSettingsHeader(request.sealedSettings);
+    if (next === null) {
+      throw new HttpError(
+        409,
+        'Settings changed elsewhere. Reload and try again.'
+      );
+    }
+    // Only a device the account's newest list certifies may store a
+    // sealed record (#2667 question 4): its signature binds the record
+    // and the revision it replaces, and its device list is fenced into the
+    // write with the key below.
+    const signed = await admitAccountRecordWrite(
+      env.DB,
+      userId,
+      options.recordSignature,
+      {
+        record: 'settings',
+        content: fromBase64Url(request.sealedSettings),
+        expectedRevision: request.expectedRevision
+      }
+    );
+    if ('refusal' in signed) {
+      const { status, code, message } = signed.refusal;
+      throw new SharingRequestError(status, code, message);
+    }
     const stored =
       current.sealed === null ? null : sealedSettingsHeader(current.sealed);
     const key = await currentAccountKey(env.DB, userId);
-    keyFence = key.fence;
+    keyFence = {
+      sql: `(${key.fence.sql}) AND (${signed.fence.sql})`,
+      binds: [...key.fence.binds, ...signed.fence.binds]
+    };
+    // A signed reset (question 9: "Reset cloud settings", which the user
+    // confirms) replaces the stored record whatever its sequence, so a
+    // record no device can open or follow is not there for good; it is
+    // still sealed under the current key and starts below the ceiling.
     if (
-      next === null ||
-      !sealedSuccessorAllowed(stored, next, key.commitment)
+      signed.reset
+        ? !sealedResetAllowed(next, key.commitment)
+        : !sealedSuccessorAllowed(stored, next, key.commitment)
     ) {
       throw new HttpError(
         409,

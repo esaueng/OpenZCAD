@@ -30,6 +30,7 @@ import type {
   DeleteAccountDataResponse,
   DuplicateProjectRequest,
   DuplicateProjectResponse,
+  E2eeSignedStatementRecord,
   FinalizeArtifactRequest,
   HealthResponse,
   ListProjectsResponse,
@@ -109,7 +110,10 @@ import { getKeySessionRevision, isCurrentKeySession } from './e2ee/keySession';
 import { prioritizeShelfEntries } from './projectShelf';
 import { loadLocalAppSettings, normalizeAppSettings } from './appSettings';
 import { mergeSettingsOntoAccount, sameSettings } from './settingsMerge';
-import { accountSettingsMerged } from './accountSettingsEvents';
+import {
+  accountSettingsMerged,
+  accountSettingsReset
+} from './accountSettingsEvents';
 import { realmStorageName } from './deploymentRealm';
 
 /** Optional presentation updates; document opens still perform full verification. */
@@ -1717,13 +1721,36 @@ export const SETTINGS_SEAL_DEFERRED_CODE = 'SETTINGS_SEAL_DEFERRED';
  * until it can open the account's sealed record. Reported as a failure so
  * the page keeps the edit pending and says it is not in the account yet.
  */
-function sealDeferred(locked: boolean): ApiError {
+function sealDeferred(reason: 'locked' | 'unopened' | 'unsigned'): ApiError {
   return new ApiError(
     423,
-    locked
+    reason === 'locked'
       ? 'Saved on this device · unlock encryption to save your private settings to your account.'
-      : 'Saved on this device · your account’s encrypted settings could not be opened here, so your private settings stay on this device.',
+      : reason === 'unsigned'
+        ? 'Saved on this device · only a device in your device list can save your private settings to your account.'
+        : 'Saved on this device · your account’s encrypted settings could not be opened here, so your private settings stay on this device. A device in your device list can replace them with Reset cloud settings.',
     SETTINGS_SEAL_DEFERRED_CODE
+  );
+}
+
+/**
+ * A certified device's signature over a sealed settings write (#2667
+ * question 4), or null when this device cannot sign for the account (not
+ * in its device list, or no post-quantum keys after the switch): the
+ * Worker refuses a sealed record without one.
+ */
+async function signSettingsWrite(
+  userId: string,
+  record: string,
+  expectedRevision: number,
+  reset = false
+): Promise<E2eeSignedStatementRecord | null> {
+  const signing = await import('./e2ee/accountRecordSigning');
+  return signing.signSealedSettingsWrite(
+    userId,
+    record,
+    expectedRevision,
+    reset
   );
 }
 
@@ -1902,29 +1929,57 @@ async function writeAccountSettings(
   }
   // The account holds a record this device has not opened: keep it.
   const keepRecord = !sealed || (Boolean(state?.record) && !theirs);
-  const readablePatch = (settings: AppSettings, sealedSettings?: string) =>
+  const readablePatch = (
+    settings: AppSettings,
+    sealedSettings?: string,
+    recordSignature?: E2eeSignedStatementRecord
+  ) =>
     requestJson<AppSettingsResponse>('/api/settings', {
       method: 'PATCH',
       body: JSON.stringify({
         settings: accountServerSettings(settings),
         expectedRevision: payload.expectedRevision,
-        ...(sealedSettings ? { sealedSettings } : {})
+        ...(sealedSettings ? { sealedSettings, recordSignature } : {})
       })
     });
   if (keepRecord) {
     await readablePatch(payload.settings);
-    throw sealDeferred(!sealed);
+    throw sealDeferred(sealed ? 'unopened' : 'locked');
   }
   const settings =
     theirs && state?.base
       ? mergeSettingsOntoAccount(state.base, payload.settings, theirs)
       : payload.settings;
+  // Past the record being replaced. Once this device has opened it, its
+  // sequence is the one the Worker compares against: a higher one seen
+  // before (a record a reset has since replaced, say) must not push the
+  // write past the Worker's bounded step. With nothing opened, past
+  // everything this page has seen.
+  const replaced =
+    theirs && state?.record
+      ? sealed.sealing.sealedSettingsSequence(state.record)
+      : null;
   const sealing = await sealed.sealing.sealSettings(
     sealed.keys,
     settings,
-    accountRecordSequences.get(sealed.keys.userId) ?? 0
+    replaced ?? accountRecordSequences.get(sealed.keys.userId) ?? 0
   );
-  const response = await readablePatch(settings, sealing.record);
+  const recordSignature = await signSettingsWrite(
+    sealed.keys.userId,
+    sealing.record,
+    payload.expectedRevision
+  );
+  if (!recordSignature) {
+    // A device that may not sign for the account (a read-only approved
+    // one) keeps the record as it is, as a locked one does.
+    await readablePatch(payload.settings);
+    throw sealDeferred('unsigned');
+  }
+  const response = await readablePatch(
+    settings,
+    sealing.record,
+    recordSignature
+  );
   sealing.commit();
   const owner = sealed.keys.userId;
   noteAccountRecord(
@@ -1949,6 +2004,101 @@ async function writeAccountSettings(
     ...response,
     settings: withAccountServerSettings(settings, response.settings)
   };
+}
+
+/**
+ * "Reset cloud settings" (#2667 question 9): replaces the account's sealed
+ * settings record with this device's settings, whatever the stored record
+ * is: one no device can open (a forgery, or sealed under a key this device
+ * cannot reach), or one at the top of the sequence range. The caller asks
+ * the user first; the Worker takes it only as a signed reset from a device
+ * the account's newest device list certifies (`accountRecordWrites.ts`),
+ * at the revision just read.
+ *
+ * What this device shows is sealed: its own values for the private part,
+ * and the readable part (the sharing switch and the assistant's route) as
+ * the account holds it, so the reset changes nothing the Worker acts on.
+ * The sealed record starts one past the stored one, capped at the reset
+ * ceiling (2³¹−1), so devices that pinned the stored record's sequence
+ * open the new one. `accountId` is the account the page shows: another
+ * signed-in account is refused.
+ */
+async function resetCloudSettings(
+  accountId: string
+): Promise<AppSettingsResponse> {
+  const userId = await sessionUserId();
+  if (userId !== accountId) {
+    throw new ApiError(
+      409,
+      'You signed in to another account. Reload and try again.'
+    );
+  }
+  const sealed = await sealedSettingsKeys(userId);
+  if (!sealed) {
+    throw new ApiError(
+      423,
+      'Unlock encryption on this device before resetting cloud settings.'
+    );
+  }
+  if (!(await encryptsAccountLibrary())) {
+    throw new ApiError(
+      409,
+      'This account does not encrypt its settings, so there is nothing to reset.'
+    );
+  }
+  const current = await requestJson<AppSettingsResponse>('/api/settings');
+  const stored = current.sealedSettings
+    ? sealed.sealing.sealedSettingsSequence(current.sealedSettings)
+    : null;
+  noteAccountRecord(userId, stored);
+  const settings = withAccountServerSettings(
+    loadLocalAppSettings(),
+    current.settings
+  );
+  const sealing = await sealed.sealing.sealSettingsForReset(
+    sealed.keys,
+    settings,
+    stored ?? 0
+  );
+  const recordSignature = await signSettingsWrite(
+    userId,
+    sealing.record,
+    current.revision,
+    true
+  );
+  if (!recordSignature) {
+    throw new ApiError(
+      403,
+      'Only a device in your device list can reset your cloud settings.'
+    );
+  }
+  const response = await requestJson<AppSettingsResponse>('/api/settings', {
+    method: 'PATCH',
+    body: JSON.stringify({
+      settings: accountServerSettings(settings),
+      expectedRevision: current.revision,
+      sealedSettings: sealing.record,
+      recordSignature
+    })
+  });
+  sealing.commit();
+  // Not the highest seen: the reset may start below a record it replaced.
+  const written = sealed.sealing.sealedSettingsSequence(sealing.record);
+  if (written !== null) accountRecordSequences.set(userId, written);
+  // The account now holds exactly what this device shows.
+  saveMergeState(userId, {
+    base: null,
+    theirs: settings,
+    record: sealing.record,
+    revision: response.revision,
+    readable: response.settings
+  });
+  const adopted = {
+    ...response,
+    settings: withAccountServerSettings(settings, response.settings)
+  };
+  accountSettingsReset(userId, adopted);
+  return adopted;
 }
 
 /**
@@ -2078,6 +2228,8 @@ export const api = {
     }),
   updateSettings: (payload: UpdateAppSettingsRequest) =>
     writeAccountSettings(payload),
+  /** "Reset cloud settings"; the caller has the user confirm first. */
+  resetCloudSettings: (accountId: string) => resetCloudSettings(accountId),
   /**
    * The account's answer to the built-in assistant's opt-in: its own
    * record, never part of the settings a save sends.

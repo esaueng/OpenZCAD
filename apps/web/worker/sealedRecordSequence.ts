@@ -150,3 +150,19 @@ export function sealedSuccessorAllowed(
     next.sequence <= stored.sequence + SEALED_SEQUENCE_STEP
   );
 }
+
+/**
+ * Whether a signed, user-confirmed reset (`next`, "Reset cloud settings",
+ * #2667 question 9) may replace whatever record is stored: it must be
+ * sealed under the current account key and start at or below
+ * `SEALED_SEQUENCE_RESET_CEILING`, as the first record under a new key
+ * does. The stored record's sequence does not matter, so a record pushed
+ * to the top of the range, or one no device can open, does not stay.
+ */
+export function sealedResetAllowed(
+  next: SealedRecordStamp,
+  current: string | null
+): boolean {
+  if (current !== null && next.commitment !== current) return false;
+  return next.sequence <= SEALED_SEQUENCE_RESET_CEILING;
+}

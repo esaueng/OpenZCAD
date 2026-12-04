@@ -49,6 +49,11 @@ import { desktopFetch } from '../desktopBridge';
 import type { E2eeContext } from './accountKeys';
 import { E2eeApiError } from './e2eeApi';
 import { floorSequenceOf, isPqSwitchedAccount } from './pqFloorMarker';
+import type { AccountRecordWriteSigner } from './accountRecordSigning';
+
+/** This page's device signs, loaded only when a write is made. */
+const pageSigner: AccountRecordWriteSigner = async (write) =>
+  (await import('./accountRecordSigning')).signAccountRecordWrite(write);
 
 type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -138,6 +143,12 @@ export interface ProjectPreferenceContext {
    * so a lock meanwhile sends nothing. It throws to end the operation.
    */
   readonly assertActive?: () => void;
+  /**
+   * Signs the write for the Worker (#2667 question 4): a certified device's
+   * account record write over the record and its MAC. This page's device
+   * keys by default (`accountRecordSigning.ts`).
+   */
+  readonly signWrite?: AccountRecordWriteSigner;
 }
 
 /** The post-floor record write when `accountKey` is not the current key. */
@@ -610,11 +621,20 @@ async function saveOwnedProjectPreference(
   const mac = await macProjectPreferences(ctx.accountKey, record);
   const check = ctx.assertActive ?? (() => undefined);
   check();
+  const recordSignature = await (ctx.signWrite ?? pageSigner)({
+    userId: ctx.userId,
+    record: 'project-preferences',
+    content: record,
+    mac,
+    expectedRevision: 0
+  });
+  check();
   // Checked again where the transport hands the request off.
   const { preference } = await sendingWith(check, () =>
     ctx.api.save({
       record: toBase64Url(record),
-      recordMac: toBase64Url(mac)
+      recordMac: toBase64Url(mac),
+      recordSignature
     })
   );
   if (!preference || preference.record !== toBase64Url(record)) {

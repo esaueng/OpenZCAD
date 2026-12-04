@@ -261,6 +261,7 @@ import {
   updateAppSettings,
   withRequestCustomInstructions
 } from './settings';
+import { recordSignatureOf } from './accountRecordWrites';
 import {
   acceptInvitation,
   createInvitation,
@@ -2809,7 +2810,8 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
           !libraryEncrypted && settingsRequestOmitsReferenceDisplayUnit(body),
         keepStoredViewportFields,
         libraryEncrypted,
-        liveSession: await admittedSession(request, session, env)
+        liveSession: await admittedSession(request, session, env),
+        recordSignature: recordSignatureOf(body)
       }
     );
     // Only the switch turning off is news to the rooms. Settings save on every

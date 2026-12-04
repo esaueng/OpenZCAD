@@ -581,7 +581,8 @@ describe('hybrid statement kinds', () => {
         'device list',
         'identity transition',
         'revocation cutoffs',
-        'sealed contacts list'
+        'sealed contacts list',
+        'account record write'
       ].sort()
     );
     // No complete label is a prefix of another, so label | statement is

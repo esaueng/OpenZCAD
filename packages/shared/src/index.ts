@@ -6452,6 +6452,14 @@ export interface E2eeProjectPreferenceResponse {
 export interface E2eeSaveProjectPreferenceRequest {
   record: string;
   recordMac: string;
+  /**
+   * An account record write ("OZU", `record` project-preferences) over
+   * `record` and `recordMac`, signed by a device the account's newest
+   * device list certifies (hybrid after its post-quantum floor). Required:
+   * a write without it is refused with
+   * `ACCOUNT_RECORD_SIGNATURE_REQUIRED_CODE` (#2667 question 4).
+   */
+  recordSignature?: E2eeSignedStatementRecord;
 }
 
 export interface E2eeAccountResponse {
@@ -7346,7 +7354,25 @@ export interface UpdateAppSettingsRequest {
    * as a device whose keys are locked does.
    */
   sealedSettings?: string;
+  /**
+   * With `sealedSettings`: an account record write ("OZU", `record`
+   * settings) over that record and `expectedRevision`, signed by a device
+   * the account's newest device list certifies (hybrid after its
+   * post-quantum floor). Required with a sealed record: one without it is
+   * refused with `ACCOUNT_RECORD_SIGNATURE_REQUIRED_CODE` (#2667 question
+   * 4). A statement marked `reset` replaces the stored record whatever its
+   * sequence ("Reset cloud settings", question 9).
+   */
+  recordSignature?: E2eeSignedStatementRecord;
 }
+
+/**
+ * A sealed settings or project preference write without the signature of
+ * a certified device (#2667 question 4): the browser predates signed
+ * writes and must reload.
+ */
+export const ACCOUNT_RECORD_SIGNATURE_REQUIRED_CODE =
+  'E2EE_RECORD_SIGNATURE_REQUIRED';
 
 /** Characters of a base64url sealed settings record the Worker stores. */
 export const MAX_SEALED_SETTINGS_CHARS = 64 * 1024;

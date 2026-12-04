@@ -75,6 +75,7 @@ import {
   Summary
 } from './settingsControls';
 import { ProjectEncryptionPreference } from './ProjectEncryptionPreference';
+import { ResetCloudSettings } from './ResetCloudSettings';
 import { ExistingProjectEncryption } from './ExistingProjectEncryption';
 import { StopProjectEncryption } from './StopProjectEncryption';
 import { EncryptedPinRecovery } from './EncryptedPinReset';
@@ -710,6 +711,10 @@ function AccountPanel({
         unlocked={account.unlocked && !identityChanged}
         onEncryptNewChange={setEncryptNew}
       />
+
+      {certified && !identityChanged ? (
+        <ResetCloudSettings userId={userId} />
+      ) : null}
 
       {enrolled && !identityChanged ? (
         <Group title="Unlock">

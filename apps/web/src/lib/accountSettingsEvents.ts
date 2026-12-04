@@ -1,4 +1,4 @@
-import type { AppSettings } from '@openzcad/shared';
+import type { AppSettings, AppSettingsResponse } from '@openzcad/shared';
 
 /**
  * Settings the account saved that differ from what this page sent: a save
@@ -36,5 +36,30 @@ export function subscribeAccountSettingsMerged(listener: Listener): () => void {
   listeners.add(listener);
   return () => {
     listeners.delete(listener);
+  };
+}
+
+type ResetListener = (userId: string, account: AppSettingsResponse) => void;
+
+const resetListeners = new Set<ResetListener>();
+
+/**
+ * "Reset cloud settings" replaced the account's sealed settings with what
+ * this device shows (`account.settings`): the page adopts that copy and its
+ * revision, so its next save follows the reset instead of conflicting.
+ */
+export function accountSettingsReset(
+  userId: string,
+  account: AppSettingsResponse
+): void {
+  for (const listener of resetListeners) listener(userId, account);
+}
+
+export function subscribeAccountSettingsReset(
+  listener: ResetListener
+): () => void {
+  resetListeners.add(listener);
+  return () => {
+    resetListeners.delete(listener);
   };
 }

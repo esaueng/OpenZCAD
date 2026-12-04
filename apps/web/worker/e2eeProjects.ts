@@ -31,6 +31,7 @@ import {
   verifyMlsCommitSubmission,
   MLS_COMMIT_SIGNATURE_BYTES
 } from '@openzcad/crypto';
+import { isPqDeviceListEntry } from '@openzcad/crypto/post-quantum';
 import type {
   E2eeDeviceListHead,
   E2eeKeyArchiveRecord,
@@ -679,6 +680,31 @@ export async function requireCertifiedSigner(
   });
 }
 
+/**
+ * `requireCertifiedSigner`, with what an account-scoped signature needs on
+ * top: whether the account is past its post-quantum floor (its newest
+ * entry is a version 4 one) and, if so, the signer's certified
+ * post-quantum key hashes (null for a pending device).
+ */
+export async function requireCertifiedAccountSigner(
+  db: D1Database,
+  userId: string,
+  signingKeyHash: Uint8Array
+): Promise<
+  CurrentAccountKey & {
+    postFloor: boolean;
+    pq: { mlDsaKeyHash: Uint8Array; mlKemKeyHash: Uint8Array } | null;
+  }
+> {
+  return certifiedDevice(db, userId, async (device) => {
+    const hash = await publicKeyHash(device.signingKey);
+    return (
+      hash.length === signingKeyHash.length &&
+      hash.every((byte, index) => byte === signingKeyHash[index])
+    );
+  });
+}
+
 async function certifiedDevice(
   db: D1Database,
   userId: string,
@@ -686,7 +712,12 @@ async function certifiedDevice(
     deviceId: string;
     signingKey: Uint8Array;
   }) => Promise<boolean>
-): Promise<CurrentAccountKey> {
+): Promise<
+  CurrentAccountKey & {
+    postFloor: boolean;
+    pq: { mlDsaKeyHash: Uint8Array; mlKemKeyHash: Uint8Array } | null;
+  }
+> {
   const head = await db
     .prepare(
       `SELECT e.generation, e.sequence, e.entry
@@ -698,13 +729,17 @@ async function certifiedDevice(
     .bind(userId, userId)
     .first<{ generation: number; sequence: number; entry: string }>();
   let listed: Uint8Array | null = null;
+  let postFloor = false;
+  let pq: { mlDsaKeyHash: Uint8Array; mlKemKeyHash: Uint8Array } | null = null;
   if (head) {
     try {
       // A switched account's head is a version 4 entry.
-      for (const device of decodeStoredEntry(fromBase64Url(head.entry))
-        .devices) {
+      const entry = decodeStoredEntry(fromBase64Url(head.entry));
+      postFloor = isPqDeviceListEntry(entry);
+      for (const device of entry.devices) {
         if (await matches(device)) {
           listed = device.signingKey;
+          pq = 'pq' in device ? (device.pq ?? null) : null;
           break;
         }
       }
@@ -722,7 +757,9 @@ async function certifiedDevice(
   return {
     generation: head.generation,
     headSequence: head.sequence,
-    signingKey: listed
+    signingKey: listed,
+    postFloor,
+    pq
   };
 }
 

@@ -114,6 +114,44 @@ export async function sealSettings(
 }
 
 /**
+ * The highest sequence a reset may seal at: the Worker's ceiling for a
+ * record that starts the floor again (`SEALED_SEQUENCE_RESET_CEILING`).
+ */
+export const SETTINGS_RESET_SEQUENCE_CEILING = 0x7fffffff;
+
+/**
+ * Seals the whole settings for "Reset cloud settings": one past both this
+ * device's pin and `stored` (the sequence of the record being replaced,
+ * opened or not), so a device that pinned that record still opens this
+ * one, but never above `SETTINGS_RESET_SEQUENCE_CEILING`: a record pushed
+ * to the top of the range is replaced from below it. `commit` pins it once
+ * the Worker stored it.
+ */
+export async function sealSettingsForReset(
+  keys: SealedSettingsKeys,
+  settings: AppSettings,
+  stored: number
+): Promise<{ record: string; commit(): void }> {
+  const sequence = Math.max(
+    keys.pins.read() + 1,
+    Math.min(stored + 1, SETTINGS_RESET_SEQUENCE_CEILING)
+  );
+  const sealed = await sealRecord(
+    ACCOUNT_SETTINGS_RECORD,
+    keys.accountKey,
+    keys.userId,
+    sequence,
+    new TextEncoder().encode(JSON.stringify(normalizeAppSettings(settings)))
+  );
+  return {
+    record: toBase64Url(sealed),
+    commit: () => {
+      if (keys.pins.read() < sequence) keys.pins.write(sequence);
+    }
+  };
+}
+
+/**
  * The settings in a sealed record, or null when this device cannot use it:
  * another account key sealed it (a device removal rotated the key), it is
  * older than a record this device already opened or wrote (a rollback), or

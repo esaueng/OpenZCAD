@@ -16,7 +16,10 @@ import {
   type CloudSettingsAutosaveOptions
 } from '../lib/cloudSettingsAutosave';
 import { errorMessage } from '../lib/errors';
-import { subscribeAccountSettingsMerged } from '../lib/accountSettingsEvents';
+import {
+  subscribeAccountSettingsMerged,
+  subscribeAccountSettingsReset
+} from '../lib/accountSettingsEvents';
 import { mergeSettingsOntoAccount, sameSettings } from '../lib/settingsMerge';
 import { savedPanelWidths } from '../lib/panelWidths';
 
@@ -261,6 +264,23 @@ export function useAppSettingsSync({
         // switching a setting back to a value it was sent with read as no
         // change, and the account's value came back.
         shown();
+      }),
+    []
+  );
+
+  // "Reset cloud settings" sealed what this device shows as the account's
+  // settings: adopt that copy and its revision, so the next save follows it.
+  useEffect(
+    () =>
+      subscribeAccountSettingsReset((userId, account) => {
+        if (cloudSettingsSessionUserRef.current !== userId) return;
+        appSettingsRef.current = account.settings;
+        setAppSettings(account.settings);
+        cloudSettingsAutosaveRef.current?.adoptSyncedSettings(
+          account.settings,
+          account
+        );
+        callbacksRef.current.onAccountSettings(account);
       }),
     []
   );

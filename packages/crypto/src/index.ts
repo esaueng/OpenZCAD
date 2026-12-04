@@ -390,6 +390,17 @@ export {
   type SealedRecordKind
 } from './sealed-records';
 export {
+  ACCOUNT_RECORD_WRITE_VERSION_1,
+  MAX_ACCOUNT_RECORD_WRITE_BYTES,
+  accountRecordContentHash,
+  decodeAccountRecordWrite,
+  encodeAccountRecordWrite,
+  signAccountRecordWrite,
+  verifyAccountRecordWrite,
+  type AccountRecordWrite,
+  type AccountRecordWriteTarget
+} from './account-record-writes';
+export {
   MAX_DELEGATED_DEVICES,
   MAX_SHARE_AUTHORITY_BYTES,
   MAX_SHARE_AUTHORITY_LIFETIME_MS,

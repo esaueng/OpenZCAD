@@ -625,7 +625,8 @@ export type StatementKind =
   | 'MLS authority manifest'
   | 'MLS authority trust'
   | 'MLS commit submission'
-  | 'PQ key announcement';
+  | 'PQ key announcement'
+  | 'account record write';
 
 /** @internal `u8 1 | r || s` over `label "v1 <kind> signature" | statement`. */
 export async function signStatement(

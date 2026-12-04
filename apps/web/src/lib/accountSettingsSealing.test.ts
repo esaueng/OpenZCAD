@@ -11,10 +11,39 @@ import {
   readSealedRecordHeader
 } from '@openzcad/crypto';
 import { accountSettingsAdopted, api } from './api';
-import { subscribeAccountSettingsMerged } from './accountSettingsEvents';
+import {
+  subscribeAccountSettingsMerged,
+  subscribeAccountSettingsReset
+} from './accountSettingsEvents';
 import { openSettings, sealSettings } from './e2ee/sealedSettings';
 import { saveLocalAppSettings } from './appSettings';
 import { desktopFetch } from './desktopBridge';
+
+// A certified device's signature over each sealed write (#2667 question 4);
+// the Worker stub does not verify it, and records what was asked.
+const signing = vi.hoisted(() => ({
+  /** This device may not sign for the account (a read-only device). */
+  unavailable: false,
+  calls: [] as {
+    userId: string;
+    record: string;
+    expectedRevision: number;
+    reset: boolean;
+  }[]
+}));
+vi.mock('./e2ee/accountRecordSigning', () => ({
+  AccountRecordSignerUnavailable: class extends Error {},
+  signSealedSettingsWrite: async (
+    userId: string,
+    record: string,
+    expectedRevision: number,
+    reset = false
+  ) => {
+    if (signing.unavailable) return null;
+    signing.calls.push({ userId, record, expectedRevision, reset });
+    return { statement: `signed:${record}`, signature: 'signed-signature' };
+  }
+}));
 
 /**
  * ADR-024 amendment 2026-11-14: an account whose library is encrypted sends
@@ -163,6 +192,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  signing.unavailable = false;
+  signing.calls = [];
   history.older = [];
   history.unreachable = false;
   vi.clearAllMocks();
@@ -187,6 +218,20 @@ describe('settings of an account whose library is encrypted', () => {
     expect(JSON.stringify(sent)).not.toContain(SECRET);
     expect(sent!.settings).toEqual(accountServerSettings(full));
     expect(typeof sent!.sealedSettings).toBe('string');
+    // Signed by this device for exactly that record and revision (#2667
+    // question 4): the Worker refuses a sealed record without it.
+    expect(sent!.recordSignature).toEqual({
+      statement: `signed:${sent!.sealedSettings as string}`,
+      signature: 'signed-signature'
+    });
+    expect(signing.calls).toEqual([
+      {
+        userId: state.userId,
+        record: sent!.sealedSettings,
+        expectedRevision: 1,
+        reset: false
+      }
+    ]);
     expect(saved.settings).toEqual(full);
 
     // Another read opens the record this page sealed.
@@ -1053,6 +1098,123 @@ describe('settings of an account whose library is encrypted', () => {
           ([path, init]) => path === '/api/settings' && init?.method === 'PATCH'
         )
     ).toBe(false);
+  });
+});
+
+const sequenceOf = (record: unknown) =>
+  readSealedRecordHeader(
+    ACCOUNT_SETTINGS_RECORD,
+    fromBase64Url(record as string)
+  ).sequence;
+
+describe('signed sealed settings writes (#2667 questions 4 and 9)', () => {
+  it('keeps the record as it is on a device that may not sign for the account', async () => {
+    state.libraryEncrypted = true;
+    state.account = { accountKey: ACCOUNT_KEY };
+    signing.unavailable = true;
+    const full = privateSettings();
+    const patches = worker(() => response(DEFAULT_APP_SETTINGS));
+    // The readable part saves; the save says the rest stayed here.
+    await expect(
+      api.updateSettings({ settings: full, expectedRevision: 1 })
+    ).rejects.toMatchObject({ code: 'SETTINGS_SEAL_DEFERRED' });
+    expect(patches).toHaveLength(1);
+    expect(patches[0]).not.toHaveProperty('sealedSettings');
+    expect(patches[0]).not.toHaveProperty('recordSignature');
+    expect(JSON.stringify(patches[0])).not.toContain(SECRET);
+  });
+
+  it('replaces a record no device can open, signed as a reset at the revision read', async () => {
+    // A record at the top of the sequence range under a key no device
+    // holds, as a forged one was before writes were signed.
+    const forgedKey = Uint8Array.from({ length: 32 }, (_, index) => 90 + index);
+    const forged = await sealSettings(
+      {
+        accountKey: forgedKey,
+        userId: state.userId,
+        pins: { read: () => 0xfffffffe, write: () => undefined }
+      },
+      DEFAULT_APP_SETTINGS
+    );
+    state.libraryEncrypted = true;
+    state.account = { accountKey: ACCOUNT_KEY };
+    const device = privateSettings();
+    saveLocalAppSettings(device, 1);
+    const server = accountServerSettings(DEFAULT_APP_SETTINGS);
+    server.assistant.model = 'account-route';
+    let stored = response(server, { sealedSettings: forged.record });
+    const patches = worker(() => stored);
+    const resets: AppSettingsResponse[] = [];
+    const stop = subscribeAccountSettingsReset((_, adopted) =>
+      resets.push(adopted)
+    );
+    try {
+      const adopted = await api.resetCloudSettings(state.userId);
+      expect(patches).toHaveLength(1);
+      const [sent] = patches;
+      // Capped at the reset ceiling, signed as a reset at revision 1.
+      expect(sequenceOf(sent!.sealedSettings)).toBe(0x7fffffff);
+      expect(signing.calls).toEqual([
+        {
+          userId: state.userId,
+          record: sent!.sealedSettings,
+          expectedRevision: 1,
+          reset: true
+        }
+      ]);
+      expect(sent!.expectedRevision).toBe(1);
+      expect(sent!.recordSignature).toBeDefined();
+      expect(JSON.stringify(sent)).not.toContain(SECRET);
+      // This device's private values, the account's readable route.
+      const sealedNow = await openSettings(
+        {
+          accountKey: ACCOUNT_KEY,
+          userId: state.userId,
+          pins: { read: () => 0, write: () => undefined }
+        },
+        sent!.sealedSettings as string
+      );
+      expect(sealedNow?.assistant.customInstructions).toBe(SECRET);
+      expect(sealedNow?.assistant.model).toBe('account-route');
+      expect(adopted.settings.assistant.customInstructions).toBe(SECRET);
+      expect(resets).toEqual([adopted]);
+
+      // The next ordinary save follows the reset record, not the forgery.
+      stored = response(sent!.settings as AppSettings, {
+        revision: 2,
+        sealedSettings: sent!.sealedSettings as string
+      });
+      await api.updateSettings({
+        settings: adopted.settings,
+        expectedRevision: 2
+      });
+      expect(patches).toHaveLength(2);
+      expect(sequenceOf(patches[1]!.sealedSettings)).toBe(0x80000000);
+      expect(signing.calls.at(-1)?.reset).toBe(false);
+    } finally {
+      stop();
+    }
+  });
+
+  it('refuses to reset on a device that may not sign for the account', async () => {
+    state.libraryEncrypted = true;
+    state.account = { accountKey: ACCOUNT_KEY };
+    signing.unavailable = true;
+    const patches = worker(() => response(DEFAULT_APP_SETTINGS));
+    await expect(api.resetCloudSettings(state.userId)).rejects.toMatchObject({
+      status: 403
+    });
+    expect(patches).toHaveLength(0);
+  });
+
+  it('refuses to reset another account than the one signed in', async () => {
+    state.libraryEncrypted = true;
+    state.account = { accountKey: ACCOUNT_KEY };
+    const patches = worker(() => response(DEFAULT_APP_SETTINGS));
+    await expect(api.resetCloudSettings('user_other')).rejects.toMatchObject({
+      status: 409
+    });
+    expect(patches).toHaveLength(0);
   });
 });
 
