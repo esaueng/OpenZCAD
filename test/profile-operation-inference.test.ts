@@ -1,8 +1,13 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { CommandManager, commandFactories } from '@openzcad/command-system';
+import {
+  CommandManager,
+  commandFactories,
+  replayCommands
+} from '@openzcad/command-system';
 import {
   addPrimitiveFeature,
   addSketchFeature,
+  assertStorableDocument,
   createBodyFeatureIds,
   createProjectDocument,
   findSketch,
@@ -123,6 +128,125 @@ function fixture(tool: 'revolve' | 'loft' | 'sweep', enclosing: boolean) {
   };
   return { document, targetBodyId, ids, name, commandFor };
 }
+
+const PROFILE_OPERATION_SCHEMA = 165;
+
+function atSchema(document: ProjectDocument, schemaVersion: number) {
+  return {
+    ...document,
+    schemaVersion: schemaVersion as ProjectDocument['schemaVersion']
+  };
+}
+
+describe.each(['revolve', 'loft', 'sweep'] as const)(
+  '%s operation schema',
+  (tool) => {
+    it.each(['operation', 'targetBodyId'] as const)(
+      'names the %s field when a pre-v165 document or command carries it',
+      (field) => {
+        const { document, targetBodyId, ids, commandFor } = fixture(tool, true);
+        const older = atSchema(document, PROFILE_OPERATION_SCHEMA - 1);
+        const data =
+          field === 'operation'
+            ? { operation: 'new-body' as const }
+            : { targetBodyId };
+        const message = `${tool} ${field} fields require project schema v165 or newer.`;
+        const create = commandFor(data.operation, data.targetBodyId);
+
+        const stored = commandFor(undefined).apply(document);
+        Object.assign(listFeaturesInOrder(stored).at(-1)!.data, data);
+        expect(() =>
+          assertStorableDocument(atSchema(stored, PROFILE_OPERATION_SCHEMA - 1))
+        ).toThrow(message);
+        expect(() => create.apply(older)).toThrow(message);
+        expect(() => replayCommands(older, [create.serialize()])).toThrow(
+          message
+        );
+
+        const standalone = commandFor(undefined).apply(older);
+        const update = commandFactories.updateFeature({
+          featureId: ids.featureId,
+          data
+        });
+        expect(() => update.apply(standalone)).toThrow(message);
+        expect(() =>
+          normalizeDocument({
+            ...older,
+            commandLog: [commandFor(undefined).serialize(), update.serialize()]
+          })
+        ).toThrow(message);
+      }
+    );
+
+    it('loads v165 operations and preserves standalone features from v164', () => {
+      const { document, targetBodyId, commandFor } = fixture(tool, true);
+      const cut = commandFor('cut', targetBodyId).apply(document);
+      const current = assertStorableDocument(
+        atSchema(cut, PROFILE_OPERATION_SCHEMA)
+      );
+      expect(listFeaturesInOrder(current).at(-1)!.data).toMatchObject({
+        operation: 'cut',
+        targetBodyId
+      });
+
+      const standalone = commandFor(undefined).apply(document);
+      const older = assertStorableDocument(
+        atSchema(standalone, PROFILE_OPERATION_SCHEMA - 1)
+      );
+      const data = listFeaturesInOrder(older).at(-1)!.data;
+      expect(data).not.toHaveProperty('operation');
+      expect(data).not.toHaveProperty('targetBodyId');
+      expect(JSON.stringify(data)).toBe(
+        JSON.stringify(listFeaturesInOrder(standalone).at(-1)!.data)
+      );
+    });
+
+    it('checks operations stored only in undo history', () => {
+      const { document, targetBodyId, ids, commandFor } = fixture(tool, true);
+      const manager = new CommandManager(commandFor(undefined).apply(document));
+      manager.execute(
+        commandFactories.updateFeature({
+          featureId: ids.featureId,
+          data: { operation: 'cut', targetBodyId }
+        })
+      );
+      manager.undo();
+      const older = atSchema(manager.document, PROFILE_OPERATION_SCHEMA - 1);
+      expect(() =>
+        normalizeDocument({ ...older, editHistory: undefined })
+      ).not.toThrow();
+      expect(() => assertStorableDocument(older)).toThrow(
+        `${tool} operation fields require project schema v165 or newer.`
+      );
+    });
+  }
+);
+
+it('allows kind-less edits to older Extrude operations', () => {
+  const { document, targetBodyId, ids } = fixture('revolve', true);
+  const older = atSchema(document, PROFILE_OPERATION_SCHEMA - 1);
+  const sketchId = older.sketchOrder[0]!;
+  const create = commandFactories.extrudeSketch({
+    name: 'Extrude',
+    ids,
+    sketchId,
+    distance: 8,
+    operation: 'new-body'
+  });
+  const update = commandFactories.updateFeature({
+    featureId: ids.featureId,
+    data: { operation: 'add', targetBodyId }
+  });
+  const replayed = replayCommands(older, [
+    create.serialize(),
+    update.serialize()
+  ]);
+  expect(listFeaturesInOrder(replayed).at(-1)!.data).toMatchObject({
+    featureKind: 'extrude',
+    operation: 'add',
+    targetBodyId
+  });
+});
 
 describe(
   'profile operation inference with exact solids',

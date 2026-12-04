@@ -37,9 +37,25 @@ export interface PqFloorMarkerStore {
    * Keeps `marker`. The caller has checked it against a verified list
    * (`checkPqFloorMarker`), which only accepts the same floor or the floor
    * of a replacement identity, so a save never moves an account back to
-   * unswitched. There is deliberately no way to delete a marker here.
+   * unswitched. There is deliberately no general way to delete a marker.
    */
   save(marker: StoredPqFloorMarker): void;
+  /**
+   * The user's explicit reset of what this browser remembers of the
+   * account (`forgetEarlierAccountTrust`), and nothing else: removes the
+   * marker only while the one `load` reads is exactly `expected`, the one
+   * the user's reset was offered for, comparing and removing in one
+   * synchronous step, so a floor another tab recorded since is kept.
+   * Nothing a server answers calls it (ADR-024, Anti-downgrade).
+   */
+  forgetIfCurrent(userId: string, expected: StoredPqFloorMarker): boolean;
+  /**
+   * The reset's rollback, and nothing else: puts back the marker
+   * `forgetIfCurrent` removed when the reset then finds the pin moved,
+   * only while no marker is held, so a floor another tab recorded since is
+   * kept. The restored marker was in force a moment before.
+   */
+  restoreIfAbsent(marker: StoredPqFloorMarker): void;
 }
 
 const MARKER_PREFIX = realmStorageName('openzcad:e2ee-pq-floor-marker:v1');
@@ -80,39 +96,70 @@ function parseMarker(
  * but unknown would be safer than absent; it cannot be known which floor it
  * named, so it reads as absent and the device-list pin still refuses a
  * rollback.
+ *
+ * localStorage is shared by every tab, and the user's reset in one tab
+ * removes the marker there; so whenever storage can be read it is the
+ * only source. This page's own copy stands in only for a marker storage
+ * cannot hold: storage blocked or absent, or this page's write of it
+ * refused (a full quota). Another tab never saw such a copy, so it cannot
+ * be stale against another tab's reset.
  */
 export function localStoragePqFloorMarkers(
-  storage: Pick<Storage, 'getItem' | 'setItem'> | null = typeof window ===
-  'undefined'
-    ? null
-    : window.localStorage
+  storage: Pick<
+    Storage,
+    'getItem' | 'setItem' | 'removeItem'
+  > | null = typeof window === 'undefined' ? null : window.localStorage
 ): PqFloorMarkerStore {
-  const memory = new Map<string, StoredPqFloorMarker>();
-  return {
-    load(userId) {
-      try {
-        const stored = parseMarker(
-          userId,
-          storage?.getItem(markerKey(userId)) ?? null
-        );
-        if (stored) return stored;
-      } catch {
-        // Blocked storage: this page's own copy still holds.
-      }
-      return memory.get(userId) ?? null;
-    },
-    save(marker) {
-      if (!parseMarker(marker.userId, JSON.stringify(marker))) {
-        throw new Error('Not a PQ floor marker');
-      }
-      memory.set(marker.userId, marker);
-      try {
-        storage?.setItem(markerKey(marker.userId), JSON.stringify(marker));
-      } catch {
-        // Best effort: see above.
-      }
+  /** Markers only this page holds: their write did not reach storage. */
+  const pageOnly = new Map<string, StoredPqFloorMarker>();
+  const read = (userId: string): StoredPqFloorMarker | null => {
+    try {
+      return parseMarker(userId, storage?.getItem(markerKey(userId)) ?? null);
+    } catch {
+      return null; // Blocked storage.
     }
   };
+  const load = (userId: string) => read(userId) ?? pageOnly.get(userId) ?? null;
+  const save = (marker: StoredPqFloorMarker) => {
+    if (!parseMarker(marker.userId, JSON.stringify(marker))) {
+      throw new Error('Not a PQ floor marker');
+    }
+    try {
+      if (!storage) throw new Error('No storage');
+      storage.setItem(markerKey(marker.userId), JSON.stringify(marker));
+      pageOnly.delete(marker.userId);
+    } catch {
+      // Best effort: this page keeps its own copy (see above).
+      pageOnly.set(marker.userId, marker);
+    }
+  };
+  return {
+    load,
+    save,
+    forgetIfCurrent(userId, expected) {
+      // Synchronous from the read to the removal: no other script of this
+      // page runs between them.
+      const stored = read(userId);
+      const current = stored ?? pageOnly.get(userId) ?? null;
+      if (!current || !sameMarker(current, expected)) return false;
+      pageOnly.delete(userId);
+      if (stored) storage?.removeItem(markerKey(userId));
+      return true;
+    },
+    restoreIfAbsent(marker) {
+      if (load(marker.userId) === null) save(marker);
+    }
+  };
+}
+
+function sameMarker(a: StoredPqFloorMarker, b: StoredPqFloorMarker): boolean {
+  return (
+    a.userId === b.userId &&
+    a.floorSequence === b.floorSequence &&
+    a.floorEntryHash === b.floorEntryHash &&
+    a.identityKeyHash === b.identityKeyHash &&
+    a.identityMlDsaKeyHash === b.identityMlDsaKeyHash
+  );
 }
 
 let shared: PqFloorMarkerStore | null = null;

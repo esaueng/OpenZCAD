@@ -10,7 +10,11 @@ import { forgetAccountShelf } from '../sealedShelfCore';
 import { forgetShareLinkNames } from './sealedShareLinkNames';
 import { forgetInvitationTombstones } from './invitationTombstonePins';
 
-/** Only the successful, explicitly requested erasure may reset local trust. */
+/**
+ * Erases the account and, on the answer that signed this browser out, its
+ * keys, MLS state and device here. It forgets no anti-downgrade trust (the
+ * pin and floor marker): only the user's reset does (#2618).
+ */
 export async function eraseAccountWithKeyCleanup<
   T extends { signedOut: boolean }
 >(input: {
@@ -26,8 +30,6 @@ export async function eraseAccountWithKeyCleanup<
   };
   requireCurrent();
   const store = input.store ?? deviceKeyStore();
-  const pin = input.userId ? await store.loadPin(input.userId) : null;
-  requireCurrent();
   const result = await input.erase();
   if (result.signedOut) {
     // Synchronous: neither a failed IndexedDB write nor a failed library read
@@ -49,8 +51,11 @@ export async function eraseAccountWithKeyCleanup<
       // Independent cleanups: one failing must not skip the others.
       if (input.userId) {
         const userId = input.userId;
+        // The device-list pin and the post-quantum floor marker stay: an
+        // erasure answer is the server's word, and a false one must leave
+        // the live account verifiable here. Only the user's reset in
+        // Settings forgets them (`forgetEarlierAccountTrust`, #2618).
         cleanup = await Promise.allSettled([
-          store.forgetErasedIdentity(userId, pin),
           mlsStores.indexedDbMlsSessionStore().deleteAccount(userId),
           shareWorkStore().deleteAccount(userId),
           projectAuthorityStore().deleteAccount(userId),

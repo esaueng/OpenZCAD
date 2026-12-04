@@ -1,4 +1,8 @@
-import type { Bytes, SignedDeviceListEntry } from '@openzcad/crypto';
+import type {
+  Bytes,
+  DeviceListPin,
+  SignedDeviceListEntry
+} from '@openzcad/crypto';
 import type {
   HybridSigningKey,
   PqKeyAlgorithm,
@@ -33,6 +37,13 @@ export interface PqApprovalAccess {
      * replacement, as a classical approval's does).
      */
     readonly withoutPin?: boolean;
+    /**
+     * With `withoutPin`: this browser's pin of the identity its floor
+     * marker names. A device-signed identity transition is accepted only
+     * through it (`verifyAccountDeviceListPq`); it is a check input only,
+     * and the caller persists nothing until the grant verifies.
+     */
+    readonly markedIdentityPin?: DeviceListPin;
   }): Promise<VerifiedPqDeviceList>;
   /** A certified post-quantum public key: fetched and checked by hash. */
   publicKey(algorithm: PqKeyAlgorithm, keyHash: Uint8Array): Promise<Bytes>;

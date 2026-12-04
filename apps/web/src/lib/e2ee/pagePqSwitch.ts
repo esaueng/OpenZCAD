@@ -5,8 +5,8 @@
  * projects and contacts; the commit phase (`commitPqSwitch`) and
  * per-credential migration (`migratePqCredential`); the account's status;
  * the optional version 2 fingerprint. Loaded lazily by Settings, only while
- * `E2EE_PQ_SWITCH_ENABLED` is on, so ML-KEM and ML-DSA stay out of every
- * other chunk.
+ * `E2EE_PQ_SWITCH_ENABLED` is on or the account has already switched, so
+ * ML-KEM and ML-DSA stay out of every other chunk.
  */
 import { identityFingerprintV2FromHashes } from '@openzcad/crypto/post-quantum';
 import {
@@ -23,10 +23,12 @@ import {
   commitPqSwitch,
   isSwitchedList,
   migratePqCredential,
+  readBackPqSwitch,
   readPqAccountStatus,
   readPqContactsFence,
   type PqAccountStatus,
   type PqCredential,
+  type PqFloorSlot,
   type StagedPqSwitchSummary
 } from './pqSwitch';
 import {
@@ -38,6 +40,7 @@ import { desktopFetch } from '../desktopBridge';
 
 export type {
   PqAccountStatus,
+  PqFloorSlot,
   PqCredential,
   PqSwitchPrepareProgress,
   PreparedPqSwitch,
@@ -65,8 +68,17 @@ export interface PqSwitchActions {
         staged: StagedPqSwitchSummary
       ) => Promise<PqCredential>;
       readonly acknowledgedNotCovered: boolean;
+      /** Called right before each append is sent, with its entry's slot. */
+      readonly onAppend?: (slot: PqFloorSlot) => void;
     }
   ): Promise<EncryptionState>;
+  /**
+   * After a commit that got no answer: the account read back and
+   * verified, switched or not. Rejects when it cannot be read.
+   */
+  readBack(
+    account: AccountView
+  ): Promise<Extract<EncryptionState, { kind: 'ready' }>>;
   migrate(
     account: AccountView,
     migrated: PqCredential,
@@ -119,10 +131,12 @@ export function pagePqSwitchActions(
           credentials: options.credentials,
           recoveryTest: options.recoveryTest,
           acknowledgedNotCovered: options.acknowledgedNotCovered,
+          onAppend: options.onAppend,
           readContactsFence: () =>
             readPqContactsFence(ctx, account, createContactsApi(fetcher))
         })
       ).state,
+    readBack: (account) => readBackPqSwitch(ctx, account),
     migrate: (account, migrated, credential) =>
       migratePqCredential({
         ctx: operationContext(ctx),
