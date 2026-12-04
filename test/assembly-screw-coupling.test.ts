@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { CommandManager, commandFactories } from '@openzcad/command-system';
+import {
+  CommandManager,
+  commandFactories,
+  replayCommands
+} from '@openzcad/command-system';
 import {
   assertStorableDocument,
   createProjectDocument,
@@ -441,8 +445,15 @@ describe('a ratio between any two joints (AS08)', () => {
       code(ratio(['arm', 0], ['cart', 0], 2, { driver: 'deg', driven: 'mm' }))
     ).toBeNull();
     // A ball's turns are not about one axis.
-    expect(code(ratio(['knob', 0], ['arm', 0], 1))).toBe('coupling:ball');
-    expect(code(ratio(['arm', 0], ['knob', 2], 1))).toBe('coupling:ball');
+    const turns = { driver: 'deg', driven: 'deg' } as const;
+    expect(code(ratio(['knob', 0], ['arm', 0], 1, turns))).toBe(
+      'coupling:ball'
+    );
+    expect(code(ratio(['arm', 0], ['knob', 2], 1, turns))).toBe(
+      'coupling:ball'
+    );
+    // A request without units is one logged before AS08: it still replays.
+    expect(code(ratio(['knob', 0], ['arm', 0], 1))).toBeNull();
     expect(code(ratio(['arm', 0], ['cart', 1], 1))).toBe('coupling:no-motion');
     expect(code(ratio(['arm', 0], ['arm', 0], 1))).toBe('coupling:self');
     expect(code(ratio(['arm', 0], ['gone', 0], 1))).toBe(
@@ -680,6 +691,38 @@ describe('screw and ratio coupling commands (AS08)', () => {
     expect(solveAssembly(opened.assembly!).values).toEqual(
       solveAssembly(manager.document.assembly!).values
     );
+  });
+
+  it('replays a ball coupling logged before AS08, and refuses a new one', () => {
+    const manager = assembled();
+    // The dial turns on a ball joint instead of its revolute one.
+    manager.execute(commandFactories.deleteAssemblyJoint({ jointId: 'dial' }));
+    manager.execute(
+      commandFactories.addAssemblyJoint({
+        joint: joint('knob', 'ball', 'housing', 'dial', UP, UP, [0, 0, 0])
+      })
+    );
+    const ball = (units?: { driver: 'deg'; driven: 'deg' }) =>
+      commandFactories.addAssemblyCoupling({
+        coupling: {
+          id: units ? 'new' : 'old',
+          name: 'Knob',
+          driver: { jointId: 'knob', dof: 0 },
+          driven: { jointId: 'turn', dof: 0 },
+          ratio: 2,
+          ...(units ? { units } : {})
+        }
+      });
+    expect(() =>
+      manager.execute(ball({ driver: 'deg', driven: 'deg' }))
+    ).toThrow(/knob is a ball joint/);
+    manager.execute(ball());
+    const replayed = replayCommands(
+      createProjectDocument('Vice', owner),
+      manager.document.commandLog
+    );
+    expect(replayed.assembly).toEqual(manager.document.assembly);
+    expect(replayed.assembly!.couplings!.map((c) => c.id)).toEqual(['old']);
   });
 
   it('plays a motion study that keys either end of the screw', () => {

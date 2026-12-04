@@ -2,6 +2,7 @@ import { useId, useState } from 'react';
 import { TriangleAlert } from 'lucide-react';
 import type { AnyCommand } from '@openzcad/command-system';
 import {
+  screwOfCoupling,
   type AssemblyCoupling,
   type AssemblyJoint,
   type AssemblyScrewHand,
@@ -10,7 +11,7 @@ import {
   type UnitSystem
 } from '@openzcad/shared';
 import {
-  couplingFormOf,
+  couplingRatioFormOf,
   couplingMotions,
   couplingTargets,
   jointCouplingAddCommand,
@@ -67,24 +68,31 @@ export function JointCouplingEditor({
   onCancel
 }: JointCouplingEditorProps) {
   const id = useId();
-  const editing = coupling ? couplingFormOf(set, coupling) : null;
+  // Edit: the stored ratio, and its thread when its joints make a screw;
+  // a screw can be edited either way, a ratio only as one.
+  const editRatio = coupling ? couplingRatioFormOf(set, coupling) : null;
+  const editScrew = coupling ? screwOfCoupling(set, coupling) : null;
   const own = couplingMotions(joint);
   const targets = couplingTargets(set, joint, unsolved);
   const partners = screwPartners(set, joint, unsolved);
-  const [kind, setKind] = useState<JointCouplingKind>(editing?.kind ?? 'ratio');
+  const [kind, setKind] = useState<JointCouplingKind>(
+    editScrew ? 'screw' : 'ratio'
+  );
   const [ownKey, setOwnKey] = useState(own[0] ? motionKey(own[0]) : '');
   const [targetKey, setTargetKey] = useState(
     targets[0] ? motionKey(targets[0]) : ''
   );
   const [partnerId, setPartnerId] = useState(partners[0]?.id ?? '');
-  const [ratioText, setRatioText] = useState(
-    editing?.kind === 'ratio' ? trim(editing.ratio) : '1'
+  // The fields start from the stored values, shown rounded; a field left
+  // as it opened saves the stored value exactly, never its rounding.
+  const [initialRatioText] = useState(editRatio ? trim(editRatio.ratio) : '1');
+  const [initialLeadText] = useState(
+    trim(editScrew ? editScrew.lead : defaultLead(lengthUnit))
   );
-  const [leadText, setLeadText] = useState(
-    trim(editing?.kind === 'screw' ? editing.lead : defaultLead(lengthUnit))
-  );
+  const [ratioText, setRatioText] = useState(initialRatioText);
+  const [leadText, setLeadText] = useState(initialLeadText);
   const [hand, setHand] = useState<AssemblyScrewHand>(
-    editing?.kind === 'screw' ? editing.hand : 'right'
+    editScrew ? editScrew.hand : 'right'
   );
   const [refusal, setRefusal] = useState<JointCouplingRefusal | null>(null);
 
@@ -97,25 +105,36 @@ export function JointCouplingEditor({
   const length = unitSymbol('mm', lengthUnit);
 
   // Edit: the stored coupling's motions; new: the ones picked here.
-  const ratioUnits =
-    editing?.kind === 'ratio'
-      ? editing.units
-      : ownMotion && target
-        ? { driver: ownMotion.unit, driven: target.unit }
-        : null;
+  const ratioUnits = coupling
+    ? (editRatio?.units ?? null)
+    : ownMotion && target
+      ? { driver: ownMotion.unit, driven: target.unit }
+      : null;
 
   const submit = () => {
     setRefusal(null);
     let planned:
       | { command: AnyCommand; name?: string }
       | { refusal: JointCouplingRefusal };
-    if (coupling && editing) {
+    if (coupling && editRatio) {
+      const unchangedRatio = ratioText === initialRatioText;
+      const unchangedScrew =
+        editScrew !== null &&
+        leadText === initialLeadText &&
+        hand === editScrew.hand;
       planned = jointCouplingUpdateCommand(
         set,
         coupling,
-        editing.kind === 'screw'
+        kind === 'screw' && editScrew && !unchangedScrew
           ? { kind: 'screw', lead: parse(leadText), hand }
-          : { kind: 'ratio', ratio: parse(ratioText), units: editing.units }
+          : {
+              kind: 'ratio',
+              ratio:
+                kind === 'screw' || unchangedRatio
+                  ? editRatio.ratio
+                  : parse(ratioText),
+              units: editRatio.units
+            }
       );
     } else if (kind === 'screw') {
       const partner = set.joints.find((j) => j.id === partnerId);
@@ -158,7 +177,7 @@ export function JointCouplingEditor({
     onApply(planned.command, done);
   };
 
-  const canScrew = editing ? editing.kind === 'screw' : partners.length > 0;
+  const canScrew = coupling ? editScrew !== null : partners.length > 0;
   const fieldId = (suffix: string) => `${id}-${suffix}`;
 
   return (
@@ -175,9 +194,10 @@ export function JointCouplingEditor({
           {name(coupling.driver.jointId)} drives {name(coupling.driven.jointId)}
           .
         </p>
-      ) : (
+      ) : null}
+      {!coupling || editScrew ? (
         <label className="assembly-coupling-field">
-          <span>Couple as</span>
+          <span>{coupling ? 'Edit as' : 'Couple as'}</span>
           <select
             className="assembly-select"
             aria-label="Coupling type"
@@ -193,7 +213,7 @@ export function JointCouplingEditor({
             </option>
           </select>
         </label>
-      )}
+      ) : null}
 
       {!coupling && kind === 'ratio' ? (
         <>

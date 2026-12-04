@@ -143,16 +143,14 @@ export type JointCouplingForm =
   | { kind: 'ratio'; ratio: number; units: AssemblyCouplingUnits };
 
 /**
- * What the form holds for a stored coupling it edits: its thread when its
- * joints make a screw, else its ratio in its motions' units. Null when a
+ * A stored coupling as a ratio in its motions' units, whatever made it (a
+ * screw can always be edited as the plain ratio it stores). Null when a
  * joint it names is gone.
  */
-export function couplingFormOf(
+export function couplingRatioFormOf(
   set: Pick<AssemblySet, 'joints'>,
   coupling: AssemblyCoupling
-): JointCouplingForm | null {
-  const screw = screwOfCoupling(set, coupling);
-  if (screw) return { kind: 'screw', ...screw };
+): Extract<JointCouplingForm, { kind: 'ratio' }> | null {
   const unitOf = (end: AssemblyCouplingEnd) => {
     const joint = set.joints.find((j) => j.id === end.jointId);
     return joint ? ASSEMBLY_JOINT_DOFS[joint.kind][end.dof] : undefined;
@@ -162,6 +160,21 @@ export function couplingFormOf(
   return driver && driven
     ? { kind: 'ratio', ratio: coupling.ratio, units: { driver, driven } }
     : null;
+}
+
+/**
+ * What the form holds for a stored coupling it edits: its thread when its
+ * joints make a screw, else its ratio in its motions' units. Null when a
+ * joint it names is gone.
+ */
+export function couplingFormOf(
+  set: Pick<AssemblySet, 'joints'>,
+  coupling: AssemblyCoupling
+): JointCouplingForm | null {
+  const screw = screwOfCoupling(set, coupling);
+  return screw
+    ? { kind: 'screw', ...screw }
+    : couplingRatioFormOf(set, coupling);
 }
 
 /** Whether `a` and `b` could make a screw, and the refusal when not. */

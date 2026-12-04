@@ -377,7 +377,7 @@ export function JointDetails({
                 type="button"
                 className="assembly-link-button"
                 aria-label={`Edit ${coupling.name}`}
-                title="Change the ratio; the joints keep their pose"
+                title="Change the ratio; the joints keep their saved pose"
                 onClick={() =>
                   setCouplingForm({ mode: 'edit', couplingId: coupling.id })
                 }

@@ -432,7 +432,8 @@ export type AssemblyCouplingRefusalCode =
   | 'coupling:no-motion'
   /**
    * A ball joint: its three turns are angles of one sequence, not motions
-   * about fixed axes, so no ratio describes a mechanism (AS08).
+   * about fixed axes, so no ratio describes a mechanism (AS08). Raised
+   * for a draft that gives its units; older commands without them replay.
    */
   | 'coupling:ball'
   /**
@@ -551,7 +552,9 @@ export function couplingAddError(
         'coupling:no-motion',
         `${joint.name} does not have that motion.`
       );
-    if (joint.kind === 'ball')
+    // Only for a ratio given with its units (AS08 requests): a command
+    // logged before AS08 that coupled a ball's turn must still replay.
+    if (joint.kind === 'ball' && draft.units)
       return refuse(
         'coupling:ball',
         `${joint.name} is a ball joint: its turns are not about one fixed axis, so it cannot be coupled.`
