@@ -220,6 +220,16 @@ describe.each(['memory', 'indexeddb'] as const)(
       expect((await right.loadDevice(USER))?.approval?.id).toBe('new_request');
       await left.clearApprovalIfCurrent(USER, 'new_request');
       expect((await right.loadDevice(USER))?.approval).toBeNull();
+      // A request from before `awaitingGrant` keeps waiting for its grant
+      // once withdrawn (#2618); a recorded answer is kept as it is.
+      expect((await right.loadDevice(USER))?.awaitingGrant).toBe(true);
+      await right.saveDevice({
+        ...stored,
+        awaitingGrant: false,
+        approval: { id: 'confirm', nonce: null }
+      });
+      await left.clearApprovalIfCurrent(USER, 'confirm');
+      expect((await right.loadDevice(USER))?.awaitingGrant).toBe(false);
       expect((await right.loadDevice(USER))?.signingPublicKey).toEqual(
         a.signingPublicKey
       );

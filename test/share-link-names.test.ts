@@ -14,13 +14,27 @@ import {
 import { exportAccountData } from '../apps/web/worker/accountExport';
 import worker from '../apps/web/worker/index';
 import { d1Database, migratedDatabase } from './d1-sqlite';
+import {
+  nextClassicalRevocation,
+  seedClassicalAccount,
+  seedClassicalEntry,
+  type PqAccount
+} from './support/e2ee-pq';
 
 const NOW = '2026-11-22T12:00:00.000Z';
 
-/** A record of the sealed layout at `sequence`; its content is opaque here. */
-function sealed(sequence: number, fill = 7): string {
+/** Each seeded account, by user id. */
+const accounts = new Map<string, PqAccount>();
+
+/**
+ * A record of the sealed layout at `sequence`, sealed (as its header says)
+ * under `userId`'s current account key; its content is opaque here.
+ */
+function sealed(sequence: number, fill = 7, userId = 'owner'): string {
   const bytes = new Uint8Array(1 + 32 + 4 + 12 + 16 + 8).fill(fill);
   bytes[0] = 1;
+  const account = accounts.get(userId);
+  if (account) bytes.set(account.entries.at(-1)!.accountKeyCommitment, 1);
   new DataView(bytes.buffer).setUint32(33, sequence);
   return Buffer.from(bytes).toString('base64url');
 }
@@ -29,34 +43,43 @@ let db: DatabaseSync | undefined;
 afterEach(() => {
   db?.close();
   db = undefined;
+  accounts.clear();
 });
 
-function withUsers(...ids: string[]) {
+async function withUsers(...ids: string[]) {
+  db?.close();
+  accounts.clear();
   db = migratedDatabase();
   for (const id of ids) {
     db.prepare(
       'INSERT INTO users (id, email, created_at) VALUES (?, ?, ?)'
     ).run(id, `${id}@example.com`, NOW);
+    accounts.set(id, await seedClassicalAccount(db, id, ['dev_a', 'dev_b']));
   }
   return d1Database(db);
 }
 
-const save = (expectedRevision: number, sequence: number, fill?: number) =>
+const save = (
+  expectedRevision: number,
+  sequence: number,
+  fill?: number,
+  userId = 'owner'
+) =>
   parseSaveShareLinkNamesRequest({
     expectedRevision,
-    record: sealed(sequence, fill)
+    record: sealed(sequence, fill, userId)
   });
 
 describe('share link name storage (migration 0067)', () => {
   it('is ready on the migrated schema and not before it', async () => {
-    expect(await isShareLinkNameStorageReady(withUsers())).toBe(true);
+    expect(await isShareLinkNameStorageReady(await withUsers())).toBe(true);
     const bare = new DatabaseSync(':memory:');
     expect(await isShareLinkNameStorageReady(d1Database(bare))).toBe(false);
     bare.close();
   });
 
   it('stores per account with compare-and-set on the revision', async () => {
-    const d1 = withUsers('owner', 'other');
+    const d1 = await withUsers('owner', 'other');
     expect(await loadShareLinkNames(d1, 'owner')).toEqual({
       revision: 0,
       sequence: 0,
@@ -84,7 +107,7 @@ describe('share link name storage (migration 0067)', () => {
   });
 
   it('never lets a write lower or repeat the sealed sequence', async () => {
-    const d1 = withUsers('owner');
+    const d1 = await withUsers('owner');
     await saveShareLinkNames(d1, 'owner', save(0, 4));
     for (const sequence of [3, 4]) {
       const refused = saveShareLinkNames(d1, 'owner', save(1, sequence, 9));
@@ -98,7 +121,7 @@ describe('share link name storage (migration 0067)', () => {
   });
 
   it('refuses writes while the account is being erased, and erases with it', async () => {
-    const d1 = withUsers('owner');
+    const d1 = await withUsers('owner');
     await saveShareLinkNames(d1, 'owner', save(0, 1));
     db!
       .prepare(
@@ -113,16 +136,16 @@ describe('share link name storage (migration 0067)', () => {
   });
 
   it('goes with the user row', async () => {
-    const d1 = withUsers('owner');
+    const d1 = await withUsers('owner');
     await saveShareLinkNames(d1, 'owner', save(0, 1));
     db!.prepare('DELETE FROM users WHERE id = ?').run('owner');
     expect((await loadShareLinkNames(d1, 'owner')).revision).toBe(0);
   });
 
   it('is included, opaque, in the account export for its owner only', async () => {
-    const d1 = withUsers('owner', 'other');
+    const d1 = await withUsers('owner', 'other');
     await saveShareLinkNames(d1, 'owner', save(0, 1));
-    await saveShareLinkNames(d1, 'other', save(0, 3, 2));
+    await saveShareLinkNames(d1, 'other', save(0, 3, 2, 'other'));
     const exportedResponse = await exportAccountData(
       {
         userId: toUserId('owner'),
@@ -138,6 +161,43 @@ describe('share link name storage (migration 0067)', () => {
     expect(rows).toEqual([
       expect.objectContaining({ revision: 1, sequence: 1, record: sealed(1) })
     ]);
+  });
+});
+
+describe('the account key a link names record names (#2618)', () => {
+  it('stores a record only under the key the device list certifies now', async () => {
+    const d1 = await withUsers('owner');
+    await saveShareLinkNames(d1, 'owner', save(0, 1));
+    const owner = accounts.get('owner')!;
+    const replaced = sealed(2);
+    // dev_b is removed and the key rotates; dev_b still holds K₁.
+    await seedClassicalEntry(
+      db!,
+      owner,
+      await nextClassicalRevocation(owner, 'dev_b')
+    );
+    const refused = saveShareLinkNames(
+      d1,
+      'owner',
+      parseSaveShareLinkNamesRequest({ expectedRevision: 1, record: replaced })
+    );
+    await expect(refused).rejects.toBeInstanceOf(ShareLinkNamesRequestError);
+    await refused.catch((error: ShareLinkNamesRequestError) => {
+      expect(error.status).toBe(409);
+      expect(error.code).toBe('E2EE_ACCOUNT_KEY_CHANGED');
+    });
+    expect((await loadShareLinkNames(d1, 'owner')).sequence).toBe(1);
+    // Resealed under the new key, it is stored.
+    expect(await saveShareLinkNames(d1, 'owner', save(1, 2))).toMatchObject({
+      revision: 2,
+      sequence: 2
+    });
+    // An account without a device list names no key at all.
+    const keyless = await withUsers('owner');
+    db!.prepare('DELETE FROM e2ee_identities WHERE user_id = ?').run('owner');
+    await expect(
+      saveShareLinkNames(keyless, 'owner', save(0, 1))
+    ).rejects.toBeInstanceOf(ShareLinkNamesRequestError);
   });
 });
 
@@ -212,7 +272,7 @@ describe('/api/share-link-names', () => {
     });
 
   it('reads, writes and answers a conflict with the current copy', async () => {
-    const d1 = withUsers('user_beta_dev');
+    const d1 = await withUsers('user_beta_dev');
     const empty = await worker.fetch(new Request(route), env(d1));
     expect(empty.status).toBe(200);
     expect(await empty.json()).toMatchObject({
@@ -222,24 +282,28 @@ describe('/api/share-link-names', () => {
     });
 
     const written = await worker.fetch(
-      put({ expectedRevision: 0, record: sealed(1) }),
+      put({ expectedRevision: 0, record: sealed(1, 7, 'user_beta_dev') }),
       env(d1)
     );
     expect(written.status).toBe(200);
     expect(await written.json()).toMatchObject({ revision: 1, sequence: 1 });
 
     const conflict = await worker.fetch(
-      put({ expectedRevision: 0, record: sealed(2) }),
+      put({ expectedRevision: 0, record: sealed(2, 7, 'user_beta_dev') }),
       env(d1)
     );
     expect(conflict.status).toBe(409);
     expect(await conflict.json()).toMatchObject({
       code: 'SHARE_LINK_NAMES_CONFLICT',
-      current: { revision: 1, sequence: 1, record: sealed(1) }
+      current: {
+        revision: 1,
+        sequence: 1,
+        record: sealed(1, 7, 'user_beta_dev')
+      }
     });
 
     const rollback = await worker.fetch(
-      put({ expectedRevision: 1, record: sealed(1, 3) }),
+      put({ expectedRevision: 1, record: sealed(1, 3, 'user_beta_dev') }),
       env(d1)
     );
     expect(rollback.status).toBe(409);
@@ -255,7 +319,7 @@ describe('/api/share-link-names', () => {
   });
 
   it('stays closed unless the account may encrypt projects', async () => {
-    const d1 = withUsers('user_beta_dev');
+    const d1 = await withUsers('user_beta_dev');
     for (const request of [
       new Request(route),
       put({ expectedRevision: 0, record: sealed(1) })

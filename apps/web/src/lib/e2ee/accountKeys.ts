@@ -41,6 +41,7 @@ import {
   verifyScannedDeviceKey,
   wrapKey,
   type Bytes,
+  type GuardOptions,
   type DeviceApprovalContactsHead,
   type DeviceApprovalGrant,
   type DeviceApprovalKeys,
@@ -85,6 +86,7 @@ import {
 } from './passkeys';
 import {
   DeviceListPinConflict,
+  deviceAwaitsGrant,
   type DeviceKeyStore,
   type DeviceSigningKeys,
   type DeviceUnlockKeys,
@@ -100,6 +102,7 @@ import type {
 } from '@openzcad/crypto/post-quantum';
 import { sendingWith } from '../sendChecks';
 import {
+  beforeAccountKeyRotation,
   keyOperationGuard,
   lockAccount,
   captureAccountKeyRead,
@@ -654,8 +657,11 @@ function targetMethod(target: UnlockTarget) {
     : ('passkey-prf' as const);
 }
 
-async function encryptionKeyId(encryptionPublicKey: Uint8Array) {
-  return toHex(await publicKeyHash(encryptionPublicKey));
+async function encryptionKeyId(
+  encryptionPublicKey: Uint8Array,
+  guard?: GuardOptions
+) {
+  return toHex(await publicKeyHash(encryptionPublicKey, guard));
 }
 
 /**
@@ -865,10 +871,15 @@ function statusOf(
   if (!device) return 'none';
   const live = list.devices.find((d) => d.deviceId === device.deviceId);
   if (live) {
-    return sameBytes(live.signingKey, device.signingPublicKey) &&
-      sameBytes(live.unlockKey, device.unlockPublicKey)
-      ? 'certified'
-      : 'removed';
+    if (
+      !sameBytes(live.signingKey, device.signingPublicKey) ||
+      !sameBytes(live.unlockKey, device.unlockPublicKey)
+    )
+      return 'removed';
+    // Listed by an approval that has not finished here (#2618): the
+    // approver certified this device, but its grant has not verified and
+    // the contacts head it carries is not adopted yet.
+    return deviceAwaitsGrant(device) ? 'pending' : 'certified';
   }
   if (
     list.revoked.some(
@@ -903,7 +914,10 @@ async function rememberAccountKey(
   requireCurrent: () => void,
   byCredential = false
 ): Promise<void> {
-  const commitment = await accountKeyCommitment(accountKey);
+  // Every hash, unwrap and import below runs under the guard, so a lock
+  // at any point opens no encryption key.
+  const guard: GuardOptions = { assertActive: requireCurrent };
+  const commitment = await accountKeyCommitment(accountKey, guard);
   if (!sameBytes(commitment, list.head.accountKeyCommitment)) {
     throw new EncryptionFlowError(
       'key-mismatch',
@@ -916,13 +930,14 @@ async function rememberAccountKey(
     {
       purpose: 'encryption-private-key',
       userId,
-      keyId: await encryptionKeyId(list.head.encryptionKey)
-    }
+      keyId: await encryptionKeyId(list.head.encryptionKey, guard)
+    },
+    guard
   );
   try {
     if (
       !sameBytes(
-        await publicKeyOfPrivateKey(pkcs8, 'ECDH'),
+        await publicKeyOfPrivateKey(pkcs8, 'ECDH', guard),
         list.head.encryptionKey
       )
     ) {
@@ -931,7 +946,11 @@ async function rememberAccountKey(
         'The encryption key does not match the one your device list certifies.'
       );
     }
-    const encryptionPrivateKey = await importEncryptionPrivateKey(pkcs8, false);
+    const encryptionPrivateKey = await importEncryptionPrivateKey(
+      pkcs8,
+      false,
+      guard
+    );
     requireCurrent();
     rememberUnlockedAccount(userId, {
       generation,
@@ -968,9 +987,12 @@ async function unlockThisDevice(
     certified ? 'account-key' : 'account-key-approval',
     device.deviceId
   );
+  // The load's guard (the view, the session and the caller's own) reaches
+  // the stored recipient, the open and every primitive under them.
+  const guarded: E2eeContext = { ...ctx, assertActive: requireCurrent };
   const accountKey = isPqSwitchedAccount(ctx.userId, list)
     ? // After the floor: Seal 2 to a certified PQ device only (ADR-024).
-      await withPqRecipient(ctx, async (pqCtx) =>
+      await withPqRecipient(guarded, async (pqCtx) =>
         (await import('./pqSwitch')).openDeviceAccountKeyPq(
           pqCtx,
           list,
@@ -990,7 +1012,8 @@ async function unlockThisDevice(
           userId: ctx.userId,
           method: certified ? 'device' : 'device-approval',
           unlockId: device.deviceId
-        }
+        },
+        { assertActive: requireCurrent }
       );
   let remembered = false;
   try {
@@ -1198,6 +1221,10 @@ export async function loadEncryption(
   // An unlocked device reports its day, at most once a day (migration
   // 0069), beside the load: it never delays or fails it.
   if (unlocked && device) void reportDeviceUse(ctx, device.deviceId);
+  // The Keychain item of a device this one replaced goes once its entry
+  // has (#2618), beside the load as well.
+  if (deviceStatus === 'certified' && device?.replacedKeychainKeyId)
+    void forgetReplacedDeviceKeys(ctx, list).catch(() => undefined);
   return identityChanged
     ? { kind: 'identity-changed', account }
     : { kind: 'ready', account };
@@ -1295,6 +1322,69 @@ export function isPqPendingDevice(
   const listed = account.list.devices.find((d) => d.deviceId === deviceId) as
     { readonly pq?: unknown } | undefined;
   return listed?.pq === null;
+}
+
+/**
+ * This device is listed, but joined by an approval whose grant it has not
+ * verified yet (#2618): the approver's certifying entry and Seal 2 wrap
+ * landed, and its grant did not. It stays `pending` and locked until the
+ * grant verifies and its contacts head is adopted (`advanceApprovalAsNewDevice`
+ * resumes that), or a recovery key or passkey enrolls it instead. Nothing
+ * is read meanwhile, contacts included: the first contacts head this
+ * device pins must be the approver's, not one the server picks.
+ */
+export function awaitingApprovalGrant(
+  account: Pick<AccountView, 'list' | 'device'>
+): boolean {
+  const device = account.device;
+  return (
+    !!device &&
+    deviceAwaitsGrant(device) &&
+    account.list.devices.some(
+      (d) =>
+        d.deviceId === device.deviceId &&
+        sameBytes(d.signingKey, device.signingPublicKey)
+    )
+  );
+}
+
+/**
+ * Where this device of a switched account stands with the post-quantum
+ * keys its listed row certifies (`checkCertifiedPqKeys`, #2618): `lost`
+ * when this browser no longer holds them (its PQ key store was cleared
+ * while its device record stayed), so it can neither open K₂ by itself nor
+ * be approved again under its device id: approval would certify other PQ
+ * keys under an id the list already binds, and `replaceThisDevice` gives
+ * it a new id instead. `restored` when a desktop device's cache was
+ * rebuilt from keys the Keychain still holds: a reload opens K₂ by device.
+ * Loads the post-quantum code only for a switched account's listed device
+ * (certified, or awaiting its approval grant).
+ */
+export async function checkPqDeviceKeys(
+  ctx: E2eeContext,
+  account: Pick<AccountView, 'list' | 'device' | 'deviceStatus'>
+): Promise<'none' | 'held' | 'restored' | 'lost'> {
+  const device = account.device;
+  if (
+    !device ||
+    (account.deviceStatus !== 'certified' && !awaitingApprovalGrant(account)) ||
+    !(account.list as { readonly floor?: unknown }).floor
+  )
+    return 'none';
+  const { checkCertifiedPqKeys } = await import('./pqDeviceKeys');
+  // The operation's guard reaches every hash and the Keychain's answer,
+  // before the desktop cache is rebuilt.
+  return checkCertifiedPqKeys(ctx, account.list, device, {
+    assertActive: () => requireActiveKeyContext(ctx)
+  });
+}
+
+/** Whether `checkPqDeviceKeys` finds this device's PQ keys lost. */
+export async function pqDeviceKeysLost(
+  ctx: E2eeContext,
+  account: Pick<AccountView, 'list' | 'device' | 'deviceStatus'>
+): Promise<boolean> {
+  return (await checkPqDeviceKeys(ctx, account)) === 'lost';
 }
 
 /**
@@ -1463,6 +1553,27 @@ export interface OpenedHybridIdentity {
   readonly accountKey: Bytes;
 }
 
+/**
+ * `signer` with `guard` checked too, as each signature starts and between
+ * its halves, after any guard the signer already carries.
+ */
+function withGuard<S extends HybridSigningKey>(
+  signer: S,
+  guard: () => void
+): S {
+  const own = signer.assertActive;
+  return {
+    ...signer,
+    assertActive:
+      own && own !== guard
+        ? () => {
+            own();
+            guard();
+          }
+        : guard
+  };
+}
+
 export async function openHybridIdentity(
   ctx: E2eeContext,
   account: AccountView,
@@ -1482,7 +1593,10 @@ export async function openHybridIdentity(
     identityPrivateKey: opened.identityPrivateKey,
     identity: {
       ecdsaPrivateKey: opened.identityPrivateKey,
-      mlDsaSeed: opened.identityMlDsaSeed
+      mlDsaSeed: opened.identityMlDsaSeed,
+      // Every signature with this pair checks the operation, as it starts
+      // and between its halves (`signHybrid`).
+      assertActive: () => requireActiveKeyContext(ctx)
     },
     identityPkcs8: opened.identityPkcs8,
     accountKey: opened.accountKey
@@ -2167,17 +2281,27 @@ async function enrollWithUnlockMethodLocked(
   const { identityPrivateKey, accountKey } = opened;
   const certifyPq = async (device: StoredDevice) => {
     const { certifyOwnDevicePq } = await import('./pqPostFloor');
-    return certifyOwnDevicePq(ctx, account, device, {
-      identityPrivateKey,
-      identity: {
-        ecdsaPrivateKey: identityPrivateKey,
-        mlDsaSeed: pq!.mlDsaSeed
+    return certifyOwnDevicePq(
+      ctx,
+      account,
+      device,
+      {
+        identityPrivateKey,
+        identity: {
+          ecdsaPrivateKey: identityPrivateKey,
+          mlDsaSeed: pq!.mlDsaSeed
+        },
+        accountKey
       },
-      accountKey
-    });
+      // Only once this credential's own certification committed (#2618).
+      () => endEnrollmentByCredential(ctx, device)
+    );
   };
+  // Listed by an approval whose grant never arrived (#2618): the credential
+  // enrolls it instead, as it would a fresh browser, with no new entry.
+  const awaitedGrant = awaitingApprovalGrant(account);
   try {
-    if (account.deviceStatus === 'certified') {
+    if (account.deviceStatus === 'certified' || awaitedGrant) {
       try {
         // A replacement may have reached the server while its local pin CAS
         // lost a race. The saved recovery key can explicitly trust that new
@@ -2185,6 +2309,8 @@ async function enrollWithUnlockMethodLocked(
         await persistDeviceList(ctx, account.list, {
           replaceIdentityFrom: account.persistedPin
         });
+        if (awaitedGrant && account.device)
+          await endEnrollmentByCredential(ctx, account.device);
         const next = await loadEncryption(ctx);
         await afterIdentityKey(ctx, next, identityPrivateKey);
         return next;
@@ -2201,6 +2327,10 @@ async function enrollWithUnlockMethodLocked(
       await ctx.store.clearApprovalIfCurrent(ctx.userId, stored.approval.id);
       stored = await ctx.store.loadDevice(ctx.userId);
     }
+    // A device still waiting for a grant keeps its mark until the entry
+    // this credential writes commits (#2618): if that append loses to an
+    // approver's certification of the same device, the grant is still the
+    // only way in, or this credential again from a fresh view.
     let device = stored;
     if (
       stored &&
@@ -2267,6 +2397,8 @@ async function enrollWithUnlockMethodLocked(
       replaceIdentityFrom: account.persistedPin,
       written: signed.entry
     });
+    // This credential's own entry lists the device: it is enrolled.
+    await endEnrollmentByCredential(ctx, device);
     // This device is in the list now, so a renewal names it too.
     const next = await loadEncryption(ctx);
     await afterIdentityKey(ctx, next, identityPrivateKey);
@@ -2442,6 +2574,9 @@ async function rotateAccountKeys(
   authorization: UnlockAuthorization,
   participant?: RemovalParticipantStep
 ): Promise<EncryptionState> {
+  // The account's records as they are under the key this replaces, so this
+  // page carries over what the account holds (#2618). Best effort, bounded.
+  await beforeAccountKeyRotation(ctx.userId);
   return ctx.store.withDeviceLock(ctx.userId, async () => {
     requireActiveKeyContext(ctx);
     return rotateAccountKeysLocked(
@@ -2728,6 +2863,8 @@ export async function replaceRecoveryKey(
   // After the floor, one key operation from the start: captured before the
   // wait for the device lock, so a lock during that wait stops it too.
   const operation = operationContext(ctx);
+  // As for `rotateAccountKeys`: the records under the key this replaces.
+  await beforeAccountKeyRotation(ctx.userId);
   return ctx.store.withDeviceLock(ctx.userId, async () => {
     requireActiveKeyContext(ctx);
     return replaceRecoveryKeyLocked(
@@ -2999,6 +3136,130 @@ export async function forgetThisDevice(ctx: E2eeContext): Promise<void> {
 }
 
 /**
+ * Replaces this browser's device after it lost its post-quantum keys
+ * (`pqDeviceKeysLost`, #2618): a new device id with new P-256 keys takes
+ * the place of the stored record, and its PQ keys are made when it asks to
+ * join. It then joins as any new device does: by approval from another
+ * device (certified as a new row, never under the old id) or by recovery
+ * key or passkey. The device-list pin and the post-quantum floor marker
+ * stay as they are, so the replacement verifies the same list from the
+ * same trust. The old entry stays listed until it is removed through the
+ * usual device removal (`removeDevice`); `replacesDeviceId` names it.
+ * On desktop the old device's Keychain item is kept, not deleted, until
+ * that entry is gone (`forgetReplacedDeviceKeys`): keys a listed row
+ * certifies are never removed here, and a Keychain that still holds the
+ * certified PQ keys is never replaced at all (`checkPqDeviceKeys`).
+ * Writes nothing to the server but withdrawing an open request.
+ */
+export async function replaceThisDevice(
+  ctx: E2eeContext,
+  account: AccountView,
+  label: string
+): Promise<EncryptionState> {
+  const requireCurrent = () => {
+    if (ctx.isCurrent && !ctx.isCurrent())
+      throw new EncryptionFlowError(
+        'invalid-request',
+        'The account session ended.'
+      );
+  };
+  return ctx.store.withDeviceLock(ctx.userId, async () => {
+    requireCurrent();
+    const stored = await ctx.store.loadDevice(ctx.userId);
+    requireCurrent();
+    if (
+      !stored ||
+      stored.deviceId !== account.device?.deviceId ||
+      !sameBytes(stored.signingPublicKey, account.device.signingPublicKey)
+    )
+      throw new EncryptionFlowError(
+        'invalid-request',
+        'The device changed in another tab. Refresh and try again.'
+      );
+    if (!(await pqDeviceKeysLost(ctx, { ...account, device: stored })))
+      throw new EncryptionFlowError(
+        'invalid-request',
+        'This device still holds its keys. Reload and unlock it instead of replacing it.'
+      );
+    const { keychainKeyIdOf } = await import('./keychainDeviceKeys');
+    requireCurrent();
+    if (stored.approval)
+      await confirmApprovalCancellation(
+        ctx.api,
+        stored.approval.id,
+        requireCurrent
+      );
+    const replacement = await withNewDevice(
+      ctx,
+      label,
+      requireCurrent,
+      async (candidate) => {
+        const next: StoredDevice = {
+          ...candidate,
+          // A new device: enrolled only by a grant or a credential, never by
+          // anything it finds on the server before then.
+          awaitingGrant: true,
+          replacesDeviceId: stored.deviceId,
+          replacedKeychainKeyId: keychainKeyIdOf(stored)
+        };
+        return (await ctx.store.replaceDeviceIfCurrent(stored, next, {
+          keepReplacedKeys: true
+        }))
+          ? next
+          : null;
+      }
+    );
+    if (!replacement)
+      throw new EncryptionFlowError(
+        'invalid-request',
+        'The device changed in another tab. Refresh and try again.'
+      );
+    // The old id's PQ record (if any is left) can never open anything.
+    await (await pqKeyStoreOf(ctx)).deleteKeys(ctx.userId, stored.deviceId);
+    // A recovery key or passkey may have opened K₂ for this page; it now
+    // belongs to no device this browser holds.
+    lockAccount(ctx.userId);
+    return loadEncryption(ctx);
+  });
+}
+
+/**
+ * Removes the Keychain item of the device this one replaced
+ * (`replaceThisDevice`) once its entry is no longer listed and this device
+ * is certified (#2618). Best effort, under the device lock: a failure
+ * leaves the record naming the item for the next load.
+ */
+async function forgetReplacedDeviceKeys(
+  ctx: E2eeContext,
+  list: VerifiedDeviceList
+): Promise<void> {
+  await ctx.store.withDeviceLock(ctx.userId, async () => {
+    const current = await ctx.store.loadDevice(ctx.userId);
+    const keyId = current?.replacedKeychainKeyId;
+    if (
+      !current ||
+      !keyId ||
+      !list.devices.some(
+        (d) =>
+          d.deviceId === current.deviceId &&
+          sameBytes(d.signingKey, current.signingPublicKey)
+      ) ||
+      list.devices.some((d) => d.deviceId === current.replacesDeviceId)
+    )
+      return;
+    const { keychainKeyIdOf, tauriKeychainHost } =
+      await import('./keychainDeviceKeys');
+    // Never this device's own keys.
+    if (keychainKeyIdOf(current) === keyId) return;
+    await (ctx.keychainHost ?? tauriKeychainHost).remove(keyId);
+    await ctx.store.replaceDeviceIfCurrent(current, {
+      ...current,
+      replacedKeychainKeyId: null
+    });
+  });
+}
+
+/**
  * What the user's reset offer was made for: the device-list pin and the
  * post-quantum floor marker this browser held when Settings showed it, both
  * read from storage. The reset clears exactly these or nothing.
@@ -3227,7 +3488,8 @@ export type NewDeviceApprovalStep =
 export async function requestApproval(
   ctx: E2eeContext,
   account:
-    | (Pick<AccountView, 'deviceStatus'> & Partial<Pick<AccountView, 'device'>>)
+    | (Pick<AccountView, 'deviceStatus'> &
+        Partial<Pick<AccountView, 'device' | 'list'>>)
     | null,
   label: string,
   /**
@@ -3285,6 +3547,18 @@ export async function requestApproval(
         'invalid-request',
         'Refresh the removed device before asking for approval.'
       );
+    const replacingRemoved =
+      !!stored &&
+      account?.deviceStatus === 'removed' &&
+      account.device?.deviceId === stored.deviceId;
+    // The account as the server shows it now, not as the view that asked
+    // saw it (#2618): another tab may have finished this device's approval,
+    // or an approver may have certified it, since that view loaded. Read
+    // before anything changes: a list that fails this browser's pin
+    // refuses the request with the device record and its request intact.
+    const shownForStored =
+      stored && !replacingRemoved ? await readShownDevice(ctx, stored) : null;
+    requireCurrent();
     if (stored?.approval) {
       await confirmApprovalCancellation(
         ctx.api,
@@ -3300,19 +3574,21 @@ export async function requestApproval(
         );
     }
     requireCurrent();
+    // A device made here joins only by a grant, even if a request whose
+    // record never committed got it listed (#2618).
+    const awaiting = (candidate: StoredDevice): StoredDevice => ({
+      ...candidate,
+      awaitingGrant: true
+    });
     let device = stored;
-    if (
-      stored &&
-      account?.deviceStatus === 'removed' &&
-      account.device?.deviceId === stored.deviceId
-    ) {
+    if (stored && replacingRemoved) {
       device = await withNewDevice(
         ctx,
         label,
         requireCurrent,
         async (candidate) =>
-          (await ctx.store.replaceDeviceIfCurrent(stored, candidate))
-            ? candidate
+          (await ctx.store.replaceDeviceIfCurrent(stored, awaiting(candidate)))
+            ? awaiting(candidate)
             : null
       );
       if (!device)
@@ -3322,12 +3598,36 @@ export async function requestApproval(
         );
     } else if (!device) {
       device = await withNewDevice(ctx, label, requireCurrent, (candidate) =>
-        ctx.store.getOrCreateDevice(candidate)
+        ctx.store.getOrCreateDevice(awaiting(candidate))
       );
     }
+    // Withdrawing the old request leaves the device's keys and its mark as
+    // they were, so the read above still describes `device`.
+    const shown =
+      device === stored && shownForStored && stored.deviceId === device.deviceId
+        ? shownForStored
+        : null;
     const withDeviceKeys = async () => {
-      const { devicePqPublicKeys, getOrCreatePqDeviceKeys } =
-        await import('./pqDeviceKeys');
+      const {
+        certifiedPqKeysLost,
+        devicePqPublicKeys,
+        getOrCreatePqDeviceKeys
+      } = await import('./pqDeviceKeys');
+      // A device certified with PQ keys this browser lost never asks again
+      // under its id with new ones (#2618): the approver refuses that, and
+      // it would bind other keys to a listed id. It is replaced instead.
+      const list = shown?.list ?? account?.list;
+      if (
+        list &&
+        (await certifiedPqKeysLost(ctx, list, device, {
+          assertActive: () => requireActiveKeyContext(ctx)
+        }))
+      )
+        throw new EncryptionFlowError(
+          'key-mismatch',
+          'This device lost its post-quantum keys, so it can’t be approved under its old name. Replace this device to ask as a new one.'
+        );
+      requireCurrent();
       pqKeys = requestKeys(
         devicePqPublicKeys(await getOrCreatePqDeviceKeys(ctx, device))
       );
@@ -3408,9 +3708,16 @@ export async function requestApproval(
         'The server cannot relay a post-quantum approval request yet. Try again later.'
       );
     }
+    // A device that is not already enrolled joins by this approval: it
+    // stays pending until the grant verifies, even once the approver's
+    // entry lists it (#2618). One already enrolled is only asking to have
+    // its contacts head confirmed, or to upgrade. Decided from the stored
+    // record this request replaces (compare-and-set below) and the list
+    // read under this lock, never from the view.
     const requested: StoredDevice = {
       ...device,
       label: normalizeDeviceLabel(label),
+      awaitingGrant: !shown?.enrolled,
       approval: {
         id: approval.id,
         nonce,
@@ -3440,6 +3747,79 @@ export async function requestApproval(
       scanCode: await deviceScanCode(requested)
     };
   });
+}
+
+/**
+ * The account's current device list as the server shows it, for a request
+ * by `device` (#2618), without persisting anything, and whether `device` is
+ * already enrolled: not waiting for a grant, and listed with its keys in
+ * the list verified under this browser's pin. Nothing unverified counts
+ * (an `account-key-approval` wrap is the server's word only).
+ *
+ * A list that fails the pin refuses the request, as `loadEncryption` shows
+ * a fork: an older or forked list must not reopen a device's enrolment.
+ * The one exception is an identity this browser has not pinned yet
+ * (`context-mismatch`): the re-approval that follows compares codes, and
+ * the device counts as not enrolled under the new identity.
+ */
+async function readShownDevice(
+  ctx: E2eeContext,
+  device: StoredDevice
+): Promise<{
+  readonly list: VerifiedDeviceList | null;
+  readonly enrolled: boolean;
+}> {
+  const current = (await ctx.api.account()).current;
+  if (!current) return { list: null, enrolled: false };
+  const identityKey = fromBase64Url(current.identityKey);
+  const pin = (await ctx.store.loadPin(ctx.userId)) ?? undefined;
+  const verify = async (
+    withPin: DeviceListPin | undefined,
+    markedIdentityPin?: DeviceListPin
+  ): Promise<VerifiedDeviceList> => {
+    const list = await verifyAccountList(
+      ctx.userId,
+      current,
+      identityKey,
+      decodeChain(current),
+      withPin,
+      markedIdentityPin
+    );
+    if (list.userId !== ctx.userId)
+      throw new EncryptionFlowError(
+        'invalid-request',
+        'The device list belongs to another account.'
+      );
+    return list;
+  };
+  let pinned: VerifiedDeviceList;
+  try {
+    pinned = await verify(pin);
+  } catch (error) {
+    if (
+      (pin && isE2eeError(error, 'context-mismatch')) ||
+      (error instanceof DeviceListPinConflict && error.reason === 'identity')
+    )
+      return { list: await verify(undefined, pin), enrolled: false };
+    if (
+      error instanceof PqDowngradeError ||
+      error instanceof EncryptionFlowError
+    )
+      throw error;
+    throw new EncryptionFlowError(
+      'invalid-request',
+      'The server showed this device an older or different device list than it has already seen. Reload before asking for approval.'
+    );
+  }
+  const enrolled =
+    !deviceAwaitsGrant(device) &&
+    pinned.devices.some(
+      (d) =>
+        d.deviceId === device.deviceId &&
+        sameBytes(d.signingKey, device.signingPublicKey) &&
+        sameBytes(d.unlockKey, device.unlockPublicKey)
+    );
+  return { list: pinned, enrolled };
 }
 
 /**
@@ -3974,13 +4354,90 @@ async function completeRequesterApproval(
       );
     }
   }
-  await ctx.store.clearApprovalIfCurrent(ctx.userId, device.approval!.id);
+  // Only now does this device count as enrolled (#2618): the request and
+  // its `awaitingGrant` mark go in one write.
+  await finishApprovalEnrollment(ctx, device.approval!.id, guard);
   guard();
   await ctx.api.cancelApproval(approval.id).catch(() => undefined);
   guard();
   const state = await loadEncryption(ctx);
   guard();
   return state;
+}
+
+/**
+ * Clears this device's approval request `approvalId` once its grant was
+ * accepted, together with the `awaitingGrant` mark that kept a listed
+ * device pending until then. Another tab that finished first leaves
+ * nothing to do.
+ */
+async function finishApprovalEnrollment(
+  ctx: E2eeContext,
+  approvalId: string,
+  guard: () => void
+): Promise<void> {
+  const current = await ctx.store.loadDevice(ctx.userId);
+  guard();
+  if (current?.approval?.id !== approvalId) return;
+  if (
+    !(await ctx.store.replaceDeviceIfCurrent(current, {
+      ...current,
+      approval: null,
+      awaitingGrant: false
+    }))
+  )
+    throw new EncryptionFlowError(
+      'invalid-request',
+      'The approval changed in another tab. Refresh and try again.'
+    );
+}
+
+/**
+ * A recovery key or passkey enrolls a device whose approval never finished
+ * (#2618): its open request is withdrawn, and the device counts as enrolled
+ * by that credential, as a fresh browser enrolled by one would.
+ */
+async function endEnrollmentByCredential(
+  ctx: E2eeContext,
+  enrolled: Pick<
+    StoredDevice,
+    'deviceId' | 'signingPublicKey' | 'unlockPublicKey'
+  >
+): Promise<void> {
+  const check = () => requireActiveKeyContext(ctx);
+  // Only the device this credential enrolled (#2618): a view of another
+  // device, replaced since in this or another tab, clears nothing.
+  const same = (device: StoredDevice | null): device is StoredDevice =>
+    !!device &&
+    device.deviceId === enrolled.deviceId &&
+    sameBytes(device.signingPublicKey, enrolled.signingPublicKey) &&
+    sameBytes(device.unlockPublicKey, enrolled.unlockPublicKey);
+  const changed = () =>
+    new EncryptionFlowError(
+      'invalid-request',
+      'The device changed in another tab. Refresh and try again.'
+    );
+  let current = await ctx.store.loadDevice(ctx.userId);
+  check();
+  if (!same(current)) throw changed();
+  if (current.approval) {
+    await confirmApprovalCancellation(ctx.api, current.approval.id, check);
+    current = await ctx.store.loadDevice(ctx.userId);
+    check();
+    if (!same(current)) throw changed();
+  }
+  if (current.awaitingGrant === false && !current.approval) return;
+  if (
+    !(await ctx.store.replaceDeviceIfCurrent(current, {
+      ...current,
+      approval: null,
+      awaitingGrant: false
+    }))
+  )
+    throw new EncryptionFlowError(
+      'invalid-request',
+      'The device changed in another tab. Refresh and try again.'
+    );
 }
 
 /**
@@ -4776,7 +5233,8 @@ async function approveHybridDevice(
   const certification = await pqApproval.hybridCertification(
     list,
     request,
-    now(ctx)
+    now(ctx),
+    { assertActive: assertComparison }
   );
   let current = list;
   if (certification.kind === 'append') {
@@ -4786,16 +5244,20 @@ async function approveHybridDevice(
         'Confirm with your passkey or recovery key to approve this device.'
       );
     }
+    // The approval's guard reaches each key the credential opens, both
+    // signature halves and the Seal 2 wrap after them.
+    assertComparison();
     const opened = await access.openHybridIdentity(
       account,
-      input.authorization
+      input.authorization,
+      assertComparison
     );
     try {
       const { signed, wrapped } = await pqApproval.signHybridCertification(
         ctx.userId,
         request,
         certification.entry,
-        opened.identity,
+        withGuard(opened.identity, assertComparison),
         opened.accountKey
       );
       assertComparison();
@@ -4815,7 +5277,12 @@ async function approveHybridDevice(
     }
   }
   const contacts = await approverContactsHead(ctx, current);
-  const ownKeys = await pqKeys.openPqDevicePrivateKeys(ctx, device, own);
+  // After the contacts read: a lock meanwhile opens no stored seed. The
+  // seeds' decryption (or the host call) runs under the guard too.
+  assertComparison();
+  const ownKeys = await pqKeys.openPqDevicePrivateKeys(ctx, device, own, {
+    assertActive: assertComparison
+  });
   let grant: SignedStatement;
   try {
     grant = await pqApproval.signHybridApprovalGrant(
@@ -4825,7 +5292,7 @@ async function approveHybridDevice(
       {
         signingPublicKey: device.signingPublicKey,
         mlDsaPublicKey: own.mlDsaPublicKey,
-        signer: pqKeys.hybridDeviceSigningKey(device, ownKeys)
+        signer: pqKeys.hybridDeviceSigningKey(device, ownKeys, assertComparison)
       },
       contacts,
       now(ctx)

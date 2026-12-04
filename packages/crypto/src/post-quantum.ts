@@ -40,6 +40,8 @@ export {
   SEAL_VERSION_2,
   openSealedKeyV2,
   sealKeyV2,
+  type OpenSealV2Options,
+  type SealV2Options,
   type SealV2PublicKeys,
   type SealV2Recipient
 } from './seal-v2';

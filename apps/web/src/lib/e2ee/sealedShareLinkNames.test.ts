@@ -1,12 +1,16 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  accountKeyCommitment,
   fromBase64Url,
   readSealedRecordHeader,
   sealRecord,
   SHARE_LINK_NAMES_RECORD,
-  toBase64Url
+  toBase64Url,
+  toHex
 } from '@openzcad/crypto';
+import { recordDigest } from './acceptedRecords';
 import {
+  carryOverShareLinkNames,
   changeShareLinkNames,
   EMPTY_SHARE_LINK_NAME_BOOK,
   encodeShareLinkNameBook,
@@ -40,11 +44,16 @@ function memoryKeys(
 ): ShareLinkNameKeys & { pin(): number; copy(): ShareLinkNameBook } {
   let pin = 0;
   let copy: ShareLinkNameBook = EMPTY_SHARE_LINK_NAME_BOOK;
+  let accepted: string | null = null;
   return {
     accountKey,
     userId: USER,
     pins: { read: () => pin, write: (value) => (pin = Math.max(pin, value)) },
     device: { read: () => copy, write: (book) => (copy = book) },
+    accepted: {
+      read: () => accepted,
+      write: (digest) => (accepted = digest)
+    },
     now: () => 1_000_000,
     pin: () => pin,
     copy: () => copy,
@@ -421,22 +430,46 @@ describe('the sealed account record', () => {
     ).toEqual({ shr_a: 'Mine', shr_b: 'Two' });
   });
 
-  it('opens a record sealed before an account-key rotation through the older key', async () => {
+  /** The hex commitment of the key a stored record names. */
+  const sealedUnder = (record: string | null) =>
+    toHex(
+      readSealedRecordHeader(SHARE_LINK_NAMES_RECORD, fromBase64Url(record!))
+        .commitment
+    );
+
+  it('opens the record it accepted before a rotation through the older key, and reseals it', async () => {
     const api = memoryApi();
-    api.stored = {
-      revision: 1,
-      sequence: 4,
-      record: await sealedBook(named('Before rotation', 1), 4, ROTATED)
-    };
+    const accepted = await sealedBook(named('Before rotation', 1), 4, ROTATED);
+    api.stored = { revision: 1, sequence: 4, record: accepted };
     const older = vi.fn(async () => ROTATED.slice());
     const keys = memoryKeys(KEY, { olderKey: older });
+    // This device opened (or wrote) exactly that record under its key of
+    // the time.
+    keys.pins.write(4);
+    keys.accepted!.write(await recordDigest(accepted));
     expect(
       shareLinkNamesFor(await readShareLinkNames(keys, api), 'proj_x')
     ).toEqual({ shr_a: 'Before rotation' });
-    expect(older).toHaveBeenCalledOnce();
+    expect(older).toHaveBeenCalled();
+    // Resealed under the current key at once (#2618): no device needs the
+    // older key for it again.
+    expect(api.stored.sequence).toBe(5);
+    expect(sealedUnder(api.stored.record)).toBe(
+      toHex(await accountKeyCommitment(KEY))
+    );
+    expect(keys.accepted!.read()).toBe(await recordDigest(api.stored.record!));
+    const fresh = memoryKeys(KEY);
+    expect(
+      shareLinkNamesFor(await readShareLinkNames(fresh, api), 'proj_x')
+    ).toEqual({ shr_a: 'Before rotation' });
 
     // PR 1921 review: without the key (history failed to load, or a newer
     // key this device has not caught up with) the record is left alone.
+    api.stored = {
+      revision: 3,
+      sequence: 6,
+      record: await sealedBook(named('Before rotation', 1), 6, ROTATED)
+    };
     for (const olderKey of [
       vi.fn(async () => null),
       vi.fn(async () => {
@@ -444,18 +477,121 @@ describe('the sealed account record', () => {
       })
     ]) {
       const without = memoryKeys(KEY, { olderKey });
+      without.pins.write(6);
+      without.accepted!.write(await recordDigest(api.stored.record!));
       without.device.write(named('Mine', 9, 'shr_b'));
       await expect(
         changeShareLinkNames(without, api, (book) => book)
       ).rejects.toBeInstanceOf(ShareLinkNamesKeptOnDevice);
     }
-    expect(api.stored.sequence).toBe(4);
+    expect(api.stored.sequence).toBe(6);
+  });
+
+  it('never adopts other content under a replaced key, at its pin or past it, and a rename replaces it (#2618)', async () => {
+    // A removed device, or a K₁ recovered from a Seal 1 copy, writes under
+    // the key a rotation replaced: at this device's pin (a substitution)
+    // or past it.
+    const accepted = await sealedBook(named('Mine', 9), 5, ROTATED);
+    for (const [pin, sequence] of [
+      [0, 5],
+      [4, 5],
+      [5, 5]
+    ] as const) {
+      const api = memoryApi();
+      api.stored = {
+        revision: 2,
+        sequence,
+        record: await sealedBook(named('Forged', 50), sequence, ROTATED)
+      };
+      const keys = memoryKeys(KEY, { olderKey: async () => ROTATED.slice() });
+      keys.pins.write(pin);
+      if (pin === 5) keys.accepted!.write(await recordDigest(accepted));
+      keys.device.write(named('Mine', 9));
+      expect(await openShareLinkNames(keys, api.stored.record!)).toEqual({
+        kind: 'superseded'
+      });
+      expect(
+        shareLinkNamesFor(await readShareLinkNames(keys, api), 'proj_x')
+      ).toEqual({ shr_a: 'Mine' });
+      expect(keys.pin()).toBe(pin);
+      expect(api.saves).toBe(0);
+      // Not stuck on it: a rename seals this device's names past it.
+      await changeShareLinkNames(keys, api, (book, now) =>
+        setShareLinkName(book, 'proj_x', 'shr_b', 'Two', now)
+      );
+      expect(api.stored.sequence).toBe(sequence + 1);
+      expect(sealedUnder(api.stored.record)).toBe(
+        toHex(await accountKeyCommitment(KEY))
+      );
+      expect(
+        shareLinkNamesFor(await readShareLinkNames(memoryKeys(), api), 'proj_x')
+      ).toEqual({ shr_a: 'Mine', shr_b: 'Two' });
+    }
+  });
+
+  it('opens under the key this page held until a rotation only the record it accepted', async () => {
+    const accepted = await sealedBook(named('Just before', 1), 4, ROTATED);
+    const previousKey = ROTATED.slice();
+    // A later record under the same key: the page's previous key opens it,
+    // but vouches for none of it.
+    const api = memoryApi();
+    api.stored = {
+      revision: 2,
+      sequence: 6,
+      record: await sealedBook(named('Later', 2), 6, ROTATED)
+    };
+    const keys = memoryKeys(KEY, { previousKey });
+    keys.pins.write(4);
+    keys.accepted!.write(await recordDigest(accepted));
+    expect(await openShareLinkNames(keys, api.stored.record!)).toEqual({
+      kind: 'superseded'
+    });
+    // Nothing of its own to put there: the carry-over leaves it alone.
+    await carryOverShareLinkNames(keys, api);
+    expect(api.saves).toBe(0);
+    // The record it accepted is carried over.
+    api.stored = { revision: 3, sequence: 4, record: accepted };
+    await carryOverShareLinkNames(keys, api);
+    expect(api.stored.sequence).toBe(5);
+    expect(sealedUnder(api.stored.record)).toBe(
+      toHex(await accountKeyCommitment(KEY))
+    );
     expect(
-      shareLinkNamesFor(
-        await readShareLinkNames(memoryKeys(KEY, { olderKey: older }), api),
-        'proj_x'
+      shareLinkNamesFor(await readShareLinkNames(memoryKeys(), api), 'proj_x')
+    ).toEqual({ shr_a: 'Just before' });
+    // The caller's copy is its own to wipe.
+    expect(previousKey).toEqual(ROTATED);
+  });
+
+  it('carries over the names this device holds that the record lacks, and nothing more', async () => {
+    const api = memoryApi();
+    api.stored = {
+      revision: 1,
+      sequence: 2,
+      record: await sealedBook(named('Theirs', 1), 2)
+    };
+    const keys = memoryKeys();
+    keys.device.write(named('Mine', 5, 'shr_b'));
+    await carryOverShareLinkNames(keys, api);
+    expect(api.saves).toBe(1);
+    expect(
+      shareLinkNamesFor(await readShareLinkNames(memoryKeys(), api), 'proj_x')
+    ).toEqual({ shr_a: 'Theirs', shr_b: 'Mine' });
+    // Now covered: a second run writes nothing.
+    await carryOverShareLinkNames(keys, api);
+    expect(api.saves).toBe(1);
+    // A record it cannot read is reported, so the carry-over runs again.
+    api.stored = {
+      revision: 9,
+      sequence: 9,
+      record: await sealedBook(named('Newer key', 1), 9, ROTATED)
+    };
+    await expect(
+      carryOverShareLinkNames(
+        memoryKeys(KEY, { olderKey: async () => null }),
+        api
       )
-    ).toEqual({ shr_a: 'Before rotation' });
+    ).rejects.toBeInstanceOf(ShareLinkNamesKeptOnDevice);
   });
 
   it('names reissued links from the account’s latest source name, and saves it', async () => {

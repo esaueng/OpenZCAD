@@ -1,5 +1,5 @@
 import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { concatBytes, label } from './bytes';
 import { signStatement, statementValid } from './devices';
 import { E2eeError, type E2eeErrorCode } from './errors';
@@ -592,5 +592,126 @@ describe('hybrid statement kinds', () => {
     );
     for (const a of labels)
       for (const b of labels) if (a !== b) expect(b.startsWith(a)).toBe(false);
+  });
+});
+
+describe('the signer guard (#2618)', () => {
+  const locked = () =>
+    new DOMException('The encryption session ended.', 'AbortError');
+
+  it('starts no ML-DSA half once the guard fails after the ECDSA half', async () => {
+    const { signer, keys } = await hybridPair();
+    const seed = new Uint8Array(signer.mlDsaSeed);
+    let checks = 0;
+    let ended = false;
+    const sign = crypto.subtle.sign.bind(crypto.subtle);
+    // The operation ends while the ECDSA half runs.
+    const ecdsaSigns = vi
+      .spyOn(crypto.subtle, 'sign')
+      .mockImplementation((...args: Parameters<SubtleCrypto['sign']>) => {
+        ended = true;
+        return sign(...args);
+      });
+    const mlDsaSigns = vi.spyOn(mlDsa65, 'sign');
+    try {
+      const error = await signHybrid('device list', STATEMENT, {
+        ...signer,
+        assertActive: () => {
+          checks++;
+          if (ended) throw locked();
+        }
+      }).then(
+        () => null,
+        (e: unknown) => e
+      );
+      expect((error as DOMException | null)?.name).toBe('AbortError');
+      // As the signature starts, before the ECDSA half and after it.
+      expect(checks).toBe(3);
+      expect(ecdsaSigns).toHaveBeenCalledTimes(1);
+      expect(mlDsaSigns).not.toHaveBeenCalled();
+      // Only the signature's own copy of the seed is zeroed.
+      expect(signer.mlDsaSeed).toEqual(seed);
+    } finally {
+      ecdsaSigns.mockRestore();
+      mlDsaSigns.mockRestore();
+    }
+    // A guard that holds signs as before: checked as the signature starts
+    // and before and after each half.
+    checks = 0;
+    const signature = await signHybrid('device list', STATEMENT, {
+      ...signer,
+      assertActive: () => void checks++
+    });
+    expect(checks).toBe(5);
+    expect(await verifyHybrid('device list', STATEMENT, signature, keys)).toBe(
+      true
+    );
+  });
+
+  it('starts neither half when the guard already fails', async () => {
+    const { signer } = await hybridPair();
+    const ecdsaSigns = vi.spyOn(crypto.subtle, 'sign');
+    const mlDsaSigns = vi.spyOn(mlDsa65, 'sign');
+    let drawn = 0;
+    try {
+      const error = await signHybridWith(
+        'device list',
+        STATEMENT,
+        {
+          ...signer,
+          assertActive: () => {
+            throw locked();
+          }
+        },
+        (n) => {
+          drawn++;
+          return new Uint8Array(n);
+        }
+      ).then(
+        () => null,
+        (e: unknown) => e
+      );
+      expect((error as DOMException | null)?.name).toBe('AbortError');
+      expect(drawn).toBe(0);
+      expect(ecdsaSigns).not.toHaveBeenCalled();
+      expect(mlDsaSigns).not.toHaveBeenCalled();
+    } finally {
+      ecdsaSigns.mockRestore();
+      mlDsaSigns.mockRestore();
+    }
+  });
+
+  it('asks no host for the ML-DSA half once the guard fails after the ECDSA half', async () => {
+    const { signer, keys } = await hybridPair();
+    const hostSign = vi.fn<ExternalMlDsaSigningKey['sign']>();
+    let checks = 0;
+    const error = await signHybrid('device approval grant', STATEMENT, {
+      ecdsaPrivateKey: signer.ecdsaPrivateKey,
+      mlDsaSeed: {
+        external: 'ml-dsa-65',
+        publicKey: keys.mlDsaPublicKey,
+        sign: hostSign
+      },
+      assertActive: () => {
+        if (++checks > 1) throw locked();
+      }
+    }).then(
+      () => null,
+      (e: unknown) => e
+    );
+    expect((error as DOMException | null)?.name).toBe('AbortError');
+    expect(checks).toBe(2);
+    expect(hostSign).not.toHaveBeenCalled();
+  });
+
+  it('refuses a guard that is not a function', async () => {
+    const { signer } = await hybridPair();
+    await rejectsWith(
+      signHybrid('device list', STATEMENT, {
+        ...signer,
+        assertActive: 'yes' as unknown as () => void
+      }),
+      'invalid-argument'
+    );
   });
 });
