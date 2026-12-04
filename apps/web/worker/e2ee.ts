@@ -3714,7 +3714,8 @@ export async function handleE2eeRequest(
         userId,
         projectsEnabled,
         db.authorization,
-        migrationLease
+        migrationLease,
+        projectBucket(env)
       );
     }
     if (isE2eeProjectDocumentPath(pathname)) {

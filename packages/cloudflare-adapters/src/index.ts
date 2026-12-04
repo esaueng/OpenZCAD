@@ -1716,6 +1716,56 @@ export const isE2eeContentBlobStorageReady = cachedSchemaProbe(
   (row) => row?.ready === E2EE_CONTENT_BLOB_TABLES.length + 1
 );
 
+/** Whether migration 0085 can attribute uploads and run the hourly sweep. */
+export const isE2eePendingBlobBudgetReady = cachedSchemaProbe(
+  `SELECT COUNT(*) AS ready FROM sqlite_master
+   WHERE type = 'table' AND name = 'e2ee_blob_collection_cursor'`,
+  (row) => row?.ready === 1,
+  0
+);
+
+/** SQL for a blob named by a retained version or an indexed live envelope. */
+export function e2eeBlobReferencedSql(blob: string, indexed = true): string {
+  return `(EXISTS (
+    SELECT 1 FROM e2ee_version_blobs refs
+    JOIN e2ee_project_versions versions
+      ON versions.project_id = refs.project_id
+     AND versions.version_hash = refs.version_hash
+    WHERE refs.project_id = ${blob}.project_id AND refs.blob_id = ${blob}.blob_id
+      AND (versions.envelope_key IS NOT NULL OR versions.envelope_inline IS NOT NULL)
+  )${
+    indexed
+      ? ` OR EXISTS (
+    SELECT 1 FROM e2ee_project_envelopes e, json_each(e.blob_references, '$.ids') named
+    WHERE e.project_id = ${blob}.project_id AND e.kind = 'project-info' AND e.scope = ''
+      AND json_extract(e.blob_references, '$.sequence') = e.sequence
+      AND named.value = ${blob}.blob_id
+  ) OR EXISTS (
+    SELECT 1 FROM e2ee_share_snapshots s, json_each(s.blob_references, '$.ids') named
+    WHERE s.project_id = ${blob}.project_id
+      AND json_extract(s.blob_references, '$.hash') = s.snapshot_hash
+      AND named.value = ${blob}.blob_id
+  )`
+      : ''
+  })`;
+}
+
+/** Unknown references must be indexed before deleting from a project. */
+export function e2eeBlobReferencesUnindexedSql(projectId: string): string {
+  return `(EXISTS (
+    SELECT 1 FROM e2ee_project_envelopes e
+    WHERE e.project_id = ${projectId} AND e.kind = 'project-info' AND e.scope = ''
+      AND json_extract(e.blob_references, '$.sequence') IS NOT e.sequence
+  ) OR EXISTS (
+    SELECT 1 FROM e2ee_share_snapshots s
+    WHERE s.project_id = ${projectId}
+      AND json_extract(s.blob_references, '$.hash') IS NOT s.snapshot_hash
+  ))`;
+}
+
+/** Enough for several maximum-size (128 MiB plus framing) encrypted imports. */
+export const E2EE_EDITOR_PENDING_BLOB_BYTES = 1024 * 1024 * 1024;
+
 /**
  * Whether migration 0036 is installed: identity-signed revocation cutoffs
  * and solo group resets (ADR-024 Phase 4, device removal). Only the
@@ -2115,6 +2165,7 @@ interface DurableUploadSession {
   uploadProtocolVersion: number;
   completionStartedAt: number | null;
   expiresAt: string;
+  initiatorUserId: string | null;
   collaboratorInitiated: boolean;
   grantRevoked: boolean;
   /**
@@ -6361,7 +6412,7 @@ export class D1R2PersistenceService implements PersistenceService {
       ? ', e2ee_blob_kind'
       : '';
     const initiator = (await isUploadSessionAdmissionReady(this.env.DB))
-      ? `, COALESCE(initiator_user_id <> owner_user_id, 0) AS collaborator_initiated,
+      ? `, initiator_user_id, COALESCE(initiator_user_id <> owner_user_id, 0) AS collaborator_initiated,
           NOT (${UPLOAD_GRANT_LIVE_SQL}) AS grant_revoked`
       : '';
     const upload = await this.env
@@ -6392,6 +6443,7 @@ export class D1R2PersistenceService implements PersistenceService {
         upload_protocol_version: number;
         completion_started_at: number | null;
         e2ee_blob_kind?: string | null;
+        initiator_user_id?: string | null;
         collaborator_initiated?: number;
         grant_revoked?: number;
       }>();
@@ -6448,6 +6500,7 @@ export class D1R2PersistenceService implements PersistenceService {
       uploadProtocolVersion: upload.upload_protocol_version,
       completionStartedAt: upload.completion_started_at,
       expiresAt: upload.expires_at,
+      initiatorUserId: upload.initiator_user_id ?? null,
       collaboratorInitiated: upload.collaborator_initiated === 1,
       grantRevoked: upload.grant_revoked === 1,
       e2eeBlobKind: upload.e2ee_blob_kind ?? null,
@@ -7814,6 +7867,34 @@ export class D1R2PersistenceService implements PersistenceService {
       }
       throw error;
     }
+    // Sessions opened by migration-0083-aware Workers name their initiating
+    // actor even when another member completes them. Legacy sessions use the
+    // authenticated finalizer. Owners still use their ordinary account quota.
+    const budgetReady = await isE2eePendingBlobBudgetReady(this.env.DB);
+    const uploader = upload.initiatorUserId ?? userId;
+    const limitEditor = uploader !== access.ownerUserId;
+    if (limitEditor && !budgetReady) {
+      await this.cleanupUploadSession(upload).catch(() => false);
+      throw new EncryptedBlobError(
+        503,
+        'E2EE_UNAVAILABLE',
+        'Editor uploads are unavailable until the database is updated.'
+      );
+    }
+    const budget = limitEditor
+      ? {
+          sql: `? + (SELECT COALESCE(SUM(b.ciphertext_bytes), 0)
+                 FROM e2ee_content_blobs b JOIN projects p ON p.id = b.project_id
+                 WHERE b.uploader_user_id = ? AND p.user_id <> ?
+                   AND NOT ${e2eeBlobReferencedSql('b')}) <= ?`,
+          binds: [
+            stored.size,
+            uploader,
+            uploader,
+            E2EE_EDITOR_PENDING_BLOB_BYTES
+          ]
+        }
+      : { sql: '1', binds: [] };
     const sessionFence = `EXISTS (
       SELECT 1 FROM upload_sessions
       WHERE id = ? AND artifact_id = ? AND project_id = ?
@@ -7833,7 +7914,7 @@ export class D1R2PersistenceService implements PersistenceService {
             SELECT 1 FROM project_members m
             WHERE m.project_id = projects.id AND m.user_id = ?
               AND m.role = 'editor')))
-    ) AND ${authorization.sql}`;
+    ) AND ${authorization.sql} AND (${budget.sql})`;
     const fenceBinds = [
       request.uploadSessionId,
       request.blobId,
@@ -7848,10 +7929,17 @@ export class D1R2PersistenceService implements PersistenceService {
       ...format.binds,
       userId,
       userId,
-      ...authorization.binds
+      ...authorization.binds,
+      ...budget.binds
     ];
     const createdAt = nowIso();
-    const statements: D1PreparedStatement[] = [];
+    // Read the same budget in the transaction for the refusal reason. Both
+    // writes carry it so a competing upload cannot commit or displace a tag.
+    const statements: D1PreparedStatement[] = [
+      this.env
+        .DB!.prepare(`SELECT (${budget.sql}) AS allowed`)
+        .bind(...budget.binds)
+    ];
     if (request.dedupeTag !== null) {
       statements.push(
         this.env
@@ -7868,8 +7956,8 @@ export class D1R2PersistenceService implements PersistenceService {
         .DB!.prepare(
           `INSERT INTO e2ee_content_blobs
              (project_id, blob_id, kind, object_key, ciphertext_bytes,
-              dedupe_tag, state, created_at)
-           SELECT ?, ?, ?, ?, ?, ?, 'committed', ? WHERE ${sessionFence}`
+              dedupe_tag, state, created_at${budgetReady ? ', uploader_user_id' : ''})
+           SELECT ?, ?, ?, ?, ?, ?, 'committed', ?${budgetReady ? ', ?' : ''} WHERE ${sessionFence}`
         )
         .bind(
           request.projectId,
@@ -7879,6 +7967,7 @@ export class D1R2PersistenceService implements PersistenceService {
           stored.size,
           request.dedupeTag,
           createdAt,
+          ...(budgetReady ? [uploader] : []),
           ...fenceBinds
         ),
       this.env
@@ -7923,6 +8012,17 @@ export class D1R2PersistenceService implements PersistenceService {
       );
       if (raced) return raced;
       await this.requireEncryptedBlobWriter(userId, request.projectId, staging);
+      if (
+        (results[0]?.results?.[0] as { allowed: number } | undefined)
+          ?.allowed === 0
+      ) {
+        await this.cleanupUploadSession(upload).catch(() => false);
+        throw new EncryptedBlobError(
+          413,
+          'E2EE_PENDING_BLOB_QUOTA_EXCEEDED',
+          'Save your pending encrypted files before uploading more.'
+        );
+      }
       throw new EncryptedBlobError(
         401,
         'E2EE_SESSION_REQUIRED',

@@ -1,10 +1,11 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
   PROJECT_STORAGE_FORMAT_E2EE_V1,
   toProjectId,
   type ProjectSummary
 } from '@openzcad/shared';
+import { api } from '../lib/api';
 import type { ProjectProperties } from '../lib/projectProperties';
 import {
   setMigratingProjects,
@@ -70,6 +71,63 @@ describe('ProjectPropertiesDialog', () => {
 
     fireEvent.mouseDown(backdrop);
     expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it('confirms and repeats cleanup batches for a cloud project owner', async () => {
+    const cleanup = vi
+      .spyOn(api, 'cleanupUnusedEncryptedBlobs')
+      .mockResolvedValueOnce({
+        deletedBlobs: 32,
+        deletedBytes: 512,
+        more: true
+      })
+      .mockResolvedValueOnce({
+        deletedBlobs: 1,
+        deletedBytes: 512,
+        more: false
+      });
+    onTestFinished(() => cleanup.mockRestore());
+    const load = vi.fn().mockResolvedValue(details);
+    const onClose = vi.fn();
+    const encryptionFacts = {
+      storageFormat: PROJECT_STORAGE_FORMAT_E2EE_V1,
+      inAccount: true
+    };
+    const { rerender } = render(
+      <ProjectPropertiesDialog
+        project={project}
+        loadProperties={load}
+        accountStatus="Saved to my account"
+        encryptionFacts={encryptionFacts}
+        onClose={onClose}
+      />
+    );
+    const showCleanup = () =>
+      screen.getByRole('button', { name: 'Remove unused encrypted files' });
+    fireEvent.click(showCleanup());
+    expect(cleanup).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(cleanup).not.toHaveBeenCalled();
+    fireEvent.click(showCleanup());
+    fireEvent.click(screen.getByRole('button', { name: 'Remove files' }));
+    expect(
+      await screen.findByText(/^Removed 33 unused encrypted files, freeing/)
+    ).toBeVisible();
+    expect(cleanup).toHaveBeenNthCalledWith(1, project.projectId);
+    expect(cleanup).toHaveBeenNthCalledWith(2, project.projectId);
+    rerender(
+      <ProjectPropertiesDialog
+        project={{ ...project, sharing: { role: 'editor' } }}
+        loadProperties={load}
+        accountStatus="Saved to my account"
+        encryptionFacts={encryptionFacts}
+        onClose={onClose}
+      />
+    );
+    expect(
+      screen.queryByRole('button', { name: 'Remove unused encrypted files' })
+    ).not.toBeInTheDocument();
   });
 
   it('spins its loading indicator', () => {
