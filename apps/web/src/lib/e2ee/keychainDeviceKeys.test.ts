@@ -2,8 +2,12 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   exportPublicKey,
   generateEncryptionKeyPair,
+  externalDecapsulate,
+  externalMlDsaSign,
   generateSigningKeyPair,
   isExternalAgreementKey,
+  isExternalDecapsulationKey,
+  isExternalMlDsaSigningKey,
   isExternalSigningKey
 } from '@openzcad/crypto';
 import {
@@ -11,10 +15,18 @@ import {
   type DeviceKeyStore,
   type StoredDevice
 } from './deviceStore';
-import { NativeDeviceKeysError } from '../desktopBridge';
+import {
+  createNativeDevicePqKeys,
+  decapsulateWithNativeDeviceKey,
+  nativeDevicePqPublicKeys,
+  NativeDeviceKeysError,
+  signPqWithNativeDeviceKey
+} from '../desktopBridge';
 import {
   createKeychainDeviceKeys,
   keychainDeviceStore,
+  keychainPqKeys,
+  tauriKeychainHost,
   type KeychainHost
 } from './keychainDeviceKeys';
 
@@ -324,5 +336,62 @@ describe('Keychain device store', () => {
         .keychainKeyId
     ]);
     error.mockRestore();
+  });
+});
+
+describe('Keychain post-quantum handles', () => {
+  const keyId = `dk_${'a'.repeat(32)}`;
+
+  it('decapsulate and sign in the host under the key id, for the crypto library', async () => {
+    const { host: keychain } = host();
+    const secret = new Uint8Array(32).fill(5);
+    const signature = new Uint8Array(3309).fill(6);
+    keychain.decapsulate = vi.fn(async () => secret);
+    keychain.signPq = vi.fn(async () => signature);
+    const mlKemPublicKey = new Uint8Array(1184).fill(7);
+    const mlDsaPublicKey = new Uint8Array(1952).fill(8);
+    keychain.pqPublicKeys = vi.fn(async () => ({
+      mlKemPublicKey,
+      mlDsaPublicKey
+    }));
+    const keys = (await keychainPqKeys(keychain, keyId))!;
+    expect(keychain.pqPublicKeys).toHaveBeenCalledWith(keyId);
+    // Each handle names the public key the host reports for it.
+    expect(keys.decapsulation.publicKey).toEqual(mlKemPublicKey);
+    expect(keys.mlDsa.publicKey).toEqual(mlDsaPublicKey);
+    expect(isExternalDecapsulationKey(keys.decapsulation)).toBe(true);
+    expect(isExternalMlDsaSigningKey(keys.mlDsa)).toBe(true);
+    expect(keys.decapsulation.keychainKeyId).toBe(keyId);
+    expect(keys.mlDsa.keychainKeyId).toBe(keyId);
+    const ciphertext = new Uint8Array(1088).fill(1);
+    // Through the library's checks: the host's buffer is copied and wiped.
+    const opened = await externalDecapsulate(keys.decapsulation, ciphertext);
+    expect(opened).toEqual(new Uint8Array(32).fill(5));
+    expect(secret).toEqual(new Uint8Array(32));
+    expect(keychain.decapsulate).toHaveBeenCalledWith(keyId, ciphertext);
+    const message = new Uint8Array([1, 2, 3]);
+    const context = new TextEncoder().encode('OpenZCAD E2EE hybrid');
+    expect(await externalMlDsaSign(keys.mlDsa, message, context)).toEqual(
+      signature
+    );
+    expect(keychain.signPq).toHaveBeenCalledWith(keyId, message, context);
+  });
+
+  it('is null for a host built before the post-quantum commands, or without keys', async () => {
+    const { host: keychain } = host();
+    expect(await keychainPqKeys(keychain, keyId)).toBeNull();
+    keychain.decapsulate = async () => new Uint8Array(32);
+    keychain.signPq = async () => new Uint8Array(3309);
+    expect(await keychainPqKeys(keychain, keyId)).toBeNull();
+    // The commands exist, but this key id has no PQ keys in the Keychain.
+    keychain.pqPublicKeys = async () => null;
+    expect(await keychainPqKeys(keychain, keyId)).toBeNull();
+  });
+
+  it('routes the app host to the bridge commands', () => {
+    expect(tauriKeychainHost.decapsulate).toBe(decapsulateWithNativeDeviceKey);
+    expect(tauriKeychainHost.signPq).toBe(signPqWithNativeDeviceKey);
+    expect(tauriKeychainHost.createPq).toBe(createNativeDevicePqKeys);
+    expect(tauriKeychainHost.pqPublicKeys).toBe(nativeDevicePqPublicKeys);
   });
 });

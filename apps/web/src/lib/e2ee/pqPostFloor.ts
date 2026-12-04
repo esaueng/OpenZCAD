@@ -111,9 +111,9 @@ import {
   getOrCreatePqDeviceKeys,
   hybridDeviceSigningKey,
   loadPqDeviceKeys,
-  openPqDeviceSeeds,
+  openPqDevicePrivateKeys,
   storedPqDeviceRecipient,
-  type PqDeviceSeeds
+  type PqDevicePrivateKeys
 } from './pqDeviceKeys';
 import { pqFloorMarkers } from './pqFloorMarker';
 import {
@@ -1112,9 +1112,9 @@ export async function replaceRecoveryKeyPq(
   const device = account.device!;
   const userId = ctx.userId;
   const { own, hashes } = await ownCertifiedPqKeys(ctx, list, device);
-  // Bytes to zero, and this device's PQ seeds when it signs.
+  // Bytes to zero, and this device's PQ keys when it signs.
   const cleanup: Uint8Array[] = [];
-  let deviceKeys: PqDeviceSeeds | null = null;
+  let deviceKeys: PqDevicePrivateKeys | null = null;
   try {
     // The signer of the transition, and K, the key being replaced.
     let signer: HybridSigningKey;
@@ -1138,7 +1138,7 @@ export async function replaceRecoveryKeyPq(
     } else {
       // Checked right before the stored seeds are opened.
       requireActiveKeyContext(ctx);
-      deviceKeys = await openPqDeviceSeeds(own);
+      deviceKeys = await openPqDevicePrivateKeys(ctx, device, own);
       signer = hybridDeviceSigningKey(device, deviceKeys);
       signerKey = device.signingPublicKey;
       signerMlDsaKeyHash = hashes.mlDsaKeyHash;
@@ -1336,8 +1336,7 @@ export async function replaceRecoveryKeyPq(
     return loadEncryption(ctx);
   } finally {
     for (const bytes of cleanup) bytes.fill(0);
-    deviceKeys?.mlKemSeed.fill(0);
-    deviceKeys?.mlDsaSeed.fill(0);
+    deviceKeys?.wipe();
   }
 }
 

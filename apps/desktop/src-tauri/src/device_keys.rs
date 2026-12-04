@@ -6,7 +6,9 @@
 //!
 //! The post-quantum commands (ADR-024, post-quantum migration, stage (b))
 //! give an existing key id ML-KEM-768 and ML-DSA-65 halves, decapsulate and
-//! sign with them. No application flow calls them yet.
+//! sign with them. The web app uses them, behind `E2EE_PQ_SWITCH_ENABLED`,
+//! for its Seal 2 account-key unlock and hybrid approval grants
+//! (`keychainDeviceKeys.ts`, `pqDeviceKeys.ts`); the seeds never cross.
 
 use openzcad_device_keys as keys;
 use serde::Serialize;

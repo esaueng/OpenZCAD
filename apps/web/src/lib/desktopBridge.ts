@@ -5,7 +5,7 @@ import {
   SHARE_LINK_TOKEN_HEADER
 } from '@openzcad/shared';
 import { assertCloudFunctionsEnabled, cloudRequestSignal } from './cloudMode';
-import { runSendCheck } from './sendChecks';
+import { hasSendCheck, runSendCheck } from './sendChecks';
 import {
   NATIVE_PREPARED_HEADER,
   isIosShell,
@@ -491,7 +491,8 @@ interface NativeApiRequest {
 }
 
 /**
- * A request that writes a project, through Rust. Rust would otherwise
+ * A request that writes a project, or any request with a send check,
+ * through Rust. Rust would otherwise
  * refresh an expiring credential before the send, and refresh and replay
  * the request after a 401: requests to the account of their own, each an
  * await the gate's check could not follow. So the credential is readied
@@ -503,7 +504,8 @@ interface NativeApiRequest {
  * credential (`prepared`), never the one it holds at the send, or answers
  * 401 itself when the session changed or the credential expired. A 401
  * after a credential was ready readies a fresh one and is retried once,
- * checked again immediately before that send.
+ * checked again immediately before that send: the gate and the sender's
+ * send check both, so a lock during the refresh sends nothing more.
  */
 async function sendNativeProjectRequest(
   invoke: NativeInvoke,
@@ -627,15 +629,19 @@ async function sendCloudRequest(
     ...(shareToken ? { shareToken } : {})
   };
   let result: NativeApiResponse;
-  // Only a request that names no project and carries none of a project's
-  // content may be refreshed and replayed by Rust; every request with a
-  // project, declared or named, is readied, checked and sent once. So is a
-  // new plaintext project, a name-only create included: the account's
-  // post-quantum floor is checked after its credential is readied (#2618).
+  // Only a request that names no project, carries none of a project's
+  // content and has no send check may be refreshed and replayed by Rust;
+  // every request with a project, declared or named, is readied, checked
+  // and sent once. So is a new plaintext project, a name-only create
+  // included: the account's post-quantum floor is checked after its
+  // credential is readied. So is an account write with a send check (a key
+  // operation's lock guard, `writeRequest`): Rust's own retry after a 401
+  // would send it again without the guard, after a lock meanwhile (#2618).
   if (
     request.projectId === null &&
     declaredProjectContext(init) === undefined &&
-    request.newProject === undefined
+    request.newProject === undefined &&
+    !hasSendCheck(init)
   ) {
     // Immediately before the native send, after loading Tauri and reading
     // the body. Nothing is awaited between this check and the invoke.
@@ -718,10 +724,13 @@ async function sendShellRequest(
     });
   };
   let response: Response;
+  // As the desktop's: a request the proxy would refresh and replay by itself
+  // after a 401 names no project and has no send check (#2618).
   if (
     request.projectId === null &&
     declaredProjectContext(init) === undefined &&
-    request.newProject === undefined
+    request.newProject === undefined &&
+    !hasSendCheck(init)
   ) {
     // Immediately before the send: nothing is awaited in between.
     checkProjectRequest(request);
@@ -1133,7 +1142,7 @@ function nativePqKeys(value: unknown): NativeDevicePqKeys {
 /**
  * Gives the Keychain device key `keyId` its ML-KEM-768 and ML-DSA-65 keys
  * and returns their public halves. Keys it already has are kept, so calling
- * this again returns the same public keys. Nothing calls it yet.
+ * this again returns the same public keys.
  */
 export async function createNativeDevicePqKeys(
   keyId: string

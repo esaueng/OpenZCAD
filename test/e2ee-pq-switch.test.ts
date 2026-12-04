@@ -157,7 +157,10 @@ import {
   keychainDeviceStore,
   type KeychainHost
 } from '../apps/web/src/lib/e2ee/keychainDeviceKeys';
-import { ensurePqDeviceKeys } from '../apps/web/src/lib/e2ee/pqDeviceKeys';
+import {
+  ensurePqDeviceKeys,
+  getOrCreatePqDeviceKeys
+} from '../apps/web/src/lib/e2ee/pqDeviceKeys';
 import { pagePqSwitchActions } from '../apps/web/src/lib/e2ee/pagePqSwitch';
 import type { PasskeySecret } from '../apps/web/src/lib/e2ee/passkeys';
 import {
@@ -178,6 +181,8 @@ import {
   unlockedAccount
 } from '../apps/web/src/lib/e2ee/unlockedKeys';
 import { d1Database, migratedDatabase } from './d1-sqlite';
+import { mlDsa65 } from '../packages/crypto/src/ml-dsa';
+import { mlKem768 } from '../packages/crypto/src/ml-kem';
 
 const USER = 'user_alice';
 const NOW = 1_760_000_000_000;
@@ -361,7 +366,10 @@ async function fixture(
       ? keychainDeviceStore(memoryDeviceStore(), options.keychain)
       : memoryDeviceStore(),
     ...(options.keychain
-      ? { createDeviceKeys: createKeychainDeviceKeys(options.keychain) }
+      ? {
+          createDeviceKeys: createKeychainDeviceKeys(options.keychain),
+          keychainHost: options.keychain
+        }
       : {}),
     now: () => NOW,
     passkeys
@@ -2520,9 +2528,23 @@ describe('a lock between the last check and a credential write (#2619 re-check 3
  * signatures and shared secrets. It can make PQ keys, as the host from
  * PR #2585 can, but this page cannot open Seal 2 with them.
  */
-function fakeKeychainHost() {
+/**
+ * A Keychain host. Without `pq` it predates the post-quantum commands
+ * beyond `createPq`, so this page cannot open Seal 2 through it; with
+ * `pq` it keeps the seeds and decapsulates and signs, as the wave 6C host.
+ */
+function fakeKeychainHost(options: { pq?: boolean } = {}) {
   const keys = new Map<string, { signing: CryptoKey; unlock: CryptoKey }>();
-  const calls = { createPq: 0 };
+  const pq = new Map<
+    string,
+    {
+      mlKemPublicKey: Uint8Array;
+      mlDsaPublicKey: Uint8Array;
+      mlKemSeed: Uint8Array;
+      mlDsaSeed: Uint8Array;
+    }
+  >();
+  const calls = { createPq: 0, decapsulate: 0, signPq: 0 };
   let next = 0;
   const host: KeychainHost = {
     create: async () => {
@@ -2566,15 +2588,57 @@ function fakeKeychainHost() {
     remove: async (keyId) => {
       keys.delete(keyId);
     },
-    createPq: async () => {
+    createPq: async (keyId) => {
       calls.createPq++;
+      let made = pq.get(keyId);
+      if (!made) {
+        const kem = await generateMlKem768KeyPair();
+        const dsa = await generateMlDsa65KeyPair();
+        made = {
+          mlKemPublicKey: kem.publicKey,
+          mlDsaPublicKey: dsa.publicKey,
+          mlKemSeed: kem.seed,
+          mlDsaSeed: dsa.seed
+        };
+        pq.set(keyId, made);
+      }
       return {
-        mlKemPublicKey: (await generateMlKem768KeyPair()).publicKey,
-        mlDsaPublicKey: (await generateMlDsa65KeyPair()).publicKey
+        mlKemPublicKey: made.mlKemPublicKey,
+        mlDsaPublicKey: made.mlDsaPublicKey
       };
-    }
+    },
+    ...(options.pq
+      ? {
+          pqPublicKeys: async (keyId: string) => {
+            const made = pq.get(keyId);
+            return made
+              ? {
+                  mlKemPublicKey: made.mlKemPublicKey,
+                  mlDsaPublicKey: made.mlDsaPublicKey
+                }
+              : null;
+          },
+          decapsulate: async (keyId: string, ciphertext: Uint8Array) => {
+            calls.decapsulate++;
+            return mlKem768.decapsulate(ciphertext, pq.get(keyId)!.mlKemSeed);
+          },
+          signPq: async (
+            keyId: string,
+            message: Uint8Array,
+            context: Uint8Array
+          ) => {
+            calls.signPq++;
+            return mlDsa65.sign(
+              pq.get(keyId)!.mlDsaSeed,
+              message,
+              context,
+              crypto.getRandomValues(new Uint8Array(32))
+            );
+          }
+        }
+      : {})
   };
-  return { host, calls };
+  return { host, calls, pq };
 }
 
 describe('a device that cannot open Seal 2 itself, after the switch (#2619 re-check 1)', () => {
@@ -2597,8 +2661,8 @@ describe('a device that cannot open Seal 2 itself, after the switch (#2619 re-ch
     );
     expect(after.unlocked).toBe(true);
     expect(unlockedAccount(USER)).toBeDefined();
-    // Nothing written and no PQ keys made: it stays pending until the
-    // desktop bridge lets the host open Seal 2.
+    // Nothing written and no PQ keys made: it stays pending until a host
+    // with the post-quantum commands can open Seal 2.
     expect(f.srv.appends).toHaveLength(appends);
     expect(keychain.calls.createPq).toBe(0);
     expect(await mac.pqKeys!.loadKeys(USER)).toBeNull();
@@ -2617,6 +2681,72 @@ describe('a device that cannot open Seal 2 itself, after the switch (#2619 re-ch
     const after = ready(await enrollWithPasskey(mac, locked, 'Mac'));
     expect(after.unlocked).toBe(true);
     expect(keychain.calls.createPq).toBe(0);
+  });
+
+  it('a Keychain Mac on a host with the post-quantum commands upgrades in place and then opens K₂ through the host (wave 6C)', async () => {
+    const keychain = fakeKeychainHost({ pq: true });
+    const f = await fixture({ announce: false, keychain: keychain.host });
+    await commit(f);
+    lockAccount(USER);
+    const mac: E2eeContext = { ...f.laptop, pqKeys: memoryPqKeyStore() };
+    const locked = ready(await loadEncryption(mac));
+    expect(isPqPendingDevice(locked)).toBe(true);
+    const appends = f.srv.appends.length;
+    const after = ready(
+      await enrollWithRecoveryKey(
+        mac,
+        locked,
+        new Uint8Array(f.recovery.secret),
+        'Mac'
+      )
+    );
+    expect(after.unlocked).toBe(true);
+    // Certified with Keychain PQ keys: one append, no seed in the WebView.
+    expect(f.srv.appends).toHaveLength(appends + 1);
+    expect(keychain.calls.createPq).toBe(1);
+    expect(isPqPendingDevice(after)).toBe(false);
+    const record = await mac.pqKeys!.loadKeys(USER);
+    expect(record?.secret.kind).toBe('keychain');
+    // After a reload the host decapsulates its own Seal 2: no credential.
+    lockAccount(USER);
+    const reloaded = ready(await loadEncryption(mac));
+    expect(reloaded.unlocked).toBe(true);
+    expect(unlockedByCredentialOnly(reloaded)).toBe(false);
+    expect(keychain.calls.decapsulate).toBeGreaterThan(0);
+  });
+
+  it('a pending Keychain Mac whose cached PQ record the Keychain lost certifies the keys the host holds (#2637 review 2)', async () => {
+    const keychain = fakeKeychainHost({ pq: true });
+    const f = await fixture({ announce: false, keychain: keychain.host });
+    await commit(f);
+    lockAccount(USER);
+    const mac: E2eeContext = { ...f.laptop, pqKeys: memoryPqKeyStore() };
+    // A record made earlier stays in IndexedDB; the Keychain item goes.
+    const device = (await mac.store.loadDevice(USER))!;
+    const stale = await getOrCreatePqDeviceKeys(
+      { ...mac, api: mac.api },
+      device
+    );
+    keychain.pq.clear();
+    const locked = ready(await loadEncryption(mac));
+    expect(isPqPendingDevice(locked)).toBe(true);
+    const after = ready(
+      await enrollWithRecoveryKey(
+        mac,
+        locked,
+        new Uint8Array(f.recovery.secret),
+        'Mac'
+      )
+    );
+    expect(after.unlocked).toBe(true);
+    expect(isPqPendingDevice(after)).toBe(false);
+    const record = (await mac.pqKeys!.loadKeys(USER))!;
+    expect(record.mlKemPublicKey).not.toEqual(stale.mlKemPublicKey);
+    // Certified with keys the host can open: the reload needs no credential.
+    lockAccount(USER);
+    const reloaded = ready(await loadEncryption(mac));
+    expect(reloaded.unlocked).toBe(true);
+    expect(unlockedByCredentialOnly(reloaded)).toBe(false);
   });
 
   it('a device certified at the floor from keys it cannot open falls through to its credential', async () => {

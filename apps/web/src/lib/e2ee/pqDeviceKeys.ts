@@ -2,7 +2,9 @@ import {
   publicKeyHash,
   toBase64Url,
   toHex,
-  type Bytes
+  type Bytes,
+  type ExternalDecapsulationKey,
+  type ExternalMlDsaSigningKey
 } from '@openzcad/crypto';
 import {
   ML_DSA_65_SEED_BYTES,
@@ -19,7 +21,12 @@ import type { AccountView, E2eeContext } from './accountKeys';
 import type { E2eeApi } from './e2eeApi';
 import type { StoredDevice } from './deviceStore';
 import type { PqDeviceRecipient } from './pqSwitch';
-import { keychainKeyIdOf, type KeychainHost } from './keychainDeviceKeys';
+import {
+  keychainKeyIdOf,
+  keychainPqKeys,
+  tauriKeychainHost,
+  type KeychainHost
+} from './keychainDeviceKeys';
 import {
   pqKeyStore,
   type PqDeviceKeyRecord,
@@ -36,7 +43,9 @@ import {
  *
  * Browsers keep the seeds encrypted under a non-extractable AES-GCM key
  * (`pqKeyStore.ts`); the macOS app keeps them in the Keychain under the
- * device's key id (PR #2585) and only their public keys reach the WebView.
+ * device's key id (PR #2585) and only their public keys reach the WebView:
+ * the host decapsulates and signs with them (`openPqDevicePrivateKeys`),
+ * as it does with the device's P-256 keys.
  *
  * Everything here is idempotent and safe on every start: an existing
  * record for this device is reused, and an announcement already stored
@@ -61,17 +70,29 @@ export interface DevicePqPublicKeys {
 }
 
 /**
- * Whether this page can hold and use this device's PQ keys: not for a
- * Keychain-backed Mac until the host opens Seal 2 itself (wave 6C).
+ * Whether this page can hold and use this device's PQ keys: always in a
+ * browser; on a Keychain-backed Mac only when the host can make,
+ * decapsulate and sign with them (wave 6C). The bundled web app ships
+ * with its host, so an older host is a stand-in, and stays fail-closed.
  */
-export function pqKeysUsableOn(device: StoredDevice): boolean {
-  return keychainKeyIdOf(device) === null;
+export function pqKeysUsableOn(
+  device: StoredDevice,
+  ctx: Pick<PqDeviceContext, 'keychainHost'> = {}
+): boolean {
+  if (keychainKeyIdOf(device) === null) return true;
+  const host = ctx.keychainHost ?? tauriKeychainHost;
+  return !!(
+    host.createPq &&
+    host.decapsulate &&
+    host.signPq &&
+    host.pqPublicKeys
+  );
 }
 
-/** A Keychain-backed device asked for PQ keys (see `createRecord`). */
+/** A Keychain-backed device on a host without PQ commands. */
 function keychainUnsupported(): PqDeviceKeysError {
   return new PqDeviceKeysError(
-    'This Mac keeps its keys in the Keychain, and this version of OpenZCAD cannot use post-quantum keys there yet. Unlock it with your recovery key or a passkey.'
+    'This Mac keeps its keys in the Keychain, and this version of the OpenZCAD app cannot use post-quantum keys there. Update the app, or unlock it with your recovery key or a passkey.'
   );
 }
 
@@ -137,7 +158,8 @@ export interface PqDeviceSeeds {
 
 /**
  * Opens a browser record's seeds. The caller zeroes them when done. A
- * desktop record has none to open: its seeds never leave the Keychain.
+ * desktop record has none to open: its seeds never leave the Keychain, and
+ * `openPqDevicePrivateKeys` returns handles the host uses them through.
  */
 export async function openPqDeviceSeeds(
   record: PqDeviceKeyRecord
@@ -145,7 +167,7 @@ export async function openPqDeviceSeeds(
   const secret = record.secret;
   if (secret.kind !== 'sealed')
     throw new PqDeviceKeysError(
-      'This device keeps its post-quantum keys in the Keychain, and this version of OpenZCAD cannot use them for this step yet.'
+      'This device keeps its post-quantum keys in the Keychain, where only the app can use them.'
     );
   let plain: Uint8Array;
   try {
@@ -179,27 +201,107 @@ export async function openPqDeviceSeeds(
   return seeds;
 }
 
-/** The hybrid signing key of a browser device, for an approval grant. */
-export function hybridDeviceSigningKey(
+/**
+ * A device's PQ private keys for one operation: a browser record's opened
+ * seeds, or a desktop device's Keychain handles, which decapsulate and sign
+ * in the macOS host. `wipe` zeroes opened seeds; handles hold none.
+ */
+export interface PqDevicePrivateKeys {
+  readonly mlKem: Uint8Array | ExternalDecapsulationKey;
+  readonly mlDsa: Uint8Array | ExternalMlDsaSigningKey;
+  wipe(): void;
+}
+
+const OUTDATED_HOST =
+  'Update the OpenZCAD app to use this device’s post-quantum keys.';
+
+/**
+ * The Keychain handles of a desktop record, or null for a host built
+ * before it could decapsulate and sign. The record must name the Keychain
+ * key the device's own P-256 keys live under, and the host must still hold
+ * the PQ keys the record (and the announcement) carries.
+ */
+async function keychainPrivateKeys(
+  ctx: Pick<PqDeviceContext, 'keychainHost'>,
   device: StoredDevice,
-  seeds: PqDeviceSeeds
-): HybridSigningKey {
+  record: PqDeviceKeyRecord,
+  keychainKeyId: string
+): Promise<PqDevicePrivateKeys | null> {
+  if (keychainKeyIdOf(device) !== keychainKeyId)
+    throw new PqDeviceKeysError(
+      'This device’s post-quantum keys belong to another Keychain key.'
+    );
+  const host = ctx.keychainHost ?? tauriKeychainHost;
+  if (!host.decapsulate || !host.signPq || !host.pqPublicKeys) return null;
+  const handles = await keychainPqKeys(host, keychainKeyId);
+  if (
+    !handles ||
+    toHex(handles.decapsulation.publicKey) !== toHex(record.mlKemPublicKey) ||
+    toHex(handles.mlDsa.publicKey) !== toHex(record.mlDsaPublicKey)
+  )
+    throw new PqDeviceKeysError(
+      'This device’s post-quantum keys are no longer in the Keychain. Unlock it with your recovery key or a passkey.'
+    );
   return {
-    ecdsaPrivateKey: device.signing.privateKey,
-    mlDsaSeed: seeds.mlDsaSeed
+    mlKem: handles.decapsulation,
+    mlDsa: handles.mlDsa,
+    wipe: () => undefined
   };
 }
 
-/** The Seal 2 recipient of a browser device, to open its account key. */
+/**
+ * This device's PQ private keys from its own `record` (see
+ * `loadPqDeviceKeys`). The caller wipes them when done. A desktop host
+ * too old to use its Keychain seeds is refused with an update message.
+ */
+export async function openPqDevicePrivateKeys(
+  ctx: Pick<PqDeviceContext, 'keychainHost'>,
+  device: StoredDevice,
+  record: PqDeviceKeyRecord
+): Promise<PqDevicePrivateKeys> {
+  const secret = record.secret;
+  if (secret.kind === 'keychain') {
+    const keys = await keychainPrivateKeys(
+      ctx,
+      device,
+      record,
+      secret.keychainKeyId
+    );
+    if (!keys) throw new PqDeviceKeysError(OUTDATED_HOST);
+    return keys;
+  }
+  const seeds = await openPqDeviceSeeds(record);
+  return {
+    mlKem: seeds.mlKemSeed,
+    mlDsa: seeds.mlDsaSeed,
+    wipe: () => {
+      seeds.mlKemSeed.fill(0);
+      seeds.mlDsaSeed.fill(0);
+    }
+  };
+}
+
+/** The hybrid signing key of this device, for an approval grant. */
+export function hybridDeviceSigningKey(
+  device: StoredDevice,
+  keys: PqDevicePrivateKeys
+): HybridSigningKey {
+  return {
+    ecdsaPrivateKey: device.signing.privateKey,
+    mlDsaSeed: keys.mlDsa
+  };
+}
+
+/** The Seal 2 recipient of this device, to open its account key. */
 export function sealV2DeviceRecipient(
   device: StoredDevice,
   record: PqDeviceKeyRecord,
-  seeds: PqDeviceSeeds
+  keys: PqDevicePrivateKeys
 ): SealV2Recipient {
   return {
     ecdhPrivateKey: device.unlock.privateKey,
     ecdhPublicKey: device.unlockPublicKey,
-    mlKemSeed: seeds.mlKemSeed,
+    mlKemSeed: keys.mlKem,
     mlKemPublicKey: record.mlKemPublicKey
   };
 }
@@ -238,10 +340,22 @@ async function createRecord(
     announcedFor: null,
     createdAt: (ctx.now ?? Date.now)()
   };
-  // Fail closed on the Keychain until the host opens Seal 2 itself (wave
-  // 6C): a desktop device certified with PQ keys this page cannot reopen
-  // would lose K₂ after the switch. It unlocks by recovery key or passkey.
-  if (!pqKeysUsableOn(device)) throw keychainUnsupported();
+  // Fail closed on a host that cannot use Keychain PQ keys: a desktop
+  // device certified with keys this page cannot reopen would lose K₂ after
+  // the switch. It unlocks by recovery key or passkey instead.
+  if (!pqKeysUsableOn(device, ctx)) throw keychainUnsupported();
+  const keyId = keychainKeyIdOf(device);
+  if (keyId !== null) {
+    // The seeds stay in the Keychain under the device's key id; only the
+    // public halves reach the WebView.
+    const keys = await (ctx.keychainHost ?? tauriKeychainHost).createPq!(keyId);
+    return {
+      ...base,
+      mlKemPublicKey: new Uint8Array(keys.mlKemPublicKey),
+      mlDsaPublicKey: new Uint8Array(keys.mlDsaPublicKey),
+      secret: { kind: 'keychain', keychainKeyId: keyId }
+    };
+  }
   const kem = await generateMlKem768KeyPair();
   const dsa = await generateMlDsa65KeyPair();
   try {
@@ -270,37 +384,76 @@ export interface StoredPqDeviceRecipient {
 }
 
 /**
- * `E2eeContext.pqDeviceRecipient` over this browser's stored keys (the
- * Seal 2 unlock after the floor): null for a device without them. The
- * ML-DSA seed is zeroed at once (opening Seal 2 never needs it), the ML-KEM
- * seed by `wipe`. Keychain seeds never leave the macOS host, and the Seal 2
- * library takes the raw seed, so a desktop device is null here too until
- * the host can open Seal 2 itself; it then unlocks by recovery key or
- * passkey.
+ * `E2eeContext.pqDeviceRecipient` over this device's stored keys (the
+ * Seal 2 unlock after the floor): null for a device without them. A
+ * browser's ML-DSA seed is zeroed at once (opening Seal 2 never needs it),
+ * its ML-KEM seed by `wipe`. On desktop the Keychain host decapsulates, so
+ * its seeds never reach the WebView and there is nothing to wipe; a host
+ * too old to is null too, and the device unlocks by recovery key or
+ * passkey as before.
  */
 export function storedPqDeviceRecipient(
-  ctx: Pick<PqDeviceContext, 'pqKeys'>
+  ctx: Pick<PqDeviceContext, 'pqKeys' | 'keychainHost'>
 ): StoredPqDeviceRecipient {
-  const opened: Bytes[] = [];
+  const opened: PqDevicePrivateKeys[] = [];
   return {
     recipient: async (device) => {
       const record = await loadPqDeviceKeys(ctx, device);
-      if (!record || record.secret.kind !== 'sealed') return null;
-      const seeds = await openPqDeviceSeeds(record);
-      seeds.mlDsaSeed.fill(0);
-      opened.push(seeds.mlKemSeed);
-      return sealV2DeviceRecipient(device, record, seeds);
+      if (!record) return null;
+      const keys =
+        record.secret.kind === 'keychain'
+          ? await keychainPrivateKeys(
+              ctx,
+              device,
+              record,
+              record.secret.keychainKeyId
+            )
+          : await openPqDevicePrivateKeys(ctx, device, record);
+      if (!keys) return null;
+      opened.push(keys);
+      if (keys.mlDsa instanceof Uint8Array) keys.mlDsa.fill(0);
+      return sealV2DeviceRecipient(device, record, keys);
     },
     wipe: () => {
-      for (const seed of opened.splice(0)) seed.fill(0);
+      for (const keys of opened.splice(0)) keys.wipe();
     }
   };
 }
 
 /**
+ * Whether a Keychain record's keys are still the ones the host holds under
+ * this device's key id. The record is only a cache of their public halves:
+ * the Keychain item can go (restored from a backup, cleared by hand) while
+ * IndexedDB keeps it, and announcing or certifying those public keys would
+ * seal K₂ to a key nothing can open (#2637 review 2). A browser record
+ * holds its own seeds, so it always counts.
+ */
+async function recordKeysHeld(
+  ctx: Pick<PqDeviceContext, 'keychainHost'>,
+  device: StoredDevice,
+  record: PqDeviceKeyRecord
+): Promise<boolean> {
+  const keyId = keychainKeyIdOf(device);
+  if (record.secret.kind !== 'keychain') return keyId === null;
+  if (keyId === null || record.secret.keychainKeyId !== keyId) return false;
+  const host = ctx.keychainHost ?? tauriKeychainHost;
+  // Without the command there is nothing to check against, and such a
+  // host is refused before any announcement (`pqKeysUsableOn`).
+  if (!host.pqPublicKeys) return false;
+  const held = await host.pqPublicKeys(keyId);
+  return (
+    held !== null &&
+    toHex(held.mlKemPublicKey) === toHex(record.mlKemPublicKey) &&
+    toHex(held.mlDsaPublicKey) === toHex(record.mlDsaPublicKey)
+  );
+}
+
+/**
  * This device's PQ keys, made on first use. A record for another device
- * (keys replaced, or another device's leftovers) is replaced. Concurrent
- * callers in other tabs converge on whichever record was stored first.
+ * (keys replaced, or another device's leftovers) is replaced, and so is a
+ * Keychain record whose keys the host no longer holds: the host makes or
+ * returns the keys it does hold. Concurrent callers in other tabs converge
+ * on whichever record was stored first.
  */
 export async function getOrCreatePqDeviceKeys(
   ctx: PqDeviceContext,
@@ -310,7 +463,11 @@ export async function getOrCreatePqDeviceKeys(
   for (let attempt = 0; attempt < 3; attempt++) {
     requireCurrent(ctx);
     const stored = await store.loadKeys(device.userId);
-    if (await pqRecordBelongsTo(stored, device)) return stored!;
+    if (
+      (await pqRecordBelongsTo(stored, device)) &&
+      (await recordKeysHeld(ctx, device, stored!))
+    )
+      return stored!;
     const created = await createRecord(ctx, device);
     requireCurrent(ctx);
     if (await store.replaceKeysIfCurrent(stored, created)) return created;
@@ -333,7 +490,7 @@ export type PqAnnouncementSkip =
   | 'not-certified'
   | 'switched'
   | 'identity-changed'
-  /** A Keychain-backed desktop device: no PQ keys until wave 6C. */
+  /** A Keychain-backed desktop device on a host without PQ commands. */
   | 'keychain';
 
 /**
@@ -377,7 +534,7 @@ export async function ensurePqDeviceKeys(
       toHex(current.signingPublicKey) !== toHex(device.signingPublicKey)
     )
       return { kind: 'skipped', reason: 'no-device' } as const;
-    if (keychainKeyIdOf(current) !== null)
+    if (!pqKeysUsableOn(current, ctx))
       return { kind: 'skipped', reason: 'keychain' } as const;
     const record = await getOrCreatePqDeviceKeys(ctx, current);
     const identity = toHex(account.list.identityKeyHash);

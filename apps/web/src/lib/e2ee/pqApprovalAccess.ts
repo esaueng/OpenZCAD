@@ -45,7 +45,8 @@ export interface PqApprovalAccess {
     account: AccountView,
     authorization: UnlockAuthorization
   ): Promise<{
-    readonly identity: HybridSigningKey;
+    /** An account identity's ML-DSA key is always an opened seed. */
+    readonly identity: HybridSigningKey & { readonly mlDsaSeed: Bytes };
     readonly accountKey: Bytes;
   }>;
   /**

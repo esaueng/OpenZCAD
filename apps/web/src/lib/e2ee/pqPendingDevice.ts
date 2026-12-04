@@ -45,7 +45,7 @@ import {
  * Unlocks a certified device of a switched account that cannot open K₂ by
  * device, with `authorization` (`needsPqCredentialUnlock`). A pending
  * device whose keys this page can hold upgrades in place. Any other (a
- * Keychain-backed Mac until the desktop bridge opens Seal 2, or a device
+ * Keychain-backed Mac whose host lacks the post-quantum commands, or a device
  * certified with keys this page cannot open) gets K₂ for this page only,
  * through `remember`, and nothing is written. An un-migrated passkey holds
  * K₁ read-only and throws `HistoricalUnlock`. Runs under the device lock.
@@ -74,7 +74,8 @@ export async function unlockSwitchedDevice(
     );
   }
   const upgrade =
-    (listed as { readonly pq?: unknown }).pq === null && pqKeysUsableOn(stored);
+    (listed as { readonly pq?: unknown }).pq === null &&
+    pqKeysUsableOn(stored, ctx);
   // No rollout-flag check: the flag gates starting the switch, and the
   // Worker keeps a switched account's version 4 writes when it closes
   // again (`requirePqSwitchOpen`). Refusing here would strand this device.

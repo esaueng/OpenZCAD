@@ -611,7 +611,8 @@ function AccountPanel({
       : statusLine(account, identityChanged, encryptNew);
   const pqPending = !account.unlocked && isPqPendingDevice(account);
   // Pending, or certified with PQ keys this page cannot open (a Keychain
-  // Mac): its credential still unlocks it.
+  // Mac without the post-quantum host commands): its credential still
+  // unlocks it.
   const pqCredential = needsPqCredentialUnlock(account);
   const showUnlock =
     identityChanged ||
