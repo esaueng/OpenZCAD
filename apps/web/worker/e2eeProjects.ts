@@ -843,6 +843,11 @@ async function refuseIfEpochTaken(
 export interface Authorization {
   sql: string;
   binds: readonly unknown[];
+  /**
+   * The same authority judged when a single statement executes rather than
+   * at admission (`E2eeWriteAuthorization.statement`), where available.
+   */
+  statement?: { readonly sql: string; readonly binds: readonly unknown[] };
 }
 
 /** Each later statement lands only if the one before it changed one row. */

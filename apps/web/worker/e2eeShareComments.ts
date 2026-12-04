@@ -106,6 +106,13 @@ async function readJson(request: Request): Promise<Record<string, unknown>> {
   }
 }
 
+/**
+ * The write authorization for a single-statement write, judged as that
+ * statement executes (session expiry included), never at admission.
+ */
+const atExecution = (authorization: Authorization) =>
+  authorization.statement ?? authorization;
+
 const sessionRequired: () => never = () =>
   refuse(
     401,
@@ -203,9 +210,11 @@ export async function putShareCommentGrant(
   }
   // Everything checked above holds again as the grant lands, as for the
   // sibling share-link writes: the session or token that admitted this
-  // request (a sign-out or revocation meanwhile takes nothing), the owner's
+  // request, judged as the statement executes (a sign-out, revocation or
+  // expiry meanwhile takes nothing), the owner's
   // live encrypted project, and the device list the signer was certified in.
   const signerList = deviceListUnchanged(userId, signer);
+  const admitted = atExecution(authorization);
   const stored = await db
     .prepare(
       `INSERT INTO e2ee_share_comment_grants
@@ -213,7 +222,7 @@ export async function putShareCommentGrant(
        SELECT ?, ?, ?, ?, ?
        WHERE EXISTS (SELECT 1 FROM e2ee_share_links
                      WHERE project_id = ? AND share_id = ? AND revoked_at IS NULL)
-         AND ${authorization.sql} AND ${PROJECT_FENCE}
+         AND ${admitted.sql} AND ${PROJECT_FENCE}
          AND ${signerList.sql}
        ON CONFLICT (project_id, share_id) DO UPDATE SET
          grant_statement = excluded.grant_statement,
@@ -228,7 +237,7 @@ export async function putShareCommentGrant(
       new Date().toISOString(),
       projectId,
       shareId,
-      ...authorization.binds,
+      ...admitted.binds,
       projectId,
       userId,
       ...signerList.binds
@@ -319,13 +328,14 @@ export async function handleE2eeShareCommentsRequest(
       idField(commentId, 'commentId');
       // Still the owner's live project, under a session that is still
       // signed in, as the delete lands.
+      const admitted = atExecution(authorization);
       const deleted = await db
         .prepare(
           `DELETE FROM e2ee_share_comments
            WHERE project_id = ? AND comment_id = ?
-             AND ${authorization.sql} AND ${PROJECT_FENCE}`
+             AND ${admitted.sql} AND ${PROJECT_FENCE}`
         )
-        .bind(projectId, commentId, ...authorization.binds, projectId, userId)
+        .bind(projectId, commentId, ...admitted.binds, projectId, userId)
         .run();
       if (!deleted.meta?.changes) {
         const remains = await db
@@ -444,19 +454,37 @@ async function commenterLink(
   };
 }
 
+/**
+ * The link's comments, or null once the link is no longer live. The
+ * liveness fence is evaluated in the same statement that returns them, so
+ * a sharing switch, profile deletion, revoke or forget that lands after
+ * the request was let in returns nothing: the one-row `live` side carries
+ * the verdict even when the link has no comments.
+ */
 async function linkComments(
   db: D1Database,
   link: CommenterLink
-): Promise<E2eeShareCommentRecord[]> {
+): Promise<E2eeShareCommentRecord[] | null> {
   const rows = await db
     .prepare(
-      `SELECT share_id, comment_id, envelope, wrapped_version_key, created_at
-       FROM e2ee_share_comments WHERE project_id = ? AND share_id = ?
-       ORDER BY created_at, rowid`
+      `SELECT live.ok AS live, c.share_id, c.comment_id, c.envelope,
+         c.wrapped_version_key, c.created_at
+       FROM (SELECT ${COMMENTER_LINK_FENCE} AS ok) live
+       LEFT JOIN e2ee_share_comments c
+         ON live.ok = 1 AND c.project_id = ? AND c.share_id = ?
+       ORDER BY c.created_at, c.rowid`
     )
-    .bind(link.project_id, link.share_id)
-    .all<CommentRow>();
-  return (rows.results ?? []).map(commentRecord);
+    .bind(...commenterLinkFenceBinds(link), link.project_id, link.share_id)
+    .all<
+      { live: number } & { [K in keyof CommentRow]: CommentRow[K] | null }
+    >();
+  const results = rows.results ?? [];
+  if (results[0]?.live !== 1) return null;
+  return results
+    .filter(
+      (row): row is { live: number } & CommentRow => row.comment_id !== null
+    )
+    .map(commentRecord);
 }
 
 /**
@@ -480,9 +508,9 @@ export async function handleEncryptedLinkComments(
   if (!link) return notFound();
   try {
     if (request.method === 'GET') {
-      return json({
-        comments: await linkComments(db, link)
-      } satisfies E2eeLinkCommentsResponse);
+      const comments = await linkComments(db, link);
+      if (!comments) return notFound();
+      return json({ comments } satisfies E2eeLinkCommentsResponse);
     }
     if (request.method !== 'POST') return notFound();
     const body = await readJson(request);
@@ -555,12 +583,11 @@ export async function handleEncryptedLinkComments(
         `This link takes at most ${MAX_E2EE_LINK_COMMENTS} comments.`
       );
     }
-    return json(
-      {
-        comments: await linkComments(db, link)
-      } satisfies E2eeLinkCommentsResponse,
-      201
-    );
+    // Read under the same fence: a revocation that lands after the insert
+    // answers with no comments either.
+    const comments = await linkComments(db, link);
+    if (!comments) return notFound();
+    return json({ comments } satisfies E2eeLinkCommentsResponse, 201);
   } catch (error) {
     return routeResponse(error);
   }

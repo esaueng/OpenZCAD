@@ -11457,10 +11457,15 @@ export class ProjectCollaborationRoom extends DurableObject {
           }
         );
       }
-      const own = live
+      // Oldest first: by expiry, and among equal expiries (tickets issued
+      // within one clock tick) by issue order, which the stored map keeps
+      // as its insertion order. The newest `keep` stay.
+      const keep = Math.min(MAX_PENDING_SOCKET_TICKETS_PER_USER - 1, room);
+      const ownOldestFirst = live
         .filter(([, claim]) => claim.userId === userId)
-        .sort((left, right) => right[1].expiresAt - left[1].expiresAt)
-        .slice(0, Math.min(MAX_PENDING_SOCKET_TICKETS_PER_USER - 1, room));
+        .sort((left, right) => left[1].expiresAt - right[1].expiresAt);
+      const own =
+        keep > 0 ? ownOldestFirst.slice(-keep) : ([] as typeof ownOldestFirst);
       const pending = Object.fromEntries([...others, ...own]);
       const expiresAt = now + SOCKET_TICKET_TTL_MS;
       pending[ticketHash] = {

@@ -967,6 +967,38 @@ describe('collaboration room socket handling', () => {
     expect((await upgrade(flood.at(-1)!)).status).toBe(101);
   });
 
+  it('evicts the oldest issued ticket when tickets share one timestamp', async () => {
+    const { context } = createRoomContext();
+    const base = createProjectDocument('Same tick', toUserId('user_room'));
+    const room = createTestRoom(context, {
+      ENVIRONMENT: 'development',
+      AUTH_MODE: 'development'
+    });
+    // A Durable Object's clock can stand still within one request burst.
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+    try {
+      const issued: string[] = [];
+      for (let index = 0; index < 5; index += 1) {
+        issued.push((await issueSocketTicket(room, base.projectId)).ticket);
+      }
+      const upgrade = (ticket: string) =>
+        room.fetch(
+          new Request(
+            `https://room.test/?projectId=${base.projectId}&ticket=${ticket}`,
+            { headers: { upgrade: 'websocket' } }
+          )
+        );
+      // The fifth replaced the first, not the fourth.
+      expect((await upgrade(issued[3]!)).status).toBe(101);
+      expect((await upgrade(issued[0]!)).status).toBe(401);
+      for (const ticket of [issued[1]!, issued[2]!, issued[4]!]) {
+        expect((await upgrade(ticket)).status).toBe(101);
+      }
+    } finally {
+      now.mockRestore();
+    }
+  });
+
   it('refuses an issue when other identities fill the room, evicting none', async () => {
     const { context, values } = createRoomContext();
     const base = createProjectDocument('Full room', toUserId('user_room'));

@@ -569,15 +569,21 @@ function setSharing(srv: Server, enabled: boolean) {
  * statement containing `marker` is prepared: something that lands while a
  * request that was already let in is still on its way.
  */
-function racingDb(srv: Server, marker: string, before: () => void) {
+function racingDb(
+  srv: Server,
+  marker: string | ((sql: string) => boolean),
+  before: () => void
+) {
   const db = srv.env.DB as D1Database;
+  const matches =
+    typeof marker === 'string' ? (sql: string) => sql.includes(marker) : marker;
   let raced = false;
   return new Proxy(db, {
     get(target, key, receiver) {
       if (key !== 'prepare')
         return Reflect.get(target, key, receiver) as unknown;
       return (sql: string) => {
-        if (!raced && sql.includes(marker)) {
+        if (!raced && matches(sql)) {
           raced = true;
           before();
         }
@@ -585,6 +591,34 @@ function racingDb(srv: Server, marker: string, before: () => void) {
       };
     }
   });
+}
+
+/** The visitor's read of the link's comments, not the insert. */
+const commentRead = (sql: string) =>
+  sql.includes('wrapped_version_key') && !sql.includes('INSERT');
+
+/**
+ * The owner's sessions expire now, and the database clock moves past them
+ * before this returns: a request let in earlier is still within the second
+ * it was admitted in, but its statement runs after the expiry.
+ */
+function expireOwnerSessions(srv: Server) {
+  const { second } = srv.db.prepare('SELECT unixepoch() AS second').get() as {
+    second: number;
+  };
+  srv.db
+    .prepare('UPDATE auth_sessions SET expires_at = ? WHERE user_id = ?')
+    .run(second, OWNER);
+  const pause = new Int32Array(new SharedArrayBuffer(4));
+  while (
+    (
+      srv.db.prepare('SELECT unixepoch() > ? AS past').get(second) as {
+        past: number;
+      }
+    ).past !== 1
+  ) {
+    Atomics.wait(pause, 0, 0, 20);
+  }
 }
 
 async function withDb<T>(
@@ -642,9 +676,17 @@ describe(
           true,
           shareLinkTokenHash
         );
+      const get = (db: D1Database) =>
+        handleEncryptedLinkComments(
+          new Request('https://example.com/api/e2ee/share/comments'),
+          `/api/e2ee/share/${shared.link.fragment.token}/comments`,
+          db,
+          true,
+          shareLinkTokenHash
+        );
       const count = () =>
         rows(shared.srv, 'SELECT comment_id FROM e2ee_share_comments').length;
-      return { ...shared, access, visitorApi, post, count };
+      return { ...shared, access, visitorApi, post, get, count };
     }
 
     it('ends with the owner’s Project sharing switch, and resumes with it', async () => {
@@ -733,6 +775,82 @@ describe(
         )
         .run(fresh, OWNER);
       expect(await visitorApi.linkComments!(link.fragment.token)).toBeNull();
+    });
+
+    it.each([
+      ['the sharing switch', (srv: Server) => setSharing(srv, false)],
+      [
+        'a profile deletion',
+        (srv: Server) => {
+          srv.db
+            .prepare('DELETE FROM e2ee_share_delegations WHERE user_id = ?')
+            .run(OWNER);
+          srv.db
+            .prepare('DELETE FROM e2ee_identities WHERE user_id = ?')
+            .run(OWNER);
+        }
+      ]
+    ])('returns no comments to a read that %s overtakes', async (_, revoke) => {
+      const { srv, get } = await commenting();
+      // Let in, then revoked before its comments are read.
+      const read = await get(racingDb(srv, commentRead, () => revoke(srv)));
+      expect(read.status).toBe(404);
+      expect(await read.json()).not.toHaveProperty('comments');
+    });
+
+    it('answers a post the sharing switch overtakes after its insert with no comments', async () => {
+      const { srv, post } = await commenting();
+      const posted = await post(
+        racingDb(srv, commentRead, () => setSharing(srv, false)),
+        'Landed just before the switch'
+      );
+      expect(posted.status).toBe(404);
+      const body = (await posted.json()) as Record<string, unknown>;
+      expect(body).not.toHaveProperty('comments');
+      expect(JSON.stringify(body)).not.toContain('wrapped');
+    });
+
+    it('stores no grant once the session that sent it expired', async () => {
+      const { srv, laptop, projectId } = await sharedWithLink();
+      const second = await createShareLink(
+        laptop.shareLinks,
+        projectId,
+        'view'
+      );
+      const refused = await withDb(
+        srv,
+        racingDb(srv, 'INSERT INTO e2ee_share_comment_grants', () =>
+          expireOwnerSessions(srv)
+        ),
+        () =>
+          allowShareLinkComments(laptop.shareLinks, projectId, {
+            shareId: second.shareId,
+            shareKey: second.fragment.shareKey
+          })
+      ).catch((error: unknown) => error);
+      expect(refused).toMatchObject({ status: 401 });
+      expect(rows(srv, 'SELECT * FROM e2ee_share_comment_grants')).toEqual([]);
+    });
+
+    it('keeps a comment whose hide outlived the owner’s session', async () => {
+      const { srv, laptop, projectId, count } = await commenting();
+      const [comment] = rows<{ comment_id: string }>(
+        srv,
+        'SELECT comment_id FROM e2ee_share_comments'
+      );
+      const refused = await withDb(
+        srv,
+        racingDb(srv, 'DELETE FROM e2ee_share_comments', () =>
+          expireOwnerSessions(srv)
+        ),
+        () =>
+          laptop.shareLinks.api.hideShareComment!(
+            projectId,
+            comment!.comment_id
+          )
+      ).catch((error: unknown) => error);
+      expect(refused).toMatchObject({ status: 401 });
+      expect(count()).toBe(1);
     });
 
     it('stores no grant once the session that sent it has signed out', async () => {
