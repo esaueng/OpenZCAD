@@ -114,9 +114,18 @@ jobs:
       - name: Verify Seal 2 with Go
         if: steps.select.outputs.seal2 == 'true'
         run: pnpm check:seal2-interop
+      # Same toolchain as desktop-native.yml, so a runner-image rustc update
+      # cannot fail this required job. The fetch retries a crates.io hiccup.
       - name: Verify Seal 2 with RustCrypto
         if: steps.select.outputs.seal2 == 'true'
-        run: cargo test --locked --manifest-path apps/desktop/device-keys/Cargo.toml opens_shared_seal2_vectors
+        run: |
+          rustup toolchain install 1.96.0 --profile minimal
+          for attempt in 1 2 3; do
+            cargo +1.96.0 fetch --locked --manifest-path apps/desktop/device-keys/Cargo.toml && break
+            [ "$attempt" = 3 ] && exit 1
+            sleep $((attempt * 10))
+          done
+          cargo +1.96.0 test --locked --offline --manifest-path apps/desktop/device-keys/Cargo.toml opens_shared_seal2_vectors
       # `pnpm test` runs the root and web Vitest projects back to back; the
       # root project is the five-minute half and runs in the `unit` job, so
       # only the web happy-dom project runs here.
