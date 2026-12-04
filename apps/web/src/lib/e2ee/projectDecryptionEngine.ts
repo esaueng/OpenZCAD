@@ -30,6 +30,7 @@
 import {
   DECRYPT_STAGED_BLOB_METADATA_KEY,
   E2EE_MIGRATION_CODES,
+  E2EE_PQ_ENCRYPTION_REQUIRED_CODE,
   THUMBNAIL_CONTENT_TYPE,
   documentAssetsWithHistory,
   documentNodesWithHistory,
@@ -41,7 +42,7 @@ import {
   type ProjectSummary,
   type RevisionSummary
 } from '@openzcad/shared';
-import { ApiError } from '../api';
+import { ApiError, pqEncryptionRequiredError } from '../api';
 import {
   importSourceArchive,
   meshPayloadArchive,
@@ -139,6 +140,12 @@ const codeOf = (error: unknown): string | undefined => {
 /** Plain words for what went wrong turning encryption off. */
 export function decryptionErrorOf(error: unknown): MigrationError {
   switch (codeOf(error)) {
+    case E2EE_PQ_ENCRYPTION_REQUIRED_CODE:
+      return {
+        code: E2EE_PQ_ENCRYPTION_REQUIRED_CODE,
+        retryable: false,
+        message: pqEncryptionRequiredError('decrypt').message
+      };
     case E2EE_MIGRATION_CODES.shared:
       return {
         code: E2EE_MIGRATION_CODES.shared,
