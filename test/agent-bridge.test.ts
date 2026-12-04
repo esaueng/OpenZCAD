@@ -52,6 +52,33 @@ const backupText = (document: ProjectDocument) =>
 
 const noKernel = () => Promise.reject(new Error('no kernel in this test'));
 
+it('refuses project grants on platforms without POSIX file protections', async () => {
+  const directory = await mkdtemp(
+    join(tmpdir(), 'openzcad-unsupported-grant-')
+  );
+  const path = join(directory, 'block.openzcad');
+  const getuid = Object.getOwnPropertyDescriptor(process, 'getuid');
+  try {
+    await writeFile(path, backupText(blockDocument()));
+    Object.defineProperty(process, 'getuid', {
+      configurable: true,
+      value: undefined
+    });
+    const refusal = {
+      code: 'refused',
+      message:
+        'Project grants require POSIX ownership, permissions and no-follow file access.'
+    };
+    await expect(openGrants([path])).rejects.toMatchObject(refusal);
+    const workspace = new FileWorkspace([{ alias: 'block', path }], noKernel);
+    await expect(workspace.load('block')).rejects.toMatchObject(refusal);
+  } finally {
+    if (getuid) Object.defineProperty(process, 'getuid', getuid);
+    else Reflect.deleteProperty(process, 'getuid');
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 describe('openzcad-mcp arguments', () => {
   it('requires a project grant and defaults to preflight scope', () => {
     expect(() => parseBridgeArguments([])).toThrow(/--project/);
@@ -100,7 +127,7 @@ describe('openzcad-mcp arguments', () => {
   });
 });
 
-describe('openzcad-mcp file grants', () => {
+describe.runIf(posix)('openzcad-mcp file grants', () => {
   let directory: string;
   beforeEach(async () => {
     directory = await mkdtemp(join(tmpdir(), 'openzcad-grants-'));
