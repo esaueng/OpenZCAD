@@ -10,12 +10,11 @@ import {
 import { tightenBoundsToMesh, refineBoundsAtSplineFaces } from './exact-bounds';
 import { surfaceTypeOf } from './exact-sync-memo';
 import {
-  groupedDisplayMesh,
   ownedMeshPositions,
   ownedMeshIndices,
   ownedMeshFaceOffsets
 } from './owned-mesh-output';
-import { millimetreDisplayMesh } from './millimetre-measurement';
+import { documentDisplayMesh } from './millimetre-measurement';
 import {
   takeUnionDisplayMeshForMeasurement,
   type StrictUnionVerdict
@@ -82,18 +81,12 @@ export function projectShapeMesh(
     );
     const mesh =
       retained ??
-      millimetreDisplayMesh(
+      documentDisplayMesh(
         kernel,
         solid,
         tess.linearDeflection,
         tess.angularDeflection,
         millimetre
-      ) ??
-      groupedDisplayMesh(
-        kernel,
-        solid,
-        tess.linearDeflection,
-        tess.angularDeflection
       );
     // Only a matching, same-sync, single-solid projection carries its closure
     // proof. Compound assembly still needs the combined mesh checked.
@@ -148,11 +141,12 @@ export function projectShapeMesh(
             boundsFaces,
             tess.linearDeflection,
             (deflection) => {
-              const fine = groupedDisplayMesh(
+              const fine = documentDisplayMesh(
                 kernel,
                 solid,
                 deflection,
-                tess.angularDeflection
+                tess.angularDeflection,
+                millimetre
               );
               try {
                 return {

@@ -501,13 +501,12 @@ export {
   type PersistedHistorySession
 } from './exact-session-snapshot';
 import {
-  groupedDisplayMesh,
   ownedMeshPositions,
   ownedMeshIndices,
   ownedMeshFaceOffsets
 } from './owned-mesh-output';
 import {
-  millimetreDisplayMesh,
+  documentDisplayMesh,
   millimetreVolume
 } from './millimetre-measurement';
 import { PrimitiveBuildCache } from './exact-primitive-cache';
@@ -6164,18 +6163,12 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           meshTessellation.angularDeflection
         ) ??
         takePatternMesh(kernel, solid, meshTessellation) ??
-        millimetreDisplayMesh(
+        documentDisplayMesh(
           kernel,
           solid,
           meshTessellation.linearDeflection,
           meshTessellation.angularDeflection,
           millimetre
-        ) ??
-        groupedDisplayMesh(
-          kernel,
-          solid,
-          meshTessellation.linearDeflection,
-          meshTessellation.angularDeflection
         );
       try {
         const faceOffsets = Array.from(ownedMeshFaceOffsets(mesh));
@@ -6269,7 +6262,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
               faceTopologyByHandle.get(handle)?.geometry?.surfaceType ?? ''
           ),
           meshTessellation,
-          !draftDisplay
+          !draftDisplay,
+          millimetre
         );
         // The kernel's fast volume misreads some toroidal sweeps (see
         // solid-volume.ts); this solid's own display mesh screens for it.
@@ -7569,7 +7563,12 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
             try {
               complete = withSyncReadMemo(readMemo, () =>
                 profileDirectEditStage('draftRefinement', () =>
-                  refineDraftDisplay(kernel, shape, draft)
+                  refineDraftDisplay(
+                    kernel,
+                    shape,
+                    draft,
+                    1 / millimetresPerUnit(document.units)
+                  )
                 )
               );
             } catch {

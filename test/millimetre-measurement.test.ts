@@ -132,6 +132,9 @@ describe('millimetre measurement helpers', () => {
       const mm = kernel.makeCylinder(3, 10);
       const solid = kernel.copyAndTransformSolid(mm, uniformScaleMatrix(M));
       const before = kernel.getSolidFaces(solid).length;
+      // Measured in a scratch kernel: a copy made in this one would leave
+      // retired slots in every persisted session snapshot.
+      const snapshot = kernel.snapshot();
 
       const mesh = millimetreDisplayMesh(kernel, solid, 0.01 * M, 0.06, M)!;
       const reference = groupedDisplayMesh(kernel, mm, 0.01, 0.06);
@@ -148,8 +151,9 @@ describe('millimetre measurement helpers', () => {
         kernel.volume(mm, MEASUREMENT_DEFLECTION) * M ** 3,
         15
       );
-      // The copies are gone; the measured solid is untouched.
+      // The measured kernel is only read.
       expect(kernel.getSolidFaces(solid)).toHaveLength(before);
+      expect(kernel.snapshot()).toEqual(snapshot);
     } finally {
       kernel.free();
     }

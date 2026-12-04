@@ -6,11 +6,11 @@ import {
   ownedMeshIndices,
   ownedMeshPositions
 } from './owned-mesh-output';
-import type { RemusKernel } from './remus-runtime';
+import { RemusKernel } from './remus-runtime';
 
 /**
  * Display meshes and volumes of a body in a non-millimetre document, read
- * through a temporary copy of it at millimetre scale.
+ * from a copy of it at millimetre scale.
  *
  * A document stores its solids in its own units (an imported STEP is scaled
  * by `1 / millimetresPerUnit`), and Remus's tessellation and volume of some
@@ -18,8 +18,14 @@ import type { RemusKernel } from './remus-runtime';
  * same thread scaled from millimetres to metres meshes into about fifteen to
  * thirty times the triangles at the same relative chord, and its volume runs
  * about thirty times slower (esaueng/remus#2140). Reading a millimetre copy
- * at the same chord in document units, then scaling the answer back, costs a
- * copy (milliseconds) and returns the millimetre document's work.
+ * at the same chord in document units, then scaling the answer back, does
+ * the millimetre document's work.
+ *
+ * The copy lives in a scratch kernel that is freed after each read, so the
+ * measured kernel is only read: a copy made there would clone topology the
+ * history shares with its checkpoints and leave retired slots in every
+ * persisted session. Serializing the solid costs milliseconds, about 0.1 s
+ * for a 14 MB thread.
  *
  * The copy must list its faces in the solid's order, because face handle i
  * owns tessellation group i. That is checked face by face; a copy that
@@ -27,14 +33,9 @@ import type { RemusKernel } from './remus-runtime';
  * solid itself as before.
  */
 
-type MeasuringKernel = Pick<
+type MeasuredKernel = Pick<
   RemusKernel,
-  | 'copyAndTransformSolid'
-  | 'deleteSolid'
-  | 'getSolidFaces'
-  | 'getSurfaceType'
-  | 'tessellateSolidGroupedBinary'
-  | 'volume'
+  'serializeSolid' | 'getSolidFaces' | 'getSurfaceType' | 'volume'
 >;
 
 /** A display mesh with JS-owned arrays, in document units. */
@@ -45,36 +46,37 @@ export interface MillimetreDisplayMesh {
   free(): void;
 }
 
-function millimetreCopy(
-  kernel: MeasuringKernel,
+function readMillimetreCopy<T>(
+  kernel: MeasuredKernel,
   solid: number,
-  millimetre: number
-): number | undefined {
+  millimetre: number,
+  read: (scratch: RemusKernel, copy: number) => T
+): { value: T } | undefined {
   if (millimetre === 1 || !Number.isFinite(millimetre) || millimetre <= 0)
     return undefined;
-  let copy: number;
+  let scratch: RemusKernel | undefined;
   try {
-    copy = kernel.copyAndTransformSolid(
-      solid,
-      uniformScaleMatrix(1 / millimetre)
-    );
+    const bytes = kernel.serializeSolid(solid);
+    scratch = new RemusKernel();
+    const copies = scratch.deserializeSolids(bytes);
+    if (copies.length !== 1) return undefined;
+    const copy = copies[0]!;
+    scratch.transformSolid(copy, uniformScaleMatrix(1 / millimetre));
+    const faces = kernel.getSolidFaces(solid);
+    const copied = scratch.getSolidFaces(copy);
+    if (faces.length !== copied.length) return undefined;
+    for (let index = 0; index < faces.length; index += 1)
+      if (
+        kernel.getSurfaceType(faces[index]!) !==
+        scratch.getSurfaceType(copied[index]!)
+      )
+        return undefined;
+    return { value: read(scratch, copy) };
   } catch {
     return undefined;
+  } finally {
+    scratch?.free();
   }
-  try {
-    const faces = kernel.getSolidFaces(solid);
-    const copied = kernel.getSolidFaces(copy);
-    let same = faces.length === copied.length;
-    for (let index = 0; same && index < faces.length; index += 1)
-      same =
-        kernel.getSurfaceType(faces[index]!) ===
-        kernel.getSurfaceType(copied[index]!);
-    if (same) return copy;
-  } catch {
-    // Fall through: the solid is read as it is.
-  }
-  kernel.deleteSolid(copy);
-  return undefined;
 }
 
 /**
@@ -85,17 +87,15 @@ function millimetreCopy(
  * @param millimetre One millimetre in document units.
  */
 export function millimetreDisplayMesh(
-  kernel: MeasuringKernel,
+  kernel: MeasuredKernel,
   solid: number,
   linear: number,
   angular: number,
   millimetre: number
 ): MillimetreDisplayMesh | undefined {
-  const copy = millimetreCopy(kernel, solid, millimetre);
-  if (copy === undefined) return undefined;
-  try {
+  return readMillimetreCopy(kernel, solid, millimetre, (scratch, copy) => {
     const mesh = groupedDisplayMesh(
-      kernel as RemusKernel,
+      scratch,
       copy,
       linear / millimetre,
       angular
@@ -113,29 +113,50 @@ export function millimetreDisplayMesh(
     } finally {
       mesh.free();
     }
-  } finally {
-    kernel.deleteSolid(copy);
-  }
+  })?.value;
 }
 
 /**
  * `kernel.volume(solid, MEASUREMENT_DEFLECTION)` in document units, measured
- * at millimetre scale when the document is not in millimetres.
+ * at millimetre scale when the document is not in millimetres. The result
+ * is the millimetre document's volume scaled, which can differ from the
+ * kernel's direct reading of the scaled solid in the last digits.
  *
  * @param millimetre One millimetre in document units.
  */
 export function millimetreVolume(
-  kernel: MeasuringKernel,
+  kernel: MeasuredKernel,
   solid: number,
   millimetre: number
 ): number {
-  const copy = millimetreCopy(kernel, solid, millimetre);
-  if (copy === undefined) return kernel.volume(solid, MEASUREMENT_DEFLECTION);
-  try {
-    return (
-      kernel.volume(copy, MEASUREMENT_DEFLECTION / millimetre) * millimetre ** 3
-    );
-  } finally {
-    kernel.deleteSolid(copy);
-  }
+  const measured = readMillimetreCopy(
+    kernel,
+    solid,
+    millimetre,
+    (scratch, copy) =>
+      scratch.volume(copy, MEASUREMENT_DEFLECTION / millimetre) *
+      millimetre ** 3
+  );
+  return measured
+    ? measured.value
+    : kernel.volume(solid, MEASUREMENT_DEFLECTION);
+}
+
+/**
+ * The grouped display mesh of `solid` in document units: meshed at
+ * millimetre scale when it can be, otherwise directly.
+ *
+ * @param millimetre One millimetre in document units.
+ */
+export function documentDisplayMesh(
+  kernel: MeasuredKernel & Pick<RemusKernel, 'tessellateSolidGroupedBinary'>,
+  solid: number,
+  linear: number,
+  angular: number,
+  millimetre: number
+) {
+  return (
+    millimetreDisplayMesh(kernel, solid, linear, angular, millimetre) ??
+    groupedDisplayMesh(kernel as RemusKernel, solid, linear, angular)
+  );
 }
