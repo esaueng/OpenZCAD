@@ -121,48 +121,64 @@ test('measures an applied edit through worker response and viewport frame', asyn
     process.env.CAD_PERF_BROWSER_THREADS === 'modeled'
       ? 'modeled'
       : 'simplified';
-  if (history > 1 || fasteners > 0) {
-    await page.route('**/api/projects', (route) => {
-      if (route.request().method() !== 'POST') return route.fallback();
-      const input = route.request().postDataJSON() as { name: string };
-      let document = createProjectDocument(input.name, toUserId('user_e2e'));
-      for (let index = 0; index < history - 1; index++) {
+  /** The probe's history: the edited box, its dependants and context. */
+  function probeDocument(name: string) {
+    let document = createProjectDocument(name, toUserId('user_e2e'));
+    for (let index = 0; index < history - 1; index++) {
+      document = addPrimitiveFeature(document, {
+        name: `Box ${index}`,
+        primitiveKind: 'box',
+        dimensions: { width: 30, height: 18, depth: 24 }
+      });
+    }
+    if (history > 1) {
+      document = transformBody(document, {
+        name: 'Dependent move',
+        targetBodyId: document.bodyOrder[0]!,
+        translation: { x: 1, y: 0, z: 0 }
+      }).document;
+    }
+    if (fasteners > 0) {
+      // The edited box first, as in the history case, then the fasteners
+      // standing after it in History.
+      if (history === 1) {
         document = addPrimitiveFeature(document, {
-          name: `Box ${index}`,
+          name: 'Box 0',
           primitiveKind: 'box',
           dimensions: { width: 30, height: 18, depth: 24 }
         });
       }
-      if (history > 1) {
-        document = transformBody(document, {
-          name: 'Dependent move',
-          targetBodyId: document.bodyOrder[0]!,
-          translation: { x: 1, y: 0, z: 0 }
-        }).document;
-      }
-      if (fasteners > 0) {
-        // The edited box first, as in the history case, then the fasteners
-        // standing after it in History.
-        if (history === 1) {
-          document = addPrimitiveFeature(document, {
-            name: 'Box 0',
-            primitiveKind: 'box',
-            dimensions: { width: 30, height: 18, depth: 24 }
-          });
-        }
-        document = addFastenerGrid(document, fasteners, threads);
-      }
-      if (isolateSource) {
-        // A normal isolated-part view: all independent history bodies still
-        // rebuild and measure exactly; their visibility is an explicit input.
-        document = configureParameterToggle(document, {
-          name: 'context_parts',
-          bodyIds: document.bodyOrder.slice(1)
-        });
-        document = setParameter(document, {
-          name: 'context_parts',
-          expression: '0'
-        });
+      document = addFastenerGrid(document, fasteners, threads);
+    }
+    if (isolateSource) {
+      // A normal isolated-part view: all independent history bodies still
+      // rebuild and measure exactly; their visibility is an explicit input.
+      document = configureParameterToggle(document, {
+        name: 'context_parts',
+        bodyIds: document.bodyOrder.slice(1)
+      });
+      document = setParameter(document, {
+        name: 'context_parts',
+        expression: '0'
+      });
+    }
+    return document;
+  }
+  if (history > 1 || fasteners > 0) {
+    await page.route('**/api/projects', (route) => {
+      if (route.request().method() !== 'POST') return route.fallback();
+      const input = route.request().postDataJSON() as { name: string };
+      // Counted, not random, ids (here and in the page, below): two runs
+      // then build the same document, and the geometry digest compares them.
+      const random = crypto.randomUUID;
+      let count = 0;
+      crypto.randomUUID = () =>
+        `00000000-0000-4000-8000-${(++count).toString(16).padStart(12, '0')}`;
+      let document: ReturnType<typeof probeDocument>;
+      try {
+        document = probeDocument(input.name);
+      } finally {
+        crypto.randomUUID = random;
       }
       return route.fulfill({
         status: 201,
@@ -179,6 +195,68 @@ test('measures an applied edit through worker response and viewport frame', asyn
     });
   }
   await page.addInitScript(() => {
+    let count = 0;
+    crypto.randomUUID = () =>
+      `00000000-0000-4000-9000-${(++count).toString(16).padStart(12, '0')}`;
+  });
+  // The exact geometry the main thread was handed, accumulated from the
+  // worker's lasting projection deltas as perf-project-open.spec.ts does: its
+  // digest compares builds that change only main-thread work.
+  await page.addInitScript(() => {
+    type Body = {
+      metadata?: { consumed?: unknown; bbox?: unknown };
+      mesh?: { vertices: Float32Array; indices: Uint32Array };
+      topology?: {
+        faces: Array<{
+          hash: unknown;
+          triangleStart: number;
+          triangleCount: number;
+        }>;
+        edges: Array<{ hash: unknown }>;
+      };
+    };
+    const bodies = new Map<string, Body>();
+    (
+      window as typeof window & { __cadPerfBodies?: Map<string, Body> }
+    ).__cadPerfBodies = bodies;
+    const Original = window.Worker;
+    window.Worker = class extends Original {
+      constructor(...args: ConstructorParameters<typeof Worker>) {
+        super(...args);
+        this.addEventListener('message', ({ data }: MessageEvent) => {
+          const message = data as {
+            type?: unknown;
+            transient?: unknown;
+            packet?: {
+              base: unknown;
+              removed: string[];
+              changes: Record<
+                string,
+                Body & {
+                  replaceTopology?: boolean;
+                  topology?: Body['topology'];
+                }
+              >;
+            };
+          } | null;
+          if (message?.type !== 'projection-delta' || message.transient) return;
+          const packet = message.packet!;
+          if (packet.base === null) bodies.clear();
+          for (const id of packet.removed) bodies.delete(id);
+          for (const [id, change] of Object.entries(packet.changes)) {
+            bodies.set(id, {
+              ...change,
+              mesh: change.mesh ?? bodies.get(id)?.mesh,
+              topology: change.replaceTopology
+                ? change.topology
+                : bodies.get(id)?.topology
+            });
+          }
+        });
+      }
+    };
+  });
+  await page.addInitScript(() => {
     type SyncRecord = {
       workerKey: number;
       actionIndex: number;
@@ -194,6 +272,8 @@ test('measures an applied edit through worker response and viewport frame', asyn
       warningCount?: number;
       firstBodyId?: string;
       bodyWidth?: number;
+      /** The bodies this sync's own reply carried (an adopted validation). */
+      bodies?: Record<string, unknown>;
     };
     const probe = {
       records: [] as SyncRecord[],
@@ -347,6 +427,12 @@ test('measures an applied edit through worker response and viewport frame', asyn
                     ]?.bbox
                   : undefined;
                 if (bbox) matched.bodyWidth = bbox.max.x - bbox.min.x;
+                // Only the latest reply's bodies are kept: holding every
+                // edit's meshes would grow the page with the sample count.
+                if (response.derived?.bodyRepresentations) {
+                  for (const record of probe.records) delete record.bodies;
+                  matched.bodies = response.derived.bodyRepresentations;
+                }
                 const warnings =
                   response.derived?.warnings ?? response.packet?.state.warnings;
                 matched.warningCount = Array.isArray(warnings)
@@ -395,6 +481,25 @@ test('measures an applied edit through worker response and viewport frame', asyn
   const profiler = process.env.CAD_PERF_BROWSER_PROFILE
     ? await page.context().newCDPSession(page)
     : undefined;
+  // CAD_PERF_BROWSER_TIMELINE=<file.json> saves a Chrome timeline trace of
+  // the timed edits (style, layout, scripts and User Timing marks), for
+  // attributing the main-thread time between the worker reply and the frame.
+  const timelinePath = process.env.CAD_PERF_BROWSER_TIMELINE;
+  const timeline = timelinePath
+    ? await page.context().newCDPSession(page)
+    : undefined;
+  const timelineEvents: unknown[] = [];
+  if (timeline) {
+    timeline.on('Tracing.dataCollected', ({ value }) =>
+      timelineEvents.push(...value)
+    );
+    await timeline.send('Tracing.start', {
+      categories:
+        process.env.CAD_PERF_BROWSER_TIMELINE_CATEGORIES ??
+        'toplevel,devtools.timeline,disabled-by-default-devtools.timeline,disabled-by-default-devtools.timeline.stack,blink.user_timing,v8.execute',
+      transferMode: 'ReportEvents'
+    });
+  }
   if (profiler) {
     await profiler.send('Profiler.enable');
     await profiler.send('Profiler.setSamplingInterval', { interval: 200 });
@@ -521,13 +626,136 @@ test('measures an applied edit through worker response and viewport frame', asyn
     if (profilePath.endsWith('.cpuprofile'))
       writeFileSync(resolve(profilePath), JSON.stringify(profile));
   }
+  if (timeline) {
+    const done = new Promise((resolve) =>
+      timeline.once('Tracing.tracingComplete', resolve)
+    );
+    await timeline.send('Tracing.end');
+    await done;
+    await timeline.detach();
+    writeFileSync(
+      resolve(timelinePath!),
+      JSON.stringify({ traceEvents: timelineEvents })
+    );
+  }
+  // The last timed edit's geometry, read before a reload replaces the
+  // page's records.
+  const geometryDigest = await page.evaluate(async (edits) => {
+    type Mesh = { vertices: Float32Array; indices: Uint32Array };
+    type Topology = {
+      faces: Array<{
+        hash: unknown;
+        triangleStart: number;
+        triangleCount: number;
+      }>;
+      edges: Array<{ hash: unknown }>;
+    };
+    type Body = {
+      consumed?: unknown;
+      bbox?: { min: { x: number }; max: { x: number } };
+      mesh?: Mesh;
+      topology?: Topology;
+    };
+    const scope = window as typeof window & {
+      __cadPerfProbe: {
+        records: Array<{
+          version: number;
+          featureCount: number;
+          canonicalInput: string;
+          requestId?: string;
+          ok?: boolean;
+          bodies?: Record<string, Body>;
+        }>;
+      };
+      __cadPerfBodies?: Map<
+        string,
+        {
+          metadata?: { consumed?: unknown; bbox?: Body['bbox'] };
+          mesh?: Mesh;
+          topology?: Topology;
+        }
+      >;
+    };
+    // The last edit's own geometry: the reply of the sync its frame was
+    // matched to. An adopted validation carries it in that reply and no
+    // projection follows; a broadcast arrives as projection deltas.
+    const last = edits.at(-1);
+    if (!last) return null;
+    const record = scope.__cadPerfProbe.records.find(
+      (candidate) =>
+        candidate.version === last.syncVersion &&
+        candidate.featureCount > 0 &&
+        (last.syncKind === 'adopted-validation'
+          ? candidate.requestId !== undefined && candidate.ok === true
+          : candidate.requestId === undefined)
+    );
+    const source = record?.bodies ? 'sync-reply' : 'projection';
+    const bodies: Array<[string, Body]> = record?.bodies
+      ? Object.entries(record.bodies)
+      : [...(scope.__cadPerfBodies ?? [])].map(([id, body]) => [
+          id,
+          {
+            consumed: body.metadata?.consumed,
+            bbox: body.metadata?.bbox,
+            mesh: body.mesh,
+            topology: body.topology
+          }
+        ]);
+    if (!bodies.length) return null;
+    const digest = async (bytes: ArrayBuffer) =>
+      Array.from(
+        new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)),
+        (byte) => byte.toString(16).padStart(2, '0')
+      ).join('');
+    // Bodies by their place in the document, not by id.
+    const order = (
+      JSON.parse(record?.canonicalInput ?? '{}') as {
+        bodyOrder?: string[];
+      }
+    ).bodyOrder;
+    const place = (id: string) => {
+      const at = order?.indexOf(id) ?? -1;
+      return at < 0 ? id : `#${String(at).padStart(4, '0')}`;
+    };
+    const edited = bodies.find(([id]) => id === order?.[0])?.[1].bbox;
+    const geometry = await Promise.all(
+      bodies
+        .map(([id, body]) => [place(id), body] as const)
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(async ([id, body]) => ({
+          id,
+          consumed: body.consumed,
+          bbox: body.bbox,
+          faces: body.topology?.faces.map((face) => [
+            face.hash,
+            face.triangleStart,
+            face.triangleCount
+          ]),
+          edges: body.topology?.edges.map((edge) => edge.hash),
+          positions:
+            body.mesh && (await digest(body.mesh.vertices.slice().buffer)),
+          indices: body.mesh && (await digest(body.mesh.indices.slice().buffer))
+        }))
+    );
+    return {
+      source,
+      version: last.version,
+      bodies: bodies.length,
+      // The edited box's width in the digested geometry: the last
+      // edit's, or the digest is of another revision.
+      editedWidth: edited ? edited.max.x - edited.min.x : null,
+      digest: await digest(
+        new TextEncoder().encode(JSON.stringify(geometry)).buffer
+      )
+    };
+  }, edits);
   const afterReload =
     fasteners > 0 || process.env.CAD_PERF_BROWSER_RELOAD === '1'
       ? await reloadAndEdit()
       : null;
 
   const report = await page.evaluate(
-    ({ initial, edits }) => ({
+    async ({ initial, edits, geometryDigest }) => ({
       browser: navigator.userAgent,
       viewport: { width: innerWidth, height: innerHeight },
       devicePixelRatio,
@@ -569,9 +797,13 @@ test('measures an applied edit through worker response and viewport frame', asyn
           }
         ).__cadPerfProbe?.longTasks ?? [],
       initial,
-      edits
+      edits,
+      // Topology hashes, bounds and mesh buffers of every body after the
+      // last edit; equal digests mean the same exact geometry was handed to
+      // the viewer.
+      geometryDigest
     }),
-    { initial, edits }
+    { initial, edits, geometryDigest }
   );
   const metrics = [
     'inputToWorkerRequestMs',
@@ -622,6 +854,7 @@ test('measures an applied edit through worker response and viewport frame', asyn
     JSON.stringify({
       environment,
       summaries,
+      geometryDigest: report.geometryDigest,
       ...(afterReload
         ? {
             afterReload: {
@@ -636,6 +869,9 @@ test('measures an applied edit through worker response and viewport frame', asyn
     })
   );
 
+  // The digest is of the last timed edit's geometry, not an earlier
+  // revision's.
+  expect(geometryDigest?.editedWidth).toBeCloseTo(lastWidth, 6);
   expect(initial.ok).toBe(true);
   expect(initial.warningCount).toBe(0);
   expect(edits).toHaveLength(sampleCount);

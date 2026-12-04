@@ -55,6 +55,9 @@ type Frame = ReturnType<typeof planeFrame>;
 
 interface FlatCache {
   geometry: THREE.BufferGeometry;
+  position:
+    THREE.BufferAttribute | THREE.InterleavedBufferAttribute | undefined;
+  index: THREE.BufferAttribute | null;
   positionVersion: number;
   indexVersion: number;
   matrix: THREE.Matrix4;
@@ -84,12 +87,18 @@ function flatCap(
   frame: Frame
 ): number[] {
   const geometry = mesh.geometry;
-  const positionVersion = attributeVersion(geometry.getAttribute('position'));
-  const indexVersion = geometry.index?.version ?? -1;
+  const position = geometry.getAttribute('position');
+  const index = geometry.index;
+  const positionVersion = attributeVersion(position);
+  const indexVersion = index?.version ?? -1;
   const cached = flatCaps.get(mesh);
+  // The attributes themselves, not only their versions: a replaced attribute
+  // starts at the same version as the one it replaced.
   if (
     cached &&
     cached.geometry === geometry &&
+    cached.position === position &&
+    cached.index === index &&
     cached.positionVersion === positionVersion &&
     cached.indexVersion === indexVersion &&
     cached.matrix.equals(mesh.matrixWorld) &&
@@ -119,6 +128,8 @@ function flatCap(
   }
   flatCaps.set(mesh, {
     geometry,
+    position,
+    index,
     positionVersion,
     indexVersion,
     matrix: mesh.matrixWorld.clone(),

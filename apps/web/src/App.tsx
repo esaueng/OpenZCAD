@@ -833,7 +833,7 @@ import {
   ViewportDockExtras,
   WorkspaceReadout
 } from './components/WorkspaceReadout';
-import { SECTION_PLANE_LABELS } from './lib/sectionPlaneLabels';
+import { sectionLabel, sectionName } from './lib/sectionPlaneLabels';
 import { StatusActivityLog } from './components/StatusActivityLog';
 import { recordActivity } from './lib/activityLog';
 import { reportProjectListingFailure } from './lib/projectListingFailure';
@@ -2556,7 +2556,6 @@ import {
 import { collaborationClientId } from './lib/collaborationProtocol';
 import { withCopyBranchPoint } from './lib/copyBranchPoint';
 import {
-  unitsConversionCollaborationRefusal,
   unitsConversionRefusalOf,
   type UnitsConversionCollaborationState
 } from './lib/unitsConversionRefusal';
@@ -4935,6 +4934,10 @@ export function App() {
   const [sectionOverlapNote, setSectionOverlapNote] = useState<string | null>(
     null
   );
+  // The section offset has moved and the gesture moving it (a slider drag, a
+  // held key) has not committed yet. The viewport cuts at every position but
+  // leaves its settle passes (the overlap, the occlusion) for the rest.
+  const [sectionMoving, setSectionMoving] = useState(false);
   const pendingSectionRestoreRef = useRef<string | null>(null);
   const restoredSectionRequestTokenRef = useRef<number | null>(null);
   // Key by membership so an unrelated dimension edit keeps the viewport's
@@ -16740,11 +16743,24 @@ export function App() {
   /**
    * The live model's extent along the normal a section plane slides on, so
    * the offset slider spans the geometry it can cut. Null with no bodies.
+   * The plane is the one the viewport draws, in the unit of the geometry on
+   * screen: a cut the project keeps goes through {@link keptSectionRange}.
    */
   function sectionRange(
-    section: SectionPlaneSelection
+    section: SectionPlaneSelection & { offset?: number }
   ): { min: number; max: number } | null {
     return sectionRangeForBodies(section, viewerBodies);
+  }
+
+  /**
+   * {@link sectionRange} of a cut as the project keeps it (#2422): over a
+   * version previewed in another unit, a stored basis's origin is moved into
+   * that unit first, as clipping and the exact section move it.
+   */
+  function keptSectionRange(
+    section: SectionViewSettings
+  ): { min: number; max: number } | null {
+    return sectionRange(sectionToViewport(section));
   }
 
   /**
@@ -16965,6 +16981,7 @@ export function App() {
     setViewerSettings(({ sectionView: _cleared, ...rest }) => rest);
     persistSectionView(undefined);
     clearSectionOutline();
+    setSectionMoving(false);
     setStatus('Section view off.', { immediate: true });
   }
 
@@ -17001,7 +17018,7 @@ export function App() {
       persistSectionView(remembered);
       void requestExactSection(remembered);
       setStatus(
-        `Section view on: ${remembered.plane} plane · the model is untouched.`,
+        `Section view on: ${sectionLabel(remembered)} · the model is untouched.`,
         { immediate: true }
       );
     } else {
@@ -17024,7 +17041,7 @@ export function App() {
           previous
             ? {
                 offset: sectionToViewport(previous).offset,
-                range: sectionRange(previous)
+                range: keptSectionRange(previous)
               }
             : null,
           range
@@ -17035,6 +17052,7 @@ export function App() {
     const section = sectionToProject({ plane, offset });
     // The previous plane's exact section describes a cut that is gone.
     clearSectionOutline();
+    setSectionMoving(false);
     setViewerSettings((current) => ({
       ...current,
       sectionView: section
@@ -17077,6 +17095,7 @@ export function App() {
     // this one rather than the offset still on screen.
     viewerSettingsRef.current = moved(shown);
     setViewerSettings(moved);
+    setSectionMoving(true);
   }
 
   function flipSectionDirection() {
@@ -40645,7 +40664,10 @@ export function App() {
   };
   const progressLabel =
     geometry.state.phase === 'rebuilding'
-      ? rebuildProgressLabel(geometry.state.progress)
+      ? rebuildProgressLabel(
+          geometry.state.progress,
+          geometry.state.rebuildElapsedMs
+        )
       : null;
   // The exact-geometry line while the model is not ready. It is a state, not
   // a message, so it never expires; and it is handed over beside the message
@@ -41152,7 +41174,7 @@ export function App() {
       // nothing, so the only way in was an unlabelled dock icon.
       id: 'view-section',
       label: viewerSettings.sectionView
-        ? `Section view: off (now ${viewerSettings.sectionView.plane})`
+        ? `Section view: off (now ${sectionName(viewerSettings.sectionView)})`
         : 'Section view: on',
       group: 'View',
       keywords: ['section', 'cut', 'clip', 'plane'],
@@ -43000,6 +43022,7 @@ export function App() {
         ? sectionToProject({ ...sectionToViewport(section), offset })
         : section;
     persistSectionView(next);
+    setSectionMoving(false);
     void requestExactSection(next);
   };
   const toggleGrid = () =>
@@ -43325,6 +43348,13 @@ export function App() {
         displayedGeometryComplete ||
         viewerBodies.length > 0 ||
         geometry.state.phase === 'failed'
+      }
+      loadingProgress={
+        geometry.state.phase === 'rebuilding' &&
+        geometry.state.projectId === doc.projectId &&
+        geometry.state.version === doc.version
+          ? geometry.state.progress
+          : undefined
       }
       onLoadingBack={() => void handleGoHome()}
       workspaceRef={workspaceRef}
@@ -44831,13 +44861,14 @@ export function App() {
             onToggleOrbitMode={toggleOrbitMode}
             sectionRange={
               viewerSettings.sectionView
-                ? sectionRange(viewerSettings.sectionView)
+                ? keptSectionRange(viewerSettings.sectionView)
                 : null
             }
             onToggleSection={toggleSectionView}
             nothingToSection={!viewerBodies.some((body) => !body.consumed)}
             sectionPanelOpen={panelState.sectionPanelOpen}
             onSectionOverlapNote={setSectionOverlapNote}
+            sectionMoving={sectionMoving}
             onSectionPanelOpenChange={(open) =>
               setPanelState((current) =>
                 current.sectionPanelOpen === open
@@ -45587,15 +45618,13 @@ export function App() {
             section={
               viewerSettings.sectionView
                 ? {
-                    label: `Section · ${
-                      SECTION_PLANE_LABELS[viewerSettings.sectionView.plane]
-                    }`,
+                    label: `Section · ${sectionLabel(viewerSettings.sectionView)}`,
                     note: sectionOverlapNote,
                     onTurnOff: toggleSectionView,
                     controlsShown: !(
                       modelingLocked ||
                       panelState.sectionPanelOpen === false ||
-                      sectionRange(viewerSettings.sectionView) === null
+                      keptSectionRange(viewerSettings.sectionView) === null
                     )
                   }
                 : null
@@ -46769,12 +46798,11 @@ export function App() {
               stored={doc?.units ?? convertUnitsStored}
               shown={doc ? documentDisplayUnits(doc) : convertUnitsStored}
               {...(doc ? { nodes: doc.nodes } : {})}
+              collaboration={unitsConversionRoom}
               blockedReason={
-                unitsConversionCollaborationRefusal(unitsConversionRoom)
-                  ?.message ??
-                (editDisabledReason
+                editDisabledReason
                   ? cannotSentence('convert stored units', editDisabledReason)
-                  : null)
+                  : null
               }
               prepare={(to, signal) =>
                 prepareStoredUnitsConversionRef.current(to, signal)
