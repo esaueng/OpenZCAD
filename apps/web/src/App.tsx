@@ -43680,7 +43680,8 @@ export function App() {
       }
       loadingProgress={
         geometry.state.phase === 'rebuilding' &&
-        geometry.state.projectId === doc.projectId
+        geometry.state.projectId === doc.projectId &&
+        geometry.state.version === doc.version
           ? geometry.state.progress
           : undefined
       }

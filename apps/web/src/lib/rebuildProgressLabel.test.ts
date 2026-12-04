@@ -69,6 +69,11 @@ describe('rebuild progress status line', () => {
       'Measuring: Body 2 (2/3)'
     );
   });
+
+  it('omits an out-of-range count, as the startup screen does', () => {
+    expect(rebuildProgressLabel(measuring(4, 3))).toBe('Measuring: Body 4');
+    expect(rebuildProgressLabel(measuring(0, 3))).toBe('Measuring: Body 0');
+  });
 });
 
 describe('startup progress detail', () => {

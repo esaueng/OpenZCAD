@@ -120,7 +120,8 @@ describe('startup screen', () => {
 
   // Large-step plan cause 6: a 100 s open read "Building the model" the
   // whole time although the worker reported every body.
-  it('shows the worker’s stage and body count while the model builds', () => {
+  it('shows the worker’s stage and body count while the model builds', async () => {
+    vi.useFakeTimers();
     const { rerender } = render(
       <StartupScreen
         projectName="Bracket"
@@ -135,6 +136,10 @@ describe('startup screen', () => {
       />
     );
     const status = screen.getByRole('status', { name: 'Restoring workspace' });
+    // An ordinary open never flashes through the worker's stages: the
+    // sources stage is reported by every rebuild, imported files or not.
+    expect(status).toHaveTextContent('Building the model');
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
     expect(status).toHaveTextContent('Loading imported files');
     const detail = screen.getByText('Loading imported files');
     rerender(

@@ -28,7 +28,9 @@ export function rebuildProgressLabel(
 ): string | null {
   if (!progress) return null;
   const count =
-    progress.total > 0 ? ` (${progress.index}/${progress.total})` : '';
+    progress.total > 0 && progress.index > 0 && progress.index <= progress.total
+      ? ` (${progress.index}/${progress.total})`
+      : '';
   const done = progress.status === 'completed' ? ' done' : '';
   const total =
     elapsedMs !== undefined && Number.isFinite(elapsedMs) && elapsedMs >= 0

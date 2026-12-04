@@ -38,6 +38,13 @@ const BUILD_CYCLE_MS = 3200;
 /** Long enough that an ordinary rebuild never shows it. */
 const SLOW_MODEL_MS = 6000;
 
+/**
+ * The worker's stage replaces "Building the model" only after this long, so
+ * an ordinary open never flashes through its stages (or the sources stage,
+ * which every rebuild reports, imported files or not).
+ */
+const PROGRESS_DETAIL_MS = 1000;
+
 /** The elapsed time shown beside the slow-build hint counts whole seconds. */
 const ELAPSED_TICK_MS = 1000;
 
@@ -126,8 +133,11 @@ export function StartupScreen({
   const offline = !online && loadingChunks;
   const detail = offline
     ? 'You’re offline. Connect to finish loading the workspace.'
-    : ((stage === 'model' ? startupProgressDetail(progress) : null) ??
-      DETAIL[stage]);
+    : ((stage === 'model' &&
+      modelElapsed !== null &&
+      modelElapsed >= PROGRESS_DETAIL_MS
+        ? startupProgressDetail(progress)
+        : null) ?? DETAIL[stage]);
   const step = STEP[stage];
   return (
     <div

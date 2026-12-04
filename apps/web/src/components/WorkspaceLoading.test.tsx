@@ -34,7 +34,10 @@ describe('coordinated workspace reveal', () => {
     expect(screen.queryByRole('status')).toBeNull();
   });
 
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
 
   function frames() {
     let next = 0;
@@ -188,7 +191,8 @@ describe('coordinated workspace reveal', () => {
     ).toBeEnabled();
   });
 
-  it('narrates the worker’s progress until the model is ready', () => {
+  it('narrates the worker’s progress until the model is ready', async () => {
+    vi.useFakeTimers();
     frames();
     const view = (ready: boolean) => (
       <WorkspaceLoading
@@ -206,6 +210,7 @@ describe('coordinated workspace reveal', () => {
       </WorkspaceLoading>
     );
     const { rerender } = render(view(false));
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
     expect(screen.getByText('Building feature 3 of 9')).toBeVisible();
     rerender(view(true));
     expect(screen.queryByText('Building feature 3 of 9')).toBeNull();

@@ -308,6 +308,30 @@ describe('useGeometryWorker', () => {
     now.mockReturnValue(300_000);
     act(() => state('rebuilding', 1));
     expect(result.current.state.rebuildElapsedMs).toBe(0);
+    // A rebuild the worker cancels for a newer revision or another project
+    // emits no terminal state: the next revision's clock starts afresh.
+    now.mockReturnValue(330_000);
+    act(() =>
+      worker.emit({
+        type: 'state',
+        phase: 'rebuilding',
+        projectId: document.projectId,
+        version: document.version + 1,
+        stale: true
+      })
+    );
+    expect(result.current.state.rebuildElapsedMs).toBe(0);
+    now.mockReturnValue(331_000);
+    act(() =>
+      worker.emit({
+        type: 'state',
+        phase: 'rebuilding',
+        projectId: 'project_other' as typeof document.projectId,
+        version: document.version + 1,
+        stale: true
+      })
+    );
+    expect(result.current.state.rebuildElapsedMs).toBe(0);
   });
 
   it('cancels the live broadcast on close and rebuilds if the same project is reopened', () => {

@@ -786,8 +786,12 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
     // The phase of the newest state message from any job, live or tagged.
     let workerPhase: GeometryWorkerPhase = 'starting';
     let lastWorkerMessageAt = 0;
-    // When the live document's current run of rebuilding states began.
+    // When the live document's current run of rebuilding states began, and
+    // the revision it belongs to: a rebuild the worker cancels on a project
+    // switch or a newer edit emits no terminal state, so the clock restarts
+    // whenever the rebuilding revision changes.
     let liveRebuildStartedAt: number | undefined;
+    let liveRebuildKey: string | undefined;
     let quietBudgetPhase: 'loading-remus' | 'rebuilding' | null = null;
     let quietBudgetUntil = 0;
 
@@ -1184,13 +1188,18 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
           }
           if (message.phase === 'rebuilding') {
             const now = performance.now();
-            liveRebuildStartedAt ??= now;
+            const key = `${message.projectId ?? ''}:${message.version ?? ''}`;
+            if (key !== liveRebuildKey) {
+              liveRebuildKey = key;
+              liveRebuildStartedAt = now;
+            }
             setState({
               ...message,
-              rebuildElapsedMs: now - liveRebuildStartedAt
+              rebuildElapsedMs: now - liveRebuildStartedAt!
             });
           } else {
             liveRebuildStartedAt = undefined;
+            liveRebuildKey = undefined;
             setState(message);
           }
           if (message.phase === 'failed' && message.error) {
