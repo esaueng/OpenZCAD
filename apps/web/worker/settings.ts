@@ -44,11 +44,10 @@ import { isPrivateHostname } from './privateNetwork';
 import { HttpError } from './validation';
 import { SharingRequestError } from './sharing';
 import {
-  ACCOUNT_RECORD_KEY_CHANGED_CODE,
-  ACCOUNT_RECORD_KEY_CHANGED_MESSAGE,
-  accountRecordKeyFence,
-  type AccountRecordKeyFence
-} from './accountRecordKey';
+  currentAccountKey,
+  sealedSettingsHeader,
+  sealedSuccessorAllowed
+} from './sealedRecordSequence';
 
 interface SettingsRow {
   settings_json: string;
@@ -266,7 +265,9 @@ export function validateAssistantBaseUrl(
 
 /**
  * The sealed settings record a write carries, if any (ADR-024 amendment
- * 2026-11-14): base64url the Worker stores without reading.
+ * 2026-11-14): base64url the Worker stores without opening. Only its
+ * cleartext header is read, for the sequence a write must move forward
+ * (`updateAccountSettings`).
  */
 export function parseSealedSettings(body: unknown): string | undefined {
   const value =
@@ -283,6 +284,12 @@ export function parseSealedSettings(body: unknown): string | undefined {
     throw new HttpError(
       400,
       `"sealedSettings" must be base64url of at most ${MAX_SEALED_SETTINGS_CHARS} characters.`
+    );
+  }
+  if (sealedSettingsHeader(value) === null) {
+    throw new HttpError(
+      400,
+      '"sealedSettings" is not a sealed settings record.'
     );
   }
   return value;
@@ -1245,18 +1252,36 @@ export async function updateAppSettings(
       'Settings changed elsewhere. Reload and try again.'
     );
   }
-  // A new sealed record is stored only under the account key the device
-  // list certifies now, fenced on that list's head (#2618): a record from
-  // a removed device's key, or from K₁ after the post-quantum switch,
-  // conflicts, and the browser reads the account again and reseals.
-  let keyFence: AccountRecordKeyFence | null = null;
-  if (options.libraryEncrypted && request.sealedSettings !== undefined) {
-    keyFence = await accountRecordKeyFence(
-      env.DB,
-      userId,
-      request.sealedSettings
-    );
-    if (!keyFence) refuseStaleSettingsKey();
+  // A new sealed record moves past the stored one's authenticated sequence:
+  // the revision is the Worker's own counter, so a session could otherwise
+  // put back any older record it once read (audit csf_6a502f01), and a
+  // device with no sequence pinned yet would open it as current. The rise
+  // is bounded, the record must be sealed under the account's current key,
+  // and a rotation starts the floor again (`sealedSuccessorAllowed`). The
+  // write below lands only at this revision, so the stored record is still
+  // the one compared here.
+  // The key's fence goes into the write itself: a rotation landing
+  // meanwhile leaves the revision as it is, and must still refuse a record
+  // under the key it retired.
+  let keyFence: { sql: string; binds: (string | number)[] } = {
+    sql: '1',
+    binds: []
+  };
+  if (request.sealedSettings !== undefined) {
+    const next = sealedSettingsHeader(request.sealedSettings);
+    const stored =
+      current.sealed === null ? null : sealedSettingsHeader(current.sealed);
+    const key = await currentAccountKey(env.DB, userId);
+    keyFence = key.fence;
+    if (
+      next === null ||
+      !sealedSuccessorAllowed(stored, next, key.commitment)
+    ) {
+      throw new HttpError(
+        409,
+        'Settings changed elsewhere. Reload and try again.'
+      );
+    }
   }
   const nextRevision = current.revision + 1;
   let settings: AppSettings = options.keepStoredKeymap
@@ -1324,20 +1349,20 @@ export async function updateAppSettings(
       ? env.DB.prepare(
           `INSERT OR IGNORE INTO user_settings
              (user_id, settings_json, revision, updated_at, sealed_settings)
-           SELECT ?, ?, ?, ?, ? WHERE ${keyFence?.sql ?? '1'}`
+           SELECT ?, ?, ?, ?, ? WHERE ${keyFence.sql}`
         ).bind(
           userId,
           serialized,
           nextRevision,
           timestamp,
           sealed,
-          ...(keyFence?.binds ?? [])
+          ...keyFence.binds
         )
       : env.DB.prepare(
           `UPDATE user_settings
            SET settings_json = ?, revision = ?, updated_at = ?,
                sealed_settings = ?
-           WHERE user_id = ? AND revision = ? AND ${keyFence?.sql ?? '1'}`
+           WHERE user_id = ? AND revision = ? AND ${keyFence.sql}`
         ).bind(
           serialized,
           nextRevision,
@@ -1345,7 +1370,7 @@ export async function updateAppSettings(
           sealed,
           userId,
           current.revision,
-          ...(keyFence?.binds ?? [])
+          ...keyFence.binds
         );
   const previousRoute = assistantCredentialRoute(current.settings, env);
   const route = assistantCredentialRoute(settings, env);
@@ -1379,7 +1404,6 @@ export async function updateAppSettings(
     ? (await env.DB.batch([write, invalidation]))[0]
     : await write.run();
   if (result?.meta?.changes !== 1) {
-    if (keyFence && (await keyFence.moved())) refuseStaleSettingsKey();
     throw new HttpError(
       409,
       'Settings changed elsewhere. Reload and try again.'
@@ -1389,14 +1413,6 @@ export async function updateAppSettings(
     response: await getAppSettings(userId, env, email),
     previous: current.settings
   };
-}
-
-function refuseStaleSettingsKey(): never {
-  throw new SharingRequestError(
-    409,
-    ACCOUNT_RECORD_KEY_CHANGED_CODE,
-    ACCOUNT_RECORD_KEY_CHANGED_MESSAGE
-  );
 }
 
 function assistantConnectionFingerprint(settings: AppSettings): string {

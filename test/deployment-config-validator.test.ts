@@ -359,6 +359,29 @@ describe('deployment configuration preflight', () => {
       expect(config.vars).not.toHaveProperty('E2EE_REVERSE_ENABLED');
     });
 
+    // Invocation logs record request URLs and headers, and a native app's
+    // one-use collaboration ticket travels in its socket URL: every
+    // committed config that serves sharing keeps them off.
+    it.each([
+      'wrangler.jsonc',
+      'wrangler.stable.jsonc',
+      'wrangler.selfhost.example.jsonc'
+    ])('%s keeps invocation logs off while sharing is on', (file) => {
+      const config = ts.parseConfigFileTextToJson(
+        file,
+        readFileSync(file, 'utf8')
+      ).config as {
+        vars?: Record<string, string>;
+        observability?: {
+          enabled?: boolean;
+          logs?: { invocation_logs?: boolean };
+        };
+      };
+      expect(config.vars?.PROJECT_SHARING_ENABLED).toBe('true');
+      expect(config.observability?.enabled).toBe(true);
+      expect(config.observability?.logs?.invocation_logs).toBe(false);
+    });
+
     it('rejects a flag whose prerequisite is off', () => {
       expect(
         validateDeploymentConfig(withFlags({ E2EE_PROJECTS_ENABLED: 'true' }), {

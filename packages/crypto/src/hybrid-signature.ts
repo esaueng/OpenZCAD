@@ -3,7 +3,8 @@
  * Hybrid signatures): an ECDSA P-256 signature and an ML-DSA-65 signature
  * over the same labelled statement, both of which must verify. Its own
  * module, so code that only signs version 1 statements never reaches the
- * ML-DSA implementation. No statement kind uses it yet.
+ * ML-DSA implementation. Post-floor account-scoped statements use the
+ * hybrid form.
  */
 
 import {

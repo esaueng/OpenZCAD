@@ -119,15 +119,27 @@ const EXPECTED: Record<string, Record<Target, Outcome>> = {
   'import:boss-crossing-a-wall': BOTH('ok'),
   'import:pattern-boolean-with-import': BOTH('ok'),
   'import:shell-on-import': BOTH('ok'),
-  // Known kernel refusal: the imported plate's four B-spline faces measure
-  // volume by tessellation at an absolute deflection in model units (plan
-  // §4), so the same surfaces measure differently at another scale, by
-  // about 7.5e-6, beyond oracle 2's 1e-6. The geometry is the same; the
-  // measurement is not scale-invariant, and the oracle fails closed. Their
-  // areas (about 0.8% apart in inches) no longer refuse: oracle 2 compares
-  // tessellated faces by sampled surface points instead.
+  // Known kernel refusal: the imported plate's B-spline faces sample and
+  // measure differently at another scale (esaueng/remus#2140), so the scaled
+  // source face and the converted face lie about 1 mm apart at sampled
+  // points, beyond the bounding box's kernel tolerance. Their areas (about
+  // 0.8% apart in inches) were never compared; their volume now is the
+  // millimetre reading scaled (millimetre-measurement.ts) and agrees, which
+  // lets the oracle reach these face comparisons. The geometry is the same;
+  // the measurement is not scale-invariant, and the oracle fails closed.
   'import:boolean-on-nurbs-import': BOTH([
-    'phase 4 geometry-mismatch: Imported plate volume'
+    'phase 4 geometry-mismatch: Imported plate convertedFaces.2',
+    'phase 4 geometry-mismatch: Imported plate convertedFaces.4',
+    'phase 4 geometry-mismatch: Imported plate convertedFaces.6',
+    'phase 4 geometry-mismatch: Imported plate convertedFaces.7',
+    'phase 4 geometry-mismatch: Imported plate convertedFaces.8',
+    'phase 4 geometry-mismatch: Imported plate convertedFaces.9',
+    'phase 4 geometry-mismatch: Imported plate faces.2',
+    'phase 4 geometry-mismatch: Imported plate faces.4',
+    'phase 4 geometry-mismatch: Imported plate faces.6',
+    'phase 4 geometry-mismatch: Imported plate faces.7',
+    'phase 4 geometry-mismatch: Imported plate faces.8',
+    'phase 4 geometry-mismatch: Imported plate faces.9'
   ])
 };
 

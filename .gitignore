@@ -45,6 +45,7 @@ service-account*.json
 *.tsbuildinfo
 __pycache__/
 .worktrees/
+/.tools/
 backups/
 perf-results
 

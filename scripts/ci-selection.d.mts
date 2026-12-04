@@ -18,6 +18,7 @@ export function selectCI(
     manifestAdditions?: boolean;
   }
 ): { unit: 'full' | 'smoke'; e2e: 'full' | 'smoke' };
+export function selectSeal2(paths: string[]): boolean;
 export function additiveUnitManifest(
   previous: string,
   current: string

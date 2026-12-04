@@ -1629,7 +1629,7 @@ account whose library is encrypted (the rule above) stores them sealed.
   settings, custom instructions included, that every device adopts. The
   Worker stores a sealed record only when its header's commitment names the
   key the device-list head certifies, fenced on that head in the same
-  statement (`E2EE_ACCOUNT_KEY_CHANGED`); the browser then reads the account
+  statement (`sealedRecordSequence.ts`), and answers 409; the browser then reads the account
   again and seals its pending edit under the key it holds. A save also checks,
   right before it sends, that the page still holds the key it sealed with,
   and seals from its own copy of it. A device that cannot open the record (keys locked, behind its
@@ -2473,15 +2473,17 @@ plan of 2026-11-25, §6). The server learns one new fact, which
 ... without re-encrypting data". This amendment specifies that migration
 (roadmap row [L20](../../ROADMAP.md#l20)). The goal has two parts.
 Everything that can be made quantum-safe becomes quantum-safe. No user
-loses access to a project on the way. Stage (a) is implemented in
-[PR #2583](https://github.com/esaueng/OpenZCAD/pull/2583), which is open.
-Nothing else is implemented, and every format below is new.
+loses access to a project on the way. Stage (a) merged in
+[PR #2583](https://github.com/esaueng/OpenZCAD/pull/2583). Stage (b) is
+implemented behind the closed rollout gate. The
+[rollout runbook](../runbooks/post-quantum-switch-rollout.md) records the
+implementation PRs and links to the remaining release blockers.
 
 Owner decisions recorded here are marked **DECIDED (owner, 2026-12-02)**.
 
 ### Scope and approval
 
-- **APPROVED (owner, 2026-12-02): stage (a) only.**
+- **Stage (a), approved by the owner on 2026-12-02.**
   - **ML-KEM-768 primitives** (FIPS 203) behind an internal interface.
   - **The hybrid Seal 2 format**, as specified below.
   - **The new runtime dependency `@noble/post-quantum` 0.7.1**, pinned
@@ -2494,20 +2496,18 @@ Owner decisions recorded here are marked **DECIDED (owner, 2026-12-02)**.
     - Its pure-JavaScript implementation does not claim constant-time
       execution.
   - **A separate `@openzcad/crypto/post-quantum` entry** that exports
-    ML-KEM and Seal 2. The package index does not export it, so the web
-    app's crypto chunks do not carry ML-KEM code until something imports
-    that entry.
-  - **Nothing writes Seal 2 until stage (b) ships.** Stage (a) adds a
-    library and its tests, and no application code calls it.
-- **Proposed — design settled in implementation PRs: stage (b).** The
-  per-account switch: Hybrid signatures, Per-account switch and the PQ
-  floor, and Per-credential migration, below. Their text is the working
-  design.
+    ML-KEM and Seal 2. Classical-only code can import the package index
+    without pulling in ML-KEM.
+  - Stage (a) added the library and tests. The application started using
+    them in stage (b).
+- **Stage (b), implemented behind the closed rollout gate.** The
+  per-account switch is specified under Hybrid signatures, Per-account
+  switch and the PQ floor, and Per-credential migration below.
   - Each stage (b) implementation PR resolves the open issues relevant to
     it with regression tests, and gets its own independent review.
-  - Stage (b) cannot ship, and no Seal 2 record may be written, until every
-    item in [Open issues for stage (b)](#open-issues-for-stage-b) is
-    closed.
+  - The production gate stays closed until every item in
+    [Open issues for stage (b)](#open-issues-for-stage-b) and every release
+    blocker in [#2618](https://github.com/esaueng/OpenZCAD/issues/2618) is closed.
   - Stage (b) also brings the ML-DSA-65 primitive and the desktop RustCrypto
     `ml-kem` and `ml-dsa` crates. Neither is part of the stage (a)
     approval.
@@ -2694,15 +2694,16 @@ stage (b) gate.
 - The vectors are checked by three independent implementations:
   - `@openzcad/crypto` (noble),
   - the desktop host (RustCrypto),
-  - a third one not derived from either, for example Go `crypto/mlkem` or
-    Python with a FIPS 203 library.
+  - the independent [Go standard-library checker](../../tools/seal2-check/README.md).
 - Negative vectors cover:
   - a swapped ML-KEM ciphertext,
   - a wrong recipient ML-KEM key hash,
   - a Seal 1 record presented for an account that has a PQ floor,
   - truncation at every field boundary.
-- The vectors live beside the existing ones in
-  `packages/crypto/src/vectors.test.ts`.
+- The [shared fixture](../../apps/desktop/device-keys/src/seal2_vectors.txt)
+  preserves the fixed Seal 2 records originally pinned in
+  `packages/crypto/src/vectors.test.ts`. CI checks all three implementations
+  in `checks / validate` when the Seal 2 inputs change.
 
 ### Open issues for stage (b)
 
@@ -2840,7 +2841,8 @@ from here to Per-credential migration are the stage (b) working design.
 4. **Historical-unlock reach by K₁ reachability.** The historical-unlock
    rule and its test must be stated by K₁ reachability, including
    reachable archives, not by floor time.
-   **Resolved** in the commit phase (`apps/web/src/lib/e2ee/pqSwitch.ts`).
+   **Resolved** in the commit phase (`apps/web/src/lib/e2ee/pqSwitch.ts`,
+   [PR #2617](https://github.com/esaueng/OpenZCAD/pull/2617)).
    An un-migrated credential's historical unlock opens only its retained
    Seal 1 `account-key` record, checked against the historical wrap the
    floor names and the last pre-floor entry's commitment, and never its
@@ -3504,13 +3506,13 @@ own device that was offline at the switch, or to a contact.
 
 ### Ordering
 
-| Stage | What ships                                                                                                                                                                                                                                                                                                                                                                                                                                   | Who it affects                                                                                       |
-| ----- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| a     | **Approved (owner, 2026-12-02).** ML-KEM-768 behind its interface, the Seal 2 reader and writer (no caller until stage b), `@noble/post-quantum` 0.7.1, the `@openzcad/crypto/post-quantum` entry, ACVP and pinned Seal 2 vectors (PR #2583)                                                                                                                                                                                                 | No user: nothing calls it, and no format is written                                                  |
-| b     | **Proposed — design settled in implementation PRs**; ships only after the five open issues close. ML-DSA-65, desktop crates, hybrid-signature verifiers, device-list version 4, PQ key announcements; per-account switch: PQ keys on every device and on each migrated credential, the PQ floor, identity extension and account-key rotation, Seal-2-only delivery, the historical passkey unlock, hybrid-only new account-scoped signatures | Each account, when its owner unlocks with a credential                                               |
-| c     | **Approved (owner, 2026-12-03)** by the follow-up amendment of 2026-12-03. MLS-group signatures, the shared-group PQ MLS transition by ReInit, and share-key rotation; each implementation PR gets its own review                                                                                                                                                                                                                            | Each project, once all its members switched, its cut-off passed or its owner moved it early          |
-| d     | Specified, not yet approved. Per-account deletion of Seal 1 records; deleting P-256 MLS state (old groups, KeyPackages, leaf records) waits for stage (c). Symmetric archive chains (`previous-account-key`, `archived-project-key`, project-key wraps under old account keys) are kept                                                                                                                                                      | Each account, after its credential and recovery-test conditions and a grace period (default 30 days) |
-| e     | Specified, not yet approved. Clients and the Worker refuse version 1 writes of account-scoped formats for every account; project-scoped and MLS formats follow stage (c)                                                                                                                                                                                                                                                                     | Released once the switch has shipped long enough; reading old data is unaffected                     |
+| Stage | What ships                                                                                                                                                                                                                                                                                                                                                                                 | Who it affects                                                                                       |
+| ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------- |
+| a     | **Merged.** ML-KEM-768 behind its interface, the Seal 2 reader and writer, `@noble/post-quantum` 0.7.1, the `@openzcad/crypto/post-quantum` entry, ACVP and pinned Seal 2 vectors (PR #2583)                                                                                                                                                                                               | Library primitives used by stage (b).                                                                |
+| b     | **Implemented behind the closed rollout gate.** ML-DSA-65, desktop crates, hybrid-signature verifiers, device-list version 4, PQ key announcements; per-account switch: PQ keys on every device and on each migrated credential, the PQ floor, identity extension and account-key rotation, Seal-2-only delivery, the historical passkey unlock, hybrid-only new account-scoped signatures | Each eligible account, once the gate opens and the owner starts the switch                           |
+| c     | **Approved (owner, 2026-12-03)** by the follow-up amendment of 2026-12-03. MLS-group signatures, the shared-group PQ MLS transition by ReInit, and share-key rotation; each implementation PR gets its own review                                                                                                                                                                          | Each project, once all its members switched, its cut-off passed or its owner moved it early          |
+| d     | Specified, not yet approved. Per-account deletion of Seal 1 records; deleting P-256 MLS state (old groups, KeyPackages, leaf records) waits for stage (c). Symmetric archive chains (`previous-account-key`, `archived-project-key`, project-key wraps under old account keys) are kept                                                                                                    | Each account, after its credential and recovery-test conditions and a grace period (default 30 days) |
+| e     | Specified, not yet approved. Clients and the Worker refuse version 1 writes of account-scoped formats for every account; project-scoped and MLS formats follow stage (c)                                                                                                                                                                                                                   | Released once the switch has shipped long enough; reading old data is unaffected                     |
 
 ### Access preservation and limits
 
@@ -3618,9 +3620,10 @@ own device that was offline at the switch, or to a contact.
 - **Epochs after the switch** (`test/e2ee-account-keys.test.ts`): the
   historical unlock reads exactly the epoch keys reachable from K₁,
   including a version saved after the switch in such an epoch.
-- The cross-implementation Seal 2 vectors (three independent
-  implementations), the hybrid-signature vectors, and ACVP vectors for
-  ML-DSA-65 and for any WebCrypto backend.
+- **Seal 2 interoperability covered** by the shared vectors in noble,
+  RustCrypto and the Go standard library (PR #2658, [Seal 2](#seal-2)).
+- The hybrid-signature vectors and ACVP vectors for ML-DSA-65 and for any
+  WebCrypto backend.
 - One test per open issue for stage (b), in the PR that closes it.
 
 ### Stage (c): post-quantum MLS
@@ -4581,8 +4584,8 @@ amendment, which adds more:
 This changes keys, formats, the Worker's validators and a cryptographic
 dependency.
 
-- Stage (b) does not ship before the Phase 8 outside reviewer has seen
-  this amendment.
+- The stage (b) rollout gate stays closed until the Phase 8 outside
+  reviewer has reviewed this amendment and the stage (b) implementation.
 - Stage (a) is reviewed in PR #2583. The pinned `@noble/post-quantum`
   0.7.1 is in the outside review's scope.
 - Each stage (b) implementation PR gets its own independent review, and
