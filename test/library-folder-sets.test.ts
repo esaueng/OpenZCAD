@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import { toUserId } from '@openzcad/shared';
 import {
+  accountKeyCommitment,
   generateSymmetricKey,
   sealLibraryFolders,
   toBase64Url
@@ -19,6 +20,7 @@ import {
 import { exportAccountData } from '../apps/web/worker/accountExport';
 import worker from '../apps/web/worker/index';
 import { d1Database, migratedDatabase } from './d1-sqlite';
+import { makeAccount } from './support/e2ee-documents';
 
 const SET = JSON.stringify({ version: 2, folders: {}, members: {} });
 const NOW = '2026-10-30T12:00:00.000Z';
@@ -48,9 +50,13 @@ function save(expectedRevision: number, format: 1 | 2 = 1, record = SET) {
  * is read by the Worker): version 1, a commitment, the sequence, an IV and
  * a tag.
  */
-function sealedShape(sequence: number): string {
+function sealedShape(
+  sequence: number,
+  commitment: Uint8Array = new Uint8Array(32).fill(7)
+): string {
   const bytes = new Uint8Array(1 + 32 + 4 + 12 + 16).fill(7);
   bytes[0] = 1;
+  bytes.set(commitment, 1);
   new DataView(bytes.buffer).setUint32(33, sequence);
   return toBase64Url(bytes);
 }
@@ -150,6 +156,57 @@ describe('library folder storage (migration 0045)', () => {
       saveLibraryFolderSet(d1, 'owner', save(4, 2, a), NOW)
     ).rejects.toBeInstanceOf(LibraryFolderRevisionConflictError);
     expect((await loadLibraryFolderSet(d1, 'owner')).record).toBe(b);
+  });
+
+  it('bounds the rise, takes only the current key’s records, and starts again after a rotation (review of audit csf_6a502f01)', async () => {
+    const d1 = withUsers('owner');
+    const account = await makeAccount('owner', ['owner_laptop', 'owner_phone']);
+    account.seed(db!);
+    const current = await accountKeyCommitment(account.accountKey);
+    const at = (sequence: number, commitment = current) =>
+      save(
+        Number(
+          (
+            db!
+              .prepare(
+                'SELECT revision FROM library_folder_sets WHERE user_id = ?'
+              )
+              .get('owner') as { revision: number } | undefined
+          )?.revision ?? 0
+        ),
+        2,
+        sealedShape(sequence, commitment)
+      );
+    const refused = (input: ReturnType<typeof save>) =>
+      expect(
+        saveLibraryFolderSet(d1, 'owner', input, NOW)
+      ).rejects.toBeInstanceOf(LibraryFolderRevisionConflictError);
+    // A first record cannot start near the top of the range.
+    await refused(at(0x80000000));
+    await saveLibraryFolderSet(d1, 'owner', at(10), NOW);
+    // Nor be sealed under a key the account no longer names (a replay of
+    // a record from before a rotation, or a forged commitment).
+    await refused(at(11, new Uint8Array(32).fill(1)));
+    // One write moves it by at most the step.
+    await refused(at(10 + 65_536 + 1));
+    await saveLibraryFolderSet(d1, 'owner', at(10 + 65_536), NOW);
+    // Pushed to the top (by enough forged writes), nothing under this key
+    // can follow it...
+    db!
+      .prepare('UPDATE library_folder_sets SET record = ? WHERE user_id = ?')
+      .run(sealedShape(0xffffffff, current), 'owner');
+    await refused(at(1));
+    // ...until a rotation: the old key's records stay refused, and the
+    // first under the new key starts the floor again.
+    const rotated = await accountKeyCommitment(
+      await account.revoke(db!, 'owner_phone')
+    );
+    await refused(at(11));
+    expect(
+      await saveLibraryFolderSet(d1, 'owner', at(11, rotated), NOW)
+    ).toMatchObject({ record: sealedShape(11, rotated) });
+    await refused(at(11, rotated));
+    await saveLibraryFolderSet(d1, 'owner', at(12, rotated), NOW);
   });
 
   it('refuses writes while the account is being erased, and erases with it', async () => {

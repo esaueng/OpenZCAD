@@ -17,6 +17,8 @@ import { exportAccountData } from '../apps/web/worker/accountExport';
 import { parseAssistantProposalRequest } from '../apps/web/worker/validation';
 import { withRequestCustomInstructions } from '../apps/web/worker/settings';
 import { d1Database, migratedDatabase } from './d1-sqlite';
+import { makeAccount } from './support/e2ee-documents';
+import { accountKeyCommitment } from '@openzcad/crypto';
 
 /**
  * ADR-024 amendment 2026-11-14: an account whose library is encrypted keeps
@@ -27,9 +29,13 @@ const USER = 'user_beta_dev';
 const NOW = '2026-11-14T12:00:00.000Z';
 const projectsOn = { E2EE_KEYS_ENABLED: 'true', E2EE_PROJECTS_ENABLED: 'true' };
 /** Shaped like a sealed settings record at `sequence` (header only). */
-function sealedShape(sequence: number): string {
+function sealedShape(
+  sequence: number,
+  commitment: Uint8Array = new Uint8Array(32).fill(5)
+): string {
   const bytes = new Uint8Array(1 + 32 + 4 + 12 + 16).fill(5);
   bytes[0] = 1;
+  bytes.set(commitment, 1);
   new DataView(bytes.buffer).setUint32(33, sequence);
   return Buffer.from(bytes).toString('base64url');
 }
@@ -287,6 +293,54 @@ describe('PATCH /api/settings for an encrypted library', () => {
     const next = sealedShape(6);
     expect((await write(3, next)).status).toBe(200);
     expect(stored()).toMatchObject({ revision: 4, sealed_settings: next });
+  });
+
+  it('bounds the rise, takes only the current key’s records, and starts again after a rotation (review of audit csf_6a502f01)', async () => {
+    const d1 = seed(true);
+    const account = await makeAccount(USER, ['dev_laptop', 'dev_phone']);
+    account.seed(db!);
+    const current = await accountKeyCommitment(account.accountKey);
+    const server = accountServerSettings(privateSettings());
+    const revision = () =>
+      (
+        db!
+          .prepare('SELECT revision FROM user_settings WHERE user_id = ?')
+          .get(USER) as { revision: number } | undefined
+      )?.revision ?? 0;
+    const write = async (sequence: number, commitment = current) =>
+      (
+        await worker.fetch(
+          patch({
+            expectedRevision: revision(),
+            settings: server,
+            sealedSettings: sealedShape(sequence, commitment)
+          }),
+          env(d1, projectsOn)
+        )
+      ).status;
+    // A first record cannot start near the top of the range.
+    expect(await write(0x80000000)).toBe(409);
+    expect(await write(10)).toBe(200);
+    // Nor be sealed under a key the account no longer names.
+    expect(await write(11, new Uint8Array(32).fill(1))).toBe(409);
+    // One write moves it by at most the step.
+    expect(await write(10 + 65_536 + 1)).toBe(409);
+    expect(await write(10 + 65_536)).toBe(200);
+    // Pushed to the top, nothing under this key can follow it...
+    db!
+      .prepare('UPDATE user_settings SET sealed_settings = ? WHERE user_id = ?')
+      .run(sealedShape(0xffffffff, current), USER);
+    expect(await write(1)).toBe(409);
+    // ...until a rotation: the old key's records stay refused, and the
+    // first under the new key starts the floor again.
+    const rotated = await accountKeyCommitment(
+      await account.revoke(db!, 'dev_phone')
+    );
+    expect(await write(11)).toBe(409);
+    expect(await write(11, rotated)).toBe(200);
+    expect(storedRow().sealed_settings).toBe(sealedShape(11, rotated));
+    expect(await write(11, rotated)).toBe(409);
+    expect(await write(12, rotated)).toBe(200);
   });
 
   it('refuses a malformed sealed record', async () => {

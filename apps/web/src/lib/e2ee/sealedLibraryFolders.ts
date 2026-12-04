@@ -16,6 +16,13 @@ import {
 } from '../libraryFolderCloudSync';
 
 /**
+ * The Worker's cap on the sequence of the first record sealed under a new
+ * account key (`SEALED_SEQUENCE_RESET_CEILING` in
+ * `worker/sealedRecordSequence.ts`).
+ */
+export const SEALED_SEQUENCE_RESET_CEILING = 0x7fffffff;
+
+/**
  * Library folders sealed under the account key (format 2, ADR-024 amendment
  * 2026-10-30), for an account whose projects are encrypted. Loaded only by
  * such an account, so the crypto stays out of the shelf's chunk.
@@ -34,9 +41,13 @@ export function sealedFolderCodec(options: {
   const ownCommitment = accountKeyCommitment(accountKey).then(toHex);
   // The highest sequence the account's copy carried, opened here or not:
   // the Worker stores a sealed record only past the stored one's sequence,
-  // so a record replacing one this device cannot open (sealed under a key
-  // a removal rotated, or never opened on a fresh device) seals past it.
-  // It is not pinned: an unopened record proves nothing to this device.
+  // so a record replacing one this device cannot open (never opened on a
+  // fresh device) seals past it. It is not pinned: an unopened record
+  // proves nothing to this device. A record under another key above the
+  // Worker's restart ceiling is not counted: it can only be forged (no
+  // device counts that high), and the Worker starts the floor again for
+  // the first record under a new key, which is how a rotation recovers
+  // from one.
   let seen = 0;
   return {
     format: 2,
@@ -57,11 +68,12 @@ export function sealedFolderCodec(options: {
       } catch {
         return { kind: 'unsupported' };
       }
-      seen = Math.max(seen, header.sequence);
+      const own = toHex(header.commitment) === (await ownCommitment);
+      if (own || header.sequence <= SEALED_SEQUENCE_RESET_CEILING)
+        seen = Math.max(seen, header.sequence);
       // Sealed under an account key this device no longer holds (a device
       // removal rotated it), or older than a copy already opened here.
-      if (toHex(header.commitment) !== (await ownCommitment))
-        return { kind: 'replace' };
+      if (!own) return { kind: 'replace' };
       const pinned = pins.read();
       if (header.sequence < pinned) return { kind: 'replace' };
       let plaintext: Uint8Array;

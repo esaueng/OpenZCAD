@@ -43,7 +43,11 @@ import { isPrivateHostname } from './privateNetwork';
 import { HttpError } from './validation';
 import { builtInAssistantAllowedFor } from './assistantDataConsent';
 import { SharingRequestError } from './sharing';
-import { sealedSettingsSequence } from './sealedRecordSequence';
+import {
+  currentAccountKeyCommitment,
+  sealedSettingsHeader,
+  sealedSuccessorAllowed
+} from './sealedRecordSequence';
 
 interface SettingsRow {
   settings_json: string;
@@ -282,7 +286,7 @@ export function parseSealedSettings(body: unknown): string | undefined {
       `"sealedSettings" must be base64url of at most ${MAX_SEALED_SETTINGS_CHARS} characters.`
     );
   }
-  if (sealedSettingsSequence(value) === null) {
+  if (sealedSettingsHeader(value) === null) {
     throw new HttpError(
       400,
       '"sealedSettings" is not a sealed settings record.'
@@ -1242,13 +1246,23 @@ export async function updateAppSettings(
   // A new sealed record moves past the stored one's authenticated sequence:
   // the revision is the Worker's own counter, so a session could otherwise
   // put back any older record it once read (audit csf_6a502f01), and a
-  // device with no sequence pinned yet would open it as current. The write
-  // below lands only at this revision, so the stored record is still the
-  // one compared here.
-  if (request.sealedSettings !== undefined && current.sealed !== null) {
-    const stored = sealedSettingsSequence(current.sealed);
-    const next = sealedSettingsSequence(request.sealedSettings);
-    if (stored !== null && (next === null || next <= stored)) {
+  // device with no sequence pinned yet would open it as current. The rise
+  // is bounded, the record must be sealed under the account's current key,
+  // and a rotation starts the floor again (`sealedSuccessorAllowed`). The
+  // write below lands only at this revision, so the stored record is still
+  // the one compared here.
+  if (request.sealedSettings !== undefined) {
+    const next = sealedSettingsHeader(request.sealedSettings);
+    const stored =
+      current.sealed === null ? null : sealedSettingsHeader(current.sealed);
+    if (
+      next === null ||
+      !sealedSuccessorAllowed(
+        stored,
+        next,
+        await currentAccountKeyCommitment(env.DB, userId)
+      )
+    ) {
       throw new HttpError(
         409,
         'Settings changed elsewhere. Reload and try again.'

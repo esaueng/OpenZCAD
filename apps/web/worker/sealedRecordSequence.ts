@@ -2,33 +2,127 @@ import {
   ACCOUNT_SETTINGS_RECORD,
   fromBase64Url,
   readLibraryFoldersHeader,
-  readSealedRecordHeader
+  readSealedRecordHeader,
+  toHex,
+  type SealedRecordHeader
 } from '@openzcad/crypto';
+import { decodeStoredEntry } from './e2eePqAccountKeys';
 
 /**
- * The authenticated sequence an account-key-sealed record carries in its
- * cleartext header, or null for bytes that are not such a record. The
- * Worker cannot open the record, but it can keep the sequence moving
- * forward: a session alone can replay an older, authentic record, and a
- * fresh device (one with no sequence pinned yet) would accept it as
- * current. Share-link names keep the same rule (`shareLinkNames.ts`).
+ * The cleartext header of an account-key-sealed record: the commitment of
+ * the account key that sealed it (hex) and its sequence.
  */
-export function sealedSettingsSequence(record: string): number | null {
+export interface SealedRecordStamp {
+  readonly commitment: string;
+  readonly sequence: number;
+}
+
+/**
+ * How far one write may move a sealed record's sequence past the stored
+ * one. A browser seals one past the highest sequence it has seen, so an
+ * honest write moves it by one; the slack covers a device whose pin ran
+ * ahead of a restored database. The header is not authenticated to the
+ * Worker, so without a bound one forged write could take the sequence to
+ * its 32-bit maximum and leave no successor any device could write
+ * (review of audit csf_6a502f01).
+ */
+export const SEALED_SEQUENCE_STEP = 65_536;
+
+/**
+ * The highest sequence a record may start at when nothing under the
+ * current account key is stored (the first sealed record, or the first
+ * one after a rotation). Far above any sequence an honest device reaches,
+ * and far below the maximum, so a forged first record leaves room too.
+ */
+export const SEALED_SEQUENCE_RESET_CEILING = 0x7fffffff;
+
+function stamp(header: SealedRecordHeader): SealedRecordStamp {
+  return { commitment: toHex(header.commitment), sequence: header.sequence };
+}
+
+/**
+ * The header a sealed settings record carries, readable without the key,
+ * or null for bytes that are not such a record. The Worker cannot open the
+ * record, but it can keep the sequence moving forward: a session alone can
+ * replay an older, authentic record, and a fresh device (one with no
+ * sequence pinned yet) would accept it as current. Share-link names keep
+ * the same rule (`shareLinkNames.ts`).
+ */
+export function sealedSettingsHeader(record: string): SealedRecordStamp | null {
   try {
-    return readSealedRecordHeader(
-      ACCOUNT_SETTINGS_RECORD,
-      fromBase64Url(record)
-    ).sequence;
+    return stamp(
+      readSealedRecordHeader(ACCOUNT_SETTINGS_RECORD, fromBase64Url(record))
+    );
   } catch {
     return null;
   }
 }
 
-/** `sealedSettingsSequence` for a format 2 library folder set. */
-export function sealedFolderSetSequence(record: string): number | null {
+/** `sealedSettingsHeader` for a format 2 library folder set. */
+export function sealedFolderSetHeader(
+  record: string
+): SealedRecordStamp | null {
   try {
-    return readLibraryFoldersHeader(fromBase64Url(record)).sequence;
+    return stamp(readLibraryFoldersHeader(fromBase64Url(record)));
   } catch {
     return null;
   }
+}
+
+/**
+ * The commitment (hex) to the account key the account's newest
+ * identity-signed device-list entry names, or null when it has none the
+ * Worker can read.
+ */
+export async function currentAccountKeyCommitment(
+  db: D1Database,
+  userId: string
+): Promise<string | null> {
+  const row = await db
+    .prepare(
+      `SELECT entry FROM e2ee_device_list_entries
+       WHERE user_id = ? AND generation =
+         (SELECT MAX(generation) FROM e2ee_identities WHERE user_id = ?)
+       ORDER BY sequence DESC LIMIT 1`
+    )
+    .bind(userId, userId)
+    .first<{ entry: string }>();
+  if (!row) return null;
+  try {
+    return toHex(
+      decodeStoredEntry(fromBase64Url(row.entry)).accountKeyCommitment
+    );
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether `next` may replace `stored` (null: no sealed record stored), with
+ * `current` the account key's commitment (`currentAccountKeyCommitment`,
+ * null when unknown).
+ *
+ * - A record sealed under a key other than the current one is refused: an
+ *   older key's record is a replay, or a device that has not picked up a
+ *   rotation, which reloads and seals under the new key.
+ * - Nothing stored under the current key (none at all, or the stored one
+ *   is from before the latest rotation): the floor starts again. That is
+ *   safe, as no record under the new key exists to replay, and it is what
+ *   lets a rotation recover an account whose sequence was pushed to the
+ *   top. The start is capped at `SEALED_SEQUENCE_RESET_CEILING`.
+ * - Otherwise the sequence must rise, by at most `SEALED_SEQUENCE_STEP`.
+ */
+export function sealedSuccessorAllowed(
+  stored: SealedRecordStamp | null,
+  next: SealedRecordStamp,
+  current: string | null
+): boolean {
+  if (current !== null && next.commitment !== current) return false;
+  const restart =
+    stored === null || (current !== null && stored.commitment !== current);
+  if (restart) return next.sequence <= SEALED_SEQUENCE_RESET_CEILING;
+  return (
+    next.sequence > stored.sequence &&
+    next.sequence <= stored.sequence + SEALED_SEQUENCE_STEP
+  );
 }
