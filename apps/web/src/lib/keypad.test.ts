@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   appendKeypadKey,
   convertDimensionInput,
+  radialEntryValue,
   dimensionModeForInput,
   evaluateKeypadInput,
   editControlState,
@@ -295,6 +296,39 @@ describe('evaluateKeypadInput', () => {
       evaluateKeypadInput('hole', 'mm', 'mm', { hole: 17.4 }, 'diameter')
         .normalizedRaw
     ).toBe('(hole) / 2');
+  });
+});
+
+describe('radialEntryValue', () => {
+  it('stores a radius as committed and a diameter as it was typed', () => {
+    expect(radialEntryValue('radius', 6, '6')).toBe(6);
+    expect(radialEntryValue('radius', 7, 'radius_target')).toBe(
+      'radius_target'
+    );
+    // What evaluateKeypadInput commits for a typed Ø 12.6 and Ø bore.
+    expect(radialEntryValue('diameter', 6.3, '6.3')).toBe(12.6);
+    expect(radialEntryValue('diameter', 5, '(bore) / 2')).toBe('bore');
+    expect(radialEntryValue('diameter', 5, '((x) / 2) / 2')).toBe('(x) / 2');
+    // Text the keypad did not halve is doubled, never misread.
+    expect(radialEntryValue('diameter', 5, 'bore')).toBe('2 * (bore)');
+  });
+  it('round-trips the keypad’s own diameter normalization', () => {
+    for (const typed of ['12.6', 'bore + 1', '2 * (r0)']) {
+      const evaluation = evaluateKeypadInput(
+        typed,
+        'mm',
+        'mm',
+        { bore: 9, r0: 3 },
+        'diameter'
+      );
+      expect(evaluation.ok).toBe(true);
+      const stored = radialEntryValue(
+        'diameter',
+        evaluation.value!,
+        evaluation.normalizedRaw!
+      );
+      expect(stored).toBe(evaluation.isExpression ? typed : Number(typed));
+    }
   });
 });
 

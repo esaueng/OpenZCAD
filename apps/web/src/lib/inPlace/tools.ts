@@ -741,6 +741,13 @@ export type InPlaceRequest =
       mirrorPlane?: ModelingPlaneReference;
       /** M02 (schema v120): a linear pattern's spacing is its total. */
       spacingMode?: 'total';
+      /** M02 (schema v163): a circular pattern's copies keep their orientation. */
+      orientation?: 'rotated' | 'uniform';
+      /** M02 (schema v163): a grid's third direction. */
+      axis3?: 'x' | 'y' | 'z';
+      spacing3?: ParamValue;
+      count3?: ParamValue;
+      spacingMode3?: 'total';
     }
   | {
       /** An M14 gear, as the feature stores it. */
@@ -6501,17 +6508,27 @@ function rowCopies(count: number, at: (index: number) => Vector3) {
   }));
 }
 
-/** Each copy of a grid, column-major as the build labels them. */
+/**
+ * Each copy of a grid, column-major as the build labels them, layer by
+ * layer: the first layer's copies are `c-r`, a third direction's layer `k`
+ * (k ≥ 1) adds `-k` (M02, schema v163).
+ */
 function gridCopies(
   columns: number,
   rows: number,
-  at: (column: number, row: number) => Vector3
+  at: (column: number, row: number, layer: number) => Vector3,
+  layers = 1
 ): PatternCopySpot[] {
   const copies: PatternCopySpot[] = [];
-  for (let column = 0; column < columns; column += 1) {
-    for (let row = 0; row < rows; row += 1) {
-      if (column === 0 && row === 0) continue;
-      copies.push({ label: `${column}-${row}`, point: at(column, row) });
+  for (let layer = 0; layer < layers; layer += 1) {
+    for (let column = 0; column < columns; column += 1) {
+      for (let row = 0; row < rows; row += 1) {
+        if (layer === 0 && column === 0 && row === 0) continue;
+        copies.push({
+          label: layer === 0 ? `${column}-${row}` : `${column}-${row}-${layer}`,
+          point: at(column, row, layer)
+        });
+      }
     }
   }
   return copies;
@@ -6762,6 +6779,111 @@ const linearPattern: InPlaceToolSpec = {
   }
 };
 
+/**
+ * M02 (schema v163): whether a circular pattern's copies turn with the ring
+ * or keep the original's orientation, only moved round it.
+ */
+const CIRCULAR_ORIENTATION_OPTION: OptionSpec = {
+  id: 'orientation',
+  label: 'Copies',
+  choices: [
+    {
+      value: 'rotated',
+      label: 'Turned',
+      tip: 'Each copy turns with the ring'
+    },
+    {
+      value: 'uniform',
+      label: 'Uniform',
+      tip: "Each copy keeps the original's orientation, only moved round"
+    }
+  ],
+  initial: 'rotated'
+};
+
+/** M02 (schema v163): a grid's third direction, or none. */
+const GRID_THIRD_AXIS_OPTION: OptionSpec = {
+  id: 'axis3',
+  // Under its own "Third" heading, as First's reads (preview: "Then along"
+  // ran past the box's narrow label column).
+  label: 'Along',
+  choices: [
+    { value: 'none', label: 'None', tip: 'One layer' },
+    ...AXIS_OPTION('z').choices
+  ],
+  initial: 'none'
+};
+
+/** M02 (schema v163): how a grid's third direction's depth is given. */
+const GRID_THIRD_EXTENT_OPTION: OptionSpec = {
+  id: 'extent3',
+  label: 'Spacing',
+  choices: [
+    {
+      value: 'spacing',
+      label: 'Between layers',
+      tip: 'Each layer stands this far from the last'
+    },
+    {
+      value: 'total',
+      label: 'Total depth',
+      tip: 'The layers share this depth out, first to last'
+    }
+  ],
+  initial: 'spacing',
+  when: (state) => gridHasThirdAxis(state.options)
+};
+
+function gridHasThirdAxis(options: Readonly<Record<string, string>>): boolean {
+  return (
+    options.axis3 === 'x' || options.axis3 === 'y' || options.axis3 === 'z'
+  );
+}
+
+/**
+ * The third direction a grid request stores, or null when it has none; a
+ * third direction in the plane of the other two is no request (the hint
+ * says so).
+ */
+function gridThirdAxis(
+  options: Readonly<Record<string, string>>
+): 'x' | 'y' | 'z' | null {
+  if (!gridHasThirdAxis(options)) return null;
+  return options.axis3 as 'x' | 'y' | 'z';
+}
+
+function gridThirdAxisClashes(
+  options: Readonly<Record<string, string>>,
+  /**
+   * The edited grid: a stored free first direction replaces `axis`, which
+   * the tool keeps as stored, so only the second direction can clash then
+   * (review); the build checks the free one.
+   */
+  saved?: FeatureData
+): boolean {
+  const third = gridThirdAxis(options);
+  const freeFirst =
+    saved?.featureKind === 'pattern' &&
+    saved.patternKind === 'grid' &&
+    saved.direction !== undefined;
+  return (
+    third !== null &&
+    ((!freeFirst && third === axisOf(options.axis)) ||
+      third === axisOf(options.axis2 ?? 'y'))
+  );
+}
+
+/** A grid's layer spacing, shared out over a total depth where so given. */
+function gridLayerStep(
+  options: Readonly<Record<string, string>>,
+  values: Readonly<Record<string, number | undefined>>,
+  layers: number
+): number {
+  return options.extent3 === 'total'
+    ? (values.total3 ?? 40) / Math.max(layers - 1, 1)
+    : (values.spacing3 ?? 20);
+}
+
 const circularPattern: InPlaceToolSpec = {
   id: 'circular-pattern',
   title: 'Circular pattern',
@@ -6812,7 +6934,9 @@ const circularPattern: InPlaceToolSpec = {
         }
       ],
       initial: 'equal'
-    }
+    },
+    // M02 (schema v163).
+    CIRCULAR_ORIENTATION_OPTION
   ],
   hint(slots, options) {
     const pick = patternHint(slots, options);
@@ -6844,6 +6968,9 @@ const circularPattern: InPlaceToolSpec = {
         options.spacing === 'step'
           ? stepTotal(values.step ?? 60, count)
           : (values.angle ?? 360),
+      ...(options.orientation === 'uniform'
+        ? { orientation: 'uniform' as const }
+        : {}),
       ...skipRequest(
         options,
         numbers?.count === undefined
@@ -7385,12 +7512,41 @@ const gridPattern: InPlaceToolSpec = {
       min: 2,
       max: 100,
       integer: true
+    },
+    // M02 (schema v163): the third direction's layers.
+    {
+      id: 'spacing3',
+      label: 'Spacing 3',
+      unit: 'length',
+      initial: 20,
+      when: (state) =>
+        gridHasThirdAxis(state.options) && state.options.extent3 !== 'total'
+    },
+    {
+      id: 'total3',
+      label: 'Total 3',
+      unit: 'length',
+      initial: 40,
+      when: (state) =>
+        gridHasThirdAxis(state.options) && state.options.extent3 === 'total'
+    },
+    {
+      id: 'count3',
+      label: 'Count 3',
+      unit: 'count',
+      initial: 2,
+      min: 2,
+      max: 100,
+      integer: true,
+      when: (state) => gridHasThirdAxis(state.options)
     }
   ],
   options: [
     REPEAT_OPTION,
     { ...AXIS_OPTION('x'), distinctFrom: 'axis2' },
-    { ...AXIS_OPTION('y', 'axis2', 'Then along'), distinctFrom: 'axis' }
+    { ...AXIS_OPTION('y', 'axis2', 'Then along'), distinctFrom: 'axis' },
+    GRID_THIRD_AXIS_OPTION,
+    GRID_THIRD_EXTENT_OPTION
   ],
   layout: [
     { items: ['repeat'] },
@@ -7405,10 +7561,19 @@ const gridPattern: InPlaceToolSpec = {
       boxed: true,
       compact: true,
       items: ['axis2', 'spacing2', 'count2']
+    },
+    {
+      label: 'Third',
+      boxed: true,
+      compact: true,
+      items: ['axis3', 'extent3', 'spacing3', 'total3', 'count3']
     }
   ],
-  hint: (slots, options) =>
-    patternHint(slots, options) ?? 'Drag the spacings · tap a copy to skip it',
+  hint: (slots, options, ctx) =>
+    patternHint(slots, options) ??
+    (options && gridThirdAxisClashes(options, ctx?.saved)
+      ? 'Choose a third direction off the other two'
+      : 'Drag the spacings · tap a copy to skip it'),
   // An edited grid whose second spacing or count is absent took the first's:
   // until the user sets it, it still follows the first.
   defaults(_slots, ctx, numbers) {
@@ -7425,10 +7590,13 @@ const gridPattern: InPlaceToolSpec = {
         : {})
     };
   },
-  ready: (slots, options, ctx) => patternSource(slots, options, ctx) !== null,
+  ready: (slots, options, ctx) =>
+    patternSource(slots, options, ctx) !== null &&
+    !gridThirdAxisClashes(options ?? {}, ctx?.saved),
   request(slots, values, options, ctx, numbers) {
     const source = patternSource(slots, options, ctx);
-    if (!source) return null;
+    if (!source || gridThirdAxisClashes(options, ctx.saved)) return null;
+    const third = gridThirdAxis(options);
     // A second value still following the first (an edit's absent one, not
     // set since) is left out, so the edit keeps it absent.
     const saved = ctx.saved?.featureKind === 'pattern' ? ctx.saved : undefined;
@@ -7450,14 +7618,30 @@ const gridPattern: InPlaceToolSpec = {
         ? {}
         : { spacing2: values.spacing2 ?? 20 }),
       ...(follows('count2', 'count') ? {} : { count2: values.count2 ?? 3 }),
+      // M02 (schema v163): the third direction, with its count and spacing
+      // or total depth.
+      ...(third
+        ? {
+            axis3: third,
+            count3: values.count3 ?? 2,
+            ...(options.extent3 === 'total'
+              ? {
+                  spacing3: values.total3 ?? 40,
+                  spacingMode3: 'total' as const
+                }
+              : { spacing3: values.spacing3 ?? 20 })
+          }
+        : {}),
       ...skipRequest(
         options,
-        numbers?.count === undefined
+        numbers?.count === undefined ||
+          (third !== null && numbers.count3 === undefined)
           ? null
           : gridCopies(
               wholeCount(numbers.count, 3),
               wholeCount(numbers.count2 ?? numbers.count, 3),
-              () => ORIGIN
+              () => ORIGIN,
+              third === null ? 1 : wholeCount(numbers.count3, 2)
             )
       )
     };
@@ -7467,6 +7651,11 @@ const gridPattern: InPlaceToolSpec = {
     if (!body) return [];
     const first = axisOf(options.axis);
     const second = axisOf(options.axis2 ?? 'y');
+    const third = gridThirdAxisClashes(options, ctx?.saved)
+      ? null
+      : gridThirdAxis(options);
+    const layers = third ? wholeCount(values.count3, 2) : 1;
+    const layerStep = gridLayerStep(options, values, layers);
     const origin = centre(body);
     // Each chip names its direction by the axis chosen for it: "3 count 2"
     // and "Spacing 2 20 mm" left which way the second ran to a guess (F019).
@@ -7501,21 +7690,51 @@ const gridPattern: InPlaceToolSpec = {
         label: along(second, 'count'),
         params: { anchor: body.min }
       },
+      // M02 (schema v163): the third direction's arrow and count, off the
+      // body's far corner.
+      ...(third
+        ? [
+            {
+              valueId: options.extent3 === 'total' ? 'total3' : 'spacing3',
+              kind: 'linear' as const,
+              key: `${bodyKey(body)}:${options.extent3 === 'total' ? 'total3' : 'spacing3'}:${third}`,
+              label: along(
+                third,
+                options.extent3 === 'total' ? 'total' : 'spacing'
+              ),
+              params: { origin, direction: AXIS_VECTORS[third]! }
+            },
+            {
+              valueId: 'count3',
+              kind: 'chip' as const,
+              key: `${bodyKey(body)}:count3`,
+              label: along(third, 'count'),
+              params: {
+                anchor: { x: body.min.x, y: body.max.y, z: body.max.z }
+              }
+            }
+          ]
+        : []),
       ...instanceHandles(
         body,
         gridCopies(
           wholeCount(values.count, 3),
           wholeCount(values.count2, 3),
-          (column, row) =>
+          (column, row, layer) =>
             offset(
               offset(
-                origin,
-                AXIS_VECTORS[first]!,
-                (values.spacing ?? 20) * column
+                offset(
+                  origin,
+                  AXIS_VECTORS[first]!,
+                  (values.spacing ?? 20) * column
+                ),
+                AXIS_VECTORS[second]!,
+                (values.spacing2 ?? values.spacing ?? 20) * row
               ),
-              AXIS_VECTORS[second]!,
-              (values.spacing2 ?? values.spacing ?? 20) * row
-            )
+              AXIS_VECTORS[third ?? 'z']!,
+              third ? layerStep * layer : 0
+            ),
+          layers
         ),
         options
       )

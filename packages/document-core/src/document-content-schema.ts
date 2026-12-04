@@ -3,7 +3,11 @@ import {
   filletRadiusStationsProblem,
   filletVertexRadiiProblem,
   MESH_PAYLOAD_UNITS_SCHEMA_VERSION,
+  isThirdAxisPatternLabel,
+  patternOrientationProblem,
   patternSpacingModeProblem,
+  patternThirdAxisProblem,
+  type AxisId,
   type FeatureData,
   type PatternKind,
   type ProjectDocument,
@@ -198,6 +202,42 @@ function isCurvedTangent(
   return (a === 'arc' || a === 'circle') && (b === 'arc' || b === 'circle');
 }
 
+/**
+ * S07 (schema v164): arc tangency anywhere along a curve and the diameter
+ * dimension. An older reader refuses the point-free forms and reads a
+ * diameter as a radius.
+ */
+export function assertArcTangencyDiameterSchema(version: unknown): void {
+  assertMinimumProjectSchema(
+    version,
+    164,
+    'Arc tangency and diameter dimensions'
+  );
+}
+
+/**
+ * True for a v164 relation: a tangent that records its side, a point-free
+ * tangent with an arc in it, and a diameter dimension. `nodes` may be
+ * empty (a command checked on its own), when only the recorded fields
+ * decide.
+ */
+function isArcTangencyOrDiameter(
+  value: unknown,
+  nodes: Record<string, unknown>
+): boolean {
+  if (!record(value)) return false;
+  if (value.constraintKind === 'radius') return value.diameter !== undefined;
+  if (value.constraintKind !== 'tangent') return false;
+  if (value.side !== undefined) return true;
+  if (value.at !== undefined) return false;
+  const kind = (id: unknown) => {
+    if (typeof id !== 'string' || !Object.hasOwn(nodes, id)) return undefined;
+    const node = nodes[id];
+    return record(node) && record(node.data) ? node.data.objectKind : undefined;
+  };
+  return kind(value.a) === 'arc' || kind(value.b) === 'arc';
+}
+
 /** I01 (schema v59): slot composites, wherever a document or command holds one. */
 export function assertSlotSchema(version: unknown): void {
   assertMinimumProjectSchema(version, 59, 'Sketch slots');
@@ -388,7 +428,13 @@ export function assertThreadContentSchema(
  */
 export function assertPatternContentSchema(
   data: unknown,
-  version: unknown
+  version: unknown,
+  /**
+   * A feature update's patch: fields the feature already stores may be left
+   * out, so the rules that read the whole pattern are left to
+   * `validatePatternDefinition` on the merged feature (review).
+   */
+  patch = false
 ): void {
   if (!record(data)) return;
   if (
@@ -414,6 +460,61 @@ export function assertPatternContentSchema(
       patternKind: data.patternKind as PatternKind,
       spacingMode: data.spacingMode
     });
+    if (problem) throw new Error(problem);
+  }
+  // M02 (schema v163): a uniform circular pattern and a grid's third
+  // direction. An older reader would turn every copy, or build one layer.
+  const whole = !patch && typeof data.patternKind === 'string';
+  // A patch that does not name its kind may be a sweep's, whose own
+  // `orientation` is `'parallel'` (review): only a pattern's values, or a
+  // pattern's own data, are a pattern orientation.
+  const patternOrientation =
+    data.orientation !== undefined &&
+    (data.featureKind === 'pattern' ||
+      data.patternKind !== undefined ||
+      data.orientation === 'uniform' ||
+      data.orientation === 'rotated');
+  if (patternOrientation) {
+    assertMinimumProjectSchema(version, 163, 'Circular pattern orientation');
+    // A feature update's patch may leave the kind out; the merged pattern
+    // is checked whole by `validatePatternDefinition`.
+    const problem =
+      whole &&
+      patternOrientationProblem({
+        patternKind: data.patternKind as PatternKind,
+        orientation: data.orientation
+      });
+    if (problem) throw new Error(problem);
+  }
+  // A skipped copy past the first layer is v163 too, even once the third
+  // axis is gone (the build then ignores it with an advisory). Only a
+  // grid's: a points pattern's sketch point id may read `1-2-3` (review).
+  const thirdLabel =
+    data.patternKind === 'grid' &&
+    Array.isArray(data.skippedInstances) &&
+    data.skippedInstances.some(
+      (label) => typeof label === 'string' && isThirdAxisPatternLabel(label)
+    );
+  if (
+    thirdLabel ||
+    data.axis3 !== undefined ||
+    data.count3 !== undefined ||
+    data.spacing3 !== undefined ||
+    data.spacingMode3 !== undefined
+  ) {
+    assertMinimumProjectSchema(version, 163, 'Third grid pattern direction');
+    const problem =
+      whole &&
+      patternThirdAxisProblem({
+        patternKind: data.patternKind as PatternKind,
+        axis: data.axis as AxisId | undefined,
+        axis2: data.axis2 as AxisId | undefined,
+        direction: data.direction,
+        axis3: data.axis3,
+        count3: data.count3,
+        spacing3: data.spacing3,
+        spacingMode3: data.spacingMode3
+      });
     if (problem) throw new Error(problem);
   }
 }
@@ -1070,7 +1171,14 @@ export function assertDocumentContentCommandSchema(
   document: Pick<
     ProjectDocument,
     'schemaVersion' | 'commandLog' | 'editHistory'
-  >
+  > & {
+    /**
+     * The entities commands may name, when known: an S07 point-free tangent
+     * needs v164 only when one side is an arc, which the command alone does
+     * not say.
+     */
+    nodes?: Record<string, unknown>;
+  }
 ): void {
   const pending: unknown[] = [document.commandLog];
   for (const entry of document.editHistory?.entries ?? [])
@@ -1350,7 +1458,11 @@ export function assertDocumentContentCommandSchema(
       (command.payload.data.featureKind === undefined ||
         command.payload.data.featureKind === 'pattern')
     )
-      assertPatternContentSchema(command.payload.data, document.schemaVersion);
+      assertPatternContentSchema(
+        command.payload.data,
+        document.schemaVersion,
+        true
+      );
     // A feature patch (`feature.update`) need not name its kind, so a
     // partial `{ runoutEnd: true }` is gated by its fields: they are
     // thread-only, so any patch that is not another kind's carries them
@@ -1432,6 +1544,11 @@ export function assertDocumentContentCommandSchema(
       isOffsetDimension(command.payload.constraint)
     )
       assertOffsetDimensionSchema(document.schemaVersion);
+    if (
+      command.kind === 'sketch.constraint.add' &&
+      isArcTangencyOrDiameter(command.payload.constraint, document.nodes ?? {})
+    )
+      assertArcTangencyDiameterSchema(document.schemaVersion);
     // M03: per-vertex fillet radii, created or patched.
     {
       const fillet =
@@ -1874,6 +1991,16 @@ export function assertDocumentContentSchema(document: ProjectDocument): void {
       )
     )
       assertOffsetDimensionSchema(document.schemaVersion);
+    if (
+      node.kind === 'sketch' &&
+      Array.isArray(node.constraints) &&
+      node.constraints.some(
+        (constraint) =>
+          record(constraint) &&
+          isArcTangencyOrDiameter(constraint.data, document.nodes)
+      )
+    )
+      assertArcTangencyDiameterSchema(document.schemaVersion);
   }
   assertDocumentContentCommandSchema(document);
 }

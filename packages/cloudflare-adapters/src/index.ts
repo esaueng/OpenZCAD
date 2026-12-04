@@ -219,7 +219,10 @@ import {
   encodeFrozenShareDocument
 } from './frozen-share-storage';
 
-export { MAX_FROZEN_SHARE_STORED_CHARS } from './frozen-share-storage';
+export {
+  MAX_FROZEN_SHARE_DOCUMENT_BYTES,
+  MAX_FROZEN_SHARE_STORED_CHARS
+} from './frozen-share-storage';
 
 export {
   decodeProjectStorageBody,
@@ -10765,6 +10768,71 @@ const SOCKET_TICKET_TTL_MS = 30_000;
  * per interval.
  */
 const SOCKET_SESSION_RECHECK_MS = 20_000;
+// A normal control frame has only ids and a status. Large frames are
+// reserved for document writers and retain the existing document limit.
+const MAX_ROOM_CONTROL_CHARS = 4_096;
+const MAX_ROOM_DOCUMENT_CHARS = 950_000;
+const MAX_ROOM_ACTOR_FRAME_BYTES = 6 * 1024 * 1024;
+const ROOM_FRAME_TYPES = new Set([
+  'hello',
+  'document',
+  'e2ee-document',
+  'presence',
+  'lease-acquire',
+  'lease-renew',
+  'lease-release'
+]);
+
+/**
+ * Inspect only the top-level type of a size-bounded frame. Skip strings and
+ * nested values in place so a document may precede its type without parsing
+ * the document just to decide whether it is admissible.
+ */
+function largeRoomFrameType(raw: string): unknown {
+  const value = /\s*:\s*("(?:[^"\\]|\\.){1,78}")/y;
+  let depth = 0;
+  let readKey = false;
+  for (let index = 0; index < raw.length; index++) {
+    const char = raw[index];
+    if (char === '"') {
+      const start = index;
+      while (++index < raw.length) {
+        if (raw[index] === '\\') index++;
+        else if (raw[index] === '"') break;
+      }
+      if (index >= raw.length) return undefined;
+      if (depth !== 1 || !readKey) continue;
+      readKey = false;
+      // A four-character key needs at most 24 characters when escaped.
+      if (index - start > 25) continue;
+      const key = raw.slice(start, index + 1);
+      try {
+        if (
+          key !== '"type"' &&
+          (!key.includes('\\') || JSON.parse(key) !== 'type')
+        )
+          continue;
+        value.lastIndex = index + 1;
+        const tag = value.exec(raw)?.[1];
+        return tag === undefined ? undefined : (JSON.parse(tag) as unknown);
+      } catch {
+        return undefined;
+      }
+    } else if (char === '{' || char === '[') {
+      depth++;
+      if (depth === 1) {
+        if (char !== '{') return undefined;
+        readKey = true;
+      }
+    } else if (char === '}' || char === ']') {
+      if (--depth <= 0) return undefined;
+    } else if (char === ',' && depth === 1) {
+      readKey = true;
+    }
+  }
+  return undefined;
+}
+
 /** Sessions whose last live verdict the room remembers, at most. */
 const MAX_SOCKET_SESSION_VERDICTS = 256;
 
@@ -11057,6 +11125,14 @@ export class ProjectCollaborationRoom extends DurableObject {
     WebSocket,
     { start: number; count: number }
   >();
+  private actorFrames = new Map<UserId, { count: number; bytes: number }>();
+  private actorFrameWindow = 0;
+  private actorPresence = new Map<UserId, number>();
+  private presenceWindow = 0;
+  private roomPresenceWork = 0;
+  private pendingPresence?: Promise<void>;
+  private presenceChanged = false;
+  private deferredPresence?: ReturnType<typeof setTimeout>;
   /**
    * Each admitting session's last live verdict (`checkedAt`, when that check
    * began) or its check in flight, by user and token hash, so sockets that
@@ -11423,6 +11499,7 @@ export class ProjectCollaborationRoom extends DurableObject {
       socket.close(1008, 'Collaboration identity is unavailable.');
       return;
     }
+    if (!this.admitSocketFrame(socket, raw, identity.userId)) return;
     if (!(await this.socketSessionLive(socket, identity))) {
       this.removeSocket(socket);
       return;
@@ -12083,9 +12160,98 @@ export class ProjectCollaborationRoom extends DurableObject {
     return role ? { ...claim, role } : null;
   }
 
-  private async handleSocketMessage(
+  private admitSocketFrame(
     socket: WebSocket,
     raw: string | ArrayBuffer,
+    userId: UserId
+  ): raw is string {
+    const now = Date.now();
+    let frameWindow = this.socketFrameTimes.get(socket);
+    if (!frameWindow || now - frameWindow.start >= 1_000) {
+      frameWindow = { start: now, count: 0 };
+      this.socketFrameTimes.set(socket, frameWindow);
+    }
+    if (++frameWindow.count > 30) {
+      socket.close(1008, 'Collaboration message rate limit reached.');
+      this.removeRateLimitedSocket(socket, userId);
+      return false;
+    }
+    if (typeof raw !== 'string' || raw.length > MAX_ROOM_DOCUMENT_CHARS) {
+      socket.close(1009, 'Collaboration message is too large.');
+      this.removeRateLimitedSocket(socket, userId);
+      return false;
+    }
+    const window = Math.floor(now / 1_000);
+    if (this.actorFrameWindow !== window) {
+      this.actorFrames.clear();
+      this.actorFrameWindow = window;
+    }
+    const actor = this.actorFrames.get(userId) ?? { count: 0, bytes: 0 };
+    // A UTF-16 code unit occupies at most three UTF-8 bytes, including
+    // surrogate pairs. Charge the upper bound without encoding the frame.
+    const bytes = raw.length * 3;
+    if (
+      (!this.actorFrames.has(userId) && this.actorFrames.size >= 128) ||
+      actor.count >= 30 ||
+      actor.bytes + bytes > MAX_ROOM_ACTOR_FRAME_BYTES
+    ) {
+      socket.close(1008, 'Collaboration message rate limit reached.');
+      this.removeRateLimitedSocket(socket, userId);
+      return false;
+    }
+    actor.count++;
+    actor.bytes += bytes;
+    this.actorFrames.set(userId, actor);
+    return true;
+  }
+
+  private removeRateLimitedSocket(socket: WebSocket, userId: UserId): void {
+    if (!this.sockets.has(socket)) return;
+    if (this.admitPresence(userId)) {
+      this.removeSocket(socket);
+    } else {
+      this.removeSocket(socket, false);
+      this.deferPresenceBroadcast();
+    }
+  }
+
+  private deferPresenceBroadcast(): void {
+    if (this.deferredPresence !== undefined) return;
+    // This single coalesced fan-out uses the room work reserved for it
+    // in the next window. A pending timer keeps the object awake.
+    this.deferredPresence = setTimeout(
+      () => {
+        this.deferredPresence = undefined;
+        void this.broadcastPresence().catch(() => {
+          console.error('Collaboration presence broadcast failed.');
+        });
+      },
+      1_000 - (Date.now() % 1_000)
+    );
+  }
+
+  private admitPresence(userId: UserId): boolean {
+    const window = Math.floor(Date.now() / 1_000);
+    if (this.presenceWindow !== window) {
+      this.actorPresence.clear();
+      this.presenceWindow = window;
+      this.roomPresenceWork = 0;
+    }
+    // Charge a base unit plus the recipients the event can make us
+    // revalidate and notify. All sockets of one user spend from one budget.
+    const cost = Math.max(16, this.sockets.size + 1);
+    const actorWork = this.actorPresence.get(userId) ?? 0;
+    // Leave room for one deferred refresh of up to 64 sockets.
+    if (actorWork + cost > 130 || this.roomPresenceWork + cost > 520 - 65)
+      return false;
+    this.actorPresence.set(userId, actorWork + cost);
+    this.roomPresenceWork += cost;
+    return true;
+  }
+
+  private async handleSocketMessage(
+    socket: WebSocket,
+    raw: string,
     userId: UserId,
     displayName: string,
     role: SharedProjectAccessRole,
@@ -12096,20 +12262,24 @@ export class ProjectCollaborationRoom extends DurableObject {
       socket.close(4001, 'Cloud project was permanently deleted.');
       return;
     }
-    const now = Date.now();
-    let frameWindow = this.socketFrameTimes.get(socket);
-    if (!frameWindow || now - frameWindow.start >= 1_000) {
-      frameWindow = { start: now, count: 0 };
-      this.socketFrameTimes.set(socket, frameWindow);
-    }
-    if (++frameWindow.count > 30) {
-      socket.close(1008, 'Collaboration message rate limit reached.');
-      this.removeSocket(socket);
-      return;
-    }
-    if (typeof raw !== 'string' || raw.length > 950_000) {
-      socket.close(1009, 'Collaboration message is too large.');
-      return;
+    let largeType: unknown;
+    if (raw.length > MAX_ROOM_CONTROL_CHARS) {
+      if (role !== 'viewer') largeType = largeRoomFrameType(raw);
+      const permittedType =
+        encrypted.format === 2
+          ? largeType === 'e2ee-document'
+          : largeType === 'document' || largeType === 'hello';
+      const connection = this.sockets.get(socket);
+      const currentRole = permittedType
+        ? await this.currentConnectionRole(
+            connection ?? { userId, role, email }
+          )
+        : null;
+      if (!currentRole || currentRole === 'viewer') {
+        socket.close(1009, 'Collaboration message is too large.');
+        this.removeSocket(socket);
+        return;
+      }
     }
     let message: CollaborationClientMessage | E2eeCollaborationClientMessage;
     try {
@@ -12117,6 +12287,12 @@ export class ProjectCollaborationRoom extends DurableObject {
         CollaborationClientMessage | E2eeCollaborationClientMessage;
     } catch {
       socket.close(1003, 'Invalid collaboration message.');
+      return;
+    }
+    if (!message || !ROOM_FRAME_TYPES.has(message.type)) return;
+    if (largeType !== undefined && message.type !== largeType) {
+      socket.close(1003, 'Invalid collaboration message.');
+      this.removeSocket(socket);
       return;
     }
     if (
@@ -12214,6 +12390,14 @@ export class ProjectCollaborationRoom extends DurableObject {
     }
     if (message.type === 'presence') {
       if (message.status !== 'active' && message.status !== 'idle') return;
+      const statusChanged =
+        this.presence.get(message.clientId) !== message.status;
+      if (statusChanged)
+        this.rememberSocket(socket, connection, message.status);
+      if (!this.admitPresence(userId)) {
+        if (statusChanged) this.deferPresenceBroadcast();
+        return;
+      }
       const currentRole = await this.currentConnectionRole(connection);
       if (!currentRole) {
         socket.close(
@@ -12225,14 +12409,14 @@ export class ProjectCollaborationRoom extends DurableObject {
         this.removeSocket(socket);
         return;
       }
-      const statusChanged =
-        this.presence.get(message.clientId) !== message.status;
+      if (this.sockets.get(socket) !== connection) return;
       const roleChanged = connection.role !== currentRole;
-      connection.role = currentRole;
-      if (statusChanged || roleChanged) {
-        this.rememberSocket(socket, connection, message.status);
+      if (roleChanged) {
+        connection.role = currentRole;
+        this.rememberSocket(socket, connection);
       }
-      if (statusChanged || roleChanged) await this.broadcastPresence();
+      if (statusChanged || roleChanged)
+        await this.broadcastPresence(new Map([[userId, currentRole]]));
       return;
     }
     if (message.type === 'lease-acquire') {
@@ -14176,10 +14360,11 @@ export class ProjectCollaborationRoom extends DurableObject {
 
   private async broadcast(
     message: CollaborationServerMessage | E2eeCollaborationServerMessage,
-    except?: WebSocket
+    except?: WebSocket,
+    roles = new Map<UserId, SharedProjectAccessRole | null>()
   ): Promise<void> {
     let removed = false;
-    const roles = new Map<UserId, SharedProjectAccessRole | null>();
+    let encoded: string | undefined;
     for (const [socket, connection] of Array.from(this.sockets.entries())) {
       let role = roles.get(connection.userId);
       if (role === undefined) {
@@ -14193,6 +14378,7 @@ export class ProjectCollaborationRoom extends DurableObject {
         );
         this.removeSocket(socket, false);
         removed = true;
+        if (message.type === 'presence') encoded = undefined;
         continue;
       }
       if (connection.role !== role) {
@@ -14204,14 +14390,16 @@ export class ProjectCollaborationRoom extends DurableObject {
       if (!(await this.socketSessionLive(socket, connection))) {
         this.removeSocket(socket, false);
         removed = true;
+        if (message.type === 'presence') encoded = undefined;
         continue;
       }
-      if (socket !== except) {
-        const outgoing =
+      if (socket !== except && socket.readyState === WebSocket.OPEN) {
+        encoded ??= JSON.stringify(
           message.type === 'presence'
-            ? ({ type: 'presence', members: this.members() } as const)
-            : message;
-        this.send(socket, outgoing);
+            ? { type: 'presence', members: this.members() }
+            : message
+        );
+        socket.send(encoded);
       }
     }
     if (removed && message.type !== 'presence') {
@@ -14219,8 +14407,30 @@ export class ProjectCollaborationRoom extends DurableObject {
     }
   }
 
-  private async broadcastPresence(): Promise<void> {
-    await this.broadcast({ type: 'presence', members: this.members() });
+  private async broadcastPresence(
+    roles?: Map<UserId, SharedProjectAccessRole | null>
+  ): Promise<void> {
+    this.presenceChanged = true;
+    if (this.pendingPresence) {
+      await this.pendingPresence;
+      return;
+    }
+    this.pendingPresence = (async () => {
+      while (this.presenceChanged) {
+        this.presenceChanged = false;
+        await this.broadcast(
+          { type: 'presence', members: [] },
+          undefined,
+          roles
+        );
+        roles = undefined;
+      }
+    })();
+    try {
+      await this.pendingPresence;
+    } finally {
+      this.pendingPresence = undefined;
+    }
   }
 
   private removeSocket(socket: WebSocket, broadcast = true): void {

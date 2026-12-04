@@ -106,6 +106,7 @@ import {
 } from './workspaceSessions';
 import type { ProjectCollaborationRoom } from '@openzcad/cloudflare-adapters';
 import {
+  MAX_FROZEN_SHARE_DOCUMENT_BYTES,
   DecryptStagingLeaseError,
   EncryptedBlobError,
   ProjectObjectStorageError,
@@ -297,9 +298,9 @@ import {
   createLinkComment,
   createProjectComment,
   deleteProjectComment,
-  listLinkComments,
   parseLinkCommentRequest,
   isProjectCommentStorageReady,
+  listLinkComments,
   listMemberComments,
   parseCreateProjectCommentRequest,
   parseResolveProjectCommentRequest,
@@ -362,6 +363,15 @@ type Env = CloudflareEnv &
     ASSETS?: { fetch(request: Request): Promise<Response> };
     PROJECT_ROOM?: DurableObjectNamespace<ProjectCollaborationRoom>;
   };
+
+// The proposal parser can retain several copies of a large attachment body.
+const activeAssistantProposals = new Set<string>();
+// Give a stalled upload a grace period, then extend its deadline in
+// proportion to the bytes it actually sends.
+const ASSISTANT_UPLOAD_GRACE_MS = 15_000;
+const ASSISTANT_UPLOAD_MIN_BYTES_PER_SECOND = 64 * 1024;
+const activeAccountExports = new Set<string>();
+const MAX_ACTIVE_ACCOUNT_EXPORTS = 2;
 
 /** Upper bound for JSON request bodies; protects against oversized payloads. */
 const MAX_JSON_BODY_BYTES = 25 * 1024 * 1024;
@@ -709,7 +719,8 @@ function assistantNotConfigured(): Response {
 async function readJsonBody(
   request: Request,
   maxBytes = MAX_JSON_BODY_BYTES,
-  documentRequest = false
+  documentRequest = false,
+  minimumBytesPerSecond?: number
 ): Promise<unknown> {
   const contentLength = Number(request.headers.get('content-length') ?? '0');
   if (Number.isFinite(contentLength) && contentLength > maxBytes) {
@@ -727,10 +738,29 @@ async function readJsonBody(
     const decoder = new TextDecoder();
     const chunks: string[] = [];
     const structure = new JsonComplexityGuard();
+    const started = Date.now();
     let totalBytes = 0;
+    let timedOut = false;
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    const checkThroughput = () => {
+      if (minimumBytesPerSecond === undefined) return;
+      const remaining =
+        started +
+        ASSISTANT_UPLOAD_GRACE_MS +
+        (totalBytes * 1000) / minimumBytesPerSecond -
+        Date.now();
+      if (remaining > 0) {
+        timeout = setTimeout(checkThroughput, Math.ceil(remaining));
+        return;
+      }
+      timedOut = true;
+      void reader.cancel().catch(() => undefined);
+    };
+    checkThroughput();
     try {
       while (true) {
         const { done, value } = await reader.read();
+        if (timedOut) throw new HttpError(408, 'Request body timed out.');
         if (done) {
           break;
         }
@@ -758,6 +788,7 @@ async function readJsonBody(
         chunks.push(chunk);
       }
     } finally {
+      clearTimeout(timeout);
       reader.releaseLock();
     }
     chunks.push(decoder.decode());
@@ -1228,6 +1259,31 @@ async function takeSharedLoadBudget(
   return usage !== null;
 }
 
+async function enforceShareCommentAddressWriteLimit(
+  env: Env,
+  format: 'plain' | 'encrypted',
+  address: string | undefined
+): Promise<void> {
+  if (address)
+    await enforceApiRateLimit(
+      env,
+      `${format}-share-comment-writes:${address}`,
+      12
+    );
+}
+
+function enforceShareCommentLinkWriteLimit(
+  env: Env,
+  format: 'plain' | 'encrypted',
+  linkId: string
+): Promise<void> {
+  return enforceApiRateLimit(
+    env,
+    `${format}-share-comment-link-writes:${linkId}`,
+    60
+  );
+}
+
 async function handleApiRequest(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
   // A share-link read may carry its token in a header, kept out of the URL
@@ -1449,8 +1505,11 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
   ) {
     const notFound = () => json({ error: 'Share link not found.' }, 404);
     if (!projectCollaborationRollout(env).sharingEnabled) return notFound();
-    if (env.ENVIRONMENT !== 'development') {
-      const address = await publicRequestBucket(request, env, 'share');
+    const address =
+      env.ENVIRONMENT === 'development'
+        ? undefined
+        : await publicRequestBucket(request, env, 'share');
+    if (address) {
       await enforceWorkersCeiling(env, 'SHARE_READ_CEILING_LIMITER', address);
       await enforceRequestLimit(env, 'SHARE_LINK_LIMITER', address);
     }
@@ -1474,13 +1533,14 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
       return json({ comments: await listLinkComments(env.DB!, link) }, 200, {
         'cache-control': 'no-store'
       });
+    await enforceShareCommentAddressWriteLimit(env, 'plain', address);
     const { name, input } = parseLinkCommentRequest(
       await readJsonBody(request, 8 * 1024)
     );
-    return json(
-      { comment: await createLinkComment(env.DB!, link, name, input) },
-      201
+    const comment = await createLinkComment(env.DB!, link, name, input, () =>
+      enforceShareCommentLinkWriteLimit(env, 'plain', link.shareLinkId)
     );
+    return json({ comment }, 201);
   }
 
   // L08 (plan decisions 2 and 3a): a commenter link's visitor reads and
@@ -1494,8 +1554,11 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     const open =
       isCloudflareFeatureEnabled(env, 'E2EE_PROJECTS_ENABLED') &&
       projectCollaborationRollout(env).sharingEnabled;
-    if (open && env.ENVIRONMENT !== 'development') {
-      const address = await publicRequestBucket(request, env, 'share');
+    const address =
+      open && env.ENVIRONMENT !== 'development'
+        ? await publicRequestBucket(request, env, 'share')
+        : undefined;
+    if (address) {
       await enforceWorkersCeiling(env, 'SHARE_READ_CEILING_LIMITER', address);
       await enforceRequestLimit(env, 'SHARE_LINK_LIMITER', address);
     }
@@ -1504,7 +1567,17 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
       pathname,
       env.DB,
       open,
-      shareLinkTokenHash
+      shareLinkTokenHash,
+      {
+        beforeBody: () =>
+          enforceShareCommentAddressWriteLimit(env, 'encrypted', address),
+        beforeInsert: (projectId, shareId) =>
+          enforceShareCommentLinkWriteLimit(
+            env,
+            'encrypted',
+            `${projectId}:${shareId}`
+          )
+      }
     );
   }
 
@@ -2096,283 +2169,319 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
       );
     }
     const userId = identity.userId;
-    await assertAccountNotErasing(env.DB, userId);
-    const { expectedConsent, ...payload } = parseAssistantProposalRequest(
-      await readJsonBody(request, MAX_ASSISTANT_PROPOSAL_BODY_BYTES)
-    );
-    const query = new URL(request.url).searchParams;
-    const { retryOf, retryReason, feedbackAppended } =
-      parseAssistantRetryBinding(query, payload.retryAttempt);
-    const intendedRoute = parseAssistantIntendedRoute(query);
-    const consent = await assertAssistantProjectAllowed(
-      env,
-      identity,
-      payload.digest.projectId
-    );
-    if (
-      consentedAssistant !== (consent !== null) ||
-      expectedConsent !==
-        (consent ? assistantConsentVersion(consent) : undefined)
-    ) {
-      throw new SharingRequestError(
+    if (!identity.anonymous) await enforceAccountWriteRateLimit(env, userId);
+    if (activeAssistantProposals.has(userId)) {
+      return json(
+        {
+          error:
+            'Too many modeling assistant requests are already in progress.',
+          code: 'AI_CONCURRENCY_LIMITED',
+          retryAfterSeconds: 1
+        },
+        429,
+        { 'retry-after': '1' }
+      );
+    }
+    activeAssistantProposals.add(userId);
+    let admitting = true;
+    const releaseAdmission = () => {
+      if (!admitting) return;
+      admitting = false;
+      activeAssistantProposals.delete(userId);
+    };
+    try {
+      await assertAccountNotErasing(env.DB, userId);
+      const { expectedConsent, ...payload } = parseAssistantProposalRequest(
+        await readJsonBody(
+          request,
+          MAX_ASSISTANT_PROPOSAL_BODY_BYTES,
+          false,
+          ASSISTANT_UPLOAD_MIN_BYTES_PER_SECOND
+        )
+      );
+      const query = new URL(request.url).searchParams;
+      const { retryOf, retryReason, feedbackAppended } =
+        parseAssistantRetryBinding(query, payload.retryAttempt);
+      const intendedRoute = parseAssistantIntendedRoute(query);
+      const consent = await assertAssistantProjectAllowed(
+        env,
+        identity,
+        payload.digest.projectId
+      );
+      if (
+        consentedAssistant !== (consent !== null) ||
+        expectedConsent !==
+          (consent ? assistantConsentVersion(consent) : undefined)
+      ) {
+        throw new SharingRequestError(
+          409,
+          ENCRYPTED_PROJECT_ASSISTANT_CONSENT_REQUIRED_CODE,
+          'Assistant consent changed for this project. Check your consent before trying again.'
+        );
+      }
+      const assistant = await resolveUserAssistant(userId, env, identity.email);
+      // The Worker decides the route, from the account's saved settings, and
+      // the client states the one it means (review round 6): a tab whose copy
+      // of the settings is out of date (another tab switched the account to
+      // or from a personal key) is refused here, before any charge or
+      // dispatch, rather than reaching a provider its own gate never asked
+      // about. A request that states none, from an older client, is held to
+      // the built-in AI's opt-in below wherever the settings send it there.
+      if (
+        intendedRoute !== undefined &&
+        intendedRoute !==
+          (assistant.effective.source === 'personal' ? 'personal' : 'builtin')
+      ) {
+        return json(
+          {
+            error:
+              'Your AI assistant settings changed in another tab or on another device. Check them before sending again. Nothing was sent to the provider.',
+            code: ASSISTANT_ROUTE_MISMATCH_CODE
+          },
+          409
+        );
+      }
+      if (!assistant.effective.configured) {
+        return assistantNotConfigured();
+      }
+      // The account's one-time opt-in to the built-in assistant: a request
+      // sends project data off the device, so nothing goes to the provider
+      // until the account has said yes, and none after it said no. This is
+      // the server's gate, not only the panel's question.
+      const deploymentFunded = assistant.effective.source === 'deployment';
+      const accountConsent = deploymentFunded
+        ? await readAssistantDataConsent(env.DB, userId)
+        : undefined;
+      if (deploymentFunded && accountConsent?.consent !== 'allowed') {
+        return assistantDataConsentRequired();
+      }
+      // An encrypted project's consent names who receives the data: another
+      // key source, provider or model needs the user's consent again.
+      if (
+        consent !== null &&
+        consent.route !== assistantConsentRoute(assistant.effective)
+      ) {
+        throw new SharingRequestError(
+          409,
+          ENCRYPTED_PROJECT_ASSISTANT_CONSENT_REQUIRED_CODE,
+          'The assistant provider or data policy changed. Try again to review it. If this persists, reload OpenZCAD. Nothing was sent to the provider.'
+        );
+      }
+      const providerIdentity = await assistantProviderIdentity(userId, env);
+      const maxOutputTokens =
+        assistant.runtime?.maxOutputTokens ?? maxOutputTokensFor(env);
+      // The deployment's zero-data-retention route serves every account
+      // tier: Free and Premium differ only in their allowances. A route the
+      // deployment cannot honor exactly refuses instead of falling back to
+      // one that may retain or train on the request.
+      let zdr: ZdrAssistantRoute | undefined;
+      if (deploymentFunded && !assistant.runtime) {
+        try {
+          zdr = zdrAssistantRoute(env);
+        } catch {
+          return assistantNotConfigured();
+        }
+      }
+      // The one free retry names the attempt it retries (`retryOf`, by the
+      // request id that attempt's response carried); the ledger binds it once,
+      // and only to the same request, by what the Worker hashes here.
+      const requestId = crypto.randomUUID();
+      // Failure text is read off the prompt only where the browser says it
+      // appended some (`retryFeedback=appended`), and never on an encrypted
+      // project's retry, which resends the request as it was. An unmarked
+      // retry is hashed and sent whole, so an unchanged resend still matches
+      // its first attempt however its prompt ends.
+      const readsRetryFeedback = feedbackAppended === true && consent === null;
+      // What a retry appended about the failure is the caller's own text,
+      // which can hold a model-generated name. On a marked retry it is taken
+      // off the prompt, whatever pays for the request (the ledger, a personal
+      // key or neither), and passed on bounded and quoted as untrusted error
+      // text. Every other prompt goes as the user wrote it, even one that
+      // ends like a retry's.
+      const prompt = readsRetryFeedback
+        ? retryBasePrompt(payload.prompt)
+        : payload.prompt;
+      const retryFeedback = readsRetryFeedback
+        ? retryFeedbackFrom(payload.prompt)
+        : undefined;
+      // The current consent binds the route and whether it may train.
+      const proposal = {
+        ...payload,
+        prompt,
+        ...(retryFeedback ? { retryFeedback } : {}),
+        encryptedProject: consent !== null
+      };
+      // An encrypted project's consent names one model.
+      const useFallback =
+        payload.retryAttempt === 1 &&
+        retryReason === 'provider' &&
+        consent === null;
+      let reservedCostMicroUsd = 0;
+      if (
+        deploymentFunded &&
+        env.ENVIRONMENT !== 'development' &&
+        creditAllowance(env, identity.email).costCeilingMicroUsd !== undefined
+      ) {
+        try {
+          if (zdr) {
+            reservedCostMicroUsd = zdrCostReservation(
+              env,
+              zdr,
+              proposal,
+              maxOutputTokens,
+              useFallback
+            );
+          } else if (!deploymentAssistantPriceIsZero(env)) {
+            return assistantNotConfigured();
+          }
+        } catch {
+          return assistantNotConfigured();
+        }
+      }
+      const fingerprint = deploymentFunded
+        ? await assistantMessageFingerprint(payload, {
+            retry: readsRetryFeedback
+          })
+        : undefined;
+      const permit = await acquireAssistantPermit(request, userId, env, {
+        cost: assistantQuotaCost(payload.attachments.length, maxOutputTokens),
+        leaseMs: assistant.runtime?.timeoutMs ?? timeoutFor(env),
+        deploymentFunded,
+        email: identity.email,
+        ...(fingerprint
+          ? {
+              credits: {
+                requestId,
+                cost: assistantCreditCost(payload.attachments.length),
+                fingerprint,
+                reservedCostMicroUsd,
+                ...(retryOf ? { retryOf } : {})
+              }
+            }
+          : {})
+      });
+      if (!permit.allowed) {
+        return permit.response;
+      }
+      releaseAdmission();
+      const charge = permit.charge;
+      const settle = (
+        outcome: AssistantAttemptOutcome,
+        usage?: AssistantUsage
+      ): Promise<void> => {
+        if (zdr && outcome === 'completed' && !usage) {
+          // The ledger keeps the reserved cost if usage is unavailable.
+          console.warn('AI zero-data-retention reply reported no usage.', {
+            requestId
+          });
+        }
+        return charge && env.DB
+          ? settleAssistantAttempt(env.DB, {
+              userId,
+              chargeRequestId: charge.requestId,
+              spendPeriod: charge.spendPeriod,
+              isRetry: charge.isRetry,
+              outcome,
+              reservedCostMicroUsd: charge.reservedCostMicroUsd,
+              ...(usage
+                ? { costMicroUsd: attemptCostMicroUsd(usage, zdr) }
+                : {})
+            })
+          : Promise.resolve();
+      };
+      const settlement: AssistantStreamSettlement = {};
+      const consentChanged = new SharingRequestError(
         409,
         ENCRYPTED_PROJECT_ASSISTANT_CONSENT_REQUIRED_CODE,
         'Assistant consent changed for this project. Check your consent before trying again.'
       );
-    }
-    const assistant = await resolveUserAssistant(userId, env, identity.email);
-    // The Worker decides the route, from the account's saved settings, and
-    // the client states the one it means (review round 6): a tab whose copy
-    // of the settings is out of date (another tab switched the account to
-    // or from a personal key) is refused here, before any charge or
-    // dispatch, rather than reaching a provider its own gate never asked
-    // about. A request that states none, from an older client, is held to
-    // the built-in AI's opt-in below wherever the settings send it there.
-    if (
-      intendedRoute !== undefined &&
-      intendedRoute !==
-        (assistant.effective.source === 'personal' ? 'personal' : 'builtin')
-    ) {
-      return json(
-        {
-          error:
-            'Your AI assistant settings changed in another tab or on another device. Check them before sending again. Nothing was sent to the provider.',
-          code: ASSISTANT_ROUTE_MISMATCH_CODE
-        },
-        409
+      const accountConsentChanged = new Error(
+        'Built-in assistant consent changed.'
       );
-    }
-    if (!assistant.effective.configured) {
-      return assistantNotConfigured();
-    }
-    // The account's one-time opt-in to the built-in assistant: a request
-    // sends project data off the device, so nothing goes to the provider
-    // until the account has said yes, and none after it said no. This is
-    // the server's gate, not only the panel's question.
-    const deploymentFunded = assistant.effective.source === 'deployment';
-    const accountConsent = deploymentFunded
-      ? await readAssistantDataConsent(env.DB, userId)
-      : undefined;
-    if (deploymentFunded && accountConsent?.consent !== 'allowed') {
-      return assistantDataConsentRequired();
-    }
-    // An encrypted project's consent names who receives the data: another
-    // key source, provider or model needs the user's consent again.
-    if (
-      consent !== null &&
-      consent.route !== assistantConsentRoute(assistant.effective)
-    ) {
-      throw new SharingRequestError(
-        409,
-        ENCRYPTED_PROJECT_ASSISTANT_CONSENT_REQUIRED_CODE,
-        'The assistant provider or data policy changed. Try again to review it. If this persists, reload OpenZCAD. Nothing was sent to the provider.'
-      );
-    }
-    const providerIdentity = await assistantProviderIdentity(userId, env);
-    const maxOutputTokens =
-      assistant.runtime?.maxOutputTokens ?? maxOutputTokensFor(env);
-    // The deployment's zero-data-retention route serves every account
-    // tier: Free and Premium differ only in their allowances. A route the
-    // deployment cannot honor exactly refuses instead of falling back to
-    // one that may retain or train on the request.
-    let zdr: ZdrAssistantRoute | undefined;
-    if (deploymentFunded && !assistant.runtime) {
-      try {
-        zdr = zdrAssistantRoute(env);
-      } catch {
-        return assistantNotConfigured();
-      }
-    }
-    // The one free retry names the attempt it retries (`retryOf`, by the
-    // request id that attempt's response carried); the ledger binds it once,
-    // and only to the same request, by what the Worker hashes here.
-    const requestId = crypto.randomUUID();
-    // Failure text is read off the prompt only where the browser says it
-    // appended some (`retryFeedback=appended`), and never on an encrypted
-    // project's retry, which resends the request as it was. An unmarked
-    // retry is hashed and sent whole, so an unchanged resend still matches
-    // its first attempt however its prompt ends.
-    const readsRetryFeedback = feedbackAppended === true && consent === null;
-    // What a retry appended about the failure is the caller's own text,
-    // which can hold a model-generated name. On a marked retry it is taken
-    // off the prompt, whatever pays for the request (the ledger, a personal
-    // key or neither), and passed on bounded and quoted as untrusted error
-    // text. Every other prompt goes as the user wrote it, even one that
-    // ends like a retry's.
-    const prompt = readsRetryFeedback
-      ? retryBasePrompt(payload.prompt)
-      : payload.prompt;
-    const retryFeedback = readsRetryFeedback
-      ? retryFeedbackFrom(payload.prompt)
-      : undefined;
-    // The current consent binds the route and whether it may train.
-    const proposal = {
-      ...payload,
-      prompt,
-      ...(retryFeedback ? { retryFeedback } : {}),
-      encryptedProject: consent !== null
-    };
-    // An encrypted project's consent names one model.
-    const useFallback =
-      payload.retryAttempt === 1 &&
-      retryReason === 'provider' &&
-      consent === null;
-    let reservedCostMicroUsd = 0;
-    if (
-      deploymentFunded &&
-      env.ENVIRONMENT !== 'development' &&
-      creditAllowance(env, identity.email).costCeilingMicroUsd !== undefined
-    ) {
-      try {
-        if (zdr) {
-          reservedCostMicroUsd = zdrCostReservation(
-            env,
-            zdr,
-            proposal,
-            maxOutputTokens,
-            useFallback
-          );
-        } else if (!deploymentAssistantPriceIsZero(env)) {
-          return assistantNotConfigured();
-        }
-      } catch {
-        return assistantNotConfigured();
-      }
-    }
-    const fingerprint = deploymentFunded
-      ? await assistantMessageFingerprint(payload, {
-          retry: readsRetryFeedback
-        })
-      : undefined;
-    const permit = await acquireAssistantPermit(request, userId, env, {
-      cost: assistantQuotaCost(payload.attachments.length, maxOutputTokens),
-      leaseMs: assistant.runtime?.timeoutMs ?? timeoutFor(env),
-      deploymentFunded,
-      email: identity.email,
-      ...(fingerprint
-        ? {
-            credits: {
-              requestId,
-              cost: assistantCreditCost(payload.attachments.length),
-              fingerprint,
-              reservedCostMicroUsd,
-              ...(retryOf ? { retryOf } : {})
-            }
-          }
-        : {})
-    });
-    if (!permit.allowed) {
-      return permit.response;
-    }
-    const charge = permit.charge;
-    const settle = (
-      outcome: AssistantAttemptOutcome,
-      usage?: AssistantUsage
-    ): Promise<void> => {
-      if (zdr && outcome === 'completed' && !usage) {
-        // The ledger keeps the reserved cost if usage is unavailable.
-        console.warn('AI zero-data-retention reply reported no usage.', {
-          requestId
-        });
-      }
-      return charge && env.DB
-        ? settleAssistantAttempt(env.DB, {
-            userId,
-            chargeRequestId: charge.requestId,
-            spendPeriod: charge.spendPeriod,
-            isRetry: charge.isRetry,
-            outcome,
-            reservedCostMicroUsd: charge.reservedCostMicroUsd,
-            ...(usage ? { costMicroUsd: attemptCostMicroUsd(usage, zdr) } : {})
-          })
-        : Promise.resolve();
-    };
-    const settlement: AssistantStreamSettlement = {};
-    const consentChanged = new SharingRequestError(
-      409,
-      ENCRYPTED_PROJECT_ASSISTANT_CONSENT_REQUIRED_CODE,
-      'Assistant consent changed for this project. Check your consent before trying again.'
-    );
-    const accountConsentChanged = new Error(
-      'Built-in assistant consent changed.'
-    );
-    const dispatch =
-      deploymentFunded || consent
-        ? async (start: () => Promise<Response>) => {
-            try {
-              const db = env.DB!;
-              const project = consent
-                ? liveAssistantConsentRead(db, userId, payload.digest.projectId)
-                : undefined;
-              const latest = deploymentFunded
-                ? await readAssistantDispatchConsent(db, userId, project)
-                : {
-                    project: await project!.first<AssistantConsentVersion>(),
-                    allowedRevision: undefined
-                  };
-              if (
-                deploymentFunded &&
-                latest.allowedRevision !== accountConsent!.revision
-              ) {
-                throw accountConsentChanged;
+      const dispatch =
+        deploymentFunded || consent
+          ? async (start: () => Promise<Response>) => {
+              try {
+                const db = env.DB!;
+                const project = consent
+                  ? liveAssistantConsentRead(
+                      db,
+                      userId,
+                      payload.digest.projectId
+                    )
+                  : undefined;
+                const latest = deploymentFunded
+                  ? await readAssistantDispatchConsent(db, userId, project)
+                  : {
+                      project: await project!.first<AssistantConsentVersion>(),
+                      allowedRevision: undefined
+                    };
+                if (
+                  deploymentFunded &&
+                  latest.allowedRevision !== accountConsent!.revision
+                ) {
+                  throw accountConsentChanged;
+                }
+                const currentProject = latest.project as
+                  AssistantConsentVersion | undefined;
+                if (
+                  consent &&
+                  (!currentProject ||
+                    assistantConsentVersion(currentProject) !== expectedConsent)
+                ) {
+                  throw consentChanged;
+                }
+              } catch (error) {
+                throw new AssistantDispatchRefused(error);
               }
-              const currentProject = latest.project as
-                AssistantConsentVersion | undefined;
-              if (
-                consent &&
-                (!currentProject ||
-                  assistantConsentVersion(currentProject) !== expectedConsent)
-              ) {
-                throw consentChanged;
-              }
-            } catch (error) {
-              throw new AssistantDispatchRefused(error);
+              return start();
             }
-            return start();
+          : undefined;
+      let response: Response;
+      try {
+        response = await streamAssistantProposal(
+          proposal,
+          env,
+          assistantSafetyIdentifier(providerIdentity, payload.retryAttempt),
+          withRequestCustomInstructions(assistant.runtime, payload),
+          {
+            requestId,
+            ...(zdr ? { zdr } : {}),
+            useFallback,
+            settlement,
+            ...(dispatch ? { dispatch } : {})
           }
+        );
+      } catch (error) {
+        // Refused before anything reached the provider: nothing to retry.
+        await settle('config_error');
+        await permit.release();
+        if (error === accountConsentChanged)
+          return assistantDataConsentRequired();
+        throw error;
+      }
+      const chargeLabel = charge
+        ? charge.isRetry
+          ? ('retry' as const)
+          : ('charged' as const)
         : undefined;
-    let response: Response;
-    try {
-      response = await streamAssistantProposal(
-        proposal,
-        env,
-        assistantSafetyIdentifier(providerIdentity, payload.retryAttempt),
-        withRequestCustomInstructions(assistant.runtime, payload),
-        {
-          requestId,
-          ...(zdr ? { zdr } : {}),
-          useFallback,
-          settlement,
-          ...(dispatch ? { dispatch } : {})
-        }
+      if (chargeLabel) {
+        response.headers.set('x-openzcad-credits', chargeLabel);
+      }
+      if (!response.ok || !response.body) {
+        await settle(await failedResponseOutcome(response), settlement.usage);
+        await permit.release();
+        return withAttemptMetadata(response, requestId, chargeLabel);
+      }
+      return permit.track(
+        await withAttemptMetadata(response, requestId, chargeLabel),
+        charge
+          ? () => settle(settlement.outcome ?? 'cancelled', settlement.usage)
+          : undefined
       );
-    } catch (error) {
-      // Refused before anything reached the provider: nothing to retry.
-      await settle('config_error');
-      await permit.release();
-      if (error === accountConsentChanged)
-        return assistantDataConsentRequired();
-      throw error;
+    } finally {
+      releaseAdmission();
     }
-    const chargeLabel = charge
-      ? charge.isRetry
-        ? ('retry' as const)
-        : ('charged' as const)
-      : undefined;
-    if (chargeLabel) {
-      response.headers.set('x-openzcad-credits', chargeLabel);
-    }
-    if (!response.ok || !response.body) {
-      await settle(await failedResponseOutcome(response), settlement.usage);
-      await permit.release();
-      return withAttemptMetadata(response, requestId, chargeLabel);
-    }
-    return permit.track(
-      await withAttemptMetadata(response, requestId, chargeLabel),
-      charge
-        ? () => settle(settlement.outcome ?? 'cancelled', settlement.usage)
-        : undefined
-    );
   }
 
   if (
@@ -2907,10 +3016,28 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
   if (request.method === 'GET' && pathname === '/api/account/export') {
     assertSameOrigin(request);
     await enforceApiRateLimit(env, `account-export:${userId}`, 6);
-    return json(await exportAccountData(session, env, persistence), 200, {
-      'cache-control': 'private, no-store',
-      vary: 'Cookie, Authorization'
-    });
+    if (
+      activeAccountExports.size >= MAX_ACTIVE_ACCOUNT_EXPORTS ||
+      activeAccountExports.has(userId)
+    ) {
+      throw new HttpError(
+        429,
+        'An account export is already in progress. Try again later.'
+      );
+    }
+    activeAccountExports.add(userId);
+    let released = false;
+    const finish = () => {
+      if (released) return;
+      released = true;
+      activeAccountExports.delete(userId);
+    };
+    try {
+      return await exportAccountData(session, env, persistence, finish);
+    } catch (error) {
+      finish();
+      throw error;
+    }
   }
 
   if (
@@ -3112,7 +3239,7 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
         persistence,
         userId,
         shareLinksMatch[1]!,
-        await readJsonBody(request),
+        await readJsonBody(request, MAX_FROZEN_SHARE_DOCUMENT_BYTES + 4096),
         now
       ),
       201

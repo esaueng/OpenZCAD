@@ -1,6 +1,41 @@
 import { CAD_IMPORT_ACCEPT, fileAccept } from '../lib/appleTouch';
-import { useRef } from 'react';
+import { useRef, type Ref } from 'react';
 import { Upload } from 'lucide-react';
+
+/**
+ * The file picker behind Import project, without a button of its own: for a
+ * menu row that opens it (the compact library's ⋯ sheet).
+ */
+export function ProjectImportInput({
+  ref,
+  onImport,
+  onImportFiles
+}: {
+  ref?: Ref<HTMLInputElement>;
+  onImport(file: File): void;
+  /** As the button's: CAD files as well as a backup, several at once. */
+  onImportFiles?(files: File[]): void;
+}) {
+  return (
+    <input
+      ref={ref}
+      type="file"
+      accept={fileAccept(
+        onImportFiles ? `.openzcad,${CAD_IMPORT_ACCEPT}` : '.openzcad'
+      )}
+      multiple={onImportFiles !== undefined}
+      aria-label="Import project backup"
+      hidden
+      onChange={(event) => {
+        const files = Array.from(event.currentTarget.files ?? []);
+        event.currentTarget.value = '';
+        if (files.length === 0) return;
+        if (onImportFiles) onImportFiles(files);
+        else onImport(files[0]!);
+      }}
+    />
+  );
+}
 
 export function ProjectImportButton({
   onImport,
@@ -42,22 +77,10 @@ export function ProjectImportButton({
         <span>{shortLabel ?? 'Import project'}</span>
         {hint ? <small>{hint}</small> : null}
       </button>
-      <input
+      <ProjectImportInput
         ref={input}
-        type="file"
-        accept={fileAccept(
-          onImportFiles ? `.openzcad,${CAD_IMPORT_ACCEPT}` : '.openzcad'
-        )}
-        multiple={onImportFiles !== undefined}
-        aria-label="Import project backup"
-        hidden
-        onChange={(event) => {
-          const files = Array.from(event.currentTarget.files ?? []);
-          event.currentTarget.value = '';
-          if (files.length === 0) return;
-          if (onImportFiles) onImportFiles(files);
-          else onImport(files[0]!);
-        }}
+        onImport={onImport}
+        {...(onImportFiles && { onImportFiles })}
       />
     </>
   );

@@ -447,6 +447,7 @@ import {
   constraintToolsForObject,
   constraintPickKind,
   constraintToolSpec,
+  diameterDimension,
   describeConstraint,
   disconnectConstraintIds,
   entityLockConstraintIds,
@@ -1137,7 +1138,7 @@ import type {
 } from './components/NumericKeypad';
 import type { DimensionMode } from './lib/keypad';
 import { usePreviewVerdict } from './hooks/usePreviewVerdict';
-import { evaluateEntryWithStored } from './lib/keypad';
+import { evaluateEntryWithStored, radialEntryValue } from './lib/keypad';
 import {
   inPlacePanelSections,
   inPlacePanelState,
@@ -27977,6 +27978,8 @@ export function App() {
     picks: ConstraintPick[];
     documentVersion: number;
     constraintId?: string;
+    /** S07: a radial dimension's entry mode, which the keypad's R/Ø sets. */
+    radial?: DimensionMode;
   } | null>(null);
   // A modify tool whose picks are in, waiting on its radius or distance.
   const [sketchEditDraft, setSketchEditDraft] = useState<{
@@ -28549,9 +28552,11 @@ export function App() {
             editingSketchNode.constraints ?? []
           )
         ).flatMap(([key, constraint]) => {
+          // A diameter's expression is not the radius the card shows.
           const value =
             constraint.data.constraintKind === 'distance' ||
-            constraint.data.constraintKind === 'radius'
+            (constraint.data.constraintKind === 'radius' &&
+              !constraint.data.diameter)
               ? constraint.data.value
               : undefined;
           return typeof value === 'string' ? [[key, value]] : [];
@@ -28669,12 +28674,30 @@ export function App() {
       startLineLengthDimension(selectedSketchEntity.id);
       return;
     }
-    if (selectedSketchEntity && (kind === 'circle' || kind === 'arc')) {
+    // S07: a circle is dimensioned across, as drawings dimension holes; an
+    // arc by its radius. Either switches with the R/Ø of its value editor.
+    if (selectedSketchEntity && kind === 'circle') {
+      startDiameterDimension(selectedSketchEntity.id);
+      return;
+    }
+    if (selectedSketchEntity && kind === 'arc') {
       handleSelectionConstraintTool('radius');
       return;
     }
     dispatchInteraction({ type: 'sketch-constraint-tool', kind: 'distance' });
     setStatus(constraintToolSpec('distance').hint);
+  }
+
+  /** S07: pins a circle's current diameter as a driving dimension. */
+  function startDiameterDimension(objectId: string) {
+    if (!doc || !editingSketchNode) return;
+    const built = diameterDimension(doc, editingSketchNode, objectId);
+    if ('error' in built) {
+      setStatus(built.error, { refusal: true });
+      return;
+    }
+    dispatchInteraction({ type: 'sketch-constraint-tool', kind: null });
+    void applySketchRelation(built.data, [], 'Diameter');
   }
 
   function handleSelectionConstraintTool(kind: SketchConstraintToolKind) {
@@ -29280,21 +29303,36 @@ export function App() {
               { kind: 'object', objectId: String(data.b) }
             ];
     const value = data.constraintKind === 'angle' ? data.valueDeg : data.value;
+    // S07: a radial dimension edits in its own notation, R or Ø, and the
+    // keypad's switch turns one into the other.
+    const radial: DimensionMode | undefined =
+      data.constraintKind === 'radius'
+        ? data.diameter
+          ? 'diameter'
+          : 'radius'
+        : undefined;
     setSketchDimensionDraft({
       kind: data.constraintKind,
       picks,
       documentVersion: doc.version,
-      constraintId
+      constraintId,
+      ...(radial ? { radial } : {})
     });
     dispatchInteraction({ type: 'sketch-constraint-tool', kind: null });
     setKeypad({
       kind: 'sketch-dimension',
-      label: constraintToolSpec(data.constraintKind).label,
+      label:
+        radial === 'diameter'
+          ? 'Diameter'
+          : constraintToolSpec(data.constraintKind).label,
       initial: String(value),
       unitKind: data.constraintKind === 'angle' ? 'angle' : 'length',
-      fixedClientAnchor: anchor
+      fixedClientAnchor: anchor,
+      ...(radial ? { dimensionMode: radial } : {})
     });
-    setStatus(`Edit ${data.constraintKind} driving value.`);
+    setStatus(
+      `Edit ${radial === 'diameter' ? 'diameter' : data.constraintKind} driving value.`
+    );
   }
 
   function handleMoveSketchDimension(
@@ -29367,9 +29405,13 @@ export function App() {
       !requireCurrentSketchGeometry(sketch.sketchId)
     )
       return;
-    const storedValue: ParamValue = Number.isFinite(Number(raw))
-      ? evaluatedValue
-      : raw;
+    // S07: a radial value is stored in the notation it was entered in.
+    const radial = draft.kind === 'radius' ? (draft.radial ?? 'radius') : null;
+    const storedValue: ParamValue = radial
+      ? radialEntryValue(radial, evaluatedValue, raw)
+      : Number.isFinite(Number(raw))
+        ? evaluatedValue
+        : raw;
     const offsetData =
       draft.kind === 'offset'
         ? sketch.constraints?.find(
@@ -29405,10 +29447,15 @@ export function App() {
       setStatus(built.error, { refusal: true });
       return;
     }
+    if (radial === 'diameter' && built.data.constraintKind === 'radius') {
+      built.data = { ...built.data, diameter: true };
+    }
     const spec =
       draft.kind === 'offset'
         ? { label: 'Offset' }
-        : constraintToolSpec(draft.kind);
+        : radial === 'diameter'
+          ? { label: 'Diameter' }
+          : constraintToolSpec(draft.kind);
     const dimensionCommands: AnyCommand[] = [];
     if (draft.constraintId) {
       const existing = sketch.constraints?.find(
@@ -30772,7 +30819,23 @@ export function App() {
           ...(request.points ? { points: request.points } : {}),
           ...(request.path ? { path: request.path } : {}),
           ...(request.mirrorPlane ? { mirrorPlane: request.mirrorPlane } : {}),
-          ...(request.spacingMode ? { spacingMode: request.spacingMode } : {})
+          ...(request.spacingMode ? { spacingMode: request.spacingMode } : {}),
+          // M02 (schema v163).
+          ...(request.orientation ? { orientation: request.orientation } : {}),
+          ...(request.axis3
+            ? {
+                axis3: request.axis3,
+                ...(request.count3 !== undefined
+                  ? { count3: request.count3 }
+                  : {}),
+                ...(request.spacing3 !== undefined
+                  ? { spacing3: request.spacing3 }
+                  : {}),
+                ...(request.spacingMode3
+                  ? { spacingMode3: request.spacingMode3 }
+                  : {})
+              }
+            : {})
         });
       case 'edge-modifier':
         // Through the card's own command, so a fillet or chamfer made in
@@ -44480,7 +44543,19 @@ export function App() {
                       units={doc.units}
                       scope={parameterScope.scope}
                       anchorRef={keypadAnchorRef}
-                      onDimensionModeChange={setCylinderDimensionMode}
+                      onDimensionModeChange={(mode) => {
+                        // S07: a sketch's radial dimension keeps its own
+                        // R/Ø; the cylinder handle's mode stays as it was.
+                        if (keypad.kind === 'sketch-dimension') {
+                          setSketchDimensionDraft((draft) =>
+                            draft?.kind === 'radius'
+                              ? { ...draft, radial: mode }
+                              : draft
+                          );
+                          return;
+                        }
+                        setCylinderDimensionMode(mode);
+                      }}
                       // A phone's sheet covers the guidance row, so the
                       // section note stands in the sheet instead.
                       {...(keypad.kind === 'offset' && offsetSectionNoteShown
