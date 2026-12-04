@@ -292,7 +292,8 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
       'Continue your approval request',
       'Unlock with your passkey',
       'Approve from another device',
-      'Use your recovery key'
+      'Use your recovery key',
+      'Replace this device'
     ],
     searchTerms: [
       'e2ee',
