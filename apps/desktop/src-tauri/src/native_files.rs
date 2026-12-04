@@ -145,28 +145,58 @@ fn write_export_in(
     leaf: &std::ffi::OsStr,
     write_contents: impl FnOnce(&mut File) -> io::Result<()>,
 ) -> io::Result<()> {
-    use rustix::fs::{fchmod, openat, renameat, unlinkat, AtFlags, Mode, OFlags};
+    use rustix::fs::{
+        fchmod, fsync, openat, renameat, statat, unlinkat, AtFlags, FileType, Mode, OFlags,
+    };
+    use rustix::io::Errno;
+
+    let existing_permissions = match statat(directory, leaf, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(info) if FileType::from_raw_mode(info.st_mode).is_file() => {
+            Some(Mode::from_raw_mode(info.st_mode & 0o777))
+        }
+        Ok(_) | Err(Errno::NOENT) => None,
+        Err(error) => return Err(error.into()),
+    };
 
     let mut random = [0; 16];
     getrandom::fill(&mut random)
         .map_err(|_| io::Error::other("Secure randomness is unavailable."))?;
     let temporary = format!(".openzcad-export-{:032x}.tmp", u128::from_ne_bytes(random));
     let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let permissions = Mode::RUSR | Mode::WUSR;
-    let mut file = File::from(openat(directory, temporary.as_str(), flags, permissions)?);
+    // New exports use the process umask. Stage replacements privately until
+    // the existing file's permissions can be applied to the completed data.
+    let initial_mode = if existing_permissions.is_some() {
+        0o600
+    } else {
+        0o666
+    };
+    let mut file = File::from(openat(
+        directory,
+        temporary.as_str(),
+        flags,
+        Mode::from_raw_mode(initial_mode),
+    )?);
     let result = (|| {
         write_contents(&mut file)?;
-        fchmod(&file, permissions)?;
+        if let Some(permissions) = existing_permissions {
+            fchmod(&file, permissions)?;
+        }
         file.sync_all()?;
         // Replacing a directory entry does not write through links or modify
         // the old inode, even when another name still refers to it.
-        renameat(directory, temporary.as_str(), directory, leaf)?;
-        Ok(())
+        renameat(directory, temporary.as_str(), directory, leaf).map_err(|error| {
+            io::Error::other(format!("Could not replace the existing file. {error}"))
+        })
     })();
     if result.is_err() {
         let _ = unlinkat(directory, temporary.as_str(), AtFlags::empty());
     }
-    result
+    result?;
+    fsync(directory).map_err(|error| {
+        io::Error::other(format!(
+            "The export was written, but the folder could not be synced. {error}"
+        ))
+    })
 }
 
 #[cfg(not(unix))]
@@ -193,7 +223,7 @@ mod tests {
         use std::ffi::OsStr;
         use std::fs;
         use std::io::Write;
-        use std::os::unix::fs::symlink;
+        use std::os::unix::fs::{symlink, PermissionsExt};
 
         #[test]
         fn imports_a_regular_file_and_refuses_a_link() {
@@ -226,9 +256,46 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("model.step");
             write_export(&path, b"model").unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o664)).unwrap();
             write_export(&path, b"update").unwrap();
             assert_eq!(fs::read(&path).unwrap(), b"update");
+            assert_eq!(
+                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o664
+            );
             assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        }
+
+        #[test]
+        fn new_export_follows_umask() {
+            use std::process::Command;
+
+            // The umask is process-wide. Run this check in a child so other
+            // tests can keep creating files in parallel with their usual mask.
+            const CHILD: &str = "OPENZCAD_TEST_EXPORT_UMASK_CHILD";
+            if std::env::var_os(CHILD).is_none() {
+                let output = Command::new("sh")
+                    .args(["-c", "umask 002; exec \"$@\"", "openzcad-test"])
+                    .arg(std::env::current_exe().unwrap())
+                    .arg("new_export_follows_umask")
+                    .env(CHILD, "1")
+                    .output()
+                    .unwrap();
+                assert!(
+                    output.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&output.stdout)
+                );
+                return;
+            }
+
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("model.step");
+            write_export(&path, b"model").unwrap();
+            assert_eq!(
+                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o664
+            );
         }
 
         #[test]
@@ -259,6 +326,17 @@ mod tests {
             });
             assert_eq!(result.unwrap_err().to_string(), "simulated write failure");
             assert_eq!(fs::read(&path).unwrap(), b"original");
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        }
+
+        #[test]
+        fn export_rename_failure_reports_replacement_error_and_cleans_up() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("model.step");
+            fs::create_dir(&path).unwrap();
+            let error = write_export(&path, b"model").unwrap_err();
+            assert!(error.starts_with("Could not replace the existing file."));
+            assert!(path.is_dir());
             assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
         }
 
