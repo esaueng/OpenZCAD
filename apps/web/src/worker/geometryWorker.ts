@@ -975,7 +975,7 @@ let sessionModule:
     }
   | undefined;
 /** What the adapter made of the session offered to the running sync. */
-let lastSessionRestore: 'restored' | 'rejected' | 'unavailable' | undefined;
+let lastSessionRestore: 'restored' | 'rejected' | undefined;
 
 /**
  * The kernel is a multi-megabyte wasm fetch plus compile; a stalled fetch

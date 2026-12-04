@@ -27,6 +27,10 @@
  *   when the project is deleted: a capture still in flight then finds it in
  *   its own write transaction and stores nothing, for
  *   {@link KERNEL_SESSION_RETIRED_HOLD_MS}.
+ * - A session that failed to restore, for any reason, is replaced by a
+ *   capture of the replay that followed, flagged `recaptured`. Only when
+ *   that replacement fails to restore too does the worker reject the
+ *   content and build; a replacement that restores drops the flag.
  *
  * Local project data is stored unencrypted on this device, and a session is
  * derived only from that same document, so it is stored the same way.
@@ -65,6 +69,18 @@ export interface KernelSessionIndexRecord {
   usedAt: number;
   /** A byte-free marker row rather than a session (see the module notes). */
   marker?: 'rejected' | 'retired';
+  /**
+   * Captured from a replay after the session stored before it, for the same
+   * content and build, failed to restore. Cleared once it restores.
+   */
+  recaptured?: true;
+}
+
+/** A stored session as offered to a reopen. */
+export interface LoadedKernelSession {
+  session: PersistedHistorySession;
+  /** See {@link KernelSessionIndexRecord.recaptured}. */
+  recaptured: boolean;
 }
 
 interface KernelSessionRecord {
@@ -166,7 +182,7 @@ export function loadKernelSession(
   projectId: string,
   contentKey: string,
   identity: string
-): Promise<PersistedHistorySession | null> {
+): Promise<LoadedKernelSession | null> {
   return withDatabase(async (database) => {
     const transaction = database.transaction(
       [INDEX_STORE, SESSION_STORE],
@@ -176,7 +192,7 @@ export function loadKernelSession(
     const index = (await request(
       transaction.objectStore(INDEX_STORE).get(projectId)
     )) as KernelSessionIndexRecord | undefined;
-    let session: PersistedHistorySession | null = null;
+    let loaded: LoadedKernelSession | null = null;
     if (
       index &&
       !index.marker &&
@@ -186,14 +202,21 @@ export function loadKernelSession(
       const record = (await request(
         transaction.objectStore(SESSION_STORE).get(projectId)
       )) as KernelSessionRecord | undefined;
-      session = record?.session ?? null;
+      if (record?.session)
+        loaded = {
+          session: record.session,
+          recaptured: index.recaptured === true
+        };
     }
     await completed;
-    return session;
+    return loaded;
   });
 }
 
-/** Marks a session as just used, so eviction keeps it longest. */
+/**
+ * Marks a session as just used (it restored), so eviction keeps it longest
+ * and a replacement captured after a failed restore is trusted again.
+ */
 export function touchKernelSession(
   projectId: string,
   now = Date.now()
@@ -204,7 +227,10 @@ export function touchKernelSession(
     const store = transaction.objectStore(INDEX_STORE);
     const index = (await request(store.get(projectId))) as
       KernelSessionIndexRecord | undefined;
-    if (index && !index.marker) store.put({ ...index, usedAt: now });
+    if (index && !index.marker) {
+      const { recaptured: _recaptured, ...row } = index;
+      store.put({ ...row, usedAt: now } satisfies KernelSessionIndexRecord);
+    }
     await completed;
   });
 }
@@ -249,6 +275,7 @@ function pruneMarkers(
  * false, storing nothing, when the session alone exceeds its bound (any
  * older session of the project goes too), when the project was deleted
  * moments ago, or when this content and build were rejected before.
+ * `recaptured` flags a replacement of a session that failed to restore.
  */
 export function saveKernelSession(
   entry: Omit<KernelSessionIndexRecord, 'savedAt' | 'usedAt' | 'marker'> & {
@@ -304,7 +331,8 @@ export function saveKernelSession(
       identity: entry.identity,
       bytes: entry.bytes,
       savedAt: now,
-      usedAt: now
+      usedAt: now,
+      ...(entry.recaptured ? { recaptured: true as const } : {})
     };
     sessionStore.put({
       projectId: entry.projectId,
@@ -356,10 +384,10 @@ function markKernelSession(
 }
 
 /**
- * A stored session of this content and build failed to restore: drops it
- * and keeps it from being stored again, so every reopen does not pay a
- * restore before its replay. Other content (any edit) or another build
- * stores normally, replacing the marker.
+ * A replacement session of this content and build failed to restore as its
+ * predecessor did: drops it and keeps it from being stored again, so every
+ * reopen does not pay a restore before its replay. Other content (any edit)
+ * or another build stores normally, replacing the marker.
  */
 export function rejectKernelSession(
   projectId: string,

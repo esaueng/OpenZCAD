@@ -28,9 +28,17 @@ import {
  */
 
 const SESSION = { stored: true } as unknown as PersistedHistorySession;
+/** The store's answer for a stored session of the reopened content. */
+const LOADED = { session: SESSION, recaptured: false };
 
 const store = vi.hoisted(() => ({
-  load: vi.fn(async (): Promise<unknown> => null),
+  load: vi.fn(
+    async (
+      _projectId: string,
+      _contentKey: string,
+      _identity: string
+    ): Promise<unknown> => null
+  ),
   save: vi.fn(async () => true),
   reject: vi.fn(async () => undefined),
   touch: vi.fn(async () => undefined)
@@ -84,6 +92,11 @@ async function installWorker(
   ) => Promise<ProjectDocument['derived']> = async () => derived()
 ) {
   const scope: FakeWorkerScope = { postMessage: vi.fn(), onmessage: null };
+  const created: {
+    options?: {
+      onRebuildCacheEvent?: (event: Record<string, unknown>) => void;
+    };
+  } = {};
   const adapter = {
     syncDocument: vi.fn(syncDocument),
     currentMassPropertiesEpoch: vi.fn(() => 1),
@@ -102,13 +115,16 @@ async function installWorker(
   };
   vi.stubGlobal('self', scope);
   vi.doMock('@openzcad/kernel-adapter/exact', () => ({
-    createExactKernelAdapter: vi.fn(async () => adapter),
+    createExactKernelAdapter: vi.fn(async (options: typeof created.options) => {
+      created.options = options;
+      return adapter;
+    }),
     estimateStructuredBytes: () => 10,
     isPersistedHistorySession: (value: unknown) => value === SESSION,
     kernelSnapshotBuildId: () => 'kernel-build'
   }));
   await import('./geometryWorker');
-  return { scope, adapter };
+  return { scope, adapter, created };
 }
 
 function post(scope: FakeWorkerScope, request: GeometryWorkerRequest): void {
@@ -156,7 +172,7 @@ afterEach(() => {
 describe('geometry worker persisted sessions', { timeout: 15_000 }, () => {
   it('offers and captures the own local project', async () => {
     // Stored for the reopened content only.
-    store.load.mockResolvedValueOnce(SESSION);
+    store.load.mockResolvedValueOnce(LOADED);
     const { scope, adapter } = await installWorker();
     post(scope, {
       type: 'sync',
@@ -203,11 +219,87 @@ describe('geometry worker persisted sessions', { timeout: 15_000 }, () => {
     );
   });
 
+  /**
+   * A worker whose adapter fails to restore the offered session (any reason
+   * but cancellation) and replays: the cache event reports `rejected`.
+   */
+  async function failedRestore() {
+    const worker = await installWorker(async (...args) => {
+      const options = args[4] as { persistedSession?: unknown };
+      if (options.persistedSession)
+        worker.created.options?.onRebuildCacheEvent?.({
+          kind: 'full-rebuild',
+          restored: 0,
+          replayed: 1,
+          remeasured: 1,
+          reusedMeasurements: 0,
+          sessionRestore: 'rejected'
+        });
+      return derived();
+    });
+    return worker;
+  }
+
+  it('overwrites a session that failed to restore with its replay', async () => {
+    store.load.mockResolvedValueOnce(LOADED);
+    const { scope, adapter } = await failedRestore();
+    post(scope, {
+      type: 'sync',
+      document,
+      lineageDemand: [],
+      persistSession: true
+    });
+    await vi.waitFor(() =>
+      expect(published(scope, document.version)).toBe(true)
+    );
+    expect(adapter.syncDocument.mock.calls[0]?.[4]).toEqual(
+      expect.objectContaining({ persistedSession: SESSION })
+    );
+    // The store holds this content, but its record failed: the replay is
+    // captured in its place, flagged as a replacement, and nothing is
+    // rejected or deleted.
+    await vi.waitFor(() => expect(store.save).toHaveBeenCalledOnce(), {
+      timeout: KERNEL_SESSION_IDLE_MS + 2_000
+    });
+    expect(store.save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectId: document.projectId,
+        contentKey: store.load.mock.calls[0]?.[1],
+        identity: 'identity',
+        session: SESSION,
+        recaptured: true
+      })
+    );
+    expect(store.reject).not.toHaveBeenCalled();
+    expect(store.touch).not.toHaveBeenCalled();
+  });
+
+  it('rejects the content when its replacement fails to restore too', async () => {
+    store.load.mockResolvedValueOnce({ session: SESSION, recaptured: true });
+    const { scope } = await failedRestore();
+    post(scope, {
+      type: 'sync',
+      document,
+      lineageDemand: [],
+      persistSession: true
+    });
+    await vi.waitFor(() =>
+      expect(published(scope, document.version)).toBe(true)
+    );
+    await settle();
+    expect(store.reject).toHaveBeenCalledWith(
+      document.projectId,
+      store.load.mock.calls[0]?.[1],
+      'identity'
+    );
+    expect(store.save).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['shows a restore body by body only when asked', true],
     ['shows a restore whole by default', false]
   ])('%s', async (_case, progressive) => {
-    store.load.mockResolvedValueOnce(SESSION);
+    store.load.mockResolvedValueOnce(LOADED);
     // The adapter shows one body before its complete projection.
     const { scope, adapter } = await installWorker(async (...args) => {
       const options = args[4] as {
@@ -259,7 +351,7 @@ describe('geometry worker persisted sessions', { timeout: 15_000 }, () => {
   ])(
     'never offers, captures or warms %s',
     async (_case, flag: { persistSession?: boolean }) => {
-      store.load.mockResolvedValue(SESSION);
+      store.load.mockResolvedValue(LOADED);
       const { scope, adapter } = await installWorker();
       // Nothing restored, nothing worn: no warm-up to run.
       adapter.needsHistoryWarmup.mockReturnValue(false);
@@ -421,7 +513,7 @@ describe('geometry worker persisted sessions', { timeout: 15_000 }, () => {
   );
 
   it('never offers to a one-off rebuild', async () => {
-    store.load.mockResolvedValue(SESSION);
+    store.load.mockResolvedValue(LOADED);
     const { scope, adapter } = await installWorker();
     post(scope, {
       type: 'sync',
@@ -566,7 +658,7 @@ describe('geometry worker persisted sessions', { timeout: 15_000 }, () => {
   });
 
   it('never offers a stored session once the policy is off', async () => {
-    store.load.mockResolvedValue(SESSION);
+    store.load.mockResolvedValue(LOADED);
     const { scope } = await installWorker();
     // The policy flips before the queued broadcast starts.
     post(scope, {

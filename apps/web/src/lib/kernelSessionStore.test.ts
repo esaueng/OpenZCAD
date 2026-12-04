@@ -112,8 +112,8 @@ describe('kernel session store', () => {
   it('returns a session only for its exact content and build', async () => {
     expect(await save('proj-a')).toBe(true);
     const loaded = await loadKernelSession('proj-a', 'content-a', IDENTITY);
-    expect(loaded).toEqual(session('proj-a'));
-    expect(loaded?.kernelBytes).toBeInstanceOf(Uint8Array);
+    expect(loaded).toEqual({ session: session('proj-a'), recaptured: false });
+    expect(loaded?.session.kernelBytes).toBeInstanceOf(Uint8Array);
     expect(await loadKernelSession('proj-a', 'content-b', IDENTITY)).toBeNull();
     expect(
       await loadKernelSession('proj-a', 'content-a', `${IDENTITY}+next`)
@@ -275,6 +275,52 @@ describe('kernel session store', () => {
     await retireKernelSession('proj-b', 8);
     await rejectKernelSession('proj-b', 'content-a', IDENTITY, 9);
     expect(await save('proj-b', 1024, 10, 'content-c')).toBe(false);
+  });
+
+  it('flags a replacement of a failed session until it restores', async () => {
+    await save('proj-a', 1024, 1);
+    // The worker replays after a failed restore and overwrites the record
+    // with that replay's capture of the same content and build.
+    expect(
+      await saveKernelSession(
+        {
+          projectId: 'proj-a',
+          contentKey: 'content-a',
+          identity: IDENTITY,
+          bytes: 1024,
+          session: session('proj-a', 8),
+          recaptured: true
+        },
+        2
+      )
+    ).toBe(true);
+    expect(await loadKernelSession('proj-a', 'content-a', IDENTITY)).toEqual({
+      session: session('proj-a', 8),
+      recaptured: true
+    });
+    // Restored: trusted again, so a later failure is a first failure.
+    await touchKernelSession('proj-a', 3);
+    expect(
+      (await loadKernelSession('proj-a', 'content-a', IDENTITY))?.recaptured
+    ).toBe(false);
+    const [row] = await listKernelSessions();
+    expect(row && 'recaptured' in row).toBe(false);
+    // A plain capture never carries the flag over.
+    await saveKernelSession(
+      {
+        projectId: 'proj-a',
+        contentKey: 'content-a',
+        identity: IDENTITY,
+        bytes: 1024,
+        session: session('proj-a'),
+        recaptured: true
+      },
+      4
+    );
+    await save('proj-a', 1024, 5, 'content-b');
+    expect(
+      (await loadKernelSession('proj-a', 'content-b', IDENTITY))?.recaptured
+    ).toBe(false);
   });
 
   it('keeps markers out of the session bounds, and bounds them too', async () => {

@@ -13,9 +13,16 @@
  * - **Offer**: the first sync of a project this worker's history kernel does
  *   not hold reads the stored session for that exact content and build, and
  *   hands it to the adapter, which restores it only if it matches and
- *   publishes it only once its projection does. A refused session is
- *   replaced by a rejection marker for that content and build, so the same
- *   state is neither offered nor written again.
+ *   publishes it only once its projection does. A cancelled restore (the
+ *   project switched, the job was superseded) leaves the record as it is.
+ * - **Replacement**: a restore that failed for any other reason (damage,
+ *   memory, the kernel, its code failing to load) replayed the history, and
+ *   its record is not trusted as stored again: the replay's capture
+ *   overwrites it, flagged `recaptured`, even though that content is
+ *   stored. Only when such a replacement fails to restore too is the
+ *   content and build rejected: a marker takes its place, so the same state
+ *   is neither offered nor written again. A replacement that restores is
+ *   trusted again (`touch` drops the flag).
  * - **Capture**: off the critical path. After a live, complete result
  *   (never a draft display or a transient one) the worker waits until it
  *   has been idle for {@link KERNEL_SESSION_IDLE_MS}, at most once per
@@ -64,15 +71,24 @@ export interface KernelSessionPersistenceDeps {
     projectId: string,
     contentKey: string,
     identity: string
-  ): Promise<PersistedHistorySession | null>;
+  ): Promise<{
+    session: PersistedHistorySession;
+    /** It replaced a session of this content and build that failed. */
+    recaptured: boolean;
+  } | null>;
   save(entry: {
     projectId: string;
     contentKey: string;
     identity: string;
     bytes: number;
     session: PersistedHistorySession;
+    /** It replaces a session of this content and build that failed. */
+    recaptured?: true;
   }): Promise<boolean>;
-  /** That content and build failed to restore: never store it again. */
+  /**
+   * A replacement session of that content and build failed to restore as
+   * well: never store it again.
+   */
   reject(
     projectId: string,
     contentKey: string,
@@ -111,6 +127,16 @@ interface PendingCapture {
 export class KernelSessionPersistence {
   /** Content this worker knows the store holds, per project. */
   private readonly stored = new Map<string, string>();
+  /** The session offered to a project's sync, until its outcome. */
+  private readonly offered = new Map<
+    string,
+    { contentKey: string; recaptured: boolean }
+  >();
+  /**
+   * Content whose stored session failed to restore, per project: its next
+   * capture replaces that session, flagged `recaptured`.
+   */
+  private readonly replacing = new Map<string, string>();
   private readonly lastWriteAt = new Map<string, number>();
   private pending: PendingCapture | null = null;
   /**
@@ -149,7 +175,7 @@ export class KernelSessionPersistence {
     if (identity === null) return undefined;
     let timer: unknown;
     try {
-      const session = await Promise.race([
+      const loaded = await Promise.race([
         this.deps.load(document.projectId, contentKey, identity),
         new Promise<null>((resolve) => {
           timer = this.deps.setTimer(
@@ -158,9 +184,13 @@ export class KernelSessionPersistence {
           );
         })
       ]);
-      if (!session || !this.deps.isSession(session)) return undefined;
+      if (!loaded || !this.deps.isSession(loaded.session)) return undefined;
       this.stored.set(document.projectId, contentKey);
-      return session;
+      this.offered.set(document.projectId, {
+        contentKey,
+        recaptured: loaded.recaptured === true
+      });
+      return loaded.session;
     } catch {
       return undefined;
     } finally {
@@ -169,28 +199,40 @@ export class KernelSessionPersistence {
   }
 
   /**
-   * What the adapter made of the session offered for `contentKey`. An
-   * `unavailable` restore (a failure that says nothing about the record:
-   * its code could not load, memory ran out) leaves the session as
-   * it is: the next reopen may restore it.
+   * What the adapter made of the session offered for `contentKey`: a
+   * restore refreshes it; a failure (the history replayed) has the replay
+   * captured in its place, or rejects that content and build when the
+   * session was itself such a replacement. A cancelled restore reports no
+   * outcome and leaves the record as it is.
    */
   noteOutcome(
     projectId: string,
     contentKey: string,
-    outcome: 'restored' | 'rejected' | 'unavailable' | undefined
+    outcome: 'restored' | 'rejected' | undefined
   ): void {
+    const offered = this.offered.get(projectId);
+    this.offered.delete(projectId);
     if (outcome === 'restored') {
       void this.deps.touch(projectId).catch(() => undefined);
     } else if (outcome === 'rejected') {
-      // The same content would be captured, stored and rejected again on
-      // every reopen: mark it instead, here and in the store.
-      this.stored.set(projectId, contentKey);
-      if (this.pending?.document.projectId === projectId) this.cancel();
-      const identity = this.deps.identity();
-      if (identity !== null)
-        void this.deps
-          .reject(projectId, contentKey, identity)
-          .catch(() => undefined);
+      if (offered?.contentKey === contentKey && offered.recaptured) {
+        // The replacement failed as its predecessor did: the same content
+        // would be captured, stored and fail again on every reopen. Mark
+        // it instead, here and in the store.
+        this.replacing.delete(projectId);
+        this.stored.set(projectId, contentKey);
+        if (this.pending?.document.projectId === projectId) this.cancel();
+        const identity = this.deps.identity();
+        if (identity !== null)
+          void this.deps
+            .reject(projectId, contentKey, identity)
+            .catch(() => undefined);
+      } else {
+        // The record is not trusted as stored: the replay's capture
+        // overwrites it, though the store holds that content.
+        this.stored.delete(projectId);
+        this.replacing.set(projectId, contentKey);
+      }
     }
   }
 
@@ -378,12 +420,14 @@ export class KernelSessionPersistence {
         bytes = this.deps.estimateBytes(session);
       }
       const started = this.deps.now();
+      const replacing = this.replacing.get(document.projectId) === contentKey;
       const saved = await this.deps.save({
         projectId: document.projectId,
         contentKey,
         identity,
         bytes,
-        session
+        session,
+        ...(replacing ? { recaptured: true as const } : {})
       });
       this.deps.report?.({
         kind: 'capture',
@@ -391,8 +435,11 @@ export class KernelSessionPersistence {
         bytes,
         ms: Math.round(this.deps.now() - started)
       });
-      if (saved) this.stored.set(document.projectId, contentKey);
-      else this.stored.delete(document.projectId);
+      if (saved) {
+        this.stored.set(document.projectId, contentKey);
+        // The store's record is this capture now, whatever it replaced.
+        this.replacing.delete(document.projectId);
+      } else this.stored.delete(document.projectId);
     } catch {
       // Storage is best effort; a reopen without a session replays.
     } finally {
