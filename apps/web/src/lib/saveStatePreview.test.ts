@@ -108,7 +108,10 @@ describe("a stored basis's slider over a version in another unit", () => {
   // The project keeps millimetres; the version on screen stores inches,
   // and its one body spans z = 0 to 2 in.
   const bodies = [
-    { bbox: { min: { x: 0, y: 0, z: 0 }, max: { x: 1, y: 1, z: 2 } } }
+    {
+      consumed: false,
+      bbox: { min: { x: 0, y: 0, z: 0 }, max: { x: 1, y: 1, z: 2 } }
+    }
   ];
   const kept = {
     plane: 'XY' as const,

@@ -178,7 +178,7 @@ describe('stored section views', () => {
     const older = { plane: 'YZ' as const, offset: -2.5, flipped: true };
     expect(storableSectionView(undefined)).toBeUndefined();
     expect(storableSectionView(older)).toBe(older);
-    const face = faceCut as Parameters<typeof storableSectionView>[0];
+    const face = faceCut as never;
     expect(storableSectionView(face)).toBe(face);
     for (const basis of [
       undefined,
