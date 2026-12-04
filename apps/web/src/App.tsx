@@ -44482,8 +44482,10 @@ export function App() {
             onMovePreviewChange={handleMovePreviewChange}
             moveValuesSetterRef={moveValuesSetterRef}
             viewportImageRef={viewportImageRef}
+            // An armed section pick reads one face click: a selected face's,
+            // edge's or radius's handle must not take a drag meanwhile.
             offsetHandle={
-              modelingLocked || !displayedGeometryComplete
+              modelingLocked || !displayedGeometryComplete || sectionPick
                 ? null
                 : offsetHandleTarget
             }
@@ -44532,7 +44534,7 @@ export function App() {
             keypadAnchorRef={keypadAnchorRef}
             offsetSetterRef={offsetSetterRef}
             cylinderRadiusHandle={
-              modelingLocked || !displayedGeometryComplete
+              modelingLocked || !displayedGeometryComplete || sectionPick
                 ? null
                 : cylinderRadiusHandleTarget
             }
@@ -44546,7 +44548,7 @@ export function App() {
             cancelDirectManipulationRef={cancelDirectManipulationRef}
             openExactEntryRef={openExactEntryRef}
             edgeHandle={
-              modelingLocked || !displayedGeometryComplete
+              modelingLocked || !displayedGeometryComplete || sectionPick
                 ? null
                 : edgeHandleTarget
             }

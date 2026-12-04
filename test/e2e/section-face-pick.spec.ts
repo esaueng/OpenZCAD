@@ -269,6 +269,23 @@ test('an armed pick neither resizes on a drag nor outlives a saved view', async 
   await expect(page.getByRole('contentinfo')).not.toContainText('Rebuilding');
   const after = await selectTopFace(page);
   expect(after?.center.z).toBeCloseTo(top[2], 6);
+
+  // The same drag over the face selected before Pick: its handle is put
+  // away while the pick is armed, so the face does not move either.
+  await pick.click();
+  await expect(pick).toHaveAttribute('aria-pressed', 'true');
+  await waitForStillViewport(page);
+  await page.mouse.move(start!.x, start!.y);
+  await page.mouse.down();
+  await page.mouse.move(start!.x, start!.y - 90, { steps: 12 });
+  await page.mouse.up();
+  await expect(pick).toHaveAttribute('aria-pressed', 'true');
+  await page.keyboard.press('Escape');
+  await expect(pick).toHaveAttribute('aria-pressed', 'false');
+  await page.waitForTimeout(1_500);
+  await expect(page.getByRole('contentinfo')).not.toContainText('Rebuilding');
+  const selectedAfter = await selectTopFace(page);
+  expect(selectedAfter?.center.z).toBeCloseTo(top[2], 6);
   await page.keyboard.press('Escape');
   await page.keyboard.press('Escape');
 
