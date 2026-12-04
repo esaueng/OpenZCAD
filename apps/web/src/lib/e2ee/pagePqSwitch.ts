@@ -66,6 +66,8 @@ export interface PqSwitchActions {
         staged: StagedPqSwitchSummary
       ) => Promise<PqCredential>;
       readonly acknowledgedNotCovered: boolean;
+      /** Called right before the append is sent. */
+      readonly onAppend?: () => void;
     }
   ): Promise<EncryptionState>;
   /**
@@ -126,6 +128,7 @@ export function pagePqSwitchActions(
           credentials: options.credentials,
           recoveryTest: options.recoveryTest,
           acknowledgedNotCovered: options.acknowledgedNotCovered,
+          onAppend: options.onAppend,
           readContactsFence: () =>
             readPqContactsFence(ctx, account, createContactsApi(fetcher))
         })

@@ -6,7 +6,7 @@ import {
   waitFor,
   within
 } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { generateRecoveryKey } from '@openzcad/crypto';
 import type { AccountView, E2eeContext } from '../../lib/e2ee/accountKeys';
 import type {
@@ -20,9 +20,8 @@ import {
   FIND_RECOVERY_KEY_TEXT,
   loadPqActions,
   PostQuantumSettings,
-  resetUnsettledSwitches,
-  SWITCHED_ACCOUNT_TEXT,
-  UNANSWERED_SETTLE_MS
+  resetPendingSwitches,
+  SWITCHED_ACCOUNT_TEXT
 } from './PostQuantumSettings';
 import { testRun } from '../../test/encryptionRun';
 
@@ -479,14 +478,13 @@ describe('Settings › Encryption › Post-quantum protection', () => {
   });
 
   describe('a switch that gets no answer', () => {
-    beforeEach(() => resetUnsettledSwitches());
-    afterEach(() => vi.restoreAllMocks());
+    beforeEach(() => resetPendingSwitches());
 
     /** What `commitPqSwitch` throws once the append may have been stored. */
-    const unanswered = (stored = false) =>
+    const unanswered = (stored = false, cause: unknown = null) =>
       Object.assign(
         new Error('The connection dropped before the server answered.'),
-        { name: 'PqSwitchUnanswered', stored }
+        { name: 'PqSwitchUnanswered', stored, cause }
       );
     const conflict = () =>
       Object.assign(new Error('The device list changed meanwhile.'), {
@@ -495,6 +493,15 @@ describe('Settings › Encryption › Post-quantum protection', () => {
         code: 'E2EE_DEVICE_LIST_CONFLICT'
       });
     const switchedState = { kind: 'ready', account } as never;
+    const STILL_FINISHING =
+      'No switch is stored yet, but it may still be finishing. Refresh in a moment, or try again.';
+    /** A commit that sends its append, then fails with `error`. */
+    const sendsThen =
+      (error: unknown): PqSwitchActions['commit'] =>
+      async (_account, _prepared, options) => {
+        options.onAppend?.();
+        throw error;
+      };
 
     async function commitWith(actions: PqSwitchActions) {
       const recovery = await generateRecoveryKey();
@@ -508,15 +515,15 @@ describe('Settings › Encryption › Post-quantum protection', () => {
       return view;
     }
 
+    const inDialog = (name: string) =>
+      within(screen.getByRole('dialog')).getByRole('button', { name });
+
     it('reads the account back and shows the switch it finds', async () => {
       const readBack = vi.fn<PqSwitchActions['readBack']>(
         async () => switchedState
       );
       await commitWith(
-        stubActions({
-          commit: vi.fn().mockRejectedValue(unanswered()),
-          readBack
-        })
+        stubActions({ commit: sendsThen(unanswered()), readBack })
       );
       expect(
         await screen.findByText('Post-quantum protection is on.')
@@ -528,7 +535,7 @@ describe('Settings › Encryption › Post-quantum protection', () => {
     it('reads back a failure after the Worker stored the floor', async () => {
       await commitWith(
         stubActions({
-          commit: vi.fn().mockRejectedValue(unanswered(true)),
+          commit: sendsThen(unanswered(true)),
           readBack: async () => switchedState
         })
       );
@@ -537,38 +544,80 @@ describe('Settings › Encryption › Post-quantum protection', () => {
       ).toBeVisible();
     });
 
-    it('does not call a read-back with no floor "not switched": the append may still land', async () => {
+    it('never calls a read-back with no floor "not switched": it offers Refresh and Try again', async () => {
       const readBack = vi.fn<PqSwitchActions['readBack']>(async () => null);
       await commitWith(
-        stubActions({
-          commit: vi.fn().mockRejectedValue(unanswered()),
-          readBack
-        })
+        stubActions({ commit: sendsThen(unanswered()), readBack })
       );
-      expect(
-        await screen.findByText(
-          'The switch may still be finishing. Refresh in a moment.'
-        )
-      ).toBeVisible();
+      expect(await screen.findByText(STILL_FINISHING)).toBeVisible();
       expect(screen.queryByText('Your account was not switched.')).toBeNull();
       expect(
         screen.queryByRole('button', { name: 'Prepare again' })
       ).toBeNull();
-      expect(
-        within(screen.getByRole('dialog')).getByRole('button', {
-          name: 'Refresh'
-        })
-      ).toBeEnabled();
+      expect(inDialog('Refresh')).toBeEnabled();
+      expect(inDialog('Try again')).toBeEnabled();
+      // Refreshing again, however late, finds no floor and proves nothing.
+      fireEvent.click(inDialog('Refresh'));
+      await waitFor(() => expect(readBack).toHaveBeenCalledTimes(2));
+      expect(await screen.findByText(STILL_FINISHING)).toBeVisible();
     });
 
-    it('keeps the outcome unknown after Close: no new switch until a refresh settles it', async () => {
+    it('settles a switch that landed when Try again is refused for a moved list', async () => {
+      const readBack = vi
+        .fn<PqSwitchActions['readBack']>()
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(switchedState);
+      const commit = vi
+        .fn<PqSwitchActions['commit']>()
+        .mockImplementationOnce(sendsThen(unanswered()))
+        .mockImplementationOnce(sendsThen(conflict()));
+      await commitWith(stubActions({ commit, readBack }));
+      expect(await screen.findByText(STILL_FINISHING)).toBeVisible();
+      fireEvent.click(inDialog('Try again'));
+      fireEvent.click(
+        await screen.findByRole('button', { name: 'Switch to post-quantum' })
+      );
+      expect(
+        await screen.findByText('Post-quantum protection is on.')
+      ).toBeVisible();
+      expect(commit).toHaveBeenCalledTimes(2);
+      expect(readBack).toHaveBeenCalledTimes(2);
+    });
+
+    it('reads back when Try again is refused before it sends (a stale view)', async () => {
+      const readBack = vi
+        .fn<PqSwitchActions['readBack']>()
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(switchedState);
+      const commit = vi
+        .fn<PqSwitchActions['commit']>()
+        .mockImplementationOnce(sendsThen(unanswered()))
+        .mockRejectedValueOnce(
+          Object.assign(new Error('Your account changed. Prepare again.'), {
+            name: 'PqSwitchError',
+            code: 'stale-preparation'
+          })
+        );
+      await commitWith(stubActions({ commit, readBack }));
+      expect(await screen.findByText(STILL_FINISHING)).toBeVisible();
+      fireEvent.click(inDialog('Try again'));
+      fireEvent.click(
+        await screen.findByRole('button', { name: 'Switch to post-quantum' })
+      );
+      expect(
+        await screen.findByText('Post-quantum protection is on.')
+      ).toBeVisible();
+      expect(screen.queryByText('Your account was not switched.')).toBeNull();
+    });
+
+    it('keeps the outcome unknown after Close and a remount: no new switch until a floor verifies', async () => {
       const readBack = vi
         .fn<PqSwitchActions['readBack']>()
         .mockRejectedValueOnce(new TypeError('Failed to fetch'))
         .mockResolvedValueOnce(null)
-        .mockResolvedValueOnce(null);
+        .mockResolvedValueOnce(switchedState);
       const actions = stubActions({
-        commit: vi.fn().mockRejectedValue(unanswered()),
+        commit: sendsThen(unanswered()),
         readBack
       });
       const view = await commitWith(actions);
@@ -581,33 +630,64 @@ describe('Settings › Encryption › Post-quantum protection', () => {
       expect(screen.queryByRole('dialog')).toBeNull();
       expect(screen.queryByRole('button', { name: 'Switch…' })).toBeNull();
       expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled();
+      expect(screen.getByRole('button', { name: 'Try again…' })).toBeEnabled();
 
-      // Reopening Settings keeps it unsettled.
       view.unmount();
       renderPanel(actions);
-      const refresh = await screen.findByRole('button', { name: 'Refresh' });
+      fireEvent.click(await screen.findByRole('button', { name: 'Refresh' }));
+      expect(await screen.findByText(STILL_FINISHING)).toBeVisible();
       expect(screen.queryByRole('button', { name: 'Switch…' })).toBeNull();
 
-      // Too soon: no floor yet proves nothing.
-      fireEvent.click(refresh);
-      expect(
-        await screen.findByText(
-          'The switch may still be finishing. Refresh in a moment.'
-        )
-      ).toBeVisible();
-      expect(screen.queryByRole('button', { name: 'Switch…' })).toBeNull();
-
-      // Once the append can no longer land, no floor settles it.
-      const now = Date.now();
-      vi.spyOn(Date, 'now').mockReturnValue(now + UNANSWERED_SETTLE_MS);
       fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+      await waitFor(() => expect(readBack).toHaveBeenCalledTimes(3));
+      expect(screen.queryByText(STILL_FINISHING)).toBeNull();
+    });
+
+    it('shows a send in flight to a panel opened meanwhile, then its unknown outcome', async () => {
+      let fail!: (error: unknown) => void;
+      const commit = vi.fn<PqSwitchActions['commit']>(
+        (_account, _prepared, options) => {
+          options.onAppend?.();
+          return new Promise((_resolve, reject) => {
+            fail = reject;
+          });
+        }
+      );
+      const actions = stubActions({ commit, readBack: async () => null });
+      const view = await commitWith(actions);
+      await waitFor(() => expect(commit).toHaveBeenCalledOnce());
+      // Settings closes while the append is in flight, and opens again.
+      view.unmount();
+      renderPanel(actions);
+      expect(await screen.findByText('Switching…')).toBeVisible();
+      expect(screen.queryByRole('button', { name: 'Switch…' })).toBeNull();
+      await act(async () => fail(unanswered()));
       expect(
-        await screen.findByText(
-          'Your account was not switched. You can switch again.'
-        )
+        await screen.findByRole('button', { name: 'Refresh' })
+      ).toBeEnabled();
+      expect(screen.queryByRole('button', { name: 'Switch…' })).toBeNull();
+    });
+
+    it('records a lock after the send as unknown and keeps no credential for Try again', async () => {
+      await commitWith(
+        stubActions({
+          commit: sendsThen(
+            unanswered(true, new DOMException('Locked', 'AbortError'))
+          ),
+          readBack: async () => {
+            throw new DOMException('Locked', 'AbortError');
+          }
+        })
+      );
+      expect(
+        await screen.findByText(/The server did not confirm the switch/)
       ).toBeVisible();
-      expect(screen.getByRole('button', { name: 'Switch…' })).toBeEnabled();
-      expect(readBack).toHaveBeenCalledTimes(3);
+      expect(
+        within(screen.getByRole('dialog')).queryByRole('button', {
+          name: 'Try again'
+        })
+      ).toBeNull();
+      expect(inDialog('Refresh')).toBeEnabled();
     });
 
     it('settles an unknown outcome as switched from the dialog’s Refresh', async () => {
@@ -616,19 +696,12 @@ describe('Settings › Encryption › Post-quantum protection', () => {
         .mockRejectedValueOnce(new TypeError('Failed to fetch'))
         .mockResolvedValueOnce(switchedState);
       await commitWith(
-        stubActions({
-          commit: vi.fn().mockRejectedValue(unanswered()),
-          readBack
-        })
+        stubActions({ commit: sendsThen(unanswered()), readBack })
       );
       expect(
         await screen.findByText(/The server did not confirm the switch/)
       ).toBeVisible();
-      fireEvent.click(
-        within(screen.getByRole('dialog')).getByRole('button', {
-          name: 'Refresh'
-        })
-      );
+      fireEvent.click(inDialog('Refresh'));
       expect(
         await screen.findByText('Post-quantum protection is on.')
       ).toBeVisible();
@@ -636,11 +709,11 @@ describe('Settings › Encryption › Post-quantum protection', () => {
     });
 
     it('shows the switch another device stored when the list moved', async () => {
-      const readBack = vi.fn<PqSwitchActions['readBack']>(
-        async () => switchedState
-      );
       await commitWith(
-        stubActions({ commit: vi.fn().mockRejectedValue(conflict()), readBack })
+        stubActions({
+          commit: sendsThen(conflict()),
+          readBack: async () => switchedState
+        })
       );
       expect(
         await screen.findByText('Post-quantum protection is on.')
@@ -650,7 +723,7 @@ describe('Settings › Encryption › Post-quantum protection', () => {
     it('keeps today’s refusal when the list moved and no floor is stored', async () => {
       await commitWith(
         stubActions({
-          commit: vi.fn().mockRejectedValue(conflict()),
+          commit: sendsThen(conflict()),
           readBack: async () => null
         })
       );
@@ -660,6 +733,25 @@ describe('Settings › Encryption › Post-quantum protection', () => {
       expect(
         screen.getByRole('button', { name: 'Prepare again' })
       ).toBeEnabled();
+      expect(screen.getByRole('button', { name: 'Switch…' })).toBeVisible();
+    });
+
+    it('leaves the outcome unknown when the list moved and the read-back fails', async () => {
+      await commitWith(
+        stubActions({
+          commit: sendsThen(conflict()),
+          readBack: async () => {
+            throw new TypeError('Failed to fetch');
+          }
+        })
+      );
+      expect(
+        await screen.findByText(
+          'Your account could not be checked. Refresh to try again.'
+        )
+      ).toBeVisible();
+      expect(screen.queryByText('Your account was not switched.')).toBeNull();
+      expect(inDialog('Try again')).toBeEnabled();
     });
 
     it('keeps today’s message for a refusal, with no read-back', async () => {
@@ -685,11 +777,11 @@ describe('Settings › Encryption › Post-quantum protection', () => {
       expect(readBack).not.toHaveBeenCalled();
     });
 
-    it('treats a plain 403 or 409 from the Worker as a refusal', async () => {
+    it('treats a plain 403 from the Worker as a refusal', async () => {
       const readBack = vi.fn<PqSwitchActions['readBack']>();
       await commitWith(
         stubActions({
-          commit: vi.fn().mockRejectedValue(
+          commit: sendsThen(
             Object.assign(new Error('Forbidden'), {
               name: 'E2eeApiError',
               status: 403

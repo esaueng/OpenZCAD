@@ -194,9 +194,11 @@ export class PqSwitchError extends Error {
 /**
  * The switch's append was sent and may have been stored, but the commit
  * cannot say: the answer never came (a dropped connection, a timeout, a
- * server error, a native transport that rejected without a status), or it
- * came (`stored`) and a step after it failed on this device. Only reading
- * the account back (`readBackPqSwitch`) settles it.
+ * server error, a native transport that rejected without a status, an
+ * abort after the request left), or it came (`stored`) and a step after it
+ * failed on this device, a lock included. Only a read-back that verifies
+ * the floor (`readBackPqSwitch`), or the Worker refusing a later attempt,
+ * settles it.
  */
 export class PqSwitchUnansweredError extends Error {
   constructor(
@@ -215,13 +217,16 @@ export class PqSwitchUnansweredError extends Error {
 
 /**
  * Whether a failed append was certainly not stored: refused by the Worker
- * with a 4xx (but a timeout), or stopped here before it was sent (a lock,
- * the session ending). Anything else may have reached the Worker, whatever
- * shape the transport rejected with (the macOS host rejects with a string).
+ * with a 4xx (but a timeout), or stopped here before it was dispatched (an
+ * abort, a lock, the session ending). Anything else may have reached the
+ * Worker, whatever shape the transport rejected with (the macOS host
+ * rejects with a string), an abort after dispatch included: Offline mode
+ * aborts the shared cloud signal of a request already sent.
  */
-function appendRefused(error: unknown): boolean {
+function appendRefused(error: unknown, dispatched: boolean): boolean {
   const name = (error as { name?: unknown } | null)?.name;
-  if (name === 'AbortError' || name === 'EncryptionFlowError') return true;
+  if (name === 'AbortError' || name === 'EncryptionFlowError')
+    return !dispatched;
   if (name !== 'E2eeApiError') return false;
   const status = (error as { status?: unknown }).status;
   return (
@@ -1505,6 +1510,8 @@ export interface CommitPqSwitchOptions {
   readonly readContactsFence?: () => Promise<PqContactsFence>;
   /** How often a contacts conflict restages the floor (default 3). */
   readonly contactsAttempts?: number;
+  /** Called right before each append is sent (the page marks it in flight). */
+  readonly onAppend?: () => void;
   readonly markers?: PqFloorMarkerStore;
   /**
    * Where the "Encrypt new projects" record is carried over to K₂ right
@@ -1608,9 +1615,16 @@ export async function commitPqSwitch(
       const attempts = Math.max(1, options.contactsAttempts ?? 3);
       let response: E2eeAccountResponse | null = null;
       for (let attempt = 1; ; attempt++) {
+        // Set where the transport's send check passes: the request left.
+        let dispatched = false;
         try {
-          response = await writeRequest(ctx, () =>
-            ctx.api.appendDeviceList(staged.request)
+          options.onAppend?.();
+          response = await writeRequest(
+            ctx,
+            () => ctx.api.appendDeviceList(staged.request),
+            () => {
+              dispatched = true;
+            }
           );
           break;
         } catch (error) {
@@ -1630,7 +1644,7 @@ export async function commitPqSwitch(
             );
           }
           if (apiCode(error) !== CONTACTS_CONFLICT_CODE) {
-            throw appendRefused(error)
+            throw appendRefused(error, dispatched)
               ? error
               : new PqSwitchUnansweredError(false, error);
           }
@@ -1723,10 +1737,9 @@ export async function commitPqSwitch(
           state
         };
       } catch (error) {
-        // A lock keeps its own error: the next unlock adopts the floor.
-        // Anything else, a refused verification included, is read back.
-        if ((error as { name?: unknown } | null)?.name === 'AbortError')
-          throw error;
+        // A lock included: the floor is stored, and the page records the
+        // switch as unsettled until a read-back. The guard has already
+        // dropped any K₂ this commit cached, and `keys` are zeroed below.
         throw new PqSwitchUnansweredError(true, error);
       }
     } finally {
