@@ -1492,8 +1492,7 @@ async function handleSetup(
 async function handleReplaceIdentity(
   db: WriteDatabase,
   userId: string,
-  body: Record<string, unknown>,
-  pqSwitchOpen: boolean
+  body: Record<string, unknown>
 ): Promise<E2eeAccountResponse> {
   const generation = body.generation;
   if (!Number.isSafeInteger(generation) || (generation as number) < 2) {
@@ -1526,20 +1525,6 @@ async function handleReplaceIdentity(
       'The encryption identity changed meanwhile. Reload and try again.'
     );
   }
-  // A classical account's version 4 replacement would be its floor: only
-  // where the switch is open. A switched account's always passes.
-  if (isPqEntryBytes(signed.entry)) {
-    await requirePqSwitchOpen(db, userId, pqSwitchOpen);
-  }
-  // A switched account (its marker is per user, not per identity) gets
-  // every key of a replacement identity by Seal 2 only; an account with no
-  // floor, by Seal 1 only.
-  if (isPqEntryBytes(signed.entry) || (await accountPastFloor(db, userId))) {
-    checkSeal2Deliveries(wraps);
-  } else {
-    checkNoSeal2Deliveries(wraps);
-  }
-  requireEntrySignatureLength(signed);
   // Verify the old list once, and bind the write to its head below.
   const oldIdentityKey = fromBase64Url(current.identity_key);
   const oldList = await verifiedChain(
@@ -1567,11 +1552,17 @@ async function handleReplaceIdentity(
       invalid('The replaced identity has no post-quantum floor to extend');
     }
     checkSeal2Deliveries(wraps);
-  } else if (hybrid || pqGenesis) {
-    invalid(
-      'An identity that has not switched is replaced classically; switch to post-quantum keys afterwards'
-    );
+  } else {
+    // Replacement cannot introduce an account's first floor. First setup
+    // and a floor append are the writes that depend on the rollout gate.
+    if (hybrid || pqGenesis) {
+      invalid(
+        'An identity that has not switched is replaced classically; switch to post-quantum keys afterwards'
+      );
+    }
+    checkNoSeal2Deliveries(wraps);
   }
+  requireEntrySignatureLength(signed);
   if (!hybrid && transition.statement.byteLength > MAX_TRANSITION_BYTES) {
     invalid(
       `transition.statement must be at most ${MAX_TRANSITION_BYTES} bytes`
@@ -3868,8 +3859,7 @@ export async function handleE2eeRequest(
         await handleReplaceIdentity(
           db,
           userId,
-          await readBody(request, MAX_GENESIS_BODY_BYTES),
-          pqSwitchEnabled
+          await readBody(request, MAX_GENESIS_BODY_BYTES)
         )
       );
     }

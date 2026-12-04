@@ -33,15 +33,14 @@ export const PQ_SWITCH_CLOSED_CODE = 'E2EE_PQ_SWITCH_CLOSED';
  * or the account has already switched. Call it before anything is stored,
  * on every route that accepts:
  *
- * - a version 4 device-list entry (`isPqEntryBytes`): a first setup, an
- *   append, or a replacement identity — the PQ floor itself, or a later
- *   version 4 entry of a switched account (which passes);
+ * - a version 4 device-list entry (`isPqEntryBytes`) in a first setup or
+ *   append: the PQ floor itself, or a later entry of a switched account;
  * - a device's post-quantum key announcement, which only exists before the
  *   floor (the switch's preparation).
  *
  * Routes that serve a switched account only (Seal 2 deliveries, hybrid
- * approvals and contacts records) need no call: they already refuse an
- * account without a floor.
+ * approvals, contacts records and version 4 identity replacements) need
+ * no call: they already refuse an account without a floor.
  */
 export async function requirePqSwitchOpen(
   db: D1Database,

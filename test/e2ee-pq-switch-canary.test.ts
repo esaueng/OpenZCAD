@@ -219,19 +219,6 @@ const pqSetup = (srv: Server) =>
     NEWCOMER
   );
 
-const pqReplaceIdentity = (srv: Server) =>
-  srv.call('POST', '/api/e2ee/identity', {
-    generation: 2,
-    identityKey: toBase64Url(random(65)),
-    entry: toBase64Url(floorBytes),
-    signature: toBase64Url(random(65)),
-    transition: {
-      statement: toBase64Url(random(64)),
-      signature: toBase64Url(random(65))
-    },
-    wraps: []
-  });
-
 const CLOSED: Partial<CloudflareEnv>[] = [
   // The official default: the flag off.
   { E2EE_PQ_SWITCH_ENABLED: 'false', E2EE_PQ_SWITCH_CANARY_EMAILS: '*' },
@@ -369,11 +356,7 @@ describe('the Worker gate', () => {
     for (const vars of CLOSED) {
       const srv = newServer(vars);
       const label = JSON.stringify(vars);
-      for (const response of [
-        await pqAppend(srv, 1),
-        await pqReplaceIdentity(srv),
-        await pqSetup(srv)
-      ]) {
+      for (const response of [await pqAppend(srv, 1), await pqSetup(srv)]) {
         expect(response.status, label).toBe(403);
         expect(await codeOf(response), label).toBe(PQ_SWITCH_CLOSED_CODE);
       }
@@ -385,11 +368,7 @@ describe('the Worker gate', () => {
   it('lets a floor write past the gate while open', async () => {
     const srv = newServer(OPEN);
     // The request fails later (its signature is random), but not at the gate.
-    for (const response of [
-      await pqAppend(srv, 1),
-      await pqReplaceIdentity(srv),
-      await pqSetup(srv)
-    ]) {
+    for (const response of [await pqAppend(srv, 1), await pqSetup(srv)]) {
       expect(await codeOf(response)).not.toBe(PQ_SWITCH_CLOSED_CODE);
     }
   });
@@ -399,13 +378,10 @@ describe('the Worker gate', () => {
       const srv = newServer(vars);
       switchAccount(srv);
       const label = JSON.stringify(vars);
-      // Its version 4 appends and replacement identity keep going through.
-      for (const response of [
-        await pqAppend(srv, 2),
-        await pqReplaceIdentity(srv)
-      ]) {
-        expect(await codeOf(response), label).not.toBe(PQ_SWITCH_CLOSED_CODE);
-      }
+      // Its version 4 appends keep going through.
+      expect(await codeOf(await pqAppend(srv, 2)), label).not.toBe(
+        PQ_SWITCH_CLOSED_CODE
+      );
       // It still reads its account, and the config offers no new switch.
       expect((await srv.call('GET', '/api/e2ee/account')).status).toBe(200);
       expect(
