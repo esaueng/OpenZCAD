@@ -55,7 +55,8 @@ export interface CommentActor {
   /**
    * The session the route admitted (`admittedSession`; null under
    * development authentication): each write requires it too, so signing
-   * out or deleting the profile while the body is paced stops the write.
+   * out or deleting the profile while the body is paced stops the write,
+   * and no comment is returned once it ended.
    */
   liveSession?: SessionLiveCondition | null;
 }
@@ -87,6 +88,36 @@ async function memberRefusal(
   if (!(await stillHolds(db, access)))
     return new ProjectNotFoundError(projectId);
   return null;
+}
+
+/**
+ * Whether a member may still see what was just read: the session that
+ * sent the request is live (401), the member still reads the project
+ * (404), and the project is still plaintext (409, as the route answers
+ * for an encrypted project). The encryption cutover flips the storage
+ * format in its own batch, so a read that overlapped it returns nothing
+ * the purge that follows deletes. Checked after the last read, before any
+ * comment leaves.
+ */
+async function assertMemberStillReads(
+  db: D1Database,
+  projectId: string,
+  actor: CommentActor
+): Promise<void> {
+  if (!(await sessionStillLive(db, actor.liveSession))) throw sessionEnded();
+  const access = actor.liveAccess('read');
+  const row = await db
+    .prepare(
+      `SELECT ${access.sql} AS live,
+              EXISTS (SELECT 1 FROM projects plaintext_project
+                      WHERE plaintext_project.id = ?
+                        AND COALESCE(plaintext_project.storage_format, 1) = 1)
+                AS plaintext`
+    )
+    .bind(...access.bindings, projectId)
+    .first<{ live: number; plaintext: number }>();
+  if (row?.live !== 1) throw new ProjectNotFoundError(projectId);
+  if (row.plaintext !== 1) refuseNotPlaintext(NOT_PLAINTEXT);
 }
 
 interface CommentRow {
@@ -200,6 +231,8 @@ export function parseResolveProjectCommentRequest(body: unknown): boolean {
  * plaintext (migration 0058): a request that passed the route's check and
  * reached the database after the project was encrypted is refused here.
  */
+const NOT_PLAINTEXT = new Error('COMMENTS_PROJECT_NOT_PLAINTEXT');
+
 function refuseNotPlaintext(error: unknown): never {
   if (
     error instanceof Error &&
@@ -228,9 +261,10 @@ export async function listProjectComments(
 }
 
 /**
- * A member's read of the project's comments. Access is checked again once
- * the rows are read: a member removed, or a project whose owner switched
- * sharing off, while the read ran gets the 404 a read begun now would get.
+ * A member's read of the project's comments, checked again once the rows
+ * are read (`assertMemberStillReads`): a member removed, a project whose
+ * owner switched sharing off or that was encrypted, or a session that
+ * ended while the read ran gets what a read begun now would get.
  */
 export async function listMemberComments(
   db: D1Database,
@@ -238,8 +272,7 @@ export async function listMemberComments(
   actor: CommentActor
 ): Promise<ProjectComment[]> {
   const comments = await listProjectComments(db, projectId);
-  if (!(await stillHolds(db, actor.liveAccess('read'))))
-    throw new ProjectNotFoundError(projectId);
+  await assertMemberStillReads(db, projectId, actor);
   return comments;
 }
 
@@ -267,7 +300,7 @@ export async function createProjectComment(
   input: CreateProjectCommentRequest,
   now: () => string = () => new Date().toISOString()
 ): Promise<ProjectComment> {
-  return insertComment(
+  const comment = await insertComment(
     db,
     projectId,
     { userId: actor.userId, name: actor.name },
@@ -277,6 +310,9 @@ export async function createProjectComment(
     (access) => memberRefusal(db, projectId, actor, access),
     actor.liveSession
   );
+  // The stored row is read back; it leaves only while the member reads.
+  await assertMemberStillReads(db, projectId, actor);
+  return comment;
 }
 
 /**
@@ -386,7 +422,10 @@ export async function resolveProjectComment(
     const refused = await memberRefusal(db, projectId, actor, access);
     if (refused) throw refused;
   }
-  return toComment(await commentRow(db, projectId, commentId));
+  const comment = toComment(await commentRow(db, projectId, commentId));
+  // Access withdrawn after the update landed: the thread is not returned.
+  await assertMemberStillReads(db, projectId, actor);
+  return comment;
 }
 
 export async function deleteProjectComment(
@@ -578,6 +617,8 @@ export async function createLinkComment(
     liveCommentLinkNow(link),
     async (access) => ((await stillHolds(db, access)) ? null : linkGone())
   );
+  // The stored row is read back; it leaves only while the link is live.
+  if (!(await stillHolds(db, liveCommentLinkNow(link)))) throw linkGone();
   return { ...comment, authorUserId: null };
 }
 

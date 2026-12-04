@@ -3384,10 +3384,8 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
       name: session.displayName,
       role: access.role,
       liveAccess: (need) => liveProjectAccess(projectId, need),
-      liveSession:
-        request.method === 'GET'
-          ? null
-          : await admittedSession(request, session, env)
+      // Reads check it too, after their last read (`listMemberComments`).
+      liveSession: await admittedSession(request, session, env)
     };
     if (request.method === 'GET' && !commentId)
       return json({

@@ -8826,6 +8826,39 @@ export class D1R2PersistenceService implements PersistenceService {
   }
 
   /**
+   * Records an uncommitted write's document object, whose R2 delete failed,
+   * as pending (migration 0055), so the scheduled sweep deletes it once no
+   * write can still need it (`drainPendingObjects` claims only a key no row
+   * names). Best effort: without the table, or when the record is refused
+   * (the account's pending allowance, a cleanup claim on the key), the
+   * object stays as it did before this record existed.
+   */
+  private async trackUnreferencedDocumentObject(
+    projectId: string,
+    ownerUserId: UserId,
+    write: ProjectStorageWrite
+  ): Promise<void> {
+    const db = this.env.DB!;
+    try {
+      if (!(await isPendingObjectStorageReady(db))) return;
+      await recordPendingObject(db, {
+        key: write.objectKey,
+        // As `plaintextUploadRecords` names its attempts (at most 64).
+        attempt: `plaintext_${crypto.randomUUID()}`,
+        projectId,
+        ownerUserId,
+        bytes: write.prepared.storedBytes,
+        bucket: 'project-storage'
+      });
+    } catch (error) {
+      console.warn('Could not record an unreferenced project object.', {
+        projectId,
+        errorName: error instanceof Error ? error.name : typeof error
+      });
+    }
+  }
+
+  /**
    * Resolves a D1 response whose outcome cannot be trusted from the response
    * alone. The database pointer is authoritative: an R2 object is removed only
    * after D1 proves that neither a project nor a revision references it.
@@ -8907,13 +8940,24 @@ export class D1R2PersistenceService implements PersistenceService {
           this.env.DB!,
           write.missingAssets.map((asset) => asset.objectKey)
         );
+        let documentDelete: PromiseSettledResult<unknown>;
         try {
-          await Promise.allSettled([
+          [documentDelete] = await Promise.allSettled([
             bucket.delete(write.objectKey),
             claim.deleteObjects(bucket)
           ]);
         } finally {
           await claim.release();
+        }
+        // Its metadata is gone, so nothing names the object any more: a
+        // failed delete is handed to the pending-object sweep (migration
+        // 0055) instead of leaving the plaintext untracked in R2.
+        if (documentDelete.status === 'rejected') {
+          await this.trackUnreferencedDocumentObject(
+            projectId,
+            ownerUserId,
+            write
+          );
         }
       }
       return { state: 'uncommitted', currentVersion };

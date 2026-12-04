@@ -23,7 +23,11 @@
  * paced; a refused settings save that still dropped the AI credential, or
  * answered 409 for an ended session; comment reads returning rows after
  * access ended; and a commenter link expiring while its visitor paced the
- * body.
+ * body. Its scoped re-check added: a provider change that lost a race to a
+ * concurrent save in the same millisecond still dropped the credential;
+ * comment reads and the rows a comment write returns leaving after the
+ * session ended, access ended or the project was encrypted; and a refused
+ * R2 save whose cleanup delete failed leaving its object untracked.
  *
  * Everything runs over real SQLite with every migration applied, and the
  * same requests complete for a member whose access did not change.
@@ -43,6 +47,7 @@ import {
 } from '@openzcad/shared';
 import { readLegacyProjectStorage } from '../apps/web/worker/legacyProjectReads';
 import { hashProjectInvitationToken } from '../apps/web/worker/sharing';
+import { objectBucket } from './support/e2ee-documents';
 import { migratedDatabase, sqliteD1 } from './support/sqlite-d1';
 
 const OWNER = toUserId('user_race_owner');
@@ -1087,6 +1092,287 @@ describe('a stalled commenter-link comment as the link expires', () => {
     expect(response.status).toBe(404);
     expect(
       fixed.db.prepare('SELECT COUNT(*) AS n FROM project_comments').get()
+    ).toEqual({ n: 0 });
+  });
+});
+
+describe('a provider change racing a settings save in the same millisecond', () => {
+  it('keeps the AI credential when the other save wins the revision', async () => {
+    const fixed = fixture({
+      SETTINGS_ENCRYPTION_KEY: btoa(
+        String.fromCharCode(...Array.from({ length: 32 }, (_, i) => i + 1))
+      )
+    });
+    const headers = { ...member(OWNER), origin: 'https://example.com' };
+    const send = (method: string, url: string, body: unknown) =>
+      worker.fetch(
+        new Request(`https://example.com${url}`, {
+          method,
+          headers,
+          body: JSON.stringify(body)
+        }),
+        fixed.env
+      );
+    expect(
+      (
+        await send('PUT', '/api/settings/assistant-credential', {
+          token: 'sk-race-credential-0000'
+        })
+      ).status
+    ).toBe(200);
+    expect(
+      (
+        await send('PATCH', '/api/settings', {
+          settings: DEFAULT_APP_SETTINGS,
+          expectedRevision: 0
+        })
+      ).status
+    ).toBe(200);
+    // Both saves start from revision 1 in the same millisecond; the
+    // settings-only one commits first, at revision 2 with that timestamp.
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.parse(STAMP) + 1 });
+    try {
+      fixed.hook.before = (sql) => {
+        if (/UPDATE user_settings/.test(sql)) {
+          fixed.hook.before = null;
+          fixed.db
+            .prepare(
+              'UPDATE user_settings SET revision = 2, updated_at = ? WHERE user_id = ?'
+            )
+            .run(new Date().toISOString(), OWNER);
+        }
+      };
+      const lost = await send('PATCH', '/api/settings', {
+        settings: {
+          ...DEFAULT_APP_SETTINGS,
+          assistant: { ...DEFAULT_APP_SETTINGS.assistant, provider: 'openai' }
+        },
+        expectedRevision: 1
+      });
+      expect(lost.status).toBe(409);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(
+      fixed.db.prepare('SELECT COUNT(*) AS n FROM user_ai_credentials').get()
+    ).toEqual({ n: 1 });
+  });
+});
+
+describe('a member comment read or returned after authorization ended', () => {
+  const commentsRead = /FROM project_comments\s+WHERE project_id = \? ORDER BY/;
+  const rowRead = /FROM project_comments\s+WHERE id = \? AND project_id = \?/;
+
+  async function post(fixed: Fixture, headers: Record<string, string>) {
+    const response = await worker.fetch(
+      new Request(
+        `https://example.com/api/projects/${fixed.document.projectId}/comments`,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ anchor, text: 'Private remark' })
+        }
+      ),
+      fixed.env
+    );
+    expect(response.status).toBe(201);
+    return ((await response.json()) as { comment: { commentId: string } })
+      .comment.commentId;
+  }
+
+  it('returns no comments once the session ends during the read', async () => {
+    const fixed = signedInAs(EDITOR);
+    await post(fixed, sessionHeaders);
+    fixed.hook.before = (sql) => {
+      if (commentsRead.test(sql)) {
+        fixed.hook.before = null;
+        sessionEndings['signed out'](fixed.db);
+      }
+    };
+    const response = await worker.fetch(
+      new Request(
+        `https://example.com/api/projects/${fixed.document.projectId}/comments`,
+        { headers: sessionHeaders }
+      ),
+      fixed.env
+    );
+    expect(response.status).toBe(401);
+    expect(await response.text()).not.toContain('Private remark');
+  });
+
+  it('returns no comments once the project is encrypted during the read', async () => {
+    const fixed = fixture();
+    await post(fixed, member(OWNER));
+    fixed.hook.before = (sql) => {
+      if (commentsRead.test(sql)) {
+        fixed.hook.before = null;
+        fixed.db
+          .prepare('UPDATE projects SET storage_format = 2 WHERE id = ?')
+          .run(fixed.document.projectId);
+      }
+    };
+    const response = await worker.fetch(
+      new Request(
+        `https://example.com/api/projects/${fixed.document.projectId}/comments`,
+        { headers: member(OWNER) }
+      ),
+      fixed.env
+    );
+    expect(response.status).toBe(409);
+    expect(await response.text()).not.toContain('Private remark');
+  });
+
+  it('returns no resolved thread to an editor removed after the update landed', async () => {
+    const fixed = fixture();
+    const commentId = await post(fixed, member(OWNER));
+    let updated = false;
+    fixed.hook.before = (sql) => {
+      if (/UPDATE project_comments SET resolved_at/.test(sql)) updated = true;
+      else if (updated && rowRead.test(sql)) {
+        fixed.hook.before = null;
+        withdrawals.removed(fixed.db);
+      }
+    };
+    const response = await worker.fetch(
+      new Request(
+        `https://example.com/api/projects/${fixed.document.projectId}/comments/${commentId}`,
+        {
+          method: 'PATCH',
+          headers: member(EDITOR),
+          body: JSON.stringify({ resolved: true })
+        }
+      ),
+      fixed.env
+    );
+    expect(response.status).toBe(404);
+    expect(await response.text()).not.toContain('Private remark');
+  });
+
+  it('returns no posted comment to a member removed after the insert landed', async () => {
+    const fixed = fixture();
+    let inserted = false;
+    fixed.hook.before = (sql) => {
+      if (/INSERT INTO project_comments/.test(sql)) inserted = true;
+      else if (inserted && rowRead.test(sql)) {
+        fixed.hook.before = null;
+        withdrawals.removed(fixed.db);
+      }
+    };
+    const response = await worker.fetch(
+      new Request(
+        `https://example.com/api/projects/${fixed.document.projectId}/comments`,
+        {
+          method: 'POST',
+          headers: member(EDITOR),
+          body: JSON.stringify({ anchor, text: 'Private remark' })
+        }
+      ),
+      fixed.env
+    );
+    expect(response.status).toBe(404);
+    expect(await response.text()).not.toContain('Private remark');
+  });
+
+  it('returns no posted comment through a link revoked after the insert landed', async () => {
+    const fixed = fixture();
+    const token = 'p'.repeat(43);
+    await new D1R2PersistenceService(fixed.env).createProjectShareLink(
+      OWNER,
+      fixed.document.projectId,
+      {
+        shareLinkId: 'share_posted',
+        mode: 'tweak',
+        tokenHash: await hashProjectInvitationToken(token),
+        createdAt: Math.floor(Date.now() / 1000),
+        comments: true
+      }
+    );
+    let inserted = false;
+    fixed.hook.before = (sql) => {
+      if (/INSERT INTO project_comments/.test(sql)) inserted = true;
+      else if (inserted && rowRead.test(sql)) {
+        fixed.hook.before = null;
+        fixed.db
+          .prepare(
+            "UPDATE project_share_links SET revoked_at = created_at WHERE id = 'share_posted'"
+          )
+          .run();
+      }
+    };
+    const response = await worker.fetch(
+      new Request('https://example.com/api/share/comments', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-openzcad-share-token': token
+        },
+        body: JSON.stringify({ name: 'Sam', anchor, text: 'Private remark' })
+      }),
+      fixed.env
+    );
+    expect(response.status).toBe(404);
+    expect(await response.text()).not.toContain('Private remark');
+  });
+
+  it('still returns them to a live session', async () => {
+    const fixed = signedInAs(EDITOR);
+    await post(fixed, sessionHeaders);
+    const response = await worker.fetch(
+      new Request(
+        `https://example.com/api/projects/${fixed.document.projectId}/comments`,
+        { headers: sessionHeaders }
+      ),
+      fixed.env
+    );
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain('Private remark');
+  });
+});
+
+describe('a refused R2 save whose cleanup delete fails', () => {
+  it('hands its object to the pending-object sweep', async () => {
+    const bucket = objectBucket();
+    const fixed = fixture({ PROJECT_STORAGE: bucket });
+    const service = new D1R2PersistenceService(fixed.env);
+    fixed.hook.before = (sql) => {
+      if (/UPDATE projects\s+SET document_json/.test(sql)) {
+        fixed.hook.before = null;
+        withdrawals.removed(fixed.db);
+      }
+    };
+    bucket.delete.mockRejectedValue(new Error('R2 unavailable'));
+    await expect(
+      service.saveDocument(EDITOR, {
+        projectId: fixed.document.projectId,
+        document: {
+          ...fixed.document,
+          name: 'Refused',
+          version: fixed.document.version + 1
+        },
+        expectedVersion: fixed.document.version
+      })
+    ).rejects.toBeInstanceOf(ProjectNotFoundError);
+    const keys = [...bucket.objects.keys()];
+    expect(keys).toHaveLength(1);
+    expect(
+      fixed.db
+        .prepare(
+          `SELECT object_key, project_id, owner_user_id, bucket
+           FROM r2_pending_objects`
+        )
+        .all()
+    ).toEqual([
+      {
+        object_key: keys[0],
+        project_id: fixed.document.projectId,
+        owner_user_id: OWNER,
+        bucket: 'project-storage'
+      }
+    ]);
+    expect(
+      fixed.db
+        .prepare('SELECT COUNT(*) AS n FROM project_document_objects')
+        .get()
     ).toEqual({ n: 0 });
   });
 });

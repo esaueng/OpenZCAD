@@ -1303,7 +1303,7 @@ export async function updateAppSettings(
   // A single saved token must never follow a provider/endpoint change, and
   // a changed connection is no longer validated. Either change applies in
   // the same transaction as the settings write and only if that write
-  // landed (the row now holds this revision and timestamp): a refused save,
+  // itself changed the row (`changes()`): a refused save,
   // a conflict or an ended session, leaves the credential as it was, and
   // the new route is never published with the old token.
   const credentialChange =
@@ -1372,13 +1372,10 @@ export async function updateAppSettings(
     ? (
         await env.DB.batch([
           write,
-          env.DB.prepare(
-            `${credentialChange}
-             AND EXISTS (
-               SELECT 1 FROM user_settings
-               WHERE user_id = ? AND revision = ? AND updated_at = ?
-             )`
-          ).bind(userId, userId, nextRevision, timestamp)
+          // changes() is the settings write just before it in this
+          // transaction: this request's own write, not a concurrent save
+          // that reached the same revision in the same millisecond.
+          env.DB.prepare(`${credentialChange} AND changes() = 1`).bind(userId)
         ])
       )[0]
     : await write.run();
