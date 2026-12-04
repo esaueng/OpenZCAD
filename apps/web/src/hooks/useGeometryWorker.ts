@@ -907,6 +907,10 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
       if (failed && workerRef.current !== failed) {
         return; // A stale handler from an already-replaced worker.
       }
+      // The failed worker's restore will not complete: what it showed body
+      // by body is taken back, so no partial model stands while a
+      // replacement starts (or waits for the connection) and rebuilds it.
+      withdrawRestoreDisplay();
       rejectOutstanding(workerOutage(message, true));
       lastSyncedKey.current = null;
       readyDocument.current = null;
@@ -1050,6 +1054,9 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
           });
           const projection = projectionReceiver.apply(message.packet);
           if (!projection) {
+            // The rebuild asked for below replaces this one; a restore it
+            // was showing body by body is abandoned with it.
+            withdrawRestoreDisplay();
             const document = hostRef.current.manager()?.document;
             if (
               document &&

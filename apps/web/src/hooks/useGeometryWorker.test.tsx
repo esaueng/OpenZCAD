@@ -6,7 +6,12 @@ import {
   importStepBody,
   booleanBodies
 } from '@openzcad/document-core';
-import { toArtifactId, toBodyId, toUserId } from '@openzcad/shared';
+import {
+  toArtifactId,
+  toBodyId,
+  toUserId,
+  type GeometryReadyState
+} from '@openzcad/shared';
 import { CommandManager } from '@openzcad/command-system';
 import type { GeometryWorkerResult } from '../worker/geometryWorker';
 import { useGeometryWorker } from './useGeometryWorker';
@@ -1374,6 +1379,140 @@ describe('useGeometryWorker', () => {
     } finally {
       onLine.mockRestore();
     }
+  });
+
+  it.each([
+    ['offline, waiting for the connection', false],
+    ['online, respawning', true]
+  ])(
+    'takes back a restore shown body by body when its worker crashes (%s)',
+    async (_case, online) => {
+      // The crashed job's restore will not complete; a partial model must
+      // not stand while the replacement starts (or waits to).
+      installWorker();
+      vi.stubEnv('OZ_BUILD_COMMIT', '');
+      const onLine = vi
+        .spyOn(navigator, 'onLine', 'get')
+        .mockReturnValue(online);
+      try {
+        const document = createProjectDocument(
+          'Restore crash',
+          toUserId('user')
+        );
+        const host = {
+          manager: () => ({ document }) as CommandManager,
+          onDerived: vi.fn(),
+          onGeometryReady: vi.fn<(geometry: GeometryReadyState) => void>(),
+          onError: vi.fn(),
+          showRestoreProgressively: () => true
+        };
+        const { result } = renderHook(() => useGeometryWorker(host));
+        const worker = FakeWorker.instances[0]!;
+        const body = {
+          bodyId: 'first',
+          mesh: {
+            vertices: Float32Array.of(0, 0, 0, 1, 0, 0, 0, 1, 0),
+            indices: Uint32Array.of(0, 1, 2)
+          }
+        };
+        act(() => {
+          result.current.sync(document, [], {
+            persistSession: true,
+            progressiveRestore: true
+          });
+          worker.emit({
+            type: 'projection-delta',
+            projectId: document.projectId,
+            version: document.version,
+            restore: true,
+            packet: new ProjectionSender('restore-crash').encode(
+              document.projectId,
+              {
+                bodyRepresentations: { first: body },
+                warnings: [],
+                updatedAt: document.derived.updatedAt,
+                analysis: 'pending'
+              } as never
+            )
+          });
+        });
+        expect(
+          Object.keys(
+            host.onGeometryReady.mock.calls.at(-1)![0].bodyRepresentations
+          )
+        ).toEqual(['first']);
+        await act(async () => {
+          worker.onerror?.({} as ErrorEvent);
+        });
+        await vi.waitFor(() =>
+          expect(
+            host.onGeometryReady.mock.calls.at(-1)![0].bodyRepresentations
+          ).toEqual({})
+        );
+        expect(host.onGeometryReady).toHaveBeenCalledTimes(2);
+      } finally {
+        onLine.mockRestore();
+      }
+    }
+  );
+
+  it('takes back a restore shown body by body when its stream is rebuilt', () => {
+    installWorker();
+    const document = createProjectDocument('Restore resend', toUserId('user'));
+    const host = {
+      manager: () => ({ document }) as CommandManager,
+      onDerived: vi.fn(),
+      onGeometryReady: vi.fn<(geometry: GeometryReadyState) => void>(),
+      onError: vi.fn(),
+      showRestoreProgressively: () => true
+    };
+    const { result } = renderHook(() => useGeometryWorker(host));
+    const worker = FakeWorker.instances[0]!;
+    const sender = new ProjectionSender('restore-resend');
+    const shown = (bodyIds: string[]) =>
+      sender.encode(document.projectId, {
+        bodyRepresentations: Object.fromEntries(
+          bodyIds.map((bodyId) => [
+            bodyId,
+            {
+              bodyId,
+              mesh: {
+                vertices: Float32Array.of(0, 0, 0, 1, 0, 0, 0, 1, 0),
+                indices: Uint32Array.of(0, 1, 2)
+              }
+            }
+          ])
+        ),
+        warnings: [],
+        updatedAt: document.derived.updatedAt,
+        analysis: 'pending'
+      } as never);
+    const emit = (packet: ReturnType<typeof shown>) =>
+      worker.emit({
+        type: 'projection-delta',
+        projectId: document.projectId,
+        version: document.version,
+        restore: true,
+        packet
+      });
+    act(() => {
+      result.current.sync(document, [], {
+        persistSession: true,
+        progressiveRestore: true
+      });
+      emit(shown(['first']));
+      shown(['first', 'second']); // A publication was dropped.
+      emit(shown(['first', 'second', 'third']));
+    });
+    // The whole projection is asked for again, without the restore shown.
+    expect(worker.postMessage.mock.calls.at(-1)?.[0]).toMatchObject({
+      type: 'sync',
+      forceFull: true
+    });
+    expect(host.onGeometryReady).toHaveBeenCalledTimes(2);
+    expect(
+      host.onGeometryReady.mock.calls.at(-1)![0].bodyRepresentations
+    ).toEqual({});
   });
 
   it('respawns a crashed worker so later requests still settle', async () => {
