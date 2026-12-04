@@ -1268,8 +1268,10 @@ test('Loft operation badge overrides inference and reopens the stored operation 
       { index, additive: index > 0 }
     );
   }
-  const badge = bar.locator('summary[aria-label="Loft options"]');
-  await expect(badge).toHaveText('Cut', { timeout: 45_000 });
+  const badge = bar.locator('summary[aria-label^="Loft options"]');
+  await expect(badge).toHaveAccessibleName('Loft options, Cut', {
+    timeout: 45_000
+  });
   await badge.click();
   await chooseBarOption(bar, 'Operation', 'New body');
   const done = bar.getByRole('button', { name: /Done/ });
@@ -1282,10 +1284,13 @@ test('Loft operation badge overrides inference and reopens the stored operation 
   const row = page.locator('.feature-row-main').filter({ hasText: /^Loft/ });
   await row.click();
   const edit = page.getByRole('group', { name: 'Edit Loft command' });
-  const editBadge = edit.locator('summary[aria-label="Edit Loft options"]');
-  await expect(editBadge).toHaveText('New body');
+  const editBadge = edit.locator('summary[aria-label^="Edit Loft options"]');
+  await expect(editBadge).toHaveAccessibleName('Edit Loft options, New body');
   await editBadge.click();
   await chooseBarOption(edit, 'Operation', 'Cut');
+  await editBadge.click();
+  await expect(edit.getByText('Target', { exact: true })).toBeVisible();
+  await editBadge.click();
   const apply = edit.getByRole('button', { name: /Done/ });
   await expect(apply).toBeEnabled({ timeout: 30_000 });
   await apply.click();
@@ -1310,5 +1315,5 @@ test('Loft operation badge overrides inference and reopens the stored operation 
   await expectBodyCount(page, 1);
   await revealModelPanel(page, 'History');
   await row.click();
-  await expect(editBadge).toHaveText('Cut');
+  await expect(editBadge).toHaveAccessibleName('Edit Loft options, Cut');
 });

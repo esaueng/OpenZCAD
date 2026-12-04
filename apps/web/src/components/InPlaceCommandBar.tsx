@@ -155,7 +155,7 @@ function profileOperationRows(input: ProfileOperationOptions) {
     const hasTarget = bodies.some((body) => body.value === target);
     rows.push({
       id: 'profileTarget',
-      label: 'Target body',
+      label: 'Target',
       value: hasTarget ? target! : '',
       choices: hasTarget
         ? bodies
@@ -546,6 +546,9 @@ export function InPlaceCommandBar({
     ]
   );
   const operationLabel = profileOptions?.label ?? providedOperationLabel;
+  const optionsName = operationLabel
+    ? `${title} options, ${operationLabel}`
+    : `${title} options`;
   const hasOptions =
     profileOptions !== null ||
     options.length > 0 ||
@@ -664,7 +667,7 @@ export function InPlaceCommandBar({
             <button
               type="button"
               className="compact-tray-button compact-tray-options"
-              aria-label={`${title} options`}
+              aria-label={optionsName}
               aria-expanded={optionsOpen}
               aria-controls={optionsId}
               title={operationLabel ?? 'Options'}
@@ -807,9 +810,9 @@ export function InPlaceCommandBar({
           <summary
             {...(tray
               ? { 'aria-hidden': true, tabIndex: -1 }
-              : { 'aria-label': `${title} options`, title: 'Options' })}
+              : { 'aria-label': optionsName, title: optionsName })}
           >
-            {options.length > 0 || values.length > 0 ? (
+            {operationLabel || options.length > 0 || values.length > 0 ? (
               <SlidersHorizontal size={14} aria-hidden="true" />
             ) : (
               <MoreHorizontal size={14} aria-hidden="true" />

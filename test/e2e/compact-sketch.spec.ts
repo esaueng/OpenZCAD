@@ -476,7 +476,7 @@ test.describe('the compact sketch', () => {
         const row = sheet(page).locator(
           '.compact-command-row .compact-tray-row'
         );
-        await row.getByRole('button', { name: 'Extrude options' }).tap();
+        await row.getByRole('button', { name: /^Extrude options, / }).tap();
         await bar.getByRole('button', { name: 'Distance', exact: true }).tap();
         await keypadEntry(
           page,

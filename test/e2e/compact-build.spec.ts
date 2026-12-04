@@ -904,7 +904,9 @@ test.describe('Build in the compact workspace', () => {
     // Done waits for a distance: set in Options, under the pinned row.
     const done = toolRow(page).getByRole('button', { name: 'Done' });
     await expect(done).toBeDisabled();
-    await toolRow(page).getByRole('button', { name: 'Extrude options' }).tap();
+    await toolRow(page)
+      .getByRole('button', { name: /^Extrude options, / })
+      .tap();
     await expect(sheet(page)).toHaveAttribute('data-detent', /half|full/);
     // Its value opens the keypad, in the bar under the pinned row.
     await bar.getByRole('button', { name: 'Distance', exact: true }).tap();
@@ -1062,7 +1064,7 @@ test.describe('Sketch in the compact workspace', () => {
         .toBe(1);
       const done = toolRow(page).getByRole('button', { name: 'Done' });
       await toolRow(page)
-        .getByRole('button', { name: 'Extrude options' })
+        .getByRole('button', { name: /^Extrude options, / })
         .tap();
       await bar.getByRole('button', { name: 'Distance', exact: true }).tap();
       await keypadEntry(page, bar.getByRole('dialog', { name: /value$/ }), '8');
