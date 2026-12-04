@@ -352,7 +352,7 @@ def check_pr_budget(repo, baseline, base, head):
     if count > PR_MAX_COMMITS:
         raise PrivacyError("PR commit count exceeds the admission limit.")
     total = 0
-    with object_requests(repo, [head], [baseline], PR_MAX_OBJECTS) as requests:
+    with object_requests(repo, [head], [baseline, base], PR_MAX_OBJECTS) as requests:
         with stream_git(repo, "cat-file", "--batch-check=%(objectsize)", stdin=requests) as sizes:
             for line in sizes:
                 if not line.strip().isdigit():

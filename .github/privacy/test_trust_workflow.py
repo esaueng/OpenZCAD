@@ -35,13 +35,6 @@ class WorkflowTrustTests(unittest.TestCase):
         self.assertIn("needs.pr-admission.result == 'success'", protected)
         self.assertNotIn("'pull_request_target'", protected)
 
-    def test_metadata_edits_do_not_duplicate_pr_audits(self):
-        workflow = Path(__file__).parents[1] / 'workflows' / 'history-privacy.yml'
-        text = workflow.read_text()
-        self.assertNotIn('edited', text.split('  workflow_run:', 1)[0])
-        self.assertIn('github.event.pull_request.number || inputs.audit_pr || github.run_id', text)
-        self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request_target' }}", text)
-
     def test_requester_has_no_credentials_or_write_permissions(self):
         text = (Path(__file__).parents[1] / 'workflows' / 'history-privacy-request.yml').read_text()
         self.assertNotIn('secrets.', text)

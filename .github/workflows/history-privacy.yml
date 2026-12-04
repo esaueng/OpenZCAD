@@ -3,7 +3,7 @@ name: History privacy
 on:
   pull_request_target:
     branches: [main]
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, edited, ready_for_review]
   workflow_run:
     workflows: ['History privacy request']
     types: [completed]
@@ -25,7 +25,11 @@ permissions:
   pull-requests: read
 
 concurrency:
-  group: history-privacy-${{ github.event_name }}-${{ github.event.pull_request.number || inputs.audit_pr || github.run_id }}
+  # Metadata edits skip admission and must not replace an active PR run.
+  group: >-
+    history-privacy-${{ github.event_name }}-${{
+    ((github.event.action != 'edited' || github.event.changes.base != null) && github.event.pull_request.number)
+    || inputs.audit_pr || format('run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request_target' }}
 
 jobs:
@@ -35,6 +39,7 @@ jobs:
     if: >-
       github.ref == 'refs/heads/main' &&
       ((github.event_name == 'pull_request_target' &&
+        (github.event.action != 'edited' || github.event.changes.base != null) &&
         github.event.pull_request.head.repo.id == github.event.repository.id) ||
        (github.event_name == 'workflow_dispatch' && inputs.audit_pr != ''))
     runs-on: ubuntu-24.04

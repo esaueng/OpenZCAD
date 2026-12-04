@@ -56,20 +56,21 @@ ignores requester conclusions, outputs and artifacts. Every push request audits
 all advertised owner branches/tags as well as the originally requested head, so
 annotated-tag objects and their metadata cannot be lost by event peeling.
 The requester runs for pushes to `main`, tag pushes and merge-queue candidates.
-Same-repository PR updates go through a read-only admission job. Each PR's
-new run cancels the previous one, and title and description edits don't request
-another audit. An external PR gets no App verdict until a maintainer reviews
+Same-repository PR updates and retargets to `main` go through a read-only
+admission job. Each new audit run cancels the previous one for that PR. Edits
+limited to title or description skip admission and leave active runs in place.
+An external PR gets no App verdict until a maintainer reviews
 its exact head and runs **History privacy** from `main` with `audit_pr` set to
 the PR number and `audit_head` set to the full reviewed SHA. A changed head
-requires fresh authorization. A PR retargeted to `main` can use the same
-procedure if its current head lacks checks.
+requires fresh authorization.
 
-PR admission caps commits beyond the PR base at 512, the incoming Git pack
-at 256 MiB, and the audited range at 75,000 objects, 32 MiB per object and
-4 GiB total inflated bytes. Admission runs without protected secrets.
-The protected job rechecks the exact head and the same limits on its fresh
-fetch. The scheduled full owner-ref audit and the merge queue keep their
-existing scan scope.
+PR admission caps commits beyond the PR base at 512 and the incoming Git pack
+at 256 MiB. Objects newly reachable from the PR head relative to the base and
+policy baseline are limited to 75,000 objects, 32 MiB per object and 4 GiB
+total inflated bytes. Admission runs without protected secrets. The protected
+job rechecks the exact head and the same limits on its fresh fetch. The PR
+privacy scan still checks the range from the policy baseline. The scheduled
+full owner-ref audit and the merge queue keep their existing scan scope.
 Incoming Git objects are fetched into a fresh bare repository as data. The audit
 never checks out incoming trees, runs their programs, installs their dependencies,
 loads their configuration or uploads their contents as artifacts. Git subprocesses

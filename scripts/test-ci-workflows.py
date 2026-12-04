@@ -23,11 +23,11 @@ class Context(dict):
         return Context(value) if isinstance(value, dict) else value
 
 
-def evaluate(expression, github):
-    source = expression[3:-3].replace("&&", " and ").replace("||", " or ")
+def evaluate(expression, github, inputs=None):
+    source = " ".join(expression[3:-3].splitlines()).replace("&&", " and ").replace("||", " or ")
     source = re.sub(r"\btrue\b(?!\')", "True", source)
     source = re.sub(r"\bfalse\b(?!\')", "False", source)
-    names = {"github": Context(github)}
+    names = {"github": Context(github), "inputs": Context(inputs or {}), "null": None}
     def visit(node):
         if isinstance(node, ast.Constant):
             return node.value
@@ -132,6 +132,40 @@ class CIWorkflowTests(unittest.TestCase):
             upload.index("Verify the inert upload boundary"),
             upload.index("CLOUDFLARE_API_TOKEN"),
         )
+
+    def test_history_privacy_admits_retargets_without_reauditing_metadata_edits(self):
+        workflow = (ROOT / ".github/workflows/history-privacy.yml").read_text()
+        trigger = workflow.split("  pull_request_target:\n", 1)[1].split("  workflow_run:", 1)[0]
+        self.assertIn("branches: [main]", trigger)
+        activities = re.search(r"types: \[(.+)\]", trigger)[1].split(", ")
+        self.assertIn("edited", activities)
+        admission = workflow.split("  pr-admission:\n", 1)[1].split("    runs-on:", 1)[0]
+        condition = "${{ " + admission.split("    if: >-\n", 1)[1] + " }}"
+        group = re.search(r"(?ms)^  group: .*-(\$\{\{.+?\}\})\s*\n  cancel-in-progress", workflow)[1]
+        self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request_target' }}", workflow)
+
+        github = {
+            "event_name": "pull_request_target",
+            "ref": "refs/heads/main",
+            "run_id": 101,
+            "event": {
+                "action": "synchronize",
+                "pull_request": {"number": 7, "head": {"repo": {"id": 1}}},
+                "repository": {"id": 1},
+            },
+        }
+        self.assertTrue(evaluate(condition, github))
+        active_key = evaluate(group, github)
+        github["run_id"] = 102
+        github["event"]["action"] = "edited"
+        github["event"]["changes"] = {"title": {"from": "old"}, "body": {"from": "old"}}
+        self.assertFalse(evaluate(condition, github))
+        self.assertNotEqual(active_key, evaluate(group, github))
+        github["event"]["changes"]["base"] = {"ref": {"from": "parent-branch"}}
+        self.assertTrue(evaluate(condition, github))
+        self.assertEqual(active_key, evaluate(group, github))
+        github["event"]["pull_request"]["head"]["repo"]["id"] = 2
+        self.assertFalse(evaluate(condition, github))
 
     def test_label_events_keep_required_reusable_checks(self):
         group = re.search(r"^  group: .*?(\$\{\{.+\}\})$", CALLER, re.M)[1]

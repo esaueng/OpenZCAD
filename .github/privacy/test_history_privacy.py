@@ -312,6 +312,24 @@ class HistoryTests(unittest.TestCase):
                 guard.fetch_oid(self.repo, self.base, bounded=True)
         self.assertEqual((self.root / "incoming.pack").stat().st_size, 1024)
 
+    def test_pr_budget_excludes_objects_reachable_from_the_base(self):
+        for index in range(8):
+            self.commit(f"upstream-{index}.txt", bytes([index]) * 1024, "upstream fixture")
+        base = self.oid()
+        self.commit("small-pr.txt", b"small PR", "small PR fixture")
+        small_head = self.oid()
+        self.commit("large-pr.txt", b"x" * 2048, "large PR fixture")
+        large_head = self.oid()
+
+        for limit, value, message in (
+                ("PR_MAX_OBJECTS", 3, "object count"),
+                ("PR_MAX_OBJECT_BYTES", 512, "inflated object bytes"),
+                ("PR_MAX_INFLATED_BYTES", 768, "inflated object bytes")):
+            with self.subTest(limit=limit), patch.object(guard, limit, value):
+                guard.check_pr_budget(self.repo, self.base, base, small_head)
+                with self.assertRaisesRegex(guard.PrivacyError, message):
+                    guard.check_pr_budget(self.repo, self.base, base, large_head)
+
     def test_push_request_catches_annotated_tag_metadata_on_a_clean_commit(self):
         head = self.oid()
         self.run_git("tag", "-a", "dirty-metadata", "-m", REMOVED.decode())
