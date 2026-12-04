@@ -108,7 +108,7 @@ function setup(
        VALUES (?, ?, ?, ?)`
     )
     .run(
-      createHash('sha256').update(TOKEN).digest('hex'),
+      tokenHash(TOKEN),
       USER,
       Math.floor(Date.now() / 1_000),
       Math.floor(Date.now() / 1_000) + 86_400
@@ -195,7 +195,7 @@ function setup(
       new Request(`https://example.com/api/assistant/proposals${query}`, {
         method: 'POST',
         headers: {
-          cookie: `__Host-openzcad_session=${TOKEN}`,
+          cookie: `__Host-openzcad_session=${TOKEN.padEnd(43, 'x')}`,
           'cf-connecting-ip': '203.0.113.47'
         },
         body: JSON.stringify({ prompt, retryAttempt, digest })
@@ -278,7 +278,9 @@ describe('Free on the zero-data-retention route', () => {
       // The status every plan reads names the same route.
       const status = await worker.fetch(
         new Request('https://example.com/api/assistant/status', {
-          headers: { cookie: `__Host-openzcad_session=${TOKEN}` }
+          headers: {
+            cookie: `__Host-openzcad_session=${TOKEN.padEnd(43, 'x')}`
+          }
         }),
         route.env
       );
@@ -366,7 +368,7 @@ function addAccount(userId: string, email: string, token: string) {
        VALUES (?, ?, ?, ?)`
     )
     .run(
-      createHash('sha256').update(token).digest('hex'),
+      tokenHash(token),
       userId,
       Math.floor(Date.now() / 1_000),
       Math.floor(Date.now() / 1_000) + 86_400
@@ -382,7 +384,7 @@ function call(
     new Request(`https://example.com${path}`, {
       method: init.method ?? 'GET',
       headers: {
-        cookie: `__Host-openzcad_session=${init.token ?? TOKEN}`,
+        cookie: `__Host-openzcad_session=${(init.token ?? TOKEN).padEnd(43, 'x')}`,
         origin: 'https://example.com',
         'content-type': 'application/json',
         'cf-connecting-ip': '203.0.113.47'
@@ -1668,7 +1670,7 @@ function expiringMidDecline(db: D1Database, token: string): D1Database {
 }
 
 function tokenHash(token: string) {
-  return createHash('sha256').update(token).digest('hex');
+  return createHash('sha256').update(token.padEnd(43, 'x')).digest('hex');
 }
 
 /** Another session for an existing account. */

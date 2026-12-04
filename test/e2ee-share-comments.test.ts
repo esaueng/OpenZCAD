@@ -329,11 +329,11 @@ describe(
           editor.fetcher(path, init)
         )
       });
-      await editorComments.create(projectId, OWNER, 'Editor', {
+      await editorComments.create(projectId, 'Editor', {
         parentId: threadId,
         text: 'Member reply'
       });
-      const merged = await editorComments.list(projectId, OWNER, read.comments);
+      const merged = await editorComments.list(projectId, read.comments);
       expect(
         merged.comments.find((c) => c.text === 'Member reply')
       ).toMatchObject({
@@ -592,7 +592,7 @@ describe(
         }
       });
       await expect(
-        isolated.create(projectId, OWNER, 'Editor', {
+        isolated.create(projectId, 'Editor', {
           anchor: PIN,
           text: 'A comment over the aggregate limit'
         })
@@ -603,7 +603,7 @@ describe(
       srv.db
         .prepare('DELETE FROM e2ee_project_comment_logs WHERE user_id = ?')
         .run('user_retired_fixture');
-      await isolated.create(projectId, OWNER, 'Editor', {
+      await isolated.create(projectId, 'Editor', {
         anchor: PIN,
         text: 'A comment that fits'
       });

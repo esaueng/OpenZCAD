@@ -353,6 +353,7 @@ describe('assistant provider usage guard', () => {
   it('blocks repeated proposal-route dispatches after the configured limit', async () => {
     using sqlite = migratedDatabase();
     const id = 'user_allowed_test';
+    const token = 's'.repeat(43);
     const now = Math.floor(Date.now() / 1_000);
     sqlite
       .prepare('INSERT INTO users (id, email, created_at) VALUES (?, ?, ?)')
@@ -363,7 +364,7 @@ describe('assistant provider usage guard', () => {
       VALUES (?, ?, ?, ?)`
       )
       .run(
-        createHash('sha256').update('test-session').digest('hex'),
+        createHash('sha256').update(token).digest('hex'),
         id,
         now,
         now + 3600
@@ -404,7 +405,7 @@ describe('assistant provider usage guard', () => {
       new Request('https://example.com/api/assistant/proposals', {
         method: 'POST',
         headers: {
-          cookie: '__Host-openzcad_session=test-session',
+          cookie: `__Host-openzcad_session=${token}`,
           'cf-connecting-ip': '203.0.113.44'
         },
         body: JSON.stringify({
@@ -694,7 +695,7 @@ describe('premium assistant enforcement', () => {
     };
     const response = await worker.fetch(
       new Request('https://example.com/api/session', {
-        headers: { cookie: '__Host-openzcad_session=test-token' }
+        headers: { cookie: `__Host-openzcad_session=${'t'.repeat(43)}` }
       }),
       env
     );
@@ -750,7 +751,7 @@ it('charges the account write budget before locking the proposal body', async ()
   const db = assistantGuardD1().db;
   const request = new Request(assistantRequest(), {
     method: 'POST',
-    headers: { cookie: '__Host-openzcad_session=test-session' },
+    headers: { cookie: `__Host-openzcad_session=${'t'.repeat(43)}` },
     body: '{}'
   });
   const reader = vi.spyOn(request.body!, 'getReader');

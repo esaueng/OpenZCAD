@@ -41,6 +41,7 @@ import {
   head,
   integrityRefusal,
   memberRow,
+  memberUploadSessions,
   ownerRef,
   refusedWith,
   serverKeyEpoch,
@@ -325,6 +326,7 @@ describe('role changes (slice 5-4)', { timeout: 30_000 }, () => {
     expect(written.signer_user_id).toBe(OTHER);
     expect(await ownProjectRole(member.groups, projectId)).toBe('editor');
 
+    memberUploadSessions(srv, projectId, OTHER);
     const before = serverKeyEpoch(srv, projectId);
     const state = await changeMemberRole(
       laptop.groups,
@@ -333,6 +335,12 @@ describe('role changes (slice 5-4)', { timeout: 30_000 }, () => {
       'viewer'
     );
     expect(state.keyEpoch).toBe(before + 1);
+    expect(
+      rows(
+        srv,
+        'SELECT id FROM revoked_collaborator_upload_sessions ORDER BY id'
+      )
+    ).toEqual([{ id: 'expired-member-upload' }, { id: 'live-member-upload' }]);
     // The Worker mirrored the role in the Commit's own batch, with an event.
     expect(mirrored(srv, projectId)).toEqual([
       { user_id: OTHER, role: 'viewer' }

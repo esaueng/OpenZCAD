@@ -3863,13 +3863,11 @@ export const commandFactories = {
     );
   },
   addAssemblyCoupling(
-    payload: AssemblyCouplingAddInput
+    payload: AssemblyCouplingAddInput,
+    label = 'Couple joints'
   ): CommandDefinition<AssemblyCouplingAddInput> {
-    return makeCommand(
-      'assembly.coupling.add',
-      'Couple joints',
-      payload,
-      (document) => addAssemblyCoupling(document, payload)
+    return makeCommand('assembly.coupling.add', label, payload, (document) =>
+      addAssemblyCoupling(document, payload)
     );
   },
   updateAssemblyCoupling(

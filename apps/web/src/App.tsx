@@ -632,10 +632,7 @@ import {
   assistantDisabledReason,
   UNSETTLED_ENCRYPTED_PROJECT_ASSISTANT_NOTICE
 } from './lib/assistant/encryptedProject';
-import {
-  refreshEncryptedMemberRole,
-  useEncryptedMemberRole
-} from './lib/e2ee/useEncryptedMemberRole';
+import { refreshEncryptedMemberRole } from './lib/e2ee/useEncryptedMemberRole';
 import { useAssistantConsentGate } from './lib/assistant/consentGate';
 import {
   answerBuiltInAssistantFromPanel,
@@ -825,6 +822,12 @@ import {
 } from './components/LiveSessionNotice';
 import { ENCRYPTED_COMMENTS_UNAVAILABLE } from './lib/commentsAvailability';
 import type { MemberCommentContext } from './lib/memberComments';
+import {
+  COMMENT_OWNER_RETRY_MS,
+  commentPanelRole,
+  sharingDialogRole,
+  useProjectOwnership
+} from './lib/projectOwnership';
 import type { LinkCommentsAccess } from './lib/e2ee/shareComments';
 import { WorkspaceEmptyState } from './components/WorkspaceEmptyState';
 import {
@@ -1387,6 +1390,7 @@ import type {
   MovePreview,
   MoveSnap,
   SectionPlaneId,
+  SectionPlaneSelection,
   SectionViewSettings,
   WheelDevice
 } from '@openzcad/viewport';
@@ -1396,7 +1400,7 @@ import type {
 } from './lib/sectionOutline';
 import {
   carrySectionOffset,
-  sectionAxisRangeForBodies
+  sectionRangeForBodies
 } from './lib/sectionAxisRange';
 
 /**
@@ -4107,6 +4111,8 @@ export function App() {
   const [projectComments, setProjectComments] = useState<{
     projectId: string;
     comments: ProjectComment[];
+    /** An encrypted project's owner by its verified MLS roles (#2618). */
+    verifiedOwnerUserId?: string | null;
   } | null>(null);
   const [commentsError, setCommentsError] = useState<string | null>(null);
   const [commentPlacing, setCommentPlacing] = useState(false);
@@ -8077,22 +8083,26 @@ export function App() {
     (cloudProjectIds.has(doc.projectId) ||
       remoteVersionsRef.current.has(doc.projectId))
   );
-  // A member's copy of someone else's end-to-end encrypted project (ADR-024
-  // slice 5-4): its edits go through the encrypted store, which writes only
-  // on top of the head it read, not through the plaintext room. What the
-  // member may do comes from the project's MLS roles, not the room.
-  const encryptedMemberProject = Boolean(
-    !shareSession &&
-    activeProjectIsCloud &&
-    session &&
-    doc &&
-    doc.ownerUserId !== session.userId &&
-    isEncryptedProject(doc.projectId)
-  );
-  const encryptedMemberRole = useEncryptedMemberRole(
-    encryptedMemberProject ? (doc?.projectId ?? null) : null,
-    encryptedMemberProject
-  );
+  // Who owns the open project (`projectOwnership.ts`): an encrypted
+  // project's owner by this account's verified role, never the document's
+  // `ownerUserId`, which any editor writes (#2618). A member's copy of
+  // someone else's encrypted project (ADR-024 slice 5-4) has its edits go
+  // through the encrypted store, which writes only on top of the head it
+  // read, not through the plaintext room; what the member may do comes from
+  // the project's MLS roles, not the room. Until the role is read, the
+  // owner's own project is held as one too.
+  const ownership = useProjectOwnership({
+    document: doc,
+    sessionUserId: session?.userId ?? null,
+    shareSession: Boolean(shareSession),
+    inAccount: activeProjectIsCloud,
+    cloudAvailable,
+    localUserId,
+    comments: projectComments
+  });
+  const encryptedMemberRole = ownership.encryptedRole;
+  const ownsAccountDocument = ownership.ownsProject;
+  const encryptedMemberProject = ownership.encryptedMemberProject;
   const encryptedMemberRoleRef = useRef(encryptedMemberRole);
   encryptedMemberRoleRef.current = encryptedMemberRole;
   // Why an encrypted member cannot edit, if it cannot: a viewer, or a role
@@ -8111,7 +8121,7 @@ export function App() {
     !shareSession &&
     activeProjectIsCloud &&
     session &&
-    doc?.ownerUserId !== session.userId &&
+    !ownsAccountDocument &&
     !encryptedMemberProject
   );
   // Discovery may display the model before the optional capability read ends.
@@ -8324,10 +8334,7 @@ export function App() {
     collaboration.lease.expiresAt > Date.now()
   );
   const sharedProjectDisabled = Boolean(
-    !projectSharingPreferenceEnabled &&
-    doc &&
-    session &&
-    doc.ownerUserId !== session.userId
+    !projectSharingPreferenceEnabled && doc && session && !ownsAccountDocument
   );
   // Being moved to encrypted storage (ADR-024 Phase 7): held in View like a
   // read-only seat, since the account refuses its writes meanwhile and the
@@ -8351,7 +8358,7 @@ export function App() {
       session &&
       !shareSession &&
       activeProjectIsCloud &&
-      doc.ownerUserId === session.userId
+      ownsAccountDocument
     ),
     encryptedNow: encryptedProjectOpen,
     userId: session?.userId ?? null,
@@ -8863,11 +8870,7 @@ export function App() {
         : assembleMode
           ? 'Assemble mode edits the assembly only — switch to Tweak or Build to change parameters'
           : projectEditDisabledReason;
-  const ownsOpenProject = Boolean(
-    doc &&
-    (doc.ownerUserId === session?.userId ||
-      (!cloudAvailable && doc.ownerUserId === localUserId))
-  );
+  const ownsOpenProject = ownership.ownsOpenProject;
   // Editors keep rename in the modeling workspace only; Tweak is a reading
   // workspace like View, so it stays owner-only too.
   const hasProjectRenameAccess =
@@ -16720,13 +16723,13 @@ export function App() {
   }
 
   /**
-   * The live model's extent along the axis a section plane slides on, so the
-   * offset slider spans exactly the geometry it can cut. Null with no bodies.
+   * The live model's extent along the normal a section plane slides on, so
+   * the offset slider spans the geometry it can cut. Null with no bodies.
    */
-  function sectionAxisRange(
-    plane: SectionPlaneId
+  function sectionRange(
+    section: SectionPlaneSelection
   ): { min: number; max: number } | null {
-    return sectionAxisRangeForBodies(plane, viewerBodies);
+    return sectionRangeForBodies(section, viewerBodies);
   }
 
   /**
@@ -16998,7 +17001,7 @@ export function App() {
    */
   function setSectionPlane(plane: SectionPlaneId) {
     pendingSectionRestoreRef.current = null;
-    const range = sectionAxisRange(plane);
+    const range = sectionRange({ plane });
     // Switching planes keeps the thumb where it was along the slider.
     const previous = viewerSettingsRef.current.sectionView;
     const offset = range
@@ -17006,7 +17009,7 @@ export function App() {
           previous
             ? {
                 offset: sectionToViewport(previous).offset,
-                range: sectionAxisRange(previous.plane)
+                range: sectionRange(previous)
               }
             : null,
           range
@@ -25390,19 +25393,14 @@ export function App() {
         : !session || !activeProjectIsCloud
           ? 'Save this project to your account to comment on it.'
           : null;
-  const commentRole: ProjectAccessRole =
-    doc && isEncryptedProject(doc.projectId)
-      ? // An encrypted thread is resolved by its author or the owner
-        // (`mergeCommentLogs`), so the panel offers no more.
-        session && doc.ownerUserId === session.userId
-        ? 'owner'
-        : 'viewer'
-      : (collaboration.role ??
-        (session && doc?.ownerUserId === session.userId ? 'owner' : 'viewer'));
+  const commentRole: ProjectAccessRole = commentPanelRole(
+    ownership,
+    session?.userId ?? null,
+    collaboration.role ?? null
+  );
   /** Who a member's comment change acts for (L08 slice 8). */
   function commentContext(): MemberCommentContext {
     return {
-      ownerUserId: managerRef.current?.document.ownerUserId ?? '',
       authorName: sessionRef.current?.displayName || 'A member'
     };
   }
@@ -25414,11 +25412,15 @@ export function App() {
     try {
       const link = shareSessionRef.current;
       const { visitorComments, memberComments } = await loadCommentsApi();
-      const { comments, warning } = link?.comments
-        ? { comments: await visitorComments.list(link), warning: null }
-        : await memberComments.list(projectId, commentContext());
+      const { comments, warning, verifiedOwnerUserId } = link?.comments
+        ? {
+            comments: await visitorComments.list(link),
+            warning: null,
+            verifiedOwnerUserId: undefined
+          }
+        : await memberComments.list(projectId);
       if (managerRef.current?.document.projectId !== projectId) return;
-      setProjectComments({ projectId, comments });
+      setProjectComments({ projectId, comments, verifiedOwnerUserId });
       // An encrypted project's member log left out is said, not hidden.
       setCommentsError(warning);
     } catch (error) {
@@ -25435,6 +25437,27 @@ export function App() {
     void loadComments(doc.projectId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [commentsOpen, doc?.projectId, commentsUnavailableReason]);
+  // An encrypted project's owner that could not be verified (#2618) is read
+  // again while the panel stays open, so the owner's moderation returns
+  // without reopening it.
+  const commentsOwnerUnverified = Boolean(
+    commentsOpen &&
+    doc &&
+    !commentsUnavailableReason &&
+    projectComments?.projectId === doc.projectId &&
+    projectComments.verifiedOwnerUserId === null
+  );
+  useEffect(() => {
+    if (!commentsOwnerUnverified || !doc) return;
+    const projectId = doc.projectId;
+    // Every interval, whether the last read failed or not.
+    const timer = window.setInterval(
+      () => void loadComments(projectId),
+      COMMENT_OWNER_RETRY_MS
+    );
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [commentsOwnerUnverified, doc?.projectId]);
   function openComments() {
     if (compactShell) {
       openCompactPanel('comments');
@@ -43324,7 +43347,7 @@ export function App() {
                 : `${artifact.kind} · ${Math.max(1, Math.round(artifact.bytes / 1024))} KB`,
             download: () => void handleDownloadProjectArtifact(artifact)
           })),
-          ...(session?.userId === doc.ownerUserId && activeProjectIsCloud
+          ...(ownsAccountDocument && activeProjectIsCloud
             ? {
                 meshCleanup: {
                   document: doc,
@@ -43412,7 +43435,7 @@ export function App() {
             }}
             section={{
               current: viewportViewerSettings.sectionView ?? null,
-              rangeFor: sectionAxisRange,
+              rangeFor: sectionRange,
               outline: sectionOutline,
               units: viewportUnits ?? doc.units,
               onToggle: toggleSectionView,
@@ -43786,7 +43809,7 @@ export function App() {
           localOnlySourceCount={localOnlySources.length}
           artifacts={storedFiles}
           meshCleanup={
-            session?.userId === doc.ownerUserId && activeProjectIsCloud
+            ownsAccountDocument && activeProjectIsCloud
               ? {
                   document: doc,
                   getDocument: () => managerRef.current?.document ?? null,
@@ -45180,7 +45203,7 @@ export function App() {
             onToggleOrbitMode={toggleOrbitMode}
             sectionRange={
               viewerSettings.sectionView
-                ? sectionAxisRange(viewerSettings.sectionView.plane)
+                ? sectionRange(viewerSettings.sectionView)
                 : null
             }
             onToggleSection={toggleSectionView}
@@ -45944,8 +45967,7 @@ export function App() {
                     controlsShown: !(
                       modelingLocked ||
                       panelState.sectionPanelOpen === false ||
-                      sectionAxisRange(viewerSettings.sectionView.plane) ===
-                        null
+                      sectionRange(viewerSettings.sectionView) === null
                     )
                   }
                 : null
@@ -46858,19 +46880,9 @@ export function App() {
                   }
                 }}
                 role={
-                  // A member's role in an encrypted project is its MLS
-                  // role (slice 5-4), not the room's.
-                  encryptedMemberProject
-                    ? encryptedMemberRole
-                    : (collaboration.role ??
-                      // An encrypted project's sharing goes through its MLS
-                      // group, not the room (slice 5-3b): its owner manages
-                      // it even while no room confirms the role.
-                      (isEncryptedProject(doc.projectId) &&
-                      session &&
-                      doc.ownerUserId === session.userId
-                        ? 'owner'
-                        : null))
+                  // An encrypted member's MLS role, not the room's
+                  // (`sharingDialogRole`).
+                  sharingDialogRole(ownership, collaboration.role ?? null)
                 }
                 collaborationStatus={collaboration.status}
                 collaborationFailure={collaboration.failureReason}

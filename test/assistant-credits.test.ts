@@ -995,7 +995,7 @@ describe('Premium spend ceiling', () => {
 describe('retry feedback through the proposal route', () => {
   // Review round 3, finding 3: a prompt that ended like a retry's lost its
   // last lines, on the first attempt as on a retry.
-  const TOKEN = 'credits-route-session';
+  const TOKEN = 'c'.repeat(43);
   const ROUTE_USER = 'user_route_credits';
   const digest = {
     schemaVersion: 3,
