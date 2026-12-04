@@ -6,6 +6,7 @@ export interface ShaprImportLimits {
   maxOtherEntryBytes: number;
   maxDeclaredOutputBytes: number;
   maxCompressionRatio: number;
+  maxSettingsRows: number;
   maxHistoryNodes: number;
   maxRecoveredOperations: number;
   maxSketches: number;
@@ -28,6 +29,8 @@ export const DEFAULT_SHAPR_IMPORT_LIMITS: Readonly<ShaprImportLimits> = {
   maxOtherEntryBytes: 16 * 1024 * 1024,
   maxDeclaredOutputBytes: 96 * 1024 * 1024,
   maxCompressionRatio: 100,
+  // v269 reads a handful of settings; allow room for future optional keys.
+  maxSettingsRows: 128,
   maxHistoryNodes: 50_000,
   maxRecoveredOperations: 5_000,
   maxSketches: 2_000,
@@ -47,3 +50,6 @@ export function resolveShaprImportLimits(
 ): ShaprImportLimits {
   return { ...DEFAULT_SHAPR_IMPORT_LIMITS, ...overrides };
 }
+
+/** Same inspection time budget as STEP, including SQLite integrity checks. */
+export const SHAPR_INSPECTION_TIMEOUT_MS = 120_000;

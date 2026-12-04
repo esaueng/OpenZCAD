@@ -50,14 +50,16 @@ export function freeNames(
         ].map((node) => node.name.trim())
       : []
   );
+  const nextSuffix = new Map<string, number>();
   return wanted.map((raw) => {
     const name = raw.trim() || 'Body';
     let candidate = name;
     if (taken.has(candidate)) {
       const stem = /^(.*\S)\s+[1-9]\d*$/.exec(name)?.[1] ?? name;
-      let number = 2;
+      let number = nextSuffix.get(stem) ?? 2;
       while (taken.has(`${stem} ${number}`)) number += 1;
       candidate = `${stem} ${number}`;
+      nextSuffix.set(stem, number + 1);
     }
     taken.add(candidate);
     return candidate;
