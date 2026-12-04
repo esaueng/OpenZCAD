@@ -6,6 +6,11 @@ import {
   type GeometryBodyRepresentation,
   type ProjectDocument
 } from '@openzcad/shared';
+import {
+  sectionCutPoint,
+  sectionPlaneGeometry,
+  type SectionPlaneGeometry
+} from '@openzcad/viewport/section-plane';
 import type { GeometryWorkerApi } from '../hooks/useGeometryWorker';
 import type { MeasurementViewportAnnotation } from './measurements';
 import { formatMeasuredQuantity } from './model';
@@ -298,19 +303,17 @@ export interface SectionOutlineStatus {
 export function sectionPlaneSpec(
   section: SectionViewSettings
 ): ExactSectionPlane {
-  const axis: ExactSectionPlane['normal'] =
-    section.plane === 'XY'
-      ? [0, 0, 1]
-      : section.plane === 'XZ'
-        ? [0, 1, 0]
-        : [1, 0, 0];
+  return sectionPlaneSpecFor(sectionPlaneGeometry(section), section.offset);
+}
+
+/** {@link sectionPlaneSpec} for a plane given as an origin and unit normal. */
+export function sectionPlaneSpecFor(
+  geometry: SectionPlaneGeometry,
+  offset: number
+): ExactSectionPlane {
   return {
-    origin: [
-      axis[0] * section.offset,
-      axis[1] * section.offset,
-      axis[2] * section.offset
-    ],
-    normal: axis
+    origin: sectionCutPoint(geometry, offset),
+    normal: geometry.normal
   };
 }
 

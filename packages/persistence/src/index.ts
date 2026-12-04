@@ -889,6 +889,12 @@ export interface PersistenceService {
       };
     }
   ): Promise<CreateUploadSessionResponse>;
+  /** Validates a pending binary upload before the Worker reads its body. */
+  preflightUploadBody(
+    userId: UserId,
+    uploadSessionId: string,
+    part?: { uploadId: string; partNumber: number }
+  ): Promise<void>;
   putUpload(
     userId: UserId,
     uploadSessionId: string,
@@ -2422,13 +2428,36 @@ export class InMemoryPersistenceService implements PersistenceService {
     return { session };
   }
 
+  async preflightUploadBody(
+    userId: UserId,
+    uploadSessionId: string,
+    part?: { uploadId: string; partNumber: number }
+  ): Promise<void> {
+    const upload = this.uploads.get(uploadSessionId);
+    if (!upload || Date.parse(upload.expiresAt) < Date.now()) {
+      throw new UploadSessionExpiredError(
+        part
+          ? 'Multipart upload was not found.'
+          : 'Upload session was not found.'
+      );
+    }
+    await this.requireProjectEdit(userId, upload.projectId);
+    this.assertMeshUploadNotDiscarded(upload);
+    if (
+      part &&
+      this.activeMultipartUploads.get(uploadSessionId) !== part.uploadId
+    ) {
+      throw new UploadSessionExpiredError('Multipart upload was not found.');
+    }
+  }
+
   async putUpload(
     userId: UserId,
     uploadSessionId: string,
     body: ArrayBuffer
   ): Promise<void> {
     const upload = this.uploads.get(uploadSessionId);
-    if (!upload) {
+    if (!upload || Date.parse(upload.expiresAt) < Date.now()) {
       throw new UploadSessionExpiredError('Upload session was not found.');
     }
     const access = await this.requireProjectEdit(userId, upload.projectId);
@@ -2474,7 +2503,7 @@ export class InMemoryPersistenceService implements PersistenceService {
   ): Promise<UploadedArtifactPart> {
     const upload = this.uploads.get(uploadSessionId);
     const parts = this.multipartParts.get(`${uploadSessionId}:${uploadId}`);
-    if (!upload || !parts) {
+    if (!upload || !parts || Date.parse(upload.expiresAt) < Date.now()) {
       throw new UploadSessionExpiredError('Multipart upload was not found.');
     }
     if (

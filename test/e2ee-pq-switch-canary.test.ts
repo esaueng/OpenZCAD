@@ -415,7 +415,7 @@ describe('the Worker gate for a named canary (email-code sessions)', () => {
   const LISTED_NEW = 'user_pq_listed_new';
   const UNLISTED_NEW = 'user_pq_unlisted_new';
   const emailOf = (user: string) => `${user.slice(8)}@example.test`;
-  const tokenOf = (user: string) => `session-${user}`;
+  const tokenOf = (user: string) => `session-${user}`.padEnd(43, 'x');
 
   function hosted(vars: Partial<CloudflareEnv> = {}) {
     const db = migratedDatabase();

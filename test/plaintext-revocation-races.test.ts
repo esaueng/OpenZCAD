@@ -412,7 +412,8 @@ describe('a stalled commenter-link comment', () => {
 });
 
 describe('a stalled settings or credential write across profile deletion', () => {
-  const sessionToken = 'race-session-token';
+  // A well-formed session cookie: 43 base64url characters.
+  const sessionToken = 'race-session-token'.padEnd(43, '0');
   const sessionHash = createHash('sha256').update(sessionToken).digest('hex');
 
   function signedIn() {
@@ -723,7 +724,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-const SESSION_TOKEN = 'race-session-token';
+const SESSION_TOKEN = 'race-session-token'.padEnd(43, '0');
 const SESSION_HASH = createHash('sha256').update(SESSION_TOKEN).digest('hex');
 
 /** A fixture signed in through a real session row for `user`. */

@@ -39,6 +39,27 @@ import {
   type Server
 } from './e2ee-documents';
 
+/** Exercise member Commits while upload rows still exist for the editor. */
+export function memberUploadSessions(
+  srv: Server,
+  projectId: string,
+  userId: string
+): void {
+  const insert = srv.db.prepare(
+    `INSERT INTO upload_sessions
+       (id, artifact_id, project_id, object_key, file_name, content_type,
+        kind, metadata_json, expires_at, owner_user_id, reservation_state,
+        upload_protocol_version, e2ee_blob_kind, initiator_user_id)
+     VALUES (?, ?, ?, ?, 'upload', 'application/octet-stream', 'e2ee-blob',
+       '{}', ?, ?, 'open', 1, 'import-source', ?)`
+  );
+  for (const [id, expiresAt] of [
+    ['live-member-upload', '2099-01-01T00:00:00.000Z'],
+    ['expired-member-upload', '2000-01-01T00:00:00.000Z']
+  ] as const)
+    insert.run(id, id, projectId, id, expiresAt, OWNER, userId);
+}
+
 export type MemberRole = 'editor' | 'viewer';
 
 /** A `project_members` row, however a server got it (an honest or a lying one). */
