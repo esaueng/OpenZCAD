@@ -14,7 +14,7 @@ type RangeBody = Pick<GeometryBodyRepresentation, 'bbox' | 'consumed'>;
  * offsets along the plane's normal at which it still cuts one of them.
  */
 export function sectionRangeForBodies(
-  section: SectionPlaneSelection,
+  section: SectionPlaneSelection & { offset?: number },
   bodies: readonly RangeBody[]
 ): { min: number; max: number } | null {
   return sectionRangeForPlane(sectionPlaneGeometry(section), bodies);

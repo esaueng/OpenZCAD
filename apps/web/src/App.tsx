@@ -834,7 +834,7 @@ import {
   ViewportDockExtras,
   WorkspaceReadout
 } from './components/WorkspaceReadout';
-import { SECTION_PLANE_LABELS } from './lib/sectionPlaneLabels';
+import { sectionLabel, sectionName } from './lib/sectionPlaneLabels';
 import { StatusActivityLog } from './components/StatusActivityLog';
 import { recordActivity } from './lib/activityLog';
 import { reportProjectListingFailure } from './lib/projectListingFailure';
@@ -16724,11 +16724,24 @@ export function App() {
   /**
    * The live model's extent along the normal a section plane slides on, so
    * the offset slider spans the geometry it can cut. Null with no bodies.
+   * The plane is the one the viewport draws, in the unit of the geometry on
+   * screen: a cut the project keeps goes through {@link keptSectionRange}.
    */
   function sectionRange(
-    section: SectionPlaneSelection
+    section: SectionPlaneSelection & { offset?: number }
   ): { min: number; max: number } | null {
     return sectionRangeForBodies(section, viewerBodies);
+  }
+
+  /**
+   * {@link sectionRange} of a cut as the project keeps it (#2422): over a
+   * version previewed in another unit, a stored basis's origin is moved into
+   * that unit first, as clipping and the exact section move it.
+   */
+  function keptSectionRange(
+    section: SectionViewSettings
+  ): { min: number; max: number } | null {
+    return sectionRange(sectionToViewport(section));
   }
 
   /**
@@ -16986,7 +16999,7 @@ export function App() {
       persistSectionView(remembered);
       void requestExactSection(remembered);
       setStatus(
-        `Section view on: ${remembered.plane} plane · the model is untouched.`,
+        `Section view on: ${sectionLabel(remembered)} · the model is untouched.`,
         { immediate: true }
       );
     } else {
@@ -17009,7 +17022,7 @@ export function App() {
           previous
             ? {
                 offset: sectionToViewport(previous).offset,
-                range: sectionRange(previous)
+                range: keptSectionRange(previous)
               }
             : null,
           range
@@ -41534,7 +41547,7 @@ export function App() {
       // nothing, so the only way in was an unlabelled dock icon.
       id: 'view-section',
       label: viewerSettings.sectionView
-        ? `Section view: off (now ${viewerSettings.sectionView.plane})`
+        ? `Section view: off (now ${sectionName(viewerSettings.sectionView)})`
         : 'Section view: on',
       group: 'View',
       keywords: ['section', 'cut', 'clip', 'plane'],
@@ -45221,7 +45234,7 @@ export function App() {
             onToggleOrbitMode={toggleOrbitMode}
             sectionRange={
               viewerSettings.sectionView
-                ? sectionRange(viewerSettings.sectionView)
+                ? keptSectionRange(viewerSettings.sectionView)
                 : null
             }
             onToggleSection={toggleSectionView}
@@ -45978,15 +45991,13 @@ export function App() {
             section={
               viewerSettings.sectionView
                 ? {
-                    label: `Section · ${
-                      SECTION_PLANE_LABELS[viewerSettings.sectionView.plane]
-                    }`,
+                    label: `Section · ${sectionLabel(viewerSettings.sectionView)}`,
                     note: sectionOverlapNote,
                     onTurnOff: toggleSectionView,
                     controlsShown: !(
                       modelingLocked ||
                       panelState.sectionPanelOpen === false ||
-                      sectionRange(viewerSettings.sectionView) === null
+                      keptSectionRange(viewerSettings.sectionView) === null
                     )
                   }
                 : null

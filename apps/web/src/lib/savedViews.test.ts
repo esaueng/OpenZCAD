@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { FeatureId, SketchId } from '@openzcad/shared';
 import {
   MAX_SAVED_VIEWS,
   SAVED_VIEWS_STORAGE_KEY,
@@ -253,6 +254,188 @@ describe('saved view upkeep', () => {
     ]);
   });
 
+  it('round-trips a cut on a face with its source and basis', () => {
+    const storage = memoryStorage();
+    const sectionView = {
+      plane: 'XY' as const,
+      offset: -0.5,
+      flipped: true,
+      source: {
+        kind: 'reference' as const,
+        ref: {
+          type: 'datum' as const,
+          datumFeatureId: 'feat_datum' as FeatureId
+        },
+        label: 'Datum plane 1'
+      },
+      basis: {
+        origin: [0, 5, 5] as [number, number, number],
+        normal: [0, -0.6, 0.8] as [number, number, number]
+      }
+    };
+    saveView('p1', { ...pose(1), sectionView }, { storage, id: 'face' });
+    const reloaded = JSON.parse(
+      JSON.stringify(loadSavedViews('p1', storage))
+    ) as unknown;
+    expect(reloaded).toEqual([expect.objectContaining({ sectionView })]);
+    expect(loadSavedViews('p1', storage)[0]?.sectionView).toEqual(sectionView);
+  });
+
+  it('drops a view whose face cut is malformed and keeps older cuts', () => {
+    const storage = memoryStorage();
+    const valid = { ...pose(1), name: 'View 1', savedAt: 1 };
+    const basis = { origin: [0, 5, 5], normal: [0, 0, 1] };
+    const source = {
+      kind: 'sketch',
+      sketchId: 'sketch_1',
+      label: 'Sketch 1'
+    };
+    storage.setItem(
+      SAVED_VIEWS_STORAGE_KEY,
+      JSON.stringify({
+        p1: [
+          {
+            ...valid,
+            id: 'no-basis',
+            sectionView: { plane: 'XY', offset: 0, source }
+          },
+          {
+            ...valid,
+            id: 'flat-normal',
+            sectionView: {
+              plane: 'XY',
+              offset: 0,
+              source,
+              basis: { ...basis, normal: [0, 0, 0] }
+            }
+          },
+          {
+            ...valid,
+            id: 'unknown-kind',
+            sectionView: {
+              plane: 'XY',
+              offset: 0,
+              source: { ...source, kind: 'edge' },
+              basis
+            }
+          },
+          {
+            ...valid,
+            id: 'sketch',
+            sectionView: { plane: 'XY', offset: 0, source, basis }
+          },
+          { ...valid, id: 'older', sectionView: { plane: 'YZ', offset: 2 } }
+        ]
+      })
+    );
+    expect(loadSavedViews('p1', storage).map((v) => v.id)).toEqual([
+      'sketch',
+      'older'
+    ]);
+  });
+
+  it('reads back every view it accepts, a cut without its basis on its axis', () => {
+    const storage = memoryStorage();
+    const sketch = {
+      kind: 'sketch' as const,
+      sketchId: 'sketch_1' as SketchId,
+      label: 'Sketch 1'
+    };
+    const reference = {
+      kind: 'reference' as const,
+      ref: { type: 'datum' as const, datumFeatureId: 'feat_d' as FeatureId },
+      label: 'Datum plane 1'
+    };
+    const cuts = [
+      { plane: 'XY' as const, offset: 3 },
+      { plane: 'XZ' as const, offset: -1, flipped: true },
+      // A sketch or datum the viewport could not resolve: it shows the axis.
+      { plane: 'XY' as const, offset: 2, flipped: true, source: sketch },
+      { plane: 'YZ' as const, offset: 1, source: reference },
+      {
+        plane: 'XY' as const,
+        offset: 0,
+        source: sketch,
+        basis: {
+          origin: [0, 0, 0] as [number, number, number],
+          normal: [0, 0, 0] as [number, number, number]
+        }
+      },
+      // Finite numbers whose cut is not: origin + offset overflows.
+      {
+        plane: 'XY' as const,
+        offset: Number.MAX_VALUE,
+        source: reference,
+        basis: {
+          origin: [0, 0, Number.MAX_VALUE] as [number, number, number],
+          normal: [0, 0, 1] as [number, number, number]
+        }
+      },
+      {
+        plane: 'XY' as const,
+        offset: 0.5,
+        source: sketch,
+        basis: {
+          origin: [1, 2, 3] as [number, number, number],
+          normal: [0, 0.6, 0.8] as [number, number, number]
+        }
+      }
+    ];
+    const accepted = cuts.flatMap((sectionView, index) => {
+      const result = saveView(
+        'p1',
+        { ...pose(index + 1), sectionView },
+        { storage, now: index, id: `v${index}` }
+      );
+      return result.ok ? [result.view] : [];
+    });
+    expect(accepted).toHaveLength(cuts.length);
+    const loaded = loadSavedViews('p1', storage);
+    expect(loaded).toEqual(accepted);
+    expect(loaded.map((view) => view.sectionView)).toEqual([
+      cuts[0],
+      cuts[1],
+      { plane: 'XY', offset: 2, flipped: true },
+      { plane: 'YZ', offset: 1 },
+      { plane: 'XY', offset: 0 },
+      { plane: 'XY', offset: Number.MAX_VALUE },
+      cuts[6]
+    ]);
+  });
+
+  it('refuses a view it would never read back, keeping the rest', () => {
+    const storage = memoryStorage();
+    saveView('p1', pose(1), { storage, id: 'a' });
+    const result = saveView(
+      'p1',
+      {
+        ...pose(2),
+        sectionView: { plane: 'XY', offset: Number.NaN }
+      },
+      { storage, id: 'nan' }
+    );
+    // A cut with no usable offset is no cut: the view is kept without it.
+    expect(result.ok).toBe(true);
+    expect(loadSavedViews('p1', storage).map((view) => view.id)).toEqual([
+      'a',
+      'nan'
+    ]);
+    expect(loadSavedViews('p1', storage)[1]).not.toHaveProperty('sectionView');
+    const broken = saveView(
+      'p1',
+      {
+        ...pose(3),
+        camera: { ...pose(3).camera, orthographicZoom: 0 }
+      },
+      { storage, id: 'zoom' }
+    );
+    expect(broken.ok).toBe(false);
+    expect(loadSavedViews('p1', storage).map((view) => view.id)).toEqual([
+      'a',
+      'nan'
+    ]);
+  });
+
   it('keeps X-ray with the view and drops a malformed flag', () => {
     const storage = memoryStorage();
     saveView('p1', { ...pose(1), xray: true }, { storage, now: 1, id: 'x' });
@@ -329,6 +512,36 @@ describe('I03: saved views follow the stored unit', () => {
       254,
       9
     );
+  });
+
+  it("rescales a face cut's basis origin and keeps its normal and source", () => {
+    const storage = memoryStorage();
+    const source = {
+      kind: 'sketch' as const,
+      sketchId: 'sketch_1' as SketchId,
+      label: 'Sketch 1'
+    };
+    saveView(
+      'p1',
+      {
+        ...millimetreView,
+        sectionView: {
+          plane: 'XY',
+          offset: 25.4,
+          source,
+          basis: { origin: [254, -50.8, 0], normal: [0, 0.6, 0.8] }
+        },
+        units: 'mm'
+      },
+      { storage, id: 'a' }
+    );
+    const inches = savedViewInUnits(loadSavedViews('p1', storage)[0]!, 'inch');
+    expect(inches.sectionView?.offset).toBeCloseTo(1, 12);
+    expect(inches.sectionView?.source).toEqual(source);
+    expect(inches.sectionView?.basis?.origin[0]).toBeCloseTo(10, 12);
+    expect(inches.sectionView?.basis?.origin[1]).toBeCloseTo(-2, 12);
+    expect(inches.sectionView?.basis?.origin[2]).toBe(0);
+    expect(inches.sectionView?.basis?.normal).toEqual([0, 0.6, 0.8]);
   });
 
   it('stamps views saved before units were recorded with the unit being left', () => {
