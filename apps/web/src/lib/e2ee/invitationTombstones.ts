@@ -11,6 +11,13 @@
  * the newest sequence this device saw, or none where it saw one) renews
  * and adds nothing: it fails closed.
  *
+ * After a rotation of the account key, a record under the replaced key
+ * counts only when it is exactly the one this device accepted, which it
+ * then seals under the new key (#2618). Any other such record vouches for
+ * nothing: this device answers from its own copy, which holds every record
+ * it accepted, and its next write replaces the record. A device whose copy
+ * is all a removed device left is never stuck on it.
+ *
  * What remains is the limit every sealed record has: the server can
  * withhold or roll back the record for a device that never saw the newer
  * one. Every statement's renewal chain ends 30 days after it began
@@ -20,13 +27,15 @@
  * statement of theirs is valid any more.
  */
 import {
+  accountKeyCommitment,
   fromBase64Url,
   INVITATION_TOMBSTONES_RECORD,
   MAX_PROJECT_INVITATION_CHAIN_MS,
   openRecord,
   readSealedRecordHeader,
   sealRecord,
-  toBase64Url
+  toBase64Url,
+  toHex
 } from '@openzcad/crypto';
 import {
   E2eeInvitationApiError,
@@ -37,6 +46,11 @@ import {
   localStorageTombstonePins,
   type TombstoneSequencePins
 } from './invitationTombstonePins';
+import {
+  acceptedRecords,
+  recordDigest,
+  type AcceptedRecords
+} from './acceptedRecords';
 import { declineInvitation, type InvitationContext } from './invitations';
 import type { InvitationStore } from './invitationStore';
 
@@ -91,8 +105,26 @@ export interface SealedTombstonesDeps {
   readonly api: Pick<E2eeInvitationsApi, 'tombstones' | 'saveTombstones'>;
   /** A copy of the current account key, or null while locked. */
   currentKey(): Uint8Array | null;
-  /** An account key of this account by its commitment, for older records. */
+  /**
+   * Which account key is current now (its commitment), read at once. A
+   * read that classified the record against one key accepts nothing when
+   * another became current while it awaited (#2618): the record it took as
+   * current-key content may be under the key a rotation just replaced.
+   * Without it, the read hashes the current key again before accepting.
+   */
+  keyEpoch?(): string | null;
+  /**
+   * An account key of this account by its commitment
+   * (`accountKeyByCommitment`, every identity generation): null for a key
+   * this account never had (or a newer one this page has not caught up
+   * with); throws when it cannot tell.
+   */
   keyFor(commitment: Uint8Array): Promise<Uint8Array | null>;
+  /**
+   * The key this page held until a rotation, tried before `keyFor` for the
+   * record this device accepted. A key source only: it vouches for nothing.
+   */
+  readonly previousKey?: Uint8Array | null;
   /**
    * This device's own copy (`InvitationStore`, IndexedDB): what it
    * cancelled and what any record it opened named. Every answer is the
@@ -100,6 +132,8 @@ export interface SealedTombstonesDeps {
    */
   readonly local: Pick<InvitationStore, 'rememberCancelled' | 'cancelledHere'>;
   readonly pins?: TombstoneSequencePins;
+  /** The record this device last accepted (`acceptedRecords.ts`). */
+  readonly accepted?: AcceptedRecords;
   readonly now?: () => number;
 }
 
@@ -109,11 +143,39 @@ const unavailable = (why: string): never => {
   );
 };
 
+/** The account's record as this device may use it. */
+interface ReadRecord {
+  readonly snapshot: E2eeInvitationTombstonesSnapshot;
+  readonly book: Book;
+  readonly sequence: number;
+  /**
+   * Sealed under a replaced account key. When it is the record this device
+   * accepted, `book` is its content, to be sealed again under the current
+   * key; otherwise (`superseded`) it vouches for nothing and `book` is
+   * empty: this device answers from its own copy, as for no record, and its
+   * next write replaces it.
+   */
+  readonly replaced: boolean;
+  readonly superseded: boolean;
+}
+
+export type SealedInvitationTombstones = InvitationTombstones & {
+  /**
+   * After a rotation (`accountRecordRotation.ts`): seals the record under
+   * the current key when it is still under a replaced one and this device
+   * vouches for it, or when this device holds a cancellation it lacks.
+   * Throws when that write failed, so the carry-over is tried again.
+   */
+  carryOver(): Promise<void>;
+};
+
 /** The account's sealed tombstones over the invitation routes. */
 export function sealedInvitationTombstones(
   deps: SealedTombstonesDeps
-): InvitationTombstones {
+): SealedInvitationTombstones {
   const pins = deps.pins ?? localStorageTombstonePins(deps.userId);
+  const accepted =
+    deps.accepted ?? acceptedRecords('invitation-tombstones', deps.userId);
   const now = deps.now ?? Date.now;
 
   /**
@@ -122,20 +184,17 @@ export function sealedInvitationTombstones(
    * enough: two devices that seal from the same revision write the same
    * sequence, and the server could serve either to both.
    */
-  async function read(): Promise<{
-    snapshot: E2eeInvitationTombstonesSnapshot;
-    union: Record<string, number>;
-    stored: Book;
-    sequence: number;
-  }> {
-    const { snapshot, book, sequence } = await readRecord();
+  async function read(): Promise<
+    ReadRecord & { union: Record<string, number> }
+  > {
+    const record = await readRecord();
     const union: Record<string, number> = {};
     for (const { invitationId, cancelledAt } of await deps.local.cancelledHere(
       deps.userId
     )) {
       union[invitationId] = cancelledAt;
     }
-    for (const [id, at] of Object.entries(book.invitations)) {
+    for (const [id, at] of Object.entries(record.book.invitations)) {
       if (union[id] === undefined) {
         union[id] = at;
         await deps.local
@@ -143,27 +202,86 @@ export function sealedInvitationTombstones(
           .catch(() => undefined);
       } else union[id] = Math.min(union[id], at);
     }
-    return { snapshot, union, stored: book, sequence };
+    return { ...record, union };
   }
 
-  async function readRecord(): Promise<{
-    snapshot: E2eeInvitationTombstonesSnapshot;
-    book: Book;
-    sequence: number;
-  }> {
+  /** The commitment of the current account key, or null while locked. */
+  async function currentCommitment(): Promise<string | null> {
+    const key = deps.currentKey();
+    if (!key) return null;
+    try {
+      return toHex(await accountKeyCommitment(key));
+    } finally {
+      key.fill(0);
+    }
+  }
+
+  /** `keyFor`, with a failure to reach the history read as unavailable. */
+  async function historyKey(
+    commitment: Uint8Array
+  ): Promise<Uint8Array | null> {
+    try {
+      return await deps.keyFor(commitment);
+    } catch {
+      return unavailable('your earlier account keys could not be reached.');
+    }
+  }
+
+  async function readRecord(): Promise<ReadRecord> {
     const snapshot = await deps.api.tombstones();
     const floor = pins.read();
     if (!snapshot.record) {
       if (floor > 0) unavailable('the server no longer holds the record.');
-      return { snapshot, book: { version: 1, invitations: {} }, sequence: 0 };
+      return {
+        snapshot,
+        book: { version: 1, invitations: {} },
+        sequence: 0,
+        replaced: false,
+        superseded: false
+      };
     }
     const sealed = fromBase64Url(snapshot.record);
     const header = readSealedRecordHeader(INVITATION_TOMBSTONES_RECORD, sealed);
     if (header.sequence < floor) {
       unavailable('the server answered with an older record.');
     }
-    const key = await deps.keyFor(header.commitment);
-    if (!key) return unavailable('no account key of yours opens it.');
+    const commitment = toHex(header.commitment);
+    const epoch = deps.keyEpoch?.();
+    const current = await currentCommitment();
+    if (current === null) return unavailable('unlock encryption first.');
+    const digest = await recordDigest(snapshot.record);
+    const replaced = commitment !== current;
+    let key: Uint8Array | null;
+    if (!replaced) {
+      key = await deps.keyFor(header.commitment);
+    } else if (
+      deps.previousKey &&
+      commitment === toHex(await accountKeyCommitment(deps.previousKey))
+    ) {
+      key = deps.previousKey.slice();
+    } else {
+      key = await historyKey(header.commitment);
+    }
+    if (!key) {
+      // A key this account never had, or a newer one this page has not
+      // caught up with: leave it to a device that holds it.
+      return unavailable('no account key of yours opens it.');
+    }
+    if (replaced && accepted.read() !== digest) {
+      // Under a key this account replaced, and not the record this device
+      // accepted: whatever it says may come from a removed device, or from
+      // a K₁ recovered from a Seal 1 copy (#2618). This device answers from
+      // its own copy, which holds every record it did accept, as the server
+      // could already make it by serving the last of those.
+      key.fill(0);
+      return {
+        snapshot,
+        book: { version: 1, invitations: {} },
+        sequence: header.sequence,
+        replaced: true,
+        superseded: true
+      };
+    }
     let plaintext: Uint8Array;
     try {
       ({ plaintext } = await openRecord(
@@ -182,13 +300,114 @@ export function sealedInvitationTombstones(
       book = null;
     }
     if (!book) return unavailable('it is not a tombstones record.');
+    // Classified against `current` before every await above: accept only
+    // while that key is still the current one.
+    if (
+      deps.keyEpoch
+        ? deps.keyEpoch() !== epoch
+        : (await currentCommitment()) !== current
+    ) {
+      return unavailable('your account key changed while it was read.');
+    }
     pins.write(header.sequence);
-    return { snapshot, book, sequence: header.sequence };
+    accepted.write(digest);
+    return {
+      snapshot,
+      book,
+      sequence: header.sequence,
+      replaced,
+      superseded: false
+    };
   }
+
+  /** The union's entries still worth keeping. */
+  function kept(union: Record<string, number>): Record<string, number> {
+    const at = now();
+    const invitations: Record<string, number> = {};
+    for (const [id, cancelledAt] of Object.entries(union)) {
+      if (at - cancelledAt <= INVITATION_TOMBSTONE_KEEP_MS) {
+        invitations[id] = cancelledAt;
+      }
+    }
+    return invitations;
+  }
+
+  /**
+   * Seals the union under the current key, until `done` says the account's
+   * record no longer needs it.
+   */
+  async function store(
+    done: (
+      record: ReadRecord & { invitations: Record<string, number> }
+    ) => boolean
+  ): Promise<void> {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const record = await read();
+      // The union is sealed, so the record names every cancellation this
+      // device knows of.
+      const invitations = kept(record.union);
+      if (done({ ...record, invitations })) return;
+      const key = deps.currentKey();
+      if (!key) return unavailable('unlock encryption first.');
+      const next =
+        Math.max(record.sequence, record.snapshot.sequence, pins.read()) + 1;
+      let sealed: Uint8Array;
+      try {
+        sealed = await sealRecord(
+          INVITATION_TOMBSTONES_RECORD,
+          key,
+          deps.userId,
+          next,
+          new TextEncoder().encode(
+            JSON.stringify({ version: 1, invitations } satisfies Book)
+          )
+        );
+      } finally {
+        key.fill(0);
+      }
+      const written = toBase64Url(sealed);
+      try {
+        await deps.api.saveTombstones({
+          expectedRevision: record.snapshot.revision,
+          record: written
+        });
+        pins.write(next);
+        accepted.write(await recordDigest(written));
+        return;
+      } catch (error) {
+        // Another device wrote meanwhile: merge its copy and seal again.
+        if (
+          !(error instanceof E2eeInvitationApiError) ||
+          error.code !== 'E2EE_INVITATION_TOMBSTONES_CONFLICT'
+        ) {
+          throw error;
+        }
+      }
+    }
+    unavailable('other devices kept writing it. Try again.');
+  }
+
+  /**
+   * Nothing to carry: the record names every cancellation kept here, and is
+   * under the current key or one this device does not vouch for (whose
+   * book reads as empty, so only a device with none of its own leaves it).
+   */
+  const carried = (
+    record: ReadRecord & { invitations: Record<string, number> }
+  ) =>
+    (!record.replaced || record.superseded) &&
+    Object.keys(record.invitations).every(
+      (id) => record.book.invitations[id] !== undefined
+    );
 
   return {
     async cancelled() {
-      const { union } = await read();
+      const { union, replaced, superseded } = await read();
+      // The record this device accepted, under a replaced account key:
+      // seal it under the current one. A failed write keeps the answer,
+      // and the next read retries.
+      if (replaced && !superseded)
+        await store((record) => !record.replaced).catch(() => undefined);
       return new Set(Object.keys(union));
     },
     async cancel(invitationId) {
@@ -198,53 +417,14 @@ export function sealedInvitationTombstones(
         invitationId,
         cancelledAt: now()
       });
-      for (let attempt = 0; attempt < 3; attempt++) {
-        const { snapshot, union, stored, sequence } = await read();
-        if (stored.invitations[invitationId] !== undefined) return;
-        // The union is sealed, so the record names every cancellation this
-        // device knows of.
-        const at = now();
-        const invitations: Record<string, number> = {};
-        for (const [id, cancelledAt] of Object.entries(union)) {
-          if (at - cancelledAt <= INVITATION_TOMBSTONE_KEEP_MS) {
-            invitations[id] = cancelledAt;
-          }
-        }
-        const key = deps.currentKey();
-        if (!key) return unavailable('unlock encryption first.');
-        const next = Math.max(sequence, snapshot.sequence, pins.read()) + 1;
-        let sealed: Uint8Array;
-        try {
-          sealed = await sealRecord(
-            INVITATION_TOMBSTONES_RECORD,
-            key,
-            deps.userId,
-            next,
-            new TextEncoder().encode(
-              JSON.stringify({ version: 1, invitations } satisfies Book)
-            )
-          );
-        } finally {
-          key.fill(0);
-        }
-        try {
-          await deps.api.saveTombstones({
-            expectedRevision: snapshot.revision,
-            record: toBase64Url(sealed)
-          });
-          pins.write(next);
-          return;
-        } catch (error) {
-          // Another device wrote meanwhile: merge its copy and seal again.
-          if (
-            !(error instanceof E2eeInvitationApiError) ||
-            error.code !== 'E2EE_INVITATION_TOMBSTONES_CONFLICT'
-          ) {
-            throw error;
-          }
-        }
-      }
-      unavailable('other devices kept writing it. Try again.');
+      await store(
+        (record) =>
+          !record.superseded &&
+          record.book.invitations[invitationId] !== undefined
+      );
+    },
+    async carryOver() {
+      await store(carried);
     }
   };
 }

@@ -37,6 +37,11 @@ serde_json = "1"
 hex = "0.4"
 zeroize = "1"
 
+[patch.crates-io]
+# Backport awslabs/mls-rs#424. Drop this patch when bumping to an upstream
+# release that includes the fix.
+mls-rs = { path = "vendor/mls-rs" }
+
 [profile.release]
 opt-level = "s"
 lto = true

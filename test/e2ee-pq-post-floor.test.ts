@@ -51,6 +51,7 @@ import {
   enrollWithRecoveryKey,
   loadEncryption,
   lockAccount,
+  needsPqCredentialUnlock,
   openHybridIdentity,
   removeDevice,
   removePasskey,
@@ -81,16 +82,25 @@ import {
   type PqFloorMarkerStore
 } from '../apps/web/src/lib/e2ee/pqFloorMarker';
 import { memoryPqKeyStore } from '../apps/web/src/lib/e2ee/pqKeyStore';
-import { getOrCreatePqDeviceKeys } from '../apps/web/src/lib/e2ee/pqDeviceKeys';
+import {
+  getOrCreatePqDeviceKeys,
+  storedPqDeviceRecipient
+} from '../apps/web/src/lib/e2ee/pqDeviceKeys';
 import {
   commitPqSwitch,
   markerText,
+  openDeviceAccountKeyPq,
   openTargetIdentityPq,
   PqSwitchError,
   type E2eePqDeviceListAppendRequest,
   type PqCredential
 } from '../apps/web/src/lib/e2ee/pqSwitch';
-import { grantNamesOtherIdentity } from '../apps/web/src/lib/e2ee/pqPostFloor';
+import {
+  addPasskeyPq,
+  grantNamesOtherIdentity,
+  replaceRecoveryKeyPq,
+  rotateAccountKeysPq
+} from '../apps/web/src/lib/e2ee/pqPostFloor';
 import { pagePqApprovalAccess } from '../apps/web/src/lib/e2ee/pqApprovalPage';
 import {
   hybridCertification,
@@ -104,11 +114,19 @@ import {
   untrustContact,
   type ContactsApi
 } from '../apps/web/src/lib/e2ee/contacts';
-import { memoryContactPins } from '../apps/web/src/lib/e2ee/contactPins';
 import {
+  EMPTY_CONTACTS_HASH,
+  EMPTY_CONTACTS_SEQUENCE,
+  memoryContactPins
+} from '../apps/web/src/lib/e2ee/contactPins';
+import {
+  clearCachedAccountKeys,
   rememberUnlockedAccount,
   unlockedAccount
 } from '../apps/web/src/lib/e2ee/unlockedKeys';
+import { mlDsa65 } from '../packages/crypto/src/ml-dsa';
+import { mlKem768 } from '../packages/crypto/src/ml-kem';
+import { everyLockPoint } from '../packages/crypto/src/test-support';
 import { attachSendCheck, runSendCheck } from '../apps/web/src/lib/sendChecks';
 import type { PreparedPqSwitch } from '../apps/web/src/lib/e2ee/pqSwitchPrepare';
 import type { PasskeySecret } from '../apps/web/src/lib/e2ee/passkeys';
@@ -1409,10 +1427,12 @@ describe('a lock or a race during a post-floor write (#2632 review)', () => {
 
   it('keeps the pin and marker of a replacement committed just before a lock, and caches no key', async () => {
     const f = await switched();
+    const contactPins = memoryContactPins();
+    const laptop: E2eeContext = { ...f.laptop, contactPins };
     f.srv.afterCommit = async () => lockAccount(USER);
     const fresh = await generateRecoveryKey();
     const error: unknown = await replaceRecoveryKey(
-      f.laptop,
+      laptop,
       f.account,
       fresh.secret,
       f.recovery.secret
@@ -1428,6 +1448,14 @@ describe('a lock or a race during a post-floor write (#2632 review)', () => {
     const pin = await f.laptop.store.loadPin(USER);
     expect(toHex(pin!.identityKeyHash)).toBe(replacing);
     expect(markers.load(USER)?.identityKeyHash).toBe(replacing);
+    // And the new identity's empty contacts list, pinned as this browser's
+    // own trusted start (#2618 follow-up).
+    expect(await contactPins.readList(USER)).toEqual({
+      identityKeyHash: replacing,
+      sequence: EMPTY_CONTACTS_SEQUENCE,
+      entryHash: EMPTY_CONTACTS_HASH,
+      confirmed: true
+    });
     // Nothing secret after the lock.
     expect(unlockedAccount(USER)).toBeUndefined();
     expect((error as Error | null)?.message).toMatch(/session ended/);
@@ -1655,5 +1683,783 @@ describe('the contacts list after the floor', () => {
     expect(memory.entries).toHaveLength(2);
     expect(fromBase64Url(memory.entries[1]!.signature)[0]).toBe(2);
     expect(after.list?.contacts.get(bob)?.status).not.toBe('verified');
+  });
+});
+
+/**
+ * Spies on the key primitives and counts the calls each makes from `lock`
+ * on: `lock()` locks the account and starts the count. `importKey` counts
+ * secret keys only.
+ */
+function primitivesAfterLock() {
+  const subtle = crypto.subtle;
+  const original = {
+    decrypt: subtle.decrypt.bind(subtle),
+    deriveBits: subtle.deriveBits.bind(subtle)
+  };
+  const spies = {
+    decrypt: vi.spyOn(subtle, 'decrypt'),
+    deriveBits: vi.spyOn(subtle, 'deriveBits'),
+    importKey: vi.spyOn(subtle, 'importKey'),
+    sign: vi.spyOn(subtle, 'sign'),
+    mlDsaSign: vi.spyOn(mlDsa65, 'sign')
+  };
+  let at: Record<keyof typeof spies, number> | null = null;
+  // A raw P-256 key is always public: only secret keys count as imports.
+  const secretImport = ([format, , algorithm]: unknown[]) =>
+    !(
+      format === 'raw' &&
+      ['ECDH', 'ECDSA'].includes((algorithm as { name?: string })?.name ?? '')
+    );
+  const count = () =>
+    Object.fromEntries(
+      Object.entries(spies).map(([name, spy]) => [
+        name,
+        name === 'importKey'
+          ? spy.mock.calls.filter((call) => secretImport(call)).length
+          : spy.mock.calls.length
+      ])
+    ) as Record<keyof typeof spies, number>;
+  return {
+    spies,
+    original,
+    lock: () => {
+      at ??= count();
+      lockAccount(USER);
+    },
+    locked: () => at !== null,
+    /** Calls since the lock, per primitive. */
+    since: () => {
+      const now = count();
+      return Object.fromEntries(
+        Object.entries(now).map(([name, n]) => [
+          name,
+          n - (at?.[name as keyof typeof spies] ?? n)
+        ])
+      );
+    },
+    restore: () => {
+      for (const spy of Object.values(spies)) spy.mockRestore();
+    }
+  };
+}
+
+const NOTHING_AFTER_LOCK = {
+  decrypt: 0,
+  deriveBits: 0,
+  importKey: 0,
+  sign: 0,
+  mlDsaSign: 0
+};
+
+describe('a lock inside a post-floor key open or signature (#2618)', () => {
+  it('signs no contacts entry once the account locks while the entry is sealed', async () => {
+    const f = await switched();
+    const bob = 'user_bob';
+    const memory = memoryContacts(f.account.generation);
+    const ctx = contactsContext(f.laptop, memory.api, memoryContactPins());
+    const opened = await openHybridIdentity(
+      f.laptop,
+      f.account,
+      f.recovery.secret
+    );
+    const [first] = await sealContactsEntriesHybrid(
+      opened.identity,
+      opened.accountKey,
+      {
+        userId: USER,
+        accountKeySequence: accountKeySequences(f.account.list).at(-1)!,
+        previous: null,
+        entries: [
+          nextContactsEntry(null, USER, {
+            issuedAt: NOW,
+            action: 'verify',
+            contactUserId: bob,
+            identityKeyHash: generateSymmetricKey(),
+            deviceListHead: { sequence: 0, entryHash: generateSymmetricKey() }
+          })
+        ]
+      }
+    );
+    opened.accountKey.fill(0);
+    opened.identityPkcs8.fill(0);
+    opened.identity.mlDsaSeed.fill(0);
+    memory.entries.push({
+      sequence: 0,
+      entry: toBase64Url(first!.entry),
+      signature: toBase64Url(first!.signature)
+    });
+    const book = await loadContacts(ctx, f.account);
+
+    const probe = primitivesAfterLock();
+    const subtle = crypto.subtle;
+    const encrypt = subtle.encrypt.bind(subtle);
+    // The account locks while the new record's AES-GCM encryption runs,
+    // the seal's await before its signature.
+    const encrypts = vi
+      .spyOn(subtle, 'encrypt')
+      .mockImplementation((...args) => {
+        if (!probe.locked()) probe.lock();
+        return encrypt(...args);
+      });
+    let error: unknown;
+    try {
+      error = await untrustContact(
+        ctx,
+        f.account,
+        book,
+        bob,
+        f.recovery.secret
+      ).then(
+        () => null,
+        (e: unknown) => e
+      );
+      expect(probe.locked()).toBe(true);
+      // Neither signature half started, so nothing was signed or sent.
+      expect(probe.since()).toMatchObject({ sign: 0, mlDsaSign: 0 });
+      expect(probe.spies.sign).not.toHaveBeenCalled();
+      expect(probe.spies.mlDsaSign).not.toHaveBeenCalled();
+    } finally {
+      encrypts.mockRestore();
+      probe.restore();
+    }
+    expect(memory.entries).toHaveLength(1);
+    expect((error as Error | null)?.message).toMatch(/session ended/);
+
+    // Unlocked again, the same change seals and signs: the spies above
+    // watched the primitives it uses.
+    ready(await loadEncryption(f.laptop));
+    const mlDsaSigns = vi.spyOn(mlDsa65, 'sign');
+    try {
+      await untrustContact(ctx, f.account, book, bob, f.recovery.secret);
+      expect(mlDsaSigns).toHaveBeenCalledTimes(1);
+    } finally {
+      mlDsaSigns.mockRestore();
+    }
+    expect(memory.entries).toHaveLength(2);
+  });
+
+  it('opens no stored seed or account key once the account locks while a device-signed replacement reads the device record', async () => {
+    const f = await switched();
+    // No cached account key: the replacement opens K from its Seal 2 wrap.
+    clearCachedAccountKeys(USER);
+    const probe = primitivesAfterLock();
+    const pqKeys = f.laptop.pqKeys!;
+    let loads = 0;
+    const laptop: E2eeContext = {
+      ...f.laptop,
+      pqKeys: {
+        ...pqKeys,
+        loadKeys: async (userId) => {
+          const record = await pqKeys.loadKeys(userId);
+          // The first read finds the certified keys; the second is the
+          // stored recipient's, for K's wrap. The account locks during it.
+          if (++loads === 2) probe.lock();
+          return record;
+        }
+      }
+    };
+    const fresh = await generateRecoveryKey();
+    let error: unknown;
+    try {
+      error = await replaceRecoveryKey(
+        laptop,
+        f.account,
+        fresh.secret,
+        null
+      ).then(
+        () => null,
+        (e: unknown) => e
+      );
+      expect(loads).toBe(2);
+      // From the lock on: no stored seed decrypted, no ML-KEM or ECDH
+      // decapsulation of K's wrap, nothing signed.
+      expect(probe.since()).toEqual(NOTHING_AFTER_LOCK);
+    } finally {
+      probe.restore();
+    }
+    expect(f.srv.replacements).toHaveLength(0);
+    expect((error as Error | null)?.message).toMatch(/session ended/);
+  });
+
+  it('opens neither identity half once the account locks while the old recovery key’s account-key wrap opens', async () => {
+    const f = await switched();
+    const probe = primitivesAfterLock();
+    // The credential opens its target key, then its account-key wrap (a
+    // 32-byte key: 48 bytes with the tag), then the identity key and its
+    // ML-DSA seed.
+    const decrypt = probe.original.decrypt;
+    const decrypts = probe.spies.decrypt.mockImplementation(
+      (algorithm, key, data) => {
+        // The spy has recorded this call already, so the count from the
+        // lock on starts after the account key's own decryption.
+        if (!probe.locked() && (data as ArrayBufferView).byteLength === 48)
+          probe.lock();
+        return decrypt(algorithm, key, data);
+      }
+    );
+    const fresh = await generateRecoveryKey();
+    let error: unknown;
+    try {
+      error = await replaceRecoveryKey(
+        f.laptop,
+        f.account,
+        fresh.secret,
+        f.recovery.secret
+      ).then(
+        () => null,
+        (e: unknown) => e
+      );
+      expect(probe.locked()).toBe(true);
+      expect(probe.since()).toEqual(NOTHING_AFTER_LOCK);
+      // Only the target key and the account key were ever decrypted.
+      expect(decrypts).toHaveBeenCalledTimes(2);
+    } finally {
+      probe.restore();
+    }
+    expect(f.srv.replacements).toHaveLength(0);
+    expect((error as Error | null)?.message).toMatch(/session ended/);
+  });
+
+  /**
+   * Runs a replacement by the old recovery key, locking the account inside
+   * the first primitive call `lockOn` picks; resolves with its error.
+   */
+  async function replaceLockingOn(
+    f: Switched,
+    probe: ReturnType<typeof primitivesAfterLock>,
+    lockOn: (call: { decrypt?: number; ecdh?: boolean }) => boolean
+  ): Promise<unknown> {
+    const decrypt = probe.original.decrypt;
+    probe.spies.decrypt.mockImplementation((algorithm, key, data) => {
+      if (
+        !probe.locked() &&
+        lockOn({ decrypt: (data as ArrayBufferView).byteLength })
+      )
+        probe.lock();
+      return decrypt(algorithm, key, data);
+    });
+    const deriveBits = probe.original.deriveBits;
+    probe.spies.deriveBits.mockImplementation((algorithm, key, length) => {
+      if (
+        !probe.locked() &&
+        (algorithm as { name?: string }).name === 'ECDH' &&
+        lockOn({ ecdh: true })
+      )
+        probe.lock();
+      return deriveBits(algorithm, key, length);
+    });
+    const fresh = await generateRecoveryKey();
+    return replaceRecoveryKey(
+      f.laptop,
+      f.account,
+      fresh.secret,
+      f.recovery.secret
+    ).then(
+      () => null,
+      (e: unknown) => e
+    );
+  }
+
+  it('imports no identity key once the account locks while its wrap opens (review fix)', async () => {
+    const f = await switched();
+    const probe = primitivesAfterLock();
+    let error: unknown;
+    try {
+      // The identity key's PKCS #8 (154 bytes with the tag) is the
+      // credential's third decryption.
+      error = await replaceLockingOn(f, probe, (call) => call.decrypt === 154);
+      expect(probe.locked()).toBe(true);
+      // Not even the extractable import for the public-key check, nor the
+      // ML-DSA seed's open after it.
+      expect(probe.since()).toEqual(NOTHING_AFTER_LOCK);
+    } finally {
+      probe.restore();
+    }
+    expect(f.srv.replacements).toHaveLength(0);
+    expect((error as Error | null)?.message).toMatch(/session ended/);
+  });
+
+  it('expands no ML-DSA key once the account locks while the seed’s wrap opens (review fix)', async () => {
+    const f = await switched();
+    const probe = primitivesAfterLock();
+    const keygen = vi.spyOn(mlDsa65, 'keygen');
+    let seen = 0;
+    let keygenAtLock = -1;
+    let error: unknown;
+    try {
+      // The ML-DSA seed is the second 32-byte key (48 bytes with the tag)
+      // the credential decrypts, after the account key.
+      error = await replaceLockingOn(f, probe, (call) => {
+        if (call.decrypt !== 48 || ++seen < 2) return false;
+        keygenAtLock = keygen.mock.calls.length;
+        return true;
+      });
+      expect(probe.locked()).toBe(true);
+      expect(keygen.mock.calls.length).toBe(keygenAtLock);
+      expect(probe.since()).toEqual(NOTHING_AFTER_LOCK);
+    } finally {
+      keygen.mockRestore();
+      probe.restore();
+    }
+    expect(f.srv.replacements).toHaveLength(0);
+    expect((error as Error | null)?.message).toMatch(/session ended/);
+  });
+
+  it('decapsulates nothing once the account locks during a credential’s Seal 2 ECDH agreement (review fix)', async () => {
+    const f = await switched();
+    const probe = primitivesAfterLock();
+    const decapsulate = vi.spyOn(mlKem768, 'decapsulate');
+    let error: unknown;
+    try {
+      // The account key's Seal 2 is the credential's first ECDH agreement.
+      error = await replaceLockingOn(f, probe, (call) => call.ecdh === true);
+      expect(probe.locked()).toBe(true);
+      expect(decapsulate).not.toHaveBeenCalled();
+      expect(probe.since()).toEqual(NOTHING_AFTER_LOCK);
+    } finally {
+      decapsulate.mockRestore();
+      probe.restore();
+    }
+    expect(f.srv.replacements).toHaveLength(0);
+    expect((error as Error | null)?.message).toMatch(/session ended/);
+  });
+
+  it('decapsulates nothing once the account locks during the stored device key’s ECDH agreement (review fix)', async () => {
+    const f = await switched();
+    // No cached account key: the replacement opens K from its Seal 2 wrap,
+    // through the stored device recipient.
+    clearCachedAccountKeys(USER);
+    const probe = primitivesAfterLock();
+    const decapsulate = vi.spyOn(mlKem768, 'decapsulate');
+    const deriveBits = probe.original.deriveBits;
+    probe.spies.deriveBits.mockImplementation((algorithm, key, length) => {
+      if (!probe.locked() && (algorithm as { name?: string }).name === 'ECDH')
+        probe.lock();
+      return deriveBits(algorithm, key, length);
+    });
+    const fresh = await generateRecoveryKey();
+    let error: unknown;
+    try {
+      error = await replaceRecoveryKey(
+        f.laptop,
+        f.account,
+        fresh.secret,
+        null
+      ).then(
+        () => null,
+        (e: unknown) => e
+      );
+      expect(probe.locked()).toBe(true);
+      expect(decapsulate).not.toHaveBeenCalled();
+      expect(probe.since()).toEqual(NOTHING_AFTER_LOCK);
+    } finally {
+      decapsulate.mockRestore();
+      probe.restore();
+    }
+    expect(f.srv.replacements).toHaveLength(0);
+    expect((error as Error | null)?.message).toMatch(/session ended/);
+  });
+});
+
+describe('a lock at every primitive of a post-floor key path (#2618)', () => {
+  class Locked extends Error {}
+  /** The operation's guard, as `ctx.assertActive`: throws once locked. */
+  const lockable = () => {
+    let locked = false;
+    return {
+      assertActive: () => {
+        if (locked) throw new Locked('The encryption session ended.');
+      },
+      lock: () => {
+        locked = true;
+      },
+      reset: () => {
+        locked = false;
+      },
+      isLockError: (error: unknown) => error instanceof Locked
+    };
+  };
+
+  it('opens a migrated credential’s keys, locked at each of its primitives', async () => {
+    const f = await switched();
+    const lock = lockable();
+    const report = await everyLockPoint({
+      ...lock,
+      run: async () => {
+        const opened = await openTargetIdentityPq(
+          { ...f.laptop, assertActive: lock.assertActive },
+          f.account,
+          recoveryTargetOf(f.account),
+          f.recovery.secret
+        );
+        opened.identityPkcs8.fill(0);
+        opened.identityMlDsaSeed.fill(0);
+        opened.accountKey.fill(0);
+      }
+    });
+    // The unlock-target unwrap, the target's checks, three Seal 2 opens,
+    // the commitment, both identity checks and the signing key's import.
+    expect(report.primitives).toHaveLength(41);
+  });
+
+  it('opens the device’s account key through its stored recipient, locked at each of its primitives', async () => {
+    const f = await switched();
+    const wrap = f.account.wraps.find(
+      (w) => w.purpose === 'account-key' && w.targetId === f.device.deviceId
+    )!;
+    const lock = lockable();
+    const report = await everyLockPoint({
+      ...lock,
+      run: async () => {
+        const ctx = { ...f.laptop, assertActive: lock.assertActive };
+        const stored = storedPqDeviceRecipient(ctx);
+        try {
+          const key = await openDeviceAccountKeyPq(
+            { ...ctx, pqDeviceRecipient: stored.recipient },
+            f.account.list,
+            f.device,
+            fromBase64Url(wrap.wrapped),
+            'device'
+          );
+          key.fill(0);
+        } finally {
+          stored.wipe();
+        }
+      }
+    });
+    // Two device key hashes, the stored seeds' decryption and the Seal 2
+    // open.
+    expect(report.primitives).toHaveLength(14);
+  });
+
+  it('signs a certification and seals K₂ to the new device, locked at each of their primitives', async () => {
+    const f = await switched();
+    const access = pagePqApprovalAccess(f.laptop);
+    const list = await access.verifiedList();
+    const unlock = await crypto.subtle.generateKey(
+      { name: 'ECDH', namedCurve: 'P-256' },
+      true,
+      ['deriveBits']
+    );
+    const signing = await crypto.subtle.generateKey(
+      { name: 'ECDSA', namedCurve: 'P-256' },
+      true,
+      ['sign', 'verify']
+    );
+    const raw = async (key: CryptoKey) =>
+      new Uint8Array(await crypto.subtle.exportKey('raw', key));
+    const request = {
+      deviceId: 'dev_phone',
+      label: 'Phone',
+      keys: {
+        signingKey: await raw(signing.publicKey),
+        unlockKey: await raw(unlock.publicKey),
+        pq: {
+          mlKemPublicKey: (await generateMlKem768KeyPair()).publicKey,
+          mlDsaPublicKey: (await generateMlDsa65KeyPair()).publicKey
+        }
+      }
+    };
+    const certification = await hybridCertification(list, request, NOW + 5);
+    if (certification.kind !== 'append') throw new Error('Expected an append');
+    const opened = await access.openHybridIdentity(
+      f.account,
+      f.recovery.secret
+    );
+    const lock = lockable();
+    try {
+      const report = await everyLockPoint({
+        ...lock,
+        run: () =>
+          signHybridCertification(
+            USER,
+            request,
+            certification.entry,
+            { ...opened.identity, assertActive: lock.assertActive },
+            opened.accountKey
+          )
+      });
+      // Both signature halves, then the Seal 2.
+      expect(report.primitives).toHaveLength(11);
+    } finally {
+      opened.accountKey.fill(0);
+    }
+  });
+
+  it('unlocks this device on a Settings load, locked at each primitive of the unlock (#2618 re-check)', async () => {
+    const f = await switched();
+    // The load verifies the device list (public data, no key opened) and
+    // then reads this device's record: the unlock is everything after.
+    let counting = false;
+    const base = f.laptop.store;
+    const store = Object.create(base, {
+      loadDevice: {
+        value: async (userId: string) => {
+          const device = await base.loadDevice(userId);
+          counting = true;
+          return device;
+        }
+      }
+    }) as typeof base;
+    const report = await everyLockPoint({
+      // The load's guard is the read it captures as it starts.
+      guardFromStart: true,
+      counting: () => counting,
+      lock: () => lockAccount(USER),
+      reset: () => {
+        counting = false;
+        clearCachedAccountKeys(USER);
+      },
+      isLockError: (error) =>
+        error instanceof Error && /session ended/.test(error.message),
+      run: async () => {
+        const state = ready(await loadEncryption({ ...f.laptop, store }));
+        if (!state.unlocked) throw new Error('The device did not unlock');
+      }
+    });
+    // The stored record's key check, the seeds' decryption, the Seal 2
+    // open and the account key's checks with the encryption key's unwrap.
+    expect(report.primitives).toHaveLength(23);
+  });
+
+  it('unlocks by credential a device that cannot open K₂, locked at each primitive of the unlock (#2618 re-check)', async () => {
+    const f = await switched();
+    lockAccount(USER);
+    // Certified with PQ keys this page does not hold.
+    const laptop: E2eeContext = { ...f.laptop, pqKeys: memoryPqKeyStore() };
+    const locked = ready(await loadEncryption(laptop));
+    expect(needsPqCredentialUnlock(locked)).toBe(true);
+    // The unlock ends with a reload, which verifies the device list again
+    // (public data) and finds K₂ in this page's cache: counted up to there.
+    let counting = true;
+    let ended = false;
+    const api = Object.create(laptop.api, {
+      account: {
+        value: () => {
+          counting = false;
+          return laptop.api.account();
+        }
+      }
+    }) as E2eeApi;
+    const report = await everyLockPoint({
+      counting: () => counting,
+      lock: () => {
+        ended = true;
+      },
+      reset: () => {
+        ended = false;
+        counting = true;
+        clearCachedAccountKeys(USER);
+      },
+      isLockError: (error) => error instanceof Locked,
+      run: async () => {
+        const after = ready(
+          await enrollWithRecoveryKey(
+            {
+              ...laptop,
+              api,
+              assertActive: () => {
+                if (ended) throw new Locked('The encryption session ended.');
+              }
+            },
+            locked,
+            new Uint8Array(f.recovery.secret),
+            'Laptop'
+          )
+        );
+        if (!after.unlocked) throw new Error('The credential did not unlock');
+      }
+    });
+    // The credential's open and checks, then the account key's checks and
+    // the encryption key's unwrap and import.
+    expect(report.primitives).toHaveLength(50);
+  });
+
+  it('prepares and signs an approval grant, locked at each of its primitives (#2618 re-check)', async () => {
+    const f = await switched();
+    const access = pagePqApprovalAccess(f.laptop);
+    const list = await access.verifiedList();
+    const phone = {
+      unlock: await crypto.subtle.generateKey(
+        { name: 'ECDH', namedCurve: 'P-256' },
+        true,
+        ['deriveBits']
+      ),
+      signing: await crypto.subtle.generateKey(
+        { name: 'ECDSA', namedCurve: 'P-256' },
+        true,
+        ['sign', 'verify']
+      )
+    };
+    const raw = async (key: CryptoKey) =>
+      new Uint8Array(await crypto.subtle.exportKey('raw', key));
+    const request = {
+      deviceId: 'dev_phone',
+      label: 'Phone',
+      keys: {
+        signingKey: await raw(phone.signing.publicKey),
+        unlockKey: await raw(phone.unlock.publicKey),
+        pq: {
+          mlKemPublicKey: (await generateMlKem768KeyPair()).publicKey,
+          mlDsaPublicKey: (await generateMlDsa65KeyPair()).publicKey
+        }
+      }
+    };
+    // The list certifies the phone first, as an approval does.
+    const certification = await hybridCertification(list, request, NOW + 5);
+    if (certification.kind !== 'append') throw new Error('Expected an append');
+    const opened = await access.openHybridIdentity(
+      f.account,
+      f.recovery.secret
+    );
+    const { signed, wrapped } = await signHybridCertification(
+      USER,
+      request,
+      certification.entry,
+      opened.identity,
+      opened.accountKey
+    );
+    opened.accountKey.fill(0);
+    const after = await access.appendHybrid({
+      generation: f.account.generation,
+      signed,
+      wraps: [{ purpose: 'account-key', targetId: 'dev_phone', wrapped }],
+      records: certification.records
+    });
+    const seeds = await (
+      await import('../apps/web/src/lib/e2ee/pqDeviceKeys')
+    ).openPqDeviceSeeds(f.laptopPq);
+    const lock = lockable();
+    try {
+      const report = await everyLockPoint({
+        ...lock,
+        run: () =>
+          signHybridApprovalGrant(
+            USER,
+            after,
+            request,
+            {
+              signingPublicKey: f.device.signingPublicKey,
+              mlDsaPublicKey: f.laptopPq.mlDsaPublicKey,
+              signer: {
+                ecdsaPrivateKey: f.device.signing.privateKey,
+                mlDsaSeed: seeds.mlDsaSeed,
+                assertActive: lock.assertActive
+              }
+            },
+            { head: null, confirmed: false },
+            NOW + 6
+          )
+      });
+      // The requester's four-key hash, the approver's key hash (its
+      // import) and ML-DSA key hash, then both signature halves.
+      expect(report.primitives).toHaveLength(11);
+    } finally {
+      seeds.mlKemSeed.fill(0);
+      seeds.mlDsaSeed.fill(0);
+    }
+  });
+
+  describe('a post-floor write, locked at each primitive up to its handoff (#2618 final)', () => {
+    class Boundary extends Error {}
+    /**
+     * Each run stops at its write's handoff: the primitives before it are
+     * what counts, and a run that reached it wrote nothing.
+     */
+    const blockedWrites = (srv: PqServer) => {
+      srv.beforeSend = () => {
+        throw new Boundary('The test blocks the write.');
+      };
+    };
+    const isBoundary = (error: unknown) => error instanceof Boundary;
+
+    it('rotates the account key', async () => {
+      const f = await switched();
+      blockedWrites(f.srv);
+      const lock = lockable();
+      const report = await everyLockPoint({
+        ...lock,
+        isBoundary,
+        run: () =>
+          rotateAccountKeysPq(
+            { ...f.laptop, assertActive: lock.assertActive },
+            f.account,
+            [OLD],
+            'passkey',
+            f.recovery.secret
+          )
+      });
+      expect(f.srv.appends).toHaveLength(0);
+      // The credential's open, the new encryption key and K's commitment,
+      // the entry's hybrid signature, then a Seal 2 to each certified
+      // recipient, the encryption key's and the history wrap.
+      expect(report.primitives).toHaveLength(88);
+    });
+
+    it('adds a passkey', async () => {
+      const f = await switched();
+      f.passkeys.use(NEW);
+      blockedWrites(f.srv);
+      const lock = lockable();
+      const report = await everyLockPoint({
+        ...lock,
+        isBoundary,
+        run: () =>
+          addPasskeyPq(
+            { ...f.laptop, assertActive: lock.assertActive },
+            f.account,
+            f.recovery.secret
+          )
+      });
+      expect(f.srv.appends).toHaveLength(0);
+      // The credential's open, the new target's ECDH and ML-KEM keys, the
+      // entry's hybrid signature, then the target's four records.
+      expect(report.primitives).toHaveLength(78);
+    });
+
+    it('replaces the recovery key', async () => {
+      const f = await switched();
+      const fresh = await generateRecoveryKey();
+      blockedWrites(f.srv);
+      const lock = lockable();
+      const report = await everyLockPoint({
+        ...lock,
+        isBoundary,
+        run: () => {
+          const ctx = { ...f.laptop, assertActive: lock.assertActive };
+          return replaceRecoveryKeyPq(
+            ctx,
+            ctx,
+            f.account,
+            fresh.secret,
+            f.recovery.secret
+          );
+        }
+      });
+      expect(f.srv.replacements).toHaveLength(0);
+      // The old recovery key's open, the device's own key check, the new
+      // identity and target keys, both signatures and every wrap.
+      expect(report.primitives).toHaveLength(120);
+    });
+
+    it('replaces the recovery key, signed by this device', async () => {
+      const f = await switched();
+      const fresh = await generateRecoveryKey();
+      blockedWrites(f.srv);
+      const lock = lockable();
+      const report = await everyLockPoint({
+        ...lock,
+        isBoundary,
+        run: () => {
+          const ctx = { ...f.laptop, assertActive: lock.assertActive };
+          return replaceRecoveryKeyPq(ctx, ctx, f.account, fresh.secret, null);
+        }
+      });
+      expect(f.srv.replacements).toHaveLength(0);
+      // The device's own key check, its seeds and K, the new identity and
+      // target keys, both signatures and every wrap.
+      expect(report.primitives).toHaveLength(80);
+    });
   });
 });

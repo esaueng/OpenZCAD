@@ -990,9 +990,15 @@ export interface NativeDeviceKeys {
   unlockPublicKey: Uint8Array;
 }
 
+/**
+ * Sends one Keychain command. `guard` (the calling operation's, when it has
+ * one) runs after the bridge loads and immediately before the command is
+ * dispatched: an operation that ended meanwhile sends the Keychain nothing.
+ */
 async function invokeDeviceKeys<T>(
   command: string,
-  args?: Record<string, unknown>
+  args?: Record<string, unknown>,
+  guard?: () => void
 ): Promise<T> {
   if (!isDesktopApp()) {
     throw new Error(
@@ -1000,6 +1006,7 @@ async function invokeDeviceKeys<T>(
     );
   }
   const { invoke } = await import('@tauri-apps/api/core');
+  guard?.();
   return invoke<T>(command, args);
 }
 
@@ -1050,26 +1057,30 @@ export async function createNativeDeviceKeys(): Promise<NativeDeviceKeys> {
 /** ECDSA P-256/SHA-256 with the Keychain signing key: the 64-byte r || s. */
 export async function signWithNativeDeviceKey(
   keyId: string,
-  message: Uint8Array
+  message: Uint8Array,
+  guard?: () => void
 ): Promise<Uint8Array> {
   return Uint8Array.from(
-    await invokeDeviceKeys<number[]>('sign_with_device_key', {
-      keyId,
-      message: Array.from(message)
-    })
+    await invokeDeviceKeys<number[]>(
+      'sign_with_device_key',
+      { keyId, message: Array.from(message) },
+      guard
+    )
   );
 }
 
 /** The 32-byte ECDH secret between the Keychain unlock key and `peer`. */
 export async function deriveWithNativeDeviceKey(
   keyId: string,
-  peer: Uint8Array
+  peer: Uint8Array,
+  guard?: () => void
 ): Promise<Uint8Array> {
   return Uint8Array.from(
-    await invokeDeviceKeys<number[]>('derive_with_device_key', {
-      keyId,
-      peer: Array.from(peer)
-    })
+    await invokeDeviceKeys<number[]>(
+      'derive_with_device_key',
+      { keyId, peer: Array.from(peer) },
+      guard
+    )
   );
 }
 
@@ -1110,12 +1121,22 @@ function nativeByteArray(
   length: number,
   what: string
 ): Uint8Array {
-  if (
-    !Array.isArray(value) ||
-    value.length !== length ||
-    !value.every((byte) => Number.isInteger(byte) && byte >= 0 && byte <= 255)
-  ) {
+  if (!Array.isArray(value) || value.length !== length) {
     throw malformedPqReply(what);
+  }
+  // A plain loop over every index: `every` skips the holes of a sparse
+  // array, which `Uint8Array.from` would then turn into zeros.
+  for (let index = 0; index < length; index++) {
+    const byte: unknown = (value as unknown[])[index];
+    if (
+      !(index in value) ||
+      typeof byte !== 'number' ||
+      !Number.isInteger(byte) ||
+      byte < 0 ||
+      byte > 255
+    ) {
+      throw malformedPqReply(what);
+    }
   }
   return Uint8Array.from(value as number[]);
 }
@@ -1145,42 +1166,56 @@ function nativePqKeys(value: unknown): NativeDevicePqKeys {
  * this again returns the same public keys.
  */
 export async function createNativeDevicePqKeys(
-  keyId: string
+  keyId: string,
+  guard?: () => void
 ): Promise<NativeDevicePqKeys> {
   return nativePqKeys(
-    await invokeDeviceKeys<unknown>('create_device_pq_keys', { keyId })
+    await invokeDeviceKeys<unknown>('create_device_pq_keys', { keyId }, guard)
   );
 }
 
 /** The post-quantum public keys of `keyId`, or null when it has none yet. */
 export async function nativeDevicePqPublicKeys(
-  keyId: string
+  keyId: string,
+  guard?: () => void
 ): Promise<NativeDevicePqKeys | null> {
-  const keys = await invokeDeviceKeys<unknown>('device_pq_public_keys', {
-    keyId
-  });
+  const keys = await invokeDeviceKeys<unknown>(
+    'device_pq_public_keys',
+    { keyId },
+    guard
+  );
   return keys === null ? null : nativePqKeys(keys);
 }
 
 /**
  * ML-KEM-768 decapsulation with the Keychain key: the 32-byte secret. The
- * host returns it as raw bytes (an `ArrayBuffer`), not a JSON array.
+ * host returns it as raw bytes, which arrive as an `ArrayBuffer` over the
+ * custom-protocol IPC but as a JSON number array once Tauri falls back to
+ * its postMessage interface (a WebView that blocks the `ipc:` scheme). Both
+ * shapes are accepted; the array is copied and then zeroed, so the only
+ * copy of the secret this returns is the caller's.
  */
 export async function decapsulateWithNativeDeviceKey(
   keyId: string,
-  ciphertext: Uint8Array
+  ciphertext: Uint8Array,
+  guard?: () => void
 ): Promise<Uint8Array> {
   const secret = await invokeDeviceKeys<unknown>(
     'decapsulate_with_device_key',
-    { keyId, ciphertext: Array.from(ciphertext) }
+    { keyId, ciphertext: Array.from(ciphertext) },
+    guard
   );
-  if (
-    !(secret instanceof ArrayBuffer) ||
-    secret.byteLength !== ML_KEM_SECRET_BYTES
-  ) {
-    throw malformedPqReply('ML-KEM shared secret');
+  if (secret instanceof ArrayBuffer) {
+    if (secret.byteLength !== ML_KEM_SECRET_BYTES) {
+      throw malformedPqReply('ML-KEM shared secret');
+    }
+    return new Uint8Array(secret);
   }
-  return new Uint8Array(secret);
+  try {
+    return nativeByteArray(secret, ML_KEM_SECRET_BYTES, 'ML-KEM shared secret');
+  } finally {
+    if (Array.isArray(secret)) secret.fill(0);
+  }
 }
 
 /**
@@ -1190,14 +1225,19 @@ export async function decapsulateWithNativeDeviceKey(
 export async function signPqWithNativeDeviceKey(
   keyId: string,
   message: Uint8Array,
-  context: Uint8Array
+  context: Uint8Array,
+  guard?: () => void
 ): Promise<Uint8Array> {
   return nativeByteArray(
-    await invokeDeviceKeys<unknown>('sign_pq_with_device_key', {
-      keyId,
-      message: Array.from(message),
-      context: Array.from(context)
-    }),
+    await invokeDeviceKeys<unknown>(
+      'sign_pq_with_device_key',
+      {
+        keyId,
+        message: Array.from(message),
+        context: Array.from(context)
+      },
+      guard
+    ),
     ML_DSA_SIGNATURE_BYTES,
     'ML-DSA signature'
   );
