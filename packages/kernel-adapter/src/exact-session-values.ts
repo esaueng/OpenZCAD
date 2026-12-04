@@ -91,15 +91,6 @@ export function structuredDigest(value: unknown): string | null {
   return `${text.length.toString(36)}-${hash(0)}-${hash(0x9e3779b9)}`;
 }
 
-/**
- * A stored session's record is damaged: a structural check, a digest or
- * the captured projection disagrees with it, or its kernel bytes are not
- * this kernel's. Only this refuses the record for good (`rejected`); any
- * other failure of a restore (memory, the kernel, a superseded job) says
- * nothing about it, and the record stays for the next reopen.
- */
-export class StoredSessionDamage extends Error {}
-
 /** A dense array (no holes) whose every item passes `check`. */
 export function denseEvery(value: unknown, check: (item: unknown) => boolean) {
   if (!Array.isArray(value)) return false;

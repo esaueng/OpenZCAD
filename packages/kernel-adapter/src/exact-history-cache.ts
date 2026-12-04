@@ -818,15 +818,14 @@ export interface RebuildCacheEvent {
   kind: 'full-rebuild' | 'prefix-restore' | 'independent-reuse';
   /**
    * The persisted session offered to this sync: `restored` when its
-   * projection matched and it was published; `rejected` when its record
-   * proved damaged (a structural check, a digest, its kernel bytes or the
-   * captured projection disagreed) and this sync replayed the history
-   * instead; `unavailable` when the restore failed for a reason that says
-   * nothing about the record (its code could not load, memory ran out,
-   * the kernel failed): the history replayed and the session stays stored.
-   * Only ever reported by the sync the session was offered to.
+   * projection matched and it was published; `rejected` when restoring it
+   * failed for any reason but cancellation (damage, memory, the kernel,
+   * its matching code failing to load) and this sync replayed the history
+   * instead. The record is then not trusted as stored again: the caller
+   * replaces it with a capture of the replay. Only ever reported by the
+   * sync the session was offered to.
    */
-  sessionRestore?: 'restored' | 'rejected' | 'unavailable';
+  sessionRestore?: 'restored' | 'rejected';
   /**
    * The old history kernel was retired before this sync: it exhausted its
    * replay budget, or its arena held too many retired slots

@@ -206,6 +206,26 @@ async function reopen(
   return { reopened, derived, events, geometryReady, progress };
 }
 
+/**
+ * What the worker stores after a restore of `document` fell back to a
+ * replay: a capture of the replayed kernel, written over the record. It
+ * restores on the next reopen without replaying anything.
+ */
+async function recapturedRestores(
+  reopened: ExactKernelAdapter,
+  document: ProjectDocument
+) {
+  const recaptured = await reopened.captureHistorySession!(document);
+  expect(recaptured).not.toBeNull();
+  const { derived, events } = await reopen(
+    document,
+    structuredClone(recaptured!)
+  );
+  expect(events[0]!.sessionRestore).toBe('restored');
+  expect(events[0]!.replayed).toBe(0);
+  expect(comparable(derived)).toEqual(comparable(await freshReplay(document)));
+}
+
 /** Bodies whose analysis ran (their volume was measured) in a sync. */
 function analysedBodies(progress: readonly RebuildProgress[]) {
   return progress.filter(
@@ -586,18 +606,22 @@ describe.skipIf(!supported)('persisted history sessions', () => {
         data: { radius: 0.6 }
       });
     }
-    const { derived, events, geometryReady } = await reopen(document, session);
+    const { reopened, derived, events, geometryReady } = await reopen(
+      document,
+      session
+    );
     expect(events).toHaveLength(1);
     expect(events[0]!.kind).toBe('full-rebuild');
     // Not this document's session: never offered. This document's session
-    // whose bytes cannot be restored is damaged (the worker's store keys a
-    // session by the kernel build, so another build id is damage too):
-    // rejected, so the worker stops offering it.
+    // whose bytes cannot be restored (the worker's store keys a session by
+    // the kernel build, so another build id is damage too) fails: the
+    // worker replaces it with a capture of the replay.
     expect(events[0]!.sessionRestore).toBe(outcome);
     expect(geometryReady.length).toBe(1);
     expect(comparable(derived)).toEqual(
       comparable(await freshReplay(document))
     );
+    if (outcome === 'rejected') await recapturedRestores(reopened, document);
   });
 
   it.each([
@@ -636,7 +660,7 @@ describe.skipIf(!supported)('persisted history sessions', () => {
     async (_case, damage) => {
       const document = await filletedPart();
       const session = damage(await capturedSession(document));
-      const { derived, events, geometryReady } = await reopen(
+      const { reopened, derived, events, geometryReady } = await reopen(
         document,
         session
       );
@@ -649,6 +673,7 @@ describe.skipIf(!supported)('persisted history sessions', () => {
       const fresh = await freshReplay(document);
       refusedPublications(geometryReady, fresh);
       expect(comparable(derived)).toEqual(comparable(fresh));
+      await recapturedRestores(reopened, document);
     }
   );
 
@@ -677,25 +702,26 @@ describe.skipIf(!supported)('persisted history sessions', () => {
     expect(comparable(derived)).toEqual(comparable(fresh));
   });
 
-  it('keeps a session whose matching code cannot load, and replays', async () => {
+  it('replays when its matching code cannot load, and its recapture restores', async () => {
     const document = await filletedPart();
     const session = await capturedSession(document);
-    // A transient failure to fetch the lazy chunk says nothing about the
-    // session: it is not rejected (which would drop it from the store).
+    // Like any failed restore, a failed fetch of the lazy chunk replays;
+    // the worker then stores a capture of the replay over the record.
     vi.doMock('../packages/kernel-adapter/src/exact-session-restore', () => {
       throw new TypeError('Failed to fetch dynamically imported module');
     });
+    let reopened: ExactKernelAdapter;
     try {
-      const { derived, events } = await reopen(document, session);
-      expect(events[0]!.sessionRestore).toBe('unavailable');
-      expect(comparable(derived)).toEqual(
+      const reopening = await reopen(document, session);
+      reopened = reopening.reopened;
+      expect(reopening.events[0]!.sessionRestore).toBe('rejected');
+      expect(comparable(reopening.derived)).toEqual(
         comparable(await freshReplay(document))
       );
     } finally {
       vi.doUnmock('../packages/kernel-adapter/src/exact-session-restore');
     }
-    const { events } = await reopen(document, session);
-    expect(events[0]!.sessionRestore).toBe('restored');
+    await recapturedRestores(reopened, document);
   });
 
   it.each<[string, (shape: Record<string, unknown>) => unknown]>([
@@ -716,7 +742,7 @@ describe.skipIf(!supported)('persisted history sessions', () => {
       })
     ]
   ])(
-    'rejects a session whose stored build %s, and replays',
+    'replays a session whose stored build %s, and its recapture restores',
     async (_case, damage) => {
       const document = await filletedPart();
       const captured = await capturedSession(document);
@@ -729,13 +755,59 @@ describe.skipIf(!supported)('persisted history sessions', () => {
       );
       const session = { ...captured, build: { ...captured.build, shapes } };
       expect(isPersistedHistorySession(session)).toBe(true);
-      const { derived, events } = await reopen(document, session);
-      // Rejected, so the worker replaces the record instead of offering it
-      // again on every reopen.
+      const { reopened, derived, events } = await reopen(document, session);
       expect(events[0]!.sessionRestore).toBe('rejected');
       expect(comparable(derived)).toEqual(
         comparable(await freshReplay(document))
       );
+      await recapturedRestores(reopened, document);
+    }
+  );
+
+  it.each<[string, (session: PersistedHistorySession) => () => void]>([
+    [
+      // A planar face's normal could not be read once: the restored body
+      // looks unlike its captured one, though the record is sound.
+      'a face normal it could not read once',
+      () => {
+        const normal = vi
+          .spyOn(RemusKernel.prototype, 'getFaceNormal')
+          .mockImplementationOnce(() => {
+            throw new Error('transient kernel failure');
+          });
+        return () => normal.mockRestore();
+      }
+    ],
+    [
+      // Passes every structural check; the kernel refuses the handle.
+      'a solid handle out of range',
+      (session) => {
+        const [bodyId, shape] = [...session.build.shapes][0]!;
+        session.build.shapes.set(bodyId, {
+          ...shape,
+          solids: [2 ** 31 - 7]
+        });
+        return () => undefined;
+      }
+    ]
+  ])(
+    'replays a session restored with %s, and its recapture restores',
+    async (_case, fault) => {
+      const document = await filletedPart();
+      const session = await capturedSession(document);
+      const restore = fault(session);
+      let reopened: ExactKernelAdapter;
+      try {
+        const reopening = await reopen(document, session);
+        reopened = reopening.reopened;
+        expect(reopening.events[0]!.sessionRestore).toBe('rejected');
+        expect(comparable(reopening.derived)).toEqual(
+          comparable(await freshReplay(document))
+        );
+      } finally {
+        restore();
+      }
+      await recapturedRestores(reopened, document);
     }
   );
 
@@ -834,25 +906,26 @@ describe.skipIf(!supported)('persisted history sessions', () => {
       }
     ]
   ])(
-    'keeps a session whose restore runs out of memory %s, and restores it next time',
+    'replays a session whose restore runs out of memory %s, and its recapture restores',
     async (_case, exhaust) => {
       // Another project's kernel is still held while a reopen decodes and
-      // allocates: running out of memory there says nothing about the
-      // stored record, which must stay and be restored later.
+      // allocates. The record may be sound, so it is replaced by a capture
+      // of the replay, never dropped without one.
       const document = await filletedPart();
       const session = await capturedSession(document);
       const restore = exhaust(session);
+      let reopened: ExactKernelAdapter;
       try {
-        const { derived, events } = await reopen(document, session);
-        expect(events[0]!.sessionRestore).toBe('unavailable');
-        expect(comparable(derived)).toEqual(
+        const reopening = await reopen(document, session);
+        reopened = reopening.reopened;
+        expect(reopening.events[0]!.sessionRestore).toBe('rejected');
+        expect(comparable(reopening.derived)).toEqual(
           comparable(await freshReplay(document))
         );
       } finally {
         restore();
       }
-      const { events } = await reopen(document, session);
-      expect(events[0]!.sessionRestore).toBe('restored');
+      await recapturedRestores(reopened, document);
     }
   );
 
@@ -1392,15 +1465,37 @@ describe.skipIf(!supported)('persisted history sessions', () => {
     ) {
       const events: RebuildCacheEvent[] = [];
       const geometryReady: GeometryReadyState[] = [];
-      const derived = await (
-        await meshAdapter(events)
-      ).syncDocument(document, undefined, undefined, undefined, {
-        ...IDLE,
-        persistedSession: session,
-        progressiveRestore: true,
-        onGeometryReady: (geometry) => geometryReady.push(geometry)
-      });
-      return { derived, events, geometryReady };
+      const restored = await meshAdapter(events);
+      const derived = await restored.syncDocument(
+        document,
+        undefined,
+        undefined,
+        undefined,
+        {
+          ...IDLE,
+          persistedSession: session,
+          progressiveRestore: true,
+          onGeometryReady: (geometry) => geometryReady.push(geometry)
+        }
+      );
+      return { restored, derived, events, geometryReady };
+    }
+
+    /** As {@link recapturedRestores}, for a mesh body's session. */
+    async function recapturedMeshRestores(
+      replayed: ExactKernelAdapter,
+      document: ProjectDocument,
+      fresh: ProjectDocument['derived']
+    ) {
+      const recaptured = await replayed.captureHistorySession!(document);
+      expect(recaptured).not.toBeNull();
+      const { derived, events } = await restore(
+        document,
+        structuredClone(recaptured!)
+      );
+      expect(events[0]!.sessionRestore).toBe('restored');
+      expect(events[0]!.replayed).toBe(0);
+      expect(comparable(derived)).toEqual(comparable(fresh));
     }
 
     it.each([
@@ -1438,11 +1533,11 @@ describe.skipIf(!supported)('persisted history sessions', () => {
       const fresh = await (
         await meshAdapter()
       ).syncDocument(document, undefined, undefined, undefined, IDLE);
-      const { derived, events, geometryReady } = await restore(
+      const { restored, derived, events, geometryReady } = await restore(
         document,
         session
       );
-      // Refused like any other damage, so it is never offered again.
+      // Refused like any other failure: the replay's capture replaces it.
       expect(events[0]!.sessionRestore).toBe('rejected');
       expect(events[0]!.kind).toBe('full-rebuild');
       for (const geometry of geometryReady) {
@@ -1453,6 +1548,7 @@ describe.skipIf(!supported)('persisted history sessions', () => {
           );
       }
       expect(comparable(derived)).toEqual(comparable(fresh));
+      await recapturedMeshRestores(restored, document, fresh);
     });
 
     it('refuses a stored mesh the display cannot show before showing anything', async () => {
@@ -1468,13 +1564,14 @@ describe.skipIf(!supported)('persisted history sessions', () => {
       const fresh = await (
         await meshAdapter()
       ).syncDocument(document, undefined, undefined, undefined, IDLE);
-      const { derived, events, geometryReady } = await restore(
+      const { restored, derived, events, geometryReady } = await restore(
         document,
         session
       );
       expect(events[0]!.sessionRestore).toBe('rejected');
       expect(refusedPublications(geometryReady, fresh)).toEqual([]);
       expect(comparable(derived)).toEqual(comparable(fresh));
+      await recapturedMeshRestores(restored, document, fresh);
     });
   });
 

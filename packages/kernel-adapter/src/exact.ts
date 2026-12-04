@@ -487,7 +487,6 @@ import {
 } from './exact-history-cache';
 // Types only: the module itself loads on demand (a restore or a capture).
 import type * as RestoreMatching from './exact-session-restore';
-import { StoredSessionDamage } from './exact-session-values';
 import {
   kernelSnapshotSupport,
   projectionSignature,
@@ -3895,30 +3894,21 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
   /** The offered session may be shown body by body (`progressiveRestore`). */
   private offeredProgressively = false;
   /** The outcome of the last offered session, for the next cache event. */
-  private sessionRestoreOutcome:
-    'restored' | 'rejected' | 'unavailable' | null = null;
+  private sessionRestoreOutcome: 'restored' | 'rejected' | null = null;
 
-  /**
-   * Refuses the seeded session this sync restored as damaged; the caller
-   * throws it.
-   */
-  private rejectSessionRestore(message: string): StoredSessionDamage {
+  /** Refuses the seeded session this sync restored; the caller throws it. */
+  private rejectSessionRestore(message: string): HistoryCacheIntegrityError {
     this.sessionRestoreOutcome = 'rejected';
-    return new StoredSessionDamage(message);
+    return new HistoryCacheIntegrityError(message);
   }
   /**
-   * What a failed restore of the offered session says about its record:
-   * damage refuses it (`rejected`); anything else (memory, the kernel, its
-   * code failing to load) leaves it for the next reopen (`unavailable`). A
-   * superseded job says nothing at all.
+   * A restore of the offered session failed: whatever the cause (damage,
+   * memory, the kernel, its code failing to load), the history replays and
+   * the record is not trusted as stored again (`rejected`). A superseded
+   * job says nothing at all.
    */
   private noteFailedRestore(error: unknown): void {
-    if (isBuildCancelled(error)) return;
-    this.sessionRestoreOutcome =
-      error instanceof StoredSessionDamage ||
-      this.sessionRestoreOutcome === 'rejected'
-        ? 'rejected'
-        : 'unavailable';
+    if (!isBuildCancelled(error)) this.sessionRestoreOutcome = 'rejected';
   }
   /**
    * The history kernel came from a persisted session: it holds one
@@ -5026,17 +5016,9 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     ) {
       let restored: RemusKernel | null = null;
       try {
-        // Only a restore loads the matching code. A failed load (a
-        // transient fetch failure of its chunk) replays without seeding
-        // and says nothing about the session: it is reported `unavailable`,
-        // never `rejected`, so the stored session stays for the next reopen.
-        let restoreMatching: typeof RestoreMatching;
-        try {
-          restoreMatching = await import('./exact-session-restore');
-        } catch (error) {
-          this.sessionRestoreOutcome = 'unavailable';
-          throw error;
-        }
+        // Only a restore loads the matching code. A failed load replays
+        // without seeding, like any other failure below.
+        const restoreMatching = await import('./exact-session-restore');
         // A superseded job stops before hashing meshes or decoding bytes.
         throwIfBuildCancelled(cancellation);
         // The stored shapes are read below and mesh references are shown as
@@ -5108,9 +5090,9 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         this.unvalidatedSeed = true;
       } catch (error) {
         restored?.free();
-        // Damage the checks above found refuses the record; running out of
-        // memory while the previous project's kernel is still held, or any
-        // other failure, leaves it for the next reopen.
+        // Any failure but cancellation (damage the checks above found,
+        // running out of memory while the previous project's kernel is
+        // still held, the kernel itself) replays without seeding.
         this.noteFailedRestore(error);
       }
     }
@@ -5497,9 +5479,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
             for (const solid of shape.solids) kernel.boundingBox(solid);
           }
         } catch (error) {
-          // The seeded session is the only checkpoint. Its record passed
-          // every check when it was seeded, so failing to restore or copy
-          // it (memory above all) does not refuse it.
+          // The seeded session is the only checkpoint: failing to restore or
+          // copy it (memory above all) replays like any other failure.
           if (seeded) this.noteFailedRestore(error);
           cacheResetReason = 'checkpoint-restore';
           this.invalidateHistoryCache();
@@ -7269,19 +7250,11 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       const measurementInputKeys = new Map<BodyId, string>();
       // A restored session (`exact-session-snapshot.ts`): its captured
       // projection, read per body, and the measurements stored with it.
-      // Only a restore loads the matching code. A failed load (a transient
-      // fetch failure of its chunk) replays, and says nothing about the
-      // session: it is reported `unavailable`, never `rejected`, so the
-      // stored session stays for the next reopen.
-      let restoreMatching: typeof RestoreMatching | null = null;
-      if (seededSession) {
-        try {
-          restoreMatching = await import('./exact-session-restore');
-        } catch (error) {
-          this.sessionRestoreOutcome = 'unavailable';
-          throw error;
-        }
-      }
+      // Only a restore loads the matching code; a failed load replays like
+      // any other failure of the restore.
+      const restoreMatching = seededSession
+        ? await import('./exact-session-restore')
+        : null;
       const captured =
         seededSession && restoreMatching
           ? new restoreMatching.CapturedProjection(

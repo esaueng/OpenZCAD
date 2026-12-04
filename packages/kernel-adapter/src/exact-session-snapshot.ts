@@ -38,8 +38,7 @@ import {
   isObject,
   isShape,
   signatureReplacer,
-  structuredDigest,
-  StoredSessionDamage
+  structuredDigest
 } from './exact-session-values';
 import type { MEASUREMENT_TOPOLOGY_KEYS } from './exact-session-values';
 export {
@@ -258,14 +257,6 @@ export function snapshotKernel(kernel: RemusKernel): Uint8Array {
 }
 
 /**
- * `fromSnapshot` refusals that are about the stored bytes (see its
- * documentation): not a snapshot, another format or build, corrupt,
- * inconsistent, or past the import limits. None of them restores later.
- */
-const STORED_BYTES_REFUSAL =
-  /^snapshot:(?:not_a_snapshot|unsupported_format|build_mismatch|corrupt|invalid|limit_exceeded):/;
-
-/**
  * Restores a session's kernel, all or nothing. The stored digest is checked
  * first, so storage damage is refused before the decode allocates anything.
  */
@@ -275,28 +266,11 @@ export function restoreKernelSnapshot(
   const support = kernelSnapshotSupport();
   if (!support)
     throw new Error('snapshot:unsupported: kernel has no snapshots');
-  // The record's own identity or digest disagreeing is damage to it, and
-  // so is any refusal of its bytes by the digest or the decoder; anything
-  // else they throw (memory above all) is not about the record.
   if (support.snapshotBuildId() !== session.kernelBuildId)
-    throw new StoredSessionDamage(
-      'snapshot:build_mismatch: stored by another kernel build'
-    );
-  try {
-    if (support.snapshotDigest(session.kernelBytes) !== session.kernelDigest)
-      throw new StoredSessionDamage(
-        'snapshot:corrupt: stored digest disagrees'
-      );
-    return support.fromSnapshot(session.kernelBytes);
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    if (
-      error instanceof StoredSessionDamage ||
-      !STORED_BYTES_REFUSAL.test(message)
-    )
-      throw error;
-    throw new StoredSessionDamage(message, { cause: error });
-  }
+    throw new Error('snapshot:build_mismatch: stored by another kernel build');
+  if (support.snapshotDigest(session.kernelBytes) !== session.kernelDigest)
+    throw new Error('snapshot:corrupt: stored digest disagrees');
+  return support.fromSnapshot(session.kernelBytes);
 }
 
 /**
