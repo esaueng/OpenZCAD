@@ -621,7 +621,15 @@ export type SketchCompositeId = Brand<string, 'SketchCompositeId'>;
 // same command. An older client would replay only the datum and leave those
 // frames naming a datum the model no longer declares, so it must refuse the
 // document. Additive: earlier documents open unchanged. Builds on v156.
-export const PROJECT_DOCUMENT_SCHEMA_VERSION = 157 as const;
+// v159 adds S07 arc tangency and the diameter dimension: a sketch tangent
+// between a line and an arc with no contact point, or between two curves
+// (arcs or circles) anywhere along them with the recorded `side`, and a
+// radius dimension with `diameter`, whose value is the diameter. An older
+// client would refuse the point-free tangents and read a diameter as a
+// radius, drawing the circle twice its size, so it must refuse the
+// document. Additive: earlier documents open unchanged. Builds on v157;
+// v158 is claimed by #2659.
+export const PROJECT_DOCUMENT_SCHEMA_VERSION = 159 as const;
 /** M04 (v133): a section vertex a loft connection starts from. */
 export type LoftConnectionVertex =
   | {
@@ -2219,6 +2227,9 @@ export interface SketchNode extends BaseNode {
   promotions?: SketchPromotion[];
 }
 
+/** S07 (v159): which way two tangent curves touch. */
+export type SketchTangentSide = 'external' | 'internal';
+
 export interface SketchDimensionLabelPosition {
   x: number;
   y: number;
@@ -2265,12 +2276,22 @@ export type SketchConstraintData =
    *
    * S05 (v141): an arc may also touch another arc or a circle at `at`, an end
    * of an arc in the pair — what a fillet records against a curved leg.
+   *
+   * S07 (v159): a line may touch an arc's circle with no `at` (point-free,
+   * like the circle form), and two curves (arcs or circles) may touch with
+   * no `at` anywhere along them. A curve pair records `side`: `external`
+   * when each lies outside the other (centres `rA + rB` apart), `internal`
+   * when one lies inside the other (`|rA − rB|` apart). The equations hold
+   * either; the solve seeds the recorded one and refuses a result that
+   * settled on the other, so the sketch never flips. Required on a
+   * point-free curve pair, optional with `at`, absent with a line.
    */
   | {
       constraintKind: 'tangent';
       a: EntityId;
       b: EntityId;
       at?: SketchPointRef;
+      side?: SketchTangentSide;
     }
   | { constraintKind: 'concentric'; a: EntityId; b: EntityId }
   | { constraintKind: 'midpoint'; point: SketchPointRef; line: EntityId }
@@ -2280,7 +2301,17 @@ export type SketchConstraintData =
       b: SketchPointRef;
       value: ParamValue;
     }
-  | { constraintKind: 'radius'; objectId: EntityId; value: ParamValue }
+  /**
+   * A circle's or arc's driving radius. S07 (v159): with `diameter`, `value`
+   * is the diameter — the number or expression the user typed and the label
+   * shows — and the solver holds half of it. Absent is a radius, as before.
+   */
+  | {
+      constraintKind: 'radius';
+      objectId: EntityId;
+      value: ParamValue;
+      diameter?: true;
+    }
   | { constraintKind: 'angle'; a: EntityId; b: EntityId; valueDeg: ParamValue }
   /** Two points mirrored about a line: the axis bisects them at a right angle. */
   | {

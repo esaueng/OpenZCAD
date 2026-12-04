@@ -206,5 +206,6 @@
   "workspace-tour.spec.ts": 14,
   "offset-face-set.spec.ts": 205,
   "selected-face-hole.spec.ts": 15,
-  "history-text-layout.spec.ts": 16
+  "history-text-layout.spec.ts": 16,
+  "sketch-arc-tangency.spec.ts": 30
 }

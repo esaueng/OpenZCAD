@@ -578,7 +578,7 @@ describe('the arc form of the tangent constraint the fillet records', () => {
     return command.apply(document);
   }
 
-  it('requires the contact point, and requires it to be on the arc', async () => {
+  it('takes the point-free form (S07) and requires a named contact point to be on the arc', async () => {
     const { document, sketch, sketchId, legA, legB } = fixture();
     const fillet = await filletGeometry(document, sketch, legA, legB, 2);
     const resolved = resolveSketchCorner(document, sketch, legA, legB, resolve);
@@ -599,13 +599,22 @@ describe('the arc form of the tangent constraint the fillet records', () => {
       (id) => !sketch.objectIds.includes(id)
     )!;
 
+    // S07 (v159): with no contact point the line touches the arc's circle.
     expect(() =>
       addTangent(next, sketchId, {
         constraintKind: 'tangent',
         a: legA as EntityId,
         b: arcId
       })
-    ).toThrow(/must name the arc point it touches/);
+    ).not.toThrow();
+    expect(() =>
+      addTangent(next, sketchId, {
+        constraintKind: 'tangent',
+        a: legA as EntityId,
+        b: arcId,
+        side: 'external'
+      })
+    ).toThrow(/A tangent with a line has no side/);
     expect(() =>
       addTangent(next, sketchId, {
         constraintKind: 'tangent',

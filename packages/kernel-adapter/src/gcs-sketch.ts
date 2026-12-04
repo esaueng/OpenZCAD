@@ -805,6 +805,66 @@ export function solveSketchWithGcs(
     }
   };
 
+  // S07 (v159): two curves recorded as touching from outside or inside,
+  // read back after the solve. The equations hold either way round; one that
+  // settled on the other side fails its relation rather than flip the sketch.
+  const tangentChecks: {
+    constraintId: string;
+    a: EntityId;
+    b: EntityId;
+    side: 'external' | 'internal';
+  }[] = [];
+  const onCurve = (point: number, objectId: EntityId) => {
+    const curve = objectHandles(objectId);
+    return curve.kind === 'circle'
+      ? { type: 'pointOnCircle', point, circle: curve.entity }
+      : { type: 'pointOnArc', point, arc: curve.entity };
+  };
+  /**
+   * S07: two curves tangent anywhere along them. A helper contact point T
+   * lies on both and in line with both centres: three equations for T's two
+   * parameters, so the relation adds one — the centre distance. T is seeded
+   * where the recorded side puts it (between the centres from outside,
+   * beyond the smaller from inside), so the solve starts on that side.
+   */
+  const addCurveTangent = (
+    id: string,
+    aId: EntityId,
+    bId: EntityId,
+    side: 'external' | 'internal'
+  ) => {
+    const ca = resolvedPoint({ objectId: aId, point: 'center' });
+    const cb = resolvedPoint({ objectId: bId, point: 'center' });
+    const ra = radiusOf(aId);
+    const rb = radiusOf(bId);
+    const d = Math.hypot(cb.x - ca.x, cb.y - ca.y);
+    if (!(d > 1e-9 * Math.max(1, ra + rb))) {
+      throw new Error(
+        "Tangent curves cannot share a centre: move one off the other's centre first."
+      );
+    }
+    const u = { x: (cb.x - ca.x) / d, y: (cb.y - ca.y) / d };
+    // From outside, T is on A towards B. From inside, T is on the larger
+    // circle, on the ray from its centre through the smaller one's.
+    const seed =
+      side === 'external' || ra >= rb
+        ? { x: ca.x + ra * u.x, y: ca.y + ra * u.y }
+        : { x: cb.x - rb * u.x, y: cb.y - rb * u.y };
+    const contact = kernel.gcsAddPoint(sketch, seed.x, seed.y, false);
+    add(id, onCurve(contact, aId));
+    add(id, onCurve(contact, bId));
+    add(id, {
+      type: 'pointLineDistance',
+      point: contact,
+      line: helperLine(
+        pointHandle({ objectId: aId, point: 'center' }),
+        pointHandle({ objectId: bId, point: 'center' })
+      ),
+      value: 0
+    });
+    tangentChecks.push({ constraintId: id, a: aId, b: bId, side });
+  };
+
   for (const constraint of constraints) {
     const data = constraint.data;
     const id = constraint.constraintId;
@@ -876,20 +936,34 @@ export function solveSketchWithGcs(
         break;
       }
       case 'tangent': {
-        // Document validation guarantees one line and one circle or arc, in
-        // either order; the kernel constraint names its sides. The arc form
-        // is stated at a contact point, which the document carries as `at`.
+        // Document validation guarantees one line and one circle or arc, or
+        // two curves, in either order; the kernel constraint names its
+        // sides. The arc-end form is stated at a contact point, which the
+        // document carries as `at`.
         const a = objectHandles(data.a);
         const b = objectHandles(data.b);
         if (a.kind !== 'line' && b.kind !== 'line') {
+          if (!data.at) {
+            // S07: anywhere along both curves, on the recorded side.
+            if (!data.side) {
+              throw new Error(
+                'A tangent between curves with no contact point must name its side.'
+              );
+            }
+            addCurveTangent(id, data.a, data.b, data.side);
+            break;
+          }
           // S05: curve to curve at an arc end — a fillet against an arc or
           // a circle.
-          if (!data.at) {
-            throw new Error(
-              'A tangent between curves must name the arc point it touches.'
-            );
-          }
           const point = pointHandle(data.at);
+          if (data.side) {
+            tangentChecks.push({
+              constraintId: id,
+              a: data.a,
+              b: data.b,
+              side: data.side
+            });
+          }
           if (a.kind === 'arc' && b.kind === 'arc') {
             // Joined end to end (validation requires the coincidence), the
             // arcs touch tangentially exactly when the shared point is in
@@ -933,9 +1007,27 @@ export function solveSketchWithGcs(
         const [line, curve] = a.kind === 'line' ? [a, b] : [b, a];
         if (curve.kind === 'arc') {
           if (!data.at) {
-            throw new Error(
-              'A tangent constraint against an arc must name the arc point it touches.'
+            // S07: point-free, against the arc's whole circle. A helper
+            // circle on the arc's centre carries its radius (one parameter,
+            // held equal by one equation), and the kernel's line-to-circle
+            // tangency holds the line to it.
+            const arcId = a.kind === 'line' ? data.b : data.a;
+            const carrier = kernel.gcsAddCircle(
+              sketch,
+              pointHandle({ objectId: arcId, point: 'center' }),
+              radiusOf(arcId)
             );
+            add(id, {
+              type: 'equalRadiusArcCircle',
+              arc: curve.entity,
+              circle: carrier
+            });
+            add(id, {
+              type: 'tangentLineCircle',
+              line: line.entity,
+              circle: carrier
+            });
+            break;
           }
           add(id, {
             type: 'tangentLineArc',
@@ -1019,7 +1111,11 @@ export function solveSketchWithGcs(
         break;
       case 'radius': {
         const target = objectHandles(data.objectId);
-        const value = resolveValue(data.value, 'radius');
+        // S07: a diameter dimension stores the diameter; the solver holds
+        // the radius, half of it.
+        const value = data.diameter
+          ? resolveValue(data.value, 'diameter') / 2
+          : resolveValue(data.value, 'radius');
         if (target.kind === 'circle') {
           add(id, { type: 'circleRadius', circle: target.entity, value });
         } else {
@@ -1382,6 +1478,26 @@ export function solveSketchWithGcs(
           patternMisses.get(check.constraintId) ?? 0,
           Number.isFinite(miss) ? miss : Math.abs(check.expected) * 2
         )
+      );
+    }
+  }
+  // S07: tangent curves on their recorded side. The other side's centre
+  // distance differs by twice the smaller radius; the solve's own error is
+  // far below the tolerance.
+  for (const check of tangentChecks) {
+    const a = solvedObjects.find((entry) => entry.objectId === check.a);
+    const b = solvedObjects.find((entry) => entry.objectId === check.b);
+    if (!a || !b || !('radius' in a) || !('radius' in b)) continue;
+    const d = Math.hypot(b.centerX - a.centerX, b.centerY - a.centerY);
+    const expected =
+      check.side === 'external'
+        ? a.radius + b.radius
+        : Math.abs(a.radius - b.radius);
+    const miss = Math.abs(d - expected);
+    if (miss > 1e-7 * Math.max(1, a.radius + b.radius)) {
+      patternMisses.set(
+        check.constraintId,
+        Math.max(patternMisses.get(check.constraintId) ?? 0, miss)
       );
     }
   }

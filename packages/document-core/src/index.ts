@@ -2431,9 +2431,11 @@ export function validateSketchConstraint(
       break;
     }
     case 'tangent': {
-      // Two forms. Point-free line↔circle, which the kernel states as a
-      // center-to-line distance; and line↔arc, which the kernel states at a
-      // named contact point, so that form carries `at`.
+      // Line↔circle is point-free (a centre-to-line distance). Line↔arc is
+      // stated at a named arc end (`at`, what a fillet records) or, S07
+      // (v159), point-free against the arc's circle. Two curves touch at an
+      // arc end (S05, v141) or, S07 (v159), anywhere along them, with the
+      // recorded `side` saying which way.
       const a = requireConstrainableObject(document, sketch, data.a, [
         'line',
         'arc',
@@ -2446,21 +2448,32 @@ export function validateSketchConstraint(
       ]);
       if (a === 'line' && b === 'line') {
         throw new Error(
-          'A tangent constraint pairs one line with one circle or arc.'
+          'A tangent constraint pairs one line with one circle or arc, or two circles or arcs.'
         );
       }
       if (data.a === data.b) {
         throw new Error('A tangent constraint pairs two different entities.');
       }
+      if (
+        data.side !== undefined &&
+        data.side !== 'external' &&
+        data.side !== 'internal'
+      ) {
+        throw new Error('A tangent side is external or internal.');
+      }
       if (a !== 'line' && b !== 'line') {
+        if (!data.at) {
+          // S07: anywhere along both curves; only the side names the touch.
+          if (!data.side) {
+            throw new Error(
+              'A tangent between curves with no contact point must say whether they touch from outside or inside.'
+            );
+          }
+          break;
+        }
         // S05 (v141): curve to curve, at an end of an arc in the pair.
         if (a === 'circle' && b === 'circle') {
           throw new Error('Two circles touch at no named point; use an arc.');
-        }
-        if (!data.at) {
-          throw new Error(
-            'A tangent between curves must name the arc point where they touch.'
-          );
         }
         const owners = [
           a === 'arc' ? data.a : null,
@@ -2500,6 +2513,11 @@ export function validateSketchConstraint(
         }
         break;
       }
+      if (data.side !== undefined) {
+        throw new Error(
+          'A tangent with a line has no side: a line touches a curve one way.'
+        );
+      }
       const arcSide = a === 'arc' ? data.a : b === 'arc' ? data.b : null;
       if (arcSide === null) {
         if (data.at) {
@@ -2509,11 +2527,8 @@ export function validateSketchConstraint(
         }
         break;
       }
-      if (!data.at) {
-        throw new Error(
-          'A tangent constraint against an arc must name the arc point it touches.'
-        );
-      }
+      // S07 (v159): no `at` holds the line on the arc's circle anywhere.
+      if (!data.at) break;
       if (data.at.objectId !== arcSide) {
         throw new Error(
           'A tangent contact point must belong to the arc it constrains.'
@@ -2551,7 +2566,10 @@ export function validateSketchConstraint(
         'arc',
         'circle'
       ]);
-      requireLiteralPositive(data.value, 'Radius');
+      if (data.diameter !== undefined && data.diameter !== true) {
+        throw new Error('A radius dimension is a diameter or not at all.');
+      }
+      requireLiteralPositive(data.value, data.diameter ? 'Diameter' : 'Radius');
       break;
     case 'angle':
       requireConstrainableObject(document, sketch, data.a, ['line']);
