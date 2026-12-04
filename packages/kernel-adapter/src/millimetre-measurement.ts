@@ -133,9 +133,14 @@ export function millimetreVolume(
     kernel,
     solid,
     millimetre,
-    (scratch, copy) =>
-      scratch.volume(copy, MEASUREMENT_DEFLECTION / millimetre) *
-      millimetre ** 3
+    (scratch, copy) => {
+      // Divided by the millimetres per unit (10, 1000 and 25.4 are exact)
+      // one dimension at a time: multiplying by `millimetre ** 3` rounds a
+      // 20 cm cube's 8e6 mm³ to 8000.000000000002 cm³.
+      const perUnit = 1 / millimetre;
+      const volume = scratch.volume(copy, MEASUREMENT_DEFLECTION / millimetre);
+      return volume / perUnit / perUnit / perUnit;
+    }
   );
   return measured
     ? measured.value

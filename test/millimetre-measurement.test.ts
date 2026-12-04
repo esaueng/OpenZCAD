@@ -159,6 +159,22 @@ describe('millimetre measurement helpers', () => {
     }
   });
 
+  it.each([
+    ['cm', 0.1],
+    ['m', M],
+    ['inch', INCH]
+  ] as const)('scale a %s box’s volume back exactly', (_units, millimetre) => {
+    const kernel = new RemusKernel();
+    try {
+      // A 20-unit cube is 8000 cubic units: `millimetre ** 3` would round
+      // the cm and m readings to 8000.000000000002 and 8000.000000000001.
+      const solid = kernel.makeBox(20, 20, 20);
+      expect(millimetreVolume(kernel, solid, millimetre)).toBe(8000);
+    } finally {
+      kernel.free();
+    }
+  });
+
   it('read a millimetre document’s solid itself', () => {
     const kernel = new RemusKernel();
     try {
