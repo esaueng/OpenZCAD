@@ -12,7 +12,8 @@ import {
 import {
   compactModePill,
   dropTapAfterFling,
-  openCompactSearch
+  openCompactSearch,
+  newCompactProject
 } from './compactHelpers';
 import { expect, stubAnonymousApi, stubApi, test } from './openzcad-fixtures';
 import {
@@ -86,15 +87,8 @@ function settingsLeftEdges(page: Page, selectors: string[]) {
 }
 
 /** From the compact library: a new project, open in the compact workspace. */
-async function newProject(page: Page, name: string) {
-  await page.getByLabel('Project name').first().fill(name);
-  await page.getByRole('button', { name: 'New project' }).tap();
-  await expect(page.locator('.app-shell[data-shell="compact"]')).toBeVisible({
-    timeout: 60_000
-  });
-  await expect(page.locator('.viewer-host canvas')).toBeVisible({
-    timeout: 60_000
-  });
+async function newProject(page: Page, name?: string) {
+  return newCompactProject(page, name === undefined ? {} : { name });
 }
 
 async function backToLibrary(page: Page) {
@@ -193,6 +187,36 @@ async function swipeLeft(page: Page, row: Locator) {
   await cdp.detach();
 }
 
+/** A finger held still on a row until it picks it. */
+async function holdRow(page: Page, row: Locator) {
+  await row.scrollIntoViewIfNeeded();
+  const box = (await row.boundingBox())!;
+  const cdp = await page.context().newCDPSession(page);
+  const point = { x: box.x + box.width * 0.45, y: box.y + box.height / 2 };
+  await cdp.send('Input.dispatchTouchEvent', {
+    type: 'touchStart',
+    touchPoints: [point]
+  });
+  await page.waitForTimeout(700);
+  await cdp.send('Input.dispatchTouchEvent', {
+    type: 'touchEnd',
+    touchPoints: []
+  });
+  await cdp.detach();
+}
+
+/** Grid or List from the head's ⋯ sheet. */
+async function chooseLayout(page: Page, layout: 'Grid' | 'List') {
+  await page.getByRole('button', { name: 'Library options' }).tap();
+  await page
+    .getByRole('menu', { name: 'Library options' })
+    .getByRole('menuitemradio', { name: layout })
+    .tap();
+  await expect(page.getByRole('menu', { name: 'Library options' })).toHaveCount(
+    0
+  );
+}
+
 const tile = (page: Page, name: string) =>
   page.locator('.start-tile-project', {
     has: page.getByRole('button', { name: new RegExp(`^${name},`) })
@@ -258,21 +282,37 @@ for (const size of SIZES) {
       ).toEqual([]);
       await expectTouchSized(page, '.start-tile-grid');
 
+      // No checkbox on a row until something is picked, and no pin until
+      // a project is pinned (4 Dec 2026 review): a held press picks.
+      await expect(
+        page.getByRole('checkbox', { name: 'Select Gamma part' })
+      ).toBeHidden();
+      await expect(
+        page.getByRole('button', { name: 'Pin Beta part' })
+      ).toBeHidden();
+
       // The list: each row's checkbox, pin and ⋯ inside its own row (they
       // stood half a button low, over the next one), pin and ⋯ side by side
       // (the card's corners split them to a row's top and bottom edges), at
       // a finger's size. Every row kind: a folder below a pinned project, as
       // well as the projects.
-      const layout = page.getByRole('group', { name: 'Layout' });
-      await layout.getByRole('button', { name: 'List' }).tap();
+      await chooseLayout(page, 'List');
       await expect(page.locator('.start-tile-grid.is-list')).toBeVisible();
-      await page.getByRole('checkbox', { name: 'Select Gamma part' }).tap();
+      await holdRow(page, tile(page, 'Gamma part'));
+      await expect(
+        page.getByRole('checkbox', { name: 'Select Gamma part' })
+      ).toHaveAttribute('aria-checked', 'true');
       await page.getByRole('button', { name: 'Move to', exact: true }).tap();
       await page.getByRole('menuitem', { name: 'New folder' }).tap();
       const folderName = page.getByRole('textbox', { name: 'Folder name' });
       await folderName.fill('Holders');
       await folderName.press('Enter');
-      await page.getByRole('button', { name: 'Pin Beta part' }).tap();
+      // Pinned from the row's ⋯ sheet; the pin then shows as its mark.
+      await page.getByRole('button', { name: 'Actions for Beta part' }).tap();
+      await page
+        .getByRole('menu', { name: 'Actions for Beta part' })
+        .getByRole('menuitem', { name: 'Pin' })
+        .tap();
       await expect(
         page.getByRole('button', { name: 'Unpin Beta part' })
       ).toBeVisible();
@@ -284,9 +324,12 @@ for (const size of SIZES) {
             .filter((tile) => tile.querySelector('.start-tile-action'))
             .map((tile) => {
               const row = tile.getBoundingClientRect();
+              // Drawn controls only: an unpinned project's pin is not.
               const actions = [
                 ...tile.querySelectorAll<HTMLElement>('.start-tile-action')
-              ].map((action) => action.getBoundingClientRect());
+              ]
+                .map((action) => action.getBoundingClientRect())
+                .filter((box) => box.width > 0 || box.height > 0);
               return {
                 kind: tile.classList.contains('start-tile-folder')
                   ? 'folder'
@@ -299,6 +342,9 @@ for (const size of SIZES) {
                 ]
                   .filter((control) => {
                     const box = control.getBoundingClientRect();
+                    // Not drawn (a checkbox with nothing picked, an
+                    // unpinned project's pin): nowhere to stand outside.
+                    if (box.width === 0 && box.height === 0) return false;
                     return (
                       box.top < row.top - 0.5 || box.bottom > row.bottom + 0.5
                     );
@@ -320,7 +366,7 @@ for (const size of SIZES) {
         rows.filter((row) => row.outside.length > 0 || !row.oneLine)
       ).toEqual([]);
       await expectTouchSized(page, '.start-tile-grid');
-      await layout.getByRole('button', { name: 'Grid' }).tap();
+      await chooseLayout(page, 'Grid');
       await expect(page.locator('.start-tile-grid.is-list')).toHaveCount(0);
 
       const shelves = page.getByRole('group', { name: 'Shelves' });
@@ -1099,29 +1145,31 @@ test(
     test.setTimeout(120_000);
     await page.setViewportSize(SIZES[0]!);
     await openCompactLibrary(page);
-    await newProject(page, 'Pair part');
+    // Its suggested name: a rename made in the workspace would reach the
+    // shelf only through the listing this test holds.
+    const pair = await newProject(page);
 
     // The first copy lands once Back to projects has started its listing,
     // whose account read is held; the second is made from the shelf after
     // that listing has read this device. Both land before it is applied.
     const listing = await holdAccountListing(page);
     await holdCopies(page, listing.out);
-    const sheet = await openProjectSheet(page, 'Pair part');
+    const sheet = await openProjectSheet(page, pair);
     await sheet.getByRole('button', { name: 'Duplicate', exact: true }).tap();
     await backToLibrary(page);
-    const first = copyTiles(page, 'Pair part (copy)');
+    const first = copyTiles(page, `${pair} (copy)`);
     await expect(first).toHaveCount(1, { timeout: 60_000 });
 
     await page
-      .getByRole('button', { name: 'Actions for Pair part', exact: true })
+      .getByRole('button', { name: `Actions for ${pair}`, exact: true })
       .tap();
     await page
-      .getByRole('menu', { name: 'Actions for Pair part', exact: true })
+      .getByRole('menu', { name: `Actions for ${pair}`, exact: true })
       .getByRole('menuitem', { name: 'Duplicate', exact: true })
       .tap();
     const copies = page
       .locator('.start-tile-project')
-      .filter({ hasText: /Pair part \(copy/ });
+      .filter({ hasText: `${pair} (copy` });
     await expect(copies).toHaveCount(2, { timeout: 60_000 });
 
     listing.release();

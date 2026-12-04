@@ -154,6 +154,119 @@ describe('the compact library', () => {
     expect(title.querySelector('svg')).not.toBeNull();
   });
 
+  // 4 Dec 2026 start page review: New project, its name and units, Import,
+  // a lone "All" tab and the order picker stood between the head and the
+  // first project. On a phone the head's + creates under the suggested name
+  // and the default units, and the rest folds into the head's ⋯ sheet.
+  it('creates from the head without asking for a name or units', async () => {
+    const { container, props: given } = await renderCompact({
+      defaultUnits: 'inch'
+    });
+    expect(screen.queryByRole('textbox', { name: 'Project name' })).toBeNull();
+    expect(screen.queryByRole('combobox', { name: 'Units' })).toBeNull();
+    expect(container.querySelector('.start-launch')).toBeNull();
+    const head = container.querySelector<HTMLElement>('.compact-library-head')!;
+    fireEvent.click(within(head).getByRole('button', { name: 'New project' }));
+    expect(given.onCreate).toHaveBeenCalledTimes(1);
+    const [name, units] = vi.mocked(given.onCreate).mock.calls[0]!;
+    expect(name.trim()).not.toBe('');
+    expect(units).toBe('inch');
+  });
+
+  it("keeps the order, the layout and Import in the head's ⋯ sheet", async () => {
+    const onImportProject = vi.fn();
+    const { container } = await renderCompact({ onImportProject });
+    // The shelf draws no tools of its own.
+    expect(
+      screen.queryByRole('combobox', { name: 'Sort projects' })
+    ).toBeNull();
+    expect(screen.queryByRole('group', { name: 'Layout' })).toBeNull();
+
+    const open = () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Library options' }));
+      return within(screen.getByRole('menu', { name: 'Library options' }));
+    };
+    let sheet = open();
+    expect(sheet.getByRole('menuitemradio', { name: 'Grid' })).toHaveAttribute(
+      'aria-checked',
+      'true'
+    );
+    expect(
+      sheet.getByRole('menuitemradio', { name: 'Custom order' })
+    ).toHaveAttribute('aria-checked', 'true');
+    fireEvent.click(sheet.getByRole('menuitemradio', { name: 'List' }));
+    expect(screen.queryByRole('menu', { name: 'Library options' })).toBeNull();
+    expect(container.querySelector('.start-tile-grid.is-list')).not.toBeNull();
+
+    sheet = open();
+    fireEvent.click(sheet.getByRole('menuitemradio', { name: 'Name' }));
+    sheet = open();
+    expect(sheet.getByRole('menuitemradio', { name: 'Name' })).toHaveAttribute(
+      'aria-checked',
+      'true'
+    );
+
+    // Import opens the picker in the row's own click.
+    const input = screen.getByLabelText<HTMLInputElement>(
+      'Import project backup'
+    );
+    const pick = vi.spyOn(input, 'click').mockImplementation(() => {});
+    fireEvent.click(sheet.getByRole('menuitem', { name: 'Import project' }));
+    expect(pick).toHaveBeenCalledTimes(1);
+    const file = new File(['{}'], 'part.openzcad');
+    fireEvent.change(input, { target: { files: [file] } });
+    expect(onImportProject).toHaveBeenCalledWith(file);
+  });
+
+  it('offers no order to a shelf of one', async () => {
+    await renderCompact({ projects: [bracket] });
+    fireEvent.click(screen.getByRole('button', { name: 'Library options' }));
+    const sheet = within(screen.getByRole('menu', { name: 'Library options' }));
+    expect(sheet.getByRole('menuitemradio', { name: 'List' })).toBeVisible();
+    expect(sheet.queryByRole('menuitemradio', { name: 'Name' })).toBeNull();
+  });
+
+  it('draws no lone "All" tab, and the filters once there is a choice', async () => {
+    const { container, rerender, props: given } = await renderCompact();
+    expect(container.querySelector('.start-filters')).toBeNull();
+    // Nor the count the tab carried: the shelf's segment has it.
+    expect(container.querySelector('.start-section-note')).toBeNull();
+    rerender(
+      <StartScreen
+        {...given}
+        projects={[
+          {
+            ...bracket,
+            organization: { status: 'active', pinned: true, sortOrder: 0 }
+          },
+          gear,
+          old
+        ]}
+      />
+    );
+    expect(
+      within(container.querySelector<HTMLElement>('.start-filters')!).getByRole(
+        'button',
+        { name: /Pinned/ }
+      )
+    ).toBeVisible();
+  });
+
+  it("pins a project from its ⋯ sheet, the phone's only pin until it is pinned", async () => {
+    const { props: given } = await renderCompact();
+    fireEvent.click(
+      within(tileOf('Bracket')).getByRole('button', {
+        name: 'Actions for Bracket'
+      })
+    );
+    fireEvent.click(
+      within(
+        screen.getByRole('menu', { name: 'Actions for Bracket' })
+      ).getByRole('menuitem', { name: 'Pin' })
+    );
+    expect(given.onTogglePin).toHaveBeenCalledWith(bracket);
+  });
+
   it('switches shelves from the segmented control, Shared among them', async () => {
     await renderCompact();
     const shelves = within(screen.getByRole('group', { name: 'Shelves' }));
@@ -198,10 +311,8 @@ describe('the compact library', () => {
     expect(
       screen.queryByRole('button', { name: 'Create a project' })
     ).toBeNull();
-    // With its own prompt gone, New project leads the page again.
-    expect(screen.getByRole('button', { name: 'New project' })).toHaveClass(
-      'primary'
-    );
+    // With its own prompt gone, the head's New project is the way in.
+    expect(screen.getByRole('button', { name: 'New project' })).toBeEnabled();
 
     fireEvent.click(shelves.getByRole('button', { name: 'Projects' }));
     expect(screen.getByText('No projects yet')).toBeVisible();

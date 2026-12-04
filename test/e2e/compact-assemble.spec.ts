@@ -14,7 +14,8 @@ import {
   chooseCompactMode,
   expectReachable,
   preferCompact,
-  waitForSheetToSettle
+  waitForSheetToSettle,
+  newCompactProject
 } from './compactHelpers';
 import {
   expect,
@@ -139,14 +140,8 @@ async function openCompactDocument(page: Page, document: ProjectDocument) {
   );
   await preferCompact(page);
   await page.goto('/');
-  await page.getByLabel('Project name').fill(document.name);
-  await page.getByRole('button', { name: 'New project' }).click();
-  await expect(page.locator('.app-shell[data-shell="compact"]')).toBeVisible({
-    timeout: 60_000
-  });
-  await expect(page.locator('.viewer-host canvas')).toBeVisible({
-    timeout: 60_000
-  });
+  // The stubbed create names the project after its document.
+  await newCompactProject(page, { tap: false });
   await expectBodyCount(page, document.bodyOrder.length);
 }
 
