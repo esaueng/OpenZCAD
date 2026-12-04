@@ -2111,9 +2111,27 @@ async function writeSealedAccountSettings(
         ...(sealedSettings ? { sealedSettings, recordSignature } : {})
       })
     });
+  // Saves the readable part alone and reports the rest kept on this
+  // device. Settings still readable from before encryption cannot change
+  // until a signing device seals them (`SETTINGS_SEAL_REQUIRED`), so then
+  // nothing saved and retrying never will: the edit stays on this device,
+  // where sign-out leaves it, as for any other deferred save.
+  const keepOnDevice = async (
+    reason: 'locked' | 'unopened' | 'unsigned'
+  ): Promise<never> => {
+    try {
+      await readablePatch(payload.settings);
+    } catch (error) {
+      if (!(
+        error instanceof ApiError && error.code === SETTINGS_SEAL_REQUIRED_CODE
+      )) {
+        throw error;
+      }
+    }
+    throw sealDeferred(reason);
+  };
   if (keepRecord) {
-    await readablePatch(payload.settings);
-    throw sealDeferred(sealed ? 'unopened' : 'locked');
+    return keepOnDevice(sealed ? 'unopened' : 'locked');
   }
   const settings =
     theirs && state?.base
@@ -2143,19 +2161,7 @@ async function writeSealedAccountSettings(
   if (!recordSignature) {
     // A device that may not sign for the account (a read-only approved
     // one) keeps the record as it is, as a locked one does.
-    try {
-      await readablePatch(payload.settings);
-    } catch (error) {
-      // Settings still readable from before encryption cannot change until
-      // a signing device seals them, so nothing saved and retrying never
-      // will: the edit stays on this device, where sign-out leaves it.
-      if (!(
-        error instanceof ApiError && error.code === SETTINGS_SEAL_REQUIRED_CODE
-      )) {
-        throw error;
-      }
-    }
-    throw sealDeferred('unsigned');
+    return keepOnDevice('unsigned');
   }
   // Sealed under the key this save started with: send it only while the
   // page still holds that key in the same session. A lock or a rotation

@@ -11,6 +11,7 @@ import {
   readSealedRecordHeader
 } from '@openzcad/crypto';
 import { accountSettingsAdopted, api, carryOverAccountSettings } from './api';
+import { CloudSettingsAutosave } from './cloudSettingsAutosave';
 import { recordDigest } from './e2ee/acceptedRecords';
 import { subscribeAccountSettingsMerged } from './accountSettingsEvents';
 import { openSettings, sealSettings } from './e2ee/sealedSettings';
@@ -1410,6 +1411,65 @@ describe('a read-only device and settings still readable from before encryption 
     ).rejects.toMatchObject({ code: 'SETTINGS_SEAL_DEFERRED' });
     expect(patches).toHaveLength(1);
     expect(patches[0]).not.toHaveProperty('sealedSettings');
+  });
+
+  /** The Worker refuses every readable-only save: never sealed yet. */
+  function refuseReadableSaves(): Record<string, unknown>[] {
+    const patches: Record<string, unknown>[] = [];
+    worker(() => response(DEFAULT_APP_SETTINGS));
+    const route = vi.mocked(desktopFetch).getMockImplementation()!;
+    vi.mocked(desktopFetch).mockImplementation(async (input, init) => {
+      if (input === '/api/settings' && init?.method === 'PATCH') {
+        patches.push(
+          JSON.parse(init.body as string) as Record<string, unknown>
+        );
+        return json(
+          { error: 'sealed first', code: 'SETTINGS_SEAL_REQUIRED' },
+          409
+        );
+      }
+      return route(input, init);
+    });
+    return patches;
+  }
+
+  it('keeps the edit on a locked device too, rather than retrying a refusal that never changes (review of #2701)', async () => {
+    // Encrypted library, no unlocked account key on this device.
+    state.libraryEncrypted = true;
+    const patches = refuseReadableSaves();
+    await expect(
+      api.updateSettings({ settings: privateSettings(), expectedRevision: 1 })
+    ).rejects.toMatchObject({ code: 'SETTINGS_SEAL_DEFERRED' });
+    expect(patches).toHaveLength(1);
+    expect(patches[0]).not.toHaveProperty('sealedSettings');
+    expect(JSON.stringify(patches[0])).not.toContain(SECRET);
+  });
+
+  it('lets the drain before sign-out finish on a locked device, the edit still pending (review of #2701)', async () => {
+    state.libraryEncrypted = true;
+    const patches = refuseReadableSaves();
+    const autosave = new CloudSettingsAutosave({
+      initialSettings: DEFAULT_APP_SETTINGS,
+      initialSyncedRevision: 1,
+      api,
+      connectivity: { isOnline: () => true, subscribe: () => () => {} },
+      autosaveDelayMs: 60_000,
+      retryDelayMs: 60_000
+    });
+    try {
+      autosave.connectSession(state.userId, response(DEFAULT_APP_SETTINGS));
+      autosave.schedule(privateSettings(), 60_000);
+      // As sign-out drains it: the account refuses the readable save, so
+      // the edit stays on this device and the drain does not wait on it.
+      await expect(autosave.flushPending()).resolves.toBeNull();
+      expect(autosave.hasPendingChanges).toBe(true);
+      expect(patches.length).toBeGreaterThan(0);
+      for (const sent of patches) {
+        expect(sent).not.toHaveProperty('sealedSettings');
+      }
+    } finally {
+      autosave.dispose();
+    }
   });
 });
 
