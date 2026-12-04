@@ -825,6 +825,7 @@ import {
 } from './components/LiveSessionNotice';
 import { ENCRYPTED_COMMENTS_UNAVAILABLE } from './lib/commentsAvailability';
 import type { MemberCommentContext } from './lib/memberComments';
+import { commentPanelRole } from './lib/commentRole';
 import type { LinkCommentsAccess } from './lib/e2ee/shareComments';
 import { WorkspaceEmptyState } from './components/WorkspaceEmptyState';
 import {
@@ -4107,6 +4108,8 @@ export function App() {
   const [projectComments, setProjectComments] = useState<{
     projectId: string;
     comments: ProjectComment[];
+    /** An encrypted project's owner by its verified MLS roles (#2618). */
+    verifiedOwnerUserId?: string | null;
   } | null>(null);
   const [commentsError, setCommentsError] = useState<string | null>(null);
   const [commentPlacing, setCommentPlacing] = useState(false);
@@ -25384,19 +25387,20 @@ export function App() {
         : !session || !activeProjectIsCloud
           ? 'Save this project to your account to comment on it.'
           : null;
-  const commentRole: ProjectAccessRole =
-    doc && isEncryptedProject(doc.projectId)
-      ? // An encrypted thread is resolved by its author or the owner
-        // (`mergeCommentLogs`), so the panel offers no more.
-        session && doc.ownerUserId === session.userId
-        ? 'owner'
-        : 'viewer'
-      : (collaboration.role ??
-        (session && doc?.ownerUserId === session.userId ? 'owner' : 'viewer'));
+  // An encrypted project's owner by its verified roles (#2618), not `doc`.
+  const commentRole: ProjectAccessRole = commentPanelRole({
+    encrypted: !!doc && isEncryptedProject(doc.projectId),
+    sessionUserId: session?.userId ?? null,
+    verifiedOwnerUserId:
+      doc && projectComments?.projectId === doc.projectId
+        ? projectComments.verifiedOwnerUserId
+        : undefined,
+    collaborationRole: collaboration.role ?? null,
+    documentOwnerUserId: doc?.ownerUserId ?? null
+  });
   /** Who a member's comment change acts for (L08 slice 8). */
   function commentContext(): MemberCommentContext {
     return {
-      ownerUserId: managerRef.current?.document.ownerUserId ?? '',
       authorName: sessionRef.current?.displayName || 'A member'
     };
   }
@@ -25408,11 +25412,15 @@ export function App() {
     try {
       const link = shareSessionRef.current;
       const { visitorComments, memberComments } = await loadCommentsApi();
-      const { comments, warning } = link?.comments
-        ? { comments: await visitorComments.list(link), warning: null }
-        : await memberComments.list(projectId, commentContext());
+      const { comments, warning, verifiedOwnerUserId } = link?.comments
+        ? {
+            comments: await visitorComments.list(link),
+            warning: null,
+            verifiedOwnerUserId: undefined
+          }
+        : await memberComments.list(projectId);
       if (managerRef.current?.document.projectId !== projectId) return;
-      setProjectComments({ projectId, comments });
+      setProjectComments({ projectId, comments, verifiedOwnerUserId });
       // An encrypted project's member log left out is said, not hidden.
       setCommentsError(warning);
     } catch (error) {

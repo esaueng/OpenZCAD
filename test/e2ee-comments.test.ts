@@ -9,7 +9,9 @@ import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { fromBase64Url } from '../packages/crypto/src/bytes';
 import { parseVersionSignature } from '../packages/crypto/src/signing';
 import { forgetAllProjectKeys } from '../apps/web/src/lib/e2ee/unlockedProjectKeys';
+import type { UserId } from '@openzcad/shared';
 import {
+  COMMENT_OWNER_UNVERIFIED_WARNING,
   EncryptedCommentsIntegrityError,
   createEncryptedComments,
   createEncryptedCommentsApi,
@@ -19,6 +21,7 @@ import { ReplacedEnvelopeRollbackError } from '../apps/web/src/lib/e2ee/replaced
 import {
   OTHER,
   OWNER,
+  edited,
   makeAccount,
   rows,
   type Account,
@@ -44,10 +47,14 @@ const anchor = {
   documentVersion: 1
 };
 
-function comments(dev: Device): EncryptedComments {
+function comments(
+  dev: Device,
+  /** Stands in for the verified owner lookup (`kit.owner`). */
+  owner?: () => Promise<string>
+): EncryptedComments {
   return createEncryptedComments({
     userId: dev.account.userId,
-    kit: dev.store.replaced,
+    kit: owner ? { ...dev.store.replaced, owner } : dev.store.replaced,
     pins: dev.pins,
     api: createEncryptedCommentsApi((path, init) => dev.fetcher(path, init))
   });
@@ -74,23 +81,23 @@ describe('encrypted comments (L08)', () => {
     );
     const mine = comments(laptop);
     const theirs = comments(member);
-    await theirs.create(projectId, OWNER, 'Vi', {
+    await theirs.create(projectId, 'Vi', {
       anchor,
       text: 'Secret wall question'
     });
-    const [thread] = (await mine.list(projectId, OWNER)).comments;
+    const [thread] = (await mine.list(projectId)).comments;
     expect(thread).toMatchObject({
       text: 'Secret wall question',
       authorUserId: OTHER,
       authorName: 'Vi',
       anchor
     });
-    await mine.create(projectId, OWNER, 'Olive', {
+    await mine.create(projectId, 'Olive', {
       parentId: thread!.commentId,
       text: 'Secret owner reply'
     });
-    await mine.resolve(projectId, OWNER, 'Olive', thread!.commentId, true);
-    const seen = (await theirs.list(projectId, OWNER)).comments;
+    await mine.resolve(projectId, 'Olive', thread!.commentId, true);
+    const seen = (await theirs.list(projectId)).comments;
     expect(seen.map((c) => [c.text, c.authorName])).toEqual([
       ['Secret wall question', 'Vi'],
       ['Secret owner reply', 'Olive']
@@ -125,20 +132,18 @@ describe('encrypted comments (L08)', () => {
     );
     const mine = comments(laptop);
     const theirs = comments(member);
-    await mine.create(projectId, OWNER, 'Olive', {
+    await mine.create(projectId, 'Olive', {
       anchor,
       text: 'Owner thread'
     });
-    await theirs.create(projectId, OWNER, 'Vi', { anchor, text: 'Spam' });
-    const [ownerThread, spam] = (await mine.list(projectId, OWNER)).comments;
-    await theirs.resolve(projectId, OWNER, 'Vi', ownerThread!.commentId, true);
-    expect(
-      (await mine.list(projectId, OWNER)).comments[0]?.resolvedAt
-    ).toBeNull();
-    await mine.remove(projectId, OWNER, 'Olive', spam!.commentId);
-    expect(
-      (await theirs.list(projectId, OWNER)).comments.map((c) => c.text)
-    ).toEqual(['Owner thread']);
+    await theirs.create(projectId, 'Vi', { anchor, text: 'Spam' });
+    const [ownerThread, spam] = (await mine.list(projectId)).comments;
+    await theirs.resolve(projectId, 'Vi', ownerThread!.commentId, true);
+    expect((await mine.list(projectId)).comments[0]?.resolvedAt).toBeNull();
+    await mine.remove(projectId, 'Olive', spam!.commentId);
+    expect((await theirs.list(projectId)).comments.map((c) => c.text)).toEqual([
+      'Owner thread'
+    ]);
   });
 
   it('never trusts or overwrites an own log that does not verify', async () => {
@@ -150,16 +155,16 @@ describe('encrypted comments (L08)', () => {
     );
     const mine = comments(laptop);
     const theirs = comments(member);
-    await mine.create(projectId, OWNER, 'Olive', {
+    await mine.create(projectId, 'Olive', {
       anchor,
       text: 'Owner thread'
     });
-    await theirs.create(projectId, OWNER, 'Vi', {
+    await theirs.create(projectId, 'Vi', {
       anchor,
       text: 'Viewer thread'
     });
-    expect((await theirs.list(projectId, OWNER)).comments).toHaveLength(2);
-    expect((await mine.list(projectId, OWNER)).comments).toHaveLength(2);
+    expect((await theirs.list(projectId)).comments).toHaveLength(2);
+    expect((await mine.list(projectId)).comments).toHaveLength(2);
     srv.db.exec('DROP TRIGGER e2ee_comment_log_forward');
     // The genuine envelope with a corrupted signature: the hash matches what
     // the viewer pinned, but it does not verify, so nothing is written over it.
@@ -186,7 +191,7 @@ describe('encrypted comments (L08)', () => {
       )
       .run(flipped, OTHER);
     await expect(
-      theirs.create(projectId, OWNER, 'Vi', { anchor, text: 'Overwrite?' })
+      theirs.create(projectId, 'Vi', { anchor, text: 'Overwrite?' })
     ).rejects.toBeInstanceOf(EncryptedCommentsIntegrityError);
     expect(
       rows(
@@ -220,9 +225,9 @@ describe('encrypted comments (L08)', () => {
       );
     // The viewer's own log is not the one it saw: refused, and nothing is
     // written over it.
-    await expect(theirs.list(projectId, OWNER)).rejects.toThrow();
+    await expect(theirs.list(projectId)).rejects.toThrow();
     await expect(
-      theirs.create(projectId, OWNER, 'Vi', { anchor, text: 'Lost?' })
+      theirs.create(projectId, 'Vi', { anchor, text: 'Lost?' })
     ).rejects.toThrow();
     expect(
       rows<{ envelope: string }>(
@@ -232,7 +237,7 @@ describe('encrypted comments (L08)', () => {
       )[0]?.envelope
     ).toBe(ownerLog.envelope);
     // The owner, who saw the viewer's log, is told it was left out.
-    const seenByOwner = await mine.list(projectId, OWNER);
+    const seenByOwner = await mine.list(projectId);
     expect(seenByOwner.comments.map((c) => c.text)).toEqual(['Owner thread']);
     expect(seenByOwner.warning).toContain('left out');
   });
@@ -246,15 +251,15 @@ describe('encrypted comments (L08)', () => {
     );
     const mine = comments(laptop);
     const theirs = comments(member);
-    await theirs.create(projectId, OWNER, 'Vi', { anchor, text: 'One' });
+    await theirs.create(projectId, 'Vi', { anchor, text: 'One' });
     const firstViewerLog = rows<Record<string, unknown>>(
       srv,
       'SELECT * FROM e2ee_project_comment_logs WHERE user_id = ?',
       OTHER
     )[0]!;
-    await theirs.create(projectId, OWNER, 'Vi', { anchor, text: 'Two' });
+    await theirs.create(projectId, 'Vi', { anchor, text: 'Two' });
     // The owner sees the viewer's log at sequence 2.
-    expect((await mine.list(projectId, OWNER)).comments).toHaveLength(2);
+    expect((await mine.list(projectId)).comments).toHaveLength(2);
     srv.db.exec('DROP TRIGGER e2ee_comment_log_forward');
     // Rolled back to sequence 1: left out and reported, not hidden.
     srv.db
@@ -267,7 +272,7 @@ describe('encrypted comments (L08)', () => {
         firstViewerLog.signature as string,
         OTHER
       );
-    const rolledBack = await mine.list(projectId, OWNER);
+    const rolledBack = await mine.list(projectId);
     expect(rolledBack.comments).toEqual([]);
     expect(rolledBack.warning).toContain('older version');
     // Served at a higher sequence without descending from what was seen:
@@ -277,18 +282,107 @@ describe('encrypted comments (L08)', () => {
         'UPDATE e2ee_project_comment_logs SET sequence = 3 WHERE user_id = ?'
       )
       .run(OTHER);
-    const forked = await mine.list(projectId, OWNER);
+    const forked = await mine.list(projectId);
     expect(forked.comments).toEqual([]);
     expect(forked.warning).toBeTruthy();
     // Withdrawn altogether: reported too.
     srv.db
       .prepare('DELETE FROM e2ee_project_comment_logs WHERE user_id = ?')
       .run(OTHER);
-    const withdrawn = await mine.list(projectId, OWNER);
+    const withdrawn = await mine.list(projectId);
     expect(withdrawn.warning).toContain('no longer serves');
     // The viewer's own browser refuses its own log rolled back or withdrawn.
-    await expect(theirs.list(projectId, OWNER)).rejects.toBeInstanceOf(
+    await expect(theirs.list(projectId)).rejects.toBeInstanceOf(
       ReplacedEnvelopeRollbackError
     );
+  });
+
+  describe('the owner comes from the project roles, not the document (#2618)', () => {
+    it('opens an editor’s version naming themselves the owner with the real owner', async () => {
+      const { laptop, member, projectId } = await sharedProject(
+        [owner, other],
+        owner,
+        other,
+        'editor'
+      );
+      const opened = await member.store.loadProject(projectId);
+      await member.store.saveProjectDocument({
+        projectId,
+        expectedVersion: opened.version,
+        document: {
+          ...edited(opened, 'Claimed by the editor'),
+          ownerUserId: OTHER as UserId
+        }
+      });
+      const read = await laptop.store.loadProject(projectId);
+      expect(read.name).toBe('Claimed by the editor');
+      expect(read.ownerUserId).toBe(OWNER);
+    });
+
+    it('gives an editor’s log no owner powers, even written as the owner’s', async () => {
+      const { laptop, member, projectId } = await sharedProject(
+        [owner, other],
+        owner,
+        other,
+        'editor'
+      );
+      const mine = comments(laptop);
+      const theirs = comments(member);
+      // The editor's page believes it owns the project, as one that trusted
+      // a document it wrote would: it hides and resolves the owner's thread.
+      const claiming = comments(member, async () => OTHER);
+      await mine.create(projectId, 'Olive', { anchor, text: 'Owner thread' });
+      await theirs.create(projectId, 'Ed', { anchor, text: 'Editor thread' });
+      const [ownerThread, editorThread] = (await mine.list(projectId)).comments;
+      await claiming.remove(projectId, 'Ed', ownerThread!.commentId);
+      await claiming.resolve(projectId, 'Ed', ownerThread!.commentId, true);
+      for (const client of [mine, theirs]) {
+        const listed = await client.list(projectId);
+        expect(listed.ownerUserId).toBe(OWNER);
+        expect(listed.comments.map((c) => [c.text, c.resolvedAt])).toEqual([
+          ['Owner thread', null],
+          ['Editor thread', null]
+        ]);
+      }
+      // The real owner's moderation still applies on the editor's page.
+      await mine.resolve(projectId, 'Olive', editorThread!.commentId, true);
+      expect((await theirs.list(projectId)).comments[1]?.resolvedByName).toBe(
+        'Olive'
+      );
+      await mine.remove(projectId, 'Olive', editorThread!.commentId);
+      expect(
+        (await theirs.list(projectId)).comments.map((c) => c.text)
+      ).toEqual(['Owner thread']);
+    });
+
+    it('applies nobody’s moderation while the owner cannot be read', async () => {
+      const { laptop, member, projectId } = await sharedProject(
+        [owner, other],
+        owner,
+        other,
+        'viewer'
+      );
+      const mine = comments(laptop);
+      const theirs = comments(member);
+      await mine.create(projectId, 'Olive', { anchor, text: 'Owner thread' });
+      await theirs.create(projectId, 'Vi', { anchor, text: 'Spam' });
+      const [, spam] = (await mine.list(projectId)).comments;
+      await mine.remove(projectId, 'Olive', spam!.commentId);
+      expect((await theirs.list(projectId)).comments).toHaveLength(1);
+      // Not yet read: the owner's own page claims nothing either.
+      const unverified = comments(laptop, () =>
+        Promise.reject(new Error('Not read yet.'))
+      );
+      const listed = await unverified.list(projectId);
+      expect(listed.ownerUserId).toBeNull();
+      expect(listed.warning).toContain(COMMENT_OWNER_UNVERIFIED_WARNING);
+      expect(listed.comments.map((c) => c.text)).toEqual([
+        'Owner thread',
+        'Spam'
+      ]);
+      await expect(
+        unverified.remove(projectId, 'Olive', spam!.commentId)
+      ).rejects.toMatchObject({ status: 503 });
+    });
   });
 });

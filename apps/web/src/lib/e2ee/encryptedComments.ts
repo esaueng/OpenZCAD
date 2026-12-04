@@ -36,7 +36,10 @@ import { envelopeMayFollow, type VersionPinStore } from './versionPins';
  * writer so the account cannot roll a log back, and a log that does not
  * verify is left out rather than trusted. `mergeCommentLogs` then attributes
  * each comment to the log that holds it and applies resolutions by a
- * thread's author or the owner, and the owner's removals.
+ * thread's author or the owner, and the owner's removals. The owner is the
+ * one the project's MLS roles name (`kit.owner`), never a document's
+ * `ownerUserId`, which any editor writes (#2618); while it cannot be read,
+ * nobody's log carries the owner's powers.
  */
 
 type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
@@ -122,33 +125,36 @@ export class EncryptedCommentsIntegrityError extends ApiError {
   }
 }
 
+/** What could not be verified about the owner, said rather than hidden. */
+export const COMMENT_OWNER_UNVERIFIED_WARNING =
+  'The project owner could not be verified yet, so the owner’s resolutions and removals are not applied.';
+
 export interface EncryptedComments {
-  /** The merged comments, and a warning when a member's log was left out. */
+  /**
+   * The merged comments, a warning when a member's log was left out or the
+   * owner could not be verified, and the verified owner (null then).
+   */
   list(
     projectId: string,
-    ownerUserId: string,
     /** Commenter-link visitors' comments to merge in (L08, decision 2). */
     visitors?: readonly ProjectComment[]
-  ): Promise<{ comments: ProjectComment[]; warning: string | null }>;
+  ): Promise<{
+    comments: ProjectComment[];
+    warning: string | null;
+    ownerUserId: string | null;
+  }>;
   create(
     projectId: string,
-    ownerUserId: string,
     name: string,
     input: CreateProjectCommentRequest
   ): Promise<void>;
   resolve(
     projectId: string,
-    ownerUserId: string,
     name: string,
     threadId: string,
     resolved: boolean
   ): Promise<void>;
-  remove(
-    projectId: string,
-    ownerUserId: string,
-    name: string,
-    commentId: string
-  ): Promise<void>;
+  remove(projectId: string, name: string, commentId: string): Promise<void>;
 }
 
 interface CommentDeps {
@@ -364,14 +370,17 @@ export function createEncryptedComments(deps: CommentDeps): EncryptedComments {
   }
 
   return {
-    async list(projectId, ownerUserId, visitors = []) {
+    async list(projectId, visitors = []) {
       const { logs, warnings } = await read(projectId);
+      const ownerUserId = await kit.owner(projectId).catch(() => null);
+      if (ownerUserId === null) warnings.push(COMMENT_OWNER_UNVERIFIED_WARNING);
       return {
         comments: mergeCommentLogs(logs, ownerUserId, visitors),
-        warning: warnings.length ? warnings.join(' ') : null
+        warning: warnings.length ? warnings.join(' ') : null,
+        ownerUserId
       };
     },
-    async create(projectId, ownerUserId, name, input) {
+    async create(projectId, name, input) {
       const text = normalizeProjectCommentText(input.text);
       if (text === null)
         throw new ApiError(
@@ -383,7 +392,7 @@ export function createEncryptedComments(deps: CommentDeps): EncryptedComments {
         // that thread is not in the members' logs, so it is not looked up
         // here; the merge drops the reply if the thread is gone.
         if (!input.parentId.startsWith('lcm_')) {
-          const { comments } = await this.list(projectId, ownerUserId);
+          const { comments } = await this.list(projectId);
           const thread = comments.find(
             (comment) => comment.commentId === input.parentId
           );
@@ -414,7 +423,7 @@ export function createEncryptedComments(deps: CommentDeps): EncryptedComments {
         };
       });
     },
-    async resolve(projectId, _ownerUserId, name, threadId, resolved) {
+    async resolve(projectId, name, threadId, resolved) {
       await write(projectId, name, (record) => ({
         ...record,
         resolutions: [
@@ -425,22 +434,30 @@ export function createEncryptedComments(deps: CommentDeps): EncryptedComments {
         ]
       }));
     },
-    async remove(projectId, ownerUserId, name, commentId) {
-      await write(projectId, name, (record) =>
-        record.comments.some((comment) => comment.commentId === commentId)
-          ? {
-              ...record,
-              comments: record.comments.filter(
-                (comment) =>
-                  comment.commentId !== commentId &&
-                  comment.parentId !== commentId
-              )
-            }
-          : userId === ownerUserId
-            ? // The owner removes another member's comment by hiding it.
-              { ...record, hidden: [...new Set([...record.hidden, commentId])] }
-            : record
-      );
+    async remove(projectId, name, commentId) {
+      // Only the verified owner hides another member's comment; nobody
+      // does while the owner cannot be read.
+      const ownerUserId = await kit.owner(projectId).catch(() => null);
+      await write(projectId, name, (record) => {
+        if (record.comments.some((comment) => comment.commentId === commentId))
+          return {
+            ...record,
+            comments: record.comments.filter(
+              (comment) =>
+                comment.commentId !== commentId &&
+                comment.parentId !== commentId
+            )
+          };
+        if (ownerUserId === null)
+          throw new ApiError(
+            503,
+            'The project owner could not be verified, so this comment was not removed. Try again.'
+          );
+        // The owner removes another member's comment by hiding it.
+        return userId === ownerUserId
+          ? { ...record, hidden: [...new Set([...record.hidden, commentId])] }
+          : record;
+      });
     }
   };
 }
