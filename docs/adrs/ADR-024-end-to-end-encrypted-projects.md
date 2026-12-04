@@ -3066,6 +3066,12 @@ append it does the following:
   - It is keyed by **user id, not identity**. An identity replacement's
     new genesis entry must therefore itself be version 4 and hybrid
     signed. A marked client refuses a replacement list without that.
+  - Only a confirmed **account erasure** on that client removes it, as it
+    retires the pin: the client retires the identities it held before the
+    request, so a marker of any other identity stays and an in-flight
+    response of the erased account cannot restore it. User ids are stable
+    per email, so without this the same browser would refuse the new
+    account's classical setup as a downgrade.
 - From then on, for that account, the client refuses on **send and
   receive**:
   - any Seal 1 record, with one exception: the read-only **historical

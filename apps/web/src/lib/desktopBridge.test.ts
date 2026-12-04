@@ -625,6 +625,19 @@ describe('desktop bridge', () => {
       ciphertext: [1, 2]
     });
 
+    // Tauri's postMessage fallback (a WebView that blocks the custom IPC
+    // scheme) delivers the same raw bytes as a JSON number array. It is
+    // accepted, copied, and the host's array zeroed.
+    const fallback = bytes(32, 11);
+    vi.mocked(invoke).mockResolvedValueOnce(fallback);
+    const fallbackSecret = await decapsulateWithNativeDeviceKey(
+      keyId,
+      new Uint8Array([1, 2])
+    );
+    expect(fallbackSecret).toBeInstanceOf(Uint8Array);
+    expect(Array.from(fallbackSecret)).toEqual(bytes(32, 11));
+    expect(fallback).toEqual(new Array<number>(32).fill(0));
+
     vi.mocked(invoke).mockResolvedValueOnce(bytes(3309, 8));
     const signature = await signPqWithNativeDeviceKey(
       keyId,
@@ -699,17 +712,29 @@ describe('desktop bridge', () => {
       ).rejects.toThrow(/malformed ML-DSA signature/);
     }
 
-    for (const reply of [
+    const secretBytes = new Array<number>(32).fill(1);
+    const malformedSecrets: unknown[] = [
       new ArrayBuffer(31),
       new ArrayBuffer(33),
-      new Array<number>(32).fill(1),
+      secretBytes.slice(1),
+      [...secretBytes, 0],
+      withByte(secretBytes, 256),
+      withByte(secretBytes, -1),
+      withByte(secretBytes, 1.5),
+      withByte(secretBytes, '7'),
       new Uint8Array(32),
+      '0'.repeat(32),
       null
-    ]) {
+    ];
+    for (const reply of malformedSecrets) {
       vi.mocked(invoke).mockResolvedValueOnce(reply);
       await expect(
         decapsulateWithNativeDeviceKey(keyId, new Uint8Array(1088))
       ).rejects.toThrow(/malformed ML-KEM shared secret/);
+      // A refused array reply is still wiped.
+      if (Array.isArray(reply)) {
+        expect(reply.every((byte) => byte === 0)).toBe(true);
+      }
     }
   });
 

@@ -33,6 +33,7 @@ import {
 } from '@openzcad/crypto';
 import {
   SEAL_VERSION_2,
+  decodeHybridIdentityTransition,
   encodePqPublicKeyRecord,
   generateMlDsa65KeyPair,
   generateMlKem768KeyPair,
@@ -90,6 +91,7 @@ import {
   unlockedByCredentialOnly,
   lockAccount,
   removePasskey,
+  replaceRecoveryKey,
   requestApproval,
   setUpEncryption,
   type AccountView,
@@ -123,9 +125,12 @@ import {
   heldHistoricalKey,
   holdHistoricalKey
 } from '../apps/web/src/lib/e2ee/historicalAccess';
+import { eraseAccountWithKeyCleanup } from '../apps/web/src/lib/e2ee/accountErasure';
 import {
   localStoragePqFloorMarkers,
   PqDowngradeError,
+  PqFloorMarkerErasedError,
+  recordPqFloorMarker,
   refuseClassicalAfterFloor,
   setPqFloorMarkersForTesting,
   type PqFloorMarkerStore
@@ -1102,6 +1107,149 @@ describe('after the floor', () => {
     expect(() =>
       refuseSeal1AfterFloor(USER, f.account.list, seal1, 'account key', markers)
     ).toThrow(PqSwitchError);
+  });
+});
+
+/** The account's confirmed erasure through the real Worker route. */
+async function eraseAccount(f: Fixture) {
+  const { deleteAccountData } =
+    await import('../apps/web/worker/accountDeletion');
+  return eraseAccountWithKeyCleanup({
+    userId: USER,
+    store: f.laptop.store,
+    isCurrentSession: () => true,
+    erase: () =>
+      deleteAccountData(
+        { userId: USER as never, displayName: 'Alice', mode: 'development' },
+        { scope: 'profile', confirmation: 'DELETE CLOUD PROFILE' },
+        {
+          DB: d1Database(f.srv.db),
+          PROJECT_STORAGE: {
+            put: async () => {},
+            get: async () => null,
+            delete: async () => {}
+          } as never,
+          PROJECT_ROOM: {} as never
+        },
+        { deleteOwnedProjects: async () => [] } as never
+      ),
+    onSignedOut: () => {}
+  });
+}
+
+describe('setting a switched account up again after erasure (#2618)', () => {
+  it('erase, sign in, set up and reload in the same browser', async () => {
+    const f = await switched();
+    const erasedList = f.account.list;
+    expect(markers.load(USER)).not.toBeNull();
+    expect((await eraseAccount(f)).signedOut).toBe(true);
+    expect(markers.load(USER)).toBeNull();
+
+    // Signing in again reopens the key session; the account is new.
+    allowKeySession(getKeySessionRevision());
+    expect(await loadEncryption(f.laptop)).toMatchObject({
+      kind: 'not-set-up'
+    });
+    const recovery = await generateRecoveryKey();
+    const fresh = ready(
+      await setUpEncryption(f.laptop, {
+        recoverySecret: recovery.secret,
+        label: 'Same browser'
+      })
+    );
+    expect(fresh.unlocked).toBe(true);
+    expect(toHex(fresh.list.identityKeyHash)).not.toBe(
+      toHex(erasedList.identityKeyHash)
+    );
+    // The new account is classical, and allowed to be.
+    expect(() =>
+      refuseClassicalAfterFloor(USER, 'a device-list change')
+    ).not.toThrow();
+
+    lockAccount(USER);
+    const reloaded = ready(await loadEncryption(f.laptop));
+    expect(reloaded.unlocked).toBe(true);
+    expect(reloaded.fingerprint).toBe(fresh.fingerprint);
+
+    // An in-flight response of the erased account cannot restore its floor.
+    expect(() => recordPqFloorMarker(erasedList)).toThrow(
+      PqFloorMarkerErasedError
+    );
+    expect(markers.load(USER)).toBeNull();
+    expect(() =>
+      refuseClassicalAfterFloor(USER, 'a device-list change')
+    ).not.toThrow();
+  });
+
+  it('keeps the floor a newer identity recorded during the erasure', async () => {
+    const f = await switched();
+    const newer = {
+      userId: USER,
+      floorSequence: 1,
+      floorEntryHash: 'ef'.repeat(32),
+      identityKeyHash: 'ef'.repeat(32),
+      identityMlDsaKeyHash: 'ef'.repeat(32)
+    };
+    const { deleteAccountData } =
+      await import('../apps/web/worker/accountDeletion');
+    await eraseAccountWithKeyCleanup({
+      userId: USER,
+      store: f.laptop.store,
+      isCurrentSession: () => true,
+      erase: async () => {
+        // Another tab set the account up again and switched it before this
+        // tab's erasure answer arrived.
+        markers.save(newer);
+        return deleteAccountData(
+          { userId: USER as never, displayName: 'Alice', mode: 'development' },
+          { scope: 'profile', confirmation: 'DELETE CLOUD PROFILE' },
+          {
+            DB: d1Database(f.srv.db),
+            PROJECT_STORAGE: {
+              put: async () => {},
+              get: async () => null,
+              delete: async () => {}
+            } as never,
+            PROJECT_ROOM: {} as never
+          },
+          { deleteOwnedProjects: async () => [] } as never
+        );
+      },
+      onSignedOut: () => {}
+    });
+    expect(markers.load(USER)).toEqual(newer);
+    expect(() =>
+      refuseClassicalAfterFloor(USER, 'a device-list change')
+    ).toThrow(PqDowngradeError);
+  });
+
+  it('keeps refusing a downgrade of a switched account that was not erased', async () => {
+    const f = await switched();
+    // A failed erasure request retires nothing.
+    await expect(
+      eraseAccountWithKeyCleanup({
+        userId: USER,
+        store: f.laptop.store,
+        isCurrentSession: () => true,
+        erase: async () => {
+          throw new Error('Server unavailable');
+        },
+        onSignedOut: () => {}
+      })
+    ).rejects.toThrow('Server unavailable');
+    expect(markers.load(USER)).not.toBeNull();
+    expect(() =>
+      refuseClassicalAfterFloor(USER, 'a device-list change')
+    ).toThrow(PqDowngradeError);
+    // Another account's erasure leaves this one's floor alone.
+    await eraseAccountWithKeyCleanup({
+      userId: 'user_other',
+      store: f.laptop.store,
+      isCurrentSession: () => true,
+      erase: async () => ({ signedOut: true }),
+      onSignedOut: () => {}
+    });
+    expect(markers.load(USER)).not.toBeNull();
   });
 });
 
@@ -2359,6 +2507,154 @@ describe('a version 3 approval across a replaced identity (#2619 re-check 2)', (
       r.as('phone', () => advanceApprovalAsNewDevice(r.phone))
     ).rejects.toMatchObject({ code: 'grant-invalid' });
     expect(r.phoneMarkers.load(USER)).toBeNull();
+  });
+});
+
+describe('a compared re-approval after a device-signed recovery-key replacement (#2618)', () => {
+  /**
+   * A switched account whose phone (its own browser: device, pin and floor
+   * marker of identity A) was approved before the laptop replaced the
+   * recovery key without the old one, so a device of A signed the
+   * transition to identity B.
+   */
+  async function replacedWhilePhoneHeldA() {
+    const f = await switchedByPage();
+    const phoneMarkers = localStoragePqFloorMarkers(null);
+    const as = async <T>(
+      which: 'phone' | 'laptop',
+      run: () => Promise<T>
+    ): Promise<T> => {
+      setPqFloorMarkersForTesting(which === 'phone' ? phoneMarkers : markers);
+      try {
+        return await run();
+      } finally {
+        setPqFloorMarkersForTesting(markers);
+      }
+    };
+    const phone: E2eeContext = {
+      ...f.laptop,
+      store: memoryDeviceStore(),
+      pqKeys: memoryPqKeyStore()
+    };
+    const asking = await as('phone', () =>
+      requestApproval(phone, null, 'Phone')
+    );
+    if (asking.step !== 'waiting') throw new Error(asking.step);
+    const laptopA = ready(await as('laptop', () => loadEncryption(f.laptop)));
+    const { approvals } = await f.laptop.api.listApprovals();
+    await as('laptop', () =>
+      approveDevice(
+        f.laptop,
+        laptopA,
+        approvals[0]!,
+        { kind: 'scan', code: asking.scanCode },
+        new Uint8Array(f.recovery.secret)
+      )
+    );
+    lockAccount(USER);
+    const joined = await as('phone', () => advanceApprovalAsNewDevice(phone));
+    if (joined.step !== 'done') throw new Error(joined.step);
+    const identityA = toHex(laptopA.list.identityKeyHash);
+    expect(phoneMarkers.load(USER)?.identityKeyHash).toBe(identityA);
+    expect(toHex((await phone.store.loadPin(USER))!.identityKeyHash)).toBe(
+      identityA
+    );
+
+    // The new recovery key, without the old one: the laptop signs.
+    const fresh = await generateRecoveryKey();
+    const laptopBefore = ready(
+      await as('laptop', () => loadEncryption(f.laptop))
+    );
+    const replaced = ready(
+      await as('laptop', () =>
+        replaceRecoveryKey(f.laptop, laptopBefore, fresh.secret, null)
+      )
+    );
+    const current = (await f.srv.real.account()).current!;
+    expect(
+      decodeHybridIdentityTransition(
+        fromBase64Url(current.transition!.statement)
+      ).signer
+    ).toBe('device');
+    expect(toHex(replaced.list.identityKeyHash)).not.toBe(identityA);
+    lockAccount(USER);
+
+    const before = await as('phone', () => loadEncryption(phone));
+    if (before.kind !== 'identity-changed') throw new Error(before.kind);
+    // A read that only found identity B records nothing of it.
+    expect(phoneMarkers.load(USER)?.identityKeyHash).toBe(identityA);
+    const request = await as('phone', () =>
+      requestApproval(phone, before.account, 'Phone')
+    );
+    if (request.step !== 'waiting') throw new Error(request.step);
+    const approver = ready(await as('laptop', () => loadEncryption(f.laptop)));
+    await as('laptop', () =>
+      beginCompareApproval(f.laptop, approver, request.approval.id)
+    );
+    const shown = await as('phone', () => advanceApprovalAsNewDevice(phone));
+    if (shown.step !== 'compare') throw new Error(`got ${shown.step}`);
+    const revealed = await f.laptop.api.getApproval(request.approval.id);
+    await as('laptop', () =>
+      approveDevice(
+        f.laptop,
+        approver,
+        revealed,
+        { kind: 'compare' },
+        new Uint8Array(fresh.secret)
+      )
+    );
+    lockAccount(USER);
+    return { f, phone, phoneMarkers, as, shown, approver, identityA };
+  }
+
+  it('re-approves the phone by comparing codes, then adopts identity B', async () => {
+    const r = await replacedWhilePhoneHeldA();
+    const confirmed = await r.as('phone', () =>
+      confirmApprovalCode(r.phone, r.shown.approval)
+    );
+    if (confirmed.step !== 'done') throw new Error(`got ${confirmed.step}`);
+    const done = ready(confirmed.state);
+    expect(done.unlocked).toBe(true);
+    expect(done.fingerprint).toBe(r.approver.fingerprint);
+    const identityB = toHex(r.approver.list.identityKeyHash);
+    // The pin and the floor move to identity B once the grant verified.
+    expect(toHex((await r.phone.store.loadPin(USER))!.identityKeyHash)).toBe(
+      identityB
+    );
+    expect(r.phoneMarkers.load(USER)?.identityKeyHash).toBe(identityB);
+    // And the phone reloads into identity B.
+    lockAccount(USER);
+    const reloaded = ready(await r.as('phone', () => loadEncryption(r.phone)));
+    expect(reloaded.unlocked).toBe(true);
+    expect(toHex(reloaded.list.identityKeyHash)).toBe(identityB);
+  });
+
+  it('keeps identity A’s pin and floor when the compared grant is rejected', async () => {
+    const r = await replacedWhilePhoneHeldA();
+    const getApproval = r.phone.api.getApproval;
+    const phone: E2eeContext = {
+      ...r.phone,
+      api: {
+        ...r.phone.api,
+        getApproval: async (id) => {
+          const record = await getApproval(id);
+          if (!record.grant) return record;
+          const signature = fromBase64Url(record.grant.signature);
+          signature[signature.length - 1]! ^= 1;
+          return {
+            ...record,
+            grant: { ...record.grant, signature: toBase64Url(signature) }
+          };
+        }
+      }
+    };
+    await expect(
+      r.as('phone', () => confirmApprovalCode(phone, r.shown.approval))
+    ).rejects.toMatchObject({ code: 'grant-invalid' });
+    expect(r.phoneMarkers.load(USER)?.identityKeyHash).toBe(r.identityA);
+    expect(toHex((await r.phone.store.loadPin(USER))!.identityKeyHash)).toBe(
+      r.identityA
+    );
   });
 });
 

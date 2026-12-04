@@ -9,6 +9,10 @@ import { forgetShelfNames } from '../projectShelfNames';
 import { forgetAccountShelf } from '../sealedShelfCore';
 import { forgetShareLinkNames } from './sealedShareLinkNames';
 import { forgetInvitationTombstones } from './invitationTombstonePins';
+import { pqFloorMarkers, type PqFloorMarkerStore } from './pqFloorMarker';
+
+const hex = (bytes: Uint8Array) =>
+  Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 
 /** Only the successful, explicitly requested erasure may reset local trust. */
 export async function eraseAccountWithKeyCleanup<
@@ -19,6 +23,7 @@ export async function eraseAccountWithKeyCleanup<
   erase(): Promise<T>;
   onSignedOut(): void;
   store?: DeviceKeyStore;
+  markers?: PqFloorMarkerStore;
 }): Promise<T> {
   const requireCurrent = () => {
     if (!input.isCurrentSession())
@@ -26,7 +31,11 @@ export async function eraseAccountWithKeyCleanup<
   };
   requireCurrent();
   const store = input.store ?? deviceKeyStore();
+  const markers = input.markers ?? pqFloorMarkers();
   const pin = input.userId ? await store.loadPin(input.userId) : null;
+  // The identities this erasure retires, captured before the request like
+  // the pin: a marker a newer session records later names another one.
+  const marker = input.userId ? markers.load(input.userId) : null;
   requireCurrent();
   const result = await input.erase();
   if (result.signedOut) {
@@ -40,6 +49,14 @@ export async function eraseAccountWithKeyCleanup<
       forgetShareLinkNames(input.userId);
       // A fresh account of this id starts its tombstones afresh.
       forgetInvitationTombstones(input.userId);
+      // The erased identities' post-quantum floor goes with their pin, or a
+      // new setup of this (stable) user id would be refused as a downgrade.
+      markers.forgetErasedIdentities(
+        input.userId,
+        [marker?.identityKeyHash, pin && hex(pin.identityKeyHash)].filter(
+          (hash): hash is string => Boolean(hash)
+        )
+      );
     }
     confirmKeySessionEnded();
     let cleanup: PromiseSettledResult<void>[] = [];

@@ -17,6 +17,14 @@
  * Storage that is blocked or cleared loses the marker, which weakens
  * downgrade detection back to the device-list pin (ADR-024, A replayed
  * pre-floor list); it never makes a forged record verify.
+ *
+ * The one way a marker leaves is a confirmed account erasure
+ * (`accountErasure.ts`), which retires the identities the erased account
+ * held, like the device-list pin's `forgetErasedIdentity`: user ids are
+ * stable per email, so without it the same browser would refuse the fresh
+ * classical identity a new setup of that account creates. A marker of any
+ * other identity, such as one a newer session recorded for the new account,
+ * stays, and a retired identity's marker is never saved again.
  */
 
 import { realmStorageName } from '../deploymentRealm';
@@ -37,14 +45,53 @@ export interface PqFloorMarkerStore {
    * Keeps `marker`. The caller has checked it against a verified list
    * (`checkPqFloorMarker`), which only accepts the same floor or the floor
    * of a replacement identity, so a save never moves an account back to
-   * unswitched. There is deliberately no way to delete a marker here.
+   * unswitched. There is deliberately no general way to delete a marker:
+   * only `forgetErasedIdentities` retires one, after a confirmed erasure.
    */
   save(marker: StoredPqFloorMarker): void;
+  /**
+   * Retires the identities (identity key hashes, lowercase hex) of an
+   * account whose erasure the server confirmed: the stored marker goes only
+   * when it names one of them, and a marker naming one is refused from then
+   * on, so an in-flight response of the erased account cannot restore it.
+   * Not a general delete: a marker of any other identity is kept.
+   */
+  forgetErasedIdentities(
+    userId: string,
+    identityKeyHashes: readonly string[]
+  ): void;
 }
 
 const MARKER_PREFIX = realmStorageName('openzcad:e2ee-pq-floor-marker:v1');
 const markerKey = (userId: string) => `${MARKER_PREFIX}:${userId}`;
+const ERASED_PREFIX = realmStorageName(
+  'openzcad:e2ee-pq-floor-marker-erased:v1'
+);
+const erasedKey = (userId: string) => `${ERASED_PREFIX}:${userId}`;
 const HEX_HASH = /^[0-9a-f]{64}$/;
+
+/** A refused save of a marker whose identity an erasure retired. */
+export class PqFloorMarkerErasedError extends Error {
+  constructor() {
+    super("This identity's account was erased on this device.");
+    this.name = 'PqFloorMarkerErasedError';
+  }
+}
+
+function parseErased(text: string | null): string[] {
+  if (!text) return [];
+  try {
+    const value: unknown = JSON.parse(text);
+    return Array.isArray(value)
+      ? value.filter(
+          (hash): hash is string =>
+            typeof hash === 'string' && HEX_HASH.test(hash)
+        )
+      : [];
+  } catch {
+    return [];
+  }
+}
 
 function parseMarker(
   userId: string,
@@ -82,34 +129,76 @@ function parseMarker(
  * rollback.
  */
 export function localStoragePqFloorMarkers(
-  storage: Pick<Storage, 'getItem' | 'setItem'> | null = typeof window ===
-  'undefined'
-    ? null
-    : window.localStorage
+  storage: Pick<
+    Storage,
+    'getItem' | 'setItem' | 'removeItem'
+  > | null = typeof window === 'undefined' ? null : window.localStorage
 ): PqFloorMarkerStore {
   const memory = new Map<string, StoredPqFloorMarker>();
+  const memoryErased = new Map<string, Set<string>>();
+  // The retired identities: this page's own and the stored ones, so a
+  // blocked or cleared list still refuses what this page retired.
+  const erased = (userId: string): Set<string> => {
+    const all = new Set(memoryErased.get(userId));
+    try {
+      for (const hash of parseErased(
+        storage?.getItem(erasedKey(userId)) ?? null
+      ))
+        all.add(hash);
+    } catch {
+      // Blocked storage: this page's own list still holds.
+    }
+    return all;
+  };
   return {
     load(userId) {
+      const retired = erased(userId);
+      const live = (marker: StoredPqFloorMarker | null | undefined) =>
+        marker && !retired.has(marker.identityKeyHash) ? marker : null;
       try {
-        const stored = parseMarker(
-          userId,
-          storage?.getItem(markerKey(userId)) ?? null
+        const stored = live(
+          parseMarker(userId, storage?.getItem(markerKey(userId)) ?? null)
         );
         if (stored) return stored;
       } catch {
         // Blocked storage: this page's own copy still holds.
       }
-      return memory.get(userId) ?? null;
+      return live(memory.get(userId));
     },
     save(marker) {
       if (!parseMarker(marker.userId, JSON.stringify(marker))) {
         throw new Error('Not a PQ floor marker');
+      }
+      if (erased(marker.userId).has(marker.identityKeyHash)) {
+        throw new PqFloorMarkerErasedError();
       }
       memory.set(marker.userId, marker);
       try {
         storage?.setItem(markerKey(marker.userId), JSON.stringify(marker));
       } catch {
         // Best effort: see above.
+      }
+    },
+    forgetErasedIdentities(userId, identityKeyHashes) {
+      const retiring = identityKeyHashes.filter((hash) => HEX_HASH.test(hash));
+      if (retiring.length === 0) return;
+      const retired = erased(userId);
+      for (const hash of retiring) retired.add(hash);
+      memoryErased.set(userId, retired);
+      const held = memory.get(userId);
+      if (held && retired.has(held.identityKeyHash)) memory.delete(userId);
+      try {
+        storage?.setItem(erasedKey(userId), JSON.stringify([...retired]));
+        // Compare and retire: only a marker of a retired identity goes.
+        const stored = parseMarker(
+          userId,
+          storage?.getItem(markerKey(userId)) ?? null
+        );
+        if (stored && retired.has(stored.identityKeyHash)) {
+          storage?.removeItem(markerKey(userId));
+        }
+      } catch {
+        // Blocked storage: `load` still reads a retired marker as absent.
       }
     }
   };

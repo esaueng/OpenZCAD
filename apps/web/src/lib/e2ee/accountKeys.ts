@@ -3853,7 +3853,14 @@ async function finishHybridApproval(
       );
     }
     guard();
-    list = await access.verifiedList({ withoutPin: true });
+    // Without the pin as the list's own check, but with it as the marked
+    // identity's: a device-signed transition from the identity this
+    // browser's floor marker names verifies only through that pin. Nothing
+    // moves until the grant verifies below.
+    list = await access.verifiedList({
+      withoutPin: true,
+      markedIdentityPin: pin
+    });
   }
   guard();
   const { grantNamesOtherIdentity } = await import('./pqPostFloor');

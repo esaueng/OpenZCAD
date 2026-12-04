@@ -1164,7 +1164,11 @@ export async function nativeDevicePqPublicKeys(
 
 /**
  * ML-KEM-768 decapsulation with the Keychain key: the 32-byte secret. The
- * host returns it as raw bytes (an `ArrayBuffer`), not a JSON array.
+ * host returns it as raw bytes, which arrive as an `ArrayBuffer` over the
+ * custom-protocol IPC but as a JSON number array once Tauri falls back to
+ * its postMessage interface (a WebView that blocks the `ipc:` scheme). Both
+ * shapes are accepted; the array is copied and then zeroed, so the only
+ * copy of the secret this returns is the caller's.
  */
 export async function decapsulateWithNativeDeviceKey(
   keyId: string,
@@ -1174,13 +1178,17 @@ export async function decapsulateWithNativeDeviceKey(
     'decapsulate_with_device_key',
     { keyId, ciphertext: Array.from(ciphertext) }
   );
-  if (
-    !(secret instanceof ArrayBuffer) ||
-    secret.byteLength !== ML_KEM_SECRET_BYTES
-  ) {
-    throw malformedPqReply('ML-KEM shared secret');
+  if (secret instanceof ArrayBuffer) {
+    if (secret.byteLength !== ML_KEM_SECRET_BYTES) {
+      throw malformedPqReply('ML-KEM shared secret');
+    }
+    return new Uint8Array(secret);
   }
-  return new Uint8Array(secret);
+  try {
+    return nativeByteArray(secret, ML_KEM_SECRET_BYTES, 'ML-KEM shared secret');
+  } finally {
+    if (Array.isArray(secret)) secret.fill(0);
+  }
 }
 
 /**
