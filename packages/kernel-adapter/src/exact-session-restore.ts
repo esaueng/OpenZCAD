@@ -3,15 +3,17 @@
  * (`exact-session-snapshot.ts`). Only a reopen that restores a session needs
  * it, so the adapter loads it on demand and it stays out of the exact chunk.
  */
+import type {
+  PersistedBodyMeasurement,
+  PersistedHistorySession
+} from './exact-session-snapshot';
 import {
   denseEvery,
   isObject,
   measurementsDigest,
   signatureValue,
-  MEASUREMENT_TOPOLOGY_KEYS,
-  type PersistedBodyMeasurement,
-  type PersistedHistorySession
-} from './exact-session-snapshot';
+  MEASUREMENT_TOPOLOGY_KEYS
+} from './exact-session-values';
 
 /**
  * Relative agreement required of floating-point measurements (volumes, face
