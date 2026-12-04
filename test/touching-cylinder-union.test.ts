@@ -642,9 +642,13 @@ describe('certifying each contact group on its own', () => {
     try {
       const document = nearContactDocument();
       const bodyId = last(document);
-      const derived = await adapter.syncDocument(document, {
-        lineageDemand: [bodyId]
-      });
+      const derived = await adapter.syncDocument(
+        document,
+        undefined,
+        undefined,
+        undefined,
+        { lineageDemand: [bodyId] }
+      );
       expect(derived.warnings).toEqual([]);
       const body = derived.bodyRepresentations[bodyId]!;
       expect(body.topology!.faces).toHaveLength(3);
