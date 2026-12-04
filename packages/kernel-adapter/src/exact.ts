@@ -32,6 +32,7 @@ import type {
   SketchProjectionState
 } from '@openzcad/shared';
 import {
+  assertStepImportBodyBudget,
   buildRecordIsClean,
   modelPmiName,
   solveAssembly,
@@ -1029,7 +1030,7 @@ export interface ExactKernelAdapter {
    * millimetres, the exact source the STEP import path then reads. Refuses
    * surface models and entities outside the qualified IGES subset by name.
    */
-  igesAsStep(data: ArrayBuffer): Promise<Uint8Array>;
+  igesAsStep(data: ArrayBuffer, maxBytes?: number): Promise<Uint8Array>;
   /**
    * The same STEP as {@link exportStep}, of every body the document shows
    * that has an exact solid, with how many solids each body wrote — in file
@@ -8897,13 +8898,22 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     return { text, shellWarnings, bodyCount: writtenBodyCount(bodies) };
   }
 
-  async igesAsStep(data: ArrayBuffer): Promise<Uint8Array> {
+  async igesAsStep(
+    data: ArrayBuffer,
+    maxBytes = EXACT_IMPORT_BUDGETS.maxInputBytes
+  ): Promise<Uint8Array> {
+    const limit = Math.min(maxBytes, EXACT_IMPORT_BUDGETS.maxInputBytes);
+    if (data.byteLength > limit)
+      throw new Error('IGES source exceeds the import size limit.');
     const io = await loadRemusTranslators();
-    return io.igesBrepAsStep(
+    const step = io.igesBrepAsStep(
       new Uint8Array(data),
-      EXACT_IMPORT_BUDGETS.maxInputBytes,
+      limit,
       EXACT_IMPORT_BUDGETS.maxEntities
     );
+    if (step.byteLength > limit)
+      throw new Error('Translated STEP exceeds the import size limit.');
+    return step;
   }
 
   async exportStep(
@@ -11035,13 +11045,17 @@ export async function discoverStepLayout(
       // Empty discovery lets the commit validator present the reader's refusal.
       return { solidIndices: [] };
     }
-    const solidIndices = Array.from(imported.solids).flatMap((solid, index) =>
-      importedSolidRejection(
-        importedSolidBoundary(kernel, solid, index + 1)
-      ) === undefined
-        ? [index]
-        : []
-    );
+    const solidIndices: number[] = [];
+    for (const [index, solid] of imported.solids.entries()) {
+      if (
+        importedSolidRejection(
+          importedSolidBoundary(kernel, solid, index + 1)
+        ) !== undefined
+      )
+        continue;
+      assertStepImportBodyBudget(solidIndices.length + 1);
+      solidIndices.push(index);
+    }
     return {
       solidIndices,
       ...(imported.structure ? { structure: imported.structure } : {}),

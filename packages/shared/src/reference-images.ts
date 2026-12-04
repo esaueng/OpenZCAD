@@ -192,6 +192,39 @@ export function referenceImageHeaderSize(
   return null;
 }
 
+/** Checks encoded bytes before handing a stored picture to an image decoder. */
+export function validateReferenceImageBytes(
+  bytes: Uint8Array,
+  contentType: string,
+  expected?: { pixelWidth: unknown; pixelHeight: unknown }
+): { width: number; height: number } | null {
+  if (
+    !isAcceptableReferenceImageArtifact(contentType, bytes.byteLength) ||
+    sniffReferenceImageType(bytes) !== contentType
+  )
+    return null;
+  const size = referenceImageHeaderSize(bytes);
+  if (
+    !size ||
+    Math.min(size.width, size.height) < 1 ||
+    Math.max(size.width, size.height) > MAX_REFERENCE_IMAGE_PIXELS
+  )
+    return null;
+  if (
+    expected &&
+    !(
+      (size.width === expected.pixelWidth &&
+        size.height === expected.pixelHeight) ||
+      // JPEG orientation may swap the recorded decoded axes.
+      (contentType === 'image/jpeg' &&
+        size.width === expected.pixelHeight &&
+        size.height === expected.pixelWidth)
+    )
+  )
+    return null;
+  return size;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }

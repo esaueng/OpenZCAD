@@ -1,7 +1,8 @@
 import {
   boundedName,
   importedStepSourceFormat,
-  MAX_SOURCE_IMPORT_BYTES
+  MAX_SOURCE_IMPORT_BYTES,
+  assertStepImportBodyBudget
 } from '@openzcad/shared';
 /**
  * One STEP import, from the file the user chose to the fate of its source bytes.
@@ -452,6 +453,14 @@ export async function runCadFileImport(
     await runStepImport(deps);
     return;
   }
+  const maxSourceBytes = Math.min(
+    deps.limits?.maxSourceBytes ?? MAX_SOURCE_IMPORT_BYTES,
+    MAX_SOURCE_IMPORT_BYTES
+  );
+  if (original.size > maxSourceBytes) {
+    deps.refuse(`IGES import is limited to ${megabytes(maxSourceBytes)} MB.`);
+    return;
+  }
   // The STEP import binds its commit to the open project only once it starts,
   // after the conversion: an import started in one project must not land in
   // another the user switched to meanwhile.
@@ -465,7 +474,7 @@ export async function runCadFileImport(
   let file: File;
   try {
     const { igesAsStepFile } = await import('./igesImport');
-    file = await igesAsStepFile(original, deps.signal);
+    file = await igesAsStepFile(original, deps.signal, maxSourceBytes);
   } catch (error) {
     if (deps.signal?.aborted) {
       deps.status.setStatus(
@@ -773,6 +782,7 @@ export async function runStepImport(
           inspectStepSolidsInWorker(source, abort, inspected))
       )(file, signal);
     }
+    assertStepImportBodyBudget(solidIndices.length);
     const structure = structureInspection?.structure;
     const structureRefusal = structureInspection?.structureRefusal;
     stopIfCancelled();
@@ -789,6 +799,7 @@ export async function runStepImport(
             document: current
           }) ?? undefined)
         : undefined);
+    if (layout) assertStepImportBodyBudget(layout.bodies.length);
     if (layout && layout.bodies.length === 0) {
       throw new Error(`No body in ${file.name} could be read back.`);
     }

@@ -73,7 +73,11 @@ function packedFloat(value: number): Uint8Array {
 }
 
 class FixtureDatabase implements ShaprDatabase {
-  constructor(private readonly workspaceVersion = 269) {}
+  constructor(
+    private readonly workspaceVersion = 269,
+    private readonly settings = 4,
+    private readonly settingsBytes = 96
+  ) {}
 
   all(sql: string): ShaprDatabaseRow[] {
     if (sql.startsWith('SELECT name FROM sqlite_schema')) {
@@ -84,6 +88,8 @@ class FixtureDatabase implements ShaprDatabase {
       return (tableColumns[tableInfo[1]!] ?? []).map((name) => ({ name }));
     }
     if (sql === 'PRAGMA quick_check(1)') return [{ quick_check: 'ok' }];
+    if (sql.includes(' AS cellBytes FROM Settings'))
+      return [{ cellBytes: this.settingsBytes }];
     if (sql.startsWith('SELECT SettingName, SettingValue FROM Settings')) {
       return [
         {
@@ -98,6 +104,7 @@ class FixtureDatabase implements ShaprDatabase {
     if (sql.startsWith('SELECT COUNT(*) AS rowCount FROM')) {
       const table = /FROM "([^"]+)"/.exec(sql)?.[1];
       const counts: Record<string, number> = {
+        Settings: this.settings,
         HistoryTreeNodes: 2,
         SketchControllers: 1,
         SketchCurves: 1,
@@ -206,6 +213,34 @@ describe('SHAPR workspace-269 adapter', () => {
     ]);
     expect(result.units.evidence).toBe('inferred');
   });
+
+  it.each([
+    [new FixtureDatabase(269, 129), /Settings exceeds .* row import limit/],
+    [
+      new FixtureDatabase(269, 4, 129),
+      /settings exceed the cumulative byte limit/
+    ]
+  ] as const)(
+    'checks settings budgets before selecting settings values',
+    (fixture, error) => {
+      const database: ShaprDatabase = {
+        all(sql) {
+          expect(sql).not.toMatch(/^SELECT SettingName, SettingValue/);
+          return fixture.all(sql);
+        },
+        close() {}
+      };
+      expect(() =>
+        parseWorkspace269(
+          database,
+          archive,
+          120,
+          'checksum',
+          resolveShaprImportLimits({ maxJsonBytes: 128 })
+        )
+      ).toThrow(error);
+    }
+  );
 
   it('rejects an unrecognized schema tuple instead of guessing', () => {
     expect(() =>
