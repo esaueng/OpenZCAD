@@ -388,6 +388,59 @@ describe('durable multipart quota accounting', () => {
     ).resolves.toHaveProperty('session');
   });
 
+  it('fences the real D1 artifact insert against a trash race after an editor completes an upload', async () => {
+    applyMigrations(sqlite, 83, 27);
+    sqlite
+      .prepare(
+        `INSERT INTO project_members
+       (project_id, user_id, role, added_by_user_id, created_at, updated_at)
+       VALUES (?, ?, 'editor', ?, 1, 1)`
+      )
+      .run(PROJECT, OTHER_OWNER, OWNER);
+    const sharingService = new D1R2PersistenceService({
+      DB: d1.database,
+      ARTIFACTS: r2.bucket,
+      PROJECT_SHARING_ENABLED: 'true'
+    });
+    const { session } = await sharingService.createUploadSession(OTHER_OWNER, {
+      projectId: PROJECT,
+      fileName: 'blocked.step',
+      contentType: 'model/step',
+      kind: 'snapshot'
+    });
+    await sharingService.putUpload(
+      OTHER_OWNER,
+      session.uploadSessionId,
+      new ArrayBuffer(7)
+    );
+    let reachedInsert = false;
+    d1.beforeRun = (query) => {
+      if (query.includes('INSERT INTO artifacts')) {
+        reachedInsert = true;
+        sqlite
+          .prepare(`UPDATE projects SET status = 'deleted' WHERE id = ?`)
+          .run(PROJECT);
+      }
+    };
+    await expect(
+      sharingService.finalizeArtifact(OTHER_OWNER, {
+        projectId: PROJECT,
+        uploadSessionId: session.uploadSessionId,
+        artifactId: session.artifactId
+      })
+    ).rejects.toThrow(ProjectNotFoundError);
+    expect(reachedInsert).toBe(true);
+    expect(
+      sqlite
+        .prepare('SELECT id FROM artifacts WHERE id = ?')
+        .get(session.artifactId)
+    ).toBeUndefined();
+    expect(uploadRow(sqlite, session.uploadSessionId)).toMatchObject({
+      reservation_state: 'completed',
+      reserved_bytes: 7
+    });
+  });
+
   it('resumes a single PUT after a transient R2 part failure without double reservation', async () => {
     const { session } = await service.createUploadSession(OWNER, {
       projectId: PROJECT,
@@ -662,6 +715,20 @@ describe('durable multipart quota accounting', () => {
     release.resolve();
     await pending;
     expect(r2.objects.size).toBe(1);
+    expect(uploadRow(sqlite, session.uploadSessionId)).toMatchObject({
+      reservation_state: 'completed',
+      reserved_bytes: 7
+    });
+    await expect(
+      service.putUpload(OWNER, session.uploadSessionId, new ArrayBuffer(7))
+    ).rejects.toThrow(UploadSessionExpiredError);
+    await expect(
+      service.finalizeArtifact(OWNER, {
+        projectId: PROJECT,
+        uploadSessionId: session.uploadSessionId,
+        artifactId: session.artifactId
+      })
+    ).rejects.toThrow(UploadSessionExpiredError);
     await expect(service.purgeExpiredUploadSessions()).resolves.toBe(1);
     expect(r2.objects.size).toBe(0);
     expect(usage(sqlite)).toMatchObject({ reserved_bytes: 0, active_sessions: 0 });

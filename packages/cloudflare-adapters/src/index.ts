@@ -1565,7 +1565,7 @@ export const isE2eeProjectVersionStorageReady = cachedSchemaProbe(
   (row) => row?.ready === E2EE_PROJECT_VERSION_TABLES.length
 );
 
-/** Collaborator sessions need the actor caps and the grant snapshot. */
+/** Detects collaborator accounting without hiding an incomplete migration. */
 const isUploadSessionAdmissionReady = cachedSchemaProbe(
   `SELECT (SELECT COUNT(*) FROM pragma_table_info('upload_sessions')
      WHERE name IN ('initiator_user_id', 'initiator_membership_event_id'))
@@ -1575,7 +1575,17 @@ const isUploadSessionAdmissionReady = cachedSchemaProbe(
    + (SELECT COUNT(*) FROM sqlite_schema WHERE type = 'view'
       AND name IN ('artifact_upload_membership_events',
         'revoked_collaborator_upload_sessions')) AS ready`,
-  (row) => row?.ready === 6
+  (row) => {
+    if (row && row.ready !== 0 && row.ready !== 6) {
+      throw new ArtifactStorageError(
+        'Upload session admission schema is incomplete.'
+      );
+    }
+    return row?.ready === 6;
+  },
+  // Keep legacy uploads available until 0083 lands. Only cache readiness
+  // once present so the new caps apply as soon as the migration is visible.
+  0
 );
 
 /** The tables migration 0034 adds (encrypted content blobs), children first. */
@@ -1804,7 +1814,7 @@ export function projectNotMigratingSql(projectIdSql: string): string {
 // Match the edit access resolver at the write boundary so a membership or
 // sharing change after the pre-read cannot advance the upload.
 const UPLOAD_PROJECT_EDIT_SQL = `(projects.user_id = ? OR (
-  projects.status <> 'deleted'
+  projects.status != 'deleted'
   AND ${projectSharingPreferenceEnabledSql('projects')}
   AND EXISTS (
     SELECT 1 FROM project_members
@@ -1823,7 +1833,6 @@ function uploadGrantFence(session: DurableUploadSession): string {
 }
 
 const UPLOAD_SESSION_EDIT_SQL = `
-  AND upload_sessions.expires_at >= ?
   AND EXISTS (
     SELECT 1 FROM projects
     WHERE id = upload_sessions.project_id AND user_id = upload_sessions.owner_user_id
@@ -1832,6 +1841,9 @@ const UPLOAD_SESSION_EDIT_SQL = `
   AND NOT EXISTS (
     SELECT 1 FROM project_copy_cleanup_claims WHERE project_id = upload_sessions.project_id
   )`;
+
+const LIVE_UPLOAD_SESSION_EDIT_SQL = `
+  AND upload_sessions.expires_at >= ?${UPLOAD_SESSION_EDIT_SQL}`;
 
 /**
  * The upload-session metadata key that names the decrypt lease a decrypt
@@ -5870,21 +5882,6 @@ export class D1R2PersistenceService implements PersistenceService {
     };
   }
 
-  private async uploadSessionInitiator(
-    userId: UserId,
-    access: ProjectAccess
-  ): Promise<readonly [] | readonly [UserId]> {
-    if (await isUploadSessionAdmissionReady(this.env.DB)) return [userId];
-    // Owner uploads can continue before the migration. Editors need the
-    // database's atomic caps before starting a shared upload.
-    if (access.role !== 'owner') {
-      throw new ArtifactStorageError(
-        'Shared upload storage is temporarily unavailable.'
-      );
-    }
-    return [];
-  }
-
   async createUploadSession(
     userId: UserId,
     request: CreateUploadSessionRequest,
@@ -5926,7 +5923,9 @@ export class D1R2PersistenceService implements PersistenceService {
     // takes: it carries the decrypt lease instead of the not-migrating
     // fence, which would refuse it.
     if (!staging) await this.refuseIfMigrating(request.projectId);
-    const initiator = await this.uploadSessionInitiator(userId, access);
+    const initiator = (await isUploadSessionAdmissionReady(this.env.DB))
+      ? [userId]
+      : [];
     // Admission is charged to the project owner, including cleanup.
     await this.purgeExpiredUploadSessionsForOwner(access.ownerUserId);
     await this.refreshAccountQuota(access.ownerUserId);
@@ -6126,7 +6125,7 @@ export class D1R2PersistenceService implements PersistenceService {
          WHERE id = ? AND reservation_state = 'open'
            AND multipart_upload_id IS NULL AND reserved_bytes = 0
            AND single_part = 0
-           ${UPLOAD_SESSION_EDIT_SQL}${uploadGrantFence(upload)}${notMigrating}${this.stagingLeaseFence(upload)}`
+           ${LIVE_UPLOAD_SESSION_EDIT_SQL}${uploadGrantFence(upload)}${notMigrating}${this.stagingLeaseFence(upload)}`
         )
           .bind(multipart.uploadId, uploadSessionId, nowIso(), userId, userId)
           .run();
@@ -6784,7 +6783,7 @@ export class D1R2PersistenceService implements PersistenceService {
              completion_started_at = NULL
          WHERE id = ? AND reservation_state = 'open'
            AND multipart_upload_id IS NULL AND reserved_bytes = 0
-           ${UPLOAD_SESSION_EDIT_SQL}${uploadGrantFence(session)}${notMigrating}${this.stagingLeaseFence(session)}`
+           ${LIVE_UPLOAD_SESSION_EDIT_SQL}${uploadGrantFence(session)}${notMigrating}${this.stagingLeaseFence(session)}`
       )
         .bind(upload.uploadId, uploadSessionId, nowIso(), userId, userId)
         .run();
@@ -6903,7 +6902,7 @@ export class D1R2PersistenceService implements PersistenceService {
          SELECT ?, ?, ?, NULL, ?
          WHERE EXISTS (SELECT 1 FROM upload_sessions
                        WHERE id = ? AND reservation_state = 'uploading'
-                         AND multipart_upload_id = ?${UPLOAD_SESSION_EDIT_SQL}${uploadGrantFence(session)}${notMigrating}${leaseFence})
+                         AND multipart_upload_id = ?${LIVE_UPLOAD_SESSION_EDIT_SQL}${uploadGrantFence(session)}${notMigrating}${leaseFence})
          ON CONFLICT(upload_session_id, part_number) DO UPDATE SET
            bytes = excluded.bytes,
            etag = NULL,
@@ -6950,7 +6949,7 @@ export class D1R2PersistenceService implements PersistenceService {
            AND EXISTS (
              SELECT 1 FROM upload_sessions
              WHERE id = ? AND reservation_state = 'uploading'
-               AND multipart_upload_id = ?${UPLOAD_SESSION_EDIT_SQL}${uploadGrantFence(session)}${notMigrating}${this.uploadLeaseFence(session)}
+               AND multipart_upload_id = ?${LIVE_UPLOAD_SESSION_EDIT_SQL}${uploadGrantFence(session)}${notMigrating}${this.uploadLeaseFence(session)}
            )`
       )
         .bind(
@@ -7034,7 +7033,7 @@ export class D1R2PersistenceService implements PersistenceService {
          SET reservation_state = 'completing', completion_started_at = ?
          WHERE id = ? AND reservation_state = 'uploading'
            AND multipart_upload_id = ?
-           ${UPLOAD_SESSION_EDIT_SQL}${uploadGrantFence(session)}${notMigrating}${this.stagingLeaseFence(session)}`
+           ${LIVE_UPLOAD_SESSION_EDIT_SQL}${uploadGrantFence(session)}${notMigrating}${this.stagingLeaseFence(session)}`
       )
         .bind(
           Date.now(),
@@ -7069,7 +7068,6 @@ export class D1R2PersistenceService implements PersistenceService {
             uploadSessionId,
             request.uploadId,
             session.reservedBytes,
-            nowIso(),
             userId,
             userId
           )
@@ -7161,9 +7159,10 @@ export class D1R2PersistenceService implements PersistenceService {
         throw error;
       }
     }
-    // The last move carries the lease fence too (#918 follow-up): a
-    // takeover while R2 completed the object lets the stale holder finish
-    // nothing, and releases the session for the new holder.
+    // Record the settled R2 object so the sweeper can reclaim its index
+    // and reservation even if the session expired during R2 completion.
+    // Project access and the staging lease still fence this transition.
+    // Publishing the artifact or retrying the upload requires a live session.
     const completed = await this.env.DB.prepare(
       `UPDATE upload_sessions
        SET reservation_state = 'completed', completion_started_at = NULL
@@ -7174,7 +7173,6 @@ export class D1R2PersistenceService implements PersistenceService {
         uploadSessionId,
         request.uploadId,
         session.reservedBytes,
-        nowIso(),
         userId,
         userId
       )
@@ -7450,7 +7448,9 @@ export class D1R2PersistenceService implements PersistenceService {
     };
     const existing = await reuse();
     if (existing) return existing;
-    const initiator = await this.uploadSessionInitiator(userId, access);
+    const initiator = (await isUploadSessionAdmissionReady(this.env.DB))
+      ? [userId]
+      : [];
     await this.purgeExpiredUploadSessionsForOwner(access.ownerUserId);
     await this.refreshAccountQuota(access.ownerUserId);
     const uploadSessionId = toUploadSessionId(`upload_${crypto.randomUUID()}`);
@@ -7874,7 +7874,7 @@ export class D1R2PersistenceService implements PersistenceService {
         AND owner_user_id = ?
         AND reservation_state = 'completed' AND reserved_bytes = ?
         AND multipart_upload_id IS NOT NULL
-        AND completion_started_at IS NULL${UPLOAD_SESSION_EDIT_SQL}${uploadGrantFence(upload)}${notMigrating}
+        AND completion_started_at IS NULL${LIVE_UPLOAD_SESSION_EDIT_SQL}${uploadGrantFence(upload)}${notMigrating}
     )`;
     const statements =
       artifact.kind === 'thumbnail'
@@ -7910,7 +7910,7 @@ export class D1R2PersistenceService implements PersistenceService {
          WHERE id = ? AND artifact_id = ? AND project_id = ?
            AND owner_user_id = ?
            AND reservation_state = 'completed' AND reserved_bytes = ?
-           AND multipart_upload_id IS NOT NULL${UPLOAD_SESSION_EDIT_SQL}${uploadGrantFence(upload)}${notMigrating}${discardGuard}`
+           AND multipart_upload_id IS NOT NULL${LIVE_UPLOAD_SESSION_EDIT_SQL}${uploadGrantFence(upload)}${notMigrating}${discardGuard}`
       ).bind(
         artifact.artifactId,
         artifact.kind,
