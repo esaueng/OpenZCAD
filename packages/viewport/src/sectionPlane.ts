@@ -106,24 +106,65 @@ export function sectionOffsetRange(
   points: Iterable<SectionVector3>
 ): { min: number; max: number } | null {
   const { origin, normal } = geometry;
-  const base =
-    normal[0] * origin[0] + normal[1] * origin[1] + normal[2] * origin[2];
   let min = Infinity;
   let max = -Infinity;
   for (const point of points) {
-    // Only the normal's own components count: an axis plane reads its one
-    // coordinate exactly, as it always did, and never multiplies another
-    // axis's coordinate by zero.
+    // Each point is taken relative to `origin` before it is projected, so a
+    // plane far from the world origin keeps a thin body's thickness rather
+    // than rounding both faces to the same large value. Only the normal's own
+    // components count: an axis plane reads its one coordinate exactly, as it
+    // always did, and never multiplies another axis's coordinate by zero.
     let along: number | undefined;
     for (const axis of [0, 1, 2] as const) {
       if (normal[axis] === 0) continue;
-      const term = point[axis] * normal[axis];
+      const term = (point[axis] - origin[axis]) * normal[axis];
       along = along === undefined ? term : along + term;
     }
     if (along === undefined) return null;
     min = Math.min(min, along);
     max = Math.max(max, along);
   }
-  if (!(min < max)) return null;
-  return base === 0 ? { min, max } : { min: min - base, max: max - base };
+  return min < max ? { min, max } : null;
+}
+
+/** An axis-aligned box, as its two opposite corners. */
+export interface SectionBox {
+  min: SectionVector3;
+  max: SectionVector3;
+}
+
+/**
+ * {@link sectionOffsetRange} of boxes' eight corners, without listing them:
+ * along a normal a box's extent is the sum over axes of each axis's nearer
+ * and farther face, so one pass per box gives the same interval the corners
+ * would. The slider asks this on every drag update, so it stays a plain loop.
+ */
+export function sectionOffsetRangeOfBoxes(
+  geometry: SectionPlaneGeometry,
+  boxes: Iterable<SectionBox>
+): { min: number; max: number } | null {
+  const { origin, normal } = geometry;
+  let min = Infinity;
+  let max = -Infinity;
+  for (const box of boxes) {
+    let low: number | undefined;
+    let high = 0;
+    for (const axis of [0, 1, 2] as const) {
+      const n = normal[axis];
+      if (n === 0) continue;
+      const a = (box.min[axis] - origin[axis]) * n;
+      const b = (box.max[axis] - origin[axis]) * n;
+      if (low === undefined) {
+        low = Math.min(a, b);
+        high = Math.max(a, b);
+      } else {
+        low += Math.min(a, b);
+        high += Math.max(a, b);
+      }
+    }
+    if (low === undefined) return null;
+    min = Math.min(min, low);
+    max = Math.max(max, high);
+  }
+  return min < max ? { min, max } : null;
 }

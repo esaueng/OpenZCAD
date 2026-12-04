@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import {
   sectionCutPoint,
   sectionOffsetRange,
+  sectionOffsetRangeOfBoxes,
   sectionPlaneConstant,
   sectionPlaneGeometry,
   sectionPlaneThrough
@@ -169,5 +170,47 @@ describe('an oblique section clipping plane', () => {
     }
     expect(sectionOffsetRange(plane, [])).toBeNull();
     expect(sectionOffsetRange(plane, [[1, 1, 0]])).toBeNull();
+  });
+
+  it('keeps a thin body thick on a plane far from the world origin', () => {
+    // Projected from the world origin both faces round to the same large
+    // value; projected from the plane's own origin the thickness survives.
+    const far = sectionPlaneThrough([1000000000000.0001, 0, 0], [1, 1, 0]);
+    const min = [1000000000000.0001, 0, 0] as const;
+    const max = [1000000000000.0001 + 2 ** -13, 2 ** -15, 1] as const;
+    const thickness = (2 ** -13 + 2 ** -15) / Math.SQRT2;
+    const fromCorners = sectionOffsetRange(far, [min, max])!;
+    expect(fromCorners.min).toBe(0);
+    expect(fromCorners.max).toBeCloseTo(thickness, 15);
+    const fromBox = sectionOffsetRangeOfBoxes(far, [{ min, max }])!;
+    expect(fromBox.min).toBe(0);
+    expect(fromBox.max).toBeCloseTo(thickness, 15);
+  });
+
+  it('gives a box the range its eight corners give, on any normal', () => {
+    const boxes = [
+      { min: [-3, 1, 2], max: [4, 5, 9] },
+      { min: [10, -6, -1], max: [12, -2, 0.5] }
+    ] as const;
+    const corners = boxes.flatMap(({ min, max }) =>
+      [min[0], max[0]].flatMap((x) =>
+        [min[1], max[1]].flatMap((y) =>
+          [min[2], max[2]].map((z) => [x, y, z] as const)
+        )
+      )
+    );
+    for (const normal of [
+      [1, 1, 0],
+      [-2, 1, 3],
+      [0, -1, 0],
+      [0.3, -0.7, -0.2]
+    ] as const) {
+      const tilted = sectionPlaneThrough([1, -2, 0.5], normal);
+      const fromBox = sectionOffsetRangeOfBoxes(tilted, boxes)!;
+      const fromCorners = sectionOffsetRange(tilted, corners)!;
+      expect(fromBox.min).toBeCloseTo(fromCorners.min, 12);
+      expect(fromBox.max).toBeCloseTo(fromCorners.max, 12);
+    }
+    expect(sectionOffsetRangeOfBoxes(plane, [])).toBeNull();
   });
 });

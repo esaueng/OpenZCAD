@@ -1,10 +1,10 @@
 import type { GeometryBodyRepresentation } from '@openzcad/shared';
 import {
-  sectionOffsetRange,
+  sectionOffsetRangeOfBoxes,
   sectionPlaneGeometry,
+  type SectionBox,
   type SectionPlaneGeometry,
-  type SectionPlaneSelection,
-  type SectionVector3
+  type SectionPlaneSelection
 } from '@openzcad/viewport/section-plane';
 
 type RangeBody = Pick<GeometryBodyRepresentation, 'bbox' | 'consumed'>;
@@ -33,18 +33,14 @@ export function sectionRangeForPlane(
   geometry: SectionPlaneGeometry,
   bodies: readonly RangeBody[]
 ): { min: number; max: number } | null {
-  return sectionOffsetRange(geometry, boxCorners(bodies));
+  return sectionOffsetRangeOfBoxes(geometry, displayedBoxes(bodies));
 }
 
-function* boxCorners(bodies: readonly RangeBody[]): Iterable<SectionVector3> {
+function* displayedBoxes(bodies: readonly RangeBody[]): Iterable<SectionBox> {
   for (const body of bodies) {
     if (body.consumed) continue;
     const { min, max } = body.bbox;
-    for (const x of [min.x, max.x]) {
-      for (const y of [min.y, max.y]) {
-        for (const z of [min.z, max.z]) yield [x, y, z];
-      }
-    }
+    yield { min: [min.x, min.y, min.z], max: [max.x, max.y, max.z] };
   }
 }
 
