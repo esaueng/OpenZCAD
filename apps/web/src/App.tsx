@@ -448,6 +448,7 @@ import {
   constraintToolsForObject,
   constraintPickKind,
   constraintToolSpec,
+  diameterDimension,
   describeConstraint,
   disconnectConstraintIds,
   entityLockConstraintIds,
@@ -834,7 +835,7 @@ import {
   ViewportDockExtras,
   WorkspaceReadout
 } from './components/WorkspaceReadout';
-import { SECTION_PLANE_LABELS } from './lib/sectionPlaneLabels';
+import { sectionLabel, sectionName } from './lib/sectionPlaneLabels';
 import { StatusActivityLog } from './components/StatusActivityLog';
 import { recordActivity } from './lib/activityLog';
 import { reportProjectListingFailure } from './lib/projectListingFailure';
@@ -1138,7 +1139,7 @@ import type {
 } from './components/NumericKeypad';
 import type { DimensionMode } from './lib/keypad';
 import { usePreviewVerdict } from './hooks/usePreviewVerdict';
-import { evaluateEntryWithStored } from './lib/keypad';
+import { evaluateEntryWithStored, radialEntryValue } from './lib/keypad';
 import {
   inPlacePanelSections,
   inPlacePanelState,
@@ -2538,12 +2539,7 @@ import {
 } from './lib/departureRecoveryCopy';
 import { collaborationClientId } from './lib/collaborationProtocol';
 import { copyLineageNote, withCopyBranchPoint } from './lib/copyBranchPoint';
-import {
-  CONVERT_UNIT_WORDS,
-  unitsConvertCopyBranchReason,
-  unitsConversionCollaborationRefusal,
-  type UnitsConversionCollaborationState
-} from './lib/unitsConversion';
+import type { UnitsConversionCollaborationState } from './lib/unitsConversion';
 import type {
   ConvertCopyState,
   ConvertCopyStep,
@@ -4920,6 +4916,10 @@ export function App() {
   const [sectionOverlapNote, setSectionOverlapNote] = useState<string | null>(
     null
   );
+  // The section offset has moved and the gesture moving it (a slider drag, a
+  // held key) has not committed yet. The viewport cuts at every position but
+  // leaves its settle passes (the overlap, the occlusion) for the rest.
+  const [sectionMoving, setSectionMoving] = useState(false);
   const pendingSectionRestoreRef = useRef<string | null>(null);
   const restoredSectionRequestTokenRef = useRef<number | null>(null);
   // Key by membership so an unrelated dimension edit keeps the viewport's
@@ -16725,11 +16725,24 @@ export function App() {
   /**
    * The live model's extent along the normal a section plane slides on, so
    * the offset slider spans the geometry it can cut. Null with no bodies.
+   * The plane is the one the viewport draws, in the unit of the geometry on
+   * screen: a cut the project keeps goes through {@link keptSectionRange}.
    */
   function sectionRange(
-    section: SectionPlaneSelection
+    section: SectionPlaneSelection & { offset?: number }
   ): { min: number; max: number } | null {
     return sectionRangeForBodies(section, viewerBodies);
+  }
+
+  /**
+   * {@link sectionRange} of a cut as the project keeps it (#2422): over a
+   * version previewed in another unit, a stored basis's origin is moved into
+   * that unit first, as clipping and the exact section move it.
+   */
+  function keptSectionRange(
+    section: SectionViewSettings
+  ): { min: number; max: number } | null {
+    return sectionRange(sectionToViewport(section));
   }
 
   /**
@@ -16950,6 +16963,7 @@ export function App() {
     setViewerSettings(({ sectionView: _cleared, ...rest }) => rest);
     persistSectionView(undefined);
     clearSectionOutline();
+    setSectionMoving(false);
     setStatus('Section view off.', { immediate: true });
   }
 
@@ -16986,7 +17000,7 @@ export function App() {
       persistSectionView(remembered);
       void requestExactSection(remembered);
       setStatus(
-        `Section view on: ${remembered.plane} plane · the model is untouched.`,
+        `Section view on: ${sectionLabel(remembered)} · the model is untouched.`,
         { immediate: true }
       );
     } else {
@@ -17009,7 +17023,7 @@ export function App() {
           previous
             ? {
                 offset: sectionToViewport(previous).offset,
-                range: sectionRange(previous)
+                range: keptSectionRange(previous)
               }
             : null,
           range
@@ -17020,6 +17034,7 @@ export function App() {
     const section = sectionToProject({ plane, offset });
     // The previous plane's exact section describes a cut that is gone.
     clearSectionOutline();
+    setSectionMoving(false);
     setViewerSettings((current) => ({
       ...current,
       sectionView: section
@@ -17062,6 +17077,7 @@ export function App() {
     // this one rather than the offset still on screen.
     viewerSettingsRef.current = moved(shown);
     setViewerSettings(moved);
+    setSectionMoving(true);
   }
 
   function flipSectionDirection() {
@@ -28360,6 +28376,8 @@ export function App() {
     picks: ConstraintPick[];
     documentVersion: number;
     constraintId?: string;
+    /** S07: a radial dimension's entry mode, which the keypad's R/Ø sets. */
+    radial?: DimensionMode;
   } | null>(null);
   // A modify tool whose picks are in, waiting on its radius or distance.
   const [sketchEditDraft, setSketchEditDraft] = useState<{
@@ -28932,9 +28950,11 @@ export function App() {
             editingSketchNode.constraints ?? []
           )
         ).flatMap(([key, constraint]) => {
+          // A diameter's expression is not the radius the card shows.
           const value =
             constraint.data.constraintKind === 'distance' ||
-            constraint.data.constraintKind === 'radius'
+            (constraint.data.constraintKind === 'radius' &&
+              !constraint.data.diameter)
               ? constraint.data.value
               : undefined;
           return typeof value === 'string' ? [[key, value]] : [];
@@ -29052,12 +29072,30 @@ export function App() {
       startLineLengthDimension(selectedSketchEntity.id);
       return;
     }
-    if (selectedSketchEntity && (kind === 'circle' || kind === 'arc')) {
+    // S07: a circle is dimensioned across, as drawings dimension holes; an
+    // arc by its radius. Either switches with the R/Ø of its value editor.
+    if (selectedSketchEntity && kind === 'circle') {
+      startDiameterDimension(selectedSketchEntity.id);
+      return;
+    }
+    if (selectedSketchEntity && kind === 'arc') {
       handleSelectionConstraintTool('radius');
       return;
     }
     dispatchInteraction({ type: 'sketch-constraint-tool', kind: 'distance' });
     setStatus(constraintToolSpec('distance').hint);
+  }
+
+  /** S07: pins a circle's current diameter as a driving dimension. */
+  function startDiameterDimension(objectId: string) {
+    if (!doc || !editingSketchNode) return;
+    const built = diameterDimension(doc, editingSketchNode, objectId);
+    if ('error' in built) {
+      setStatus(built.error, { refusal: true });
+      return;
+    }
+    dispatchInteraction({ type: 'sketch-constraint-tool', kind: null });
+    void applySketchRelation(built.data, [], 'Diameter');
   }
 
   function handleSelectionConstraintTool(kind: SketchConstraintToolKind) {
@@ -29663,21 +29701,36 @@ export function App() {
               { kind: 'object', objectId: String(data.b) }
             ];
     const value = data.constraintKind === 'angle' ? data.valueDeg : data.value;
+    // S07: a radial dimension edits in its own notation, R or Ø, and the
+    // keypad's switch turns one into the other.
+    const radial: DimensionMode | undefined =
+      data.constraintKind === 'radius'
+        ? data.diameter
+          ? 'diameter'
+          : 'radius'
+        : undefined;
     setSketchDimensionDraft({
       kind: data.constraintKind,
       picks,
       documentVersion: doc.version,
-      constraintId
+      constraintId,
+      ...(radial ? { radial } : {})
     });
     dispatchInteraction({ type: 'sketch-constraint-tool', kind: null });
     setKeypad({
       kind: 'sketch-dimension',
-      label: constraintToolSpec(data.constraintKind).label,
+      label:
+        radial === 'diameter'
+          ? 'Diameter'
+          : constraintToolSpec(data.constraintKind).label,
       initial: String(value),
       unitKind: data.constraintKind === 'angle' ? 'angle' : 'length',
-      fixedClientAnchor: anchor
+      fixedClientAnchor: anchor,
+      ...(radial ? { dimensionMode: radial } : {})
     });
-    setStatus(`Edit ${data.constraintKind} driving value.`);
+    setStatus(
+      `Edit ${radial === 'diameter' ? 'diameter' : data.constraintKind} driving value.`
+    );
   }
 
   function handleMoveSketchDimension(
@@ -29750,9 +29803,13 @@ export function App() {
       !requireCurrentSketchGeometry(sketch.sketchId)
     )
       return;
-    const storedValue: ParamValue = Number.isFinite(Number(raw))
-      ? evaluatedValue
-      : raw;
+    // S07: a radial value is stored in the notation it was entered in.
+    const radial = draft.kind === 'radius' ? (draft.radial ?? 'radius') : null;
+    const storedValue: ParamValue = radial
+      ? radialEntryValue(radial, evaluatedValue, raw)
+      : Number.isFinite(Number(raw))
+        ? evaluatedValue
+        : raw;
     const offsetData =
       draft.kind === 'offset'
         ? sketch.constraints?.find(
@@ -29788,10 +29845,15 @@ export function App() {
       setStatus(built.error, { refusal: true });
       return;
     }
+    if (radial === 'diameter' && built.data.constraintKind === 'radius') {
+      built.data = { ...built.data, diameter: true };
+    }
     const spec =
       draft.kind === 'offset'
         ? { label: 'Offset' }
-        : constraintToolSpec(draft.kind);
+        : radial === 'diameter'
+          ? { label: 'Diameter' }
+          : constraintToolSpec(draft.kind);
     const dimensionCommands: AnyCommand[] = [];
     if (draft.constraintId) {
       const existing = sketch.constraints?.find(
@@ -30226,8 +30288,11 @@ export function App() {
           ? PROJECT_OPEN_ELSEWHERE_NOTICE
           : cannotSentence('convert stored units', reason)
       );
-    const { commitUnitsConversion, unitsConversionWriteAccess } =
-      await import('./lib/unitsConversion');
+    const {
+      CONVERT_UNIT_WORDS,
+      commitUnitsConversion,
+      unitsConversionWriteAccess
+    } = await import('./lib/unitsConversion');
     const result = await commitUnitsConversion(
       () => managerRef.current,
       prepared,
@@ -30292,6 +30357,8 @@ export function App() {
     const project =
       projects.find((summary) => summary.projectId === current.projectId) ??
       summarizeLocalDocument(current, DEFAULT_PROJECT_ORGANIZATION);
+    const { CONVERT_UNIT_WORDS, unitsConvertCopyBranchReason } =
+      await import('./lib/unitsConversion');
     onStep('copying');
     // The copy's status line is replaced by this run's outcome, so a
     // measurement-copy warning rides along in it (#2433).
@@ -31039,11 +31106,16 @@ export function App() {
    */
   function inPlaceCommandFor(
     request: InPlaceRequest,
-    name: string
+    name: string,
+    resultIds?: ReturnType<typeof createBodyFeatureIds>
   ): AnyCommand {
     const definition = requestNewAxis(request);
     if (!definition) {
-      return inPlaceResolvedCommand(resolveNewAxis(request, null)!, name);
+      return inPlaceResolvedCommand(
+        resolveNewAxis(request, null)!,
+        name,
+        resultIds
+      );
     }
     const ids = createFeatureOnlyIds();
     const datum = commandFactories.addDatumAxis({
@@ -31053,13 +31125,15 @@ export function App() {
     });
     const command = inPlaceResolvedCommand(
       resolveNewAxis(request, ids.featureId)!,
-      name
+      name,
+      resultIds
     );
     return composeCommands(command.label, [datum, command]);
   }
   function inPlaceResolvedCommand(
     request: ResolvedInPlaceRequest,
-    name: string
+    name: string,
+    resultIds?: ReturnType<typeof createBodyFeatureIds>
   ): AnyCommand {
     const bodyName = newBodyName(name);
     switch (request.tool) {
@@ -31067,6 +31141,8 @@ export function App() {
         return commandFactories.revolveSketch({
           name,
           bodyName,
+          ...request.profileOperation,
+          ...(resultIds ? { ids: resultIds } : {}),
           sketchId: request.sketchId,
           profile: request.profile,
           ...('axis' in request.axis
@@ -31088,6 +31164,8 @@ export function App() {
         return commandFactories.loftSections({
           name,
           bodyName,
+          ...request.profileOperation,
+          ...(resultIds ? { ids: resultIds } : {}),
           sections: request.sections,
           mode: request.mode,
           ...(request.endPoint ? { endPoint: request.endPoint } : {}),
@@ -31104,6 +31182,8 @@ export function App() {
         return commandFactories.sweepProfile({
           name,
           bodyName,
+          ...request.profileOperation,
+          ...(resultIds ? { ids: resultIds } : {}),
           profile: request.profile,
           path: {
             sketchId: request.path.sketchId,
@@ -31262,7 +31342,23 @@ export function App() {
           ...(request.points ? { points: request.points } : {}),
           ...(request.path ? { path: request.path } : {}),
           ...(request.mirrorPlane ? { mirrorPlane: request.mirrorPlane } : {}),
-          ...(request.spacingMode ? { spacingMode: request.spacingMode } : {})
+          ...(request.spacingMode ? { spacingMode: request.spacingMode } : {}),
+          // M02 (schema v163).
+          ...(request.orientation ? { orientation: request.orientation } : {}),
+          ...(request.axis3
+            ? {
+                axis3: request.axis3,
+                ...(request.count3 !== undefined
+                  ? { count3: request.count3 }
+                  : {}),
+                ...(request.spacing3 !== undefined
+                  ? { spacing3: request.spacing3 }
+                  : {}),
+                ...(request.spacingMode3
+                  ? { spacingMode3: request.spacingMode3 }
+                  : {})
+              }
+            : {})
         });
       case 'edge-modifier':
         // Through the card's own command, so a fillet or chamfer made in
@@ -31637,7 +31733,7 @@ export function App() {
           : undefined,
         { signal }
       ),
-    buildCommand: (request, title, edit) => {
+    buildCommand: (request, title, edit, inputs) => {
       if (edit) {
         const command = inPlaceEditCommand(request, edit);
         // R01: an edited point or system has no body; its own resolution,
@@ -31696,12 +31792,15 @@ export function App() {
           }
         };
       }
-      // A pattern's frame is named as its commit names it, so Done can land
-      // this very command and keep the rebuild the frame already made.
-      const command = inPlaceCommandFor(
-        request,
-        request.tool === 'pattern' ? newFeatureName(title) : title
-      );
+      const profileTool =
+        request.tool === 'revolve' ||
+        request.tool === 'sweep' ||
+        request.tool === 'loft';
+      const name =
+        profileTool || request.tool === 'pattern'
+          ? newFeatureName(title)
+          : title;
+      const command = inPlaceCommandFor(request, name);
       const datum = inPlaceDatum(request, command);
       const base = managerRef.current?.document;
       return {
@@ -31709,6 +31808,25 @@ export function App() {
         validate: (document) => command.validate(document),
         apply: (document) => command.apply(document),
         resultBodyId: inPlaceResultBodyId(request, command),
+        ...(profileTool && !request.profileOperation && base && inputs
+          ? {
+              resolvePreview: async (signal?: AbortSignal) => {
+                const { resolveInPlaceProfileOperation } =
+                  await extrudeInference();
+                return resolveInPlaceProfileOperation({
+                  base,
+                  request,
+                  inputs,
+                  command,
+                  commandFor: inPlaceCommandFor,
+                  name,
+                  derive: (document) =>
+                    syncCandidate(document, undefined, undefined, { signal }),
+                  signal
+                });
+              }
+            }
+          : {}),
         ...(datum
           ? {
               check: (derived: ProjectDocument['derived']) =>
@@ -31757,9 +31875,19 @@ export function App() {
         }).then((outcome) => outcome === 'committed');
       }
       // The frame Done was pressed on built this pattern already; see below.
+      const profileTool =
+        request.tool === 'revolve' ||
+        request.tool === 'sweep' ||
+        request.tool === 'loft';
+      if (profileTool && !previewed?.built.command) {
+        setStatus('Wait for the preview to finish updating.');
+        return Promise.resolve(false);
+      }
       const previewedPattern =
         request.tool === 'pattern' ? (previewed?.built.command ?? null) : null;
-      const command = previewedPattern ?? inPlaceCommandFor(request, name);
+      const command =
+        (profileTool ? previewed?.built.command : previewedPattern) ??
+        inPlaceCommandFor(request, name);
       const datum = inPlaceDatum(request, command);
       if (datum) {
         // A datum has no body to validate: its resolved frame or line is
@@ -31991,6 +32119,12 @@ export function App() {
   const commandSetterRef = useRef<
     ((valueId: string, value: number) => void) | null
   >(null);
+  const profileOperationTool =
+    inPlace.tool === 'revolve' ||
+    inPlace.tool === 'sweep' ||
+    inPlace.tool === 'loft'
+      ? inPlace.tool
+      : null;
   const inPlaceSpec = inPlace.spec;
   const inPlaceUnits = doc?.units ?? 'mm';
   // I03: in-place lengths read in the display unit; values stay stored.
@@ -41017,7 +41151,10 @@ export function App() {
   };
   const progressLabel =
     geometry.state.phase === 'rebuilding'
-      ? rebuildProgressLabel(geometry.state.progress)
+      ? rebuildProgressLabel(
+          geometry.state.progress,
+          geometry.state.rebuildElapsedMs
+        )
       : null;
   // The exact-geometry line while the model is not ready. It is a state, not
   // a message, so it never expires; and it is handed over beside the message
@@ -41524,7 +41661,7 @@ export function App() {
       // nothing, so the only way in was an unlabelled dock icon.
       id: 'view-section',
       label: viewerSettings.sectionView
-        ? `Section view: off (now ${viewerSettings.sectionView.plane})`
+        ? `Section view: off (now ${sectionName(viewerSettings.sectionView)})`
         : 'Section view: on',
       group: 'View',
       keywords: ['section', 'cut', 'clip', 'plane'],
@@ -43372,6 +43509,7 @@ export function App() {
         ? sectionToProject({ ...sectionToViewport(section), offset })
         : section;
     persistSectionView(next);
+    setSectionMoving(false);
     void requestExactSection(next);
   };
   const toggleGrid = () =>
@@ -43697,6 +43835,13 @@ export function App() {
         displayedGeometryComplete ||
         viewerBodies.length > 0 ||
         geometry.state.phase === 'failed'
+      }
+      loadingProgress={
+        geometry.state.phase === 'rebuilding' &&
+        geometry.state.projectId === doc.projectId &&
+        geometry.state.version === doc.version
+          ? geometry.state.progress
+          : undefined
       }
       onLoadingBack={() => void handleGoHome()}
       workspaceRef={workspaceRef}
@@ -44959,7 +45104,19 @@ export function App() {
                       units={doc.units}
                       scope={parameterScope.scope}
                       anchorRef={keypadAnchorRef}
-                      onDimensionModeChange={setCylinderDimensionMode}
+                      onDimensionModeChange={(mode) => {
+                        // S07: a sketch's radial dimension keeps its own
+                        // R/Ø; the cylinder handle's mode stays as it was.
+                        if (keypad.kind === 'sketch-dimension') {
+                          setSketchDimensionDraft((draft) =>
+                            draft?.kind === 'radius'
+                              ? { ...draft, radial: mode }
+                              : draft
+                          );
+                          return;
+                        }
+                        setCylinderDimensionMode(mode);
+                      }}
                       // A phone's sheet covers the guidance row, so the
                       // section note stands in the sheet instead.
                       {...(keypad.kind === 'offset' && offsetSectionNoteShown
@@ -45203,13 +45360,14 @@ export function App() {
             onToggleOrbitMode={toggleOrbitMode}
             sectionRange={
               viewerSettings.sectionView
-                ? sectionRange(viewerSettings.sectionView)
+                ? keptSectionRange(viewerSettings.sectionView)
                 : null
             }
             onToggleSection={toggleSectionView}
             nothingToSection={!viewerBodies.some((body) => !body.consumed)}
             sectionPanelOpen={panelState.sectionPanelOpen}
             onSectionOverlapNote={setSectionOverlapNote}
+            sectionMoving={sectionMoving}
             onSectionPanelOpenChange={(open) =>
               setPanelState((current) =>
                 current.sectionPanelOpen === open
@@ -45959,15 +46117,13 @@ export function App() {
             section={
               viewerSettings.sectionView
                 ? {
-                    label: `Section · ${
-                      SECTION_PLANE_LABELS[viewerSettings.sectionView.plane]
-                    }`,
+                    label: `Section · ${sectionLabel(viewerSettings.sectionView)}`,
                     note: sectionOverlapNote,
                     onTurnOff: toggleSectionView,
                     controlsShown: !(
                       modelingLocked ||
                       panelState.sectionPanelOpen === false ||
-                      sectionRange(viewerSettings.sectionView) === null
+                      keptSectionRange(viewerSettings.sectionView) === null
                     )
                   }
                 : null
@@ -46190,6 +46346,17 @@ export function App() {
                     ...option,
                     value: inPlace.options[option.id] ?? option.initial
                   }))}
+                  profileOperation={
+                    profileOperationTool
+                      ? {
+                          document: doc,
+                          editing: inPlace.editing?.featureId,
+                          operation: inPlace.options.profileOperation,
+                          target: inPlace.options.profileTarget,
+                          inferred: inPlace.inferredProfileOperation
+                        }
+                      : undefined
+                  }
                   onOption={inPlace.setOption}
                   onPreciseValues={
                     inPlace.tool === 'hole'
@@ -47141,12 +47308,11 @@ export function App() {
               stored={doc?.units ?? convertUnitsStored}
               shown={doc ? documentDisplayUnits(doc) : convertUnitsStored}
               {...(doc ? { nodes: doc.nodes } : {})}
+              collaboration={unitsConversionRoom}
               blockedReason={
-                unitsConversionCollaborationRefusal(unitsConversionRoom)
-                  ?.message ??
-                (editDisabledReason
+                editDisabledReason
                   ? cannotSentence('convert stored units', editDisabledReason)
-                  : null)
+                  : null
               }
               prepare={(to, signal) =>
                 prepareStoredUnitsConversionRef.current(to, signal)

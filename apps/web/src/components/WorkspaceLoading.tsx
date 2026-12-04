@@ -9,6 +9,7 @@ import {
   type ComponentProps,
   type ReactNode
 } from 'react';
+import type { RebuildProgress } from '@openzcad/kernel-adapter/exact';
 import { StartupScreen } from './StartupScreen';
 import { AppShell } from './AppShell';
 
@@ -16,6 +17,7 @@ export function WorkspaceAppShell({
   projectId,
   projectName,
   loadingReady,
+  loadingProgress,
   onLoadingBack,
   covered = false,
   ...props
@@ -23,6 +25,8 @@ export function WorkspaceAppShell({
   projectId: string;
   projectName?: string;
   loadingReady: boolean;
+  /** The worker's latest rebuild step for this project, while it builds. */
+  loadingProgress?: RebuildProgress;
   covered?: boolean;
   onLoadingBack(): void;
 }) {
@@ -31,6 +35,7 @@ export function WorkspaceAppShell({
       key={projectId}
       projectName={projectName}
       ready={loadingReady}
+      progress={loadingProgress}
       covered={covered}
       onBack={onLoadingBack}
     >
@@ -78,12 +83,14 @@ export function WorkspacePending() {
 export function WorkspaceLoading({
   ready,
   projectName,
+  progress,
   onBack,
   covered = false,
   children
 }: {
   ready: boolean;
   projectName?: string;
+  progress?: RebuildProgress;
   covered?: boolean;
   onBack(): void;
   children: ReactNode;
@@ -119,6 +126,7 @@ export function WorkspaceLoading({
           <StartupScreen
             projectName={projectName}
             stage={ready ? 'panels' : 'model'}
+            progress={ready ? undefined : progress}
             onBack={onBack}
             loadingChunks={pending > 0}
           />

@@ -734,6 +734,9 @@ export function ExtrudeCommand({
       title={editing ? `Edit ${name ?? initial.name}` : 'Extrude'}
       icon={TOOL_META.extrude.icon}
       hint={hint}
+      operationLabel={
+        OPERATIONS.find((item) => item.value === choice.operation)?.label
+      }
       refusal={toFacePicking?.armed ? null : refusal}
       refusalInput={ownRefusal === null ? refusedInput : null}
       canFinish={canFinish}

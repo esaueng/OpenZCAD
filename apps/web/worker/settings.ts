@@ -48,6 +48,26 @@ import {
   sealedSettingsHeader,
   sealedSuccessorAllowed
 } from './sealedRecordSequence';
+import {
+  sessionEnded,
+  sessionStillLive,
+  type SessionLiveCondition
+} from './liveSession';
+
+export type { SessionLiveCondition } from './liveSession';
+
+/**
+ * Profile deletion erases settings and the personal AI credential and ends
+ * every session. A write admitted before that, which then waited (on a body
+ * its sender paced, say), must not bring either back: each write carries the
+ * admitting session's live condition and lands only while it holds.
+ * Development authentication has no session rows and passes none.
+ */
+function sessionGuard(
+  liveSession: SessionLiveCondition | null | undefined
+): SessionLiveCondition {
+  return liveSession ?? { sql: '1', binds: [] };
+}
 
 interface SettingsRow {
   settings_json: string;
@@ -1217,6 +1237,8 @@ export async function updateAppSettings(
      * only by a new one.
      */
     libraryEncrypted?: boolean;
+    /** The admitting session; see `sessionGuard`. */
+    liveSession?: SessionLiveCondition | null;
   } = {}
 ): Promise<AppSettingsUpdate> {
   if (!env.DB) {
@@ -1247,6 +1269,11 @@ export async function updateAppSettings(
     );
   }
   if (current.revision !== request.expectedRevision) {
+    // Profile deletion erased the row this revision named: once the session
+    // that sent it has ended too, that is the answer, not a conflict.
+    if (!(await sessionStillLive(env.DB, options.liveSession))) {
+      throw sessionEnded();
+    }
     throw new HttpError(
       409,
       'Settings changed elsewhere. Reload and try again.'
@@ -1333,36 +1360,50 @@ export async function updateAppSettings(
   const sealed = options.libraryEncrypted
     ? (request.sealedSettings ?? current.sealed)
     : null;
+  // The admitting session (`sessionGuard`) and, for a sealed record, the
+  // account key it was sealed under (`keyFence`): both hold in the write.
+  const guard = sessionGuard(options.liveSession);
+  const writeGuard = {
+    sql: `(${guard.sql}) AND (${keyFence.sql})`,
+    binds: [...guard.binds, ...keyFence.binds]
+  };
   const write = !sealedReady
     ? current.revision === 0
       ? env.DB.prepare(
           `INSERT OR IGNORE INTO user_settings
              (user_id, settings_json, revision, updated_at)
-           VALUES (?, ?, ?, ?)`
-        ).bind(userId, serialized, nextRevision, timestamp)
+           SELECT ?, ?, ?, ? WHERE ${writeGuard.sql}`
+        ).bind(userId, serialized, nextRevision, timestamp, ...writeGuard.binds)
       : env.DB.prepare(
           `UPDATE user_settings
            SET settings_json = ?, revision = ?, updated_at = ?
-           WHERE user_id = ? AND revision = ?`
-        ).bind(serialized, nextRevision, timestamp, userId, current.revision)
+           WHERE user_id = ? AND revision = ? AND ${writeGuard.sql}`
+        ).bind(
+          serialized,
+          nextRevision,
+          timestamp,
+          userId,
+          current.revision,
+          ...writeGuard.binds
+        )
     : current.revision === 0
       ? env.DB.prepare(
           `INSERT OR IGNORE INTO user_settings
              (user_id, settings_json, revision, updated_at, sealed_settings)
-           SELECT ?, ?, ?, ?, ? WHERE ${keyFence.sql}`
+           SELECT ?, ?, ?, ?, ? WHERE ${writeGuard.sql}`
         ).bind(
           userId,
           serialized,
           nextRevision,
           timestamp,
           sealed,
-          ...keyFence.binds
+          ...writeGuard.binds
         )
       : env.DB.prepare(
           `UPDATE user_settings
            SET settings_json = ?, revision = ?, updated_at = ?,
                sealed_settings = ?
-           WHERE user_id = ? AND revision = ? AND ${keyFence.sql}`
+           WHERE user_id = ? AND revision = ? AND ${writeGuard.sql}`
         ).bind(
           serialized,
           nextRevision,
@@ -1370,7 +1411,7 @@ export async function updateAppSettings(
           sealed,
           userId,
           current.revision,
-          ...keyFence.binds
+          ...writeGuard.binds
         );
   const previousRoute = assistantCredentialRoute(current.settings, env);
   const route = assistantCredentialRoute(settings, env);
@@ -1399,11 +1440,15 @@ export async function updateAppSettings(
           )
         : null;
   // changes() is scoped to the preceding settings CAS in this transaction.
-  // A losing CAS must never invalidate the winning route's credential.
+  // A losing CAS, a conflict or a write refused because its session ended,
+  // must never invalidate the winning route's credential.
   const result = invalidation
     ? (await env.DB.batch([write, invalidation]))[0]
     : await write.run();
   if (result?.meta?.changes !== 1) {
+    if (!(await sessionStillLive(env.DB, options.liveSession))) {
+      throw sessionEnded();
+    }
     throw new HttpError(
       409,
       'Settings changed elsewhere. Reload and try again.'
@@ -1465,7 +1510,9 @@ export async function saveAssistantCredential(
     baseUrl
   }: SaveAssistantCredentialRequest,
   env: CloudflareEnv,
-  email?: string
+  email?: string,
+  /** The admitting session; see `sessionGuard`. */
+  liveSession?: SessionLiveCondition | null
 ): Promise<AppSettingsResponse> {
   const secret = env.SETTINGS_ENCRYPTION_KEY?.trim();
   if (
@@ -1489,6 +1536,9 @@ export async function saveAssistantCredential(
     stored.settings.assistant.provider !== provider ||
     (stored.settings.assistant.baseUrl || undefined) !== canonicalBaseUrl
   ) {
+    // Profile deletion also drops the settings row: an ended session is
+    // the answer, not a conflict.
+    if (!(await sessionStillLive(env.DB, liveSession))) throw sessionEnded();
     throw new HttpError(
       409,
       'Settings changed elsewhere. Reload and try again.'
@@ -1498,12 +1548,14 @@ export async function saveAssistantCredential(
   const encrypted = await encryptAssistantCredential(token, userId, secret);
   const timestamp = nowIso();
   const hint = `••••${token.slice(-4)}`;
+  const guard = sessionGuard(liveSession);
   const write = await env.DB.prepare(
     `INSERT INTO user_ai_credentials
        (user_id, ciphertext, iv, key_version, token_hint, updated_at, last_validated_at,
         settings_revision, route_fingerprint)
      SELECT ?, ?, ?, 1, ?, ?, NULL, ?, ?
      WHERE COALESCE((SELECT revision FROM user_settings WHERE user_id = ?), 0) = ?
+       AND ${guard.sql}
      ON CONFLICT(user_id) DO UPDATE SET
        ciphertext = excluded.ciphertext,
        iv = excluded.iv,
@@ -1523,10 +1575,14 @@ export async function saveAssistantCredential(
       expectedRevision,
       route,
       userId,
-      expectedRevision
+      expectedRevision,
+      ...guard.binds
     )
     .run();
   if (write.meta?.changes !== 1) {
+    if (!(await sessionStillLive(env.DB, liveSession))) {
+      throw sessionEnded();
+    }
     throw new HttpError(
       409,
       'Settings changed elsewhere. Reload and try again.'

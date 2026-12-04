@@ -1,3 +1,4 @@
+import { validateProfileOperation } from '@openzcad/document-core';
 import { importedOpeningCommand } from './imported-opening';
 import {
   convertLegacySketchObject,
@@ -3031,6 +3032,7 @@ export const commandFactories = {
       withIds,
       (document) => revolveSketch(document, withIds).document,
       (document) => {
+        validateProfileOperation(document, withIds);
         if (!findSketch(document, payload.sketchId)) {
           throw new Error('Revolve requires an existing sketch.');
         }
@@ -3052,6 +3054,7 @@ export const commandFactories = {
       withIds,
       (document) => loftSections(document, withIds).document,
       (document) => {
+        validateProfileOperation(document, withIds);
         if (withIds.sections.length < 2) {
           throw new Error('Loft requires at least two profile sections.');
         }
@@ -3075,6 +3078,7 @@ export const commandFactories = {
       withIds,
       (document) => sweepProfile(document, withIds).document,
       (document) => {
+        validateProfileOperation(document, withIds);
         if (!findSketch(document, withIds.profile.sketchId)) {
           throw new Error('Sweep profile sketch not found.');
         }
@@ -3863,13 +3867,11 @@ export const commandFactories = {
     );
   },
   addAssemblyCoupling(
-    payload: AssemblyCouplingAddInput
+    payload: AssemblyCouplingAddInput,
+    label = 'Couple joints'
   ): CommandDefinition<AssemblyCouplingAddInput> {
-    return makeCommand(
-      'assembly.coupling.add',
-      'Couple joints',
-      payload,
-      (document) => addAssemblyCoupling(document, payload)
+    return makeCommand('assembly.coupling.add', label, payload, (document) =>
+      addAssemblyCoupling(document, payload)
     );
   },
   updateAssemblyCoupling(
@@ -7005,7 +7007,8 @@ export function replayCommands(
   assertCommandIdentifiers(serializedCommands, initialDocument);
   const commandCarrier = {
     schemaVersion: initialDocument.schemaVersion,
-    commandLog: serializedCommands
+    commandLog: serializedCommands,
+    nodes: initialDocument.nodes
   };
   assertDocumentContentCommandSchema(commandCarrier);
   assertReferenceCommandSchema(commandCarrier);

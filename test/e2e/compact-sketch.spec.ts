@@ -6,7 +6,8 @@ import {
   expectReachable,
   preferCompact,
   smallTargets,
-  waitForSheetToSettle
+  waitForSheetToSettle,
+  newCompactProject
 } from './compactHelpers';
 import { expect, MODEL_ONLY, stubApi, test } from './openzcad-fixtures';
 
@@ -26,14 +27,13 @@ const SIZES = [
 
 type Size = (typeof SIZES)[number];
 
-async function openCompact(page: Page, size: Size, name: string) {
+async function openCompact(page: Page, size: Size) {
   // No model panel shown: the sheet at rest is the tray alone.
   await stubApi(page, { panelLayout: MODEL_ONLY });
   await preferCompact(page);
   await page.setViewportSize(size);
   await page.goto('/');
-  await page.getByLabel('Project name').fill(name);
-  await page.getByRole('button', { name: 'New project' }).tap();
+  await newCompactProject(page);
   await expectCompactWorkspace(page);
 }
 
@@ -257,7 +257,7 @@ test.describe('the compact sketch', () => {
       smoke,
       async ({ page }) => {
         test.setTimeout(300_000);
-        await openCompact(page, size, `Compact sketch ${size.width}`);
+        await openCompact(page, size);
         await sketchOnTop(page);
 
         // The sketch takes over the shell.
@@ -476,7 +476,7 @@ test.describe('the compact sketch', () => {
         const row = sheet(page).locator(
           '.compact-command-row .compact-tray-row'
         );
-        await row.getByRole('button', { name: 'Extrude options' }).tap();
+        await row.getByRole('button', { name: /^Extrude options, / }).tap();
         await bar.getByRole('button', { name: 'Distance', exact: true }).tap();
         await keypadEntry(
           page,
@@ -501,7 +501,7 @@ test.describe('the compact sketch', () => {
     { tag: '@ci-smoke' },
     async ({ page }) => {
       test.setTimeout(180_000);
-      await openCompact(page, SIZES[0], 'Compact sketch parity');
+      await openCompact(page, SIZES[0]);
       await sketchOnTop(page);
       // A closed profile, so the modify tools, relations and Extrude are
       // live.
@@ -608,7 +608,7 @@ test.describe('the compact sketch', () => {
       page
     }) => {
       test.setTimeout(180_000);
-      await openCompact(page, size, `Compact spline ${size.width}`);
+      await openCompact(page, size);
       await sketchOnTop(page);
 
       // A lone line: its open ends are the overview's profile issues, each
@@ -695,7 +695,7 @@ test.describe('the compact sketch', () => {
     page
   }) => {
     test.setTimeout(180_000);
-    await openCompact(page, SIZES[1], 'Compact spline back to its start');
+    await openCompact(page, SIZES[1]);
     await sketchOnTop(page);
     const curve = await tapTool(page, /^Curve:/);
     await curve.tap();
@@ -731,7 +731,7 @@ test.describe('the compact sketch', () => {
     page
   }) => {
     test.setTimeout(180_000);
-    await openCompact(page, SIZES[0], 'Compact sketch keys');
+    await openCompact(page, SIZES[0]);
     await sketchOnTop(page);
     await tapTool(page, 'Rectangle');
     await tapPlane(page, [

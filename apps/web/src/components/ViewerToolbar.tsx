@@ -29,7 +29,10 @@ import { AxisTriadIcon } from './ViewerRailIcons';
 import { DisplayModeMenu, isWorkspaceShortcutKey } from './DisplayModeMenu';
 import type { SectionOutlineState } from '../lib/sectionOutline';
 import { SectionToolbox, type SectionOverlapNote } from './SectionToolbox';
-import { SECTION_PLANE_LABELS } from '../lib/sectionPlaneLabels';
+import {
+  SECTION_PLANE_LABELS,
+  sectionLabel as sectionCutLabel
+} from '../lib/sectionPlaneLabels';
 import { UNDO_FLOOR_TRIMMED_REASON } from '../lib/toasts';
 import { Tooltip } from './Tooltip';
 import { labelWithKey, useKeymap, type Keymap } from '../lib/keymap';
@@ -429,7 +432,7 @@ export function ViewerToolbar({
   // stage (and to fit beside the cube) down to a phone's height, and another
   // 38px lifted it off centre there (I52).
   const sectionLabel = settings.sectionView
-    ? SECTION_PLANE_LABELS[settings.sectionView.plane]
+    ? sectionCutLabel(settings.sectionView)
     : 'Off';
   const projectionLabel = PROJECTION_LABELS[projection];
   // Saved views from before the preference existed carry none: free.

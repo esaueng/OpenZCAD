@@ -18,6 +18,7 @@ import type { Locator, Page } from '@playwright/test';
 import {
   test,
   expect,
+  chooseBarOption,
   stubApi,
   expectBodyCount,
   MODEL_ONLY,
@@ -781,7 +782,7 @@ async function pickCurve(
 
 /** Choose an option in the bar's Options panel. */
 async function chooseOption(bar: Locator, name: string) {
-  const options = bar.locator('summary[aria-label$=" options"]');
+  const options = bar.locator('summary[aria-label*=" options"]');
   await options.click();
   await bar.getByRole('radio', { name, exact: true }).click();
   await options.click();
@@ -942,11 +943,11 @@ test('a picked L path takes a round corner with a typed radius, exactly (M04, v1
   await pickCurve(page, canvas, bar, [30, 0, 10], 'Path of 1');
   await pickCurve(page, canvas, bar, [40, 0, 20], 'Path of 2');
   await chooseOption(bar, 'Round');
-  await bar.locator('summary[aria-label$=" options"]').click();
+  await bar.locator('summary[aria-label*=" options"]').click();
   const radius = bar.getByRole('textbox', { name: /Corner radius/ });
   await radius.fill('5');
   await radius.press('Enter');
-  await bar.locator('summary[aria-label$=" options"]').click();
+  await bar.locator('summary[aria-label*=" options"]').click();
   await expect(bar.getByRole('button', { name: /Done/ })).toBeEnabled({
     timeout: 30_000
   });
@@ -1025,11 +1026,11 @@ test('a picked line and arc take a round corner beside the arc, exactly (M04, v1
   );
   await chooseOption(bar, 'Round');
   // A radius other than the default, so the typed value is what builds.
-  await bar.locator('summary[aria-label$=" options"]').click();
+  await bar.locator('summary[aria-label*=" options"]').click();
   const radius = bar.getByRole('textbox', { name: /Corner radius/ });
   await radius.fill('3');
   await radius.press('Enter');
-  await bar.locator('summary[aria-label$=" options"]').click();
+  await bar.locator('summary[aria-label*=" options"]').click();
   await expect(bar.getByRole('button', { name: /Done/ })).toBeEnabled({
     timeout: 30_000
   });
@@ -1079,11 +1080,11 @@ test('a path picked through the profile sweeps both ways from the crossing (M04,
     .toContain('Pick the path');
   await pickCurve(page, canvas, bar, [30, 0, 6], 'Path of 1');
   // Five choices: the row is a list.
-  await bar.locator('summary[aria-label$=" options"]').click();
+  await bar.locator('summary[aria-label*=" options"]').click();
   await bar.getByRole('combobox', { name: 'Profile at' }).selectOption({
     label: 'Crossing'
   });
-  await bar.locator('summary[aria-label$=" options"]').click();
+  await bar.locator('summary[aria-label*=" options"]').click();
   await expect(bar.getByRole('button', { name: /Done/ })).toBeEnabled({
     timeout: 30_000
   });
@@ -1136,11 +1137,11 @@ test('a picked arc that ends on the profile plane stands the profile at its cros
     .toContain('Pick the path');
   // The top of the arc: sketch (30, −10) is world (30, 0, 10).
   await pickCurve(page, canvas, bar, [30, 0, 10], 'Path of 1');
-  await bar.locator('summary[aria-label$=" options"]').click();
+  await bar.locator('summary[aria-label*=" options"]').click();
   await bar.getByRole('combobox', { name: 'Profile at' }).selectOption({
     label: 'Crossing'
   });
-  await bar.locator('summary[aria-label$=" options"]').click();
+  await bar.locator('summary[aria-label*=" options"]').click();
   await expect(bar.getByRole('button', { name: /Done/ })).toBeEnabled({
     timeout: 30_000
   });
@@ -1225,3 +1226,96 @@ test('a picked sketch circle sweeps a closed ring, and its edit keeps the path (
     timeout: 30_000
   });
 });
+
+test(
+  'Loft operation badge overrides inference and reopens the stored operation',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    test.setTimeout(150_000);
+    await stubApi(page, { panelLayout: MODEL_ONLY });
+    let document = addPrimitiveFeature(
+      createProjectDocument('Loft operation', toUserId('user_e2e')),
+      {
+        name: 'Stock',
+        primitiveKind: 'box',
+        dimensions: { width: 20, height: 20, depth: 20 }
+      }
+    );
+    const targetBodyId = listFeaturesInOrder(document).at(-1)!.bodyId;
+    for (const [name, offset] of [
+      ['Start', 3],
+      ['End', 8]
+    ] as const) {
+      document = addSketchFeature(document, {
+        name,
+        plane: 'XY',
+        offset,
+        object: {
+          objectKind: 'rectangle',
+          centerX: 8,
+          centerY: 8,
+          width: 4,
+          height: 4
+        }
+      }).document;
+    }
+    const { canvas, bar } = await startTool(page, document, /^Loft\b/);
+    for (const index of [0, 1]) {
+      await canvas.evaluate(
+        (element, detail) =>
+          element.dispatchEvent(
+            new CustomEvent('openzcad:e2e-select-profile', { detail })
+          ),
+        { index, additive: index > 0 }
+      );
+    }
+    const badge = bar.locator('summary[aria-label^="Loft options"]');
+    await expect(badge).toHaveAccessibleName('Loft options, Cut', {
+      timeout: 45_000
+    });
+    await badge.click();
+    await chooseBarOption(bar, 'Operation', 'New body');
+    const done = bar.getByRole('button', { name: /Done/ });
+    await expect(done).toBeEnabled();
+    await done.click();
+    await expect(bar).toHaveCount(0);
+    await expectBodyCount(page, 2);
+
+    await revealModelPanel(page, 'History');
+    const row = page.locator('.feature-row-main').filter({ hasText: /^Loft/ });
+    await row.click();
+    const edit = page.getByRole('group', { name: 'Edit Loft command' });
+    const editBadge = edit.locator('summary[aria-label^="Edit Loft options"]');
+    await expect(editBadge).toHaveAccessibleName('Edit Loft options, New body');
+    await editBadge.click();
+    await chooseBarOption(edit, 'Operation', 'Cut');
+    await editBadge.click();
+    await expect(edit.getByText('Target', { exact: true })).toBeVisible();
+    await editBadge.click();
+    const apply = edit.getByRole('button', { name: /Done/ });
+    await expect(apply).toBeEnabled({ timeout: 30_000 });
+    await apply.click();
+    await expect(edit).toHaveCount(0);
+    await expectBodyCount(page, 1);
+
+    await page.getByRole('button', { name: /^Undo\b/ }).click();
+    await expectBodyCount(page, 2);
+    await page.getByRole('button', { name: /^Redo\b/ }).click();
+    await expectBodyCount(page, 1);
+    const exported = await exportedDocument(page);
+    expect(listFeaturesInOrder(exported).at(-1)?.data).toMatchObject({
+      featureKind: 'loft',
+      operation: 'cut',
+      targetBodyId
+    });
+
+    await expect(
+      page.getByRole('group', { name: 'Workspace status' })
+    ).not.toContainText('Saving');
+    await page.reload();
+    await expectBodyCount(page, 1);
+    await revealModelPanel(page, 'History');
+    await row.click();
+    await expect(editBadge).toHaveAccessibleName('Edit Loft options, Cut');
+  }
+);

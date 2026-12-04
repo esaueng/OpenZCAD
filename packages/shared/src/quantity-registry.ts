@@ -788,8 +788,10 @@ export const FEATURE_QUANTITY_CASES: QuantityCases<FeatureData, 'featureKind'> =
     pattern: {
       count: 'number',
       count2: 'number',
+      count3: 'number',
       spacing: 'length',
       spacing2: 'length',
+      spacing3: 'length',
       angleDeg: 'angle',
       direction: DIRECTION,
       // M02 (schema v119): a mirror pattern's plane, as Mirror's.

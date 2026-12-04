@@ -10,7 +10,11 @@ import {
 } from '@openzcad/document-core';
 import type { UnitsConversionPreparation } from '@openzcad/kernel-adapter/exact';
 import type { ProjectDocument, UnitSystem } from '@openzcad/shared';
-import { CONVERT_UNIT_WORDS } from '../lib/unitsConversion';
+import {
+  CONVERT_UNIT_WORDS,
+  unitsConversionCollaborationRefusal,
+  type UnitsConversionCollaborationState
+} from '../lib/unitsConversion';
 import {
   conversionPlaceLabels,
   type ConversionPlace
@@ -71,6 +75,12 @@ export interface ConvertUnitsDialogProps {
    * shown before anything runs, with every action but Cancel disabled.
    */
   blockedReason?: string | null;
+  /**
+   * The room the conversion would run in. Its refusal (a viewer seat, other
+   * editors present) blocks the dialog ahead of `blockedReason`; it is read
+   * here rather than in App so this module loads with the dialog.
+   */
+  collaboration?: UnitsConversionCollaborationState;
   /** Checks a conversion to `to` in the worker; nothing changes. */
   prepare(
     to: ConvertibleUnit,
@@ -146,7 +156,8 @@ export function ConvertUnitsDialog({
   stored,
   shown,
   nodes,
-  blockedReason = null,
+  blockedReason: givenBlockedReason = null,
+  collaboration,
   prepare,
   convert,
   convertCopy,
@@ -156,6 +167,9 @@ export function ConvertUnitsDialog({
 }: ConvertUnitsDialogProps) {
   const dialogRef = useRef<HTMLDivElement>(null);
   useModalFocus(dialogRef, { autoFocus: true });
+  const blockedReason =
+    unitsConversionCollaborationRefusal(collaboration)?.message ??
+    givenBlockedReason;
   const choices = CONVERT_UNIT_CHOICES.filter((unit) => unit !== stored);
   // A copy run outlives the dialog it started in (the copy opens in the
   // original's place), so its unit, not the default, is what a remounted
