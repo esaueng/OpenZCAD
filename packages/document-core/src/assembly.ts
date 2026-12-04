@@ -7,6 +7,7 @@ import {
   couplingImmovableJoint,
   couplingLimitsConflict,
   couplingOffsetAtPose,
+  screwSense,
   deepClone,
   emptyAssemblySet,
   isAssemblySetEmpty,
@@ -20,6 +21,7 @@ import {
   type AssemblyCoupling,
   type AssemblyCouplingEnd,
   type AssemblyCouplingGears,
+  type AssemblyCouplingKind,
   type AssemblyCouplingUnits,
   type AssemblyDofLimit,
   type AssemblyJoint,
@@ -35,6 +37,7 @@ import {
 } from '@openzcad/shared';
 import {
   assertAssemblyCouplingSchema,
+  assertAssemblyScrewCouplingSchema,
   assertAssemblyExplodeSchema,
   assertAssemblySchema,
   assertComponentConfigurationSchema
@@ -140,6 +143,8 @@ export interface AssemblyCouplingAddInput {
     offset?: number;
     /** The gear parts it was placed for, when it is a gear pair. */
     gears?: AssemblyCouplingGears;
+    /** AS08 (schema v160): `screw` for a coupling made as a screw. */
+    kind?: AssemblyCouplingKind;
     /**
      * AS08: the units the ratio was typed in (driver's, driven's). When
      * given, a coupling whose motions have other units is refused
@@ -545,6 +550,23 @@ export function addAssemblyCoupling(
     };
     const refusal = couplingAddError(set, draft, solveAssembly(set).unsolved);
     if (refusal) throw new Error(refusal.message);
+    if (incoming.kind !== undefined) {
+      assertAssemblyScrewCouplingSchema(document.schemaVersion);
+      if (incoming.kind !== 'screw')
+        throw new Error(`Coupling ${incoming.id} has an unknown kind.`);
+      if (incoming.gears)
+        throw new Error('A coupling cannot be both a screw and a gear pair.');
+      // A screw turns one revolute joint and slides one slider about the
+      // part they share, along the turning axis.
+      const sense =
+        draft.driver.dof === 0 && draft.driven.dof === 0
+          ? screwSense(set, draft.driver.jointId, draft.driven.jointId)
+          : {
+              code: 'screw:turn',
+              message: 'A screw couples a revolute joint’s turn to a slide.'
+            };
+      if ('code' in sense) throw new Error(sense.message);
+    }
     (set.couplings ??= []).push({
       id: incoming.id,
       name: cleanName(incoming.name, 'A coupling'),
@@ -559,7 +581,8 @@ export function addAssemblyCoupling(
               driven: incoming.gears.driven
             }
           }
-        : {})
+        : {}),
+      ...(incoming.kind === undefined ? {} : { kind: incoming.kind })
     });
     settleJointValues(set);
     return set;

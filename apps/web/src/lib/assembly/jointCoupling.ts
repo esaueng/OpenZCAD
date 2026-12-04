@@ -211,7 +211,8 @@ export function jointCouplingAddCommand(
             driver: planned.draft.driver,
             driven: planned.draft.driven,
             ratio: planned.draft.ratio,
-            units: { driver: 'deg', driven: 'mm' }
+            units: { driver: 'deg', driven: 'mm' },
+            kind: 'screw'
           }
         },
         'Add screw'

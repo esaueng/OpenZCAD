@@ -68,8 +68,9 @@ export function JointCouplingEditor({
   onCancel
 }: JointCouplingEditorProps) {
   const id = useId();
-  // Edit: the stored ratio, and its thread when its joints make a screw;
-  // a screw can be edited either way, a ratio only as one.
+  // Edit: the stored ratio, and its thread when it was made as a screw. It
+  // reopens as what it was made as (the stored kind), never as what its
+  // joints could be.
   const editRatio = coupling ? couplingRatioFormOf(set, coupling) : null;
   const editScrew = coupling ? screwOfCoupling(set, coupling) : null;
   const own = couplingMotions(joint);
@@ -125,12 +126,12 @@ export function JointCouplingEditor({
       planned = jointCouplingUpdateCommand(
         set,
         coupling,
-        kind === 'screw' && editScrew && !unchangedScrew
+        editScrew && !unchangedScrew
           ? { kind: 'screw', lead: parse(leadText), hand }
           : {
               kind: 'ratio',
               ratio:
-                kind === 'screw' || unchangedRatio
+                editScrew || unchangedRatio
                   ? editRatio.ratio
                   : parse(ratioText),
               units: editRatio.units
@@ -195,9 +196,9 @@ export function JointCouplingEditor({
           .
         </p>
       ) : null}
-      {!coupling || editScrew ? (
+      {!coupling ? (
         <label className="assembly-coupling-field">
-          <span>{coupling ? 'Edit as' : 'Couple as'}</span>
+          <span>Couple as</span>
           <select
             className="assembly-select"
             aria-label="Coupling type"
@@ -209,10 +210,15 @@ export function JointCouplingEditor({
           >
             <option value="ratio">Ratio</option>
             <option value="screw" disabled={!canScrew}>
-              Screw (turn drives a slide)
+              Screw
             </option>
           </select>
         </label>
+      ) : null}
+      {!coupling && kind === 'screw' ? (
+        <p className="assembly-muted">
+          The screw’s turn drives the nut’s slide by the lead per turn.
+        </p>
       ) : null}
 
       {!coupling && kind === 'ratio' ? (

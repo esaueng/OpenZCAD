@@ -18,9 +18,9 @@ import type { Vector3 } from './index';
  * AS08 screw coupling: a revolute joint's turn drives a slider joint's
  * travel along the turning axis by the thread's lead per turn. It is an
  * ordinary coupling (`driven = ratio × driver + offset`, degrees in, the
- * document's length unit out) whose ratio is ±lead / 360; nothing beyond the
- * ratio is stored, so a screw reopens as one because its joints still make
- * one ({@link screwOfCoupling}).
+ * document's length unit out) whose ratio is ±lead / 360, stored with
+ * `kind: 'screw'` (schema v160): a ratio typed between the same joints is
+ * the same relation, and must reopen as the ratio it was made as.
  *
  * Handedness is physical, not a sign convention of the joints. The two
  * joints must share a part: the frame both the screw and the nut move
@@ -202,16 +202,16 @@ export function screwCouplingDraft(
 }
 
 /**
- * The thread a stored coupling is, or null when it is not a screw: a gear
- * pair (a rack and its pinion also turn one joint and slide another), or
- * joints that no longer make one. Read from the ratio and the joints as
- * they are now.
+ * The thread a stored screw is, or null when the coupling was not made as a
+ * screw (a gear pair, a plain ratio) or its joints no longer make one. The
+ * lead is read from the ratio, and the hand from the ratio's sign and the
+ * joints as they are now.
  */
 export function screwOfCoupling(
   set: Pick<AssemblySet, 'joints'>,
-  coupling: Pick<AssemblyCoupling, 'driver' | 'driven' | 'ratio' | 'gears'>
+  coupling: Pick<AssemblyCoupling, 'driver' | 'driven' | 'ratio' | 'kind'>
 ): { lead: number; hand: AssemblyScrewHand } | null {
-  if (coupling.gears) return null;
+  if (coupling.kind !== 'screw') return null;
   if (coupling.driver.dof !== 0 || coupling.driven.dof !== 0) return null;
   const sense = screwSense(
     set,

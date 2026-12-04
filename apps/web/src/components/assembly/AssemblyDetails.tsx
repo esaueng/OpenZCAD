@@ -115,9 +115,10 @@ function NumberField({
 }
 
 /**
- * A coupling in a few words: "0.5 turns per turn, the other way" for two
- * turns, "12.57 mm per turn" when one side slides (a rack and its pinion),
- * "screw, 2 mm lead, right-hand" for a screw (AS08).
+ * A coupling in a few words. A gear pair: "0.5 turns per turn, the other
+ * way" for two gears, "12.57 mm per turn" for a rack and its pinion. AS08:
+ * "screw, 2 mm lead, right-hand" for a screw, and a ratio set by hand as it
+ * was typed, "-0.1 mm per °".
  */
 export function couplingSummary(
   set: Pick<AssemblySet, 'joints'>,
@@ -136,6 +137,13 @@ export function couplingSummary(
   const screw = screwOfCoupling(set, coupling);
   if (screw)
     return `screw, ${number(screw.lead)} ${length} lead, ${screw.hand}-hand`;
+  // A ratio set by hand (AS08) reads as it was typed: signed, in the units
+  // the form showed beside it, to six significant digits.
+  if (!coupling.gears && from && to)
+    return `${String(Number(coupling.ratio.toPrecision(6)))} ${unitSymbol(
+      to,
+      lengthUnit
+    )} per ${unitSymbol(from, lengthUnit)}`;
   if (from === 'deg' && to === 'deg')
     return `${number(size)} turns per turn, ${
       coupling.ratio < 0 ? 'the other way' : 'the same way'

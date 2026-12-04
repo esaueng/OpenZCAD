@@ -267,7 +267,7 @@ describe('coupling a joint by hand (AS08)', () => {
     rerender();
     expect(
       within(details('Screw turn')).getByText(
-        /Ratio: moves with Dial turn · 0\.5 turns per turn, the other way/
+        /Ratio: moves with Dial turn · -0\.5 ° per °$/
       )
     ).toBeVisible();
     // A turn to a slide across it is a plain ratio, in mm per degree.
@@ -280,21 +280,44 @@ describe('coupling a joint by hand (AS08)', () => {
       { target: { value: 'cross/0' } }
     );
     expect(within(next).getByText('mm per °')).toBeInTheDocument();
+    fireEvent.change(within(next).getByRole('textbox', { name: 'Ratio' }), {
+      target: { value: '-0.1' }
+    });
     fireEvent.click(within(next).getByRole('button', { name: 'Couple' }));
     expect(manager.document.assembly!.couplings!.map((c) => c.name)).toEqual([
       'Ratio',
       'Ratio 2'
     ]);
+    // Its summary keeps the sign and the units it was typed in.
+    rerender();
+    expect(
+      within(details('Screw turn')).getByText(
+        /Ratio 2: moves with Carriage slide · -0\.1 mm per °$/
+      )
+    ).toBeVisible();
   });
 
-  it('edits a ratio as a ratio, and saves an untouched field exactly', () => {
+  it('reopens a ratio between a screw’s joints as that ratio, exactly', () => {
     act(() => assemblyRuntime.selectJoint('turn'));
     const { commands, manager, rerender } = renderVice();
-    // 0.25 mm per degree between the screw and the nut's parallel slide.
+    // A short type list: the screw's explanation sits under it, not in it.
     fireEvent.click(
       screen.getByRole('button', { name: 'Couple with another joint' })
     );
     const form = screen.getByRole('form', { name: 'Couple Screw turn' });
+    const type = within(form).getByRole('combobox', { name: 'Coupling type' });
+    expect(
+      within(type)
+        .getAllByRole('option')
+        .map((o) => o.textContent)
+    ).toEqual(['Ratio', 'Screw']);
+    fireEvent.change(type, { target: { value: 'screw' } });
+    expect(
+      within(form).getByText(/turn drives the nut’s slide by the lead/)
+    ).toBeVisible();
+    fireEvent.change(type, { target: { value: 'ratio' } });
+    // 0.2512345678901 mm per degree to the nut's parallel slide: the same
+    // relation a screw would store, made as a ratio.
     expect(
       within(form).getByRole('combobox', { name: 'Driven motion' })
     ).toHaveValue('slide/0');
@@ -304,16 +327,21 @@ describe('coupling a joint by hand (AS08)', () => {
     fireEvent.click(within(form).getByRole('button', { name: 'Couple' }));
     const stored = () => manager.document.assembly!.couplings![0]!;
     expect(stored().ratio).toBe(0.2512345678901);
+    expect(stored().kind).toBeUndefined();
     rerender();
-    // Its joints make a screw, so Edit opens on the thread, and the ratio
-    // it was typed as is one choice away.
+    expect(
+      within(details('Screw turn')).getByText(
+        /Ratio: moves with Nut slide · 0\.251235 mm per °$/
+      )
+    ).toBeVisible();
+    // Edit reopens it as the ratio it was made as, shown rounded; saved
+    // untouched, the stored ratio stays exact.
     fireEvent.click(screen.getByRole('button', { name: 'Edit Ratio' }));
     const edit = screen.getByRole('form', { name: 'Edit Ratio' });
-    const type = within(edit).getByRole('combobox', { name: 'Coupling type' });
-    expect(type).toHaveValue('screw');
-    fireEvent.change(type, { target: { value: 'ratio' } });
+    expect(
+      within(edit).queryByRole('textbox', { name: 'Lead' })
+    ).not.toBeInTheDocument();
     expect(within(edit).getByText('mm per °')).toBeInTheDocument();
-    // Shown rounded; saved untouched, the stored ratio stays exact.
     expect(within(edit).getByRole('textbox', { name: 'Ratio' })).toHaveValue(
       '0.2512345679'
     );
@@ -323,28 +351,44 @@ describe('coupling a joint by hand (AS08)', () => {
       payload: { ratio: 0.2512345678901 }
     });
     expect(stored().ratio).toBe(0.2512345678901);
-    // So is an untouched thread.
-    rerender();
-    fireEvent.click(screen.getByRole('button', { name: 'Edit Ratio' }));
-    fireEvent.click(
-      within(screen.getByRole('form', { name: 'Edit Ratio' })).getByRole(
-        'button',
-        { name: 'Save' }
-      )
-    );
-    expect(stored().ratio).toBe(0.2512345678901);
-    // A new value typed as a ratio is saved as typed.
+    // A new value typed is saved as typed, and it stays a ratio.
     rerender();
     fireEvent.click(screen.getByRole('button', { name: 'Edit Ratio' }));
     const again = screen.getByRole('form', { name: 'Edit Ratio' });
-    fireEvent.change(
-      within(again).getByRole('combobox', { name: 'Coupling type' }),
-      { target: { value: 'ratio' } }
-    );
     fireEvent.change(within(again).getByRole('textbox', { name: 'Ratio' }), {
       target: { value: '-0.1' }
     });
     fireEvent.click(within(again).getByRole('button', { name: 'Save' }));
     expect(stored().ratio).toBe(-0.1);
+    expect(stored().kind).toBeUndefined();
+  });
+
+  it('saves an untouched screw exactly', () => {
+    act(() => assemblyRuntime.selectJoint('turn'));
+    const { manager, rerender } = renderVice();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Couple with another joint' })
+    );
+    const form = screen.getByRole('form', { name: 'Couple Screw turn' });
+    fireEvent.change(
+      within(form).getByRole('combobox', { name: 'Coupling type' }),
+      { target: { value: 'screw' } }
+    );
+    fireEvent.change(within(form).getByRole('textbox', { name: 'Lead' }), {
+      target: { value: '1.234567890123' }
+    });
+    fireEvent.click(within(form).getByRole('button', { name: 'Couple' }));
+    const stored = () => manager.document.assembly!.couplings![0]!;
+    const ratio = stored().ratio;
+    expect(stored().kind).toBe('screw');
+    rerender();
+    fireEvent.click(screen.getByRole('button', { name: 'Edit Screw' }));
+    const edit = screen.getByRole('form', { name: 'Edit Screw' });
+    expect(within(edit).getByRole('textbox', { name: 'Lead' })).toHaveValue(
+      '1.23456789'
+    );
+    fireEvent.click(within(edit).getByRole('button', { name: 'Save' }));
+    expect(stored().ratio).toBe(ratio);
+    expect(stored().kind).toBe('screw');
   });
 });

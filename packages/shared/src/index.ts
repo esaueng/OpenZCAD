@@ -622,7 +622,13 @@ export type SketchCompositeId = Brand<string, 'SketchCompositeId'>;
 // same command. An older client would replay only the datum and leave those
 // frames naming a datum the model no longer declares, so it must refuse the
 // document. Additive: earlier documents open unchanged. Builds on v156.
-export const PROJECT_DOCUMENT_SCHEMA_VERSION = 157 as const;
+// v160 adds AS08 `kind: 'screw'` on an assembly coupling: a coupling made as
+// a screw (a revolute joint's turn driving a slider by a thread's lead) as
+// against a plain ratio between the same joints, which store the same
+// relation. An older client would reopen and edit a screw as a ratio, so it
+// must refuse the document. Additive: earlier documents open unchanged.
+// Builds on v157 on main (v158 and v159 are claimed by #2659 and #2669).
+export const PROJECT_DOCUMENT_SCHEMA_VERSION = 160 as const;
 /** M04 (v133): a section vertex a loft connection starts from. */
 export type LoftConnectionVertex =
   | {

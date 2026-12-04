@@ -12,6 +12,8 @@ import {
 import {
   ASSEMBLY_JOINT_DOFS,
   IDENTITY_PLACEMENT,
+  PROJECT_DOCUMENT_SCHEMA_VERSION,
+  assemblySetError,
   composeTransforms,
   couplingAddError,
   invertTransform,
@@ -127,7 +129,8 @@ function withCoupling(set: AssemblySet, ratio: number): AssemblySet {
         driver: { jointId: 'turn', dof: 0 },
         driven: { jointId: 'slide', dof: 0 },
         ratio,
-        offset: 0
+        offset: 0,
+        kind: 'screw'
       }
     ]
   };
@@ -314,20 +317,22 @@ describe('screw coupling (AS08)', () => {
     expect('refusal' in again && again.refusal.code).toBe('coupling:conflict');
   });
 
-  it('is not a screw when a gear pair, a skew slide or another motion', () => {
+  it('is a screw only when made as one and its joints still make one', () => {
     const set = withCoupling(screwSet(LAYOUTS[0]![1]), -2 / 360);
     const stored = set.couplings![0]!;
     expect(screwOfCoupling(set, stored)).toEqual({
       lead: near(2, 12),
       hand: 'right'
     });
-    // A rack and its pinion also turn one joint and slide another.
-    expect(
-      screwOfCoupling(set, {
-        ...stored,
-        gears: { driver: 'screw', driven: 'nut' }
-      })
-    ).toBeNull();
+    // The same relation made as a ratio, or a rack and its pinion (which
+    // also turn one joint and slide another), is not a screw.
+    const { kind: _kind, ...ratio } = stored;
+    expect(screwOfCoupling(set, ratio)).toBeNull();
+    const rack: AssemblyCoupling = {
+      ...ratio,
+      gears: { driver: 'screw', driven: 'nut' }
+    };
+    expect(screwOfCoupling(set, rack)).toBeNull();
     // Slide → turn is a ratio, not a screw (the screw's turn drives).
     expect(
       screwOfCoupling(set, {
@@ -553,7 +558,14 @@ describe('screw and ratio coupling commands (AS08)', () => {
     if ('refusal' in planned) throw new Error(planned.refusal.message);
     manager.execute(
       commandFactories.addAssemblyCoupling(
-        { coupling: { id: 'thread', name: 'Screw', ...planned.draft } },
+        {
+          coupling: {
+            id: 'thread',
+            name: 'Screw',
+            ...planned.draft,
+            kind: 'screw'
+          }
+        },
         'Add screw'
       )
     );
@@ -577,7 +589,8 @@ describe('screw and ratio coupling commands (AS08)', () => {
       driver: { jointId: 'turn', dof: 0 },
       driven: { jointId: 'slide', dof: 0 },
       ratio: near(-2 / 360, 15),
-      offset: near(5 + (2 / 360) * 30, 12)
+      offset: near(5 + (2 / 360) * 30, 12),
+      kind: 'screw'
     });
     expect(values(manager.document)).toEqual({ turn: 30, slide: 5, dial: 0 });
     manager.undo();
@@ -691,6 +704,130 @@ describe('screw and ratio coupling commands (AS08)', () => {
     expect(solveAssembly(opened.assembly!).values).toEqual(
       solveAssembly(manager.document.assembly!).values
     );
+  });
+
+  it('stores a ratio typed between a screw’s joints as a ratio', () => {
+    const manager = assembled();
+    manager.execute(
+      commandFactories.addAssemblyCoupling({
+        coupling: {
+          id: 'typed',
+          name: 'Ratio',
+          driver: { jointId: 'turn', dof: 0 },
+          driven: { jointId: 'slide', dof: 0 },
+          ratio: 0.125,
+          units: { driver: 'deg', driven: 'mm' }
+        }
+      })
+    );
+    const stored = manager.document.assembly!.couplings![0]!;
+    expect('kind' in stored).toBe(false);
+    // Saved and reopened, it is still the ratio it was made as.
+    const opened = normalizeDocument(
+      JSON.parse(JSON.stringify(manager.document)) as ProjectDocument
+    );
+    expect(
+      screwOfCoupling(opened.assembly!, opened.assembly!.couplings![0]!)
+    ).toBeNull();
+  });
+
+  it('refuses a screw kind its joints do not make, or on a gear pair', () => {
+    const manager = assembled();
+    const add = (coupling: {
+      driven?: { jointId: string; dof: number };
+      gears?: { driver: string; driven: string };
+    }) =>
+      manager.execute(
+        commandFactories.addAssemblyCoupling({
+          coupling: {
+            id: 'c',
+            name: 'c',
+            driver: { jointId: 'turn', dof: 0 },
+            driven: coupling.driven ?? { jointId: 'slide', dof: 0 },
+            ratio: 1 / 360,
+            kind: 'screw',
+            ...(coupling.gears ? { gears: coupling.gears } : {})
+          }
+        })
+      );
+    expect(() => add({ driven: { jointId: 'dial', dof: 0 } })).toThrow(
+      /A screw drives a slider joint; dial is not one/
+    );
+    expect(() => add({ gears: { driver: 'screw', driven: 'nut' } })).toThrow(
+      /both a screw and a gear pair/
+    );
+    expect(manager.document.assembly!.couplings).toBeUndefined();
+    // Storage refuses an unknown kind and a screw on a gear pair.
+    const set = manager.document.assembly!;
+    const base = {
+      id: 'c',
+      name: 'c',
+      driver: { jointId: 'turn', dof: 0 },
+      driven: { jointId: 'slide', dof: 0 },
+      ratio: 1,
+      offset: 0
+    };
+    expect(
+      assemblySetError({ ...set, couplings: [{ ...base, kind: 'worm' }] })
+    ).toBe('Coupling c has an unknown kind.');
+    expect(
+      assemblySetError({
+        ...set,
+        couplings: [
+          {
+            ...base,
+            kind: 'screw',
+            gears: { driver: 'screw', driven: 'nut' }
+          }
+        ]
+      })
+    ).toBe('Coupling c cannot be both a screw and a gear pair.');
+  });
+
+  it('needs schema v160 for a screw; ratios open in older documents', () => {
+    const manager = assembled();
+    addScrew(manager);
+    expect(manager.document.schemaVersion).toBe(
+      PROJECT_DOCUMENT_SCHEMA_VERSION
+    );
+    const older = (document: ProjectDocument) =>
+      ({
+        ...structuredClone(document),
+        schemaVersion: 157
+      }) as unknown as ProjectDocument;
+    expect(() => assertStorableDocument(older(manager.document))).toThrow(
+      /Screw couplings/
+    );
+    // The same relation as a ratio is v56 content.
+    const plain = assembled();
+    plain.execute(
+      commandFactories.addAssemblyCoupling({
+        coupling: {
+          id: 'typed',
+          name: 'Ratio',
+          driver: { jointId: 'turn', dof: 0 },
+          driven: { jointId: 'slide', dof: 0 },
+          ratio: -2 / 360
+        }
+      })
+    );
+    expect(() => assertStorableDocument(older(plain.document))).not.toThrow();
+    // The command itself is refused on an older document.
+    const old = older(assembled().document);
+    expect(() =>
+      commandFactories
+        .addAssemblyCoupling({
+          coupling: {
+            id: 'thread',
+            name: 'Screw',
+            driver: { jointId: 'turn', dof: 0 },
+            driven: { jointId: 'slide', dof: 0 },
+            ratio: -2 / 360,
+            kind: 'screw'
+          }
+        })
+        .apply(old)
+    ).toThrow(/Screw couplings/);
   });
 
   it('replays a ball coupling logged before AS08, and refuses a new one', () => {
