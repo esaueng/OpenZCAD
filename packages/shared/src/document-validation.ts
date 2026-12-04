@@ -1176,6 +1176,25 @@ function resolveUpdateKinds(
   return resolved;
 }
 
+/** Resolve update targets in stored command lists, including undo/redo copies. */
+export function documentCommandUpdateKinds(
+  commandLogs: readonly unknown[],
+  document: unknown
+): UpdateKinds {
+  const live: KindIndex = new Map();
+  if (isDocumentRecord(document)) indexNodeMap(live, document.nodes);
+  let known: FeatureKinds | undefined;
+  const elsewhere = (featureId: string) =>
+    soleKind(live, featureId) ??
+    soleKind((known ??= documentFeatureKinds(document)), featureId);
+  const kinds = new Map<object, FeatureKind | undefined>();
+  for (const commands of commandLogs)
+    if (Array.isArray(commands))
+      for (const [payload, kind] of resolveUpdateKinds(commands, elsewhere))
+        kinds.set(payload, kind);
+  return kinds;
+}
+
 /**
  * Fields of a stored command's payload that name the node or feature it
  * acts on. Each must be a string (or null where the input allows none): a

@@ -15,6 +15,7 @@ import {
   toBase64Url,
   toHex,
   type Bytes,
+  type DeviceListPin,
   type SignedDeviceListEntry,
   type UnlockTarget
 } from '@openzcad/crypto';
@@ -49,7 +50,13 @@ const b64 = toBase64Url;
 export function pagePqApprovalAccess(ctx: E2eeContext): PqApprovalAccess {
   return {
     verifiedList: async (options) =>
-      (await currentList(ctx, options?.withoutPin === true)).list,
+      (
+        await currentList(
+          ctx,
+          options?.withoutPin === true,
+          options?.withoutPin === true ? options.markedIdentityPin : undefined
+        )
+      ).list,
     publicKey: async (algorithm, keyHash) => {
       // `keyHash` comes from a list the caller verified (with or without
       // the pin), and the record must hash to it: no second list check,
@@ -111,16 +118,16 @@ async function serverRecord(ctx: E2eeContext) {
 /** The account's device list as the server holds it, verified from the pin. */
 async function currentList(
   ctx: E2eeContext,
-  withoutPin = false
+  withoutPin = false,
+  markedIdentityPin?: DeviceListPin
 ): Promise<{ list: VerifiedPqDeviceList }> {
   const current = await serverRecord(ctx);
   const pin = withoutPin ? null : await ctx.store.loadPin(ctx.userId);
   ctx.assertActive?.();
-  const list = await verifyAccountDeviceListPq(
-    ctx.userId,
-    current,
-    pin ? { pin } : {}
-  );
+  const list = await verifyAccountDeviceListPq(ctx.userId, current, {
+    ...(pin ? { pin } : {}),
+    ...(markedIdentityPin ? { markedIdentityPin } : {})
+  });
   return { list };
 }
 

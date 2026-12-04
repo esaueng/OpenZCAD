@@ -26,6 +26,8 @@ import {
   enrollWithPasskey,
   enrollWithRecoveryKey,
   EncryptionFlowError,
+  earlierAccountTrustOffer,
+  forgetEarlierAccountTrust,
   forgetThisDevice,
   isPqPendingDevice,
   loadEncryption,
@@ -40,6 +42,7 @@ import {
   revokeReadOnlyDevices,
   type AccountView,
   type E2eeContext,
+  type EarlierAccountTrust,
   type EncryptionState,
   type NewDeviceApprovalStep
 } from '../lib/e2ee/accountKeys';
@@ -334,6 +337,7 @@ function AccountEncryptionSettings({ userId }: { userId: string }) {
             If this keeps happening, compare your fingerprint (under Advanced
             encryption settings) on another device before trusting this one.
           </Notice>
+          <ForgetEarlierKeys {...shared} state={state} />
         </Group>
       ) : state.kind === 'not-set-up' ? (
         <>
@@ -356,6 +360,7 @@ function AccountEncryptionSettings({ userId }: { userId: string }) {
             >
               Turn it on so only your devices can read your cloud projects.
             </Summary>
+            <ForgetEarlierKeys {...shared} state={state} />
             <PendingLinkNotice />
           </Group>
           <EncryptedInvitations ready={false} />
@@ -425,6 +430,98 @@ function AccountEncryptionSettings({ userId }: { userId: string }) {
       )}
       {dialogs}
     </div>
+  );
+}
+
+/**
+ * The user's explicit reset of the encryption keys this browser remembers
+ * from an earlier version of the account (ADR-024, Anti-downgrade): offered
+ * only while that trust cannot be satisfied, run only by a click here and a
+ * confirmation. Nothing a server answers forgets them. The offer holds the
+ * trust it was shown for, read from storage for this `state`; the reset
+ * forgets exactly that, or refuses if another tab has changed it since.
+ */
+function ForgetEarlierKeys({
+  ctx,
+  busy,
+  run,
+  state
+}: Shared & { state: EncryptionState }) {
+  const [offer, setOffer] = useState<EarlierAccountTrust | null>(null);
+  const [confirming, setConfirming] = useState(false);
+  useEffect(() => {
+    let live = true;
+    setOffer(null);
+    setConfirming(false);
+    earlierAccountTrustOffer(ctx, state).then(
+      (next) => {
+        if (live) setOffer(next);
+      },
+      () => {
+        // Unreadable trust offers nothing.
+      }
+    );
+    return () => {
+      live = false;
+    };
+  }, [ctx, state]);
+  if (!offer) return null;
+  if (!confirming) {
+    return (
+      <Notice
+        tone="info"
+        action={
+          <button
+            className="secondary"
+            type="button"
+            disabled={busy}
+            onClick={() => setConfirming(true)}
+          >
+            Forget on this browser…
+          </button>
+        }
+      >
+        This browser remembers encryption keys that your account no longer
+        shows. If you erased this account and are setting it up again, forget
+        them on this browser. If you didn’t, stop and check: compare your
+        fingerprint on another device first.
+      </Notice>
+    );
+  }
+  return (
+    <Notice
+      tone="warning"
+      role="alert"
+      action={
+        <div className="settings-button-row">
+          <button
+            className="secondary"
+            type="button"
+            disabled={busy}
+            onClick={() => setConfirming(false)}
+          >
+            Cancel
+          </button>
+          <button
+            className="secondary danger"
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              setConfirming(false);
+              void run(() => forgetEarlierAccountTrust(ctx, offer));
+            }}
+          >
+            Forget keys on this browser
+          </button>
+        </div>
+      }
+    >
+      This browser will stop checking your account against the keys it
+      remembers, and will trust whatever keys the server shows next, as a new
+      browser does. Its own device keys for this account are deleted too. Do
+      this only if you erased this account and set it up again, or are about to.
+      Your other devices are not changed.
+    </Notice>
   );
 }
 

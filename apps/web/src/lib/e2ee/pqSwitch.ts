@@ -191,6 +191,52 @@ export class PqSwitchError extends Error {
   }
 }
 
+/**
+ * The switch's append was sent and may have been stored, but the commit
+ * cannot say: the answer never came (a dropped connection, a timeout, a
+ * server error, a native transport that rejected without a status, an
+ * abort after the request left), or it came (`stored`) and a step after it
+ * failed on this device, a lock included. Only a read-back that verifies
+ * the floor (`readBackPqSwitch`), or the Worker refusing a later attempt,
+ * settles it.
+ */
+export class PqSwitchUnansweredError extends Error {
+  constructor(
+    /** The Worker answered the append: the floor is stored. */
+    readonly stored: boolean,
+    override readonly cause: unknown
+  ) {
+    super(
+      stored
+        ? 'The switch was stored, but this device could not finish it.'
+        : 'The connection dropped before the server answered.'
+    );
+    this.name = 'PqSwitchUnanswered';
+  }
+}
+
+/**
+ * Whether a failed append was certainly not stored: refused by the Worker
+ * with a 4xx (but a timeout), or stopped here before it was dispatched (an
+ * abort, a lock, the session ending). Anything else may have reached the
+ * Worker, whatever shape the transport rejected with (the macOS host
+ * rejects with a string), an abort after dispatch included: Offline mode
+ * aborts the shared cloud signal of a request already sent.
+ */
+function appendRefused(error: unknown, dispatched: boolean): boolean {
+  const name = (error as { name?: unknown } | null)?.name;
+  if (name === 'AbortError' || name === 'EncryptionFlowError')
+    return !dispatched;
+  if (name !== 'E2eeApiError') return false;
+  const status = (error as { status?: unknown }).status;
+  return (
+    typeof status === 'number' &&
+    status >= 400 &&
+    status < 500 &&
+    status !== 408
+  );
+}
+
 // --- The flag ----------------------------------------------------------------
 
 /**
@@ -1441,6 +1487,12 @@ function summaryOf(
 
 // --- Commit ---------------------------------------------------------------------
 
+/** Where a floor append's entry goes: its generation and sequence. */
+export interface PqFloorSlot {
+  readonly generation: number;
+  readonly sequence: number;
+}
+
 export interface CommitPqSwitchOptions {
   readonly ctx: E2eeContext;
   /** The unlocked account view the preparation ran on. */
@@ -1464,6 +1516,12 @@ export interface CommitPqSwitchOptions {
   readonly readContactsFence?: () => Promise<PqContactsFence>;
   /** How often a contacts conflict restages the floor (default 3). */
   readonly contactsAttempts?: number;
+  /**
+   * Called right before each append is sent, with where its entry goes:
+   * the Worker stores it only while the head is `sequence - 1` in that
+   * identity generation (the page records it to settle a lost answer).
+   */
+  readonly onAppend?: (slot: PqFloorSlot) => void;
   readonly markers?: PqFloorMarkerStore;
   /**
    * Where the "Encrypt new projects" record is carried over to K₂ right
@@ -1567,9 +1625,19 @@ export async function commitPqSwitch(
       const attempts = Math.max(1, options.contactsAttempts ?? 3);
       let response: E2eeAccountResponse | null = null;
       for (let attempt = 1; ; attempt++) {
+        // Set where the transport's send check passes: the request left.
+        let dispatched = false;
         try {
-          response = await writeRequest(ctx, () =>
-            ctx.api.appendDeviceList(staged.request)
+          options.onAppend?.({
+            generation: account.generation,
+            sequence: staged.entry.sequence
+          });
+          response = await writeRequest(
+            ctx,
+            () => ctx.api.appendDeviceList(staged.request),
+            () => {
+              dispatched = true;
+            }
           );
           break;
         } catch (error) {
@@ -1588,7 +1656,11 @@ export async function commitPqSwitch(
               'Your account changed while switching. Prepare again.'
             );
           }
-          if (apiCode(error) !== CONTACTS_CONFLICT_CODE) throw error;
+          if (apiCode(error) !== CONTACTS_CONFLICT_CODE) {
+            throw appendRefused(error, dispatched)
+              ? error
+              : new PqSwitchUnansweredError(false, error);
+          }
           if (attempt >= attempts) {
             throw new PqSwitchError(
               'contacts-conflict',
@@ -1600,83 +1672,115 @@ export async function commitPqSwitch(
           staged = await buildFloor(ctx, account, keys, await readFence());
         }
       }
-      const list = await acceptFloor(
-        ctx,
-        account,
-        response,
-        staged,
-        keys,
-        markers
-      );
-      const encryptionPrivateKey = await importEncryptionPrivateKey(
-        await exportPrivateKey(keys.encryption.privateKey),
-        false
-      );
-      // K₂ as the floor entry introduced it: the reloaded list may already
-      // show a later rotation (K₃), whose commitment and key sequence do not
-      // name the bytes this switch staged (#2622).
-      const floorAt = list.entries.findIndex(
-        ({ entry }) => entry.sequence === staged.entry.sequence
-      );
-      const k2Id = {
-        generation: account.generation,
-        keySequence: accountKeySequence(list, floorAt)
-      };
-      const cachedK2: UnlockedAccount = {
-        generation: account.generation,
-        commitment: toHex(staged.entry.accountKeyCommitment),
-        accountKey: new Uint8Array(keys.accountKey),
-        encryptionPrivateKey
-      };
-      // The floor has landed, so K₁ is no longer the account's key: a
-      // session that ended meanwhile keeps neither K₁ nor the K₂ this
-      // commit cached, and the next unlock adopts the floor from the
-      // Worker. A K₂ a newer view of this account cached itself stays.
-      const requireSessionAfterFloor = () => {
-        try {
-          requireSession();
-        } catch (error) {
-          dropSupersededKey(ctx.userId, account, cachedK2);
-          cachedK2.accountKey.fill(0);
-          throw error;
-        }
-      };
-      requireSessionAfterFloor();
-      // This page holds K₂ now; K₁ is no longer current anywhere.
-      rememberUnlockedAccount(ctx.userId, cachedK2);
-      // K₁ has Seal 1 copies: carry the opt-in over to K₂ now, so browsers
-      // find a record no quantum forger can make. Best effort: the switch
-      // has landed, and a later load reseals an "on" it finds.
-      await resealPreferenceAtFloor(
-        ctx.userId,
-        keys.previousKey,
-        keys.accountKey,
-        options.preferences,
-        k2Id,
-        requireSessionAfterFloor
-      );
-      const summary = summaryOf(account, keys, staged);
-      // The reload reopens K₂ from this device's Seal 2 record: only while
-      // the session that started the commit still holds.
-      requireSessionAfterFloor();
-      const state = await loadEncryption({
-        ...ctx,
-        assertActive: () => {
-          // First: a lock drops the K₂ this commit cached.
-          requireSessionAfterFloor();
-          ctx.assertActive?.();
-        }
-      });
-      return {
-        floorSequence: staged.entry.sequence,
-        floorEntryHash: toHex(staged.entryHash),
-        summary,
-        state
-      };
+      // The Worker stored the floor: a failure from here on is this
+      // device's, and the account has switched whatever it says.
+      const answered = response;
+      try {
+        const list = await acceptFloor(
+          ctx,
+          account,
+          answered,
+          staged,
+          keys,
+          markers
+        );
+        const encryptionPrivateKey = await importEncryptionPrivateKey(
+          await exportPrivateKey(keys.encryption.privateKey),
+          false
+        );
+        // K₂ as the floor entry introduced it: the reloaded list may already
+        // show a later rotation (K₃), whose commitment and key sequence do not
+        // name the bytes this switch staged (#2622).
+        const floorAt = list.entries.findIndex(
+          ({ entry }) => entry.sequence === staged.entry.sequence
+        );
+        const k2Id = {
+          generation: account.generation,
+          keySequence: accountKeySequence(list, floorAt)
+        };
+        const cachedK2: UnlockedAccount = {
+          generation: account.generation,
+          commitment: toHex(staged.entry.accountKeyCommitment),
+          accountKey: new Uint8Array(keys.accountKey),
+          encryptionPrivateKey
+        };
+        // The floor has landed, so K₁ is no longer the account's key: a
+        // session that ended meanwhile keeps neither K₁ nor the K₂ this
+        // commit cached, and the next unlock adopts the floor from the
+        // Worker. A K₂ a newer view of this account cached itself stays.
+        const requireSessionAfterFloor = () => {
+          try {
+            requireSession();
+          } catch (error) {
+            dropSupersededKey(ctx.userId, account, cachedK2);
+            cachedK2.accountKey.fill(0);
+            throw error;
+          }
+        };
+        requireSessionAfterFloor();
+        // This page holds K₂ now; K₁ is no longer current anywhere.
+        rememberUnlockedAccount(ctx.userId, cachedK2);
+        // K₁ has Seal 1 copies: carry the opt-in over to K₂ now, so browsers
+        // find a record no quantum forger can make. Best effort: the switch
+        // has landed, and a later load reseals an "on" it finds.
+        await resealPreferenceAtFloor(
+          ctx.userId,
+          keys.previousKey,
+          keys.accountKey,
+          options.preferences,
+          k2Id,
+          requireSessionAfterFloor
+        );
+        const summary = summaryOf(account, keys, staged);
+        // The reload reopens K₂ from this device's Seal 2 record: only while
+        // the session that started the commit still holds.
+        requireSessionAfterFloor();
+        const state = await loadEncryption({
+          ...ctx,
+          assertActive: () => {
+            // First: a lock drops the K₂ this commit cached.
+            requireSessionAfterFloor();
+            ctx.assertActive?.();
+          }
+        });
+        return {
+          floorSequence: staged.entry.sequence,
+          floorEntryHash: toHex(staged.entryHash),
+          summary,
+          state
+        };
+      } catch (error) {
+        // A lock included: the floor is stored, and the page records the
+        // switch as unsettled until a read-back. The guard has already
+        // dropped any K₂ this commit cached, and `keys` are zeroed below.
+        throw new PqSwitchUnansweredError(true, error);
+      }
     } finally {
       zeroKeys(keys);
     }
   });
+}
+
+/**
+ * Reads the account back after a commit whose answer never came (a lost
+ * connection or a server error): the Worker may have stored the floor
+ * anyway. The same verified load a page reload runs, so a floor it finds
+ * is adopted as a reload would adopt it (marker, then pin). Resolves the
+ * verified state, switched or not; rejects when the list cannot be read or
+ * verified, and the outcome stays unknown.
+ */
+export async function readBackPqSwitch(
+  ctx: E2eeContext,
+  account: AccountView
+): Promise<Extract<EncryptionState, { kind: 'ready' }>> {
+  const state = await loadEncryption(operationContext(ctx));
+  if (state.kind !== 'ready' || state.account.userId !== account.userId) {
+    throw new EncryptionFlowError(
+      'invalid-request',
+      'Your account could not be read back. Refresh to check it.'
+    );
+  }
+  return state;
 }
 
 /**

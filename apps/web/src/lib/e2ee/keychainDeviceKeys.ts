@@ -379,8 +379,8 @@ export function keychainDeviceStore(
       inner.clearApprovalIfCurrent(userId, approvalId),
     loadPin: (userId) => inner.loadPin(userId),
     savePin: (userId, list, options) => inner.savePin(userId, list, options),
-    forgetErasedIdentity: (userId, expected) =>
-      inner.forgetErasedIdentity(userId, expected)
+    forgetPinIfCurrent: (userId, expected) =>
+      inner.forgetPinIfCurrent(userId, expected)
   };
 }
 
