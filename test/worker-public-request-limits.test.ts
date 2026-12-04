@@ -679,7 +679,8 @@ describe('Workers rate-limit bindings', () => {
     for (const [path, accountReadOverride] of [
       ['wrangler.jsonc', '3000'],
       ['wrangler.stable.jsonc', '3000'],
-      ['wrangler.selfhost.example.jsonc', undefined]
+      ['wrangler.selfhost.example.jsonc', undefined],
+      ['apps/web/wrangler.jsonc', undefined]
     ] as const) {
       const parsed = ts.parseConfigFileTextToJson(
         path,
@@ -689,28 +690,30 @@ describe('Workers rate-limit bindings', () => {
       const config = parsed.config as LimiterConfig & {
         previews?: LimiterConfig;
       };
-      const views = [
-        {
-          config,
-          label: path,
-          accountReadOverride
-        },
-        ...(config.previews
-          ? [
-              {
-                config: config.previews,
-                label: `${path} previews`,
-                accountReadOverride: undefined
-              }
-            ]
-          : [])
-      ];
+      const views: {
+        config: LimiterConfig;
+        label: string;
+        accountReadOverride?: string;
+      }[] = [];
+      // Local development can use the D1 fallback. All hosted configs must
+      // declare their complete binding set, even if the key goes missing.
+      if (
+        path !== 'apps/web/wrangler.jsonc' ||
+        config.ratelimits !== undefined
+      ) {
+        views.push({ config, label: path, accountReadOverride });
+      }
+      // An empty Preview base disables shared configuration. A populated
+      // Preview still needs the complete binding set.
+      if (config.previews && Object.keys(config.previews).length > 0) {
+        views.push({ config: config.previews, label: `${path} previews` });
+      }
       for (const { config, label, accountReadOverride } of views) {
         expect(config.vars?.ACCOUNT_READ_LIMIT_PER_MINUTE, label).toBe(
           accountReadOverride
         );
         const declared = new Map(
-          config.ratelimits.map((entry) => [entry.name, entry])
+          (config.ratelimits ?? []).map((entry) => [entry.name, entry])
         );
         for (const [name, limit] of Object.entries(REQUEST_LIMITS)) {
           expect(declared.get(name)?.simple, `${label} ${name}`).toEqual({
@@ -729,7 +732,7 @@ describe('Workers rate-limit bindings', () => {
 });
 
 interface LimiterConfig {
-  ratelimits: RateLimitEntry[];
+  ratelimits?: RateLimitEntry[];
   vars?: { ACCOUNT_READ_LIMIT_PER_MINUTE?: string };
 }
 
