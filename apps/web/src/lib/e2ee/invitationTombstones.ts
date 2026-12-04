@@ -106,6 +106,14 @@ export interface SealedTombstonesDeps {
   /** A copy of the current account key, or null while locked. */
   currentKey(): Uint8Array | null;
   /**
+   * Which account key is current now (its commitment), read at once. A
+   * read that classified the record against one key accepts nothing when
+   * another became current while it awaited (#2618): the record it took as
+   * current-key content may be under the key a rotation just replaced.
+   * Without it, the read hashes the current key again before accepting.
+   */
+  keyEpoch?(): string | null;
+  /**
    * An account key of this account by its commitment
    * (`accountKeyByCommitment`, every identity generation): null for a key
    * this account never had (or a newer one this page has not caught up
@@ -238,6 +246,7 @@ export function sealedInvitationTombstones(
       unavailable('the server answered with an older record.');
     }
     const commitment = toHex(header.commitment);
+    const epoch = deps.keyEpoch?.();
     const current = await currentCommitment();
     if (current === null) return unavailable('unlock encryption first.');
     const digest = await recordDigest(snapshot.record);
@@ -291,6 +300,15 @@ export function sealedInvitationTombstones(
       book = null;
     }
     if (!book) return unavailable('it is not a tombstones record.');
+    // Classified against `current` before every await above: accept only
+    // while that key is still the current one.
+    if (
+      deps.keyEpoch
+        ? deps.keyEpoch() !== epoch
+        : (await currentCommitment()) !== current
+    ) {
+      return unavailable('your account key changed while it was read.');
+    }
     pins.write(header.sequence);
     accepted.write(digest);
     return {

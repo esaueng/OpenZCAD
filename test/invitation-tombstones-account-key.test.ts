@@ -2,6 +2,10 @@ import type { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import { toBase64Url } from '@openzcad/crypto';
 import {
+  handleE2eeInvitationRequest,
+  type E2eeInvitationHost
+} from '../apps/web/worker/e2eeInvitations';
+import {
   handleInvitationTombstones,
   loadInvitationTombstones
 } from '../apps/web/worker/e2eeInvitationTombstones';
@@ -75,5 +79,51 @@ describe('the account key a cancelled-invitations record names', () => {
     expect(
       await put(d1, { expectedRevision: 1, record: sealedUnder(k2, 2) })
     ).toMatchObject({ revision: 2, sequence: 2 });
+  });
+
+  it('serves the record to read whatever the rollout flags, and only a write behind them (#2618 re-check)', async () => {
+    db = migratedDatabase();
+    const account: PqAccount = await seedClassicalAccount(db, USER, [
+      'dev_a',
+      'dev_b'
+    ]);
+    const d1 = d1Database(db);
+    // Encrypted projects and sharing both closed to this account now.
+    const closed = { sharingEnabled: false } as E2eeInvitationHost;
+    const route = (method: 'GET' | 'PUT', body: Record<string, unknown> = {}) =>
+      handleE2eeInvitationRequest(
+        new Request('https://openzcad.test/api/e2ee/invitations/tombstones', {
+          method
+        }),
+        d1,
+        USER,
+        false,
+        ALLOWED,
+        closed,
+        async () => body
+      );
+    // An account that never had a record reads revision 0 and none.
+    const empty = await route('GET');
+    expect(empty.status).toBe(200);
+    expect(await empty.json()).toEqual({
+      revision: 0,
+      sequence: 0,
+      record: null,
+      updatedAt: null
+    });
+    // A record another device stored while sharing was open is served.
+    const k1 = account.entries.at(-1)!.accountKeyCommitment;
+    const record = sealedUnder(k1, 1);
+    await put(d1, { expectedRevision: 0, record });
+    const stored = await route('GET');
+    expect(stored.status).toBe(200);
+    expect(await stored.json()).toMatchObject({ revision: 1, record });
+    // Writing still needs the flags.
+    const write = await route('PUT', {
+      expectedRevision: 1,
+      record: sealedUnder(k1, 2)
+    });
+    expect(write.status).toBe(501);
+    expect((await loadInvitationTombstones(d1, USER)).sequence).toBe(1);
   });
 });

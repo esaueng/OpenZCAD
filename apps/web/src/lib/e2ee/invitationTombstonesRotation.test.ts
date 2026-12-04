@@ -97,11 +97,16 @@ function deps(
     local?: Record<string, number>;
     /** The page's current account key; CURRENT unless given. */
     current?: () => Uint8Array;
+    /** Which key is current, read at once (`keyEpoch`). */
+    epoch?: () => string;
+    /** Runs inside the awaited key lookup, before it answers. */
+    duringLookup?: () => void;
   } = {}
 ) {
   let pinned = options.pin ?? 0;
   let accepted = options.accepted ?? null;
   const keyFor = vi.fn(async (commitment: Uint8Array) => {
+    options.duringLookup?.();
     const hex = toHex(commitment);
     if (hex === toHex(await accountKeyCommitment(CURRENT)))
       return CURRENT.slice();
@@ -134,6 +139,7 @@ function deps(
     currentKey: () => (options.current ? options.current() : CURRENT).slice(),
     keyFor,
     now: () => 1_000,
+    ...(options.epoch ? { keyEpoch: options.epoch } : {}),
     ...(options.previousKey ? { previousKey: options.previousKey } : {})
   });
   return {
@@ -338,6 +344,41 @@ describe('cancelled invitations across an account-key rotation', () => {
       memoryApi({ revision: 2, sequence: 3, record, updatedAt: null })
     );
     expect([...(await skipped.tombstones.cancelled())]).toEqual([]);
+  });
+
+  it('accepts nothing as current-key content when the key changed while it read (#2618 re-check)', async () => {
+    // A removed device wrote this under K₁. The page took K₁ as current,
+    // then the rotation committed during the awaited key lookup.
+    const record = await sealedBook(REPLACED, 3, { inv_forged: 900 });
+    for (const withEpoch of [true, false]) {
+      const api = memoryApi({
+        revision: 2,
+        sequence: 3,
+        record,
+        updatedAt: null
+      });
+      let current = REPLACED;
+      const device = deps(api, {
+        current: () => current,
+        ...(withEpoch
+          ? { epoch: () => (current === REPLACED ? 'k1' : 'k2') }
+          : {}),
+        duringLookup: () => {
+          current = CURRENT;
+        }
+      });
+      await expect(device.tombstones.carryOver()).rejects.toBeInstanceOf(
+        InvitationTombstonesUnavailable
+      );
+      // Not accepted, not kept here, not resealed under K₂.
+      expect(device.pin()).toBe(0);
+      expect(device.accepted()).toBeNull();
+      expect(api.saves).toBe(0);
+      // Read again under K₂: a record under the key it replaced that this
+      // device never accepted vouches for nothing.
+      expect([...(await device.tombstones.cancelled())]).toEqual([]);
+      expect(api.saves).toBe(0);
+    }
   });
 
   it('fails closed on a record under a key this device cannot reach', async () => {

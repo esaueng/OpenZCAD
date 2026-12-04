@@ -10,7 +10,10 @@
  * states the revision it read; a conflict answers the current copy).
  *
  * `GET` / `PUT /api/e2ee/invitations/tombstones`, served with the other
- * invitation routes (`handleE2eeInvitationRequest`) behind the same gates.
+ * invitation routes (`handleE2eeInvitationRequest`). A `PUT` sits behind
+ * the same gates (encrypted projects and sharing open); a `GET` is served
+ * whatever they are, so a device about to replace the account key can read
+ * the record under the key it replaces (#2618).
  */
 import { cachedSchemaProbe } from '@openzcad/cloudflare-adapters';
 import { refuse, type Authorization } from './e2eeProjects';

@@ -1639,9 +1639,12 @@ account whose library is encrypted (the rule above) stores them sealed.
   over through the history until every record kind succeeds. The page about
   to rotate reads every record whose route is open, whether or not it ever
   opened that record before: under the key being replaced it is the
-  account's own content. A kind whose route is closed to the account for
-  now (encrypted projects or sharing off) is not asked and keeps the
-  carry-over pending, since the flag may return over records still there. The
+  account's own content, accepted only while that key is still the current
+  one when the read completes. A kind whose route is closed to the account
+  for now (link names and consents while encrypted projects are off) is not
+  asked and keeps the carry-over pending, since the flag may return over
+  records still there. Cancelled invitations are served to read whatever
+  the flags, so that read always runs; only their write waits for sharing. The
   Worker stores a sealed record only when its header's commitment names the
   key the device-list head certifies, fenced on that head in the same
   statement (`sealedRecordSequence.ts`), and answers 409; the browser then reads the account
@@ -2306,7 +2309,8 @@ version 1 to 3 statement is a chain of one: its own `issuedAt` begins it.
   `OpenZCAD E2EE v1 invitation tombstones key`, additional-data label
   `OpenZCAD E2EE v1 invitation tombstones`, a NUL, the user id, a NUL and the
   header), stored opaque at `/api/e2ee/invitations/tombstones` (migration
-  0068). Content: JSON `{"version":1,"invitations":{invitationId:cancelledAt}}`,
+  0068; a `PUT` needs encrypted projects and sharing open, a `GET` is served
+  whatever they are). Content: JSON `{"version":1,"invitations":{invitationId:cancelledAt}}`,
   at most 60 KiB; entries older than 60 days, past every statement they could
   stop, are dropped when it is sealed. Writes merge (a union) against the
   revision read, with a sequence above both the device's pin and the stored
