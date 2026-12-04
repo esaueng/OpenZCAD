@@ -199,6 +199,34 @@ describe('geometry worker persisted sessions', { timeout: 15_000 }, () => {
   });
 
   it.each([
+    ['shows a restore body by body only when asked', true],
+    ['shows a restore whole by default', false]
+  ])('%s', async (_case, progressive) => {
+    store.load.mockResolvedValueOnce(SESSION);
+    const { scope, adapter } = await installWorker();
+    post(scope, {
+      type: 'sync',
+      document,
+      lineageDemand: [],
+      persistSession: true,
+      ...(progressive ? { progressiveRestore: true } : {})
+    });
+    await vi.waitFor(() =>
+      expect(published(scope, document.version)).toBe(true)
+    );
+    const options = adapter.syncDocument.mock.calls[0]?.[4];
+    expect(options).toEqual(
+      expect.objectContaining({ persistedSession: SESSION })
+    );
+    if (progressive)
+      expect(options).toEqual(
+        expect.objectContaining({ progressiveRestore: true })
+      );
+    else expect(options).not.toHaveProperty('progressiveRestore');
+    await settle();
+  });
+
+  it.each([
     ['a shared link’s model', {}],
     ['someone else’s project', { persistSession: false }]
   ])(

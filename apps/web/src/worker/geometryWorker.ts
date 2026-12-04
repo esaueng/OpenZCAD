@@ -233,6 +233,12 @@ export type GeometryWorkerRequest =
        * neither, and a broadcast without it drops any scheduled capture.
        */
       persistSession?: boolean;
+      /**
+       * The session offered to this broadcast may be shown body by body
+       * (`progressiveRestore` on the adapter): its viewer opens on a
+       * remembered camera. Unset shows only the complete model.
+       */
+      progressiveRestore?: boolean;
     }
   | {
       type: 'export';
@@ -2359,7 +2365,12 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
                 ...(request.type === 'sync' && request.proposeCarry
                   ? { proposeCarry: true }
                   : {}),
-                ...(persistedSession ? { persistedSession } : {})
+                ...(persistedSession ? { persistedSession } : {}),
+                ...(persistedSession &&
+                request.type === 'sync' &&
+                request.progressiveRestore
+                  ? { progressiveRestore: true }
+                  : {})
               }
             );
             if (persistedSession)

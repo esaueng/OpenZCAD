@@ -2778,57 +2778,6 @@ function spaceMousePivot(
   return box.isEmpty() ? null : box.getCenter(new THREE.Vector3());
 }
 
-/**
- * Frames the visible bodies for a project with no remembered camera and
- * returns the resulting view; the caller reports it.
- */
-function fitOpeningCamera(
-  context: SceneContext,
-  frame: NdcFrame | undefined
-): ViewportCameraState {
-  fitCameraToObjects(
-    context.camera,
-    context.controls.target,
-    context.bodyGroup.children,
-    frame
-  );
-  if (context.projection === 'orthographic') {
-    context.syncOrthographic(true);
-  }
-  context.controls.update();
-  return context.captureView();
-}
-
-/**
- * Keeps a provisional opening view (`openingProvisionalRef` in the viewer)
- * on the model: refits a model that grew past what it framed, and once the
- * projection is complete ends it and reports the view, now ungated.
- */
-function followProvisionalOpening(
-  context: SceneContext,
-  provisional: { current: THREE.Box3 | null },
-  pending: boolean,
-  report: (view: ViewportCameraState) => void
-): void {
-  const framed = provisional.current;
-  if (!framed) return;
-  const box = sceneModelBox(context);
-  if (!box.isEmpty() && !framed.containsBox(box)) {
-    fitOpeningCamera(context, measureOpeningFrame(context.renderer.domElement));
-    provisional.current = box;
-  }
-  if (pending) return;
-  provisional.current = null;
-  report(context.captureView());
-}
-
-/** The bounds of every body in the scene. */
-function sceneModelBox(context: SceneContext): THREE.Box3 {
-  const box = new THREE.Box3();
-  for (const child of context.bodyGroup.children) box.expandByObject(child);
-  return box;
-}
-
 export function startRequestedView(
   context: Pick<
     SceneContext,
@@ -3114,18 +3063,6 @@ export function ModelViewer({
   const contextRef = useRef<SceneContext | null>(null);
   /** The opening fit following the stage under the cover (see its use). */
   const openingFollowRef = useRef(0);
-  /**
-   * The bounds a provisional opening view frames: the automatic fit of a
-   * project with no remembered camera, made while its opened projection is
-   * pending (a restored session shows its bodies one by one; see
-   * `exact-session-snapshot.ts`). While set, the viewer reports no camera
-   * pose, so nothing remembers a view that frames part of the model; it
-   * follows the model as it grows, and once the projection is complete the
-   * view is reported, and saved, once. Anything the user does to the camera
-   * ends it (input on the viewport, a 3D mouse, a view, fit or
-   * normal-to-face request), and their view is reported as usual.
-   */
-  const openingProvisionalRef = useRef<THREE.Box3 | null>(null);
   useEffect(() => () => cancelAnimationFrame(openingFollowRef.current), []);
   /** The Assemble workspace's posing, glyphs and drags (AS02). */
   const assemblyViewportRef = useRef<AssemblyViewport | null>(null);
@@ -3320,9 +3257,7 @@ export function ModelViewer({
     nonce: number;
   } | null>(null);
   const onViewChangeRef = useRef(onViewChange);
-  onViewChangeRef.current = (view) => {
-    if (!openingProvisionalRef.current) onViewChange(view);
-  };
+  onViewChangeRef.current = onViewChange;
   const onGeometryPresentedRef = useRef(onGeometryPresented);
   onGeometryPresentedRef.current = onGeometryPresented;
   const geometryTraceRef = useRef(geometryTrace);
@@ -3395,9 +3330,7 @@ export function ModelViewer({
     onSectionOverlapRef.current?.(pairs);
   };
   const onViewSettledRef = useRef(onViewSettled);
-  onViewSettledRef.current = (view) => {
-    if (!openingProvisionalRef.current) onViewSettled(view);
-  };
+  onViewSettledRef.current = onViewSettled;
   const onWheelDeviceLearnedRef = useRef(onWheelDeviceLearned);
   onWheelDeviceLearnedRef.current = onWheelDeviceLearned;
   const onOffsetCommitRef = useRef(onOffsetCommit);
@@ -4014,34 +3947,6 @@ export function ModelViewer({
     labelRenderer.domElement.classList.add('viewer-label-layer');
     host.appendChild(labelRenderer.domElement);
 
-    // A provisional opening view (`openingProvisionalRef`) belongs to a
-    // viewer that just opened; any input on the viewport, its rails or its
-    // orientation widget hands the view to the user, whose camera is then
-    // reported as usual. A wheel a panel keeps for itself does not.
-    // Registered ahead of the camera rig, whose wheel handler stops the
-    // event from reaching listeners added after its own.
-    openingProvisionalRef.current = null;
-    const inputRoot = host.parentElement ?? host;
-    const takeOverOpening = (event: Event) => {
-      if (
-        event.type === 'wheel' &&
-        event.target instanceof Element &&
-        event.target.closest('[data-viewport-wheel-ignore]')
-      )
-        return;
-      openingProvisionalRef.current = null;
-    };
-    const TAKE_OVER_EVENTS = [
-      'pointerdown',
-      'wheel',
-      'touchstart',
-      'keydown'
-    ] as const;
-    for (const type of TAKE_OVER_EVENTS)
-      inputRoot.addEventListener(type, takeOverOpening, {
-        capture: true,
-        passive: true
-      });
     // The camera rig owns both cameras, the orbit controls, the projection
     // mode, and view glides. `requestRender` is passed as a thunk because it
     // is a hoisted function declaration further down this effect.
@@ -4095,18 +4000,13 @@ export function ModelViewer({
     orientationDragRef.current = orientationDragControls;
     // A connected 3D mouse drives the camera directly; the rig keeps moving
     // at the held rate frame by frame until the cap comes back to rest.
-    const stopSpaceMouseMotion = spaceMouse.subscribeMotion((axes) => {
-      if (Object.values(axes).some((value) => value !== 0))
-        openingProvisionalRef.current = null;
-      cameraRig.setSixDofInput(axes);
-    });
+    const stopSpaceMouseMotion = spaceMouse.subscribeMotion((axes) =>
+      cameraRig.setSixDofInput(axes)
+    );
     // Its roll key turns the camera itself; the workspace runs the rest.
     const stopSpaceMouseKeys = spaceMouse.subscribeButtons((event) => {
       const action = spaceMouseAction(event);
-      if (action?.kind === 'roll') {
-        openingProvisionalRef.current = null;
-        cameraRig.rollView(action.direction);
-      }
+      if (action?.kind === 'roll') cameraRig.rollView(action.direction);
     });
 
     // A dim sky/floor fill beside the environment; without an environment map
@@ -15782,8 +15682,6 @@ export function ModelViewer({
       clearGroup(axes); // the triad is three fat lines now, not one helper
       stopSpaceMouseMotion();
       stopSpaceMouseKeys();
-      for (const type of TAKE_OVER_EVENTS)
-        inputRoot.removeEventListener(type, takeOverOpening, true);
       cameraRig.dispose();
       // Rigs still fading out have no render loop left to finish them.
       for (const rig of retiringRigsRef.current) {
@@ -16937,41 +16835,28 @@ export function ModelViewer({
       addSelectionCallout(focusBox, callout.label ?? [], null);
     }
 
-    // Into the clear stage on a phone, where the rails cover a third of
-    // the canvas; the whole canvas otherwise.
-    const canvas = context.renderer.domElement;
-    // Reported through the provisional gate (`openingProvisionalRef`).
-    const fitOpening = (frame: NdcFrame | undefined) => {
-      const view = fitOpeningCamera(context, frame);
-      onViewChangeRef.current(view);
-      onViewSettledRef.current(view);
-    };
-    if (
-      openingProvisionalRef.current &&
-      context.hasFitCamera &&
-      bodiesChanged &&
-      context.bodyGroup.children.length > 0
-    ) {
-      const trace = geometryTraceRef.current;
-      followProvisionalOpening(
-        context,
-        openingProvisionalRef,
-        trace?.analysis !== 'ready',
-        (view) => {
-          onViewChangeRef.current(view);
-          onViewSettledRef.current(view);
-        }
-      );
-    }
     if (!context.hasFitCamera && context.bodyGroup.children.length > 0) {
-      // Set before the fit, so not even the fit's own report escapes.
-      if (geometryTraceRef.current?.analysis === 'pending')
-        openingProvisionalRef.current = new THREE.Box3();
+      // Into the clear stage on a phone, where the rails cover a third of
+      // the canvas; the whole canvas otherwise.
+      const canvas = context.renderer.domElement;
+      const fitOpening = (frame: NdcFrame | undefined) => {
+        fitCameraToObjects(
+          context.camera,
+          context.controls.target,
+          context.bodyGroup.children,
+          frame
+        );
+        if (context.projection === 'orthographic') {
+          context.syncOrthographic(true);
+        }
+        context.controls.update();
+        const view = context.captureView();
+        onViewChangeRef.current(view);
+        onViewSettledRef.current(view);
+      };
       let frame = measureOpeningFrame(canvas);
       fitOpening(frame);
       context.hasFitCamera = true;
-      if (openingProvisionalRef.current)
-        openingProvisionalRef.current = sceneModelBox(context);
       // A model built before the workspace's panels mount (a second project
       // in a session, its kernel and chunks already warm) was framed
       // without them: the Mounting Bracket opened on an iPad with its boss
@@ -17010,8 +16895,6 @@ export function ModelViewer({
             frame = next;
             fitOpening(frame);
             fitted = pose();
-            if (openingProvisionalRef.current)
-              openingProvisionalRef.current = sceneModelBox(context);
             context.requestRender();
           }
           openingFollowRef.current = requestAnimationFrame(follow);
@@ -17073,25 +16956,6 @@ export function ModelViewer({
   useEffect(() => {
     assemblyViewportRef.current?.setView(assemblyView);
   }, [assemblyView, bodies]);
-
-  // A restored model's analysis can complete without new bodies: its
-  // provisional opening view is reported then.
-  useEffect(() => {
-    const context = contextRef.current;
-    if (
-      !context ||
-      !openingProvisionalRef.current ||
-      geometryTrace?.analysis !== 'ready' ||
-      context.renderedBodies !== bodies ||
-      context.bodyGroup.children.length === 0
-    )
-      return;
-    followProvisionalOpening(context, openingProvisionalRef, false, (view) => {
-      onViewChangeRef.current(view);
-      onViewSettledRef.current(view);
-    });
-    context.requestRender();
-  }, [geometryTrace, bodies]);
 
   useEffect(() => {
     const context = contextRef.current;
@@ -20003,8 +19867,6 @@ export function ModelViewer({
     if (!context || fitSignal === fitSignalAtMount.current) {
       return;
     }
-    // A fit command is the user's view (`openingProvisionalRef`).
-    openingProvisionalRef.current = null;
     const fitTargets = [
       ...context.bodyGroup.children,
       ...(parameterPreviewController.current?.group.children ?? []),
@@ -20256,9 +20118,6 @@ export function ModelViewer({
     if (!context || !viewRequest) {
       return;
     }
-    // A chosen view is the user's (`openingProvisionalRef`).
-    if (handledViewRequestRef.current?.nonce !== viewRequest.nonce)
-      openingProvisionalRef.current = null;
     startRequestedView(context, viewRequest, handledViewRequestRef);
   }, [viewRequest]);
 
@@ -20279,8 +20138,6 @@ export function ModelViewer({
     ) {
       return;
     }
-    // A requested view is the user's (`openingProvisionalRef`).
-    openingProvisionalRef.current = null;
     const body = bodies.find(
       (candidate) => candidate.bodyId === normalToFaceRequest.bodyId
     );

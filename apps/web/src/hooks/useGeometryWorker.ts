@@ -161,7 +161,8 @@ function postSync(
   armed: { current: boolean },
   // Sorted and unique, as `useLineageDemand` hands it over.
   lineageDemand: readonly BodyId[] = [],
-  persistSession = false
+  persistSession = false,
+  progressiveRestore = false
 ): boolean {
   const syncKey = broadcastSyncKey(document, lineageDemand);
   if (lastSyncedKey.current === syncKey) {
@@ -178,7 +179,10 @@ function postSync(
     type: 'sync',
     document: input,
     lineageDemand: [...lineageDemand],
-    ...(persistSession ? { persistSession: true } : {})
+    ...(persistSession ? { persistSession: true } : {}),
+    ...(persistSession && progressiveRestore
+      ? { progressiveRestore: true }
+      : {})
   });
   return true;
 }
@@ -285,6 +289,12 @@ export interface GeometryWorkerApi {
        * someone else's project. Unset means false.
        */
       persistSession?: boolean;
+      /**
+       * A stored session the worker restores for this broadcast may be
+       * shown body by body: the viewer opens on a remembered camera, which
+       * arriving bodies never move. Unset shows only the complete model.
+       */
+      progressiveRestore?: boolean;
     }
   ): void;
   /**
@@ -1747,7 +1757,8 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
         lastSyncedKey,
         armedRef,
         lastDemandRef.current ?? undefined,
-        persistSession
+        persistSession,
+        options?.progressiveRestore === true
       );
       // The geometry is already live (or on its way): a policy change alone
       // must not rebuild it, so it travels as its own message.

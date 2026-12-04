@@ -1004,6 +1004,16 @@ export interface ExactKernelAdapter {
        * mismatch or refusal replays as without it.
        */
       persistedSession?: PersistedHistorySession;
+      /**
+       * Show a restored session body by body as each is found to be the
+       * captured body (`onGeometryReady`, analysis pending), withdrawing
+       * them if it is refused. Only for a project whose viewer keeps a
+       * remembered camera: one that frames its opening view would frame,
+       * and remember, part of the model. Unset publishes nothing before
+       * the complete projection, as a restore did before it was shown
+       * progressively.
+       */
+      progressiveRestore?: boolean;
     }
   ): Promise<DerivedState>;
   /** Whether the history kernel holds this project's state. */
@@ -3927,6 +3937,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
    * of the sync that carries it; the build consumes it either way.
    */
   private offeredSession: PersistedHistorySession | null = null;
+  /** The offered session may be shown body by body (`progressiveRestore`). */
+  private offeredProgressively = false;
   /** The outcome of the last offered session, for the next cache event. */
   private sessionRestoreOutcome:
     'restored' | 'rejected' | 'unavailable' | null = null;
@@ -6730,11 +6742,13 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       proposeCarry?: boolean;
       displayRefinement?: boolean;
       persistedSession?: PersistedHistorySession;
+      progressiveRestore?: boolean;
     }
   ): Promise<DerivedState> {
     return this.runHistoryJob(async () => {
       this.patternMeshSink = options?.onPatternMesh;
       this.offeredSession = options?.persistedSession ?? null;
+      this.offeredProgressively = options?.progressiveRestore === true;
       // A complete sync ends a drag's draft and coarse-frame state. An idle
       // refinement that slipped into a paused drag hands it back unless the
       // history kernel itself was dropped (a fresh kernel holds no warm drag
@@ -6785,6 +6799,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         this.patternMeshSink = undefined;
         if (this.historyKernel) resetPatternMesh(this.historyKernel);
         this.offeredSession = null;
+        this.offeredProgressively = false;
         if (drag && kernel && this.historyKernel === kernel) {
           this.draftDisplaySource = drag.draftDisplaySource;
           this.coarseFaceMoveFrame = drag.coarseFaceMoveFrame;
@@ -7270,9 +7285,13 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       let servedMeasurements = 0;
       // Display geometry of a restored session, shown body by body as each
       // is measured and found to be the captured body; copies the analysis
-      // below cannot change.
+      // below cannot change. Only when asked (`progressiveRestore`):
+      // otherwise the restore publishes its complete projection alone.
       const restoredGeometry =
-        seededSession && onGeometryReady && !geometryOnly
+        seededSession &&
+        onGeometryReady &&
+        !geometryOnly &&
+        this.offeredProgressively
           ? new Map<BodyId, GeometryBodyRepresentation>()
           : null;
       let restorePublishedAt = Number.NEGATIVE_INFINITY;

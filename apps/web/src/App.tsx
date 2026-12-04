@@ -4877,6 +4877,7 @@ export function App() {
     hiddenReferenceImageIds,
     setHiddenReferenceImageIds,
     restore: restoreProjectView,
+    restoredCamera: restoredProjectCamera,
     apply: applyProjectView,
     snapshot: projectViewSnapshot,
     onCameraChange: updateCameraPose,
@@ -10965,7 +10966,12 @@ export function App() {
     accountUserId: session?.userId
   });
   function syncWorkspaceGeometry() {
-    geometry.sync(doc, lineageDemand, { persistSession });
+    geometry.sync(doc, lineageDemand, {
+      persistSession,
+      // A restored session shows body by body only under a remembered
+      // camera, which the arriving bodies never move (`restoredCamera`).
+      progressiveRestore: doc ? restoredProjectCamera(doc.projectId) : false
+    });
   }
 
   // Submit an opened model before the viewer's passive WebGL setup. Both can

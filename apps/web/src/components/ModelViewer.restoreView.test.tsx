@@ -8,21 +8,21 @@ import {
   it,
   vi
 } from 'vitest';
-import { createElement } from 'react';
+import { createElement, useEffect, useState } from 'react';
 import { act, render } from '@testing-library/react';
 import type * as Three from 'three';
 import type { ViewportCameraState } from '@openzcad/viewport';
 import type { ModelViewerProps } from './ModelViewer';
 import { useProjectView } from '../hooks/useProjectView';
-import { loadProjectView } from '../lib/workspaceSession';
+import { loadProjectView, saveProjectView } from '../lib/workspaceSession';
 
 /**
- * S4: a restored session shows its bodies one by one, so the automatic
- * opening fit of a project with no remembered camera first frames a part of
- * the model. That fit is provisional: no path that remembers the camera (the
- * live pose a reload flushes, the controller's settle, a settings write) may
- * keep it, and it follows the model until the projection is complete, then
- * is saved once. Anything the user does to the camera ends it.
+ * S4: a restored kernel session is shown body by body only for a project
+ * whose viewer opens on a remembered camera (`progressiveRestore`, decided
+ * by `useProjectView.restoredCamera`). That viewer never moves or saves its
+ * camera as bodies arrive, or when a refused restore withdraws them. A
+ * project with none is sent its complete model once, and the viewer frames
+ * and saves it once, as any open does.
  *
  * Driven through the real viewer and the real `useProjectView`, over a
  * stand-in for WebGLRenderer.
@@ -236,35 +236,62 @@ function idleProps(): Record<string, unknown> {
 
 /** Every pose the viewer reported, in order. */
 const reports: ViewportCameraState[] = [];
+const settled: ViewportCameraState[] = [];
 
-/** The workspace's wiring: the viewer reports into the project's view. */
+const DEFAULTS = {
+  projection: 'perspective' as const,
+  showGrid: true,
+  displayMode: 'shaded-edges' as const,
+  reducedMotion: false,
+  zoomToCursor: true,
+  middleDrag: 'pan' as const,
+  orbitMode: 'free' as const,
+  pointerNavigation: 'auto' as const
+};
+
+/**
+ * The workspace's wiring: the project's view is restored before its viewer
+ * mounts (as opening a project does), and the viewer reports into it.
+ */
 function Workspace(props: {
   bodies: unknown[];
   analysis: 'pending' | 'ready';
-  version: number;
-  projection?: 'perspective' | 'orthographic';
+  onRestored?: (progressive: boolean) => void;
 }) {
   const view = useProjectView(PROJECT);
-  const base = idleProps();
+  const [restored, setRestored] = useState(false);
+  useEffect(() => {
+    view.restore(PROJECT, DEFAULTS, 'mm');
+    props.onRestored?.(view.restoredCamera(PROJECT));
+    setRestored(true);
+    // Once, as an open does.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  if (!restored) return null;
   return createElement(ModelViewer, {
-    ...base,
+    ...idleProps(),
     bodies: props.bodies,
-    projection: props.projection ?? 'perspective',
-    geometryTrace: {
-      projectId: PROJECT,
-      version: props.version,
-      analysis: props.analysis
-    },
+    initialView: view.initialView,
+    geometryTrace: { projectId: PROJECT, version: 1, analysis: props.analysis },
     onViewChange: (camera: ViewportCameraState) => {
       reports.push(camera);
       view.onCameraChange(PROJECT, camera);
     },
-    onViewSettled: (camera: ViewportCameraState) =>
-      view.onCameraSettled(PROJECT, camera)
+    onViewSettled: (camera: ViewportCameraState) => {
+      settled.push(camera);
+      view.onCameraSettled(PROJECT, camera);
+    }
   } as unknown as ModelViewerProps);
 }
 
 const savedCamera = () => loadProjectView(PROJECT)?.camera ?? null;
+
+const REMEMBERED: ViewportCameraState = {
+  position: [30, -40, 25],
+  target: [1, 2, 0],
+  orthographicZoom: 1,
+  orthographicHalfHeight: 20
+};
 
 const LAYOUT_KEYS = [
   ['clientWidth', 800],
@@ -300,6 +327,7 @@ afterAll(() => {
 
 beforeEach(() => {
   reports.length = 0;
+  settled.length = 0;
   localStorage.clear();
   vi.useFakeTimers();
 });
@@ -314,111 +342,71 @@ const settle = () =>
     vi.advanceTimersByTime(3000);
   });
 
-describe('the opening view of a model still arriving', () => {
-  it('is never saved by the controller settle, and is saved framing the whole model once complete', () => {
+const workspace = (
+  bodies: unknown[],
+  analysis: 'pending' | 'ready',
+  onRestored?: (progressive: boolean) => void
+) => createElement(Workspace, { bodies, analysis, onRestored });
+
+describe('a restored model under a remembered camera', () => {
+  it.each([
+    ['arriving body by body', [[small], [small, large]]],
+    // A refused restore withdraws what it showed; the replay follows.
+    ['withdrawn and replayed', [[small], [], [small, large]]]
+  ])('never moves or saves the camera, %s', (_case, steps) => {
+    saveProjectView(PROJECT, {
+      camera: REMEMBERED,
+      projection: 'perspective',
+      settings: { showGrid: true, displayMode: 'shaded-edges' },
+      hiddenBodyIds: [],
+      units: 'mm'
+    });
+    let progressive: boolean | undefined;
     const view = render(
-      createElement(Workspace, {
-        bodies: [small],
-        analysis: 'pending',
-        version: 1
-      })
+      workspace([], 'pending', (value) => (progressive = value))
     );
     settle();
-    expect(savedCamera()).toBeNull();
-
-    const both = [small, large];
-    view.rerender(
-      createElement(Workspace, {
-        bodies: both,
-        analysis: 'pending',
-        version: 1
-      })
+    expect(progressive).toBe(true);
+    // Opened on the remembered pose (as the viewer reports it back).
+    const opened = savedCamera()!;
+    opened.position.forEach((value, axis) =>
+      expect(value).toBeCloseTo(REMEMBERED.position[axis]!, 6)
     );
-    settle();
-    expect(savedCamera()).toBeNull();
-
-    // The analysis completes without new bodies.
-    view.rerender(
-      createElement(Workspace, {
-        bodies: both,
-        analysis: 'ready',
-        version: 1
-      })
-    );
-    settle();
-    const saved = savedCamera();
-    expect(saved).not.toBeNull();
-    // Framed on the whole model, whose centre is far from the first body's.
-    expect(saved!.target[0]).toBeGreaterThan(100);
-    view.unmount();
-  });
-
-  it('is never saved by the flush of a reload', () => {
-    const view = render(
-      createElement(Workspace, {
-        bodies: [small],
-        analysis: 'pending',
-        version: 1
-      })
-    );
-    act(() => {
-      window.dispatchEvent(new Event('pagehide'));
-    });
-    expect(savedCamera()).toBeNull();
-    settle();
-    act(() => {
-      window.dispatchEvent(new Event('pagehide'));
-    });
-    expect(savedCamera()).toBeNull();
-    view.unmount();
-  });
-
-  it('is never refitted over an orthographic zoom made while the model arrives', () => {
-    const view = render(
-      createElement(Workspace, {
-        bodies: [small],
-        analysis: 'pending',
-        version: 1,
-        projection: 'orthographic'
-      })
-    );
-    settle();
-    const canvas = view.container.querySelector('canvas')!;
-    canvas.getBoundingClientRect = () => new DOMRect(0, 0, 800, 600);
-    // A mouse wheel notch at the centre: an orthographic zoom about the
-    // target, which moves neither the camera nor the target.
-    const notch = new WheelEvent('wheel', {
-      deltaY: -3,
-      deltaMode: 1,
-      bubbles: true,
-      cancelable: true,
-      clientX: 400,
-      clientY: 300
-    });
-    // happy-dom leaves a wheel event's buttons unset.
-    Object.defineProperty(notch, 'buttons', { value: 0 });
-    act(() => {
-      canvas.dispatchEvent(notch);
-    });
-    settle();
-    const zoomed = reports.length;
-
-    for (const analysis of ['pending', 'ready'] as const) {
-      view.rerender(
-        createElement(Workspace, {
-          bodies: [small, large],
-          analysis,
-          version: 1,
-          projection: 'orthographic'
-        })
-      );
+    expect(opened.target).toEqual(REMEMBERED.target);
+    const writes = vi.spyOn(Storage.prototype, 'setItem');
+    const shown = reports.length;
+    const saved = settled.length;
+    for (const bodies of steps) {
+      view.rerender(workspace(bodies, 'pending'));
       settle();
     }
-    // A refit would frame the large body, far from the small one.
-    expect(reports.slice(zoomed).map((pose) => pose.target)).toEqual(
-      reports.slice(zoomed).map(() => [0, 0, 0])
+    view.rerender(workspace([small, large], 'ready'));
+    settle();
+    expect(reports.length).toBe(shown);
+    expect(settled.length).toBe(saved);
+    expect(writes).not.toHaveBeenCalled();
+    expect(savedCamera()).toEqual(opened);
+    writes.mockRestore();
+    view.unmount();
+  });
+});
+
+describe('a restored model with no remembered camera', () => {
+  it('is framed whole and saved, from the one complete projection it is sent', () => {
+    let progressive: boolean | undefined;
+    const view = render(
+      workspace([], 'pending', (value) => (progressive = value))
     );
-    expect(savedCamera()?.target ?? [0, 0, 0]).toEqual([0, 0, 0]);
+    settle();
+    // Not shown body by body: the worker sends the complete model only.
+    expect(progressive).toBe(false);
+    expect(savedCamera()).toBeNull();
+    view.rerender(workspace([small, large], 'ready'));
+    settle();
+    expect(settled.length).toBeGreaterThan(0);
+    // Every pose it saved frames the whole model, far from the first body.
+    for (const pose of settled) expect(pose.target[0]).toBeGreaterThan(100);
+    expect(savedCamera()!.target[0]).toBeGreaterThan(100);
     view.unmount();
   });
 });

@@ -173,9 +173,15 @@ async function capturedSession(
   return stored;
 }
 
+/**
+ * Reopens `document` from `persistedSession`, shown body by body as for a
+ * project whose remembered camera keeps still (`progressiveRestore`) unless
+ * `progressive` is false.
+ */
 async function reopen(
   document: ProjectDocument,
-  persistedSession: PersistedHistorySession
+  persistedSession: PersistedHistorySession,
+  progressive = true
 ) {
   const events: RebuildCacheEvent[] = [];
   const reopened = await adapter(events);
@@ -189,6 +195,7 @@ async function reopen(
     {
       ...IDLE,
       persistedSession,
+      ...(progressive ? { progressiveRestore: true } : {}),
       onGeometryReady: (geometry) => geometryReady.push(geometry)
     }
   );
@@ -678,6 +685,51 @@ describe.skipIf(!supported)('persisted history sessions', () => {
     expect(events[0]!.sessionRestore).toBe('restored');
   });
 
+  it('shows nothing before the complete projection unless asked to show it body by body', async () => {
+    // A project with no remembered camera frames its first bodies: the
+    // viewer would remember that partial fit. Its restore publishes nothing
+    // early, as before restores were progressive: the complete projection
+    // is the sync's result.
+    const document = await filletedPart();
+    const session = await capturedSession(document);
+    const { derived, events, geometryReady } = await reopen(
+      document,
+      session,
+      false
+    );
+    expect(events[0]!.sessionRestore).toBe('restored');
+    expect(geometryReady).toEqual([]);
+    expect(comparable(derived)).toEqual(
+      comparable(await freshReplay(document))
+    );
+  });
+
+  it('never shows part of a refused restore unless asked to show it body by body', async () => {
+    const document = await filletedPart();
+    const captured = await capturedSession(document);
+    const signature = JSON.parse(captured.projectionSignature) as {
+      bodies: Record<string, { faceCount: number }>;
+    };
+    const damagedId = document.bodyOrder
+      .filter((bodyId) => bodyId in signature.bodies)
+      .at(-1)!;
+    signature.bodies[damagedId]!.faceCount += 1;
+    const { derived, events, geometryReady } = await reopen(
+      document,
+      { ...captured, projectionSignature: JSON.stringify(signature) },
+      false
+    );
+    expect(events[0]!.sessionRestore).toBe('rejected');
+    const all = Object.keys(derived.bodyRepresentations).sort();
+    // The replay's own publications only: no restored part, no withdrawal.
+    expect(geometryReady.length).toBeGreaterThan(0);
+    for (const geometry of geometryReady)
+      expect(shownBodies(geometry)).toEqual(all);
+    expect(comparable(derived)).toEqual(
+      comparable(await freshReplay(document))
+    );
+  });
+
   it('shows restored geometry before its analysis, and then the complete projection', async () => {
     const document = await filletedPart();
     const session = await capturedSession(document);
@@ -725,6 +777,7 @@ describe.skipIf(!supported)('persisted history sessions', () => {
         {
           ...IDLE,
           persistedSession,
+          progressiveRestore: true,
           onGeometryReady: (geometry) => geometryReady.push(geometry)
         }
       );
@@ -779,6 +832,7 @@ describe.skipIf(!supported)('persisted history sessions', () => {
         persistedSession: remeasured(session, (measurements) => {
           measurements[0]!.volume *= 2;
         }),
+        progressiveRestore: true,
         onGeometryReady: (geometry) => geometryReady.push(geometry)
       }
     );
@@ -1112,6 +1166,7 @@ describe.skipIf(!supported)('persisted history sessions', () => {
       ).syncDocument(document, undefined, undefined, undefined, {
         ...IDLE,
         persistedSession: session,
+        progressiveRestore: true,
         onGeometryReady: (geometry) => geometryReady.push(geometry)
       });
       return { derived, events, geometryReady };
