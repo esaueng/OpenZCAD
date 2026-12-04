@@ -21,7 +21,8 @@ import { ReplacedEnvelopeRollbackError } from '../apps/web/src/lib/e2ee/replaced
 import { accountProjectRole } from '../apps/web/src/lib/e2ee/memberships';
 import {
   commentPanelRole,
-  ownsProject
+  projectOwnership,
+  sharingDialogRole
 } from '../apps/web/src/lib/projectOwnership';
 import {
   OTHER,
@@ -335,27 +336,35 @@ describe('encrypted comments (L08)', () => {
       await claiming.resolve(projectId, 'Ed', ownerThread!.commentId, true);
 
       // What each page derives its roles from, read as the page reads it.
+      // What each page decides from them: the role it reads, the comments
+      // it loads, and the decision `useProjectOwnership` makes for
+      // `App.tsx` from those and the document it holds.
       const page = async (
         dev: typeof laptop,
-        document: { ownerUserId: string }
+        document: { projectId: string; ownerUserId: string }
       ) => {
         const role = await accountProjectRole(dev.groups, projectId);
         const listed = await comments(dev).list(projectId);
+        const ownership = projectOwnership(
+          {
+            document,
+            sessionUserId: dev.account.userId,
+            shareSession: false,
+            inAccount: true,
+            cloudAvailable: true,
+            localUserId: 'user_local_browser',
+            comments: { projectId, verifiedOwnerUserId: listed.ownerUserId }
+          },
+          true,
+          role
+        );
         return {
           role,
-          owns: ownsProject({
-            encrypted: true,
-            sessionUserId: dev.account.userId,
-            encryptedRole: role,
-            documentOwnerUserId: document.ownerUserId
-          }),
-          panel: commentPanelRole({
-            encrypted: true,
-            sessionUserId: dev.account.userId,
-            verifiedOwnerUserId: listed.ownerUserId,
-            collaborationRole: role,
-            documentOwnerUserId: document.ownerUserId
-          }),
+          owns: ownership.ownsProject,
+          member: ownership.encryptedMemberProject,
+          // The room may say anything: an encrypted project's isn't used.
+          panel: commentPanelRole(ownership, dev.account.userId, 'owner'),
+          sharing: sharingDialogRole(ownership, null),
           shown: listed.comments.map((c) => [c.text, c.resolvedAt])
         };
       };
@@ -371,7 +380,9 @@ describe('encrypted comments (L08)', () => {
         expect(await page(member, document)).toEqual({
           role: 'editor',
           owns: false,
+          member: true,
           panel: 'viewer',
+          sharing: 'editor',
           shown: unmoderated
         });
       // The owner keeps the owner's controls even from the forged copy, and
@@ -379,7 +390,9 @@ describe('encrypted comments (L08)', () => {
       expect(await page(laptop, cached)).toEqual({
         role: 'owner',
         owns: true,
+        member: false,
         panel: 'owner',
+        sharing: 'owner',
         shown: unmoderated
       });
       const group = vi.spyOn(laptop.groups.api, 'group');

@@ -35,6 +35,7 @@ import {
   projectAuthorityStore,
   withProjectAuthorityLock,
   type ProjectAuthorityLocalState,
+  type ProjectAuthorityStore,
   type ExpectedProjectOwner
 } from './projectAuthorityStore';
 
@@ -215,10 +216,19 @@ export async function pinnedProjectOwner(
   ctx: ProjectGroupContext,
   projectId: string
 ): Promise<string | null> {
-  return (
-    pinnedOwner(await storeFor(ctx).read(ctx.account.userId, projectId))
-      ?.userId ?? null
-  );
+  return storedProjectOwner(ctx.account.userId, projectId, storeFor(ctx));
+}
+/**
+ * {@link pinnedProjectOwner} for `userId` straight from this device's
+ * store, before any session or key is opened: the page reads its own
+ * project's owner this way offline.
+ */
+export async function storedProjectOwner(
+  userId: string,
+  projectId: string,
+  store: ProjectAuthorityStore = projectAuthorityStore()
+): Promise<string | null> {
+  return pinnedOwner(await store.read(userId, projectId))?.userId ?? null;
 }
 /**
  * Whether a withdrawn authority belongs to an owner identity this account

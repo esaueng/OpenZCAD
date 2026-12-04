@@ -69,10 +69,14 @@ export function useEncryptedMemberRole(
       running = true;
       try {
         const { encryptedMemberRole } = await import('./memberships');
-        const role = await encryptedMemberRole(projectId);
+        // Bound to the account it was started for: a read that outlives an
+        // account switch is refused there, and one this effect abandoned
+        // records nothing (#2618 review).
+        const role = await encryptedMemberRole(projectId, account ?? undefined);
+        if (cancelled) return;
         if (account && role === 'owner')
           knownOwners.add(ownerKey(account, projectId));
-        if (!cancelled) setKnown({ projectId, accountId: account, role });
+        setKnown({ projectId, accountId: account, role });
       } catch {
         // Keep the last answer; the next read tries again.
       } finally {

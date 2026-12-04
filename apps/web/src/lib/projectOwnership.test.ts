@@ -1,112 +1,178 @@
-import { describe, expect, it } from 'vitest';
-import { commentPanelRole, ownsProject } from './projectOwnership';
+import { cleanup, renderHook } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ProjectAccessRole } from '@openzcad/shared';
+import {
+  commentPanelRole,
+  sharingDialogRole,
+  useProjectOwnership,
+  type ProjectOwnershipInput
+} from './projectOwnership';
+
+// The account's verified role, as `useEncryptedMemberRole` reads it.
+const encryptedMemberRole = vi.hoisted(() => vi.fn());
+vi.mock('./e2ee/memberships', () => ({ encryptedMemberRole }));
+const isEncryptedProject = vi.hoisted(() => vi.fn());
+vi.mock('./api', () => ({ isEncryptedProject }));
 
 const OWNER = 'user_owner';
 const EDITOR = 'user_editor';
+const LOCAL = 'user_local_browser';
+const PROJECT = 'project_forged';
 
-describe('commentPanelRole (L08, #2618)', () => {
-  it('takes an encrypted project’s owner from the verified roles, not the document', () => {
-    // An editor saved a version naming themselves the owner.
-    const claimed = {
-      encrypted: true,
-      verifiedOwnerUserId: OWNER,
-      collaborationRole: 'editor' as const,
-      documentOwnerUserId: EDITOR
+/** A document an editor signed, or an earlier build cached, naming them. */
+const forged = { projectId: PROJECT, ownerUserId: EDITOR };
+
+function input(
+  overrides: Partial<ProjectOwnershipInput> = {}
+): ProjectOwnershipInput {
+  return {
+    document: forged,
+    sessionUserId: EDITOR,
+    shareSession: false,
+    inAccount: true,
+    cloudAvailable: true,
+    localUserId: LOCAL,
+    // The owner the comments client merged with, from the MLS roles.
+    comments: { projectId: PROJECT, verifiedOwnerUserId: OWNER },
+    ...overrides
+  };
+}
+
+/** What the page derives, as `App.tsx` derives it. */
+function page(
+  overrides: Partial<ProjectOwnershipInput>,
+  collaborationRole: ProjectAccessRole | null = null
+) {
+  const hook = renderHook(() => useProjectOwnership(input(overrides)));
+  const view = () => {
+    const ownership = hook.result.current;
+    return {
+      encryptedRole: ownership.encryptedRole,
+      owns: ownership.ownsProject,
+      ownsOpen: ownership.ownsOpenProject,
+      member: ownership.encryptedMemberProject,
+      comments: commentPanelRole(
+        ownership,
+        overrides.sessionUserId === undefined
+          ? EDITOR
+          : overrides.sessionUserId,
+        collaborationRole
+      ),
+      sharing: sharingDialogRole(ownership, collaborationRole)
     };
-    expect(commentPanelRole({ ...claimed, sessionUserId: EDITOR })).toBe(
-      'viewer'
-    );
-    expect(commentPanelRole({ ...claimed, sessionUserId: OWNER })).toBe(
-      'owner'
-    );
-  });
+  };
+  return { hook, view };
+}
 
-  it('makes nobody an encrypted project’s owner until the roles are read', () => {
-    for (const verifiedOwnerUserId of [undefined, null])
-      expect(
-        commentPanelRole({
-          encrypted: true,
-          sessionUserId: OWNER,
-          verifiedOwnerUserId,
-          collaborationRole: 'owner',
-          documentOwnerUserId: OWNER
-        })
-      ).toBe('viewer');
-    expect(
-      commentPanelRole({
-        encrypted: true,
-        sessionUserId: null,
-        verifiedOwnerUserId: null,
-        collaborationRole: null,
-        documentOwnerUserId: null
-      })
-    ).toBe('viewer');
-  });
-
-  it('keeps a plaintext project’s role as before', () => {
-    const plain = {
-      encrypted: false,
-      verifiedOwnerUserId: undefined,
-      documentOwnerUserId: OWNER
-    };
-    expect(
-      commentPanelRole({
-        ...plain,
-        sessionUserId: EDITOR,
-        collaborationRole: 'editor'
-      })
-    ).toBe('editor');
-    expect(
-      commentPanelRole({
-        ...plain,
-        sessionUserId: OWNER,
-        collaborationRole: null
-      })
-    ).toBe('owner');
-    expect(
-      commentPanelRole({
-        ...plain,
-        sessionUserId: EDITOR,
-        collaborationRole: null
-      })
-    ).toBe('viewer');
-  });
+beforeEach(() => {
+  isEncryptedProject.mockImplementation((id: string) => id === PROJECT);
 });
 
-describe('ownsProject (#2618)', () => {
-  it('takes an encrypted project’s owner from the verified role, not the document', () => {
-    // A cached document an editor wrote, naming themselves the owner.
-    const forged = { encrypted: true, documentOwnerUserId: EDITOR };
-    expect(
-      ownsProject({ ...forged, sessionUserId: EDITOR, encryptedRole: 'editor' })
-    ).toBe(false);
-    expect(
-      ownsProject({ ...forged, sessionUserId: EDITOR, encryptedRole: 'viewer' })
-    ).toBe(false);
-    expect(
-      ownsProject({ ...forged, sessionUserId: OWNER, encryptedRole: 'owner' })
-    ).toBe(true);
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+});
+
+describe('useProjectOwnership (#2618)', () => {
+  it('gives an editor with a forged document neither ownership nor owner controls', async () => {
+    encryptedMemberRole.mockResolvedValue('editor');
+    // The room may even say owner; an encrypted member's role is its MLS one.
+    const { view } = page({}, 'owner');
+    await vi.waitFor(() => expect(view().encryptedRole).toBe('editor'));
+    expect(view()).toEqual({
+      encryptedRole: 'editor',
+      owns: false,
+      ownsOpen: false,
+      member: true,
+      comments: 'viewer',
+      sharing: 'editor'
+    });
+    expect(encryptedMemberRole).toHaveBeenCalledWith(PROJECT, EDITOR);
   });
 
-  it('makes nobody an encrypted project’s owner until the role is read', () => {
-    expect(
-      ownsProject({
-        encrypted: true,
-        sessionUserId: OWNER,
-        encryptedRole: null,
-        documentOwnerUserId: OWNER
-      })
-    ).toBe(false);
-  });
-
-  it('keeps a plaintext project’s owner as the document’s', () => {
-    const plain = {
-      encrypted: false,
+  it('holds the project as a member’s copy while the role is not read', () => {
+    encryptedMemberRole.mockReturnValue(new Promise(() => undefined));
+    const { view } = page({ sessionUserId: OWNER, comments: null });
+    expect(view()).toEqual({
       encryptedRole: null,
-      documentOwnerUserId: OWNER
-    };
-    expect(ownsProject({ ...plain, sessionUserId: OWNER })).toBe(true);
-    expect(ownsProject({ ...plain, sessionUserId: EDITOR })).toBe(false);
-    expect(ownsProject({ ...plain, sessionUserId: null })).toBe(false);
+      owns: false,
+      ownsOpen: false,
+      member: true,
+      comments: 'viewer',
+      sharing: null
+    });
+  });
+
+  it('keeps the owner’s controls, whatever the document names', async () => {
+    encryptedMemberRole.mockResolvedValue('owner');
+    const { view } = page({ sessionUserId: OWNER });
+    await vi.waitFor(() => expect(view().owns).toBe(true));
+    expect(view()).toEqual({
+      encryptedRole: 'owner',
+      owns: true,
+      ownsOpen: true,
+      member: false,
+      comments: 'owner',
+      sharing: 'owner'
+    });
+  });
+
+  it('gives the comments panel no owner until the comments name one', async () => {
+    encryptedMemberRole.mockResolvedValue('owner');
+    const { view } = page({
+      sessionUserId: OWNER,
+      comments: { projectId: PROJECT, verifiedOwnerUserId: null }
+    });
+    await vi.waitFor(() => expect(view().owns).toBe(true));
+    expect(view().comments).toBe('viewer');
+  });
+
+  it('keeps a plaintext project’s ownership as its document’s', () => {
+    isEncryptedProject.mockReturnValue(false);
+    const plain = { projectId: 'project_plain', ownerUserId: OWNER };
+    const owned = page({
+      document: plain,
+      sessionUserId: OWNER,
+      comments: null
+    });
+    expect(owned.view()).toMatchObject({
+      encryptedRole: null,
+      owns: true,
+      member: false,
+      comments: 'owner',
+      sharing: null
+    });
+    const shared = page(
+      { document: plain, sessionUserId: EDITOR, comments: null },
+      'editor'
+    );
+    expect(shared.view()).toMatchObject({
+      owns: false,
+      member: false,
+      comments: 'editor',
+      sharing: 'editor'
+    });
+    expect(encryptedMemberRole).not.toHaveBeenCalled();
+  });
+
+  it('keeps a signed-out browser’s own local project, never an encrypted one', () => {
+    isEncryptedProject.mockReturnValue(false);
+    const local = page({
+      document: { projectId: 'project_local', ownerUserId: LOCAL },
+      sessionUserId: null,
+      inAccount: false,
+      cloudAvailable: false,
+      comments: null
+    });
+    expect(local.view().ownsOpen).toBe(true);
+    isEncryptedProject.mockReturnValue(true);
+    const encrypted = page({
+      document: { projectId: PROJECT, ownerUserId: LOCAL },
+      sessionUserId: null,
+      inAccount: false,
+      cloudAvailable: false,
+      comments: null
+    });
+    expect(encrypted.view().ownsOpen).toBe(false);
   });
 });
