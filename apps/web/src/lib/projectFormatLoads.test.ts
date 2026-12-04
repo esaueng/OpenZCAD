@@ -131,7 +131,9 @@ function sentPlaintextTo(path: string): boolean {
 
 /**
  * The signed-in session, the Worker's config and the account's stored
- * opt-in; anything else via `rest`.
+ * opt-in; anything else via `rest`. Not opted in is an account that never
+ * stored a record: a stored "off" this locked device cannot verify sends
+ * no new project (audit csf_015639e7).
  */
 function optIn(encrypt: boolean, rest: () => Response = () => json({}, 404)) {
   vi.mocked(desktopFetch).mockImplementation(async (input) => {
@@ -140,7 +142,9 @@ function optIn(encrypt: boolean, rest: () => Response = () => json({}, 404)) {
       return json({ enabled: true, projectsEnabled: true });
     }
     if (input === '/api/e2ee/project-preferences') {
-      return json({ preference: { encryptNewProjects: encrypt } });
+      return json({
+        preference: encrypt ? { encryptNewProjects: true } : null
+      });
     }
     return rest();
   });
@@ -481,7 +485,7 @@ describe('an account that holds encrypted projects without the opt-in', () => {
       }
       if (input === '/api/e2ee/project-preferences') {
         return json({
-          preference: { encryptNewProjects: false },
+          preference: null,
           ...(libraryEncrypted === undefined ? {} : { libraryEncrypted })
         });
       }
@@ -944,8 +948,9 @@ describe('a switched account without its keys (ADR-024 stage (b))', () => {
   });
 
   it('moves a create the Worker refuses after the floor to the encrypted route', async () => {
-    // A fresh browser: no marker, so it decides "plaintext"; the Worker
-    // knows the floor and refuses (#2618).
+    // A fresh browser: no marker, and an account that stored no opt-in,
+    // so it decides "plaintext"; the Worker knows the floor and refuses
+    // (#2618).
     setPqFloorMarkersForTesting(localStoragePqFloorMarkers(null));
     const refusal = () =>
       json(
@@ -960,7 +965,7 @@ describe('a switched account without its keys (ADR-024 stage (b))', () => {
       if (input === '/api/e2ee/config')
         return json({ enabled: true, projectsEnabled: true });
       if (input === '/api/e2ee/project-preferences')
-        return json({ preference: { encryptNewProjects: false } });
+        return json({ preference: null });
       return refusal();
     });
     const locked = new ApiError(409, 'Unlock encryption first.', 'E2EE_LOCKED');
@@ -1036,17 +1041,17 @@ describe('the encrypt-new-projects decision fails closed (D2)', () => {
   function account({
     open = true,
     defaultOn = false,
-    preference = () => json({ preference: null })
+    preference = () => json({ preference: null }),
+    config = () => json({ enabled: open, projectsEnabled: open, defaultOn })
   }: {
     open?: boolean;
     defaultOn?: boolean;
     preference?: () => Response;
+    config?: () => Response | Promise<Response>;
   } = {}) {
     vi.mocked(desktopFetch).mockImplementation(async (input) => {
       if (input === '/api/session') return json({ userId: 'user_1' });
-      if (input === '/api/e2ee/config') {
-        return json({ enabled: open, projectsEnabled: open, defaultOn });
-      }
+      if (input === '/api/e2ee/config') return config();
       if (input === '/api/e2ee/project-preferences') return preference();
       return json({ project: created.project }, 201);
     });
@@ -1089,6 +1094,69 @@ describe('the encrypt-new-projects decision fails closed (D2)', () => {
           .mocked(desktopFetch)
           .mock.calls.some(([path]) => path === '/api/e2ee/project-preferences')
       ).toBe(false);
+    }
+  );
+
+  it('sends no new project on a stored “off” this locked device cannot verify (audit csf_015639e7)', async () => {
+    // Any session can store an "off" with an arbitrary MAC, at the highest
+    // sequence; this device holds no account key and pinned no opt-in.
+    account({
+      preference: () =>
+        json({
+          preference: {
+            encryptNewProjects: false,
+            sequence: 0xffffffff,
+            record: 'AAAA',
+            recordMac: 'A'.repeat(43)
+          }
+        })
+    });
+    await sendsNothing('E2EE_PREFERENCE_UNVERIFIED');
+    await expect(
+      api.duplicateProject('proj_source', { document: device() })
+    ).rejects.toMatchObject({ code: 'E2EE_PREFERENCE_UNVERIFIED' });
+    expect(sentPlaintextTo('/api/projects')).toBe(false);
+    expect(encryptedModule.createEncryptedProject).not.toHaveBeenCalled();
+    // Not a new project: the answer still reads as "off" (a settings save).
+    await expect(encryptsNewProjects()).resolves.toBe(false);
+
+    // An account that never stored a record still creates in plaintext.
+    vi.mocked(desktopFetch).mockClear();
+    account();
+    await api.createProject({ name: 'Plain', initialDocument: device() });
+    expect(sentPlaintextTo('/api/projects')).toBe(true);
+  });
+
+  it.each([
+    ['answers 503', () => json({ error: 'down' }, 503)],
+    ['cannot be reached', () => Promise.reject(new TypeError('offline'))],
+    ['answers JSON that is not an object', () => json(null)],
+    ['answers an object without its fields', () => json({})],
+    [
+      'answers an object without `enabled`',
+      () => json({ projectsEnabled: true })
+    ]
+  ] as const)(
+    'sends no new project when the encryption config %s and the project route works (review of audit csf_015639e7)',
+    async (_, config) => {
+      // The config might have said encryption is required, or this
+      // account's "on" might be waiting for an unlock: a failed read is
+      // not "closed".
+      account({ config });
+      await sendsNothing('E2EE_PREFERENCE_UNVERIFIED');
+      await expect(
+        api.duplicateProject('proj_source', { document: device() })
+      ).rejects.toMatchObject({ code: 'E2EE_PREFERENCE_UNVERIFIED' });
+      expect(sentPlaintextTo('/api/projects')).toBe(false);
+      expect(encryptedModule.createEncryptedProject).not.toHaveBeenCalled();
+      // Not a new project: a settings save still reads plaintext (#2622).
+      await expect(encryptsNewProjects()).resolves.toBe(false);
+
+      // A Worker without the route still creates in plaintext.
+      vi.mocked(desktopFetch).mockClear();
+      account({ config: () => json({ error: 'Not found' }, 404) });
+      await api.createProject({ name: 'Plain', initialDocument: device() });
+      expect(sentPlaintextTo('/api/projects')).toBe(true);
     }
   );
 

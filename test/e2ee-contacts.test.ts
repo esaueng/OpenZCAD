@@ -414,7 +414,10 @@ describe('contacts routes', () => {
     expect((await lookUp(STRANGER, ALICE)).status).toBe(404);
     expect((await lookUp(ALICE, STRANGER)).status).toBe(404);
 
-    // A pending invitation relates inviter and invitee; a revoked one not.
+    // A pending plaintext invitation lets its invitee look up the inviter,
+    // never the inviter the invitee: the sender alone made it, so before
+    // the recipient accepts it the sender learns neither their account id
+    // nor their devices (audit csf_dfd6a971). A revoked one relates nobody.
     const invite = (id: string, revokedAt: number | null) =>
       srv.db
         .prepare(
@@ -433,8 +436,14 @@ describe('contacts routes', () => {
         );
     invite('inv_revoked', 2);
     expect((await lookUp(ALICE, STRANGER)).status).toBe(404);
+    expect((await lookUp(STRANGER, ALICE)).status).toBe(404);
     invite('inv_live', null);
-    expect((await lookUp(ALICE, STRANGER)).status).toBe(200);
+    const pending = await lookUp(ALICE, STRANGER);
+    expect(pending.status).toBe(404);
+    // Indistinguishable from an account that does not exist.
+    expect(JSON.stringify(await pending.json())).toBe(
+      JSON.stringify(refusals[0])
+    );
     expect((await lookUp(STRANGER, ALICE)).status).toBe(200);
     expect((await lookUp(STRANGER, BOB)).status).toBe(404);
 
@@ -447,8 +456,7 @@ describe('contacts routes', () => {
       ).people;
     expect(await people(ALICE)).toEqual([
       { userId: BOB, email: EMAILS[BOB] },
-      { userId: CAROL, email: EMAILS[CAROL] },
-      { userId: STRANGER, email: EMAILS[STRANGER] }
+      { userId: CAROL, email: EMAILS[CAROL] }
     ]);
     expect(await people(BOB)).toEqual([
       { userId: ALICE, email: EMAILS[ALICE] },

@@ -210,8 +210,15 @@ const toRecord = (row: EntryRow): E2eeContactsEntryRecord => ({
 /**
  * Everyone `userId` shares a project or a live invitation with (M2). An
  * email is returned only where the plaintext sharing flow already shows it
- * to this caller: an owner sees their members and invitees, a member and an
- * invitee see the owner and inviter. A co-member alone stays an id.
+ * to this caller: an owner sees their members, a member and an invitee see
+ * the owner and inviter. A co-member alone stays an id.
+ *
+ * A pending plaintext invitation relates its invitee to the inviter, never
+ * the inviter to the invitee: the sender alone creates it, so it would let
+ * anyone who knows a registered address learn that account's id and read
+ * its device list before the recipient agreed to anything. The invitee is
+ * related once they accept and membership decides. (An encrypted
+ * invitation relates nobody until it is accepted, either.)
  */
 async function relatedPeople(
   db: D1Database,
@@ -239,11 +246,6 @@ async function relatedPeople(
            JOIN project_members b ON b.project_id = a.project_id
            WHERE a.user_id = ?1
        ), invitation_related(user_id, email_known) AS (
-         SELECT u.id, 1 FROM project_invitations i
-           JOIN users u ON u.email = i.email
-           WHERE i.invited_by_user_id = ?1 AND i.revoked_at IS NULL
-             AND i.accepted_at IS NULL AND i.expires_at >= ?2
-         UNION ALL
          SELECT i.invited_by_user_id, 1 FROM project_invitations i
            WHERE i.revoked_at IS NULL AND i.accepted_at IS NULL
              AND i.expires_at >= ?2
@@ -284,7 +286,11 @@ async function relatedPeople(
   }));
 }
 
-/** Whether `userId` may read `targetId`'s device list (M2). */
+/**
+ * Whether `userId` may read `targetId`'s device list (M2). A pending
+ * plaintext invitation lets only its invitee look up the inviter
+ * (`relatedPeople`).
+ */
 async function mayLookUp(
   db: D1Database,
   userId: string,
@@ -328,11 +334,8 @@ async function mayLookUp(
            WHERE a.user_id = ?1 AND b.user_id = ?2)
          OR EXISTS (SELECT 1 FROM project_invitations i
            WHERE i.revoked_at IS NULL AND i.accepted_at IS NULL
-             AND i.expires_at >= ?3 AND (
-             (i.invited_by_user_id = ?1
-               AND i.email = (SELECT email FROM users WHERE id = ?2))
-             OR (i.invited_by_user_id = ?2
-               AND i.email = (SELECT email FROM users WHERE id = ?1))))${encrypted}${authors}
+             AND i.expires_at >= ?3 AND i.invited_by_user_id = ?2
+             AND i.email = (SELECT email FROM users WHERE id = ?1))${encrypted}${authors}
          AS related`
     )
     .bind(userId, targetId, now, ...(encrypted ? [Date.now()] : []))

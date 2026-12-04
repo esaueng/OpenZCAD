@@ -13,7 +13,8 @@ import {
   additiveUnitManifest,
   browserSpecsFromChanges,
   changedPaths,
-  selectCI
+  selectCI,
+  selectSeal2
 } from '../scripts/ci-selection.mjs';
 import {
   DEFAULT_UNIT_WEIGHT_SECONDS,
@@ -486,4 +487,21 @@ describe('critical and affected CI selection', () => {
     // coverage and parallel files. The deadline is this case's own budget,
     // not a bound on discovery.
   }, 120_000);
+});
+
+describe('Seal 2 native vector selection', () => {
+  it('runs for missing inventory and changes to the record or its checkers', () => {
+    expect(selectSeal2([])).toBe(true);
+    for (const path of [
+      'apps/desktop/device-keys/src/seal2_vectors.txt',
+      'tools/seal2-check/seal2_test.go',
+      'packages/crypto/src/seal-v2.ts',
+      'apps/web/worker/e2eePqAccountKeys.ts',
+      'test/seal2-interop.test.ts',
+      '.github/workflows/checks.yml'
+    ]) {
+      expect(selectSeal2([path]), path).toBe(true);
+    }
+    expect(selectSeal2(['apps/web/src/components/TopBar.tsx'])).toBe(false);
+  });
 });

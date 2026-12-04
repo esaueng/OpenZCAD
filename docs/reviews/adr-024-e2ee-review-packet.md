@@ -24,20 +24,28 @@ completes, and a changed identity blocks instead (§3.10, §6, question 14).
 
 <!-- TODO(review-freeze): the coordinator sets the frozen tag and commit when the review starts. -->
 
-| Item                   | Value                                                                                                                                               |
-| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Repository             | `esaueng/OpenZCAD`                                                                                                                                  |
-| Review tag             | **TBD**: set when the review is scheduled                                                                                                           |
-| Review commit          | **TBD**: the full 40-character SHA of that tag                                                                                                      |
-| Historical audit basis | `8b2f68d3eda33092eba97a062e58934c9deec1e3`, the merged [#959](https://github.com/esaueng/OpenZCAD/pull/959) tree                                    |
-| Packet refreshed       | 2026-10-27: audit follow-ups in held [#968](https://github.com/esaueng/OpenZCAD/pull/968); select its final qualified commit before freezing review |
+| Item          | Value                                                                       |
+| ------------- | --------------------------------------------------------------------------- |
+| Repository    | `esaueng/OpenZCAD`                                                          |
+| Review tag    | **Owner to fill** when scheduling the review                                |
+| Review commit | **Owner to fill** with the tag's full 40-character SHA, including stage (b) |
 
-Review the frozen commit, not `main`. Phase 8 slices land behind
-off-by-default flags while the review runs; findings against later commits
-are welcome but should name the commit.
+Review the frozen commit. Name the commit for any findings against later
+code. The earlier audit used the pre-PQ
+[#959](https://github.com/esaueng/OpenZCAD/pull/959) tree
+(`8b2f68d3eda33092eba97a062e58934c9deec1e3`).
 
 ### In scope
 
+- The [PQ migration amendment](../adrs/ADR-024-end-to-end-encrypted-projects.md#amendment-2026-12-02-post-quantum-migration)
+  and its stage (a) and stage (b) implementation. Review Seal 2 and hybrid
+  signatures, the switch and its rollout gate, the PQ floor and its
+  Worker enforcement, post-floor device and credential flows, and the
+  native device-key bridge. Include the exact pinned dependencies
+  `@noble/post-quantum` 0.7.1 (`packages/crypto/package.json`) and
+  RustCrypto `ml-kem` 0.3.4 and `ml-dsa` 0.1.2
+  (`apps/desktop/device-keys/Cargo.toml`). Confirm those pins against the
+  frozen target and review any updates in that target.
 - `packages/crypto` (all of `src/`): envelopes, STREAM chunking, key
   wrapping and sealing, signatures, version log, device lists, contacts,
   share links, invitations, account-key MACs and fixed codes.

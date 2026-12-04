@@ -1492,8 +1492,7 @@ async function handleSetup(
 async function handleReplaceIdentity(
   db: WriteDatabase,
   userId: string,
-  body: Record<string, unknown>,
-  pqSwitchOpen: boolean
+  body: Record<string, unknown>
 ): Promise<E2eeAccountResponse> {
   const generation = body.generation;
   if (!Number.isSafeInteger(generation) || (generation as number) < 2) {
@@ -1526,20 +1525,6 @@ async function handleReplaceIdentity(
       'The encryption identity changed meanwhile. Reload and try again.'
     );
   }
-  // A classical account's version 4 replacement would be its floor: only
-  // where the switch is open. A switched account's always passes.
-  if (isPqEntryBytes(signed.entry)) {
-    await requirePqSwitchOpen(db, userId, pqSwitchOpen);
-  }
-  // A switched account (its marker is per user, not per identity) gets
-  // every key of a replacement identity by Seal 2 only; an account with no
-  // floor, by Seal 1 only.
-  if (isPqEntryBytes(signed.entry) || (await accountPastFloor(db, userId))) {
-    checkSeal2Deliveries(wraps);
-  } else {
-    checkNoSeal2Deliveries(wraps);
-  }
-  requireEntrySignatureLength(signed);
   // Verify the old list once, and bind the write to its head below.
   const oldIdentityKey = fromBase64Url(current.identity_key);
   const oldList = await verifiedChain(
@@ -1567,11 +1552,17 @@ async function handleReplaceIdentity(
       invalid('The replaced identity has no post-quantum floor to extend');
     }
     checkSeal2Deliveries(wraps);
-  } else if (hybrid || pqGenesis) {
-    invalid(
-      'An identity that has not switched is replaced classically; switch to post-quantum keys afterwards'
-    );
+  } else {
+    // Replacement cannot introduce an account's first floor. First setup
+    // and a floor append are the writes that depend on the rollout gate.
+    if (hybrid || pqGenesis) {
+      invalid(
+        'An identity that has not switched is replaced classically; switch to post-quantum keys afterwards'
+      );
+    }
+    checkNoSeal2Deliveries(wraps);
   }
+  requireEntrySignatureLength(signed);
   if (!hybrid && transition.statement.byteLength > MAX_TRANSITION_BYTES) {
     invalid(
       `transition.statement must be at most ${MAX_TRANSITION_BYTES} bytes`
@@ -1787,7 +1778,9 @@ function removedDevices(
  * only the devices it keeps. Revocation cutoffs (device removal) name
  * devices revoked within one list, so a device the new genesis drops that
  * signed a version, envelope or key archive of one of the account's
- * encrypted projects keeps the replacement from landing: browsers could no
+ * encrypted projects, or of another owner's encrypted project it belongs
+ * or belonged to (`memberSignedProjectsFence`), keeps the replacement from
+ * landing: browsers could no
  * longer resolve what it signed. A device that signed nothing is dropped as
  * before.
  * Nothing to check before migration 0033.
@@ -1817,14 +1810,62 @@ async function projectSignerFence(
     return { sql: '1 = 1', binds: [] };
   }
   const migrations = await isE2eeProjectMigrationStorageReady(db);
-  const fence = signedProjectsFence(
+  const owned = signedProjectsFence(
     userId,
     `p.storage_format = 2${migrations ? ` OR ${STAGED_FOR_ENCRYPTION_SQL}` : ''}`,
     removedDeviceIds,
     migrations ? STAGED_FOR_ENCRYPTION_SQL : undefined
   );
+  const shared = memberSignedProjectsFence(userId, removedDeviceIds);
+  const fence = {
+    sql: `${owned.sql} AND ${shared.sql}`,
+    binds: [...owned.binds, ...shared.binds]
+  };
   await refuseIfSigned(db, fence);
   return fence;
+}
+
+/**
+ * Holds while none of `deviceIds` signed a version, envelope or key
+ * archive of an encrypted project someone else owns. A member's devices
+ * sign there too (an editor's saves and project info, a committer's key
+ * archives), and the project's other members verify that history against
+ * the member's device list long after the member left or was removed
+ * (`e2eeContacts.ts`), so a replacement dropping such a device would leave
+ * the owner's history unverifiable just as for the account's own projects.
+ *
+ * Device ids are chosen per account, so a record counts only when it is
+ * this account's: a version by its signer user, an envelope or key archive
+ * by a device that held one of this account's leaves in that project.
+ */
+function memberSignedProjectsFence(
+  userId: string,
+  deviceIds: readonly string[]
+): { sql: string; binds: string[] } {
+  const marks = 'SELECT value FROM json_each(?)';
+  const ids = JSON.stringify(deviceIds);
+  const ownLeaf = (column: string) =>
+    `EXISTS (SELECT 1 FROM e2ee_project_leaves sl
+             WHERE sl.project_id = p.id AND sl.user_id = ?
+               AND sl.device_id = ${column})`;
+  return {
+    sql: `(NOT EXISTS (SELECT 1 FROM projects p
+       WHERE p.user_id <> ? AND p.storage_format = 2
+         AND EXISTS (SELECT 1 FROM e2ee_project_leaves ml
+                     WHERE ml.project_id = p.id AND ml.user_id = ?)
+         AND (EXISTS (SELECT 1 FROM e2ee_project_versions v
+                      WHERE v.project_id = p.id AND v.signer_user_id = ?
+                        AND v.signer_device_id IN (${marks}))
+           OR EXISTS (SELECT 1 FROM e2ee_project_envelopes e
+                      WHERE e.project_id = p.id
+                        AND e.signer_device_id IN (${marks})
+                        AND ${ownLeaf('e.signer_device_id')})
+           OR EXISTS (SELECT 1 FROM e2ee_key_archives a
+                      WHERE a.project_id = p.id
+                        AND a.signer_device_id IN (${marks})
+                        AND ${ownLeaf('a.signer_device_id')}))))`,
+    binds: [userId, userId, userId, ids, ids, userId, ids, userId]
+  };
 }
 
 /** A project `p` with a live 'encrypt' staging (migration 0042). */
@@ -3716,7 +3757,8 @@ export async function handleE2eeRequest(
         request,
         pathname,
         rawDb,
-        userId
+        userId,
+        db.authorization
       );
     }
     if (isE2eeShareLinkPath(pathname)) {
@@ -3868,8 +3910,7 @@ export async function handleE2eeRequest(
         await handleReplaceIdentity(
           db,
           userId,
-          await readBody(request, MAX_GENESIS_BODY_BYTES),
-          pqSwitchEnabled
+          await readBody(request, MAX_GENESIS_BODY_BYTES)
         )
       );
     }

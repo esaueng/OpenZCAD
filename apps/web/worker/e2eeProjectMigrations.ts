@@ -41,7 +41,8 @@ import { isProjectCommentStorageReady } from './projectComments';
  * 0043), runs the same machine with direction `decrypt` for an encrypted
  * project only its owner holds (no members, share links or pending
  * invitations, plaintext or encrypted, slices 5-3a and 5-10) on an account whose
- * "Encrypt new projects" opt-in is off (decision D2):
+ * "Encrypt new projects" opt-in is off (decision D2). Past the PQ floor,
+ * the stored "off" must name the account's current post-floor key.
  *
  * - The start locks the encrypted room; while staging, encrypted content
  *   writes and the room refuse with 409 PROJECT_MIGRATING (`e2ee.ts`,
@@ -80,6 +81,7 @@ import {
   DECRYPT_STAGED_BLOB_METADATA_KEY,
   E2EE_MIGRATION_CODES,
   E2EE_MIGRATION_LEASE_TTL_MS,
+  E2EE_PQ_ENCRYPTION_REQUIRED_CODE,
   MAX_DECRYPT_STAGED_SESSIONS,
   type E2eeDecryptStagingResponse,
   type E2eeMigrationAttemptExpectation,
@@ -136,6 +138,7 @@ import {
   type BatchResult
 } from './e2eeProjects';
 import { ENCRYPTED_DOCUMENT_MARKER } from './e2eeProjectDocuments';
+import { plaintextCreationFloor } from './e2eePqAccountKeys';
 import {
   NEVER,
   abandonedReaddStatements,
@@ -2249,11 +2252,19 @@ const decryptOptedIn = (): never =>
     'Your account encrypts new projects, so it cannot hold a plaintext one. Turn off “Encrypt new projects” in Settings › Encryption first.'
   );
 
-async function requireDecryptable(
-  ctx: Context,
-  projectId: string,
-  now: number
-): Promise<SharingTables> {
+async function requirePlaintextFloorOpen(ctx: Context) {
+  const floor = await plaintextCreationFloor(ctx.db, ctx.userId);
+  if (floor.closed) {
+    refuse(
+      409,
+      E2EE_PQ_ENCRYPTION_REQUIRED_CODE,
+      'This account uses post-quantum end-to-end encryption. Unlock encryption in Settings › Encryption and turn off “Encrypt new projects” before turning off this project’s encryption.'
+    );
+  }
+  return floor.guard;
+}
+
+async function requireDecryptable(ctx: Context, projectId: string, now: number) {
   const sharing = await sharingTables(ctx.db);
   const row = await ctx.db
     .prepare(
@@ -2264,7 +2275,7 @@ async function requireDecryptable(
     .first<{ shared: number; opted_in: number }>();
   if (row?.opted_in) decryptOptedIn();
   if (row?.shared) decryptShared();
-  return sharing;
+  return { sharing, floor: await requirePlaintextFloorOpen(ctx) };
 }
 
 async function startDecrypt(
@@ -2305,7 +2316,7 @@ async function startDecrypt(
   }
   const now = Date.now();
   const nowIso = new Date(now).toISOString();
-  const sharing = await requireDecryptable(ctx, projectId, now);
+  const { sharing, floor } = await requireDecryptable(ctx, projectId, now);
   const leaseId = newLeaseId();
   const expiresAt = now + E2EE_MIGRATION_LEASE_TTL_MS;
   if (existing?.state === 'staging') {
@@ -2330,7 +2341,8 @@ async function startDecrypt(
            SET device_id = ?, lease_id = ?, lease_expires_at = ?, updated_at = ?
            WHERE project_id = ? AND state = 'staging' AND direction = 'decrypt'
              AND owner_user_id = ? AND (lease_id IS ? OR lease_expires_at <= ?)
-             AND ${ctx.authorization.sql}`
+             AND ${ctx.authorization.sql}
+             AND ${floor.sql}`
         )
         .bind(
           deviceId,
@@ -2341,10 +2353,12 @@ async function startDecrypt(
           ctx.userId,
           existing.lease_id,
           now,
-          ...ctx.authorization.binds
+          ...ctx.authorization.binds,
+          ...floor.bindings
         )
     ]);
     if ((results[0]?.meta?.changes ?? 0) !== 1) {
+      await requirePlaintextFloorOpen(ctx);
       const current = await migrationRow(ctx.db, projectId);
       if (current?.state === 'staging') {
         refuse(
@@ -2395,6 +2409,7 @@ async function startDecrypt(
              AND p.status <> 'deleted' AND ${ctx.authorization.sql}
              AND NOT ${decryptSharedSql(sharing)}
              AND NOT ${OPTED_IN_SQL}
+             AND ${floor.sql}
              AND NOT ${PLAINTEXT_ROWS_SQL}
            ON CONFLICT (project_id) DO UPDATE SET
              direction = excluded.direction, state = 'staging',
@@ -2424,6 +2439,7 @@ async function startDecrypt(
           ...ctx.authorization.binds,
           ...decryptSharedBinds(projectId, now, sharing),
           ctx.userId,
+          ...floor.bindings,
           ...plaintextRowsBinds(projectId)
         )
     ]);
@@ -2644,7 +2660,7 @@ async function cutoverDecrypt(
       'This project changed after turning its encryption off began. Abandon it and start again.'
     );
   }
-  const sharing = await requireDecryptable(ctx, projectId, now);
+  const { sharing, floor } = await requireDecryptable(ctx, projectId, now);
   if (row.staged_version < 1 || !row.staged_hash) {
     refuse(
       409,
@@ -2692,10 +2708,13 @@ async function cutoverDecrypt(
   const counts = await stagedPlaintextCounts(ctx.db, projectId);
   const nowIso = new Date(now).toISOString();
   const cut = {
+    // Keep every dependent write behind the same floor fence. A refused
+    // UPDATE changes zero rows, which does not abort the D1 batch.
     sql: `EXISTS (SELECT 1 FROM e2ee_project_migrations
                   WHERE project_id = ? AND state = 'cutover'
-                    AND direction = 'decrypt' AND cutover_at = ?)`,
-    binds: [projectId, nowIso]
+                    AND direction = 'decrypt' AND cutover_at = ?)
+          AND ${floor.sql}`,
+    binds: [projectId, nowIso, ...floor.bindings]
   };
   const statements: D1PreparedStatement[] = [
     ctx.db
@@ -2717,6 +2736,7 @@ async function cutoverDecrypt(
                = e2ee_project_migrations.source_measurement_revision
            AND NOT ${decryptSharedSql(sharing)}
            AND NOT ${OPTED_IN_SQL}
+           AND ${floor.sql}
            AND EXISTS (SELECT 1 FROM project_document_objects
                        WHERE id = ? AND project_id = ? AND state = 'committed')
            AND NOT EXISTS (${UNCOVERED_DECRYPT_SQL})
@@ -2742,6 +2762,7 @@ async function cutoverDecrypt(
         projectId,
         ...decryptSharedBinds(projectId, now, sharing),
         ctx.userId,
+        ...floor.bindings,
         head.objectId,
         projectId,
         projectId,
@@ -2797,6 +2818,7 @@ async function cutoverDecrypt(
     (results[0]?.meta?.changes ?? 0) !== 1 ||
     (results[1]?.meta?.changes ?? 0) !== 1
   ) {
+    await requirePlaintextFloorOpen(ctx);
     const current = await migrationRow(ctx.db, projectId);
     if (current?.state !== 'staging') {
       refuse(
