@@ -44,7 +44,7 @@ function decodeIndices(data: number[], minimum: number): number[] {
 it('encodes several timed frames that decode to their original indices and dimensions', async () => {
   const width = 101;
   const height = 89;
-  const encoder = new GifEncoder(width, height);
+  const encoder = new GifEncoder(width, height, true);
   let seed = 123;
   const expected = [4, 5, 4].map((delay) => {
     const indices = Array.from({ length: width * height }, () => {

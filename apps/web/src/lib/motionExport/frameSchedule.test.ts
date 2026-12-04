@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { motionFrameSchedule } from './frameSchedule';
 
 describe('motion export frame schedule', () => {
-  it('samples the complete study and gives each frame a positive delay', () => {
+  it('samples the study at the playback rate with no duplicate end frame', () => {
     const schedule = motionFrameSchedule(0.4, 10);
     expect(schedule.count).toBe(4);
     const frames = Array.from({ length: schedule.count }, (_, index) =>
@@ -10,9 +10,9 @@ describe('motion export frame schedule', () => {
     );
     expect(frames.map(({ timeS }) => timeS)).toEqual([
       0,
-      0.4 / 3,
-      (2 * 0.4) / 3,
-      0.4
+      0.1,
+      0.2,
+      (3 * 0.4) / 4
     ]);
     expect(frames.map(({ delayCs }) => delayCs)).toEqual([10, 10, 10, 10]);
   });
@@ -31,10 +31,10 @@ describe('motion export frame schedule', () => {
     );
   });
 
-  it('uses the minimum two GIF frames and keeps both endpoint poses', () => {
+  it('uses two samples for very short GIFs', () => {
     const schedule = motionFrameSchedule(0.01, 30);
     expect(schedule.count).toBe(2);
     expect(schedule.frame(0)).toMatchObject({ timeS: 0, delayCs: 2 });
-    expect(schedule.frame(1)).toMatchObject({ timeS: 0.01, delayCs: 2 });
+    expect(schedule.frame(1)).toMatchObject({ timeS: 0.005, delayCs: 2 });
   });
 });

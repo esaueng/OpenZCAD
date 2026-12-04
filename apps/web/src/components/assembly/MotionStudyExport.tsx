@@ -143,7 +143,7 @@ function MotionExportDialog({
       }}
     >
       <h2 id={title}>Export {study.name}</h2>
-      <p>Study duration {study.durationS} s</p>
+      <p>One forward pass · {study.durationS} s</p>
       {unavailable && (
         <p role="alert">
           This browser cannot export “{study.name}” as WebM or GIF.

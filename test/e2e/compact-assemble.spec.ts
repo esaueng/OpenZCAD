@@ -550,7 +550,7 @@ test.describe('Assemble in the compact sheet', () => {
   }
 
   test(
-    'downloads each frame of a short two-body animation as GIF',
+    'downloads GIF and WebM from a short two-body animation',
     { tag: '@ci-smoke' },
     async ({ page }) => {
       test.setTimeout(120_000);
@@ -636,6 +636,48 @@ test.describe('Assemble in the compact sheet', () => {
         moving: true,
         lastTimestamp: 300_000
       });
+      await expect(playhead).toHaveText(time!);
+
+      await tapInSheet(
+        timeline.getByRole('button', { name: 'Export animation' })
+      );
+      await dialog.getByLabel('Format').selectOption('webm');
+      await dialog.getByLabel('Frame rate').selectOption('10');
+      const recording = page.waitForEvent('download');
+      await dialog.getByRole('button', { name: 'Download' }).click();
+      const video = await recording;
+      expect(video.suggestedFilename()).toBe('Animation export - Swing.webm');
+      const webm = await readFile(await video.path());
+      expect([...webm.subarray(0, 4)]).toEqual([0x1a, 0x45, 0xdf, 0xa3]);
+      const videoInfo = await page.evaluate(async (base64) => {
+        const data = Uint8Array.from(atob(base64), (char) =>
+          char.charCodeAt(0)
+        );
+        const url = URL.createObjectURL(
+          new Blob([data], { type: 'video/webm' })
+        );
+        const player = document.createElement('video');
+        player.muted = true;
+        player.src = url;
+        try {
+          const ended = new Promise<void>((resolve) => {
+            player.onended = () => resolve();
+          });
+          await player.play();
+          await ended;
+          return {
+            width: player.videoWidth,
+            height: player.videoHeight,
+            frames: player.getVideoPlaybackQuality().totalVideoFrames
+          };
+        } finally {
+          player.removeAttribute('src');
+          player.load();
+          URL.revokeObjectURL(url);
+        }
+      }, webm.toString('base64'));
+      expect(videoInfo).toMatchObject({ width: 1280, height: 720 });
+      expect(videoInfo.frames).toBeGreaterThan(1);
       await expect(playhead).toHaveText(time!);
     }
   );

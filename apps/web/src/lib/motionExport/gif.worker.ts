@@ -1,7 +1,7 @@
 import { GifEncoder } from './gifEncoder';
 
 export type GifRequest =
-  | { kind: 'start'; width: number; height: number }
+  | { kind: 'start'; width: number; height: number; loop: boolean }
   | { kind: 'frame'; rgba: Uint8Array; delayCs: number }
   | { kind: 'finish' };
 
@@ -16,7 +16,7 @@ self.onmessage = (event: MessageEvent<GifRequest>) => {
   const request = event.data;
   try {
     if (request.kind === 'start') {
-      encoder = new GifEncoder(request.width, request.height);
+      encoder = new GifEncoder(request.width, request.height, request.loop);
     } else if (!encoder) {
       throw new Error('The GIF encoder was not started.');
     } else if (request.kind === 'frame') {

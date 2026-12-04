@@ -1,4 +1,5 @@
 import {
+  assemblyExplodeOffset,
   motionStudyDrivers,
   motionStudyValues,
   solveAssembly,
@@ -14,6 +15,7 @@ import {
   webmWriter,
   webmType
 } from './animationWriters';
+import { getAssemblyRuntime } from '../assembly/assemblyRuntime';
 import { motionFrameSchedule } from './frameSchedule';
 
 export type AnimationFormat = 'gif' | 'webm';
@@ -75,6 +77,15 @@ export async function encodeStudy(
 
   const schedule = motionFrameSchedule(study.durationS, options.fps);
   const drivers = motionStudyDrivers(study);
+  const { exploded, explodeOverrides } = getAssemblyRuntime();
+  const offsets = new Map(
+    exploded
+      ? [...view.bodyByComponent.keys()].map((id) => [
+          id,
+          explodeOverrides.get(id) ?? assemblyExplodeOffset(set, id)
+        ])
+      : []
+  );
   const matricesAt = (timeS: number) => {
     const { poses } = solveAssembly(
       set,
@@ -84,7 +95,19 @@ export async function encodeStudy(
     const matrices = new Map<BodyId, number[]>();
     for (const [id, bodyId] of view.bodyByComponent) {
       const pose = poses.get(id);
-      if (pose) matrices.set(bodyId, transformToMatrix4(pose));
+      if (!pose) continue;
+      const offset = offsets.get(id);
+      const translated = offset
+        ? {
+            q: pose.q,
+            t: {
+              x: pose.t.x + offset.x,
+              y: pose.t.y + offset.y,
+              z: pose.t.z + offset.z
+            }
+          }
+        : pose;
+      matrices.set(bodyId, transformToMatrix4(translated));
     }
     return matrices;
   };
@@ -113,7 +136,7 @@ export async function encodeStudy(
 
   const writer =
     options.format === 'gif'
-      ? gifWriter(width, height, signal)
+      ? gifWriter(width, height, study.playback === 'loop', signal)
       : webmWriter(width, height, signal);
   try {
     for (let i = 0; i < schedule.count; i++) {

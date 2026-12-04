@@ -65,7 +65,8 @@ export class GifEncoder {
 
   constructor(
     private readonly width: number,
-    private readonly height: number
+    private readonly height: number,
+    loop: boolean
   ) {
     const palette = new Uint8Array(256 * 3);
     for (let i = 0; i < 256; i++) {
@@ -76,20 +77,23 @@ export class GifEncoder {
     this.parts = [
       new TextEncoder().encode('GIF89a'),
       Uint8Array.of(...word(width), ...word(height), 0xf7, 0, 0),
-      palette,
-      // NETSCAPE2.0 application extension with an infinite loop count.
-      Uint8Array.of(
-        0x21,
-        0xff,
-        11,
-        ...new TextEncoder().encode('NETSCAPE2.0'),
-        3,
-        1,
-        0,
-        0,
-        0
-      )
+      palette
     ];
+    // NETSCAPE2.0 application extension with an infinite loop count.
+    if (loop)
+      this.parts.push(
+        Uint8Array.of(
+          0x21,
+          0xff,
+          11,
+          ...new TextEncoder().encode('NETSCAPE2.0'),
+          3,
+          1,
+          0,
+          0,
+          0
+        )
+      );
   }
 
   addFrame(rgba: Uint8Array, delayCs: number): void {

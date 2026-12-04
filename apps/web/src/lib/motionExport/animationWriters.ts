@@ -30,6 +30,7 @@ export function frameScheduleYield(
 export function gifWriter(
   width: number,
   height: number,
+  loop: boolean,
   signal: AbortSignal
 ): AnimationWriter {
   let activeWorker: Worker | undefined;
@@ -76,7 +77,7 @@ export function gifWriter(
   return {
     async add(rgba, frame) {
       if (!started) {
-        await send({ kind: 'start', width, height });
+        await send({ kind: 'start', width, height, loop });
         started = true;
       }
       await send({ kind: 'frame', rgba, delayCs: frame.delayCs }, [
@@ -139,6 +140,7 @@ export function webmWriter(
   }
   const chunks: Blob[] = [];
   let failure: Error | undefined;
+  let nextFrameAt = 0;
   recorder.ondataavailable = ({ data }) => {
     if (data.size) chunks.push(data);
   };
@@ -149,6 +151,15 @@ export function webmWriter(
   };
   return {
     async add(rgba, frame) {
+      if (nextFrameAt > 0)
+        await frameScheduleYield(
+          Math.max(0, nextFrameAt - performance.now()),
+          signal
+        );
+      if (document.hidden)
+        throw new Error(
+          'Keep this tab visible while recording WebM, or choose GIF.'
+        );
       if (failure) throw failure;
       if (recorder.state === 'inactive') recorder.start();
       track.requestFrame();
@@ -157,12 +168,15 @@ export function webmWriter(
         0,
         0
       );
-      // MediaRecorder clocks the stream itself. Give each requested frame
-      // its own paint and hold period, even if the previous render was slow.
-      await frameScheduleYield(frame.holdMs, signal);
+      // Render the next sample during this hold. A slow render can extend
+      // it, but a fast render still leaves each frame its own paint.
+      nextFrameAt = performance.now() + frame.holdMs;
     },
     async finish() {
-      signal.throwIfAborted();
+      await frameScheduleYield(
+        Math.max(0, nextFrameAt - performance.now()),
+        signal
+      );
       if (failure) throw failure;
       await new Promise<void>((resolve, reject) => {
         const abort = () => reject(signal.reason);
