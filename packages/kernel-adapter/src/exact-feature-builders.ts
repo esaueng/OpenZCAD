@@ -5757,10 +5757,10 @@ function buildFeatureByKind(
       buildRevolveFeature(ctx, feature, feature.data);
       break;
     case 'loft':
-      buildLoftFeature(ctx, feature, data);
+      buildLoftFeature(ctx, feature, data as FeatureDataOf<'loft'>);
       break;
     case 'sweep':
-      buildSweepFeature(ctx, feature, data);
+      buildSweepFeature(ctx, feature, data as FeatureDataOf<'sweep'>);
       break;
     case 'helical-sweep':
       buildHelicalSweepFeature(ctx, feature);

@@ -17,7 +17,8 @@ import {
 import {
   PROJECT_DOCUMENT_SCHEMA_VERSION,
   toUserId,
-  type ProfileOperationData
+  type ProfileOperationData,
+  type ProjectDocument
 } from '@openzcad/shared';
 import { inferProfileOperation } from '../apps/web/src/lib/extrudeInference';
 import { faceSketchAttachment } from '../apps/web/src/lib/faceSketchAttachment';
@@ -49,7 +50,7 @@ function fixture(tool: 'revolve' | 'loft' | 'sweep', enclosing: boolean) {
   const profile = {
     sketchId: first.sketchId,
     profile: {
-      all: true,
+      all: true as const,
       sourceEntityIds: findSketch(first.document, first.sketchId)!.objectIds
     }
   };
@@ -254,7 +255,9 @@ describe(
             targetBodyId
           });
           const rebuilt = await derive(
-            normalizeDocument(JSON.parse(JSON.stringify(resolved.document)))
+            normalizeDocument(
+              JSON.parse(JSON.stringify(resolved.document)) as ProjectDocument
+            )
           );
           expect(rebuilt.warnings).toEqual([]);
           expect(rebuilt.bodyRepresentations[targetBodyId]?.consumed).toBe(
@@ -270,10 +273,14 @@ describe(
       it(`${tool} preserves a legacy new body and can undo a persisted override`, async () => {
         const { document, targetBodyId, ids, commandFor } = fixture(tool, true);
         const legacy = commandFor(undefined).apply(document);
-        const normalized = normalizeDocument({
-          ...legacy,
-          schemaVersion: PROJECT_DOCUMENT_SCHEMA_VERSION - 1
-        });
+        const normalized = normalizeDocument(
+          JSON.parse(
+            JSON.stringify({
+              ...legacy,
+              schemaVersion: PROJECT_DOCUMENT_SCHEMA_VERSION - 1
+            })
+          ) as ProjectDocument
+        );
         const feature = listFeaturesInOrder(normalized).at(-1)!;
         expect(feature.data).not.toHaveProperty('operation');
         const old = await kernel.syncDocument(normalized);

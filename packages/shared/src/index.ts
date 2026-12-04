@@ -2692,11 +2692,10 @@ export const FULL_REVOLVE_ANGLE_DEG = 360;
 export type ExtrudeOperation = 'new-body' | 'add' | 'cut' | 'intersect';
 
 /** A standalone profile solid has no target. Automatic is a creation choice. */
-export interface ProfileOperationData {
+export type ProfileOperationData = {
   operation?: Exclude<ExtrudeOperation, 'intersect'>;
   targetBodyId?: BodyId;
-}
-
+};
 
 /**
  * Persistent reference to one derived bounded sketch cell.

@@ -818,7 +818,7 @@ export function InPlaceCommandBar({
           </summary>
           <div className="in-place-command-options-panel in-place-params">
             {profileOptions && (
-              <PanelSection compact boxed collapsed={false}>
+              <PanelSection label={undefined} compact boxed collapsed={false}>
                 {profileOptions.rows.map((option) => (
                   <OptionRow
                     key={option.id}

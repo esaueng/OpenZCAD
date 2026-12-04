@@ -1020,7 +1020,7 @@ export function useInPlaceCommand(
     return out;
   }, [heldValues, session?.raws]);
   const chosen = useMemo(() => session?.options ?? {}, [session?.options]);
-  const request = useMemo(() => {
+  const request = useMemo<InPlaceRequest | null>(() => {
     if (!spec || targetMissingSentence || !spec.ready(slots, chosen, ctx))
       return null;
     const request = spec.request(slots, paramValues, chosen, ctx, numbers);
