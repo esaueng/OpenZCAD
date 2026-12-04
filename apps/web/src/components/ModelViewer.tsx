@@ -2759,6 +2759,54 @@ function spaceMousePivot(
   return box.isEmpty() ? null : box.getCenter(new THREE.Vector3());
 }
 
+/**
+ * The camera pose the opening fit chose and the bounds it framed, kept
+ * while the opened model's projection is still pending (a restored session
+ * shows its bodies one by one; see `exact-session-snapshot.ts`).
+ */
+export interface OpeningFit {
+  box: THREE.Box3;
+  pose: number[];
+}
+
+/** Camera position and orbit target, as one comparable list. */
+export function cameraPose(
+  camera: THREE.Camera,
+  target: THREE.Vector3
+): number[] {
+  return [...camera.position.toArray(), ...target.toArray()];
+}
+
+/**
+ * After the bodies change: while nobody has moved the camera since the
+ * opening fit, a model that grew past what it framed is framed again
+ * (`refit` fits and returns the new pose), so a reopen whose first body is
+ * small does not open on that body alone, and persist that pose. Returns
+ * the fit to keep: none once the camera was moved or the projection is
+ * complete.
+ */
+export function followOpeningGrowth(
+  fit: OpeningFit,
+  current: { box: THREE.Box3; pose: number[] },
+  pending: boolean,
+  refit: () => number[]
+): OpeningFit | null {
+  // Rounding drifts the pose in its last digits from frame to frame.
+  const reach =
+    1e-6 * (1 + Math.hypot(fit.pose[0]!, fit.pose[1]!, fit.pose[2]!));
+  if (
+    current.pose.length !== fit.pose.length ||
+    current.pose.some(
+      (value, axis) => Math.abs(value - fit.pose[axis]!) > reach
+    )
+  )
+    return null;
+  let kept = fit;
+  if (!current.box.isEmpty() && !fit.box.containsBox(current.box))
+    kept = { box: current.box.clone(), pose: refit() };
+  return pending ? kept : null;
+}
+
 export function startRequestedView(
   context: Pick<
     SceneContext,
@@ -3043,6 +3091,8 @@ export function ModelViewer({
   const contextRef = useRef<SceneContext | null>(null);
   /** The opening fit following the stage under the cover (see its use). */
   const openingFollowRef = useRef(0);
+  /** The opening fit while the opened model grows (`followOpeningGrowth`). */
+  const openingFitRef = useRef<OpeningFit | null>(null);
   useEffect(() => () => cancelAnimationFrame(openingFollowRef.current), []);
   /** The Assemble workspace's posing, glyphs and drags (AS02). */
   const assemblyViewportRef = useRef<AssemblyViewport | null>(null);
@@ -16744,28 +16794,59 @@ export function ModelViewer({
       addSelectionCallout(focusBox, callout.label ?? [], null);
     }
 
-    if (!context.hasFitCamera && context.bodyGroup.children.length > 0) {
-      // Into the clear stage on a phone, where the rails cover a third of
-      // the canvas; the whole canvas otherwise.
-      const canvas = context.renderer.domElement;
-      const fitOpening = (frame: NdcFrame | undefined) => {
-        fitCameraToObjects(
-          context.camera,
-          context.controls.target,
-          context.bodyGroup.children,
-          frame
-        );
-        if (context.projection === 'orthographic') {
-          context.syncOrthographic(true);
+    // Into the clear stage on a phone, where the rails cover a third of
+    // the canvas; the whole canvas otherwise.
+    const canvas = context.renderer.domElement;
+    const fitOpening = (frame: NdcFrame | undefined) => {
+      fitCameraToObjects(
+        context.camera,
+        context.controls.target,
+        context.bodyGroup.children,
+        frame
+      );
+      if (context.projection === 'orthographic') {
+        context.syncOrthographic(true);
+      }
+      context.controls.update();
+      const view = context.captureView();
+      onViewChangeRef.current(view);
+      onViewSettledRef.current(view);
+    };
+    const modelBox = () => {
+      const box = new THREE.Box3();
+      for (const child of context.bodyGroup.children) box.expandByObject(child);
+      return box;
+    };
+    const openingPending = geometryTraceRef.current?.analysis === 'pending';
+    if (
+      context.hasFitCamera &&
+      bodiesChanged &&
+      openingFitRef.current &&
+      context.bodyGroup.children.length > 0
+    ) {
+      openingFitRef.current = followOpeningGrowth(
+        openingFitRef.current,
+        {
+          box: modelBox(),
+          pose: cameraPose(context.camera, context.controls.target)
+        },
+        openingPending,
+        () => {
+          fitOpening(measureOpeningFrame(canvas));
+          return cameraPose(context.camera, context.controls.target);
         }
-        context.controls.update();
-        const view = context.captureView();
-        onViewChangeRef.current(view);
-        onViewSettledRef.current(view);
-      };
+      );
+    }
+    if (!context.hasFitCamera && context.bodyGroup.children.length > 0) {
       let frame = measureOpeningFrame(canvas);
       fitOpening(frame);
       context.hasFitCamera = true;
+      openingFitRef.current = openingPending
+        ? {
+            box: modelBox(),
+            pose: cameraPose(context.camera, context.controls.target)
+          }
+        : null;
       // A model built before the workspace's panels mount (a second project
       // in a session, its kernel and chunks already warm) was framed
       // without them: the Mounting Bracket opened on an iPad with its boss
@@ -16804,6 +16885,11 @@ export function ModelViewer({
             frame = next;
             fitOpening(frame);
             fitted = pose();
+            if (openingFitRef.current)
+              openingFitRef.current = {
+                ...openingFitRef.current,
+                pose: fitted
+              };
             context.requestRender();
           }
           openingFollowRef.current = requestAnimationFrame(follow);
