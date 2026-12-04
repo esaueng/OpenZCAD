@@ -20,6 +20,7 @@ import {
   ArrowRight,
   Box,
   Check,
+  ChevronDown,
   ChevronRight,
   Cloud,
   CloudAlert,
@@ -123,6 +124,7 @@ import { DemoModelIcon } from './DemoModelIcon';
 import { PartThumbnail } from './PartThumbnail';
 import type { ProjectProperties } from '../lib/projectProperties';
 import { formatBytes } from '../lib/formatBytes';
+import { useDelayedUnmount } from '../hooks/useDelayedUnmount';
 import {
   StorageBar,
   storageFigure,
@@ -135,6 +137,8 @@ import { storageLevel, storageLimitOf, storedBytes } from '../lib/storageUsage';
 const ProjectPropertiesDialog = lazyWithStaleChunkNotice(async () => ({
   default: (await import('./ProjectPropertiesDialog')).ProjectPropertiesDialog
 }));
+/** The compact storage card's fold, in and out; matches `--dur-base`. */
+const STORAGE_FOLD_MS = 200;
 /** Opened from the storage readout; the readout itself stays eager. */
 const StorageUsagePanel = lazyWithStaleChunkNotice(async () => ({
   default: (await import('./StorageUsagePanel')).StorageUsagePanel
@@ -901,6 +905,20 @@ export function StartScreen({
     const timer = window.setTimeout(warm, 2_000);
     return () => window.clearTimeout(timer);
   }, []);
+  // On a phone the storage details unfold into the readout's own card; a
+  // first tap that waited on their chunk drew the card open with nothing
+  // under it. Warm it once idle, as the selection bar is.
+  useEffect(() => {
+    if (!compact || prefersSavingData()) return;
+    const warm = () =>
+      void import('./StorageUsagePanel').catch(() => undefined);
+    if (typeof window.requestIdleCallback === 'function') {
+      const idle = window.requestIdleCallback(warm, { timeout: 5_000 });
+      return () => window.cancelIdleCallback(idle);
+    }
+    const timer = window.setTimeout(warm, 2_000);
+    return () => window.clearTimeout(timer);
+  }, [compact]);
   // The suggested name is selected when the field takes focus, so typing a
   // real one replaces it rather than landing inside "Lucky Quokka". Once
   // anything is typed the field behaves as any other, and a click places
@@ -3497,6 +3515,12 @@ export function StartScreen({
   // what the account holds changes — not during a save run, only once it ends.
   const [storageOpen, setStorageOpen] = useState(false);
   const storageButtonRef = useRef<HTMLButtonElement>(null);
+  // On a phone the details fold back into the readout instead of vanishing
+  // in a frame: kept mounted for the collapse (--dur-base).
+  const storageFold = useDelayedUnmount(
+    compact && storageOpen ? true : null,
+    STORAGE_FOLD_MS
+  );
   const storagePanelId = useId();
   const storage = useAccountStorageUsage(
     signedIn ? loadStorageUsage : undefined,
@@ -4792,7 +4816,9 @@ export function StartScreen({
                     : 'Storage details'
                 }
                 title={cloud.title}
-                aria-haspopup="dialog"
+                // On a phone the details unfold in place, a disclosure
+                // rather than a popover.
+                aria-haspopup={compact ? undefined : 'dialog'}
                 aria-expanded={storageOpen}
                 aria-controls={storageOpen ? storagePanelId : undefined}
                 onClick={() => setStorageOpen((open) => !open)}
@@ -4833,6 +4859,14 @@ export function StartScreen({
                     <X size={12} aria-hidden="true" />
                   </button>
                 )}
+                {compact && (
+                  // Says the card unfolds, and turns as it does.
+                  <ChevronDown
+                    size={16}
+                    aria-hidden="true"
+                    className="start-account-chevron"
+                  />
+                )}
               </div>
               {cloud.progress && (
                 <div className="start-account-track" aria-hidden="true">
@@ -4854,11 +4888,18 @@ export function StartScreen({
                   label="Account storage used"
                   valueText={storageMeter.figure}
                 />
-              ) : cloud.progress ? null : (
+              ) : cloud.progress ||
+                (compact &&
+                  ((!signedIn && !loading) ||
+                    storage.state === 'failed')) ? null : (
                 // The meter's place, kept while the account is checked and
                 // its first figure loads (and when there is none), so the
                 // library below never jumps when the meter lands. A save
-                // run's own track stands in that place instead.
+                // run's own track stands in that place instead. On a phone,
+                // signed out (once the library has loaded) or after the
+                // report failed, no meter comes, and the readout is a card
+                // at the page's end with nothing below to jump: no empty
+                // band.
                 <span
                   className="storage-bar is-small is-placeholder"
                   aria-hidden="true"
@@ -4900,9 +4941,10 @@ export function StartScreen({
               </div>
             )}
           </div>
-          {storageOpen && (
+          {(storageOpen || storageFold.closing) && (
             <Suspense fallback={null}>
               <StorageUsagePanel
+                closing={storageFold.closing}
                 id={storagePanelId}
                 signedIn={signedIn}
                 usage={storage.usage}
@@ -4914,6 +4956,11 @@ export function StartScreen({
                 deviceProjectCount={userProjects.length}
                 localOnlyCount={localOnlyProjects.length}
                 anchorRef={storageButtonRef}
+                inline={compact}
+                // Inline, the details leave out the figure when the readout
+                // above already says it; a line action or a save run's
+                // track takes its place there, and then the details say it.
+                usageInReadout={Boolean(storageMeter) && !cloud.action}
                 onClose={() => setStorageOpen(false)}
                 onShowTrash={() => {
                   selectShelf('deleted');
@@ -4926,7 +4973,16 @@ export function StartScreen({
                 {...((onOpenAccountSettings ?? onSignIn) && {
                   onOpenAccountSettings: onOpenAccountSettings ?? onSignIn
                 })}
-                {...(onSignIn && { onSignIn })}
+                {...(onSignIn &&
+                  // Inline under a readout that already offers Sign in,
+                  // a second one would only repeat it.
+                  !(
+                    compact &&
+                    !signedIn &&
+                    cloud.action?.label === 'Sign in'
+                  ) && {
+                    onSignIn
+                  })}
               />
             </Suspense>
           )}

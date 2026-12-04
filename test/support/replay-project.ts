@@ -68,7 +68,7 @@ import {
 import { planFaceOffset } from '../../apps/web/src/lib/interaction/faceOffsetPlan';
 import { sampledShoulderMove } from '../../apps/web/src/lib/interaction/sampledShoulderMove';
 import {
-  backupFileBytes,
+  backupSourceBytes,
   parseProjectBackup
 } from '../../apps/web/src/lib/projectBackup';
 import { documentFontFaces } from '../../apps/web/src/lib/textFonts';
@@ -541,7 +541,7 @@ export async function loadProject(path: string): Promise<LoadedProject> {
   const backup = await parseProjectBackup(readFileSync(path, 'utf8'));
   const sources = new Map<string, Uint8Array>();
   for (const source of backup.sources ?? [])
-    sources.set(source.sha256, backupFileBytes(source));
+    sources.set(source.sha256, await backupSourceBytes(source));
   return { document: normalizeDocument(backup.document), sources };
 }
 

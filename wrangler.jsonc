@@ -8,9 +8,11 @@
   "main": "./apps/web/worker/index.ts",
   "compatibility_date": "2026-04-12",
   "compatibility_flags": ["nodejs_compat"],
-  // Wrangler runs this before every deploy and version upload. It refuses an
-  // apps/web/dist that did not pass the Remus package gate or that came from
-  // local (+local) Remus packages: scripts/check-release-build.mjs.
+  // Wrangler runs this before normal deploys and version uploads. The
+  // protected Cloudflare workflow checks the same build stamp before its
+  // deliberately no-build upload. It refuses an apps/web/dist that did not
+  // pass the Remus package gate or that came from local (+local) Remus
+  // packages: scripts/check-release-build.mjs.
   "build": { "command": "pnpm -w run check:release-build" },
   // Domains. Every deploy replaces the dashboard's routes and workers.dev
   // toggles with these, so change them here, not in the dashboard.
@@ -165,6 +167,16 @@
     // E2EE_PROJECTS_ENABLED and E2EE_MIGRATION_ENABLED on, before it is set.
     "E2EE_DEFAULT_ON": "false",
     "E2EE_PLAINTEXT_FROZEN": "false",
+    // The per-account post-quantum switch (ADR-024 stage b, amendment of
+    // 2026-12-02) stays closed: no client commits a PQ floor or writes any
+    // Seal 2 record while it is off. The ADR forbids opening it, or shipping
+    // stage (b) at all, until all five "Open issues for stage (b)" are closed.
+    // When it is on, the E2EE_PQ_SWITCH_CANARY_EMAILS secret still decides who
+    // may switch: listed accounts, exactly "*" for everyone, and nobody while
+    // unset or when "*" is mixed with emails. Turning either off stops new
+    // switches only; switched accounts stay switched. See
+    // docs/runbooks/post-quantum-switch-rollout.md.
+    "E2EE_PQ_SWITCH_ENABLED": "false",
     // Assistant rollout flags live here, not in the dashboard: a deploy
     // replaces dashboard variables with this block. Each one exposes its
     // operation in the model's output schema, and every one compiles to a
@@ -289,6 +301,7 @@
       "E2EE_REVERSE_ENABLED": "false",
       "E2EE_DEFAULT_ON": "false",
       "E2EE_PLAINTEXT_FROZEN": "false",
+      "E2EE_PQ_SWITCH_ENABLED": "false",
       "AI_PATCH_DIRECT_EDIT_ENABLED": "true",
       "AI_PATCH_GROWING_HOLDER_ENABLED": "true",
       "AI_PATCH_FACE_SKETCH_ENABLED": "true",

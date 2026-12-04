@@ -104,8 +104,11 @@ export interface Account {
   identityPrivateKey: CryptoKey;
   /** Rows the Worker reads the device list from. */
   seed(db: DatabaseSync): void;
-  /** Revokes a device in a new identity-signed entry, seeded into `db`. */
-  revoke(db: DatabaseSync, deviceId: string): Promise<void>;
+  /**
+   * Revokes a device in a new identity-signed entry, seeded into `db`.
+   * Resolves the rotated account key the entry commits to.
+   */
+  revoke(db: DatabaseSync, deviceId: string): Promise<Uint8Array>;
 }
 
 type SigningPair = Awaited<ReturnType<typeof generateSigningKeyPair>>;
@@ -213,6 +216,7 @@ export async function makeAccount(
       hashes.push(toHex(await deviceListEntryHash(signed.entry)));
       insertEntry(db, chain.length - 1);
       account.list = await verifyDeviceList(identityRaw, chain);
+      return nextKey;
     }
   };
   return account;
@@ -347,6 +351,8 @@ export interface Server {
   env: Record<string, unknown>;
   bucket: Bucket;
   statements: string[];
+  /** Each statement's result size (`resultBytes`), in order. */
+  results: { sql: string; bytes: number }[];
   call(
     method: string,
     path: string,
@@ -371,6 +377,7 @@ export function newServer(
     account.seed(db);
   }
   const statements: string[] = [];
+  const results: Server['results'] = [];
   const bucket = objectBucket();
   const room = vi.fn(
     // A plaintext room holding nothing: it confirms a migration lock.
@@ -382,7 +389,10 @@ export function newServer(
   const env: Record<string, unknown> = {
     ENVIRONMENT: 'development',
     AUTH_MODE: 'development',
-    DB: sqliteD1(db, { onStatement: (sql) => statements.push(sql) }),
+    DB: sqliteD1(db, {
+      onStatement: (sql) => statements.push(sql),
+      onResult: (sql, bytes) => results.push({ sql, bytes })
+    }),
     PROJECT_STORAGE: bucket,
     ARTIFACTS: bucket,
     PROJECT_SHARING_ENABLED: 'true',
@@ -415,7 +425,7 @@ export function newServer(
       }),
       env
     );
-  return { db, env, bucket, statements, call };
+  return { db, env, bucket, statements, results, call };
 }
 
 /** Every tracked migration before `number`, as `pnpm deploy:beta` may leave D1. */

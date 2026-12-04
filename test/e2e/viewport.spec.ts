@@ -518,7 +518,7 @@ test('a wheel notch over viewport chrome zooms without scrolling the page', asyn
   expect(await page.evaluate(() => window.scrollY)).toBe(40);
 });
 
-test('a batched trackpad pinch renders as bounded zoom steps', async ({
+test('a batched trackpad pinch lands 1:1 in bounded zoom steps', async ({
   page
 }) => {
   await stubApi(page);
@@ -602,15 +602,15 @@ test('a batched trackpad pinch renders as bounded zoom steps', async ({
         index === 0 || frame.distance !== all[index - 1]!.distance
     )
   );
-  expect(frames.length).toBeGreaterThan(4);
+  expect(frames.length).toBeGreaterThan(1);
 
   const initialDistance = frames[0]!.distance;
   const finalDistance = frames.at(-1)!.distance;
   const cumulativeLogStep = Math.abs(Math.log(finalDistance / initialDistance));
-  // Twelve tiny pinch packets retain their existing adaptive scale; only
-  // their presentation is spread across bounded rendered frames.
-  expect(cumulativeLogStep).toBeGreaterThan(0.12);
-  expect(cumulativeLogStep).toBeLessThan(0.14);
+  // Twelve packets of deltaY -2 encode a finger spread of e^0.24 between
+  // them: the pinch follows the fingers exactly, with no acceleration.
+  expect(cumulativeLogStep).toBeGreaterThan(0.235);
+  expect(cumulativeLogStep).toBeLessThan(0.245);
   for (let index = 1; index < frames.length; index += 1) {
     const previous = frames[index - 1]!;
     const current = frames[index]!;
@@ -619,7 +619,7 @@ test('a batched trackpad pinch renders as bounded zoom steps', async ({
     const boundedFrameSeconds =
       index === 1 ? 1 / 60 : Math.min(Math.max(elapsedSeconds, 0), 0.05);
     const logStep = Math.abs(Math.log(current.distance / previous.distance));
-    expect(logStep).toBeLessThanOrEqual(3 * boundedFrameSeconds + 0.001);
+    expect(logStep).toBeLessThanOrEqual(12 * boundedFrameSeconds + 0.001);
   }
 });
 

@@ -5,18 +5,18 @@
   "files": {
     "openzcad_mls.d.ts": "0841fb4ad8bb6053663473e132a15e751b05aa64a5354d4078ac10b9115c4c2d",
     "openzcad_mls.js": "e80ea0e6eb59c94b48b4faca5781a652cc21fcc009e2b230df0bb127aba4931b",
-    "openzcad_mls_bg.wasm": "fb4709149d413113b71de97cb7acf0c5aaf672a010de8195b62fb22b80acdecc",
+    "openzcad_mls_bg.wasm": "84f2fb403752d1a97361ea54f50dba9e6beea32c21ef8b1e587e3b432ae78a74",
     "openzcad_mls_bg.wasm.d.ts": "901dcb7723685492e2bd2248d326c8be5ef3199af2fa69cdcca96bc108ce276a",
     "snippets/mls-rs-core-f99cdecbb456b09c/inline0.js": "6739cfe5b7f2a23d65a1c2a0912a691701e50793dca7c0f95c89dae38861c2f6"
   },
   "sources": {
-    "crate/Cargo.lock": "3bd532e7a8c5984d2a750c25c2b0bd75a331223198ef6acd1662bf8dacb59f8a",
-    "crate/Cargo.toml": "52e79cc64a417084889a5a922967ea92484d08bc8e00a4d89c7efc5f51529eb3",
+    "crate/Cargo.lock": "fd371ee01b8b8fbe2ab088a2c394a5059cfbc9ecab8915ecf14d94d262ec0f03",
+    "crate/Cargo.toml": "235d865d7d9aae903dbc2380edeea24a62d8049bf8b8357daa59fd0f4bd08401",
     "crate/rust-toolchain.toml": "6a1afceac10cad1fda6c96b91c730cef9b65529c16993abd259fd0abf75c2c98",
     "crate/src/archive.rs": "d8d27388daab9d562df1d9471b7c637be9d582d03ce763e0c93de53d138dddd6",
     "crate/src/directory.rs": "ed090d4b7a1e821706eb9c6af2a53b23ed2754de9d867374ad5c1804640e2ab7",
     "crate/src/error.rs": "2d6df2b6335a5dafa353e5caf906c57b0b70db6fbb980bb120b53ff0c004736e",
-    "crate/src/lib.rs": "32a62acdc0a9aef3121ca41089a67200d32c9bada58f1a4d7232451e64dda579",
+    "crate/src/lib.rs": "32223dcb11b7e731717f3d6a631af2c487693296fc2e30ed8a3c6e6377b049cb",
     "crate/src/model.rs": "e98245aa9bd9e037b54ce311299e0b6e159c0d26738cc6f823fd57e33e48fe13",
     "crate/src/policy.rs": "4e8f6fc32eb3f5bb815a81a329c7e54076c047f49d040dae4b0c8b804a82c464",
     "crate/src/session.rs": "68f8165e729263ef2dbf50026564395ebb587dde7028723c407dda41c176c722",

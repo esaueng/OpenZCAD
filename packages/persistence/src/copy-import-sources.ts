@@ -15,9 +15,16 @@ import {
 } from '@openzcad/shared';
 import { ArtifactStorageError, type PersistenceService } from './index';
 import { SavePointRequestError } from './client-save-point';
+import {
+  artifactLogicalBytes,
+  compressedStepSourceLength,
+  gunzipStepSource,
+  MAX_STEP_SOURCE_BYTES,
+  STEP_SOURCE_GZIP_ENCODING
+} from './step-source-archive';
 
 /** The source resolver and exact readers already refuse larger imports. */
-const MAX_IMPORT_SOURCE_BYTES = 128 * 1024 * 1024;
+const MAX_IMPORT_SOURCE_BYTES = MAX_STEP_SOURCE_BYTES;
 
 /** Bound on one copy request's source list; far above any real project. */
 export const MAX_IMPORT_SOURCE_COPY_REFS = 1_000;
@@ -192,19 +199,28 @@ export async function copyImportSourceArtifacts(
     // Authorization is checked by the source artifact's actual project, before
     // its body is read. Membership in the destination grants no source access.
     const download = await service.downloadArtifact(userId, artifactId);
+    const logicalBytes = download && artifactLogicalBytes(download.artifact);
     if (
       !download ||
       download.artifact.kind !== kind ||
       // A browser-listed source must come from the project being copied.
       (sourceProjectId !== undefined &&
         download.artifact.projectId !== sourceProjectId) ||
-      (download.artifact.bytes !== undefined &&
-        download.artifact.bytes !== ref.logicalBytes)
+      (logicalBytes !== undefined && logicalBytes !== ref.logicalBytes)
     )
       throw new ArtifactStorageError(
         'The imported source is missing or damaged.'
       );
+    const compressed =
+      compressedStepSourceLength(download.artifact) !== undefined;
+    const storedBytes = compressed ? download.artifact.bytes : ref.logicalBytes;
+    if (!storedBytes || (compressed && storedBytes >= ref.logicalBytes))
+      throw new ArtifactStorageError(
+        'The imported source is missing or damaged.'
+      );
     const reader = new Response(download.body).body!.getReader();
+    let verifier:
+      WritableStreamDefaultWriter<Uint8Array<ArrayBuffer>> | undefined;
     try {
       const hash = createDigest?.();
       // The in-memory service owns complete ArrayBuffers. Streaming backends
@@ -219,11 +235,30 @@ export async function copyImportSourceArtifacts(
             new Uint8Array(
               await crypto.subtle.digest(
                 'SHA-256',
-                download.body as ArrayBuffer
+                compressed
+                  ? await new Response(
+                      gunzipStepSource(download.body, ref.logicalBytes)
+                    ).arrayBuffer()
+                  : (download.body as ArrayBuffer)
               )
             ),
             (byte) => byte.toString(16).padStart(2, '0')
           ).join('');
+      // Backpressure each stored chunk through the verifier before uploading
+      // it. Keep the original gzip stream without queuing an unread tee branch.
+      let verified: Promise<void> | undefined;
+      if (compressed && hash) {
+        const stream = new TransformStream<
+          Uint8Array<ArrayBuffer>,
+          Uint8Array<ArrayBuffer>
+        >();
+        verifier = stream.writable.getWriter();
+        verified = gunzipStepSource(stream.readable, ref.logicalBytes).pipeTo(
+          new WritableStream({ write: (bytes) => hash.update(bytes) })
+        );
+        // An invalid gzip can reject while the destination is writing a part.
+        void verified.catch(() => undefined);
+      }
       const { session } = await service.createUploadSession(userId, {
         projectId: copyProjectId,
         fileName: download.artifact.name,
@@ -232,7 +267,10 @@ export async function copyImportSourceArtifacts(
         metadata: {
           source: 'project-copy',
           checksumSha256: ref.checksumSha256,
-          logicalBytes: ref.logicalBytes
+          logicalBytes: ref.logicalBytes,
+          ...(compressed
+            ? { stepSourceEncoding: STEP_SOURCE_GZIP_ENCODING }
+            : {})
         }
       });
       const { uploadId } = await service.createMultipartUpload(
@@ -240,7 +278,7 @@ export async function copyImportSourceArtifacts(
         session.uploadSessionId
       );
       const buffer = new Uint8Array(
-        Math.min(ARTIFACT_UPLOAD_PART_BYTES, ref.logicalBytes)
+        Math.min(ARTIFACT_UPLOAD_PART_BYTES, storedBytes)
       );
       const parts: { partNumber: number; etag: string }[] = [];
       let buffered = 0;
@@ -261,11 +299,12 @@ export async function copyImportSourceArtifacts(
         const { done, value } = await reader.read();
         if (done) break;
         total += value.length;
-        if (total > ref.logicalBytes)
+        if (total > storedBytes)
           throw new ArtifactStorageError(
             'The imported source is missing or damaged.'
           );
-        hash?.update(value);
+        if (verifier) await verifier.write(value);
+        else hash?.update(value);
         for (let offset = 0; offset < value.length;) {
           const count = Math.min(
             buffer.length - buffered,
@@ -277,8 +316,12 @@ export async function copyImportSourceArtifacts(
           if (buffered === buffer.length) await flush();
         }
       }
+      if (verifier) {
+        await verifier.close();
+        await verified;
+      }
       if (
-        total !== ref.logicalBytes ||
+        total !== storedBytes ||
         (hash?.digest() ?? bufferedDigest) !== ref.checksumSha256
       )
         throw new ArtifactStorageError(
@@ -311,6 +354,7 @@ export async function copyImportSourceArtifacts(
       archives.push(archive);
       copied.add(key);
     } finally {
+      await verifier?.abort().catch(() => undefined);
       await reader.cancel().catch(() => undefined);
       reader.releaseLock();
     }

@@ -6,7 +6,7 @@ each device of each member is one leaf. The browser integrates it through
 `apps/web/src/lib/e2ee/mls/` for live sessions, joins and stateless historical
 authorization.
 
-- **Library:** `mls-rs` 0.56.0 with `mls-rs-crypto-rustcrypto` 0.22.1, cipher
+- **Library:** `mls-rs` 0.58.0 with `mls-rs-crypto-rustcrypto` 0.22.1, cipher
   suite 0x0002 (P-256, AES-128-GCM, SHA-256) and no other. Every MLS crate is
   pinned with `=` in [`crate/Cargo.toml`](crate/Cargo.toml); a bump is a
   reviewed change of its own. Licences: Apache-2.0 OR MIT for the MLS crates;

@@ -107,7 +107,181 @@ export interface ContactPin {
    * is dropped when the identity changes.
    */
   readonly trustedHere?: string | null;
+  /**
+   * ADR-024 stage (b): the post-quantum floor of each of this contact's
+   * identities this browser verified a list past. Kept apart from the
+   * head above and never dropped, not even when another identity replaces
+   * the pin, so a later list for that identity without its floor is a
+   * downgrade.
+   */
+  readonly pqFloors?: readonly ContactPqFloor[];
+  /**
+   * The newest head this browser accepted for each identity another one
+   * replaced in this pin. Kept like `pqFloors`, so the identity coming
+   * back with an older list (one from before a revocation, say) is a
+   * rollback. The current identity's head is `sequence`/`entryHash`.
+   */
+  readonly priorHeads?: readonly ContactPriorHead[];
 }
+
+/** A replaced identity's head, as this browser last accepted it. */
+export interface ContactPriorHead {
+  /** Lowercase hex identity key hash. */
+  readonly identityKeyHash: string;
+  readonly sequence: number;
+  /** Lowercase hex `deviceListEntryHash` of that head. */
+  readonly entryHash: string;
+}
+
+/** A contact identity's floor entry, as this browser verified it. */
+export interface ContactPqFloor {
+  /** Lowercase hex identity key hash. */
+  readonly identityKeyHash: string;
+  readonly floorSequence: number;
+  /** Lowercase hex `deviceListEntryHash` of the floor entry. */
+  readonly floorEntryHash: string;
+}
+
+/** Floors kept per contact: identities seen past a floor are few. */
+const MAX_CONTACT_PQ_FLOORS = 16;
+
+function readPqFloors(value: unknown): ContactPqFloor[] {
+  if (!Array.isArray(value)) return [];
+  const floors: ContactPqFloor[] = [];
+  for (const item of value as unknown[]) {
+    const floor = item as Partial<ContactPqFloor> | null;
+    if (
+      typeof floor === 'object' &&
+      floor !== null &&
+      typeof floor.identityKeyHash === 'string' &&
+      HASH.test(floor.identityKeyHash) &&
+      isSequence(floor.floorSequence) &&
+      typeof floor.floorEntryHash === 'string' &&
+      HASH.test(floor.floorEntryHash)
+    )
+      floors.push({
+        identityKeyHash: floor.identityKeyHash,
+        floorSequence: floor.floorSequence,
+        floorEntryHash: floor.floorEntryHash
+      });
+  }
+  return floors;
+}
+
+/**
+ * Both pins' floors, or null when they name two floors for one identity
+ * (a fork): a floor recorded once is never replaced. Past the cap the
+ * oldest floor of another identity is evicted, never refused: refusing
+ * would lock the contact out of this browser after enough identities (a
+ * hostile server, or a contact who resets often). An evicted identity
+ * loses its downgrade protection here, as before stage (b).
+ */
+function mergedPqFloors(
+  current: readonly ContactPqFloor[] | undefined,
+  next: readonly ContactPqFloor[] | undefined
+): ContactPqFloor[] | null {
+  const merged = [...(current ?? [])];
+  for (const floor of next ?? []) {
+    const known = merged.find(
+      (each) => each.identityKeyHash === floor.identityKeyHash
+    );
+    if (!known) merged.push(floor);
+    else if (
+      known.floorSequence !== floor.floorSequence ||
+      known.floorEntryHash !== floor.floorEntryHash
+    )
+      return null;
+  }
+  const adding = new Set((next ?? []).map((floor) => floor.identityKeyHash));
+  while (merged.length > MAX_CONTACT_PQ_FLOORS) {
+    const oldest = merged.findIndex(
+      (floor) => !adding.has(floor.identityKeyHash)
+    );
+    merged.splice(oldest < 0 ? 0 : oldest, 1);
+  }
+  return merged;
+}
+
+/** `{ pqFloors }` when there are any: a classical contact's pin is unchanged. */
+const withPqFloors = (
+  floors: readonly ContactPqFloor[]
+): { pqFloors?: readonly ContactPqFloor[] } =>
+  floors.length > 0 ? { pqFloors: floors } : {};
+
+/** Replaced identities kept per contact, as for floors. */
+const MAX_CONTACT_PRIOR_HEADS = 16;
+
+function readPriorHeads(value: unknown): ContactPriorHead[] {
+  if (!Array.isArray(value)) return [];
+  const heads: ContactPriorHead[] = [];
+  for (const item of value as unknown[]) {
+    const head = item as Partial<ContactPriorHead> | null;
+    if (
+      typeof head === 'object' &&
+      head !== null &&
+      typeof head.identityKeyHash === 'string' &&
+      HASH.test(head.identityKeyHash) &&
+      isSequence(head.sequence) &&
+      typeof head.entryHash === 'string' &&
+      HASH.test(head.entryHash)
+    )
+      heads.push({
+        identityKeyHash: head.identityKeyHash,
+        sequence: head.sequence,
+        entryHash: head.entryHash
+      });
+  }
+  return heads;
+}
+
+/**
+ * The prior heads once `current` is replaced by `next`'s identity, or null
+ * to refuse: `next` must follow any head kept for its identity, which it
+ * then carries itself, and the replaced identity's head joins the rest.
+ * Past the cap the oldest kept head is evicted, never refused (that would
+ * lock the contact out of this browser after enough identities); an
+ * evicted identity loses its rollback protection here, as on main.
+ */
+function replacedPriorHeads(
+  current: ContactPin,
+  next: { identityKeyHash: string; sequence: number; entryHash: string }
+): ContactPriorHead[] | null {
+  const kept = current.priorHeads ?? [];
+  const returning = kept.find(
+    (head) => head.identityKeyHash === next.identityKeyHash
+  );
+  if (returning && !follows(returning, next)) return null;
+  const heads = [
+    ...kept.filter(
+      (head) =>
+        head.identityKeyHash !== next.identityKeyHash &&
+        head.identityKeyHash !== current.identityKeyHash
+    ),
+    {
+      identityKeyHash: current.identityKeyHash,
+      sequence: current.sequence,
+      entryHash: current.entryHash
+    }
+  ];
+  // The newest, just added, is last; the identity returned to is gone.
+  return heads.slice(-MAX_CONTACT_PRIOR_HEADS);
+}
+
+/** `{ priorHeads }` when there are any: an unreplaced pin is unchanged. */
+const withPriorHeads = (
+  heads: readonly ContactPriorHead[] | undefined
+): { priorHeads?: readonly ContactPriorHead[] } =>
+  heads && heads.length > 0 ? { priorHeads: heads } : {};
+
+const samePriorHeads = (
+  a: readonly ContactPriorHead[] | undefined,
+  b: readonly ContactPriorHead[] | undefined
+) => JSON.stringify(a ?? []) === JSON.stringify(b ?? []);
+
+const samePqFloors = (
+  a: readonly ContactPqFloor[] | undefined,
+  b: readonly ContactPqFloor[] | undefined
+) => JSON.stringify(a ?? []) === JSON.stringify(b ?? []);
 
 export interface ContactPinStore {
   readList(userId: string): Promise<ContactsListPinRecord | null>;
@@ -246,7 +420,9 @@ function readContactPin(value: unknown): ContactPin | null {
         trustedHere:
           typeof pin.trustedHere === 'string' && HASH.test(pin.trustedHere)
             ? pin.trustedHere
-            : null
+            : null,
+        ...withPqFloors(readPqFloors(pin.pqFloors)),
+        ...withPriorHeads(readPriorHeads(pin.priorHeads))
       }
     : null;
 }
@@ -387,13 +563,22 @@ export function advancedContactPin(
     return null;
   }
   // An alarm stays until an explicit Trust or Verify clears it.
-  const valid =
+  const alarmed =
     current?.keyChanged && !options.clearAlarm
       ? { ...read, keyChanged: true }
       : read;
+  // Every floor seen for any of this contact's identities stays.
+  const pqFloors = mergedPqFloors(current?.pqFloors, read.pqFloors);
+  if (!pqFloors) return null;
+  // Prior heads are the store's record of replaced identities, never the
+  // caller's.
+  const { pqFloors: _read, priorHeads: _heads, ...rest } = alarmed;
+  const valid: ContactPin = { ...rest, ...withPqFloors(pqFloors) };
   if (!current) return valid;
   if (current.identityKeyHash !== valid.identityKeyHash) {
-    return replaceIdentity ? valid : null;
+    if (!replaceIdentity) return null;
+    const priorHeads = replacedPriorHeads(current, valid);
+    return priorHeads ? { ...valid, ...withPriorHeads(priorHeads) } : null;
   }
   if (!follows(current, valid)) return null;
   // The first sighting of an identity stays its first sighting, and a
@@ -401,6 +586,7 @@ export function advancedContactPin(
   // changes.
   return {
     ...valid,
+    ...withPriorHeads(current.priorHeads),
     seenAt: Math.min(current.seenAt, valid.seenAt),
     verifiedHere: valid.verifiedHere ?? current.verifiedHere ?? null,
     trustedHere: valid.trustedHere ?? current.trustedHere ?? null
@@ -420,7 +606,9 @@ export function sameContactPin(
     a.entryHash === b.entryHash &&
     a.keyChanged === b.keyChanged &&
     (a.verifiedHere ?? null) === (b.verifiedHere ?? null) &&
-    (a.trustedHere ?? null) === (b.trustedHere ?? null)
+    (a.trustedHere ?? null) === (b.trustedHere ?? null) &&
+    samePqFloors(a.pqFloors, b.pqFloors) &&
+    samePriorHeads(a.priorHeads, b.priorHeads)
   );
 }
 

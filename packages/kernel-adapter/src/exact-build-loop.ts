@@ -18,10 +18,12 @@ import {
 } from '@openzcad/document-core';
 import {
   isFeatureSuppressed,
+  type ArtifactId,
   type BodyId,
   type FeatureId,
   type FeatureNode,
   type FeatureWarning,
+  type ImportedSourceReference,
   type ProjectDocument,
   type SketchObjectData
 } from '@openzcad/shared';
@@ -40,6 +42,11 @@ import {
   type IdleLineageView
 } from './exact-idle-lineage-view';
 import { kernelRefusalRecordOf } from './kernel-refusal';
+import type {
+  StepReaderKind,
+  StepTranslation,
+  StepTranslationKey
+} from './kernel-step-import';
 import { blendAdviceOf } from './exact-edge-modifiers';
 import { noteReferenceRecaptureFeature } from './reference-recapture-slot';
 import {
@@ -83,7 +90,48 @@ export interface ImportedStepStore {
     diagnostics: ImportedStepDiagnostics,
     pinned: ReadonlySet<string>
   ): 'cached' | 'budget-exceeded' | 'rejected-roots';
+  /**
+   * A translation the device-local store held for `key`, found by the
+   * prefetch that produced `sources` (the build's own source map). Such an
+   * import's source bytes were deliberately not read.
+   */
+  heldTranslation?(
+    sources: ReadonlyMap<string, Uint8Array>,
+    key: StepTranslationKey
+  ): StepTranslation | undefined;
+  /**
+   * The translator ran for a reference-form import of the build that uses
+   * `sources`, and its result adopted: the store keeps it, and the rest of
+   * that build (every other body of a multi-body import) adopts it rather
+   * than translating the same bytes again.
+   */
+  translated?(
+    sources: ReadonlyMap<string, Uint8Array>,
+    key: StepTranslationKey,
+    translation: StepTranslation
+  ): void;
+  /**
+   * A held translation refused to adopt; see `heldTranslation`. It is not
+   * offered again.
+   */
+  rejectedTranslation?(key: StepTranslationKey): void;
+  /**
+   * Reads the source of an import whose held translation refused to adopt,
+   * which the prefetch deliberately skipped, so the same build translates
+   * it instead of failing the body. Undefined when it cannot be read; never
+   * rejects.
+   */
+  recoverSource?(
+    ref: ImportedSourceReference,
+    context: {
+      artifactId: ArtifactId;
+      sourceName: string;
+      cancellation?: BuildCancellationSignal;
+    }
+  ): Promise<Uint8Array | undefined>;
 }
+
+export type { StepReaderKind };
 
 /**
  * Strict verdicts the union gate established while producing a solid, keyed

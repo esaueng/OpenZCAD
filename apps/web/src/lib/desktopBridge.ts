@@ -5,6 +5,7 @@ import {
   SHARE_LINK_TOKEN_HEADER
 } from '@openzcad/shared';
 import { assertCloudFunctionsEnabled, cloudRequestSignal } from './cloudMode';
+import { hasSendCheck, runSendCheck } from './sendChecks';
 import {
   NATIVE_PREPARED_HEADER,
   isIosShell,
@@ -100,8 +101,27 @@ function apiPath(input: RequestInfo | URL): string {
 }
 
 /**
+ * The native app has no credential left that can be refreshed: its access
+ * token was refused and its refresh credential is gone, expired or revoked.
+ * Only signing in again opens the room; every other ticket failure is
+ * transient. Rust reports it with this exact message
+ * (`desktop_collaboration_url` in `desktop_auth.rs`).
+ */
+const NATIVE_SIGN_IN_REQUIRED_MESSAGE =
+  'Sign in before starting live collaboration.';
+
+export class NativeSignInRequiredError extends Error {
+  constructor() {
+    super(NATIVE_SIGN_IN_REQUIRED_MESSAGE);
+    this.name = 'NativeSignInRequiredError';
+  }
+}
+
+/**
  * Asks Rust to exchange its in-memory bearer credential for a one-use room
  * ticket. Only the fixed-origin WebSocket URL crosses back into the WebView.
+ * Rust refreshes an expired access token first; a
+ * {@link NativeSignInRequiredError} means no credential could be refreshed.
  */
 export async function desktopCollaborationUrl(
   projectId: string
@@ -117,9 +137,16 @@ export async function desktopCollaborationUrl(
       );
     }
     const { invoke } = await import('@tauri-apps/api/core');
-    value = await invoke<string>('desktop_collaboration_url', {
-      projectId
-    });
+    try {
+      value = await invoke<string>('desktop_collaboration_url', {
+        projectId
+      });
+    } catch (error) {
+      if (error === NATIVE_SIGN_IN_REQUIRED_MESSAGE) {
+        throw new NativeSignInRequiredError();
+      }
+      throw error;
+    }
   }
   assertCloudFunctionsEnabled();
   const url = new URL(value);
@@ -149,7 +176,7 @@ async function shellCollaborationUrl(projectId: string): Promise<string> {
   for (let attempt = 0; ; attempt += 1) {
     const handle = await nativePrepare();
     if (handle === null) {
-      throw new Error('Sign in before starting live collaboration.');
+      throw new NativeSignInRequiredError();
     }
     const response = await fetch(path, {
       method: 'POST',
@@ -157,7 +184,10 @@ async function shellCollaborationUrl(projectId: string): Promise<string> {
       credentials: 'omit',
       redirect: 'error'
     });
+    // The proxy readies a fresh credential for the retry; a second refusal
+    // means none could be refreshed.
     if (response.status === 401 && attempt === 0) continue;
+    if (response.status === 401) throw new NativeSignInRequiredError();
     if (!response.ok) {
       throw new Error('Live collaboration is unavailable.');
     }
@@ -461,7 +491,8 @@ interface NativeApiRequest {
 }
 
 /**
- * A request that writes a project, through Rust. Rust would otherwise
+ * A request that writes a project, or any request with a send check,
+ * through Rust. Rust would otherwise
  * refresh an expiring credential before the send, and refresh and replay
  * the request after a 401: requests to the account of their own, each an
  * await the gate's check could not follow. So the credential is readied
@@ -473,13 +504,15 @@ interface NativeApiRequest {
  * credential (`prepared`), never the one it holds at the send, or answers
  * 401 itself when the session changed or the credential expired. A 401
  * after a credential was ready readies a fresh one and is retried once,
- * checked again immediately before that send.
+ * checked again immediately before that send: the gate and the sender's
+ * send check both, so a lock during the refresh sends nothing more.
  */
 async function sendNativeProjectRequest(
   invoke: NativeInvoke,
   native: NativeApiRequest,
   request: ResolvedProjectRequest,
-  signal: AbortSignal
+  signal: AbortSignal,
+  init: RequestInit
 ): Promise<NativeApiResponse> {
   for (let attempt = 0; ; attempt += 1) {
     // A desktop host without a credential answers its own 401 below.
@@ -493,6 +526,8 @@ async function sendNativeProjectRequest(
     // or a reset noted meanwhile sends nothing. Nothing is awaited
     // between this check and the invoke.
     checkProjectRequest(request);
+    // The sender's own check (a key operation's lock guard), likewise.
+    runSendCheck(init);
     const result = await invoke<NativeApiResponse>('desktop_api_request', {
       request: { ...native, prepared: ready ? handle : '' }
     });
@@ -551,6 +586,7 @@ async function sendCloudRequest(
     }
     // Immediately before the send: nothing is awaited in between.
     checkProjectRequest(request);
+    runSendCheck(init);
     return fetch(input, { ...init, signal });
   }
   if (signal.aborted) {
@@ -593,21 +629,35 @@ async function sendCloudRequest(
     ...(shareToken ? { shareToken } : {})
   };
   let result: NativeApiResponse;
-  // Only a request that names no project and carries none of a project's
-  // content may be refreshed and replayed by Rust; every request with a
-  // project, declared or named, is readied, checked and sent once.
+  // Only a request that names no project, carries none of a project's
+  // content and has no send check may be refreshed and replayed by Rust;
+  // every request with a project, declared or named, is readied, checked
+  // and sent once. So is a new plaintext project, a name-only create
+  // included: the account's post-quantum floor is checked after its
+  // credential is readied. So is an account write with a send check (a key
+  // operation's lock guard, `writeRequest`): Rust's own retry after a 401
+  // would send it again without the guard, after a lock meanwhile (#2618).
   if (
     request.projectId === null &&
-    declaredProjectContext(init) === undefined
+    declaredProjectContext(init) === undefined &&
+    request.newProject === undefined &&
+    !hasSendCheck(init)
   ) {
     // Immediately before the native send, after loading Tauri and reading
     // the body. Nothing is awaited between this check and the invoke.
     checkProjectRequest(request);
+    runSendCheck(init);
     result = await invoke<NativeApiResponse>('desktop_api_request', {
       request: native
     });
   } else {
-    result = await sendNativeProjectRequest(invoke, native, request, signal);
+    result = await sendNativeProjectRequest(
+      invoke,
+      native,
+      request,
+      signal,
+      init
+    );
   }
   assertCloudFunctionsEnabled();
   if (signal.aborted) {
@@ -662,6 +712,8 @@ async function sendShellRequest(
     const headers = new Headers(init.headers);
     headers.delete(NATIVE_PREPARED_HEADER);
     if (handle !== undefined) headers.set(NATIVE_PREPARED_HEADER, handle);
+    // The sender's own check, after every await before this send.
+    runSendCheck(init);
     return fetch(path, {
       ...init,
       body: body as BodyInit | undefined,
@@ -672,9 +724,13 @@ async function sendShellRequest(
     });
   };
   let response: Response;
+  // As the desktop's: a request the proxy would refresh and replay by itself
+  // after a 401 names no project and has no send check (#2618).
   if (
     request.projectId === null &&
-    declaredProjectContext(init) === undefined
+    declaredProjectContext(init) === undefined &&
+    request.newProject === undefined &&
+    !hasSendCheck(init)
   ) {
     // Immediately before the send: nothing is awaited in between.
     checkProjectRequest(request);
@@ -1086,7 +1142,7 @@ function nativePqKeys(value: unknown): NativeDevicePqKeys {
 /**
  * Gives the Keychain device key `keyId` its ML-KEM-768 and ML-DSA-65 keys
  * and returns their public halves. Keys it already has are kept, so calling
- * this again returns the same public keys. Nothing calls it yet.
+ * this again returns the same public keys.
  */
 export async function createNativeDevicePqKeys(
   keyId: string

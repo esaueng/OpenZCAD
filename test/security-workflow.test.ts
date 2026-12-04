@@ -21,7 +21,7 @@ describe('workflow runner policy', () => {
       'mls-wasm.yml': ['ubuntu-latest'],
       'production-health.yml': ['ubuntu-latest'],
       'promote-stable.yml': ['ubuntu-24.04', 'ubuntu-24.04'],
-      'update-remus.yml': ['ubuntu-latest', 'ubuntu-latest'],
+      'update-remus.yml': ['ubuntu-latest', 'ubuntu-latest', 'ubuntu-latest'],
       'dependency-audit.yml': Array(3).fill('ubuntu-latest'),
       'dependency-review.yml': ['ubuntu-latest']
     };
@@ -145,5 +145,138 @@ describe('workflow runner policy', () => {
         expect(workflow).not.toContain('install --with-deps');
       }
     }
+  });
+
+  it('isolates Remus supplier execution from repository-write credentials', () => {
+    const workflow = readFileSync('.github/workflows/update-remus.yml', 'utf8');
+    const prepareStart = workflow.indexOf('\n  prepare:');
+    const publishStart = workflow.indexOf('\n  publish:');
+    expect(prepareStart).toBeGreaterThan(0);
+    expect(publishStart).toBeGreaterThan(prepareStart);
+    const prepare = workflow.slice(prepareStart, publishStart);
+    const publish = workflow.slice(publishStart);
+
+    expect(prepare).toContain(
+      '/usr/bin/env -u GH_TOKEN -u GITHUB_TOKEN pnpm install --frozen-lockfile'
+    );
+    expect(prepare).toContain('actions/upload-artifact@');
+    expect(prepare).not.toContain('cache: pnpm');
+    expect(prepare).not.toMatch(
+      /environment: remus-updater|REMUS_UPDATER_APP_PRIVATE_KEY|create-github-app-token|permission-contents: write/
+    );
+
+    expect(publish).toContain('environment: remus-updater');
+    expect(publish).toContain('actions/download-artifact@');
+    expect(publish).toContain('/usr/bin/git apply --index');
+    expect(publish).toContain('NEW_SHA: ${{ needs.check.outputs.sha }}');
+    expect(publish).toContain(
+      'lockfile !== pinRemusLockfile(baseLockfile, expected, version)'
+    );
+    expect(publish).not.toMatch(
+      /needs\.prepare\.outputs\.(?:new_sha|old_sha|short_sha|package_version)/
+    );
+    expect(publish).toContain('Only the kernel manifest, pnpm-lock.yaml');
+    expect(publish).toContain(
+      'Kernel manifest changed outside the two Remus package pins.'
+    );
+    expect(publish).toContain('/usr/bin/gh auth setup-git');
+    expect(publish).not.toMatch(
+      /^\s+pnpm (?:install|update)|uses: pnpm\/action-setup/gm
+    );
+    expect(
+      publish.indexOf('Verify and stage the inert update patch')
+    ).toBeLessThan(publish.indexOf('Create GitHub App token'));
+
+    const cloudflare = readFileSync('.github/workflows/cloudflare.yml', 'utf8');
+    const upload = cloudflare.slice(cloudflare.indexOf('\n  upload:'));
+    expect(upload).not.toContain('cache: pnpm');
+  });
+
+  it('keeps Cloudflare credentials out of install and build execution', () => {
+    const workflow = readFileSync('.github/workflows/cloudflare.yml', 'utf8');
+    const verifyStart = workflow.indexOf('\n  verify:');
+    const uploadStart = workflow.indexOf('\n  upload:');
+    expect(verifyStart).toBeGreaterThan(0);
+    expect(uploadStart).toBeGreaterThan(verifyStart);
+    const verify = workflow.slice(verifyStart, uploadStart);
+    const upload = workflow.slice(uploadStart);
+
+    expect(verify).toContain('pnpm install --frozen-lockfile');
+    expect(verify).toContain('pnpm build');
+    expect(verify).not.toMatch(/CLOUDFLARE_(?:API_TOKEN|ACCOUNT_ID)/);
+    expect(verify).toContain('actions/upload-artifact@');
+
+    expect(upload).toContain('actions/download-artifact@');
+    expect(upload).toContain('npm ci --ignore-scripts');
+    expect(upload).toContain('tools/cloudflare-uploader/boundary.mjs');
+    expect(upload).toContain('--no-bundle');
+    expect(upload).not.toMatch(/pnpm install|pnpm build|cache: pnpm/);
+    expect(upload).not.toMatch(/^ {4}env:/m);
+    const credentialStep = upload.indexOf('CLOUDFLARE_API_TOKEN');
+    expect(credentialStep).toBeGreaterThan(0);
+    expect(upload.slice(0, credentialStep)).not.toMatch(
+      /CLOUDFLARE_(?:API_TOKEN|ACCOUNT_ID)/
+    );
+    expect(upload.indexOf('Verify the inert upload boundary')).toBeLessThan(
+      credentialStep
+    );
+
+    const rootPackage = JSON.parse(readFileSync('package.json', 'utf8')) as {
+      devDependencies: { wrangler: string };
+    };
+    const uploaderPackage = JSON.parse(
+      readFileSync('tools/cloudflare-uploader/package.json', 'utf8')
+    ) as { dependencies: { wrangler: string } };
+    expect(uploaderPackage.dependencies.wrangler).toBe(
+      rootPackage.devDependencies.wrangler
+    );
+    expect(upload).toContain(
+      `if [[ "$version" != '${rootPackage.devDependencies.wrangler}' ]]`
+    );
+  });
+
+  it('keeps the uploader lockfile clear of every root security override range', () => {
+    const rootOverrides = (
+      JSON.parse(readFileSync('package.json', 'utf8')) as {
+        pnpm: { overrides: Record<string, string> };
+      }
+    ).pnpm.overrides;
+    const uploaderLock = JSON.parse(
+      readFileSync('tools/cloudflare-uploader/package-lock.json', 'utf8')
+    ) as { packages: Record<string, { version?: string }> };
+    const parse = (version: string) =>
+      (version.split('-')[0] ?? '').split('.').map(Number);
+    const compare = (left: string, right: string) => {
+      const [a, b] = [parse(left), parse(right)];
+      for (let index = 0; index < 3; index += 1) {
+        const difference = (a[index] ?? 0) - (b[index] ?? 0);
+        if (difference !== 0) return difference;
+      }
+      return 0;
+    };
+    const satisfies = (version: string, range: string) =>
+      range.split(/\s+/).every((comparator) => {
+        const match = /^(>=|<)(\d+\.\d+\.\d+)$/.exec(comparator);
+        if (!match) throw new Error(`Unsupported override range: ${range}`);
+        const order = compare(version, match[2] ?? '');
+        return match[1] === '>=' ? order >= 0 : order < 0;
+      });
+
+    const vulnerable: string[] = [];
+    let checkedOverrides = 0;
+    for (const selector of Object.keys(rootOverrides)) {
+      const at = selector.lastIndexOf('@');
+      const name = selector.slice(0, at);
+      const range = selector.slice(at + 1);
+      for (const [path, entry] of Object.entries(uploaderLock.packages)) {
+        if (!path.endsWith(`node_modules/${name}`) || !entry.version) continue;
+        checkedOverrides += 1;
+        if (satisfies(entry.version, range)) {
+          vulnerable.push(`${path}@${entry.version} matches ${selector}`);
+        }
+      }
+    }
+    expect(checkedOverrides).toBeGreaterThan(0);
+    expect(vulnerable).toEqual([]);
   });
 });

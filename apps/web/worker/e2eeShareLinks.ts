@@ -54,7 +54,6 @@ import {
   MAX_SHARE_DELEGATION_BYTES,
   ShareLinkError,
   decodeShareDelegation,
-  decodeDeviceListEntry,
   fromBase64Url,
   envelopePrefixLength,
   fromHex,
@@ -72,6 +71,7 @@ import {
   versionHash,
   type ShareDelegation
 } from '@openzcad/crypto';
+import { decodeStoredEntry } from './e2eePqAccountKeys';
 import {
   E2EE_BLOB_ID_PATTERN,
   MAX_CLOUD_PROJECT_DOCUMENT_BYTES,
@@ -539,8 +539,8 @@ async function putDelegation(
   try {
     certified = new Set(
       head
-        ? decodeDeviceListEntry(fromBase64Url(head.entry)).devices.map(
-            (device) => b64(device.signingKey)
+        ? decodeStoredEntry(fromBase64Url(head.entry)).devices.map((device) =>
+            b64(device.signingKey)
           )
         : []
     );

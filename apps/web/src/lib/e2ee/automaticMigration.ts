@@ -1,6 +1,7 @@
 /** Default-on starts the journaled migration once per signed-in page session. */
 import type { E2eeConfigResponse } from '@openzcad/shared';
 import { desktopFetch } from '../desktopBridge';
+import { checkedFetch } from '../sendChecks';
 import { subscribeEncryptionState } from './encryptionStateEvents';
 import {
   getKeySessionRevision,
@@ -14,6 +15,33 @@ import { AUTOMATIC_MIGRATION_LOAD_ERROR } from './automaticMigrationLoader';
 import { setupInProgress, subscribeSetupReleased } from './setupInProgress';
 
 export { AUTOMATIC_MIGRATION_LOAD_ERROR };
+
+/**
+ * The automatic migration's fetcher: each request stops with the key
+ * session or `signal`. The session check runs as the request starts, again
+ * where the bridge hands it off (with any check the request already
+ * carries, which the copy keeps), and before its answer is used, so a
+ * native host hands a 401 back instead of replaying a write after a lock
+ * during its refresh (#2618).
+ */
+export function sessionFetcher(
+  current: () => boolean,
+  signal: AbortSignal,
+  fetcher: typeof desktopFetch = desktopFetch
+): (path: string, init?: RequestInit) => Promise<Response> {
+  const assertCurrent = () => {
+    if (!current())
+      throw new DOMException('Encryption session ended.', 'AbortError');
+  };
+  const send = checkedFetch(assertCurrent, (path: string, init) =>
+    fetcher(path, { ...init, signal })
+  );
+  return async (path, init) => {
+    const response = await send(path, init);
+    assertCurrent();
+    return response;
+  };
+}
 
 export interface AutomaticMigrationDeps {
   config(signal: AbortSignal): Promise<E2eeConfigResponse>;
@@ -48,14 +76,7 @@ function pageDependencies(userId: string): AutomaticMigrationDeps {
       });
       const revision = getKeySessionRevision();
       const current = () => !signal.aborted && isCurrentKeySession(revision);
-      const fetcher = async (path: string, init?: RequestInit) => {
-        if (!current())
-          throw new DOMException('Encryption session ended.', 'AbortError');
-        const response = await desktopFetch(path, { ...init, signal });
-        if (!current())
-          throw new DOMException('Encryption session ended.', 'AbortError');
-        return response;
-      };
+      const fetcher = sessionFetcher(current, signal);
       const state = await keys.loadEncryption({
         userId,
         readScope: scope,
@@ -81,10 +102,14 @@ function pageDependencies(userId: string): AutomaticMigrationDeps {
           userId,
           accountKey,
           api: preferences.createProjectPreferenceApi(fetcher),
-          pins: preferences.localStoragePreferencePins()
+          pins: preferences.localStoragePreferencePins(),
+          olderAccountKeys: () => preferences.olderAccountKeys(userId)
         };
         let preference = await preferences.loadProjectPreference(ctx);
-        if (preference.kind === 'refused') return preference.message;
+        // An untrusted "off" after the post-quantum floor reads as on:
+        // encrypting existing projects confirms it below.
+        if (preference.kind === 'refused' && !preference.encryptByDefault)
+          return preference.message;
         if (preference.kind !== 'verified' || !preference.encryptNewProjects) {
           preference = await preferences.saveProjectPreference(
             ctx,

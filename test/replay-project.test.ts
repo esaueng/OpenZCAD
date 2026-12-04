@@ -10,8 +10,10 @@ import {
   symlinkSync,
   writeFileSync
 } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { gzipSync } from 'node:zlib';
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
@@ -35,6 +37,7 @@ import {
 } from './direct-edit-corpus/reference-parts';
 import type { Session } from './support/combination-matrix';
 import {
+  loadProject,
   replayProject,
   validateReplayEditSpec,
   writeArenaFile,
@@ -55,6 +58,41 @@ function saveProject(path: string, document: ProjectDocument): void {
 }
 
 const UP = { x: 0, y: 0, z: 1 };
+
+describe('loadProject', () => {
+  it('inflates the gzip sources of a version 2 backup, as the app restores them', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'openzcad-replay-load-'));
+    try {
+      const document = createProjectDocument('Gzip sources', toUserId('owner'));
+      const source = Buffer.from(
+        'ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\nENDSEC;\nEND-ISO-10303-21;\n'
+      );
+      const sha256 = createHash('sha256').update(source).digest('hex');
+      const path = join(directory, 'gzip.openzcad');
+      writeFileSync(
+        path,
+        JSON.stringify({
+          format: 'openzcad-project',
+          version: 2,
+          document: withoutDerivedProjection(document),
+          files: [],
+          sources: [
+            {
+              sha256,
+              base64: gzipSync(source).toString('base64'),
+              logicalBytes: source.length,
+              encoding: 'gzip'
+            }
+          ]
+        })
+      );
+      const { sources } = await loadProject(path);
+      expect(Buffer.from(sources.get(sha256)!)).toEqual(source);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+});
 
 /**
  * The replay tool on an authored part (reference part C: a plate with a

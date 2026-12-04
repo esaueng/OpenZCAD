@@ -30,6 +30,40 @@ export interface E2eeWriteAuthorization {
  */
 const admittedDevelopmentWrites = new WeakMap<object, E2eeWriteAuthorization>();
 
+/**
+ * Development authentication's users row, as an email sign-in writes one
+ * (#2622): a plaintext create records its uploads against it (migration
+ * 0055) and its insert refuses an account that has none. Never for an
+ * account whose erasure is pending; once an erasure has finished and
+ * cleared its marker, a later development create recreates the row, as a
+ * new development sign-in would. Development only: the create handlers
+ * call it only under development authentication (`AUTH_MODE` and
+ * `ENVIRONMENT` both `development`), never in a deployed Worker.
+ */
+export async function ensureDevelopmentUser(
+  db: D1Database,
+  userId: string
+): Promise<void> {
+  await db
+    .prepare(
+      `INSERT INTO users
+        (id, email, created_at, artifact_limit_bytes, project_limit,
+         project_storage_limit_bytes)
+      SELECT ?, NULL, ?, ?, ?, ?
+      WHERE NOT EXISTS (SELECT 1 FROM account_erasure_requests WHERE user_id = ?)
+      ON CONFLICT(id) DO NOTHING`
+    )
+    .bind(
+      userId,
+      new Date().toISOString(),
+      MAX_ACCOUNT_STORAGE_BYTES,
+      MAX_ACCOUNT_PROJECTS,
+      MAX_ACCOUNT_STORAGE_BYTES,
+      userId
+    )
+    .run();
+}
+
 export async function admitDevelopmentE2eeWrite(
   db: D1Database,
   session: { userId: string }
@@ -191,7 +225,9 @@ export function sessionHashWriteAuthorization(
  * (`unixepoch()`), never a time sampled in JavaScript beforehand: a
  * request that stalls between its checks and its write cannot carry an
  * earlier "now" past the credential's expiry. Erasure, sign-out and
- * desktop revocation remove it as for every E2EE write. For a single
+ * desktop revocation remove it as for every E2EE write, and an
+ * `openzcad-ios` token counts only while its App Attest key is one
+ * `iosPolicy` accepts ({@link iosAttestedSql}, as for writes). For a single
  * statement; a multi-statement batch whose statements must agree on one
  * instant uses {@link sessionHashWriteAuthorization} instead.
  */
@@ -200,13 +236,42 @@ export function liveCredentialSql(
     table: 'auth_sessions' | 'desktop_access_tokens';
     tokenHash: string;
   },
-  userId: string
-): { sql: string; binds: string[] } {
+  userId: string,
+  iosPolicy: IosAppAttestPolicy | null
+): { sql: string; binds: unknown[] } {
+  const ios =
+    credential.table === 'desktop_access_tokens'
+      ? iosAttestedSql(iosPolicy)
+      : { sql: '', binds: [] };
   return {
     sql: `NOT EXISTS (SELECT 1 FROM account_erasure_requests WHERE user_id = ?)
       AND EXISTS (SELECT 1 FROM ${credential.table}
         WHERE token_hash = ? AND user_id = ? AND expires_at >= unixepoch()
-        ${credential.table === 'desktop_access_tokens' ? `AND revoked_at IS NULL AND client_id IN (${NATIVE_CLIENT_SQL_LIST})` : ''})`,
-    binds: [userId, credential.tokenHash, userId]
+        ${credential.table === 'desktop_access_tokens' ? `AND revoked_at IS NULL AND client_id IN (${NATIVE_CLIENT_SQL_LIST})` : ''}
+        ${ios.sql})`,
+    binds: [userId, credential.tokenHash, userId, ...ios.binds]
   };
+}
+
+/**
+ * Whether a collaboration socket's or ticket's admitting session is still
+ * live (the room's `sessionLive` seam): {@link liveCredentialSql} on its
+ * own, iOS App Attest policy included, so the room ends a socket on
+ * exactly the conditions that stop its encrypted writes.
+ */
+export async function credentialIsLive(
+  db: D1Database,
+  credential: {
+    table: 'auth_sessions' | 'desktop_access_tokens';
+    tokenHash: string;
+  },
+  userId: string,
+  iosPolicy: IosAppAttestPolicy | null
+): Promise<boolean> {
+  const live = liveCredentialSql(credential, userId, iosPolicy);
+  const row = await db
+    .prepare(`SELECT 1 AS live WHERE ${live.sql}`)
+    .bind(...live.binds)
+    .first<{ live: number }>();
+  return row?.live === 1;
 }

@@ -29,6 +29,7 @@
  */
 import {
   decodeDeviceListEntry,
+  decodeProjectPreferences,
   fromBase64Url,
   toHex,
   type DeviceListEntry
@@ -65,6 +66,28 @@ export const PQ_UPGRADE_REQUIRED_CODE = 'E2EE_PQ_UPGRADE_REQUIRED';
 
 /** 409: a Seal 1 (classical) account-key delivery after the floor. */
 export const PQ_SEAL_REQUIRED_CODE = 'E2EE_PQ_SEAL_REQUIRED';
+
+/**
+ * 400: a Seal 2 record for an account with no floor, outside the gated
+ * version 4 write that creates it. Classical clients cannot open one, and
+ * the anti-downgrade upsert would keep it over their Seal 1 repairs.
+ */
+export const PQ_SEAL_BEFORE_FLOOR_CODE = 'E2EE_PQ_SEAL_BEFORE_FLOOR';
+
+/**
+ * 409: an "Encrypt new projects" record stored after the floor that does
+ * not name the account's current key (version 2 of the record). A tab
+ * still holding a key from before the switch or a rotation wrote it.
+ * Reload the account and choose the setting again.
+ */
+export const PQ_PREFERENCE_KEY_STALE_CODE = 'E2EE_PQ_PREFERENCE_KEY_STALE';
+
+/**
+ * 409 E2EE_PQ_ENCRYPTION_REQUIRED (`@openzcad/shared`): a plaintext create,
+ * adoption or copy for an account past its floor whose stored "off" is not
+ * the current key's (#2618). Refused by `plaintextCreationFloor` before the
+ * write and by `plaintextInsertGuard` in the insert itself.
+ */
 
 /**
  * 409: a historical wrap the floor names is not the stored record (it
@@ -133,6 +156,198 @@ export async function accountPastFloor(
       .first<{ past: number }>()) !== null
   );
 }
+
+/** The stored "off" a plaintext create may rely on, and what it was read with. */
+interface HonouredOff {
+  readonly record: string;
+  readonly sequence: number;
+  readonly generation: number;
+  readonly headSequence: number;
+}
+
+/**
+ * The condition a plaintext project insert carries in its own statement
+ * (#2618), so a floor committed between the Worker's check and the insert
+ * still refuses it: the account has no floor in any generation, or the
+ * "off" the check honoured is still stored as it was read and the current
+ * identity's device list has not moved since (no rotation, no newer
+ * identity). Holds for every classical account.
+ */
+export function plaintextInsertGuard(
+  userId: string,
+  honoured: HonouredOff | null
+): { sql: string; bindings: unknown[] } {
+  const past = pastFloorSql(userId);
+  if (!honoured) return { sql: `NOT ${past.sql}`, bindings: past.binds };
+  return {
+    sql: `(NOT ${past.sql} OR (
+      EXISTS (SELECT 1 FROM e2ee_project_preferences
+              WHERE user_id = ? AND encrypt_new_projects = 0
+                AND sequence = ? AND record = ?)
+      AND (SELECT MAX(sequence) FROM e2ee_device_list_entries
+           WHERE user_id = ? AND generation = ?) = ?
+      AND NOT EXISTS (SELECT 1 FROM e2ee_device_list_entries
+                      WHERE user_id = ? AND generation > ?)))`,
+    bindings: [
+      ...past.binds,
+      userId,
+      honoured.sequence,
+      honoured.record,
+      userId,
+      honoured.generation,
+      honoured.headSequence,
+      userId,
+      honoured.generation
+    ]
+  };
+}
+
+/** Whether a stored record is an "off" naming exactly `key`. */
+function offUnderKey(
+  record: string,
+  userId: string,
+  key: { generation: number; keySequence: number }
+): boolean {
+  try {
+    const decoded = decodeProjectPreferences(fromBase64Url(record));
+    return (
+      decoded.userId === userId &&
+      !decoded.encryptNewProjects &&
+      decoded.accountKey?.generation === key.generation &&
+      decoded.accountKey.keySequence === key.keySequence
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether the account may store a new plaintext project now (#2618), and
+ * the guard its insert carries (`plaintextInsertGuard`). A classical
+ * account may. One past its floor (in any generation) may only while its
+ * stored "Encrypt new projects" record is an "off" that names the current
+ * post-floor account key (version 2). Read from the current identity
+ * generation only, so pruning a replaced identity's entries changes
+ * nothing. Callers check `isE2eeProjectPreferenceStorageReady`.
+ *
+ * Not authorization. The Worker never holds the account key, so it cannot
+ * verify the record's MAC: the key a record names is its writer's claim,
+ * and a session without the key could store an "off" naming the current
+ * one. This is a backstop against honest clients racing (a tab still
+ * holding K₁, a floor or rotation landing mid-request). What keeps a
+ * project from being created in plaintext against the user's choice is
+ * the user's own browsers, which verify the MAC and honour only an "off"
+ * the current post-floor key verifies; the Worker refuses only what an
+ * honest but stale client would send.
+ */
+export async function plaintextCreationFloor(
+  db: D1Database,
+  userId: string
+): Promise<{ closed: boolean; guard: { sql: string; bindings: unknown[] } }> {
+  if (!(await accountPastFloor(db, userId))) {
+    return { closed: false, guard: plaintextInsertGuard(userId, null) };
+  }
+  const [state, row] = await Promise.all([
+    pqAccountKeyState(db, userId),
+    db
+      .prepare(
+        `SELECT record, sequence FROM e2ee_project_preferences
+         WHERE user_id = ? AND encrypt_new_projects = 0`
+      )
+      .bind(userId)
+      .first<{ record: string; sequence: number }>()
+  ]);
+  if (
+    !state ||
+    state.keySequence === null ||
+    !row ||
+    !offUnderKey(row.record, userId, {
+      generation: state.generation,
+      keySequence: state.keySequence
+    })
+  ) {
+    return { closed: true, guard: plaintextInsertGuard(userId, null) };
+  }
+  return {
+    closed: false,
+    guard: plaintextInsertGuard(userId, {
+      record: row.record,
+      sequence: row.sequence,
+      generation: state.generation,
+      headSequence: state.headSequence
+    })
+  };
+}
+
+/**
+ * The preference write rule after the floor (#2618): a record stored once
+ * the account has switched names the current post-floor key; before the
+ * floor, none names a key (classical records stay version 1). Answers the
+ * refusal, or the condition the write carries in its own statement
+ * (#2622), so a floor or rotation that commits between this check and the
+ * write still stores nothing: before the floor, that none has landed; after
+ * it, that the current identity's device list has not moved (the key the
+ * record names is still the current one). Like `plaintextCreationFloor`,
+ * a backstop against stale honest clients, not authorization: the Worker
+ * cannot check that the named key made the MAC.
+ */
+export async function preferenceRecordAdmission(
+  db: D1Database,
+  userId: string,
+  accountKey: { generation: number; keySequence: number } | undefined
+): Promise<
+  | {
+      readonly refusal: { status: number; code: string; message: string };
+    }
+  | { readonly guard: { sql: string; binds: unknown[] } }
+> {
+  const past = pastFloorSql(userId);
+  if (!(await accountPastFloor(db, userId))) {
+    return accountKey
+      ? {
+          refusal: {
+            status: 400,
+            code: 'E2EE_REQUEST_INVALID',
+            message:
+              'A preference record names its account key only after the post-quantum switch.'
+          }
+        }
+      : { guard: { sql: `NOT ${past.sql}`, binds: [...past.binds] } };
+  }
+  const state = await pqAccountKeyState(db, userId);
+  if (
+    accountKey &&
+    state &&
+    state.keySequence !== null &&
+    accountKey.generation === state.generation &&
+    accountKey.keySequence === state.keySequence
+  ) {
+    return {
+      guard: {
+        sql: `((SELECT MAX(sequence) FROM e2ee_device_list_entries
+                WHERE user_id = ? AND generation = ?) = ?
+              AND NOT EXISTS (SELECT 1 FROM e2ee_device_list_entries
+                              WHERE user_id = ? AND generation > ?))`,
+        binds: [
+          userId,
+          state.generation,
+          state.headSequence,
+          userId,
+          state.generation
+        ]
+      }
+    };
+  }
+  return { refusal: STALE_PREFERENCE_KEY };
+}
+
+/** The refusal of a record that names a replaced account key (#2618). */
+export const STALE_PREFERENCE_KEY = {
+  status: 409,
+  code: PQ_PREFERENCE_KEY_STALE_CODE,
+  message:
+    'This setting was saved with an account key that is no longer current. Reload, then choose it again.'
+} as const;
 
 // --- Seal 2 deliveries -----------------------------------------------------
 
@@ -231,6 +446,42 @@ export const SEALED_ACCOUNT_KEY_PURPOSES_SQL = `(${Object.keys(
  */
 export const SEAL_2_TEXT_SQL = (column: string): string =>
   `(substr(${column}, 1, 2) BETWEEN 'Ag' AND 'Av')`;
+
+/**
+ * Before the floor (an account with no version 4 entry in any generation,
+ * outside its own gated floor write): refuses a Seal 2 record of a sealed
+ * purpose, exactly what `SEAL_2_TEXT_SQL` would read as one. Other
+ * purposes are not seals, so their first byte means nothing here.
+ */
+export function checkNoSeal2Delivery(
+  purpose: string,
+  wrapped: string,
+  what: string
+): void {
+  if (!isSealedPurpose(purpose)) return;
+  let record: Uint8Array;
+  try {
+    record = fromBase64Url(wrapped);
+  } catch {
+    invalid(`${what} is not base64url`);
+  }
+  if (record[0] === SEAL_VERSION_2) {
+    refuse(
+      400,
+      PQ_SEAL_BEFORE_FLOOR_CODE,
+      'This account does not use post-quantum keys yet: its keys are delivered only by Seal 1.'
+    );
+  }
+}
+
+/** `checkNoSeal2Delivery` for each wrap a request carries. */
+export function checkNoSeal2Deliveries(
+  wraps: readonly { purpose: string; targetId: string; wrapped: string }[]
+): void {
+  wraps.forEach((wrap, index) =>
+    checkNoSeal2Delivery(wrap.purpose, wrap.wrapped, `wraps[${index}].wrapped`)
+  );
+}
 
 /** `checkSeal2Delivery` for each wrap a request carries. */
 export function checkSeal2Deliveries(
@@ -370,8 +621,7 @@ export async function historicalRetention(
 ): Promise<HistoricalRetention | null> {
   if (isPqDeviceListEntry(head) && head.floor !== null) {
     const named = head.floor.historicalWraps;
-    const guards: string[] = [];
-    const binds: unknown[] = [];
+    const held: [string, string][] = [];
     for (const wrap of named) {
       const row = await db
         .prepare(
@@ -393,23 +643,28 @@ export async function historicalRetention(
           `The account key record of ${wrap.targetId} is not the one the floor names. Reload and try again.`
         );
       }
-      guards.push(
-        `EXISTS (SELECT 1 FROM e2ee_key_wraps
-                 WHERE user_id = ? AND generation = ? AND purpose = 'account-key'
-                   AND target_id = ? AND wrapped = ? AND key_sequence < ?)`
-      );
-      binds.push(
-        userId,
-        generation,
-        wrap.targetId,
-        row!.wrapped,
-        head.sequence
-      );
+      held.push([wrap.targetId, row!.wrapped]);
     }
+    // One JSON-array parameter for every named record, never binds per
+    // record: D1 binds at most 100 parameters per statement, and this
+    // guard sits in the floor's insert beside its other fences.
     return {
       floorSequence: head.sequence,
       targetIds: named.map((wrap) => wrap.targetId),
-      guard: guards.length ? { sql: guards.join(' AND '), binds } : NO_GUARD
+      guard: held.length
+        ? {
+            sql: `NOT EXISTS (
+                    SELECT 1 FROM json_each(?) AS named
+                    WHERE NOT EXISTS (
+                      SELECT 1 FROM e2ee_key_wraps
+                      WHERE user_id = ? AND generation = ?
+                        AND purpose = 'account-key'
+                        AND target_id = json_extract(named.value, '$[0]')
+                        AND wrapped = json_extract(named.value, '$[1]')
+                        AND key_sequence < ?))`,
+            binds: [JSON.stringify(held), userId, generation, head.sequence]
+          }
+        : NO_GUARD
     };
   }
   const floor = await storedFloorEntry(db, userId, generation);
@@ -518,6 +773,8 @@ export interface PqAccountKeyState {
   keySequence: number | null;
   /** The current head, decoded. */
   head: DeviceListEntry | PqDeviceListEntry;
+  /** The current head's sequence in `generation`. */
+  headSequence: number;
 }
 
 /**
@@ -552,8 +809,15 @@ export async function pqAccountKeyState(
   }));
   const head = rows.at(-1)?.entry;
   if (!head) throw new Error('A switched account has no device list');
+  const headSequence = rows.at(-1)!.sequence;
   if (!floor) {
-    return { generation, floorSequence: null, keySequence: null, head };
+    return {
+      generation,
+      floorSequence: null,
+      keySequence: null,
+      head,
+      headSequence
+    };
   }
   let keySequence: number | null = null;
   rows.forEach((row, index) => {
@@ -567,7 +831,13 @@ export async function pqAccountKeyState(
       keySequence = row.sequence;
     }
   });
-  return { generation, floorSequence: floor.sequence, keySequence, head };
+  return {
+    generation,
+    floorSequence: floor.sequence,
+    keySequence,
+    head,
+    headSequence
+  };
 }
 
 const distinctKeys = (wraps: readonly EpochWrapKey[]): EpochWrapKey[] => [

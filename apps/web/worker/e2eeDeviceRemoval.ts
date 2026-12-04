@@ -38,12 +38,21 @@ import {
   fromBase64Url,
   toBase64Url,
   toHex,
-  verifyDeviceList,
   verifyGroupReset,
-  verifyRevocationCutoffs,
-  type SignedDeviceListEntry,
-  type VerifiedDeviceList
+  type RevocationCutoffs,
+  type SignedDeviceListEntry
 } from '@openzcad/crypto';
+import {
+  HYBRID_SIGNATURE_BYTES,
+  HYBRID_SIGNATURE_VERSION,
+  verifyRevocationCutoffsForFloor,
+  type VerifiedPqDeviceList
+} from '@openzcad/crypto/post-quantum';
+import {
+  PQ_FLOOR_HYBRID_REQUIRED_CODE,
+  VERSION_1_SIGNATURE_BYTES,
+  verifyAccountDeviceList
+} from './e2eePqKeys';
 import type {
   E2eeGroupResetRecord,
   E2eeGroupResetsResponse,
@@ -111,8 +120,13 @@ export function isE2eeDeviceRemovalPath(pathname: string): boolean {
 
 /** A statement naming every project at its longest, in base64url. */
 const MAX_STATEMENT_CHARS = 966_900;
+/** A cutoff signature: version 1, or hybrid from the PQ floor on. */
+const CUTOFF_SIGNATURE_BYTES = new Set([
+  VERSION_1_SIGNATURE_BYTES,
+  HYBRID_SIGNATURE_BYTES
+]);
 const MAX_RESET_STATEMENT_BYTES = 322;
-const STATEMENT_SIGNATURE_BYTES = 65;
+const STATEMENT_SIGNATURE_BYTES = VERSION_1_SIGNATURE_BYTES;
 const MAX_MLS_MESSAGE_BYTES = 256 * 1024;
 const MAX_BODY_CHARS = 2_400_000;
 const MAX_PROJECTS = 4096;
@@ -137,7 +151,7 @@ async function readBody(request: Request): Promise<Record<string, unknown>> {
 
 interface CurrentList {
   generation: number;
-  list: VerifiedDeviceList;
+  list: VerifiedPqDeviceList;
 }
 
 /** The caller's current identity generation and its verified device list. */
@@ -169,7 +183,13 @@ async function currentList(
   try {
     return {
       generation: identity.generation,
-      list: await verifyDeviceList(fromBase64Url(identity.identity_key), chain)
+      list: await verifyAccountDeviceList(
+        db,
+        userId,
+        identity.generation,
+        fromBase64Url(identity.identity_key),
+        chain
+      )
     };
   } catch {
     return refuse(
@@ -185,6 +205,55 @@ function statementError(error: unknown): never {
     invalid(`The statement did not verify: ${error.message}`);
   }
   throw error;
+}
+
+/** A cutoff signature from a request: 65 bytes, or a hybrid one's 3374. */
+function cutoffSignatureField(value: unknown, what: string) {
+  const signature = bytesField(value, what, { max: HYBRID_SIGNATURE_BYTES });
+  if (
+    !CUTOFF_SIGNATURE_BYTES.has(signature.bytes.byteLength) ||
+    signature.bytes[0] !==
+      (signature.bytes.byteLength === HYBRID_SIGNATURE_BYTES
+        ? HYBRID_SIGNATURE_VERSION
+        : 1)
+  ) {
+    invalid(
+      `${what} must be a ${STATEMENT_SIGNATURE_BYTES}-byte or hybrid signature`
+    );
+  }
+  return signature;
+}
+
+/**
+ * Verifies cutoffs under the floor rule (ADR-024, the statement partition):
+ * hybrid by the identity pair for an entry from the floor on, version 1 only
+ * for one before it. A version 1 statement for an entry at or after the
+ * floor is refused as such, before its signature is looked at.
+ */
+async function verifyCutoffs(
+  statement: Uint8Array,
+  signature: Uint8Array,
+  list: VerifiedPqDeviceList,
+  generation: number
+): Promise<RevocationCutoffs> {
+  if (list.floor && signature[0] !== HYBRID_SIGNATURE_VERSION) {
+    let entrySequence: number;
+    try {
+      entrySequence = decodeRevocationCutoffs(statement).entrySequence;
+    } catch (error) {
+      statementError(error);
+    }
+    if (entrySequence >= list.floor.sequence) {
+      refuse(
+        400,
+        PQ_FLOOR_HYBRID_REQUIRED_CODE,
+        'This account uses post-quantum keys: classically signed revocation cutoffs are refused. Update OpenZCAD and try again.'
+      );
+    }
+  }
+  return verifyRevocationCutoffsForFloor({ statement, signature }, list, {
+    generation
+  }).catch(statementError);
 }
 
 // --- Revocation cutoffs ------------------------------------------------------
@@ -501,9 +570,7 @@ async function storeCutoffs(
   const statement = bytesField(body.statement, 'statement', {
     max: Math.floor((MAX_STATEMENT_CHARS * 3) / 4)
   });
-  const signature = bytesField(body.signature, 'signature', {
-    exact: STATEMENT_SIGNATURE_BYTES
-  });
+  const signature = cutoffSignatureField(body.signature, 'signature');
   const current = await currentList(db, userId);
   if (generation !== current.generation) {
     refuse(
@@ -512,11 +579,12 @@ async function storeCutoffs(
       'The encryption identity changed meanwhile. Reload and try again.'
     );
   }
-  const value = await verifyRevocationCutoffs(
-    { statement: statement.bytes, signature: signature.bytes },
+  const value = await verifyCutoffs(
+    statement.bytes,
+    signature.bytes,
     current.list,
-    { generation }
-  ).catch(statementError);
+    generation
+  );
   await requirePlausibleCutoffs(db, value.cutoffs);
   if (value.entrySequence !== entrySequence) {
     invalid('entrySequence must be the entry the statement names');
@@ -601,7 +669,8 @@ async function storeCutoffs(
 // --- Cutoffs with the revoking entry -----------------------------------------
 
 /** The `cutoffs` field of a device-list append at its longest, in base64url. */
-export const MAX_APPEND_CUTOFFS_CHARS = MAX_STATEMENT_CHARS + 256;
+export const MAX_APPEND_CUTOFFS_CHARS =
+  MAX_STATEMENT_CHARS + Math.ceil((HYBRID_SIGNATURE_BYTES * 4) / 3) + 256;
 
 /**
  * The cutoff statement a device-list append (`POST /api/e2ee/device-list`)
@@ -636,7 +705,7 @@ export async function appendedRevocationCutoffs(
   db: D1Database,
   userId: string,
   generation: number,
-  list: VerifiedDeviceList,
+  list: VerifiedPqDeviceList,
   value: unknown,
   projectsEnabled: boolean
 ): Promise<AppendedCutoffs | null> {
@@ -662,14 +731,13 @@ export async function appendedRevocationCutoffs(
   const statement = bytesField(field.statement, 'cutoffs.statement', {
     max: Math.floor((MAX_STATEMENT_CHARS * 3) / 4)
   });
-  const signature = bytesField(field.signature, 'cutoffs.signature', {
-    exact: STATEMENT_SIGNATURE_BYTES
-  });
-  const cutoffs = await verifyRevocationCutoffs(
-    { statement: statement.bytes, signature: signature.bytes },
+  const signature = cutoffSignatureField(field.signature, 'cutoffs.signature');
+  const cutoffs = await verifyCutoffs(
+    statement.bytes,
+    signature.bytes,
     list,
-    { generation }
-  ).catch(statementError);
+    generation
+  );
   if (
     cutoffs.entrySequence !== list.head.sequence ||
     toHex(cutoffs.entryHash) !== toHex(list.headHash)

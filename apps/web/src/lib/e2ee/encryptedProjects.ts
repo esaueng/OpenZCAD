@@ -53,6 +53,7 @@ import {
   type E2eeContext,
   type UnlockAuthorization
 } from './accountKeys';
+import { announcePqDeviceKeysInPassing } from './pqAnnouncement';
 import { createE2eeDecoder, type E2eeDecoder } from './decodeWorker';
 import { createE2eeApi } from './e2eeApi';
 import {
@@ -337,6 +338,15 @@ const locked = () =>
     E2EE_KEYS_LOCKED_CODE
   );
 
+/** The held historical unlock's read-only project-group account. */
+async function historicalGroupAccount(e2ee: E2eeContext) {
+  const { heldHistoricalAccount, historicalProjectGroupAccount } =
+    await import('./pqSwitch');
+  const historical = heldHistoricalAccount(e2ee.userId);
+  if (!historical) throw locked();
+  return historicalProjectGroupAccount(e2ee, historical);
+}
+
 async function openStore(
   userId: string,
   revision: number,
@@ -368,8 +378,19 @@ async function openStore(
   // These clients hold this state: a settings reload that finds the same
   // has nothing to retire them for.
   observeEncryptionState(userId, state);
-  if (state.kind !== 'ready' || !state.account.unlocked) throw locked();
+  // An un-migrated passkey's historical unlock (ADR-024 stage (b)) opens a
+  // read-only store: K₁'s projects, no certifying device, no writes.
+  if (
+    state.kind !== 'ready' ||
+    (!state.account.unlocked && !state.account.historical)
+  )
+    throw locked();
   const account = state.account;
+  announcePqDeviceKeysInPassing(e2ee, account);
+  const groupAccount = account.unlocked
+    ? projectGroupAccount(e2ee, account)
+    : await historicalGroupAccount(e2ee);
+  requireCurrent();
   let accountRecheck: Promise<void> | null = null;
   const recheckAccountView = (): Promise<void> => {
     if (accountRecheck) return accountRecheck;
@@ -384,6 +405,7 @@ async function openStore(
       if (
         fresh.kind !== 'ready' ||
         fresh.account.unlocked !== account.unlocked ||
+        fresh.account.historical !== account.historical ||
         fresh.account.deviceStatus !== account.deviceStatus ||
         fresh.account.generation !== account.generation ||
         fresh.account.list.pin.sequence !== account.list.pin.sequence ||
@@ -402,7 +424,7 @@ async function openStore(
     return accountRecheck;
   };
   const device =
-    account.deviceStatus === 'certified' && account.device
+    account.unlocked && account.deviceStatus === 'certified' && account.device
       ? {
           userId,
           deviceId: account.device.deviceId,
@@ -423,12 +445,22 @@ async function openStore(
   await storePendingCutoffs(cutoffsApi, localPendingCutoffs(), userId).catch(
     () => 0
   );
+  // And a share delegation one kept (`pendingShareDelegation.ts`).
+  await import('./pendingShareDelegation')
+    .then(async (pending) =>
+      pending.storePendingShareDelegation(
+        createE2eeShareLinksApi(desktopFetch),
+        pending.localPendingShareDelegations(),
+        userId
+      )
+    )
+    .catch(() => undefined);
   const groupsApi = createProjectGroupsApi();
   const contacts = contactsContext(e2ee);
   const groups = {
     api: groupsApi,
     sessions: mlsProjectSessions(),
-    account: projectGroupAccount(e2ee, account),
+    account: groupAccount,
     device,
     // Verified revocation cutoffs (slice 4-10): the MLS directory and
     // version authorship need one for every removed device.

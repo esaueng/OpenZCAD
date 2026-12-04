@@ -134,12 +134,60 @@ describe('project preference records (ADR-024 D2)', () => {
       expect(() => decodeProjectPreferences(utf8(text)), text).toThrow();
     }
     expect(() =>
-      decodeProjectPreferences(utf8(RECORD.replace('"v":1', '"v":2')))
+      decodeProjectPreferences(utf8(RECORD.replace('"v":1', '"v":3')))
     ).toThrow(/version/);
+    // Version 2 without its account key is malformed, not unknown.
+    expect(() =>
+      decodeProjectPreferences(utf8(RECORD.replace('"v":1', '"v":2')))
+    ).toThrow(/canonical/);
     expect(() =>
       decodeProjectPreferences(
         utf8(RECORD.replace('project-preferences', 'device-list'))
       )
     ).toThrow(/Not a project preference record/);
+  });
+
+  it('names the account key in version 2, canonically, and keeps version 1 as it was (#2618)', async () => {
+    const v2 =
+      '{"v":2,"kind":"project-preferences","userId":"user_alice","encryptNewProjects":false,"sequence":4,"accountKey":{"generation":1,"keySequence":7}}';
+    const encoded = encodeProjectPreferences({
+      userId: 'user_alice',
+      encryptNewProjects: false,
+      sequence: 4,
+      accountKey: { generation: 1, keySequence: 7 }
+    });
+    expect(new TextDecoder().decode(encoded)).toBe(v2);
+    expect(decodeProjectPreferences(encoded)).toEqual({
+      userId: 'user_alice',
+      encryptNewProjects: false,
+      sequence: 4,
+      accountKey: { generation: 1, keySequence: 7 }
+    });
+    // The MAC covers the key it names.
+    const mac = await macProjectPreferences(ACCOUNT_KEY, encoded);
+    await expect(
+      openProjectPreferences(
+        ACCOUNT_KEY,
+        utf8(v2.replace('"keySequence":7', '"keySequence":8')),
+        mac
+      )
+    ).rejects.toSatisfy(isE2eeError);
+    // Version 1 bytes are unchanged, and decode without a key.
+    expect(decodeProjectPreferences(utf8(RECORD))).toEqual({
+      userId: 'user_alice',
+      encryptNewProjects: true,
+      sequence: 3
+    });
+    for (const bad of [
+      v2.replace(',"accountKey":{"generation":1,"keySequence":7}', ''),
+      v2.replace(
+        '{"generation":1,"keySequence":7}',
+        '{"keySequence":7,"generation":1}'
+      ),
+      v2.replace('"keySequence":7', '"keySequence":-1'),
+      RECORD.replace('}', ',"accountKey":{"generation":1,"keySequence":7}}')
+    ]) {
+      expect(() => decodeProjectPreferences(utf8(bad)), bad).toThrow();
+    }
   });
 });

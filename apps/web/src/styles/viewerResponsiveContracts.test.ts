@@ -120,6 +120,35 @@ describe('the first-run tour', () => {
   });
 });
 
+describe('the notice lane keeps the search bar’s centre', () => {
+  it('hands a narrow Sketch’s and Draw’s centred bar to the Undo toast', () => {
+    // Both draw the bar across the stage on a phone (island gap to island
+    // gap); the Undo toast read the ordinary lanes and stood 53px right of
+    // it in a 390 × 844 sketch (re-check on #2605).
+    const stage = sheet('quiet-stage.css');
+    for (const selector of [
+      '.workspace.column-layout:has(.sketch-rail) .viewer-area .toast',
+      '.workspace:has(.drawing-workspace) .viewer-area .toast'
+    ]) {
+      const body = rules(stage, selector).join('\n');
+      expect(body, selector).toMatch(
+        /--notice-bar-start:\s*var\(--island-gap\)/
+      );
+      expect(body, selector).toMatch(/--notice-bar-end:\s*var\(--island-gap\)/);
+    }
+  });
+
+  it('scopes the centring to the stage, leaving the compact sheet’s Undo its own place', () => {
+    // Read from outside the stage, the lanes cut the compact workspace's
+    // Undo to 16px over a half sheet held landscape (re-check on #2605).
+    const stage = sheet('quiet-stage.css');
+    expect(stage).toMatch(
+      /\.viewer-area :is\(\.workspace-toast, \.activity-lane, \.toast\) \{[^}]*--notice-left:/
+    );
+    expect(stage).not.toMatch(/(^|[}\s])\.toast \{[^}]*--notice-left:/);
+  });
+});
+
 describe('the instrument rail island', () => {
   it('draws the hairline before the panels rail whatever stands between', () => {
     // While sketching the relations sit between the viewer bar and the

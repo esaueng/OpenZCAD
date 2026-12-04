@@ -172,6 +172,7 @@ export {
   type DeviceApprovalCodeInput,
   type DeviceApprovalCommitment,
   type DeviceApprovalKeys,
+  type DeviceApprovalKeysHash,
   type ProjectStateInput
 } from './codes';
 export {
@@ -360,11 +361,13 @@ export {
   MAX_PROJECT_PREFERENCES_BYTES,
   PROJECT_PREFERENCES_MAC_INFO,
   PROJECT_PREFERENCES_VERSION_1,
+  PROJECT_PREFERENCES_VERSION_2,
   decodeProjectPreferences,
   encodeProjectPreferences,
   macProjectPreferences,
   openProjectPreferences,
-  type ProjectPreferences
+  type ProjectPreferences,
+  type ProjectPreferencesAccountKey
 } from './account-records';
 export {
   LIBRARY_FOLDERS_KEY_INFO,

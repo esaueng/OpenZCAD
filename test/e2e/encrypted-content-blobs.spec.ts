@@ -892,6 +892,24 @@ test(
         hasText: 'Secret plate (copy)'
       });
       await expect(card).toBeVisible({ timeout: SYNC_BUDGET_MS });
+      // The first page's encrypted view state reaches the account 1.5 s
+      // after its last interaction, once it is synced, so this browser (its
+      // own workspace device) may be offered to resume it, and the modal
+      // then hides the status bar. Whether it is offered depends on that
+      // timer: open with the default view either way, as in
+      // encrypted-room.spec.ts.
+      const resume = second.getByRole('dialog', {
+        name: 'Resume where you left off?'
+      });
+      await second.addLocatorHandler(
+        resume,
+        async () => {
+          await resume
+            .getByRole('button', { name: 'Open with default view' })
+            .click();
+        },
+        { times: 1 }
+      );
       await card.locator('.start-tile-open').click();
       await expectBodyCount(second, 3);
       expect(blobReads).toEqual(['GET']);

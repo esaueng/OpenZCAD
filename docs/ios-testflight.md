@@ -14,8 +14,9 @@ build or its projects. The app declares exempt encryption
 (`ITSAppUsesNonExemptEncryption` false), so uploads skip the export-compliance
 question.
 
-TestFlight builds are the offline app: projects stay on the device and there
-is no sign-in or sync until the native sign-in bridge (U12 slice 13).
+TestFlight builds sign in to `zcad.app` with App Attest (see
+[App Attest](../apps/ipad/README.md#app-attest)); the Worker must have
+`IOS_APP_ATTEST_APP_ID` set, or sign-in fails closed.
 
 ## Shipping a build
 

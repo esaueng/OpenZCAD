@@ -80,7 +80,7 @@ same license — Roboto Slab is Apache-2.0, not OFL.
 (`packages/mls/pkg/openzcad_mls_bg.wasm`). The application does not load it
 yet. `packages/mls/crate/Cargo.lock` is the authoritative inventory.
 
-- **`mls-rs` 0.56.0, `mls-rs-core` 0.27.0, `mls-rs-codec` 0.7.0,
+- **`mls-rs` 0.58.0, `mls-rs-core` 0.27.0, `mls-rs-codec` 0.7.1,
   `mls-rs-crypto-rustcrypto` 0.22.1, `mls-rs-crypto-hpke` 0.21.1,
   `mls-rs-crypto-traits` 0.22.0** — Copyright Amazon.com, Inc. or its
   affiliates and contributors; Apache-2.0 OR MIT. Source:

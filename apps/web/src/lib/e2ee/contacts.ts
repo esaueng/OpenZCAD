@@ -31,6 +31,7 @@ import type {
   E2eeContactPerson,
   E2eeContactsEntryRecord,
   E2eeContactsResponse,
+  E2eePqPublicKeyRecord,
   E2eeResealContactsRequest
 } from '@openzcad/shared';
 import { desktopFetch } from '../desktopBridge';
@@ -38,7 +39,10 @@ import { inDeviceListRealm } from '../deploymentRealm';
 import {
   EncryptionFlowError,
   openAccountKeyChain,
+  operationContext,
+  withHybridIdentityKey,
   withIdentityKey,
+  writeRequest,
   type AccountView,
   type E2eeContext,
   type UnlockAuthorization
@@ -49,9 +53,16 @@ import {
   EMPTY_CONTACTS_SEQUENCE,
   contactPins,
   type ContactPin,
+  type ContactPqFloor,
   type ContactsListPinRecord,
   type ContactPinStore
 } from './contactPins';
+import {
+  PqDowngradeError,
+  isPqSwitchedAccount,
+  refuseClassicalAfterFloor
+} from './pqFloorMarker';
+import type { VerifiedPqDeviceList } from '@openzcad/crypto/post-quantum';
 
 /**
  * Contacts and verified pins in the browser (ADR-024 Phase 5, slice 5-1).
@@ -238,6 +249,55 @@ function staleAnswer(what: string): never {
   );
 }
 
+/**
+ * The identity's ML-DSA-65 key for a contact's list past its PQ floor
+ * (ADR-024 stage (b)), from the keys the server served beside it and
+ * checked against the hash the floor entry certifies; undefined for a
+ * classical list. The server serves keys, the list certifies them.
+ */
+async function contactMlDsaKey(
+  chain: readonly SignedDeviceListEntry[],
+  pqKeys: readonly E2eePqPublicKeyRecord[] | undefined
+): Promise<Bytes | undefined> {
+  const floor = chain.find(({ entry }) => entry[3] === 4);
+  if (!floor) return undefined;
+  const pq = await import('@openzcad/crypto/post-quantum');
+  const keyHash = pq.decodePqDeviceListEntry(floor.entry).identityMlDsaKeyHash;
+  const record = pqKeys?.find((key) => key.keyHash === toHex(keyHash));
+  if (!record) {
+    throw new ContactsError(
+      'invalid',
+      'The server did not serve the post-quantum identity key this device list certifies.'
+    );
+  }
+  return pq.verifyPqPublicKeyRecord(fromBase64Url(record.record), {
+    algorithm: 'ML-DSA-65',
+    keyHash
+  });
+}
+
+/** A contact's list: classical, or hybrid from its PQ floor on. */
+async function verifyContactList(
+  identityKey: Bytes,
+  chain: readonly SignedDeviceListEntry[],
+  identityMlDsaPublicKey: Bytes | undefined,
+  pin?: DeviceListPin
+): Promise<VerifiedDeviceList> {
+  if (!identityMlDsaPublicKey) {
+    return verifyDeviceList(
+      identityKey,
+      chain,
+      inDeviceListRealm(pin ? { pin } : {})
+    );
+  }
+  const { verifyPqDeviceList } = await import('@openzcad/crypto/post-quantum');
+  return verifyPqDeviceList(
+    identityKey,
+    chain,
+    inDeviceListRealm({ ...(pin ? { pin } : {}), identityMlDsaPublicKey })
+  );
+}
+
 function refused(error: unknown, what: string): never {
   if (isE2eeError(error, 'chain-broken')) {
     throw new ContactsError(
@@ -290,6 +350,74 @@ async function openListKey(
   }
 }
 
+/** The contacts head an account's PQ floor names, as the verifiers take it. */
+interface ContactsFloorView {
+  readonly head: {
+    readonly sequence: number;
+    readonly innerEntryHash: Uint8Array;
+  } | null;
+}
+
+/**
+ * The floor rule for this account's contacts list (ADR-024, Per-account
+ * switch and the PQ floor): null for an account this browser has not seen
+ * switch, else the head its floor entry names. A marked account whose view
+ * carries no floor is a stale or downgraded view, refused.
+ */
+function contactsFloorOfAccount(
+  userId: string,
+  account: AccountView
+): ContactsFloorView | null {
+  if (!isPqSwitchedAccount(userId, account.list)) return null;
+  const list = account.list as Partial<VerifiedPqDeviceList>;
+  if (!list.floor || !list.identityMlDsaKey) {
+    throw new PqDowngradeError(
+      'The contacts list was read with a device list that does not reach this account’s post-quantum floor.'
+    );
+  }
+  const head = list.floor.contactsHead;
+  return {
+    head: head
+      ? { sequence: head.sequence, innerEntryHash: head.entryHash }
+      : null
+  };
+}
+
+/**
+ * Verifies a switched account's contacts list (plain or sealed) under both
+ * identity halves: entries up to the floor's head may be version 1, every
+ * later entry or record must be hybrid, and the list must contain the
+ * floor's head (`verifyContactsListHybrid`,
+ * `verifySealedContactsListHybrid`).
+ */
+async function verifyContactsUnderFloor(
+  ctx: ContactsContext,
+  account: AccountView,
+  chain: readonly SignedContactsEntry[],
+  floor: ContactsFloorView,
+  pin:
+    | { identityKeyHash: Uint8Array; sequence: number; entryHash: Uint8Array }
+    | undefined
+): Promise<VerifiedContactsList> {
+  const pq = await import('@openzcad/crypto/post-quantum');
+  const list = account.list as VerifiedPqDeviceList;
+  const identity = {
+    ecdsaPublicKey: list.identityKey,
+    mlDsaPublicKey: list.identityMlDsaKey!
+  };
+  return isSealedContactsRecord(chain[0]!.entry)
+    ? pq.verifySealedContactsListHybrid(identity, chain, {
+        userId: ctx.keys.userId,
+        openKey: (sequence) => openListKey(ctx, account, sequence),
+        floor,
+        ...(pin ? { pin } : {})
+      })
+    : pq.verifyContactsListHybrid(identity, chain, {
+        floor,
+        ...(pin ? { pin } : {})
+      });
+}
+
 /**
  * Verifies the server's copy of this account's contacts list against the
  * account's identity and this browser's pin, then moves the pin forward.
@@ -322,28 +450,43 @@ async function acceptList(
         }
       : undefined;
   const confirmed = anchor?.confirmed ?? false;
+  let floor: ContactsFloorView | null;
+  try {
+    floor = contactsFloorOfAccount(userId, account);
+  } catch (error) {
+    refused(
+      new E2eeError('chain-broken', (error as Error).message),
+      'contacts list'
+    );
+  }
   if (response.entries.length === 0) {
-    // An empty list under the pinned identity hides every entry.
-    if (pin || anchor?.pendingApproval)
+    // An empty list under the pinned identity hides every entry, and so
+    // does one under a floor that names a head.
+    if (pin || anchor?.pendingApproval || floor?.head)
       refused(new E2eeError('chain-broken', 'empty'), 'contacts list');
     return { list: null, confirmed };
   }
   const chain = response.entries.map(signedOf);
   let list: VerifiedContactsList;
   try {
-    list = isSealedContactsRecord(chain[0]!.entry)
-      ? await verifySealedContactsList(account.list.identityKey, chain, {
-          userId,
-          openKey: (sequence) => openListKey(ctx, account, sequence),
-          ...(pin ? { pin } : {})
-        })
-      : await verifyContactsList(
-          account.list.identityKey,
-          chain,
-          pin ? { pin } : {}
-        );
+    list = floor
+      ? await verifyContactsUnderFloor(ctx, account, chain, floor, pin)
+      : isSealedContactsRecord(chain[0]!.entry)
+        ? await verifySealedContactsList(account.list.identityKey, chain, {
+            userId,
+            openKey: (sequence) => openListKey(ctx, account, sequence),
+            ...(pin ? { pin } : {})
+          })
+        : await verifyContactsList(
+            account.list.identityKey,
+            chain,
+            pin ? { pin } : {}
+          );
   } catch (error) {
     if (error instanceof ContactsError) throw error;
+    if (error instanceof PqDowngradeError) {
+      refused(new E2eeError('chain-broken', error.message), 'contacts list');
+    }
     refused(error, 'contacts list');
   }
   if (list.userId !== userId) {
@@ -562,6 +705,174 @@ export async function inspectContact(
 /** The contact pin moved since this inspection read it. */
 class PinMoved extends Error {}
 
+/** A contact's served list, verified (classical, or hybrid past its floor). */
+async function verifiedContactList(
+  identity: NonNullable<E2eeContactDeviceListResponse['identity']>,
+  contactUserId: string
+): Promise<{
+  identityKey: Bytes;
+  chain: SignedDeviceListEntry[];
+  list: VerifiedDeviceList;
+  mlDsaKey: Bytes | undefined;
+}> {
+  let identityKey: Bytes;
+  let chain: SignedDeviceListEntry[];
+  try {
+    identityKey = fromBase64Url(identity.identityKey);
+    chain = identity.entries.map((entry) => ({
+      entry: fromBase64Url(entry.entry),
+      signature: fromBase64Url(entry.signature)
+    }));
+  } catch (error) {
+    throw new ContactsError(
+      'invalid',
+      `The contact's keys are malformed: ${String(error)}`
+    );
+  }
+  let list: VerifiedDeviceList;
+  let mlDsaKey: Bytes | undefined;
+  try {
+    mlDsaKey = await contactMlDsaKey(chain, identity.pqKeys);
+    list = await verifyContactList(identityKey, chain, mlDsaKey);
+  } catch (error) {
+    refused(error, 'device list');
+  }
+  if (list.userId !== contactUserId) {
+    throw new ContactsError('invalid', 'The device list names another user.');
+  }
+  return { identityKey, chain, list, mlDsaKey };
+}
+
+/**
+ * What this browser accepted for an identity stays, whatever the pin moved
+ * to since (another identity replaces a seen pin): an identity seen past
+ * its post-quantum floor never comes back without that floor (ADR-024
+ * stage (b)), and one another identity replaced never comes back behind
+ * the head accepted for it (before a revocation, say). The current
+ * identity's own head is checked against the pin by the caller.
+ */
+function requireSeenHistory(pin: ContactPin | null, list: VerifiedDeviceList) {
+  const identityHash = toHex(list.identityKeyHash);
+  const entryHash = (sequence: number) =>
+    toHex(list.entries[sequence]?.hash ?? new Uint8Array());
+  const seenFloor = pin?.pqFloors?.find(
+    (floor) => floor.identityKeyHash === identityHash
+  );
+  if (
+    seenFloor &&
+    entryHash(seenFloor.floorSequence) !== seenFloor.floorEntryHash
+  )
+    staleAnswer('device list');
+  const priorHead = pin?.priorHeads?.find(
+    (head) => head.identityKeyHash === identityHash
+  );
+  if (priorHead && entryHash(priorHead.sequence) !== priorHead.entryHash)
+    staleAnswer('device list');
+}
+
+/** The floor record a switched list gives its identity, if any. */
+function pqFloorsOf(list: VerifiedDeviceList): ContactPqFloor[] {
+  const floor = (list as { readonly floor?: { readonly sequence: number } })
+    .floor;
+  return floor
+    ? [
+        {
+          identityKeyHash: toHex(list.identityKeyHash),
+          floorSequence: floor.sequence,
+          floorEntryHash: toHex(list.entries[floor.sequence]!.hash)
+        }
+      ]
+    : [];
+}
+
+/**
+ * A co-member's list for a read-only historical unlock (ADR-024 stage (b)).
+ * It holds K₁ only, so it cannot open the account's sealed contacts list:
+ * the list is checked as a seen contact's, against this browser's pin for
+ * that identity and every floor it recorded. Like a seen contact's, the
+ * head and floor it verified are then pinned in this browser (monotonic,
+ * local, never the account's), so no later read accepts a rollback below
+ * them. The verified standing a signed contacts entry gives is not
+ * consulted, which a read-only view never shows. Null for someone with no
+ * keys.
+ */
+export async function inspectContactReadOnly(
+  ctx: ContactsContext,
+  contactUserId: string
+): Promise<VerifiedDeviceList | null> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await inspectContactReadOnlyOnce(ctx, contactUserId);
+    } catch (error) {
+      if (!(error instanceof PinMoved) || attempt >= 2) {
+        if (error instanceof PinMoved) staleAnswer('device list');
+        throw error;
+      }
+    }
+  }
+}
+
+async function inspectContactReadOnlyOnce(
+  ctx: ContactsContext,
+  contactUserId: string
+): Promise<VerifiedDeviceList | null> {
+  requireActive(ctx);
+  const userId = ctx.keys.userId;
+  const response = await ctx.api.deviceList(contactUserId);
+  requireActive(ctx);
+  if (response.userId !== contactUserId) {
+    throw new ContactsError('invalid', 'The server answered for another user.');
+  }
+  if (!response.identity) return null;
+  const { identityKey, chain, list, mlDsaKey } = await verifiedContactList(
+    response.identity,
+    contactUserId
+  );
+  const pin = await ctx.pins.readContact(userId, contactUserId);
+  requireActive(ctx);
+  requireSeenHistory(pin, list);
+  const identityHash = toHex(list.identityKeyHash);
+  // A read-only view cannot surface or accept a key change, so it never
+  // replaces the identity this browser pinned: the read is refused, and
+  // the pinned identity's head (a revocation, say) stays.
+  if (pin && pin.identityKeyHash !== identityHash) {
+    throw new ContactsError(
+      'not-verifiable',
+      'This person’s keys changed since this browser last saw them. Unlock encryption fully to review the change.'
+    );
+  }
+  if (pin) {
+    try {
+      await verifyContactList(identityKey, chain, mlDsaKey, {
+        identityKeyHash: list.identityKeyHash,
+        sequence: pin.sequence,
+        entryHash: fromHex(pin.entryHash)
+      });
+    } catch (error) {
+      refused(error, 'device list');
+    }
+  }
+  requireActive(ctx);
+  const advanced = await ctx.pins.advanceContact(
+    userId,
+    {
+      contactUserId,
+      identityKeyHash: identityHash,
+      sequence: list.pin.sequence,
+      entryHash: toHex(list.headHash),
+      keyChanged: Boolean(pin?.keyChanged),
+      seenAt: now(ctx),
+      pqFloors: pqFloorsOf(list)
+    },
+    { expected: pin }
+  );
+  if (!advanced) throw new PinMoved();
+  requireActive(ctx);
+  // The chain does not carry its identity generation; the lookup does, as
+  // for `inspectContact` (MLS reset verification reads it).
+  return { ...list, generation: response.identity.generation };
+}
+
 async function inspectContactOnce(
   ctx: ContactsContext,
   book: ContactsBook,
@@ -592,29 +903,10 @@ async function inspectContactOnce(
       fingerprint: null
     };
   }
-  let identityKey: Bytes;
-  let chain: SignedDeviceListEntry[];
-  try {
-    identityKey = fromBase64Url(response.identity.identityKey);
-    chain = response.identity.entries.map((entry) => ({
-      entry: fromBase64Url(entry.entry),
-      signature: fromBase64Url(entry.signature)
-    }));
-  } catch (error) {
-    throw new ContactsError(
-      'invalid',
-      `The contact's keys are malformed: ${String(error)}`
-    );
-  }
-  let list: VerifiedDeviceList;
-  try {
-    list = await verifyDeviceList(identityKey, chain, inDeviceListRealm({}));
-  } catch (error) {
-    refused(error, 'device list');
-  }
-  if (list.userId !== contactUserId) {
-    throw new ContactsError('invalid', 'The device list names another user.');
-  }
+  const { identityKey, chain, list, mlDsaKey } = await verifiedContactList(
+    response.identity,
+    contactUserId
+  );
   const identityHash = toHex(list.identityKeyHash);
   const verifiedSame =
     record?.status === 'verified' &&
@@ -630,6 +922,8 @@ async function inspectContactOnce(
   if (pinnedSame && pin?.keyChanged && pin.identityKeyHash !== identityHash) {
     staleAnswer('device list');
   }
+  requireSeenHistory(pin, list);
+  const pqFloors = pqFloorsOf(list);
   // Fork consistency: the list must extend the signed verification or
   // trust and whatever newer head this browser accepted for the identity.
   const pins: DeviceListPin[] = [];
@@ -643,11 +937,7 @@ async function inspectContactOnce(
   }
   for (const each of pins) {
     try {
-      await verifyDeviceList(
-        identityKey,
-        chain,
-        inDeviceListRealm({ pin: each })
-      );
+      await verifyContactList(identityKey, chain, mlDsaKey, each);
     } catch (error) {
       refused(error, 'device list');
     }
@@ -670,7 +960,8 @@ async function inspectContactOnce(
       sequence: list.pin.sequence,
       entryHash: toHex(list.headHash),
       keyChanged,
-      seenAt: now(ctx)
+      seenAt: now(ctx),
+      pqFloors
     },
     // A replaced identity is surfaced as `keyChanged` before it is pinned.
     { replaceIdentity: true, checkedList, expected: pin }
@@ -738,6 +1029,11 @@ async function signEntries(
   changes: readonly Omit<ContactsChange, 'issuedAt'>[],
   authorization: UnlockAuthorization
 ): Promise<ContactsBook> {
+  // After the floor contacts entries are hybrid signed (ADR-024).
+  if (isPqSwitchedAccount(ctx.keys.userId, account.list)) {
+    return signEntriesHybrid(ctx, account, book, changes, authorization);
+  }
+  refuseClassicalAfterFloor(ctx.keys.userId, 'a contacts change', account.list);
   if (
     book.generation !== account.generation ||
     book.userId !== ctx.keys.userId
@@ -780,6 +1076,104 @@ async function signEntries(
             entry: toBase64Url(signed!.entry),
             signature: toBase64Url(signed!.signature)
           });
+          requireActive(ctx);
+          const accepted = (await acceptList(ctx, account, response)).list;
+          const written = accepted?.entries[entry.sequence];
+          if (
+            !accepted?.sealed ||
+            !written ||
+            toHex(written.hash) !==
+              toHex(await contactsEntryHash(encodeContactsEntry(entry)))
+          ) {
+            throw new ContactsError(
+              'invalid',
+              'The server answered without the contacts entry just signed.'
+            );
+          }
+          list = accepted;
+        }
+      }
+    );
+  } finally {
+    accountKey.fill(0);
+  }
+  return loadContacts(ctx, account);
+}
+
+/**
+ * `signEntries` for a switched account: each entry sealed under the
+ * current account key and hybrid signed by both identity halves
+ * (`sealContactsEntriesHybrid`), opened through a migrated credential, and
+ * checked under the floor rule as it comes back. A plaintext list cannot
+ * reach here: the floor names a sealed list's inner head.
+ */
+async function signEntriesHybrid(
+  ctx: ContactsContext,
+  account: AccountView,
+  book: ContactsBook,
+  changes: readonly Omit<ContactsChange, 'issuedAt'>[],
+  authorization: UnlockAuthorization
+): Promise<ContactsBook> {
+  // One key operation from its first statement, before any await (the
+  // import included): a lock meanwhile, even one an unlock follows, stops
+  // the change before the list key is copied, the identity is asked for or
+  // anything is signed. `withHybridIdentityKey` chains this guard, and the
+  // seal and the send check it.
+  const keyOperation = operationContext(ctx.keys);
+  const pq = await import('@openzcad/crypto/post-quantum');
+  if (
+    book.generation !== account.generation ||
+    book.userId !== ctx.keys.userId
+  ) {
+    throw new ContactsError('stale', 'Reload your contacts and try again.');
+  }
+  if (book.list && !book.list.sealed) {
+    throw new ContactsError(
+      'invalid',
+      'Your contacts list is not sealed. Reload and try again.'
+    );
+  }
+  const userId = ctx.keys.userId;
+  const keySequence = accountKeySequence(account.list);
+  const accountKey = await openListKey(
+    { ...ctx, keys: keyOperation },
+    account,
+    keySequence
+  );
+  try {
+    await withHybridIdentityKey(
+      keyOperation,
+      account,
+      authorization,
+      async (identity, operation) => {
+        let list = book.list;
+        for (const change of changes) {
+          const entry = nextContactsEntry(list, userId, {
+            issuedAt: now(ctx),
+            ...change
+          });
+          // Right before the signature: a lock meanwhile signs nothing.
+          operation.assertActive?.();
+          const [signed] = await pq.sealContactsEntriesHybrid(
+            identity,
+            accountKey,
+            {
+              userId,
+              accountKeySequence: keySequence,
+              previous: list?.sealed ?? null,
+              entries: [entry]
+            }
+          );
+          requireActive(ctx);
+          // The operation's lock guard too, at the send: a lock while the
+          // entry was sealed starts no write.
+          const response = await writeRequest(operation, () =>
+            ctx.api.appendContacts({
+              generation: account.generation,
+              entry: toBase64Url(signed!.entry),
+              signature: toBase64Url(signed!.signature)
+            })
+          );
           requireActive(ctx);
           const accepted = (await acceptList(ctx, account, response)).list;
           const written = accepted?.entries[entry.sequence];

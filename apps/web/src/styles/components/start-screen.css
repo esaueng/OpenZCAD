@@ -909,19 +909,19 @@
   flex: none;
 }
 
-.start-account.is-saved .start-account-row > svg {
+.start-account.is-saved .start-account-row > svg:not(.start-account-chevron) {
   color: var(--color-success);
 }
 
-.start-account.is-warning .start-account-row > svg {
+.start-account.is-warning .start-account-row > svg:not(.start-account-chevron) {
   color: var(--color-warning);
 }
 
-.start-account.is-failed .start-account-row > svg {
+.start-account.is-failed .start-account-row > svg:not(.start-account-chevron) {
   color: var(--color-error);
 }
 
-.start-account.is-busy .start-account-row > svg {
+.start-account.is-busy .start-account-row > svg:not(.start-account-chevron) {
   color: var(--color-accent);
 }
 
@@ -3673,23 +3673,35 @@
 
 .storage-panel-parts {
   display: grid;
-  gap: 6px;
   margin: 2px 0 0;
   padding: 0;
   list-style: none;
 }
 
+/* Every line of the details is one row: a 16px lead (a swatch or an icon),
+   the name with any note under it, and the figure at the end. The parts,
+   the trash and this device's facts share it, so their names start on one
+   line and their figures end on another. */
 .storage-panel-part {
   display: grid;
-  grid-template-columns: 8px minmax(0, 1fr) max-content;
+  grid-template-columns: 16px minmax(0, 1fr) max-content;
   align-items: start;
   column-gap: var(--sp-2);
+  padding: 4px 0;
+}
+
+.storage-panel-lead {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 16px;
+  height: 20px;
+  color: var(--color-text-subtle);
 }
 
 .storage-panel-swatch {
   width: 8px;
   height: 8px;
-  margin-top: 5px;
   border-radius: var(--radius-sm);
 }
 
@@ -3700,6 +3712,7 @@
 
 .storage-panel-part-name {
   overflow: hidden;
+  line-height: 20px;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
@@ -3714,7 +3727,13 @@
 
 .storage-panel-part-bytes {
   color: var(--color-text-muted);
+  line-height: 20px;
   font-variant-numeric: tabular-nums;
+}
+
+/* The trash's way there stands in the figures' column. */
+.storage-panel-part.is-trash > .storage-panel-link {
+  padding-right: 0;
 }
 
 .storage-panel-note {
@@ -3730,6 +3749,26 @@
 .storage-panel-note > svg {
   flex: none;
   color: var(--color-text-subtle);
+}
+
+/* The trash's line, drawn as a row like the parts above it. */
+.storage-panel-note.is-row {
+  flex-wrap: nowrap;
+  align-items: start;
+  padding: 4px 0;
+}
+
+.storage-panel-note.is-row > .storage-panel-lead {
+  flex: none;
+}
+
+.storage-panel-note.is-row > span:not(.storage-panel-lead) {
+  padding-top: 2px;
+}
+
+.storage-panel-note.is-row > .storage-panel-link {
+  flex: none;
+  padding-right: 0;
 }
 
 .storage-panel-note > span {
@@ -3762,10 +3801,17 @@
   background: var(--color-accent-dim);
 }
 
+.storage-panel-subtitle > svg {
+  flex: none;
+  margin-inline: 2px;
+}
+
 .storage-panel-subtitle {
   display: flex;
   align-items: center;
-  gap: 6px;
+  /* Its 12px icon centred in the rows' 16px lead, its word on their names'
+     line. */
+  gap: var(--sp-2);
   margin: 0;
   color: var(--color-text-subtle);
   font-size: var(--fs-xs);
@@ -3776,26 +3822,42 @@
 
 .storage-panel-facts {
   display: grid;
-  gap: 4px;
   margin: 0;
 }
 
 .storage-panel-facts > div {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: var(--sp-2);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content;
+  align-items: start;
+  column-gap: var(--sp-2);
+  padding: 4px 0;
 }
 
 .storage-panel-facts dt {
-  color: var(--color-text-muted);
+  display: flex;
+  align-items: start;
+  gap: var(--sp-2);
+  min-width: 0;
+  line-height: 20px;
 }
 
 .storage-panel-facts dd {
   margin: 0;
-  color: var(--color-text);
+  color: var(--color-text-muted);
+  line-height: 20px;
   text-align: right;
   font-variant-numeric: tabular-nums;
+}
+
+/* A sentence, not a figure: it reads under the name, as a part's note
+   does, instead of wrapping in the figures' column. */
+.storage-panel-facts > div.is-note dd {
+  grid-column: 1 / -1;
+  padding-left: calc(16px + var(--sp-2));
+  color: var(--color-text-subtle);
+  font-size: var(--fs-xs);
+  line-height: 1.45;
+  text-align: left;
 }
 
 .storage-panel-facts dd.is-warning {
@@ -3817,6 +3879,11 @@
   border: none;
   border-radius: var(--radius-md);
   cursor: pointer;
+}
+
+.storage-panel-footer > svg {
+  flex: none;
+  color: var(--color-text-subtle);
 }
 
 .storage-panel-footer:hover {
@@ -3848,6 +3915,42 @@
 .storage-panel-skeleton.is-bar {
   height: 8px;
   border-radius: 999px;
+}
+
+/* Inline, the figure is the readout's: what is left of the allowance and
+   the share used read on one line, starting on the rows' names. */
+.storage-panel-summary {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  margin: 0;
+  padding-left: calc(16px + var(--sp-2));
+}
+
+.storage-panel-summary > .storage-panel-caption {
+  min-width: 0;
+  margin: 0;
+  font-size: var(--fs-sm);
+}
+
+/* The sentence leads and the share follows; nearly full or over, both
+   keep their tone. */
+.storage-panel-summary > .storage-panel-caption:not(.is-near, .is-over) {
+  color: var(--color-text-muted);
+}
+
+.storage-panel-summary > .storage-panel-percent {
+  flex: none;
+}
+
+.storage-panel-summary > .storage-panel-percent:not(.is-near, .is-over) {
+  color: var(--color-text-subtle);
+}
+
+/* Shown only where the details unfold in place (compact-surfaces.css). */
+.start-account-chevron {
+  display: none;
 }
 
 /* In the one-column layout the card sits under the logo, at the page's top:

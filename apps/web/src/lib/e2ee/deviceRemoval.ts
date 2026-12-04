@@ -39,9 +39,9 @@ import {
   signRevocationCutoffs,
   toBase64Url,
   toHex,
-  verifyRevocationCutoffs,
   type ProjectRevocationCutoff,
   type RevocationCutoffs,
+  type SignedStatement,
   type VerifiedDeviceList
 } from '@openzcad/crypto';
 import type {
@@ -53,6 +53,7 @@ import type {
   ListProjectsResponse
 } from '@openzcad/shared';
 import { desktopFetch } from '../desktopBridge';
+import { attachSendCheck, sendingWith } from '../sendChecks';
 import type { AccountView } from './accountKeys';
 import { E2eeApiError } from './e2eeApi';
 import {
@@ -64,6 +65,8 @@ import {
 } from './projectGroups';
 import type { VersionPinStore } from './versionPins';
 import { realmStorageName } from '../deploymentRealm';
+import { refuseClassicalAfterFloor } from './pqFloorMarker';
+import { verifyCutoffsForList } from './revocationCutoffsForFloor';
 
 type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -104,8 +107,10 @@ const sameEntry = (
 
 /** In localStorage: the statements name projects and hashes, no secrets. */
 export function localPendingCutoffs(
-  storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null =
-    typeof window === 'undefined' ? null : window.localStorage
+  storage: Pick<
+    Storage,
+    'getItem' | 'setItem' | 'removeItem'
+  > | null = typeof window === 'undefined' ? null : window.localStorage
 ): PendingCutoffStore {
   const read = (userId: string): E2eeRevocationCutoffRequest[] => {
     try {
@@ -201,12 +206,14 @@ export function createRevocationCutoffsApi(
     method = 'GET',
     body?: unknown
   ): Promise<T> => {
-    const response = await fetcher(path, {
+    // Built before the first await: a send check in effect goes with it.
+    const init = attachSendCheck<RequestInit>({
       method,
       credentials: 'same-origin',
       headers: { 'content-type': 'application/json' },
       ...(body === undefined ? {} : { body: JSON.stringify(body) })
     });
+    const response = await fetcher(path, init);
     const text = await response.text();
     let payload: unknown = null;
     try {
@@ -249,6 +256,39 @@ const projectsOff = (error: unknown) =>
   (error.status === 501 || error.status === 404);
 
 /**
+ * Signs a removal's cutoffs: hybrid, by the identity pair, when the step
+ * carries the ML-DSA seed (an account past its PQ floor, ADR-024 Hybrid
+ * signatures); otherwise version 1, which the floor refuses.
+ */
+async function signCutoffs(
+  step: {
+    readonly identityPrivateKey: CryptoKey;
+    readonly identityMlDsaSeed?: Uint8Array;
+  },
+  userId: string,
+  value: RevocationCutoffs,
+  /** The removal's lock guard, run right before the signature starts. */
+  guard: () => void
+): Promise<SignedStatement> {
+  if (step.identityMlDsaSeed) {
+    const { signHybridRevocationCutoffs } =
+      await import('@openzcad/crypto/post-quantum');
+    // After the import's await: a lock meanwhile signs nothing.
+    guard();
+    return signHybridRevocationCutoffs(
+      {
+        ecdsaPrivateKey: step.identityPrivateKey,
+        mlDsaSeed: step.identityMlDsaSeed
+      },
+      value
+    );
+  }
+  refuseClassicalAfterFloor(userId, 'revocation cutoffs');
+  guard();
+  return signRevocationCutoffs(step.identityPrivateKey, value);
+}
+
+/**
  * This account's cutoff statements of the current identity generation,
  * each verified against `list`. One that does not verify is left out, so
  * its devices have no cutoff and are refused, never trusted. Without the
@@ -275,7 +315,7 @@ export function revocationStatements(
     const verified: RevocationCutoffs[] = [];
     for (const record of records) {
       if (record.generation !== generation) continue;
-      const value = await verifyRevocationCutoffs(
+      const value = await verifyCutoffsForList(
         {
           statement: fromBase64Url(record.statement),
           signature: fromBase64Url(record.signature)
@@ -312,15 +352,23 @@ export type RemovalKind = 'device' | 'passkey' | 'read-only';
 export interface WrittenRemovalStep {
   readonly kind: RemovalKind;
   readonly identityPrivateKey: CryptoKey;
+  /** After the floor: the identity's ML-DSA seed (`signCutoffs`). */
+  readonly identityMlDsaSeed?: Uint8Array;
   readonly userId: string;
   readonly generation: number;
   readonly written: { readonly sequence: number; readonly hash: Uint8Array };
+  /** The device list the removal's write returned, once it is accepted. */
+  readonly list?: VerifiedDeviceList;
+  /** The removal's lock guard, immediately before the cutoff signature. */
+  readonly assertActive?: () => void;
 }
 
 export interface RemovalStep {
   readonly kind: RemovalKind;
   /** The identity key the removal opened, for signing the cutoffs. */
   readonly identityPrivateKey: CryptoKey;
+  /** After the floor: the identity's ML-DSA seed (`signCutoffs`). */
+  readonly identityMlDsaSeed?: Uint8Array;
   /** The account after the removal: the new device list and account key. */
   readonly account: AccountView;
   /**
@@ -328,6 +376,13 @@ export interface RemovalStep {
    * the reloaded head, which another device may have moved on since.
    */
   readonly written: { readonly sequence: number; readonly hash: Uint8Array };
+  /**
+   * The removal's lock guard: throws once the account locks or its session
+   * ends. Checked immediately before each identity-key signature, key use
+   * and upload of the follow-up; what was signed and kept by then
+   * (`PendingCutoffStore`) is sent at the next page open or removal.
+   */
+  readonly assertActive?: () => void;
 }
 
 export interface RemovalOutcome {
@@ -379,8 +434,11 @@ export class DeviceRemovalError extends Error {
 
 export interface RemovalParticipantOptions {
   readonly api?: RevocationCutoffsApi;
-  /** The project-groups context for an account view. */
-  groups(account: AccountView): ProjectGroupContext;
+  /**
+   * The project-groups context for an account view; with `check`, every
+   * request it sends runs it first (`checkedFetch`).
+   */
+  groups(account: AccountView, check?: () => void): ProjectGroupContext;
   /** This browser's accepted heads, if it keeps any. */
   readonly pins?: VersionPinStore;
   /** Statements whose store failed, sent again later; localStorage by default. */
@@ -392,6 +450,10 @@ export interface RemovalParticipantOptions {
 
 const describe = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
+
+/** A lock guard's refusal (`keyOperationGuard`). */
+const isAbort = (error: unknown) =>
+  (error as { name?: unknown } | null)?.name === 'AbortError';
 
 /**
  * The newest head the removing browser knows for a project: its pin, or
@@ -460,14 +522,21 @@ export function removalParticipant(
         ...(head ? { head } : {})
       });
     }
-    const signed = await signRevocationCutoffs(step.identityPrivateKey, {
-      userId: step.userId,
-      generation: step.generation,
-      entrySequence: step.written.sequence,
-      entryHash: step.written.hash,
-      issuedAt: now(),
-      cutoffs
-    });
+    // After the listing and the pin reads: a lock meanwhile signs nothing.
+    step.assertActive?.();
+    const signed = await signCutoffs(
+      step,
+      step.userId,
+      {
+        userId: step.userId,
+        generation: step.generation,
+        entrySequence: step.written.sequence,
+        entryHash: step.written.hash,
+        issuedAt: now(),
+        cutoffs
+      },
+      () => step.assertActive?.()
+    );
     return {
       generation: step.generation,
       entrySequence: step.written.sequence,
@@ -545,6 +614,9 @@ export function removalParticipant(
     },
 
     async complete(step) {
+      // The removal's lock guard, immediately before each signature, key
+      // use and upload below: a lock ends the follow-up there.
+      const guard = step.assertActive ?? (() => undefined);
       const rotated: string[] = [];
       const left: { projectId: string; reason: string }[] = [];
       let cutoffsStored = false;
@@ -555,7 +627,7 @@ export function removalParticipant(
       };
       const statements = revocationStatements(api, step.account);
       const groups: ProjectGroupContext = {
-        ...options.groups(step.account),
+        ...options.groups(step.account, guard),
         revocations: statements
       };
       let projects: E2eeRemovalProjectRecord[];
@@ -587,14 +659,20 @@ export function removalParticipant(
         revoking.entry.revoked.some((r) => r.kind === 'device');
       const predicted = new Map<string, ProjectRevocationCutoff>();
       const store = async (cutoffs: ProjectRevocationCutoff[]) => {
-        const signed = await signRevocationCutoffs(step.identityPrivateKey, {
-          userId: step.account.userId,
-          generation: step.account.generation,
-          entrySequence: revoking.entry.sequence,
-          entryHash: revoking.hash,
-          issuedAt: now(),
-          cutoffs
-        });
+        guard();
+        const signed = await signCutoffs(
+          step,
+          step.account.userId,
+          {
+            userId: step.account.userId,
+            generation: step.account.generation,
+            entrySequence: revoking.entry.sequence,
+            entryHash: revoking.hash,
+            issuedAt: now(),
+            cutoffs
+          },
+          guard
+        );
         const request = {
           generation: step.account.generation,
           entrySequence: revoking.entry.sequence,
@@ -604,7 +682,8 @@ export function removalParticipant(
         // Kept before it is sent: the device list already revokes the
         // device, and only this identity key can sign the statement.
         pending.save(step.account.userId, request);
-        await api.store(request);
+        guard();
+        await sendingWith(guard, () => api.store(request));
         pending.forget(step.account.userId, request);
         statements.forget();
         cutoffsStored = true;
@@ -627,6 +706,8 @@ export function removalParticipant(
         try {
           await store([...predicted.values()]);
         } catch (error) {
+          // A lock ends the follow-up; what `written` kept is sent later.
+          if (isAbort(error)) throw error;
           // Without cutoffs nobody can rotate: every device refuses the
           // revoked device's directory entry. The signed statement is kept
           // on this device and sent again (`storePendingCutoffs`) before the
@@ -659,6 +740,7 @@ export function removalParticipant(
             });
             continue;
           }
+          guard();
           const state = await joinProjectGroup(groups, project.projectId);
           rotated.push(project.projectId);
           const named = predicted.get(project.projectId);
@@ -670,6 +752,7 @@ export function removalParticipant(
             });
           }
         } catch (error) {
+          if (isAbort(error)) throw error;
           left.push({ projectId: project.projectId, reason: describe(error) });
         }
       }
@@ -679,9 +762,10 @@ export function removalParticipant(
           ([id, c]) => c.cutoffEpoch !== predicted.get(id)!.cutoffEpoch
         )
       ) {
-        await store([...corrected.values()]).catch((error: unknown) =>
-          left.push({ projectId: '*', reason: describe(error) })
-        );
+        await store([...corrected.values()]).catch((error: unknown) => {
+          if (isAbort(error)) throw error;
+          left.push({ projectId: '*', reason: describe(error) });
+        });
       }
       return outcome();
     }

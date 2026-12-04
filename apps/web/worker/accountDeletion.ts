@@ -1,6 +1,7 @@
 import { isProjectCommentStorageReady } from './projectComments';
 import { e2eeErasureTables } from './e2ee';
 import { contactErasureStatements } from './e2eeContacts';
+import { pqKeyErasureStatements } from './e2eePqKeys';
 import { invitationErasureStatements } from './e2eeInvitations';
 import { proposalErasureStatements } from './e2eeProposals';
 import { shareLinkErasureStatements } from './e2eeShareLinks';
@@ -833,6 +834,11 @@ export async function deleteAccountData(
         // before the identities they reference, and only beside them.
         ...(e2eeTables.length > 0
           ? await contactErasureStatements(db, session.userId)
+          : []),
+        // Post-quantum key records and announcements (migration 0074) hang
+        // from the identities too.
+        ...(e2eeTables.length > 0
+          ? await pqKeyErasureStatements(db, session.userId)
           : []),
         // Library folders are profile data (migration 0045), when the
         // table exists.

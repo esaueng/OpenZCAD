@@ -1,5 +1,10 @@
 import type { StepStructure } from '@openzcad/kernel-adapter/exact';
 
+import {
+  deviceStepTranslationStore,
+  stepTranslationFormatOf
+} from '../lib/stepTranslationStore';
+
 export type StepImportInspectionResult =
   | {
       ok: true;
@@ -12,9 +17,20 @@ export type StepImportInspectionResult =
   | { ok: false; error: string };
 
 /** What the import asks: the file, and whether to read its product structure. */
+/** Sent after an ok result once its translation writes have settled. */
+export interface StepImportInspectionStored {
+  stored: true;
+}
+
 export interface StepImportInspectionRequest {
   file: File;
   structure: boolean;
+  /**
+   * W01: the stored source's checksum and length. With it, the translation
+   * this inspection runs is kept on this device for the validation and
+   * geometry rebuilds that follow, and one already kept is reused.
+   */
+  source?: { checksumSha256: string; logicalBytes: number };
 }
 
 /** Discover actual accepted solids off the UI thread, using the rebuild's reader. */
@@ -26,14 +42,34 @@ self.onmessage = async (
       ? { file: event.data, structure: false }
       : event.data;
   try {
-    const { discoverStepLayout } =
+    // Named exports only: handing the module namespace on keeps every
+    // adapter export in this worker's chunk (the `exact` bundle budget).
+    const { discoverStepLayout, STEP_TRANSLATION_FORMAT } =
       await import('@openzcad/kernel-adapter/exact');
+    const translations = request.source
+      ? deviceStepTranslationStore(
+          stepTranslationFormatOf(STEP_TRANSLATION_FORMAT)
+        )
+      : undefined;
     const layout = await discoverStepLayout(
       await request.file.arrayBuffer(),
-      request.structure
+      request.structure,
+      {
+        ...(request.source ? { source: request.source } : {}),
+        ...(translations ? { translations } : {})
+      }
     );
     const result: StepImportInspectionResult = { ok: true, ...layout };
     self.postMessage(result);
+    // W01: the answer is out, so a slow write never costs the inspection
+    // its time limit. The translation this inspection ran is still being
+    // kept; the client holds this worker, on its own write budget, until
+    // it hears that the writes settled (`stepImportWorkerClient.ts`).
+    if (request.source) {
+      await translations?.settled();
+      const stored: StepImportInspectionStored = { stored: true };
+      self.postMessage(stored);
+    }
   } catch (error) {
     const result: StepImportInspectionResult = {
       ok: false,

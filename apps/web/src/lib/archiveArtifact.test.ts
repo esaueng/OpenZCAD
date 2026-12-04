@@ -1,3 +1,4 @@
+import { randomFillSync } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { toProjectId, type ArtifactRecord } from '@openzcad/shared';
 import {
@@ -26,8 +27,8 @@ function record(): ArtifactRecord {
  * signal between parts.
  */
 function transport(overrides: Partial<ArchiveArtifactTransport> = {}) {
-  const uploadArtifact = vi.fn<ArchiveArtifactTransport['uploadArtifact']>(
-    () => Promise.resolve()
+  const uploadArtifact = vi.fn<ArchiveArtifactTransport['uploadArtifact']>(() =>
+    Promise.resolve()
   );
   const uploadArtifactPart = vi.fn<
     ArchiveArtifactTransport['uploadArtifactPart']
@@ -55,6 +56,26 @@ function transport(overrides: Partial<ArchiveArtifactTransport> = {}) {
   };
   return { api, uploadArtifact, uploadArtifactPart };
 }
+
+it('uploads a compressible STEP source above the multipart threshold in one request', async () => {
+  const { api, uploadArtifact } = transport();
+  const text = `ISO-10303-21;\n/* ${'synthetic STEP line\n'.repeat(1024 * 1024)} */\nEND-ISO-10303-21;`;
+  const body = new Blob([text], { type: 'model/step' });
+  expect(body.size).toBeGreaterThan(16 * 1024 * 1024);
+  const progress = vi.fn();
+  await archiveArtifact(api, PROJECT, {
+    fileName: 'large.step',
+    contentType: 'model/step',
+    kind: 'step-import',
+    body,
+    onUploadProgress: progress
+  });
+  expect(api.createMultipartUpload).not.toHaveBeenCalled();
+  expect(uploadArtifact).toHaveBeenCalledOnce();
+  const stored = uploadArtifact.mock.calls[0]![1];
+  expect(stored.size).toBeLessThan(body.size / 10);
+  expect(progress).toHaveBeenLastCalledWith(stored.size, stored.size);
+});
 
 /**
  * Cancelling an import used to leave its upload running.
@@ -124,9 +145,8 @@ describe('archiving an artifact for an import that is cancelled', () => {
         fileName: 'big.step',
         contentType: 'application/step',
         kind: 'step-import',
-        // Over the real 16 MiB part size, so this takes the chunked path with
-        // the shipped constants rather than a seam invented for the test.
-        body: new Blob(['x'.repeat(17 * 1024 * 1024)]),
+        // Incompressible bytes still take the real 16 MiB multipart route.
+        body: new Blob([randomFillSync(new Uint8Array(17 * 1024 * 1024))]),
         signal: controller.signal
       })
     ).rejects.toThrow();

@@ -18,9 +18,11 @@ import {
 import {
   deleteSourceBlobIfUnreferenced,
   loadSourceBlob,
+  putSourceBlob,
   saveLocalProject
 } from './localProjectStore';
 import {
+  confirmExactSourceAvailable,
   preloadEncryptedImportSources,
   preloadSharedImportSources,
   resolveExactSourceBytes,
@@ -747,5 +749,85 @@ describe('encrypted project sources', () => {
     setEncryptedBlobReader(reader);
     await preloadEncryptedImportSources(document);
     expect(reader).not.toHaveBeenCalled();
+  });
+});
+
+describe('whether a stored STEP translation may stand in for its source (W01)', () => {
+  const source = new TextEncoder().encode('ISO-10303-21;\nEND-ISO-10303-21;');
+  async function reference(): Promise<ImportedSourceReference> {
+    const checksumSha256 = Array.from(
+      new Uint8Array(await crypto.subtle.digest('SHA-256', source)),
+      (byte) => byte.toString(16).padStart(2, '0')
+    ).join('');
+    return {
+      marker: 'openzcad-source-ref',
+      version: 1,
+      hashAlgorithm: 'sha256',
+      checksumSha256,
+      logicalBytes: source.byteLength
+    };
+  }
+  const cloud = { artifactId: 'artifact_cloud_source' as ArtifactId };
+  const metadata = (artifact: unknown, status = 200) =>
+    vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(
+        new Response(JSON.stringify({ artifact }), { status })
+      );
+
+  it('accepts a present local blob without asking the account', async () => {
+    const ref = await reference();
+    await putSourceBlob(source.slice());
+    const fetcher = vi.fn<typeof fetch>();
+    await expect(
+      confirmExactSourceAvailable(ref, cloud, fetcher)
+    ).resolves.toBe(true);
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it('refuses a device-only source this device no longer holds', async () => {
+    const fetcher = vi.fn<typeof fetch>();
+    await expect(
+      confirmExactSourceAvailable(
+        await reference(),
+        { artifactId: 'artifact_local_gone' as ArtifactId },
+        fetcher
+      )
+    ).resolves.toBe(false);
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it('confirms an account artifact by its access-checked metadata, without downloading it', async () => {
+    const ref = await reference();
+    const fetcher = metadata({
+      artifactId: cloud.artifactId,
+      bytes: source.byteLength
+    });
+    await expect(
+      confirmExactSourceAvailable(ref, cloud, fetcher)
+    ).resolves.toBe(true);
+    expect(fetcher).toHaveBeenCalledOnce();
+    // The metadata route, never the download.
+    expect(fetcher.mock.calls[0]![0]).toBe(
+      '/api/artifacts/artifact_cloud_source'
+    );
+  });
+
+  it.each([
+    ['a denial', metadata({ error: 'Forbidden' }, 403)],
+    ['a missing artifact', metadata(null, 404)],
+    [
+      'another size',
+      metadata({ artifactId: 'artifact_cloud_source', bytes: 3 })
+    ],
+    ['another artifact', metadata({ artifactId: 'artifact_other', bytes: 30 })],
+    [
+      'no network',
+      vi.fn<typeof fetch>().mockRejectedValue(new TypeError('offline'))
+    ]
+  ])('refuses on %s, as a download would fail', async (_case, fetcher) => {
+    await expect(
+      confirmExactSourceAvailable(await reference(), cloud, fetcher)
+    ).resolves.toBe(false);
   });
 });

@@ -23,6 +23,10 @@ import {
   type E2eeProjectPreferenceResponse
 } from '@openzcad/shared';
 import { cachedSchemaProbe } from '@openzcad/cloudflare-adapters';
+import {
+  STALE_PREFERENCE_KEY,
+  preferenceRecordAdmission
+} from './e2eePqAccountKeys';
 
 export const PROJECT_PREFERENCES_ROUTE = '/api/e2ee/project-preferences';
 
@@ -221,6 +225,18 @@ export async function handleProjectPreferenceRequest(
       'The preference record names another account.'
     );
   }
+  // ADR-024 stage (b), #2618: after the floor a record names the current
+  // post-floor account key, so a tab still holding K₁ (or a key a rotation
+  // replaced) cannot store an "off" new projects would be created under.
+  const admission = await preferenceRecordAdmission(
+    db,
+    userId,
+    decoded.accountKey
+  );
+  if ('refusal' in admission) {
+    const { status, code, message } = admission.refusal;
+    return refusal(status, code, message);
+  }
   if (defaultOn && !decoded.encryptNewProjects) {
     return refusal(
       409,
@@ -229,31 +245,67 @@ export async function handleProjectPreferenceRequest(
     );
   }
   const now = new Date().toISOString();
-  // One statement: the session/erasure predicate admits the write and the
-  // upsert's own WHERE refuses a sequence that does not move forward.
-  const written = await db
-    .prepare(
-      `INSERT INTO e2ee_project_preferences
-         (user_id, encrypt_new_projects, record, record_mac, sequence, updated_at)
-       SELECT ?, ?, ?, ?, ?, ? WHERE ${authorization.sql}
-       ON CONFLICT(user_id) DO UPDATE SET
-         encrypt_new_projects = excluded.encrypt_new_projects,
-         record = excluded.record,
-         record_mac = excluded.record_mac,
-         sequence = excluded.sequence,
-         updated_at = excluded.updated_at
-       WHERE excluded.sequence > e2ee_project_preferences.sequence`
-    )
-    .bind(
+  // One statement: the session/erasure predicate and the key rule's guard
+  // (#2622) admit the write, and the upsert's own WHERE refuses a sequence
+  // that does not move forward. Both admit the row before the upsert, so
+  // a refused guard writes neither a new row nor an update.
+  const upsert = (guard: { sql: string; binds: unknown[] }) =>
+    db
+      .prepare(
+        `INSERT INTO e2ee_project_preferences
+           (user_id, encrypt_new_projects, record, record_mac, sequence, updated_at)
+         SELECT ?, ?, ?, ?, ?, ? WHERE ${authorization.sql} AND ${guard.sql}
+         ON CONFLICT(user_id) DO UPDATE SET
+           encrypt_new_projects = excluded.encrypt_new_projects,
+           record = excluded.record,
+           record_mac = excluded.record_mac,
+           sequence = excluded.sequence,
+           updated_at = excluded.updated_at
+         WHERE excluded.sequence > e2ee_project_preferences.sequence`
+      )
+      .bind(
+        userId,
+        decoded.encryptNewProjects ? 1 : 0,
+        input.record,
+        input.recordMac,
+        decoded.sequence,
+        now,
+        ...authorization.binds,
+        ...guard.binds
+      )
+      .run();
+  const holds = async (guard: { sql: string; binds: unknown[] }) =>
+    (await db
+      .prepare(`SELECT 1 AS held WHERE ${guard.sql}`)
+      .bind(...guard.binds)
+      .first<{ held: number }>()) !== null;
+  let guard = admission.guard;
+  let written = await upsert(guard);
+  // The device list moved between the check and the write. Asked again:
+  // a rotation (or the floor) refuses the record now; an append that kept
+  // the key admits it under the new head, once.
+  for (
+    let retried = false;
+    (written.meta?.changes ?? 0) !== 1 && !(await holds(guard));
+    retried = true
+  ) {
+    const overtaken = await preferenceRecordAdmission(
+      db,
       userId,
-      decoded.encryptNewProjects ? 1 : 0,
-      input.record,
-      input.recordMac,
-      decoded.sequence,
-      now,
-      ...authorization.binds
-    )
-    .run();
+      decoded.accountKey
+    );
+    if ('refusal' in overtaken) {
+      const { status, code, message } = overtaken.refusal;
+      return refusal(status, code, message);
+    }
+    if (retried) {
+      // Still moving: retryable, not a session failure.
+      const { status, code, message } = STALE_PREFERENCE_KEY;
+      return refusal(status, code, message);
+    }
+    guard = overtaken.guard;
+    written = await upsert(guard);
+  }
   const row = await storedRow(db, userId);
   if ((written.meta?.changes ?? 0) !== 1) {
     if (row && row.sequence >= decoded.sequence) {

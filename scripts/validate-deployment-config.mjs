@@ -71,7 +71,8 @@ export const E2EE_FLAGS = Object.freeze([
   'E2EE_MIGRATION_ENABLED',
   'E2EE_REVERSE_ENABLED',
   'E2EE_DEFAULT_ON',
-  'E2EE_PLAINTEXT_FROZEN'
+  'E2EE_PLAINTEXT_FROZEN',
+  'E2EE_PQ_SWITCH_ENABLED'
 ]);
 export const E2EE_FLAG_PREREQUISITES = Object.freeze([
   ['E2EE_PROJECTS_ENABLED', 'E2EE_KEYS_ENABLED'],
@@ -79,7 +80,8 @@ export const E2EE_FLAG_PREREQUISITES = Object.freeze([
   ['E2EE_REVERSE_ENABLED', 'E2EE_MIGRATION_ENABLED'],
   ['E2EE_DEFAULT_ON', 'E2EE_MIGRATION_ENABLED'],
   ['E2EE_PLAINTEXT_FROZEN', 'E2EE_DEFAULT_ON'],
-  ['E2EE_PLAINTEXT_FROZEN', 'E2EE_KEYS_ENABLED']
+  ['E2EE_PLAINTEXT_FROZEN', 'E2EE_KEYS_ENABLED'],
+  ['E2EE_PQ_SWITCH_ENABLED', 'E2EE_KEYS_ENABLED']
 ]);
 // Planned Phase 8 flags (ADR-024) this release does not read. They are accepted
 // only while off, so a config prepared ahead of the release that reads them
@@ -111,7 +113,8 @@ function closestE2eeName(name) {
   for (const candidate of [
     ...E2EE_FLAGS,
     ...E2EE_PLANNED_FLAGS,
-    'E2EE_CANARY_EMAILS'
+    'E2EE_CANARY_EMAILS',
+    'E2EE_PQ_SWITCH_CANARY_EMAILS'
   ]) {
     const distance = editDistance(name, candidate);
     if (!best || distance < best.distance) best = { candidate, distance };
@@ -141,6 +144,7 @@ function validateE2eeFlags(config, { canaryAllowed }) {
   for (const name of Object.keys(vars)) {
     if (!name.startsWith('E2EE_') || E2EE_FLAGS.includes(name)) continue;
     if (name === 'E2EE_CANARY_EMAILS') continue;
+    if (name === 'E2EE_PQ_SWITCH_CANARY_EMAILS') continue;
     if (E2EE_PLANNED_FLAGS.includes(name)) {
       const value = vars[name];
       const normalized =
@@ -189,6 +193,19 @@ function validateE2eeFlags(config, { canaryAllowed }) {
   if (Object.hasOwn(vars, 'E2EE_CANARY_EMAILS')) {
     errors.push(
       'vars.E2EE_CANARY_EMAILS must not list accounts in the config; set it with wrangler secret put'
+    );
+  }
+  // The post-quantum switch's canary list names accounts too; only its
+  // every-account form `*` carries no identifier and may live in the config.
+  if (
+    Object.hasOwn(vars, 'E2EE_PQ_SWITCH_CANARY_EMAILS') &&
+    !(
+      typeof vars.E2EE_PQ_SWITCH_CANARY_EMAILS === 'string' &&
+      vars.E2EE_PQ_SWITCH_CANARY_EMAILS.trim() === '*'
+    )
+  ) {
+    errors.push(
+      'vars.E2EE_PQ_SWITCH_CANARY_EMAILS may only be "*" in the config; set an account list with wrangler secret put'
     );
   }
   return errors;
