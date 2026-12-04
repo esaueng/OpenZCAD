@@ -34,7 +34,7 @@
  * owner's delegation, the author's signing key and the owner's identity
  * key. It reads only these tables and format-2 projects, so it can never
  * serve a plaintext project, and answers every other case (unknown or
- * revoked token, nothing published yet, a trashed project, the owner's
+ * revoked or expired token, nothing published yet, a trashed project, the owner's
  * sharing switched off, the flags or the migration missing) with one
  * opaque 404. The plaintext `/api/share` route is untouched and
  * keeps refusing format 2.
@@ -125,6 +125,10 @@ import {
   linkCommentGrant,
   putShareCommentGrant
 } from './e2eeShareComments';
+import {
+  ANONYMOUS_SHARE_LINK_LIVE,
+  SHARE_LINK_UNEXPIRED
+} from './e2eeShareLinkLiveness';
 
 const LINKS_ROUTE =
   /^\/api\/e2ee\/projects\/([^/]+)\/share-links(?:\/([^/]+)(?:\/(keys|authority|snapshot|comment-grant))?)?$/;
@@ -359,6 +363,32 @@ async function liveLink(
     refuse(404, 'E2EE_SHARE_LINK_NOT_FOUND', 'This share link does not exist.');
   }
   return row;
+}
+
+// A pending link can stage a snapshot before the owner first confirms
+// sharing. Once issued, its authority and the owner's delegation must
+// both be live for further publication.
+const SNAPSHOT_PUBLICATION_LINK = `FROM e2ee_share_links l
+  JOIN projects p ON p.id = l.project_id
+  LEFT JOIN e2ee_share_delegations d ON d.user_id = p.user_id
+  WHERE l.project_id = ? AND l.share_id = ? AND l.revoked_at IS NULL
+    AND (l.authority_expires_at IS NULL OR (${SHARE_LINK_UNEXPIRED}))`;
+
+async function snapshotPublicationLink(
+  db: D1Database,
+  projectId: string,
+  shareId: string
+): Promise<{ mode: E2eeShareLinkMode }> {
+  const link = await db
+    .prepare(
+      `SELECT ${await modeColumn(db, 'l.')} ${SNAPSHOT_PUBLICATION_LINK}`
+    )
+    .bind(projectId, shareId)
+    .first<{ mode: E2eeShareLinkMode }>();
+  if (!link) {
+    refuse(404, 'E2EE_SHARE_LINK_NOT_FOUND', 'This share link does not exist.');
+  }
+  return link;
 }
 
 async function linkRecords(
@@ -1182,7 +1212,9 @@ async function putSnapshot(
   // (`requireCertifiedDevice` below checks the signer against the caller's
   // own list); visitors check that same binding against the owner's
   // delegation before they decrypt (`verifySharedSnapshot`).
-  const frozen = (await liveLink(ctx.db, projectId, shareId)).mode === 'frozen';
+  const frozen =
+    (await snapshotPublicationLink(ctx.db, projectId, shareId)).mode ===
+    'frozen';
   if (frozen) await requireOwnedEncryptedProject(ctx.db, ctx.userId, projectId);
   const device = await requireCertifiedDevice(
     ctx.db,
@@ -1299,17 +1331,11 @@ async function putSnapshot(
               signer_user_id, signer_device_id, updated_at)
            SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
            WHERE ${executionAuthorization(ctx.authorization).sql} AND ${WRITER_FENCE}
-             AND EXISTS (SELECT 1 FROM e2ee_share_links fl
-               WHERE fl.project_id = ? AND fl.share_id = ?
-                 AND fl.revoked_at IS NULL${
-                   // A link without history: the project's owner only,
-                   // decided in the statement that stores the snapshot.
-                   historyReady
-                     ? ` AND (fl.history = 1 OR EXISTS (
-                           SELECT 1 FROM projects op
-                           WHERE op.id = fl.project_id AND op.user_id = ?))`
-                     : ''
-                 })
+             AND EXISTS (SELECT 1 ${SNAPSHOT_PUBLICATION_LINK}${
+               // A link without history: the project's owner only,
+               // decided in the statement that stores the snapshot.
+               historyReady ? ` AND (l.history = 1 OR p.user_id = ?)` : ''
+             })
              AND EXISTS (SELECT 1 FROM e2ee_project_groups
                WHERE project_id = ? AND key_epoch_base + epoch = ?)
              AND ${signerList.sql}${
@@ -1371,7 +1397,7 @@ async function putSnapshot(
     if (await deviceListMoved(ctx.db, ctx.userId, device)) {
       refuseDeviceListMoved();
     }
-    await liveLink(ctx.db, projectId, shareId);
+    await snapshotPublicationLink(ctx.db, projectId, shareId);
     const after = await currentKeyEpoch(ctx.db, projectId);
     if (after !== header.keyEpoch) stale(after);
     const now2 = await ctx.db
@@ -1712,17 +1738,32 @@ interface ServedBlobLink {
 }
 
 /** One link as the snapshot route serves it, after every gate below. */
-interface ServedLink extends ServedBlobLink {
+interface ServedSnapshotMetadata {
   mode: E2eeShareLinkMode;
   authority: string;
   authority_signature: string;
-  owner_user_id: string;
+  delegation: string;
+  delegation_signature: string;
+  owner_identity_key: string | null;
   document_version: number;
   key_epoch: number;
   signature: string;
   wrapped_for_link_visitors: string;
   author_key: string;
 }
+
+const SERVED_LINK_FROM = `FROM e2ee_share_links l
+  JOIN projects p ON p.id = l.project_id
+  JOIN e2ee_share_snapshots s
+    ON s.project_id = l.project_id AND s.share_id = l.share_id
+  JOIN e2ee_share_delegations d ON d.user_id = p.user_id`;
+
+// After reading the envelope or its blob ids, authorize only the exact
+// snapshot that was inspected and only while the link still serves.
+const SERVED_SNAPSHOT_FENCE = `l.project_id = ? AND l.share_id = ?
+  AND s.snapshot_hash = ? AND ${ANONYMOUS_SHARE_LINK_LIVE}`;
+const servedSnapshotBinds = (row: ServedBlobLink) =>
+  [row.project_id, row.share_id, row.snapshot_hash] as const;
 
 /**
  * The link a token names, or null: format-2 projects only, never trashed,
@@ -1732,21 +1773,10 @@ interface ServedLink extends ServedBlobLink {
  * 0040 present. Both anonymous routes go through it, so the blob route
  * serves nothing the snapshot route would not.
  */
-function servedLink(
-  db: D1Database,
-  rawToken: string,
-  kind: 'blob'
-): Promise<ServedBlobLink | null>;
-function servedLink(
-  db: D1Database,
-  rawToken: string,
-  kind?: 'snapshot'
-): Promise<ServedLink | null>;
 async function servedLink(
   db: D1Database,
-  rawToken: string,
-  kind: 'blob' | 'snapshot' = 'snapshot'
-): Promise<ServedBlobLink | ServedLink | null> {
+  rawToken: string
+): Promise<ServedBlobLink | null> {
   if (!TOKEN.test(rawToken)) return null;
   const token = rawToken;
   if (
@@ -1756,41 +1786,16 @@ async function servedLink(
   ) {
     return null;
   }
-  // Blob requests need only this small projection before their guards.
-  // An authority can name 2,048 authors, so leave it to the snapshot route.
-  const columns =
-    kind === 'blob'
-      ? `l.project_id, l.share_id, s.envelope_key,
-       s.envelope_bytes, s.snapshot_hash`
-      : `l.project_id, l.share_id, ${await modeColumn(db, 'l.')}, l.authority,
-       l.authority_signature, p.user_id AS owner_user_id,
-       s.document_version, s.key_epoch,
-       s.envelope_key, s.envelope_bytes, s.snapshot_hash,
-       s.signature, s.wrapped_for_link_visitors, s.author_key`;
+  // Keep admission cheap. An authority can name 2,048 authors, and only
+  // the snapshot response needs it.
   return db
     .prepare(
-      `SELECT ${columns}
-       FROM e2ee_share_links l
-       JOIN projects p ON p.id = l.project_id
-       JOIN e2ee_share_snapshots s
-         ON s.project_id = l.project_id AND s.share_id = l.share_id
-       LEFT JOIN user_settings owner_settings
-         ON owner_settings.user_id = p.user_id
-       WHERE l.token_hash = ? AND l.revoked_at IS NULL
-         AND l.authority IS NOT NULL
-         AND p.storage_format = 2 AND p.status <> 'deleted'
-         AND COALESCE(
-           CASE WHEN json_valid(owner_settings.settings_json)
-             THEN json_extract(
-               owner_settings.settings_json,
-               '$.collaboration.enabled'
-             )
-           END,
-           1
-         ) = 1`
+      `SELECT l.project_id, l.share_id, s.envelope_key, s.envelope_bytes, s.snapshot_hash
+       ${SERVED_LINK_FROM}
+       WHERE l.token_hash = ? AND ${ANONYMOUS_SHARE_LINK_LIVE}`
     )
     .bind(await shareLinkTokenHash(token))
-    .first<ServedBlobLink | ServedLink>();
+    .first<ServedBlobLink>();
 }
 
 /** The link's stored snapshot envelope, inline or from the object store. */
@@ -1849,29 +1854,42 @@ export async function handleEncryptedSharedSnapshot(
   if (!match) return anonymousNotFound();
   const row = await servedLink(db, match[1] ?? '');
   if (!row) return anonymousNotFound();
-  const [delegation, identity] = await Promise.all([
-    delegationRow(db, row.owner_user_id),
-    currentIdentity(db, row.owner_user_id)
+  const [envelope, commentGrant] = await Promise.all([
+    servedEnvelope(db, row, bucket),
+    linkCommentGrant(db, row.project_id, row.share_id)
   ]);
-  if (!delegation || !identity) return anonymousNotFound();
-  const envelope = await servedEnvelope(db, row, bucket);
   if (!envelope) return anonymousNotFound();
-  const commentGrant = await linkCommentGrant(db, row.project_id, row.share_id);
+  const live = await db
+    .prepare(
+      `SELECT ${await modeColumn(db, 'l.')}, l.authority, l.authority_signature,
+         d.statement AS delegation, d.signature AS delegation_signature,
+         (SELECT i.identity_key FROM e2ee_identities i
+          WHERE i.user_id = p.user_id ORDER BY i.generation DESC LIMIT 1) AS owner_identity_key,
+         s.document_version, s.key_epoch, s.signature, s.wrapped_for_link_visitors, s.author_key
+       ${SERVED_LINK_FROM}
+       WHERE ${SERVED_SNAPSHOT_FENCE}`
+    )
+    .bind(...servedSnapshotBinds(row))
+    .first<ServedSnapshotMetadata>();
+  if (!live?.owner_identity_key) return anonymousNotFound();
   const metadata: E2eeSharedSnapshotMetadata = {
     shareId: row.share_id,
-    mode: row.mode,
-    documentVersion: row.document_version,
-    keyEpoch: row.key_epoch,
-    versionId: shareSnapshotVersionId(row.document_version),
-    snapshotSignature: row.signature,
-    wrappedVersionKey: row.wrapped_for_link_visitors,
-    authorKey: row.author_key,
-    authority: { statement: row.authority, signature: row.authority_signature },
-    delegation: {
-      statement: delegation.statement,
-      signature: delegation.signature
+    mode: live.mode,
+    documentVersion: live.document_version,
+    keyEpoch: live.key_epoch,
+    versionId: shareSnapshotVersionId(live.document_version),
+    snapshotSignature: live.signature,
+    wrappedVersionKey: live.wrapped_for_link_visitors,
+    authorKey: live.author_key,
+    authority: {
+      statement: live.authority,
+      signature: live.authority_signature
     },
-    ownerIdentityKey: b64(identity.key),
+    delegation: {
+      statement: live.delegation,
+      signature: live.delegation_signature
+    },
+    ownerIdentityKey: live.owner_identity_key,
     ...(commentGrant ? { commentGrant } : {})
   };
   return new Response(encodeE2eeFrame(metadata, envelope), {
@@ -2070,7 +2088,7 @@ export async function handleEncryptedSharedBlob(
   const match = SHARED_BLOB_ROUTE.exec(pathname);
   const blobId = match?.[2] ?? '';
   if (!match || !E2EE_BLOB_ID_PATTERN.test(blobId)) return notServed();
-  const row = await servedLink(db, match[1] ?? '', 'blob');
+  const row = await servedLink(db, match[1] ?? '');
   if (!row || !(await isE2eeContentBlobStorageReady(db))) return notServed();
   // Opaque: neither the project nor the link id reaches the limiter.
   const linkKey = (
@@ -2100,10 +2118,12 @@ ${row.share_id}`)
   if (!charged) await guard?.load(linkKey, named.length);
   const blob = await db
     .prepare(
-      `SELECT object_key, ciphertext_bytes FROM e2ee_content_blobs
-       WHERE project_id = ? AND blob_id = ? AND state = 'committed'`
+      `SELECT b.object_key, b.ciphertext_bytes
+       ${SERVED_LINK_FROM}
+       JOIN e2ee_content_blobs b ON b.project_id = l.project_id
+       WHERE ${SERVED_SNAPSHOT_FENCE} AND b.blob_id = ? AND b.state = 'committed'`
     )
-    .bind(row.project_id, blobId)
+    .bind(...servedSnapshotBinds(row), blobId)
     .first<{ object_key: string; ciphertext_bytes: number }>();
   if (!blob) return anonymousNotFound();
   const stored = await blobs.get(blob.object_key);

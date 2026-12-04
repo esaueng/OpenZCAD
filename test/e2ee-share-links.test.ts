@@ -20,6 +20,11 @@ import {
   type Mock
 } from 'vitest';
 import worker from '../apps/web/worker/index';
+import { racingDb, withDb } from './support/e2ee-races';
+import {
+  shareExpiryClock,
+  shareExpiryKinds
+} from './support/e2ee-share-expiry';
 import {
   SHARE_CLOCK_SKEW_MS,
   ShareLinkError,
@@ -1534,6 +1539,66 @@ describe('forgetting a link (slice 5-10)', { timeout: 120_000 }, () => {
 });
 
 describe('republishing on save (slice 5-10)', { timeout: 120_000 }, () => {
+  it.each(shareExpiryKinds)(
+    'refuses newer snapshots at the %s deadline',
+    async (kind) => {
+      const { srv, laptop, projectId } = await linkedProject();
+      await delegate(laptop);
+      const link = await createShareLink(laptop.shareLinks, projectId, 'view');
+      await Promise.all(laptop.shareWork);
+      const clock = shareExpiryClock(srv, link.shareId, kind);
+      const save = async (name: string) => {
+        const writer = reload(srv, laptop, {
+          members: othersOf(laptop.account)
+        });
+        const opened = await writer.store.loadProject(projectId);
+        const document = edited(opened, name);
+        await writer.store.saveProjectDocument({
+          projectId,
+          expectedVersion: opened.version,
+          document
+        });
+        return document;
+      };
+      const live = await sealRawSnapshot(srv, laptop, projectId, link.shareId, {
+        document: await save('Before expiry')
+      });
+      expect(
+        (await putRawSnapshot(srv, laptop, projectId, link.shareId, live))
+          .status
+      ).toBe(200);
+      const published = () =>
+        rows(
+          srv,
+          'SELECT document_version, snapshot_hash FROM e2ee_share_snapshots WHERE share_id = ?',
+          link.shareId
+        );
+      const before = published();
+      const late = await sealRawSnapshot(srv, laptop, projectId, link.shareId, {
+        document: await save('After expiry'),
+        padding: R2_PADDING
+      });
+      const objectsBefore = snapshotObjects(srv, projectId);
+      const put = () =>
+        putRawSnapshot(srv, laptop, projectId, link.shareId, late);
+      const raced = await withDb(
+        srv,
+        racingDb(srv, 'INSERT INTO e2ee_share_snapshots', clock.expire),
+        put
+      );
+      const expired = await put();
+      for (const response of [raced, expired]) {
+        expect(response.status).toBe(404);
+        expect(await response.json()).toEqual({
+          error: 'This share link does not exist.',
+          code: 'E2EE_SHARE_LINK_NOT_FOUND'
+        });
+      }
+      expect(published()).toEqual(before);
+      expect(snapshotObjects(srv, projectId)).toEqual(objectsBefore);
+    }
+  );
+
   it('an editor’s save republishes every active link’s snapshot under its own key', async () => {
     const { srv, laptop, member, projectId } = await linkedProject();
     await delegate(laptop);
@@ -2074,6 +2139,18 @@ describe('the delegation (slice 5-10)', { timeout: 120_000 }, () => {
     expect(created.pending).toEqual(['authority']);
     expect(created.needsConfirmation).toBe(true);
     expect(created.problem).toBeNull();
+    const [pending] = rows<{
+      authority_expires_at: number | null;
+      document_version: number;
+    }>(
+      srv,
+      `SELECT l.authority_expires_at, s.document_version
+       FROM e2ee_share_links l JOIN e2ee_share_snapshots s USING (project_id, share_id)
+       WHERE l.share_id = ?`,
+      created.shareId
+    );
+    expect(pending?.authority_expires_at).toBeNull();
+    expect(pending?.document_version).toBeGreaterThan(0);
     expect((await served(srv, created.fragment.token)).status).toBe(404);
     // The passkey touch when sharing opens.
     expect((await delegate(laptop)).status).toBe('valid');
