@@ -113,6 +113,7 @@ REVIEWED_AFTER_0050 = frozenset({
     75,
     83,  # Upload grants and their admission/cleanup accounting. No new R2 objects.
     84,  # Two inline credential-binding columns. No object references.
+    85,  # Encrypted blob uploader, snapshot blob IDs and sweep cursor. No new R2 keys.
 })
 
 

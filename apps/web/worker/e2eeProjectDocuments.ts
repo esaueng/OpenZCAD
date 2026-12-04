@@ -1116,7 +1116,13 @@ async function retain(ctx: Context, projectId: string): Promise<void> {
   }
   // Blobs only versions with retained bodies keep alive (migration 0034).
   if (ctx.blobs.ready) {
-    await collectContentBlobs(ctx.db, ctx.blobs.bucket, projectId);
+    await collectContentBlobs(
+      ctx.db,
+      ctx.blobs.bucket,
+      projectId,
+      Date.now(),
+      ctx.bucket
+    );
   }
 }
 
@@ -2157,7 +2163,13 @@ async function saveInfo(
   }
   // A replaced thumbnail or a dropped export is no longer named.
   if (ctx.blobs.ready) {
-    await collectContentBlobs(ctx.db, ctx.blobs.bucket, projectId);
+    await collectContentBlobs(
+      ctx.db,
+      ctx.blobs.bucket,
+      projectId,
+      Date.now(),
+      ctx.bucket
+    );
   }
   return json({
     info: envelopeRecord(projectId, (await infoRow(ctx.db, projectId))!)

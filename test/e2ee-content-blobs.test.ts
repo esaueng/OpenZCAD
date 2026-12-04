@@ -25,6 +25,8 @@ import {
   type ProjectDocument
 } from '@openzcad/shared';
 import { ApiError } from '../apps/web/src/lib/api';
+import worker from '../apps/web/worker/index';
+import { sqliteD1 } from './support/sqlite-d1';
 import type { ArchiveArtifactInput } from '../apps/web/src/lib/archiveArtifact';
 import {
   KeySessionEndedError,
@@ -50,10 +52,13 @@ import {
 
 let owner: Account;
 let other: Account;
+let secondEditor: Account;
+const SECOND_EDITOR = 'user_other_editor';
 
 beforeAll(async () => {
   owner = await makeAccount(OWNER, ['owner_laptop', 'owner_desktop']);
   other = await makeAccount(OTHER, ['other_laptop']);
+  secondEditor = await makeAccount(SECOND_EDITOR, ['second_editor_laptop']);
 });
 
 afterEach(() => {
@@ -506,28 +511,275 @@ async function uploadRaw(
   projectId: string,
   blobId: string,
   envelope: Uint8Array<ArrayBuffer>,
-  kind = 'import-source'
+  kind = 'import-source',
+  user = OWNER,
+  finalizer = user
 ) {
   const started = await srv.call(
     'POST',
     `/api/e2ee/projects/${projectId}/blobs/uploads`,
-    { body: { blobId, kind } }
+    { body: { blobId, kind }, user }
   );
   expect(started.status).toBe(201);
   const { session } = (await started.json()) as {
     session: { uploadSessionId: string; uploadUrl: string };
   };
   expect(
-    (await srv.call('PUT', session.uploadUrl, { raw: envelope })).status
+    (await srv.call('PUT', session.uploadUrl, { raw: envelope, user })).status
   ).toBe(204);
   return srv.call(
     'POST',
     `/api/e2ee/projects/${projectId}/blobs/${blobId}/finalize`,
     {
-      body: { uploadSessionId: session.uploadSessionId }
+      body: { uploadSessionId: session.uploadSessionId },
+      user: finalizer
     }
   );
 }
+
+async function projectWithEditors() {
+  const srv = newServer([owner, other, secondEditor], undefined, {
+    PREMIUM_USER_EMAILS: 'premium@example.com',
+    PREMIUM_STORAGE_LIMIT_BYTES: String(3 * 1024 ** 3)
+  });
+  srv.db
+    .prepare('UPDATE users SET email = ? WHERE id = ?')
+    .run('premium@example.com', OWNER);
+  const laptop = device(srv, owner, 'owner_laptop');
+  const { document } = await createEncrypted(laptop);
+  const projectId = document.projectId;
+  for (const editor of [OTHER, SECOND_EDITOR]) {
+    srv.db
+      .prepare(
+        `INSERT INTO project_members
+         (project_id, user_id, role, added_by_user_id, created_at, updated_at)
+       VALUES (?, ?, 'editor', ?, 1, 1)`
+      )
+      .run(projectId, editor, OWNER);
+  }
+  return { srv, laptop, projectId, document };
+}
+
+describe('pending encrypted files', () => {
+  it('limits each editor independently and releases the budget when a retained revision references the blob', async () => {
+    const { srv, projectId } = await projectWithEditors();
+    const first = await encryptContentBlob(
+      EnvelopeKey.generate(),
+      'import-source',
+      text('first')
+    );
+    const next = await encryptContentBlob(
+      EnvelopeKey.generate(),
+      'import-source',
+      text('next')
+    );
+    const third = await encryptContentBlob(
+      EnvelopeKey.generate(),
+      'import-source',
+      text('third')
+    );
+    expect(
+      (
+        await uploadRaw(
+          srv,
+          projectId,
+          first.reference.blobId,
+          first.envelope,
+          'import-source',
+          OTHER
+        )
+      ).status
+    ).toBe(200);
+
+    // Model already committed ciphertext without allocating a GiB in the test.
+    srv.db.exec('DROP TRIGGER e2ee_content_blob_immutable');
+    srv.db
+      .prepare(
+        'UPDATE e2ee_content_blobs SET ciphertext_bytes = ? WHERE blob_id = ?'
+      )
+      .run(1024 ** 3, first.reference.blobId);
+    // Finishing someone else's session must still charge its initiator.
+    const blocked = await uploadRaw(
+      srv,
+      projectId,
+      next.reference.blobId,
+      next.envelope,
+      'import-source',
+      OTHER,
+      SECOND_EDITOR
+    );
+    expect(blocked.status).toBe(413);
+    expect(await blocked.json()).toMatchObject({
+      code: 'E2EE_PENDING_BLOB_QUOTA_EXCEEDED'
+    });
+    expect(rows(srv, 'SELECT id FROM upload_sessions')).toEqual([]);
+    expect(
+      srv.bucket.objects.has(`e2ee/${projectId}/${next.reference.blobId}`)
+    ).toBe(false);
+
+    expect(
+      (
+        await uploadRaw(
+          srv,
+          projectId,
+          third.reference.blobId,
+          third.envelope,
+          'import-source',
+          SECOND_EDITOR
+        )
+      ).status
+    ).toBe(200);
+    srv.db
+      .prepare(
+        `INSERT INTO e2ee_version_blobs (project_id, version_hash, blob_id)
+       SELECT project_id, version_hash, ? FROM e2ee_project_versions WHERE project_id = ?`
+      )
+      .run(first.reference.blobId, projectId);
+    expect(
+      (
+        await uploadRaw(
+          srv,
+          projectId,
+          next.reference.blobId,
+          next.envelope,
+          'import-source',
+          OTHER
+        )
+      ).status
+    ).toBe(200);
+    expect(
+      rows(
+        srv,
+        'SELECT uploader_user_id FROM e2ee_content_blobs WHERE blob_id = ?',
+        next.reference.blobId
+      )
+    ).toEqual([{ uploader_user_id: OTHER }]);
+  });
+
+  it('lets the owner remove unused uploads immediately and preserves saved files', async () => {
+    const { srv, laptop, projectId, document } = await projectWithEditors();
+    const kept = stepBytes('kept by cleanup');
+    const keptId = await laptop.blobs.archive(projectId, stepInput(kept));
+    const orphanId = await laptop.blobs.archive(
+      projectId,
+      stepInput(stepBytes('owner cleanup'))
+    );
+    await save(laptop, withImport(document, keptId, kept), document.version);
+    const path = `/api/e2ee/projects/${projectId}/blobs`;
+    expect((await srv.call('DELETE', path, { user: OTHER })).status).toBe(403);
+    const result = await srv.call('DELETE', path);
+    expect(result.status).toBe(200);
+    expect(await result.json()).toMatchObject({ deletedBlobs: 1, more: false });
+    expect(blobRows(srv, projectId).map((row) => row.blob_id)).toEqual([
+      keptId
+    ]);
+    expect(srv.bucket.objects.has(`e2ee/${projectId}/${orphanId}`)).toBe(false);
+    expect(await laptop.blobs.read(projectId, keptId)).toEqual(kept);
+  });
+
+  it('collects old unreferenced uploads on cron without a save', async () => {
+    const { srv, laptop, projectId } = await encryptedProject();
+    const old = await laptop.blobs.archive(
+      projectId,
+      stepInput(stepBytes('old pending'))
+    );
+    vi.useFakeTimers({
+      now: Date.now() + E2EE_UNREFERENCED_BLOB_GRACE_MS + 60_000,
+      toFake: ['Date']
+    });
+    const fresh = await laptop.blobs.archive(
+      projectId,
+      stepInput(stepBytes('fresh pending'))
+    );
+    await worker.scheduled({}, srv.env);
+    expect(blobRows(srv, projectId).map((row) => row.blob_id)).toEqual([fresh]);
+    expect(srv.bucket.objects.has(`e2ee/${projectId}/${old}`)).toBe(false);
+  });
+
+  it('keeps the blob if a revision references it immediately before the claim', async () => {
+    const { srv, laptop, projectId } = await encryptedProject();
+    const blobId = await laptop.blobs.archive(
+      projectId,
+      stepInput(stepBytes('racing save'))
+    );
+    let raced = false;
+    srv.env.DB = sqliteD1(srv.db, {
+      onStatement(sql) {
+        if (
+          raced ||
+          !sql.includes("UPDATE e2ee_content_blobs SET state = 'deleting'")
+        )
+          return;
+        raced = true;
+        srv.db
+          .prepare(
+            `INSERT INTO e2ee_version_blobs (project_id, version_hash, blob_id)
+           SELECT project_id, version_hash, ? FROM e2ee_project_versions WHERE project_id = ?`
+          )
+          .run(blobId, projectId);
+      }
+    });
+    const result = await srv.call(
+      'DELETE',
+      `/api/e2ee/projects/${projectId}/blobs`
+    );
+    expect(result.status).toBe(200);
+    expect(raced).toBe(true);
+    expect(await result.json()).toMatchObject({ deletedBlobs: 0 });
+    expect(blobRows(srv, projectId)[0]).toMatchObject({
+      blob_id: blobId,
+      state: 'committed'
+    });
+    expect(srv.bucket.objects.has(`e2ee/${projectId}/${blobId}`)).toBe(true);
+  });
+
+  it('preserves existing blobs as unattributed when migration 0085 lands', async () => {
+    const db = databaseBefore(85);
+    const srv = newServer([owner, other], db);
+    const laptop = device(srv, owner, 'owner_laptop');
+    const { document } = await createEncrypted(laptop);
+    const projectId = document.projectId;
+    const legacy = await laptop.blobs.archive(
+      projectId,
+      stepInput(stepBytes('legacy'))
+    );
+    db.exec(
+      readFileSync(
+        new URL(
+          '../apps/web/migrations/0085_e2ee_pending_blob_budget.sql',
+          import.meta.url
+        ),
+        'utf8'
+      )
+    );
+    expect(
+      rows(
+        srv,
+        'SELECT uploader_user_id FROM e2ee_content_blobs WHERE blob_id = ?',
+        legacy
+      )
+    ).toEqual([{ uploader_user_id: null }]);
+    const current = await laptop.blobs.archive(
+      projectId,
+      stepInput(stepBytes('current'))
+    );
+    expect(
+      rows(
+        srv,
+        'SELECT uploader_user_id FROM e2ee_content_blobs WHERE blob_id = ?',
+        current
+      )
+    ).toEqual([{ uploader_user_id: OWNER }]);
+    const response = await srv.call(
+      'DELETE',
+      `/api/e2ee/projects/${projectId}/blobs`
+    );
+    expect(await response.json()).toMatchObject({
+      deletedBlobs: 2,
+      more: false
+    });
+  });
+});
 
 describe('the Worker', () => {
   it('commits only a whole content blob that names its session', async () => {

@@ -19,6 +19,7 @@
  *   of the session's kind, named by the session's id, within its kind's
  *   ceiling, and exactly as long as `envelopeBodyLength` says; an
  *   uncompressed blob must carry its whole declared plaintext.
+ * - `DELETE …/blobs`: owner-only collection of unused files, in batches.
  * - `GET …/blobs?tag=…`: the committed blob with that dedupe tag, if any.
  * - `GET …/blobs/:blobId`: the ciphertext.
  *
@@ -27,8 +28,8 @@
  * and records the references (`e2ee_version_blobs`). The project-info
  * envelope names the thumbnail and archived exports the same way (slice
  * 4-7); it is replaced as a whole, so its header is read back instead of
- * recorded. Garbage collection keeps the blobs of retained versions and of
- * the current project info (`collectContentBlobs`).
+ * recorded. Collection keeps the blobs of retained versions, current
+ * project info and share snapshots (`collectContentBlobs`).
  *
  * Served by `handleE2eeRequest` after the key rollout gate, key-table
  * readiness and, for writes, the session/erasure write authorization. Here:
@@ -49,6 +50,7 @@ import {
   E2EE_DEDUPE_TAG_PATTERN,
   E2EE_UNREFERENCED_BLOB_GRACE_MS,
   E2EE_UPLOADABLE_BLOB_KINDS,
+  type E2eeBlobCleanupResponse,
   type E2eeBlobFinalizeResponse,
   type E2eeBlobLookupResponse,
   type E2eeBlobUploadResponse,
@@ -61,6 +63,8 @@ import {
   isE2eeContentBlobStorageReady,
   isE2eeProjectGroupStorageReady,
   isE2eeProjectVersionStorageReady,
+  isE2eePendingBlobBudgetReady,
+  isE2eeShareLinkStorageReady,
   isProjectStorageFormatReady,
   type CloudflareEnv
 } from '@openzcad/cloudflare-adapters';
@@ -80,12 +84,17 @@ import {
   requireEncryptedProjectAccess,
   type Authorization
 } from './e2eeProjects';
+import {
+  indexProjectSnapshotBlobReferences,
+  type ShareSnapshotBucket
+} from './e2eeShareLinks';
 
 const BLOB_ROUTE =
   /^\/api\/e2ee\/projects\/([^/]+)\/blobs(?:\/(uploads|[^/]+\/finalize|[^/]+))?$/;
 const MAX_JSON_BODY_BYTES = 16 * 1024;
 /** Blobs one housekeeping pass claims and removes (bounded work per save). */
 const COLLECT_BATCH = 32;
+const SWEEP_PROJECTS_PER_RUN = 8;
 
 /** The encrypted content blob routes this module serves. */
 export function isE2eeContentBlobPath(pathname: string): boolean {
@@ -216,7 +225,8 @@ const RETAINED_REFERENCE = `EXISTS (
   JOIN e2ee_project_versions versions
     ON versions.project_id = refs.project_id
    AND versions.version_hash = refs.version_hash
-  WHERE refs.project_id = blobs.project_id AND refs.blob_id = blobs.blob_id
+  WHERE refs.project_id = e2ee_content_blobs.project_id
+    AND refs.blob_id = e2ee_content_blobs.blob_id
     AND (versions.envelope_key IS NOT NULL
          OR versions.envelope_inline IS NOT NULL)
 )`;
@@ -238,7 +248,7 @@ async function lookupTag(
   ).toISOString();
   const row = await db
     .prepare(
-      `SELECT blob_id FROM e2ee_content_blobs blobs
+      `SELECT blob_id FROM e2ee_content_blobs
        WHERE project_id = ? AND dedupe_tag = ? AND state = 'committed'
          AND (created_at >= ? OR ${RETAINED_REFERENCE})`
     )
@@ -336,7 +346,8 @@ export async function handleE2eeContentBlobRequest(
   projectsEnabled: boolean,
   authorization: Authorization,
   /** Slice 7-1: the request's migration lease, while migration is open. */
-  migrationLease: string | null = null
+  migrationLease: string | null = null,
+  snapshotBucket: Pick<ShareSnapshotBucket, 'get'> | null = null
 ): Promise<Response> {
   try {
     if (!projectsEnabled) {
@@ -381,6 +392,7 @@ export async function handleE2eeContentBlobRequest(
     const method = request.method;
     const known =
       (method === 'GET' && (route === '' || route === ':id')) ||
+      (method === 'DELETE' && route === '') ||
       (method === 'POST' && (route === 'uploads' || route === ':id/finalize'));
     if (!known) refuse(404, 'NOT_FOUND', 'Not found.');
     // Any member reads; the owner and editors upload (slice 5-2). The
@@ -407,6 +419,35 @@ export async function handleE2eeContentBlobRequest(
         return await lookupTag(db, projectId, tag);
       }
       return await download(db, bucket, projectId, blobIdOf(blobId));
+    }
+    if (method === 'DELETE') {
+      if (access.role !== 'owner' || access.staging) {
+        refuse(
+          403,
+          'E2EE_OWNER_REQUIRED',
+          'Only the project owner can remove unused encrypted files.'
+        );
+      }
+      if (!(await isE2eePendingBlobBudgetReady(db))) {
+        refuse(
+          503,
+          'E2EE_UNAVAILABLE',
+          'Cleanup is unavailable until the database is updated.'
+        );
+      }
+      return json(
+        await collectBlobBatch(
+          db,
+          bucket,
+          projectId,
+          Date.now(),
+          snapshotBucket,
+          {
+            userId,
+            authorization
+          }
+        )
+      );
     }
     const persistence = new D1R2PersistenceService(
       env as unknown as CloudflareEnv
@@ -539,126 +580,228 @@ export async function infoBlobIds(
 }
 
 /**
- * Garbage collection, after a save prunes bodies: references of versions
- * whose body is gone are dropped, and blobs that no retained version (the
- * head or a named save) names and that are older than the grace period are
- * claimed, then removed object first. Only header `blobIds` of retained
- * versions keep a blob, so the log's bodiless records never do. Migration
- * 0034 refuses a claim on a referenced blob as well. Housekeeping: it never
- * fails a save, and a failed object delete is retried by the next pass.
+ * Garbage collection after a save prunes bodies. Best effort, so it never
+ * turns a successful save into a failure.
  */
 export async function collectContentBlobs(
   db: D1Database,
   bucket: E2eeBlobBucket | null,
   projectId: string,
-  now = Date.now()
+  now = Date.now(),
+  snapshotBucket: Pick<ShareSnapshotBucket, 'get'> | null = bucket
 ): Promise<void> {
+  if (!bucket) return;
   try {
-    if (!(await isE2eeContentBlobStorageReady(db))) return;
-    const before = new Date(
-      now - E2EE_UNREFERENCED_BLOB_GRACE_MS
-    ).toISOString();
-    // The project info names the thumbnail and archived exports (slice
-    // 4-7). The claim below fences on the info it read, so an info saved
-    // meanwhile makes this pass claim nothing rather than the wrong blob.
-    const info = await infoBlobIds(db, projectId);
-    await db.batch([
-      db
+    if (await isE2eeContentBlobStorageReady(db)) {
+      await collectBlobBatch(db, bucket, projectId, now, snapshotBucket);
+    }
+  } catch {
+    // A failed object delete is retried by a subsequent pass.
+  }
+}
+
+/**
+ * Claims first in D1, then deletes bytes under the existing R2 tombstone
+ * protocol. Revision and info writers (and snapshot publication) can only
+ * reference committed blobs, so no writer can revive a claimed row.
+ */
+async function collectBlobBatch(
+  db: D1Database,
+  bucket: E2eeBlobBucket,
+  projectId: string,
+  now: number,
+  snapshotBucket: Pick<ShareSnapshotBucket, 'get'> | null,
+  owner?: { userId: string; authorization: Authorization }
+): Promise<E2eeBlobCleanupResponse> {
+  const before = new Date(
+    now - (owner ? 0 : E2EE_UNREFERENCED_BLOB_GRACE_MS)
+  ).toISOString();
+  const sharesReady = await isE2eeShareLinkStorageReady(db);
+  const indexReady = sharesReady && (await isE2eePendingBlobBudgetReady(db));
+  const [info, snapshotsIndexed] = await Promise.all([
+    infoBlobIds(db, projectId),
+    indexReady
+      ? indexProjectSnapshotBlobReferences(db, projectId, snapshotBucket)
+      : null
+  ]);
+  if (info.sequence < 0 || snapshotsIndexed === false) {
+    refuse(
+      503,
+      'E2EE_BLOB_REFERENCES_UNAVAILABLE',
+      'The project’s encrypted file references could not be checked. Try again later.'
+    );
+  }
+  // A snapshot can name a blob after the preflight read. Consult its live
+  // index in SQL, and defer collection while any snapshot is unindexed.
+  // Project info writes fence on the same committed-blob state and advance
+  // the sequence, so a change to the info also makes this pass skip.
+  const unreferenced = `NOT ${RETAINED_REFERENCE}
+    AND blob_id NOT IN (SELECT value FROM json_each(?))
+    AND COALESCE((
+      SELECT sequence FROM e2ee_project_envelopes
+      WHERE project_id = ? AND kind = 'project-info' AND scope = ''
+    ), 0) = ?${
+      sharesReady
+        ? `
+    AND NOT EXISTS (
+      SELECT 1 FROM e2ee_share_snapshots s
+      WHERE s.project_id = ?${
+        indexReady
+          ? `
+        AND (json_extract(s.blob_references, '$.hash') IS NOT s.snapshot_hash
+          OR EXISTS (
+            SELECT 1 FROM json_each(s.blob_references, '$.ids') named
+            WHERE named.value = e2ee_content_blobs.blob_id))`
+          : ''
+      })`
+        : ''
+    }`;
+  const referenceBinds = [
+    JSON.stringify(info.blobIds),
+    projectId,
+    info.sequence,
+    ...(sharesReady ? [projectId] : [])
+  ];
+  const writeFence = owner
+    ? {
+        sql: `EXISTS (
+          SELECT 1 FROM projects WHERE id = ? AND user_id = ?
+          AND storage_format = 2 AND status <> 'deleted'
+        ) AND (${owner.authorization.sql})`,
+        binds: [projectId, owner.userId, ...owner.authorization.binds]
+      }
+    : { sql: '1', binds: [] };
+  const [, claimed] = await db.batch([
+    db
+      .prepare(
+        `DELETE FROM e2ee_version_blobs
+         WHERE project_id = ? AND (${writeFence.sql}) AND NOT EXISTS (
+           SELECT 1 FROM e2ee_project_versions versions
+           WHERE versions.project_id = e2ee_version_blobs.project_id
+             AND versions.version_hash = e2ee_version_blobs.version_hash
+             AND (versions.envelope_key IS NOT NULL
+                  OR versions.envelope_inline IS NOT NULL)
+         )`
+      )
+      .bind(projectId, ...writeFence.binds),
+    db
+      .prepare(
+        `UPDATE e2ee_content_blobs SET state = 'deleting'
+         WHERE project_id = ? AND blob_id IN (
+           SELECT blob_id FROM e2ee_content_blobs
+           WHERE project_id = ? AND state = 'committed'
+             AND created_at ${owner ? '<=' : '<'} ? AND ${unreferenced}
+           ORDER BY created_at, blob_id LIMIT ?
+         ) AND (${writeFence.sql})`
+      )
+      .bind(
+        projectId,
+        projectId,
+        before,
+        ...referenceBinds,
+        COLLECT_BATCH,
+        ...writeFence.binds
+      )
+  ]);
+  const { results: rows = [] } = await db
+    .prepare(
+      `SELECT blob_id, object_key, created_at FROM e2ee_content_blobs
+       WHERE project_id = ? AND state = 'deleting'
+         AND ${unreferenced} AND (${writeFence.sql})
+       ORDER BY created_at, blob_id LIMIT ?`
+    )
+    .bind(projectId, ...referenceBinds, ...writeFence.binds, COLLECT_BATCH)
+    .all<{ blob_id: string; object_key: string; created_at: string }>();
+  if (!rows.length) return { deletedBlobs: 0, deletedBytes: 0, more: false };
+  // A competing pass can finish, and an upload can re-use the same blob
+  // ID and key. The object claim ignores only the exact deleting rows.
+  const claim = await claimObjectKeysForDelete(
+    db,
+    rows.map((row) => row.object_key),
+    {
+      deletingBlobs: rows.map((row) => ({
+        blobId: row.blob_id,
+        createdAt: row.created_at
+      }))
+    }
+  );
+  let deleted: { ciphertext_bytes: number }[] = [];
+  try {
+    const outcome = await claim.deleteObjects(bucket);
+    const removed = rows.filter(
+      (row) =>
+        !claim.contended.has(row.object_key) &&
+        (!claim.keys.has(row.object_key) || outcome.deleted.has(row.object_key))
+    );
+    if (removed.length) {
+      const result = await db
         .prepare(
-          `DELETE FROM e2ee_version_blobs
-           WHERE project_id = ? AND NOT EXISTS (
-             SELECT 1 FROM e2ee_project_versions versions
-             WHERE versions.project_id = e2ee_version_blobs.project_id
-               AND versions.version_hash = e2ee_version_blobs.version_hash
-               AND (versions.envelope_key IS NOT NULL
-                    OR versions.envelope_inline IS NOT NULL)
-           )`
-        )
-        .bind(projectId),
-      db
-        .prepare(
-          `UPDATE e2ee_content_blobs SET state = 'deleting'
-           WHERE project_id = ? AND blob_id IN (
-             SELECT blob_id FROM e2ee_content_blobs blobs
-             WHERE blobs.project_id = ? AND blobs.state = 'committed'
-               AND blobs.created_at < ? AND NOT ${RETAINED_REFERENCE}
-               AND blobs.blob_id NOT IN (SELECT value FROM json_each(?))
-             LIMIT ?
-           ) AND COALESCE((
-             SELECT sequence FROM e2ee_project_envelopes
-             WHERE project_id = ? AND kind = 'project-info' AND scope = ''
-           ), 0) = ?`
+          `DELETE FROM e2ee_content_blobs
+           WHERE project_id = ? AND state = 'deleting' AND ${unreferenced}
+             AND EXISTS (SELECT 1 FROM json_each(?) d
+                         WHERE json_extract(d.value, '$[0]') = blob_id
+                           AND json_extract(d.value, '$[1]') = created_at)
+           RETURNING ciphertext_bytes`
         )
         .bind(
           projectId,
-          projectId,
-          before,
-          JSON.stringify(info.blobIds),
-          COLLECT_BATCH,
-          projectId,
-          info.sequence
+          ...referenceBinds,
+          JSON.stringify(removed.map((row) => [row.blob_id, row.created_at]))
         )
-    ]);
-    if (!bucket) return;
-    const { results } = await db
-      .prepare(
-        `SELECT blob_id, object_key, created_at FROM e2ee_content_blobs
-         WHERE project_id = ? AND state = 'deleting' LIMIT ?`
-      )
-      .bind(projectId, COLLECT_BATCH)
-      .all<{ blob_id: string; object_key: string; created_at: string }>();
-    const rows = results ?? [];
-    // Migration 0050: a blob's key is reused by a retried upload of the
-    // same blob id, so its bytes are deleted only under a claim taken while
-    // no row but these very `deleting` rows names it. A row listed here may
-    // be gone by the claim (another pass collected it) and a re-upload may
-    // have committed the same blob id meanwhile: that newer row is not the
-    // listed one, so it keeps the key alive and nothing is deleted. A key
-    // named elsewhere holds a newer upload's bytes: the row goes, the
-    // object stays.
-    const claim = await claimObjectKeysForDelete(
-      db,
-      rows.map((row) => row.object_key),
-      {
-        deletingBlobs: rows.map((row) => ({
-          blobId: row.blob_id,
-          createdAt: row.created_at
-        }))
-      }
-    );
-    try {
-      // Every started delete settles before the claim is released.
-      const outcome = await claim.deleteObjects(bucket);
-      // Kept as `deleting`: a failed or lapsed delete, or a key another
-      // deleter holds. The next pass deletes the object again.
-      const removed = rows.filter(
-        (row) =>
-          !claim.contended.has(row.object_key) &&
-          (!claim.keys.has(row.object_key) ||
-            outcome.deleted.has(row.object_key))
-      );
-      if (removed.length) {
-        // Exactly the listed rows: a newer row of the same blob id differs
-        // in `created_at`, and is never removed here.
-        await db
-          .prepare(
-            `DELETE FROM e2ee_content_blobs
-             WHERE project_id = ? AND state = 'deleting'
-               AND EXISTS (SELECT 1 FROM json_each(?) d
-                           WHERE json_extract(d.value, '$[0]') = blob_id
-                             AND json_extract(d.value, '$[1]') = created_at)`
-          )
-          .bind(
-            projectId,
-            JSON.stringify(removed.map((row) => [row.blob_id, row.created_at]))
-          )
-          .run();
-      }
-    } finally {
-      // Rows first, then the claim (migration 0050's order).
-      await claim.release();
+        .all<{ ciphertext_bytes: number }>();
+      deleted = result.results ?? [];
     }
-  } catch {
-    // Housekeeping. It does not get to fail a save.
+  } finally {
+    await claim.release();
   }
+  if (owner && deleted.length < rows.length) {
+    refuse(
+      503,
+      'E2EE_BLOB_CLEANUP_INCOMPLETE',
+      'Some encrypted files could not be cleaned up. Try again.'
+    );
+  }
+  return {
+    deletedBlobs: deleted.length,
+    deletedBytes: deleted.reduce((sum, row) => sum + row.ciphertext_bytes, 0),
+    more:
+      rows.length === COLLECT_BATCH || claimed?.meta?.changes === COLLECT_BATCH
+  };
+}
+
+/** The existing hourly cron sweeps a bounded, rotating set of projects. */
+export async function sweepUnreferencedContentBlobs(
+  db: D1Database,
+  bucket: E2eeBlobBucket | null,
+  snapshotBucket: Pick<ShareSnapshotBucket, 'get'> | null,
+  now = Date.now()
+): Promise<void> {
+  if (!bucket || !(await isE2eePendingBlobBudgetReady(db))) return;
+  const before = new Date(now - E2EE_UNREFERENCED_BLOB_GRACE_MS).toISOString();
+  const { results } = await db
+    .prepare(
+      `SELECT DISTINCT project_id FROM e2ee_content_blobs
+       WHERE project_id > COALESCE(
+         (SELECT project_id FROM e2ee_blob_collection_cursor WHERE id = 1), ''
+       )
+         AND EXISTS (SELECT 1 FROM projects p WHERE p.id = project_id AND p.storage_format = 2)
+         AND (state = 'deleting' OR (created_at < ? AND NOT ${RETAINED_REFERENCE}))
+       ORDER BY project_id LIMIT ?`
+    )
+    .bind(before, SWEEP_PROJECTS_PER_RUN)
+    .all<{ project_id: string }>();
+  for (const { project_id } of results ?? []) {
+    await collectContentBlobs(db, bucket, project_id, now, snapshotBucket);
+  }
+  const cursor =
+    results?.length === SWEEP_PROJECTS_PER_RUN
+      ? results.at(-1)!.project_id
+      : '';
+  await db
+    .prepare(
+      `INSERT INTO e2ee_blob_collection_cursor (id, project_id) VALUES (1, ?)
+       ON CONFLICT (id) DO UPDATE SET project_id = excluded.project_id`
+    )
+    .bind(cursor)
+    .run();
 }

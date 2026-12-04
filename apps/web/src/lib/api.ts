@@ -30,6 +30,7 @@ import type {
   DeleteAccountDataResponse,
   DuplicateProjectRequest,
   DuplicateProjectResponse,
+  E2eeBlobCleanupResponse,
   FinalizeArtifactRequest,
   HealthResponse,
   ListProjectsResponse,
@@ -2106,6 +2107,11 @@ export const api = {
     requestJson<{ ok: true; latencyMs: number; requestId: string }>(
       '/api/settings/assistant/test',
       { method: 'POST', body: '{}' }
+    ),
+  cleanupUnusedEncryptedBlobs: (projectId: string) =>
+    requestJson<E2eeBlobCleanupResponse>(
+      `/api/e2ee/projects/${encodeURIComponent(projectId)}/blobs`,
+      { method: 'DELETE' }
     ),
   storageUsage: () => requestJson<AccountStorageUsage>('/api/account/storage'),
   exportAccountData: () =>

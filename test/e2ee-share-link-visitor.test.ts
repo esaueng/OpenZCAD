@@ -788,6 +788,53 @@ describe('the anonymous blob route (slice 5-11)', { timeout: 120_000 }, () => {
     });
   }
 
+  it('keeps a blob named only by a legacy R2 snapshot during owner cleanup', async () => {
+    const shared = await sharedWithImport();
+    const { srv, projectId } = shared;
+    const [retained, orphan] = committedBlobs(srv, projectId, 2);
+    const snapshot = await r2Snapshot(shared, [retained!], '203.0.113.22');
+    // Simulate a snapshot stored before 0085 added the reference index.
+    srv.db
+      .prepare(
+        'UPDATE e2ee_share_snapshots SET blob_references = NULL WHERE project_id = ?'
+      )
+      .run(projectId);
+    const response = await srv.call(
+      'DELETE',
+      `/api/e2ee/projects/${projectId}/blobs`
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ deletedBlobs: 1 });
+    expect(await snapshot.fetchBlob(retained!.blobId)).toBe(200);
+    expect(srv.bucket.objects.has(`e2ee/${projectId}/${orphan!.blobId}`)).toBe(
+      false
+    );
+  });
+
+  it('refuses to publish a snapshot once collection has claimed one of its files', async () => {
+    const { srv, laptop, document, projectId } = await sharedWithImport();
+    const link = await createShareLink(laptop.shareLinks, projectId, 'view');
+    const references = committedBlobs(srv, projectId, 1);
+    const sealed = await sealRawSnapshot(srv, laptop, projectId, link.shareId, {
+      document,
+      blobs: references
+    });
+    srv.db
+      .prepare(
+        "UPDATE e2ee_content_blobs SET state = 'deleting' WHERE project_id = ? AND blob_id = ?"
+      )
+      .run(projectId, references[0]!.blobId);
+    const response = await putRawSnapshot(
+      srv,
+      laptop,
+      projectId,
+      link.shareId,
+      sealed
+    );
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ code: 'E2EE_BLOB_UNKNOWN' });
+  });
+
   it('loads a 400-blob model without downloading its snapshot per blob: only its prefix, once (#935 review)', async () => {
     const shared = await sharedWithImport();
     const references = committedBlobs(shared.srv, shared.projectId, 400);

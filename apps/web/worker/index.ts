@@ -26,7 +26,7 @@ import {
   handleEncryptedLinkComments,
   isEncryptedLinkCommentsPath
 } from './e2eeShareComments';
-import { blobBucket } from './e2eeContentBlobs';
+import { blobBucket, sweepUnreferencedContentBlobs } from './e2eeContentBlobs';
 import type { E2eeInvitationHost } from './e2eeInvitations';
 import { withEncryptedProjectInfo } from './e2eeProjectDocuments';
 import { withProjectSharing } from './projectSharingListing';
@@ -4122,6 +4122,17 @@ export default {
             isE2eeDefaultOn(env, email)
         : undefined
     );
+    if (env.DB) {
+      try {
+        await sweepUnreferencedContentBlobs(
+          env.DB,
+          blobBucket(env),
+          projectBucket(env)
+        );
+      } catch (error) {
+        console.error('Encrypted file sweep failed.', error);
+      }
+    }
     await Promise.all([publishCensus(env), publishAdoption(env)]);
   },
   async fetch(
