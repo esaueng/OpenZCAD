@@ -56,9 +56,9 @@
  *   (and viewers, `commitPendingDepartures`) commit departures. A Commit
  *   that removes someone replaces the dedupe secret (decision M5) and tells
  *   `ProjectGroupContext.onMembersRemoved`. A viewer's Commits change only
- *   its own leaves and members' own signed departures (ADR-024, Amendment
- *   2026-12-04: Commit authority by role); the Worker refuses anything
- *   more (`role-forbidden`).
+ *   its own leaves and members' own signed departures, and never reject a
+ *   proposal (ADR-024, Amendment 2026-12-04: Commit authority by role);
+ *   the Worker refuses anything more (`role-forbidden`).
  * - **Shared device removal** (slice 5-7). A member's removal rotates the
  *   shared projects it is in like owned ones; co-members judge its removed
  *   device by its signed cutoffs (directory, archives, authorship and
@@ -564,7 +564,9 @@ export type ProjectGroupErrorCode =
    * A viewer's Commit beyond its own leaves and members' own departures,
    * refused by the Worker (403 `E2EE_COMMIT_ROLE_FORBIDDEN`; ADR-024,
    * Amendment 2026-12-04: Commit authority by role). Also an editor's,
-   * when a demotion to viewer landed first.
+   * when a demotion to viewer landed first, and a viewer's own Commit
+   * while a stored proposal its engine refused waits for an owner or
+   * editor to reject it.
    */
   | 'role-forbidden';
 
@@ -3554,10 +3556,24 @@ async function commitLoop(
       status,
       members
     );
-    const asked =
-      (await build(status, group, departures)) ??
-      (departures.settles ? { request: {}, rotation: false } : null);
+    // Only an owner or editor rejects a stored proposal (ADR-024, Amendment
+    // 2026-12-04): a viewer whose engine refused one cannot settle the
+    // epoch, so it commits nothing until an owner or editor has.
+    const waits =
+      departures.rejected.length > 0 &&
+      status.roles?.users.find((user) => user.userId === ctx.account.userId)
+        ?.role === 'viewer';
+    const asked = waits
+      ? await build(status, group, NO_DEPARTURES)
+      : ((await build(status, group, departures)) ??
+        (departures.settles ? { request: {}, rotation: false } : null));
     if (!asked) return caught;
+    if (waits) {
+      throw new ProjectGroupError(
+        'role-forbidden',
+        'A pending change in this encrypted project needs an owner or editor before this device can commit. Ask one to open the project, then try again.'
+      );
+    }
     const built = await withDueRotation(ctx, projectId, status, group, asked);
     const directory = withInvitee(members, built.invitee);
     // The Worker mirrors an owner's role changes and checks the new epoch's

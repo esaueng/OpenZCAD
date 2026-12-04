@@ -1187,7 +1187,8 @@ async function submitCommit(
   // Commit authority by role (ADR-024, Amendment 2026-12-04): a viewer
   // changes only its own leaves, and those of members who left by their
   // own signed SelfRemove, read from the Commit's and the stored
-  // proposals' bytes. Anything more is the owner's or an editor's, and its
+  // proposals' bytes, and rejects no proposal. Anything more is the
+  // owner's or an editor's, and its
   // fence requires that role when the Commit lands, so a demotion racing
   // it wins.
   const viewerKind = await judgeViewerCommit({
@@ -1197,7 +1198,8 @@ async function submitCommit(
     message: messageField.bytes,
     storedGroupInfo: fromBase64Url(group.group_info),
     groupInfo: groupInfoField.bytes,
-    applied: settlement.appliedProposals
+    applied: settlement.appliedProposals,
+    rejected: settlement.rejected.length
   });
   const role = access?.role ?? 'viewer';
   if (role === 'viewer' && !viewerKind.allowed) {

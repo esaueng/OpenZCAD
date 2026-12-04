@@ -446,6 +446,8 @@ export interface PreparedSettlement {
   readonly gateBinds: readonly unknown[];
   /** The proposals the Commit applies. */
   readonly applied: readonly string[];
+  /** The proposals the Commit rejects. */
+  readonly rejected: readonly string[];
   /**
    * The stored proposals the Commit applies, as their senders sent them,
    * for judging a viewer's Commit (`judgeViewerCommit`).
@@ -505,6 +507,7 @@ export async function prepareProposalSettlement(
       gateSql: '',
       gateBinds: [],
       applied: [],
+      rejected: [],
       appliedProposals: [],
       chained: () => [],
       explain: async () => undefined
@@ -582,6 +585,7 @@ export async function prepareProposalSettlement(
     gateSql,
     gateBinds,
     applied,
+    rejected,
     appliedProposals: applied.map((hash) => {
       const row = pending.get(hash)!;
       return {

@@ -5169,7 +5169,7 @@ These add to the working design's Required tests.
 The owner and editors submit any canonical MLS Commit for an encrypted
 project, as before. A viewer's Commit is sequenced only when it changes
 nothing but its own leaves and the leaves of members who left by their own
-signed SelfRemove:
+signed SelfRemove, and rejects no stored proposal:
 
 | Kind                            | The Commit                                                                                                                                                                                                                                                                                                                                                                 |
 | ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -5180,7 +5180,9 @@ signed SelfRemove:
 
 Anything else is the owner's or an editor's: Removes of another identity's
 leaf by value, role and other GroupContext changes, Adds, proposals by
-reference that are not a stored departure, and anything else the MLS
+reference that are not a stored departure, rejecting a stored proposal
+(`rejectedProposals`, which settles it for good and so would let a viewer
+cancel another member's departure), and anything else the MLS
 policy would let a member do, now or later. In particular the stage (c)
 superseded-leaf Remove of another identity's leaf (Amendment 2026-12-03,
 open issue 5) is the owner's or an editor's.
@@ -5225,6 +5227,7 @@ A viewer's Commit is sequenced only when all of these hold
   proposal by reference;
 - every Remove by value targets a leaf of the viewer's identity, and a
   member Commit does not remove its sender;
+- it states no proposal as rejected;
 - every proposal by reference is the `ProposalRef` of a stored pending
   SelfRemove the request states as applied, each such proposal's
   signature verifies against its sender leaf's key in the stored
@@ -5285,13 +5288,20 @@ hash, after checking that hash, with that suite's signature and hash. No
 - **409 `E2EE_PROPOSALS_PENDING`** when a proposal was stored after the
   Commit was admitted and before it was sequenced: the Worker re-reads the
   pending proposals when the sequencing batch wrote nothing, instead of
-  answering 401. The browser processes the new proposal and commits again.
+  answering 401. The call that sent the Commit fails with that error; it
+  does not retry. The next call (the next write, catch-up or
+  `commitPendingDepartures`) processes the new proposal and commits again.
 - **401 `E2EE_SESSION_REQUIRED` comes first.** When the batch wrote
   nothing, the Worker checks the session before any explanation a
   concurrent change could give.
-- Everything else is as before: every member, a viewer included, processes
-  and settles the proposals pending in its epoch before its Commit, and an
-  External Commit waits while one is pending (409
+- **A viewer does not reject.** A viewer whose engine refuses a stored
+  proposal cannot settle its epoch, so it commits nothing until an owner
+  or editor has rejected it: `commitPendingDepartures` returns without a
+  Commit, and a Commit the viewer asked for fails with `role-forbidden`
+  before it is sent.
+- Everything else is as before: every member processes and settles the
+  proposals pending in its epoch before its Commit (a viewer by applying
+  them), and an External Commit waits while one is pending (409
   `E2EE_DEPARTURE_PENDING`).
 
 ### Residual risk and known limitations
@@ -5329,6 +5339,18 @@ This narrows `csf_4113490f`. It does not close it.
   dropped the member's membership when it stored the proposal. In a stage
   (c) group, until Delivery step 6, only the owner or an editor can commit
   it.
+- **Known limitation: a departure whose member erased their account.**
+  Trigger: a member leaves and erases their account before anyone commits
+  the departure. Erasure clears the stored proposal's sender (migration
+  0039), so the Worker cannot tie its signature to an account and refuses
+  a viewer's Commit of it (403 `E2EE_COMMIT_ROLE_FORBIDDEN`). Workaround:
+  the owner or an editor opens the project, and their device commits it.
+  Until then a viewer's Commits wait.
+- **Known limitation: a proposal a viewer's engine refuses.** Only the
+  owner or an editor rejects one, so a viewer's own Commits wait until one
+  of them opens the project. An honest member's SelfRemove is one every
+  engine accepts, so this takes a faulty or malicious client, or a server
+  fault.
 
 ### Required tests
 
@@ -5347,7 +5369,12 @@ This narrows `csf_4113490f`. It does not close it.
     sequenced, and the proposal is marked committed;
   - a viewer's departure Commit is refused when the stored SelfRemove it
     states and references does not verify as its member's, or when its
-    reference does not match the stored SelfRemove; its honest Commit then
+    reference does not match the stored SelfRemove. After the mismatch,
+    its honest Commit lands. After the forged signature, its honest client
+    waits, and the owner rejects the proposal;
+  - a viewer's own-leaf update that states a member's signed departure as
+    rejected is refused with 403, and the proposal stays pending until the
+    viewer's honest Commit applies it; an editor's Commit that rejects one
     lands;
   - a proposal stored after the Commit was admitted answers 409
     `E2EE_PROPOSALS_PENDING`, and a session that ended meanwhile answers

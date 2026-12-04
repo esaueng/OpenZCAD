@@ -584,7 +584,7 @@ describe('Commit authority by role', { timeout: 120_000 }, () => {
   });
 
   it('refuses a viewer’s departure Commit whose SelfRemove is not the stored one the member signed', async () => {
-    const { srv, viewer, editor, projectId } = await project();
+    const { srv, laptop, viewer, editor, projectId } = await project();
     // The editor's genuine SelfRemove, held back, and a copy with one
     // signature byte changed: a proposal its member did not sign.
     const genuine = await heldSelfRemove(editor, projectId);
@@ -592,20 +592,11 @@ describe('Commit authority by role', { timeout: 120_000 }, () => {
     forged[forged.length - 40]! ^= 1;
     const keyEpoch = serverKeyEpoch(srv, projectId);
     const forgedHash = toHex(await sha256(forged));
-    storeProposal(
-      srv.db,
-      projectId,
-      keyEpoch,
-      forgedHash,
-      THIRD,
-      toBase64Url(forged),
-      'third_laptop'
-    );
     const forgedRef = [...(await proposalRef(forged))];
 
-    // Its modified client states the forged proposal applied and names it
-    // by reference (its engine refused it, so its honest Commit rejects it).
-    let before = serverKeyEpoch(srv, projectId);
+    // Stored while the viewer's own update is in flight, and its modified
+    // client states the forged proposal applied and names it by reference.
+    const before = serverKeyEpoch(srv, projectId);
     rewriteNextCommit(
       viewer,
       srv,
@@ -615,22 +606,132 @@ describe('Commit authority by role', { timeout: 120_000 }, () => {
         groupInfo
       }),
       (body) => {
+        storeProposal(
+          srv.db,
+          projectId,
+          keyEpoch,
+          forgedHash,
+          THIRD,
+          toBase64Url(forged),
+          'third_laptop'
+        );
         body.proposals = [forgedHash];
-        delete body.rejectedProposals;
       }
     );
     await failsWith(
-      commitPendingDepartures(viewer.groups, projectId),
+      commitProjectGroup(viewer.groups, projectId),
       'role-forbidden'
     );
     expect(serverKeyEpoch(srv, projectId)).toBe(before);
     expect(pendingProposals(srv, projectId)).toBe(1);
 
-    // The viewer's honest Commit rejects the forged proposal and lands.
+    // The viewer's engine refuses the forged proposal, which only an owner
+    // or editor may reject: its honest client waits, sending nothing, and
+    // refuses an update of its own it cannot send while one is pending.
     viewer.before = undefined;
-    before = serverKeyEpoch(srv, projectId);
+    const sent = commits(srv, projectId).length;
+    await commitPendingDepartures(viewer.groups, projectId);
+    await failsWith(
+      commitProjectGroup(viewer.groups, projectId),
+      'role-forbidden'
+    );
+    expect(commits(srv, projectId)).toHaveLength(sent);
+    expect(pendingProposals(srv, projectId)).toBe(1);
+
+    // The owner rejects it.
+    await commitPendingDepartures(laptop.groups, projectId);
+    expect(serverKeyEpoch(srv, projectId)).toBe(before + 1);
+    expect(
+      rows<{ outcome: string }>(
+        srv,
+        'SELECT outcome FROM e2ee_mls_proposals WHERE project_id = ?',
+        projectId
+      )
+    ).toEqual([{ outcome: 'rejected' }]);
+  });
+
+  it('refuses a viewer’s Commit that rejects a member’s signed departure, which stays pending', async () => {
+    const { srv, viewer, editor, projectId } = await project();
+    // The editor's genuine SelfRemove, stored while the viewer's own-leaf
+    // update is in flight, and listed by that update as rejected.
+    const genuine = await heldSelfRemove(editor, projectId);
+    const keyEpoch = serverKeyEpoch(srv, projectId);
+    const hash = toHex(await sha256(genuine));
+    const before = serverKeyEpoch(srv, projectId);
+    rewriteNextCommit(
+      viewer,
+      srv,
+      projectId,
+      () => ({}),
+      (body) => {
+        storeProposal(
+          srv.db,
+          projectId,
+          keyEpoch,
+          hash,
+          THIRD,
+          toBase64Url(genuine),
+          'third_laptop'
+        );
+        body.rejectedProposals = [hash];
+      }
+    );
+    await failsWith(
+      commitProjectGroup(viewer.groups, projectId),
+      'role-forbidden'
+    );
+    expect(serverKeyEpoch(srv, projectId)).toBe(before);
+    expect(
+      rows<{ outcome: string | null }>(
+        srv,
+        'SELECT outcome FROM e2ee_mls_proposals WHERE project_id = ?',
+        projectId
+      )
+    ).toEqual([{ outcome: null }]);
+
+    // Its honest client commits the departure instead.
+    viewer.before = undefined;
     await commitPendingDepartures(viewer.groups, projectId);
     expect(serverKeyEpoch(srv, projectId)).toBe(before + 1);
+    expect(
+      rows<{ outcome: string }>(
+        srv,
+        'SELECT outcome FROM e2ee_mls_proposals WHERE project_id = ?',
+        projectId
+      )
+    ).toEqual([{ outcome: 'committed' }]);
+  });
+
+  it('lets an editor’s Commit reject a member’s signed departure', async () => {
+    const { srv, viewer, editor, projectId } = await project();
+    const genuine = await heldSelfRemove(viewer, projectId);
+    const keyEpoch = serverKeyEpoch(srv, projectId);
+    const hash = toHex(await sha256(genuine));
+    await catchUpProjectGroup(editor.groups, projectId);
+    const before = serverKeyEpoch(srv, projectId);
+    rewriteNextCommit(
+      editor,
+      srv,
+      projectId,
+      () => ({}),
+      (body) => {
+        storeProposal(
+          srv.db,
+          projectId,
+          keyEpoch,
+          hash,
+          OTHER,
+          toBase64Url(genuine),
+          'other_laptop'
+        );
+        body.rejectedProposals = [hash];
+      }
+    );
+    await commitProjectGroup(editor.groups, projectId);
+    expect(serverKeyEpoch(srv, projectId)).toBe(before + 1);
+    expect(commits(srv, projectId).at(-1)).toMatchObject({
+      sender_user_id: THIRD
+    });
     expect(
       rows<{ outcome: string }>(
         srv,

@@ -50,6 +50,8 @@ export interface ViewerCommitInput {
   readonly groupInfo: Uint8Array;
   /** The stored proposals the Commit states as applied. */
   readonly applied: readonly StoredProposal[];
+  /** How many stored proposals the Commit states as rejected. */
+  readonly rejected: number;
 }
 
 const refused = (reason: string): ViewerCommitJudgement => ({
@@ -90,6 +92,14 @@ const hex = (bytes: Uint8Array) =>
 export async function judgeViewerCommit(
   input: ViewerCommitInput
 ): Promise<ViewerCommitJudgement> {
+  // Rejecting a proposal settles it for good, and with it another member's
+  // departure, so only an owner or editor decides one; a viewer applies
+  // the departure or leaves it to them.
+  if (input.rejected > 0) {
+    return refused(
+      'It rejects a pending proposal, which only an owner or editor decides.'
+    );
+  }
   const content = parseCommitContent(input.message);
   if (!content.readable) return refused(content.reason);
   const before = leavesOf(input.storedGroupInfo, 'current');
