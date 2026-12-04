@@ -1280,7 +1280,7 @@ describe('device removal across shared encrypted projects (slice 5-7)', () => {
     }
   );
 
-  it('is not blocked by a shared project the owner put in the recycle bin after the member last read it', async () => {
+  it('is not blocked by a shared project the member cannot read: one its owner put in the recycle bin after the member last read it', async () => {
     const { srv, alice, bob, bobRecovery, bobPhone } = await people();
     const projectId = await createEncrypted(alice, 'Binned');
     await share(alice, projectId, bob, 'editor');
@@ -1344,10 +1344,6 @@ describe('device removal across shared encrypted projects (slice 5-7)', () => {
       statement.cutoffs.find((c) => c.projectId === projectId)?.head
         ?.documentVersion
     ).toBe(head.document_version);
-    // Signed only after this browser verified it: the pin moved to it.
-    expect((await bob.pins.read(BOB, projectId))!.headHash).toBe(
-      head.version_hash
-    );
   });
 
   it('verifies a head the listing labels as a member’s binned project, and signs no unchecked one (review of audit csf_69bca57f)', async () => {

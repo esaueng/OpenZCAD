@@ -508,6 +508,28 @@ export async function cutoffHead(
   throw new CutoffHeadUnverifiedError(project.projectId);
 }
 
+/** Whether `error` is the server refusing a read (403 or 404). */
+function readRefused(error: unknown): boolean {
+  const status =
+    error !== null && typeof error === 'object'
+      ? (error as { status?: unknown }).status
+      : undefined;
+  return status === 403 || status === 404;
+}
+
+/** The head the server reported for `project`, unverified. */
+function serverHead(
+  project: E2eeRemovalProjectRecord
+): ProjectRevocationCutoff['head'] {
+  const server = project.head;
+  return server
+    ? {
+        documentVersion: server.documentVersion,
+        versionHash: fromHex(server.versionHash)
+      }
+    : undefined;
+}
+
 export function removalParticipant(
   options: RemovalParticipantOptions
 ): RemovalParticipant {
@@ -536,10 +558,19 @@ export function removalParticipant(
       if (!(error instanceof CutoffHeadUnverifiedError)) throw error;
       if (!account || !options.verifyHead) throw error;
     }
+    // Every project is verified whatever the listing says of it: its
+    // `trashed` and `member` labels come from the same server as its head.
     try {
       await options.verifyHead(account, project.projectId, check);
     } catch (error) {
       if (isAbort(error)) throw error;
+      // A project this account cannot read (a member's, in its owner's
+      // recycle bin, say) can never be verified here, and refusing would
+      // let it block every removal. It names the server's head, as every
+      // project did before the audit fix. Residual: a server can withhold
+      // a project (answer 403 or 404) to keep its head unverified, which
+      // is no worse than before.
+      if (readRefused(error)) return serverHead(project);
       throw new CutoffHeadUnverifiedError(project.projectId);
     }
     return cutoffHead(options.pins, userId, project);

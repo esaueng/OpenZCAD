@@ -783,8 +783,7 @@ export async function handleE2eeProjectEnvelopeRequest(
       );
     // Any member reads, and keeps its own view state; the owner and editors
     // write measurements (slice 5-2), as the plaintext routes' read and edit
-    // access. The owner and its members read a project in the recycle bin
-    // (4-8; members since the review of audit csf_69bca57f).
+    // access. The owner reads a project in the recycle bin (4-8).
     ctx.access = await requireEncryptedProjectAccess(
       db,
       userId,

@@ -384,7 +384,7 @@ export async function handleE2eeContentBlobRequest(
       (method === 'POST' && (route === 'uploads' || route === ':id/finalize'));
     if (!known) refuse(404, 'NOT_FOUND', 'Not found.');
     // Any member reads; the owner and editors upload (slice 5-2). The
-    // owner and its members read a project in the recycle bin (4-8).
+    // owner reads a project in the recycle bin, as in plaintext (4-8).
     const access = await requireEncryptedProjectAccess(
       db,
       userId,
