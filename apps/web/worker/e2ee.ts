@@ -3707,7 +3707,8 @@ export async function handleE2eeRequest(
         request,
         pathname,
         rawDb,
-        userId
+        userId,
+        db.authorization
       );
     }
     if (isE2eeShareLinkPath(pathname)) {
