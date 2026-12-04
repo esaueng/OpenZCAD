@@ -10,6 +10,7 @@ import {
 import {
   decodePqDeviceListEntry,
   deviceKeysHashV2,
+  SEAL_VERSION_2,
   type PqDeviceListEntry
 } from '@openzcad/crypto/post-quantum';
 import {
@@ -19,7 +20,6 @@ import {
 } from '../../apps/web/src/lib/e2ee/accountKeys';
 import { E2eeApiError } from '../../apps/web/src/lib/e2ee/e2eeApi';
 import { withEncryptedProjectInfo } from '../../apps/web/worker/e2eeProjectDocuments';
-import { isSealV2Text } from '../../apps/web/worker/e2eePqKeys';
 import { d1Database } from '../d1-sqlite';
 import {
   createPrimitiveInPlace,
@@ -45,9 +45,10 @@ import {
  * routes over SQLite with E2EE_PQ_SWITCH_ENABLED on for this spec's server
  * only (`createE2eeServer({ pqSwitchEnabled: true })`).
  *
- * Deliberately not `@ci-smoke`: it drives four browser contexts, the MLS
- * Worker and a WebAuthn virtual authenticator through the whole switch, and
- * the switch ships behind a closed flag. Run it on its own:
+ * The whole switch is deliberately not `@ci-smoke`: it drives four browser
+ * contexts, the MLS Worker and a WebAuthn virtual authenticator through the
+ * switch, and the switch ships behind a closed flag. Only the cheap rollout
+ * gate cases (one browser, no switch) run in CI. Run the rest on its own:
  *
  *   pnpm exec playwright test encryption-pq-switch --workers=1 --project=chromium
  */
@@ -167,7 +168,9 @@ function accountKeyRecords(server: E2eeServer, targetId: string) {
        WHERE user_id = ? AND purpose = 'account-key' AND target_id = ?`
     )
     .all(E2E_USER_ID, targetId) as { wrapped: string }[];
-  return rows.map((row) => (isSealV2Text(row.wrapped) ? 'seal-2' : 'seal-1'));
+  return rows.map((row) =>
+    fromBase64Url(row.wrapped)[0] === SEAL_VERSION_2 ? 'seal-2' : 'seal-1'
+  );
 }
 
 function deviceIdOf(server: E2eeServer, label: string): string {
@@ -209,6 +212,78 @@ async function openPreSwitchProject(page: Page) {
   await expect(page.locator('.topbar-identity .breadcrumb strong')).toHaveText(
     PROJECT_NAME,
     { timeout: SYNC_BUDGET_MS }
+  );
+}
+
+/**
+ * The rollout gate (E2EE_PQ_SWITCH_ENABLED narrowed by
+ * E2EE_PQ_SWITCH_CANARY_EMAILS): with the flag on, `*` opens the switch to
+ * every account, and an empty list to none, in Settings and on the Worker.
+ */
+for (const { canary, open } of [
+  { canary: '*', open: true },
+  { canary: '', open: false }
+]) {
+  test(
+    `${open ? 'offers' : 'withholds'} the post-quantum switch when the canary list is ${JSON.stringify(canary)}`,
+    { tag: '@ci-smoke' },
+    async ({ page, context }) => {
+      const server = createE2eeServer({
+        projectsEnabled: true,
+        pqSwitchEnabled: true,
+        pqSwitchCanaryEmails: canary
+      });
+      await stubApi(page);
+      await installE2eeServer(context, server);
+      await gatePlaintextRoutes(page, server);
+      await page.goto('/');
+      await seedE2eeDevice(page, server, { label: 'Laptop' });
+      const settings = await openEncryptionSettings(page);
+      await expect(
+        settings.getByText('Unlocked', { exact: true })
+      ).toBeVisible();
+
+      const config = await page.evaluate(async () => {
+        const response = await fetch('/api/e2ee/config');
+        return (await response.json()) as { pqSwitchEnabled?: boolean };
+      });
+      expect(config.pqSwitchEnabled === true).toBe(open);
+
+      const group = settings.getByText('Post-quantum protection', {
+        exact: true
+      });
+      if (open) {
+        await expect(group).toBeVisible({ timeout: SYNC_BUDGET_MS });
+        await expect(
+          pqGroup(settings).getByRole('button', {
+            name: 'Switch…',
+            exact: true
+          })
+        ).toBeVisible();
+        // The browser announces its PQ keys in passing.
+        await expect
+          .poll(() => announcements(server).length, {
+            timeout: SYNC_BUDGET_MS
+          })
+          .toBe(1);
+        return;
+      }
+      await expect(group).toHaveCount(0);
+      expect(announcements(server)).toEqual([]);
+      // The Worker refuses the switch's first write itself, not only the
+      // UI: a device's PQ key announcement, refused before it is read.
+      const node = server.nodeDevice();
+      await expect(
+        node.api.publishPqKeyAnnouncement!({
+          generation: 1,
+          statement: '',
+          signature: '',
+          mlKemKey: '',
+          mlDsaKey: ''
+        })
+      ).rejects.toMatchObject({ status: 403, code: 'E2EE_PQ_SWITCH_CLOSED' });
+      expect(announcements(server)).toEqual([]);
+    }
   );
 }
 
@@ -612,20 +687,88 @@ test(
           .getByRole('button', { name: 'Confirm with passkey', exact: true })
           .click();
         // Read-only: the historical unlock opens K₁ only (never K₂), so the
-        // browser is not certified, and Settings offers re-enrollment.
+        // browser stays uncertified and Settings says what it can open.
         await expect(unlock.or(page.getByRole('alert')).first()).toBeVisible();
         await expect(
           unlock,
           'the un-migrated passkey unlocks (historical, read-only)'
         ).toHaveCount(0, { timeout: SYNC_BUDGET_MS });
         await expect(
-          laptop.getByRole('alert').filter({ hasNotText: 'this setting' })
+          laptop.getByText('Older projects only', { exact: true })
+        ).toBeVisible({ timeout: SYNC_BUDGET_MS });
+        await expect(
+          laptop.getByText(
+            /set up before the post-quantum upgrade.*re-enroll this passkey/
+          )
+        ).toBeVisible();
+        await expect(laptop.getByText('Unlocked', { exact: true })).toHaveCount(
+          0
+        );
+        // Nothing was written: no device was added for this browser.
+        expect(devicesInHead(server)).toHaveLength(3);
+        // "Can open what was saved before it."
+        await openPreSwitchProject(page);
+        await page.getByTitle('Back to projects').click();
+      });
+
+      await test.step('after a full unlock, the passkey is offered and re-enrolled (4B, 4C)', async () => {
+        laptop = await openEncryptionSettings(page);
+        await laptop
+          .getByRole('button', { name: 'Enter recovery key', exact: true })
+          .click();
+        await laptop
+          .getByLabel('Recovery key', { exact: true })
+          .fill(seeded.recoveryKey);
+        await laptop
+          .getByRole('button', { name: 'Unlock this device', exact: true })
+          .click();
+        await expect(laptop.getByText('Unlocked', { exact: true })).toBeVisible(
+          { timeout: SWITCH_BUDGET_MS }
+        );
+        await expect(
+          laptop.getByText('Older projects only', { exact: true })
         ).toHaveCount(0);
+        // The re-enrolled browser is certified with its own PQ keys.
+        expect(devicesInHead(server)).toHaveLength(4);
+        expect(
+          devicesInHead(server).every((device) => device.postQuantum)
+        ).toBe(true);
+
+        const upgrade = pqGroup(laptop).getByRole('button', {
+          name: 'Upgrade Passkey 1'
+        });
+        await expect(upgrade).toBeEnabled({ timeout: SYNC_BUDGET_MS });
+        await upgrade.click();
+        const dialog = page.getByRole('dialog', { name: 'Upgrade Passkey 1' });
+        await dialog
+          .getByLabel('Recovery key', { exact: true })
+          .fill(seeded.recoveryKey);
+        await dialog
+          .getByRole('button', { name: 'Upgrade with passkey', exact: true })
+          .click();
+        await expect(
+          dialog,
+          await dialog.innerText().catch(() => '')
+        ).toHaveCount(0, { timeout: SWITCH_BUDGET_MS });
         await expect(
           pqGroup(laptop).getByRole('button', { name: 'Upgrade Passkey 1' })
-        ).toBeVisible({ timeout: SYNC_BUDGET_MS });
-        expect(devicesInHead(server)).toHaveLength(3);
-        await openPreSwitchProject(page);
+        ).toHaveCount(0);
+        expect(
+          decodedHead(server).unlockTargets.map((t) => ({
+            kind: t.kind,
+            migrated: t.mlKemKeyHash !== null
+          }))
+        ).toEqual(
+          expect.arrayContaining([
+            { kind: 'recovery-key', migrated: true },
+            { kind: 'passkey', migrated: true }
+          ])
+        );
+        expect(
+          decodedHead(server).unlockTargets.every(
+            (t) => t.mlKemKeyHash !== null
+          )
+        ).toBe(true);
       });
 
       expect(errors).toEqual([]);
