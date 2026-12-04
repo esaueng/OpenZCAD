@@ -19315,7 +19315,9 @@ export function App() {
             title: 'This share link is unavailable',
             message:
               'It may have expired or been revoked, or the owner may have removed the model.',
-            guidance: 'Ask the owner for a new link.',
+            guidance: isEncryptedShareLink(pendingShareToken)
+              ? "Ask the owner to open the project's sharing settings, then try again. They can send a new link if needed."
+              : 'Ask the owner for a new link.',
             retryable: false
           });
           return;
