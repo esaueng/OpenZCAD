@@ -235,33 +235,6 @@ const GRAZE_RATIO = 1e-9;
  */
 const ON_SOLID_RATIO = 1e-9;
 
-/**
- * Slack on the solid's bounding box, as a fraction of its largest extent, on
- * top of the display deflection: a box the kernel computed a little tight
- * must never decide that a plane through the solid misses it.
- */
-const BOX_CLEARANCE_RATIO = 1e-6;
-
-/**
- * The least and greatest signed distance from `plane` (unit normal) over
- * the corners of an axis-aligned box `[minX, minY, minZ, maxX, maxY, maxZ]`.
- */
-function boxPlaneDistances(
-  box: ArrayLike<number>,
-  plane: ExactSectionPlane
-): { min: number; max: number } {
-  let centre = 0;
-  let reach = 0;
-  for (let axis = 0; axis < 3; axis += 1) {
-    const low = box[axis]!;
-    const high = box[axis + 3]!;
-    const normal = plane.normal[axis]!;
-    centre += normal * ((low + high) / 2 - plane.origin[axis]!);
-    reach += Math.abs(normal) * ((high - low) / 2);
-  }
-  return { min: centre - reach, max: centre + reach };
-}
-
 function refuse(
   reason: ExactSectionRefusalReason,
   message: string
@@ -592,24 +565,6 @@ export function exactSolidSection(
     options.deflection ??
     displayTessellationForExtents(...extents).linearDeflection;
   const grazeTolerance = Math.max(...extents.map(Math.abs), 1) * GRAZE_RATIO;
-
-  // A plane well clear of the solid's box misses it, as the witness below
-  // would find, without tessellating the whole solid to find it. A section
-  // of a large multi-solid import tessellated every solid it was asked
-  // about, and most of them lie clear of any one plane. Only a box clear by
-  // more than the deflection and a slack on its size is trusted; anything
-  // nearer is left to the witness, as before.
-  const clearance = boxPlaneDistances(box, plane);
-  const boxMargin =
-    deflection +
-    grazeTolerance +
-    Math.max(...extents.map(Math.abs)) * BOX_CLEARANCE_RATIO;
-  if (clearance.min > boxMargin || clearance.max < -boxMargin) {
-    return refuse(
-      'plane-misses-body',
-      'The section plane does not pass through this body.'
-    );
-  }
 
   const solidMesh = kernel.tessellateSolid(solid, deflection);
   let witness: SectionWitness;

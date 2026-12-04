@@ -26,7 +26,7 @@ export interface SectionOverlapPair {
   readonly area: number;
 }
 
-interface Region2d {
+export interface Region2d {
   /** Flat 2D triangles: x0, y0, x1, y1, x2, y2 per triangle. */
   readonly triangles: Float64Array;
   /** Per-triangle box: minX, minY, maxX, maxY. */
@@ -134,9 +134,14 @@ function capRegion(
   worldPlane: THREE.Plane,
   frame: Frame
 ): Region2d | null {
-  const coordinates = meshes.flatMap((mesh) =>
-    flatCap(mesh, worldPlane, frame)
-  );
+  return regionOf(meshes.flatMap((mesh) => flatCap(mesh, worldPlane, frame)));
+}
+
+/**
+ * Flat 2D triangles (x0, y0, x1, y1, x2, y2 each) as a region with its
+ * boxes. Exported for tests.
+ */
+export function regionOf(coordinates: readonly number[]): Region2d | null {
   const count = Math.floor(coordinates.length / 6);
   if (count === 0) return null;
   const triangles = Float64Array.from(coordinates.slice(0, count * 6));
@@ -249,7 +254,7 @@ function boxesOverlap(
   );
 }
 
-interface TriangleGrid {
+export interface TriangleGrid {
   /**
    * Fills `out` with the triangles whose boxes share a cell with the box at
    * `boxes[offset]`, ascending, each once: every triangle whose box
@@ -266,11 +271,23 @@ const triangleGrids = new WeakMap<Region2d, TriangleGrid>();
  * on every step of a slider drag. The candidates come back in ascending
  * order, so the pieces, and the area summed over them, are what the plain
  * loop produced.
+ *
+ * A grid only pays while boxes are small next to the region. Long thin
+ * triangles across it (strips, a diagonal slab) sit in many cells each, and
+ * walking those cells would visit the same triangle over and over. So the
+ * grid is never built when its entries would outnumber the triangles a few
+ * times over, and a query whose cells hold more entries than the region has
+ * triangles takes every triangle instead: never more work than the plain
+ * loop, plus the bookkeeping.
  */
-function triangleGrid(region: Region2d): TriangleGrid {
+export function triangleGrid(region: Region2d): TriangleGrid {
   const cached = triangleGrids.get(region);
   if (cached) return cached;
   const count = region.triangles.length / 6;
+  const every = (out: number[]) => {
+    out.length = count;
+    for (let t = 0; t < count; t += 1) out[t] = t;
+  };
   const [minX, minY, maxX, maxY] = region.box;
   const cells = Math.max(1, Math.min(256, Math.ceil(Math.sqrt(count))));
   const width = (maxX - minX) / cells || 1;
@@ -279,8 +296,19 @@ function triangleGrid(region: Region2d): TriangleGrid {
     Math.min(cells - 1, Math.max(0, Math.floor((x - minX) / width)));
   const row = (y: number) =>
     Math.min(cells - 1, Math.max(0, Math.floor((y - minY) / height)));
-  const buckets: number[][] = Array.from({ length: cells * cells }, () => []);
   const boxes = region.boxes;
+  let entries = 0;
+  for (let t = 0; t < count; t += 1) {
+    entries +=
+      (column(boxes[t * 4 + 2]!) - column(boxes[t * 4]!) + 1) *
+      (row(boxes[t * 4 + 3]!) - row(boxes[t * 4 + 1]!) + 1);
+  }
+  if (cells === 1 || entries > count * GRID_ENTRY_LIMIT) {
+    const linear: TriangleGrid = { candidates: (_q, _o, out) => every(out) };
+    triangleGrids.set(region, linear);
+    return linear;
+  }
+  const buckets: number[][] = Array.from({ length: cells * cells }, () => []);
   for (let t = 0; t < count; t += 1) {
     const x1 = column(boxes[t * 4 + 2]!);
     const y1 = row(boxes[t * 4 + 3]!);
@@ -290,16 +318,39 @@ function triangleGrid(region: Region2d): TriangleGrid {
       }
     }
   }
+  // Entries per rectangle of cells in O(1): a summed-area table.
+  const side = cells + 1;
+  const summed = new Float64Array(side * side);
+  for (let y = 0; y < cells; y += 1) {
+    for (let x = 0; x < cells; x += 1) {
+      summed[(y + 1) * side + x + 1] =
+        buckets[y * cells + x]!.length +
+        summed[y * side + x + 1]! +
+        summed[(y + 1) * side + x]! -
+        summed[y * side + x]!;
+    }
+  }
   const seen = new Uint32Array(count);
   let stamp = 0;
   const grid: TriangleGrid = {
     candidates(query, offset, out) {
-      out.length = 0;
-      stamp += 1;
+      const x0 = column(query[offset]!);
+      const y0 = row(query[offset + 1]!);
       const x1 = column(query[offset + 2]!);
       const y1 = row(query[offset + 3]!);
-      for (let x = column(query[offset]!); x <= x1; x += 1) {
-        for (let y = row(query[offset + 1]!); y <= y1; y += 1) {
+      const held =
+        summed[(y1 + 1) * side + x1 + 1]! -
+        summed[y0 * side + x1 + 1]! -
+        summed[(y1 + 1) * side + x0]! +
+        summed[y0 * side + x0]!;
+      if (held > count) {
+        every(out);
+        return;
+      }
+      out.length = 0;
+      stamp += 1;
+      for (let x = x0; x <= x1; x += 1) {
+        for (let y = y0; y <= y1; y += 1) {
           for (const t of buckets[y * cells + x]!) {
             if (seen[t] === stamp) continue;
             seen[t] = stamp;
@@ -313,6 +364,12 @@ function triangleGrid(region: Region2d): TriangleGrid {
   triangleGrids.set(region, grid);
   return grid;
 }
+
+/**
+ * The most grid entries per triangle worth indexing; past it the boxes are
+ * long next to the cells, and the plain loop is as quick.
+ */
+const GRID_ENTRY_LIMIT = 16;
 
 /**
  * The overlap of two cap regions: polygons in the plane frame, and their

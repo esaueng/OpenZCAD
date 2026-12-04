@@ -5,7 +5,13 @@ import {
   applySectionPlane,
   sectionClippingPlane
 } from './objects';
-import { SECTION_OVERLAP, clipConvex, sectionOverlaps } from './sectionOverlap';
+import {
+  SECTION_OVERLAP,
+  clipConvex,
+  regionOf,
+  sectionOverlaps,
+  triangleGrid
+} from './sectionOverlap';
 import type { ViewerMesh } from '../pick/meshes';
 
 /** A 10 mm cube body centred at (x, 0, 0), tagged as the viewport tags one. */
@@ -148,6 +154,70 @@ describe('section overlap (M09 display-only first slice)', () => {
     expect(pair!.area).toBeCloseTo(6.3 * 10, 6);
     // Every overlay triangle lies inside both slabs' cut.
     expect(pair!.positions.length % 9).toBe(0);
+  });
+
+  it('indexes small triangles and keeps every overlapping one a candidate', () => {
+    // A 40 x 40 lattice of unit squares, two triangles each.
+    const coordinates: number[] = [];
+    for (let i = 0; i < 40; i += 1)
+      for (let j = 0; j < 40; j += 1)
+        coordinates.push(
+          i,
+          j,
+          i + 1,
+          j,
+          i + 1,
+          j + 1,
+          i,
+          j,
+          i + 1,
+          j + 1,
+          i,
+          j + 1
+        );
+    const region = regionOf(coordinates)!;
+    const grid = triangleGrid(region);
+    const out: number[] = [];
+    for (const query of [
+      [3.5, 7.2, 4.1, 9.9],
+      [-5, -5, 0.5, 0.5],
+      [39.5, 39.5, 60, 60],
+      [10, 10, 30, 12]
+    ]) {
+      grid.candidates(query, 0, out);
+      const overlapping = [];
+      for (let t = 0; t < 3200; t += 1) {
+        const b = region.boxes;
+        if (
+          query[0]! < b[t * 4 + 2]! &&
+          b[t * 4]! < query[2]! &&
+          query[1]! < b[t * 4 + 3]! &&
+          b[t * 4 + 1]! < query[3]!
+        )
+          overlapping.push(t);
+      }
+      for (const t of overlapping) expect(out).toContain(t);
+      expect(out).toEqual([...out].sort((p, q) => p - q));
+      expect(new Set(out).size).toBe(out.length);
+      expect(out.length).toBeLessThan(3200 / 4);
+    }
+  });
+
+  it('falls back to every triangle when long boxes would swamp the grid', () => {
+    // 400 thin diagonal strips across the region: each box spans nearly the
+    // whole of it, and walking the grid revisited each strip in every cell
+    // (seconds per settled cut, against a fraction of one for the plain loop).
+    const coordinates: number[] = [];
+    for (let k = 0; k < 400; k += 1) {
+      const o = k * 0.01;
+      coordinates.push(o, 0, o + 100, 100, o + 0.005, 0);
+      coordinates.push(o + 0.005, 0, o + 100, 100, o + 100.005, 100);
+    }
+    const region = regionOf(coordinates)!;
+    const grid = triangleGrid(region);
+    const out: number[] = [];
+    grid.candidates([40, 40, 41, 41], 0, out);
+    expect(out).toEqual(Array.from({ length: 800 }, (_, t) => t));
   });
 
   it('clips a triangle to the part another covers', () => {

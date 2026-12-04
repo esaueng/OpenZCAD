@@ -3250,6 +3250,8 @@ export function ModelViewer({
   const onSectionOverlapRef = useRef(onSectionOverlap);
   onSectionOverlapRef.current = onSectionOverlap;
   const sectionOverlapKeyRef = useRef('[]');
+  /** The plane the section effect last cut at, as normal and constant. */
+  const sectionOverlapPlaneRef = useRef('');
   const analysisOverlayRef = useRef(analysisOverlay);
   analysisOverlayRef.current = analysisOverlay;
   // Null until the first analysis loads it; nothing to draw or clear before.
@@ -19696,14 +19698,19 @@ export function ModelViewer({
         : null,
       // A moving plane draws only the cut. The overlap between bodies costs
       // more than the cut on a large model, so it is found once the plane
-      // has rested, and the note beside the slider keeps its last answer
-      // until then rather than flickering through every step of a drag.
+      // has rested. Until then there is none to report: the note beside the
+      // slider never names an overlap in a cut that is no longer on screen.
       { overlaps: sectionPlane === null }
     );
-    let overlapTimer: ReturnType<typeof setTimeout> | undefined;
-    if (sectionPlane === null) {
+    // An exact section arriving for the same plane changes no overlap.
+    const planeKey = sectionPlane
+      ? sectionPlane.normal.toArray().concat(sectionPlane.constant).join(',')
+      : '';
+    if (planeKey !== sectionOverlapPlaneRef.current)
       reportSectionOverlap(pairs);
-    } else {
+    sectionOverlapPlaneRef.current = planeKey;
+    let overlapTimer: ReturnType<typeof setTimeout> | undefined;
+    if (sectionPlane !== null) {
       overlapTimer = setTimeout(() => {
         const live = contextRef.current;
         if (!live) return;
