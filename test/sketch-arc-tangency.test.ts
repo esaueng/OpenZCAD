@@ -367,9 +367,9 @@ describe('S07 arc tangency on the pinned kernel', () => {
         radiusX: 2,
         radiusY: 1,
         rotationDeg: 0
-      } as SketchObjectData
+      }
     ]);
-    const [circle, arc, l1, l2, ellipse] = ids as EntityId[];
+    const [circle, arc, l1, l2, ellipse] = ids;
     const pick = (objectId: EntityId) => ({
       kind: 'object' as const,
       objectId
@@ -505,7 +505,7 @@ describe('S07 v159 validation and schema boundary', () => {
       { objectKind: 'circle', centerX: 9, centerY: 0, radius: 3 },
       { objectKind: 'line', x1: -5, y1: 6, x2: 5, y2: 6 }
     ]);
-    const [a, b, line] = ids as EntityId[];
+    const [a, b, line] = ids;
     expect(() =>
       constrain({ constraintKind: 'tangent', a: a!, b: b! })
     ).toThrow(/must say whether they touch from outside or inside/);
@@ -532,7 +532,7 @@ describe('S07 v159 validation and schema boundary', () => {
       quarterArc(0, 0, 5),
       { objectKind: 'line', x1: -5, y1: 6, x2: 5, y2: 6 }
     ]);
-    const [arc, line] = ids as EntityId[];
+    const [arc, line] = ids;
     constrain({ constraintKind: 'tangent', a: line!, b: arc! });
     const carrier = {
       schemaVersion: 158 as ProjectDocument['schemaVersion'],
@@ -552,7 +552,7 @@ describe('S07 v159 validation and schema boundary', () => {
       quarterArc(9, 0, 3, 100, 260),
       { objectKind: 'line', x1: -5, y1: 6, x2: 5, y2: 6 }
     ]);
-    const [circle, arc, line] = ids as EntityId[];
+    const [circle, arc, line] = ids;
     constrain({
       constraintKind: 'tangent',
       a: circle!,
