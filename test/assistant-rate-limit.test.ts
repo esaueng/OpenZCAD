@@ -372,7 +372,7 @@ describe('assistant provider usage guard', () => {
       new Request('https://example.com/api/assistant/proposals', {
         method: 'POST',
         headers: {
-          cookie: '__Host-openzcad_session=test-session',
+          cookie: `__Host-openzcad_session=${'s'.repeat(43)}`,
           'cf-connecting-ip': '203.0.113.44'
         },
         body: JSON.stringify({
@@ -436,7 +436,7 @@ describe('assistant provider usage guard', () => {
         new Request(`https://example.com/api/assistant/proposals${query}`, {
           method: 'POST',
           headers: {
-            cookie: '__Host-openzcad_session=test-session',
+            cookie: `__Host-openzcad_session=${'s'.repeat(43)}`,
             'cf-connecting-ip': '203.0.113.45'
           },
           body: JSON.stringify({
@@ -743,7 +743,7 @@ describe('premium assistant enforcement', () => {
     };
     const response = await worker.fetch(
       new Request('https://example.com/api/session', {
-        headers: { cookie: '__Host-openzcad_session=test-token' }
+        headers: { cookie: `__Host-openzcad_session=${'t'.repeat(43)}` }
       }),
       env
     );

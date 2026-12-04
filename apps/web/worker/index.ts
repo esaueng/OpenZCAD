@@ -1,3 +1,5 @@
+/// <reference lib="ES2024.ArrayBuffer" />
+
 import {
   ensureDevelopmentUser,
   releaseDevelopmentE2eeWrite
@@ -216,6 +218,7 @@ import {
   getBrowserAuthConfig,
   provisionQaTurnstileCookie,
   getDesktopAuthConfig,
+  desktopAuthFlagEnabled,
   identifyAssistantIdentity,
   refreshDesktopAuthorization,
   purgeExpiredAuthRows,
@@ -759,7 +762,7 @@ async function readBinaryBody(
   if (!reader) {
     throw new HttpError(400, labels.empty);
   }
-  const chunks: Uint8Array[] = [];
+  const buffer = new ArrayBuffer(0, { maxByteLength: maxBytes });
   let totalBytes = 0;
   try {
     while (true) {
@@ -767,12 +770,18 @@ async function readBinaryBody(
       if (done) {
         break;
       }
-      totalBytes += value.byteLength;
-      if (totalBytes > maxBytes) {
+      const nextSize = totalBytes + value.byteLength;
+      if (nextSize > maxBytes) {
         await reader.cancel().catch(() => undefined);
         throw new HttpError(413, labels.tooLarge);
       }
-      chunks.push(value);
+      if (nextSize > buffer.byteLength) {
+        buffer.resize(
+          Math.min(maxBytes, Math.max(nextSize, buffer.byteLength * 2))
+        );
+      }
+      new Uint8Array(buffer).set(value, totalBytes);
+      totalBytes = nextSize;
     }
   } finally {
     reader.releaseLock();
@@ -780,13 +789,7 @@ async function readBinaryBody(
   if (totalBytes === 0) {
     throw new HttpError(400, labels.empty);
   }
-  const body = new Uint8Array(totalBytes);
-  let offset = 0;
-  for (const chunk of chunks) {
-    body.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return body.buffer;
+  return buffer.transferToFixedLength(totalBytes);
 }
 
 async function notifyProjectRoleChange(
@@ -1258,6 +1261,14 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
   }
 
   if (request.method === 'GET' && pathname === '/api/auth/desktop/config') {
+    if (env.DB && desktopAuthFlagEnabled(env)) {
+      await enforcePublicRequestRateLimit(
+        request,
+        env,
+        'desktop-config',
+        'AUTH_REQUEST_LIMITER'
+      );
+    }
     return json(await getDesktopAuthConfig(env));
   }
 
@@ -1740,6 +1751,12 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
   }
 
   if (request.method === 'POST' && pathname === '/api/auth/email/start') {
+    await enforcePublicRequestRateLimit(
+      request,
+      env,
+      'email-start',
+      'DESKTOP_START_LIMITER'
+    );
     const payload = await readJsonBody(request, MAX_AUTH_BODY_BYTES);
     const input =
       payload && typeof payload === 'object'
@@ -1841,12 +1858,19 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
   }
 
   if (request.method === 'POST' && pathname === '/api/auth/desktop/approve') {
+    await enforcePublicRequestRateLimit(
+      request,
+      env,
+      'desktop-approve',
+      'AUTH_REQUEST_LIMITER'
+    );
     const payload = await readJsonBody(request, MAX_AUTH_BODY_BYTES);
     const input =
       payload && typeof payload === 'object'
         ? (payload as Record<string, unknown>)
         : {};
     const session = await authenticateBrowserSession(request, env);
+    await enforceAccountWriteRateLimit(env, session.userId);
     return json(
       await approveDesktopAuthorization(
         { attemptId: input.attemptId, userCode: input.userCode },
@@ -1905,6 +1929,12 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
   }
 
   if (request.method === 'POST' && pathname === '/api/auth/desktop/logout') {
+    await enforcePublicRequestRateLimit(
+      request,
+      env,
+      'auth-logout',
+      'AUTH_REQUEST_LIMITER'
+    );
     await destroyDesktopAuthorization(request, env);
     return json({ ok: true });
   }
@@ -1942,6 +1972,12 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
   }
 
   if (request.method === 'POST' && pathname === '/api/auth/logout') {
+    await enforcePublicRequestRateLimit(
+      request,
+      env,
+      'auth-logout',
+      'AUTH_REQUEST_LIMITER'
+    );
     return json({ ok: true }, 200, {
       'set-cookie': await destroyEmailSession(request, env)
     });
@@ -3531,6 +3567,7 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
 
   const uploadContentMatch = UPLOAD_CONTENT_ROUTE.exec(pathname);
   if (request.method === 'PUT' && uploadContentMatch) {
+    await persistence.preflightUploadBody(userId, uploadContentMatch[1]!);
     const body = await readBinaryBody(request, MAX_ARTIFACT_BODY_BYTES, {
       empty: 'Artifact is empty.',
       tooLarge: 'Artifact is too large.'
@@ -3572,6 +3609,10 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
         `Upload part number cannot exceed ${MAX_ARTIFACT_UPLOAD_PARTS}.`
       );
     }
+    await persistence.preflightUploadBody(userId, partMatch[1]!, {
+      uploadId,
+      partNumber
+    });
     const body = await readBinaryBody(request, MAX_ARTIFACT_PART_BYTES, {
       empty: 'Upload part is empty.',
       tooLarge: 'Upload part is too large.'

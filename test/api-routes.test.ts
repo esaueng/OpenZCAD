@@ -577,7 +577,7 @@ describe('worker api routes', () => {
 
     const authenticated = await worker.fetch(
       new Request('https://example.com/api/collaboration/config', {
-        headers: { cookie: '__Host-openzcad_session=test-session' }
+        headers: { cookie: `__Host-openzcad_session=${'s'.repeat(43)}` }
       }),
       canaryEnv
     );
@@ -1694,7 +1694,7 @@ describe('worker api routes', () => {
   it('reports deployment assistant availability to an allowlisted session', async () => {
     const response = await worker.fetch(
       new Request('https://example.com/api/assistant/status', {
-        headers: { cookie: '__Host-openzcad_session=test-session' }
+        headers: { cookie: `__Host-openzcad_session=${'s'.repeat(43)}` }
       }),
       withEnabledDeploymentAssistant({
         ENVIRONMENT: 'beta',
@@ -1715,7 +1715,7 @@ describe('worker api routes', () => {
   it('reports free built-in availability to a signed-in Free account without an allowlist', async () => {
     const response = await worker.fetch(
       new Request('https://example.com/api/assistant/status', {
-        headers: { cookie: '__Host-openzcad_session=test-session' }
+        headers: { cookie: `__Host-openzcad_session=${'s'.repeat(43)}` }
       }),
       withEnabledDeploymentAssistant({
         ENVIRONMENT: 'beta',
@@ -1740,7 +1740,7 @@ describe('worker api routes', () => {
     async (baseUrl) => {
       const response = await worker.fetch(
         new Request('https://example.com/api/assistant/status', {
-          headers: { cookie: '__Host-openzcad_session=test-session' }
+          headers: { cookie: `__Host-openzcad_session=${'s'.repeat(43)}` }
         }),
         withEnabledDeploymentAssistant({
           ENVIRONMENT: 'beta',
@@ -1767,7 +1767,7 @@ describe('worker api routes', () => {
   it('denies deployment assistant funding when no allowlist is configured', async () => {
     const response = await worker.fetch(
       new Request('https://example.com/api/assistant/status', {
-        headers: { cookie: '__Host-openzcad_session=test-session' }
+        headers: { cookie: `__Host-openzcad_session=${'s'.repeat(43)}` }
       }),
       withEnabledDeploymentAssistant({
         ENVIRONMENT: 'beta',
@@ -2530,7 +2530,7 @@ describe('worker api routes', () => {
       new Request('https://example.com/api/assistant/proposals', {
         method: 'POST',
         headers: {
-          cookie: '__Host-openzcad_session=test-session',
+          cookie: `__Host-openzcad_session=${'s'.repeat(43)}`,
           'cf-connecting-ip': '203.0.113.42'
         },
         body: JSON.stringify({
