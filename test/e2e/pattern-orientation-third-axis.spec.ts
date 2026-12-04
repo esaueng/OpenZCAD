@@ -188,13 +188,14 @@ test(
         timeout: 60_000
       })
       .not.toBeNull();
-    await bar.locator('summary').click();
+    const options = bar.getByLabel('Grid pattern options');
+    await options.click();
     const third = bar.locator('section[aria-label="Third"]');
     await third.getByRole('radio', { name: 'Z', exact: true }).click();
     await expect(
       third.getByRole('radio', { name: 'Between layers' })
     ).toHaveAttribute('aria-checked', 'true');
-    await bar.locator('summary').click();
+    await options.click();
     await enterCommandValue(page, 'count', '2');
     await enterCommandValue(page, 'count2', '2');
 
@@ -261,10 +262,13 @@ test(
     // The Z axis line stands on the block's corner, above it.
     await clickWorldPoint(page, [0, 0, 14]);
     await expect(bar).toContainText('Drag the angle');
-    await bar.locator('summary').click();
-    await bar.getByRole('radio', { name: 'Uniform' }).click();
-    await bar.locator('summary').click();
+    // Four copies first: the default six, kept square, would overlap some
+    // neighbours and only touch others, which the overlap fuse refuses.
     await enterCommandValue(page, 'count', '4');
+    const options = bar.getByLabel('Circular pattern options');
+    await options.click();
+    await bar.getByRole('radio', { name: 'Uniform' }).click();
+    await options.click();
     await finishInPlaceCommand(page, 'Circular pattern');
     await expectBodyCount(page, 1);
     await expect(page.getByRole('contentinfo')).not.toContainText(
