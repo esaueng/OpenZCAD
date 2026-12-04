@@ -71,6 +71,7 @@ import {
   ENCRYPTED_PROJECTS_REQUIRED_CODE,
   holdsOnlyAccountServerSettings,
   SETTINGS_ENCRYPTION_REQUIRED_CODE,
+  SETTINGS_SEAL_REQUIRED_CODE,
   withAccountServerSettings,
   PROJECT_FORMAT_UNSUPPORTED_CODE,
   PROJECT_FORMAT_UNSUPPORTED_MESSAGE,
@@ -1954,7 +1955,18 @@ async function writeAccountSettings(
   if (!recordSignature) {
     // A device that may not sign for the account (a read-only approved
     // one) keeps the record as it is, as a locked one does.
-    await readablePatch(payload.settings);
+    try {
+      await readablePatch(payload.settings);
+    } catch (error) {
+      // Settings still readable from before encryption cannot change until
+      // a signing device seals them, so nothing saved and retrying never
+      // will: the edit stays on this device, where sign-out leaves it.
+      if (!(
+        error instanceof ApiError && error.code === SETTINGS_SEAL_REQUIRED_CODE
+      )) {
+        throw error;
+      }
+    }
     throw sealDeferred('unsigned');
   }
   const response = await readablePatch(

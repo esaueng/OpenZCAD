@@ -1113,6 +1113,36 @@ describe('signed sealed settings writes (#2667 question 4)', () => {
   });
 });
 
+describe('a read-only device and settings still readable from before encryption (review of #2701)', () => {
+  it('keeps the edit on the device, so sign-out can finish, when the account refuses the readable save', async () => {
+    state.libraryEncrypted = true;
+    state.account = { accountKey: ACCOUNT_KEY };
+    signing.unavailable = true;
+    const patches: Record<string, unknown>[] = [];
+    worker(() => response(DEFAULT_APP_SETTINGS));
+    const route = vi.mocked(desktopFetch).getMockImplementation()!;
+    vi.mocked(desktopFetch).mockImplementation(async (input, init) => {
+      if (input === '/api/settings' && init?.method === 'PATCH') {
+        patches.push(
+          JSON.parse(init.body as string) as Record<string, unknown>
+        );
+        return json(
+          { error: 'sealed first', code: 'SETTINGS_SEAL_REQUIRED' },
+          409
+        );
+      }
+      return route(input, init);
+    });
+    // The Worker refuses a readable-only save over never-sealed settings;
+    // that is final for this device, not a conflict to retry.
+    await expect(
+      api.updateSettings({ settings: privateSettings(), expectedRevision: 1 })
+    ).rejects.toMatchObject({ code: 'SETTINGS_SEAL_DEFERRED' });
+    expect(patches).toHaveLength(1);
+    expect(patches[0]).not.toHaveProperty('sealedSettings');
+  });
+});
+
 describe('settings of a readable account', () => {
   it('saves and reads everything as before', async () => {
     const full = privateSettings();
