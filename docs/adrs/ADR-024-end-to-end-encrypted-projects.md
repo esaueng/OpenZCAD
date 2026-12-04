@@ -3593,7 +3593,7 @@ own device that was offline at the switch, or to a contact.
   historical unlock reads exactly the epoch keys reachable from K₁,
   including a version saved after the switch in such an epoch.
 - **Seal 2 interoperability covered** by the shared vectors in noble,
-  RustCrypto and the Go standard library (see [Seal 2](#seal-2)).
+  RustCrypto and the Go standard library (PR #2658, [Seal 2](#seal-2)).
 - The hybrid-signature vectors and ACVP vectors for ML-DSA-65 and for any
   WebCrypto backend.
 - One test per open issue for stage (b), in the PR that closes it.
