@@ -181,7 +181,7 @@ import {
   type ProjectCutoff,
   type ProjectGroupContext
 } from './projectGroups';
-import { verifyHeadShareLinks } from './shareLinkSet';
+import { projectOwnerOf, verifyHeadShareLinks } from './shareLinkSet';
 import { forgetProjectKeys } from './unlockedProjectKeys';
 import { ProjectAuthorityError } from './projectAuthority';
 import { projectAuthorityStore } from './projectAuthorityStore';
@@ -1283,13 +1283,18 @@ export function createEncryptedProjectStore(
     }
   }
 
-  /** Decrypts a verified document envelope and checks the document in it. */
+  /**
+   * Decrypts a verified document envelope and checks the document in it.
+   * Its `ownerUserId` is set to the owner the version's own epoch roles
+   * name (`deviceLists` as `requireAuthority` just verified that epoch with).
+   */
   async function openDocument(
     projectId: string,
     header: ProjectEnvelopeHeader,
     hash: string,
     wrapped: string,
-    envelope: Uint8Array
+    envelope: Uint8Array,
+    deviceLists?: readonly VerifiedDeviceList[]
   ): Promise<{ body: EncryptedDocumentBody; document: ProjectDocument }> {
     const versionKey = await versionKeyOf(projectId, header, hash, wrapped);
     let result: ProjectEnvelopeDecodeResult;
@@ -1336,6 +1341,22 @@ export function createEncryptedProjectStore(
         'The decrypted document names another version than its envelope.'
       );
     }
+    // Any editor writes the document, `ownerUserId` included, so it is not
+    // who owns the project: the MLS roles are (#2618). Ownership never moves
+    // on an encrypted project (`memberships.ts`), so a version that names
+    // someone else, whether written to claim the owner's powers or by an
+    // older build, opens with the verified owner rather than being refused:
+    // refusing would let one editor's save make the project unopenable.
+    const owner = await projectOwnerOf(
+      groups,
+      projectId,
+      header.keyEpoch,
+      deviceLists
+    );
+    if (!owner)
+      throw integrity('authority', 'This project’s roles name no owner.');
+    if (document.ownerUserId !== owner)
+      document = { ...document, ownerUserId: owner as UserId };
     // The verified body is what authenticates each blob the document names.
     rememberDocumentBlobs(blobReferences, projectId, body.blobs, document);
     return { body, document };
@@ -1669,7 +1690,8 @@ export function createEncryptedProjectStore(
         author.header,
         hash,
         metadata.version.wrappedVersionKey,
-        envelope
+        envelope,
+        authorship.deviceLists
       );
       // The save point itself, not a later version that still carries it:
       // its own signed record names the version it was taken at.
@@ -1770,7 +1792,8 @@ export function createEncryptedProjectStore(
         header,
         hash,
         head.wrappedVersionKey,
-        envelope
+        envelope,
+        authorship.deviceLists
       );
       const shareLinks = await acceptShareLinks(
         projectId,
@@ -2508,12 +2531,30 @@ export function createEncryptedProjectStore(
     };
   }
 
+  /**
+   * The project's owner by its current epoch's MLS roles (as
+   * `ownProjectRole` reads them). Ownership never moves on an encrypted
+   * project, so any verified epoch names the same owner.
+   */
+  async function verifiedOwner(projectId: string): Promise<string> {
+    const { group } = await groups.api.group(projectId);
+    const owner = await projectOwnerOf(
+      groups,
+      projectId,
+      group.keyEpochBase + group.epoch
+    );
+    if (!owner)
+      throw integrity('authority', 'This project’s roles name no owner.');
+    return owner;
+  }
+
   const replaced: ReplacedEnvelopeKit = {
     seal: (projectId, init, encode) =>
       sealReplaced(projectId, init, encode).catch((error: unknown) => {
         throw asApiError(error);
       }),
-    open: openReplaced
+    open: openReplaced,
+    owner: verifiedOwner
   };
 
   const info = createProjectInfoAccess({
@@ -2672,7 +2713,8 @@ export function createEncryptedProjectStore(
         header,
         hash,
         record.wrappedVersionKey,
-        envelope
+        envelope,
+        authorship.deviceLists
       );
       const shareLinks = await acceptShareLinks(
         projectId,
@@ -3265,7 +3307,8 @@ export function createEncryptedProjectStore(
         author.header,
         hash,
         metadata.version.wrappedVersionKey,
-        envelope
+        envelope,
+        authorship.deviceLists
       );
       // A historical read never moves the pin.
       return opened(projectId, document);

@@ -329,11 +329,11 @@ describe(
           editor.fetcher(path, init)
         )
       });
-      await editorComments.create(projectId, OWNER, 'Editor', {
+      await editorComments.create(projectId, 'Editor', {
         parentId: threadId,
         text: 'Member reply'
       });
-      const merged = await editorComments.list(projectId, OWNER, read.comments);
+      const merged = await editorComments.list(projectId, read.comments);
       expect(
         merged.comments.find((c) => c.text === 'Member reply')
       ).toMatchObject({
