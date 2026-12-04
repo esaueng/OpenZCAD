@@ -70,36 +70,60 @@ export function sealedFolderSetHeader(
 }
 
 /**
- * The commitment (hex) to the account key the account's newest
- * identity-signed device-list entry names, or null when it has none the
- * Worker can read.
+ * The account's current account key, as its newest identity-signed
+ * device-list entry names it: `commitment` (hex; null when it has no entry
+ * the Worker can read) and `fence`, SQL that holds only while that entry
+ * is still the newest. A write that checked a record against `commitment`
+ * puts `fence` in its own statement, so a rotation landing between the
+ * check and the write cannot store a record under the key it retired.
  */
-export async function currentAccountKeyCommitment(
+export async function currentAccountKey(
   db: D1Database,
   userId: string
-): Promise<string | null> {
+): Promise<{
+  commitment: string | null;
+  fence: { sql: string; binds: (string | number)[] };
+}> {
   const row = await db
     .prepare(
-      `SELECT entry FROM e2ee_device_list_entries
+      `SELECT generation, sequence, entry FROM e2ee_device_list_entries
        WHERE user_id = ? AND generation =
          (SELECT MAX(generation) FROM e2ee_identities WHERE user_id = ?)
        ORDER BY sequence DESC LIMIT 1`
     )
     .bind(userId, userId)
-    .first<{ entry: string }>();
-  if (!row) return null;
+    .first<{ generation: number; sequence: number; entry: string }>();
+  if (!row) {
+    return {
+      commitment: null,
+      fence: {
+        sql: `NOT EXISTS (SELECT 1 FROM e2ee_device_list_entries
+                          WHERE user_id = ?)`,
+        binds: [userId]
+      }
+    };
+  }
+  const fence = {
+    sql: `(SELECT MAX(generation) FROM e2ee_identities WHERE user_id = ?) = ?
+          AND (SELECT MAX(sequence) FROM e2ee_device_list_entries
+               WHERE user_id = ? AND generation = ?) = ?`,
+    binds: [userId, row.generation, userId, row.generation, row.sequence]
+  };
   try {
-    return toHex(
-      decodeStoredEntry(fromBase64Url(row.entry)).accountKeyCommitment
-    );
+    return {
+      commitment: toHex(
+        decodeStoredEntry(fromBase64Url(row.entry)).accountKeyCommitment
+      ),
+      fence
+    };
   } catch {
-    return null;
+    return { commitment: null, fence };
   }
 }
 
 /**
  * Whether `next` may replace `stored` (null: no sealed record stored), with
- * `current` the account key's commitment (`currentAccountKeyCommitment`,
+ * `current` the account key's commitment (`currentAccountKey`,
  * null when unknown).
  *
  * - A record sealed under a key other than the current one is refused: an

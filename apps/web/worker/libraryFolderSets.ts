@@ -1,6 +1,6 @@
 import { cachedSchemaProbe } from '@openzcad/cloudflare-adapters';
 import {
-  currentAccountKeyCommitment,
+  currentAccountKey,
   sealedFolderSetHeader,
   sealedSuccessorAllowed
 } from './sealedRecordSequence';
@@ -186,20 +186,28 @@ export async function saveLibraryFolderSet(
   if (input.format === 2 && header === null) {
     throw invalid('A format 2 record must be a sealed folder set.');
   }
+  // The key's fence goes into the write itself: a rotation landing
+  // meanwhile leaves the revision as it is, and must still refuse a record
+  // under the key it retired.
+  let keyFence: { sql: string; binds: (string | number)[] } = {
+    sql: '1',
+    binds: []
+  };
   if (header !== null) {
     // Every write moves the revision, so the copy read here is the one the
     // write below replaces whenever it lands at `expectedRevision`; at any
     // other revision that write conflicts anyway.
-    const [current, commitment] = await Promise.all([
+    const [current, key] = await Promise.all([
       loadLibraryFolderSet(db, userId),
-      currentAccountKeyCommitment(db, userId)
+      currentAccountKey(db, userId)
     ]);
+    keyFence = key.fence;
     if (current.revision === input.expectedRevision) {
       const stored =
         current.format === 2 && current.record !== null
           ? sealedFolderSetHeader(current.record)
           : null;
-      if (!sealedSuccessorAllowed(stored, header, commitment)) {
+      if (!sealedSuccessorAllowed(stored, header, key.commitment)) {
         throw new LibraryFolderRevisionConflictError(current);
       }
     }
@@ -210,16 +218,16 @@ export async function saveLibraryFolderSet(
           .prepare(
             `INSERT INTO library_folder_sets
                (user_id, format, revision, record, updated_at)
-             VALUES (?, ?, 1, ?, ?)
+             SELECT ?, ?, 1, ?, ? WHERE ${keyFence.sql}
              ON CONFLICT(user_id) DO NOTHING`
           )
-          .bind(userId, input.format, input.record, now)
+          .bind(userId, input.format, input.record, now, ...keyFence.binds)
           .run()
       : await db
           .prepare(
             `UPDATE library_folder_sets
              SET format = ?, revision = ?, record = ?, updated_at = ?
-             WHERE user_id = ? AND revision = ?`
+             WHERE user_id = ? AND revision = ? AND ${keyFence.sql}`
           )
           .bind(
             input.format,
@@ -227,7 +235,8 @@ export async function saveLibraryFolderSet(
             input.record,
             now,
             userId,
-            input.expectedRevision
+            input.expectedRevision,
+            ...keyFence.binds
           )
           .run();
   if (result.meta?.changes !== 1) {

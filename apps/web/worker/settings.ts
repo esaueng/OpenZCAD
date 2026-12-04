@@ -44,7 +44,7 @@ import { HttpError } from './validation';
 import { builtInAssistantAllowedFor } from './assistantDataConsent';
 import { SharingRequestError } from './sharing';
 import {
-  currentAccountKeyCommitment,
+  currentAccountKey,
   sealedSettingsHeader,
   sealedSuccessorAllowed
 } from './sealedRecordSequence';
@@ -1251,17 +1251,22 @@ export async function updateAppSettings(
   // and a rotation starts the floor again (`sealedSuccessorAllowed`). The
   // write below lands only at this revision, so the stored record is still
   // the one compared here.
+  // The key's fence goes into the write itself: a rotation landing
+  // meanwhile leaves the revision as it is, and must still refuse a record
+  // under the key it retired.
+  let keyFence: { sql: string; binds: (string | number)[] } = {
+    sql: '1',
+    binds: []
+  };
   if (request.sealedSettings !== undefined) {
     const next = sealedSettingsHeader(request.sealedSettings);
     const stored =
       current.sealed === null ? null : sealedSettingsHeader(current.sealed);
+    const key = await currentAccountKey(env.DB, userId);
+    keyFence = key.fence;
     if (
       next === null ||
-      !sealedSuccessorAllowed(
-        stored,
-        next,
-        await currentAccountKeyCommitment(env.DB, userId)
-      )
+      !sealedSuccessorAllowed(stored, next, key.commitment)
     ) {
       throw new HttpError(
         409,
@@ -1354,15 +1359,22 @@ export async function updateAppSettings(
       ? await env.DB.prepare(
           `INSERT OR IGNORE INTO user_settings
              (user_id, settings_json, revision, updated_at, sealed_settings)
-           VALUES (?, ?, ?, ?, ?)`
+           SELECT ?, ?, ?, ?, ? WHERE ${keyFence.sql}`
         )
-          .bind(userId, serialized, nextRevision, timestamp, sealed)
+          .bind(
+            userId,
+            serialized,
+            nextRevision,
+            timestamp,
+            sealed,
+            ...keyFence.binds
+          )
           .run()
       : await env.DB.prepare(
           `UPDATE user_settings
            SET settings_json = ?, revision = ?, updated_at = ?,
                sealed_settings = ?
-           WHERE user_id = ? AND revision = ?`
+           WHERE user_id = ? AND revision = ? AND ${keyFence.sql}`
         )
           .bind(
             serialized,
@@ -1370,7 +1382,8 @@ export async function updateAppSettings(
             timestamp,
             sealed,
             userId,
-            current.revision
+            current.revision,
+            ...keyFence.binds
           )
           .run();
   if (result.meta?.changes !== 1) {

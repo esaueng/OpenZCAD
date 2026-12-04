@@ -343,6 +343,79 @@ describe('PATCH /api/settings for an encrypted library', () => {
     expect(await write(12, rotated)).toBe(200);
   });
 
+  it('refuses a record under a key a rotation retired between the check and the write (review of audit csf_6a502f01)', async () => {
+    const d1 = seed(true);
+    const account = await makeAccount(USER, ['dev_laptop', 'dev_phone']);
+    account.seed(db!);
+    const current = await accountKeyCommitment(account.accountKey);
+    // The rotation's entry, signed ahead so it can land synchronously.
+    const scratch = migratedDatabase();
+    scratch
+      .prepare('INSERT INTO users (id, email, created_at) VALUES (?, ?, ?)')
+      .run(USER, 'scratch@example.com', NOW);
+    account.seed(scratch);
+    await account.revoke(scratch, 'dev_phone');
+    const rotation = scratch
+      .prepare(
+        'SELECT * FROM e2ee_device_list_entries WHERE user_id = ? AND sequence = 1'
+      )
+      .get(USER) as Record<string, string | number>;
+    scratch.close();
+    const server = accountServerSettings(privateSettings());
+    const write = (
+      target: D1Database,
+      expectedRevision: number,
+      sequence: number
+    ) =>
+      worker.fetch(
+        patch({
+          expectedRevision,
+          settings: server,
+          sealedSettings: sealedShape(sequence, current)
+        }),
+        env(target, projectsOn)
+      );
+    expect((await write(d1, 0, 10)).status).toBe(200);
+    let raced = false;
+    const racing = new Proxy(d1, {
+      get(target, property) {
+        if (property === 'prepare') {
+          return (sql: string) => {
+            if (
+              !raced &&
+              /UPDATE user_settings[\s\S]*sealed_settings =/.test(sql)
+            ) {
+              raced = true;
+              db!
+                .prepare(
+                  `INSERT INTO e2ee_device_list_entries
+                     (user_id, generation, sequence, entry, signature, entry_hash, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)`
+                )
+                .run(
+                  rotation.user_id!,
+                  rotation.generation!,
+                  rotation.sequence!,
+                  rotation.entry!,
+                  rotation.signature!,
+                  rotation.entry_hash!,
+                  rotation.created_at!
+                );
+            }
+            return target.prepare(sql);
+          };
+        }
+        const value = Reflect.get(target, property) as unknown;
+        return typeof value === 'function'
+          ? (value as (...args: unknown[]) => unknown).bind(target)
+          : value;
+      }
+    });
+    expect((await write(racing, 1, 11)).status).toBe(409);
+    expect(raced).toBe(true);
+    expect(storedRow().sealed_settings).toBe(sealedShape(10, current));
+  });
+
   it('refuses a malformed sealed record', async () => {
     const d1 = seed(true);
     const response = await worker.fetch(

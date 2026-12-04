@@ -209,6 +209,69 @@ describe('library folder storage (migration 0045)', () => {
     await saveLibraryFolderSet(d1, 'owner', at(12, rotated), NOW);
   });
 
+  it('refuses a record under a key a rotation retired between the check and the write (review of audit csf_6a502f01)', async () => {
+    const d1 = withUsers('owner');
+    const account = await makeAccount('owner', ['owner_laptop', 'owner_phone']);
+    account.seed(db!);
+    const current = await accountKeyCommitment(account.accountKey);
+    const scratch = migratedDatabase();
+    scratch
+      .prepare('INSERT INTO users (id, email, created_at) VALUES (?, ?, ?)')
+      .run('owner', 'scratch@example.com', NOW);
+    account.seed(scratch);
+    await account.revoke(scratch, 'owner_phone');
+    const rotation = scratch
+      .prepare(
+        'SELECT * FROM e2ee_device_list_entries WHERE user_id = ? AND sequence = 1'
+      )
+      .get('owner') as Record<string, string | number>;
+    scratch.close();
+    const first = sealedShape(10, current);
+    await saveLibraryFolderSet(d1, 'owner', save(0, 2, first), NOW);
+    let raced = false;
+    const racing = new Proxy(d1, {
+      get(target, property) {
+        if (property === 'prepare') {
+          return (sql: string) => {
+            if (!raced && /UPDATE library_folder_sets/.test(sql)) {
+              raced = true;
+              db!
+                .prepare(
+                  `INSERT INTO e2ee_device_list_entries
+                     (user_id, generation, sequence, entry, signature, entry_hash, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)`
+                )
+                .run(
+                  rotation.user_id!,
+                  rotation.generation!,
+                  rotation.sequence!,
+                  rotation.entry!,
+                  rotation.signature!,
+                  rotation.entry_hash!,
+                  rotation.created_at!
+                );
+            }
+            return target.prepare(sql);
+          };
+        }
+        const value = Reflect.get(target, property) as unknown;
+        return typeof value === 'function'
+          ? (value as (...args: unknown[]) => unknown).bind(target)
+          : value;
+      }
+    });
+    await expect(
+      saveLibraryFolderSet(
+        racing,
+        'owner',
+        save(1, 2, sealedShape(11, current)),
+        NOW
+      )
+    ).rejects.toBeInstanceOf(LibraryFolderRevisionConflictError);
+    expect(raced).toBe(true);
+    expect((await loadLibraryFolderSet(d1, 'owner')).record).toBe(first);
+  });
+
   it('refuses writes while the account is being erased, and erases with it', async () => {
     const d1 = withUsers('owner');
     await saveLibraryFolderSet(d1, 'owner', save(0));
