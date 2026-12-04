@@ -59,7 +59,7 @@ const {
 } = await import('./referenceImageInsert');
 
 /** A PNG signature and `IHDR` chunk declaring `width` × `height`. */
-function pngHeader(width: number, height: number): Uint8Array {
+function pngHeader(width: number, height: number): Uint8Array<ArrayBuffer> {
   const bytes = new Uint8Array(33);
   bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
   const view = new DataView(bytes.buffer);
