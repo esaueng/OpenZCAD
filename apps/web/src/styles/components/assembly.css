@@ -990,6 +990,32 @@
   min-width: 0;
 }
 
+/* AS08: couple a joint by hand (ratio or screw), under its details. */
+.assembly-coupling-editor {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-2);
+  border: var(--border-thin);
+  border-radius: var(--radius-md);
+}
+
+.assembly-coupling-editor > .assembly-muted {
+  margin: 0;
+}
+
+.assembly-coupling-field {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  font-size: var(--fs-xs);
+  color: var(--color-text-muted);
+}
+
+.assembly-coupling-field > span:first-child {
+  flex: 0 0 5.5em;
+}
+
 /* ── Set up motion (takes the sidebar while open) ────────── */
 
 .assembly-setup-field {

@@ -7,6 +7,7 @@ import {
   type AssemblyCoupling,
   type AssemblyCouplingEnd,
   type AssemblyDofLimit,
+  type AssemblyDofUnit,
   type AssemblyJoint,
   type AssemblySet
 } from './assembly';
@@ -429,6 +430,17 @@ export type AssemblyCouplingRefusalCode =
   | 'coupling:self'
   /** A rigid joint, or a motion the joint does not have. */
   | 'coupling:no-motion'
+  /**
+   * A ball joint: its three turns are angles of one sequence, not motions
+   * about fixed axes, so no ratio describes a mechanism (AS08). Raised
+   * for a draft that gives its units; older commands without them replay.
+   */
+  | 'coupling:ball'
+  /**
+   * The ratio was given for other units than the two motions have (AS08):
+   * typed as degrees per degree, say, for a joint that slides.
+   */
+  | 'coupling:units'
   /** The joint closes a loop or joins two fixed parts, so it never moves. */
   | 'coupling:joint-not-solved'
   /** Zero, not finite, or out of range. */
@@ -445,11 +457,28 @@ export interface AssemblyCouplingRefusal {
   message: string;
 }
 
-/** A coupling being added; without an offset it holds the current pose. */
+/**
+ * The units a ratio was given in (AS08): the driver's and the driven
+ * motion's, so `deg`/`mm` reads "mm per degree". Checked, never stored.
+ */
+export interface AssemblyCouplingUnits {
+  driver: AssemblyDofUnit;
+  driven: AssemblyDofUnit;
+}
+
+/**
+ * A coupling being added; without an offset it holds the current pose.
+ * With `units`, the ratio must have been given for exactly those units.
+ */
 export type AssemblyCouplingDraft = Pick<
   AssemblyCoupling,
   'driver' | 'driven' | 'ratio'
-> & { offset?: number };
+> & { offset?: number; units?: AssemblyCouplingUnits };
+
+/** "°" or "mm" in refusal text: the stored length unit is the document's. */
+function unitWord(unit: AssemblyDofUnit): string {
+  return unit === 'deg' ? 'degrees' : 'a length';
+}
 
 /**
  * A coupling one of whose joints the solve can never move (it closes a
@@ -523,12 +552,33 @@ export function couplingAddError(
         'coupling:no-motion',
         `${joint.name} does not have that motion.`
       );
+    // Only for a ratio given with its units (AS08 requests): a command
+    // logged before AS08 that coupled a ball's turn must still replay.
+    if (joint.kind === 'ball' && draft.units)
+      return refuse(
+        'coupling:ball',
+        `${joint.name} is a ball joint: its turns are not about one fixed axis, so it cannot be coupled.`
+      );
     if (unsolved?.has(joint.id))
       return refuse(
         'coupling:joint-not-solved',
         `${joint.name} cannot move (it closes a loop or joins two fixed parts), so it cannot be coupled.`
       );
   }
+  if (draft.units)
+    for (const [joint, end, unit] of [
+      [driver, draft.driver, draft.units.driver],
+      [driven, draft.driven, draft.units.driven]
+    ] as const) {
+      const actual = ASSEMBLY_JOINT_DOFS[joint.kind][end.dof];
+      if (actual !== unit)
+        return refuse(
+          'coupling:units',
+          `The ratio was given for ${unitWord(unit)}, but ${joint.name} ${
+            actual === 'deg' ? 'turns (degrees)' : 'slides (a length)'
+          }.`
+        );
+    }
   if (!usableRatio(draft.ratio))
     return refuse(
       'coupling:ratio',
@@ -569,7 +619,14 @@ export function couplingAddError(
     joints: set.joints,
     couplings: [
       ...(set.couplings ?? []),
-      { id: '\u0000trial', name: 'trial', ...draft, offset }
+      {
+        id: '\u0000trial',
+        name: 'trial',
+        driver: draft.driver,
+        driven: draft.driven,
+        ratio: draft.ratio,
+        offset
+      }
     ]
   };
   if (couplingLimitsConflict(trial) !== null)
