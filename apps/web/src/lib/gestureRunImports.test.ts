@@ -31,6 +31,8 @@ describe('gesture-only run modules', () => {
     ['App.tsx', './lib/unitsConversion'],
     ['App.tsx', './lib/cloudDataDeletionRun'],
     ['App.tsx', './lib/accountProjectRestoreRun'],
+    ['App.tsx', './lib/signOutRun'],
+    ['App.tsx', './lib/thumbnailRegenerationRun'],
     ['components/ConvertUnitsDialog.tsx', '../lib/unitsConversion']
   ])('%s loads %s only on its gesture', (file, specifier) => {
     const source = read(file);
@@ -43,7 +45,9 @@ describe('gesture-only run modules', () => {
       './lib/projectDuplicateRun',
       './lib/unitsConversionRun',
       './lib/cloudDataDeletionRun',
-      './lib/accountProjectRestoreRun'
+      './lib/accountProjectRestoreRun',
+      './lib/signOutRun',
+      './lib/thumbnailRegenerationRun'
     ])
       expect(app).toContain(`import('${specifier}')`);
   });

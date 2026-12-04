@@ -1520,6 +1520,10 @@ const loadUnitsConversionRun = () =>
 const cloudDataDeletionRun = () => import('./lib/cloudDataDeletionRun');
 /** Restoring an unreadable account copy from this device. */
 const accountProjectRestoreRun = () => import('./lib/accountProjectRestoreRun');
+/** Settings → Sign out, after its guard (see the module). */
+const signOutRun = () => import('./lib/signOutRun');
+/** Library → Redraw project cards, with its regeneration modules. */
+const projectCardRedrawRun = () => import('./lib/thumbnailRegenerationRun');
 
 /**
  * Extrude classification runs only once a region extrude is previewed or
@@ -6401,35 +6405,18 @@ export function App() {
       }
       return !run.controller.signal.aborted;
     };
-    let done = 0;
     setThumbnailRegeneration({ done: 0, total: list.length });
     try {
-      const [
-        { regenerateProjectThumbnails, ThumbnailRegenerationStopped },
-        { renderPartThumbnail }
-      ] = await Promise.all([
-        import('./lib/projectThumbnailRegeneration'),
-        import('./lib/partThumbnail')
-      ]);
-      const result = await regenerateProjectThumbnails(list, {
+      const { redrawProjectCards } = await projectCardRedrawRun();
+      const { note, finished } = await redrawProjectCards({
+        projects: list,
+        signedIn: Boolean(session),
+        cloudProjectIds: cloudIds,
         active,
-        loadLocal: loadLocalProject,
-        ...(session
-          ? {
-              loadAccount: (projectId: string) =>
-                cloudIds.has(projectId)
-                  ? api.loadProject(projectId)
-                  : Promise.reject(new Error('Not stored in the account.'))
-            }
-          : {}),
         rebuild: (document) =>
           geometry.syncOnce(document, undefined, undefined, {
             signal: run.controller.signal
           }),
-        render: renderPartThumbnail,
-        // Fenced inside the store's transaction, after its waits.
-        save: (projectId, thumbnail) =>
-          saveProjectThumbnail(projectId, thumbnail, { shouldWrite: active }),
         drawn: (project, source) =>
           rememberCapturedThumbnail({
             projectId: project.projectId,
@@ -6437,29 +6424,11 @@ export function App() {
             accountId,
             protected: isEncryptedProject(project.projectId)
           }),
-        progress: (count, total) => {
-          done = count;
-          if (active()) setThumbnailRegeneration({ done: count, total });
-        }
-      }).catch((error: unknown) => {
-        if (error instanceof ThumbnailRegenerationStopped) return null;
-        throw error;
+        progress: (count, total) =>
+          setThumbnailRegeneration({ done: count, total })
       });
-      if (!result) {
-        const note = `Stopped after ${done} of ${list.length} project cards: a project was opened, the account changed, or encrypted projects were locked.`;
-        setThumbnailRegenerationNote(note);
-        return;
-      }
-      const note = [
-        `Redrew ${result.redrawn} ${result.redrawn === 1 ? 'project card' : 'project cards'}.`,
-        ...(result.skipped > 0
-          ? [
-              `${result.skipped} kept ${result.skipped === 1 ? 'its' : 'their'} card: unreadable here, not rebuilt, or unchanged.`
-            ]
-          : [])
-      ].join(' ');
       setThumbnailRegenerationNote(note);
-      setStatus(note);
+      if (finished) setStatus(note);
     } catch (error) {
       const note = errorMessage(error, 'Could not redraw the project cards.');
       setThumbnailRegenerationNote(note);
@@ -18192,117 +18161,49 @@ export function App() {
     setSettingsBusy(true);
     setSettingsMessage('Signing out…');
     try {
-      // Both queues drain before the session goes away, or their contents
-      // become unsendable the moment the cookie does.
-      const { signOutAfterSaving } = await import('./lib/e2ee/signOut');
-      await signOutAfterSaving({
-        userId: choice.userId,
-        keepDevice: choice.keepDevice,
-        isCurrentSession,
-        savePending: async () => {
-          await cloudProjectAutosaveRef.current?.flushPending();
-          if (!isCurrentSession()) {
-            throw new Error(
-              'The signed-in account changed. Try signing out again.'
-            );
-          }
-          await cloudSettingsAutosaveRef.current?.flushPending();
+      // Both queues drain before the session goes away (lib/signOutRun).
+      const run = await signOutRun();
+      await run.signOut(
+        {
+          session: () => sessionRef.current,
+          projectAutosave: () => cloudProjectAutosaveRef.current,
+          settingsAutosave: () => cloudSettingsAutosaveRef.current,
+          manager: () => managerRef.current,
+          cloudFunctionsEnabled: () => cloudFunctionsEnabledRef.current,
+          inShareSession: () => Boolean(shareSessionRef.current),
+          accountUnavailableProjectId: () =>
+            accountDocumentUnavailableProjectIdRef.current,
+          clearAccountUnavailable: () => {
+            accountDocumentUnavailableProjectIdRef.current = null;
+          },
+          remoteVersions: remoteVersionsRef.current,
+          confirmSignedOut: () => organizationBackground.confirmSignedOut(),
+          listProjects: (accountId) => loadProjectSummaries(accountId),
+          keepingLandedCopies,
+          endCloudSettingsAutosave,
+          endSession: () => {
+            sessionRef.current = null;
+            setSession(null);
+            accountSettingsRef.current = null;
+            setAccountSettings(null);
+            setCollaborationRollout(DISABLED_COLLABORATION_ROLLOUT);
+            setCloudAvailable(false);
+          },
+          clearPendingInvitation: () => {
+            pendingInvitationAttemptRef.current = null;
+            setPendingInvitationError(null);
+          },
+          pendingInvitationToken,
+          setProjects,
+          setCloudProjectIds,
+          setAccountProjectListReached,
+          setSaveState,
+          setStatus,
+          setSettingsMessage
         },
-        revokeSession: async () => {
-          const controller = cloudProjectAutosaveRef.current;
-          const projectId = managerRef.current?.document.projectId;
-          const wasHalted = controller?.isHalted ?? false;
-          controller?.closeProject();
-          try {
-            await api.logout();
-          } catch (error) {
-            const canResume = () =>
-              Boolean(
-                controller &&
-                controller === cloudProjectAutosaveRef.current &&
-                cloudFunctionsEnabledRef.current &&
-                departingSession &&
-                sessionRef.current === departingSession &&
-                !shareSessionRef.current &&
-                projectId &&
-                managerRef.current?.document.projectId === projectId &&
-                managerRef.current.document.ownerUserId ===
-                  departingSession.userId &&
-                accountDocumentUnavailableProjectIdRef.current !== projectId
-              );
-            if (canResume() && projectId && wasHalted) {
-              // Reopening must not clear a pre-existing conflict/refusal.
-              setStatus(
-                'Cloud autosave remains paused after sign-out failed. Reopen this project to retry syncing.'
-              );
-            } else if (canResume() && projectId) {
-              try {
-                const durable = await loadLocalProject(projectId);
-                const baseline = remoteVersionsRef.current.get(projectId);
-                if (canResume() && baseline !== undefined) {
-                  controller!.openProject(projectId, baseline);
-                  if (
-                    durable &&
-                    !controller!.hasPendingChanges &&
-                    durable.version > baseline
-                  ) {
-                    controller!.schedule(durable);
-                  }
-                }
-              } catch {
-                setStatus(
-                  'Cloud autosave could not resume after sign-out failed. Reopen this project to retry syncing.'
-                );
-              }
-            }
-            throw error;
-          }
-        }
-      });
-      if (!isCurrentSession()) return;
-      organizationBackground.confirmSignedOut();
-      // The server session is gone: no unlocked key outlives it, even if the
-      // local cleanup below fails.
-      lockAccountsExcept(null);
-      clearAssistantHistory();
-      const listed = await loadProjectSummaries(null);
-      if (!isCurrentSession()) return;
-      remoteVersionsRef.current.clear();
-      accountDocumentUnavailableProjectIdRef.current = null;
-      endCloudSettingsAutosave();
-      // The next sign-in on this device may be a different account. Awaited so
-      // it cannot be cut short by whatever navigation follows sign-out, and a
-      // failure is reported rather than left for a later reconciliation to
-      // resolve against a baseline belonging to the account that just left.
-      let baselinesCleared = true;
-      try {
-        await clearAllLastSyncedVersions();
-      } catch {
-        baselinesCleared = false;
-      }
-      if (!isCurrentSession()) return;
-      sessionRef.current = null;
-      setSession(null);
-      accountSettingsRef.current = null;
-      setAccountSettings(null);
-      setCollaborationRollout(DISABLED_COLLABORATION_ROLLOUT);
-      setCloudAvailable(false);
-      // Signed out just above: the session is the listing's (none).
-      const kept = keepingLandedCopies(listed, null);
-      if (kept) setProjects(kept.projects());
-      // Nothing is in "the account" once there is no account in session, so the
-      // shelf must stop claiming otherwise.
-      setCloudProjectIds(new Set());
-      setAccountProjectListReached(false);
-      setSaveState('local');
-      pendingInvitationAttemptRef.current = null;
-      setPendingInvitationError(null);
-      setSettingsMessage(
-        !baselinesCleared
-          ? 'Signed out · this account’s sync baselines could not be cleared, so check which copy you keep if one of its projects is opened again here.'
-          : pendingInvitationToken
-            ? 'Signed out · sign in with the email address that received the project invitation.'
-            : 'Signed out · device settings remain active.'
+        choice,
+        departingSession,
+        isCurrentSession
       );
     } catch (error) {
       setSettingsMessage(errorMessage(error, 'Sign-out failed.'));
@@ -21328,65 +21229,47 @@ export function App() {
     }
   }
 
+  /** The account-copy check and restore's host (`lib/accountProjectRestoreRun`). */
+  function accountRestoreHost(): AccountProjectRestoreRun.AccountProjectRetryHost {
+    return {
+      remoteVersions: remoteVersionsRef.current,
+      endCloudSettingsSession,
+      setStatus,
+      setSaveState,
+      setCloudAvailable,
+      confirmInPage,
+      manager: () => managerRef.current,
+      archiveLocalSources: () => handleArchiveLocalSources(true),
+      acceptAccountDocument,
+      clearAccountUnavailable: () => {
+        accountDocumentUnavailableProjectIdRef.current = null;
+      },
+      setCloudProjectIds,
+      projectAutosave: () => cloudProjectAutosaveRef.current,
+      setAccountConflict,
+      restoreUnavailable: restoreUnavailableAccountProject
+    };
+  }
+
   async function retryUnavailableAccountProject(
     localDocument: ProjectDocument
   ): Promise<void> {
     setStatus('Checking the account copy…');
+    let run: typeof AccountProjectRestoreRun;
     try {
-      const [remote, lastSyncedVersion] = await Promise.all([
-        api.loadProject(localDocument.projectId),
-        loadLastSyncedVersion(localDocument.projectId)
-      ]);
-      accountDocumentUnavailableProjectIdRef.current = null;
-      remoteVersionsRef.current.set(remote.projectId, remote.version);
-      setCloudProjectIds((current) => new Set(current).add(remote.projectId));
-      setCloudAvailable(true);
-      const outcome = chooseProjectDocument(
-        localDocument,
-        remote,
-        lastSyncedVersion
-      );
-      if (outcome.choice === 'diverged') {
-        cloudProjectAutosaveRef.current?.haltForConflict(
-          outcome.local.projectId
-        );
-        setAccountConflict(
-          conflictFromDocuments(outcome.local, outcome.remote, 'account')
-        );
-        setSaveState('conflict');
-        setStatus(
-          `${localDocument.name} changed here and in your account. Nothing has been discarded — choose which to keep.`
-        );
-        return;
-      }
-      if (outcome.choice === 'remote') {
-        await acceptAccountDocument(outcome.document, localDocument);
-        setStatus('The account copy is available again.');
-        return;
-      }
-      if (outcome.choice === 'local') {
-        const controller = cloudProjectAutosaveRef.current;
-        controller?.adoptAccountVersion(remote.projectId, remote.version);
-        controller?.schedule(outcome.document);
-        setSaveState(controller ? 'syncing' : 'offline');
-        setStatus(
-          controller
-            ? 'The account copy is available again · updating it from this device…'
-            : 'The account copy is available again; save again to update it.'
-        );
-        return;
-      }
-      setSaveState('offline');
+      run = await accountProjectRestoreRun();
     } catch (error) {
-      if (isProjectDocumentUnavailableError(error)) {
-        await restoreUnavailableAccountProject(localDocument);
-        return;
-      }
+      // Reported as the account check that could not run.
       setSaveState('offline');
       setStatus(
         `${errorMessage(error, 'Could not check the account copy.')} Your work remains saved on this device.`
       );
+      return;
     }
+    await run.retryUnavailableAccountProject(
+      accountRestoreHost(),
+      localDocument
+    );
   }
 
   async function restoreUnavailableAccountProject(
@@ -21406,17 +21289,7 @@ export function App() {
       return;
     }
     await run.restoreUnavailableAccountProject(
-      {
-        remoteVersions: remoteVersionsRef.current,
-        endCloudSettingsSession,
-        setStatus,
-        setSaveState,
-        setCloudAvailable,
-        confirmInPage,
-        manager: () => managerRef.current,
-        archiveLocalSources: () => handleArchiveLocalSources(true),
-        acceptAccountDocument
-      },
+      accountRestoreHost(),
       localDocument
     );
   }
@@ -24613,27 +24486,17 @@ export function App() {
 
   async function handleExportInteractionLog() {
     try {
-      const diagnostics = await interactionDiagnostics();
-      const entries = await diagnostics.listInteractionDiagnostics();
-      if (entries.length === 0) {
+      const file = await (
+        await interactionDiagnostics()
+      ).interactionLogFile(KERNEL_BUILD);
+      if (!file) {
         reportSupportExport(
           'No direct-edit attempts have been recorded on this device yet.'
         );
         return;
       }
-      const bundle = diagnostics.createInteractionDiagnosticBundle(
-        entries,
-        KERNEL_BUILD
-      );
-      const fileName = `openzcad-interaction-log-${bundle.capturedAt.slice(0, 10)}.json`;
-      downloadText(
-        fileName,
-        `${JSON.stringify(bundle, null, 2)}\n`,
-        'application/json'
-      );
-      reportSupportExport(
-        `Exported ${bundle.summary.total} recorded direct-edit attempts (${bundle.summary.byOutcome.refused} refused) to ${fileName}.`
-      );
+      downloadText(file.fileName, file.text, 'application/json');
+      reportSupportExport(file.message);
     } catch (error) {
       reportSupportExport(
         errorMessage(error, 'Interaction log export failed.')

@@ -1,21 +1,27 @@
+import 'fake-indexeddb/auto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as ApiModule from './api';
 import { createProjectDocument } from '@openzcad/document-core';
 import { toUserId, type ProjectSummary } from '@openzcad/shared';
 
 const listProjects = vi.fn<(...args: unknown[]) => Promise<unknown>>();
+const loadProject = vi.fn<(...args: unknown[]) => Promise<unknown>>();
 
 vi.mock('./api', async (importOriginal) => ({
   ...(await importOriginal<typeof ApiModule>()),
-  api: { listProjects: (...args: unknown[]) => listProjects(...args) }
+  api: {
+    listProjects: (...args: unknown[]) => listProjects(...args),
+    loadProject: (...args: unknown[]) => loadProject(...args)
+  }
 }));
 
-const { ApiError } = await import('./api');
-const { restoreUnavailableAccountProject } =
+const { ApiError, PROJECT_DOCUMENT_UNAVAILABLE_CODE } = await import('./api');
+const { restoreUnavailableAccountProject, retryUnavailableAccountProject } =
   await import('./accountProjectRestoreRun');
 
 beforeEach(() => {
   listProjects.mockReset();
+  loadProject.mockReset();
 });
 
 const local = createProjectDocument('Bracket', toUserId('user_restore_run'));
@@ -73,5 +79,39 @@ describe('restoring an unreadable account copy after its module loads', () => {
       'Signed out. Your work remains saved on this device.'
     );
     expect(run.confirmInPage).not.toHaveBeenCalled();
+  });
+});
+
+describe('checking the account copy again after its module loads', () => {
+  function retryHost() {
+    return {
+      ...host(),
+      clearAccountUnavailable: vi.fn(),
+      setCloudProjectIds: vi.fn(),
+      projectAutosave: () => null,
+      setAccountConflict: vi.fn(),
+      restoreUnavailable: vi.fn(async () => undefined)
+    };
+  }
+
+  it('goes on to the restore while the account copy is still unreadable', async () => {
+    loadProject.mockRejectedValue(
+      new ApiError(503, 'Unavailable.', PROJECT_DOCUMENT_UNAVAILABLE_CODE)
+    );
+    const run = retryHost();
+    await retryUnavailableAccountProject(run, local);
+    expect(run.restoreUnavailable).toHaveBeenCalledWith(local);
+    expect(run.clearAccountUnavailable).not.toHaveBeenCalled();
+  });
+
+  it('keeps the work on the device and says why when the account cannot be read', async () => {
+    loadProject.mockRejectedValue(new ApiError(500, 'Server error.'));
+    const run = retryHost();
+    await retryUnavailableAccountProject(run, local);
+    expect(run.restoreUnavailable).not.toHaveBeenCalled();
+    expect(run.setSaveState).toHaveBeenCalledWith('offline');
+    expect(run.setStatus).toHaveBeenCalledWith(
+      'Server error. Your work remains saved on this device.'
+    );
   });
 });
