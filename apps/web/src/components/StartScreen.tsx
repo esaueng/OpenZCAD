@@ -1933,6 +1933,24 @@ export function StartScreen({
     }
     if (event.shiftKey) return;
     if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
+    // A phone draws a project's checkbox only once something is picked; the
+    // keyboard's walk along the row draws it too, until focus leaves the
+    // row. A mark, not a focus selector: moving focus between two of the
+    // row's controls leaves the row unfocused for a moment, which undrew
+    // the box as it was being focused and dropped focus to the page.
+    if (compact && tile.dataset.walk === undefined) {
+      tile.dataset.walk = '';
+      const leave = (focus: FocusEvent) => {
+        if (
+          focus.relatedTarget instanceof Node &&
+          tile.contains(focus.relatedTarget)
+        )
+          return;
+        delete tile.dataset.walk;
+        tile.removeEventListener('focusout', leave);
+      };
+      tile.addEventListener('focusout', leave);
+    }
     const ring = Array.from(
       tile.querySelectorAll<HTMLElement>(
         ':scope > .start-tile-open, :scope > .start-tile-select, :scope > .start-tile-actions > button'

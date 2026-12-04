@@ -1405,3 +1405,76 @@ test(
     await expect(trashed).toHaveCount(0);
   }
 );
+
+test('a phone list keeps its checkbox for the keyboard, its focus on ⋯, and its column head over its rows', async ({
+  page
+}) => {
+  test.setTimeout(180_000);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openCompactLibrary(page);
+  for (const name of ['Alpha part', 'Beta part']) {
+    await newProject(page, name);
+    await backToLibrary(page);
+  }
+  await chooseLayout(page, 'List');
+  const row = tile(page, 'Beta part');
+  const box = page.getByRole('checkbox', { name: 'Select Beta part' });
+
+  // A tap on a row's ⋯ opens its sheet without drawing the row's checkbox,
+  // which only a pick or the keyboard's walk along the row shows.
+  await row.getByRole('button', { name: 'Actions for Beta part' }).tap();
+  await expect(
+    page.getByRole('menu', { name: 'Actions for Beta part' })
+  ).toBeVisible();
+  await expect(box).toBeHidden();
+  await page.keyboard.press('Escape');
+  await row.locator('.start-tile-open').focus();
+  await page.keyboard.press('Shift+Tab');
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('ArrowRight');
+  await expect(box).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(
+    row.getByRole('button', { name: 'Actions for Beta part' })
+  ).toBeFocused();
+  await page.keyboard.press('ArrowLeft');
+  await expect(box).toBeFocused();
+  // Out of the row, the box is put away again.
+  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.press('Shift+Tab');
+  await expect(box).toBeHidden();
+
+  // A tap on the Library options scrim hands focus back to ⋯, not the page.
+  const options = page.getByRole('button', { name: 'Library options' });
+  await options.tap();
+  const sheet = page.getByRole('menu', { name: 'Library options' });
+  await expect(sheet).toBeVisible();
+  const above = (await sheet.boundingBox())!;
+  await page.mouse.click(above.x + above.width / 2, above.y / 2);
+  await expect(sheet).toHaveCount(0);
+  await expect(options).toBeFocused();
+
+  // Landscape draws the column head: each heading over its rows' column.
+  await page.setViewportSize({ width: 844, height: 390 });
+  await page.locator('body').click({ position: { x: 2, y: 2 } });
+  const head = page.locator('.start-list-head');
+  await expect(head).toBeVisible();
+  const columns = await page.evaluate(() => {
+    const left = (element: Element | null) =>
+      Math.round(element!.getBoundingClientRect().left);
+    const heading = (text: string) =>
+      [...document.querySelectorAll('.start-list-head > span')].find(
+        (span) => span.textContent === text
+      ) ?? null;
+    const row = document.querySelector(
+      '.start-tile-grid.is-list .start-tile-project'
+    )!;
+    return [
+      [left(heading('Name')), left(row.querySelector('.start-tile-name'))],
+      [left(heading('Size')), left(row.querySelector('.start-tile-size'))],
+      [left(heading('Saves')), left(row.querySelector('.start-tile-rev'))]
+    ];
+  });
+  for (const [head, cell] of columns)
+    expect(Math.abs(head! - cell!)).toBeLessThanOrEqual(2);
+});

@@ -316,6 +316,14 @@ describe('the compact library', () => {
     expect(select).toHaveFocus();
     fireEvent.keyDown(select, { key: 'ArrowRight' });
     expect(menu).toHaveFocus();
+    // The walk marks the row, which draws its checkbox until focus leaves
+    // the row (compact-surfaces.css): not a focus selector, which undrew
+    // the box between Open's blur and its own focus.
+    expect(tile).toHaveAttribute('data-walk');
+    act(() =>
+      tileOf('Gear').querySelector<HTMLElement>('.start-tile-open')!.focus()
+    );
+    expect(tile).not.toHaveAttribute('data-walk');
   });
 
   it("pins a project from its ⋯ sheet, the phone's only pin until it is pinned", async () => {

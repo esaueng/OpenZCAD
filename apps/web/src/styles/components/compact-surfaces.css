@@ -450,10 +450,10 @@
    project's pin shows once it is pinned, as its mark: it is pinned from the
    ⋯ sheet (4 Dec 2026 review: three controls on every card). A folder keeps
    its pin, which its menu does not offer. */
-/* A keyboard's arrows still reach the box from the row's Open button
-   (walkTile): it shows while the row holds keyboard focus. */
+/* A keyboard's arrows still reach the box from the row's Open button:
+   walkTile marks the row it walks (data-walk) until focus leaves it. */
 .start-screen[data-shell='compact']:not(.is-selecting)
-  .start-tile-project:not(:has(:focus-visible))
+  .start-tile-project:not([data-walk])
   .start-tile-select,
 .start-screen[data-shell='compact']
   .start-tile-project
@@ -466,11 +466,22 @@
   --start-list-inset: var(--sp-3);
 }
 
-/* The row holding keyboard focus draws its box again, so it clears it. */
+/* The row the keyboard walks draws its box again, so it clears it. */
 .start-screen[data-shell='compact']:not(.is-selecting)
   .start-tile-grid.is-list
-  .start-tile-project:has(:focus-visible) {
+  .start-tile-project[data-walk] {
   --start-list-inset: calc(var(--compact-target) + 2px);
+}
+
+/* A landscape phone draws the list's column head: it starts where the
+   rows start and leaves the room their buttons take on the right. */
+.start-screen[data-shell='compact'] .start-list-head {
+  --start-list-inset: calc(var(--compact-target) + 2px);
+  padding-right: calc(var(--compact-target) * 2 + var(--sp-3));
+}
+
+.start-screen[data-shell='compact']:not(.is-selecting) .start-list-head {
+  --start-list-inset: var(--sp-3);
 }
 
 /* A row slides under the finger (pan-y leaves the page's scroll to the

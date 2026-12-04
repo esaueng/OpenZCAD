@@ -429,7 +429,10 @@ function LibraryOptionsSheet({
   return (
     <div
       className="compact-action-sheet-scrim"
-      onPointerDown={(event) => {
+      // On the click, not the press: closing on the press let the press
+      // that followed put focus on the page under the scrim, after the
+      // sheet had handed it back to ⋯.
+      onClick={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}
     >
