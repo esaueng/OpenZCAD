@@ -590,6 +590,14 @@ export default defineConfig(async ({ command, isPreview, mode }) => {
             import.meta.url
           )
         ),
+        // The section plane's resolver: the slider's range and the exact
+        // section's plane read it, and the package index would bring three.
+        '@openzcad/viewport/section-plane': fileURLToPath(
+          new URL(
+            '../../packages/viewport/src/sectionPlane.ts',
+            import.meta.url
+          )
+        ),
         '@openzcad/viewport/types': fileURLToPath(
           new URL('../../packages/viewport/src/types.ts', import.meta.url)
         ),

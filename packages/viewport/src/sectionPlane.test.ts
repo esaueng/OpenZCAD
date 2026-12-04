@@ -1,0 +1,173 @@
+import { describe, expect, it } from 'vitest';
+import * as THREE from 'three';
+import {
+  sectionCutPoint,
+  sectionOffsetRange,
+  sectionPlaneConstant,
+  sectionPlaneGeometry,
+  sectionPlaneThrough
+} from './sectionPlane';
+import { sectionClippingPlane, sectionClippingPlaneFor } from './scene/objects';
+import { sectionCapGeometry } from './scene/sectionCaps';
+
+/** The planes the section view cut on before any other plane could exist. */
+const LEGACY: Record<'XY' | 'XZ' | 'YZ', THREE.Vector3> = {
+  XY: new THREE.Vector3(0, 0, -1),
+  XZ: new THREE.Vector3(0, -1, 0),
+  YZ: new THREE.Vector3(-1, 0, 0)
+};
+
+function capArea(geometry: THREE.BufferGeometry | null): number {
+  expect(geometry).not.toBeNull();
+  const p = geometry!.getAttribute('position');
+  let sum = 0;
+  for (let i = 0; i < p.count; i += 3) {
+    sum += new THREE.Triangle(
+      new THREE.Vector3().fromBufferAttribute(p, i),
+      new THREE.Vector3().fromBufferAttribute(p, i + 1),
+      new THREE.Vector3().fromBufferAttribute(p, i + 2)
+    ).getArea();
+  }
+  return sum;
+}
+
+describe('the section plane resolver', () => {
+  it.each(['XY', 'XZ', 'YZ'] as const)(
+    'builds the %s clipping plane it always built',
+    (plane) => {
+      for (const offset of [0, 1, -2.5, 1e-9, -0]) {
+        for (const flipped of [undefined, false, true]) {
+          const legacy = new THREE.Plane(LEGACY[plane].clone(), offset);
+          const expected = flipped ? legacy.negate() : legacy;
+          const actual = sectionClippingPlane({
+            plane,
+            offset,
+            ...(flipped === undefined ? {} : { flipped })
+          });
+          // Component by component with Object.is: a sign flip on a zero
+          // would be a different plane object, if not a different cut.
+          for (const axis of ['x', 'y', 'z'] as const) {
+            expect(Object.is(actual.normal[axis], expected.normal[axis])).toBe(
+              true
+            );
+          }
+          expect(Object.is(actual.constant, expected.constant)).toBe(true);
+        }
+      }
+    }
+  );
+
+  it('puts each axis plane on the world origin with its axis as normal', () => {
+    expect(sectionPlaneGeometry({ plane: 'XY' })).toEqual({
+      origin: [0, 0, 0],
+      normal: [0, 0, 1]
+    });
+    expect(sectionPlaneGeometry({ plane: 'XZ' })).toEqual({
+      origin: [0, 0, 0],
+      normal: [0, 1, 0]
+    });
+    expect(sectionPlaneGeometry({ plane: 'YZ' })).toEqual({
+      origin: [0, 0, 0],
+      normal: [1, 0, 0]
+    });
+    // The cut point is the axis times the offset, exactly as before.
+    expect(sectionCutPoint(sectionPlaneGeometry({ plane: 'XY' }), -2)).toEqual([
+      0 * -2,
+      0 * -2,
+      -2
+    ]);
+    expect(sectionPlaneConstant(sectionPlaneGeometry({ plane: 'XZ' }), 7)).toBe(
+      7
+    );
+  });
+
+  it('normalises a plane through any point and refuses a degenerate normal', () => {
+    const plane = sectionPlaneThrough([1, 2, 3], [0, 3, 4]);
+    expect(plane.origin).toEqual([1, 2, 3]);
+    expect(plane.normal[0]).toBe(0);
+    expect(plane.normal[1]).toBeCloseTo(0.6, 15);
+    expect(plane.normal[2]).toBeCloseTo(0.8, 15);
+    expect(() => sectionPlaneThrough([0, 0, 0], [0, 0, 0])).toThrow(
+      /degenerate/
+    );
+    expect(() => sectionPlaneThrough([0, 0, 0], [NaN, 0, 1])).toThrow(
+      /degenerate/
+    );
+  });
+
+  it('cuts an oblique plane at origin + offset * normal', () => {
+    const plane = sectionPlaneThrough([1, 2, 3], [1, 1, 0]);
+    const cut = sectionCutPoint(plane, Math.SQRT2);
+    expect(cut[0]).toBeCloseTo(2, 12);
+    expect(cut[1]).toBeCloseTo(3, 12);
+    expect(cut[2]).toBe(3);
+    // The constant is the cut's own distance from the world origin.
+    expect(sectionPlaneConstant(plane, Math.SQRT2)).toBeCloseTo(
+      5 / Math.SQRT2,
+      12
+    );
+  });
+});
+
+describe('an oblique section clipping plane', () => {
+  const plane = sectionPlaneThrough([1, 1, 0], [1, 1, 0]);
+
+  it('cuts away the side the normal points to, and keeps it when flipped', () => {
+    const clip = sectionClippingPlaneFor(plane, 1);
+    const flipped = sectionClippingPlaneFor(plane, 1, true);
+    // The cut passes through (1, 1, 0) + 1 * (1, 1, 0) / sqrt 2.
+    const onCut = new THREE.Vector3(1 + Math.SQRT1_2, 1 + Math.SQRT1_2, 5);
+    expect(clip.distanceToPoint(onCut)).toBeCloseTo(0, 12);
+    expect(flipped.distanceToPoint(onCut)).toBeCloseTo(0, 12);
+    // Beyond the cut along the normal: clipped (negative), kept flipped.
+    const beyond = new THREE.Vector3(3, 3, -4);
+    expect(clip.distanceToPoint(beyond)).toBeLessThan(0);
+    expect(flipped.distanceToPoint(beyond)).toBeGreaterThan(0);
+    // Short of it, including the plane's own origin: kept, clipped flipped.
+    const origin = new THREE.Vector3(1, 1, 0);
+    expect(clip.distanceToPoint(origin)).toBeCloseTo(1, 12);
+    expect(flipped.distanceToPoint(origin)).toBeCloseTo(-1, 12);
+    // A point off to the side along the plane is still on the cut.
+    const along = onCut.clone().add(new THREE.Vector3(1, -1, 0));
+    expect(clip.distanceToPoint(along)).toBeCloseTo(0, 12);
+  });
+
+  it('caps a cube on the diagonal with its true section area', () => {
+    // A 10 mm cube centred on the world origin, cut through its centre on
+    // the plane between X and Y: a 10 sqrt 2 by 10 rectangle.
+    const cut = sectionClippingPlaneFor(
+      sectionPlaneThrough([0, 0, 0], [1, 1, 0]),
+      0
+    );
+    const cap = sectionCapGeometry(new THREE.BoxGeometry(10, 10, 10), cut);
+    expect(capArea(cap)).toBeCloseTo(100 * Math.SQRT2, 6);
+    const p = cap!.getAttribute('position');
+    for (let i = 0; i < p.count; i++) {
+      expect(
+        cut.distanceToPoint(new THREE.Vector3().fromBufferAttribute(p, i))
+      ).toBeCloseTo(0, 9);
+    }
+  });
+
+  it('measures the offset range from the plane origin along its normal', () => {
+    const corners = [
+      [0, 0, 0],
+      [2, 4, 6]
+    ] as const;
+    const range = sectionOffsetRange(plane, corners)!;
+    // (0, 0) and (2, 4) project to 0 and 6 / sqrt 2; the origin to sqrt 2.
+    expect(range.min).toBeCloseTo(-Math.SQRT2, 12);
+    expect(range.max).toBeCloseTo(6 / Math.SQRT2 - Math.SQRT2, 12);
+    // Every offset in the range clips somewhere inside those points.
+    for (const offset of [range.min, range.max]) {
+      const clip = sectionClippingPlaneFor(plane, offset);
+      const distances = corners.map((corner) =>
+        clip.distanceToPoint(new THREE.Vector3(...corner))
+      );
+      expect(Math.min(...distances)).toBeLessThanOrEqual(1e-12);
+      expect(Math.max(...distances)).toBeGreaterThanOrEqual(-1e-12);
+    }
+    expect(sectionOffsetRange(plane, [])).toBeNull();
+    expect(sectionOffsetRange(plane, [[1, 1, 0]])).toBeNull();
+  });
+});
