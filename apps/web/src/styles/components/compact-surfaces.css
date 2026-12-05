@@ -993,11 +993,18 @@
   font-size: 13px;
 }
 
-.compact-sheet-empty {
+/* A reason every row under it shares, said once over the rows. */
+.compact-menu-shared-reason {
   margin: 0;
   padding: 0 var(--sp-3);
   color: var(--color-text-subtle);
-  font-size: 15px;
+  font-size: 13px;
+}
+
+/* A group with nothing under its title (Stored files with no files and
+   nothing to clean up) is left out rather than shown empty. */
+.compact-sheet-group:has(> .compact-sheet-group-title:only-child) {
+  display: none;
 }
 
 /* The File menu's Units row, at touch size. */
