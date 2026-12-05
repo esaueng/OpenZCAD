@@ -522,7 +522,7 @@ describe('linked ellipse, spline and outline projection in the exact build', () 
       const z0 = wall!.geometry!.axisStart!.z;
       const foot = axisAt(z0);
       // The line runs parallel to the axis image, offset across it by ±r.
-      return object.x1 - foot.x;
+      return Number(object.x1) - foot.x;
     });
     expect(offsets.map((offset) => Math.abs(offset))).toEqual([
       expect.closeTo(3, 9),
@@ -558,7 +558,10 @@ describe('linked ellipse, spline and outline projection in the exact build', () 
       expect(state?.status).toBe('moved');
       const line = (state as { data: SketchObjectData }).data;
       if (line.objectKind !== 'line') throw new Error(line.objectKind);
-      close(Math.abs(line.x1 - axisAt(wall!.geometry!.axisStart!.z).x), 4.5);
+      close(
+        Math.abs(Number(line.x1) - axisAt(wall!.geometry!.axisStart!.z).x),
+        4.5
+      );
     }
 
     const post = listFeaturesInOrder(widened).find(

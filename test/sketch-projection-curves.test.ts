@@ -442,7 +442,7 @@ describe('curved-face outlines', () => {
       close(Math.abs(offset), r);
       close(line.x1, bottom.x + offset);
       close(line.x2, top.x + offset);
-      close(Math.abs(line.y2 - line.y1), 10);
+      close(Math.abs(Number(line.y2) - Number(line.y1)), 10);
     }
     // Part 0 lies within a quarter turn of +u from the axis.
     const part0 = lines[0] as { x1: number };
@@ -596,16 +596,14 @@ describe('curved-face outlines', () => {
     const arc = parts[0]!.data;
     if (arc.objectKind !== 'arc') throw new Error(arc.objectKind);
     close(arc.radius, 5);
-    const mid = ((arc.startAngleDeg + arc.endAngleDeg) / 2) * DEG;
+    const start = Number(arc.startAngleDeg);
+    const end = Number(arc.endAngleDeg);
+    const mid = ((start + end) / 2) * DEG;
     const midpoint = {
-      x:
-        Number(arc.centerX) +
-        5 * Math.cos(arc.endAngleDeg > arc.startAngleDeg ? mid : mid + Math.PI),
-      y:
-        Number(arc.centerY) +
-        5 * Math.sin(arc.endAngleDeg > arc.startAngleDeg ? mid : mid + Math.PI)
+      x: Number(arc.centerX) + 5 * Math.cos(end > start ? mid : mid + Math.PI),
+      y: Number(arc.centerY) + 5 * Math.sin(end > start ? mid : mid + Math.PI)
     };
-    close(Math.abs(arc.endAngleDeg - arc.startAngleDeg), 180, 9);
+    close(Math.abs(end - start), 180, 9);
     // The arc's middle is the dome's top.
     const top = projectPointToSketch(xz, v(1, 2, 8));
     close(midpoint.x, top.x, 9);
