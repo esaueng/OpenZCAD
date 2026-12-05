@@ -92,6 +92,11 @@ describe('expandIsSelectorList', () => {
     expect(expandIsSelectorList(':is(.a, .b >) .c')).toBeNull();
     expect(expandIsSelectorList(':is(.a, > .b) .c')).toBeNull();
     expect(expandIsSelectorList(':is(.a, .b[=x]) .c')).toBeNull();
+    // Safari 17 parses the `i` flag but not `s`.
+    expect(expandIsSelectorList(':is(.a, [data-x="x" s])')).toBeNull();
+    expect(expandIsSelectorList(':is(.a, [data-x="x" i])')).toBe(
+      '.a,\n[data-x="x" i]'
+    );
     // Well-formed functional arguments still expand.
     expect(
       expandIsSelectorList(

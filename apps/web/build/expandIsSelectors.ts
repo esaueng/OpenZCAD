@@ -270,8 +270,10 @@ function wellSupported(argument: string): boolean {
 /** A CSS identifier: not starting with a digit, nor `-` and a digit. */
 const IDENT = /^(?:--|-?[A-Za-z_\u0080-\uffff])[\w\u0080-\uffff-]*$/;
 const NTH = /^\s*(?:odd|even|[+-]?\d*n(?:\s*[+-]\s*\d+)?|[+-]?\d+)\s*$/i;
+// Only the `i` flag: Safari 17 rejects `s`, which would drop the whole
+// expanded list where `:is()` only dropped that argument.
 const ATTRIBUTE =
-  /^\[\s*-?[A-Za-z_][\w-]*\s*(?:[~^$*]?=\s*(?:"[^"]*"|'[^']*'|-?[A-Za-z_][\w-]*)\s*(?:[is]\s*)?)?\]$/;
+  /^\[\s*-?[A-Za-z_][\w-]*\s*(?:[~^$*]?=\s*(?:"[^"]*"|'[^']*'|-?[A-Za-z_][\w-]*)\s*(?:[iI]\s*)?)?\]$/;
 
 /**
  * Whether `selector` is one complex selector every supported browser
