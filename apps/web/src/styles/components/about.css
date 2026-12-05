@@ -368,6 +368,10 @@
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
+  /* What the browser scrolls a focused control clear of: the sticky head
+     above, its 52px past the island's inset. */
+  scroll-padding-top: calc(env(safe-area-inset-top) + 52px + var(--sp-2));
+  scroll-padding-bottom: calc(env(safe-area-inset-bottom) + var(--sp-2));
   padding: env(safe-area-inset-top) env(safe-area-inset-right)
     env(safe-area-inset-bottom) env(safe-area-inset-left);
   background: var(--color-bg);
@@ -515,9 +519,17 @@
   margin-left: 0;
 }
 
-/* The welcome on a phone: its answers side by side at the foot. */
+/* The welcome on a phone: its answers side by side, held at the foot
+   while the page scrolls. Focus starts on Get started, and a held foot is
+   already in view, so the page opens at its top instead of scrolling past
+   the welcome's words to reach the button. */
 :root[data-shell='compact'] .welcome-dialog .about-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  flex: none;
   padding: var(--sp-3);
+  background: var(--color-bg);
 }
 
 :root[data-shell='compact'] .welcome-dialog .about-actions > button {

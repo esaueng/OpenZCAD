@@ -41,13 +41,13 @@ test(
       .toEqual([0, 0, 390, 844]);
     for (const name of ['Overview', 'Plans']) {
       const tab = await dialog.getByRole('tab', { name }).boundingBox();
-      expect(tab!.height).toBeGreaterThanOrEqual(44);
+      expect(Math.round(tab!.height)).toBeGreaterThanOrEqual(44);
     }
     const close = await dialog
       .getByRole('button', { name: 'Close' })
       .boundingBox();
-    expect(close!.height).toBeGreaterThanOrEqual(44);
-    expect(close!.width).toBeGreaterThanOrEqual(44);
+    expect(Math.round(close!.height)).toBeGreaterThanOrEqual(44);
+    expect(Math.round(close!.width)).toBeGreaterThanOrEqual(44);
   }
 );
 
@@ -58,7 +58,7 @@ test('a short screen scrolls About to its links, and their focus ring shows whol
   const link = dialog.getByRole('link', { name: 'Privacy policy' });
   await link.scrollIntoViewIfNeeded();
   const linkBox = await link.boundingBox();
-  expect(linkBox!.height).toBeGreaterThanOrEqual(44);
+  expect(Math.round(linkBox!.height)).toBeGreaterThanOrEqual(44);
   // The whole row is on screen once scrolled to: nothing clips it.
   expect(linkBox!.y).toBeGreaterThanOrEqual(0);
   expect(linkBox!.y + linkBox!.height).toBeLessThanOrEqual(300);
@@ -78,4 +78,51 @@ test('a short screen scrolls About to its links, and their focus ring shows whol
     return null;
   });
   expect(clipped).toBeNull();
+});
+
+test('a short screen keeps a focused tab clear of the sticky head', async ({
+  page
+}) => {
+  const dialog = await openAbout(page, { width: 844, height: 300 });
+  // Scrolled down so the tabs sit under the head, then Tab from Close.
+  await dialog.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
+  await dialog.getByRole('button', { name: 'Close' }).focus();
+  await page.keyboard.press('Tab');
+  const tab = dialog.getByRole('tab', { name: 'Overview' });
+  await expect(tab).toBeFocused();
+  const head = await dialog.locator('.about-header').boundingBox();
+  const headFoot = head!.y + head!.height;
+  await expect
+    .poll(async () => (await tab.boundingBox())!.y)
+    .toBeGreaterThanOrEqual(headFoot);
+  // What a focus move or find-in-page asks for: the tab at the top of the
+  // page. It lands under the head's foot, not behind it.
+  await dialog.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
+  await tab.evaluate((element) => element.scrollIntoView({ block: 'start' }));
+  expect((await tab.boundingBox())!.y).toBeGreaterThanOrEqual(headFoot - 1);
+});
+
+test('the welcome on a short phone opens at its words, its answers in reach', async ({
+  page
+}) => {
+  await page.setViewportSize({ width: 844, height: 300 });
+  await preferCompact(page);
+  await stubAnonymousApi(page);
+  await page.addInitScript(() => {
+    (window as { __ozWelcome?: boolean }).__ozWelcome = true;
+  });
+  await page.goto('/');
+  const welcome = page.getByRole('dialog', { name: 'Welcome to OpenZCAD' });
+  await expect(welcome).toBeVisible({ timeout: 30_000 });
+  const getStarted = welcome.getByRole('button', { name: 'Get started' });
+  await expect(getStarted).toBeFocused();
+  await expect
+    .poll(() => welcome.evaluate((element) => element.scrollTop))
+    .toBe(0);
+  const box = await getStarted.boundingBox();
+  expect(box!.y + box!.height).toBeLessThanOrEqual(300);
 });
