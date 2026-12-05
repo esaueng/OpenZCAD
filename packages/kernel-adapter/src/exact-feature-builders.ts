@@ -54,7 +54,10 @@ import {
   resolveParamValue,
   validateExtrudeExtent,
   extrudeParamResolver,
-  validateKeepOriginals
+  validateKeepOriginals,
+  EXTRUDE_START_PLANE_NOT_PARALLEL,
+  EXTRUDE_START_PLANE_UNRESOLVED,
+  extrudeStartPlaneOffset
 } from '@openzcad/document-core';
 import { throughAllSpan, unionBounds } from './through-all';
 import { resolveToFaceTarget, toFaceSweepFeature } from './extrude-options';
@@ -1116,17 +1119,77 @@ function exactAddSpan(
   };
 }
 
-function buildExtrudeFeature(
+/**
+ * F01 (v171): the extrude a start plane stands for at this history
+ * position: the plane, re-found here (a datum plane as its own feature
+ * resolved it, a face through its verified lineage), becomes the start
+ * offset it puts the start at, and every extent after this is measured from
+ * it as from that offset. A plane that no longer resolves, or is no longer
+ * parallel to the sketch, refuses by name. The stored feature is never
+ * rewritten.
+ */
+function startPlaneFeature(
   ctx: FeatureBuildContext,
   feature: FeatureNode,
   data: FeatureDataOf<'extrude'>
+): { feature: FeatureNode; data: FeatureDataOf<'extrude'> } {
+  const { kernel, document, scope, result } = ctx;
+  const { startPlane, ...rest } = data;
+  if (!startPlane) return { feature, data };
+  const sketch = result.sketchBases.get(data.sketchId);
+  if (!sketch) {
+    throw new Error(
+      'Referenced sketch is unavailable at this point in history.'
+    );
+  }
+  let plane;
+  try {
+    plane = resolvePlaneRefAtHistory(
+      kernel,
+      document,
+      startPlane,
+      { kind: 'Extrude', name: feature.name },
+      result,
+      scope
+    );
+  } catch (error) {
+    throw new Error(
+      `${EXTRUDE_START_PLANE_UNRESOLVED} ${error instanceof Error ? error.message : String(error)}`
+    );
+  }
+  const offset = extrudeStartPlaneOffset(sketch, plane);
+  if (offset === null) {
+    const cosine = Math.min(
+      1,
+      Math.abs(
+        plane.normal.x * sketch.normal.x +
+          plane.normal.y * sketch.normal.y +
+          plane.normal.z * sketch.normal.z
+      )
+    );
+    const degrees =
+      Math.round(((Math.acos(cosine) * 180) / Math.PI) * 100) / 100;
+    throw new Error(
+      `${EXTRUDE_START_PLANE_NOT_PARALLEL} it leans ${degrees}° off the sketch plane; pick a plane parallel to the sketch.`
+    );
+  }
+  const started = { ...rest, ...(offset === 0 ? {} : { startOffset: offset }) };
+  return { feature: { ...feature, data: started }, data: started };
+}
+
+function buildExtrudeFeature(
+  ctx: FeatureBuildContext,
+  stored: FeatureNode,
+  storedData: FeatureDataOf<'extrude'>
 ): void {
   const { kernel, document, scope, result } = ctx;
   // Every stored extent, blind included: an unknown end condition or a
   // stray side must fail closed, not rebuild at the dormant distance. Zeroes
   // resolve as at entry, so a draft whose parameter has since left 0 beside
   // a back distance refuses here by name.
-  validateExtrudeExtent(data, extrudeParamResolver(document, scope));
+  validateExtrudeExtent(storedData, extrudeParamResolver(document, scope));
+  // F01 (v171): from here a start plane is the start offset it resolves to.
+  const { feature, data } = startPlaneFeature(ctx, stored, storedData);
   if (feature.bodyId) {
     // A through-all cut sweeps a derived blind span; everything after this
     // point (the overlap check, the boolean, the coplanar retry) treats it as
@@ -1233,12 +1296,13 @@ function buildExtrudeFeature(
     if (operation === 'new-body') {
       // Recorded so a later boolean can rebuild this exact tool with pierce
       // travel (`exact-pierce-tool.ts`) while these handles are still it.
-      // Not for a to-face extrude: that rebuild reads the stored feature,
+      // Not for a to-face extrude, or one that starts from a plane (v171):
+      // that rebuild reads the stored feature,
       // whose distance is dormant, and the face it derives one from need not
       // be where it was by the boolean's position.
       result.shapes.set(
         feature.bodyId,
-        data.endCondition === 'to-face'
+        data.endCondition === 'to-face' || storedData.startPlane
           ? extrusion
           : {
               ...extrusion,

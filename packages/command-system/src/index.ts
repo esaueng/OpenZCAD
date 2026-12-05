@@ -1156,6 +1156,35 @@ function validateToFaceBody(
   }
 }
 
+/**
+ * F01 (v171): a start plane names an existing datum plane, or a face of an
+ * existing body other than the extrude's own result. Whether it is parallel
+ * to the sketch, and resolves where the extrude reads it, is the build's.
+ */
+function validateStartPlaneSource(
+  document: ProjectDocument,
+  input: Pick<ExtrudeInput, 'startPlane'>,
+  ownBodyId: BodyId | undefined
+): void {
+  const plane = input.startPlane;
+  if (!plane) return;
+  if (plane.type === 'datum') {
+    const datum = findFeature(document, plane.datumFeatureId);
+    if (datum?.data.featureKind !== 'datum-plane') {
+      throw new Error(
+        `The start plane's datum plane ${plane.datumFeatureId} does not exist.`
+      );
+    }
+    return;
+  }
+  if (plane.bodyId === ownBodyId) {
+    throw new Error('An extrusion cannot start at a face of its own result.');
+  }
+  if (!document.bodyOrder.includes(plane.bodyId)) {
+    throw new Error(`The start plane's body ${plane.bodyId} does not exist.`);
+  }
+}
+
 function validateExtrudeInput(
   document: ProjectDocument,
   input: ExtrudeInput,
@@ -1165,6 +1194,7 @@ function validateExtrudeInput(
     throw new Error('Extrude requires an existing sketch.');
   }
   validateToFaceBody(document, input, ownBodyId);
+  validateStartPlaneSource(document, input, ownBodyId);
   const operation = input.operation ?? 'new-body';
   if (operation === 'new-body') {
     if (input.targetBodyId !== undefined) {
@@ -2461,7 +2491,10 @@ function validateModelingFeatureUpdate(
           targetBodyId: feature.data.targetBodyId,
           profile: feature.data.profile,
           profiles: feature.data.profiles,
-          ...(feature.data.toFace ? { toFace: feature.data.toFace } : {})
+          ...(feature.data.toFace ? { toFace: feature.data.toFace } : {}),
+          ...(feature.data.startPlane
+            ? { startPlane: feature.data.startPlane }
+            : {})
         },
         feature.bodyId
       );

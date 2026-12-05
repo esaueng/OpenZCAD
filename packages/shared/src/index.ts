@@ -662,7 +662,13 @@ export type SketchCompositeId = Brand<string, 'SketchCompositeId'>;
 // An older client would cut by the first plane only and lose the rest, so it
 // must refuse the document. Additive: earlier documents open unchanged.
 // Builds on v169 (#2732).
-export const PROJECT_DOCUMENT_SCHEMA_VERSION = 170 as const;
+// v171 adds the F01 extrude start plane (`startPlane` on an extrude): the
+// extrusion starts at a datum plane or planar face parallel to the sketch,
+// re-found at every rebuild, instead of at the sketch plane. An older client
+// would build it from the sketch plane, so it must refuse the document.
+// Additive: absent starts on the sketch plane, and earlier documents open
+// unchanged. Builds on v170.
+export const PROJECT_DOCUMENT_SCHEMA_VERSION = 171 as const;
 /** M04 (v133): a section vertex a loft connection starts from. */
 export type LoftConnectionVertex =
   | {
@@ -1859,6 +1865,14 @@ export interface ExtrudeToSurfaceTarget {
   faceReference: FaceTopologyReferenceV5;
   sourceCentroid: Vector3;
 }
+
+/**
+ * F01 (schema v171): the plane an extrude starts at instead of its sketch
+ * plane: an R01 datum plane by reference, or a planar face named by verified
+ * lineage (the to-face target's shape). It must be parallel to the sketch;
+ * each rebuild re-finds it at the extrude's history position.
+ */
+export type ExtrudeStartPlane = DatumPlaneRef | ExtrudeToFaceTarget;
 
 /**
  * Schema v99: a principal plane of a coordinate system, as a datum source.
@@ -3241,6 +3255,16 @@ export type FeatureData =
        * the sketch plane.
        */
       startOffset?: ParamValue;
+      /**
+       * F01 (schema v171): the plane the extrusion starts at, in place of a
+       * start offset (never both): a datum plane or planar face parallel to
+       * the sketch, re-found at the feature's history position on every
+       * rebuild, so the start follows it when it moves. Every extent is
+       * measured from it as from a start offset; through all refuses it. A
+       * plane that no longer resolves, or is no longer parallel to the
+       * sketch, refuses by name. Absent starts on the sketch plane.
+       */
+      startPlane?: ExtrudeStartPlane;
       /**
        * F01 (schema v29): wall draft in degrees, measured from the sketch
        * normal. Positive tapers the walls inward as the extrusion leaves the
