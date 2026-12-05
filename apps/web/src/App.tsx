@@ -64,6 +64,7 @@ import {
 import type { RefusalCapture } from './lib/refusalHarvest';
 import type * as FaceSetOffsetChain from './lib/faceSetOffsetChain';
 import { useRefusalHarvest } from './hooks/useRefusalHarvest';
+import { useClearStageRequests } from './hooks/useClearStageRequests';
 import {
   checkpointLabel,
   ownEntry,
@@ -5355,7 +5356,21 @@ export function App() {
     },
     []
   );
-  const [fitSignal, setFitSignal] = useState(0);
+  // Fit, counted, with when the user last asked for it (`performance.now()`
+  // as they act): the viewer yields an automatic camera move wanted before
+  // then to it, whatever order the effects run in (re-check of #2712).
+  const [fitRequest, setFitRequest] = useState({
+    signal: 0,
+    requestedAt: Number.NEGATIVE_INFINITY
+  });
+  const fitSignal = fitRequest.signal;
+  const requestFit = useCallback(() => {
+    const requestedAt = performance.now();
+    setFitRequest((request) => ({
+      signal: request.signal + 1,
+      requestedAt
+    }));
+  }, []);
   // The compact sketch tray's ✓: finishes the spline being placed (U12).
   const [finishSketchCurveSignal, setFinishSketchCurveSignal] = useState(0);
   // The spline being placed, as the compact workspace follows it: ✓ only
@@ -5388,7 +5403,7 @@ export function App() {
         openSettingsAt('controls');
         return;
       case 'fit':
-        setFitSignal((value) => value + 1);
+        requestFit();
         return;
       case 'view':
         requestView(action.view);
@@ -5445,6 +5460,7 @@ export function App() {
   const [viewRequest, setViewRequest] = useState<{
     view: ViewRequestTarget;
     nonce: number;
+    requestedAt: number;
     projectId: string | null;
   } | null>(null);
   const projectViewRequest =
@@ -16589,6 +16605,7 @@ export function App() {
     setViewRequest({
       view,
       nonce: ++viewNonceRef.current,
+      requestedAt: performance.now(),
       projectId: doc?.projectId ?? null
     });
   }
@@ -16690,7 +16707,8 @@ export function App() {
     setNormalToFaceRequest({
       bodyId: normalToFaceTarget.bodyId,
       topologyId: normalToFaceTarget.topologyId,
-      nonce: ++viewNonceRef.current
+      nonce: ++viewNonceRef.current,
+      requestedAt: performance.now()
     });
     setStatus(`${normalToFaceTarget.label}: viewing normal to face.`);
   }
@@ -22466,11 +22484,9 @@ export function App() {
   // Otherwise panels, menus, workbenches and mode changes never move the
   // camera; the model stays where it was, and closing one never moves it
   // back.
-  const [clearStageRequest, setClearStageRequest] = useState(0);
-  const requestClearStage = useCallback(
-    () => setClearStageRequest((request) => request + 1),
-    []
-  );
+  // Each request is its own record, so the sheet that asked can take it
+  // back (it closed, or stopped standing over the stage) before it runs.
+  const [clearStageRequests, requestClearStage] = useClearStageRequests();
   // On a phone the parts list beside View's rail opens over the middle of
   // the model: once, as it comes up (opened, or shown again on a return to
   // View), the model slides into the stage it leaves. Judged at the width
@@ -22637,7 +22653,7 @@ export function App() {
       setPreviewDoc(preflight.candidate);
       // The proposal is reviewed on the model: keep it clear of the
       // assistant's stream and the panels (I6).
-      setClearStageRequest((request) => request + 1);
+      requestClearStage();
       setStatus('Previewing exact proposed geometry.');
       return { ok: true };
     } catch (error) {
@@ -39300,7 +39316,7 @@ export function App() {
             shortcut: menuShortcut('view-fit'),
             section: leading.length > 0
           },
-          run: () => setFitSignal((value) => value + 1)
+          run: requestFit
         },
         {
           item: {
@@ -39528,7 +39544,7 @@ export function App() {
             icon: <Maximize2 size={13} aria-hidden="true" />,
             shortcut: menuShortcut('view-fit')
           },
-          run: () => setFitSignal((value) => value + 1)
+          run: requestFit
         },
         ...(sheetSource
           ? [
@@ -40497,7 +40513,7 @@ export function App() {
     'view-bottom': () => requestView('bottom'),
     'view-left': () => requestView('left'),
     'view-measure': () => toggleMeasure(!measuring),
-    'view-fit': () => setFitSignal((value) => value + 1),
+    'view-fit': requestFit,
     'view-grid': () =>
       setViewerSettings((current) => ({
         ...current,
@@ -44353,7 +44369,7 @@ export function App() {
               onToggleProjection: toggleProjection,
               onToggleOrbitMode: toggleOrbitMode,
               onToggleGrid: toggleGrid,
-              onFit: () => setFitSignal((value) => value + 1)
+              onFit: requestFit
             }}
             views={{
               onView: requestView,
@@ -44530,7 +44546,8 @@ export function App() {
                     />
                   ) : null,
                 onOpen: openCompactPanel,
-                warningCount: modelingLocked ? 0 : diagnostics.length
+                warningCount: modelingLocked ? 0 : diagnostics.length,
+                onStageCovered: requestClearStage
               },
               selection: compactSelectionSheet(),
               // The top bar's "Edit not applied", on the same terms.
@@ -44815,7 +44832,7 @@ export function App() {
             projection={projection}
             measuring={measuring}
             onMeasure={toggleMeasure}
-            onFit={() => setFitSignal((value) => value + 1)}
+            onFit={requestFit}
             onToggleGrid={() =>
               setViewerSettings((current) => ({
                 ...current,
@@ -45010,10 +45027,11 @@ export function App() {
             // #2422: the cut on the geometry on screen, in its stored unit.
             settings={viewportViewerSettings}
             fitSignal={fitSignal}
+            fitRequestedAt={fitRequest.requestedAt}
             finishSketchCurveSignal={finishSketchCurveSignal}
             autoFrame={autoFrame}
             creationFrame={creationFrame}
-            clearStageRequest={clearStageRequest}
+            clearStageRequests={clearStageRequests}
             viewRequest={projectViewRequest}
             normalToFaceRequest={normalToFaceRequest}
             units={viewportUnits ?? doc.units}
@@ -46135,7 +46153,7 @@ export function App() {
                 showGrid: !current.showGrid
               }))
             }
-            onFit={() => setFitSignal((value) => value + 1)}
+            onFit={requestFit}
             measuring={measuring}
             onMeasure={toggleMeasure}
             onView={requestView}

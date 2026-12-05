@@ -366,6 +366,12 @@ import {
   SELECTION_CALLOUT_CHIP_CLASS
 } from '../lib/selectionCalloutView';
 import {
+  autoCameraMove,
+  latestClearStageId,
+  pendingClearStage,
+  type ClearStageRequest
+} from '../lib/autoCamera';
+import {
   cornersClearOfStage,
   cornersWithinFrame,
   liftAboveFoot,
@@ -1326,6 +1332,12 @@ export interface NormalToFaceRequest {
   topologyId: string;
   /** Makes pressing Space again replay the camera action for the same face. */
   nonce: number;
+  /**
+   * When the user asked for it (`performance.now()` as they acted); the
+   * moment the viewer saw it when absent. An automatic camera move wanted at
+   * or before it yields to it, though its glide waits for the face.
+   */
+  requestedAt?: number;
 }
 
 /**
@@ -1454,6 +1466,12 @@ export interface ModelViewerProps {
   /** Increment to re-fit the camera to the current geometry. */
   fitSignal: number;
   /**
+   * When the user asked for the latest Fit (`performance.now()` as they
+   * acted); the moment the viewer saw it when absent. An automatic camera
+   * move wanted at or before it yields to it (`autoCameraMove`).
+   */
+  fitRequestedAt?: number;
+  /**
    * Increment to finish the spline being placed, open, through its points
    * so far: Enter's job, for a hand with no keyboard (U12 slice 6).
    */
@@ -1470,14 +1488,21 @@ export interface ModelViewerProps {
    */
   creationFrame?: AutoFrameRequest | null;
   /**
-   * Bumped when something has just opened over the stage (the section
+   * Added to when something has just opened over the stage (the section
    * controls, an assistant proposal's preview): the model, previews
    * included, is reframed into the clear stage if any of it now stands
    * outside it. The view keeps its direction; a model already clear stays.
+   * A request taken back before it ran (its sheet closed) is no longer
+   * listed, and one the user's own camera request followed is dropped.
    */
-  clearStageRequest?: number;
+  clearStageRequests?: readonly ClearStageRequest[];
   /** Set to move the camera to a view target; nonce forces re-runs. */
-  viewRequest: { view: ViewRequestTarget; nonce: number } | null;
+  viewRequest: {
+    view: ViewRequestTarget;
+    nonce: number;
+    /** When the user asked for it, as for `fitRequestedAt`. */
+    requestedAt?: number;
+  } | null;
   /** Set to centre and frame an exact planar face; nonce forces re-runs. */
   normalToFaceRequest: NormalToFaceRequest | null;
   units: string;
@@ -2214,6 +2239,19 @@ export interface SceneContext {
    * held orbit, pan or pinch, or anything else that cuts a glide short.
    */
   cameraInputSerial(): number;
+  /**
+   * When `cameraInputSerial` last moved (`performance.now()`), or
+   * `-Infinity`: automatic moves wanted at or before it yield to it
+   * (`autoCameraMove`).
+   */
+  cameraInputAt(): number;
+  /**
+   * When the user last asked the app for a camera move of their own (Fit,
+   * double-click Fit, a view, normal-to, the roll key), stamped as they
+   * asked, not when its glide starts (`performance.now()`); automatic moves
+   * wanted at or before it yield to it (`autoCameraMove`).
+   */
+  cameraRequestedAt: number;
   /** Viewport size in CSS pixels, the unit fat-line widths are given in. */
   fatLineResolution(): FatLineResolution;
   dimensionLabels: Set<DimensionLabelBinding>;
@@ -2890,6 +2928,18 @@ function spaceMousePivot(
   return box.isEmpty() ? null : box.getCenter(new THREE.Vector3());
 }
 
+/**
+ * Records the user's own request for a camera move, made at `requestedAt`
+ * (`performance.now()` as they acted; now when not given), for
+ * `autoCameraMove`. Never moves the stamp back.
+ */
+function noteCameraRequest(
+  context: Pick<SceneContext, 'cameraRequestedAt'>,
+  requestedAt = performance.now()
+) {
+  context.cameraRequestedAt = Math.max(context.cameraRequestedAt, requestedAt);
+}
+
 export function startRequestedView(
   context: Pick<
     SceneContext,
@@ -2900,6 +2950,7 @@ export function startRequestedView(
     | 'restoreView'
     | 'cancelCameraTween'
     | 'requestRender'
+    | 'cameraRequestedAt'
   >,
   request: ViewRequest,
   handled: MutableRefObject<{ context: object; nonce: number } | null>
@@ -2914,6 +2965,8 @@ export function startRequestedView(
   // An explicit view selection owns the camera even if it arrives before the
   // first body. Otherwise that body's automatic fit can cancel this glide.
   context.hasFitCamera = true;
+  // Nor may a clearance asked for before it replace it (`autoCameraMove`).
+  noteCameraRequest(context, request.requestedAt);
   const { camera, controls } = context;
   const target = request.view;
   if (typeof target === 'object' && 'pose' in target && target.instant) {
@@ -2960,6 +3013,7 @@ export function startRequestedView(
 }
 
 const NO_PMI_LABELS: readonly ViewerPmiLabel[] = [];
+const NO_CLEAR_STAGE_REQUESTS: readonly ClearStageRequest[] = [];
 
 export function ModelViewer({
   bodies: suppliedBodies,
@@ -2982,10 +3036,11 @@ export function ModelViewer({
   settings,
   exactSection,
   fitSignal,
+  fitRequestedAt,
   finishSketchCurveSignal = 0,
   autoFrame = null,
   creationFrame = null,
-  clearStageRequest = 0,
+  clearStageRequests = NO_CLEAR_STAGE_REQUESTS,
   viewRequest,
   normalToFaceRequest,
   units,
@@ -3379,6 +3434,11 @@ export function ModelViewer({
    * drag, a preview, a commit) glided the camera back to that face.
    */
   const handledNormalToFaceRef = useRef<{
+    context: SceneContext;
+    nonce: number;
+  } | null>(null);
+  /** The normal-to-face request last stamped as the user's own move. */
+  const stampedNormalToFaceRef = useRef<{
     context: SceneContext;
     nonce: number;
   } | null>(null);
@@ -4129,7 +4189,10 @@ export function ModelViewer({
     // Its roll key turns the camera itself; the workspace runs the rest.
     const stopSpaceMouseKeys = spaceMouse.subscribeButtons((event) => {
       const action = spaceMouseAction(event);
-      if (action?.kind === 'roll') cameraRig.rollView(action.direction);
+      if (action?.kind !== 'roll') return;
+      // The user's own camera move (`autoCameraMove`).
+      noteCameraRequest(context);
+      cameraRig.rollView(action.direction);
     });
 
     // A dim sky/floor fill beside the environment; without an environment map
@@ -4563,6 +4626,8 @@ export function ModelViewer({
       cameraGestureHeld: () => cameraRig.gestureHeld,
       cameraTweenActive: () => cameraRig.hasActiveTween,
       cameraInputSerial: () => cameraRig.inputSerial,
+      cameraInputAt: () => cameraRig.inputAt,
+      cameraRequestedAt: -Infinity,
       get hoveredBodyId() {
         return selection.hoveredBodyId;
       },
@@ -14858,6 +14923,9 @@ export function ModelViewer({
         );
         return;
       }
+      // Like F, the user's own camera move (`autoCameraMove`), asked for
+      // even with nothing yet to frame.
+      noteCameraRequest(context);
       if (bodyGroup.children.length === 0) {
         return;
       }
@@ -19592,6 +19660,7 @@ export function ModelViewer({
         camera.position.distanceTo(target)
       );
       const finishEntry = finishSketchEntryRef.current;
+      noteCameraRequest(context);
       context.startCameraTween(
         {
           position: new THREE.Vector3(position.x, position.y, position.z),
@@ -20468,6 +20537,8 @@ export function ModelViewer({
   // drawn, and the camera that move took ended its opening fit (the preview
   // check on #2451), so the Mounting Bracket opened behind History.
   const fitSignalAtMount = useRef(fitSignal);
+  const fitRequestedAtRef = useRef(fitRequestedAt);
+  fitRequestedAtRef.current = fitRequestedAt;
   useEffect(() => {
     const context = contextRef.current;
     // Fit has to include the sketch layer, not just the solids. While a
@@ -20478,6 +20549,9 @@ export function ModelViewer({
     if (!context || fitSignal === fitSignalAtMount.current) {
       return;
     }
+    // Asked for as the user acted, even with nothing to frame: a clearance
+    // wanted at or before then is dropped (`autoCameraMove`).
+    noteCameraRequest(context, fitRequestedAtRef.current);
     const fitTargets = [
       ...context.bodyGroup.children,
       ...(parameterPreviewController.current?.group.children ?? []),
@@ -20638,51 +20712,76 @@ export function ModelViewer({
   // over an empty project) is kept, and honoured once when the first bodies
   // arrive: the box the guide then asks to be tapped stood under it.
   // Requests made before this viewer mounted (another project's) are not
-  // its own to replay.
-  const handledClearStageRef = useRef(clearStageRequest);
-  const clearStagePendingRef = useRef(false);
+  // its own to replay. One withdrawn before it ran (its sheet closed, or
+  // stopped standing over the stage) is no longer listed and never runs.
+  const handledClearStageRef = useRef(latestClearStageId(clearStageRequests));
   useEffect(() => {
     const context = contextRef.current;
-    const fresh = clearStageRequest !== handledClearStageRef.current;
-    if (!fresh && !clearStagePendingRef.current) {
+    if (
+      !context ||
+      !context.hasFitCamera ||
+      !pendingClearStage(clearStageRequests, handledClearStageRef.current)
+    ) {
       return;
     }
-    if (!clearStageRequest || !context || !context.hasFitCamera) {
-      return;
-    }
+    const latest = latestClearStageId(clearStageRequests);
     // Two frames: whatever opened, and any preview it brought, are laid out.
     // Marked handled only once they have run: a body change in between
     // cancels them, and the request must still be there for the next run.
     let frame = 0;
     const run = () => {
+      // Read again as each frame runs: one taken back since (its sheet
+      // turned upright or closed) is marked at once, before the list
+      // without it renders and this effect is cleaned up (review of #2712).
+      const pending = pendingClearStage(
+        clearStageRequests,
+        handledClearStageRef.current
+      );
+      if (!pending) return;
       // A hand on a handle, a footprint or the camera itself (an orbit or
       // a pan held while the guide expands) owns the camera: the request
       // waits for it to let go, looked at again each frame, so a release
-      // that changes nothing still brings it (preview check on #1969).
-      if (
-        context.cameraGestureHeld() ||
-        commandDragRef.current ||
-        moveDragActiveRef.current ||
-        edgeDragActiveRef.current ||
-        offsetDragActiveRef.current ||
-        cylinderRadiusDragActiveRef.current ||
-        footprintDragActiveRef.current
-      ) {
+      // that changes nothing still brings it (preview check on #1969). So
+      // does a glide under way, which it never cuts short. The user taking
+      // the camera at or after the moment it was wanted (a wheel, a
+      // trackpad, an orbit while the sheet rose), or asking for a view of
+      // their own (Fit), drops it: the view they chose is the one they
+      // meant to see (review of #2712).
+      const verdict = autoCameraMove(
+        {
+          inputHeld:
+            context.cameraGestureHeld() ||
+            commandDragRef.current !== null ||
+            moveDragActiveRef.current ||
+            edgeDragActiveRef.current ||
+            offsetDragActiveRef.current ||
+            cylinderRadiusDragActiveRef.current ||
+            footprintDragActiveRef.current,
+          tweenActive: context.cameraTweenActive(),
+          cameraRequestedAt: context.cameraRequestedAt,
+          cameraInputAt: context.cameraInputAt()
+        },
+        pending.since
+      );
+      if (verdict === 'wait') {
         frame = requestAnimationFrame(run);
         return;
       }
-      handledClearStageRef.current = clearStageRequest;
+      if (verdict === 'drop') {
+        handledClearStageRef.current = latest;
+        return;
+      }
       const targets = [
         ...context.bodyGroup.children,
         ...(parameterPreviewController.current?.group.children ?? [])
       ].filter((child) => child.visible);
       const reached = new THREE.Box3();
       for (const object of targets) reached.expandByObject(object);
+      // Nothing to frame yet: still owed, looked at again as bodies arrive.
       if (reached.isEmpty()) {
-        clearStagePendingRef.current = true;
         return;
       }
-      clearStagePendingRef.current = false;
+      handledClearStageRef.current = latest;
       const stage = measureClearStageRequestFrame(context.renderer.domElement);
       if (!stage) {
         return;
@@ -20721,7 +20820,7 @@ export function ModelViewer({
       frame = requestAnimationFrame(run);
     });
     return () => cancelAnimationFrame(frame);
-  }, [clearStageRequest, bodies]);
+  }, [clearStageRequests, bodies]);
   // View requests keep the current zoom and glide the camera to the axis —
   // named standard views and the cube's corner diagonals alike.
   useEffect(() => {
@@ -20748,6 +20847,20 @@ export function ModelViewer({
       handled.nonce === normalToFaceRequest.nonce
     ) {
       return;
+    }
+    // Stamped as it is asked for, not when its glide starts: one that
+    // waits for its face's geometry drops a clearance wanted before it was
+    // asked for, never one wanted while it waited (review of #2712).
+    const stamped = stampedNormalToFaceRef.current;
+    if (
+      stamped?.context !== context ||
+      stamped.nonce !== normalToFaceRequest.nonce
+    ) {
+      stampedNormalToFaceRef.current = {
+        context,
+        nonce: normalToFaceRequest.nonce
+      };
+      noteCameraRequest(context, normalToFaceRequest.requestedAt);
     }
     const body = bodies.find(
       (candidate) => candidate.bodyId === normalToFaceRequest.bodyId

@@ -27,6 +27,7 @@
   "compact-build.spec.ts": 20,
   "compact-draw.spec.ts": 60,
   "compact-library-settings.spec.ts": 70,
+  "compact-panel-density.spec.ts": 10,
   "compact-panel-gates.spec.ts": 30,
   "compact-panels.spec.ts": 30,
   "compact-shell.spec.ts": 12,
@@ -59,6 +60,7 @@
   "drawing-distances.spec.ts": 14,
   "drawing-free-sections.spec.ts": 14,
   "drawing-properties.spec.ts": 12,
+  "drawing-pdf-view-scale.spec.ts": 20,
   "drawing-section-lineage.spec.ts": 18,
   "drawing-sections.spec.ts": 25,
   "drawing-sheet-images.spec.ts": 16,
@@ -257,5 +259,6 @@
   "sketch-arc-tangency.spec.ts": 30,
   "boolean-card-repick.spec.ts": 60,
   "live-agent-workspace.spec.ts": 50,
-  "compact-about.spec.ts": 6
+  "compact-about.spec.ts": 6,
+  "touch-tile-reorder.spec.ts": 4
 }

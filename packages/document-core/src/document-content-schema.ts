@@ -381,6 +381,30 @@ export function assertDrawingExplodedViewSchema(version: unknown): void {
   );
 }
 
+/** D01 per-view scale: an earlier reader would print at the sheet scale. */
+export const DRAWING_VIEW_SCALE_SCHEMA_VERSION = 167;
+
+export function assertDrawingViewScaleSchema(version: unknown): void {
+  assertMinimumProjectSchema(
+    version,
+    DRAWING_VIEW_SCALE_SCHEMA_VERSION,
+    'Drawing view scale'
+  );
+}
+
+function hasDrawingViewScale(drawings: unknown): boolean {
+  return (
+    record(drawings) &&
+    Array.isArray(drawings.sheets) &&
+    drawings.sheets.some(
+      (sheet) =>
+        record(sheet) &&
+        Array.isArray(sheet.views) &&
+        sheet.views.some((view) => record(view) && view.scale !== undefined)
+    )
+  );
+}
+
 /** AS03: any view of a drawing section is drawn exploded. */
 function hasDrawingExplodedView(drawings: unknown): boolean {
   return (
@@ -1358,6 +1382,17 @@ export function assertDocumentContentCommandSchema(
     )
       assertDrawingViewConfigurationSchema(document.schemaVersion);
     if (
+      record(command.payload) &&
+      ((command.kind === 'drawing.view.update' &&
+        command.payload.scale !== undefined) ||
+        (command.kind === 'drawing.view.add' &&
+          record(command.payload.view) &&
+          command.payload.view.scale !== undefined) ||
+        (command.kind === 'drawing.sheet.add' &&
+          hasDrawingViewScale({ sheets: [command.payload.sheet] })))
+    )
+      assertDrawingViewScaleSchema(document.schemaVersion);
+    if (
       (command.kind === 'drawing.view.update' &&
         record(command.payload) &&
         command.payload.exploded !== undefined) ||
@@ -1770,6 +1805,16 @@ export function assertDocumentContentSchema(document: ProjectDocument): void {
     assertConfigurationSchema(document.schemaVersion);
   if (hasDrawingViewConfiguration(document.drawings))
     assertDrawingViewConfigurationSchema(document.schemaVersion);
+  if (hasDrawingViewScale(document.drawings))
+    assertDrawingViewScaleSchema(document.schemaVersion);
+  for (const entry of document.editHistory?.entries ?? [])
+    for (const change of entry.changes)
+      if (
+        change.field === 'drawings' &&
+        (hasDrawingViewScale(change.before) ||
+          hasDrawingViewScale(change.after))
+      )
+        assertDrawingViewScaleSchema(document.schemaVersion);
   if (hasDrawingExplodedView(document.drawings))
     assertDrawingExplodedViewSchema(document.schemaVersion);
   for (const entry of document.editHistory?.entries ?? [])

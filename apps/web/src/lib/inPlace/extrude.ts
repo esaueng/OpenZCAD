@@ -1,5 +1,8 @@
+// The schema's own bound, as the Extrude card's `MAX_DRAFT_DEG` reads it.
+// That card's module (`extrudeDraft`) loads with the lazy card: a value
+// import of it here would carry all of it into the entry chunk.
+import { MAX_EXTRUDE_DRAFT_DEG } from '@openzcad/document-core';
 import type { Vector3 } from '@openzcad/shared';
-import { MAX_DRAFT_DEG } from '../extrudeDraft';
 import type { HandleSpec } from './tools';
 
 /**
@@ -20,7 +23,7 @@ export interface ExtrudeHandleState {
 }
 
 /** The steepest draft a drag reaches, in whole degrees short of the bound. */
-export const DRAFT_DRAG_LIMIT_DEG = MAX_DRAFT_DEG - 1;
+export const DRAFT_DRAG_LIMIT_DEG = MAX_EXTRUDE_DRAFT_DEG - 1;
 
 function sub(a: Vector3, b: Vector3): Vector3 {
   return { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z };

@@ -210,5 +210,6 @@
   "selected-face-hole.spec.ts": 15,
   "history-text-layout.spec.ts": 16,
   "sketch-arc-tangency.spec.ts": 30,
-  "live-agent-workspace.spec.ts": 50
+  "live-agent-workspace.spec.ts": 50,
+  "touch-tile-reorder.spec.ts": 15
 }

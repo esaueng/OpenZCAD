@@ -1552,6 +1552,44 @@
   user-select: none;
 }
 
+/* Lifted by a held finger (useTileReorder): it rises further than under a
+   mouse, past its size and back, so the hold reads as having taken before
+   the finger moves. */
+:root.is-tile-lifted .start-tile-project.is-dragging:not(.is-over-target) {
+  scale: 1.05;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root.is-tile-lifted:not([data-reduced-motion='true'])
+    .start-tile-project.is-dragging {
+    animation: start-tile-lift 240ms var(--ease-out);
+  }
+}
+
+@keyframes start-tile-lift {
+  0% {
+    scale: 1;
+  }
+
+  55% {
+    scale: 1.09;
+  }
+
+  100% {
+    scale: 1.05;
+  }
+}
+
+/* A held finger lifts a card to drag it: not the picture's save callout,
+   nor a text selection of its name. */
+@media (pointer: coarse) {
+  .start-tile-project.is-reorderable {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+}
+
 /* A group a drag has emptied keeps a target to drop back into. */
 .start-drop-zone {
   display: grid;
