@@ -151,6 +151,8 @@ function feature(data: FeatureData, rewrite: Rewrite): void {
       vector(data.transform.pivot, rewrite, 'length');
       if (data.axisRotation)
         fields(data.axisRotation, ['angleDeg'], rewrite, 'angle');
+      if (data.referenceAlign?.kind === 'plane')
+        fields(data.referenceAlign, ['offset'], rewrite, 'length');
       return;
     case 'mirror':
     case 'split':

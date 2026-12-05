@@ -303,7 +303,12 @@ function moveMatrix(
   data: FeatureData,
   scope: Record<string, number>
 ): number[] | null {
-  if (data.featureKind !== 'transform' || data.axisRotation || data.csysAlign)
+  if (
+    data.featureKind !== 'transform' ||
+    data.axisRotation ||
+    data.csysAlign ||
+    data.referenceAlign
+  )
     return null;
   try {
     const value = (stored: Parameters<typeof resolveParamValue>[0]) =>

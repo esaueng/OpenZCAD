@@ -3,6 +3,7 @@ import {
   edgeDatumAxis,
   newCanonicalPlaneRef
 } from '@openzcad/geometry';
+import { listFeaturesInOrder } from '@openzcad/document-core';
 import { ownEntry } from '@openzcad/shared';
 import type {
   FeatureId,
@@ -67,6 +68,53 @@ export function datumPlaneRef(
     origin: { ...frame.origin },
     normal: { ...frame.normal }
   };
+}
+
+/**
+ * M10 (schema v168): a datum plane, axis or point already in History, as the
+ * target an Align takes; refused while it has not resolved.
+ */
+export function datumFeatureRef(
+  document: ProjectDocument,
+  featureId: FeatureId
+): RefPick | Refused {
+  const feature = listFeaturesInOrder(document).find(
+    (candidate) => candidate.featureId === featureId
+  );
+  const unresolved = {
+    reason: 'This datum has not resolved, so nothing can be aligned to it.'
+  };
+  switch (feature?.data.featureKind) {
+    case 'datum-plane':
+      return datumPlaneRef(document, featureId);
+    case 'datum-axis': {
+      const line = document.derived.datumAxes?.[featureId];
+      if (!line) return unresolved;
+      return {
+        kind: 'datum-axis',
+        key: `datum-axis:${featureId}`,
+        datumFeatureId: featureId,
+        origin: { ...line.origin },
+        direction: { ...line.direction }
+      };
+    }
+    case 'datum-point': {
+      const at = document.derived.datumPoints?.[featureId];
+      if (!at) return unresolved;
+      const source = {
+        type: 'datum-point' as const,
+        datumFeatureId: featureId
+      };
+      return {
+        kind: 'point',
+        key: `datum-point:${featureId}`,
+        source,
+        at: { ...at }
+      };
+    }
+    default:
+      return { reason: 'Pick a datum plane, axis or point.' };
+  }
 }
 
 /** A flat face as a plane source, followed by its lineage. */

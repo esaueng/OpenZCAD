@@ -89,6 +89,7 @@ import {
   assertPatternContentSchema,
   assertProfileOperationContentSchema,
   assertTransformStampsSchema,
+  assertReferenceAlignSchema,
   assertHoleContentSchema,
   assertSketchObjectContentSchema,
   assertThreadContentSchema,
@@ -211,9 +212,12 @@ import {
   featureDatumAxisRefs,
   featureDatumCsysRefs,
   featureDatumPointRefs,
+  featureDatumPlaneRefs,
+  transformStampBodyIds,
   type DatumAxisEdgeSource,
   type DatumCsysDefinition,
   type DatumCsysRef,
+  type TransformReferenceAlign,
   type DatumPointDefinition,
   isDatumPlaneRef,
   type BodyId,
@@ -662,6 +666,8 @@ export interface TransformInput {
   axisRotation?: { axis: DatumAxisRef; angleDeg: ParamValue };
   /** R01 (schema v99): see the transform `FeatureData`. */
   csysAlign?: { from?: DatumCsysRef; to: DatumCsysRef };
+  /** M10 (schema v168): see the transform `FeatureData`. */
+  referenceAlign?: TransformReferenceAlign;
   ids?: FeatureOnlyIds | BodyFeatureIds;
 }
 
@@ -4660,6 +4666,8 @@ export function datumPlaneDependents(
         planeRef?.type === 'datum' &&
         planeRef.datumFeatureId === datumFeatureId;
     }
+    // M10 (schema v168): a Move aligned by the plane.
+    if (featureDatumPlaneRefs(data).includes(datumFeatureId)) uses = true;
     if (uses) names.push(feature.name);
   }
   return names;
@@ -4816,6 +4824,75 @@ export function validateCsysAlign(
     throw new Error('A Move aligns between two different coordinate systems.');
 }
 
+/**
+ * M10 (schema v168): a Move's reference Align names two different earlier
+ * datums of the kind it aligns, and nothing else. Whether they resolve, and
+ * where, is the exact build's to say, by name.
+ */
+export function validateReferenceAlign(
+  document: ProjectDocument,
+  align: TransformReferenceAlign | undefined,
+  ownFeatureId: FeatureId | null
+): void {
+  if (align === undefined) return;
+  if (typeof align !== 'object' || align === null)
+    throw new Error('An Align names the datums it brings together.');
+  const allowed: Record<string, readonly string[]> = {
+    plane: ['kind', 'moving', 'target', 'flip', 'offset'],
+    axis: ['kind', 'moving', 'target', 'flip'],
+    point: ['kind', 'moving', 'target']
+  };
+  const keys = allowed[align.kind as string];
+  if (!keys)
+    throw new Error(
+      'An Align brings together two planes, two axes or two points.'
+    );
+  if (Object.keys(align).some((key) => !keys.includes(key)))
+    throw new Error(
+      `An Align of ${align.kind}s carries only its datums${align.kind === 'point' ? '' : ', flip'}${align.kind === 'plane' ? ' and offset' : ''}.`
+    );
+  if ('flip' in align && align.flip !== undefined && align.flip !== true)
+    throw new Error('An Align is flipped or not.');
+  if (align.kind === 'plane' && align.offset !== undefined)
+    requireFiniteLiteral(align.offset, 'The Align offset');
+  const refs = [align.moving, align.target];
+  for (const ref of refs) {
+    if (typeof ref !== 'object' || ref === null)
+      throw new Error('An Align names the datums it brings together.');
+    requireRefOnly(ref);
+  }
+  switch (align.kind) {
+    case 'plane':
+      for (const ref of [align.moving, align.target]) {
+        if (ref.type !== 'datum')
+          throw new Error('A plane Align brings together two datum planes.');
+        requireEarlierDatum(document, ref.datumFeatureId, ownFeatureId);
+      }
+      break;
+    case 'axis':
+      for (const ref of [align.moving, align.target]) {
+        if (ref.type !== 'datum-axis')
+          throw new Error('An axis Align brings together two datum axes.');
+        validateDatumAxisRef(document, ref, ownFeatureId);
+      }
+      break;
+    case 'point':
+      for (const ref of [align.moving, align.target]) {
+        if (ref.type !== 'datum-point')
+          throw new Error('A point Align brings together two datum points.');
+        requireEarlierDatumOf(
+          document,
+          'datum-point',
+          ref.datumFeatureId,
+          ownFeatureId
+        );
+      }
+      break;
+  }
+  if (align.moving.datumFeatureId === align.target.datumFeatureId)
+    throw new Error('An Align brings together two different datums.');
+}
+
 /** The names of everything built on datum point `datumFeatureId`. */
 export function datumPointDependents(
   document: ProjectDocument,
@@ -4967,7 +5044,10 @@ export function transformBody(
     input.pivot?.x,
     input.pivot?.y,
     input.pivot?.z,
-    input.axisRotation?.angleDeg
+    input.axisRotation?.angleDeg,
+    input.referenceAlign?.kind === 'plane'
+      ? input.referenceAlign.offset
+      : undefined
   ];
   if (
     values.some((value) => typeof value === 'number' && !Number.isFinite(value))
@@ -4981,11 +5061,17 @@ export function transformBody(
     ...(input.pivot !== undefined ? { pivot: deepClone(input.pivot) } : {})
   };
   validateCsysAlign(document, input.csysAlign, null);
+  validateReferenceAlign(document, input.referenceAlign, null);
   const stampsProblem = transformStampsProblem(input.stamps, input.copy);
   if (stampsProblem) throw new Error(stampsProblem);
+  if (input.referenceAlign && (input.stamps ?? 1) > 1)
+    throw new Error(
+      'An Align places one copy; it cannot stamp repeated copies.'
+    );
   // A document that declares an older schema cannot hold stamps: it would
   // be refused the next time it opened.
   assertTransformStampsSchema(input, document.schemaVersion);
+  assertReferenceAlignSchema(input, document.schemaVersion);
   if (input.copy) {
     return transformCopyBody(document, input, transform);
   }
@@ -5006,7 +5092,8 @@ export function transformBody(
       targetBodyId: input.targetBodyId,
       transform,
       ...axisRotationField(input),
-      ...csysAlignField(input)
+      ...csysAlignField(input),
+      ...referenceAlignField(input)
     }
   };
 
@@ -5014,6 +5101,57 @@ export function transformBody(
   attachToPart(next, featureNodeId);
   next.version += 1;
   return { document: next, bodyId: input.targetBodyId };
+}
+
+/** M10 (schema v168): a Move's reference Align, written only when asked for. */
+function referenceAlignField(input: TransformInput): {
+  referenceAlign?: TransformReferenceAlign;
+} {
+  const align = input.referenceAlign;
+  if (!align) return {};
+  switch (align.kind) {
+    case 'plane':
+      return {
+        referenceAlign: {
+          kind: 'plane',
+          moving: {
+            type: 'datum',
+            datumFeatureId: align.moving.datumFeatureId
+          },
+          target: {
+            type: 'datum',
+            datumFeatureId: align.target.datumFeatureId
+          },
+          ...(align.flip ? { flip: true as const } : {}),
+          ...(align.offset !== undefined && align.offset !== 0
+            ? { offset: deepClone(align.offset) }
+            : {})
+        }
+      };
+    case 'axis':
+      return {
+        referenceAlign: {
+          kind: 'axis',
+          moving: datumAxisRefOnly(align.moving),
+          target: datumAxisRefOnly(align.target),
+          ...(align.flip ? { flip: true as const } : {})
+        }
+      };
+    case 'point':
+      return {
+        referenceAlign: {
+          kind: 'point',
+          moving: {
+            type: 'datum-point',
+            datumFeatureId: align.moving.datumFeatureId
+          },
+          target: {
+            type: 'datum-point',
+            datumFeatureId: align.target.datumFeatureId
+          }
+        }
+      };
+  }
 }
 
 /** R01 (schema v99): a Move's stored alignment, written only when asked for. */
@@ -5114,7 +5252,8 @@ function transformCopyBody(
         ? { stampBodyIds: stampIds.map((stamp) => stamp.bodyId) }
         : {}),
       ...axisRotationField(input),
-      ...csysAlignField(input)
+      ...csysAlignField(input),
+      ...referenceAlignField(input)
     }
   };
   const source = findBodyNode(document, input.targetBodyId);
@@ -6993,7 +7132,13 @@ const FEATURE_DATA_KEYS: Record<FeatureKind, readonly string[]> = {
     'construction'
   ],
   boolean: ['operation', 'targetBodyIds', 'keepOriginals'],
-  transform: ['targetBodyId', 'transform', 'axisRotation', 'csysAlign'],
+  transform: [
+    'targetBodyId',
+    'transform',
+    'axisRotation',
+    'csysAlign',
+    'referenceAlign'
+  ],
   mirror: ['targetBodyId', 'plane'],
   'datum-plane': ['definition'],
   'datum-axis': ['definition'],
@@ -7273,7 +7418,7 @@ const FEATURE_DATA_CLEARABLE_KEYS: Partial<
     'count3',
     'spacingMode3'
   ],
-  transform: ['axisRotation'],
+  transform: ['axisRotation', 'referenceAlign'],
   // M01: clearing a hole's sketch points (schema v64) drills it at its one
   // stored position again; clearing its standard (schema v65) drills its
   // stored diameter.
@@ -7568,6 +7713,19 @@ export function updateFeature(
     );
   } else if (feature.data.featureKind === 'transform') {
     validateCsysAlign(next, feature.data.csysAlign, feature.featureId);
+    validateReferenceAlign(
+      next,
+      feature.data.referenceAlign,
+      feature.featureId
+    );
+    assertReferenceAlignSchema(feature.data, next.schemaVersion);
+    if (
+      feature.data.referenceAlign &&
+      transformStampBodyIds(feature.data).length > 0
+    )
+      throw new Error(
+        'An Align places one copy; it cannot stamp repeated copies.'
+      );
   } else if (
     feature.data.featureKind === 'mirror' ||
     feature.data.featureKind === 'split'

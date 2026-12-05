@@ -72,6 +72,8 @@ import {
   pathStationAt,
   pathTurnDeg,
   csysAlignMatrix,
+  referenceAlignMatrix,
+  type ReferenceAlignGeometry,
   csysDatumAxis,
   offsetDatumPoint,
   placementDatumCsys,
@@ -111,9 +113,11 @@ import {
   type DatumPlaneSource,
   type DatumPointSource,
   type FaceReferenceRepair,
+  type FeatureId,
   type FeatureNode,
   type ModelingPlaneReference,
-  type ParamValue
+  type ParamValue,
+  type TransformReferenceAlign
 } from '@openzcad/shared';
 import type {
   ExactBuildResult,
@@ -1716,6 +1720,82 @@ function buildHelicalSweepFeature(
   }
 }
 
+/**
+ * M10 (schema v168): the numbers a Move's reference Align brings together,
+ * each datum as its own feature resolved it earlier in this build. One that
+ * failed, is suppressed or comes later refuses the Move by name; nothing
+ * stands in for it.
+ */
+function resolveReferenceAlign(
+  ctx: FeatureBuildContext,
+  feature: FeatureNode,
+  align: TransformReferenceAlign
+): ReferenceAlignGeometry {
+  const { document, scope, result } = ctx;
+  const owner = `Move "${feature.name}"`;
+  const unavailable = (kind: string, id: FeatureId): Error => {
+    const datum = listFeaturesInOrder(document).find(
+      (candidate) => candidate.featureId === id
+    );
+    return new Error(
+      `${owner} cannot align by ${kind} "${datum?.name ?? id}" because it is unavailable at this point in history.`
+    );
+  };
+  switch (align.kind) {
+    case 'plane': {
+      const plane = (id: FeatureId) => {
+        const frame = result.datumFrames.get(id);
+        if (!frame) throw unavailable('datum plane', id);
+        return { origin: frame.origin, normal: frame.normal };
+      };
+      return {
+        kind: 'plane',
+        moving: plane(align.moving.datumFeatureId),
+        target: plane(align.target.datumFeatureId),
+        flip: align.flip === true,
+        offset:
+          align.offset === undefined
+            ? 0
+            : resolveParamValue(
+                align.offset,
+                scope,
+                'Align offset',
+                document.units
+              )
+      };
+    }
+    case 'axis':
+      return {
+        kind: 'axis',
+        moving: resolveDatumAxisRefAtHistory(
+          document,
+          align.moving,
+          owner,
+          result
+        ),
+        target: resolveDatumAxisRefAtHistory(
+          document,
+          align.target,
+          owner,
+          result
+        ),
+        flip: align.flip === true
+      };
+    case 'point': {
+      const point = (id: FeatureId) => {
+        const at = result.datumPoints?.get(id);
+        if (!at) throw unavailable('datum point', id);
+        return at;
+      };
+      return {
+        kind: 'point',
+        moving: point(align.moving.datumFeatureId),
+        target: point(align.target.datumFeatureId)
+      };
+    }
+  }
+}
+
 /** The ordinary and prepared paths must project the same authored transform. */
 function resolveTransformFeature(
   ctx: FeatureBuildContext,
@@ -1803,8 +1883,18 @@ function resolveTransformFeature(
         )
       )
     );
+  // M10 (schema v168): the reference Align places the body first, from the
+  // datums as they resolved earlier in this build.
+  const placed =
+    data.referenceAlign &&
+    affineMatrix(
+      referenceAlignMatrix(
+        resolveReferenceAlign(ctx, feature, data.referenceAlign)
+      )
+    );
   const turned = axisTurn ? composeAffine(authored, axisTurn) : authored;
-  const matrix = align ? composeAffine(turned, align) : turned;
+  const aligned = align ? composeAffine(turned, align) : turned;
+  const matrix = placed ? composeAffine(aligned, placed) : aligned;
   // Both primitive planners convert world-space drags through uniform scale.
   const allowUniformScale = ['cylinder', 'box'].includes(
     modifierChainRootPrimitive(document, data.targetBodyId) ?? ''
@@ -1844,7 +1934,12 @@ function buildTransformFeature(
   }
   try {
     // The alternate view follows one result body per transform.
-    if (data.axisRotation || data.csysAlign || stamps.length)
+    if (
+      data.axisRotation ||
+      data.csysAlign ||
+      data.referenceAlign ||
+      stamps.length
+    )
       ctx.idleLineageView?.abandon();
     else
       ctx.idleLineageView?.transform(
@@ -1872,7 +1967,8 @@ export function completePreparedFeatureLineage(
   try {
     const data = feature.data;
     if (data.featureKind === 'transform') {
-      if (data.axisRotation || data.csysAlign) return view.abandon();
+      if (data.axisRotation || data.csysAlign || data.referenceAlign)
+        return view.abandon();
       const { resultBodyId, matrix, allowUniformScale } =
         resolveTransformFeature(ctx, feature, data);
       const transformed = ctx.result.shapes.get(resultBodyId);

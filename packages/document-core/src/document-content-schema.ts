@@ -90,6 +90,26 @@ export function assertTransformStampsSchema(
     assertMinimumProjectSchema(version, 137, 'Repeated copy stamps');
 }
 
+/** M10: the schema that first holds a Move's reference Align. */
+export const REFERENCE_ALIGN_SCHEMA_VERSION = 168;
+
+/**
+ * M10 reference Align (schema v168): a Move, or the command that makes one,
+ * placing its body by two datums. An older reader would build the Move
+ * without it and leave the body where it was.
+ */
+export function assertReferenceAlignSchema(
+  data: unknown,
+  version: unknown
+): void {
+  if (!record(data) || data.referenceAlign === undefined) return;
+  assertMinimumProjectSchema(
+    version,
+    REFERENCE_ALIGN_SCHEMA_VERSION,
+    'Align by references'
+  );
+}
+
 /** M06 ribs (schema v106). */
 export function assertRibSchema(version: unknown): void {
   assertMinimumProjectSchema(version, 101, 'Ribs');
@@ -1489,8 +1509,10 @@ export function assertDocumentContentCommandSchema(
       assertCustomFeatureSchema(document.schemaVersion);
     if (command.kind === 'feature.pattern')
       assertPatternContentSchema(command.payload, document.schemaVersion);
-    if (command.kind === 'feature.transform')
+    if (command.kind === 'feature.transform') {
       assertTransformStampsSchema(command.payload, document.schemaVersion);
+      assertReferenceAlignSchema(command.payload, document.schemaVersion);
+    }
     if (command.kind === 'feature.hole')
       assertHoleContentSchema(command.payload, document.schemaVersion);
     if (
@@ -1522,6 +1544,10 @@ export function assertDocumentContentCommandSchema(
         document.schemaVersion
       );
     }
+    // M10 (schema v168): only a Move carries a reference Align, so a patch
+    // that does is a Move's, however it names its kind.
+    if (command.kind === 'feature.update')
+      assertReferenceAlignSchema(command.payload.data, document.schemaVersion);
     // A hole patch names its kind (the History edit sends the whole data).
     if (
       record(command.payload.data) &&
@@ -2020,8 +2046,10 @@ export function assertDocumentContentSchema(document: ProjectDocument): void {
       assertCustomFeatureSchema(document.schemaVersion);
     if (node.kind === 'feature' && node.data.featureKind === 'pattern')
       assertPatternContentSchema(node.data, document.schemaVersion);
-    if (node.kind === 'feature' && node.data.featureKind === 'transform')
+    if (node.kind === 'feature' && node.data.featureKind === 'transform') {
       assertTransformStampsSchema(node.data, document.schemaVersion);
+      assertReferenceAlignSchema(node.data, document.schemaVersion);
+    }
     if (node.kind === 'feature' && node.data.featureKind === 'hole')
       assertHoleContentSchema(node.data, document.schemaVersion);
     if (node.kind === 'feature' && node.data.featureKind === 'sheet-metal')

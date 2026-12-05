@@ -538,7 +538,8 @@ function plainMoveMatrix(
     FeatureNode['data'],
     { featureKind: 'transform' }
   >;
-  if (move.copy || move.axisRotation || move.csysAlign) return null;
+  if (move.copy || move.axisRotation || move.csysAlign || move.referenceAlign)
+    return null;
   const { translation, rotationDeg, scale, pivot } = move.transform;
   const value = (parameter: ParamValue) =>
     resolveParamValue(
