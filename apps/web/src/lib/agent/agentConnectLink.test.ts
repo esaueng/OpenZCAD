@@ -2,10 +2,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   agentConnectState,
   captureAgentConnectLink,
-  clearAgentConnectRequest,
-  listenForAgentConnect
+  clearAgentConnectRequest
 } from './agentConnectLink';
-import { handOffAgentConnect } from './agentConnectHandoff';
+import {
+  handOffAgentConnect,
+  listenForAgentConnect
+} from './agentConnectHandoff';
 
 const SLOT = 'A'.repeat(22);
 const SECRET = 'B'.repeat(42) + 'A';

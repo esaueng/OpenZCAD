@@ -324,7 +324,6 @@ import type {
 import {
   agentConnectActive,
   agentConnectState,
-  listenForAgentConnect,
   requestAgentConnectCode,
   subscribeAgentConnect
 } from './lib/agent/agentConnectLink';
@@ -23005,7 +23004,21 @@ export function App() {
   );
   const agentCanTakeRef = useRef(false);
   agentCanTakeRef.current = doc !== null && agentConnect.request === null;
-  useEffect(() => listenForAgentConnect(() => agentCanTakeRef.current), []);
+  useEffect(() => {
+    // The answering half loads after mount, out of the entry chunk.
+    let stop: (() => void) | null = null;
+    let live = true;
+    void import('./lib/agent/agentConnectHandoff')
+      .then((module) => {
+        if (live)
+          stop = module.listenForAgentConnect(() => agentCanTakeRef.current);
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+      stop?.();
+    };
+  }, []);
   useEffect(() => {
     // The in-process test pipe exists only in `VITE_E2E=1` builds; the
     // constant drops this import from every other bundle.
@@ -42092,15 +42105,15 @@ export function App() {
         userId={session?.userId ?? null}
         refusal={
           shareSession
-            ? 'This project is open from a share link'
+            ? 'share'
             : encryptedMemberRole === 'viewer' ||
                 collaboration.role === 'viewer'
-              ? 'You can view this project but not edit it'
+              ? 'viewer'
               : // A device copy of encrypted data, or a project whose
                 // encryption is unsettled here: the assistant is off for
                 // it, and no consent can be stored for it.
                 assistantHeldEncrypted
-                ? 'This project must stay encrypted and isn’t settled as an encrypted project on this device'
+                ? 'unsettled'
                 : null
         }
       />

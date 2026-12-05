@@ -9,17 +9,13 @@
  * and out of history before anything else runs, kept in this page's memory
  * only (never storage), and handed to at most one other app tab over a
  * same-origin `BroadcastChannel` when that tab has a project open (the
- * offer itself loads lazily, from `agentConnectHandoff.ts`).
+ * offer and the answer load lazily, from `agentConnectHandoff.ts`).
  */
 
 export const AGENT_CONNECT_PATH = '/agent-connect';
 
 /** `<22 base64url>.<43 base64url>`: the slot id and the pairing secret. */
-const AGENT_CONNECT_FRAGMENT = /^[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}$/;
-
-const CHANNEL_NAME = 'openzcad:agent-connect:v1';
-/** How long a new tab waits for an open tab to take the request. */
-export const AGENT_CONNECT_HANDOFF_MS = 800;
+export const AGENT_CONNECT_FRAGMENT = /^[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}$/;
 
 /** What the connect UI has to show or do. */
 export type AgentConnectRequest =
@@ -105,96 +101,6 @@ export function captureAgentConnectLink(
   // Replaces the entry: Back cannot return to the secret either.
   history.replaceState(history.state, '', '/');
   return AGENT_CONNECT_FRAGMENT.test(fragment) ? fragment : null;
-}
-
-export type HandoffMessage =
-  | { t: 'offer'; id: string; from: string }
-  | { t: 'can'; id: string; tab: string }
-  | { t: 'take'; id: string; tab: string; fragment: string }
-  | { t: 'taken'; id: string; tab: string };
-
-export function randomId(): string {
-  const bytes = new Uint8Array(12);
-  globalThis.crypto.getRandomValues(bytes);
-  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join(
-    ''
-  );
-}
-
-/** This page's id on the handoff channel. */
-export const TAB_ID = typeof crypto === 'undefined' ? 'tab' : randomId();
-
-export function openChannel(): BroadcastChannel | null {
-  try {
-    return typeof BroadcastChannel === 'undefined'
-      ? null
-      : new BroadcastChannel(CHANNEL_NAME);
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Answers other tabs' offers while `canTake()` holds (a project is open,
- * no request is waiting here). A taken link is queued for this tab's card.
- */
-export function listenForAgentConnect(
-  canTake: () => boolean,
-  tabId = TAB_ID
-): () => void {
-  const channel = openChannel();
-  if (!channel) return () => undefined;
-  // One offer at a time: a second answered before the first's fragment
-  // arrived would overwrite it, though both senders were told it was taken.
-  let promised: { id: string; until: number } | null = null;
-  channel.onmessage = (event: MessageEvent<HandoffMessage>) => {
-    const message = event.data;
-    if (!message || typeof message.id !== 'string') return;
-    if (promised && Date.now() > promised.until) promised = null;
-    // The sender chose another tab: this one is free for the next offer.
-    if (
-      message.t === 'take' &&
-      message.tab !== tabId &&
-      message.id === promised?.id
-    )
-      promised = null;
-    if (
-      message.t === 'offer' &&
-      message.from !== tabId &&
-      promised === null &&
-      canTake()
-    ) {
-      promised = {
-        id: message.id,
-        until: Date.now() + AGENT_CONNECT_HANDOFF_MS
-      };
-      channel.postMessage({
-        t: 'can',
-        id: message.id,
-        tab: tabId
-      } satisfies HandoffMessage);
-    } else if (
-      message.t === 'take' &&
-      message.tab === tabId &&
-      message.id === promised?.id
-    ) {
-      promised = null;
-      // Unacknowledged, the sender keeps the link and shows it itself.
-      if (
-        typeof message.fragment !== 'string' ||
-        !AGENT_CONNECT_FRAGMENT.test(message.fragment) ||
-        state.request !== null
-      )
-        return;
-      requestAgentConnectLink(message.fragment);
-      channel.postMessage({
-        t: 'taken',
-        id: message.id,
-        tab: tabId
-      } satisfies HandoffMessage);
-    }
-  };
-  return () => channel.close();
 }
 
 /**

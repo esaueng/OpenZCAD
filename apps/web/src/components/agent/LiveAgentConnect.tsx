@@ -48,9 +48,24 @@ export interface LiveAgentConnectProps {
   project: LiveAgentProject | null;
   /** The signed-in account, or null. */
   userId: string | null;
-  /** Why this user cannot connect an agent to the open project (a viewer). */
-  refusal: string | null;
+  /** Why this user cannot connect an agent to the open project, if so. */
+  refusal: LiveAgentRefusal | null;
 }
+
+/**
+ * Why the open project takes no agent: a share link, a viewer's role, or
+ * an encrypted project not settled as one on this device (a device copy,
+ * unsettled encryption: no consent can be stored for it). Worded here, out
+ * of the entry chunk.
+ */
+export type LiveAgentRefusal = 'share' | 'viewer' | 'unsettled';
+
+const REFUSALS: Record<LiveAgentRefusal, string> = {
+  share: 'This project is open from a share link',
+  viewer: 'You can view this project but not edit it',
+  unsettled:
+    'This project must stay encrypted and isn’t settled as an encrypted project on this device'
+};
 
 export const SCOPE_CHOICES: readonly {
   scope: AgentScope;
@@ -106,8 +121,9 @@ export function LiveAgentConnect({
   host,
   project,
   userId,
-  refusal
+  refusal: refusalCode
 }: LiveAgentConnectProps) {
+  const refusal = refusalCode ? REFUSALS[refusalCode] : null;
   const state = useSyncExternalStore(subscribeAgentConnect, agentConnectState);
   const connections = useSyncExternalStore(
     liveAgentConnections.subscribe,

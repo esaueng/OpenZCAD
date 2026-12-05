@@ -375,11 +375,7 @@ describe('LiveAgentConnect', () => {
   it('a user made a viewer while the card is open cannot approve', async () => {
     const { rerender } = render(<LiveAgentConnect {...props()} />);
     await openCard();
-    rerender(
-      <LiveAgentConnect
-        {...props({ refusal: 'You can view this project but not edit it' })}
-      />
-    );
+    rerender(<LiveAgentConnect {...props({ refusal: 'viewer' })} />);
     await vi.waitFor(() =>
       expect(
         screen.queryByRole('dialog', { name: 'Connect an agent' })
@@ -393,11 +389,7 @@ describe('LiveAgentConnect', () => {
   });
 
   it('tells a viewer why it cannot connect, and opens no channel', async () => {
-    render(
-      <LiveAgentConnect
-        {...props({ refusal: 'You can view this project but not edit it' })}
-      />
-    );
+    render(<LiveAgentConnect {...props({ refusal: 'viewer' })} />);
     act(() => requestAgentConnectLink(FRAGMENT));
     expect((await screen.findByRole('status')).textContent).toContain(
       'Only people who can edit it can connect an agent.'
