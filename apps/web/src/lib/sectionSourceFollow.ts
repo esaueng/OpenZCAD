@@ -193,7 +193,13 @@ export function followSectionSource(
       ...(bodyId ? { bodyId } : {})
     };
   }
-  const basis = facing(plane.basis, section.basis?.normal);
+  // Only a face's normal is found again with a guessed sign (its pick is
+  // the seed); a datum's or a sketch's is authored, and a datum turned
+  // past square is meant to carry its cut over with it.
+  const basis =
+    source.kind === 'reference' && source.ref.type === 'face'
+      ? facing(plane.basis, section.basis?.normal)
+      : plane.basis;
   const atPlane: SectionViewSettings = {
     ...section,
     plane: nearestSectionAxis(basis.normal),

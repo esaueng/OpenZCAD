@@ -143,6 +143,35 @@ describe('followSectionSource on a face', () => {
 });
 
 describe('followSectionSource on a datum', () => {
+  it('turns the cut over with a datum turned past square', () => {
+    // An edit turns the datum's authored normal from +Z to -Z: the cut
+    // stays on the side its signed offset names, of the datum as it is.
+    const { featureId, document } = withDatum(10);
+    const pick = sectionCutOnDatum(document, featureId, cube);
+    if (!pick.ok) throw new Error(pick.reason);
+    const turned = {
+      ...document,
+      derived: {
+        ...document.derived,
+        datumFrames: {
+          [featureId]: {
+            ...lidFrame(10),
+            v: { x: 0, y: -1, z: 0 },
+            normal: { x: 0, y: 0, z: -1 }
+          }
+        }
+      }
+    };
+    const follow = followSectionSource(pick.section, onFaces(turned), cube);
+    expect(follow?.kind).toBe('moved');
+    if (follow?.kind !== 'moved') return;
+    expect(follow.section.basis).toEqual({
+      origin: [0, 0, 10],
+      normal: [0, 0, -1]
+    });
+    expect(follow.section.offset).toBe(pick.section.offset);
+  });
+
   it('follows the datum to its new frame', () => {
     const { featureId, document } = withDatum(10);
     const pick = sectionCutOnDatum(document, featureId, cube);
