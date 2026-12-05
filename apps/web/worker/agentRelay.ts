@@ -826,13 +826,19 @@ export class AgentRelay extends DurableObject {
         } satisfies TabSession);
       }
     }
+    // The session check waited on the database: the session may have ended
+    // (its end set the alarm) or an end may have started closing (its close
+    // set the drain deadline) meanwhile.
+    if (this.record?.state !== 'paired') return;
     const latest = this.tabSession()?.session ?? session;
-    await this.relayContext.storage.setAlarm(
-      Math.min(
-        latest.lastFrameAt + AGENT_RELAY_IDLE_MS,
-        now + AGENT_RELAY_SESSION_RECHECK_MS
-      )
+    let next = Math.min(
+      latest.lastFrameAt + AGENT_RELAY_IDLE_MS,
+      now + AGENT_RELAY_SESSION_RECHECK_MS
     );
+    if (this.closing.size > 0) {
+      next = Math.min(next, this.closingSince + AGENT_RELAY_CLOSE_DRAIN_MS);
+    }
+    await this.relayContext.storage.setAlarm(next);
   }
 
   /**

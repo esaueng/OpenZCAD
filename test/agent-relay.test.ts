@@ -783,6 +783,58 @@ describe('agent relay session end', () => {
     }
   });
 
+  it('keeps the drain deadline when a close lands during the session check', async () => {
+    let checking!: () => void;
+    const checkStarted = new Promise<void>((resolve) => (checking = resolve));
+    let answer!: () => void;
+    const answered = new Promise<void>((resolve) => (answer = resolve));
+    const relays = new RelayNamespaces({
+      DB: {
+        prepare: () => ({
+          bind: () => ({
+            first: async () => {
+              checking();
+              await answered;
+              return { live: 1 };
+            }
+          })
+        })
+      }
+    });
+    const slot = slotId(38);
+    const { tab } = await pair(relays, slot, 'user_a', PREMIUM, {
+      table: 'auth_sessions',
+      tokenHash: 'a'.repeat(64)
+    });
+    const account = relays.account('user_a');
+    const spy = vi
+      .spyOn(account, 'reserve')
+      .mockImplementation(() => new Promise(() => {}));
+    try {
+      vi.setSystemTime(START + AGENT_RELAY_SESSION_RECHECK_MS);
+      const alarm = relays.relay(slot).alarm();
+      await checkStarted;
+      // While the database answers, the tab sends a frame whose reservation
+      // stalls and closes, which sets the drain deadline.
+      void deliver(relays, slot, tab, frame(AGENT_RELAY_MAX_FRAME_BYTES, 24));
+      void deliver(relays, slot, tab, frame(AGENT_RELAY_MAX_FRAME_BYTES, 25));
+      const closedAt = Date.now();
+      void clientCloses(relays, slot, tab);
+      await vi.waitFor(() =>
+        expect(relays.relayContexts.get(slot)!.alarm()).toBe(
+          closedAt + AGENT_RELAY_CLOSE_DRAIN_MS
+        )
+      );
+      answer();
+      await alarm;
+      expect(relays.relayContexts.get(slot)!.alarm()).toBe(
+        closedAt + AGENT_RELAY_CLOSE_DRAIN_MS
+      );
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('ends a paired slot whose sockets vanished without a close event', async () => {
     const relays = new RelayNamespaces();
     const slot = slotId(23);
