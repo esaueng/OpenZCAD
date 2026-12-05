@@ -121,6 +121,7 @@ import type { ThumbnailCloudTransport } from '../lib/cloudThumbnail';
 import type { DimensionMode } from '../lib/keypad';
 import { createLazyPanel } from './LazyPanel';
 import type { AnalysisPanel as AnalysisPanelComponent } from './AnalysisPanel';
+import type { ClearStageRequest } from '../lib/autoCamera';
 import {
   analysisRuntime,
   useAnalysisRuntime
@@ -193,13 +194,19 @@ interface ViewerShellProps {
   onCloseFrameRateOverlay?: () => void;
   settings: ViewerSettings;
   fitSignal: number;
+  /** When the user last asked for Fit (ModelViewer). */
+  fitRequestedAt?: number;
   /** Increment to finish a spline through the points placed so far. */
   finishSketchCurveSignal?: number;
   autoFrame?: AutoFrameRequest | null;
   creationFrame?: AutoFrameRequest | null;
-  /** Bumped to keep the model in the clear stage (ModelViewer). */
-  clearStageRequest?: number;
-  viewRequest: { view: ViewRequestTarget; nonce: number } | null;
+  /** Asks to keep the model in the clear stage (ModelViewer). */
+  clearStageRequests?: readonly ClearStageRequest[];
+  viewRequest: {
+    view: ViewRequestTarget;
+    nonce: number;
+    requestedAt?: number;
+  } | null;
   normalToFaceRequest: NormalToFaceRequest | null;
   units: string;
   editableBodyIds: string[];
@@ -566,10 +573,11 @@ export function ViewerShell({
   onCloseFrameRateOverlay,
   settings,
   fitSignal,
+  fitRequestedAt,
   finishSketchCurveSignal = 0,
   autoFrame = null,
   creationFrame = null,
-  clearStageRequest = 0,
+  clearStageRequests,
   viewRequest,
   normalToFaceRequest,
   units,
@@ -1075,10 +1083,11 @@ export function ViewerShell({
         sectionMoving={sectionMoving}
         analysisOverlay={analysis.overlay}
         fitSignal={fitSignal}
+        fitRequestedAt={fitRequestedAt}
         finishSketchCurveSignal={finishSketchCurveSignal}
         autoFrame={autoFrame}
         creationFrame={creationFrame}
-        clearStageRequest={clearStageRequest}
+        clearStageRequests={clearStageRequests}
         viewRequest={viewRequest}
         normalToFaceRequest={normalToFaceRequest}
         units={units}

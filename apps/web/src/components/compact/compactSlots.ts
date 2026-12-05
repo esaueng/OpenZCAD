@@ -6,6 +6,7 @@ import {
   type ReactNode
 } from 'react';
 import type { WorkspaceMode } from '../../lib/panelState';
+import type { RequestClearStage } from '../../lib/autoCamera';
 import type {
   SelectionCalloutVerb,
   SelectionCalloutVerbId
@@ -298,6 +299,16 @@ export interface CompactPanels {
   onOpen(panel: CompactPanelId | null): void;
   /** Warnings on the model; the header's count opens Diagnostics. */
   warningCount: number;
+  /**
+   * Asks for the model to be kept clear of the sheet (the viewer reframes
+   * only if part of it is covered). Called once the panel sheet has risen
+   * at the stage's side, a phone held landscape: there it stood over the
+   * model's right half (owner design review N11). `since` is when the sheet
+   * came to stand there: a view the user asks for after it wins. The
+   * returned call takes the request back, as the sheet closes or stops
+   * standing at the side before the viewer has acted on it.
+   */
+  onStageCovered?: RequestClearStage;
 }
 
 /** One action the selection sheet offers. */

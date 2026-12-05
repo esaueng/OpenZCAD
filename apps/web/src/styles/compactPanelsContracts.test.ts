@@ -1,0 +1,138 @@
+import { readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { describe, expect, it } from 'vitest';
+
+/**
+ * The compact panel sheet's density and the panel bar held landscape (the
+ * owner's design review on a 440 × 956 pt phone, findings N8, N10 and N11):
+ * sizes happy-dom cannot lay out. `test/e2e/compact-panel-density.spec.ts`
+ * measures the same in a browser.
+ */
+const css = readFileSync(
+  join(resolve(__dirname), 'components', 'compact-shell.css'),
+  'utf8'
+).replace(/\/\*[\s\S]*?\*\//g, '');
+
+/** The declarations of every rule whose selector list is exactly `selector`. */
+function rules(source: string, selector: string): string[] {
+  const found: string[] = [];
+  const pattern = /([^{}]+)\{([^{}]*)\}/g;
+  for (const match of source.matchAll(pattern)) {
+    const selectors = match[1]!.trim().replace(/\s+/g, ' ');
+    if (selectors === selector) found.push(match[2]!);
+  }
+  return found;
+}
+
+/** Every selector list (normalised) that the rule `declaration` sits in. */
+function selectorsWith(source: string, declaration: RegExp): string[] {
+  const found: string[] = [];
+  for (const match of source.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    if (declaration.test(match[2]!)) {
+      found.push(match[1]!.trim().replace(/\s+/g, ' '));
+    }
+  }
+  return found;
+}
+
+/** The bodies of every `@media` block whose prelude is exactly `query`. */
+function mediaBlocks(source: string, query: string): string[] {
+  const blocks: string[] = [];
+  let from = 0;
+  for (;;) {
+    const at = source.indexOf(`@media ${query} {`, from);
+    if (at < 0) return blocks;
+    const open = source.indexOf('{', at);
+    let depth = 0;
+    for (let index = open; index < source.length; index += 1) {
+      if (source[index] === '{') depth += 1;
+      if (source[index] === '}' && --depth === 0) {
+        blocks.push(source.slice(open + 1, index));
+        from = index;
+        break;
+      }
+    }
+  }
+}
+
+const sideSheet = mediaBlocks(
+  css,
+  '(orientation: landscape) and (max-height: 500px)'
+).find((block) => /--compact-side-sheet-w:/.test(block));
+
+describe('compact panel sheet density', () => {
+  it('sizes the disclosure chevron as a glyph, not a 44px target (N8)', () => {
+    // The chevron is an icon inside the toggle; the toggle is the target.
+    for (const selector of selectorsWith(
+      css,
+      /min-width:\s*var\(--compact-target\)/
+    )) {
+      expect(selector).not.toMatch(
+        /(^|,\s*)\.compact-panel-list \.disclosure-chevron\b/
+      );
+    }
+    const glyphs = selectorsWith(css, /width:\s*20px/).join('\n');
+    expect(glyphs).toContain(
+      '.compact-panel-list.is-objects .disclosure-chevron'
+    );
+    expect(glyphs).toContain(
+      '.compact-panel-list.is-objects :is(.feature-icon, .row-visibility) svg'
+    );
+    expect(
+      rules(css, '.compact-panel-list.is-objects .consumed-toggle').join('')
+    ).toMatch(/font-size:\s*15px/);
+  });
+
+  it('lets a step’s value give way before its name (N10)', () => {
+    const value = rules(css, '.compact-row-value').join('');
+    expect(value).toMatch(/flex:\s*1 1 0;/);
+    expect(value).toMatch(/max-width:\s*max-content/);
+    expect(rules(css, '.compact-row-text').join('')).toMatch(
+      /flex:\s*0 1 auto;/
+    );
+  });
+});
+
+describe('compact landscape (N11)', () => {
+  it('keeps the panel bar to one 44px row', () => {
+    expect(sideSheet).toBeDefined();
+    expect(sideSheet).toMatch(/--compact-tabs-h:\s*var\(--compact-target\)/);
+    expect(
+      rules(sideSheet!, ".app-shell[data-shell='compact'] .compact-tab").join(
+        ''
+      )
+    ).toMatch(/flex-direction:\s*row/);
+  });
+
+  // Review of #2712: at 360 × 320 with Comments in the bar each tab was
+  // about 70px, and "Parameters" beside its icon ran past its button.
+  it('never lets a panel’s name spill past its tab', () => {
+    const label = rules(
+      sideSheet!,
+      ".app-shell[data-shell='compact'] .compact-tab-label"
+    ).join('');
+    expect(label).toMatch(/overflow:\s*hidden/);
+    expect(label).toMatch(/text-overflow:\s*ellipsis/);
+    expect(label).toMatch(/white-space:\s*nowrap/);
+    expect(
+      rules(sideSheet!, ".app-shell[data-shell='compact'] .compact-tab").join(
+        ''
+      )
+    ).toMatch(/container:\s*compact-tab \/ inline-size/);
+    const narrow =
+      /@container compact-tab \(max-width: [\d.]+px\) \{([^{}]*\{[^{}]*\})\s*\}/.exec(
+        sideSheet!
+      );
+    expect(narrow).not.toBeNull();
+    expect(
+      rules(
+        narrow![1]!,
+        ".app-shell[data-shell='compact'] .compact-tab-label"
+      ).join('')
+    ).toMatch(/display:\s*none/);
+  });
+
+  it('draws the phone’s 88px cube beside the side sheet', () => {
+    expect(sideSheet).toMatch(/--cube-size:\s*88px/);
+  });
+});

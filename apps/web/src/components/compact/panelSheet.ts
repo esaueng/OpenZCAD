@@ -46,3 +46,10 @@ export function togglePanelSheet(
 ): CompactPanelId | null {
   return open !== null ? null : (last ?? 'history');
 }
+
+/**
+ * Where the compact sheet stands at the stage's side rather than across its
+ * foot: a phone held landscape (compact-shell.css's side sheet).
+ */
+export const COMPACT_SIDE_SHEET_MEDIA =
+  '(orientation: landscape) and (max-height: 500px)';
