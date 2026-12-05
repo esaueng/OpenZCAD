@@ -7,7 +7,8 @@ exports every sheet as one vector PDF, in tab order, with each page's own
 paper size, orientation and title block. The active sheet still exports by
 itself. View properties can inherit the sheet scale, choose a preset or
 take a typed paper-to-model ratio of positive whole numbers from 1 to 1000.
-The editor label shows differing ratios. Layout and picking use the
+The editor and printed page label differing ratios. Each view chooses its
+scale independently, including views aligned with a base. Layout and picking use the
 view's scale, while annotations keep their model values. Fit and Auto scale
 preserve explicit view and detail scales. Older schemas refuse view scale
 overrides in the document, edit history and drawing commands. Evidence:

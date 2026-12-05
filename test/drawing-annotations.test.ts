@@ -1934,4 +1934,9 @@ it('scales the view and dimension geometry while preserving the measured text', 
   expect(original.layer.texts.map(({ text }) => text)).toEqual(['20']);
   expect(scaled.layer.texts.map(({ text }) => text)).toEqual(['20']);
   expect(scaled.layer.strokes).not.toEqual(original.layer.strokes);
+  expect(original.page.texts.some(({ text }) => text === 'SCALE 3:2')).toBe(
+    false
+  );
+  expect(scaled.page.texts.some(({ text }) => text === 'SCALE 3:2')).toBe(true);
+  expect(scaled.page.crowdedScaleNotes).toBeUndefined();
 });

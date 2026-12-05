@@ -1358,7 +1358,7 @@ describe('D01 multi-sheet PDF and view scale', () => {
       normalizeDocument({
         ...scaled,
         schemaVersion: PROJECT_DOCUMENT_SCHEMA_VERSION - 1
-      })
+      } as unknown as ProjectDocument)
     ).toThrow(/drawing view scale/i);
     expect(() =>
       normalizeDocument({
@@ -1368,7 +1368,7 @@ describe('D01 multi-sheet PDF and view scale', () => {
           sheets: [sheet(document.bodyOrder)]
         },
         commandLog: []
-      })
+      } as unknown as ProjectDocument)
     ).toThrow(/drawing view scale/i);
     manager.undo();
     expect(front(manager.document).scale).toBeUndefined();

@@ -171,7 +171,7 @@ import {
 import {
   autoScaleSheet,
   composeSheetPage,
-  sectionNoteRefusal,
+  sheetPrintNoteRefusal,
   sectionCaption,
   textWidthMm,
   detailCaption,
@@ -180,7 +180,7 @@ import {
   SHEET_STROKE_ORDER,
   type ComposedView,
   fitViewsToSheet,
-  effectiveViewScale,
+  differingViewScale,
   viewPaperPerModelUnit,
   freeViewCenter,
   nextViewOrientation,
@@ -4559,16 +4559,22 @@ function ViewScaleField({
           }}
         >
           {inherited && (
-            <option value="">Sheet scale ({formatDrawingScale(inherited)})</option>
+            <option value="">
+              Sheet scale ({formatDrawingScale(inherited)})
+            </option>
           )}
           {DRAWING_SCALE_PRESETS.map((preset) => (
-            <option key={formatDrawingScale(preset)} value={formatDrawingScale(preset)}>
+            <option
+              key={formatDrawingScale(preset)}
+              value={formatDrawingScale(preset)}
+            >
               {formatDrawingScale(preset)}
             </option>
           ))}
-          {value && !DRAWING_SCALE_PRESETS.some((preset) => formatDrawingScale(preset) === value) && (
-            <option value={value}>{value}</option>
-          )}
+          {value &&
+            !DRAWING_SCALE_PRESETS.some(
+              (preset) => formatDrawingScale(preset) === value
+            ) && <option value={value}>{value}</option>}
         </select>
       </label>
       <label className="drawing-field">
@@ -4628,6 +4634,15 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     pages: readonly SheetPage[];
     includesOutdated: boolean;
   } | null>(null);
+  // Geometry and lazy analysis may publish a new document object with
+  // the same editable content while a sheet is being prepared.
+  const batchChanged =
+    pdfBatch !== null &&
+    (pdfBatch.document.projectId !== document.projectId ||
+      pdfBatch.document.version !== document.version ||
+      pdfBatch.document.drawings !== document.drawings ||
+      pdfBatch.document.name !== document.name ||
+      pdfBatch.document.units !== document.units);
   const editingSheet =
     sheets.find((entry) => entry.sheetId === selectedSheetId) ?? initialSheet;
   // Draw one sheet at a time through the ordinary projection, annotation
@@ -4671,7 +4686,8 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   useEffect(() => {
     if (geometryPending || !editingSheet) return;
     retainedFor(document.projectId).selectedSheetId = editingSheet.sheetId;
-    if (selectedSheetId !== editingSheet.sheetId) setSelectedSheetId(editingSheet.sheetId);
+    if (selectedSheetId !== editingSheet.sheetId)
+      setSelectedSheetId(editingSheet.sheetId);
   }, [document.projectId, geometryPending, selectedSheetId, editingSheet]);
   const { onActiveSheetChange } = props;
   const shownSheetId = editingSheet?.sheetId ?? null;
@@ -6778,20 +6794,28 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         sheet.projectionAngle
       );
       const k = drawingPaperPerModelUnit(sheet.scale, document.units);
-      const baseExtent = estimateViewExtent(bodies, base.bodyIds, base.orientation);
-      const baseBox = baseExtent ? viewPageBox(base, baseExtent, sheet, document.units) : null;
+      const baseExtent = estimateViewExtent(
+        bodies,
+        base.bodyIds,
+        base.orientation
+      );
+      const baseBox = baseExtent
+        ? viewPageBox(base, baseExtent, sheet, document.units)
+        : null;
       const box = estimateViewExtent(bodies, viewBodies, addOrientation);
       const gap = 15;
       if (drawingViewAlignment(base.orientation, addOrientation) === 'row') {
         const half =
-          ((baseBox?.width ?? 0) + ((box?.maxU ?? 0) - (box?.minU ?? 0)) * k) / 2;
+          ((baseBox?.width ?? 0) + ((box?.maxU ?? 0) - (box?.minU ?? 0)) * k) /
+          2;
         centerMm = {
           x: base.centerMm.x + side * (half + gap),
           y: base.centerMm.y
         };
       } else {
         const half =
-          ((baseBox?.height ?? 0) + ((box?.maxV ?? 0) - (box?.minV ?? 0)) * k) / 2;
+          ((baseBox?.height ?? 0) + ((box?.maxV ?? 0) - (box?.minV ?? 0)) * k) /
+          2;
         centerMm = {
           x: base.centerMm.x,
           y: base.centerMm.y + side * (half + gap)
@@ -6867,7 +6891,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     if (substituting) setRowSubstitute(null);
     // #2110: nor with an approximate section's note printed over another
     // mark, where it would not be read.
-    const crowded = sectionNoteRefusal(page);
+    const crowded = sheetPrintNoteRefusal(page);
     if (crowded) {
       props.onStatus(crowded);
       return;
@@ -8449,7 +8473,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   // (#2110) an approximate section's note has no clear place by it.
   const offPaper =
     offPaperReason(composed?.offPaper) ??
-    (composed && !composed.ghost ? sectionNoteRefusal(composed.page) : null);
+    (composed && !composed.ghost ? sheetPrintNoteRefusal(composed.page) : null);
   // #2382: the model this sheet draws failed to rebuild. Without a kept
   // drawing of the earlier model, nothing on screen is the design.
   const sourceFailureReason = sourceRefusal(status?.kind !== 'ready');
@@ -8496,15 +8520,22 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     !failureBlocks &&
     (status?.kind === 'pending' ||
       !rowsSettled ||
-      (sheetReady && !outdated && !refusalReason && !drawsWaiting && viewsPending));
+      (sheetReady &&
+        !outdated &&
+        !refusalReason &&
+        !drawsWaiting &&
+        viewsPending));
   const pdfBatchFailure = !pdfBatch
     ? null
-    : pdfBatch.document !== document
+    : batchChanged
       ? 'The drawing changed during export. Export all sheets again.'
       : exportReason && !exportPending
         ? `${sheet?.name ?? 'Drawing sheet'}: ${exportReason}`
         : null;
-  const batchPage = pdfBatch && !exportPending && exportReason === null && !composed?.ghost ? page : null;
+  const batchPage =
+    pdfBatch && !exportPending && exportReason === null && !composed?.ghost
+      ? page
+      : null;
   const batchOutdated = keptDrawing !== null;
   useEffect(() => {
     if (!pdfBatch || pdfBatch.pages.length === sheets.length) return;
@@ -8523,23 +8554,45 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   const loadReferenceImage = useRef(props.loadReferenceImage);
   loadReferenceImage.current = props.loadReferenceImage;
   useEffect(() => {
-    if (!pdfBatch || pdfBatch.pages.length !== pdfBatch.document.drawings?.sheets.length)
+    if (
+      !pdfBatch ||
+      pdfBatch.pages.length !== pdfBatch.document.drawings?.sheets.length
+    )
       return;
-    if (pdfBatch.document !== document) {
+    if (batchChanged) {
       setPdfBatch(null);
-      setExportStatus.current('The drawing changed during export. Export all sheets again.');
+      setExportStatus.current(
+        'The drawing changed during export. Export all sheets again.'
+      );
       return;
     }
     let cancelled = false;
     const save = async () => {
       try {
         const images = pdfBatch.pages.flatMap((page) => page.images ?? []);
-        const pictures = await loadPagePictures(images, loadReferenceImage.current, pictureJpegBytes);
-        if (cancelled || documentRef.current !== pdfBatch.document) return;
-        if (images.length > 0 && !pictures) throw new SheetPictureUnavailableError();
-        const name = drawingExportFileName(document.name, 'all-sheets', 'pdf');
-        const bytes = sheetPagesToPdf(pdfBatch.pages, document.name, pictures ?? undefined);
-        const saved = await saveCadBinaryFile(name, 'pdf', bytes as Uint8Array<ArrayBuffer>);
+        const pictures = await loadPagePictures(
+          images,
+          loadReferenceImage.current,
+          pictureJpegBytes
+        );
+        if (cancelled) return;
+        if (images.length > 0 && !pictures)
+          throw new SheetPictureUnavailableError();
+        const name = drawingExportFileName(
+          pdfBatch.document.name,
+          'all-sheets',
+          'pdf'
+        );
+        const bytes = sheetPagesToPdf(
+          pdfBatch.pages,
+          pdfBatch.document.name,
+          pictures ?? undefined
+        );
+        const saved = await saveCadBinaryFile(
+          name,
+          'pdf',
+          bytes as Uint8Array<ArrayBuffer>
+        );
         if (cancelled) return;
         setExportStatus.current(
           saved
@@ -8548,7 +8601,9 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         );
       } catch (error) {
         if (!cancelled)
-          setExportStatus.current(error instanceof Error ? error.message : 'Drawing export failed.');
+          setExportStatus.current(
+            error instanceof Error ? error.message : 'Drawing export failed.'
+          );
       } finally {
         if (!cancelled) setPdfBatch(null);
       }
@@ -8557,7 +8612,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     return () => {
       cancelled = true;
     };
-  }, [pdfBatch, document]);
+  }, [pdfBatch, batchChanged]);
 
   if (pdfBatch) {
     const saving = pdfBatch.pages.length >= sheets.length;
@@ -8570,7 +8625,11 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
               : `Preparing sheet ${pdfBatch.pages.length + 1} of ${sheets.length}: ${sheet?.name ?? ''}`}
           </p>
           {!saving && (
-            <button type="button" className="secondary" onClick={() => setPdfBatch(null)}>
+            <button
+              type="button"
+              className="secondary"
+              onClick={() => setPdfBatch(null)}
+            >
               Cancel export
             </button>
           )}
@@ -9007,7 +9066,11 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
             onCommit={(scale) =>
               run(
                 commandFactories.updateDrawingView(
-                  { sheetId: sheet.sheetId, viewId: selectedView.viewId, scale },
+                  {
+                    sheetId: sheet.sheetId,
+                    viewId: selectedView.viewId,
+                    scale
+                  },
                   'Scale drawing view'
                 )
               )
@@ -10365,13 +10428,8 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
               const pad = 3;
               const ready = state?.state === 'ready';
               const name = viewLabel(view);
-              const scale = effectiveViewScale(view, shownSheet);
-              const sheetScale = shownSheet.scale;
-              const label =
-                scale.numerator * sheetScale.denominator ===
-                sheetScale.numerator * scale.denominator
-                  ? name
-                  : `${name} (${formatDrawingScale(scale)})`;
+              const scale = differingViewScale(view, shownSheet);
+              const label = scale ? `${name} (${scale})` : name;
               const notBuilt =
                 state?.state === 'error' && state.notBuilt === true;
               const shownLabel =

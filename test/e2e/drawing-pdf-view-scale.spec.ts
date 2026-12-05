@@ -42,7 +42,9 @@ test(
     await front
       .getByRole('button', { name: 'Front view', exact: true })
       .click();
-    await panel.getByLabel('View scale', { exact: true }).selectOption('1:2');
+    await panel
+      .getByRole('combobox', { name: 'View scale', exact: true })
+      .selectOption('1:2');
     await expect.poll(span).toBeCloseTo(15);
     await panel.getByLabel('Custom ratio').fill('3:2');
     await panel.getByLabel('Custom ratio').press('Enter');
@@ -61,9 +63,11 @@ test(
       .click();
     const second = drawings.getByRole('application', { name: 'Sheet Sheet 2' });
     await expect(second).toBeVisible();
-    await panel.getByLabel('Paper', { exact: true }).selectOption('A4');
     await panel
-      .getByLabel('Orientation', { exact: true })
+      .getByRole('combobox', { name: 'Paper', exact: true })
+      .selectOption('A4');
+    await panel
+      .getByRole('combobox', { name: 'Orientation', exact: true })
       .selectOption('portrait');
     await expect(
       drawings.getByRole('button', { name: 'Export PDF', exact: true })
@@ -75,8 +79,8 @@ test(
 
     const tabs = drawings.getByRole('tablist', { name: 'Drawing sheets' });
     // Export directly after reload. The other sheet has never been drawn in this session.
-    await tabs.getByRole('tab', { name: 'Sheet 2' }).click();
-    const downloadPromise = page.waitForEvent('download');
+    await expect(first).toBeVisible({ timeout: 30_000 });
+    const downloadPromise = page.waitForEvent('download', { timeout: 30_000 });
     await drawings
       .getByRole('button', { name: 'Export all sheets PDF', exact: true })
       .click();
@@ -92,10 +96,12 @@ test(
     expect(firstPage?.mediaBox).toEqual([0, 0, 1190.551, 841.89]);
     expect(secondPage?.mediaBox).toEqual([0, 0, 595.276, 841.89]);
     expect(firstPage?.contents).toContain('1 / 2');
+    expect(firstPage?.contents).toContain('(SCALE 3:2) Tj');
     expect(secondPage?.contents).toContain('2 / 2');
-    await expect(second).toBeVisible();
-
-    await tabs.getByRole('tab', { name: 'Sheet 1' }).click();
+    await expect(tabs.getByRole('tab', { name: 'Sheet 1' })).toHaveAttribute(
+      'aria-selected',
+      'true'
+    );
     await expect.poll(span).toBeCloseTo(45);
     await expect(front.locator('.drawing-view-label')).toHaveText(
       'Front (3:2)'

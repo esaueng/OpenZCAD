@@ -31,7 +31,12 @@ import {
   type AnnotationResolution
 } from './annotations';
 import { auditDrawingDimensions } from './dimensionAudit';
-import { viewPaperPerModelUnit, type ComposedView } from './sheetPage';
+import {
+  differingViewScale,
+  viewPageBox,
+  viewPaperPerModelUnit,
+  type ComposedView
+} from './sheetPage';
 
 /**
  * D06 slice E: what the assistant is told about the Draw sheet the user is
@@ -196,13 +201,16 @@ export function drawingAssistantDigest(input: {
         };
       }
     );
+    const scale = differingViewScale(view, sheet);
+    const box = bounds ? viewPageBox(view, bounds, sheet, units) : null;
     return {
       viewId: view.viewId,
       orientation: view.orientation,
+      ...(scale ? { scale } : {}),
       parentViewId: view.parentViewId ?? null,
       centerMm: { x: roundMm(view.centerMm.x), y: roundMm(view.centerMm.y) },
-      widthMm: bounds ? roundMm((bounds.maxU - bounds.minU) * k) : 0,
-      heightMm: bounds ? roundMm((bounds.maxV - bounds.minV) * k) : 0,
+      widthMm: roundMm(box?.width ?? 0),
+      heightMm: roundMm(box?.height ?? 0),
       bodyIds: [...view.bodyIds],
       edgeInventoryComplete: ready && entry !== undefined && entry.complete,
       edges

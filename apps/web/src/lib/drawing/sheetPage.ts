@@ -3,6 +3,7 @@ import {
   DRAWING_SCALE_PRESETS,
   DRAWING_VIEW_FRAMES,
   DRAWING_VIEW_ORIENTATIONS,
+  DRAWING_VIEW_LABELS,
   drawingPaperMm,
   drawingPaperPerModelUnit,
   drawingFreeSectionLine,
@@ -110,6 +111,8 @@ export interface SheetPage {
    * Absent when every note has a place of its own.
    */
   crowdedSectionNotes?: { viewId: DrawingViewId; label: string }[];
+  /** Views whose scale note found no clear place on the paper. */
+  crowdedScaleNotes?: string[];
   /**
    * #2463: the views this page draws using the active configuration in
    * place of a pinned row that cannot be built, as the export the user
@@ -374,6 +377,18 @@ export function effectiveViewScale(
   sheet: Pick<DrawingSheet, 'scale'>
 ): DrawingSheet['scale'] {
   return view.detail?.scale ?? view.scale ?? sheet.scale;
+}
+
+/** The effective ratio's label when it differs from the sheet's ratio. */
+export function differingViewScale(
+  view: Pick<DrawingView, 'detail' | 'scale'>,
+  sheet: Pick<DrawingSheet, 'scale'>
+): string | null {
+  const scale = effectiveViewScale(view, sheet);
+  return scale.numerator * sheet.scale.denominator ===
+    sheet.scale.numerator * scale.denominator
+    ? null
+    : formatDrawingScale(scale);
 }
 
 export function viewPaperPerModelUnit(
@@ -2543,7 +2558,30 @@ export function composeSheetPage(
   // view, text, line and picture the page prints, of the title block, and
   // of the border's line as it prints, at its pen (#2439).
   const crowded: NonNullable<SheetPage['crowdedSectionNotes']> = [];
-  if (marks.notes.length > 0) {
+  const crowdedScales: string[] = [];
+  const scaleNotes = views.flatMap(({ view, projection }) => {
+    // A detail's printed caption already states its scale.
+    const scale = !view.detail && differingViewScale(view, sheet);
+    if (!scale || !projection.bounds) return [];
+    const box = viewPageBox(view, projection.bounds, sheet, context.units);
+    const name = view.section
+      ? sectionCaption(view.section.label)
+      : view.auxiliary
+        ? auxiliaryCaption(view.auxiliary.label)
+        : DRAWING_VIEW_LABELS[view.orientation];
+    return [
+      {
+        box,
+        name,
+        text: `SCALE ${scale}`,
+        centerX: view.centerMm.x,
+        captionY: box.y - SECTION_CAPTION_GAP_MM,
+        below: true
+      }
+    ];
+  });
+  const scaleTexts: SheetText[] = [];
+  if (marks.notes.length > 0 || scaleNotes.length > 0) {
     const pen =
       (sheet.format?.lineWidthsMm?.border ?? SHEET_STROKE_WIDTH_MM.border) / 2;
     const [left, bottom, right, top] = [
@@ -2618,7 +2656,13 @@ export function composeSheetPage(
       ]
     );
     for (const note of marks.notes) {
-      const placed = sectionNotePlacement(note, paper, frame, obstacles);
+      const placed = viewNotePlacement(
+        note,
+        SECTION_APPROXIMATE_NOTE,
+        paper,
+        frame,
+        obstacles
+      );
       marks.texts.push({
         x: placed.x,
         y: placed.y,
@@ -2628,6 +2672,23 @@ export function composeSheetPage(
       });
       if (placed.crowded)
         crowded.push({ viewId: note.viewId, label: note.label });
+    }
+    for (const note of scaleNotes) {
+      const placed = viewNotePlacement(
+        note,
+        note.text,
+        paper,
+        frame,
+        obstacles
+      );
+      scaleTexts.push({
+        x: placed.x,
+        y: placed.y,
+        sizeMm: SECTION_NOTE_MM,
+        text: note.text,
+        align: 'middle'
+      });
+      if (placed.crowded) crowdedScales.push(note.name);
     }
   }
   // Views and annotations can be placed past the paper's edge (a smaller
@@ -2661,6 +2722,7 @@ export function composeSheetPage(
       : {}),
     ...(images.length > 0 ? { images } : {}),
     ...(crowded.length > 0 ? { crowdedSectionNotes: crowded } : {}),
+    ...(crowdedScales.length > 0 ? { crowdedScaleNotes: crowdedScales } : {}),
     ...(context.substitution?.length
       ? { substitution: context.substitution }
       : {}),
@@ -2681,6 +2743,7 @@ export function composeSheetPage(
       ...marks.texts,
       ...details.texts,
       ...auxiliaries.texts,
+      ...scaleTexts,
       ...(annotations?.texts ?? []),
       ...block.texts,
       ...(context.substitution?.length
@@ -2771,8 +2834,9 @@ interface SectionNoteRequest {
  * nothing else on the page, for the sheet on screen to keep saying so, and
  * the export is refused (`sectionNoteRefusal`).
  */
-function sectionNotePlacement(
-  note: SectionNoteRequest,
+function viewNotePlacement(
+  note: Pick<SectionNoteRequest, 'centerX' | 'box' | 'captionY' | 'below'>,
+  text: string,
   paper: { width: number; height: number },
   frame: { minX: number; maxX: number },
   obstacles: PageObstacles
@@ -2792,7 +2856,7 @@ function sectionNotePlacement(
         box.y - SECTION_NOTE_MM - 1.5
       ];
   const top = paper.height - inset - SECTION_NOTE_MM;
-  const half = textWidthMm(SECTION_APPROXIMATE_NOTE, SECTION_NOTE_MM) / 2;
+  const half = textWidthMm(text, SECTION_NOTE_MM) / 2;
   const within = (low: number, high: number) =>
     Math.min(Math.max(note.centerX, low), Math.max(high, low));
   const wide = frame.maxX - frame.minX >= 2 * (half + inset);
@@ -2868,6 +2932,15 @@ export function sectionNoteRefusal(
     ? names[0]!
     : `${names.slice(0, -1).join(', ')} and ${names.at(-1)!}`;
   return `The ${one ? 'note' : 'notes'} that ${list} ${one ? 'is' : 'are'} approximate ${one ? 'has' : 'have'} no clear place by the ${one ? 'section' : 'sections'}: views, annotations or the title block take every one. Move the ${one ? 'section' : 'sections'}, or what is beside ${one ? 'it' : 'them'}, to export.`;
+}
+
+/** Export refuses a scale change whose printed label has no clear place. */
+export function sheetPrintNoteRefusal(page: SheetPage): string | null {
+  const approximation = sectionNoteRefusal(page);
+  if (approximation) return approximation;
+  return page.crowdedScaleNotes?.length
+    ? `No clear place to print the scale for ${page.crowdedScaleNotes.join(', ')}. Move the view or what is beside it to export.`
+    : null;
 }
 
 /**
@@ -3202,7 +3275,7 @@ export function composeSectionMarks(
       });
       // #2110: on the caption's far side from the view, so it reads with
       // it, unless that is off the paper or taken: the page places it once
-      // everything else it prints is known (`sectionNotePlacement`).
+      // everything else it prints is known (`viewNotePlacement`).
       if (own.projection.sectionApproximate)
         notes.push({
           viewId: view.viewId,

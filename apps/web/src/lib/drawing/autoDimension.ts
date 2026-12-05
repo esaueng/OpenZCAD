@@ -946,8 +946,7 @@ export function planAutoDimensions(
     planned,
     bodies,
     sourceBodies,
-    units,
-    k
+    units
   );
   for (const entry of placed.unplaced)
     skipped.push({
@@ -1942,8 +1941,7 @@ function placeAll(
   bodies: AnnotationBodies,
   /** What the sheet's own annotations are resolved against. */
   sheetBodies: AnnotationBodies,
-  units: UnitSystem,
-  k: number
+  units: UnitSystem
 ): { annotations: Planned[]; unplaced: Planned[] } {
   const paper = drawingPaperMm(sheet.paper);
   const bounds: Rect = {
@@ -1980,7 +1978,7 @@ function placeAll(
     const layout = layoutAnnotation(
       resolution.resolved,
       context?.toPage ?? null,
-      k,
+      viewPaperPerModelUnit(context?.view ?? {}, sheet, units),
       annotationAnchor(annotation, context?.view)
     );
     const print = annotationFootprint(
@@ -2059,7 +2057,7 @@ function placeAll(
     const layout = layoutAnnotation(
       resolution.resolved,
       entry.context.toPage,
-      k,
+      viewPaperPerModelUnit(entry.context.view, sheet, units),
       annotationAnchor(annotation, entry.context.view)
     );
     return {
@@ -2311,7 +2309,13 @@ function placeAll(
         if (length > 1e-9)
           aim = [(m[0] - c[0]) / length, (m[1] - c[1]) / length];
       }
-      origins.push({ c, r: resolved.radius * k, ...(aim ? { aim } : {}) });
+      origins.push({
+        c,
+        r:
+          resolved.radius *
+          viewPaperPerModelUnit(entry.context.view, sheet, units),
+        ...(aim ? { aim } : {})
+      });
     } else if (resolved.kind === 'chamfer') {
       for (const [a, b] of resolved.segments) {
         const p = toPage(...a);
