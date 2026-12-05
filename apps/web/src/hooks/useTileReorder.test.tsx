@@ -25,7 +25,17 @@ interface Calls {
   dragged: string[];
 }
 
-function Shelf({ calls }: { calls: Calls }) {
+function Shelf({
+  calls,
+  mergeAnywhere = false
+}: {
+  calls: Calls;
+  /**
+   * The whole tile makes a folder, as a List row does for a finger already
+   * over its middle: a drift across the edge lands in the next row's zone.
+   */
+  mergeAnywhere?: boolean;
+}) {
   const [ids, setIds] = useState(['a', 'b', 'c']);
   const tileRefs = useRef(new Map<string, HTMLElement>());
   const reorder = useTileReorder({
@@ -39,7 +49,7 @@ function Shelf({ calls }: { calls: Calls }) {
       if (!tile || !target || target === dragged) return null;
       const box = tile.getBoundingClientRect();
       const fx = (pointer.x - box.left) / box.width;
-      return fx > 0.25 && fx < 0.75
+      return mergeAnywhere || (fx > 0.25 && fx < 0.75)
         ? { target: `merge:${target}`, delay: MERGE_HOLD_MS }
         : null;
     },
@@ -147,6 +157,11 @@ function finger(pointerId: number, x: number, y = ROW_Y) {
     clientX: x,
     clientY: y
   };
+}
+
+/** A finger that comes down while another is down: never the primary one. */
+function second(pointerId: number, x: number, y = ROW_Y) {
+  return { ...finger(pointerId, x, y), isPrimary: false };
 }
 
 function press(id: string, init: ReturnType<typeof finger>) {
@@ -258,7 +273,7 @@ describe('useTileReorder by touch', () => {
     expect(calls.commits).toEqual([]);
     // The click the hold may still end in opens nothing.
     wait(50);
-    fireEvent.click(tile('a').querySelector('button')!);
+    fireEvent.click(tile('a').querySelector('button')!, { detail: 1 });
     expect(opened).not.toHaveBeenCalled();
   });
 
@@ -274,7 +289,7 @@ describe('useTileReorder by touch', () => {
     ],
     [
       'a second finger comes down',
-      () => fireEvent.pointerDown(tile('b'), finger(6, 150))
+      () => fireEvent.pointerDown(tile('b'), second(6, 150))
     ],
     [
       'the app leaves the screen',
@@ -304,6 +319,61 @@ describe('useTileReorder by touch', () => {
       expect(calls.dropped).toEqual([]);
     });
   }
+
+  it('lets the second finger that cancelled a drag start none of its own', () => {
+    render(<Shelf calls={calls} />);
+    press('a', finger(10, 50));
+    wait(TOUCH_HOLD_MS);
+    moveTo(finger(10, 290));
+    // The second finger lands on b: the first drag is put back, and this
+    // finger, held and dragged, is no drag either.
+    fireEvent.pointerDown(tile('b').querySelector('button')!, second(11, 150));
+    expect(shownOrder()).toEqual(['a', 'b', 'c']);
+    wait(TOUCH_HOLD_MS);
+    expect(tile('b')).not.toHaveClass('is-dragging');
+    expect(document.documentElement).not.toHaveClass('is-tile-lifted');
+    moveTo(second(11, 290));
+    lift(second(11, 290));
+    lift(finger(10, 290));
+    expect(shownOrder()).toEqual(['a', 'b', 'c']);
+    expect(calls.commits).toEqual([]);
+    expect(calls.dropped).toEqual([]);
+
+    // Every finger up, a new press held still lifts again.
+    press('b', finger(12, 150));
+    wait(TOUCH_HOLD_MS);
+    expect(tile('b')).toHaveClass('is-dragging');
+    lift(finger(12, 150));
+  });
+
+  it('aims at nothing while a lifted tile only wobbles under the finger', () => {
+    render(<Shelf calls={calls} mergeAnywhere />);
+    // Held by a's very edge: a few pixels' drift lands over b, all of which
+    // would make a folder.
+    press('a', finger(13, 97));
+    wait(TOUCH_HOLD_MS);
+    moveTo(finger(13, 104));
+    expect(shownOrder()).toEqual(['a', 'b', 'c']);
+    expect(document.querySelector('.is-drop-pending')).toBeNull();
+    wait(MERGE_HOLD_MS);
+    lift(finger(13, 104));
+    expect(calls.commits).toEqual([]);
+    expect(calls.dropped).toEqual([]);
+  });
+
+  it('lets a keyboard click through after a lift, still swallowing the tap', () => {
+    const pressed = vi.fn();
+    render(<Shelf calls={calls} />);
+    const control = tile('b').querySelector('button')!;
+    control.addEventListener('click', pressed);
+    press('a', finger(14, 50));
+    wait(TOUCH_HOLD_MS);
+    lift(finger(14, 50));
+    // Enter on a focused control clicks it (a click with no pointer).
+    fireEvent.keyDown(control, { key: 'Enter' });
+    fireEvent.click(control, { detail: 0 });
+    expect(pressed).toHaveBeenCalledTimes(1);
+  });
 
   it('arms a merge when the lifted tile rests on another, and drops into it', () => {
     render(<Shelf calls={calls} />);

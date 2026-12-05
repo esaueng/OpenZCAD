@@ -3949,6 +3949,8 @@ export function StartScreen({
             onLayout={selectLayout}
             onOpenSettings={onOpenSettings}
             swipeActions={compactSwipeActions}
+            dropShelves={canReorder}
+            dropTarget={reorder.dropTarget?.target}
             onHold={(projectId) => {
               heldPick.current = projectId;
               selectionAnchor.current = projectId;

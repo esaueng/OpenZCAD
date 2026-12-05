@@ -991,6 +991,34 @@ describe('the compact library by touch drag', () => {
     ).toBeNull();
   });
 
+  for (const [label, status] of [
+    ['Archive', 'archived'],
+    ['Trash', 'deleted']
+  ] as const) {
+    it(`sends a card dropped on the ${label} segment to that shelf`, async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const { props: shown } = await renderCompact();
+      layOut();
+      // The shelves stand above the cards, pinned at the screen's top.
+      const segment = screen.getByRole('button', { name: label });
+      const rowHit = document.elementFromPoint;
+      document.elementFromPoint = (x: number, y: number) =>
+        y < 100 ? segment : rowHit(x, y);
+      holdBracket();
+      const up = { ...finger(150), clientY: 50 };
+      act(() => {
+        window.dispatchEvent(new PointerEvent('pointermove', finger(150)));
+        window.dispatchEvent(new PointerEvent('pointermove', up));
+      });
+      expect(segment).toHaveClass('is-drop-target');
+      act(() => {
+        window.dispatchEvent(new PointerEvent('pointerup', up));
+      });
+      expect(shown.onMoveToShelf).toHaveBeenCalledWith(bracket, status);
+      expect(shown.onReorder).not.toHaveBeenCalled();
+    });
+  }
+
   it('only picks under a search, where the shelf cannot be reordered', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const { props: shown } = await renderCompact();

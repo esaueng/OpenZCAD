@@ -81,13 +81,24 @@ export interface CompactLibraryProps {
   swipeActions(projectId: string): readonly CompactSwipeAction[];
   /** A press held on a row: picks it, as the hover checkbox does. */
   onHold(projectId: string): void;
+  /**
+   * A card can be dragged onto Archive and Trash (the shelf can be
+   * reordered), and the drag's target (`shelf:<status>` over one).
+   */
+  dropShelves?: boolean;
+  dropTarget?: string | null;
 }
 
-const SHELVES: readonly { shelf: CompactShelf; label: string }[] = [
+/** `drop`: takes a card dragged onto it, as the regular shelf tab does. */
+const SHELVES: readonly {
+  shelf: CompactShelf;
+  label: string;
+  drop?: true;
+}[] = [
   { shelf: 'active', label: 'Projects' },
   { shelf: 'shared', label: 'Shared' },
-  { shelf: 'archived', label: 'Archive' },
-  { shelf: 'deleted', label: 'Trash' }
+  { shelf: 'archived', label: 'Archive', drop: true },
+  { shelf: 'deleted', label: 'Trash', drop: true }
 ];
 
 /** How far a finger moves before a press becomes a swipe or a scroll. */
@@ -561,7 +572,9 @@ export default function CompactLibrary({
   onLayout,
   onOpenSettings,
   swipeActions,
-  onHold
+  onHold,
+  dropShelves = false,
+  dropTarget = null
 }: CompactLibraryProps) {
   const [optionsOpen, setOptionsOpen] = useState(false);
   const importInput = useRef<HTMLInputElement>(null);
@@ -679,7 +692,12 @@ export default function CompactLibrary({
             <button
               key={entry.shelf}
               type="button"
-              className="compact-segment oz-segment"
+              className={`compact-segment oz-segment${
+                dropTarget === `shelf:${entry.shelf}` ? ' is-drop-target' : ''
+              }`}
+              data-drop-shelf={
+                dropShelves && entry.drop ? entry.shelf : undefined
+              }
               aria-pressed={shelf === entry.shelf}
               aria-label={entry.label}
               onClick={() => onShelf(entry.shelf)}

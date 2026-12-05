@@ -507,6 +507,10 @@ export function useTileReorder({
       !latest.current.enabled ||
       session.current ||
       event.button !== 0 ||
+      // A finger that comes down beside another is a pinch or a system
+      // gesture: it cancels a drag (below) and never starts one, until
+      // every finger of that gesture is up.
+      (event.pointerType === 'touch' && !event.isPrimary) ||
       !(event.target instanceof Element) ||
       event.target.closest(NO_DRAG_SELECTOR)
     ) {
@@ -572,10 +576,13 @@ export function useTileReorder({
         }
       }
       // The click that ends a drag lands on whatever is under the pointer;
-      // it must not open a part.
+      // it must not open a part. After a finger's drag, a key's click (Enter
+      // on a control, `detail` 0) is the user's own.
       const swallow = (click: MouseEvent) => {
-        click.preventDefault();
-        click.stopPropagation();
+        if (click.detail || !current.touch) {
+          click.preventDefault();
+          click.stopPropagation();
+        }
       };
       window.addEventListener('click', swallow, { capture: true, once: true });
       const unswallow = () =>
@@ -660,7 +667,13 @@ export function useTileReorder({
           }
           return;
         }
-        if (!current.travelled && travel >= TOUCH_SLOP_PX) {
+        if (!current.travelled) {
+          // A lifted tile follows a wobbling finger, but aims at nothing
+          // until the drag is a drag: a row's edge may lie a pixel away.
+          if (travel < TOUCH_SLOP_PX) {
+            follow(current);
+            return;
+          }
           current.travelled = true;
           latest.current.onTouchDrag?.(current.id);
         }
