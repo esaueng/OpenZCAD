@@ -4,7 +4,8 @@
  * and the hybrid Seal 2), hybrid statement signatures, signatures over
  * project envelopes and device statements, the project data formats (the project-info and key-archive
  * kinds and their bodies, the epoch binding, the version log and its
- * authorship check), the external-key seam, and fixed vectors that must come out byte-identical in every engine. Test
+ * authorship check), the external-key seam, the live agent bridge's
+ * channel (L21), and fixed vectors that must come out byte-identical in every engine. Test
  * code only (not exported from the package): `run.mjs` runs it on a page in
  * Chromium, WebKit and Firefox, and `test/crypto-browser-scenarios.test.ts`
  * runs the same steps in Node so they cannot rot unnoticed in CI. No test
@@ -40,6 +41,17 @@ import {
   verifyDeviceApprovalCommitment
 } from '../src/codes';
 import { gzipBytes } from '../src/compression';
+import {
+  AgentChannelError,
+  acceptAgentChannelTab,
+  acceptAgentChannelTabWith,
+  formatAgentChannelFragment,
+  generateAgentChannelPairing,
+  parseAgentChannelFragment,
+  startAgentChannelShim,
+  startAgentChannelShimWith,
+  type AgentChannelRefusal
+} from '../src/agent-channel';
 import {
   nextContactsEntry,
   sealContactsEntries,
@@ -3047,6 +3059,110 @@ const vectorSteps: CryptoScenario[] = [
   }
 ];
 
+// ---------------------------------------------------------------------------
+// The live agent bridge's channel (L21)
+
+/** Resolves when `promise` rejects with an `AgentChannelError` of `refusal`. */
+async function channelRefused(
+  promise: Promise<unknown>,
+  refusal: AgentChannelRefusal
+): Promise<void> {
+  try {
+    await promise;
+  } catch (error) {
+    assert(
+      error instanceof AgentChannelError && error.refusal === refusal,
+      `expected the ${refusal} refusal, got ${String(error)}`
+    );
+    return;
+  }
+  throw new Error(`expected the ${refusal} refusal, but it succeeded`);
+}
+
+const agentChannelSteps: CryptoScenario[] = [
+  {
+    suite: 'agent channel',
+    name: 'a paired shim and tab agree on the code and refuse replay, reflection and a wrong secret',
+    async run() {
+      const pairing = parseAgentChannelFragment(
+        `#${formatAgentChannelFragment(generateAgentChannelPairing())}`
+      );
+      const { hello, handshake: shimSide } =
+        await startAgentChannelShim(pairing);
+      const { reply, handshake: tabSide } = await acceptAgentChannelTab(
+        pairing,
+        hello
+      );
+      const { finish, session: shim } = await shimSide.finish(reply);
+      const tab = await tabSide.confirm(finish);
+      assert(
+        shim.comparisonCode === tab.comparisonCode,
+        'the two ends show different comparison codes'
+      );
+      const payload = new TextEncoder().encode('{"jsonrpc":"2.0"}');
+      const frame = await shim.seal(payload);
+      const opened = await tab.open(frame);
+      assert(opened.kind === 'data', 'the frame did not open as data');
+      assertBytes(opened.payload, payload, 'opened payload');
+      const back = await tab.seal(payload);
+      await channelRefused(tab.open(back), 'wrong-role');
+      await channelRefused(tab.open(frame), 'closed');
+
+      const other = await startAgentChannelShim(pairing);
+      const wrongSecret = {
+        slotId: pairing.slotId,
+        secret: generateAgentChannelPairing().secret
+      };
+      const wrong = await acceptAgentChannelTab(wrongSecret, other.hello);
+      await channelRefused(
+        other.handshake.finish(wrong.reply),
+        'pairing-failed'
+      );
+      return `${hello.byteLength} + ${reply.byteLength} + ${finish.byteLength} B handshake`;
+    }
+  },
+  {
+    suite: 'vectors',
+    name: 'the agent channel handshake and frames are fixed',
+    async run() {
+      const pairing = {
+        slotId: patternBytes(16, 0xa0),
+        secret: patternBytes(32, 0x40)
+      };
+      const { hello, handshake: shimSide } = await startAgentChannelShimWith(
+        pairing,
+        await importFixedPair(TEST_EPHEMERAL_JWK, 'ECDH'),
+        queuedRandom(patternBytes(64, 1))
+      );
+      const { reply, handshake: tabSide } = await acceptAgentChannelTabWith(
+        pairing,
+        hello,
+        await importFixedPair(TEST_RECIPIENT_JWK, 'ECDH'),
+        queuedRandom(patternBytes(32, 0x80))
+      );
+      const { finish, session: shim } = await shimSide.finish(reply);
+      const tab = await tabSide.confirm(finish);
+      const frame = await shim.seal(new TextEncoder().encode('hello tab'));
+      assertHex(
+        finish,
+        '010301b077132512a64c4392a2de52c45aef2e6e1b08f44eaddbd6a77644d63e964264',
+        'finish'
+      );
+      assertHex(
+        frame,
+        '01100100000000000000006b3e474db9b3b75e02b440000f70a5b821eeb5427859689ac3',
+        'first frame'
+      );
+      assert(
+        tab.comparisonCode ===
+          '13440 47792 06692 44829 80478 14188 45380 80414',
+        `comparison code is ${tab.comparisonCode}`
+      );
+      return tab.comparisonCode;
+    }
+  }
+];
+
 export const cryptoScenarios: readonly CryptoScenario[] = [
   ...engineSteps,
   ...envelopeSteps,
@@ -3056,6 +3172,7 @@ export const cryptoScenarios: readonly CryptoScenario[] = [
   ...projectDataSteps,
   ...versionLogSteps,
   ...externalSteps,
+  ...agentChannelSteps,
   ...vectorSteps
 ];
 
