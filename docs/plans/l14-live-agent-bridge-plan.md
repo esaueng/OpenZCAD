@@ -133,7 +133,7 @@ touching tools or crypto.
 ### Pairing and channel crypto
 
 No new primitives. Everything below is built from `@openzcad/crypto`:
-hybrid X25519 + ML-KEM-768 (as in [L20](../../ROADMAP.md#l20)), HKDF and
+hybrid P-256 ECDH + ML-KEM-768 (as in [L20](../../ROADMAP.md#l20)), HKDF and
 AES-256-GCM.
 
 1. The agent calls `connect_workspace`, the only tool listed before pairing.
