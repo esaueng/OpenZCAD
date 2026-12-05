@@ -32119,6 +32119,15 @@ export function App() {
   useLayoutEffect(() => {
     setBooleanCommandRunning(inPlaceBooleanRunning);
   }, [inPlaceBooleanRunning]);
+  // M11: the Base and Tool labels can be hidden for one Boolean command, new
+  // or edited. Each command session starts with them shown (a re-armed edit
+  // of the same feature too; an operation switch keeps its session), and
+  // they go with it on Done or Cancel.
+  const [booleanLabelsHidden, setBooleanLabelsHidden] = useState(false);
+  const booleanLabelSession = inPlaceBooleanRunning ? inPlace.sessionId : null;
+  useLayoutEffect(() => {
+    setBooleanLabelsHidden(false);
+  }, [booleanLabelSession]);
   // U11: Objects lists what a Boolean's edit picks from, as it does for a
   // new Boolean: the inputs the feature consumed as rows to pick, and not
   // the result the edit is rebuilding. A row not live in the frame on
@@ -44411,6 +44420,9 @@ export function App() {
             sketches={viewerSketches}
             selectedBodyIds={selectedBodyIds}
             bodyPickRoles={inPlaceBodyPickRoles}
+            bodyPickLabelsHidden={
+              inPlaceBodyPickRoles !== null && booleanLabelsHidden
+            }
             selectedTopology={
               parameterPreview || currentGeometrySnapshot
                 ? null
@@ -46580,7 +46592,12 @@ export function App() {
                       ? {
                           bodies: inPlace.slots.bodies,
                           name: (id) => representations[id]?.name,
-                          remove: inPlace.pickBody
+                          remove: inPlace.pickBody,
+                          labels: {
+                            shown: !booleanLabelsHidden,
+                            onToggle: () =>
+                              setBooleanLabelsHidden((hidden) => !hidden)
+                          }
                         }
                       : undefined
                   }

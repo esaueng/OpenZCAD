@@ -121,6 +121,7 @@ export * from './sketch-read-provenance';
 export * from './reference-images';
 export * from './model-pmi';
 export * from './body-consumption';
+export * from './boolean-repick-references';
 export {
   constantRigidTransform,
   rigidImportedSource

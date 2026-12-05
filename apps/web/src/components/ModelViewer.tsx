@@ -1337,6 +1337,11 @@ export interface ModelViewerProps {
    * command's Options list names it.
    */
   bodyPickRoles?: Readonly<Record<string, ViewerBodyPickRole>> | null;
+  /**
+   * M11: the running command's switch has hidden each picked body's own
+   * label (its role or pick number). The chip over the whole pick stays.
+   */
+  bodyPickLabelsHidden?: boolean;
   selectedTopology: TopologySelection | null;
   /** Exact blend faces created only in the currently published preview. */
   previewFaceHighlights: TopologySelection[];
@@ -2860,6 +2865,7 @@ export function ModelViewer({
   pmiLabels = NO_PMI_LABELS,
   selectedBodyIds: incomingSelectedBodyIds,
   bodyPickRoles = null,
+  bodyPickLabelsHidden = false,
   selectedTopology: incomingSelectedTopology,
   previewFaceHighlights: incomingPreviewFaceHighlights,
   focusFaces: incomingFocusFaces = NO_FOCUS_FACES,
@@ -16809,6 +16815,7 @@ export function ModelViewer({
           return;
         }
         pickBox.union(box);
+        if (bodyPickLabelsHidden) return;
         const top = box.getCenter(new THREE.Vector3());
         const lift = calloutLift(box, unitsRef.current);
         top.z = box.max.z + lift;
@@ -16969,6 +16976,7 @@ export function ModelViewer({
     editableBodyIds,
     selectedBodyIds,
     bodyPickRoles,
+    bodyPickLabelsHidden,
     selectedEdges,
     holdsPickedEdgeLines,
     selectedTopology,
