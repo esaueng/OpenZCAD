@@ -520,6 +520,8 @@ import {
 } from './owned-mesh-output';
 import {
   documentDisplayMesh,
+  documentMassAndVolume,
+  documentMassProperties,
   millimetreVolume
 } from './millimetre-measurement';
 import { PrimitiveBuildCache } from './exact-primitive-cache';
@@ -606,7 +608,6 @@ export {
   normalizeBooleanLineageDemand,
   type BooleanLineageDemand
 } from './exact-boolean-evolution';
-import { readBodyMassProperties } from './body-properties';
 import {
   inspectDisplayMeshClosure,
   inspectTriangleMeshClosure,
@@ -4101,6 +4102,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     projectId: ProjectDocument['projectId'];
     version: number;
     epoch: number;
+    /** One millimetre in the document's units, for the millimetre copy. */
+    millimetre: number;
     bodies: Map<
       BodyId,
       { solid: number; properties?: BodyMassProperties | null }
@@ -4149,7 +4152,11 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       };
     }
     if (body.properties === undefined) {
-      body.properties = readBodyMassProperties(this.historyKernel, body.solid);
+      body.properties = documentMassProperties(
+        this.historyKernel,
+        body.solid,
+        snapshot.millimetre
+      );
     }
     return body.properties
       ? { status: 'ready', properties: body.properties, epoch: snapshot.epoch }
@@ -4174,7 +4181,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     kernel: RemusKernel,
     build: ExactBuildResult,
     hidden: ReadonlySet<BodyId>,
-    bodyId: BodyId
+    bodyId: BodyId,
+    millimetre: number
   ): DocumentMassRead {
     const shape = build.shapes.get(bodyId);
     if (
@@ -4189,14 +4197,13 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         status: 'unavailable',
         reason: 'Mass properties are unavailable for this body.'
       };
-    const solid = shape.solids[0]!;
-    const properties = readBodyMassProperties(kernel, solid);
-    return properties
-      ? {
-          status: 'ready',
-          properties,
-          volume: kernel.volume(solid, MEASUREMENT_DEFLECTION)
-        }
+    const measured = documentMassAndVolume(
+      kernel,
+      shape.solids[0]!,
+      millimetre
+    );
+    return measured
+      ? { status: 'ready', ...measured }
       : {
           status: 'unavailable',
           reason: 'The exact kernel could not integrate this body.'
@@ -4294,7 +4301,13 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     }
     const mass: Record<BodyId, DocumentMassRead> = {};
     for (const bodyId of request.bodyIds)
-      mass[bodyId] = this.bodyMass(kernel, build, hidden, bodyId);
+      mass[bodyId] = this.bodyMass(
+        kernel,
+        build,
+        hidden,
+        bodyId,
+        1 / millimetresPerUnit(row.units)
+      );
     return {
       tessellations,
       ...(tessellationError !== undefined ? { tessellationError } : {}),
@@ -4450,6 +4463,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         projectId: document.projectId,
         version: document.version,
         epoch: this.massPropertiesEpoch,
+        millimetre: 1 / millimetresPerUnit(document.units),
         bodies
       };
       return this.massPropertiesEpoch;
@@ -8529,6 +8543,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         projectId: document.projectId,
         version: document.version,
         epoch: this.massPropertiesEpoch,
+        millimetre: 1 / millimetresPerUnit(document.units),
         bodies: massBodies
       };
       const derived: DerivedState = {
