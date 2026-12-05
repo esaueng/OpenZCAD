@@ -296,7 +296,9 @@ it('advises each fallback body and keeps one diagnostic per import after deletin
         representatives.map(structureRefusalMessage)
       );
       expect(
-        derived.featureWarnings.filter(({ message }) => structural(message))
+        (derived.featureWarnings ?? []).filter(({ message }) =>
+          structural(message)
+        )
       ).toEqual(
         features.map(({ featureId, name }) => ({
           featureId,
