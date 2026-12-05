@@ -1,4 +1,10 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen
+} from '@testing-library/react';
 import type { ComponentProps } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import type { SectionViewSettings } from '@openzcad/viewport';
@@ -653,6 +659,40 @@ describe('a cut on a picked face', () => {
     rerender(<SectionToolbox {...props} sourceLost={null} />);
     expect(screen.queryByText(note)).toBeNull();
     expect(screen.queryByRole('button', { name: 'Re-pick' })).toBeNull();
+  });
+
+  it('runs the slider out to a cut its lost source left outside the model', () => {
+    // The face was 10 over what is left, and the cut stays a step under it.
+    const kept = { ...onFace, offset: 9.9 };
+    panel(kept, {
+      sourceLost: 'Face 12 · Body 1 is gone · the cut stays where it was.'
+    });
+    const slider = screen.getByRole('slider', { name: 'Section plane offset' });
+    expect(slider.getAttribute('min')).toBe('-10');
+    expect(slider.getAttribute('max')).toBe('9.9');
+    expect(slider.style.getPropertyValue('--section-fill')).toBe('100%');
+    expect(
+      Array.from(
+        document.querySelectorAll('.rail-section-ends span'),
+        (end) => end.textContent
+      )
+    ).toEqual(['-10', '9.9']);
+    // Centre is the model's, not the run-out span's.
+    const onOffset = vi.fn();
+    cleanup();
+    panel(kept, {
+      sourceLost: 'Face 12 · Body 1 is gone · the cut stays where it was.',
+      onOffset
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Center cut' }));
+    expect(onOffset).toHaveBeenCalledWith(-5);
+  });
+
+  it('keeps the model’s span for a cut whose source resolves', () => {
+    panel({ ...onFace, offset: 9.9 });
+    const slider = screen.getByRole('slider', { name: 'Section plane offset' });
+    expect(slider.getAttribute('min')).toBe('-10');
+    expect(slider.getAttribute('max')).toBe('0');
   });
 
   it('shows no lost note while the cut is off', () => {

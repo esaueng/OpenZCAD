@@ -48,6 +48,7 @@ import {
 import {
   SectionToolbox,
   sectionCutKey,
+  sectionShownRange,
   sectionSliderStep,
   snapSectionOffset
 } from '../SectionToolbox';
@@ -189,8 +190,8 @@ function SectionPage({ section }: Pick<CompactViewTrayProps, 'section'>) {
   if (current) lastCut.current = current;
   const cut = current ?? lastCut.current ?? { plane: 'XZ' as const };
   const { plane } = cut;
-  const range = section.rangeFor(cut);
-  if (!range) {
+  const modelRange = section.rangeFor(cut);
+  if (!modelRange) {
     return (
       <p className="compact-page-note">
         Nothing to cut yet. Add or show a body first.
@@ -198,10 +199,19 @@ function SectionPage({ section }: Pick<CompactViewTrayProps, 'section'>) {
     );
   }
   const shown = current ??
-    lastCut.current ?? { plane, offset: (range.min + range.max) / 2 };
+    lastCut.current ?? {
+      plane,
+      offset: (modelRange.min + modelRange.max) / 2
+    };
+  // The slider's span: out to a cut its lost source left outside the model.
+  const range = sectionShownRange(
+    modelRange,
+    shown.offset,
+    current !== null && Boolean(section.sourceLost)
+  );
   // Five per cent of the model a tap: the slider's own step is two hundred
   // to the model, too fine for a thumb.
-  const nudgeStep = sectionSliderStep(range) * 10;
+  const nudgeStep = sectionSliderStep(modelRange) * 10;
   const nudge = (direction: 1 | -1) => {
     if (!current) return;
     const next = snapSectionOffset(
@@ -218,7 +228,7 @@ function SectionPage({ section }: Pick<CompactViewTrayProps, 'section'>) {
         inline
         key={sectionCutKey(shown)}
         section={shown}
-        range={range}
+        range={modelRange}
         active={current !== null}
         outline={section.outline}
         units={section.units}

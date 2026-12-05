@@ -110,6 +110,23 @@ export function sectionCutKey(
   return `${section.plane}:${label}:${origin.join(',')}:${normal.join(',')}`;
 }
 
+/**
+ * The slider's span for a cut: the model's, run out to the cut where a lost
+ * source left it outside the model (its face deleted, the bodies left
+ * lower), so the thumb stands at the cut rather than pinned at an end. Any
+ * other cut keeps the model's span as it is.
+ */
+export function sectionShownRange(
+  range: { min: number; max: number },
+  offset: number,
+  sourceLost: boolean
+): { min: number; max: number } {
+  if (!sourceLost || (offset >= range.min && offset <= range.max)) {
+    return range;
+  }
+  return { min: Math.min(range.min, offset), max: Math.max(range.max, offset) };
+}
+
 /** Two bodies whose display caps overlap inside the cut, by name. */
 export interface SectionOverlapNote {
   a: string;
@@ -230,7 +247,7 @@ const SLIDER_KEYS = new Set([
 
 export function SectionToolbox({
   section,
-  range,
+  range: modelRange,
   outline,
   overlap = [],
   units,
@@ -323,11 +340,17 @@ export function SectionToolbox({
       : stateKind === 'partial'
         ? 'Partial'
         : STATUS_LABELS[stateKind];
+  const range = sectionShownRange(
+    modelRange,
+    section.offset,
+    active && Boolean(sourceLost)
+  );
   const span = range.max - range.min;
   // A drag or a key lands on this grid. The element's own step stays "any":
   // a stepped range input would also round a position typed in the field
-  // (3.125) to the grid, and a typed cut is exact on purpose.
-  const step = sectionSliderStep(range);
+  // (3.125) to the grid, and a typed cut is exact on purpose. The model's
+  // span sets it, also while the slider runs out to a kept cut.
+  const step = sectionSliderStep(modelRange);
   const fill =
     span > 0
       ? Math.min(100, Math.max(0, ((shownOffset - range.min) / span) * 100))
@@ -637,8 +660,8 @@ export function SectionToolbox({
             disabled={!active}
             onClick={() => {
               const center = snapSectionOffset(
-                (range.min + range.max) / 2,
-                range,
+                (modelRange.min + modelRange.max) / 2,
+                modelRange,
                 step
               );
               onOffset(center);
