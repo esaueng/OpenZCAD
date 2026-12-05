@@ -49,6 +49,7 @@ import {
   drawingExportFileName,
   MAX_EXPORT_FILE_NAME_BYTES,
   sheetPageToPdf,
+  sheetPagesToPdf,
   sheetPageToSvg
 } from '../apps/web/src/lib/drawing/sheetExport';
 import {
@@ -57,6 +58,7 @@ import {
   projectionBodyInput,
   sheetBodyIds
 } from '../apps/web/src/lib/drawing/sheetSources';
+import { readDrawingPdf } from './helpers/drawing-pdf';
 import { parseSaveProjectDocumentRequest } from '../apps/web/worker/validation';
 import { sharedProjectSnapshotDocument } from '@openzcad/persistence';
 import { createProjectDiagnosticBundle } from '../apps/web/src/lib/projectDiagnostics';
@@ -1281,5 +1283,129 @@ describe('D01 sheet page and export', () => {
     );
     expect(issues(onA4)).toEqual([null, null, null, null]);
     expect(autoScaleSheet({ ...created, views: [] }, extents, 'mm')).toBe(null);
+  });
+});
+
+describe('D01 multi-sheet PDF and view scale', () => {
+  it('writes one vector page per sheet in order, with its own size and title block', () => {
+    const entries = [
+      {
+        ...sheet([], []),
+        paper: { size: 'A4', orientation: 'portrait' },
+        name: 'Cover'
+      },
+      {
+        ...sheet([], []),
+        paper: { size: 'A3', orientation: 'landscape' },
+        name: 'Details'
+      },
+      {
+        ...sheet([], []),
+        paper: { size: 'ANSI-A', orientation: 'landscape' },
+        name: 'Notes'
+      }
+    ] as const;
+    const pages = entries.map((entry, index) =>
+      composeSheetPage(
+        {
+          ...entry,
+          titleBlock: { title: entry.name }
+        },
+        [],
+        {
+          projectName: 'Fixture',
+          units: 'mm',
+          sheetNumber: { index: index + 1, count: entries.length }
+        }
+      )
+    );
+    const pdf = readDrawingPdf(sheetPagesToPdf(pages, 'Fixture'));
+    expect(pdf.map(({ mediaBox }) => mediaBox)).toEqual([
+      [0, 0, 595.276, 841.89],
+      [0, 0, 1190.551, 841.89],
+      [0, 0, 792, 612]
+    ]);
+    for (const [index, page] of pdf.entries()) {
+      expect(page.contents).toBe(
+        readDrawingPdf(sheetPageToPdf(pages[index]!, entries[index]!.name))[0]!
+          .contents
+      );
+      expect(page.contents).toContain(`(${entries[index]!.name}) Tj`);
+      expect(page.contents).toContain(`${index + 1} / 3`);
+      expect(page.contents).toMatch(/ m [\d.]+ [\d.]+ l /);
+    }
+  });
+
+  it('round-trips, undoes and replays a view override, and fences it below the new schema', () => {
+    const document = boxDocument();
+    const manager = new CommandManager(document);
+    manager.execute(
+      commandFactories.addDrawingSheet({ sheet: sheet(document.bodyOrder) })
+    );
+    const scale = { numerator: 3, denominator: 2 };
+    manager.execute(
+      commandFactories.updateDrawingView({ sheetId, viewId: baseId, scale })
+    );
+    const scaled = manager.document;
+    const front = (doc: ProjectDocument) => doc.drawings!.sheets[0]!.views[0]!;
+    expect(
+      front(normalizeDocument(JSON.parse(JSON.stringify(scaled)))).scale
+    ).toEqual(scale);
+    expect(front(replayCommands(document, scaled.commandLog)).scale).toEqual(
+      scale
+    );
+    expect(() =>
+      normalizeDocument({
+        ...scaled,
+        schemaVersion: PROJECT_DOCUMENT_SCHEMA_VERSION - 1
+      })
+    ).toThrow(/drawing view scale/i);
+    expect(() =>
+      normalizeDocument({
+        ...scaled,
+        schemaVersion: PROJECT_DOCUMENT_SCHEMA_VERSION - 1,
+        drawings: manager.document.drawings && {
+          sheets: [sheet(document.bodyOrder)]
+        },
+        commandLog: []
+      })
+    ).toThrow(/drawing view scale/i);
+    manager.undo();
+    expect(front(manager.document).scale).toBeUndefined();
+    manager.redo();
+    expect(front(manager.document).scale).toEqual(scale);
+    expect(() =>
+      manager.execute(
+        commandFactories.updateDrawingView({
+          sheetId,
+          viewId: baseId,
+          scale: { numerator: 0, denominator: 1 }
+        })
+      )
+    ).toThrow(/invalid view scale/);
+    manager.execute(
+      commandFactories.updateDrawingView({
+        sheetId,
+        viewId: baseId,
+        scale: null
+      })
+    );
+    expect(front(manager.document).scale).toBeUndefined();
+    expect(manager.document.drawings!.sheets[0]!.scale).toEqual({
+      numerator: 1,
+      denominator: 1
+    });
+  });
+
+  it('fits and auto-scales using the actual paper footprint of a fixed-scale view', () => {
+    const front = view('front', boxDocument().bodyOrder, {
+      scale: { numerator: 50, denominator: 1 }
+    });
+    const views = sheet(front.bodyIds, [front]);
+    const tooLarge = new Map([
+      [front.viewId, { minU: 0, minV: 0, maxU: 20, maxV: 10 }]
+    ]);
+    expect(fitViewsToSheet(views, tooLarge, 'mm')).toBeNull();
+    expect(autoScaleSheet(views, tooLarge, 'mm')).toBeNull();
   });
 });

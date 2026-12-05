@@ -646,7 +646,7 @@ export type SketchCompositeId = Brand<string, 'SketchCompositeId'>;
 // v165 stores Add or Cut and its target on revolves, lofts and sweeps.
 // v166 allows independent assembly instances of the same source body.
 // Builds on v164 (#2670).
-export const PROJECT_DOCUMENT_SCHEMA_VERSION = 166 as const;
+export const PROJECT_DOCUMENT_SCHEMA_VERSION = 167 as const;
 /** M04 (v133): a section vertex a loft connection starts from. */
 export type LoftConnectionVertex =
   | {

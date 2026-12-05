@@ -5,7 +5,6 @@ import {
   MAX_DRAWING_ANNOTATIONS,
   createDrawingAnnotationId,
   drawingPaperMm,
-  drawingPaperPerModelUnit,
   drawingAnnotationBodyId,
   projectToView,
   type BodyId,
@@ -62,6 +61,7 @@ import {
   SHEET_MARGIN_MM,
   titleBlockBox,
   viewPageBox,
+  viewPaperPerModelUnit,
   viewPageTransform,
   type ComposedView
 } from './sheetPage';
@@ -253,7 +253,6 @@ export function planAutoDimensions(
   const skipped: AutoDimensionSkip[] = state.audit.unmeasurable.map(
     (finding) => ({ ...finding })
   );
-  const k = drawingPaperPerModelUnit(sheet.scale, units);
 
   const contexts: ViewContext[] = [];
   for (const { view, projection } of views) {
@@ -276,7 +275,11 @@ export function planAutoDimensions(
         }
         return { points, min, max };
       }),
-      tolerance: drawnCoincidence(bodies, view.bodyIds, k),
+      tolerance: drawnCoincidence(
+        bodies,
+        view.bodyIds,
+        viewPaperPerModelUnit(view, sheet, units)
+      ),
       drawn: pageSegments(
         [...projection.visible, ...projection.hidden],
         viewPageTransform(view, projection.bounds, sheet, units)
