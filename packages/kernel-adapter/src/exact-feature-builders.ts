@@ -1369,7 +1369,11 @@ function buildProfileBoolean(
             ],
             undefined,
             ctx.strictVerdicts !== undefined,
-            undefined,
+            // The result is published as the feature's body: mesh the gate at
+            // its held chord, so measurement reuses this mesh after an edit.
+            feature.bodyId === undefined
+              ? undefined
+              : ctx.heldDisplayDeflection?.(feature.bodyId),
             1 / millimetresPerUnit(ctx.document.units)
           )
         : null;
