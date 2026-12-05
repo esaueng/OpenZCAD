@@ -506,27 +506,22 @@ printf '%s\\n' "$1" >> "$OPENZCAD_TEST_OPENED"
       await client.initialize();
       const before = client.answered;
       // The host sends a burst, closes stdin, waits past the exit's grace
-      // after a flush, then reads one chunk every 600 ms until past the
-      // stall limit, and only then reads at full speed.
+      // after a flush, then reads 1 KiB every 200 ms until past the stall
+      // limit (Node would batch the queued answers into writes that take
+      // far longer than that to drain), and only then reads at full speed.
       const stdout = client.child.stdout;
       stdout.pause();
-      let throttled = true;
-      stdout.on('data', () => {
-        if (!throttled) return;
-        stdout.pause();
-        setTimeout(() => stdout.resume(), 600);
-      });
       const count = 30_000;
       for (let index = 0; index < count; index += 1)
         client.send({ id: 10_000 + index, method: 'ping' });
       const closed = Date.now();
       client.child.stdin.end();
       await new Promise((resolve) => setTimeout(resolve, 2_600));
-      stdout.resume();
+      const trickle = setInterval(() => void stdout.read(1024), 200);
       await new Promise((resolve) => setTimeout(resolve, 9_000));
+      clearInterval(trickle);
       // Still answers left to read: the slow phase outlasted the limit.
       expect(client.answered - before).toBeLessThan(count);
-      throttled = false;
       stdout.resume();
       expect(await client.exited, client.stderr).toBe(0);
       expect(client.answered - before).toBe(count);

@@ -7,6 +7,7 @@ import {
 } from '../../../web/src/lib/agent/relayChannel';
 import type { BridgeArguments } from '../args';
 import type { BridgeIo } from '../main';
+import { HostOutput } from './hostOutput';
 import { LiveBridge } from './liveBridge';
 import { openInBrowser } from './opener';
 
@@ -47,27 +48,13 @@ export const RELAY_MAX_PAYLOAD_BYTES = deflateBound(
 const EXIT_GRACE_MS = 2_000;
 
 /**
- * After the host closes stdin, the process exits once its queued answers
- * have made no progress toward the host for this long: a host that waits
- * for the exit before reading would otherwise wait forever, while one that
- * reads, however slowly, still gets every answer.
+ * After the host closes stdin, the process exits once the host has taken
+ * no line of its queued answers for this long: a host that waits for the
+ * exit before reading would otherwise wait forever, while one that reads,
+ * however slowly, still gets every answer.
  */
 const EXIT_STALL_MS = 10_000;
 const EXIT_STALL_CHECK_MS = 500;
-
-/**
- * Exits the process once nothing written to stdout has reached the host for
- * `EXIT_STALL_MS`, counted from when stdin closed. `flushedAt` is when the
- * last write was handed to the host. Unref'd, so it never keeps the process
- * alive by itself.
- */
-function exitWhenStalled(flushedAt: () => number): void {
-  const closedAt = Date.now();
-  setInterval(() => {
-    if (Date.now() - Math.max(closedAt, flushedAt()) >= EXIT_STALL_MS)
-      process.exit(0);
-  }, EXIT_STALL_CHECK_MS).unref();
-}
 
 /**
  * Node's WebSocket client (undici) assembles a whole message, by default up
@@ -162,14 +149,11 @@ export async function runLive(
   io: BridgeIo
 ): Promise<number> {
   const openSocket = installLiveNetworkGuard(args.origin);
-  let flushedAt = 0;
+  const output = new HostOutput(io.stdout);
   const bridge = new LiveBridge({
     origin: args.origin,
     version,
-    write: (message) =>
-      io.stdout.write(`${JSON.stringify(message)}\n`, () => {
-        flushedAt = Date.now();
-      }),
+    write: (message) => output.write(`${JSON.stringify(message)}\n`),
     log: (text) => io.stderr.write(`openzcad-mcp: ${text}\n`),
     openUrl: (url) => openInBrowser(url),
     openSocket
@@ -185,12 +169,15 @@ export async function runLive(
   for await (const chunk of io.stdin as AsyncIterable<Uint8Array | string>)
     framer.push(chunk);
   framer.push('\n');
-  exitWhenStalled(() => flushedAt);
+  output.markProgress();
+  setInterval(() => {
+    if (output.stalledFor() >= EXIT_STALL_MS) process.exit(0);
+  }, EXIT_STALL_CHECK_MS).unref();
   await bridge.shutdown();
   // Every answer already written reaches the host first, however slowly it
   // reads. After that, a relay that never completes the close handshake
   // must not hold the socket, and so this process, open.
-  await new Promise<void>((resolve) => io.stdout.write('', () => resolve()));
+  await output.drained();
   setTimeout(() => process.exit(0), EXIT_GRACE_MS).unref();
   return 0;
 }
