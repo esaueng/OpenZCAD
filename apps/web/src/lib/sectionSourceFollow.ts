@@ -18,7 +18,11 @@ import {
   snapSectionOffset,
   type SectionRangeBody
 } from './sectionAxisRange';
-import { sketchHistoryName, strictPlaneOffset } from './sectionPlanePick';
+import {
+  sectionBodyRanges,
+  sketchHistoryName,
+  strictPlaneOffset
+} from './sectionPlanePick';
 import { resolvedSketchPlaneBasis } from './sketch/planeBasis';
 
 /**
@@ -39,7 +43,8 @@ type PlaneSource = Exclude<SectionPlaneSource, { kind: 'axis' }>;
  * Why a source no longer gives a plane: `gone` when what it names was
  * deleted (a face, a datum, a sketch), `unresolved` when it is still there
  * but has no plane now (a datum that failed or is suppressed, a sketch
- * whose plane does not resolve, a face no longer flat).
+ * whose plane does not resolve, a face no longer flat, or on a feature
+ * still in History that built nothing).
  */
 export type SectionSourceLostReason = 'gone' | 'unresolved';
 
@@ -94,7 +99,13 @@ export function resolveSectionSource(
     ref.faceReference &&
     !ownEntry(document.derived.bodyRepresentations, ref.bodyId)
   ) {
-    return lost('gone');
+    // No body: deleted, or its feature failed to build (a cylinder whose
+    // height evaluates to 0) and is still in History.
+    return lost(
+      findFeature(document, ref.faceReference.producingFeatureId)
+        ? 'unresolved'
+        : 'gone'
+    );
   }
   try {
     return resolved(
@@ -138,8 +149,8 @@ function resolved(plane: {
  *   basis. `note` says so; `bodyId` is the body an associative face was
  *   looked for on, when that body is still built.
  *
- * Null for an axis cut, which has nothing to follow. `section` and
- * `bodies` are in the unit of `documents`.
+ * Null for an axis cut or a fixed face frame, which have nothing to
+ * follow. `section` and `bodies` are in the unit of `documents`.
  */
 export type SectionSourceFollow =
   | { kind: 'unchanged' }
@@ -153,8 +164,9 @@ export type SectionSourceFollow =
 
 /**
  * The cut after a rebuild: on its source's plane now, at the same distance
- * from it. A plane that moved so far that the cut there misses every body
- * on screen brings the cut back inside them, one slider step in from the
+ * from it, on the same side. A plane that moved so far that the cut there
+ * misses every body on screen (past them all, or in a gap between two)
+ * brings the cut back inside the nearest one, one slider step in from its
  * nearer end. The cut's direction (`flipped`) and its source are kept.
  */
 export function followSectionSource(
@@ -163,7 +175,7 @@ export function followSectionSource(
   bodies: readonly SectionRangeBody[]
 ): SectionSourceFollow | null {
   const { source } = section;
-  if (!source || source.kind === 'axis') return null;
+  if (!source || source.kind === 'axis' || isFixedFrame(source)) return null;
   const plane = resolveSectionSource(source, documents);
   if (plane.status === 'lost') {
     const bodyId =
@@ -181,10 +193,11 @@ export function followSectionSource(
       ...(bodyId ? { bodyId } : {})
     };
   }
+  const basis = facing(plane.basis, section.basis?.normal);
   const atPlane: SectionViewSettings = {
     ...section,
-    plane: nearestSectionAxis(plane.basis.normal),
-    basis: plane.basis
+    plane: nearestSectionAxis(basis.normal),
+    basis
   };
   const now = sectionBasisGeometry(atPlane);
   if (!now) {
@@ -202,9 +215,41 @@ export function followSectionSource(
       ...atPlane,
       offset: offsetThatCuts(
         section.offset,
-        sectionRangeForBodies(atPlane, bodies)
+        sectionRangeForBodies(atPlane, bodies),
+        sectionBodyRanges(atPlane, bodies)
       )
     }
+  };
+}
+
+/**
+ * A face picked where no rebuild can find it again (no lineage) keeps the
+ * frame it was picked on, in the unit of then. Its cut's own basis is that
+ * plane already, rescaled with the cut by a unit conversion; reading the
+ * frame again would put it back in the old unit's numbers.
+ */
+function isFixedFrame(source: PlaneSource): boolean {
+  if (source.kind !== 'reference') return false;
+  const { ref } = source;
+  return ref.type === 'frame' || (ref.type === 'face' && !ref.faceReference);
+}
+
+/**
+ * `basis` with its normal turned toward `shown`, the cut's normal on screen,
+ * where the two point apart. A face is found with the sense it was picked
+ * with: one turned past square to that (a body's rotation edited from 89°
+ * to 91°) comes back reversed, and the cut would swap the side it keeps.
+ */
+function facing(
+  basis: SectionPlaneBasis,
+  shown: SectionPlaneBasis['normal'] | undefined
+): SectionPlaneBasis {
+  const [x, y, z] = basis.normal;
+  if (!shown || x * shown[0] + y * shown[1] + z * shown[2] >= 0) return basis;
+  const reversed = (value: number) => (value === 0 ? 0 : -value);
+  return {
+    origin: basis.origin,
+    normal: [reversed(x), reversed(y), reversed(z)]
   };
 }
 
@@ -235,22 +280,36 @@ function samePlane(a: SectionPlaneGeometry, b: SectionPlaneGeometry): boolean {
 }
 
 /**
- * `offset`, or, when it lies past either end of the bodies' span along the
- * new plane (null: nothing on screen to span), one slider step in from that
- * end, so the cut goes through the model again. An offset at an end exactly
- * was put there and stays.
+ * `offset`, or, when it lies outside every body along the new plane (past
+ * them all, or in a gap between two), one slider step in from the nearer end
+ * of the nearest body, so the cut goes through the model again. `span` is
+ * the bodies' span, whose grid the slider snaps to, and `ranges` each body's
+ * own (none: nothing on screen with a thickness to cut). An offset at a
+ * body's end exactly was put there and stays.
  */
 function offsetThatCuts(
   offset: number,
-  range: { min: number; max: number } | null
+  span: { min: number; max: number } | null,
+  ranges: readonly { min: number; max: number }[]
 ): number {
-  if (!range || (offset >= range.min && offset <= range.max)) return offset;
-  const step = sectionSliderStep(range);
-  const inside = offset < range.min ? range.min + step : range.max - step;
-  const snapped = snapSectionOffset(inside, range, step);
-  if (snapped > range.min && snapped < range.max) return snapped;
+  if (
+    !span ||
+    ranges.length === 0 ||
+    ranges.some((own) => offset >= own.min && offset <= own.max)
+  ) {
+    return offset;
+  }
+  const gap = (own: { min: number; max: number }) =>
+    offset < own.min ? own.min - offset : offset - own.max;
+  const nearest = ranges.reduce((best, own) =>
+    gap(own) < gap(best) ? own : best
+  );
+  const step = sectionSliderStep(span);
+  const inside = offset < nearest.min ? nearest.min + step : nearest.max - step;
+  const snapped = snapSectionOffset(inside, span, step);
+  if (snapped > nearest.min && snapped < nearest.max) return snapped;
   // Thinner than two steps along the normal: its middle, off the grid.
-  return inside > range.min && inside < range.max
+  return inside > nearest.min && inside < nearest.max
     ? inside
-    : (range.min + range.max) / 2;
+    : (nearest.min + nearest.max) / 2;
 }

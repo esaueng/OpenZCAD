@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   addDatumPlane,
+  addPrimitiveFeature,
   addSketchFeature,
   createProjectDocument,
   deleteFeature,
@@ -8,19 +9,25 @@ import {
   listFeaturesInOrder
 } from '@openzcad/document-core';
 import type {
+  FaceTopology,
   GeometryBodyRepresentation,
   ProjectDocument
 } from '@openzcad/shared';
-import type { SectionViewSettings } from '@openzcad/viewport/types';
+import type {
+  SectionPlaneSource,
+  SectionViewSettings
+} from '@openzcad/viewport/types';
 import {
   bodyId,
   box,
   built,
   onFaces,
   owner,
-  pickedTop
+  pickedTop,
+  topFace
 } from '../test/sectionSourceFixture';
 import { sectionCutOnDatum, sectionCutOnSketch } from './sectionPlanePick';
+import { scaledSectionView } from './storedUnitView';
 import {
   followSectionSource,
   resolveSectionSource,
@@ -245,5 +252,173 @@ describe('followSectionSource on an axis cut', () => {
       )
     ).toBeNull();
     expect(axis).toEqual(kept);
+  });
+});
+
+/** The face source a pick on the box's top makes, as a test rewrites it. */
+function faceSource(section: SectionViewSettings) {
+  const source = section.source;
+  if (source?.kind !== 'reference' || source.ref.type !== 'face') {
+    throw new Error('Not a face pick.');
+  }
+  return { source, ref: source.ref };
+}
+
+describe('followSectionSource on a fixed frame', () => {
+  it('leaves the cut a unit conversion rescaled where it is', () => {
+    // A face picked without lineage keeps the frame it was picked on, in
+    // the unit of then: the view converts the cut, never that frame.
+    const picked = pickedTop(10);
+    const { source, ref } = faceSource(picked);
+    const { faceReference: _lineage, ...unnamed } = ref;
+    const fixedSources: SectionPlaneSource[] = [
+      { ...source, ref: unnamed },
+      { ...source, ref: { type: 'frame', frame: ref.frame } }
+    ];
+    const inch = 1 / 25.4;
+    const inches = [
+      {
+        consumed: false,
+        bbox: {
+          min: { x: 0, y: 0, z: 0 },
+          max: { x: 20 * inch, y: 20 * inch, z: 10 * inch }
+        }
+      }
+    ] as GeometryBodyRepresentation[];
+    for (const fixed of fixedSources) {
+      const converted = scaledSectionView({ ...picked, source: fixed }, inch);
+      expect(
+        followSectionSource(converted, onFaces(built([])), inches)
+      ).toBeNull();
+    }
+  });
+});
+
+/**
+ * The box's top face turned `degrees` about +Y, as a rotated body builds it:
+ * its lineage (and witness) as before, its exact plane turned.
+ */
+function turnedTop(degrees: number): GeometryBodyRepresentation {
+  const radians = (degrees * Math.PI) / 180;
+  const top = topFace(10);
+  const face: FaceTopology = {
+    ...top,
+    geometry: {
+      ...top.geometry!,
+      normal: { x: Math.sin(radians), y: 0, z: Math.cos(radians) }
+    }
+  };
+  return { ...box(10), topology: { faces: [face], edges: [] } };
+}
+
+describe('followSectionSource keeps the side it cuts away', () => {
+  it('when the face turns past square to where it was picked', () => {
+    const picked = pickedTop(10);
+    const at89 = turnedTop(89);
+    const first = followSectionSource(picked, onFaces(built([at89])), [at89]);
+    if (first?.kind !== 'moved') throw new Error('The face did not move.');
+    const at91 = turnedTop(91);
+    const second = followSectionSource(first.section, onFaces(built([at91])), [
+      at91
+    ]);
+    if (second?.kind !== 'moved') throw new Error('The face did not move.');
+    const [a, b] = [first.section.basis!.normal, second.section.basis!.normal];
+    // Two degrees apart, so the same side of the plane is kept.
+    expect(a[0] * b[0] + a[1] * b[1] + a[2] * b[2]).toBeCloseTo(
+      Math.cos((2 * Math.PI) / 180),
+      9
+    );
+    expect(second.section.flipped).toBe(first.section.flipped);
+  });
+
+  it('and reads a face found reversed as the plane it was', () => {
+    const picked = pickedTop(10);
+    const { source, ref } = faceSource(picked);
+    // The same face, with the cut's own normal turned the other way: the
+    // plane is unchanged, so nothing is rewritten.
+    const reversed: SectionViewSettings = {
+      ...picked,
+      source,
+      basis: { origin: [10, 10, 10], normal: [0, 0, -1] },
+      offset: 0.05
+    };
+    expect(ref.faceReference).toBeDefined();
+    expect(
+      followSectionSource(reversed, onFaces(built([box(10)])), [box(10)])
+    ).toEqual({ kind: 'unchanged' });
+  });
+});
+
+describe('followSectionSource between disconnected bodies', () => {
+  it('moves a cut that lands in the gap into the nearer body', () => {
+    const slab = (min: number, max: number) =>
+      ({
+        consumed: false,
+        bbox: { min: { x: 0, y: 0, z: min }, max: { x: 20, y: 20, z: max } }
+      }) as GeometryBodyRepresentation;
+    const bodies = [slab(0, 10), slab(100, 110)];
+    const { featureId, document } = withDatum(5);
+    const pick = sectionCutOnDatum(document, featureId, bodies);
+    if (!pick.ok) throw new Error(pick.reason);
+    expect(pick.section.offset).toBe(0);
+    // The datum rises to 50, halfway up the gap: the span of both bodies
+    // (-50..60 along it) holds 0, yet no body does.
+    const follow = followSectionSource(
+      pick.section,
+      onFaces({
+        ...document,
+        derived: {
+          ...document.derived,
+          datumFrames: { [featureId]: lidFrame(50) }
+        }
+      }),
+      bodies
+    );
+    // The lower body (-50..-40) is nearer: one step (1) in from its top.
+    expect(follow).toMatchObject({
+      kind: 'moved',
+      section: { basis: { origin: [0, 0, 50] }, offset: -41 }
+    });
+  });
+});
+
+describe('followSectionSource on a face whose feature built nothing', () => {
+  it('did not resolve, rather than being gone, while it is in History', () => {
+    // A cylinder whose height evaluates to 0 fails its build: still in
+    // History, with no body built from it.
+    const document = addPrimitiveFeature(built([]), {
+      name: 'Cylinder 1',
+      primitiveKind: 'cylinder',
+      dimensions: { radius: 5, height: 0 }
+    });
+    const feature = listFeaturesInOrder(document).find(
+      (candidate) => candidate.data.featureKind === 'primitive'
+    )!;
+    const picked = pickedTop(10);
+    const { source, ref } = faceSource(picked);
+    const onCylinder: SectionViewSettings = {
+      ...picked,
+      source: {
+        ...source,
+        ref: {
+          ...ref,
+          bodyId: feature.bodyId!,
+          faceReference: {
+            ...ref.faceReference!,
+            producingFeatureId: feature.featureId
+          }
+        }
+      }
+    };
+    expect(followSectionSource(onCylinder, onFaces(document), [])).toEqual({
+      kind: 'lost',
+      reason: 'unresolved',
+      note: sectionSourceLostNote('Face 1 · Body 1', 'unresolved')
+    });
+    // Deleted from History, it is gone.
+    const deleted = deleteFeature(document, { featureId: feature.featureId });
+    expect(followSectionSource(onCylinder, onFaces(deleted), [])).toMatchObject(
+      { kind: 'lost', reason: 'gone' }
+    );
   });
 });

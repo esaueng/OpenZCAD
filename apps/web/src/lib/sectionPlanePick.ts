@@ -213,13 +213,7 @@ function sectionCutOnPlane(
   }
   const span = sectionRangeForBodies(atPlane, bodies);
   if (!span) return { ok: false, reason: SECTION_NOTHING_TO_CUT };
-  // Each body on its own: the span of them all runs across any gap.
-  const ranges = bodies.flatMap((body) => {
-    const own = sectionRangeForBodies(atPlane, [body]);
-    return own ? [own] : [];
-  });
-  // Bodies flat along the normal (an imported sheet seen edge on) span the
-  // model between them, yet none has a thickness a cut could pass through.
+  const ranges = sectionBodyRanges(atPlane, bodies);
   if (ranges.length === 0) return { ok: false, reason: SECTION_NOTHING_TO_CUT };
   const cuts = (offset: number) =>
     ranges.some((own) => own.min < offset && offset < own.max);
@@ -227,6 +221,22 @@ function sectionCutOnPlane(
     ok: true,
     section: { ...atPlane, offset: firstCut(ranges, span, cuts) }
   };
+}
+
+/**
+ * Each body's own range along a cut's normal: the span of them all runs
+ * across any gap between them. Bodies flat along the normal (an imported
+ * sheet seen edge on) span the model between them, yet none has a
+ * thickness a cut could pass through, and none has a range here.
+ */
+export function sectionBodyRanges(
+  section: SectionViewSettings,
+  bodies: DisplayedBodies
+): { min: number; max: number }[] {
+  return bodies.flatMap((body) => {
+    const own = sectionRangeForBodies(section, [body]);
+    return own ? [own] : [];
+  });
 }
 
 /** Where {@link sectionCutOnPlane} starts: see there. */
