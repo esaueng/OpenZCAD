@@ -205,6 +205,16 @@ describe('closed groups in the search index', () => {
         rowContext: { ...context, signedIn: true, profileShown: true }
       }).map((meta) => meta.id)
     ).toEqual(['account']);
+    // Re-check on #2716: the Mac and iPhone apps draw no cloud statistics
+    // consent, so signed in there it finds nothing.
+    const signedIn = { ...context, signedIn: true, profileShown: true };
+    const find = (rowContext: typeof signedIn) =>
+      visibleSettingsSections({
+        query: 'Cloud account statistics',
+        rowContext
+      }).map((meta) => meta.id);
+    expect(find(signedIn)).toEqual(['privacy']);
+    expect(find({ ...signedIn, nativeApp: true })).toEqual([]);
   });
 
   it('lands inside a fold only when the first match is there', () => {

@@ -74,6 +74,11 @@ export interface SettingRowContext {
   /** A signed-in session (Privacy's account rows). */
   signedIn: boolean;
   /**
+   * The Mac or iPhone/iPad app, which draws no cloud statistics consent of
+   * its own (Privacy). Left out, a browser.
+   */
+  nativeApp?: boolean;
+  /**
    * Account draws its profile rows: signed in, or restoring a profile this
    * device last saw signed in.
    */
@@ -427,10 +432,11 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
       'Local project data',
       'Cloud data'
     ],
-    // Signed in, the account's statistics consent shows; signed out, a
-    // Cloud data row says to sign in.
+    // Signed in, the account's statistics consent shows (in a browser: the
+    // native apps draw none); signed out, a Cloud data row says to sign in.
     shownWhen: {
-      'Cloud account statistics': ({ signedIn }) => signedIn,
+      'Cloud account statistics': ({ signedIn, nativeApp }) =>
+        signedIn && !nativeApp,
       'Cloud data': ({ signedIn }) => !signedIn
     },
     searchTerms: [

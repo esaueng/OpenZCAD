@@ -1249,10 +1249,11 @@ export function SettingsPage({
   const rowContext = useMemo<SettingRowContext>(
     () => ({
       signedIn,
+      nativeApp: desktopApp,
       profileShown,
       assistant: { credentialSource, provider }
     }),
-    [credentialSource, profileShown, provider, signedIn]
+    [credentialSource, desktopApp, profileShown, provider, signedIn]
   );
   const visibleSections = useMemo(
     () =>
