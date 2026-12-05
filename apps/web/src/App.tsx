@@ -4992,20 +4992,14 @@ export function App() {
   const [drawingPreview, setDrawingPreview] = useState<{
     sheetId: DrawingSheetId;
     annotations: DrawingAnnotation[];
-    /**
-     * The version and sheets it was checked on: any later edit, or a copy
-     * adopted at the same version, hides it.
-     */
+    /** The document version it was checked on; any later edit hides it. */
     version: number;
-    drawings: ProjectDocument['drawings'];
   } | null>(null);
   // It replaces the sheet's annotations, so drawn over a later edit it
-  // would hide that edit.
+  // would hide that edit. A copy adopted at the same version (Use the cloud
+  // version) clears it in `hydrateDocument`.
   const shownDrawingPreview =
-    drawingPreview?.version === doc?.version &&
-    drawingPreview?.drawings === doc?.drawings
-      ? drawingPreview
-      : null;
+    drawingPreview?.version === doc?.version ? drawingPreview : null;
   // The sheet on screen in Draw, as the assistant reads and checks it.
   const drawingAssistantRef = useRef<DrawingAssistantSource | null>(null);
   const handleDrawingAssistantSource = useCallback(
@@ -13395,6 +13389,8 @@ export function App() {
     setSaveState('saving');
     setDoc(normalized);
     setPreviewDoc(null);
+    // A sheet preview was checked on the document this one replaces.
+    setDrawingPreview(null);
     setSelectedFeatureNode(null);
     setSelectedTopology(null);
     setSelectedEdges([]);
@@ -22569,8 +22565,7 @@ export function App() {
         setDrawingPreview({
           sheetId: sheet.sheetId,
           annotations: sheet.annotations ?? [],
-          version: current.version,
-          drawings: current.drawings
+          version: current.version
         });
         // An auto-dimension request says what its scope leaves out.
         setStatus(

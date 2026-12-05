@@ -123,16 +123,24 @@ describe('the agent preview path in App.tsx', () => {
     expect(undo.indexOf('handleUndo()')).toBeGreaterThan(guard);
   });
 
-  it('draws a sheet preview only on the document version it was checked on', () => {
+  it('draws a sheet preview only on the document it was checked on', () => {
     // It replaces the sheet's annotations: over a later edit, or a copy
     // adopted at the same version (Use the cloud version), it would hide it.
+    // A save keeps the version and the sheets, and keeps the preview.
     expect(app).toMatch(
-      /const shownDrawingPreview =\s*drawingPreview\?\.version === doc\?\.version &&\s*drawingPreview\?\.drawings === doc\?\.drawings\s*\?\s*drawingPreview\s*:\s*null;/
+      /const shownDrawingPreview =\s*drawingPreview\?\.version === doc\?\.version \? drawingPreview : null;/
     );
     expect(app).toMatch(/previewAnnotations=\{shownDrawingPreview\}/);
     expect(app).not.toMatch(/previewAnnotations=\{drawingPreview\}/);
     expect(app).toMatch(
-      /setDrawingPreview\(\{\s*sheetId: sheet\.sheetId,\s*annotations: sheet\.annotations \?\? \[\],\s*version: current\.version,\s*drawings: current\.drawings\s*\}\)/
+      /setDrawingPreview\(\{\s*sheetId: sheet\.sheetId,\s*annotations: sheet\.annotations \?\? \[\],\s*version: current\.version\s*\}\)/
+    );
+    const hydrate = blockFrom(
+      'function hydrateDocumentInner(',
+      'setSelectedFeatureNode(null);'
+    );
+    expect(hydrate).toMatch(
+      /setDoc\(normalized\);\s*setPreviewDoc\(null\);[\s\S]*setDrawingPreview\(null\);\s*$/
     );
   });
 });
