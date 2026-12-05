@@ -167,18 +167,48 @@ After pairing, the shim sends `notifications/tools/list_changed`, and
 
 ### Relay (Durable Object)
 
-- **Unpaired slots** need no account. They are rate-limited per client
-  address with the existing API limiter, live at most 5 minutes, and are bound
-  to the first shim socket. A second shim connection is refused.
-- **The claim** needs the app session and the slot id from the fragment. One
-  tab per slot.
-- **Forwarding only.** Hibernatable WebSockets, no frame storage, a 4 MiB
-  frame cap (the `get_document` limit plus overhead), and per-account
-  concurrent-session and byte budgets under [L10](../../ROADMAP.md#l10). The
-  session ends on disconnect, after 30 minutes idle, or when either end
-  closes.
-- **Visible to the server:** the account that claimed the slot, connection
-  times, and frame sizes and timing. The privacy copy says so.
+Implemented in B3 (`apps/web/worker/agentRelay.ts`): an `AgentRelay` object
+per slot and an `AgentRelayAccount` object per account, both in Durable
+Object storage (no D1 migration).
+
+- **Unpaired slots** need no account. The shim draws the 128-bit slot id
+  with the pairing (B2) and opens `GET /api/agent-relay/slots/<slot>/shim`
+  as a WebSocket. Opening is rate-limited per client address with the
+  existing API limiter (10 slots a minute) and refused to any request that
+  carries `Origin`, so a web page cannot open a slot. A slot lives at most
+  5 minutes unclaimed and is bound to the first shim socket. A second shim
+  connection is refused, and an ended slot id stays refused for 24 hours so
+  a leaked link cannot be replayed through a new shim.
+- **The claim** (`GET /api/agent-relay/slots/<slot>/tab`) needs the app
+  session from the app's own origin and the slot id from the fragment.
+  Signed-out, cross-site and erasing-account requests are refused. One tab
+  per slot. The relay then tells the shim `{"type":"paired"}` (the only text
+  message it sends); the shim sends its `hello` only after that. Viewer and
+  scope checks stay in the tab, which alone knows the project.
+- **Forwarding only.** Hibernatable WebSockets. Binary messages go to the
+  other end unchanged and in order; a text message or a frame before the
+  claim ends the slot. No frame is stored or logged: storage holds the slot's
+  lifecycle record and the account's live slot ids and monthly byte count.
+  The frame cap is `AGENT_CHANNEL_MAX_FRAME_BYTES`, 4 194 331 bytes (the
+  4 MiB payload cap plus the 27-byte header and tag), and a message shorter
+  than the protocol's smallest (27 bytes) ends the slot. The session ends when
+  either end closes, after 30 minutes without a frame, when the claiming
+  sign-in ends (re-checked every 2 minutes) or when a budget runs out. The
+  relay's close codes: 1000 peer closed, 4400 protocol, 4401 signed out,
+  4408 expired or idle, 4413 frame too large, 4429 byte budget spent, 4503
+  overloaded.
+- **Budgets under [L10](../../ROADMAP.md#l10)** (D5), from the account tier:
+  one concurrent session on Free and three on Premium, and a relay byte
+  budget per UTC calendar month of 1 GiB on Free and 10 GiB on Premium, both
+  directions counted, each frame at least 1 KiB so tiny frames are not free.
+  A session reserves bytes from its account 8 MiB at a time and returns what
+  it did not use when it ends. A reservation is never refunded into a month
+  that has closed. If the runtime resets the slot's object and the tab
+  socket's state is lost with it, that session's unspent reservation (at
+  most 8 MiB plus one frame) stays charged.
+- **Visible to the server:** the slot id, the address that opened the slot,
+  the account that claimed it, connection times, and frame sizes and timing.
+  The pairing secret never reaches the server. The privacy copy says so.
 
 ### In the app
 
