@@ -540,6 +540,7 @@ import {
   ghostPlaneTakesPick,
   preferredGhostHit
 } from './viewer/planePickerRig';
+import { sectionPickTarget } from './viewer/sectionPickTarget';
 import {
   buildAxisPickerRig,
   type AxisPickerCandidate
@@ -1845,6 +1846,15 @@ export interface ModelViewerProps {
    */
   facePickOnly?: boolean;
   /**
+   * An armed section pick: a click names the plane to cut on, never a
+   * selection. It takes the nearest of a face, a sketch's profile (on a face
+   * it lies on, too), a datum plane in front of the model, or a ghost plane
+   * where its click would win (see sectionPickTarget), and reports it
+   * through the usual callback for each. Read alongside `facePickOnly`, which
+   * keeps the topology stack to faces.
+   */
+  sectionPlanePick?: boolean;
+  /**
    * The surfaces (`plane`, `cylinder`, ...) a running command takes when it
    * takes only some: hover and click go to the nearest such face under the
    * pointer, through anything in front of it, so a bore's wall is reached
@@ -2990,6 +3000,7 @@ export function ModelViewer({
   regionHandle,
   modelPanelsHidden = false,
   facePickOnly = false,
+  sectionPlanePick = false,
   facePickSurfaces = null,
   faceSetPickBodyId = null,
   facePickOverEdges = false,
@@ -3114,6 +3125,8 @@ export function ModelViewer({
   onSelectTopologyRef.current = onSelectTopology;
   const facePickOnlyRef = useRef(facePickOnly);
   facePickOnlyRef.current = facePickOnly;
+  const sectionPlanePickRef = useRef(sectionPlanePick);
+  sectionPlanePickRef.current = sectionPlanePick;
   const facePickSurfacesRef = useRef(facePickSurfaces);
   facePickSurfacesRef.current = facePickSurfaces;
   const faceSetPickBodyIdRef = useRef(faceSetPickBodyId);
@@ -4179,6 +4192,8 @@ export function ModelViewer({
       requestRender();
     };
 
+    /** Set only for the length of one sketch probe (see sketchUnder). */
+    let probingSketches = false;
     const picker = new PickService({
       domElement: renderer.domElement,
       camera: () => cameraRig.activeCamera,
@@ -4188,7 +4203,11 @@ export function ModelViewer({
       // M10: a point pick reads faces and edges whatever the filter, so its
       // snaps can scope to the edge or face under the pointer.
       filter: () =>
-        onPointPickRef.current ? 'any' : selectionFilterRef.current,
+        probingSketches
+          ? 'sketch'
+          : onPointPickRef.current
+            ? 'any'
+            : selectionFilterRef.current,
       selectThrough: () => xrayRef.current,
       clippingPlane: () =>
         sectionViewRef.current
@@ -8677,6 +8696,10 @@ export function ModelViewer({
         });
         return;
       }
+      if (sectionPlanePickRef.current) {
+        pickSectionPlane(event, result);
+        return;
+      }
       // A ghost plane starts the sketch instead, even through a face in
       // front of it: it is armed precisely to be clicked, and it sits where
       // a part at the origin usually is (see ghostPlaneTakesPick).
@@ -8800,6 +8823,77 @@ export function ModelViewer({
         addsToSelection(event),
         detail
       );
+    }
+
+    /**
+     * The sketch profile or outline under the pointer, nearest first, read
+     * past the selection filter: a section pick keeps hover on faces, yet a
+     * sketch's plane is one of the planes it can cut on.
+     */
+    function sketchUnder(event: PointerEvent): PickCandidate | null {
+      probingSketches = true;
+      try {
+        return (
+          picker
+            .pickAll(event)
+            .find(
+              (candidate) =>
+                candidate.kind === 'region' || candidate.kind === 'sketch'
+            ) ?? null
+        );
+      } finally {
+        probingSketches = false;
+      }
+    }
+
+    /**
+     * An armed section pick's click (see `sectionPlanePick`): the plane
+     * nearest the pointer, reported to the callback that names its kind.
+     * `face` is the nearest face, from the faces-only stack.
+     */
+    function pickSectionPlane(event: PointerEvent, face: PickCandidate | null) {
+      const ghost = pickGhostPlane(event);
+      const sketch = sketchUnder(event);
+      let datum: { featureId: string; hit: THREE.Intersection } | null = null;
+      const datumRig = datumPlaneRigRef.current;
+      if (datumRig && onPickDatumRef.current) {
+        picker.setRayFromEvent(event);
+        const hit = picker.intersect(datumRig.targets(), false)[0];
+        const featureId = hit?.object.userData.datumFeatureId as
+          string | undefined;
+        if (hit && featureId) datum = { featureId, hit };
+      }
+      const target = sectionPickTarget({
+        ghost: ghost?.distance ?? null,
+        face,
+        sketch: sketch?.distance ?? null,
+        datum: datum?.hit.distance ?? null
+      });
+      if (target === 'ghost' && ghost) {
+        if (planePickerRigRef.current?.setHover(null)) requestRender();
+        onPickPlaneRef.current(ghost.plane, ghost.point);
+        return;
+      }
+      if (target === 'datum' && datum) {
+        onPickDatumRef.current?.(datum.featureId, {
+          x: datum.hit.point.x,
+          y: datum.hit.point.y,
+          z: datum.hit.point.z
+        });
+        return;
+      }
+      if (target === 'sketch' && sketch) {
+        if (sketch.region) {
+          onSelectRegionRef.current(sketch.region, {
+            additive: false,
+            toggle: false
+          });
+        } else if (sketch.sketchId) {
+          onSelectSketchProfileRef.current(sketch.sketchId);
+        }
+        return;
+      }
+      onSelectTopologyRef.current(face?.selection ?? null, false);
     }
 
     /** Six screen pixels at the orbit target, in world units. */

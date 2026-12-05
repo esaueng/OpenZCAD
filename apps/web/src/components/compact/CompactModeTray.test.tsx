@@ -365,23 +365,25 @@ describe('the compact tray', () => {
     render(<Picking />);
     fireEvent.click(await trayButton('View tools', 'Section view'));
     fireEvent.click(
-      await screen.findByRole('button', { name: 'Pick a face to cut on' })
+      await screen.findByRole('button', {
+        name: 'Pick a face or plane to cut on'
+      })
     );
     // The stage is the control now: the page goes, the prompt stays.
     await waitFor(() =>
       expect(screen.queryByRole('heading', { name: 'Section' })).toBeNull()
     );
-    const prompt = await screen.findByText('Tap a flat face to cut on');
+    const prompt = await screen.findByText('Tap a face or a plane to cut on');
     expect(prompt).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-    expect(screen.queryByText('Tap a flat face to cut on')).toBeNull();
+    expect(screen.queryByText('Tap a face or a plane to cut on')).toBeNull();
     // Cancelled (or picked), the page comes back to the cut.
     expect(
       await screen.findByRole('heading', { name: 'Section' })
     ).toBeVisible();
     expect(
       screen
-        .getByRole('button', { name: 'Pick a face to cut on' })
+        .getByRole('button', { name: 'Pick a face or plane to cut on' })
         .getAttribute('aria-pressed')
     ).toBe('false');
   });
