@@ -505,17 +505,32 @@ printf '%s\\n' "$1" >> "$OPENZCAD_TEST_OPENED"
       const client = start();
       await client.initialize();
       const before = client.answered;
-      // The host stops reading, sends a burst, closes stdin, and reads again
-      // only after the process's exit grace would have run out.
-      client.child.stdout.pause();
-      const count = 4_000;
+      // The host sends a burst, closes stdin, waits past the exit's grace
+      // after a flush, then reads one chunk every 600 ms until past the
+      // stall limit, and only then reads at full speed.
+      const stdout = client.child.stdout;
+      stdout.pause();
+      let throttled = true;
+      stdout.on('data', () => {
+        if (!throttled) return;
+        stdout.pause();
+        setTimeout(() => stdout.resume(), 600);
+      });
+      const count = 30_000;
       for (let index = 0; index < count; index += 1)
         client.send({ id: 10_000 + index, method: 'ping' });
+      const closed = Date.now();
       client.child.stdin.end();
       await new Promise((resolve) => setTimeout(resolve, 2_600));
-      client.child.stdout.resume();
+      stdout.resume();
+      await new Promise((resolve) => setTimeout(resolve, 9_000));
+      // Still answers left to read: the slow phase outlasted the limit.
+      expect(client.answered - before).toBeLessThan(count);
+      throttled = false;
+      stdout.resume();
       expect(await client.exited, client.stderr).toBe(0);
       expect(client.answered - before).toBe(count);
+      expect(Date.now() - closed).toBeGreaterThan(10_000);
     });
 
     it('exits after a deadline when the host closes stdin and never reads', async () => {
