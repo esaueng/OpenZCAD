@@ -155,7 +155,13 @@ export async function sketchEntitiesEditCommands(
   ) => Promise<SketchSolveOutcome>,
   label?: string,
   /** Relation changes that ride the same edit, applied before the solve. */
-  relations: readonly AnyCommand[] = []
+  relations: readonly AnyCommand[] = [],
+  /**
+   * S05: every position field must land as asked, including the ones the
+   * edit left as they were. A rigid move of several entities is broken
+   * just as much by a member sliding along an axis the drag did not move.
+   */
+  options: { everyField?: boolean } = {}
 ): Promise<AnyCommand[]> {
   const befores = updates.map(({ objectId }) => {
     const before = ownEntry(base.nodes, objectId);
@@ -181,7 +187,14 @@ export async function sketchEntitiesEditCommands(
     );
   }
   const solved = solvedSketchCommands(prospective, sketchId, outcome);
-  const firstMiss = unkeptRequest(prospective, solved, updates, befores);
+  const everyField = options.everyField === true;
+  const firstMiss = unkeptRequest(
+    prospective,
+    solved,
+    updates,
+    befores,
+    everyField
+  );
   if (!firstMiss) return [...commands, ...solved];
   // A free solve settled by moving what the user changed, say a pattern's
   // source back toward its instances. Hold the edited entities where they
@@ -192,7 +205,13 @@ export async function sketchEntitiesEditCommands(
   let miss = firstMiss;
   if (held.converged && !held.rolledBack) {
     const followed = solvedSketchCommands(prospective, sketchId, held);
-    const heldMiss = unkeptRequest(prospective, followed, updates, befores);
+    const heldMiss = unkeptRequest(
+      prospective,
+      followed,
+      updates,
+      befores,
+      everyField
+    );
     if (!heldMiss) return [...commands, ...followed];
     miss = heldMiss;
   }
@@ -241,7 +260,9 @@ export async function sketchSelectionMoveCommands(
         sketchId,
         updates,
         solve,
-        label
+        label,
+        [],
+        { everyField: true }
       )
     };
   } catch (error) {
@@ -296,7 +317,8 @@ function unkeptRequest(
   prospective: ProjectDocument,
   solved: AnyCommand[],
   updates: readonly { objectId: EntityId; data: SketchObjectData }[],
-  befores: readonly { data: SketchObjectData }[]
+  befores: readonly { data: SketchObjectData }[],
+  everyField = false
 ): UnkeptRequest | undefined {
   const after = apply(prospective, solved);
   const scope = getParameterScope(prospective).scope;
@@ -316,7 +338,9 @@ function unkeptRequest(
       ) {
         const miss = unkeptSplinePoint(
           data.points,
-          before.data.objectKind === 'spline' ? before.data.points : [],
+          before.data.objectKind === 'spline' && !everyField
+            ? before.data.points
+            : [],
           result.data.points,
           resolve
         );
@@ -324,7 +348,7 @@ function unkeptRequest(
         continue;
       }
       if (
-        requested === previous ||
+        (requested === previous && !everyField) ||
         requested === actual ||
         !(typeof requested === 'number' || typeof requested === 'string') ||
         !(typeof actual === 'number' || typeof actual === 'string')

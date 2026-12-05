@@ -12162,21 +12162,15 @@ export function ModelViewer({
           }
           showSketchCenterInference(point, drag.targets);
         }
+        const dx = point.x - drag.grab.x;
+        const dy = point.y - drag.grab.y;
+        const translated = (data: SketchObjectData) =>
+          translateSketchObject(data, dx, dy, resolve);
         drag.preview = drag.anchored
           ? placeSketchObjectGrabPoint(drag.original, point)
-          : translateSketchObject(
-              drag.original,
-              point.x - drag.grab.x,
-              point.y - drag.grab.y,
-              resolve
-            );
+          : translated(drag.original);
         for (const member of drag.group) {
-          member.preview = translateSketchObject(
-            member.original,
-            point.x - drag.grab.x,
-            point.y - drag.grab.y,
-            resolve
-          );
+          member.preview = translated(member.original);
         }
         const readout = drag.anchored
           ? `X ${formatNumber(point.x)} · Y ${formatNumber(point.y)}`
@@ -12400,8 +12394,13 @@ export function ModelViewer({
       sketchHandleSpot.shown = true;
       sketchHandleSpot.x = screen.x;
       sketchHandleSpot.y = screen.y;
-      sketchHandleSpot.ring = sketchObjectRotatable(selection.data);
-      if (sketchObjectRotatable(selection.data)) {
+      // S05: a multi-selection only translates; turning one text of it
+      // would tear it from the rest, so its ring is not offered.
+      const ring =
+        sketchObjectRotatable(selection.data) &&
+        !((selection.mode.selectedObjectIds?.length ?? 0) > 1);
+      sketchHandleSpot.ring = ring;
+      if (ring) {
         sketchRotateRing.dataset.active = String(
           drag?.active === true && drag.handle === 'rotate'
         );

@@ -358,6 +358,124 @@ describe('S05 multi-selection drag on the pinned kernel', () => {
     });
   });
 
+  /** A sketch of loose objects, for the review's regression cases. */
+  function looseSketch(objects: SketchObjectData[]) {
+    const manager = new CommandManager(
+      createProjectDocument('S05 loose', toUserId('user_s05_loose'))
+    );
+    manager.execute(
+      commandFactories.addSketch({
+        name: 'Loose',
+        planeRef: { type: 'canonical', plane: 'XY', offset: 0 },
+        objects
+      })
+    );
+    const sketchId = manager.document.sketchOrder[0]!;
+    const ids = findSketch(manager.document, sketchId)!.objectIds.map(String);
+    const constrain = (constraint: SketchConstraintData) =>
+      manager.execute(
+        commandFactories.addSketchConstraint({ sketchId, constraint })
+      );
+    const data = (id: string): SketchObjectData => {
+      const node = ownEntry(manager.document.nodes, id as EntityId);
+      if (node?.kind !== 'sketch-object') throw new Error(`no object ${id}`);
+      return node.data;
+    };
+    const moved = (selection: string[], dx: number, dy: number) =>
+      selection.map((objectId) => ({
+        objectId: objectId as EntityId,
+        data: translateSketchObject(data(objectId), dx, dy, resolve)
+      }));
+    const solve = (
+      document: typeof manager.document,
+      id: typeof sketchId,
+      anchor?: SketchSolveAnchor
+    ) => adapter.solveSketch(document, id, anchor ? { anchor } : undefined);
+    return { manager, sketchId, ids, constrain, data, moved, solve };
+  }
+
+  it('refuses a member that would slide along an axis the drag left alone', async () => {
+    // A point 5 from a locked origin and an unrelated line, dragged by
+    // (-3, 0): the point can only stay 5 away by also changing its Y, which
+    // would break the selection's one offset. The move is refused whole.
+    const fixture = looseSketch([
+      { objectKind: 'point', x: 0, y: 0 },
+      { objectKind: 'point', x: 3, y: 4 },
+      { objectKind: 'line', x1: 10, y1: 0, x2: 14, y2: 0 }
+    ]);
+    const [origin, pointId, lineId] = fixture.ids as [string, string, string];
+    fixture.constrain({
+      constraintKind: 'lock',
+      point: point(origin, 'center'),
+      x: 0,
+      y: 0
+    });
+    fixture.constrain({
+      constraintKind: 'distance',
+      a: point(origin, 'center'),
+      b: point(pointId, 'center'),
+      value: 5
+    });
+    await expect(
+      sketchSelectionMoveCommands(
+        fixture.manager.document,
+        fixture.sketchId,
+        fixture.moved([pointId, lineId], -3, 0),
+        fixture.solve
+      )
+    ).rejects.toBeInstanceOf(SketchEditUnkeptError);
+  });
+
+  it('a selected spline carries an unselected point held on its start', async () => {
+    const fixture = looseSketch([
+      {
+        objectKind: 'spline',
+        method: 'fit',
+        points: [
+          { x: 0, y: 0 },
+          { x: 3, y: 4 },
+          { x: 6, y: 0 }
+        ],
+        closed: false
+      },
+      { objectKind: 'line', x1: 10, y1: 0, x2: 14, y2: 0 },
+      { objectKind: 'point', x: 0, y: 0 }
+    ]);
+    const [splineId, lineId, follower] = fixture.ids as [
+      string,
+      string,
+      string
+    ];
+    fixture.constrain({
+      constraintKind: 'coincident',
+      a: point(splineId, 'start'),
+      b: point(follower, 'center')
+    });
+    const { label, commands } = await sketchSelectionMoveCommands(
+      fixture.manager.document,
+      fixture.sketchId,
+      fixture.moved([splineId, lineId], 2, 1),
+      fixture.solve
+    );
+    fixture.manager.execute(composeCommands(label, commands));
+    const spline = fixture.data(splineId);
+    if (spline.objectKind !== 'spline') throw new Error('not a spline');
+    expect(spline.points.map(({ x, y }) => [resolve(x), resolve(y)])).toEqual([
+      [2, 1],
+      [5, 5],
+      [8, 1]
+    ]);
+    expect(fixture.data(lineId)).toMatchObject({
+      x1: 12,
+      y1: 1,
+      x2: 16,
+      y2: 1
+    });
+    const moved = fixture.data(follower) as unknown as Record<string, number>;
+    expect(Math.abs(moved.x! - 2)).toBeLessThan(EPS);
+    expect(Math.abs(moved.y! - 1)).toBeLessThan(EPS);
+  });
+
   it('refuses geometry that is no longer in the sketch', async () => {
     const fixture = rectangleSketch();
     await expect(
