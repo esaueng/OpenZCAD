@@ -1,11 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { SETTINGS_SECTION_IDS } from './settingsSectionIds';
+import { CONTROL_REFERENCE_SEARCH_TERMS } from './controlReference';
 import {
-  CONTROL_REFERENCE_SEARCH_TERMS,
   FIXED_REFERENCE_SEARCH_TERMS,
-  REMAPPABLE_REFERENCE_SEARCH_TERMS
-} from './controlReference';
-import {
+  REMAPPABLE_REFERENCE_SEARCH_TERMS,
   SETTINGS_SECTIONS,
   settingsFoldForQuery,
   visibleSettingsSections,
