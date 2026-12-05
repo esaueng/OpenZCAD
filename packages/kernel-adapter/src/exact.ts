@@ -205,7 +205,9 @@ import type {
   SectionWitnessMeshCache
 } from './exact-section';
 
-type SectionModule = typeof import('./exact-section');
+import type * as ExactSectionModule from './exact-section';
+
+type SectionModule = typeof ExactSectionModule;
 let sectionModule: Promise<SectionModule> | null = null;
 /** The exact section's code, loaded once on first use. */
 function loadSectionModule(): Promise<SectionModule> {
