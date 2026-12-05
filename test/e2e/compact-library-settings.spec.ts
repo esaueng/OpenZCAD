@@ -412,6 +412,28 @@ for (const size of SIZES) {
       await expect(
         actions.getByRole('button', { name: 'Move Alpha part to trash' })
       ).toBeVisible();
+      // The row's own buttons (⋯, pin) slide away with its face: none of
+      // them stands over a revealed action, where the ⋯ once drew over Trash.
+      await settled(page);
+      const covered = await actions.evaluate((group) =>
+        [...group.querySelectorAll('button')].flatMap((button) => {
+          const box = button.getBoundingClientRect();
+          return [0.15, 0.5, 0.85].flatMap((fx) =>
+            [0.25, 0.5, 0.75].flatMap((fy) => {
+              const hit = document.elementFromPoint(
+                box.left + box.width * fx,
+                box.top + box.height * fy
+              );
+              return hit && button.contains(hit)
+                ? []
+                : [
+                    `${button.getAttribute('aria-label')} under ${hit?.className}`
+                  ];
+            })
+          );
+        })
+      );
+      expect(covered).toEqual([]);
       await actions.getByRole('button', { name: 'Archive Alpha part' }).tap();
       await expect(tile(page, 'Alpha part')).toHaveCount(0);
 
