@@ -194,6 +194,13 @@ export function listenForAgentConnect(
     const message = event.data;
     if (!message || typeof message.id !== 'string') return;
     if (promised && Date.now() > promised.until) promised = null;
+    // The sender chose another tab: this one is free for the next offer.
+    if (
+      message.t === 'take' &&
+      message.tab !== tabId &&
+      message.id === promised?.id
+    )
+      promised = null;
     if (
       message.t === 'offer' &&
       message.from !== tabId &&

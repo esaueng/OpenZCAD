@@ -1,4 +1,5 @@
 import type { AgentPipe, AgentScope } from '@openzcad/agent-api';
+import { ASSISTANT_STOP_PREFIX } from '../e2ee/assistantConsentGrants';
 import { setAgentConnectConnections } from './agentConnectLink';
 import {
   loadRelayAgentPipe,
@@ -172,6 +173,8 @@ export class LiveAgentConnections {
   private readonly listeners = new Set<() => void>();
   private snapshot: readonly LiveAgentConnectionView[] = [];
   private nextId = 1;
+  /** Why this tab may not connect an agent now (a viewer), or null. */
+  private blocked: string | null = null;
 
   constructor(private readonly options: LiveAgentConnectionsOptions = {}) {}
 
@@ -214,6 +217,11 @@ export class LiveAgentConnections {
     };
     this.connections.set(id, connection);
     this.changed();
+    if (this.blocked) {
+      this.finish(connection, `${this.blocked}.`);
+      input.secret?.fill(0);
+      return id;
+    }
     try {
       const module = await (this.options.loadRelay ?? loadRelayAgentPipe)();
       if (!module)
@@ -314,12 +322,12 @@ export class LiveAgentConnections {
   private forward(connection: Connection, message: string): Promise<void> {
     const run = connection.queue.then(async () => {
       if (!connection.session || connection.view.phase === 'ended') return;
-      // A tool call on an encrypted project runs only while its consent
-      // still verifies: a revocation on another device ends it here.
+      // Any message on an encrypted project runs only while its consent
+      // still verifies: a revocation on another device ends it here. Not
+      // only a tools/call by its raw text: JSON can spell a method many ways.
       const consent = connection.consent;
       if (
         consent &&
-        message.includes('"tools/call"') &&
         (this.options.now ?? Date.now)() - consent.verifiedAt >=
           LIVE_AGENT_CONSENT_RECHECK_MS
       ) {
@@ -463,6 +471,15 @@ export class LiveAgentConnections {
   }
 
   /** Ends every connection (sign-out, page teardown). */
+  /**
+   * Sets why no agent may connect now; a reason also ends every connection,
+   * and an `open` still decoding its link finds it and opens nothing.
+   */
+  block(reason: string | null): void {
+    this.blocked = reason;
+    if (reason) this.closeAll(`${reason}, so the agent was disconnected.`);
+  }
+
   closeAll(message = relayClosedMessage('disconnected')): void {
     for (const connection of this.connections.values())
       this.finish(connection, message);
@@ -473,7 +490,16 @@ export class LiveAgentConnections {
    * or `null` when another tab's change does not say which): sessions that
    * hold it end, or verify again at once.
    */
-  consentStopped(projectId: string | null): void {
+  consentStopped(projectId: string | null, storageKey?: string): void {
+    // Another tab's Stop names the project in its stop key: that tab's
+    // local Stop holds even if its revocation never reached the account.
+    if (projectId === null && storageKey?.startsWith(ASSISTANT_STOP_PREFIX)) {
+      for (const connection of this.connections.values()) {
+        const consent = connection.consent;
+        if (consent && storageKey.endsWith(`:${consent.projectId}`))
+          this.finish(connection, CONSENT_WITHDRAWN);
+      }
+    }
     for (const connection of this.connections.values()) {
       const consent = connection.consent;
       if (!consent || connection.view.phase === 'ended') continue;

@@ -121,12 +121,7 @@ export function LiveAgentConnect({
   }, [userId]);
   // Losing the right to connect (made a viewer, a share link, encryption
   // unsettled) ends a pending card and a running session alike.
-  useEffect(() => {
-    if (refusal)
-      liveAgentConnections.closeAll(
-        `${refusal}, so the agent was disconnected.`
-      );
-  }, [refusal]);
+  useEffect(() => liveAgentConnections.block(refusal), [refusal]);
   // A Stop or Revoke of an encrypted project's consent: in this tab it
   // names the project; another tab's changes the stop generation in
   // storage, and every consent-held session verifies again.
@@ -139,7 +134,7 @@ export function LiveAgentConnect({
     };
     const storage = (event: StorageEvent) => {
       if (event.key === null || isAssistantGrantKey(event.key))
-        liveAgentConnections.consentStopped(null);
+        liveAgentConnections.consentStopped(null, event.key ?? undefined);
     };
     window.addEventListener(ASSISTANT_CONSENT_STOPPED_EVENT, stopped);
     window.addEventListener('storage', storage);

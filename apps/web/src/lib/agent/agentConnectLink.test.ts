@@ -97,6 +97,27 @@ describe('the BroadcastChannel handoff', () => {
     }
   });
 
+  it('a tab the sender did not choose stays free for the next offer', async () => {
+    // Both answer the first offer; the sender takes the first answer, tab A.
+    let aFree = true;
+    const stopA = listenForAgentConnect(() => aFree, 'tab-a');
+    const stopB = listenForAgentConnect(() => true, 'tab-b');
+    try {
+      await expect(handOffAgentConnect(FRAGMENT, 300, 'first')).resolves.toBe(
+        true
+      );
+      aFree = false;
+      clearAgentConnectRequest(agentConnectState().request!.id);
+      // Tab B was passed over, so it takes the next link at once.
+      await expect(handOffAgentConnect(FRAGMENT, 300, 'second')).resolves.toBe(
+        true
+      );
+    } finally {
+      stopA();
+      stopB();
+    }
+  });
+
   it('does not answer its own offer', async () => {
     const stop = listenForAgentConnect(() => true, 'same-tab');
     try {

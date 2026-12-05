@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { AgentScope } from '@openzcad/agent-api';
 import { fakeRelayModule } from '../../test/fakeRelayAgentPipe';
+import { ASSISTANT_STOP_PREFIX } from '../e2ee/assistantConsentGrants';
 import {
   LIVE_AGENT_CONSENT_RECHECK_MS,
   LiveAgentConnections,
@@ -281,6 +282,15 @@ describe('LiveAgentConnections', () => {
     expect(manager.list()[0]?.waiting).toBe(true);
   });
 
+  it('opens nothing while blocked, even for a link decoded before the block', async () => {
+    const { relay, manager } = setup();
+    manager.block('You can view this project but not edit it');
+    await manager.open({ path: 'link', slotId: SLOT, secret: pairingSecret() });
+    expect(relay.relays).toEqual([]);
+    expect(manager.list()[0]?.phase).toBe('ended');
+    manager.block(null);
+  });
+
   it('reports how many connections exist, for the lazy boundary', async () => {
     const { manager, report } = setup();
     const id = await manager.open({
@@ -352,6 +362,28 @@ describe('an encrypted project’s consent while connected', () => {
       phase: 'ended',
       message: expect.stringMatching(/withdrawn/) as string
     });
+  });
+
+  it('verifies again for any message, however its method is spelled', async () => {
+    const check = vi.fn(async () => false);
+    const { manager, made, fake, advance } = await consentSession(check);
+    advance(LIVE_AGENT_CONSENT_RECHECK_MS);
+    // "tools/call" with an escaped slash: the dispatcher decodes it.
+    await fake.agentSends(
+      '{"jsonrpc":"2.0","id":4,"method":"tools\\/call","params":{"name":"get_document","arguments":{}}}'
+    );
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(made[0]?.received).toEqual([]);
+    expect(manager.list()[0]?.phase).toBe('ended');
+  });
+
+  it('ends when another tab’s Stop names the project, whatever the account says', async () => {
+    const { manager } = await consentSession(async () => true);
+    manager.consentStopped(null, `${ASSISTANT_STOP_PREFIX}user-1:other`);
+    await Promise.resolve();
+    expect(manager.list()[0]?.phase).toBe('connected');
+    manager.consentStopped(null, `${ASSISTANT_STOP_PREFIX}user-1:p1`);
+    expect(manager.list()[0]?.phase).toBe('ended');
   });
 
   it('ends at once when this tab stops the project’s consent', async () => {
