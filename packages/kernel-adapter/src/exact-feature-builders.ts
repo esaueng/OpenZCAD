@@ -1745,33 +1745,54 @@ function resolveReferenceAlign(
     new Error(
       `${owner} cannot align by ${kind} "${nameOf(id)}" because it is unavailable at this point in history.`
     );
+  const moveAt = order.findIndex(
+    (candidate) => candidate.featureId === feature.featureId
+  );
+  // A feature whose build failed passed its input through unchanged, and a
+  // suppressed one was skipped: neither changed the body.
+  const unbuilt = new Set(
+    result.featureWarnings
+      .filter(
+        (warning) =>
+          warning.kind === 'build-failed' || warning.kind === 'suppressed'
+      )
+      .map((warning) => warning.featureId)
+  );
+  /** The first feature between a datum and this Move that changes `bodyId`. */
+  const writtenBetween = (datumId: FeatureId, bodyId: BodyId) => {
+    const datumAt = order.findIndex(
+      (candidate) => candidate.featureId === datumId
+    );
+    if (datumAt < 0 || moveAt <= datumAt) return undefined;
+    return order
+      .slice(datumAt + 1, moveAt)
+      .find(
+        (candidate) =>
+          !unbuilt.has(candidate.featureId) &&
+          featureWrittenBodyIds(candidate).includes(bodyId)
+      );
+  };
   // The moving datum read the body where it stood at the datum's own
   // position; a feature between the two that changes the body would leave
   // the datum somewhere the body no longer is, so the Align refuses rather
   // than place the body by a stale datum.
-  const datumAt = order.findIndex(
-    (candidate) => candidate.featureId === align.moving.datumFeatureId
+  const between = writtenBetween(
+    align.moving.datumFeatureId,
+    data.targetBodyId
   );
-  const moveAt = order.findIndex(
-    (candidate) => candidate.featureId === feature.featureId
-  );
-  if (datumAt >= 0 && moveAt > datumAt) {
-    const between = order
-      .slice(datumAt + 1, moveAt)
-      .find((candidate) =>
-        featureWrittenBodyIds(candidate).includes(data.targetBodyId)
-      );
-    if (between) {
-      throw new Error(
-        `${owner} cannot align by "${nameOf(align.moving.datumFeatureId)}": "${between.name}" changes the body after that datum reads it. Move "${between.name}" after the Align, or align again.`
-      );
-    }
+  if (between) {
+    throw new Error(
+      `${owner} cannot align by "${nameOf(align.moving.datumFeatureId)}": "${between.name}" changes the body after that datum reads it. Move "${between.name}" after the Align, or align again.`
+    );
   }
   /**
    * A datum plane on a face keeps the sense it was picked with as the face
-   * turns, so it can point into the body after an upstream turn. Face to face
-   * means the faces' outward sides, so a face datum is read with its face's
-   * outward normal where it stands now.
+   * turns upstream of it, so it can point into the body. Face to face means
+   * the faces' outward sides, so a face datum is read with its face's
+   * outward normal (reversed when the datum is), taken where the datum
+   * resolved: while nothing between the datum and this Move changed the
+   * face's body, the face here is the face the datum read. Otherwise the
+   * datum stands where it resolved, as every datum does, sense included.
    */
   const outward = (id: FeatureId, normal: Vector3): Vector3 => {
     const datum = order.find((candidate) => candidate.featureId === id);
@@ -1780,7 +1801,8 @@ function resolveReferenceAlign(
     if (
       definition?.kind !== 'offset' ||
       definition.source.type !== 'face' ||
-      !definition.source.faceReference
+      !definition.source.faceReference ||
+      writtenBetween(id, definition.source.bodyId)
     )
       return normal;
     const shape = result.shapes.get(definition.source.bodyId);
@@ -1802,7 +1824,8 @@ function resolveReferenceAlign(
       normal.x * plane.normal.x +
       normal.y * plane.normal.y +
       normal.z * plane.normal.z;
-    return along < 0 ? { x: -normal.x, y: -normal.y, z: -normal.z } : normal;
+    const against = along < 0 !== (definition.reverseNormal === true);
+    return against ? { x: -normal.x, y: -normal.y, z: -normal.z } : normal;
   };
   switch (align.kind) {
     case 'plane': {

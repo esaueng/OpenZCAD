@@ -680,6 +680,110 @@ describe('Align by references (M10, schema v168)', { timeout: 180_000 }, () => {
     );
   });
 
+  it('still aligns when the step between failed and left the body as it was', async () => {
+    const { manager, cube } = await faceOnTop();
+    manager.execute(
+      commandFactories.setParameter({ name: 'k', expression: '1' })
+    );
+    manager.execute(
+      commandFactories.transformBody({
+        name: 'Grow',
+        targetBodyId: cube.bodyId,
+        translation: { x: 0, y: 0, z: 0 },
+        rotationDeg: { x: 0, y: 0, z: 0 },
+        scale: 'k'
+      })
+    );
+    const ordered = listFeaturesInOrder(manager.document);
+    const grow = ordered.at(-1)!.featureId;
+    const alignAt = ordered.findIndex((feature) => feature.name === 'Align');
+    manager.execute(
+      commandFactories.moveFeature({ featureId: grow, toIndex: alignAt })
+    );
+    // A scale of 0 is refused by the build, which passes the cube through
+    // unchanged: the moving datum still stands on it, so the Align stands.
+    manager.execute(
+      commandFactories.setParameter({ name: 'k', expression: '0' })
+    );
+    const derived = await adapter.syncDocument(manager.document);
+    const warnings = derived.warnings.join('\n');
+    expect(warnings).toMatch(/Grow/);
+    expect(warnings).not.toMatch(/Move "Align" cannot align/);
+    expect(cornerBox(derived, cube.bodyId)).toEqual(
+      box([10.5, 0, 2], [11.5, 1, 3])
+    );
+  });
+
+  async function shelfOnBlockTop(reverseNormal: boolean) {
+    const { manager, target, cube } = scene();
+    const derived = await build(manager.document);
+    const top = facePick(manager.document, derived, target.bodyId, PLUS_Z);
+    if (top.kind !== 'plane') throw new Error('No plane.');
+    const shelf = createFeatureOnlyIds();
+    manager.execute(
+      commandFactories.addDatumPlane({
+        name: 'Shelf',
+        definition: {
+          kind: 'offset',
+          source: top.source,
+          offset: 0,
+          ...(reverseNormal ? { reverseNormal: true as const } : {})
+        },
+        ids: shelf
+      })
+    );
+    return { manager, target, cube, shelf: shelf.featureId };
+  }
+
+  async function alignToShelf(
+    manager: CommandManager,
+    cube: Block,
+    shelf: FeatureId,
+    offset: number
+  ) {
+    const derived = await build(manager.document);
+    manager.execute(
+      alignCommand(
+        [
+          facePick(manager.document, derived, cube.bodyId, PLUS_X),
+          refused(datumFeatureRef(at(manager.document, derived), shelf))
+        ],
+        { offset }
+      )
+    );
+    return build(manager.document);
+  }
+
+  it('honours a face datum’s reversed normal as its side', async () => {
+    const { manager, cube, shelf } = await shelfOnBlockTop(true);
+    const derived = await alignToShelf(manager, cube, shelf, 0.5);
+    // The shelf faces down, so the cube's face turns up against it and the
+    // gap opens downwards: the face stands at z = 1.5.
+    expect(cornerBox(derived, cube.bodyId)).toEqual(
+      box([10.5, 0, 0.5], [11.5, 1, 1.5])
+    );
+  });
+
+  it('reads an existing face datum where it resolved, not after a later turn', async () => {
+    const { manager, target, cube, shelf } = await shelfOnBlockTop(false);
+    // The block turns over after the shelf resolved on its top.
+    manager.execute(
+      commandFactories.transformBody({
+        name: 'Flip the block',
+        targetBodyId: target.bodyId,
+        translation: { x: 0, y: 0, z: 0 },
+        rotationDeg: { x: 180, y: 0, z: 0 },
+        pivot: { x: 2, y: 1.5, z: 2 }
+      })
+    );
+    const derived = await alignToShelf(manager, cube, shelf, 0);
+    // The shelf still stands at z = 2 facing up, as it resolved: the cube
+    // lands on it as it would have before the turn.
+    expect(cornerBox(derived, cube.bodyId)).toEqual(
+      box([10.5, 0, 2], [11.5, 1, 3])
+    );
+  });
+
   it('takes a click near a target edge’s end as the edge', async () => {
     const { manager, target } = scene();
     const derived = await build(manager.document);
