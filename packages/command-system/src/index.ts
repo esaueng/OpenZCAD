@@ -5345,10 +5345,17 @@ export function commandsForCadPatch(
           throw new Error(
             'Raised-feature separation requires an unmodified imported source.'
           );
-        const measured = ownEntry(
+        const projected = ownEntry(
           projectedDocument.derived.bodyRepresentations,
           bodyId
-        )?.topology?.recognizedPlanarEmboss;
+        );
+        // W01 S3: never validated against a body whose analysis has not
+        // run; the caller rebuilds it exactly first.
+        if (projected?.analysis === 'pending')
+          throw new Error(
+            'The body is still being analysed. Try again once it finishes.'
+          );
+        const measured = projected?.topology?.recognizedPlanarEmboss;
         if (
           !measured ||
           JSON.stringify(measured) !== JSON.stringify(operation.selection)

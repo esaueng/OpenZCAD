@@ -734,6 +734,12 @@ export interface CadDigestFaceSnapshot {
 }
 
 export interface CadDigestBodyTopology {
+  /**
+   * W01 S3: the body is shown before its exact analysis ran, so its
+   * recognized features, planar distance proofs and opening are not known
+   * yet. Their absence then means "not analysed", never "none".
+   */
+  analysisPending?: true;
   recognizedPlanarEmboss?: PlanarEmbossSelection;
   faceCount: number;
   edgeCount: number;
@@ -842,7 +848,10 @@ export interface CadDocumentDigest {
     /** True when a later feature consumed this body; do not target it. */
     consumed: boolean;
     sourceFeatureKind?: string;
-    /** Null for a display-only mesh reference with no solid volume. */
+    /**
+     * Null for a display-only mesh reference with no solid volume, and for
+     * a body whose exact analysis is still pending (W01 S3).
+     */
     volume: number | null;
     bbox: {
       min: { x: number; y: number; z: number };
@@ -1255,8 +1264,10 @@ export function createCadDocumentDigest(
     ]
       .slice(0, edgeLimit)
       .map((edge) => compactEdge(edge, primitiveKind));
+    // W01 S3: only an analysed body has recognition and proofs to offer.
+    const analysed = body.analysis === 'pending' ? undefined : body.topology;
     const provenPairHashes = new Set(
-      (body.topology.opposingPlanarFacePairs ?? []).flatMap((pair) => [
+      (analysed?.opposingPlanarFacePairs ?? []).flatMap((pair) => [
         pair.faceAHash,
         pair.faceBHash
       ])
@@ -1295,40 +1306,40 @@ export function createCadDocumentDigest(
     remainingEdges -= edges.length;
     remainingFaces -= faces.length;
     topologyByBodyId.set(bodyId, {
-      ...(body.topology.recognizedPlanarEmboss
-        ? { recognizedPlanarEmboss: body.topology.recognizedPlanarEmboss }
+      ...(body.analysis === 'pending' ? { analysisPending: true } : {}),
+      ...(analysed?.recognizedPlanarEmboss
+        ? { recognizedPlanarEmboss: analysed.recognizedPlanarEmboss }
         : {}),
       faceCount: body.topology.faces.length,
       edgeCount: body.topology.edges.length,
       modifierEdgeCount: edges.filter((edge) => edge.modifierCandidate).length,
       faceInventoryComplete: faces.length === body.topology.faces.length,
       edgeInventoryComplete: edges.length === body.topology.edges.length,
-      ...(body.topology.recognizedImportedFeatures
+      ...(analysed?.recognizedImportedFeatures
         ? {
             // Editable proofs first: a read-only kernel-recognized feature is
             // context, while an exactly proved one is what an operation binds
             // to, and the cap must never spend the budget on the former.
             recognizedImportedFeatures: [
-              ...body.topology.recognizedImportedFeatures.filter(
+              ...analysed.recognizedImportedFeatures.filter(
                 (feature) => !isReadOnlyRecognizedImportedFeature(feature)
               ),
-              ...body.topology.recognizedImportedFeatures.filter(
+              ...analysed.recognizedImportedFeatures.filter(
                 isReadOnlyRecognizedImportedFeature
               )
             ].slice(0, MAX_DIGEST_TOPOLOGY_PER_BODY)
           }
         : {}),
-      ...(body.topology.opposingPlanarFacePairs
+      ...(analysed?.opposingPlanarFacePairs
         ? {
-            opposingPlanarFacePairs:
-              body.topology.opposingPlanarFacePairs.slice(
-                0,
-                MAX_DIGEST_TOPOLOGY_PER_BODY
-              )
+            opposingPlanarFacePairs: analysed.opposingPlanarFacePairs.slice(
+              0,
+              MAX_DIGEST_TOPOLOGY_PER_BODY
+            )
           }
         : {}),
-      ...(body.topology.recognizedOpening
-        ? { recognizedOpening: body.topology.recognizedOpening }
+      ...(analysed?.recognizedOpening
+        ? { recognizedOpening: analysed.recognizedOpening }
         : {}),
       faces,
       edges
@@ -1397,7 +1408,12 @@ export function createCadDocumentDigest(
               name: body.name,
               consumed: body.consumed,
               sourceFeatureKind: body.source,
-              volume: body.meshReference ? null : round(body.volume),
+              // Null too while the exact volume is pending (W01 S3): the
+              // assistant never reasons from an estimate.
+              volume:
+                body.meshReference || body.analysis === 'pending'
+                  ? null
+                  : round(body.volume),
               bbox: {
                 min: {
                   x: round(body.bbox.min.x),

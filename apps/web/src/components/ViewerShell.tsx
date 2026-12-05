@@ -98,7 +98,7 @@ import { ViewportFrameStats } from './ViewportFrameStats';
 import type { FrameStatsSink } from '../lib/frameStats';
 import type {
   ArtifactId,
-  BodyRepresentation,
+  DerivedBodyRepresentation,
   PlaneId,
   SketchObjectData,
   TopologySelection
@@ -245,7 +245,7 @@ interface ViewerShellProps {
   /** Whether the pick wears a label in the viewport (ModelViewer). */
   pickLabel?: boolean;
   /** Consumed bodies a History row brings into focus, drawn as ghosts. */
-  focusGhostBodies?: readonly BodyRepresentation[];
+  focusGhostBodies?: readonly DerivedBodyRepresentation[];
   /** The surviving faces a History row brings into focus, lit as selected. */
   focusFaces?: readonly TopologySelection[];
   /** M13: a hovered measurement's edges and faces (see `ModelViewer`). */

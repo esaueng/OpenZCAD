@@ -15,7 +15,7 @@ import {
   createExactKernelAdapter,
   type ExactKernelAdapter
 } from '@openzcad/kernel-adapter/exact';
-import { toUserId, type BodyId, type ProjectDocument } from '@openzcad/shared';
+import { requireExactBody, toUserId, type BodyId, type ProjectDocument } from '@openzcad/shared';
 import {
   RemusKernel,
   loadRemusTranslators
@@ -272,7 +272,7 @@ describe('whole-part exact fillet proposals', { timeout: 120_000 }, () => {
     expect(preview.candidate.derived.warnings).toEqual([]);
     const bodyId = preview.candidate.derived.exportableBodyIds[0]!;
     const rounded = preview.candidate.derived.bodyRepresentations[bodyId]!;
-    expect(rounded.volume).toBeLessThan(40 * 30 * 20);
+    expect(requireExactBody(rounded).volume).toBeLessThan(40 * 30 * 20);
     const surfaces = rounded.topology!.faces.map(
       (face) => face.geometry?.surfaceType
     );
@@ -313,7 +313,7 @@ describe('whole-part exact fillet proposals', { timeout: 120_000 }, () => {
       Math.PI * radius ** 2 * (a + b + c) +
       (4 / 3) * Math.PI * radius ** 3;
     for (const measured of [
-      rounded.volume,
+      requireExactBody(rounded).volume,
       rebuilt.bodyRepresentations[imported.bodyId]!.volume
     ]) {
       expect(Math.abs(measured - exactVolume) / exactVolume).toBeLessThan(1e-6);
@@ -503,7 +503,7 @@ describe('whole-part exact fillet proposals', { timeout: 120_000 }, () => {
         expect(surfaces.filter((type) => type === 'sphere')).toHaveLength(10);
         expect(surfaces.filter((type) => type === 'torus')).toHaveLength(2);
         // The upstream mixed-notch qualification pins this closed-form volume.
-        expect(Math.abs(rounded.volume - 13027.2829)).toBeLessThan(2);
+        expect(Math.abs(requireExactBody(rounded).volume - 13027.2829)).toBeLessThan(2);
         const step = await adapter.exportStep(preview.candidate, [bodyId]);
         const roundTrip = importStepBody(
           createProjectDocument('Rounded bracket', toUserId('user_fillet')),
@@ -519,7 +519,7 @@ describe('whole-part exact fillet proposals', { timeout: 120_000 }, () => {
         expect(
           Math.abs(
             rebuilt.bodyRepresentations[roundTrip.bodyId]!.volume -
-              rounded.volume
+              requireExactBody(rounded).volume
           )
         ).toBeLessThan(0.5);
       }

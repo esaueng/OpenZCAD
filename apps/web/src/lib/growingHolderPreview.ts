@@ -6,7 +6,7 @@ import {
 import { evaluateExpression, getParameterScope } from '@openzcad/document-core';
 import { ownEntry } from '@openzcad/shared';
 import type {
-  BodyRepresentation,
+  DerivedBodyRepresentation,
   ParamValue,
   ProjectDocument,
   UnitSystem
@@ -34,7 +34,7 @@ const evaluate = (
 export function growingHolderPreview(
   base: ProjectDocument | null,
   next: ProjectDocument | null
-): BodyRepresentation[] | null {
+): DerivedBodyRepresentation[] | null {
   if (
     !base ||
     !next ||
@@ -74,7 +74,7 @@ export function growingHolderPreview(
     if (!controlled.has(name) && before.scope[name] !== after.scope[name])
       return null;
   }
-  const previews: BodyRepresentation[] = [];
+  const previews: DerivedBodyRepresentation[] = [];
   for (const history of histories) {
     const { recipe, plan } = history;
     const controls: [string, number][] = [
@@ -118,7 +118,7 @@ export function growingHolderPreview(
     )
       return null;
     let rules: {
-      mesh: BodyRepresentation['mesh'];
+      mesh: DerivedBodyRepresentation['mesh'];
       delta: [number, number, number];
       stretch: {
         axis: 0 | 1 | 2;

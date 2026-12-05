@@ -1,6 +1,10 @@
 import type { CadPatchProposal } from '@openzcad/ai-contracts';
 import type { AnyCommand } from '@openzcad/command-system';
-import type { EditAnalysisRequest, ProjectDocument } from '@openzcad/shared';
+import type {
+  EditAnalysisRequest,
+  ExactDerivedState,
+  ProjectDocument
+} from '@openzcad/shared';
 
 /** What the server was granted, fixed when the user configured it. */
 export const AGENT_SCOPES = ['read', 'preflight', 'edit'] as const;
@@ -38,7 +42,7 @@ export interface LoadedProject {
 export type DeriveDocument = (
   candidate: ProjectDocument,
   analysis?: EditAnalysisRequest
-) => Promise<ProjectDocument['derived']>;
+) => Promise<ExactDerivedState>;
 
 /**
  * Where the documents live and how they are derived. Phase 1 implements it
@@ -58,7 +62,7 @@ export interface AgentWorkspace {
     document: ProjectDocument,
     analysis: EditAnalysisRequest | undefined,
     cancelled: () => boolean
-  ): Promise<ProjectDocument['derived']>;
+  ): Promise<ExactDerivedState>;
   /**
    * Stores `next` if and only if the project still holds `revision`;
    * otherwise throws `AgentToolError('conflict')` and stores nothing.

@@ -12,7 +12,7 @@ import {
 import {
   MATERIAL_DENSITY_PRESETS,
   configurationColumnKey,
-  type BodyRepresentation,
+  type DerivedBodyRepresentation,
   type ConfigurationColumn,
   type ConfigurationRow,
   type ConfigurationSet,
@@ -61,7 +61,7 @@ export interface ConfigurationTableProps {
   configurations: ConfigurationSet | undefined;
   parameters: readonly ParameterNode[];
   features: readonly FeatureNode[];
-  bodies: readonly BodyRepresentation[];
+  bodies: readonly DerivedBodyRepresentation[];
   /** Absent when the model cannot be edited: the table is read-only. */
   actions?: ConfigurationActions;
   /**

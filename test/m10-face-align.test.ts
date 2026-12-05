@@ -16,7 +16,7 @@ import {
 } from '@openzcad/kernel-adapter/exact';
 import { transformMatrix } from '../packages/kernel-adapter/src/exact-math';
 import {
-  toUserId,
+  requireExactBody, toUserId,
   type BodyId,
   type DerivedState,
   type ProjectDocument,
@@ -238,7 +238,7 @@ describe(
       expect(centre.x).toBeCloseTo(from.x, 6);
       expect(centre.y).toBeCloseTo(from.y, 6);
       // Rigid: the volume holds, and the target never moved.
-      expect(after.bodyRepresentations[movingId]!.volume).toBeCloseTo(
+      expect(requireExactBody(after.bodyRepresentations[movingId]!).volume).toBeCloseTo(
         MOVING_VOLUME,
         6
       );
@@ -316,7 +316,7 @@ describe(
       const bbox = after.bodyRepresentations[movingId]!.bbox;
       expect(bbox.min.z).toBeCloseTo(top, 6);
       expect(bbox.max.z).toBeCloseTo(top + tall, 6);
-      expect(after.bodyRepresentations[movingId]!.volume).toBeCloseTo(
+      expect(requireExactBody(after.bodyRepresentations[movingId]!).volume).toBeCloseTo(
         MOVING_VOLUME,
         6
       );
@@ -341,7 +341,7 @@ describe(
         top + 2.5,
         6
       );
-      expect(after.bodyRepresentations[movingId]!.volume).toBeCloseTo(
+      expect(requireExactBody(after.bodyRepresentations[movingId]!).volume).toBeCloseTo(
         MOVING_VOLUME,
         6
       );

@@ -21,7 +21,7 @@ import {
   type ExactKernelAdapter
 } from '@openzcad/kernel-adapter/exact';
 import {
-  FEATURE_SUPPRESSED_METADATA_KEY,
+  requireExactBody, FEATURE_SUPPRESSED_METADATA_KEY,
   toUserId,
   type BodyId,
   type BodyRepresentation,
@@ -142,7 +142,7 @@ describe(
         warnings: derived.warnings,
         featureWarnings: derived.featureWarnings,
         bodies: Object.entries(derived.bodyRepresentations).map(
-          ([id, body]) => [id, Math.round(body.volume * 1e6) / 1e6]
+          ([id, body]) => [id, Math.round(requireExactBody(body).volume * 1e6) / 1e6]
         )
       };
     }
@@ -332,7 +332,7 @@ describe(
       expect(carry.unpersisted).toEqual([]);
       // Only an edit that moved an unnamed pick has anything to persist.
       expect(carry.commands.length > 0).toBe(carried);
-      const persisted = carry.commands.reduce(
+      const persisted = carry.commands.reduce<ProjectDocument>(
         (document, command) => command.apply(document),
         candidate
       );
@@ -406,7 +406,7 @@ describe(
         expect(carried.hashes, `${name} edges`).toEqual(fresh.hashes);
       }
       const body = reopened.bodyRepresentations[bodyId]!;
-      expect(body.volume).toBeCloseTo(reference.body.volume, 6);
+      expect(requireExactBody(body).volume).toBeCloseTo(reference.body.volume, 6);
       expect(body.topology!.faces).toHaveLength(
         reference.body.topology!.faces.length
       );
@@ -687,7 +687,7 @@ describe(
     ) {
       const body = derived.bodyRepresentations[bodyId]!;
       const front = body.topology!.edges.filter((edge) => {
-        const faces = adjacentFaces(body, edge);
+        const faces = adjacentFaces(requireExactBody(body), edge);
         return (
           faces.some((face) => isPlane(face, 'z', -1)) &&
           faces.some((face) => isPlane(face, side[0], side[1]))
@@ -894,7 +894,7 @@ describe(
       );
       if ('refusal' in result) throw new Error(result.refusal);
       expect(result.commands).toHaveLength(2);
-      const committed = result.commands.reduce(
+      const committed = result.commands.reduce<ProjectDocument>(
         (document, command) => command.apply(document),
         model.document
       );
@@ -1013,7 +1013,7 @@ describe(
       );
       if ('refusal' in result) throw new Error(result.refusal);
       expect(result.commands).toHaveLength(2);
-      const committed = result.commands.reduce(
+      const committed = result.commands.reduce<ProjectDocument>(
         (document, command) => command.apply(document),
         model.document
       );
@@ -1213,7 +1213,7 @@ describe(
       );
       if ('refusal' in result) throw new Error(result.refusal);
       expect(result.commands).toHaveLength(2);
-      const committed = result.commands.reduce(
+      const committed = result.commands.reduce<ProjectDocument>(
         (document, command) => command.apply(document),
         model.document
       );

@@ -1,7 +1,7 @@
 import { renderHook } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { createProjectDocument } from '@openzcad/document-core';
-import { toUserId } from '@openzcad/shared';
+import { requireExactDerivedState, toUserId } from '@openzcad/shared';
 import { useRefusalHarvest } from './useRefusalHarvest';
 
 // The harvester's chunk cannot load (offline, or replaced by a deploy).
@@ -12,7 +12,7 @@ vi.mock('../lib/refusalHarvest', () => {
 describe('refusal harvester chunk', () => {
   it('lets an edit check finish unobserved when the harvester cannot load', async () => {
     const document = createProjectDocument('Private', toUserId('local'));
-    const rebuild = vi.fn(async () => document.derived);
+    const rebuild = vi.fn(async () => requireExactDerivedState(document.derived));
     const { result } = renderHook(() =>
       useRefusalHarvest({
         document,

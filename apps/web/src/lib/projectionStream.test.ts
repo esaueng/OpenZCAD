@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
-  toBodyId,
+  requireExactBody, toBodyId,
   type BodyRepresentation,
+  type DerivedBodyRepresentation,
   type DerivedState,
   type GeometryReadyState
 } from '@openzcad/shared';
@@ -31,7 +32,7 @@ function body(): BodyRepresentation {
     }
   };
 }
-function state(part = body()): DerivedState {
+function state(part: DerivedBodyRepresentation = body()): DerivedState {
   return {
     bodyRepresentations: { [id]: part },
     exportableBodyIds: [id],
@@ -50,7 +51,7 @@ describe('owned body projection stream', () => {
       sender.encode('project', structuredClone(original))
     )!;
     expect(second.bodyRepresentations[id]).toBe(first.bodyRepresentations[id]);
-    const measured = { ...original.bodyRepresentations[id]!, volume: 0.75 };
+    const measured = { ...body(), volume: 0.75 };
     const packet = sender.encode('project', state(measured));
     expect(packet.changes[id]!.mesh).toBeUndefined();
     expect(projectionTransferables(packet)).toEqual([]);
@@ -61,15 +62,14 @@ describe('owned body projection stream', () => {
         third.bodyRepresentations[id]!
       )
     ).toBe(true);
-    expect((third as DerivedState).bodyRepresentations[id]!.volume).toBe(0.75);
+    expect(requireExactBody((third as DerivedState).bodyRepresentations[id]!).volume).toBe(0.75);
   });
 
   it('shares geometry between early and complete frames without inventing a volume', () => {
     const sender = new ProjectionSender('worker'),
       receiver = new ProjectionReceiver();
     const complete = state();
-    const { volume: _volume, ...geometryBody } =
-      complete.bodyRepresentations[id]!;
+    const { volume: _volume, ...geometryBody } = body();
     const early: GeometryReadyState = {
       bodyRepresentations: { [id]: geometryBody },
       warnings: [],
@@ -84,7 +84,37 @@ describe('owned body projection stream', () => {
     expect(result.bodyRepresentations[id]!.mesh).toBe(
       geometry.bodyRepresentations[id]!.mesh
     );
-    expect((result as DerivedState).bodyRepresentations[id]!.volume).toBe(0.5);
+    expect(
+      requireExactBody((result as DerivedState).bodyRepresentations[id]!).volume
+    ).toBe(0.5);
+  });
+
+  it('replaces an estimate with the exact volume without replacing the mesh', () => {
+    const sender = new ProjectionSender('worker');
+    const receiver = new ProjectionReceiver();
+    const { volume, ...geometry } = body();
+    const provisional = receiver.apply(
+      sender.encode(
+        'project',
+        state({
+          ...geometry,
+          analysis: 'pending',
+          volumeEstimate: volume + 0.1
+        })
+      )
+    ) as DerivedState;
+    const pending = provisional.bodyRepresentations[id]!;
+    expect(pending).toMatchObject({ analysis: 'pending', volumeEstimate: 0.6 });
+    expect(pending).not.toHaveProperty('volume');
+    expect(() => requireExactBody(pending)).toThrow(/still being analysed/);
+
+    const packet = sender.encode('project', state());
+    expect(projectionTransferables(packet)).toHaveLength(0);
+    const complete = receiver.apply(packet) as DerivedState;
+    const exact = requireExactBody(complete.bodyRepresentations[id]!);
+    expect(exact.volume).toBe(volume);
+    expect(exact).not.toHaveProperty('volumeEstimate');
+    expect(exact.mesh).toBe(pending.mesh);
   });
 
   it('rejects a dropped base atomically, then accepts a full recovery and body removal', () => {
@@ -103,7 +133,7 @@ describe('owned body projection stream', () => {
       true
     );
     expect(
-      (receiver.apply(full) as DerivedState).bodyRepresentations[id]!.volume
+      requireExactBody((receiver.apply(full) as DerivedState).bodyRepresentations[id]!).volume
     ).toBe(0.8);
     const empty = {
       ...state(),

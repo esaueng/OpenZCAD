@@ -5,7 +5,7 @@ import {
   createExactKernelAdapter,
   type ExactKernelAdapter
 } from '@openzcad/kernel-adapter/exact';
-import { toUserId, type ProjectDocument } from '@openzcad/shared';
+import { requireExactBody, toUserId, type ProjectDocument } from '@openzcad/shared';
 import { checkSketchEdit } from '../apps/web/src/lib/sketch/editing';
 import { FeatureBuildError } from '../apps/web/src/lib/featureValidation';
 import {
@@ -54,7 +54,7 @@ describe(
       const { document, shellBodyId, loftBodyId } = duct;
       const shell = document.derived.bodyRepresentations[shellBodyId]!;
       expect(document.derived.warnings).toEqual([]);
-      expect(shell.volume).toBeCloseTo(HOLLOW_DUCT_VOLUME, 1);
+      expect(requireExactBody(shell).volume).toBeCloseTo(HOLLOW_DUCT_VOLUME, 1);
       expect(shell.faceCount).toBe(10);
       expect(document.derived.bodyRepresentations[loftBodyId]?.consumed).toBe(
         true
@@ -95,7 +95,7 @@ describe(
         upperDuctSectionEdit(document, 40),
         (candidate) => adapter.syncDocument(candidate)
       );
-      expect(derived?.bodyRepresentations[shellBodyId]?.volume).toBeCloseTo(
+      expect(requireExactBody(derived?.bodyRepresentations[shellBodyId])?.volume).toBeCloseTo(
         HOLLOW_DUCT_VOLUME,
         1
       );

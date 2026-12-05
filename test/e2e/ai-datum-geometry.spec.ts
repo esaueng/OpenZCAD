@@ -11,7 +11,7 @@ import {
   type CadDocumentDigest
 } from '@openzcad/ai-contracts';
 import { createExactKernelAdapter } from '@openzcad/kernel-adapter/exact';
-import { toUserId, type ProjectDocument, type Vector3 } from '@openzcad/shared';
+import { requireExactBody, toUserId, type ProjectDocument, type Vector3 } from '@openzcad/shared';
 import type { Page, Route } from '@playwright/test';
 import {
   askAssistant,
@@ -354,19 +354,19 @@ function expectGeometry(document: ProjectDocument, moved: boolean) {
     document.derived.bodyRepresentations[
       featureNamed(document, 'AI circular pad').bodyId!
     ]!;
-  expect(ring.volume).toBeCloseTo(288, 6);
+  expect(requireExactBody(ring).volume).toBeCloseTo(288, 6);
   expectVector(ring.bbox.min, { x: moved ? 2 : -8, y: -8, z: moved ? 14 : 12 });
   expectVector(ring.bbox.max, { x: moved ? 18 : 8, y: 8, z: moved ? 17 : 15 });
   const turned =
     document.derived.bodyRepresentations[
       featureNamed(document, 'AI turned profile').bodyId!
     ]!;
-  expect(turned.volume).toBeCloseTo((moved ? 80 : 160) * Math.PI, 5);
+  expect(requireExactBody(turned).volume).toBeCloseTo((moved ? 80 : 160) * Math.PI, 5);
   const target =
     document.derived.bodyRepresentations[
       featureNamed(document, 'Moving block').bodyId!
     ]!;
-  expect(target.volume).toBeCloseTo(8, 6);
+  expect(requireExactBody(target).volume).toBeCloseTo(8, 6);
   expectVector(target.bbox.min, {
     x: moved ? 15 : 5,
     y: moved ? -22 : -32,
@@ -401,8 +401,8 @@ async function waitGeometry(page: Page, moved: boolean) {
           ? document.derived.datumFrames?.[plane.featureId]?.origin.z
           : null,
         axis ? document.derived.datumAxes?.[axis.featureId]?.origin.x : null,
-        rounded(body('AI circular pad')?.volume),
-        rounded(body('AI turned profile')?.volume),
+        rounded(requireExactBody(body('AI circular pad'))?.volume),
+        rounded(requireExactBody(body('AI turned profile'))?.volume),
         rounded(body('Moving block')?.bbox.min.x)
       ];
     }, READ)

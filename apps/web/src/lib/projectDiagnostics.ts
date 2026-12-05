@@ -198,7 +198,11 @@ export function createProjectDiagnosticBundle(
         name: body.name,
         source: body.source,
         faceCount: body.faceCount,
-        volume: body.meshReference ? null : body.volume,
+        // A body awaiting its analysis (W01 S3) has no exact volume yet.
+        volume:
+          body.meshReference || body.analysis === 'pending'
+            ? null
+            : body.volume,
         consumed: body.consumed,
         exportableStep: body.exportableStep,
         bbox: structuredClone(body.bbox)

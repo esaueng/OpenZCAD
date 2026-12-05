@@ -1,4 +1,4 @@
-import type { BodyId, BodyRepresentation } from '@openzcad/shared';
+import type { BodyId, DerivedBodyRepresentation } from '@openzcad/shared';
 import { IN_PLACE_TOOL_SPECS, type InPlaceToolId } from './tools';
 
 /**
@@ -11,7 +11,7 @@ import { IN_PLACE_TOOL_SPECS, type InPlaceToolId } from './tools';
 export function loneBodyFor(
   tool: InPlaceToolId,
   bodies: Readonly<
-    Record<string, Pick<BodyRepresentation, 'bodyId' | 'consumed'>>
+    Record<string, Pick<DerivedBodyRepresentation, 'bodyId' | 'consumed'>>
   >,
   hidden: ReadonlySet<string>
 ): BodyId | null {

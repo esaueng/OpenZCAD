@@ -9,9 +9,9 @@ import {
   listParameters,
   setParameter
 } from '@openzcad/document-core';
-import {
+import { requireExactDerivedState,
   toUserId,
-  type DerivedState,
+  type ExactDerivedState,
   type FeatureWarning
 } from '@openzcad/shared';
 import { useRefusalHarvest } from './useRefusalHarvest';
@@ -40,8 +40,8 @@ function scene() {
     kind: 'build-failed',
     message: 'Feature "Box": The height must be positive.\nKernel detail'
   };
-  const derived: DerivedState = {
-    ...document.derived,
+  const derived: ExactDerivedState = {
+    ...requireExactDerivedState(document.derived),
     warnings: [warning.message],
     featureWarnings: [warning]
   };
@@ -145,10 +145,10 @@ describe('edit refusal ownership', () => {
   it('ignores another project and late replies after a switch or commit', async () => {
     const { document, warning, derived } = scene();
     let current = document;
-    let finish!: (value: DerivedState) => void;
+    let finish!: (value: ExactDerivedState) => void;
     const rebuild = vi.fn(
       () =>
-        new Promise<DerivedState>((resolve) => {
+        new Promise<ExactDerivedState>((resolve) => {
           finish = resolve;
         })
     );
@@ -162,7 +162,7 @@ describe('edit refusal ownership', () => {
         track
       })
     );
-    let pending!: Promise<DerivedState>;
+    let pending!: Promise<ExactDerivedState>;
     act(() => {
       pending = result.current.syncCandidate(document);
     });
@@ -198,7 +198,7 @@ describe('edit refusal ownership', () => {
     const { document } = scene();
     const demand = document.bodyOrder;
     expect(demand).not.toHaveLength(0);
-    const rebuild = vi.fn(async () => document.derived);
+    const rebuild = vi.fn(async () => requireExactDerivedState(document.derived));
     const { result } = renderHook(() =>
       useRefusalHarvest({
         document,
@@ -226,7 +226,7 @@ describe('edit refusal ownership', () => {
         edgeHashes: [42],
         size: 1
       });
-      const rebuild = vi.fn(async () => document.derived);
+      const rebuild = vi.fn(async () => requireExactDerivedState(document.derived));
       const { result } = renderHook(() =>
         useRefusalHarvest({
           document,
@@ -248,9 +248,9 @@ describe('edit refusal ownership', () => {
 
   it('keeps the latest-started attempt and invalidates old save callbacks', async () => {
     const { document, warning, derived } = scene();
-    const finish: Array<(value: DerivedState) => void> = [];
+    const finish: Array<(value: ExactDerivedState) => void> = [];
     const rebuild = vi.fn(
-      () => new Promise<DerivedState>((resolve) => finish.push(resolve))
+      () => new Promise<ExactDerivedState>((resolve) => finish.push(resolve))
     );
     const track = vi.fn();
     const saved = vi.fn();
@@ -263,8 +263,8 @@ describe('edit refusal ownership', () => {
         track
       })
     );
-    let first!: Promise<DerivedState>;
-    let second!: Promise<DerivedState>;
+    let first!: Promise<ExactDerivedState>;
+    let second!: Promise<ExactDerivedState>;
     act(() => {
       first = result.current.syncParameterCandidate('height', document);
     });

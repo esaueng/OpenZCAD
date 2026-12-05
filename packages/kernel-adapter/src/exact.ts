@@ -136,12 +136,10 @@ import {
   type StlExportMesh
 } from '@openzcad/io-stl';
 import { faceDxfEntities } from './exact-dxf';
-import {
-  cncLayout,
-  cncRefusalText,
-  type CncLayoutExport,
-  type CncLayoutPart,
-  type CncLayoutRefusal
+import type {
+  CncLayoutExport,
+  CncLayoutPart,
+  CncLayoutRefusal
 } from './exact-cnc-layout';
 export type {
   CncLayoutExport,
@@ -226,7 +224,10 @@ import {
   type GeometryBodyRepresentation,
   type GeometryReadyState,
   type BodyTopology,
+  type DerivedBodyRepresentation,
   type DerivedState,
+  type ExactDerivedState,
+  isExactDerivedState,
   type FaceDistanceMoveMode,
   type FaceGeometry,
   type FaceRecognitionSummary,
@@ -249,6 +250,11 @@ import type {
   PreparedShapeMeasurement
 } from './exact-types';
 export type { DxfFaceSelector } from './exact-types';
+import {
+  DeferredBodyAnalysis,
+  MeasurementStageSink,
+  type MeasuredBodyKey
+} from './exact-deferred-analysis';
 import {
   diagnoseImportedSolid,
   importedSolidBoundary
@@ -513,6 +519,32 @@ import {
   millimetreVolume
 } from './millimetre-measurement';
 import { PrimitiveBuildCache } from './exact-primitive-cache';
+
+/**
+ * W01 S3: a body of a complete sync published before its analysis ran. Its
+ * topology is the picking topology alone: a deferred analysis that was
+ * interrupted part way has already added some of its results to the
+ * retained topology, and a pending body publishes none of them.
+ */
+function pendingAnalysisBody(
+  geometry: GeometryBodyRepresentation,
+  topology: BodyTopology,
+  volumeEstimate: number
+): DerivedBodyRepresentation {
+  const {
+    recognizedPlanarEmboss: _emboss,
+    recognizedImportedFeatures: _features,
+    opposingPlanarFacePairs: _pairs,
+    recognizedOpening: _opening,
+    ...picking
+  } = topology;
+  return {
+    ...geometry,
+    topology: structuredClone(picking),
+    analysis: 'pending',
+    volumeEstimate
+  };
+}
 
 /** A session's reuse tables with their digest, or nothing to store. */
 function reuseTables(
@@ -862,6 +894,70 @@ function provenOpposingPlanarFacePairs(
   }
   return published;
 }
+
+/**
+ * Per-sync options of `syncDocument`. `cancellation` is a cooperative cancel
+ * for a superseded rebuild: checked after the pre-build awaits and at each
+ * feature boundary; a fired signal rejects with the typed `cancelled`
+ * refusal and commits nothing. `lineageDemand` is the transient set of
+ * bodies whose producing booleans must run the evolution probe; it keys the
+ * history digest and never reaches the document.
+ */
+export type SyncDocumentOptions = {
+  cancellation?: BuildCancellationSignal;
+  lineageDemand?: readonly BodyId[] | ReadonlySet<BodyId>;
+  onGeometryReady?: (geometry: GeometryReadyState) => void;
+  onPatternMesh?: PatternMeshSink;
+  /** Deliver incoming worker messages between indivisible kernel operations. */
+  yieldControl?: () => Promise<void> | void;
+  /**
+   * An edit's validation: a hash-only fillet/chamfer selection the edit
+   * stranded may be carried, and the carry is reported in
+   * `edgeHashRepairs` for the caller to store with the edit. Without it a
+   * build depends on the document alone.
+   */
+  proposeCarry?: boolean;
+  /**
+   * The idle refinement of a draft display (see
+   * `exact-display-refinement.ts`): a drag that is still under way
+   * keeps what its frames recorded, so its release is drafted as if
+   * this sync had never run.
+   */
+  displayRefinement?: boolean;
+  /**
+   * A reopened project's persisted session: restored instead of
+   * replaying when it matches this document exactly, and published only
+   * once its projection matches the one it was captured with. Any
+   * mismatch or refusal replays as without it.
+   */
+  persistedSession?: PersistedHistorySession;
+  /**
+   * W01 S3, the live broadcast only: publish an imported body before its
+   * analysis (exact volume, imported-feature recognition, the opening and
+   * planar distance proofs) as a {@link PendingAnalysisBodyRepresentation}
+   * with its display mesh's volume as an estimate, and resolve once display
+   * geometry is final. The analysis is kept with the body's handles and runs
+   * when a later sync without this flag reaches the body (the worker's idle
+   * refinement, or any checked rebuild), producing exactly what the eager
+   * path produces. Ignored for a restored session, an explicit edit
+   * analysis and every body that is not a live import.
+   */
+  deferAnalysis?: boolean;
+  /**
+   * With `deferAnalysis`: bodies whose analysis runs in this sync after all,
+   * first and whatever the budget (an Inspector that asked for one).
+   */
+  analyzeFirst?: readonly BodyId[];
+  /**
+   * With `deferAnalysis`: after `analyzeFirst`, further deferred bodies are
+   * analysed in body order while this many milliseconds have not passed
+   * since the first of them started; 0 or absent analyses none. A body that
+   * starts runs to completion (cancellation still stops it between jobs and
+   * the next sync resumes it).
+   */
+  analysisBudgetMs?: number;
+};
+
 export interface ExactKernelAdapter {
   readonly kind: 'remus';
   /**
@@ -881,48 +977,23 @@ export interface ExactKernelAdapter {
   ): Promise<GeometryReadyState>;
   /** Warm only the disposable full-quality mesh; never commit a feature. */
   refineEditPreview?(document: ProjectDocument): Promise<boolean>;
+  /**
+   * The complete exact rebuild of `document`. Every body is exact unless the
+   * caller passes `deferAnalysis` (see {@link SyncDocumentOptions}).
+   */
   syncDocument(
     document: ProjectDocument,
     onProgress?: RebuildProgressListener,
     onProjection?: (derived: DerivedState) => void,
     analysis?: EditAnalysisRequest,
-    /**
-     * Per-sync options. `cancellation` is a cooperative cancel for a
-     * superseded rebuild: checked after the pre-build awaits and at each
-     * feature boundary; a fired signal rejects with the typed `cancelled`
-     * refusal and commits nothing. `lineageDemand` is the transient set of
-     * bodies whose producing booleans must run the evolution probe; it keys
-     * the history digest and never reaches the document.
-     */
-    options?: {
-      cancellation?: BuildCancellationSignal;
-      lineageDemand?: readonly BodyId[] | ReadonlySet<BodyId>;
-      onGeometryReady?: (geometry: GeometryReadyState) => void;
-      onPatternMesh?: PatternMeshSink;
-      /** Deliver incoming worker messages between indivisible kernel operations. */
-      yieldControl?: () => Promise<void> | void;
-      /**
-       * An edit's validation: a hash-only fillet/chamfer selection the edit
-       * stranded may be carried, and the carry is reported in
-       * `edgeHashRepairs` for the caller to store with the edit. Without it a
-       * build depends on the document alone.
-       */
-      proposeCarry?: boolean;
-      /**
-       * The idle refinement of a draft display (see
-       * `exact-display-refinement.ts`): a drag that is still under way
-       * keeps what its frames recorded, so its release is drafted as if
-       * this sync had never run.
-       */
-      displayRefinement?: boolean;
-      /**
-       * A reopened project's persisted session: restored instead of
-       * replaying when it matches this document exactly, and published only
-       * once its projection matches the one it was captured with. Any
-       * mismatch or refusal replays as without it.
-       */
-      persistedSession?: PersistedHistorySession;
-    }
+    options?: SyncDocumentOptions & { deferAnalysis?: false }
+  ): Promise<ExactDerivedState>;
+  syncDocument(
+    document: ProjectDocument,
+    onProgress?: RebuildProgressListener,
+    onProjection?: (derived: DerivedState) => void,
+    analysis?: EditAnalysisRequest,
+    options?: SyncDocumentOptions
   ): Promise<DerivedState>;
   /** Whether the history kernel holds this project's state. */
   hasHistoryFor?(projectId: ProjectDocument['projectId']): boolean;
@@ -4320,6 +4391,13 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
   >();
   private measuredShapeCacheBytes = 0;
   /**
+   * W01 S3: bodies the live broadcast published before their analysis ran,
+   * with that analysis still to run (see `SyncDocumentOptions.deferAnalysis`).
+   * The same lifetime, key and witness check as {@link measuredShapeCache};
+   * a body moves from here to that cache once its analysis completes.
+   */
+  private readonly deferredAnalyses = new Map<BodyId, DeferredBodyAnalysis>();
+  /**
    * Drag previews' own display projections, for bodies whose last complete
    * measurement no longer matches: a body a drag rebuilt with new handles is
    * otherwise meshed again on every tick. Same lifetime, key and witness check
@@ -4427,6 +4505,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     this.primitiveBuildCache.clear();
     this.measuredShapeCache.clear();
     this.measuredShapeCacheBytes = 0;
+    this.deferredAnalyses.clear();
     this.previewDisplayCache.clear();
     this.previewDisplayCacheBytes = 0;
     this.topologyWitnessStore.clear();
@@ -4467,7 +4546,17 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       entry.strict === strict &&
       entry.solidKey === solidKey &&
       sameMeasurementProvenance(entry.provenanceKey, provenanceKey);
-    const complete = this.measuredShapeCache.get(bodyId);
+    // A body whose analysis is still deferred has final display geometry:
+    // a preview draws it like a complete measurement.
+    const deferred = this.deferredAnalyses.get(bodyId);
+    const complete =
+      this.measuredShapeCache.get(bodyId) ??
+      (deferred?.kernel === kernel
+        ? {
+            ...deferred.key,
+            measured: deferred.geometry
+          }
+        : undefined);
     const completeKeyed =
       complete !== undefined &&
       complete.analysisKey === undefined &&
@@ -4580,6 +4669,50 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       this.previewDisplayCache.delete(bodyId);
       this.previewDisplayCacheBytes -= entry.bytes;
     }
+  }
+
+  /**
+   * The analysis `bodyId` was published without, when the body is still the
+   * entity it was then: the same kernel, cache key and a recounted witness
+   * that matches, exactly as a {@link measuredShapeCache} hit is proved. A
+   * different key drops the entry (the body is measured again); a matching
+   * key with a different witness abandons the arena, as a cache hit would.
+   */
+  private deferredAnalysisFor(
+    kernel: RemusKernel,
+    bodyId: BodyId,
+    shape: ExactShape,
+    key: Omit<MeasuredBodyKey, 'witness' | 'faceHandleCount'>
+  ): DeferredBodyAnalysis | null {
+    const entry = this.deferredAnalyses.get(bodyId);
+    if (!entry) return null;
+    if (
+      entry.kernel !== kernel ||
+      entry.key.analysisKey !== key.analysisKey ||
+      entry.key.solidKey !== key.solidKey ||
+      entry.key.strict !== key.strict ||
+      entry.key.recognizedImportedFeatures !==
+        key.recognizedImportedFeatures ||
+      entry.key.measuredOpening !== key.measuredOpening ||
+      !sameMeasurementProvenance(entry.key.provenanceKey, key.provenanceKey)
+    ) {
+      this.deferredAnalyses.delete(bodyId);
+      return null;
+    }
+    try {
+      const witness = measurementWitness(kernel, shape, key.strict);
+      if (
+        witness.solids.reduce((count, solid) => count + solid.faces.length, 0) !==
+          entry.key.faceHandleCount ||
+        JSON.stringify(witness) !== JSON.stringify(entry.key.witness)
+      )
+        throw new HistoryCacheIntegrityError('Measurement witness disagrees.');
+    } catch {
+      throw new HistoryCacheIntegrityError(
+        'Measurement handle or validation probe failed.'
+      );
+    }
+    return entry;
   }
 
   private evictMeasuredShape(bodyId: BodyId): void {
@@ -6611,21 +6744,26 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     };
   }
 
+  syncDocument(
+    document: ProjectDocument,
+    onProgress?: RebuildProgressListener,
+    onProjection?: (derived: DerivedState) => void,
+    analysis?: EditAnalysisRequest,
+    options?: SyncDocumentOptions & { deferAnalysis?: false }
+  ): Promise<ExactDerivedState>;
+  syncDocument(
+    document: ProjectDocument,
+    onProgress?: RebuildProgressListener,
+    onProjection?: (derived: DerivedState) => void,
+    analysis?: EditAnalysisRequest,
+    options?: SyncDocumentOptions
+  ): Promise<DerivedState>;
   async syncDocument(
     document: ProjectDocument,
     onProgress?: RebuildProgressListener,
     onProjection?: (derived: DerivedState) => void,
     analysis?: EditAnalysisRequest,
-    options?: {
-      cancellation?: BuildCancellationSignal;
-      lineageDemand?: readonly BodyId[] | ReadonlySet<BodyId>;
-      onGeometryReady?: (geometry: GeometryReadyState) => void;
-      onPatternMesh?: PatternMeshSink;
-      yieldControl?: () => Promise<void> | void;
-      proposeCarry?: boolean;
-      displayRefinement?: boolean;
-      persistedSession?: PersistedHistorySession;
-    }
+    options?: SyncDocumentOptions
   ): Promise<DerivedState> {
     return this.runHistoryJob(async () => {
       this.patternMeshSink = options?.onPatternMesh;
@@ -6655,14 +6793,30 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           false,
           false,
           false,
-          options?.proposeCarry === true
+          options?.proposeCarry === true,
+          undefined,
+          false,
+          options?.deferAnalysis === true
+            ? {
+                analyzeFirst: options.analyzeFirst ?? [],
+                budgetMs: options.analysisBudgetMs ?? 0
+              }
+            : null
         );
         if ('analysis' in result)
           throw new Error('Document analysis is pending.');
+        const exact = isExactDerivedState(result);
+        // The overloads promise an exact result to every caller that did
+        // not ask for deferral; never let one through that is not.
+        if (!exact && options?.deferAnalysis !== true)
+          throw new Error('A complete rebuild left body analysis pending.');
         const record = this.lastBuildRecord;
+        // Only an exact projection is a session: a provisional one would be
+        // captured with estimates in its signature (W01 S3).
         this.liveSession =
           record &&
           record.kernel === this.historyKernel &&
+          exact &&
           !analysis &&
           options?.proposeCarry !== true &&
           !this.transientResults.has(result)
@@ -6956,7 +7110,12 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
      * configuration row Draw reads is classified and weighed as an export
      * of it would be.
      */
-    checkedBlends = false
+    checkedBlends = false,
+    /** See `SyncDocumentOptions.deferAnalysis`; null analyses every body. */
+    deferral: {
+      analyzeFirst: readonly BodyId[];
+      budgetMs: number;
+    } | null = null
   ): Promise<DerivedState | GeometryReadyState> {
     cancellation = this.historySignal(cancellation);
     if (
@@ -7076,12 +7235,20 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         ])
       );
       const importedBodyIds = importedExactBodyIds(document);
-      const bodyRepresentations: Record<BodyId, BodyRepresentation> = {};
+      const bodyRepresentations: Record<BodyId, DerivedBodyRepresentation> =
+        {};
       const geometryRepresentations: Record<
         BodyId,
         GeometryBodyRepresentation
       > = {};
       const finishBodies: (() => Promise<void>)[] = [];
+      /** W01 S3: bodies whose analysis this sync may still defer. */
+      const deferredBodies: {
+        bodyId: BodyId;
+        complete: () => Promise<MeasuredShape>;
+      }[] = [];
+      /** Deferred bodies this sync analysed after all. */
+      const analysedNow = new Set<BodyId>();
       /** Bodies published from a retained measurement this sync. */
       const sharedBodies = new Set<BodyId>();
       const scheduling = new CooperativeWork(
@@ -7110,6 +7277,9 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         if (!build.shapes.has(bodyId)) {
           this.evictPreviewDisplay(bodyId);
         }
+      }
+      for (const bodyId of [...this.deferredAnalyses.keys()]) {
+        if (!build.shapes.has(bodyId)) this.deferredAnalyses.delete(bodyId);
       }
       // Same for the held display deflections: a body this build no longer
       // produces will never be measured again under that id.
@@ -7531,6 +7701,15 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         );
         let measured: Omit<MeasuredShape, 'volume'>;
         let completeMeasurement: () => Promise<MeasuredShape>;
+        // W01 S3: published before its analysis ran (see `deferAnalysis`).
+        let pendingAnalysis: DeferredBodyAnalysis | null = null;
+        const stageReport = (part: string) =>
+          report(
+            'measurement',
+            `${body.name}: ${part}`,
+            document.bodyOrder.indexOf(bodyId) + 1,
+            document.bodyOrder.length
+          );
         let displayMeshClosed = () =>
           isClosedConsistentlyOrientedMesh(
             inspectDisplayMeshClosure(measured.vertices, measured.indices)
@@ -7617,101 +7796,149 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           measured = reused;
           completeMeasurement = async () => reused;
           reusedMeasurements += 1;
+          this.deferredAnalyses.delete(bodyId);
         } else {
-          const reason = !cached
-            ? 'no-entry'
-            : cached.solidKey !== solidKey
-              ? 'solid-handles'
-              : cached.analysisKey !== analysisKey
-                ? 'analysis'
-                : cached.strict !== requiresStrictUnionValidation
-                  ? 'strictness'
-                  : cached.recognizedImportedFeatures !==
-                        recognizeImportedFeatures ||
-                      cached.measuredOpening !== measureOpening
-                    ? 'recognition'
-                    : 'provenance';
-          measurementMisses[reason] = (measurementMisses[reason] ?? 0) + 1;
-          // Inside the replay's read memo: a solid the replay just built (or
-          // the last sync measured) is not witnessed or classified again.
-          // Each face of the body is read once for the whole measurement —
-          // published geometry, recognition and the opening inventory share
-          // it — instead of up to three times (see withFaceGeometryMemo).
-          const faceGeometry = new Map<number, FaceGeometry | undefined>();
-          const faces = shape.solids.flatMap((solid) =>
-            Array.from(kernel.getSolidFaces(solid))
-          );
-          const inMeasurementScope = <T>(work: () => T): T =>
-            withSyncReadMemo(readMemo, () =>
-              withFaceGeometryMemo(kernel, faces, work, faceGeometry)
-            );
-          {
-            const ready = pendingMesh(kernel, shape.solids);
-            if (ready) await raceBuildCancellation(() => ready, cancellation);
-            throwIfBuildCancelled(cancellation);
-          }
-          const prepared = inMeasurementScope(() =>
-            this.prepareShapeMeasurement(
-              kernel,
-              shape,
-              requiresStrictUnionValidation,
-              recognizeImportedFeatures,
-              (part) =>
-                report(
-                  'measurement',
-                  `${body.name}: ${part}`,
-                  document.bodyOrder.indexOf(bodyId) + 1,
-                  document.bodyOrder.length
-                ),
-              analysisHashes,
-              1 / millimetresPerUnit(document.units),
-              strictVerdicts,
-              measureOpening,
-              this.heldDisplayDeflections.get(bodyId),
-              !deferPlanarProofs,
-              draftThisBody
-            )
-          );
-          measured = prepared.geometry;
-          // I03 stored-unit re-capture only: the oracle compares this body's
-          // tessellated faces while their handles are live.
-          referenceRecaptureHooks()?.noteBodyFaces?.(
-            bodyId,
-            kernel,
-            shape.solids,
-            faces
-          );
-          completeMeasurement = async () => {
-            for (const job of prepared.analysis) {
-              await scheduling.checkpoint();
-              throwIfBuildCancelled(cancellation);
-              inMeasurementScope(job);
-            }
-            return prepared.complete();
+          const key = {
+            ...(analysisKey ? { analysisKey } : {}),
+            solidKey,
+            provenanceKey,
+            strict: requiresStrictUnionValidation,
+            recognizedImportedFeatures: recognizeImportedFeatures,
+            measuredOpening: measureOpening
           };
-          remeasured += 1;
-          if (measured.displayLinearDeflections) {
-            this.heldDisplayDeflections.set(
+          // A body published before its analysis keeps that analysis with
+          // its handles: the same entity (the cache's key and recounted
+          // witness, below) runs or keeps deferring it rather than being
+          // measured again.
+          let bodyAnalysis = this.deferredAnalysisFor(
+            kernel,
+            bodyId,
+            shape,
+            key
+          );
+          if (bodyAnalysis) {
+            measured = bodyAnalysis.geometry;
+            reusedMeasurements += 1;
+          } else {
+            const reason = !cached
+              ? 'no-entry'
+              : cached.solidKey !== solidKey
+                ? 'solid-handles'
+                : cached.analysisKey !== analysisKey
+                  ? 'analysis'
+                  : cached.strict !== requiresStrictUnionValidation
+                    ? 'strictness'
+                    : cached.recognizedImportedFeatures !==
+                          recognizeImportedFeatures ||
+                        cached.measuredOpening !== measureOpening
+                      ? 'recognition'
+                      : 'provenance';
+            measurementMisses[reason] = (measurementMisses[reason] ?? 0) + 1;
+            // Inside the replay's read memo: a solid the replay just built (or
+            // the last sync measured) is not witnessed or classified again.
+            // Each face of the body is read once for the whole measurement —
+            // published geometry, recognition and the opening inventory share
+            // it — instead of up to three times (see withFaceGeometryMemo).
+            const faceGeometry = new Map<number, FaceGeometry | undefined>();
+            const faces = shape.solids.flatMap((solid) =>
+              Array.from(kernel.getSolidFaces(solid))
+            );
+            {
+              const ready = pendingMesh(kernel, shape.solids);
+              if (ready) await raceBuildCancellation(() => ready, cancellation);
+              throwIfBuildCancelled(cancellation);
+            }
+            const stages = new MeasurementStageSink();
+            stages.attach(stageReport);
+            const prepared = withSyncReadMemo(readMemo, () =>
+              withFaceGeometryMemo(
+                kernel,
+                faces,
+                () =>
+                  this.prepareShapeMeasurement(
+                    kernel,
+                    shape,
+                    requiresStrictUnionValidation,
+                    recognizeImportedFeatures,
+                    stages.report,
+                    analysisHashes,
+                    1 / millimetresPerUnit(document.units),
+                    strictVerdicts,
+                    measureOpening,
+                    this.heldDisplayDeflections.get(bodyId),
+                    !deferPlanarProofs,
+                    draftThisBody
+                  ),
+                faceGeometry
+              )
+            );
+            stages.attach(undefined);
+            measured = prepared.geometry;
+            // I03 stored-unit re-capture only: the oracle compares this body's
+            // tessellated faces while their handles are live.
+            referenceRecaptureHooks()?.noteBodyFaces?.(
               bodyId,
-              measured.displayLinearDeflections
+              kernel,
+              shape.solids,
+              faces
+            );
+            remeasured += 1;
+            if (measured.displayLinearDeflections) {
+              this.heldDisplayDeflections.set(
+                bodyId,
+                measured.displayLinearDeflections
+              );
+            }
+            const witness = measured.witness;
+            bodyAnalysis = new DeferredBodyAnalysis(
+              {
+                ...key,
+                witness,
+                faceHandleCount: witness.solids.reduce(
+                  (count, solid) => count + solid.faces.length,
+                  0
+                )
+              },
+              prepared,
+              stages,
+              { kernel, faces, faceGeometry }
             );
           }
-          const analyze = completeMeasurement;
-          completeMeasurement = async () => {
-            const measured = await analyze();
+          // Only the live broadcast defers, and only a valid live import's
+          // analysis: an edit's explicit analysis, a strict union (its
+          // verdict is part of the geometry gate), a draft release and a
+          // restored session (matched against its captured, exact
+          // projection) are analysed here as before.
+          if (
+            deferral &&
+            !geometryOnly &&
+            !seededSession &&
+            recognizeImportedFeatures &&
+            analysisHashes === undefined &&
+            !requiresStrictUnionValidation &&
+            !draftThisBody &&
+            measured.valid
+          ) {
+            pendingAnalysis = bodyAnalysis;
+            this.deferredAnalyses.set(bodyId, bodyAnalysis);
+          } else {
+            this.deferredAnalyses.delete(bodyId);
+          }
+          const analysed = bodyAnalysis;
+          const analyse = async (): Promise<MeasuredShape> => {
+            const measured = await analysed.run(
+              readMemo,
+              stageReport,
+              async () => {
+                await scheduling.checkpoint();
+                throwIfBuildCancelled(cancellation);
+              }
+            );
+            if (this.deferredAnalyses.get(bodyId) === analysed)
+              this.deferredAnalyses.delete(bodyId);
             const witness = measured.witness;
             this.storeMeasuredShape(bodyId, {
-              ...(analysisKey ? { analysisKey } : {}),
-              solidKey,
-              provenanceKey,
-              witness,
-              strict: requiresStrictUnionValidation,
-              recognizedImportedFeatures: recognizeImportedFeatures,
-              measuredOpening: measureOpening,
-              faceHandleCount: witness.solids.reduce(
-                (count, solid) => count + solid.faces.length,
-                0
-              ),
+              ...analysed.key,
               bytes:
                 measuredShapeBytes(measured) +
                 new TextEncoder().encode(
@@ -7730,6 +7957,10 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
               topology: structuredClone(measured.topology)
             };
           };
+          // Once: a deferred body analysed ahead of the others is assembled
+          // with the rest below.
+          let completion: Promise<MeasuredShape> | undefined;
+          completeMeasurement = () => (completion ??= analyse());
         }
         if (
           !consumed &&
@@ -7833,7 +8064,19 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
             (measured.strictValid &&
               measured.meshClosure !== null &&
               isClosedConsistentlyOrientedMesh(measured.meshClosure)));
+        const deferred = pendingAnalysis;
+        if (deferred)
+          deferredBodies.push({ bodyId, complete: completeMeasurement });
         finishBodies.push(async () => {
+          if (deferred && !analysedNow.has(bodyId)) {
+            measurementDone();
+            bodyRepresentations[bodyId] = pendingAnalysisBody(
+              geometryRepresentations[bodyId]!,
+              measured.topology,
+              deferred.volumeEstimate
+            );
+            return;
+          }
           const complete = await completeMeasurement();
           measurementDone();
           bodyRepresentations[bodyId] = {
@@ -7930,6 +8173,25 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         onGeometryReady(publication);
         await scheduling.checkpoint(true);
         throwIfBuildCancelled(cancellation);
+      }
+      if (deferral && deferredBodies.length > 0) {
+        // Asked-for bodies first, then body order within the budget; the
+        // rest are published pending and analysed by a later sync.
+        const first = new Set(deferral.analyzeFirst);
+        const ordered = [
+          ...deferredBodies.filter(({ bodyId }) => first.has(bodyId)),
+          ...deferredBodies.filter(({ bodyId }) => !first.has(bodyId))
+        ];
+        let backgroundStarted: number | undefined;
+        for (const { bodyId, complete } of ordered) {
+          if (!first.has(bodyId)) {
+            const now = performance.now();
+            backgroundStarted ??= now;
+            if (now - backgroundStarted >= deferral.budgetMs) break;
+          }
+          await complete();
+          analysedNow.add(bodyId);
+        }
       }
       for (const finish of finishBodies) await finish();
       throwIfBuildCancelled(cancellation);
@@ -8092,7 +8354,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           proposeCarry,
           // #2463: the retry's own build is the one a row is classified by.
           onBuild,
-          checkedBlends
+          checkedBlends,
+          deferral
         );
       }
       throw error;
@@ -9620,6 +9883,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       gapMm?: number;
     } & ExactExportPlanOptions = {}
   ): Promise<PlannedCncLayoutExport> {
+    const { cncLayout, cncRefusalText } = await import('./exact-cnc-layout');
     const units = options.units ?? 'mm';
     return this.withExactExportSelection(
       source,

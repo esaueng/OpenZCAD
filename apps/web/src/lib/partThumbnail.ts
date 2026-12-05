@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { PlaneBasis } from '@openzcad/geometry';
-import type { BodyRepresentation, ProjectDocument } from '@openzcad/shared';
+import type { DerivedBodyRepresentation, ProjectDocument } from '@openzcad/shared';
 import { currentRenderProfile } from '../components/viewer/renderProfile';
 import {
   createSketchCurve,
@@ -114,7 +114,7 @@ export function createThumbnailCamera(
   return camera;
 }
 
-function hasThumbnailMesh(body: BodyRepresentation): boolean {
+function hasThumbnailMesh(body: DerivedBodyRepresentation): boolean {
   return (
     !body.consumed &&
     body.mesh.vertices.length >= 9 &&
@@ -128,7 +128,7 @@ function hasThumbnailMesh(body: BodyRepresentation): boolean {
  * {@link renderPartThumbnail} when the meshes are already to hand.
  */
 export function renderThumbnailFrame(
-  bodies: BodyRepresentation[],
+  bodies: DerivedBodyRepresentation[],
   sketchDocument?: ProjectDocument
 ): string | null {
   const visibleBodies = bodies.filter(hasThumbnailMesh);
@@ -320,7 +320,7 @@ function thumbnailRenderer(): THREE.WebGLRenderer {
  * ProjectDocument remains canonical; this result is only a card-sized cache.
  */
 export async function renderPartThumbnail(
-  bodies: BodyRepresentation[],
+  bodies: DerivedBodyRepresentation[],
   sketchDocument?: ProjectDocument
 ): Promise<string | null> {
   if (sketchDocument?.sketchOrder.length && !bodies.some(hasThumbnailMesh)) {

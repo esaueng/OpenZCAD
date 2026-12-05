@@ -1,4 +1,4 @@
-import type { BodyRepresentation, Vector3 } from '@openzcad/shared';
+import type { DerivedBodyRepresentation, Vector3 } from '@openzcad/shared';
 import {
   sectionClippingPlane,
   type SectionViewSettings
@@ -32,8 +32,8 @@ import { FLOAT32_CLIP_SLACK } from './faceOffsetSectionVisibility';
  * box is judged without loss.
  */
 
-type MeshBody = Pick<BodyRepresentation, 'mesh'>;
-type TopologyBody = Pick<BodyRepresentation, 'mesh' | 'topology'>;
+type MeshBody = Pick<DerivedBodyRepresentation, 'mesh'>;
+type TopologyBody = Pick<DerivedBodyRepresentation, 'mesh' | 'topology'>;
 
 /** Flat xyz triples. */
 export type EditPoints = ArrayLike<number>;

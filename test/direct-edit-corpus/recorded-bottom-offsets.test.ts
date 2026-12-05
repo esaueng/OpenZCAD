@@ -24,6 +24,7 @@ import {
   type ReferencePart
 } from './reference-parts';
 import { edgeCenter, faceSelector } from './resolve';
+import { requireExactBody } from '@openzcad/shared';
 
 /**
  * CAD part QA P0, observation O2: the recording applied "Offset face by
@@ -117,15 +118,15 @@ async function offsetBottom(
     // and the starting revision rebuilds as it was.
     const fallback = derived.bodyRepresentations[part.bodyId];
     expect(fallback).toBeDefined();
-    sameSnapshot(fallback!, part.body);
+    sameSnapshot(requireExactBody(fallback!), part.body);
     const kept = await sync(session, part.document, part.bodyId);
-    sameSnapshot(kept.bodyRepresentations[part.bodyId]!, part.body);
+    sameSnapshot(requireExactBody(kept.bodyRepresentations[part.bodyId]!), part.body);
     return { outcome: 'refused', body: part.body };
   }
 
   const after = derived.bodyRepresentations[part.bodyId]!;
   const [bottom] = faces as [FaceTopology];
-  const moved = planes(after, -1);
+  const moved = planes(requireExactBody(after), -1);
   // Face position: the one bottom plane, moved in by |distance|.
   expect(moved).toHaveLength(1);
   expect(moved[0]!.geometry!.center.z).toBeCloseTo(-distance, 7);
@@ -158,7 +159,7 @@ async function offsetBottom(
       .sort();
   const startOutline = outline(part.body, 0);
   expect(startOutline.length).toBeGreaterThan(0);
-  expect(outline(after, -distance)).toEqual(startOutline);
+  expect(outline(requireExactBody(after), -distance)).toEqual(startOutline);
   // The post did not move: the top faces keep their full positions.
   const tops = (body: BodyRepresentation) =>
     planes(body, 1)
@@ -168,13 +169,13 @@ async function offsetBottom(
           .join(',')
       )
       .sort();
-  expect(tops(after)).toEqual(tops(part.body));
-  expect(cones(after)).toHaveLength(6);
-  for (const cone of cones(after))
+  expect(tops(requireExactBody(after))).toEqual(tops(part.body));
+  expect(cones(requireExactBody(after))).toHaveLength(6);
+  for (const cone of cones(requireExactBody(after)))
     expect(cone.geometry!.center.z).toBeCloseTo(BASE_CHAMFER / 2 - distance, 7);
   // The opposite end did not move.
   expect(
-    planes(after, 1)
+    planes(requireExactBody(after), 1)
       .map((face) => face.geometry!.center.z)
       .sort()
   ).toEqual(
@@ -182,21 +183,23 @@ async function offsetBottom(
       .map((face) => face.geometry!.center.z)
       .sort()
   );
-  expect(faceCensus(after)).toEqual(faceCensus(part.body));
+  expect(faceCensus(requireExactBody(after))).toEqual(faceCensus(part.body));
   // Volume: the slab removed is the plate section times the distance.
-  expectVolume(after.volume, part.body.volume + part.baseSection! * distance);
-  await assertSolid(session, draft.document, after);
+  expectVolume(requireExactBody(after).volume, part.body.volume + part.baseSection! * distance);
+  await assertSolid(session, draft.document, requireExactBody(after));
   const replayed = replayCommands(
     part.document,
     draft.document.commandLog.slice(part.document.commandLog.length)
   );
   sameSnapshot(
-    (await coldSync(session, replayed, part.bodyId)).bodyRepresentations[
-      part.bodyId
-    ]!,
-    after
+    requireExactBody(
+      (await coldSync(session, replayed, part.bodyId)).bodyRepresentations[
+        part.bodyId
+      ]!
+    ),
+    requireExactBody(after)
   );
-  return { outcome: 'built', body: after };
+  return { outcome: 'built', body: requireExactBody(after) };
 }
 
 describe('O2: bottom-face −14 / −18 mm from one starting revision', () => {

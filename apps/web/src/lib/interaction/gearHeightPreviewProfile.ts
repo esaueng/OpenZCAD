@@ -4,7 +4,7 @@ import {
   resolveParamValue
 } from '@openzcad/document-core';
 import type {
-  BodyRepresentation,
+  DerivedBodyRepresentation,
   FaceTopology,
   ProjectDocument
 } from '@openzcad/shared';
@@ -25,7 +25,7 @@ import { gearCapAncestor } from './gearCapAncestry';
  */
 export function gearHeightPreviewProfile(
   document: ProjectDocument,
-  body: BodyRepresentation | undefined,
+  body: DerivedBodyRepresentation | undefined,
   cap: FaceTopology | undefined
 ): LinearPreviewProfile | null {
   const faces = body?.topology?.faces;

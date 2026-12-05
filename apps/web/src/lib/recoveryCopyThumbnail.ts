@@ -1,5 +1,5 @@
 import { listFeaturesInOrder } from '@openzcad/document-core';
-import type { BodyRepresentation, ProjectDocument } from '@openzcad/shared';
+import type { DerivedBodyRepresentation, ProjectDocument } from '@openzcad/shared';
 import type { ProjectThumbnailRecord } from './localProjectStore';
 
 interface RecoveryCopyThumbnailHost {
@@ -8,7 +8,7 @@ interface RecoveryCopyThumbnailHost {
     projectId: string,
     thumbnail: { source: string | null; version: number; updatedAt: string }
   ): Promise<void>;
-  render(bodies: BodyRepresentation[]): Promise<string | null>;
+  render(bodies: DerivedBodyRepresentation[]): Promise<string | null>;
 }
 
 /**

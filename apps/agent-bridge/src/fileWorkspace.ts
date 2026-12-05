@@ -15,6 +15,7 @@ import {
 import type { ExactKernelAdapter } from '@openzcad/kernel-adapter/exact';
 import type {
   EditAnalysisRequest,
+  ExactDerivedState,
   ImportedSourceReference,
   ProjectDocument
 } from '@openzcad/shared';
@@ -363,7 +364,7 @@ export class FileWorkspace implements AgentWorkspace {
     document: ProjectDocument,
     analysis: EditAnalysisRequest | undefined,
     cancelled: () => boolean
-  ): Promise<ProjectDocument['derived']> {
+  ): Promise<ExactDerivedState> {
     const adapter = await this.kernel();
     return adapter.syncDocument(document, undefined, undefined, analysis, {
       cancellation: { isCancelled: cancelled }

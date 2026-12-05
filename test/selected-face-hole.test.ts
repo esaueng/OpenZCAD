@@ -22,7 +22,7 @@ import {
   type ExactKernelAdapter
 } from '@openzcad/kernel-adapter/exact';
 import {
-  toUserId,
+  requireExactBody, toUserId,
   type BodyId,
   type FaceTopology,
   type ProjectDocument
@@ -182,7 +182,7 @@ describe('selected-face exact hole proposals', { timeout: 120_000 }, () => {
 
     const [resultId] = preview.candidate.derived.exportableBodyIds;
     const drilled = preview.candidate.derived.bodyRepresentations[resultId!]!;
-    expect(drilled.volume).toBeCloseTo(40 * 30 * 20 - Math.PI * 9 * 20, 3);
+    expect(requireExactBody(drilled).volume).toBeCloseTo(40 * 30 * 20 - Math.PI * 9 * 20, 3);
   });
 
   it('drills a blind hole to the asked depth in document units', async () => {
@@ -193,7 +193,7 @@ describe('selected-face exact hole proposals', { timeout: 120_000 }, () => {
     );
     const [resultId] = preview.candidate.derived.exportableBodyIds;
     const drilled = preview.candidate.derived.bodyRepresentations[resultId!]!;
-    const removed = 40 * 30 * 20 - drilled.volume;
+    const removed = 40 * 30 * 20 - requireExactBody(drilled).volume;
     // A flat-bottomed 4 mm bore, 5 mm deep.
     expect(removed).toBeCloseTo(Math.PI * 4 * 5, 3);
   });

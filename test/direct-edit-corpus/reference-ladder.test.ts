@@ -49,6 +49,7 @@ import {
   type PartName,
   type ReferencePart
 } from './reference-parts';
+import { requireExactBody } from '@openzcad/shared';
 
 const PARTS = ['A', 'frustum', 'B', 'C', 'D'] as const;
 const DIRECTIONS = [-1, 1] as const;
@@ -72,7 +73,7 @@ function kernelBody(
   expect(refusal(derived, 'rebuild')).toBeNull();
   const body = derived.bodyRepresentations[part.bodyId];
   expect(body?.topology).toBeDefined();
-  return body!;
+  return requireExactBody(body!);
 }
 
 let session: Session;

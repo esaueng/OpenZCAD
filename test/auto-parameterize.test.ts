@@ -24,7 +24,7 @@ import {
   type ExactKernelAdapter
 } from '@openzcad/kernel-adapter/exact';
 import {
-  FEATURE_ROLLBACK_SUPPRESSED_METADATA_KEY,
+  requireExactBody, FEATURE_ROLLBACK_SUPPRESSED_METADATA_KEY,
   FEATURE_SUPPRESSED_METADATA_KEY,
   edgeTopologyWitnessHash,
   toUserId,
@@ -1566,7 +1566,7 @@ describe(
       const after = applied.derived.bodyRepresentations[bodyId]!;
       expect(after.mesh.vertices).toEqual(before.mesh.vertices);
       expect(after.mesh.indices).toEqual(before.mesh.indices);
-      expect(after.volume).toBe(before.volume);
+      expect(requireExactBody(after).volume).toBe(requireExactBody(before).volume);
       expect(after.faceCount).toBe(before.faceCount);
       expect(after.topology?.faces.map((face) => face.reference)).toEqual(
         before.topology?.faces.map((face) => face.reference)
@@ -1651,7 +1651,7 @@ describe(
         const bodyId = imported.bodyOrder[0]!;
         const before = imported.derived.bodyRepresentations[bodyId]!;
         expect(
-          before.topology?.recognizedImportedFeatures?.map(
+          requireExactBody(before).topology?.recognizedImportedFeatures?.map(
             (feature) => feature.kind
           )
         ).toContain(expectations[style].proof);
@@ -1701,7 +1701,7 @@ describe(
         const after = applied.derived.bodyRepresentations[bodyId]!;
         expect(after.mesh.vertices).toEqual(before.mesh.vertices);
         expect(after.mesh.indices).toEqual(before.mesh.indices);
-        expect(after.volume).toBe(before.volume);
+        expect(requireExactBody(after).volume).toBe(requireExactBody(before).volume);
         expect(after.faceCount).toBe(before.faceCount);
         expect(
           listFeaturesInOrder(applied).filter(
@@ -1766,7 +1766,7 @@ describe(
         const liveBody = Object.values(
           manager.document.derived.bodyRepresentations
         ).find((body) => !body.consumed && body.exportableStep);
-        const proof = liveBody?.topology?.recognizedImportedFeatures?.find(
+        const proof = requireExactBody(liveBody)?.topology?.recognizedImportedFeatures?.find(
           (feature) => feature.kind === proofKind
         );
         expect(proof).toBeDefined();
@@ -1831,7 +1831,7 @@ describe(
     it('publishes and parses only pairs with a real changed-value proof', () => {
       const bodyId = imported.bodyOrder[0]!;
       const pairs =
-        imported.derived.bodyRepresentations[bodyId]?.topology
+        requireExactBody(imported.derived.bodyRepresentations[bodyId])?.topology
           ?.opposingPlanarFacePairs;
       expect(
         pairs?.map((pair) => pair.distance).sort((left, right) => left - right)
@@ -1854,7 +1854,7 @@ describe(
       ).toHaveLength(proposal.operations.length);
 
       const withoutProof = structuredClone(imported);
-      for (const pair of withoutProof.derived.bodyRepresentations[bodyId]!
+      for (const pair of requireExactBody(withoutProof.derived.bodyRepresentations[bodyId]!)
         .topology?.opposingPlanarFacePairs ?? []) {
         pair.provenChangedDistance = pair.distance;
       }
@@ -1911,7 +1911,7 @@ describe(
       const after = applied.derived.bodyRepresentations[bodyId]!;
       expect(after.mesh.vertices).toEqual(before.mesh.vertices);
       expect(after.mesh.indices).toEqual(before.mesh.indices);
-      expect(after.volume).toBe(before.volume);
+      expect(requireExactBody(after).volume).toBe(requireExactBody(before).volume);
       expect(after.faceCount).toBe(before.faceCount);
       expect(after.topology?.faces.map((face) => face.reference)).toEqual(
         before.topology?.faces.map((face) => face.reference)
@@ -1952,8 +1952,8 @@ describe(
           desired,
           7
         );
-        expect(after.volume).toBeCloseTo(
-          before.volume * (desired / edit.sourceDistance),
+        expect(requireExactBody(after).volume).toBeCloseTo(
+          requireExactBody(before).volume * (desired / edit.sourceDistance),
           6
         );
         expect((after.bbox.min[axis] + after.bbox.max[axis]) / 2).toBeCloseTo(

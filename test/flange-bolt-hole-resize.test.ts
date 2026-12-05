@@ -5,7 +5,7 @@ import {
   type ExactKernelAdapter
 } from '@openzcad/kernel-adapter/exact';
 import {
-  toUserId,
+  requireExactBody, toUserId,
   type BodyId,
   type FaceTopology,
   type ProjectDocument
@@ -95,7 +95,7 @@ describe('demo flange bolt hole resize', () => {
       // The volume moves by exactly the annulus between the two bores.
       const length = 10;
       const annulus = (Math.PI / 4) * (36 - diameter * diameter) * length;
-      expect(body.volume - source.volume).toBeCloseTo(annulus, 0);
+      expect(body.volume - requireExactBody(source).volume).toBeCloseTo(annulus, 0);
     },
     120_000
   );

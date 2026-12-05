@@ -38,7 +38,7 @@ import {
   type RebuildCacheEvent
 } from '@openzcad/kernel-adapter/exact';
 import {
-  toUserId,
+  requireExactBody, toUserId,
   type BodyRepresentation,
   type DerivedState,
   type FeatureId,
@@ -143,7 +143,7 @@ function published(derived: DerivedState, document: ProjectDocument) {
     exportableBodyIds: derived.exportableBodyIds,
     bodies: document.bodyOrder.map((bodyId) =>
       derived.bodyRepresentations[bodyId]
-        ? bodySummary(derived.bodyRepresentations[bodyId])
+        ? bodySummary(requireExactBody(derived.bodyRepresentations[bodyId]))
         : null
     )
   };

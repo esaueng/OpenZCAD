@@ -1,4 +1,4 @@
-import type { BodyRepresentation } from '@openzcad/shared';
+import type { DerivedBodyRepresentation } from '@openzcad/shared';
 
 /** Recent frame timings kept per body; see `expectedMs`. */
 const TIMINGS_KEPT = 3;
@@ -145,7 +145,7 @@ export class PreviewRebuilds<TDerived> {
  * import is judged on its current face counts.
  */
 export function predictedPreviewMs(
-  body: BodyRepresentation | undefined
+  body: DerivedBodyRepresentation | undefined
 ): number | undefined {
   if (body?.source !== 'imported-step') {
     return undefined;

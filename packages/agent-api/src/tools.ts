@@ -15,7 +15,11 @@ import {
   printHistory,
   type HistoryTextDiagnostic
 } from '@openzcad/scripting';
-import type { BodyRepresentation, ProjectDocument } from '@openzcad/shared';
+import {
+  requireExactBody,
+  type DerivedBodyRepresentation,
+  type ProjectDocument
+} from '@openzcad/shared';
 import { AgentToolError, errorMessage } from './errors';
 import {
   KernelGate,
@@ -343,10 +347,10 @@ interface BodySummary {
   consumed: boolean;
 }
 
-function bodySummary(body: BodyRepresentation): BodySummary {
+function bodySummary(body: DerivedBodyRepresentation): BodySummary {
   return {
     name: body.name,
-    volume: body.volume,
+    volume: requireExactBody(body).volume,
     bbox: [
       body.bbox.min.x,
       body.bbox.min.y,

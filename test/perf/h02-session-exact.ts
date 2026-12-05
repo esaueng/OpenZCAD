@@ -9,6 +9,7 @@ import {
 import type { ExactBuildResult } from '../../packages/kernel-adapter/src/exact-types';
 import type { RemusKernel } from '../../packages/kernel-adapter/src/remus-runtime';
 import type { BodyId, DerivedState, ProjectDocument } from '@openzcad/shared';
+import { requireExactBody } from '@openzcad/shared';
 
 interface ArenaState {
   historyKernel: RemusKernel | null;
@@ -30,7 +31,7 @@ type CapturedBody = { consumed: boolean; solids: number; bytes: Uint8Array };
 function publication({ updatedAt: _time, ...derived }: DerivedState) {
   const result = structuredClone(derived);
   for (const body of Object.values(result.bodyRepresentations)) {
-    const opening = body.topology?.recognizedOpening;
+    const opening = requireExactBody(body).topology?.recognizedOpening;
     if (opening?.status === 'recognized') {
       for (const key of ['faceA', 'faceB'] as const) {
         const value = opening.evidence.candidate[key];
@@ -205,7 +206,7 @@ export async function createExactKernelAdapter(
   let retiredCount = 0;
   let arenas = 0;
   let syncs = 0;
-  adapter.syncDocument = async (...args) => {
+  adapter.syncDocument = (async (...args: SyncArgs) => {
     const result = await original(...args);
     lastDocument = args[0];
     lastAnalysis = args[3];
@@ -225,7 +226,7 @@ export async function createExactKernelAdapter(
     previousIds = ids;
     syncs++;
     return result;
-  };
+  }) as ExactKernelAdapter['syncDocument'];
   const snapshot = () => ({
     syncs,
     arenas,

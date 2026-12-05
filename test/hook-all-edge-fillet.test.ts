@@ -16,7 +16,7 @@ import {
   type ExactKernelAdapter
 } from '@openzcad/kernel-adapter/exact';
 import { CommandManager } from '@openzcad/command-system';
-import { toUserId, type ProjectDocument } from '@openzcad/shared';
+import { requireExactBody, toUserId, type ProjectDocument } from '@openzcad/shared';
 import { preflightCadPatch } from '../apps/web/src/lib/aiPatchPreflight';
 
 /**
@@ -114,7 +114,7 @@ describe('hook all-edge fillet', { timeout: 240_000 }, () => {
     expect(
       body.topology!.edges.filter((edge) => edge.displayRole !== 'seam')
     ).toHaveLength(46);
-    expect(Math.abs(body.volume - HOOK_PRE_VOLUME)).toBeLessThan(0.05);
+    expect(Math.abs(requireExactBody(body).volume - HOOK_PRE_VOLUME)).toBeLessThan(0.05);
     expect(hook.derived.warnings).toEqual([]);
   });
 
@@ -141,7 +141,7 @@ describe('hook all-edge fillet', { timeout: 240_000 }, () => {
     expect(preview.candidate.derived.exportableBodyIds).toHaveLength(1);
     const bodyId = preview.candidate.derived.exportableBodyIds[0]!;
     const rounded = preview.candidate.derived.bodyRepresentations[bodyId]!;
-    expect(Math.abs(rounded.volume - HOOK_POST_VOLUME)).toBeLessThan(0.05);
+    expect(Math.abs(requireExactBody(rounded).volume - HOOK_POST_VOLUME)).toBeLessThan(0.05);
     const surfaces = rounded.topology!.faces.map(
       (face) => face.geometry?.surfaceType
     );
@@ -176,8 +176,8 @@ describe('hook all-edge fillet', { timeout: 240_000 }, () => {
     const smallId = previewSmall.candidate.derived.exportableBodyIds[0]!;
     const small =
       previewSmall.candidate.derived.bodyRepresentations[smallId]!;
-    expect(small.volume).toBeGreaterThan(HOOK_POST_VOLUME);
-    expect(small.volume).toBeLessThan(HOOK_PRE_VOLUME);
+    expect(requireExactBody(small).volume).toBeGreaterThan(HOOK_POST_VOLUME);
+    expect(requireExactBody(small).volume).toBeLessThan(HOOK_PRE_VOLUME);
     await expect(
       preflightCadPatch(hook, resize(10), (candidate) =>
         adapter.syncDocument(candidate)
@@ -205,7 +205,7 @@ describe('hook all-edge fillet', { timeout: 240_000 }, () => {
     const bodyId = synced.derived.exportableBodyIds[0]!;
     const finished = synced.derived.bodyRepresentations[bodyId]!;
     expect(finished.volume).toBe(
-      preview.candidate.derived.bodyRepresentations[bodyId]!.volume
+      requireExactBody(preview.candidate.derived.bodyRepresentations[bodyId]!).volume
     );
     expect(synced.derived.warnings).toEqual([]);
 

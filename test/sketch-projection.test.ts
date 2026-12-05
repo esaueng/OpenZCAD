@@ -25,7 +25,7 @@ import {
   type PlaneBasis
 } from '@openzcad/geometry';
 import {
-  PROJECT_DOCUMENT_SCHEMA_VERSION,
+  requireExactBody, PROJECT_DOCUMENT_SCHEMA_VERSION,
   edgeTopologyWitnessHash,
   toUserId,
   type BodyId,
@@ -105,7 +105,7 @@ function projected(
 }
 
 function volumeOf(derived: DerivedState, bodyId: BodyId): number {
-  return derived.bodyRepresentations[bodyId]!.volume;
+  return requireExactBody(derived.bodyRepresentations[bodyId]!).volume;
 }
 
 describe('sketch projection in the document (v33)', () => {
@@ -303,14 +303,35 @@ describe('sketch projection in the exact build', () => {
     const candidate = topology.edges.find(edge => !edge.reference && edge.curve?.type === 'LINE' && Math.abs(edge.points[0]! - edge.points[3]!) > 1);
     expect(candidate, 'a new edge withheld by idle lineage mode').toBeDefined();
     let requests = 0;
-    const pick = await projectionFromPickWithLineage({ document: { ...fused.document, derived: idle }, sketch: null, selection: { bodyId: fused.bodyId, kind: 'edge', hash: candidate!.hash, topologyId: candidate!.topologyId }, basis, mode: 'linked', construction: false }, {
-      cancelled: () => false,
-      rebuildWithLineage: async () => {
-        requests++;
-        const derived = await adapter.syncDocument(fused.document, undefined, undefined, undefined, { lineageDemand: [fused.bodyId] });
-        return { ...fused.document, derived };
+    const pick = await projectionFromPickWithLineage(
+      {
+        document: { ...fused.document, derived: idle },
+        sketch: null,
+        selection: {
+          bodyId: fused.bodyId,
+          kind: 'edge',
+          hash: candidate!.hash,
+          topologyId: candidate!.topologyId
+        },
+        basis,
+        mode: 'linked',
+        construction: false
+      },
+      {
+        cancelled: () => false,
+        rebuildWithLineage: async () => {
+          requests++;
+          const derived = await adapter.syncDocument(
+            fused.document,
+            undefined,
+            undefined,
+            undefined,
+            { lineageDemand: [fused.bodyId] }
+          );
+          return { ...fused.document, derived };
+        }
       }
-    });
+    );
     expect(requests).toBe(1);
     expect(pick?.objects).toHaveLength(1);
     expect(pick?.objects[0]?.projection).toMatchObject({ mode: 'linked', source: { bodyId: fused.bodyId } });

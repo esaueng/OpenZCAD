@@ -12,6 +12,7 @@ import {
   unionEndFace
 } from './support/filleted-union';
 import { planFaceOffset } from '../apps/web/src/lib/interaction/faceOffsetPlan';
+import { requireExactBody } from '@openzcad/shared';
 
 function physical(derived: DerivedState) {
   const rounded = (value: unknown): unknown => {
@@ -29,7 +30,7 @@ function physical(derived: DerivedState) {
     exportable: derived.exportableBodyIds,
     bodies: Object.entries(derived.bodyRepresentations).map(([id, b]) => ({
       id,
-      volume: rounded(b.volume),
+      volume: rounded(requireExactBody(b).volume),
       bbox: rounded(b.bbox),
       faces: b.topology?.faces
         .map((f) => [f.hash, f.reference ?? null])
@@ -66,7 +67,7 @@ async function fresh(document: ProjectDocument, idle = false) {
 
 function widthEdit(document: ProjectDocument, delta: number) {
   const bodyId = document.derived.exportableBodyIds.at(-1)!;
-  const face = unionEndFace(document.derived.bodyRepresentations[bodyId]!);
+  const face = unionEndFace(requireExactBody(document.derived.bodyRepresentations[bodyId]!));
   const plan = planFaceOffset({
     document,
     bodyId,

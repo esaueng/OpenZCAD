@@ -37,7 +37,7 @@ import {
   type ExactKernelAdapter
 } from '@openzcad/kernel-adapter/exact';
 import {
-  toUserId,
+  requireExactBody, toUserId,
   type BodyId,
   type BodyRepresentation,
   type DerivedState,
@@ -350,8 +350,8 @@ describe('repeated curved patches', { timeout: 120_000 }, () => {
     model = slottedBlock();
     base = await adapter.syncDocument(model.document);
     expect(base.warnings).toEqual([]);
-    block = base.bodyRepresentations[model.bodyId]!;
-    control = base.bodyRepresentations[model.controlId!]!;
+    block = requireExactBody(base.bodyRepresentations[model.bodyId]!);
+    control = requireExactBody(base.bodyRepresentations[model.controlId!]!);
   }, 120_000);
   afterAll(() => adapter.dispose());
 

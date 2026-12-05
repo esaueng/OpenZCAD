@@ -6,7 +6,7 @@ import {
   filletEdges,
   transformBody
 } from '@openzcad/document-core';
-import { toUserId } from '@openzcad/shared';
+import { requireExactBody, toUserId } from '@openzcad/shared';
 import type {
   BodyId,
   BodyRepresentation,
@@ -81,7 +81,7 @@ async function build(
     );
   }
   checkConstructionAccuracy(input, derived.featureWarnings ?? []);
-  return { ...input, body };
+  return { ...input, body: requireExactBody(body) };
 }
 
 // The two fitted corner patches belong to one source fillet. Subsequent

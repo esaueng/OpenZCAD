@@ -1,16 +1,17 @@
 import type {
   BodyId,
-  BodyRepresentation,
+  DerivedBodyRepresentation,
   GeometryBodyRepresentation,
   GeometryReadyState,
   DerivedState,
   MeshGeometry,
-  BodyTopology
+  BodyTopology,
+  PendingAnalysisTopology
 } from '@openzcad/shared';
 import { sameMeshBuffer } from '@openzcad/shared';
 
 type State = DerivedState | GeometryReadyState;
-type Body = BodyRepresentation | GeometryBodyRepresentation;
+type Body = DerivedBodyRepresentation | GeometryBodyRepresentation;
 type Metadata = Omit<Body, 'mesh' | 'topology'>;
 type Revision = NonNullable<Body['projectionRevision']>;
 
@@ -28,7 +29,7 @@ export interface ProjectionPacket {
       revision: Revision;
       mesh?: MeshGeometry;
       replaceTopology: boolean;
-      topology?: BodyTopology;
+      topology?: BodyTopology | PendingAnalysisTopology;
     }
   >;
   removed: BodyId[];
@@ -98,6 +99,11 @@ export class ProjectionSender {
   private unretained = false;
 
   constructor(private readonly session: string = crypto.randomUUID()) {}
+
+  /** The last frame exceeded the retained base's mesh budget. */
+  get requiresFullFrame(): boolean {
+    return this.unretained;
+  }
 
   encode(projectId: string, state: State, full = false): ProjectionPacket {
     const reset = full || this.unretained || projectId !== this.projectId;
@@ -200,10 +206,16 @@ export class ProjectionReceiver {
       };
     }
     const pending = 'analysis' in packet.state;
+    // A completed frame's body is exact with a finite volume, or published
+    // before its analysis (W01 S3) with a finite estimate and no volume.
     if (
       !pending &&
-      Object.values(bodies).some(
-        (body) => !('volume' in body) || !Number.isFinite(body.volume)
+      Object.values(bodies).some((body) =>
+        'analysis' in body && body.analysis === 'pending'
+          ? !('volumeEstimate' in body) ||
+            !Number.isFinite(body.volumeEstimate) ||
+            'volume' in body
+          : !('volume' in body) || !Number.isFinite(body.volume)
       )
     )
       return null;

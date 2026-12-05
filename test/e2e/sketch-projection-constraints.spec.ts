@@ -8,7 +8,7 @@ import {
 } from '@openzcad/geometry';
 import { createExactKernelAdapter } from '@openzcad/kernel-adapter/exact';
 import {
-  PROJECT_DOCUMENT_SCHEMA_VERSION,
+  requireExactBody, PROJECT_DOCUMENT_SCHEMA_VERSION,
   toUserId,
   type ProjectDocument,
   type SketchConstraintData,
@@ -230,7 +230,7 @@ async function plateGeometry(
     .poll(async () => {
       const body = (await stored(page)).derived.bodyRepresentations[f.plateId];
       return body
-        ? [rounded(body.volume), rounded(body.bbox.max.x - body.bbox.min.x)]
+        ? [rounded(requireExactBody(body).volume), rounded(body.bbox.max.x - body.bbox.min.x)]
         : [];
     }, READY)
     .toEqual([width * 6 * 3, width]);

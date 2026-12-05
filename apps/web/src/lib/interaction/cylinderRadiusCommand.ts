@@ -2,7 +2,7 @@ import { commandFactories, type AnyCommand } from '@openzcad/command-system';
 import {
   ownEntry,
   type BodyId,
-  type BodyRepresentation,
+  type DerivedBodyRepresentation,
   type FeatureId,
   type ParamValue,
   type ProjectDocument
@@ -24,7 +24,7 @@ export const CYLINDER_RADIUS_TOO_SMALL =
  * for when that local edit wins over the source primitive's radius).
  */
 export function localBlendGroupBoss(
-  body: BodyRepresentation | undefined,
+  body: DerivedBodyRepresentation | undefined,
   concavity: 'hole' | 'boss' | undefined,
   kernelVersion: string
 ): boolean {

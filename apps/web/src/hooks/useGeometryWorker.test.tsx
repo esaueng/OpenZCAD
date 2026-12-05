@@ -2245,6 +2245,146 @@ describe('useGeometryWorker', () => {
   });
 });
 
+it('applies an analysis completion already on the wire when drawing metadata advances', () => {
+  installWorker();
+  const initial = createProjectDocument('Drawing', toUserId('user'));
+  const manager = new CommandManager(initial);
+  const bodyId = toBodyId('body_imported');
+  const geometry = {
+    bodyId,
+    name: 'Imported',
+    source: 'imported-step' as const,
+    mesh: {
+      kind: 'mesh' as const,
+      vertices: new Float32Array(),
+      indices: new Uint32Array()
+    },
+    bbox: { min: { x: 0, y: 0, z: 0 }, max: { x: 1, y: 1, z: 1 } },
+    color: '#ffffff',
+    faceCount: 0,
+    consumed: false,
+    exportableStep: true
+  };
+  const exact = {
+    ...initial.derived,
+    bodyRepresentations: { [bodyId]: { ...geometry, volume: 1 } }
+  };
+  const pending = {
+    ...initial.derived,
+    bodyRepresentations: {
+      [bodyId]: {
+        ...geometry,
+        analysis: 'pending' as const,
+        volumeEstimate: 0.9
+      }
+    }
+  };
+  const { result } = renderHook(() =>
+    useGeometryWorker({
+      manager: () => manager,
+      onDerived: (value) => manager.commitDerivedState(value),
+      onError: vi.fn()
+    })
+  );
+  const worker = FakeWorker.instances[0]!;
+  const sender = new ProjectionSender('retained-worker');
+  const envelope = {
+    type: 'projection-delta' as const,
+    projectId: initial.projectId,
+    version: initial.version
+  };
+  act(() => {
+    result.current.sync(initial);
+    worker.emit({
+      ...envelope,
+      packet: sender.encode(initial.projectId, pending)
+    });
+    worker.emit({
+      type: 'state',
+      phase: 'ready',
+      projectId: initial.projectId,
+      version: initial.version,
+      stale: false
+    });
+  });
+  const completion = {
+    ...envelope,
+    analysisCompletion: true as const,
+    packet: sender.encode(initial.projectId, exact)
+  };
+  const edited = {
+    ...manager.document,
+    version: initial.version + 1,
+    drawings: { sheets: [] }
+  };
+  act(() => {
+    expect(result.current.retainReadyGeometry(edited)).toBe(true);
+    manager.document = edited;
+    result.current.sync(edited);
+    worker.emit(completion);
+  });
+  expect(manager.document.version).toBe(edited.version);
+  expect(manager.document.derived.bodyRepresentations[bodyId]).toMatchObject({
+    volume: 1
+  });
+  expect(result.current.isReadyFor(manager.document)).toBe(true);
+  expect(worker.postMessage).toHaveBeenCalledWith({
+    type: 'live-content',
+    projectId: edited.projectId,
+    contentKey: geometryContentKey(edited),
+    version: edited.version
+  });
+});
+
+it('keeps the delta base of an off-version analysis completion without adopting it', () => {
+  installWorker();
+  const initial = createProjectDocument('Analysis stream', toUserId('user'));
+  const manager = new CommandManager(initial);
+  const onDerived = vi.fn();
+  const { result } = renderHook(() =>
+    useGeometryWorker({ manager: () => manager, onDerived, onError: vi.fn() })
+  );
+  const worker = FakeWorker.instances[0]!;
+  const sender = new ProjectionSender('analysis-worker');
+  const emit = (
+    version: number,
+    packet: ReturnType<ProjectionSender['encode']>,
+    analysisCompletion?: true
+  ) =>
+    worker.emit({
+      type: 'projection-delta',
+      projectId: initial.projectId,
+      version,
+      packet,
+      analysisCompletion
+    });
+  act(() => {
+    result.current.sync(initial);
+    emit(initial.version, sender.encode(initial.projectId, initial.derived));
+  });
+  const oldAnalysis = { ...initial.derived, warnings: ['Old analysis'] };
+  const onTheWire = sender.encode(initial.projectId, oldAnalysis);
+  const edited = addPrimitiveFeature(initial, {
+    name: 'Box',
+    primitiveKind: 'box',
+    dimensions: { width: 1, height: 2, depth: 3 }
+  });
+  const editedProjection = { ...edited.derived, warnings: ['Edited geometry'] };
+  const next = sender.encode(edited.projectId, editedProjection);
+  expect(next.base).toBe(onTheWire.publication);
+  act(() => {
+    manager.document = edited;
+    result.current.sync(edited);
+    emit(initial.version, onTheWire, true);
+    emit(edited.version, next);
+  });
+  expect(worker.postMessage).not.toHaveBeenCalledWith(
+    expect.objectContaining({ type: 'sync', forceFull: true })
+  );
+  expect(onDerived).toHaveBeenCalledTimes(2);
+  expect(onDerived).toHaveBeenLastCalledWith(editedProjection);
+});
+
 it('requalifies live solved neighbors only after no-rebuild geometry equality and keeps old derived immutable', () => {
   installWorker();
   const initial = createProjectDocument('Solved neighbors', toUserId('user'));
