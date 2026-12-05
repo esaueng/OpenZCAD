@@ -4,7 +4,11 @@
  * and the bridge itself paired with the tab's pipe over an in-memory relay
  * that behaves as `agentRelay.ts` does at its two sockets.
  */
+import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import type { Duplex } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   AGENT_API_LIVE_INSTRUCTIONS,
@@ -12,7 +16,10 @@ import {
   createAgentApi,
   createAgentPipe
 } from '@openzcad/agent-api';
-import { parseAgentChannelFragment } from '@openzcad/crypto/post-quantum';
+import {
+  AGENT_CHANNEL_MAX_FRAME_BYTES,
+  parseAgentChannelFragment
+} from '@openzcad/crypto/post-quantum';
 import {
   DEFAULT_LIVE_ORIGIN,
   MCPB_ARGUMENT,
@@ -23,7 +30,10 @@ import {
   CONNECT_TOOL_NAME,
   LiveBridge
 } from '../apps/agent-bridge/src/live/liveBridge';
-import { installLiveNetworkGuard } from '../apps/agent-bridge/src/live/liveMain';
+import {
+  installLiveNetworkGuard,
+  relayDispatcher
+} from '../apps/agent-bridge/src/live/liveMain';
 import {
   openInBrowser,
   openerCommand
@@ -330,6 +340,57 @@ describe('live network guard', () => {
         new (scope.WebSocket as new (url: string) => unknown)('wss://zcad.app')
     ).toThrow();
     expect(opened).toHaveLength(1);
+  });
+
+  it('fails a relay message larger than one frame as its header arrives', async () => {
+    expect(
+      (
+        relayDispatcher() as
+          { webSocketOptions?: { maxPayloadSize?: number } } | undefined
+      )?.webSocketOptions?.maxPayloadSize
+    ).toBe(AGENT_CHANNEL_MAX_FRAME_BYTES);
+    // A relay that announces a 64 MiB message and then sends 1 KiB of it.
+    const server = createServer();
+    const sockets = new Set<Duplex>();
+    server.on('upgrade', (request, tcp: Duplex) => {
+      sockets.add(tcp);
+      tcp.on('error', () => {});
+      const accept = createHash('sha1')
+        .update(
+          `${request.headers['sec-websocket-key']}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`
+        )
+        .digest('base64');
+      tcp.write(
+        `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`
+      );
+      const header = Buffer.alloc(10);
+      header[0] = 0x82;
+      header[1] = 127;
+      header.writeBigUInt64BE(64n * 1024n * 1024n, 2);
+      tcp.write(Buffer.concat([header, Buffer.alloc(1024)]));
+    });
+    await new Promise<void>((resolve) =>
+      server.listen(0, '127.0.0.1', () => resolve())
+    );
+    try {
+      const { port } = server.address() as AddressInfo;
+      const open = installLiveNetworkGuard(`http://127.0.0.1:${port}`);
+      const link = new RelayLink(
+        open(
+          `ws://127.0.0.1:${port}/api/agent-relay/slots/${'A'.repeat(22)}/shim`
+        )
+      );
+      const ended = await Promise.race([
+        link.ended,
+        new Promise<'still open'>((resolve) =>
+          setTimeout(() => resolve('still open'), 3_000)
+        )
+      ]);
+      expect(ended).not.toBe('still open');
+    } finally {
+      for (const socket of sockets) socket.destroy();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });
 
@@ -797,14 +858,15 @@ describe('live bridge', () => {
     const pending = live.call(CONNECT_TOOL_NAME);
     await live.until(() => live.links.length === 1, 'the opener');
     await live.bridge.shutdown();
-    release(true);
-    const answer = await pending;
-    expect(answer.isError).toBe(true);
-    expect(answer.structuredContent.error?.message).toMatch(/shutting down/);
+    // The slot closes at once, while the opener still runs.
     await live.until(
       () => live.relay.shim!.readyState === 3,
       'the slot to close'
     );
+    release(true);
+    const answer = await pending;
+    expect(answer.isError).toBe(true);
+    expect(answer.structuredContent.error?.message).toMatch(/shutting down/);
     const again = await live.call(CONNECT_TOOL_NAME);
     expect(again.structuredContent.error?.message).toMatch(/shutting down/);
     expect(live.links).toHaveLength(1);

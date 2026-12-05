@@ -1,4 +1,6 @@
+import process from 'node:process';
 import { LineFramer, MAX_MCP_LINE_BYTES } from '@openzcad/agent-api';
+import { AGENT_CHANNEL_MAX_FRAME_BYTES } from '@openzcad/crypto/post-quantum';
 import {
   RELAY_SLOT_ID,
   type RelaySocketLike
@@ -12,6 +14,40 @@ const SHIM_PATH = new RegExp(
   `^/api/agent-relay/slots/${RELAY_SLOT_ID.source.slice(1, -1)}/shim$`
 );
 
+/** Where Node's bundled undici keeps its global dispatcher. */
+const UNDICI_DISPATCHER = Symbol.for('undici.globalDispatcher.1');
+
+/** How long a shutdown waits for the relay's side of the close handshake. */
+const EXIT_GRACE_MS = 2_000;
+
+/**
+ * Node's WebSocket client (undici) assembles a whole message, by default up
+ * to 128 MiB, before any listener sees it, so the link's own size check
+ * would come too late. No relay message is larger than one channel frame:
+ * a dispatcher with that payload cap makes the parser fail the connection
+ * as soon as a frame header claims more. Undefined where the runtime has no
+ * such option (the link's check after assembly still applies there).
+ */
+export function relayDispatcher(): object | undefined {
+  const current = (globalThis as Record<symbol, unknown>)[UNDICI_DISPATCHER];
+  const Dispatcher = (current as { constructor?: unknown } | undefined)
+    ?.constructor;
+  if (typeof Dispatcher !== 'function') return undefined;
+  try {
+    const dispatcher = new (
+      Dispatcher as new (options: unknown) => {
+        webSocketOptions?: { maxPayloadSize?: number };
+      }
+    )({ webSocket: { maxPayloadSize: AGENT_CHANNEL_MAX_FRAME_BYTES } });
+    return dispatcher.webSocketOptions?.maxPayloadSize ===
+      AGENT_CHANNEL_MAX_FRAME_BYTES
+      ? dispatcher
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Live mode reaches one host only: the configured deployment's relay, over
  * a WebSocket to a shim slot route. Every other web network global is
@@ -24,9 +60,11 @@ export function installLiveNetworkGuard(
 ): (url: string) => RelaySocketLike {
   const scope = globalThis as Record<string, unknown>;
   const NativeWebSocket = scope.WebSocket as
-    (new (url: string) => RelaySocketLike) | undefined;
+    (new (url: string, init?: object) => RelaySocketLike) | undefined;
   if (typeof NativeWebSocket !== 'function')
     throw new Error('Live mode needs Node 22 or newer (no WebSocket client).');
+  // Read after `WebSocket`: touching it loads undici and its dispatcher.
+  const dispatcher = relayDispatcher();
   const relay = new URL(origin);
   const wsOrigin = `${relay.protocol === 'https:' ? 'wss:' : 'ws:'}//${relay.host}`;
   const refuse = () => {
@@ -49,7 +87,9 @@ export function installLiveNetworkGuard(
       target.hash
     )
       refuse();
-    return new NativeWebSocket(url);
+    return dispatcher
+      ? new NativeWebSocket(url, { dispatcher })
+      : new NativeWebSocket(url);
   };
 }
 
@@ -83,5 +123,8 @@ export async function runLive(
     framer.push(chunk);
   framer.push('\n');
   await bridge.shutdown();
+  // A relay that never completes the close handshake would hold the socket,
+  // and so this process, open after the host has gone.
+  setTimeout(() => process.exit(0), EXIT_GRACE_MS).unref();
   return 0;
 }

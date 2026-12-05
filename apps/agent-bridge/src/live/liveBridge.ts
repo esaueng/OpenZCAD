@@ -151,6 +151,8 @@ export class LiveBridge {
   private generation = 0;
   /** Set once the host closed stdin: no new or pending pairing goes on. */
   private stopped = false;
+  /** Slots a connect_workspace call opened and has not yet paired from. */
+  private readonly connecting = new Set<RelayLink>();
   private lastEnd: RelayEndReason | null = null;
   private initializeParams: Message | null = null;
   private readonly hostWaiting = new Map<
@@ -185,8 +187,11 @@ export class LiveBridge {
   async shutdown(): Promise<void> {
     this.stopped = true;
     // A connect_workspace call still opening its slot or the browser sees a
-    // newer generation and closes its connection instead of pairing.
+    // newer generation and gives up; its slot closes now, not when the
+    // opener returns.
     this.generation += 1;
+    for (const link of this.connecting) link.close(1000);
+    this.connecting.clear();
     const attempt = this.attempt;
     if (!attempt) return;
     if (attempt.channel) await attempt.channel.close('closed');
@@ -315,7 +320,10 @@ export class LiveBridge {
   private superseded(): ReturnType<typeof toolError> {
     return this.stopped
       ? toolError('closed', 'The server is shutting down.')
-      : toolError('closed', 'A newer connect_workspace call replaced this one.');
+      : toolError(
+          'closed',
+          'A newer connect_workspace call replaced this one.'
+        );
   }
 
   private async connect(id: JsonRpcId): Promise<void> {
@@ -332,7 +340,7 @@ export class LiveBridge {
     }
     const generation = ++this.generation;
     const { origin } = this.options;
-    let pairing = (this.options.pairing ?? generateAgentChannelPairing)();
+    const pairing = (this.options.pairing ?? generateAgentChannelPairing)();
     const slotId = encodeSlotId(pairing.slotId);
     let link: RelayLink;
     try {
@@ -347,6 +355,24 @@ export class LiveBridge {
       );
       return;
     }
+    this.connecting.add(link);
+    try {
+      await this.prepare(id, generation, pairing, link);
+    } finally {
+      this.connecting.delete(link);
+    }
+  }
+
+  /** The rest of `connect`, from an opening slot to a waiting attempt. */
+  private async prepare(
+    id: JsonRpcId,
+    generation: number,
+    initialPairing: AgentChannelPairing,
+    link: RelayLink
+  ): Promise<void> {
+    let pairing = initialPairing;
+    const { origin } = this.options;
+    const slotId = encodeSlotId(pairing.slotId);
     const opened = await Promise.race([
       link.opened.then(
         () => 'open' as const,
@@ -526,6 +552,7 @@ export class LiveBridge {
       await attempt.channel.send(
         JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })
       );
+      if (isEnded(attempt)) return;
       attempt.phase = 'ready';
       this.options.log('Connected to the OpenZCAD tab.');
       this.options.write({
