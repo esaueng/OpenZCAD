@@ -49,7 +49,17 @@ export const FACETED_JOINT_MAX_ANGLE = THREE.MathUtils.degToRad(25);
  */
 export function tangentEdgeIds(
   mesh: Pick<MeshGeometry, 'vertices' | 'indices'>,
-  topology: Pick<BodyTopology, 'faces' | 'edges'>,
+  topology: {
+    faces: ReadonlyArray<
+      Pick<
+        BodyTopology['faces'][number],
+        'hash' | 'triangleStart' | 'triangleCount'
+      >
+    >;
+    edges: ReadonlyArray<
+      Pick<BodyTopology['edges'][number], 'topologyId' | 'adjacentFaceHashes'>
+    >;
+  },
   angleOrPairs:
     number | ReturnType<typeof tangentFacePairs> = TANGENT_EDGE_MAX_ANGLE
 ): Set<string> {

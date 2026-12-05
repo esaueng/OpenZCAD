@@ -15,7 +15,11 @@ const fake = vi.hoisted(() => {
     contextsLost: 0,
     environments: 0,
     lost: false,
-    draw: null as { objects: string[]; direction: number[] } | null
+    draw: null as {
+      objects: string[];
+      direction: number[];
+      positions: ArrayLike<number>[];
+    } | null
   };
   class FakeRenderer {
     domElement = { toDataURL: () => 'data:image/webp;base64,card' };
@@ -28,10 +32,18 @@ const fake = vi.hoisted(() => {
     setClearColor() {}
     render(scene: Three.Scene, camera: Three.Camera) {
       const objects: string[] = [];
-      scene.traverse((object) => objects.push(object.type));
+      const positions: ArrayLike<number>[] = [];
+      scene.traverse((object) => {
+        objects.push(object.type);
+        if (object.type === 'Mesh')
+          positions.push(
+            (object as Three.Mesh).geometry.getAttribute('position').array
+          );
+      });
       state.draw = {
         objects,
-        direction: camera.getWorldDirection(camera.position.clone()).toArray()
+        direction: camera.getWorldDirection(camera.position.clone()).toArray(),
+        positions
       };
     }
     getContext() {
@@ -67,8 +79,14 @@ vi.mock('./textFonts', () => ({
   preloadDocumentFonts: vi.fn().mockResolvedValue(undefined)
 }));
 
-const { renderPartThumbnail, renderThumbnailFrame } =
-  await import('./partThumbnail');
+const {
+  prepareThumbnailBodies,
+  renderPartThumbnail,
+  renderThumbnailFrame,
+  thumbnailEdgeSegments
+} = await import('./partThumbnail');
+const { preparedBodies } =
+  await import('../../../../packages/viewport/src/render/preparedBody');
 
 function triangle(): BodyRepresentation {
   return {
@@ -182,5 +200,124 @@ describe('renderThumbnailFrame', () => {
       'data:image/webp'
     );
     expect(preloadDocumentFonts).toHaveBeenCalledWith(document);
+  });
+
+  it('draws a dense body from its own worker preparation, never the viewport’s', async () => {
+    const posted: { bodies: { mesh: { vertices: Float32Array } }[] }[] = [];
+    const terminated = vi.fn();
+    // The card's preparation is recognisable by its positions.
+    const marker = Float32Array.of(7, 7, 7, 8, 8, 8, 9, 9, 9);
+    vi.stubGlobal(
+      'Worker',
+      class {
+        onmessage?: (event: MessageEvent) => void;
+        terminate = terminated;
+        postMessage(message: {
+          id: number;
+          chunk: number;
+          bodies: { mesh: { vertices: Float32Array } }[];
+        }) {
+          posted.push(message);
+          queueMicrotask(() =>
+            this.onmessage?.({
+              data: {
+                id: message.id,
+                chunk: message.chunk,
+                prepared: message.bodies.map(() => ({
+                  geometry: {
+                    positions: marker,
+                    normals: new Float32Array(9),
+                    depth: new Float32Array(3),
+                    indices: Uint32Array.of(0, 1, 2)
+                  },
+                  tangentIds: new Set(),
+                  silhouettes: null
+                }))
+              }
+            } as MessageEvent)
+          );
+        }
+      }
+    );
+    try {
+      const dense = triangle();
+      dense.mesh.indices = new Uint32Array(60_003);
+      // The viewport's own preparation of the same projection, not installed yet.
+      const viewport = {
+        geometry: {
+          positions: new Float32Array(9),
+          normals: new Float32Array(9),
+          depth: new Float32Array(3),
+          indices: Uint32Array.of(0, 1, 2)
+        },
+        tangentIds: new Set<string>(),
+        silhouettes: null
+      };
+      preparedBodies.set(dense, viewport);
+      await prepareThumbnailBodies([dense, triangle()]);
+      expect(posted).toHaveLength(1);
+      expect(posted[0]!.bodies).toHaveLength(1);
+      // A copy crossed to the worker; the projection keeps its own arrays.
+      expect(posted[0]!.bodies[0]!.mesh.vertices).not.toBe(dense.mesh.vertices);
+      expect(posted[0]!.bodies[0]!.mesh.vertices).toEqual(dense.mesh.vertices);
+      expect(terminated).toHaveBeenCalledOnce();
+
+      renderThumbnailFrame([dense]);
+      expect(fake.state.draw?.positions).toEqual([marker]);
+      expect(preparedBodies.get(dense)?.geometry).toBe(viewport.geometry);
+      // Used once: a later card prepares again or builds in the frame.
+      renderThumbnailFrame([dense]);
+      expect(fake.state.draw?.positions[0]).not.toEqual(marker);
+      expect(preparedBodies.get(dense)?.geometry).toBe(viewport.geometry);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('builds in the frame when no preparation worker can start', async () => {
+    vi.stubGlobal(
+      'Worker',
+      class {
+        constructor() {
+          throw new Error('unsupported');
+        }
+      }
+    );
+    try {
+      const dense = triangle();
+      dense.mesh.indices = new Uint32Array(60_003);
+      await expect(prepareThumbnailBodies([dense])).resolves.toBeUndefined();
+      expect(renderThumbnailFrame([dense])).toBe('data:image/webp;base64,card');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('draws all of a body’s edges as one segment batch', () => {
+    const body: BodyRepresentation = {
+      ...triangle(),
+      topology: {
+        faces: [
+          { topologyId: 'face', hash: 1, triangleStart: 0, triangleCount: 1 }
+        ],
+        edges: [
+          { topologyId: 'a', hash: 2, points: [0, 0, 0, 10, 0, 0, 10, 10, 0] },
+          { topologyId: 'b', hash: 3, points: [0, 10, 0, 0, 0, 0] },
+          {
+            topologyId: 'seam',
+            hash: 4,
+            displayRole: 'seam',
+            points: [1, 1, 1, 2, 2, 2]
+          }
+        ]
+      }
+    };
+    expect([...thumbnailEdgeSegments(body)]).toEqual([
+      0, 0, 0, 10, 0, 0, 10, 0, 0, 10, 10, 0, 0, 10, 0, 0, 0, 0
+    ]);
+    renderThumbnailFrame([body]);
+    const objects = fake.state.draw!.objects;
+    expect(objects.filter((type) => type === 'LineSegments2')).toHaveLength(1);
+    expect(objects).not.toContain('Line2');
   });
 });

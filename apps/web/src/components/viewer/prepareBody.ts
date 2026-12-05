@@ -1,4 +1,3 @@
-import type { GeometryBodyRepresentation } from '@openzcad/shared';
 import { prepareBodyGeometry } from '../../../../../packages/viewport/src/render/scene';
 import { silhouetteCandidates } from '../../../../../packages/viewport/src/render/silhouette';
 import { facetedSource } from '../../../../../packages/viewport/src/render/edgeOverlay';
@@ -6,10 +5,13 @@ import {
   FACETED_JOINT_MAX_ANGLE,
   tangentEdgeIds
 } from '../../../../../packages/viewport/src/render/tangentEdges';
-import type { PreparedBody } from '../../../../../packages/viewport/src/render/preparedBody';
+import type {
+  BodyPreparationInput,
+  PreparedBody
+} from '../../../../../packages/viewport/src/render/preparedBody';
 
-/** The worker and first-open fallback must produce the same disposable arrays. */
-export function prepareBody(body: GeometryBodyRepresentation): PreparedBody {
+/** The worker and the main-thread fallback must produce the same disposable arrays. */
+export function prepareBody(body: BodyPreparationInput): PreparedBody {
   let shadingPairs: ((first: number, second: number) => boolean) | undefined;
   const geometry = prepareBodyGeometry(body, (pairs) => {
     shadingPairs = pairs;

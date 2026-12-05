@@ -63,6 +63,7 @@ import { mark, measure, timed } from '../lib/perf';
 import { trackGpuLost } from '../lib/diagnosticSignal';
 import { InteractionShaderWarmup } from './viewer/interactionShaderWarmup';
 import { usePreparedBodies } from './viewer/usePreparedBodies';
+import { meshBoundsStandIn } from './viewer/meshBoundsStandIn';
 import { SelectionRecede } from './viewer/selectionRecede';
 import { faceAheadOfLeadEdge, facesAheadOfEdges } from './viewer/faceSetPick';
 import { releasePreparedBodyGeometry } from '../../../../packages/viewport/src/render/preparedBody';
@@ -3202,7 +3203,8 @@ export function ModelViewer({
   const {
     bodies: preparedBodies,
     preparing,
-    presentation
+    presentation,
+    waiting: waitingBodies
   } = usePreparedBodies(
     renderBodies,
     {
@@ -3246,6 +3248,9 @@ export function ModelViewer({
   /** M11 (D2): whether a command holds edges drawn as picked lines. */
   const holdsPickedEdgeLines = (pickedEdgeLines?.length ?? 0) > 0;
   const geometryTrace = preparing ? undefined : incomingGeometryTrace;
+  // Bodies shown as their preparation returns: the opening fit frames them too.
+  const waitingBodiesRef = useRef(waitingBodies);
+  waitingBodiesRef.current = waitingBodies;
   const hostRef = useRef<HTMLDivElement | null>(null);
   const contextRef = useRef<SceneContext | null>(null);
   /** The opening fit following the stage under the cover (see its use). */
@@ -17378,7 +17383,10 @@ export function ModelViewer({
         fitCameraToObjects(
           context.camera,
           context.controls.target,
-          context.bodyGroup.children,
+          [
+            ...context.bodyGroup.children,
+            ...waitingBodiesRef.current.map(meshBoundsStandIn)
+          ],
           frame
         );
         if (context.projection === 'orthographic') {
@@ -20438,6 +20446,10 @@ export function ModelViewer({
 
     if (
       bodies.length === 0 &&
+      // Solids still in the preparation worker own the opening fit: the
+      // bodies pass makes it, with stand-ins for those not drawn yet, once
+      // the first one is drawn.
+      waitingBodies.length === 0 &&
       !context.hasFitCamera &&
       context.sketchGroup.children.length > 0
     ) {
@@ -20453,7 +20465,7 @@ export function ModelViewer({
       onViewSettledRef.current(view);
     }
     context.requestRender();
-  }, [bodies.length, sketches, sketchViews]);
+  }, [bodies.length, waitingBodies.length, sketches, sketchViews]);
 
   useEffect(() => {
     const context = contextRef.current;
