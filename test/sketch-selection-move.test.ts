@@ -519,6 +519,39 @@ describe('S05 multi-selection drag on the pinned kernel', () => {
     expect(arc.endAngleDeg).toBeCloseTo(120, 5);
   });
 
+  it('a huge arc may not swing its end off by a visible distance', async () => {
+    // A radius-1,000,000 arc with its start locked, dragged with a free line
+    // by (0, 0.01): keeping the start where the lock holds it turns the
+    // start angle by under a micro-degree, yet the end point misses its
+    // requested place by 0.01. The move is refused whole.
+    const fixture = looseSketch([
+      {
+        objectKind: 'arc',
+        centerX: 0,
+        centerY: 0,
+        radius: 1_000_000,
+        startAngleDeg: 0,
+        endAngleDeg: 10
+      },
+      { objectKind: 'line', x1: 10, y1: 10, x2: 20, y2: 10 }
+    ]);
+    const [arcId, lineId] = fixture.ids as [string, string];
+    fixture.constrain({
+      constraintKind: 'lock',
+      point: point(arcId, 'start'),
+      x: 1_000_000,
+      y: 0
+    });
+    await expect(
+      sketchSelectionMoveCommands(
+        fixture.manager.document,
+        fixture.sketchId,
+        fixture.moved([arcId, lineId], 0, 0.01),
+        fixture.solve
+      )
+    ).rejects.toBeInstanceOf(SketchEditUnkeptError);
+  });
+
   it('a relation anchored on a spline end still lets that end move', async () => {
     // Relation apply holds its first pick by point. A spline start held
     // that way stays free, so Coincident onto a line whose far end is

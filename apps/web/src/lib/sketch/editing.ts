@@ -355,19 +355,62 @@ function unkeptRequest(
       )
         continue;
       // Match the solve-to-command boundary's tolerance. Expressions which
-      // resolve to the requested result remain valid driving inputs. A field
-      // the edit left alone (checked only for a rigid move) may carry solver
-      // roundoff, such as an arc's angles rebuilt from its points far from
-      // the origin, so it is held to the model's length tolerance instead.
+      // resolve to the requested result remain valid driving inputs.
       const wanted = resolve(requested);
       const landed = resolve(actual);
-      const tolerance = requested === previous ? MODEL_LENGTH_TOLERANCE : 1e-9;
-      if (Math.abs(wanted - landed) > tolerance) {
+      if (requested !== previous) {
+        if (Math.abs(wanted - landed) > 1e-9) {
+          return { requested: wanted, actual: landed };
+        }
+        continue;
+      }
+      // A field the edit left alone, checked only for a rigid move, may
+      // carry solver roundoff (an arc's angles rebuilt from its points far
+      // from the origin). It is held to the model's length tolerance in
+      // model units: an angle by how far it moves the point it places, so a
+      // huge arc cannot swing its end off by a visible distance unnoticed.
+      const drift = key.endsWith('Deg')
+        ? Math.abs(wanted - landed) *
+          (Math.PI / 180) *
+          angleReach(result.data, resolve)
+        : Math.abs(wanted - landed);
+      if (!(drift <= MODEL_LENGTH_TOLERANCE)) {
         return { requested: wanted, actual: landed };
       }
     }
   }
   return undefined;
+}
+
+/**
+ * How far from its centre an object's angle fields place a point, in model
+ * units: the radius an arc's end angles turn, an ellipse's larger radius,
+ * half a rectangle's diagonal, a text's run. One unit when none applies.
+ */
+function angleReach(
+  data: SketchObjectData,
+  resolve: (value: ParamValue) => number
+): number {
+  const size = (() => {
+    switch (data.objectKind) {
+      case 'arc':
+      case 'circle':
+      case 'polygon':
+        return Math.abs(resolve(data.radius));
+      case 'ellipse':
+        return Math.max(
+          Math.abs(resolve(data.radiusX)),
+          Math.abs(resolve(data.radiusY))
+        );
+      case 'rectangle':
+        return Math.hypot(resolve(data.width), resolve(data.height)) / 2;
+      case 'text':
+        return Math.abs(resolve(data.size)) * Math.max(1, data.text.length);
+      default:
+        return 1;
+    }
+  })();
+  return Number.isFinite(size) && size > 1 ? size : 1;
 }
 
 /**
