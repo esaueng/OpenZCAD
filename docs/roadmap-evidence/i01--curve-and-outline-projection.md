@@ -60,6 +60,10 @@ following r 3→4.5 and breaking on delete, cylinder along its axis as a
 circle, sphere circle of radius r from two sides, v169 round trip and older
 version refusal), `apps/web/src/lib/sketch/projectionOutline.test.ts` (the pick, hover acceptance, identity wait and unlinked copy of an outline) and
 `test/e2e/sketch-outline-projection.spec.ts`. Remaining:
-torus and B-spline face outlines (a labelled spline approximation), lineage
-for extruded ellipse and spline profile edges, offsetting a body edge chain
-into a sketch, and trim, offset, mirror and pattern of splines and ellipses.
+torus and B-spline face outlines (a labelled spline approximation), other
+sphere patches (blend corners), publishing face references on seam edges so
+shared-hash bands can be traced (a sphere region whose patch hash another
+face shares is refused by name today), fitting rational or above-degree-3
+B-splines, lineage for extruded ellipse and spline profile edges, offsetting
+a body edge chain into a sketch, and trim, offset, mirror and pattern of
+splines and ellipses.
