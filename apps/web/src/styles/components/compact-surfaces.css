@@ -513,9 +513,17 @@
 
 .start-screen[data-shell='compact']
   .start-tile.start-tile-project:is(:hover, :active):not(
+    .is-dragging,
     :has(.start-tile-open:focus-visible)
   ) {
   box-shadow: none;
+}
+
+/* A card lifted to drag keeps its shadow (above) and carries its
+   make-a-folder hint over its top edge, as it does in the regular library:
+   the row's clip cut the hint off. */
+.start-screen[data-shell='compact'] .start-tile-project.is-dragging {
+  overflow: visible;
 }
 
 /* Its menu stands at the screen's foot, unclipped by the row. */

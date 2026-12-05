@@ -212,6 +212,14 @@ for (const device of [
         rest: 700
       });
       await expect(card(page, third)).toHaveClass(/is-drop-target/);
+      // The lifted card keeps its shadow and carries the hint over its top
+      // edge, uncut: a phone's row clipped it and dropped the shadow.
+      const dragged = card(page, first);
+      await expect(dragged.locator('.start-tile-merge-hint')).toHaveText(
+        'Release to make a folder'
+      );
+      await expect(dragged).toHaveCSS('overflow-y', 'visible');
+      await expect(dragged).not.toHaveCSS('box-shadow', 'none');
       await finger.up();
       await finger.detach();
       const field = page.getByRole('textbox', { name: 'Folder name' });
