@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { AGENT_PATCH_UNDO_LABEL } from '@openzcad/agent-api';
+import { parseCadPatchProposal } from '@openzcad/ai-contracts';
 import { CommandManager, commandsForCadPatch } from '@openzcad/command-system';
 import {
   addPrimitiveFeature,
@@ -17,6 +18,11 @@ import {
   LIVE_PROJECT_ALIAS,
   type LiveAgentHost
 } from './liveAgentWorkspace';
+import type {
+  ViewportImageRequest,
+  ViewportImageSource
+} from '../../components/viewer/viewportImage';
+import type { DrawingAssistantSource } from '../drawing/assistantContext';
 
 function boxDocument(name = 'Block'): ProjectDocument {
   return addPrimitiveFeature(
@@ -58,13 +64,35 @@ function fakeTab(document = boxDocument()) {
     /** Checks the workspace discarded; the app shows nothing for them. */
     discarded: 0,
     /** Refusals the app's preview path showed the user. */
-    refusals: [] as string[]
+    refusals: [] as string[],
+    /** Sheet edits answer to their own guard (Draw allows them). */
+    drawingRefusal: null as string | null,
+    selection: { featureIds: [], bodyIds: [], topologies: [] } as ReturnType<
+      LiveAgentHost['selection']
+    >,
+    viewport: null as ViewportImageSource | null,
+    drawing: null as DrawingAssistantSource | null,
+    /** A failed edit the user set aside: History's newest row. */
+    parked: false,
+    undos: 0
   };
   const host: LiveAgentHost = {
     document: () => tab.manager?.document ?? null,
     projectEpoch: () => tab.epoch,
     userBusy: () => tab.busy,
-    editRefusal: () => tab.refusal,
+    editRefusal: (drawing) => (drawing ? tab.drawingRefusal : tab.refusal),
+    selection: () => tab.selection,
+    viewport: () => tab.viewport,
+    drawingSource: () => tab.drawing,
+    // The app's Undo: only on the very document the agent read, never past
+    // a parked refusal, and under the edit guard.
+    undo(expected) {
+      if (tab.manager?.document !== expected || tab.parked) return 'conflict';
+      if (tab.refusal) return 'refused';
+      tab.undos += 1;
+      tab.manager.undo();
+      return null;
+    },
     derive: async () => emptyDerived(),
     async preflight(base, proposal, derive) {
       const commands = commandsForCadPatch(base, proposal);
@@ -609,5 +637,364 @@ describe('LiveAgentWorkspace', () => {
     ).toMatchObject({ ok: false, error: 'conflict' });
     expect(tab.applies).toBe(0);
     expect(width(tab.manager!.document)).toBe(40);
+  });
+});
+
+/** A viewer capture that records what it was asked to draw. */
+function fakeViewport(width: number, height: number) {
+  const requests: ViewportImageRequest[] = [];
+  const viewport: ViewportImageSource = {
+    capture(request) {
+      requests.push(request);
+      return {
+        width: request.width,
+        height: request.height,
+        rgba: new Uint8Array(request.width * request.height * 4).fill(200)
+      };
+    },
+    viewSize: () => ({ width, height }),
+    maxSide: 8192,
+    motionView: () => null
+  };
+  return { viewport, requests };
+}
+
+async function applyWidth(
+  agent: ReturnType<typeof connectInProcessAgent>,
+  document: ProjectDocument,
+  value: number
+) {
+  return call(agent, 'apply_patch', {
+    project: LIVE_PROJECT_ALIAS,
+    expectedVersion: document.version,
+    proposal: widthProposal(document, value)
+  });
+}
+
+describe('LiveAgentWorkspace live-only tools (L21 B6)', () => {
+  it('lists them only to a live session, by the scope the tab granted', async () => {
+    const { host } = fakeTab();
+    const names = async (scope: 'read' | 'edit') => {
+      const agent = await connect(host, scope);
+      const listed = answerOf(
+        await agent.request(
+          JSON.stringify({ jsonrpc: '2.0', id: 'tools', method: 'tools/list' })
+        )
+      );
+      return listed.result.tools!.map((tool) => tool.name);
+    };
+    const read = await names('read');
+    expect(read).toEqual(
+      expect.arrayContaining(['get_selection', 'get_view_image'])
+    );
+    expect(read).not.toContain('undo_agent_change');
+    expect(await names('edit')).toContain('undo_agent_change');
+  });
+
+  it('answers the selection as the digest names it', async () => {
+    const { host, tab } = fakeTab();
+    const bodyId = tab.manager!.document.bodyOrder[0]!;
+    tab.selection = {
+      featureIds: [],
+      bodyIds: [],
+      topologies: [
+        { bodyId, kind: 'edge', topologyId: 'edge:4', hash: 77 },
+        { bodyId, kind: 'edge', topologyId: 'edge:9', hash: 78 }
+      ]
+    };
+    const agent = await connect(host, 'read');
+    expect(
+      await call(agent, 'get_selection', { project: LIVE_PROJECT_ALIAS })
+    ).toEqual({
+      version: tab.manager!.document.version,
+      selection: {
+        featureIds: [],
+        bodyIds: [String(bodyId)],
+        topologies: [
+          {
+            bodyId: String(bodyId),
+            kind: 'edge',
+            topologyId: 'edge:4',
+            hash: 77
+          },
+          {
+            bodyId: String(bodyId),
+            kind: 'edge',
+            topologyId: 'edge:9',
+            hash: 78
+          }
+        ]
+      }
+    });
+    tab.busy = 'The user is editing in the viewport.';
+    expect(
+      await call(agent, 'get_selection', { project: LIVE_PROJECT_ALIAS })
+    ).toMatchObject({ ok: false, error: 'busy' });
+    tab.busy = null;
+    tab.epoch += 1;
+    expect(
+      await call(agent, 'get_selection', { project: LIVE_PROJECT_ALIAS })
+    ).toMatchObject({ ok: false, error: 'paused' });
+  });
+
+  it('draws the view offscreen as a PNG no longer than 1024 px', async () => {
+    const { host, tab } = fakeTab();
+    const { viewport, requests } = fakeViewport(2400, 1200);
+    tab.viewport = viewport;
+    const agent = await connect(host, 'read');
+    const answer = answerOf(
+      await agent.request(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 'image',
+          method: 'tools/call',
+          params: {
+            name: 'get_view_image',
+            arguments: { project: LIVE_PROJECT_ALIAS }
+          }
+        })
+      )
+    ) as unknown as {
+      result: {
+        content: { type: string; data?: string; mimeType?: string }[];
+        structuredContent: Record<string, unknown>;
+      };
+    };
+    expect(requests).toEqual([
+      { width: 1024, height: 512, transparent: false, showGrid: false }
+    ]);
+    expect(answer.result.structuredContent).toMatchObject({
+      width: 1024,
+      height: 512,
+      mimeType: 'image/png'
+    });
+    const image = answer.result.content[0]!;
+    expect(image).toMatchObject({ type: 'image', mimeType: 'image/png' });
+    const png = Buffer.from(image.data!, 'base64');
+    expect([...png.subarray(0, 8)]).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
+    expect(png.readUInt32BE(16)).toBe(1024);
+    expect(png.readUInt32BE(20)).toBe(512);
+    expect(answer.result.structuredContent.bytes).toBe(png.length);
+  });
+
+  it('refuses a view image with no model or no viewport, drawing nothing', async () => {
+    const empty = fakeTab(
+      createProjectDocument('Empty', toUserId('user_live_agent'))
+    );
+    const shown = fakeViewport(800, 600);
+    empty.tab.viewport = shown.viewport;
+    const agent = await connect(empty.host, 'read');
+    const noModel = await call(agent, 'get_view_image', {
+      project: LIVE_PROJECT_ALIAS
+    });
+    expect(noModel).toMatchObject({ ok: false, error: 'refused' });
+    expect(noModel.message).toMatch(/no model/);
+
+    const { host, tab } = fakeTab();
+    const modelAgent = await connect(host, 'read');
+    const noViewport = await call(modelAgent, 'get_view_image', {
+      project: LIVE_PROJECT_ALIAS
+    });
+    expect(noViewport).toMatchObject({ ok: false, error: 'refused' });
+    expect(noViewport.message).toMatch(/viewport/);
+    tab.viewport = fakeViewport(0, 0).viewport;
+    expect(
+      await call(modelAgent, 'get_view_image', { project: LIVE_PROJECT_ALIAS })
+    ).toMatchObject({ ok: false, error: 'refused' });
+    tab.viewport = shown.viewport;
+    tab.busy = 'The model is rebuilding.';
+    expect(
+      await call(modelAgent, 'get_view_image', { project: LIVE_PROJECT_ALIAS })
+    ).toMatchObject({ ok: false, error: 'busy' });
+    expect(shown.requests).toHaveLength(0);
+  });
+
+  it('undoes its own newest change through the app, once', async () => {
+    const { host, tab } = fakeTab();
+    const agent = await connect(host);
+    const before = tab.manager!.document;
+    expect(await applyWidth(agent, before, 60)).toMatchObject({
+      applied: true
+    });
+    const applied = tab.manager!.document;
+    const undone = await call(agent, 'undo_agent_change', {
+      project: LIVE_PROJECT_ALIAS
+    });
+    expect(undone).toMatchObject({
+      ok: true,
+      undone: true,
+      previousVersion: applied.version,
+      version: tab.manager!.document.version,
+      undoLabel: AGENT_PATCH_UNDO_LABEL
+    });
+    expect(tab.undos).toBe(1);
+    expect(width(tab.manager!.document)).toBe(40);
+    // Nothing of this session's is left to undo; the user's own steps stay.
+    const again = await call(agent, 'undo_agent_change', {
+      project: LIVE_PROJECT_ALIAS
+    });
+    expect(again).toMatchObject({ ok: false, error: 'conflict' });
+    expect(tab.undos).toBe(1);
+  });
+
+  it('still undoes its change after the app normalizes the document', async () => {
+    const { host, tab } = fakeTab();
+    const agent = await connect(host);
+    await applyWidth(agent, tab.manager!.document, 60);
+    // A rebuild's normalization (a topology reference repair after a
+    // fillet) adds a revision and a version, but no history step.
+    const document = tab.manager!.document;
+    tab.manager!.normalize(
+      commandsForCadPatch(
+        document,
+        parseCadPatchProposal(widthProposal(document, 60))
+      )[0]!
+    );
+    expect(tab.manager!.document.version).toBeGreaterThan(document.version);
+    expect(
+      await call(agent, 'undo_agent_change', { project: LIVE_PROJECT_ALIAS })
+    ).toMatchObject({ ok: true, undone: true });
+    expect(width(tab.manager!.document)).toBe(40);
+  });
+
+  it('undoes two of its own changes newest first', async () => {
+    const { host, tab } = fakeTab();
+    const agent = await connect(host);
+    await applyWidth(agent, tab.manager!.document, 60);
+    await applyWidth(agent, tab.manager!.document, 80);
+    expect(width(tab.manager!.document)).toBe(80);
+    await call(agent, 'undo_agent_change', { project: LIVE_PROJECT_ALIAS });
+    expect(width(tab.manager!.document)).toBe(60);
+    await call(agent, 'undo_agent_change', { project: LIVE_PROJECT_ALIAS });
+    expect(width(tab.manager!.document)).toBe(40);
+    expect(tab.undos).toBe(2);
+  });
+
+  it('refuses with conflict after the user edits, undoes or redoes, and changes nothing', async () => {
+    const { host, tab } = fakeTab();
+    const agent = await connect(host);
+    await applyWidth(agent, tab.manager!.document, 60);
+    // The user's own edit is now the newest step.
+    const document = tab.manager!.document;
+    tab.manager!.runTransaction(
+      'Edit Block',
+      commandsForCadPatch(
+        document,
+        parseCadPatchProposal(widthProposal(document, 70))
+      )
+    );
+    const edited = tab.manager!.document;
+    const refused = await call(agent, 'undo_agent_change', {
+      project: LIVE_PROJECT_ALIAS
+    });
+    expect(refused).toMatchObject({ ok: false, error: 'conflict' });
+    expect(tab.manager!.document).toBe(edited);
+    // Undoing the user's step brings the agent's back to the cursor, but
+    // the user moved the history since: still theirs.
+    tab.manager!.undo();
+    const rewound = tab.manager!.document;
+    expect(width(rewound)).toBe(60);
+    expect(
+      await call(agent, 'undo_agent_change', { project: LIVE_PROJECT_ALIAS })
+    ).toMatchObject({ ok: false, error: 'conflict' });
+    expect(tab.manager!.document).toBe(rewound);
+    expect(tab.undos).toBe(0);
+  });
+
+  it('refuses with conflict when the user undid the agent’s change themselves', async () => {
+    const { host, tab } = fakeTab();
+    const agent = await connect(host);
+    await applyWidth(agent, tab.manager!.document, 60);
+    tab.manager!.undo();
+    tab.manager!.redo();
+    const redone = tab.manager!.document;
+    expect(
+      await call(agent, 'undo_agent_change', { project: LIVE_PROJECT_ALIAS })
+    ).toMatchObject({ ok: false, error: 'conflict' });
+    expect(tab.manager!.document).toBe(redone);
+  });
+
+  it('holds undo to the apply rules: scope, role, busy, parked refusal and pause', async () => {
+    const { host, tab } = fakeTab();
+    const agent = await connect(host);
+    await applyWidth(agent, tab.manager!.document, 60);
+    const applied = tab.manager!.document;
+
+    const reader = await connect(host, 'preflight');
+    expect(
+      await call(reader, 'undo_agent_change', { project: LIVE_PROJECT_ALIAS })
+    ).toMatchObject({ ok: false, error: 'scope' });
+
+    tab.refusal = 'This shared project is read-only';
+    const viewer = await call(agent, 'undo_agent_change', {
+      project: LIVE_PROJECT_ALIAS
+    });
+    expect(viewer).toMatchObject({ ok: false, error: 'refused' });
+    expect(viewer.message).toMatch(/read-only/);
+    tab.refusal = null;
+
+    tab.busy = 'The user has a tool open.';
+    expect(
+      await call(agent, 'undo_agent_change', { project: LIVE_PROJECT_ALIAS })
+    ).toMatchObject({ ok: false, error: 'busy' });
+    tab.busy = null;
+
+    tab.parked = true;
+    expect(
+      await call(agent, 'undo_agent_change', { project: LIVE_PROJECT_ALIAS })
+    ).toMatchObject({ ok: false, error: 'conflict' });
+    tab.parked = false;
+    expect(tab.manager!.document).toBe(applied);
+    expect(tab.undos).toBe(0);
+
+    tab.epoch += 1;
+    expect(
+      await call(agent, 'undo_agent_change', { project: LIVE_PROJECT_ALIAS })
+    ).toMatchObject({ ok: false, error: 'paused' });
+    expect(tab.manager!.document).toBe(applied);
+  });
+
+  it('does not undo another session’s change', async () => {
+    const { host, tab } = fakeTab();
+    const first = await connect(host);
+    const second = await connect(host);
+    await applyWidth(first, tab.manager!.document, 60);
+    const applied = tab.manager!.document;
+    expect(
+      await call(second, 'undo_agent_change', { project: LIVE_PROJECT_ALIAS })
+    ).toMatchObject({ ok: false, error: 'conflict' });
+    expect(tab.manager!.document).toBe(applied);
+  });
+
+  const removeNote = {
+    proposalId: 'drop_note',
+    summary: 'Remove the note',
+    assumptions: [],
+    operations: [
+      {
+        kind: 'remove_drawing_annotations',
+        sheetId: 'dsht_one',
+        annotationIds: ['ann_1']
+      }
+    ]
+  };
+
+  it('refuses drawing operations unless the sheet is open in Draw', async () => {
+    const { host, tab } = fakeTab();
+    const agent = await connect(host);
+    const before = tab.manager!.document;
+    for (const name of ['preflight_patch', 'apply_patch']) {
+      const refused = await call(agent, name, {
+        project: LIVE_PROJECT_ALIAS,
+        expectedVersion: before.version,
+        proposal: removeNote
+      });
+      expect(refused).toMatchObject({ ok: false, error: 'refused' });
+      expect(refused.message).toMatch(/open in Draw/);
+    }
+    expect(tab.previews).toHaveLength(0);
+    expect(tab.refusals).toHaveLength(0);
+    expect(tab.applies).toBe(0);
+    expect(tab.manager!.document).toBe(before);
   });
 });

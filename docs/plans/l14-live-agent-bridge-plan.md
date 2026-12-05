@@ -205,12 +205,12 @@ After pairing, the shim sends `notifications/tools/list_changed`, and
 
 Each of these needs the open workspace, so file mode does not get it:
 
-| Tool                | Scope     | Does                                                                                                                               |
-| ------------------- | --------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `get_selection`     | read      | The active selection as the digest's stable face and edge fingerprints, so the agent can resolve "these edges".                    |
-| `get_view_image`    | read      | The current viewport as a bounded PNG (MCP image content). An encrypted project's consent copy lists it.                           |
-| `undo_agent_change` | edit      | Undoes the agent's own last transaction, and only while it is still the newest history entry. Otherwise refuses with `conflict`.   |
-| Drawing operations  | preflight | The drawing-sheet proposals Phase 1 refuses. They run through `preflightDrawingPatch` with the Draw workspace state the tab holds. |
+| Tool                | Scope     | Does                                                                                                                                                                                    |
+| ------------------- | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `get_selection`     | read      | The active selection as the digest's stable face and edge fingerprints, so the agent can resolve "these edges".                                                                         |
+| `get_view_image`    | read      | The current viewport as a bounded PNG (MCP image content): longer side at most 1024 px, at most 2 MiB, refused rather than exceeded (B6). An encrypted project's consent copy lists it. |
+| `undo_agent_change` | edit      | Undoes the agent's own last transaction, and only while it is still the newest history entry. Otherwise refuses with `conflict`.                                                        |
+| Drawing operations  | preflight | The drawing-sheet proposals Phase 1 refuses. They run through `preflightDrawingPatch` with the Draw workspace state the tab holds.                                                      |
 
 ### Threat model
 
@@ -286,4 +286,7 @@ under L14 as evidence fragments, without a new row.
   existing tab. This depends on which browser is the user's default. In the
   iPad and macOS shells, a universal link may be needed instead.
 - How large `get_view_image` can be before hosts reject it, and whether a
-  fixed 1024 px long edge is enough for models to read the geometry.
+  fixed 1024 px long edge is enough for models to read the geometry. B6
+  fixed the bound at a 1024 px longer side and 2 MiB of PNG (about 2.7 MiB
+  as base64, inside the relay's 4 MiB frame); what hosts accept is still to
+  be checked in B4's end-to-end test.

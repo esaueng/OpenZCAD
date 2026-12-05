@@ -29,7 +29,13 @@ import {
   createAgentPipe,
   runCommitPlan,
   serveMcpLines,
+  LIVE_AGENT_TOOL_DEFINITIONS,
+  MAX_VIEW_IMAGE_BYTES,
+  MAX_VIEW_IMAGE_EDGE,
+  toBase64,
   type AgentApiOptions,
+  type AgentLiveWorkspace,
+  type AgentToolResult,
   type AgentCommitPlan,
   type AgentWorkspace,
   type LoadedProject,
@@ -138,8 +144,12 @@ function api(overrides: Partial<AgentApiOptions> = {}) {
   };
 }
 
-const parsed = (result: { content: { text: string }[] }) =>
-  JSON.parse(result.content[0]!.text) as Record<string, unknown>;
+/** The JSON text answer, beside any image content. */
+const parsed = (result: AgentToolResult) => {
+  const text = result.content.find((item) => item.type === 'text');
+  if (!text) throw new Error('No text content.');
+  return JSON.parse(text.text) as Record<string, unknown>;
+};
 
 it('queues parallel project reads and does not charge a refused call', async () => {
   const workspace = new MemoryWorkspace(boxDocument());
@@ -1125,5 +1135,314 @@ describe('MCP line transport', () => {
       JSON_RPC_PARSE_ERROR
     );
     expect(responses.find((r) => r.id === 2)?.result?.isError).toBe(false);
+  });
+});
+
+/** The open workspace's own surface, without an app. */
+class FakeLive implements AgentLiveWorkspace {
+  image = { width: 800, height: 600, png: new Uint8Array([137, 80, 78, 71]) };
+  maxEdges: number[] = [];
+  sheet: ReturnType<AgentLiveWorkspace['drawing']> = null;
+  undos = 0;
+  async selection() {
+    return {
+      version: 1,
+      selection: {
+        featureIds: [],
+        bodyIds: ['body_1'],
+        topologies: [
+          {
+            bodyId: 'body_1',
+            kind: 'edge' as const,
+            topologyId: 'edge:3',
+            hash: 1234
+          }
+        ]
+      }
+    };
+  }
+  async viewImage(_project: string, maxEdge: number) {
+    this.maxEdges.push(maxEdge);
+    return { version: 1, ...this.image };
+  }
+  drawing() {
+    return this.sheet;
+  }
+  async undoAgentChange() {
+    this.undos += 1;
+    return {
+      previousVersion: 3,
+      version: 4,
+      undoLabel: AGENT_PATCH_UNDO_LABEL
+    };
+  }
+}
+
+describe('agent API live-only tools (L21)', () => {
+  const liveNames = LIVE_AGENT_TOOL_DEFINITIONS.map((tool) => tool.name);
+
+  it('keeps the file server’s list free of them', async () => {
+    const { api: file } = api();
+    const names = file.tools().map((tool) => tool.name);
+    for (const name of liveNames) {
+      expect(names).not.toContain(name);
+      expect(file.knows(name)).toBe(false);
+    }
+    await expect(
+      file.call('get_selection', { project: 'block' })
+    ).rejects.toThrow('Unknown tool');
+  });
+
+  it('lists them by scope, with their annotations', () => {
+    const live = new FakeLive();
+    const listed = (scope: 'read' | 'preflight' | 'edit') =>
+      api({ live, scope })
+        .api.tools()
+        .map((tool) => tool.name)
+        .filter((name) => liveNames.includes(name));
+    expect(listed('read')).toEqual(['get_selection', 'get_view_image']);
+    expect(listed('preflight')).toEqual(['get_selection', 'get_view_image']);
+    expect(listed('edit')).toEqual([
+      'get_selection',
+      'get_view_image',
+      'undo_agent_change'
+    ]);
+    const byName = Object.fromEntries(
+      LIVE_AGENT_TOOL_DEFINITIONS.map((tool) => [tool.name, tool])
+    );
+    for (const name of ['get_selection', 'get_view_image'])
+      expect(byName[name]).toMatchObject({
+        scope: 'read',
+        annotations: {
+          readOnlyHint: true,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false
+        }
+      });
+    expect(byName.undo_agent_change).toMatchObject({
+      scope: 'edit',
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: false
+      }
+    });
+  });
+
+  it('refuses undo_agent_change outside the edit scope, also over MCP', async () => {
+    const live = new FakeLive();
+    const { api: preflight } = api({ live, scope: 'preflight' });
+    expect(
+      parsed(await preflight.call('undo_agent_change', { project: 'block' }))
+    ).toMatchObject({ ok: false, error: 'scope' });
+    const session = new McpSession({
+      api: preflight,
+      serverInfo: { name: 'test', version: '0' }
+    });
+    await session.handle({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: { protocolVersion: '2025-06-18' }
+    });
+    const answer = await session.handle({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: { name: 'undo_agent_change', arguments: { project: 'block' } }
+    });
+    // A known tool outside the grant is a scope refusal, not an unknown one.
+    expect(answer?.error).toBeUndefined();
+    expect((answer?.result as AgentToolResult).structuredContent).toMatchObject(
+      { error: 'scope' }
+    );
+    expect(live.undos).toBe(0);
+  });
+
+  it('answers the selection and undoes through the live workspace', async () => {
+    const live = new FakeLive();
+    const { api: edit } = api({ live });
+    expect(
+      parsed(await edit.call('get_selection', { project: 'block' }))
+    ).toMatchObject({
+      version: 1,
+      selection: { topologies: [{ kind: 'edge', hash: 1234 }] }
+    });
+    expect(
+      parsed(await edit.call('undo_agent_change', { project: 'block' }))
+    ).toMatchObject({
+      ok: true,
+      undone: true,
+      previousVersion: 3,
+      version: 4,
+      undoLabel: AGENT_PATCH_UNDO_LABEL
+    });
+  });
+
+  it('returns the view as MCP image content within its bounds', async () => {
+    const live = new FakeLive();
+    const { api: read } = api({ live, scope: 'read' });
+    const result = await read.call('get_view_image', { project: 'block' });
+    expect(result.isError).toBe(false);
+    expect(result.content[0]).toEqual({
+      type: 'image',
+      data: Buffer.from(live.image.png).toString('base64'),
+      mimeType: 'image/png'
+    });
+    expect(result.structuredContent).toEqual({
+      version: 1,
+      width: 800,
+      height: 600,
+      bytes: 4,
+      mimeType: 'image/png'
+    });
+    expect(live.maxEdges).toEqual([MAX_VIEW_IMAGE_EDGE]);
+    expect(MAX_VIEW_IMAGE_EDGE).toBe(1024);
+  });
+
+  it('refuses a view image over the byte or edge bound', async () => {
+    const live = new FakeLive();
+    const { api: read } = api({
+      live,
+      scope: 'read',
+      limits: { readBurst: 3 }
+    });
+    live.image = {
+      width: 1024,
+      height: 768,
+      png: new Uint8Array(MAX_VIEW_IMAGE_BYTES + 1)
+    };
+    const heavy = await read.call('get_view_image', { project: 'block' });
+    expect(parsed(heavy)).toMatchObject({ ok: false, error: 'too_large' });
+    expect(heavy.content.some((item) => item.type === 'image')).toBe(false);
+    live.image = { width: 1025, height: 10, png: new Uint8Array(8) };
+    expect(
+      parsed(await read.call('get_view_image', { project: 'block' }))
+    ).toMatchObject({ ok: false, error: 'too_large' });
+    live.image = {
+      width: 1024,
+      height: 1024,
+      png: new Uint8Array(MAX_VIEW_IMAGE_BYTES)
+    };
+    expect(
+      (await read.call('get_view_image', { project: 'block' })).isError
+    ).toBe(false);
+  });
+
+  it('encodes base64 as Buffer does', () => {
+    for (const length of [0, 1, 2, 3, 4, 5, 6, 7, 10_000]) {
+      const bytes = Uint8Array.from({ length }, (_, i) => (i * 37 + 11) & 255);
+      expect(toBase64(bytes)).toBe(Buffer.from(bytes).toString('base64'));
+    }
+  });
+
+  const removeNotes = {
+    proposalId: 'x',
+    summary: 'Remove notes',
+    assumptions: [],
+    operations: [
+      {
+        kind: 'remove_drawing_annotations',
+        sheetId: 'sheet_1',
+        annotationIds: ['a']
+      }
+    ]
+  };
+
+  it('refuses drawing operations while the user is not in Draw with a sheet open', async () => {
+    const live = new FakeLive();
+    const { api: edit, workspace } = api({ live });
+    let checked = 0;
+    const { api: counted } = api({
+      live,
+      workspace,
+      preflight: async (...args) => {
+        checked += 1;
+        return commandPreflight(...args);
+      }
+    });
+    for (const server of [edit, counted]) {
+      const result = parsed(
+        await server.call('preflight_patch', {
+          project: 'block',
+          proposal: removeNotes
+        })
+      );
+      expect(result).toMatchObject({ ok: false, error: 'refused' });
+      expect(String(result.message)).toContain('open in Draw');
+    }
+    expect(checked).toBe(0);
+    expect(workspace.commits).toHaveLength(0);
+  });
+
+  it('validates drawing operations against the open sheet and reports it', async () => {
+    const live = new FakeLive();
+    live.sheet = {
+      sheetId: 'sheet_1',
+      name: 'Sheet 1',
+      units: 'mm',
+      ready: true,
+      scale: '1:1',
+      paperMm: { width: 420, height: 297 },
+      views: [],
+      annotations: [
+        {
+          annotationId: 'a',
+          kind: 'note',
+          viewId: null,
+          edgeRefs: [],
+          value: null,
+          label: 'NOTE',
+          broken: null
+        }
+      ]
+    };
+    let seen: unknown;
+    const { api: edit } = api({
+      live,
+      preflight: async (base, proposal) => {
+        seen = proposal.operations;
+        return {
+          commands: [],
+          candidate: base,
+          targets: [],
+          sheet: {
+            sheetId: 'sheet_1',
+            annotationsBefore: 1,
+            annotationsAfter: 0,
+            leftOut: []
+          }
+        };
+      }
+    });
+    const digest = parsed(await edit.call('get_digest', { project: 'block' }));
+    expect(digest.digest).toMatchObject({ drawing: { sheetId: 'sheet_1' } });
+    const result = parsed(
+      await edit.call('preflight_patch', {
+        project: 'block',
+        proposal: removeNotes
+      })
+    );
+    expect(seen).toEqual(removeNotes.operations);
+    expect(result).toMatchObject({
+      ok: true,
+      applied: false,
+      bodies: [],
+      sheet: { sheetId: 'sheet_1', annotationsBefore: 1, annotationsAfter: 0 }
+    });
+    // An annotation the sheet lacks fails validation against it.
+    expect(
+      parsed(
+        await edit.call('preflight_patch', {
+          project: 'block',
+          proposal: {
+            ...removeNotes,
+            operations: [{ ...removeNotes.operations[0], annotationIds: ['z'] }]
+          }
+        })
+      )
+    ).toMatchObject({ ok: false, error: 'invalid' });
   });
 });

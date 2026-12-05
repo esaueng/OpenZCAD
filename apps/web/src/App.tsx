@@ -306,7 +306,10 @@ import {
 } from './lib/shareOwnProject';
 import type { AutoDimensionPreview } from './lib/drawing/assistantPreflight';
 import type { PatchSource } from './components/modelPanels/modelPanelProps';
-import type { LiveAgentHost } from './lib/agent/liveAgentWorkspace';
+import type {
+  LiveAgentCheck,
+  LiveAgentHost
+} from './lib/agent/liveAgentWorkspace';
 import {
   appendRevision,
   createCheckpoint,
@@ -22507,7 +22510,7 @@ export function App() {
      * L21: a connected agent's exact check, run in place of the assistant's
      * own (it checks the document the agent loaded, on its deadline).
      */
-    agentCheck?: () => Promise<{ candidate: ProjectDocument } | null>
+    agentCheck?: () => Promise<LiveAgentCheck | null>
   ): Promise<AssistantPreviewOutcome> {
     const epoch = ++aiPreviewEpochRef.current;
     if (!proposal) {
@@ -22527,17 +22530,27 @@ export function App() {
           await import('./lib/drawing/assistantPreflight');
         if (epoch !== aiPreviewEpochRef.current)
           return { ok: false, reason: 'A newer preview replaced this one.' };
-        const { sheet, leftOut, commands } = preflightDrawingPatch(
-          current,
-          proposal,
-          drawingModeRef.current ? drawingAssistantRef.current : null
-        );
+        // L21: an agent's sheet check, which its own Apply commits.
+        const agent = agentCheck && (await agentCheck())?.drawing;
+        if (agentCheck && !agent)
+          return { ok: false, reason: 'The agent withdrew this check.' };
+        if (epoch !== aiPreviewEpochRef.current)
+          return { ok: false, reason: 'A newer preview replaced this one.' };
+        const { sheet, leftOut, commands } =
+          agent ??
+          preflightDrawingPatch(
+            current,
+            proposal,
+            drawingModeRef.current ? drawingAssistantRef.current : null
+          );
         // Kept for Apply, which applies exactly this plan.
-        autoDimensionPreviewRef.current = proposal.operations.some(
-          (operation) => operation.kind === 'auto_dimension_drawing'
-        )
-          ? { proposal, document: current, commands }
-          : null;
+        autoDimensionPreviewRef.current =
+          !agent &&
+          proposal.operations.some(
+            (operation) => operation.kind === 'auto_dimension_drawing'
+          )
+            ? { proposal, document: current, commands }
+            : null;
         setDrawingPreview({
           sheetId: sheet.sheetId,
           annotations: sheet.annotations ?? []
@@ -22647,11 +22660,20 @@ export function App() {
   }
 
   async function applyDrawingPatch(
-    proposal: CadPatchProposal
+    proposal: CadPatchProposal,
+    label = 'Apply AI annotations',
+    agentChecked?: { base: ProjectDocument; commands: AnyCommand[] }
   ): Promise<boolean> {
     const current = managerRef.current?.document;
     if (!current || !ensureCanEditDrawings('apply this AI proposal')) {
       return false;
+    }
+    // L21: a connected agent's sheet edit, checked on this very document.
+    if (agentChecked) {
+      if (agentChecked.base !== current) return false;
+      const applied = requestTransaction(label, agentChecked.commands);
+      if (applied) setDrawingPreview(null);
+      return applied;
     }
     try {
       const { previewedAutoDimensionCommands, preflightDrawingPatch } =
@@ -22672,7 +22694,7 @@ export function App() {
           proposal,
           drawingModeRef.current ? drawingAssistantRef.current : null
         ).commands;
-      const applied = requestTransaction('Apply AI annotations', commands);
+      const applied = requestTransaction(label, commands);
       if (applied) setDrawingPreview(null);
       return applied;
     } catch (error) {
@@ -22691,7 +22713,8 @@ export function App() {
      */
     agentChecked?: { base: ProjectDocument; commands: AnyCommand[] }
   ): Promise<boolean> {
-    if (isDrawingProposal(proposal)) return applyDrawingPatch(proposal);
+    if (isDrawingProposal(proposal))
+      return applyDrawingPatch(proposal, source?.label, agentChecked);
     if (!ensureCanEdit(source?.action ?? 'apply this AI proposal')) {
       return false;
     }
@@ -22804,7 +22827,9 @@ export function App() {
     document: () => managerRef.current?.document ?? null,
     projectEpoch: () => agentProjectEpochRef.current,
     userBusy: () =>
-      interactionRef.current.mode !== 'idle' ||
+      // A plain face or edge pick is only a selection, which get_selection
+      // reads; a refusal it holds is the user's to settle.
+      isParkableRefusal(interactionRef.current) ||
       // The same surfaces that keep a parked refusal from reopening: an
       // edit bar re-armed from History, a keypad, a running command.
       !workspaceAtRestForReopen(interactionRef.current, {
@@ -22838,10 +22863,22 @@ export function App() {
                       geometry.state.phase !== 'failed')
                   ? 'The model is rebuilding.'
                   : null,
-    editRefusal: () =>
+    editRefusal: (drawing) =>
       projectYieldingRef.current
         ? PROJECT_OPEN_ELSEWHERE_NOTICE
-        : editDisabledReasonRef.current,
+        : drawing
+          ? drawingEditDisabledReasonRef.current
+          : editDisabledReasonRef.current,
+    selection: () => assistantSelection,
+    viewport: () => viewportImageRef.current,
+    drawingSource: () =>
+      drawingModeRef.current ? drawingAssistantRef.current : null,
+    undo: (expected) => {
+      if (managerRef.current?.document !== expected || shownParkedRefusal)
+        return 'conflict';
+      handleUndo();
+      return managerRef.current?.document === expected ? 'refused' : null;
+    },
     derive: (document, analysis, signal) =>
       geometry.syncOnce(document, analysis, undefined, { signal }),
     preflight: (base, proposal, derive) =>
@@ -29580,7 +29617,8 @@ export function App() {
       sketchDrawQueueRef.current !== queued ||
       current.session.tool !== starting.session.tool ||
       current.session.drawing !== starting.session.drawing ||
-      current.session.pendingConstraint !== starting.session.pendingConstraint ||
+      current.session.pendingConstraint !==
+        starting.session.pendingConstraint ||
       current.session.pendingEdit !== starting.session.pendingEdit ||
       keypadRef.current !== valueEntry
     ) {

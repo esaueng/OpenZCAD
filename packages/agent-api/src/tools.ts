@@ -6,6 +6,7 @@ import {
   describeCadPatchOperation,
   isDrawingOperation,
   parseCadPatchProposal,
+  type CadDigestDrawing,
   type CadPatchProposal
 } from '@openzcad/ai-contracts';
 import { CommandManager } from '@openzcad/command-system';
@@ -34,6 +35,7 @@ import {
 import {
   scopeAllows,
   type AgentCommitPlan,
+  type AgentLiveWorkspace,
   type AgentScope,
   type AgentWorkspace,
   type LoadedProject,
@@ -48,6 +50,17 @@ export const AGENT_HISTORY_TEXT_UNDO_LABEL = 'Edit history text';
 
 /** `get_document` answers at most this much JSON. */
 export const MAX_AGENT_DOCUMENT_BYTES = 4 * 1024 * 1024;
+
+/** `get_view_image`'s longer side, in pixels. */
+export const MAX_VIEW_IMAGE_EDGE = 1024;
+
+/**
+ * `get_view_image` answers at most this many PNG bytes, and refuses rather
+ * than send more: as base64 (about 2.7 MiB) it stays inside the live relay's
+ * 4 MiB frame with room for the rest of the answer. A rendered view
+ * compresses far below it; only a picture of noise comes close.
+ */
+export const MAX_VIEW_IMAGE_BYTES = 2 * 1024 * 1024;
 
 export interface AgentToolDefinition {
   name: string;
@@ -64,8 +77,13 @@ export interface AgentToolDefinition {
   scope: AgentScope;
 }
 
+export type AgentToolContent =
+  | { type: 'text'; text: string }
+  /** MCP image content: base64 data and its media type. */
+  | { type: 'image'; data: string; mimeType: string };
+
 export interface AgentToolResult {
-  content: { type: 'text'; text: string }[];
+  content: AgentToolContent[];
   structuredContent: Record<string, unknown>;
   isError: boolean;
 }
@@ -74,6 +92,12 @@ export interface AgentApiOptions {
   workspace: AgentWorkspace;
   preflight: PatchPreflight;
   scope: AgentScope;
+  /**
+   * The open project's own surface (L21): given only by the app tab, which
+   * then also lists `get_selection`, `get_view_image`, `undo_agent_change`
+   * and accepts drawing-sheet operations. The file server leaves it out.
+   */
+  live?: AgentLiveWorkspace;
   limits?: Partial<AgentRateLimits>;
   kernelTimeoutMs?: number;
   maxDocumentBytes?: number;
@@ -84,6 +108,11 @@ export interface AgentApi {
   readonly scope: AgentScope;
   /** The tools the granted scope allows, in a stable order. */
   tools(): AgentToolDefinition[];
+  /**
+   * Whether this server has the tool at all, granted or not: one outside
+   * the scope is answered with a `scope` refusal, not as unknown.
+   */
+  knows(name: string): boolean;
   /** Unknown tool names throw; every refusal of a known tool is a result. */
   call(name: string, args: unknown): Promise<AgentToolResult>;
 }
@@ -260,11 +289,100 @@ const HISTORY_TEXT_TOOLS: readonly AgentToolDefinition[] = [
   }
 ];
 
-/** Every tool, the patch tools first, in a stable order. */
-const ALL_AGENT_TOOLS: readonly AgentToolDefinition[] = [
+/**
+ * L21: tools that need the project open in the app tab, listed only by a
+ * live session. The file server keeps the list above.
+ */
+export const LIVE_AGENT_TOOL_DEFINITIONS: readonly AgentToolDefinition[] = [
+  {
+    name: 'get_selection',
+    title: 'Get the user’s selection',
+    description:
+      'Live session only. Returns what the user has selected in the open project: feature ids, body ids, and faces and edges with the same topologyId, hash and exact reference the digest lists and patch operations take (an edge modifier’s edgeHashes, for example), in pick order. Use it to resolve "these edges" or "this face". Empty lists when nothing is selected.',
+    inputSchema: objectSchema({ project: PROJECT_ARGUMENT }, ['project']),
+    annotations: READ_ONLY,
+    scope: 'read'
+  },
+  {
+    name: 'get_view_image',
+    title: 'Get the view as an image',
+    description: `Live session only. Draws the user's current view of the model offscreen, without moving or redrawing their view, and returns it as a PNG image (MCP image content) whose longer side is at most ${MAX_VIEW_IMAGE_EDGE} pixels and whose size is at most ${MAX_VIEW_IMAGE_BYTES / 1024 / 1024} MiB. Gizmos, previews and the grid are left out. Refused while the project has no model yet or the viewport is not on screen (in Draw, for example).`,
+    inputSchema: objectSchema({ project: PROJECT_ARGUMENT }, ['project']),
+    annotations: READ_ONLY,
+    scope: 'read'
+  },
+  {
+    name: 'undo_agent_change',
+    title: 'Undo this session’s last change',
+    description:
+      'Live session only. Undoes the newest change this session applied (apply_patch or apply_history_text) through the app’s Undo, as one step, under the same edit, role and busy rules as applying. Refused with conflict, changing nothing, unless that change is still the newest step in the project’s history: once the user has edited, undone or redone anything since, it is theirs to undo. Call it again to undo this session’s change before that one, while it is newest in turn.',
+    inputSchema: objectSchema({ project: PROJECT_ARGUMENT }, ['project']),
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: false,
+      openWorldHint: false
+    },
+    scope: 'edit'
+  }
+];
+
+/** Every file-server tool, the patch tools first, in a stable order. */
+const FILE_AGENT_TOOLS: readonly AgentToolDefinition[] = [
   ...AGENT_TOOL_DEFINITIONS,
   ...HISTORY_TEXT_TOOLS
 ];
+
+/** Base64 for MCP image content; no Buffer or btoa needed. */
+const BASE64 =
+  'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+export function toBase64(bytes: Uint8Array): string {
+  const parts: string[] = [];
+  let line = '';
+  for (let i = 0; i < bytes.length; i += 3) {
+    const a = bytes[i]!;
+    const b = i + 1 < bytes.length ? bytes[i + 1]! : 0;
+    const c = i + 2 < bytes.length ? bytes[i + 2]! : 0;
+    line +=
+      BASE64[a >> 2]! +
+      BASE64[((a & 3) << 4) | (b >> 4)]! +
+      (i + 1 < bytes.length ? BASE64[((b & 15) << 2) | (c >> 6)]! : '=') +
+      (i + 2 < bytes.length ? BASE64[c & 63]! : '=');
+    if (line.length >= 8192) {
+      parts.push(line);
+      line = '';
+    }
+  }
+  parts.push(line);
+  return parts.join('');
+}
+
+/** A tool answer that carries an image beside its structured result. */
+class ImageAnswer {
+  constructor(
+    readonly structured: Record<string, unknown>,
+    readonly data: string,
+    readonly mimeType: string
+  ) {}
+}
+
+/** Whether a raw proposal names any drawing-sheet operation. */
+function namesDrawingOperation(value: unknown): boolean {
+  const operations =
+    value && typeof value === 'object'
+      ? (value as { operations?: unknown }).operations
+      : undefined;
+  return (
+    Array.isArray(operations) &&
+    operations.some(
+      (operation) =>
+        operation !== null &&
+        typeof operation === 'object' &&
+        typeof (operation as { kind?: unknown }).kind === 'string' &&
+        isDrawingOperation(operation as { kind: string })
+    )
+  );
+}
 
 function describeDiagnostic(diagnostic: HistoryTextDiagnostic): string {
   return `${diagnostic.span.start.line}:${diagnostic.span.start.column} ${diagnostic.message}`;
@@ -278,6 +396,17 @@ function textResult(
     content: [{ type: 'text', text: JSON.stringify(value) }],
     structuredContent: value,
     isError
+  };
+}
+
+function imageResult(answer: ImageAnswer): AgentToolResult {
+  return {
+    content: [
+      { type: 'image', data: answer.data, mimeType: answer.mimeType },
+      { type: 'text', text: JSON.stringify(answer.structured) }
+    ],
+    structuredContent: answer.structured,
+    isError: false
   };
 }
 
@@ -458,7 +587,10 @@ export function runCommitPlan(plan: AgentCommitPlan): ProjectDocument {
  * free; `createMcpSession` puts it on the wire.
  */
 export function createAgentApi(options: AgentApiOptions): AgentApi {
-  const { workspace, preflight, scope } = options;
+  const { workspace, preflight, scope, live } = options;
+  const allTools: readonly AgentToolDefinition[] = live
+    ? [...FILE_AGENT_TOOLS, ...LIVE_AGENT_TOOL_DEFINITIONS]
+    : FILE_AGENT_TOOLS;
   const limits = boundedRateLimits(options.limits);
   const now = options.now ?? Date.now;
   const reads = new TokenBucket(limits.readBurst, limits.readPerMinute, now);
@@ -503,15 +635,38 @@ export function createAgentApi(options: AgentApiOptions): AgentApi {
     return { ...loaded.document, derived };
   }
 
+  /**
+   * The sheet open in Draw, for a proposal that edits one; null for a
+   * model edit. A drawing proposal needs a live session whose user has the
+   * sheet open in Draw.
+   */
+  function proposalDrawing(value: unknown): CadDigestDrawing | null {
+    if (!namesDrawingOperation(value)) return null;
+    if (!live)
+      throw new AgentToolError(
+        'invalid',
+        'Drawing-sheet operations need the Draw workspace of the project open in OpenZCAD; this file server cannot apply them.'
+      );
+    const drawing = live.drawing();
+    if (!drawing)
+      throw new AgentToolError(
+        'refused',
+        'Drawing-sheet operations need the sheet open in Draw, and the user is not in Draw with a sheet open. Ask them to open it, then read get_digest again for its views and edges.'
+      );
+    return drawing;
+  }
+
   function parseProposal(
     base: ProjectDocument,
     value: unknown
   ): CadPatchProposal {
+    const drawing = proposalDrawing(value);
     let proposal: CadPatchProposal;
     try {
+      const digest = createCadDocumentDigest(base);
       proposal = parseCadPatchProposal(
         structuredClone(value),
-        createCadDocumentDigest(base)
+        drawing ? { ...digest, drawing } : digest
       );
     } catch (error) {
       throw new AgentToolError(
@@ -519,10 +674,11 @@ export function createAgentApi(options: AgentApiOptions): AgentApi {
         `The proposal is not valid: ${errorMessage(error)}`
       );
     }
-    if (proposal.operations.some(isDrawingOperation))
+    // The parser decides what is a drawing operation; it must agree.
+    if (!drawing && proposal.operations.some(isDrawingOperation))
       throw new AgentToolError(
         'invalid',
-        'Drawing-sheet operations need the Draw workspace and are not available to agents yet.'
+        'Drawing-sheet operations need the Draw workspace of the project open in OpenZCAD.'
       );
     return proposal;
   }
@@ -553,7 +709,8 @@ export function createAgentApi(options: AgentApiOptions): AgentApi {
         operations: proposal.operations.map(describeCadPatchOperation),
         targets: result.targets,
         bodies: bodyChanges(base.derived, result.candidate.derived),
-        warnings: result.candidate.derived.warnings
+        warnings: result.candidate.derived.warnings,
+        ...(result.sheet ? { sheet: result.sheet } : {})
       }
     };
   }
@@ -563,7 +720,7 @@ export function createAgentApi(options: AgentApiOptions): AgentApi {
     (
       args: Record<string, unknown>,
       read: RunAgentRead
-    ) => Promise<Record<string, unknown>>
+    ) => Promise<Record<string, unknown> | ImageAnswer>
   > = {
     async list_projects(_args, read) {
       return { scope, projects: await read(() => workspace.projects()) };
@@ -592,9 +749,13 @@ export function createAgentApi(options: AgentApiOptions): AgentApi {
           await read(() => workspace.load(project)),
           deadline
         );
+        // A live session's user in Draw: the open sheet's views and edges,
+        // which drawing-sheet operations name.
+        const drawing = live?.drawing() ?? null;
+        const digest = createCadDocumentDigest(base);
         return {
           version: base.version,
-          digest: createCadDocumentDigest(base)
+          digest: drawing ? { ...digest, drawing } : digest
         };
       });
     },
@@ -690,8 +851,48 @@ export function createAgentApi(options: AgentApiOptions): AgentApi {
         }
       );
       return { ...applied, changes: summary };
+    },
+    async get_selection(args, read) {
+      const project = projectArgument(args);
+      return read(() => liveWorkspace().selection(project));
+    },
+    async get_view_image(args, read) {
+      const project = projectArgument(args);
+      const image = await read(() =>
+        liveWorkspace().viewImage(project, MAX_VIEW_IMAGE_EDGE)
+      );
+      if (
+        Math.max(image.width, image.height) > MAX_VIEW_IMAGE_EDGE ||
+        image.png.length > MAX_VIEW_IMAGE_BYTES
+      )
+        throw new AgentToolError(
+          'too_large',
+          `The view image is ${image.width} × ${image.height} px and ${image.png.length} bytes, over the ${MAX_VIEW_IMAGE_EDGE} px and ${MAX_VIEW_IMAGE_BYTES} byte limits. Nothing was sent.`
+        );
+      return new ImageAnswer(
+        {
+          version: image.version,
+          width: image.width,
+          height: image.height,
+          bytes: image.png.length,
+          mimeType: 'image/png'
+        },
+        toBase64(image.png),
+        'image/png'
+      );
+    },
+    async undo_agent_change(args, read) {
+      const project = projectArgument(args);
+      const undone = await read(() => liveWorkspace().undoAgentChange(project));
+      return { ok: true, undone: true, ...undone };
     }
   };
+
+  function liveWorkspace(): AgentLiveWorkspace {
+    // Unreachable: the live tools are known only to a live API.
+    if (!live) throw new AgentToolError('invalid', 'Not a live session.');
+    return live;
+  }
 
   function historyTextArgument(args: Record<string, unknown>): string {
     if (typeof args.text !== 'string' || args.text.length === 0)
@@ -777,10 +978,10 @@ export function createAgentApi(options: AgentApiOptions): AgentApi {
 
   return {
     scope,
-    tools: () =>
-      ALL_AGENT_TOOLS.filter((tool) => scopeAllows(scope, tool.scope)),
+    tools: () => allTools.filter((tool) => scopeAllows(scope, tool.scope)),
+    knows: (name) => allTools.some((tool) => tool.name === name),
     async call(name, rawArgs) {
-      const definition = ALL_AGENT_TOOLS.find((tool) => tool.name === name);
+      const definition = allTools.find((tool) => tool.name === name);
       if (!definition) throw new Error(`Unknown tool "${name}".`);
       try {
         if (!scopeAllows(scope, definition.scope))
@@ -802,7 +1003,10 @@ export function createAgentApi(options: AgentApiOptions): AgentApi {
           });
         // Schema inspection has no granted-file operation to admit.
         if (name === 'get_patch_schema') takeToken();
-        return textResult(await handlers[name]!(args, read));
+        const answer = await handlers[name]!(args, read);
+        return answer instanceof ImageAnswer
+          ? imageResult(answer)
+          : textResult(answer);
       } catch (error) {
         const refusal =
           error instanceof AgentToolError

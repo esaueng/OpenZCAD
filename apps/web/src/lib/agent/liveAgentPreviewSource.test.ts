@@ -83,9 +83,43 @@ describe('the agent preview path in App.tsx', () => {
     expect(render).toMatch(
       /if \(assistantPreviewRef\.current\.unrendered === assistantPreviewToken\)\s*assistantPreviewRef\.current\.unrendered = 0;/
     );
-    const busy = blockFrom('userBusy: () =>', 'editRefusal: () =>');
+    const busy = blockFrom('userBusy: () =>', 'editRefusal: (drawing) =>');
     expect(busy).toMatch(/assistantPreviewRef\.current\.checking > 0/);
     expect(busy).toMatch(/assistantPreviewRef\.current\.unrendered !== 0/);
     expect(busy).toMatch(/previewDoc === assistantPreviewRef\.current\.shown/);
+  });
+
+  it('shows nothing for a discarded agent sheet check, and keeps no auto-dimension plan for it', () => {
+    // L21 B6: an agent's drawing check runs in the drawing branch, which
+    // must return on a discarded (null) check before drawing a preview or a
+    // status, and must not leave its plan for the assistant's Apply.
+    const handler = blockFrom(
+      'async function handlePreviewPatch(',
+      'function handleApplyPatch('
+    );
+    const branch = handler.slice(
+      handler.indexOf('if (isDrawingProposal(proposal)) {'),
+      handler.indexOf('if (drawingModeRef.current)\n      return {')
+    );
+    const checked = branch.indexOf('await agentCheck()');
+    expect(checked).toBeGreaterThan(-1);
+    const discarded = branch.search(/if \(agentCheck && !agent\)\s*return/);
+    expect(discarded).toBeGreaterThan(checked);
+    expect(branch.slice(checked, discarded)).not.toMatch(
+      /aiPreviewEpochRef\.current\s*(\+\+|\+=|=)|setPreviewDoc|setStatus|setDrawingPreview/
+    );
+    expect(branch).toMatch(/autoDimensionPreviewRef\.current =\s*!agent &&/);
+  });
+
+  it('undoes for the agent only on the document it read, never past a parked refusal', () => {
+    const undo = blockFrom(
+      'undo: (expected) => {',
+      'preflight: (base, proposal, derive)'
+    );
+    const guard = undo.indexOf(
+      'managerRef.current?.document !== expected || shownParkedRefusal'
+    );
+    expect(guard).toBeGreaterThan(-1);
+    expect(undo.indexOf('handleUndo()')).toBeGreaterThan(guard);
   });
 });

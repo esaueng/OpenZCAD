@@ -18,9 +18,11 @@ import {
 } from './openzcad-fixtures';
 
 /**
- * L21 slice B1: the agent API runs inside the tab, against the open project,
- * over the in-process test pipe that only `VITE_E2E=1` builds contain. The
- * pipe carries the same JSON-RPC messages a relayed agent will send.
+ * L21 slices B1 and B6: the agent API runs inside the tab, against the open
+ * project, over the in-process test pipe that only `VITE_E2E=1` builds
+ * contain. The pipe carries the same JSON-RPC messages a relayed agent will
+ * send. B6 adds the live-only tools: the selection, the view image and
+ * undoing the agent's own change.
  */
 
 type ToolResult = Record<string, unknown>;
@@ -348,5 +350,225 @@ test(
     ).toMatchObject({ ok: false, error: 'busy' });
     await expect(notice).toContainText('Previewing “Manual save”');
     await expect(saved).toHaveClass(/is-previewing/);
+  }
+);
+
+/** Selects one edge of the model through the viewer's E2E hook. */
+async function selectOneEdge(page: Page) {
+  const canvas = page.locator('.viewer-host canvas');
+  await expect
+    .poll(
+      () =>
+        canvas.evaluate(
+          (element) =>
+            new Promise<boolean>((resolve) => {
+              element.dispatchEvent(
+                new CustomEvent('openzcad:e2e-select-edge', {
+                  detail: {
+                    resolve: (selection: unknown) => resolve(selection !== null)
+                  }
+                })
+              );
+            })
+        ),
+      { timeout: 30_000 }
+    )
+    .toBe(true);
+}
+
+test(
+  'an agent fillets the edge the user selected, then undoes its own change',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    test.setTimeout(120_000);
+    await stubApi(page);
+    await createProject(page, 'Live agent fillet');
+    await createPrimitiveInPlace(page, 'box');
+    await expectBodyCount(page, 1);
+    await selectOneEdge(page);
+
+    await connectAgent(page, 'edit');
+    const selected = (await callTool(page, 'get_selection', {
+      project: 'open'
+    })) as {
+      version: number;
+      selection: {
+        bodyIds: string[];
+        topologies: { bodyId: string; kind: string; hash: number | null }[];
+      };
+    };
+    expect(selected.selection.topologies).toHaveLength(1);
+    const [edge] = selected.selection.topologies;
+    expect(edge).toMatchObject({ kind: 'edge', hash: expect.any(Number) });
+    // The same hash the digest lists for that body's edges.
+    const digest = (await callTool(page, 'get_digest', {
+      project: 'open'
+    })) as { version: number; digest: unknown };
+    expect(digest.version).toBe(selected.version);
+    expect(JSON.stringify(digest.digest)).toContain(String(edge!.hash));
+    const original = (await callTool(page, 'get_history_text', {
+      project: 'open'
+    })) as { text: string };
+
+    const applied = await callTool(page, 'apply_patch', {
+      project: 'open',
+      expectedVersion: digest.version,
+      proposal: {
+        proposalId: 'live_agent_fillet',
+        summary: 'Round the selected edge by 1 mm.',
+        assumptions: [],
+        operations: [
+          {
+            kind: 'add_edge_modifier',
+            name: 'Agent Fillet',
+            localId: null,
+            modifier: 'fillet',
+            targetBodyId: edge!.bodyId,
+            edgeHashes: [edge!.hash],
+            edgeSelector: null,
+            size: 1
+          }
+        ]
+      }
+    });
+    expect(applied).toMatchObject({
+      ok: true,
+      applied: true,
+      undoLabel: 'Apply agent patch'
+    });
+    const filleted = (await callTool(page, 'get_history_text', {
+      project: 'open'
+    })) as { text: string };
+    expect(filleted.text).toContain('Agent Fillet');
+
+    const undone = await callTool(page, 'undo_agent_change', {
+      project: 'open'
+    });
+    expect(undone).toMatchObject({
+      ok: true,
+      undone: true,
+      undoLabel: 'Apply agent patch'
+    });
+    // The rebuild after a fillet repairs its topology references as a
+    // normalization: a version, but no history step of its own.
+    expect(undone.previousVersion).toBeGreaterThanOrEqual(
+      applied.version as number
+    );
+    const restored = (await callTool(page, 'get_history_text', {
+      project: 'open'
+    })) as { text: string };
+    expect(restored.text).toBe(original.text);
+    // Nothing of the session's is left to undo.
+    expect(
+      await callTool(page, 'undo_agent_change', { project: 'open' })
+    ).toMatchObject({ ok: false, error: 'conflict' });
+    await expectBodyCount(page, 1);
+  }
+);
+
+test(
+  'an agent cannot undo its change once the user edited after it',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    test.setTimeout(120_000);
+    await stubApi(page);
+    await createProject(page, 'Live agent undo refusal');
+    await createPrimitiveInPlace(page, 'box');
+    await expectBodyCount(page, 1);
+
+    await connectAgent(page, 'edit');
+    const digest = await callTool(page, 'get_digest', { project: 'open' });
+    expect(
+      await callTool(page, 'apply_patch', {
+        project: 'open',
+        expectedVersion: digest.version,
+        proposal: CUBE_PROPOSAL
+      })
+    ).toMatchObject({ ok: true, applied: true });
+    await expectBodyCount(page, 2);
+
+    // The user's own edit is now the newest step in History.
+    await createPrimitiveInPlace(page, 'cylinder');
+    await expectBodyCount(page, 3);
+    const edited = (await callTool(page, 'get_history_text', {
+      project: 'open'
+    })) as { text: string };
+    const refused = await callTool(page, 'undo_agent_change', {
+      project: 'open'
+    });
+    expect(refused).toMatchObject({ ok: false, error: 'conflict' });
+    await expectBodyCount(page, 3);
+    expect(
+      (
+        (await callTool(page, 'get_history_text', { project: 'open' })) as {
+          text: string;
+        }
+      ).text
+    ).toBe(edited.text);
+  }
+);
+
+test(
+  'an agent gets the view as a bounded PNG without moving it',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    test.setTimeout(120_000);
+    await stubApi(page);
+    await page.setViewportSize({ width: 1600, height: 1000 });
+    await createProject(page, 'Live agent view');
+
+    await connectAgent(page, 'read');
+    const empty = await callTool(page, 'get_view_image', { project: 'open' });
+    expect(empty).toMatchObject({ ok: false, error: 'refused' });
+
+    await createPrimitiveInPlace(page, 'box');
+    await expectBodyCount(page, 1);
+    const canvas = page.locator('.viewer-host canvas');
+    const sizeBefore = await canvas.evaluate((element) => ({
+      width: (element as HTMLCanvasElement).width,
+      height: (element as HTMLCanvasElement).height
+    }));
+    let answer: Record<string, unknown> = {};
+    await expect
+      .poll(
+        async () => {
+          answer = await rpc(page, 'tools/call', {
+            name: 'get_view_image',
+            arguments: { project: 'open' }
+          });
+          return (answer.result as { structuredContent: ToolResult })
+            .structuredContent.error;
+        },
+        { timeout: 60_000, intervals: [250, 500, 1_000] }
+      )
+      .toBeUndefined();
+    const result = answer.result as {
+      content: { type: string; data?: string; mimeType?: string }[];
+      structuredContent: {
+        width: number;
+        height: number;
+        bytes: number;
+        mimeType: string;
+      };
+    };
+    const { width, height, bytes } = result.structuredContent;
+    expect(Math.max(width, height)).toBe(1024);
+    expect(bytes).toBeLessThanOrEqual(2 * 1024 * 1024);
+    const image = result.content.find((item) => item.type === 'image')!;
+    expect(image.mimeType).toBe('image/png');
+    const png = Buffer.from(image.data!, 'base64');
+    expect(png.length).toBe(bytes);
+    expect([...png.subarray(0, 8)]).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
+    expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([
+      width,
+      height
+    ]);
+    // Drawn offscreen: the user's canvas keeps its size.
+    expect(
+      await canvas.evaluate((element) => ({
+        width: (element as HTMLCanvasElement).width,
+        height: (element as HTMLCanvasElement).height
+      }))
+    ).toEqual(sizeBefore);
   }
 );
