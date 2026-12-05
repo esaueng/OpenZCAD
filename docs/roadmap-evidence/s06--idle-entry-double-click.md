@@ -21,7 +21,7 @@ the selected datum's own edit card gives way to it. Body picks keep the quiet-st
 boundary: while sketching, a click or double-click on a body neither selects
 it nor leaves the sketch, since leaving by acting elsewhere belongs to the
 sketch-overlay proposal (design review B1), which is still to be prototyped
-and measured. Evidence: `apps/web/src/lib/interaction/sketchStart.test.ts`
+and measured. Evidence: `apps/web/src/lib/sketchStart.test.ts`
 and `test/e2e/sketch-idle-entry.spec.ts`. Remaining: hover plus key entry
 (U05 names no key, and Space is Normal to selected face), world-plane tiles
 as the idle prompt, same-plane continuation, hint and snap visibility, and

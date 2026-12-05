@@ -1,10 +1,18 @@
-import { describe, expect, it } from 'vitest';
-import { IDLE, interactionReducer } from './machine';
+import type { FeatureNode, ProjectDocument } from '@openzcad/shared';
+import { describe, expect, it, vi } from 'vitest';
+import { IDLE, interactionReducer } from './interaction/machine';
 import {
   SKETCH_START_WAIT,
   idleSketchStart,
-  sketchReentryId
+  planIdleSketchStart,
+  sketchReentryId,
+  type IdleSketchContext
 } from './sketchStart';
+
+// The datums earlier than the tip: the document's own list, as stored here.
+vi.mock('./datumPlaneDisplay', () => ({
+  earlierDatumPlanes: (document: { datums: FeatureNode[] }) => document.datums
+}));
 
 describe('idleSketchStart', () => {
   it('starts on a picked planar face once the build is current', () => {
@@ -35,7 +43,13 @@ describe('idleSketchStart', () => {
         datum,
         exactReady: true
       })
-    ).toEqual({ kind: 'datum', featureId: 'f-plane', name: 'Plane 1' });
+    ).toEqual({
+      kind: 'datum',
+      featureId: 'f-plane',
+      name: 'Plane 1',
+      plane: { type: 'datum', datumFeatureId: 'f-plane' },
+      status: 'Sketching on Plane 1 · Finish Sketch when done.'
+    });
     for (const pick of [
       { datum: { ...datum, resolved: false }, exactReady: true },
       { datum, exactReady: false }
@@ -145,5 +159,83 @@ describe('the interaction machine entering from an idle pick', () => {
     if (state.mode !== 'sketch') return;
     expect(state.session.sketchId).toBe('s1');
     expect(state.session.tool).toBe('select');
+  });
+});
+
+describe('planIdleSketchStart', () => {
+  const plane = {
+    featureId: 'f-plane',
+    name: 'Plane 1',
+    data: { featureKind: 'datum-plane' }
+  } as unknown as FeatureNode;
+  const extrude = {
+    featureId: 'f-extrude',
+    name: 'Extrude 1',
+    data: { featureKind: 'extrude' }
+  } as unknown as FeatureNode;
+  const document = {
+    datums: [plane],
+    derived: { datumFrames: { 'f-plane': {} } }
+  } as unknown as ProjectDocument;
+  const idle: IdleSketchContext = {
+    tool: null,
+    command: { active: false, editing: null },
+    pinned: null,
+    editing: null,
+    document,
+    planarFace: false,
+    exactReady: true
+  };
+
+  it('takes a pinned datum plane, and asks for a plane otherwise', () => {
+    expect(planIdleSketchStart({ ...idle, pinned: plane }).kind).toBe('datum');
+    expect(planIdleSketchStart(idle)).toEqual({ kind: 'prompt' });
+    expect(planIdleSketchStart({ ...idle, pinned: extrude })).toEqual({
+      kind: 'prompt'
+    });
+    // A datum later than the tip (rolled back) is not offered.
+    expect(
+      planIdleSketchStart({
+        ...idle,
+        pinned: plane,
+        document: { ...document, datums: [] } as unknown as ProjectDocument
+      })
+    ).toEqual({ kind: 'prompt' });
+  });
+
+  it("gives way to the datum's own edit card or in-place edit only", () => {
+    expect(
+      planIdleSketchStart({
+        ...idle,
+        pinned: plane,
+        tool: 'datum-plane',
+        editing: plane
+      }).kind
+    ).toBe('datum');
+    expect(
+      planIdleSketchStart({
+        ...idle,
+        pinned: plane,
+        command: { active: true, editing: { featureId: 'f-plane' } }
+      }).kind
+    ).toBe('datum');
+    expect(
+      planIdleSketchStart({ ...idle, pinned: plane, tool: 'extrude' })
+    ).toEqual({ kind: 'prompt' });
+    expect(
+      planIdleSketchStart({
+        ...idle,
+        planarFace: true,
+        command: { active: true, editing: null }
+      })
+    ).toEqual({ kind: 'prompt' });
+    expect(
+      planIdleSketchStart({
+        ...idle,
+        planarFace: true,
+        tool: 'datum-plane',
+        editing: plane
+      })
+    ).toEqual({ kind: 'prompt' });
   });
 });

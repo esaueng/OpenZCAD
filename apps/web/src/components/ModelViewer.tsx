@@ -8,7 +8,7 @@ import {
   drawnOffsetReporter,
   type DrawnBounds
 } from '../lib/drawnOffsetReport';
-import { sketchReentryId } from '../lib/interaction/sketchStart';
+import { sketchReentryId } from '../lib/sketchStart';
 import type * as AnalysisOverlayTypes from '@openzcad/viewport/analysis-overlay';
 import type { ParameterVisualPreview } from '../lib/parameterVisualPreview';
 import {

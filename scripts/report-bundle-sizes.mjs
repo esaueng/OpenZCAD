@@ -88,7 +88,12 @@ const CHECK = process.argv.includes('--check');
 // which reads App's state on every render) adds about 1,960. The session,
 // pipe and workspace themselves load only when an agent connects. The
 // tripwire stays a tripwire.
-const DEFAULT_RAW_BUDGET = (1024 + 88) * 1024;
+//
+// 2026-12-05: raised by 8 KiB at the maintainer's direction. Main stood at
+// 1,138,287 bytes, 401 under the edge; S06's sketch-start wiring (#2750),
+// with its logic lazy-loaded in `sketchStart`, adds about 1.2 KB. The
+// tripwire stays a tripwire.
+const DEFAULT_RAW_BUDGET = (1024 + 96) * 1024;
 const APPROVED_LAZY_ASSETS = [
   {
     // 2026-11-28: 24 KiB above the default at the maintainer's direction,

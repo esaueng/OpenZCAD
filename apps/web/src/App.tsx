@@ -2001,7 +2001,25 @@ const LazySettingsPage = preloadableLazy(() =>
  * used to show an empty frame or two while the chunk evaluated, even with
  * the chunk already prefetched.
  */
+/**
+ * S06: how the Sketch tool reads its pick, loaded on first use (and while
+ * idle, below) to keep it out of the startup chunk. False after a failed
+ * load: the tool then asks for a plane as it did before.
+ */
+let sketchStartModule: typeof SketchStart | null | false = null;
+let sketchStartLoad: Promise<void> | null = null;
+function loadSketchStart(): Promise<void> {
+  return (sketchStartLoad ??= import('./lib/sketchStart').then(
+    (module) => {
+      sketchStartModule = module;
+    },
+    () => {
+      sketchStartModule = false;
+    }
+  ));
+}
 const FIRST_USE_SURFACES = [
+  { preload: loadSketchStart },
   LazySettingsPage,
   LazyMoveOverlay,
   LazyNumericKeypad,
@@ -2639,10 +2657,7 @@ import {
 import { refreshSettingsAfterRouteMismatch } from './lib/cloudSettingsAutosave';
 import { useCommandFold } from './hooks/useCommandFold';
 import { sketchEnterAction } from './lib/interaction/sketchEnter';
-import {
-  idleSketchStart,
-  type IdleSketchStart
-} from './lib/interaction/sketchStart';
+import type * as SketchStart from './lib/sketchStart';
 import { sketchExitEscape } from './lib/interaction/sketchExitConfirm';
 import {
   sketchObjectLabels,
@@ -4286,7 +4301,7 @@ export function App() {
   /** S06: what launchTool read from the pick for the Sketch tool. */
   const sketchStartRef = useRef<{
     face: FaceTarget | null;
-    start: IdleSketchStart;
+    start: SketchStart.IdleSketchStart;
   } | null>(null);
   const featureSelectionSource = selectedFeatureNode?.source ?? null;
   function selectFeatureNode(
@@ -14445,10 +14460,29 @@ export function App() {
     if (
       nextTool === 'sketch' &&
       !modelingFeature &&
+      sketchStartModule !== false &&
       !toolDisabledReason('sketch', availability)
     ) {
+      if (!sketchStartModule) {
+        // Pressed before the idle prefetch landed: this launch runs once
+        // the module is here, so the press is not lost.
+        void loadSketchStart().then(() =>
+          viewportMenuHandlersRef.current.launchTool('sketch')
+        );
+        return;
+      }
       const face = selectedPlanarFaceTarget();
-      const start = idleSketchStartFor(face);
+      const start = sketchStartModule.planIdleSketchStart({
+        tool,
+        command: inPlaceRef.current,
+        pinned: featureSelectionSource === 'pinned' ? selectedFeature : null,
+        editing: modelingEditFeature,
+        document: doc,
+        planarFace: face !== null,
+        exactReady:
+          !parameterDraftActive &&
+          geometry.isReadyFor(managerRef.current?.document ?? null)
+      });
       if (start.kind === 'wait') {
         setStatus(start.reason, { refusal: true });
         return;
@@ -15939,18 +15973,7 @@ export function App() {
       }
       if (sketchStart?.kind === 'datum') {
         clearSelection();
-        dispatchInteraction({
-          type: 'enter-sketch',
-          plane: {
-            type: 'datum',
-            datumFeatureId: sketchStart.featureId as FeatureId
-          }
-        });
-        setTool(null);
-        setStatus(
-          `Sketching on ${sketchStart.name} · Finish Sketch when done.`,
-          { sticky: true }
-        );
+        enterSketchOn(sketchStart.plane, sketchStart.status);
         return true;
       }
       clearSelection();
@@ -25818,42 +25841,11 @@ export function App() {
     });
   }
 
-  /**
-   * What the Sketch tool does with the current pick (S06): the picked flat
-   * face, or a datum plane picked in the viewport or History, is the plane.
-   */
-  function idleSketchStartFor(face: FaceTarget | null): IdleSketchStart {
-    const command = inPlaceRef.current;
-    const feature =
-      featureSelectionSource === 'pinned' &&
-      selectedFeature?.data.featureKind === 'datum-plane' &&
-      doc &&
-      earlierDatumPlanes(doc, null).some(
-        (datum) => datum.featureId === selectedFeature.featureId
-      )
-        ? selectedFeature
-        : null;
-    // A command card or an in-place command owns the pick; the selected
-    // datum's own edit card, which its row opens, does not.
-    const ownEdit = (featureId: string | undefined) =>
-      feature !== null && featureId === feature.featureId;
-    const commandRunning =
-      (tool !== null && !ownEdit(modelingEditFeature?.featureId)) ||
-      (command.active && !ownEdit(command.editing?.featureId));
-    return idleSketchStart({
-      commandRunning,
-      planarFace: face !== null,
-      datum: feature
-        ? {
-            featureId: feature.featureId,
-            name: feature.name,
-            resolved: Boolean(doc?.derived.datumFrames?.[feature.featureId])
-          }
-        : null,
-      exactReady:
-        !parameterDraftActive &&
-        geometry.isReadyFor(managerRef.current?.document ?? null)
-    });
+  /** Opens a sketch on `plane`, saying `status` on the status line. */
+  function enterSketchOn(plane: SketchPlaneRef, status: string) {
+    dispatchInteraction({ type: 'enter-sketch', plane });
+    setTool(null);
+    setStatus(status, { sticky: true });
   }
 
   /**
@@ -25884,21 +25876,7 @@ export function App() {
 
   function editSketchFromViewport(sketchId: string): boolean {
     const current = managerRef.current?.document;
-    if (
-      !current ||
-      editDisabledReason ||
-      tool !== null ||
-      inPlaceRef.current.active ||
-      interactionRef.current.mode === 'sketch' ||
-      measuring ||
-      sectionPick ||
-      faceRepair ||
-      datumRepair ||
-      toFacePick ||
-      movePreview
-    ) {
-      return false;
-    }
+    if (!current || !canEditSketchFromViewport()) return false;
     const feature = listNodesByKind(current, 'feature').find(
       (candidate) =>
         candidate.data.featureKind === 'sketch' &&
@@ -44518,11 +44496,7 @@ export function App() {
       datumsReady={exactGeometryReady}
       onOffsetTextChange={setSketchPlaneOffsetText}
       onPickPlane={startSketchOnPlane}
-      onEnterSketch={(plane, message) => {
-        dispatchInteraction({ type: 'enter-sketch', plane });
-        setTool(null);
-        setStatus(message, { sticky: true });
-      }}
+      onEnterSketch={enterSketchOn}
       onCancel={() => {
         cancelPanel();
         setStatus('Sketch canceled · no plane was chosen.');
