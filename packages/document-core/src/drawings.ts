@@ -9,6 +9,7 @@ import {
   projectedViewSide,
   type BodyId,
   type DrawingSheet,
+  type DrawingCustomFrame,
   type DrawingDetail,
   type DrawingSheetFormat,
   type DrawingSheetId,
@@ -23,6 +24,7 @@ import {
   type UnitSystem
 } from '@openzcad/shared';
 import {
+  assertDrawingCustomViewSchema,
   assertDrawingExplodedViewSchema,
   assertDrawingToleranceUnitsSchema,
   assertDrawingViewConfigurationSchema,
@@ -97,6 +99,11 @@ export interface DrawingViewUpdateInput {
   /** Null restores the sheet scale. Details edit their own scale via detail. */
   scale?: DrawingView['scale'] | null;
   bodyIds?: BodyId[];
+  /**
+   * D01 (v171): turns a custom view to look along another direction. Only a
+   * custom view takes one; it must be unit and square.
+   */
+  customFrame?: DrawingCustomFrame;
   /** D03: moves a section view's cutting plane, in model units. */
   sectionDepth?: number;
   /** D03 (v93): a section's steps; empty removes them. */
@@ -235,6 +242,8 @@ export function addDrawingSheet(
   for (const view of input.sheet.views) {
     if (view.scale !== undefined)
       assertDrawingViewScaleSchema(document.schemaVersion);
+    if (view.customFrame !== undefined)
+      assertDrawingCustomViewSchema(document.schemaVersion);
     assertBodiesExist(document, view.bodyIds);
   }
   return withDrawings(document, (sheets) => {
@@ -412,6 +421,8 @@ export function addDrawingView(
 ): ProjectDocument {
   if (input.view.scale !== undefined)
     assertDrawingViewScaleSchema(document.schemaVersion);
+  if (input.view.customFrame !== undefined)
+    assertDrawingCustomViewSchema(document.schemaVersion);
   assertBodiesExist(document, input.view.bodyIds);
   return withDrawings(document, (sheets) => {
     const sheet = sheets[sheetIndex(sheets, input.sheetId)]!;
@@ -496,6 +507,14 @@ export function updateDrawingView(
         throw new Error('Set the detail scale through its detail properties.');
       if (input.scale === null) delete view.scale;
       else view.scale = deepClone(input.scale);
+    }
+    if (input.customFrame !== undefined) {
+      assertDrawingCustomViewSchema(document.schemaVersion);
+      if (!view.customFrame)
+        throw new Error(
+          `Drawing view ${input.viewId} is not a custom view; add a custom view to look along another direction.`
+        );
+      view.customFrame = deepClone(input.customFrame);
     }
     if (input.source !== undefined && input.exploded === undefined)
       throw new Error('A view edit rebinds the sheet only when exploding it.');

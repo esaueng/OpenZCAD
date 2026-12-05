@@ -3,7 +3,6 @@ import {
   DRAWING_SCALE_PRESETS,
   DRAWING_VIEW_FRAMES,
   DRAWING_VIEW_ORIENTATIONS,
-  DRAWING_VIEW_LABELS,
   drawingPaperMm,
   drawingPaperPerModelUnit,
   drawingFreeSectionLine,
@@ -17,7 +16,8 @@ import {
   type DrawingView,
   type DrawingViewId,
   type DrawingViewOrientation,
-  type UnitSystem
+  type UnitSystem,
+  drawingViewOrientationLabel
 } from '@openzcad/shared';
 import {
   HIDDEN_CURVE_CIRCLE,
@@ -2568,7 +2568,7 @@ export function composeSheetPage(
       ? sectionCaption(view.section.label)
       : view.auxiliary
         ? auxiliaryCaption(view.auxiliary.label)
-        : DRAWING_VIEW_LABELS[view.orientation];
+        : drawingViewOrientationLabel(view);
     return [
       {
         box,
@@ -3690,7 +3690,8 @@ export function nextViewOrientation(
 ): DrawingViewOrientation {
   const shown = new Set(
     sheet.views
-      .filter((view) => view.section === undefined)
+      // v171: a custom view keeps the iso orientation but is not one.
+      .filter((view) => view.section === undefined && !view.customFrame)
       .map((view) => view.orientation)
   );
   return (

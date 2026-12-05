@@ -47153,6 +47153,7 @@ export function App() {
                 onActiveSheetChange={setDrawingActiveSheetId}
                 previewAnnotations={shownDrawingPreview}
                 onToolBridge={setDrawingTools}
+                readCameraPose={() => projectViewSnapshot()?.camera ?? null}
               />
             </Suspense>
           </ErrorBoundary>
