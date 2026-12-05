@@ -26,7 +26,8 @@ import {
   normalizeMassDensitySelection,
   configurationMaterial,
   parseCustomDensityKgPerM3,
-  resolveDensityKgPerM3
+  resolveDensityKgPerM3,
+  splitOtherBodyIds
 } from '@openzcad/shared';
 import type {
   FaceRecognitionSummary,
@@ -1741,11 +1742,14 @@ export function Inspector(props: InspectorProps) {
           ) ?? null)
         : selectedBody;
     const statsUnits = statsDocument?.units ?? units;
-    const splitHalf =
-      data.featureKind === 'split'
-        ? (statsDocument?.derived.bodyRepresentations[data.secondBodyId] ??
-          props.bodyRepresentations?.[data.secondBodyId])
-        : undefined;
+    // A split's other half, and (M11) every further piece it cut.
+    const splitPieces = splitOtherBodyIds(data).flatMap((pieceBodyId) => {
+      const piece =
+        statsDocument?.derived.bodyRepresentations[pieceBodyId] ??
+        props.bodyRepresentations?.[pieceBodyId];
+      return piece ? [piece] : [];
+    });
+    const splitHalf = splitPieces[0];
     const featurePanel = (
       <>
         {selectedTopology?.kind === 'edge' && (
@@ -1847,18 +1851,19 @@ export function Inspector(props: InspectorProps) {
           </>
         )}
         {/* A split leaves two halves, and its row is where both are read. */}
-        {statsBody && splitHalf && (
-          <>
-            <h3 className="section-title">{splitHalf.name}</h3>
-            <BodyStats
-              body={splitHalf}
-              units={statsUnits}
-              document={statsDocument}
-              worker={props.massPropertiesWorker}
-              lastApplied={measureLastApplied}
-            />
-          </>
-        )}
+        {statsBody &&
+          splitPieces.map((piece) => (
+            <Fragment key={piece.bodyId}>
+              <h3 className="section-title">{piece.name}</h3>
+              <BodyStats
+                body={piece}
+                units={statsUnits}
+                document={statsDocument}
+                worker={props.massPropertiesWorker}
+                lastApplied={measureLastApplied}
+              />
+            </Fragment>
+          ))}
         {selectedTopology?.kind !== 'body' && selectedTopology && (
           <div className="topology-selection">
             <b>{selectedTopology.kind}</b>

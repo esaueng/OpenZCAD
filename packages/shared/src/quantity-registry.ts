@@ -751,7 +751,7 @@ export const FEATURE_QUANTITY_CASES: QuantityCases<FeatureData, 'featureKind'> =
       // A sketch-local point inside the fixed region.
       fixedPoint: literal('position')
     },
-    split: { plane: MODELING_PLANE },
+    split: { plane: MODELING_PLANE, tools: MODELING_PLANE },
     shell: {
       thickness: 'length',
       openingFaceHashes: literal('hash'),

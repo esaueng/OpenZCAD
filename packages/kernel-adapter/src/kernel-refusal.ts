@@ -163,6 +163,11 @@ export interface KernelRefusalInit {
    * refused one were not tried.
    */
   builds?: number;
+  /**
+   * M11 (schema v170): the pieces a Split by several tools found, by their
+   * sides, when they are not the ones it stores (`split_pieces_changed`).
+   */
+  pieces?: readonly string[];
   cause?: unknown;
 }
 
@@ -183,6 +188,7 @@ export class KernelRefusal extends Error {
   readonly neighborSurfaceType?: string;
   readonly limit?: number;
   readonly builds?: number;
+  readonly pieces?: readonly string[];
 
   constructor(init: KernelRefusalInit) {
     super(
@@ -206,6 +212,9 @@ export class KernelRefusal extends Error {
     }
     if (init.builds !== undefined) {
       this.builds = init.builds;
+    }
+    if (init.pieces !== undefined) {
+      this.pieces = [...init.pieces];
     }
   }
 }
@@ -287,6 +296,8 @@ export interface KernelRefusalRecord {
   limit?: number;
   /** {@link KernelRefusal.builds}, when the adapter built one. */
   builds?: number;
+  /** {@link KernelRefusal.pieces}, when a Split found other pieces. */
+  pieces?: string[];
 }
 
 /** The record for an error, or undefined when the kernel gave no category. */
@@ -308,7 +319,8 @@ export function kernelRefusalRecordOf(
       ? { neighborSurfaceType: refusal.neighborSurfaceType }
       : {}),
     ...(refusal.limit !== undefined ? { limit: refusal.limit } : {}),
-    ...(refusal.builds !== undefined ? { builds: refusal.builds } : {})
+    ...(refusal.builds !== undefined ? { builds: refusal.builds } : {}),
+    ...(refusal.pieces !== undefined ? { pieces: [...refusal.pieces] } : {})
   };
 }
 
