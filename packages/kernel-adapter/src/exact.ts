@@ -6337,7 +6337,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       // per-face meshes only at the same deflection).
       const displayTessellation = solidDisplayTessellation(
         bounds,
-        heldDisplayDeflections?.[displayLinearDeflections.length]
+        heldDisplayDeflections?.[displayLinearDeflections.length],
+        millimetre
       );
       // The held value stays the full display quality a draft refines to.
       displayLinearDeflections.push(displayTessellation.linearDeflection);

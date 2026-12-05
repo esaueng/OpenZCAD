@@ -35,13 +35,16 @@ import { inspectTriangleMeshClosure } from './boolean-result-validation';
 /** The full-quality display tessellation of one solid with these bounds. */
 export function solidDisplayTessellation(
   bounds: ArrayLike<number>,
-  heldLinearDeflection: number | undefined
+  heldLinearDeflection: number | undefined,
+  /** One millimetre in document units; see display-tessellation.ts. */
+  millimetre = 1
 ): DisplayTessellation {
   return heldDisplayTessellation(
     displayTessellationForExtents(
       bounds[3]! - bounds[0]!,
       bounds[4]! - bounds[1]!,
-      bounds[5]! - bounds[2]!
+      bounds[5]! - bounds[2]!,
+      millimetre
     ),
     heldLinearDeflection
   );
@@ -131,7 +134,8 @@ export function refineDraftDisplay<T extends Omit<MeasuredShape, 'volume'>>(
     const bounds = kernel.boundingBox(solid);
     const tessellation = solidDisplayTessellation(
       bounds,
-      measured.displayLinearDeflections?.[solidIndex]
+      measured.displayLinearDeflections?.[solidIndex],
+      millimetre
     );
     const mesh = documentDisplayMesh(
       kernel,

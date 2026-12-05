@@ -91,6 +91,46 @@ describe('union display mesh reuse', () => {
     ).toBeUndefined();
   });
 
+  it('retains a metre document’s union at the display pass’s millimetre-anchored chord', () => {
+    const kernel = new RemusKernel();
+    // A 10 mm cube in metres: its relative chord (2e-6 m) is under the
+    // 1e-5 document-unit floor the gate used to apply, so the measurement
+    // pass's chord never matched and the retained mesh was never reused.
+    const raw = kernel.makeBox(0.01, 0.01, 0.01);
+    const healed = kernel.copySolid(raw);
+    const millimetre = 1e-3;
+    const result = unifyUnionFacesWithVerdict(
+      kernel,
+      raw,
+      acceptedReport,
+      healed,
+      undefined,
+      true,
+      undefined,
+      millimetre
+    );
+    const bounds = kernel.boundingBox(healed);
+    const display = displayTessellationForExtents(
+      bounds[3]! - bounds[0]!,
+      bounds[4]! - bounds[1]!,
+      bounds[5]! - bounds[2]!,
+      millimetre
+    );
+    expect(display.linearDeflection).toBeLessThan(1e-5);
+    expect(result.verdict.displayMesh?.linearDeflection).toBe(
+      display.linearDeflection
+    );
+    const taken = takeUnionDisplayMeshForMeasurement(
+      result.verdict,
+      kernel,
+      healed,
+      display.linearDeflection,
+      display.angularDeflection
+    );
+    expect(taken).toBeDefined();
+    taken?.free();
+  });
+
   it('does not copy a closed mesh when its verdict will not be retained', () => {
     const kernel = new RemusKernel();
     const raw = box(kernel);

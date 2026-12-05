@@ -63,7 +63,8 @@ export function projectShapeMesh(
       displayTessellationForExtents(
         b[3]! - b[0]!,
         b[4]! - b[1]!,
-        b[5]! - b[2]!
+        b[5]! - b[2]!,
+        millimetre
       ),
       heldLinearDeflections[linearDeflections.length]
     );

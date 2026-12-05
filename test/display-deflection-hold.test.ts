@@ -1,11 +1,25 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { CommandManager, commandFactories } from '@openzcad/command-system';
-import { createProjectDocument, directEditBody } from '@openzcad/document-core';
+import {
+  addPrimitiveFeature,
+  addSketchFeature,
+  createProjectDocument,
+  directEditBody,
+  extrudeSketch,
+  getLatestBodyId,
+  getLatestSketchId,
+  listFeaturesInOrder
+} from '@openzcad/document-core';
 import {
   createExactKernelAdapter,
   type ExactKernelAdapter
 } from '@openzcad/kernel-adapter/exact';
-import { toUserId, type BodyId, type ProjectDocument } from '@openzcad/shared';
+import {
+  millimetresPerUnit,
+  toUserId,
+  type BodyId,
+  type ProjectDocument
+} from '@openzcad/shared';
 import { planFaceOffset } from '../apps/web/src/lib/interaction/faceOffsetPlan';
 import {
   DISPLAY_ANGULAR_DEFLECTION,
@@ -236,6 +250,103 @@ describe('the union gate meshes at the held deflection', () => {
       adapter.dispose();
     }
   }, 90_000);
+});
+
+describe('an Extrude Add meshes its union gate at the held deflection', () => {
+  it.each(['mm', 'm'] as const)(
+    'retains a projection measurement reuses after a small distance edit (%s)',
+    async (units) => {
+      const mm = 1 / millimetresPerUnit(units);
+      const calls: { solid: number; linear: number }[] = [];
+      wrapGroupedMeshing((underlying, ...args) => {
+        calls.push({ solid: args[0], linear: args[1] });
+        return underlying(...args);
+      });
+      const adapter = await createExactKernelAdapter();
+      try {
+        // A 10 mm block with a 4 mm boss grown out of its top face.
+        let document: ProjectDocument = {
+          ...createProjectDocument('Boss hold', toUserId('user_boss_hold')),
+          units
+        };
+        document = addPrimitiveFeature(document, {
+          name: 'Base',
+          primitiveKind: 'box',
+          dimensions: { width: 10 * mm, height: 10 * mm, depth: 10 * mm }
+        });
+        const targetBodyId = getLatestBodyId(document)!;
+        document = addSketchFeature(document, {
+          name: 'Profile',
+          plane: 'XY',
+          offset: 8 * mm,
+          object: {
+            objectKind: 'rectangle',
+            width: 4 * mm,
+            height: 4 * mm,
+            centerX: 5 * mm,
+            centerY: 5 * mm
+          }
+        }).document;
+        document = extrudeSketch(document, {
+          name: 'Boss',
+          sketchId: getLatestSketchId(document)!,
+          distance: 10 * mm,
+          operation: 'add',
+          targetBodyId
+        }).document;
+        const derived0 = await adapter.syncDocument(document);
+        expect(derived0.warnings).toEqual([]);
+        const boss = listFeaturesInOrder(document).at(-1)!;
+        const bodyId = boss.bodyId as BodyId;
+        const rep0 = derived0.bodyRepresentations[bodyId]!;
+        const held = displayTessellationForExtents(
+          rep0.bbox.max.x - rep0.bbox.min.x,
+          rep0.bbox.max.y - rep0.bbox.min.y,
+          rep0.bbox.max.z - rep0.bbox.min.z,
+          mm
+        ).linearDeflection;
+
+        // Grow the boss by 0.8 mm: the result's nominal chord moves, the
+        // held one does not.
+        const edited: ProjectDocument = {
+          ...document,
+          nodes: {
+            ...document.nodes,
+            [boss.id]: {
+              ...boss,
+              data: { ...boss.data, distance: 10.8 * mm }
+            } as typeof boss
+          }
+        };
+        calls.length = 0;
+        const derived1 = await adapter.syncDocument(edited);
+        expect(derived1.warnings).toEqual([]);
+        const rep1 = derived1.bodyRepresentations[bodyId]!;
+        expect(
+          displayTessellationForExtents(
+            rep1.bbox.max.x - rep1.bbox.min.x,
+            rep1.bbox.max.y - rep1.bbox.min.y,
+            rep1.bbox.max.z - rep1.bbox.min.z,
+            mm
+          ).linearDeflection
+        ).not.toBe(held);
+        // The gate meshed the result at the held chord, and measurement took
+        // that mesh instead of tessellating the result again.
+        expect(calls.length).toBeGreaterThan(0);
+        expect(new Set(calls.map((call) => call.linear))).toEqual(
+          new Set([held])
+        );
+        const perSolid = new Map<number, number>();
+        for (const call of calls)
+          perSolid.set(call.solid, (perSolid.get(call.solid) ?? 0) + 1);
+        expect(Math.max(...perSolid.values())).toBe(1);
+      } finally {
+        vi.restoreAllMocks();
+        adapter.dispose();
+      }
+    },
+    90_000
+  );
 });
 
 describe('a face drag meshes its frames at the drag tessellation', () => {
