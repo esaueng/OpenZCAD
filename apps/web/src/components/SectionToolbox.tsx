@@ -319,6 +319,9 @@ export function SectionToolbox({
   // and pinned it there.
   const [gestureOffset, setGestureOffset] = useState<number | null>(null);
   const holdGesture = () => setGestureOffset((held) => held ?? section.offset);
+  // Whether a pointer holds the slider: a key released mid-drag commits
+  // its step, but the drag goes on, and keeps its span until it ends.
+  const sliderPointerHeld = useRef(false);
   if (sourceOffset !== section.offset) {
     setSourceOffset(section.offset);
     setDraft(formatSectionOffset(section.offset));
@@ -518,14 +521,20 @@ export function SectionToolbox({
     }
   }
 
-  function commitSlider() {
+  /** `keepGesture`: a pointer still holds the slider, so its span stays. */
+  function commitSlider({ keepGesture = false } = {}) {
     flushOffset();
     setDragOffset(null);
-    setGestureOffset(null);
+    if (!keepGesture) setGestureOffset(null);
     const offset = pendingSliderOffset.current;
     if (offset === null) return;
     pendingSliderOffset.current = null;
     onCommit(offset);
+  }
+
+  function releaseSliderPointer() {
+    sliderPointerHeld.current = false;
+    commitSlider();
   }
 
   return (
@@ -720,7 +729,10 @@ export function SectionToolbox({
           disabled={!active}
           value={shownOffset}
           style={{ '--section-fill': `${fill}%` } as CSSProperties}
-          onPointerDown={holdGesture}
+          onPointerDown={() => {
+            sliderPointerHeld.current = true;
+            holdGesture();
+          }}
           onChange={(event) => {
             holdGesture();
             const offset = snapSectionOffset(
@@ -758,14 +770,16 @@ export function SectionToolbox({
             pendingSliderOffset.current = offset;
             onOffset(offset);
           }}
-          onPointerUp={commitSlider}
-          onPointerCancel={commitSlider}
+          onPointerUp={releaseSliderPointer}
+          onPointerCancel={releaseSliderPointer}
           onKeyUp={(event) => {
             // Only the slider's own keys move it, so only their release
             // commits: releasing Shift mid-drag must not end the drag.
-            if (SLIDER_KEYS.has(event.key)) commitSlider();
+            if (SLIDER_KEYS.has(event.key)) {
+              commitSlider({ keepGesture: sliderPointerHeld.current });
+            }
           }}
-          onBlur={commitSlider}
+          onBlur={releaseSliderPointer}
           aria-label="Section plane offset"
           aria-valuetext={`${formatSectionOffset(shownOffset)} ${units}`}
         />
