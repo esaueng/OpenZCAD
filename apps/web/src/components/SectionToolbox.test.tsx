@@ -5,7 +5,7 @@ import {
   render,
   screen
 } from '@testing-library/react';
-import type { ComponentProps } from 'react';
+import { useState, type ComponentProps } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import type { SectionViewSettings } from '@openzcad/viewport';
 import {
@@ -686,6 +686,51 @@ describe('a cut on a picked face', () => {
     });
     fireEvent.click(screen.getByRole('button', { name: 'Center cut' }));
     expect(onOffset).toHaveBeenCalledWith(-5);
+  });
+
+  it('holds the run-out span still through a drag back into the model', async () => {
+    // The model is 5 deep, 30 under the face its kept cut was on. The drag's
+    // first move became the span's new end, the thumb stood pinned there,
+    // and the next small move jumped the cut another tenth of the model.
+    const onCommit = vi.fn();
+    const moves: number[] = [];
+    function Live() {
+      const [offset, setOffset] = useState(-0.2);
+      return (
+        <SectionToolbox
+          section={{ ...onFace, offset }}
+          range={{ min: -35, max: -30 }}
+          outline={{ kind: 'clipping' }}
+          units="mm"
+          onSwitch={vi.fn()}
+          onPlane={vi.fn()}
+          onOffset={(next) => {
+            moves.push(next);
+            setOffset(next);
+          }}
+          onCommit={onCommit}
+          onExport={vi.fn()}
+          onPick={vi.fn()}
+          sourceLost="Face 12 · Body 1 is gone · the cut stays where it was."
+        />
+      );
+    }
+    render(<Live />);
+    const slider = screen.getByRole('slider', { name: 'Section plane offset' });
+    expect(slider.getAttribute('max')).toBe('-0.2');
+    fireEvent.pointerDown(slider);
+    // Nine tenths of the way along -35 … -0.2, on the model's grid.
+    fireEvent.change(slider, { target: { value: '-3.68' } });
+    await act(() => new Promise((done) => requestAnimationFrame(done)));
+    expect(moves).toEqual([-3.675]);
+    expect(slider.getAttribute('max')).toBe('-0.2');
+    expect(slider.style.getPropertyValue('--section-fill')).not.toBe('100%');
+    // A little further lands where the hand is.
+    fireEvent.change(slider, { target: { value: '-3.5' } });
+    fireEvent.pointerUp(slider);
+    expect(onCommit).toHaveBeenCalledExactlyOnceWith(-3.5);
+    // Let go, the span runs out to the cut as it now stands.
+    expect(slider.getAttribute('max')).toBe('-3.5');
   });
 
   it('keeps the model’s span for a cut whose source resolves', () => {

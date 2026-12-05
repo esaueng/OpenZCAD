@@ -313,6 +313,12 @@ export function SectionToolbox({
     []
   );
   const shownOffset = dragOffset ?? section.offset;
+  // Where the cut stood when the slider's gesture began, held until its
+  // release: a lost source's run-out span reaches to the cut, and taken
+  // from the cut the gesture moves, the span's end followed the thumb in
+  // and pinned it there.
+  const [gestureOffset, setGestureOffset] = useState<number | null>(null);
+  const holdGesture = () => setGestureOffset((held) => held ?? section.offset);
   if (sourceOffset !== section.offset) {
     setSourceOffset(section.offset);
     setDraft(formatSectionOffset(section.offset));
@@ -342,7 +348,7 @@ export function SectionToolbox({
         : STATUS_LABELS[stateKind];
   const range = sectionShownRange(
     modelRange,
-    section.offset,
+    gestureOffset ?? section.offset,
     active && Boolean(sourceLost)
   );
   const span = range.max - range.min;
@@ -515,6 +521,7 @@ export function SectionToolbox({
   function commitSlider() {
     flushOffset();
     setDragOffset(null);
+    setGestureOffset(null);
     const offset = pendingSliderOffset.current;
     if (offset === null) return;
     pendingSliderOffset.current = null;
@@ -713,7 +720,9 @@ export function SectionToolbox({
           disabled={!active}
           value={shownOffset}
           style={{ '--section-fill': `${fill}%` } as CSSProperties}
+          onPointerDown={holdGesture}
           onChange={(event) => {
+            holdGesture();
             const offset = snapSectionOffset(
               Number(event.target.value),
               range,
@@ -739,6 +748,7 @@ export function SectionToolbox({
             const end = ends[event.key];
             if (move === undefined && end === undefined) return;
             event.preventDefault();
+            holdGesture();
             // A key goes straight through, after any drag position it follows.
             flushOffset();
             setDragOffset(null);
