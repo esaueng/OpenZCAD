@@ -540,6 +540,7 @@ import {
   ghostPlaneTakesPick,
   preferredGhostHit
 } from './viewer/planePickerRig';
+import { sectionPickTarget } from './viewer/sectionPickTarget';
 import {
   buildAxisPickerRig,
   type AxisPickerCandidate
@@ -1840,7 +1841,7 @@ export interface ModelViewerProps {
    * An armed section pick: a click names the plane to cut on, never a
    * selection. It takes the nearest of a face, a sketch's profile (on a face
    * it lies on, too), a datum plane in front of the model, or a ghost plane
-   * where its click would win (see ghostPlaneTakesPick), and reports it
+   * where its click would win (see sectionPickTarget), and reports it
    * through the usual callback for each. Read alongside `facePickOnly`, which
    * keeps the topology stack to faces.
    */
@@ -8834,21 +8835,7 @@ export function ModelViewer({
      */
     function pickSectionPlane(event: PointerEvent, face: PickCandidate | null) {
       const ghost = pickGhostPlane(event);
-      if (ghost && ghostPlaneTakesPick(ghost.distance, face)) {
-        if (planePickerRigRef.current?.setHover(null)) requestRender();
-        onPickPlaneRef.current(ghost.plane, ghost.point);
-        return;
-      }
-      // A profile on the face it was drawn on is level with it: within the
-      // pick's depth tolerance the sketch is what was clicked.
       const sketch = sketchUnder(event);
-      const sketchDistance =
-        sketch &&
-        (!face || sketch.distance <= face.distance * (1 + 1e-6) + 1e-6)
-          ? sketch.distance
-          : Infinity;
-      // A datum plane only where it stands in front of the model: its
-      // hidden part is drawn dashed behind the faces that hide it.
       let datum: { featureId: string; hit: THREE.Intersection } | null = null;
       const datumRig = datumPlaneRigRef.current;
       if (datumRig && onPickDatumRef.current) {
@@ -8856,11 +8843,20 @@ export function ModelViewer({
         const hit = picker.intersect(datumRig.targets(), false)[0];
         const featureId = hit?.object.userData.datumFeatureId as
           string | undefined;
-        if (hit && featureId && (!face || hit.distance < face.distance)) {
-          datum = { featureId, hit };
-        }
+        if (hit && featureId) datum = { featureId, hit };
       }
-      if (datum && datum.hit.distance < sketchDistance) {
+      const target = sectionPickTarget({
+        ghost: ghost?.distance ?? null,
+        face,
+        sketch: sketch?.distance ?? null,
+        datum: datum?.hit.distance ?? null
+      });
+      if (target === 'ghost' && ghost) {
+        if (planePickerRigRef.current?.setHover(null)) requestRender();
+        onPickPlaneRef.current(ghost.plane, ghost.point);
+        return;
+      }
+      if (target === 'datum' && datum) {
         onPickDatumRef.current?.(datum.featureId, {
           x: datum.hit.point.x,
           y: datum.hit.point.y,
@@ -8868,7 +8864,7 @@ export function ModelViewer({
         });
         return;
       }
-      if (sketch && sketchDistance < Infinity) {
+      if (target === 'sketch' && sketch) {
         if (sketch.region) {
           onSelectRegionRef.current(sketch.region, {
             additive: false,

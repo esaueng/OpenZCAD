@@ -4,12 +4,13 @@ import {
   addSketchFeature,
   createProjectDocument
 } from '@openzcad/document-core';
-import { toUserId } from '@openzcad/shared';
+import { toUserId, type ProjectDocument } from '@openzcad/shared';
 import type { Download, Page } from '@playwright/test';
 import {
   clickGhostPlane,
   clickWorldPoint,
   expect,
+  ghostPlanePoint,
   revealModelPanel,
   stubApi,
   test,
@@ -86,6 +87,22 @@ async function openSeededCube(page: Page, name: string) {
       }
     ]
   }).document;
+  await openSeeded(page, document);
+  // The datum is drawn once the exact build has resolved it.
+  const canvas = page.locator('.viewer-host canvas');
+  await expect
+    .poll(
+      async () => {
+        const raw = await canvas.getAttribute('data-e2e-datum-planes');
+        return raw ? (JSON.parse(raw) as unknown[]).length : 0;
+      },
+      { timeout: 30_000 }
+    )
+    .toBe(1);
+}
+
+/** Opens `document` as a new project. */
+async function openSeeded(page: Page, document: ProjectDocument) {
   await page.route('**/api/projects', (route) =>
     route.request().method() === 'POST'
       ? route.fulfill({
@@ -106,18 +123,7 @@ async function openSeededCube(page: Page, name: string) {
   await page.goto('/');
   await page.getByLabel('Project name').fill(document.name);
   await page.getByRole('button', { name: 'New project' }).click();
-  const canvas = page.locator('.viewer-host canvas');
-  await expect(canvas).toBeVisible();
-  // The datum is drawn once the exact build has resolved it.
-  await expect
-    .poll(
-      async () => {
-        const raw = await canvas.getAttribute('data-e2e-datum-planes');
-        return raw ? (JSON.parse(raw) as unknown[]).length : 0;
-      },
-      { timeout: 30_000 }
-    )
-    .toBe(1);
+  await expect(page.locator('.viewer-host canvas')).toBeVisible();
 }
 
 /** The exact section's DXF, as the panel's export writes it. */
@@ -269,4 +275,62 @@ test('a sketch row cuts on its plane and turns the cut on', async ({
   await expect(page.locator('.rail-section-state-kind')).toHaveText('Exact', {
     timeout: 30_000
   });
+});
+
+test('Pick takes a sketch profile on a face over the origin plane behind it', async ({
+  page
+}) => {
+  test.setTimeout(150_000);
+  await stubApi(page);
+  let document = createProjectDocument(
+    'Lid Pick Section',
+    toUserId('user_e2e')
+  );
+  document = addPrimitiveFeature(document, {
+    name: 'Cube',
+    primitiveKind: 'box',
+    dimensions: { width: 40, height: 40, depth: 40 }
+  });
+  // A profile over the whole top of the cube, which the XY ghost plane, at
+  // the cube's bottom, lies behind.
+  document = addSketchFeature(document, {
+    name: 'Top sketch',
+    planeRef: { type: 'canonical', plane: 'XY', offset: 40 },
+    objects: [
+      {
+        objectKind: 'rectangle',
+        centerX: 20,
+        centerY: 20,
+        width: 36,
+        height: 36
+      }
+    ]
+  }).document;
+  await openSeeded(page, document);
+  const sectionButton = page.getByRole('button', { name: /^Section view/ });
+  await sectionButton.click();
+  const pick = page.getByRole('button', {
+    name: 'Pick a face or plane to cut on'
+  });
+  await page.keyboard.press('p');
+  await page.keyboard.press('2');
+  await waitForStillViewport(page);
+  await pick.click();
+  await expect(pick).toHaveAttribute('aria-pressed', 'true');
+  await waitForStillViewport(page);
+
+  // Straight down, where the XY ghost plane shows through the profile.
+  const ghost = await ghostPlanePoint(page, 'XY');
+  expect(ghost[0]).toBeGreaterThan(2);
+  expect(ghost[0]).toBeLessThan(38);
+  expect(ghost[1]).toBeGreaterThan(2);
+  expect(ghost[1]).toBeLessThan(38);
+  await clickWorldPoint(page, [ghost[0], ghost[1], 40]);
+  await expect(pick).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.locator('.rail-section-source strong')).toHaveText(
+    'Top sketch'
+  );
+  await expect(
+    page.getByRole('button', { name: 'Top (XY plane)' })
+  ).toHaveAttribute('aria-pressed', 'false');
 });
