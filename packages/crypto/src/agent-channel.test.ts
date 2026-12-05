@@ -73,6 +73,36 @@ async function pair(
 
 const text = (value: string) => utf8(value);
 
+/**
+ * Holds the next `subtle.encrypt` open until `release`, so a test can act
+ * while a seal is mid-encryption. `started` resolves once it is called.
+ */
+function holdNextEncryption(): {
+  started: Promise<void>;
+  release: () => void;
+  restore: () => void;
+} {
+  const subtle = globalThis.crypto.subtle;
+  const original = subtle.encrypt;
+  let markStarted!: () => void;
+  let release!: () => void;
+  const started = new Promise<void>((resolve) => (markStarted = resolve));
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  const restore = () => {
+    subtle.encrypt = original;
+  };
+  subtle.encrypt = async function (
+    ...args: Parameters<SubtleCrypto['encrypt']>
+  ) {
+    restore();
+    markStarted();
+    const result = await original.apply(subtle, args);
+    await gate;
+    return result;
+  };
+  return { started, release, restore };
+}
+
 describe('agent channel handshake', () => {
   it('pairs, agrees on a comparison code and carries frames both ways', async () => {
     const { shim, tab } = await pair();
@@ -475,11 +505,19 @@ describe('agent channel frames', () => {
     const { shim, tab } = await pair();
     const frame = await shim.seal(text('pending request'));
     const closeFrame = await shim.close();
-    // A tool response is being sealed when the socket closes, while the
+    // A tool response is mid-encryption when the socket closes, while the
     // peer's frames are still being opened.
-    const sealing = tab.seal(text('in flight'));
+    const hold = holdNextEncryption();
+    let sealing: Promise<Bytes>;
+    try {
+      sealing = tab.seal(text('in flight'));
+      await hold.started;
+    } finally {
+      hold.restore();
+    }
     const opening = [tab.open(frame), tab.open(closeFrame)];
     const ended = tab.transportEnded();
+    hold.release();
     await refusedWith(sealing, 'closed');
     await refusedWith(tab.seal(text('after the end')), 'closed');
     await refusedWith(tab.close(), 'closed');
@@ -495,10 +533,17 @@ describe('agent channel frames', () => {
   it('never releases a frame sealed while a refusal ended the session', async () => {
     const { shim } = await pair();
     const own = await shim.seal(text('reflected'));
-    // The seal starts encrypting, then a reflected frame is refused.
-    const sealing = shim.seal(text('in flight'));
-    const refusing = shim.open(own);
-    await refusedWith(refusing, 'wrong-role');
+    // The seal is mid-encryption when a reflected frame is refused.
+    const hold = holdNextEncryption();
+    let sealing: Promise<Bytes>;
+    try {
+      sealing = shim.seal(text('in flight'));
+      await hold.started;
+    } finally {
+      hold.restore();
+    }
+    await refusedWith(shim.open(own), 'wrong-role');
+    hold.release();
     await refusedWith(sealing, 'closed');
   });
 
