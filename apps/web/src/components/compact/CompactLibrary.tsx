@@ -301,6 +301,9 @@ function SwipeLayer({
     };
 
     const onClick = (event: MouseEvent) => {
+      // A key's click (Enter on a control, `detail` 0) is no end of a swipe
+      // or a hold: it passes, and leaves the swallow for the finger's.
+      if (event.detail === 0) return;
       const target = event.target instanceof Element ? event.target : null;
       const onActions = Boolean(target?.closest('.compact-swipe-actions'));
       if (!taps.takeClick(onActions)) return;

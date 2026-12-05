@@ -1036,6 +1036,10 @@ export function StartScreen({
   // it, and dragging it takes the pick back, as moving a held icon puts its
   // menu away. Cleared by the next press on a card.
   const heldPick = useRef<string | null>(null);
+  // The projects a card's drag carries, read at its press: the picked set
+  // when the card is picked, else that card alone. A drop reads this, not
+  // the selection a pending render (a hold's pick taken back) may change.
+  const draggedAtPress = useRef<string[]>([]);
   const [moveMenuOpen, setMoveMenuOpen] = useState(false);
   // A short line about a folder change, which the App's status never hears.
   const [notice, setNotice] = useState('');
@@ -1802,7 +1806,7 @@ export function StartScreen({
         : null;
     },
     onDropInto: (dragged, target) => {
-      const moving = draggedProjectIds(dragged);
+      const moving = draggedAtPress.current;
       if (target.startsWith('shelf:')) {
         sendToShelf(moving, target.slice('shelf:'.length) as ProjectStatus);
         return;
@@ -3034,6 +3038,7 @@ export function StartScreen({
           .join(' ')}
         onPointerDown={(event) => {
           heldPick.current = null;
+          draggedAtPress.current = draggedProjectIds(project.projectId);
           if (renamingProject?.projectId !== project.projectId)
             reorder.onPointerDown(project.projectId, event);
         }}

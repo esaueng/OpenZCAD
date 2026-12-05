@@ -475,6 +475,20 @@ describe('start screen keyboard focus', () => {
     );
   });
 
+  it('keeps that ring on a phone shelf segment a card is dragged over', () => {
+    // Archive and Trash light up under a dragged card with an outline; the
+    // one with the keyboard's focus keeps the focus ring instead.
+    const outlining = [...compact.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(
+      (m) => m[1]!.includes('.is-drop-target') && /outline/.test(m[2]!)
+    );
+    expect(outlining.length).toBeGreaterThan(0);
+    for (const m of outlining) {
+      expect(m[1]!.replace(/\s+/g, ''), m[1]!.trim()).toContain(
+        ':not(:focus-visible)'
+      );
+    }
+  });
+
   it('keeps that ring while a phone row is hovered or pressed', () => {
     // The compact rows drop the hover lift's shadow, since a touch leaves
     // :hover standing; a rule that cleared every shadow on a hovered row

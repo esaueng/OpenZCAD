@@ -124,8 +124,8 @@ function swipe(
     pointerType,
     clientX: at.clientX + dx
   });
-  // The click a released press makes.
-  if (clicks) fireEvent.click(target);
+  // The click a released press makes (a pointer's: `detail` 1).
+  if (clicks) fireEvent.click(target, { detail: 1 });
 }
 
 describe('the compact library', () => {
@@ -699,6 +699,7 @@ describe('the compact library', () => {
     // Where the click does come, it lands on the row slid back under the
     // finger: it opens nothing and archives nothing twice.
     fireEvent.click(row.querySelector('.start-tile-open')!, {
+      detail: 1,
       clientX: 323,
       clientY: 210
     });
@@ -848,7 +849,7 @@ describe('the compact library', () => {
       vi.advanceTimersByTime(600);
     });
     fireEvent.pointerUp(window, { pointerType: 'touch', pointerId: 9 });
-    fireEvent.click(open);
+    fireEvent.click(open, { detail: 1 });
     expect(shown.onOpen).not.toHaveBeenCalled();
     expect(
       screen.getByRole('checkbox', { name: 'Select Bracket' })
@@ -965,7 +966,9 @@ describe('the compact library by touch drag', () => {
       bracket.projectId
     ]);
     // The drop is not a tap: nothing opens.
-    fireEvent.click(tileOf('Bracket').querySelector('.start-tile-open')!);
+    fireEvent.click(tileOf('Bracket').querySelector('.start-tile-open')!, {
+      detail: 1
+    });
     expect(shown.onOpen).not.toHaveBeenCalled();
   });
 
@@ -1018,6 +1021,61 @@ describe('the compact library by touch drag', () => {
       expect(shown.onReorder).not.toHaveBeenCalled();
     });
   }
+
+  it('trashes only the unpicked card dropped fast on Trash, not the picked one', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { props: shown } = await renderCompact();
+    layOut();
+    // Gear is picked by a hold let go where it was.
+    const gearFinger = { ...finger(150), pointerId: 22 };
+    fireEvent.pointerDown(
+      tileOf('Gear').querySelector('.start-tile-open')!,
+      gearFinger
+    );
+    act(() => {
+      vi.advanceTimersByTime(600);
+    });
+    act(() => {
+      window.dispatchEvent(new PointerEvent('pointerup', gearFinger));
+      vi.advanceTimersByTime(700);
+    });
+    expect(
+      screen.getByRole('checkbox', { name: 'Select Gear' })
+    ).toHaveAttribute('aria-checked', 'true');
+    const trash = screen.getByRole('button', { name: 'Trash' });
+    const rowHit = document.elementFromPoint;
+    document.elementFromPoint = (x: number, y: number) =>
+      y < 100 ? trash : rowHit(x, y);
+    // Bracket, not picked when pressed, is held (the hold picks it too)
+    // and flicked onto Trash: the move and the lift come before React
+    // draws the move's taking back of that pick.
+    holdBracket();
+    const up = { ...finger(150), clientY: 50 };
+    act(() => {
+      window.dispatchEvent(new PointerEvent('pointermove', up));
+      window.dispatchEvent(new PointerEvent('pointerup', up));
+    });
+    expect(shown.onMoveToShelf).toHaveBeenCalledTimes(1);
+    expect(shown.onMoveToShelf).toHaveBeenCalledWith(bracket, 'deleted');
+  });
+
+  it('lets a key press a shelf segment after a hold that sent no click', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await renderCompact();
+    layOut();
+    holdBracket();
+    // Let go where it was, and the browser sends no click for it.
+    release(50);
+    act(() => {
+      vi.advanceTimersByTime(700);
+    });
+    const archive = within(
+      screen.getByRole('group', { name: 'Shelves' })
+    ).getByRole('button', { name: 'Archive' });
+    // Enter on Archive clicks it, with no pointer (`detail` 0).
+    fireEvent.click(archive, { detail: 0 });
+    expect(archive).toHaveAttribute('aria-pressed', 'true');
+  });
 
   it('only picks under a search, where the shelf cannot be reordered', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });

@@ -218,6 +218,14 @@ export function useTileReorder({
     moved
   };
   const stop = useRef<(() => void) | null>(null);
+  /** Puts the drag under way back, saving nothing. */
+  const putBack = useRef<(() => void) | null>(null);
+  // A shelf that stops taking a drag while one is under way (a search typed
+  // on a keyboard, the finger still down) puts it back: its target may no
+  // longer be one.
+  useEffect(() => {
+    if (!enabled) putBack.current?.();
+  }, [enabled]);
 
   const idsKey = ids.join('\n');
   const movedLanded = [...moved].every(([id, group]) => groupOf(id) === group);
@@ -578,13 +586,15 @@ export function useTileReorder({
       // The click that ends a drag lands on whatever is under the pointer;
       // it must not open a part. After a finger's drag, a key's click (Enter
       // on a control, `detail` 0) is the user's own.
+      // It passes, and leaves the swallow for the finger's click after it.
       const swallow = (click: MouseEvent) => {
         if (click.detail || !current.touch) {
           click.preventDefault();
           click.stopPropagation();
+          unswallow();
         }
       };
-      window.addEventListener('click', swallow, { capture: true, once: true });
+      window.addEventListener('click', swallow, { capture: true });
       const unswallow = () =>
         window.removeEventListener('click', swallow, { capture: true });
       // A finger's click can come a task or more after its lift; the next
@@ -724,6 +734,7 @@ export function useTileReorder({
       }
     };
     const cancel = () => finish(false);
+    putBack.current = cancel;
     // Every listener only a finger's press has, taken off at once.
     const touchOff = new AbortController();
     let hold = 0;
@@ -755,6 +766,7 @@ export function useTileReorder({
       document.documentElement.style.removeProperty(DRAG_ORIGIN_PROPERTY);
       session.current = null;
       stop.current = null;
+      putBack.current = null;
     };
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);

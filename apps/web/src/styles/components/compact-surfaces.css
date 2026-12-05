@@ -228,10 +228,14 @@
 }
 
 /* A card dragged over Archive or Trash: the segment it would go to lights
-   up, as the regular layout's shelf tab does (Trash in the danger tone). */
+   up, as the regular layout's shelf tab does (Trash in the danger tone).
+   The one with the keyboard's focus keeps its focus ring. */
 .compact-segmented > .compact-segment.is-drop-target {
   color: var(--color-text);
   background: var(--color-accent-dim);
+}
+
+.compact-segmented > .compact-segment.is-drop-target:not(:focus-visible) {
   outline: 1px solid var(--color-accent);
   outline-offset: -1px;
 }
@@ -239,6 +243,12 @@
 .compact-segmented
   > .compact-segment[data-drop-shelf='deleted'].is-drop-target {
   background: color-mix(in srgb, var(--color-error) 16%, transparent);
+}
+
+.compact-segmented
+  > .compact-segment[data-drop-shelf='deleted'].is-drop-target:not(
+    :focus-visible
+  ) {
   outline-color: var(--color-error);
 }
 

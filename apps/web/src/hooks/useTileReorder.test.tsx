@@ -27,9 +27,12 @@ interface Calls {
 
 function Shelf({
   calls,
-  mergeAnywhere = false
+  mergeAnywhere = false,
+  enabled = true
 }: {
   calls: Calls;
+  /** False as the library's search or a busy shelf makes it. */
+  enabled?: boolean;
   /**
    * The whole tile makes a folder, as a List row does for a finger already
    * over its middle: a drift across the edge lands in the next row's zone.
@@ -40,7 +43,7 @@ function Shelf({
   const tileRefs = useRef(new Map<string, HTMLElement>());
   const reorder = useTileReorder({
     ids,
-    enabled: true,
+    enabled,
     tileRefs,
     groupOf: () => 'parts',
     dropInto: (dragged, hit, pointer): TileDropTarget | null => {
@@ -363,16 +366,40 @@ describe('useTileReorder by touch', () => {
 
   it('lets a keyboard click through after a lift, still swallowing the tap', () => {
     const pressed = vi.fn();
+    const opened = vi.fn();
     render(<Shelf calls={calls} />);
     const control = tile('b').querySelector('button')!;
     control.addEventListener('click', pressed);
+    tile('a').querySelector('button')!.addEventListener('click', opened);
     press('a', finger(14, 50));
     wait(TOUCH_HOLD_MS);
     lift(finger(14, 50));
-    // Enter on a focused control clicks it (a click with no pointer).
+    // Enter on a focused control clicks it (a click with no pointer)...
     fireEvent.keyDown(control, { key: 'Enter' });
     fireEvent.click(control, { detail: 0 });
     expect(pressed).toHaveBeenCalledTimes(1);
+    // ...and the finger's own click, arriving after it, is still not a tap.
+    fireEvent.click(tile('a').querySelector('button')!, { detail: 1 });
+    expect(opened).not.toHaveBeenCalled();
+  });
+
+  it('puts a drag back when the shelf stops taking one under the finger', () => {
+    const { rerender } = render(<Shelf calls={calls} mergeAnywhere />);
+    press('a', finger(15, 50));
+    wait(TOUCH_HOLD_MS);
+    // Over c, a merge armed: then a search (from a keyboard) turns the
+    // shelf's reordering off while the finger stays down.
+    moveTo(finger(15, 250));
+    wait(MERGE_HOLD_MS);
+    expect(tile('c')).toHaveClass('is-drop-target');
+    rerender(<Shelf calls={calls} mergeAnywhere enabled={false} />);
+    expect(tile('a')).not.toHaveClass('is-dragging');
+    expect(tile('c')).not.toHaveClass('is-drop-target');
+    expect(document.documentElement).not.toHaveClass('is-tile-lifted');
+    lift(finger(15, 250));
+    expect(shownOrder()).toEqual(['a', 'b', 'c']);
+    expect(calls.commits).toEqual([]);
+    expect(calls.dropped).toEqual([]);
   });
 
   it('arms a merge when the lifted tile rests on another, and drops into it', () => {
