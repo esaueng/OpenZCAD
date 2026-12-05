@@ -163,6 +163,9 @@ origins are accepted (plain `http` only for `localhost`).
    `<origin>/agent-connect#…` in your default browser. The part after `#` is a
    one-time 256-bit pairing secret. Browsers never send it to the server, and
    the agent's model never sees it: the tool's answer does not contain it.
+   The link reaches your browser as a program argument, so process auditing
+   on your own machine (Windows command-line logging, say) can record it;
+   it is good for one connection only and expires unclaimed after 5 minutes.
 4. In OpenZCAD, approve the connection and choose what the agent may do:
    read, preflight or edit. The agent never chooses its own scope. The link
    expires after 5 minutes.

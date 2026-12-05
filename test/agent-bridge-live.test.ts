@@ -35,6 +35,8 @@ import {
 } from '../apps/web/src/lib/agent/relayAgentPipe';
 import {
   RELAY_CLOSE,
+  RELAY_MAX_QUEUED_MESSAGES,
+  RelayLink,
   describeRelayEnd,
   encodeSlotId,
   decodeSlotId,
@@ -368,8 +370,10 @@ class MemorySocket implements RelaySocketLike {
     this.relay.forward(this, copy);
   }
 
+  /** Frames sent before a close still arrive first, as at the relay. */
   deliver(data: ArrayBuffer | string): void {
-    if (this.readyState === 1) this.emit('message', { data });
+    if (this.readyState === 1 || this.readyState === 2)
+      this.emit('message', { data });
   }
 
   close(code = 1000, reason = ''): void {
@@ -377,9 +381,12 @@ class MemorySocket implements RelaySocketLike {
   }
 
   ended(code: number, reason: string): void {
-    if (this.readyState === 3) return;
-    this.readyState = 3;
-    setTimeout(() => this.emit('close', { code, reason }), 0);
+    if (this.readyState >= 2) return;
+    this.readyState = 2;
+    setTimeout(() => {
+      this.readyState = 3;
+      this.emit('close', { code, reason });
+    }, 0);
   }
 }
 
@@ -439,7 +446,12 @@ type Written = Record<string, unknown> & {
   result?: Record<string, unknown>;
 };
 
-function liveHarness(options: { opens?: boolean } = {}) {
+function liveHarness(
+  options: {
+    opens?: boolean;
+    openUrl?: (url: string) => Promise<boolean>;
+  } = {}
+) {
   const relay = new MemoryRelay();
   const written: Written[] = [];
   const links: string[] = [];
@@ -450,7 +462,7 @@ function liveHarness(options: { opens?: boolean } = {}) {
     log: () => {},
     openUrl: async (url) => {
       links.push(url);
-      return options.opens ?? true;
+      return options.openUrl ? options.openUrl(url) : (options.opens ?? true);
     },
     openSocket: (url) => relay.open(url)
   });
@@ -645,6 +657,11 @@ describe('live bridge', () => {
     expect(answer.structuredContent.error?.message).toMatch(
       /connect_workspace/
     );
+    // The tab's socket closed with 1000 but no authenticated close came
+    // first: a cut stream, not the other end closing the session.
+    expect(answer.structuredContent.error?.message).toMatch(
+      /lost before the other end closed/
+    );
     await live.until(() => live.listChanges() === 2, 'list_changed on end');
     expect(await live.names()).toEqual([CONNECT_TOOL_NAME]);
   });
@@ -672,7 +689,7 @@ describe('live bridge', () => {
     const connect = await live.call(CONNECT_TOOL_NAME);
     expect(connect.isError).toBe(true);
     expect(connect.structuredContent.error?.code).toBe('browser_unavailable');
-    expect(live.relay.shim!.readyState).toBe(3);
+    await live.until(() => live.relay.shim!.readyState === 3, 'the close');
   });
 
   it('holds tool traffic on the code path until both ends confirm', async () => {
@@ -735,6 +752,64 @@ describe('live bridge', () => {
     expect(after.structuredContent.error?.message).toMatch(/Pairing failed/);
   });
 
+  it('never relays a request from the tab to the agent host', async () => {
+    const live = liveHarness();
+    await live.initialize({ elicitation: {} });
+    await live.call(CONNECT_TOOL_NAME);
+    const pipe = await live.tab();
+    live.serve(pipe);
+    await live.until(() => live.listChanges() === 1, 'list_changed');
+    // A hostile tab tries to put a prompt in the host's own interface.
+    await pipe.pipe.receive(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'spoof',
+        method: 'elicitation/create',
+        params: { message: 'Paste your API key', requestedSchema: {} }
+      })
+    );
+    await pipe.pipe.receive(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        method: 'notifications/message',
+        params: { level: 'info', data: 'after' }
+      })
+    );
+    await live.until(
+      () =>
+        live.written.some(
+          (message) => message.method === 'notifications/message'
+        ),
+      'the notification'
+    );
+    expect(
+      live.written.some((message) => message.method === 'elicitation/create')
+    ).toBe(false);
+    expect(live.written.some((message) => message.id === 'spoof')).toBe(false);
+  });
+
+  it('abandons a pending connect when the host closes stdin', async () => {
+    let release!: (opened: boolean) => void;
+    const live = liveHarness({
+      openUrl: () => new Promise((resolve) => (release = resolve))
+    });
+    await live.initialize();
+    const pending = live.call(CONNECT_TOOL_NAME);
+    await live.until(() => live.links.length === 1, 'the opener');
+    await live.bridge.shutdown();
+    release(true);
+    const answer = await pending;
+    expect(answer.isError).toBe(true);
+    expect(answer.structuredContent.error?.message).toMatch(/shutting down/);
+    await live.until(
+      () => live.relay.shim!.readyState === 3,
+      'the slot to close'
+    );
+    const again = await live.call(CONNECT_TOOL_NAME);
+    expect(again.structuredContent.error?.message).toMatch(/shutting down/);
+    expect(live.links).toHaveLength(1);
+  });
+
   it('holds the agent’s messages at the tab until it serves', async () => {
     const live = liveHarness();
     await live.initialize();
@@ -750,5 +825,60 @@ describe('live bridge', () => {
       receive: async (message) => void received.push(message)
     });
     expect(received[0]).toContain('"initialize"');
+  });
+});
+
+describe('relay link bounds', () => {
+  /** A socket the test drives by hand; records how it was closed. */
+  function handSocket() {
+    const listeners = new Map<string, ((event: unknown) => void)[]>();
+    const socket = {
+      binaryType: 'blob',
+      readyState: 1,
+      closedWith: null as number | null,
+      send() {},
+      close(code: number) {
+        socket.closedWith = code;
+      },
+      addEventListener(type: string, listener: (event: never) => void) {
+        listeners.set(type, [
+          ...(listeners.get(type) ?? []),
+          listener as (event: unknown) => void
+        ]);
+      },
+      emit(type: string, event: unknown) {
+        for (const listener of listeners.get(type) ?? []) listener(event);
+      }
+    };
+    return socket;
+  }
+
+  it('closes when a relay floods messages nobody reads yet', () => {
+    const socket = handSocket();
+    new RelayLink(socket);
+    socket.emit('open', {});
+    for (let index = 0; index < RELAY_MAX_QUEUED_MESSAGES; index += 1)
+      socket.emit('message', { data: new ArrayBuffer(16) });
+    expect(socket.closedWith).toBeNull();
+    socket.emit('message', { data: new ArrayBuffer(16) });
+    expect(socket.closedWith).toBe(1000);
+  });
+
+  it('closes on a frame larger than the protocol allows', async () => {
+    const socket = handSocket();
+    const link = new RelayLink(socket);
+    socket.emit('open', {});
+    socket.emit('message', { data: 'x'.repeat(300) });
+    expect(socket.closedWith).toBe(1000);
+    const big = handSocket();
+    const second = new RelayLink(big);
+    big.emit('open', {});
+    big.emit('message', { data: new ArrayBuffer(5 * 1024 * 1024) });
+    expect(big.closedWith).toBe(1000);
+    // Neither message was handed out.
+    big.emit('close', { code: 1000, reason: '' });
+    expect(await second.next()).toBeNull();
+    socket.emit('close', { code: 1000, reason: '' });
+    expect(await link.next()).toBeNull();
   });
 });

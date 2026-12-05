@@ -149,6 +149,8 @@ function timeout(ms: number): Promise<'timeout'> {
 export class LiveBridge {
   private attempt: Attempt | null = null;
   private generation = 0;
+  /** Set once the host closed stdin: no new or pending pairing goes on. */
+  private stopped = false;
   private lastEnd: RelayEndReason | null = null;
   private initializeParams: Message | null = null;
   private readonly hostWaiting = new Map<
@@ -181,6 +183,10 @@ export class LiveBridge {
 
   /** The agent host closed stdin: end the session cleanly. */
   async shutdown(): Promise<void> {
+    this.stopped = true;
+    // A connect_workspace call still opening its slot or the browser sees a
+    // newer generation and closes its connection instead of pairing.
+    this.generation += 1;
     const attempt = this.attempt;
     if (!attempt) return;
     if (attempt.channel) await attempt.channel.close('closed');
@@ -306,7 +312,17 @@ export class LiveBridge {
 
   // --- Pairing ------------------------------------------------------------
 
+  private superseded(): ReturnType<typeof toolError> {
+    return this.stopped
+      ? toolError('closed', 'The server is shutting down.')
+      : toolError('closed', 'A newer connect_workspace call replaced this one.');
+  }
+
   private async connect(id: JsonRpcId): Promise<void> {
+    if (this.stopped) {
+      this.answerTool(id, this.superseded());
+      return;
+    }
     const previous = this.attempt;
     if (previous) {
       this.attempt = null;
@@ -344,10 +360,7 @@ export class LiveBridge {
       this.answerTool(
         id,
         generation !== this.generation
-          ? toolError(
-              'closed',
-              'A newer connect_workspace call replaced this one.'
-            )
+          ? this.superseded()
           : toolError(
               'relay_unreachable',
               `Could not reach the OpenZCAD relay at ${origin}. Check the network connection, and that this deployment offers the live agent bridge, then call connect_workspace again.`
@@ -366,10 +379,7 @@ export class LiveBridge {
     if (generation !== this.generation) {
       link.close(1000);
       pairing.secret.fill(0);
-      this.answerTool(
-        id,
-        toolError('closed', 'A newer connect_workspace call replaced this one.')
-      );
+      this.answerTool(id, this.superseded());
       return;
     }
     let mode: Attempt['mode'] = 'link';
@@ -388,6 +398,11 @@ export class LiveBridge {
       }
       pairing = await deriveAgentChannelFallbackPairing(pairing.slotId);
       mode = 'code';
+      if (generation !== this.generation) {
+        link.close(1000);
+        this.answerTool(id, this.superseded());
+        return;
+      }
     }
 
     const attempt: Attempt = {
@@ -675,6 +690,13 @@ export class LiveBridge {
       )
         message.result.tools.push(CONNECT_TOOL);
       this.options.write(message);
+      return;
+    }
+    // A request from the tab would put words in the host's own interface
+    // (an `elicitation/create` under this server's name, say). The tab's
+    // tool session never asks the host anything: only notifications pass.
+    if (Object.hasOwn(message, 'id')) {
+      this.options.log('The tab sent a request to the agent host; dropped it.');
       return;
     }
     if (attempt.phase === 'ready') this.options.write(message);

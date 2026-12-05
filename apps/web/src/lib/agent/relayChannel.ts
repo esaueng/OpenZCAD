@@ -10,6 +10,7 @@
  * WHATWG `WebSocket` surface, which browsers and Node 22 both provide.
  */
 import {
+  AGENT_CHANNEL_MAX_FRAME_BYTES,
   AGENT_CHANNEL_MAX_PAYLOAD_BYTES,
   isAgentChannelError,
   type AgentChannelSession
@@ -56,7 +57,10 @@ export type RelayEndReason =
   | 'budget-exhausted'
   /** The relay could not keep up, or failed (4503). */
   | 'overloaded'
-  /** The socket dropped without a relay close code. */
+  /**
+   * The socket dropped without a relay close code, or the relay closed it
+   * before the other end's authenticated close arrived (a cut stream).
+   */
   | 'connection-lost'
   /** The relay refused the WebSocket upgrade (slot gone, taken or over a limit). */
   | 'relay-refused'
@@ -106,7 +110,8 @@ const END_MESSAGES: Readonly<Record<RelayEndReason, string>> = {
   'budget-exhausted':
     'This account’s monthly agent relay allowance is used up, so the relay ended the session.',
   overloaded: 'The relay was overloaded and ended the session.',
-  'connection-lost': 'The connection to the OpenZCAD relay was lost.',
+  'connection-lost':
+    'The connection was lost before the other end closed the live session.',
   'relay-refused':
     'The relay refused the connection. The link may have expired or been used, or the plan’s live agent sessions or monthly relay allowance may be used up.',
   'pairing-failed':
@@ -173,6 +178,19 @@ export interface RelaySocketLike {
 }
 
 const SOCKET_OPEN = 1;
+/** The relay's only text message is `{"type":"paired"}`. */
+const MAX_TEXT_MESSAGE_CHARS = 256;
+/**
+ * Messages that may wait unread: the handshake reads one at a time, and a
+ * session decrypts each as it arrives. A relay that floods either end past
+ * these bounds loses the connection, not the process's memory.
+ */
+export const RELAY_MAX_QUEUED_MESSAGES = 256;
+export const RELAY_MAX_QUEUED_BYTES = 8 * AGENT_CHANNEL_MAX_FRAME_BYTES;
+
+function messageBytes(message: ArrayBuffer | string): number {
+  return typeof message === 'string' ? message.length * 2 : message.byteLength;
+}
 
 /** How a relay socket ended. */
 export interface RelaySocketEnd {
@@ -197,6 +215,7 @@ export class RelayLink {
   private listener: ((message: ArrayBuffer | string) => void) | null = null;
   private end: RelaySocketEnd | null = null;
   private wasOpened = false;
+  private queuedBytes = 0;
 
   constructor(private readonly socket: RelaySocketLike) {
     socket.binaryType = 'arraybuffer';
@@ -229,8 +248,14 @@ export class RelayLink {
                   data.byteLength
                 ).slice().buffer
               : null;
-      // A Blob means `binaryType` was ignored: treat it as a protocol error.
-      if (message === null) {
+      // A Blob means `binaryType` was ignored; a message larger than the
+      // protocol allows is no channel message. Either ends the link.
+      if (
+        message === null ||
+        (typeof message === 'string'
+          ? message.length > MAX_TEXT_MESSAGE_CHARS
+          : message.byteLength > AGENT_CHANNEL_MAX_FRAME_BYTES)
+      ) {
         this.close(1000);
         return;
       }
@@ -239,7 +264,18 @@ export class RelayLink {
         const waiter = this.waiter;
         this.waiter = null;
         waiter(message);
-      } else this.queue.push(message);
+      } else {
+        this.queue.push(message);
+        this.queuedBytes += messageBytes(message);
+        if (
+          this.queue.length > RELAY_MAX_QUEUED_MESSAGES ||
+          this.queuedBytes > RELAY_MAX_QUEUED_BYTES
+        ) {
+          this.queue = [];
+          this.queuedBytes = 0;
+          this.close(1000);
+        }
+      }
     });
     const finish = (code: number, reason: string) => {
       if (this.end) return;
@@ -267,7 +303,11 @@ export class RelayLink {
    * passed first, when given: then the link is closed).
    */
   next(timeoutMs?: number): Promise<ArrayBuffer | string | null> {
-    if (this.queue.length > 0) return Promise.resolve(this.queue.shift()!);
+    if (this.queue.length > 0) {
+      const message = this.queue.shift()!;
+      this.queuedBytes -= messageBytes(message);
+      return Promise.resolve(message);
+    }
     if (this.end) return Promise.resolve(null);
     return new Promise((resolve) => {
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -289,6 +329,7 @@ export class RelayLink {
     this.listener = listener;
     const queued = this.queue;
     this.queue = [];
+    this.queuedBytes = 0;
     for (const message of queued) listener(message);
   }
 
@@ -331,6 +372,9 @@ export class EncryptedChannel {
   private receiving: Promise<unknown> = Promise.resolve();
   private finished: RelayEndReason | null = null;
   private peerClosed = false;
+  /** Frames received and not yet decrypted, bounded like the link's queue. */
+  private pendingFrames = 0;
+  private pendingBytes = 0;
 
   constructor(
     private readonly session: AgentChannelSession,
@@ -338,7 +382,26 @@ export class EncryptedChannel {
     private readonly handlers: ChannelHandlers
   ) {
     link.listen((message) => {
-      this.receiving = this.receiving.then(() => this.receive(message));
+      if (this.finished) return;
+      const size = messageBytes(message);
+      this.pendingFrames += 1;
+      this.pendingBytes += size;
+      if (
+        this.pendingFrames > RELAY_MAX_QUEUED_MESSAGES ||
+        this.pendingBytes > RELAY_MAX_QUEUED_BYTES
+      ) {
+        this.finish('overloaded');
+        link.close(1000);
+        return;
+      }
+      this.receiving = this.receiving.then(async () => {
+        try {
+          await this.receive(message);
+        } finally {
+          this.pendingFrames -= 1;
+          this.pendingBytes -= size;
+        }
+      });
     });
     void link.ended.then((end) => {
       // Queued behind every frame already received, as the protocol asks.
@@ -424,9 +487,14 @@ export class EncryptedChannel {
     try {
       await this.session.transportEnded();
     } catch {
-      // `truncated`: the reason comes from the relay's close code instead.
+      // `truncated`: the relay's close code says why, below.
     }
     if (this.peerClosed) this.finish('peer-closed');
-    else this.finish(relayEndReason(end.code, end.reason));
+    else {
+      // Without the peer's authenticated close, a plain close from the
+      // relay is a cut stream, whatever code came with it.
+      const reason = relayEndReason(end.code, end.reason);
+      this.finish(reason === 'peer-closed' ? 'connection-lost' : reason);
+    }
   }
 }
