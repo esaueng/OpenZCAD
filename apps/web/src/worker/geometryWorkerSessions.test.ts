@@ -348,6 +348,15 @@ describe('geometry worker persisted sessions', { timeout: 15_000 }, () => {
       post(scope, { type: 'sync', document: edited });
       await vi.advanceTimersByTimeAsync(3_000);
       expect(attempts).toBe(8);
+      // ...with its own rounds: a demand reopens its parked analysis.
+      post(scope, {
+        type: 'analysis-demand',
+        projectId: edited.projectId,
+        version: edited.version,
+        bodyIds: [body.bodyId]
+      });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(attempts).toBe(10);
     } finally {
       post(scope, { type: 'cancel' });
       vi.useRealTimers();
