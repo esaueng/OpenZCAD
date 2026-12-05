@@ -2,7 +2,11 @@ import {
   booleanConsumedBodyIds,
   listFeaturesInOrder
 } from '@openzcad/document-core';
-import { ownEntry, transformStampBodyIds } from '@openzcad/shared';
+import {
+  ownEntry,
+  splitOtherBodyIds,
+  transformStampBodyIds
+} from '@openzcad/shared';
 import type {
   BodyId,
   FeatureId,
@@ -140,9 +144,7 @@ export function failedHistoryExportBodies(
     const bodies = [
       ...inputBodyIds(feature),
       ...(feature.bodyId ? [feature.bodyId] : []),
-      ...(feature.data.featureKind === 'split'
-        ? [feature.data.secondBodyId]
-        : []),
+      ...splitOtherBodyIds(feature.data),
       ...transformStampBodyIds(feature.data),
       // With the stand-ins: a suppressed step after the failure hands the
       // failed feature's unfinished input on under its own id (#2382).

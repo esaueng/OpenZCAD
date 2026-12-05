@@ -90,6 +90,7 @@ import {
   assertProfileOperationContentSchema,
   assertTransformStampsSchema,
   assertReferenceAlignSchema,
+  assertSplitToolsSchema,
   assertHoleContentSchema,
   assertSketchObjectContentSchema,
   assertThreadContentSchema,
@@ -162,7 +163,11 @@ import {
   type HolePoints,
   type HoleStandard,
   type HoleTapped,
-  MAX_TRANSFORM_COPY_STAMPS
+  type SplitPiece,
+  MAX_TRANSFORM_COPY_STAMPS,
+  splitOtherBodyIds,
+  splitPieceNodeId,
+  splitPiecesProblem
 } from '@openzcad/shared';
 import {
   BODY_COLOR_CHOSEN_METADATA_KEY,
@@ -344,14 +349,43 @@ export function createBodyFeatureIds(): BodyFeatureIds {
 export interface SplitFeatureIds extends BodyFeatureIds {
   secondBodyId: BodyId;
   secondBodyNodeId: EntityId;
+  /**
+   * M11 (schema v170): the bodies of a Split's pieces past its first two, in
+   * piece order. Each body node's id is {@link splitPieceNodeId} of it.
+   */
+  moreBodyIds?: BodyId[];
 }
 
-export function createSplitFeatureIds(): SplitFeatureIds {
+/** `pieceCount` is how many pieces the Split makes (two for one plane). */
+export function createSplitFeatureIds(pieceCount = 2): SplitFeatureIds {
+  const more = Array.from({ length: Math.max(pieceCount - 2, 0) }, () =>
+    toBodyId(createId('body'))
+  );
   return {
     ...createBodyFeatureIds(),
     secondBodyId: toBodyId(createId('body')),
-    secondBodyNodeId: toEntityId(createId('ent'))
+    secondBodyNodeId: toEntityId(createId('ent')),
+    ...(more.length ? { moreBodyIds: more } : {})
   };
+}
+
+/**
+ * M11 (schema v170): the stored pieces for `sides`, reusing a Split's piece
+ * bodies by position (so the pieces an edit keeps keep their ids and names)
+ * and taking a fresh id from `fresh` for each piece past the ones it had.
+ * `bodyId` and `secondBodyId` are always the first two.
+ */
+export function splitPiecesFor(
+  sides: readonly string[],
+  bodyId: BodyId,
+  existing: Extract<FeatureData, { featureKind: 'split' }>,
+  fresh: () => BodyId = () => toBodyId(createId('body'))
+): SplitPiece[] {
+  const had = [bodyId, ...splitOtherBodyIds(existing)];
+  return sides.map((side, index) => ({
+    sides: side,
+    bodyId: had[index] ?? fresh()
+  }));
 }
 
 export function createSketchFeatureIds(objectCount = 1): SketchFeatureIds {
@@ -828,6 +862,17 @@ export interface SplitInput {
   plane: ModelingPlaneReference;
   /** M11: leave the input body live beside the two halves. */
   keepOriginal?: true;
+  /**
+   * M11 (schema v170): further cutting tools after `plane`, in order. With
+   * them, `pieceSides` names every piece the tools cut the body into.
+   */
+  tools?: ModelingPlaneReference[];
+  /**
+   * M11 (schema v170), with `tools`: each piece's sides, in piece order (see
+   * {@link SplitPiece}). The first two are `bodyId` and `secondBodyId`; one
+   * more body is made for each further entry.
+   */
+  pieceSides?: string[];
   ids?: SplitFeatureIds;
 }
 
@@ -4658,8 +4703,11 @@ export function datumPlaneDependents(
     } else if (data.featureKind === 'datum-csys') {
       // R01 (schema v99): a system on this plane's frame.
       uses = datumCsysPlaneSources(data.definition).some(usesDatum);
-    } else if (data.featureKind === 'mirror' || data.featureKind === 'split') {
+    } else if (data.featureKind === 'mirror') {
       uses = usesDatum(data.plane);
+    } else if (data.featureKind === 'split') {
+      // M11 (v170): any of a Split's tools.
+      uses = [data.plane, ...(data.tools ?? [])].some(usesDatum);
     } else if (data.featureKind === 'pattern' && data.mirrorPlane) {
       // M02 (schema v119): a mirror pattern's plane.
       uses = usesDatum(data.mirrorPlane);
@@ -5512,13 +5560,38 @@ export function addSplitFeature(
   input: SplitInput
 ): { document: ProjectDocument; bodyId: BodyId; secondBodyId: BodyId } {
   validateModelingPlane(document, input.plane, null);
+  for (const tool of input.tools ?? []) {
+    validateModelingPlane(document, tool, null);
+  }
   validateKeepOriginals({
     featureKind: 'split',
     keepOriginal: input.keepOriginal
   });
   const next = cloneDocument(document);
-  const ids = suppliedIds(input.ids) ?? createSplitFeatureIds();
+  const ids =
+    suppliedIds(input.ids) ??
+    createSplitFeatureIds(input.pieceSides?.length ?? 2);
   const { featureId, featureNodeId, bodyId, bodyNodeId } = ids;
+  // M11 (schema v170): a Split by several tools lists every piece it cuts.
+  const several = input.tools !== undefined || input.pieceSides !== undefined;
+  const pieceBodies = [bodyId, ids.secondBodyId, ...(ids.moreBodyIds ?? [])];
+  const pieces: SplitPiece[] | undefined = several
+    ? (input.pieceSides ?? []).map((sides, index) => ({
+        sides,
+        bodyId: pieceBodies[index]!
+      }))
+    : undefined;
+  if (several) {
+    if ((input.pieceSides?.length ?? 0) !== pieceBodies.length) {
+      throw new Error('A Split by several tools needs one body per piece.');
+    }
+    const problem = splitPiecesProblem({
+      tools: input.tools,
+      pieces,
+      secondBodyId: ids.secondBodyId
+    });
+    if (problem) throw new Error(problem);
+  }
   next.nodes[featureNodeId] = {
     id: featureNodeId,
     kind: 'feature',
@@ -5533,7 +5606,10 @@ export function addSplitFeature(
       targetBodyId: input.targetBodyId,
       plane: deepClone(input.plane),
       secondBodyId: ids.secondBodyId,
-      ...(input.keepOriginal === true ? { keepOriginal: true as const } : {})
+      ...(input.keepOriginal === true ? { keepOriginal: true as const } : {}),
+      ...(several
+        ? { tools: deepClone(input.tools ?? []), pieces: pieces! }
+        : {})
     }
   };
   const bodyNode = (
@@ -5554,6 +5630,27 @@ export function addSplitFeature(
     metadata: { color: featureColor('split') }
   });
   const sourceName = derivedBodyName(document, input.targetBodyId, input.name);
+  if (several) {
+    // M11 (schema v170): every piece is numbered in piece order, a name it
+    // keeps through each rebuild.
+    const nodeIds = [
+      bodyNodeId,
+      ids.secondBodyNodeId,
+      ...(ids.moreBodyIds ?? []).map(splitPieceNodeId)
+    ];
+    pieceBodies.forEach((pieceBodyId, index) => {
+      next.nodes[nodeIds[index]!] = bodyNode(
+        nodeIds[index]!,
+        pieceBodyId,
+        splitPieceName(sourceName, index)
+      );
+    });
+    next.featureOrder.push(featureId);
+    next.bodyOrder.push(...pieceBodies);
+    attachToPart(next, featureNodeId, ...nodeIds);
+    next.version += 1;
+    return { document: next, bodyId, secondBodyId: ids.secondBodyId };
+  }
   // M11: a kept original is still on screen under its own name, so the
   // positive half is labelled as a half rather than borrowing it.
   next.nodes[bodyNodeId] = bodyNode(
@@ -5571,6 +5668,11 @@ export function addSplitFeature(
   attachToPart(next, featureNodeId, bodyNodeId, ids.secondBodyNodeId);
   next.version += 1;
   return { document: next, bodyId, secondBodyId: ids.secondBodyId };
+}
+
+/** M11 (schema v170): the name of a Split's piece `index` (from 0). */
+export function splitPieceName(sourceName: string, index: number): string {
+  return `${sourceName} (piece ${index + 1})`;
 }
 
 /** Drills a hole feature; the target body is consumed by its drilled result. */
@@ -7234,7 +7336,7 @@ const FEATURE_DATA_KEYS: Record<FeatureKind, readonly string[]> = {
     'thread'
   ],
   // `secondBodyId` is body wiring, not a parameter: never patchable.
-  split: ['targetBodyId', 'plane', 'keepOriginal'],
+  split: ['targetBodyId', 'plane', 'keepOriginal', 'tools', 'pieces'],
   hole: [
     'targetBodyId',
     'faceHash',
@@ -7420,7 +7522,8 @@ const FEATURE_DATA_CLEARABLE_KEYS: Partial<
     'fixedPoint'
   ],
   boolean: ['keepOriginals'],
-  split: ['keepOriginal'],
+  // M11 (v170): a Split cut back to one plane drops its further tools.
+  split: ['keepOriginal', 'tools', 'pieces'],
   // M04 (v133): a cleared connection list or guide keeps section starts.
   loft: ['endPoint', 'connections', 'guides'],
   // M04 (v132): a cleared twist or scale is none.
@@ -7562,6 +7665,150 @@ function separateKeptResultName(
       : `${feature.name} Body`;
 }
 
+function splitMoreBodyIdsOf(feature: FeatureNode): BodyId[] {
+  return feature.data.featureKind === 'split' && feature.data.pieces
+    ? feature.data.pieces.slice(2).map((piece) => piece.bodyId)
+    : [];
+}
+
+/**
+ * M11 (v170): after a patch of a Split's tools, its body nodes match its
+ * pieces again. A piece the patch keeps keeps its node, id and name; one it
+ * adds gets a node of its own (id from {@link splitPieceNodeId}, so replay
+ * makes the same one) named by its position; one it drops loses its node.
+ * The first two pieces are always the feature's `bodyId` and `secondBodyId`,
+ * which no patch may move, and while they still carry the names a one-plane
+ * Split gave them they take piece names beside the new pieces.
+ */
+function reconcileSplitPieces(
+  document: ProjectDocument,
+  feature: FeatureNode,
+  before: { second: BodyId; more: BodyId[] }
+): void {
+  const data = feature.data;
+  if (data.featureKind !== 'split') return;
+  if (data.secondBodyId !== before.second) {
+    throw new Error("A Split's second body cannot be changed.");
+  }
+  if ((data.tools === undefined) !== (data.pieces === undefined)) {
+    throw new Error(
+      'A Split by several tools stores its tools and its pieces together.'
+    );
+  }
+  const problem = splitPiecesProblem(data);
+  if (problem) throw new Error(problem);
+  if (data.pieces && data.pieces[0]!.bodyId !== feature.bodyId) {
+    throw new Error("A Split's first piece must be its own body.");
+  }
+  const after = splitMoreBodyIdsOf(feature);
+  // A piece the patch adds is a body of its own: never one the document
+  // already has (another feature's, or one of this Split's own).
+  const had0 = new Set(before.more);
+  const taken = new Set<string>([
+    ...document.bodyOrder,
+    ...Object.values(document.nodes).flatMap((node) =>
+      node.kind === 'body' ? [node.bodyId] : []
+    )
+  ]);
+  for (const bodyId of after) {
+    if (!had0.has(bodyId) && taken.has(bodyId)) {
+      throw new Error(
+        `A new Split piece cannot take body ${String(bodyId)}, which already exists.`
+      );
+    }
+  }
+  const kept = new Set(after);
+  const dropped = before.more.filter((bodyId) => !kept.has(bodyId));
+  const had = new Set(before.more);
+  const partIds = new Set(
+    Object.values(document.nodes)
+      .filter((node) => node.kind === 'part' || node.kind === 'assembly')
+      .map((node) => node.id)
+  );
+  for (const bodyId of dropped) {
+    const node = findBodyNode(document, bodyId);
+    if (!node) continue;
+    delete document.nodes[node.id];
+    for (const partId of partIds) {
+      const part = document.nodes[partId];
+      if (part && (part.kind === 'part' || part.kind === 'assembly')) {
+        part.childIds = part.childIds.filter((id) => id !== node.id);
+      }
+    }
+  }
+  document.bodyOrder = document.bodyOrder.filter(
+    (bodyId) => !dropped.includes(bodyId)
+  );
+  const target = findBodyNode(document, data.targetBodyId);
+  const sourceName = target?.name ?? feature.name;
+  if (after.length > 0 && before.more.length === 0) {
+    // A one-plane Split's halves, still named as halves, become pieces 1
+    // and 2 beside the new ones; a name the user gave is left alone.
+    for (const [index, bodyId] of [
+      feature.bodyId,
+      data.secondBodyId
+    ].entries()) {
+      const node = bodyId ? findBodyNode(document, bodyId) : null;
+      if (
+        node &&
+        [sourceName, `${sourceName} (front)`, `${sourceName} (back)`].includes(
+          node.name
+        )
+      ) {
+        node.name = splitPieceName(sourceName, index);
+      }
+    }
+  }
+  const secondNode = findBodyNode(document, data.secondBodyId);
+  let anchor = document.bodyOrder.indexOf(data.secondBodyId);
+  after.forEach((bodyId, offset) => {
+    if (had.has(bodyId)) {
+      anchor = Math.max(anchor, document.bodyOrder.indexOf(bodyId));
+      return;
+    }
+    const nodeId = splitPieceNodeId(bodyId);
+    if (document.nodes[nodeId]) {
+      throw new Error(`Body node ${nodeId} already exists.`);
+    }
+    document.nodes[nodeId] = {
+      id: nodeId,
+      kind: 'body',
+      name: splitPieceName(sourceName, offset + 2),
+      parentId: secondNode?.parentId ?? document.activePartId,
+      revisionId: null,
+      bodyId,
+      featureId: feature.featureId,
+      bodyType: 'solid',
+      representationSource: 'brep',
+      exportableStep: true,
+      metadata: { color: featureColor('split') }
+    };
+    const parent = getNode(
+      document,
+      secondNode?.parentId ?? document.activePartId
+    );
+    if (parent && (parent.kind === 'part' || parent.kind === 'assembly')) {
+      const at = secondNode ? parent.childIds.indexOf(secondNode.id) : -1;
+      const lastPiece = Math.max(
+        at,
+        ...parent.childIds.map((id, index) => {
+          const child = document.nodes[id];
+          return child?.kind === 'body' && child.featureId === feature.featureId
+            ? index
+            : -1;
+        })
+      );
+      parent.childIds.splice(
+        lastPiece >= 0 ? lastPiece + 1 : parent.childIds.length,
+        0,
+        nodeId
+      );
+    }
+    anchor = anchor >= 0 ? anchor + 1 : document.bodyOrder.length;
+    document.bodyOrder.splice(anchor, 0, bodyId);
+  });
+}
+
 export function updateFeature(
   document: ProjectDocument,
   input: FeatureUpdateInput
@@ -7574,6 +7821,11 @@ export function updateFeature(
   if (input.name !== undefined && input.name.trim().length > 0) {
     feature.name = input.name.trim();
   }
+  // M11 (v170): the piece bodies a Split had before this patch.
+  const splitBodiesBefore =
+    feature.data.featureKind === 'split'
+      ? { second: feature.data.secondBodyId, more: splitMoreBodyIdsOf(feature) }
+      : null;
   if (input.data) {
     assertProfileOperationContentSchema(
       feature.featureKind,
@@ -7705,6 +7957,12 @@ export function updateFeature(
     feature.data.featureKind === 'split'
   ) {
     validateKeepOriginals(feature.data);
+    if (feature.data.featureKind === 'split' && splitBodiesBefore) {
+      // M11 (v170): judged on the merged data, so a patch that does not
+      // name its kind cannot add tools to an older document.
+      assertSplitToolsSchema(feature.data, document.schemaVersion);
+      reconcileSplitPieces(next, feature, splitBodiesBefore);
+    }
     separateKeptResultName(next, feature);
   } else if (feature.data.featureKind === 'fillet') {
     // M03 (v151): per-vertex radii go with the variable law; a patch that
@@ -7770,6 +8028,11 @@ export function updateFeature(
     feature.data.featureKind === 'split'
   ) {
     validateModelingPlane(next, feature.data.plane, feature.featureId);
+    if (feature.data.featureKind === 'split') {
+      for (const tool of feature.data.tools ?? []) {
+        validateModelingPlane(next, tool, feature.featureId);
+      }
+    }
   }
   validateFeatureDatumAxisRefs(next, feature.data, feature.featureId);
   if (feature.data.featureKind === 'pattern') {

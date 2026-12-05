@@ -101,8 +101,14 @@ const APPROVED_LAZY_ASSETS = [
     // geometry worker's copy stood at 1,146,252 bytes on main, 628 under the
     // edge; reusing a device-stored STEP translation (W01, #2603) adds about
     // 2.5 KB to its build loop. The tripwire stays a tripwire.
+    //
+    // 2026-12-05: raised by 8 KiB at the maintainer's direction. The
+    // largest copy stood at 1,153,568 bytes on main, 1,504 under the edge,
+    // after the I01 curve projection and M10 reference Align landed; the M11
+    // multi-tool Split builder (#2729) takes it to 1,157,094. The tripwire
+    // stays a tripwire.
     pattern: /^assets\/exact-[A-Za-z0-9_-]{8}\.js$/,
-    maxBytes: (1024 + 104) * 1024,
+    maxBytes: (1024 + 112) * 1024,
     reason: 'Exact geometry adapter, loaded behind its lazy boundary'
   },
   {
