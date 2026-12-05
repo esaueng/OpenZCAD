@@ -280,8 +280,8 @@ describe('useTileReorder by touch', () => {
       'the app leaves the screen',
       () => {
         const visibility = vi
-          .spyOn(document, 'visibilityState', 'get')
-          .mockReturnValue('hidden');
+          .spyOn(document, 'hidden', 'get')
+          .mockReturnValue(true);
         act(() => {
           document.dispatchEvent(new Event('visibilitychange'));
         });

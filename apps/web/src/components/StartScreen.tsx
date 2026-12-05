@@ -1032,14 +1032,10 @@ export function StartScreen({
     () => new Set()
   );
   const selectionAnchor = useRef<string | null>(null);
-  // The pick a phone's hold just made, and the selection before it: the same
-  // hold lifts the card, and dragging it takes the pick back (as moving a
-  // held icon dismisses its menu). Cleared by the next press on a card.
-  const heldPick = useRef<{
-    id: string;
-    before: ReadonlySet<string>;
-    anchor: string | null;
-  } | null>(null);
+  // The card a phone's hold just picked (or unpicked): the same hold lifts
+  // it, and dragging it takes the pick back, as moving a held icon puts its
+  // menu away. Cleared by the next press on a card.
+  const heldPick = useRef<string | null>(null);
   const [moveMenuOpen, setMoveMenuOpen] = useState(false);
   // A short line about a folder change, which the App's status never hears.
   const [notice, setNotice] = useState('');
@@ -1829,11 +1825,8 @@ export function StartScreen({
     },
     onCommit: (ids, moved) => commitOrder(ids, moved),
     onTouchDrag: (id) => {
-      const pick = heldPick.current;
+      if (heldPick.current === id) toggleSelected(id);
       heldPick.current = null;
-      if (pick?.id !== id) return;
-      setSelected(pick.before);
-      selectionAnchor.current = pick.anchor;
     }
   });
   // The column's folder list is dragged on its own, up and down. It saves
@@ -3957,11 +3950,7 @@ export function StartScreen({
             onOpenSettings={onOpenSettings}
             swipeActions={compactSwipeActions}
             onHold={(projectId) => {
-              heldPick.current = {
-                id: projectId,
-                before: selected,
-                anchor: selectionAnchor.current
-              };
+              heldPick.current = projectId;
               selectionAnchor.current = projectId;
               toggleSelected(projectId);
             }}

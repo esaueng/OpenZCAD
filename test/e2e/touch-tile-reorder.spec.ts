@@ -184,6 +184,8 @@ for (const device of [
           .toEqual([second, first]);
         // The page held still under the lifted card.
         expect(await scrolled(page)).toBe(0);
+        // The account has the order before the reload asks for it.
+        const saved = page.waitForResponse('**/api/projects/reorder');
         await finger.up();
         await finger.detach();
         await expect(card(page, first)).not.toHaveClass(/is-dragging/);
@@ -198,6 +200,7 @@ for (const device of [
         const moved = [second, first, ...NAMES.slice(2)];
         await expect.poll(() => cardOrder(page)).toEqual(moved);
 
+        await saved;
         await page.reload();
         await expect.poll(() => cardOrder(page)).toEqual(moved);
       }

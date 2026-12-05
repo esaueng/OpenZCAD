@@ -76,8 +76,6 @@ interface DragSession {
   into: { target: string; armed: boolean; timer: number | null } | null;
   /** A finger's press: it lifts after a hold rather than on travel. */
   touch: boolean;
-  /** The pending hold that lifts a touched tile. */
-  hold: number | null;
   /** A lifted finger has moved off its spot: the drag proper has begun. */
   travelled: boolean;
 }
@@ -251,19 +249,10 @@ export function useTileReorder({
   // was already there when the touch began, so each tile carries one from
   // the start; it cancels nothing until a tile is lifted. On the tiles, not
   // the window: a listener there would make every scroll of the page wait
-  // on the main thread.
-  const guarded = useRef(new WeakSet<HTMLElement>());
+  // on the main thread. The same listener added again is not added twice.
   useLayoutEffect(() => {
-    if (!enabled) {
-      return;
-    }
     for (const element of tileRefs.current.values()) {
-      if (!guarded.current.has(element)) {
-        guarded.current.add(element);
-        element.addEventListener('touchmove', holdPageStill, {
-          passive: false
-        });
-      }
+      element.addEventListener('touchmove', holdPageStill, { passive: false });
     }
   });
 
@@ -558,7 +547,6 @@ export function useTileReorder({
       frame: 0,
       into: null,
       touch: event.pointerType === 'touch',
-      hold: null,
       travelled: false
     };
     session.current = current;
@@ -590,18 +578,17 @@ export function useTileReorder({
         click.stopPropagation();
       };
       window.addEventListener('click', swallow, { capture: true, once: true });
-      const unswallow = () => {
+      const unswallow = () =>
         window.removeEventListener('click', swallow, { capture: true });
-        window.removeEventListener('pointerdown', unswallow, { capture: true });
-      };
+      // A finger's click can come a task or more after its lift; the next
+      // press is a new tap, whose click is its own.
       if (current.touch) {
-        // A finger's click can come a task or more after its lift; the next
-        // press is a new tap, whose click is its own.
-        window.addEventListener('pointerdown', unswallow, { capture: true });
-        window.setTimeout(unswallow, TOUCH_CLICK_MS);
-      } else {
-        window.setTimeout(unswallow, 0);
+        window.addEventListener('pointerdown', unswallow, {
+          capture: true,
+          once: true
+        });
       }
+      window.setTimeout(unswallow, current.touch ? TOUCH_CLICK_MS : 0);
       setDraggingId(null);
       const into = current.into;
       if (into?.timer != null) {
@@ -715,13 +702,8 @@ export function useTileReorder({
     };
     /** A finger held still: the tile lifts under it, ready to drag. */
     const lift = () => {
-      current.hold = null;
-      if (session.current !== current) {
-        return;
-      }
       document.documentElement.classList.add(LIFTED_ROOT_CLASS);
       activate();
-      follow(current);
     };
     const up = (pointer: PointerEvent) => {
       if (pointer.pointerId === current.pointerId) {
@@ -729,19 +711,9 @@ export function useTileReorder({
       }
     };
     const cancel = () => finish(false);
-    // A second finger is a pinch or a system gesture, not part of the drag.
-    const press = (pointer: PointerEvent) => {
-      if (pointer.pointerId !== current.pointerId) {
-        finish(false);
-      }
-    };
-    const hidden = () => {
-      if (document.visibilityState === 'hidden') {
-        finish(false);
-      }
-    };
-    // A held finger is the drag's, not the browser's menu for the picture.
-    const menu = (event: Event) => event.preventDefault();
+    // Every listener only a finger's press has, taken off at once.
+    const touchOff = new AbortController();
+    let hold = 0;
     const key = (keyboard: KeyboardEvent) => {
       if (keyboard.key === 'Escape' && current.active) {
         keyboard.preventDefault();
@@ -756,25 +728,16 @@ export function useTileReorder({
       window.removeEventListener('pointercancel', cancel);
       window.removeEventListener('keydown', key, { capture: true });
       window.removeEventListener('blur', cancel);
-      if (current.touch) {
-        if (current.hold !== null) {
-          window.clearTimeout(current.hold);
-          current.hold = null;
-        }
-        window.removeEventListener('pointerdown', press, { capture: true });
-        window.removeEventListener('contextmenu', menu, { capture: true });
-        window.removeEventListener('touchmove', holdPageStill);
-        touched.removeEventListener('touchmove', holdPageStill);
-        document.removeEventListener('visibilitychange', hidden);
-        document.documentElement.classList.remove(LIFTED_ROOT_CLASS);
-      }
+      touchOff.abort();
+      window.clearTimeout(hold);
       window.cancelAnimationFrame(current.frame);
       if (document.documentElement.hasPointerCapture?.(current.pointerId)) {
         document.documentElement.releasePointerCapture(current.pointerId);
       }
       document.documentElement.classList.remove(
         DRAGGING_ROOT_CLASS,
-        DRAGGING_OUT_ROOT_CLASS
+        DRAGGING_OUT_ROOT_CLASS,
+        LIFTED_ROOT_CLASS
       );
       document.documentElement.style.removeProperty(DRAG_ORIGIN_PROPERTY);
       session.current = null;
@@ -786,17 +749,37 @@ export function useTileReorder({
     window.addEventListener('keydown', key, { capture: true });
     window.addEventListener('blur', cancel);
     if (current.touch) {
-      window.addEventListener('pointerdown', press, { capture: true });
-      window.addEventListener('contextmenu', menu, { capture: true });
+      const { signal } = touchOff;
+      const on = { capture: true, signal };
+      // A second finger is a pinch or a system gesture, not part of the drag.
+      window.addEventListener(
+        'pointerdown',
+        (pointer) => pointer.pointerId !== current.pointerId && finish(false),
+        on
+      );
+      // A held finger is the drag's, not the browser's menu for the picture.
+      window.addEventListener(
+        'contextmenu',
+        (menu) => menu.preventDefault(),
+        on
+      );
+      document.addEventListener(
+        'visibilitychange',
+        () => document.hidden && finish(false),
+        on
+      );
       // A finger's moves all go to the node it first touched, even once that
       // node has left the page: a picture that loaded under the finger
       // during the hold, or the tile itself, taken into another group as a
       // new element. Neither the tile's listener nor the window's sees a
       // move there, so the node carries its own.
-      touched.addEventListener('touchmove', holdPageStill, { passive: false });
-      window.addEventListener('touchmove', holdPageStill, { passive: false });
-      document.addEventListener('visibilitychange', hidden);
-      current.hold = window.setTimeout(lift, TOUCH_HOLD_MS);
+      for (const target of [touched, window]) {
+        target.addEventListener('touchmove', holdPageStill, {
+          passive: false,
+          signal
+        });
+      }
+      hold = window.setTimeout(lift, TOUCH_HOLD_MS);
     }
   }
 
