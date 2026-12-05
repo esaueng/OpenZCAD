@@ -59,6 +59,24 @@ export function sectionPickRefusal(state: SectionPickState): string | null {
 }
 
 /**
+ * Whether a primitive face's resize holds the pointer, after the viewer
+ * reports a drag starting or ending. Only the face's resize counts: every
+ * other handle's drag shows as its operation's `dragging` phase, and a
+ * Move's as the open Move, so another pointer's drag ending (a radius
+ * handle let go with a finger still on a face) cannot clear it. `teardown`:
+ * the scene went away under a drag still held, which lets go of it.
+ */
+export function faceResizeHeld(
+  held: boolean,
+  dragging: boolean,
+  source?: 'move' | 'face' | 'teardown'
+): boolean {
+  if (source === 'face') return dragging;
+  if (source === 'teardown') return false;
+  return held;
+}
+
+/**
  * The status line's text for an armed pick, or null to leave the line as
  * it is. `miss`: a click that hit nothing, which keeps the pick armed.
  * In the compact View tray the stage stands its own prompt, with Cancel,

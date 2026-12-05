@@ -1408,6 +1408,7 @@ import {
 import {
   SECTION_PICK_NOTHING,
   sectionCutOnFace,
+  faceResizeHeld,
   sectionPickRefusal as sectionPickRefusalFor,
   sectionPickStatus
 } from './lib/sectionFacePick';
@@ -4313,10 +4314,10 @@ export function App() {
    */
   const [sectionPick, setSectionPick] = useState(false);
   /**
-   * Whether a viewport handle's drag holds the pointer, as the viewer reports
-   * it: also a primitive face's resize, which no operation's phase shows.
+   * Whether a primitive face's resize holds the pointer, as the viewer
+   * reports it (see {@link faceResizeHeld}): no operation's phase shows it.
    */
-  const [viewportDragHeld, setViewportDragHeld] = useState(false);
+  const [faceResizeDragHeld, setFaceResizeDragHeld] = useState(false);
   const editToFaceSetter = useRef<((target: ExtrudeFaceTarget) => void) | null>(
     null
   );
@@ -17258,7 +17259,7 @@ export function App() {
       cuttable: viewerBodies.some((body) => !body.consumed),
       assemble: assembleMode,
       dragging:
-        viewportDragHeld ||
+        faceResizeDragHeld ||
         (isOperationState(interaction) && interaction.phase === 'dragging'),
       busy:
         measuring ||
@@ -45235,7 +45236,9 @@ export function App() {
               }
             }}
             onDirectManipulationChange={(dragging, source) => {
-              setViewportDragHeld(dragging);
+              setFaceResizeDragHeld((held) =>
+                faceResizeHeld(held, dragging, source)
+              );
               // A face's resize and a torn-down scene own no operation.
               if (
                 source === 'move' ||

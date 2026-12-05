@@ -15,7 +15,8 @@ import {
   SECTION_PICK_REFUSAL,
   sectionCutOnFace,
   sectionPickRefusal,
-  sectionPickStatus
+  sectionPickStatus,
+  faceResizeHeld
 } from './sectionFacePick';
 
 const bodyId = 'body_box' as BodyId;
@@ -266,5 +267,29 @@ describe('sectionPickStatus', () => {
     // A curved face's refusal, then a quick tap on empty space: the miss
     // wrote an empty line and took the refusal down before its dwell.
     expect(sectionPickStatus(true, true)).toBeNull();
+  });
+});
+
+describe('faceResizeHeld', () => {
+  it('holds from a face resize starting until it ends', () => {
+    expect(faceResizeHeld(false, true, 'face')).toBe(true);
+    expect(faceResizeHeld(true, false, 'face')).toBe(false);
+  });
+
+  it('keeps a held face resize through another drag ending', () => {
+    // A finger holds a box face; the mouse lets go of a radius handle.
+    expect(faceResizeHeld(true, false)).toBe(true);
+    expect(faceResizeHeld(true, false, 'move')).toBe(true);
+  });
+
+  it('is not held by a Move drag, which can end without reporting', () => {
+    // Left released under a held right button skips Move's own release:
+    // a Move that set it would leave Pick refused after both are up.
+    expect(faceResizeHeld(false, true, 'move')).toBe(false);
+    expect(faceResizeHeld(false, true)).toBe(false);
+  });
+
+  it('lets go when the scene goes away under a held drag', () => {
+    expect(faceResizeHeld(true, false, 'teardown')).toBe(false);
   });
 });

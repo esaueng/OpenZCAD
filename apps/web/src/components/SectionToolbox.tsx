@@ -319,9 +319,10 @@ export function SectionToolbox({
   // and pinned it there.
   const [gestureOffset, setGestureOffset] = useState<number | null>(null);
   const holdGesture = () => setGestureOffset((held) => held ?? section.offset);
-  // Whether a pointer holds the slider: a key released mid-drag commits
-  // its step, but the drag goes on, and keeps its span until it ends.
-  const sliderPointerHeld = useRef(false);
+  // The pointer that holds the slider, or null: a key released mid-drag
+  // commits its step, but the drag goes on, and keeps its span until that
+  // pointer ends (another pointer's tap does not end it).
+  const sliderPointer = useRef<number | null>(null);
   if (sourceOffset !== section.offset) {
     setSourceOffset(section.offset);
     setDraft(formatSectionOffset(section.offset));
@@ -533,8 +534,18 @@ export function SectionToolbox({
   }
 
   function releaseSliderPointer() {
-    sliderPointerHeld.current = false;
+    sliderPointer.current = null;
     commitSlider();
+  }
+
+  /** A pointer let go: the one that holds the slider ends its gesture. */
+  function endSliderPointer(event: { pointerId: number }) {
+    const held = sliderPointer.current;
+    if (held !== null && held !== event.pointerId) {
+      commitSlider({ keepGesture: true });
+      return;
+    }
+    releaseSliderPointer();
   }
 
   return (
@@ -729,8 +740,8 @@ export function SectionToolbox({
           disabled={!active}
           value={shownOffset}
           style={{ '--section-fill': `${fill}%` } as CSSProperties}
-          onPointerDown={() => {
-            sliderPointerHeld.current = true;
+          onPointerDown={(event) => {
+            sliderPointer.current ??= event.pointerId;
             holdGesture();
           }}
           onChange={(event) => {
@@ -770,13 +781,13 @@ export function SectionToolbox({
             pendingSliderOffset.current = offset;
             onOffset(offset);
           }}
-          onPointerUp={releaseSliderPointer}
-          onPointerCancel={releaseSliderPointer}
+          onPointerUp={endSliderPointer}
+          onPointerCancel={endSliderPointer}
           onKeyUp={(event) => {
             // Only the slider's own keys move it, so only their release
             // commits: releasing Shift mid-drag must not end the drag.
             if (SLIDER_KEYS.has(event.key)) {
-              commitSlider({ keepGesture: sliderPointerHeld.current });
+              commitSlider({ keepGesture: sliderPointer.current !== null });
             }
           }}
           onBlur={releaseSliderPointer}

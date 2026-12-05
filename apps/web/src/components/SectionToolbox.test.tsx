@@ -776,6 +776,38 @@ describe('a cut on a picked face', () => {
     expect(slider.getAttribute('max')).toBe('-3.5');
   });
 
+  it('holds the run-out span through another pointer let go mid-drag', () => {
+    function Live() {
+      const [offset, setOffset] = useState(-0.2);
+      return (
+        <SectionToolbox
+          section={{ ...onFace, offset }}
+          range={{ min: -35, max: -30 }}
+          outline={{ kind: 'clipping' }}
+          units="mm"
+          onSwitch={vi.fn()}
+          onPlane={vi.fn()}
+          onOffset={setOffset}
+          onCommit={vi.fn()}
+          onExport={vi.fn()}
+          onPick={vi.fn()}
+          sourceLost="Face 12 · Body 1 is gone · the cut stays where it was."
+        />
+      );
+    }
+    render(<Live />);
+    const slider = screen.getByRole('slider', { name: 'Section plane offset' });
+    // The mouse holds the thumb; a finger taps the slider and lifts.
+    fireEvent.pointerDown(slider, { pointerId: 1 });
+    fireEvent.keyDown(slider, { key: 'ArrowLeft' });
+    fireEvent.keyUp(slider, { key: 'ArrowLeft' });
+    fireEvent.pointerDown(slider, { pointerId: 2 });
+    fireEvent.pointerUp(slider, { pointerId: 2 });
+    expect(slider.getAttribute('max')).toBe('-0.2');
+    fireEvent.pointerUp(slider, { pointerId: 1 });
+    expect(slider.getAttribute('max')).toBe('-0.225');
+  });
+
   it('lets go of a held span on blur and on a canceled pointer', () => {
     function Live() {
       const [offset, setOffset] = useState(-0.2);
