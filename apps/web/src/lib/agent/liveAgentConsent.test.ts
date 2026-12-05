@@ -1,6 +1,15 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { createAgentApi } from '@openzcad/agent-api';
-import { decodeAssistantConsent, fromBase64Url } from '@openzcad/crypto';
+import {
+  decodeAssistantConsent,
+  decodeLiveAgentConsent,
+  encodeAssistantConsent,
+  encodeLiveAgentConsent,
+  fromBase64Url,
+  macAssistantConsent,
+  macLiveAgentConsent,
+  toBase64Url
+} from '@openzcad/crypto';
 import {
   ASSISTANT_CONSENT_COPY_VERSION,
   LIVE_AGENT_CONSENT_COPY_VERSION,
@@ -17,19 +26,29 @@ import {
   LIVE_AGENT_CONSENT_ITEMS,
   LIVE_AGENT_CONSENT_TOOLS_BY_COPY_VERSION
 } from './liveAgentConsentCopy';
+import {
+  resetLiveAgentConsentStopsForTests,
+  stopLiveAgentConsent
+} from './liveAgentConsentStops';
 
 const USER = 'user-1';
 const PROJECT = 'project-1';
 const ASSISTANT_ROUTE = 'v2|deployment|openrouter|model|abc';
+const ACCOUNT_KEY = new Uint8Array(32).fill(5);
 
-/** An account that stores one record per project, as the Worker does. */
-function account() {
-  const stored = new Map<string, E2eeAssistantConsentRecord>();
+/**
+ * One consent store as the Worker keeps it: a row per project, refusing
+ * another kind's record, as each route's decoder does.
+ */
+function store(decode: (bytes: Uint8Array) => { allowed: boolean }) {
+  const rows = new Map<string, E2eeAssistantConsentRecord>();
   const api: consentModule.AssistantConsentApi = {
-    list: async () => ({ consents: [...stored.values()] }),
-    load: async (projectId) => ({ consent: stored.get(projectId) ?? null }),
+    list: async () => ({ consents: [...rows.values()] }),
+    load: async (projectId) => ({ consent: rows.get(projectId) ?? null }),
     save: async (projectId, request) => {
-      const decoded = decodeAssistantConsent(fromBase64Url(request.record));
+      const decoded = decode(fromBase64Url(request.record)) as ReturnType<
+        typeof decodeAssistantConsent
+      >;
       const record: E2eeAssistantConsentRecord = {
         projectId,
         record: request.record,
@@ -39,26 +58,50 @@ function account() {
         route: decoded.route,
         sequence: decoded.sequence,
         updatedAt: '2026-12-05T00:00:00.000Z',
-        revokedAt: null
+        revokedAt: decoded.allowed ? null : '2026-12-05T00:00:00.000Z'
       };
-      stored.set(projectId, record);
+      rows.set(projectId, record);
       return { consent: record };
     },
     members: async () => ({ consents: [] })
   };
-  const ctx: consentModule.AssistantConsentContext = {
-    userId: USER,
-    accountKey: new Uint8Array(32).fill(5),
-    api,
-    pins: consentModule.memoryConsentPins()
-  };
-  const deps: LiveAgentConsentDeps = { context: () => ctx };
-  return { ctx, deps, stored };
+  return { api, rows };
 }
 
+/** An account with both stores, and this device's two contexts. */
+function account() {
+  const assistant = store(decodeAssistantConsent);
+  const agent = store(decodeLiveAgentConsent);
+  const assistantCtx: consentModule.AssistantConsentContext = {
+    userId: USER,
+    accountKey: ACCOUNT_KEY,
+    api: assistant.api,
+    pins: consentModule.memoryConsentPins()
+  };
+  const agentCtx: consentModule.AssistantConsentContext = {
+    userId: USER,
+    accountKey: ACCOUNT_KEY,
+    api: agent.api,
+    pins: consentModule.memoryConsentPins(),
+    kind: 'live-agent'
+  };
+  const deps: LiveAgentConsentDeps = { context: () => agentCtx };
+  const assistantPermits = async () =>
+    consentModule.consentPermits(
+      await consentModule.loadAssistantConsent(assistantCtx, PROJECT),
+      ASSISTANT_ROUTE
+    );
+  return { assistant, agent, assistantCtx, agentCtx, deps, assistantPermits };
+}
+
+afterEach(() => {
+  localStorage.clear();
+  resetLiveAgentConsentStopsForTests();
+});
+
 describe('the live agent consent', () => {
-  it('asks until allowed, then verifies under the account key', async () => {
-    const { deps, stored } = account();
+  it('asks until allowed, then verifies its own record under the account key', async () => {
+    const { deps, agent, assistant } = account();
     await expect(checkLiveAgentConsent(USER, PROJECT, deps)).resolves.toEqual({
       kind: 'ask',
       floor: 0
@@ -66,57 +109,183 @@ describe('the live agent consent', () => {
     await expect(allowLiveAgentConsent(USER, PROJECT, 0, deps)).resolves.toBe(
       true
     );
-    expect(stored.get(PROJECT)).toMatchObject({
+    const row = agent.rows.get(PROJECT)!;
+    expect(row).toMatchObject({
       allowed: true,
       route: LIVE_AGENT_CONSENT_ROUTE,
-      copyVersion: LIVE_AGENT_CONSENT_COPY_VERSION
+      copyVersion: LIVE_AGENT_CONSENT_COPY_VERSION,
+      sequence: 1
     });
+    // A record of its own kind, in its own store.
+    expect(decodeLiveAgentConsent(fromBase64Url(row.record)).projectId).toBe(
+      PROJECT
+    );
+    expect(assistant.rows.size).toBe(0);
     await expect(checkLiveAgentConsent(USER, PROJECT, deps)).resolves.toEqual({
       kind: 'allowed'
     });
   });
 
-  it('never stands in for the assistant’s consent, nor the other way', async () => {
-    const { ctx, deps } = account();
-    await allowLiveAgentConsent(USER, PROJECT, 0, deps);
-    const agentState = await consentModule.loadAssistantConsent(ctx, PROJECT);
-    expect(consentModule.liveAgentConsentPermits(agentState)).toBe(true);
-    expect(consentModule.consentPermits(agentState, ASSISTANT_ROUTE)).toBe(
-      false
-    );
-    expect(
-      consentModule.consentPermits(agentState, LIVE_AGENT_CONSENT_ROUTE)
-    ).toBe(false);
-
-    // The assistant's own Allow writes its copy and route; the agent asks
-    // again, past the record it replaced.
-    const assistantState = await consentModule.saveAssistantConsent(
-      ctx,
+  it('allowing or revoking one consent leaves the other as it was', async () => {
+    const { deps, assistantCtx, agentCtx, assistantPermits } = account();
+    // The assistant allowed first; then the agent.
+    await consentModule.saveAssistantConsent(
+      assistantCtx,
       PROJECT,
       { allowed: true, route: ASSISTANT_ROUTE },
+      0
+    );
+    await allowLiveAgentConsent(USER, PROJECT, 0, deps);
+    expect(await assistantPermits()).toBe(true);
+    await expect(checkLiveAgentConsent(USER, PROJECT, deps)).resolves.toEqual({
+      kind: 'allowed'
+    });
+
+    // Revoking the assistant leaves the agent allowed, without asking.
+    const assistantState = await consentModule.loadAssistantConsent(
+      assistantCtx,
+      PROJECT
+    );
+    await consentModule.saveAssistantConsent(
+      assistantCtx,
+      PROJECT,
+      { allowed: false, route: '' },
+      consentModule.consentFloor(assistantState)
+    );
+    expect(await assistantPermits()).toBe(false);
+    await expect(checkLiveAgentConsent(USER, PROJECT, deps)).resolves.toEqual({
+      kind: 'allowed'
+    });
+
+    // Allowing the assistant again, then revoking the agent, leaves the
+    // assistant allowed.
+    await consentModule.saveAssistantConsent(
+      assistantCtx,
+      PROJECT,
+      { allowed: true, route: ASSISTANT_ROUTE },
+      2
+    );
+    const agentState = await consentModule.loadAssistantConsent(
+      agentCtx,
+      PROJECT
+    );
+    await consentModule.saveAssistantConsent(
+      agentCtx,
+      PROJECT,
+      { allowed: false, route: '' },
       consentModule.consentFloor(agentState)
     );
-    expect(assistantState).toMatchObject({
-      copyVersion: ASSISTANT_CONSENT_COPY_VERSION
-    });
-    expect(consentModule.consentPermits(assistantState, ASSISTANT_ROUTE)).toBe(
-      true
-    );
-    expect(consentModule.liveAgentConsentPermits(assistantState)).toBe(false);
-    await expect(checkLiveAgentConsent(USER, PROJECT, deps)).resolves.toEqual({
-      kind: 'ask',
-      floor: 2
-    });
-  });
-
-  it('refuses a record the account key did not MAC', async () => {
-    const { deps, stored } = account();
-    await allowLiveAgentConsent(USER, PROJECT, 0, deps);
-    const record = stored.get(PROJECT)!;
-    stored.set(PROJECT, { ...record, recordMac: 'A'.repeat(43) });
     await expect(
       checkLiveAgentConsent(USER, PROJECT, deps)
     ).resolves.toMatchObject({ kind: 'ask' });
+    expect(await assistantPermits()).toBe(true);
+  });
+
+  it('never accepts a record the server made: another key, the assistant’s, or an older one', async () => {
+    const { deps, agent, assistant, assistantCtx } = account();
+    await allowLiveAgentConsent(USER, PROJECT, 0, deps);
+    const genuine = agent.rows.get(PROJECT)!;
+    const asks = async () =>
+      expect(checkLiveAgentConsent(USER, PROJECT, deps)).resolves.toMatchObject(
+        { kind: 'ask' }
+      );
+
+    // A MAC the account key did not make.
+    agent.rows.set(PROJECT, { ...genuine, recordMac: 'A'.repeat(43) });
+    await asks();
+
+    // A newer record MAC'd under another key.
+    const forged = encodeLiveAgentConsent({
+      userId: USER,
+      projectId: PROJECT,
+      allowed: true,
+      copyVersion: LIVE_AGENT_CONSENT_COPY_VERSION,
+      route: LIVE_AGENT_CONSENT_ROUTE,
+      sequence: 9
+    });
+    agent.rows.set(PROJECT, {
+      ...genuine,
+      record: toBase64Url(forged),
+      recordMac: toBase64Url(
+        await macLiveAgentConsent(new Uint8Array(32).fill(6), forged)
+      ),
+      sequence: 9
+    });
+    await asks();
+
+    // The account's genuine assistant consent, replayed as the agent's.
+    await consentModule.saveAssistantConsent(
+      assistantCtx,
+      PROJECT,
+      { allowed: true, route: ASSISTANT_ROUTE },
+      0
+    );
+    agent.rows.set(PROJECT, { ...assistant.rows.get(PROJECT)!, sequence: 9 });
+    await asks();
+    // Even one naming the agent's route and copy under the assistant's kind.
+    const replay = encodeAssistantConsent({
+      userId: USER,
+      projectId: PROJECT,
+      allowed: true,
+      copyVersion: LIVE_AGENT_CONSENT_COPY_VERSION,
+      route: LIVE_AGENT_CONSENT_ROUTE,
+      sequence: 9
+    });
+    agent.rows.set(PROJECT, {
+      ...genuine,
+      record: toBase64Url(replay),
+      recordMac: toBase64Url(await macAssistantConsent(ACCOUNT_KEY, replay)),
+      sequence: 9
+    });
+    await asks();
+
+    // The genuine record back, after this device saw nothing newer: fine.
+    agent.rows.set(PROJECT, genuine);
+    await expect(checkLiveAgentConsent(USER, PROJECT, deps)).resolves.toEqual({
+      kind: 'allowed'
+    });
+    // An allowed record older than one this device saw: a rollback.
+    const agentCtx = deps.context!(consentModule, USER)!;
+    await consentModule.saveAssistantConsent(
+      agentCtx,
+      PROJECT,
+      { allowed: false, route: '' },
+      1
+    );
+    agent.rows.set(PROJECT, genuine);
+    await asks();
+  });
+
+  it('is not the assistant’s check: the agent’s record never permits the assistant', async () => {
+    const { deps, agentCtx } = account();
+    await allowLiveAgentConsent(USER, PROJECT, 0, deps);
+    const state = await consentModule.loadAssistantConsent(agentCtx, PROJECT);
+    expect(consentModule.liveAgentConsentPermits(state)).toBe(true);
+    expect(consentModule.consentPermits(state, LIVE_AGENT_CONSENT_ROUTE)).toBe(
+      false
+    );
+    expect(state).toMatchObject({
+      copyVersion: LIVE_AGENT_CONSENT_COPY_VERSION
+    });
+    expect(LIVE_AGENT_CONSENT_COPY_VERSION).not.toBe(
+      ASSISTANT_CONSENT_COPY_VERSION
+    );
+  });
+
+  it('a Revoke on this device holds until an Allow here, whatever the account says', async () => {
+    const { deps } = account();
+    await allowLiveAgentConsent(USER, PROJECT, 0, deps);
+    // The revocation's write never landed: the account still allows.
+    stopLiveAgentConsent(USER, PROJECT);
+    await expect(
+      checkLiveAgentConsent(USER, PROJECT, deps)
+    ).resolves.toMatchObject({ kind: 'ask', floor: 1 });
+    await expect(allowLiveAgentConsent(USER, PROJECT, 1, deps)).resolves.toBe(
+      true
+    );
+    await expect(checkLiveAgentConsent(USER, PROJECT, deps)).resolves.toEqual({
+      kind: 'allowed'
+    });
   });
 
   it('cannot connect while encryption is locked on this device', async () => {
@@ -126,12 +295,12 @@ describe('the live agent consent', () => {
   });
 
   it('says so when the server stores no consent', async () => {
-    const { ctx } = account();
+    const { agentCtx } = account();
     const failing: LiveAgentConsentDeps = {
       context: () => ({
-        ...ctx,
+        ...agentCtx,
         api: {
-          ...ctx.api,
+          ...agentCtx.api,
           load: async () => {
             throw Object.assign(new Error('off'), { status: 503 });
           }
@@ -141,6 +310,26 @@ describe('the live agent consent', () => {
     await expect(
       checkLiveAgentConsent(USER, PROJECT, failing)
     ).resolves.toMatchObject({ kind: 'unavailable', reason: /doesn’t store/ });
+  });
+
+  it('carries over nothing from a Worker without the agent’s records', async () => {
+    const { agentCtx, assistantCtx } = account();
+    const missing = (ctx: consentModule.AssistantConsentContext) => ({
+      ...ctx,
+      api: {
+        ...ctx.api,
+        list: async () => {
+          throw Object.assign(new Error('off'), { status: 503 });
+        }
+      }
+    });
+    await expect(
+      consentModule.resealConsentsAfterRotation(missing(agentCtx))
+    ).resolves.toBe(true);
+    // The assistant's stays pending, as before.
+    await expect(
+      consentModule.resealConsentsAfterRotation(missing(assistantCtx))
+    ).resolves.toBe(false);
   });
 });
 

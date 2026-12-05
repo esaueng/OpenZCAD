@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { AgentScope } from '@openzcad/agent-api';
 import { fakeRelayModule } from '../../test/fakeRelayAgentPipe';
-import { ASSISTANT_STOP_PREFIX } from '../e2ee/assistantConsentGrants';
+import { LIVE_AGENT_STOP_PREFIX } from './liveAgentConsentStops';
 import {
   LIVE_AGENT_CONSENT_RECHECK_MS,
   LiveAgentConnections,
@@ -377,12 +377,18 @@ describe('an encrypted project’s consent while connected', () => {
     expect(manager.list()[0]?.phase).toBe('ended');
   });
 
-  it('ends when another tab’s Stop names the project, whatever the account says', async () => {
+  it('ends when another tab’s Revoke names the project, whatever the account says', async () => {
     const { manager } = await consentSession(async () => true);
-    manager.consentStopped(null, `${ASSISTANT_STOP_PREFIX}user-1:other`);
+    const mark = (projectId: string, newValue: string | null) => ({
+      key: `${LIVE_AGENT_STOP_PREFIX}user-1:${projectId}`,
+      newValue
+    });
+    manager.consentStopped(null, mark('other', 'm1'));
+    // An Allow there removes its mark: not a Revoke.
+    manager.consentStopped(null, mark('p1', null));
     await Promise.resolve();
     expect(manager.list()[0]?.phase).toBe('connected');
-    manager.consentStopped(null, `${ASSISTANT_STOP_PREFIX}user-1:p1`);
+    manager.consentStopped(null, mark('p1', 'm2'));
     expect(manager.list()[0]?.phase).toBe('ended');
   });
 

@@ -28,9 +28,9 @@ import {
 import type { LiveAgentHost } from '../../lib/agent/liveAgentWorkspace';
 import { latestLiveAgentHost } from '../../lib/agent/inProcessAgentPipe';
 import {
-  ASSISTANT_CONSENT_STOPPED_EVENT,
-  isAssistantGrantKey
-} from '../../lib/e2ee/assistantConsentGrants';
+  LIVE_AGENT_CONSENT_STOPPED_EVENT,
+  LIVE_AGENT_STOP_PREFIX
+} from '../../lib/agent/liveAgentConsentStops';
 import { useModalFocus } from '../../lib/useModalFocus';
 import { LiveAgentConsentDialog } from './LiveAgentConsentDialog';
 
@@ -122,9 +122,10 @@ export function LiveAgentConnect({
   // Losing the right to connect (made a viewer, a share link, encryption
   // unsettled) ends a pending card and a running session alike.
   useEffect(() => liveAgentConnections.block(refusal), [refusal]);
-  // A Stop or Revoke of an encrypted project's consent: in this tab it
-  // names the project; another tab's changes the stop generation in
-  // storage, and every consent-held session verifies again.
+  // A Revoke of the agent's consent on an encrypted project (Settings ›
+  // Encryption; never the assistant's Stop): in this tab it names the
+  // project; another tab's writes its mark, and consent-held sessions on
+  // that project end while the rest verify again.
   useEffect(() => {
     const stopped = (event: Event) => {
       const detail = (event as CustomEvent<{ projectId?: unknown }>).detail;
@@ -133,18 +134,22 @@ export function LiveAgentConnect({
       );
     };
     const storage = (event: StorageEvent) => {
-      if (event.key !== null && !isAssistantGrantKey(event.key)) return;
-      // A Stop replaces or removes an existing generation. A new key is
-      // only the assistant reserving one before its own prompt: no Stop,
-      // so sessions just verify again.
-      const stopKey =
-        event.key !== null && event.oldValue !== null ? event.key : undefined;
-      liveAgentConnections.consentStopped(null, stopKey);
+      // Storage cleared (`key` null): verify again. A mark removed is an
+      // Allow there, not a Revoke.
+      if (event.key === null) liveAgentConnections.consentStopped(null);
+      else if (
+        event.key.startsWith(LIVE_AGENT_STOP_PREFIX) &&
+        event.newValue !== null
+      )
+        liveAgentConnections.consentStopped(null, {
+          key: event.key,
+          newValue: event.newValue
+        });
     };
-    window.addEventListener(ASSISTANT_CONSENT_STOPPED_EVENT, stopped);
+    window.addEventListener(LIVE_AGENT_CONSENT_STOPPED_EVENT, stopped);
     window.addEventListener('storage', storage);
     return () => {
-      window.removeEventListener(ASSISTANT_CONSENT_STOPPED_EVENT, stopped);
+      window.removeEventListener(LIVE_AGENT_CONSENT_STOPPED_EVENT, stopped);
       window.removeEventListener('storage', storage);
     };
   }, []);

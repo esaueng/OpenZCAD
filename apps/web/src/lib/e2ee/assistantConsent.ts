@@ -19,12 +19,20 @@
  * unlocks (`resealConsentsAfterRotation`, `accountRecordRotation.ts`); a
  * consent no device vouches for reads as unverified, and choosing again
  * writes a fresh one.
+ *
+ * A live local agent's consent (L21 B5) is a record of its own kind
+ * (`ConsentRecordKind`): its own MAC label, route, pins and sequence, read
+ * through `liveAgentConsentContext`. The two never share a record, so
+ * allowing or revoking one leaves the other as it was.
  */
 import {
   encodeAssistantConsent,
+  encodeLiveAgentConsent,
   fromBase64Url,
   macAssistantConsent,
+  macLiveAgentConsent,
   openAssistantConsent,
+  openLiveAgentConsent,
   toBase64Url
 } from '@openzcad/crypto';
 import { attachSendCheck } from '../sendChecks';
@@ -32,6 +40,7 @@ import {
   ASSISTANT_CONSENT_COPY_VERSION,
   LIVE_AGENT_CONSENT_COPY_VERSION,
   LIVE_AGENT_CONSENT_ROUTE,
+  LIVE_AGENT_CONSENTS_ROUTE,
   type E2eeAssistantConsentListResponse,
   type E2eeAssistantConsentRecord,
   type E2eeAssistantConsentResponse,
@@ -48,6 +57,36 @@ import { E2eeApiError } from './e2eeApi';
 import { unlockedAccount } from './unlockedKeys';
 
 type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
+
+/** Which consent a context reads and writes: never the other's record. */
+export type ConsentRecordKind = 'assistant' | 'live-agent';
+
+const RECORDS = {
+  assistant: {
+    encode: encodeAssistantConsent,
+    mac: macAssistantConsent,
+    open: openAssistantConsent,
+    copyVersion: ASSISTANT_CONSENT_COPY_VERSION,
+    pin: 'openzcad:e2ee-assistant-consent-pin:v1:',
+    seen: 'openzcad:e2ee-assistant-consent-seen:v1:',
+    unverified:
+      'The account’s copy of your assistant choice for this project did not verify with your keys, so it is not trusted and nothing is sent.',
+    rollback:
+      'The account returned an older assistant choice for this project than this device has seen, so it is not trusted and nothing is sent.'
+  },
+  'live-agent': {
+    encode: encodeLiveAgentConsent,
+    mac: macLiveAgentConsent,
+    open: openLiveAgentConsent,
+    copyVersion: LIVE_AGENT_CONSENT_COPY_VERSION,
+    pin: 'openzcad:e2ee-live-agent-consent-pin:v1:',
+    seen: 'openzcad:e2ee-live-agent-consent-seen:v1:',
+    unverified:
+      'The account’s copy of your local agent choice for this project did not verify with your keys, so it is not trusted and nothing is sent.',
+    rollback:
+      'The account returned an older local agent choice for this project than this device has seen, so it is not trusted and nothing is sent.'
+  }
+} as const;
 
 export interface AssistantConsentApi {
   list(): Promise<E2eeAssistantConsentListResponse>;
@@ -101,17 +140,25 @@ async function call<T>(
 const ROUTE = '/api/e2ee/assistant-consents';
 
 export function createAssistantConsentApi(
-  fetcher: Fetch = desktopFetch
+  fetcher: Fetch = desktopFetch,
+  route: string = ROUTE
 ): AssistantConsentApi {
   const one = (projectId: string) =>
-    `${ROUTE}/${encodeURIComponent(projectId)}`;
+    `${route}/${encodeURIComponent(projectId)}`;
   return {
-    list: () => call(fetcher, ROUTE),
+    list: () => call(fetcher, route),
     load: (projectId) => call(fetcher, one(projectId)),
     save: (projectId, request) => call(fetcher, one(projectId), 'PUT', request),
     members: (projectId) => call(fetcher, `${one(projectId)}/members`),
     config: () => call(fetcher, '/api/e2ee/config')
   };
+}
+
+/** The live agent's records (no `/members`: nobody else is shown them). */
+export function createLiveAgentConsentApi(
+  fetcher: Fetch = desktopFetch
+): AssistantConsentApi {
+  return createAssistantConsentApi(fetcher, LIVE_AGENT_CONSENTS_ROUTE);
 }
 
 /** The highest consent sequence this device accepted, per account and project. */
@@ -136,9 +183,7 @@ export interface ConsentPinStore {
 }
 
 const PIN_KEY = (userId: string, projectId: string) =>
-  `openzcad:e2ee-assistant-consent-pin:v1:${userId}:${projectId}`;
-const SEEN_KEY = (userId: string, projectId: string) =>
-  `openzcad:e2ee-assistant-consent-seen:v1:${userId}:${projectId}`;
+  `${RECORDS.assistant.pin}${userId}:${projectId}`;
 
 function parseSeen(
   raw: string | null | undefined
@@ -166,8 +211,14 @@ function parseSeen(
 export function localStorageConsentPins(
   storage: GrantStorage | null = typeof window === 'undefined'
     ? null
-    : window.localStorage
+    : window.localStorage,
+  /** A live agent's pins are its own, and raise no assistant floor. */
+  kind: ConsentRecordKind = 'assistant'
 ): ConsentPinStore {
+  const PIN_KEY = (userId: string, projectId: string) =>
+    `${RECORDS[kind].pin}${userId}:${projectId}`;
+  const SEEN_KEY = (userId: string, projectId: string) =>
+    `${RECORDS[kind].seen}${userId}:${projectId}`;
   return {
     async read(userId, projectId) {
       try {
@@ -183,7 +234,8 @@ export function localStorageConsentPins(
       // The send gate's floor (`assistantConsentGrants.ts`): one key per
       // verified record, so no tab's write lowers it, unlike this pin's
       // read-then-write below, which serves only rollback detection.
-      raiseAssistantConsentFloor(userId, projectId, sequence, storage);
+      if (kind === 'assistant')
+        raiseAssistantConsentFloor(userId, projectId, sequence, storage);
       try {
         const current = await this.read(userId, projectId);
         // A pin only moves forward, whichever tab writes it.
@@ -220,6 +272,8 @@ export function localStorageConsentPins(
 }
 
 export function memoryConsentPins(): ConsentPinStore {
+  const SEEN_KEY = (userId: string, projectId: string) =>
+    `${RECORDS.assistant.seen}${userId}:${projectId}`;
   const pins = new Map<string, number>();
   const seen = new Map<string, { sequence: number; record: string }>();
   return {
@@ -266,6 +320,8 @@ export interface AssistantConsentContext {
    * for no other record.
    */
   readonly previousKey?: Uint8Array;
+  /** The assistant's record unless set (`liveAgentConsentContext`). */
+  readonly kind?: ConsentRecordKind;
 }
 
 /** The context's key changed since it was made: choose again. */
@@ -291,10 +347,8 @@ export type AssistantConsentState =
       readonly floor: number;
     };
 
-const UNVERIFIED_MESSAGE =
-  'The account’s copy of your assistant choice for this project did not verify with your keys, so it is not trusted and nothing is sent.';
-const ROLLBACK_MESSAGE =
-  'The account returned an older assistant choice for this project than this device has seen, so it is not trusted and nothing is sent.';
+const recordsOf = (ctx: Pick<AssistantConsentContext, 'kind'>) =>
+  RECORDS[ctx.kind ?? 'assistant'];
 
 type OpenedConsent = Awaited<ReturnType<typeof openAssistantConsent>>;
 
@@ -312,9 +366,10 @@ async function openUnderAllowedKey(
 ): Promise<{ opened: OpenedConsent; underOlderKey: boolean }> {
   const record = fromBase64Url(stored.record);
   const mac = fromBase64Url(stored.recordMac);
+  const { open } = recordsOf(ctx);
   try {
     return {
-      opened: await openAssistantConsent(ctx.accountKey, record, mac),
+      opened: await open(ctx.accountKey, record, mac),
       underOlderKey: false
     };
   } catch (error) {
@@ -323,7 +378,7 @@ async function openUnderAllowedKey(
     if (ctx.previousKey) {
       try {
         return {
-          opened: await openAssistantConsent(ctx.previousKey, record, mac),
+          opened: await open(ctx.previousKey, record, mac),
           underOlderKey: true
         };
       } catch {
@@ -334,7 +389,7 @@ async function openUnderAllowedKey(
     for await (const key of ctx.olderAccountKeys()) {
       try {
         return {
-          opened: await openAssistantConsent(key, record, mac),
+          opened: await open(key, record, mac),
           underOlderKey: true
         };
       } catch {
@@ -371,7 +426,7 @@ async function verify(
     return {
       kind: 'refused',
       reason: 'unverified',
-      message: UNVERIFIED_MESSAGE,
+      message: recordsOf(ctx).unverified,
       floor
     };
   }
@@ -385,7 +440,7 @@ async function verify(
     return {
       kind: 'refused',
       reason: 'unverified',
-      message: UNVERIFIED_MESSAGE,
+      message: recordsOf(ctx).unverified,
       floor: Math.max(floor, opened.sequence)
     };
   }
@@ -393,7 +448,7 @@ async function verify(
     return {
       kind: 'refused',
       reason: 'rollback',
-      message: ROLLBACK_MESSAGE,
+      message: recordsOf(ctx).rollback,
       floor
     };
   }
@@ -489,7 +544,7 @@ export async function loadAssistantConsent(
         : {
             kind: 'refused',
             reason: 'rollback',
-            message: ROLLBACK_MESSAGE,
+            message: recordsOf(ctx).rollback,
             floor: pinned
           };
     }
@@ -523,19 +578,14 @@ export async function verifyListedConsent(
 export async function saveAssistantConsent(
   ctx: AssistantConsentContext,
   projectId: string,
-  choice: {
-    allowed: boolean;
-    route: string;
-    /** The live agent's copy series (L21 B5); the assistant's by default. */
-    copyVersion?: number;
-  },
+  choice: { allowed: boolean; route: string },
   floor: number
 ): Promise<AssistantConsentState> {
   return withOwnedKey(ctx, async (ctx) => {
     const pinned = await ctx.pins.read(ctx.userId, projectId);
     return writeConsent(ctx, projectId, {
       allowed: choice.allowed,
-      copyVersion: choice.copyVersion ?? ASSISTANT_CONSENT_COPY_VERSION,
+      copyVersion: recordsOf(ctx).copyVersion,
       route: choice.allowed ? choice.route : '',
       sequence: Math.max(pinned ?? 0, floor) + 1
     });
@@ -553,7 +603,8 @@ async function writeConsent(
     sequence: number;
   }
 ): Promise<AssistantConsentState> {
-  const record = encodeAssistantConsent({
+  const { encode, mac: macRecord } = recordsOf(ctx);
+  const record = encode({
     userId: ctx.userId,
     projectId,
     allowed: choice.allowed,
@@ -561,7 +612,7 @@ async function writeConsent(
     route: choice.route,
     sequence: choice.sequence
   });
-  const mac = await macAssistantConsent(ctx.accountKey, record);
+  const mac = await macRecord(ctx.accountKey, record);
   const { consent } = await ctx.api.save(projectId, {
     record: toBase64Url(record),
     recordMac: toBase64Url(mac)
@@ -578,7 +629,8 @@ async function writeConsent(
     userId: ctx.userId,
     accountKey: ctx.accountKey,
     api: ctx.api,
-    pins: ctx.pins
+    pins: ctx.pins,
+    ...(ctx.kind ? { kind: ctx.kind } : {})
   };
   return verify(
     current,
@@ -604,8 +656,11 @@ export async function resealConsentsAfterRotation(
   let consents: readonly E2eeAssistantConsentRecord[];
   try {
     ({ consents } = await ctx.api.list());
-  } catch {
-    return false;
+  } catch (caught) {
+    // The live agent's records arrived later (migration 0086): a Worker
+    // without its route or table (404, 503) holds none to carry.
+    const status = (caught as { status?: unknown } | null)?.status;
+    return ctx.kind === 'live-agent' && (status === 404 || status === 503);
   }
   let complete = true;
   for (const stored of consents) {
@@ -679,6 +734,19 @@ export async function sessionUserId(
   } catch {
     return null;
   }
+}
+
+/**
+ * This page's context for the account's live agent consents (L21 B5): its
+ * own records, route and pins, never the assistant's.
+ */
+export function liveAgentConsentContext(
+  userId: string,
+  api: AssistantConsentApi = createLiveAgentConsentApi(),
+  pins: ConsentPinStore = localStorageConsentPins(undefined, 'live-agent')
+): AssistantConsentContext | null {
+  const ctx = assistantConsentContext(userId, api, pins);
+  return ctx ? { ...ctx, kind: 'live-agent' } : null;
 }
 
 /** This page's consent context for an account, when its keys are unlocked here. */

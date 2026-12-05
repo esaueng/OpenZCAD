@@ -304,6 +304,13 @@ export {
   type AssistantConsent
 } from './assistant-consent';
 export {
+  LIVE_AGENT_CONSENT_MAC_INFO,
+  decodeLiveAgentConsent,
+  encodeLiveAgentConsent,
+  macLiveAgentConsent,
+  openLiveAgentConsent
+} from './live-agent-consent';
+export {
   MAX_VERSION_LOG_BYTES,
   MAX_VERSION_LOG_RECORDS,
   VERSION_LOG_RECORD_VERSION_1,

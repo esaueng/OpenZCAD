@@ -23,12 +23,11 @@ export const ASSISTANT_CONSENT_COPY_VERSION = 4;
 
 /**
  * A live local agent's consent on an encrypted project (L21 slice B5,
- * owner decision D3). It is the assistant's per-project record, MAC'd and
- * pinned the same way, naming this route instead of a provider route, under
- * its own copy series: the agent's copy lists what its tools return. The
- * Worker's assistant gate never honours it (it compares the route), and
- * the assistant's own check (`consentPermits`) never matches it. A project holds one record per
- * account, so allowing one recipient asks again before the other.
+ * owner decision D3). A record of its own (`@openzcad/crypto`
+ * live-agent-consent: its own kind and MAC label), stored in its own table
+ * and served under `LIVE_AGENT_CONSENTS_ROUTE`, MAC'd and pinned the way
+ * the assistant's is. Allowing or revoking it never touches the assistant's
+ * record, and the reverse. The record names this fixed route.
  */
 export const LIVE_AGENT_CONSENT_ROUTE = 'local-agent|v1';
 /**
@@ -37,6 +36,13 @@ export const LIVE_AGENT_CONSENT_ROUTE = 'local-agent|v1';
  * changes (`apps/web/src/lib/agent/liveAgentConsentCopy.ts`).
  */
 export const LIVE_AGENT_CONSENT_COPY_VERSION = 1;
+
+/**
+ * Where the live agent's records are served, with the assistant's shapes
+ * (`E2eeAssistantConsentRecord` and the rest): `GET` lists them, and
+ * `GET`/`PUT /:projectId` read or store one.
+ */
+export const LIVE_AGENT_CONSENTS_ROUTE = '/api/e2ee/live-agent-consents';
 
 /**
  * The Worker refuses an encrypted project's assistant request with this

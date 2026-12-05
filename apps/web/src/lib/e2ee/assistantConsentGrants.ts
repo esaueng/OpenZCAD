@@ -50,10 +50,6 @@ export const ASSISTANT_STOP_PREFIX = 'openzcad:e2ee-assistant-stop:v1:';
 export const ASSISTANT_CONSENT_FLOOR_PREFIX =
   'openzcad:e2ee-assistant-consent-floor:v1:';
 
-/** Dispatched on `window` by every Stop or Revoke in this tab. */
-export const ASSISTANT_CONSENT_STOPPED_EVENT =
-  'openzcad:assistant-consent-stopped';
-
 /** What an Allow clicked here granted: the record it verified. */
 export interface AssistantGrant {
   readonly sequence: number;
@@ -390,14 +386,6 @@ export function stopAssistantGrant(
   const key = scope(userId, projectId);
   stoppedHere.add(key);
   invalidateGeneration(key, storage);
-  // This tab's live agent sessions on the project end at once (L21 B5);
-  // other tabs see the stop generation change in a `storage` event.
-  if (typeof window !== 'undefined')
-    window.dispatchEvent(
-      new CustomEvent(ASSISTANT_CONSENT_STOPPED_EVENT, {
-        detail: { userId, projectId }
-      })
-    );
   for (const prefix of [
     ASSISTANT_ALLOW_PENDING_PREFIX,
     ASSISTANT_GRANT_PREFIX

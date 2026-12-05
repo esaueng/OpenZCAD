@@ -17,15 +17,23 @@
  *   PUT  /api/e2ee/assistant-consents/:projectId          store a newer record
  *   GET  /api/e2ee/assistant-consents/:projectId/members  who allowed it (M6)
  * Refused with 503 until migration 0041 is in D1.
+ *
+ * A live local agent's consent (roadmap L21 slice B5) is a record of its
+ * own kind, in its own table (migration 0086), served the same way under
+ * `/api/e2ee/live-agent-consents` (without `/members`): the two never share
+ * a row or a sequence, so allowing or revoking one leaves the other.
  */
 import {
   ASSISTANT_CONSENT_MAC_BYTES,
   MAX_ASSISTANT_CONSENT_BYTES,
   decodeAssistantConsent,
-  fromBase64Url
+  decodeLiveAgentConsent,
+  fromBase64Url,
+  type AssistantConsent
 } from '@openzcad/crypto';
 import {
   ASSISTANT_CONSENT_COPY_VERSION,
+  type LIVE_AGENT_CONSENTS_ROUTE as SHARED_LIVE_AGENT_CONSENTS_ROUTE,
   type AssistantConsentVersion,
   type E2eeAssistantConsentListResponse,
   type E2eeAssistantConsentRecord,
@@ -34,20 +42,71 @@ import {
 } from '@openzcad/shared';
 import {
   isE2eeAssistantConsentStorageReady,
+  isE2eeLiveAgentConsentStorageReady,
   projectSharingPreferenceEnabledSql
 } from '@openzcad/cloudflare-adapters';
 
-export { isE2eeAssistantConsentStorageReady };
+export {
+  isE2eeAssistantConsentStorageReady,
+  isE2eeLiveAgentConsentStorageReady
+};
 
 export const ASSISTANT_CONSENTS_ROUTE = '/api/e2ee/assistant-consents';
 const SINGLE_ROUTE = /^\/api\/e2ee\/assistant-consents\/([^/]+)$/;
 const MEMBERS_ROUTE = /^\/api\/e2ee\/assistant-consents\/([^/]+)\/members$/;
+/** Spelled out for the route inventory; the type holds it to the shared one. */
+export const LIVE_AGENT_CONSENTS_ROUTE: typeof SHARED_LIVE_AGENT_CONSENTS_ROUTE =
+  '/api/e2ee/live-agent-consents';
+const LIVE_AGENT_SINGLE_ROUTE = /^\/api\/e2ee\/live-agent-consents\/([^/]+)$/;
+
+/** One consent kind's storage: its routes, table and record decoder. */
+interface ConsentStore {
+  readonly route: string;
+  readonly single: RegExp;
+  /** Who allowed it, for co-members (M6); the assistant's only. */
+  readonly members: RegExp | null;
+  /** A constant: never from a request. */
+  readonly table: 'e2ee_assistant_consents' | 'e2ee_live_agent_consents';
+  readonly decode: (bytes: Uint8Array) => AssistantConsent;
+  readonly invalid: string;
+  readonly staleCode: string;
+  readonly stale: string;
+}
+
+const ASSISTANT_STORE: ConsentStore = {
+  route: ASSISTANT_CONSENTS_ROUTE,
+  single: SINGLE_ROUTE,
+  members: MEMBERS_ROUTE,
+  table: 'e2ee_assistant_consents',
+  decode: decodeAssistantConsent,
+  invalid: 'The consent record is not a canonical assistant consent record.',
+  staleCode: 'E2EE_ASSISTANT_CONSENT_STALE',
+  stale:
+    'A newer assistant choice is already stored for this project. Reload and try again.'
+};
+
+const LIVE_AGENT_STORE: ConsentStore = {
+  route: LIVE_AGENT_CONSENTS_ROUTE,
+  single: LIVE_AGENT_SINGLE_ROUTE,
+  members: null,
+  table: 'e2ee_live_agent_consents',
+  decode: decodeLiveAgentConsent,
+  invalid: 'The consent record is not a canonical live agent consent record.',
+  staleCode: 'E2EE_LIVE_AGENT_CONSENT_STALE',
+  stale:
+    'A newer local agent choice is already stored for this project. Reload and try again.'
+};
+
+function underRoute(pathname: string, route: string): boolean {
+  return pathname === route || pathname.startsWith(`${route}/`);
+}
 
 export function isAssistantConsentPath(pathname: string): boolean {
-  return (
-    pathname === ASSISTANT_CONSENTS_ROUTE ||
-    pathname.startsWith(`${ASSISTANT_CONSENTS_ROUTE}/`)
-  );
+  return underRoute(pathname, ASSISTANT_CONSENTS_ROUTE);
+}
+
+export function isLiveAgentConsentPath(pathname: string): boolean {
+  return underRoute(pathname, LIVE_AGENT_CONSENTS_ROUTE);
 }
 
 interface ConsentRow {
@@ -92,12 +151,13 @@ function recordOf(row: ConsentRow): E2eeAssistantConsentRecord {
 
 async function storedRow(
   db: D1Database,
+  store: ConsentStore,
   userId: string,
   projectId: string
 ): Promise<ConsentRow | null> {
   return db
     .prepare(
-      `SELECT ${COLUMNS} FROM e2ee_assistant_consents
+      `SELECT ${COLUMNS} FROM ${store.table}
        WHERE user_id = ? AND project_id = ?`
     )
     .bind(userId, projectId)
@@ -187,25 +247,74 @@ export function liveAssistantConsentRead(
     .bind(userId, projectId, ASSISTANT_CONSENT_COPY_VERSION);
 }
 
-/** Profile erasure removes the account's consents with the key tables. */
+/**
+ * Profile erasure removes the account's consents, the assistant's and the
+ * live agent's, with the key tables.
+ */
 export async function assistantConsentErasureStatements(
   db: D1Database,
   userId: string
 ): Promise<D1PreparedStatement[]> {
-  if (!(await isE2eeAssistantConsentStorageReady(db))) return [];
   return [
-    db
-      .prepare('DELETE FROM e2ee_assistant_consents WHERE user_id = ?')
-      .bind(userId)
+    ...((await isE2eeAssistantConsentStorageReady(db))
+      ? [
+          db
+            .prepare('DELETE FROM e2ee_assistant_consents WHERE user_id = ?')
+            .bind(userId)
+        ]
+      : []),
+    ...((await isE2eeLiveAgentConsentStorageReady(db))
+      ? [
+          db
+            .prepare('DELETE FROM e2ee_live_agent_consents WHERE user_id = ?')
+            .bind(userId)
+        ]
+      : [])
   ];
 }
 
 /**
- * Serves the consent routes. The caller has already checked the flags and
- * readiness and, for PUT, the write authorization whose SQL predicate binds
- * the write to a live session and the erasure fence.
+ * Serves the assistant consent routes. The caller has already checked the
+ * flags and readiness and, for PUT, the write authorization whose SQL
+ * predicate binds the write to a live session and the erasure fence.
  */
-export async function handleAssistantConsentRequest(
+export function handleAssistantConsentRequest(
+  request: Request,
+  db: D1Database,
+  userId: string,
+  authorization: { sql: string; binds: readonly unknown[] },
+  body: () => Promise<Record<string, unknown>>
+): Promise<Response> {
+  return handleConsentRequest(
+    ASSISTANT_STORE,
+    request,
+    db,
+    userId,
+    authorization,
+    body
+  );
+}
+
+/** The live agent's consent routes, under the same preconditions. */
+export function handleLiveAgentConsentRequest(
+  request: Request,
+  db: D1Database,
+  userId: string,
+  authorization: { sql: string; binds: readonly unknown[] },
+  body: () => Promise<Record<string, unknown>>
+): Promise<Response> {
+  return handleConsentRequest(
+    LIVE_AGENT_STORE,
+    request,
+    db,
+    userId,
+    authorization,
+    body
+  );
+}
+
+async function handleConsentRequest(
+  store: ConsentStore,
   request: Request,
   db: D1Database,
   userId: string,
@@ -214,11 +323,11 @@ export async function handleAssistantConsentRequest(
 ): Promise<Response> {
   const { pathname } = new URL(request.url);
   const method = request.method;
-  if (pathname === ASSISTANT_CONSENTS_ROUTE) {
+  if (pathname === store.route) {
     if (method !== 'GET') return refusal(404, 'NOT_FOUND', 'Not found.');
     const { results } = await db
       .prepare(
-        `SELECT ${COLUMNS} FROM e2ee_assistant_consents
+        `SELECT ${COLUMNS} FROM ${store.table}
          WHERE user_id = ? ORDER BY updated_at DESC`
       )
       .bind(userId)
@@ -227,7 +336,7 @@ export async function handleAssistantConsentRequest(
       consents: (results ?? []).map(recordOf)
     } satisfies E2eeAssistantConsentListResponse);
   }
-  const members = MEMBERS_ROUTE.exec(pathname);
+  const members = store.members?.exec(pathname);
   if (members) {
     const projectId = projectIdOf(members[1]!);
     if (method !== 'GET' || !projectId) {
@@ -265,11 +374,11 @@ export async function handleAssistantConsentRequest(
       }))
     } satisfies E2eeProjectAssistantConsentsResponse);
   }
-  const single = SINGLE_ROUTE.exec(pathname);
+  const single = store.single.exec(pathname);
   const projectId = single ? projectIdOf(single[1]!) : null;
   if (!projectId) return refusal(404, 'NOT_FOUND', 'Not found.');
   if (method === 'GET') {
-    const row = await storedRow(db, userId, projectId);
+    const row = await storedRow(db, store, userId, projectId);
     return respond({
       consent: row ? recordOf(row) : null
     } satisfies E2eeAssistantConsentResponse);
@@ -286,15 +395,11 @@ export async function handleAssistantConsentRequest(
       'record and recordMac must be base64url; the MAC is 32 bytes.'
     );
   }
-  let decoded: ReturnType<typeof decodeAssistantConsent>;
+  let decoded: AssistantConsent;
   try {
-    decoded = decodeAssistantConsent(recordBytes);
+    decoded = store.decode(recordBytes);
   } catch {
-    return refusal(
-      400,
-      'E2EE_REQUEST_INVALID',
-      'The consent record is not a canonical assistant consent record.'
-    );
+    return refusal(400, 'E2EE_REQUEST_INVALID', store.invalid);
   }
   if (decoded.userId !== userId || decoded.projectId !== projectId) {
     return refusal(
@@ -312,7 +417,7 @@ export async function handleAssistantConsentRequest(
   // revocation stamps revoked_at, which the assistant gate reads.
   const written = await db
     .prepare(
-      `INSERT INTO e2ee_assistant_consents
+      `INSERT INTO ${store.table}
          (user_id, project_id, allowed, copy_version, route, record,
           record_mac, sequence, updated_at, revoked_at)
        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${authorization.sql}
@@ -325,7 +430,7 @@ export async function handleAssistantConsentRequest(
          sequence = excluded.sequence,
          updated_at = excluded.updated_at,
          revoked_at = excluded.revoked_at
-       WHERE excluded.sequence > e2ee_assistant_consents.sequence`
+       WHERE excluded.sequence > ${store.table}.sequence`
     )
     .bind(
       userId,
@@ -341,16 +446,11 @@ export async function handleAssistantConsentRequest(
       ...authorization.binds
     )
     .run();
-  const row = await storedRow(db, userId, projectId);
+  const row = await storedRow(db, store, userId, projectId);
   if ((written.meta?.changes ?? 0) !== 1) {
     if (row && row.sequence >= decoded.sequence) {
       return respond(
-        {
-          error:
-            'A newer assistant choice is already stored for this project. Reload and try again.',
-          code: 'E2EE_ASSISTANT_CONSENT_STALE',
-          consent: recordOf(row)
-        },
+        { error: store.stale, code: store.staleCode, consent: recordOf(row) },
         409
       );
     }

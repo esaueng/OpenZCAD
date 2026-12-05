@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
   ASSISTANT_CONSENT_COPY_VERSION,
-  LIVE_AGENT_CONSENT_ROUTE,
   assistantConsentRoute,
   type AssistantConsentRouteInput
 } from '@openzcad/shared';
@@ -62,13 +61,11 @@ export function AssistantConsentSummary({
               ? 'Unknown: the stored choice did not verify, so nothing is sent'
               : !state.allowed
                 ? 'Stopped by you'
-                : state.route === LIVE_AGENT_CONSENT_ROUTE
-                  ? 'Allowed for a local agent; the assistant asks first'
-                  : state.copyVersion !== ASSISTANT_CONSENT_COPY_VERSION
-                    ? 'Allowed for an older notice; it asks again'
-                    : state.route === assistantConsentRoute(await loadStatus())
-                      ? 'Allowed by you'
-                      : 'Allowed for an older provider policy; it asks again';
+                : state.copyVersion !== ASSISTANT_CONSENT_COPY_VERSION
+                  ? 'Allowed for an older notice; it asks again'
+                  : state.route === assistantConsentRoute(await loadStatus())
+                    ? 'Allowed by you'
+                    : 'Allowed for an older provider policy; it asks again';
       } catch (caught) {
         const status = (caught as { status?: unknown } | null)?.status;
         return status === 501 || status === 503 || status === 404

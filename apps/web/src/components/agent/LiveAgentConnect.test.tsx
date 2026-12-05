@@ -10,9 +10,9 @@ import {
 } from '../../lib/agent/agentConnectLink';
 import { liveAgentConnections } from '../../lib/agent/liveAgentConnections';
 import {
-  ASSISTANT_CONSENT_STOPPED_EVENT,
-  ASSISTANT_STOP_PREFIX
-} from '../../lib/e2ee/assistantConsentGrants';
+  LIVE_AGENT_CONSENT_STOPPED_EVENT,
+  LIVE_AGENT_STOP_PREFIX
+} from '../../lib/agent/liveAgentConsentStops';
 import type * as AgentRelayModule from '../../lib/agent/agentRelay';
 import type { LiveAgentHost } from '../../lib/agent/liveAgentWorkspace';
 import { fakeRelayModule } from '../../test/fakeRelayAgentPipe';
@@ -308,7 +308,7 @@ describe('LiveAgentConnect', () => {
     });
   });
 
-  it('a Stop of the project’s consent in this tab ends the session', async () => {
+  it('a Revoke of the agent’s consent in this tab ends the session', async () => {
     const user = userEvent.setup();
     mocks.check.mockResolvedValue({ kind: 'allowed' });
     render(
@@ -321,7 +321,7 @@ describe('LiveAgentConnect', () => {
     await vi.waitFor(() => expect(mocks.sessions).toHaveLength(1));
     act(() => {
       window.dispatchEvent(
-        new CustomEvent(ASSISTANT_CONSENT_STOPPED_EVENT, {
+        new CustomEvent(LIVE_AGENT_CONSENT_STOPPED_EVENT, {
           detail: { userId: 'u1', projectId: 'p1' }
         })
       );
@@ -333,7 +333,7 @@ describe('LiveAgentConnect', () => {
     expect(mocks.relay!.relays[0]!.closedByTab()).toBe(true);
   });
 
-  it('another tab reserving a stop generation is not a Stop; changing one is', async () => {
+  it('another tab’s Revoke ends the session; its Allow, or the assistant’s Stop, does not', async () => {
     const user = userEvent.setup();
     mocks.check.mockResolvedValue({ kind: 'allowed' });
     render(
@@ -344,20 +344,26 @@ describe('LiveAgentConnect', () => {
     const card = await openCard();
     await user.click(within(card).getByRole('button', { name: 'Approve' }));
     await vi.waitFor(() => expect(mocks.sessions).toHaveLength(1));
-    const key = `${ASSISTANT_STOP_PREFIX}u1:p1`;
-    // The assistant's prompt opening in another tab creates the key.
+    const key = `${LIVE_AGENT_STOP_PREFIX}u1:p1`;
     await act(async () => {
+      // The assistant's own Stop, and an Allow there clearing a mark.
       window.dispatchEvent(
-        new StorageEvent('storage', { key, oldValue: null, newValue: 'g1' })
+        new StorageEvent('storage', {
+          key: 'openzcad:e2ee-assistant-stop:v1:u1:p1',
+          oldValue: 'g1',
+          newValue: 'g2'
+        })
+      );
+      window.dispatchEvent(
+        new StorageEvent('storage', { key, oldValue: 'm1', newValue: null })
       );
       await Promise.resolve();
     });
     expect(mocks.sessions[0]?.closed).toBe(false);
     expect(mocks.relay!.relays[0]!.closedByTab()).toBe(false);
-    // A Stop there moves the generation.
     act(() => {
       window.dispatchEvent(
-        new StorageEvent('storage', { key, oldValue: 'g1', newValue: 'g2' })
+        new StorageEvent('storage', { key, oldValue: null, newValue: 'm2' })
       );
     });
     expect((await screen.findByRole('status')).textContent).toContain(

@@ -1,5 +1,5 @@
 import type { AgentPipe, AgentScope } from '@openzcad/agent-api';
-import { ASSISTANT_STOP_PREFIX } from '../e2ee/assistantConsentGrants';
+import { isLiveAgentStopFor } from './liveAgentConsentStops';
 import { setAgentConnectConnections } from './agentConnectLink';
 import {
   loadRelayAgentPipe,
@@ -486,17 +486,25 @@ export class LiveAgentConnections {
   }
 
   /**
-   * The user stopped or revoked consent for an encrypted project (this tab,
-   * or `null` when another tab's change does not say which): sessions that
-   * hold it end, or verify again at once.
+   * The user revoked the live agent's consent for an encrypted project
+   * (`liveAgentConsentStops.ts`; never the assistant's Stop): in this tab it
+   * names the project; another tab's arrives as its `storage` change, or
+   * `null` when storage was cleared. Sessions that hold it end, or verify
+   * again at once.
    */
-  consentStopped(projectId: string | null, storageKey?: string): void {
-    // Another tab's Stop names the project in its stop key: that tab's
-    // local Stop holds even if its revocation never reached the account.
-    if (projectId === null && storageKey?.startsWith(ASSISTANT_STOP_PREFIX)) {
+  consentStopped(
+    projectId: string | null,
+    change?: { key: string | null; newValue: string | null }
+  ): void {
+    // Another tab's Revoke names the project in its mark: it holds even if
+    // that tab's revocation never reached the account.
+    if (projectId === null && change) {
       for (const connection of this.connections.values()) {
         const consent = connection.consent;
-        if (consent && storageKey.endsWith(`:${consent.projectId}`))
+        if (
+          consent &&
+          isLiveAgentStopFor(change.key, change.newValue, consent.projectId)
+        )
           this.finish(connection, CONSENT_WITHDRAWN);
       }
     }

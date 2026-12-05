@@ -1,16 +1,19 @@
 /**
  * The live agent's consent on an encrypted project (L21 slice B5, owner
- * decision D3): the assistant's per-project record, MAC'd under the account
- * key and pinned on this device (`e2ee/assistantConsent.ts`), naming the
- * local agent's route and the agent's copy version. The connect UI asks it
- * before the session exists, so no tool runs and nothing is sent to the
- * agent until a record this account key verifies permits it.
+ * decision D3): a per-project record of its own, apart from the
+ * assistant's, MAC'd under the account key and pinned on this device the
+ * same way (`e2ee/assistantConsent.ts`, `liveAgentConsentContext`). The
+ * connect UI asks it before the session exists, so no tool runs and
+ * nothing is sent to the agent until a record this account key verifies
+ * permits it. A Revoke on this device holds here until an Allow replaces
+ * it (`liveAgentConsentStops.ts`).
  */
-import {
-  LIVE_AGENT_CONSENT_COPY_VERSION,
-  LIVE_AGENT_CONSENT_ROUTE
-} from '@openzcad/shared';
+import { LIVE_AGENT_CONSENT_ROUTE } from '@openzcad/shared';
 import type * as ConsentModule from '../e2ee/assistantConsent';
+import {
+  clearLiveAgentConsentStop,
+  liveAgentConsentStopped
+} from './liveAgentConsentStops';
 
 type Module = typeof ConsentModule;
 
@@ -51,7 +54,7 @@ async function context(
   )();
   const ctx = deps.context
     ? deps.context(module, userId)
-    : module.assistantConsentContext(userId);
+    : module.liveAgentConsentContext(userId);
   return ctx ? { module, ctx } : null;
 }
 
@@ -68,7 +71,10 @@ export async function checkLiveAgentConsent(
       opened.ctx,
       projectId
     );
-    return opened.module.liveAgentConsentPermits(state)
+    // Revoked on this device: asked again whatever the account says, until
+    // an Allow here replaces it (the Revoke's write may not have landed).
+    return opened.module.liveAgentConsentPermits(state) &&
+      !liveAgentConsentStopped(userId, projectId)
       ? { kind: 'allowed' }
       : { kind: 'ask', floor: opened.module.consentFloor(state) };
   } catch (caught) {
@@ -94,12 +100,10 @@ export async function allowLiveAgentConsent(
   const state = await opened.module.saveAssistantConsent(
     opened.ctx,
     projectId,
-    {
-      allowed: true,
-      route: LIVE_AGENT_CONSENT_ROUTE,
-      copyVersion: LIVE_AGENT_CONSENT_COPY_VERSION
-    },
+    { allowed: true, route: LIVE_AGENT_CONSENT_ROUTE },
     floor
   );
-  return opened.module.liveAgentConsentPermits(state);
+  const permits = opened.module.liveAgentConsentPermits(state);
+  if (permits) clearLiveAgentConsentStop(userId, projectId);
+  return permits;
 }

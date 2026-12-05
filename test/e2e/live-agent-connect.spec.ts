@@ -323,9 +323,13 @@ test(
     await expect(consent).toHaveCount(0);
 
     expect(await relay(page)).toMatchObject({ sent: 0, closed: true });
+    // Neither consent was written: the agent's, nor the assistant's.
     expect(
       server.db
-        .prepare('SELECT COUNT(*) AS n FROM e2ee_assistant_consents')
+        .prepare(
+          `SELECT (SELECT COUNT(*) FROM e2ee_live_agent_consents)
+                + (SELECT COUNT(*) FROM e2ee_assistant_consents) AS n`
+        )
         .get()
     ).toEqual({ n: 0 });
     await expect(page.locator('.live-agent-pill')).toHaveCount(0);
