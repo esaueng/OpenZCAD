@@ -1154,7 +1154,8 @@ function startPlaneFeature(
     );
   } catch (error) {
     throw new Error(
-      `${EXTRUDE_START_PLANE_UNRESOLVED} ${error instanceof Error ? error.message : String(error)}`
+      `${EXTRUDE_START_PLANE_UNRESOLVED} ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error }
     );
   }
   const offset = extrudeStartPlaneOffset(sketch, plane);

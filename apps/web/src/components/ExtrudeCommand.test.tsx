@@ -715,11 +715,7 @@ describe('in-place Extrude bar', () => {
           label: plane.type === 'datum' ? 'Shelf plane' : 'Block · face',
           offset
         }),
-        setterRef: createRef<
-          (target: ExtrudeToFaceTarget) => void
-        >() as unknown as MutableRefObject<
-          ((target: ExtrudeToFaceTarget) => void) | null
-        >,
+        setterRef: createRef<(target: ExtrudeToFaceTarget) => void>(),
         ...overrides
       };
     }
@@ -736,16 +732,21 @@ describe('in-place Extrude bar', () => {
       // The start offset's chip gives way to the plane, and the handles
       // stand where the plane puts the start.
       expect(screen.queryByRole('button', { name: 'Start offset' })).toBeNull();
-      const state = onDraft.mock.calls.at(-1)![0] as ExtrudeCommandState;
-      expect(state.startOffset).toBe(5);
+      expect(onDraft).toHaveBeenLastCalledWith(
+        expect.objectContaining({ startOffset: 5 })
+      );
       expect(screen.getByText(/from Shelf plane/)).toBeVisible();
       await user.click(screen.getByRole('button', { name: 'Done' }));
-      const value = onSubmit.mock.calls[0]![0] as ExtrudeFormValue;
-      expect(value.startPlane).toEqual({
-        type: 'datum',
-        datumFeatureId: datumId
-      });
-      expect(value).not.toHaveProperty('startOffset');
+      expect(onSubmit).toHaveBeenCalledWith(
+        expect.objectContaining({
+          startPlane: { type: 'datum', datumFeatureId: datumId }
+        })
+      );
+      expect(onSubmit).toHaveBeenCalledWith(
+        expect.not.objectContaining({
+          startOffset: expect.anything() as unknown
+        })
+      );
     });
 
     it('arms a face pick for a start face and creates from the picked face', async () => {

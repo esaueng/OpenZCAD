@@ -583,7 +583,8 @@ export function trimToCurvedFace(
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       throw new Error(
-        `${label}: the exact kernel cannot end this profile on the curved face's ${kind} (${reason}). Move the profile, or use a distance.`
+        `${label}: the exact kernel cannot end this profile on the curved face's ${kind} (${reason}). Move the profile, or use a distance.`,
+        { cause: error }
       );
     }
     // The regions stay owned by the kernel's region compound, which has no
