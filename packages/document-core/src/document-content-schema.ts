@@ -252,6 +252,22 @@ export function assertAssemblySchema(version: unknown): void {
   assertMinimumProjectSchema(version, 54, 'Assemblies');
 }
 
+/** AS01: older readers refused assemblies that repeat a source body. */
+export function assertAssemblyInstancesSchema(version: unknown): void {
+  assertMinimumProjectSchema(version, 166, 'Shared-source assembly instances');
+}
+
+function hasRepeatedAssemblySources(assembly: unknown): boolean {
+  if (!record(assembly) || !Array.isArray(assembly.components)) return false;
+  const sources = new Set<string>();
+  for (const component of assembly.components) {
+    if (!record(component) || typeof component.bodyId !== 'string') continue;
+    if (sources.has(component.bodyId)) return true;
+    sources.add(component.bodyId);
+  }
+  return false;
+}
+
 /** AS02 joint couplings: `assembly.couplings` and its commands. */
 export function assertAssemblyCouplingSchema(version: unknown): void {
   assertMinimumProjectSchema(version, 56, 'Joint couplings');
@@ -1274,6 +1290,11 @@ export function assertDocumentContentCommandSchema(
           'A logged coupling cannot be both a screw and a gear pair.'
         );
     }
+    if (
+      command.kind === 'assembly.components.add' &&
+      hasRepeatedAssemblySources(command.payload)
+    )
+      assertAssemblyInstancesSchema(document.schemaVersion);
     if (command.kind === 'assembly.explode.set')
       assertAssemblyExplodeSchema(document.schemaVersion);
     if (
@@ -1776,6 +1797,8 @@ export function assertDocumentContentSchema(document: ProjectDocument): void {
         assertConfigurationSchema(document.schemaVersion);
   if (document.assembly !== undefined)
     assertAssemblySchema(document.schemaVersion);
+  if (hasRepeatedAssemblySources(document.assembly))
+    assertAssemblyInstancesSchema(document.schemaVersion);
   if (hasCouplings(document.assembly))
     assertAssemblyCouplingSchema(document.schemaVersion);
   if (hasCouplingKind(document.assembly))
@@ -1789,6 +1812,11 @@ export function assertDocumentContentSchema(document: ProjectDocument): void {
       if (change.field === 'assembly') {
         if (change.before !== undefined || change.after !== undefined)
           assertAssemblySchema(document.schemaVersion);
+        if (
+          hasRepeatedAssemblySources(change.before) ||
+          hasRepeatedAssemblySources(change.after)
+        )
+          assertAssemblyInstancesSchema(document.schemaVersion);
         if (hasCouplings(change.before) || hasCouplings(change.after))
           assertAssemblyCouplingSchema(document.schemaVersion);
         if (hasCouplingKind(change.before) || hasCouplingKind(change.after))

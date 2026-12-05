@@ -98,6 +98,8 @@ export type {
 } from './sketch-2d-ops';
 import {
   assemblyComponentBodies,
+  sharedAssemblySourceNames,
+  staleAssemblyComponents,
   assemblyExportRowEntries,
   assemblyExportRowIds,
   assemblyRowDraw,
@@ -2360,7 +2362,21 @@ function exportAssemblyPlacements(
   if (!set || set.components.length === 0) return placements;
   const written = new Set(bodies.map(({ bodyId }) => bodyId));
   const shown = assemblyComponentBodies(document, isLive);
-  const solution = solveAssembly(set);
+  for (const [bodyId, names] of sharedAssemblySourceNames(set, shown))
+    if (written.has(bodyId))
+      throw new Error(
+        `This export cannot write shared-source assembly instances: ${names.join(', ')}.`
+      );
+  const stale = staleAssemblyComponents(shown);
+  // A pinned row can supply geometry that the active model does not build.
+  for (const { componentId } of rowSolids.values()) stale.delete(componentId);
+  for (const component of set.components)
+    if (
+      component.configurationId &&
+      component.configurationId !== document.configurations?.activeRowId
+    )
+      stale.delete(component.id);
+  const solution = solveAssembly(set, undefined, undefined, stale);
   const place = (bodyId: BodyId, componentId: string) => {
     const pose = solution.poses.get(componentId);
     if (!pose) return;
@@ -2368,8 +2384,8 @@ function exportAssemblyPlacements(
     for (const index of [12, 13, 14]) matrix[index] = matrix[index]! * scale;
     placements.set(bodyId, matrix);
   };
-  // Display order, a later part winning a body two parts resolve to: the
-  // pose the Assemble viewport draws that body at.
+  // Preserve the established display order if distinct source lineages
+  // resolve to the same body.
   for (const component of set.components) {
     const bodyId = shown.get(component.id);
     if (!bodyId || !written.has(bodyId) || rowSolids.has(bodyId)) continue;

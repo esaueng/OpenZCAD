@@ -10,6 +10,7 @@ import {
   type BodyId
 } from '@openzcad/shared';
 import {
+  assemblyRenderBodies,
   assemblyViewLeavesRest,
   buildAssemblyView,
   MOTION_SETUP_PREVIEW_JOINT_ID,
@@ -19,6 +20,7 @@ import {
 import { playbackFrame } from './assemblyPlayback';
 import type { AssemblyJointToolState } from './assemblyRuntime';
 import { defaultMotionSetup, motionSetupJoint } from './motionSetup';
+import { withLiveBodies } from '../../test/assemblyFixture';
 
 const PIVOT: AssemblyFrame = {
   origin: { x: 0, y: 0, z: 0 },
@@ -58,6 +60,94 @@ const runtime = {
 };
 
 describe('assembly view model', () => {
+  it('draws both instances from the current source with independent placement, then leaves stale joints unsolved', () => {
+    const { manager, a, b } = scissors();
+    manager.execute(
+      commandFactories.addAssemblyComponents({
+        components: [
+          {
+            componentId: 'comp_copy',
+            name: 'Blade A 2',
+            bodyId: a,
+            grounded: false,
+            placement: {
+              translation: { x: 40, y: 0, z: 0 },
+              rotation: { x: 0, y: 0, z: 0, w: 1 }
+            }
+          }
+        ]
+      })
+    );
+    const document = manager.document;
+    const view = buildAssemblyView(document, runtime)!;
+    const renderCopy = view.renderBodyByComponent.get('comp_copy')!;
+    expect(renderCopy).not.toBe(a);
+    expect(view.componentByBody.get(a)).toBe('comp_a');
+    expect(view.componentByBody.get(renderCopy)).toBe('comp_copy');
+    expect(view.matrices.get(a)?.slice(12, 15)).toEqual([0, 0, 0]);
+    expect(view.matrices.get(renderCopy)?.slice(12, 15)).toEqual([40, 0, 0]);
+    for (const mesh of [{ width: 10 }, { width: 18 }]) {
+      const drawn = assemblyRenderBodies(
+        [{ bodyId: a, mesh }],
+        view.copiesByBody
+      );
+      expect(drawn.map((body) => body.bodyId)).toEqual([a, renderCopy]);
+      expect(drawn[0]?.mesh).toBe(mesh);
+      expect(drawn[1]?.mesh).toBe(mesh);
+    }
+    manager.execute(
+      commandFactories.updateAssemblyComponent({
+        componentId: 'comp_copy',
+        grounded: true
+      })
+    );
+    manager.execute(
+      commandFactories.addAssemblyJoint({
+        joint: {
+          id: 'joint_stale',
+          name: 'Stale pivot',
+          kind: 'slider',
+          parent: { componentId: 'comp_copy', frame: PIVOT },
+          child: { componentId: 'comp_b', frame: PIVOT },
+          values: [10],
+          limits: [null]
+        }
+      })
+    );
+    const bothLive = buildAssemblyView(manager.document, runtime)!;
+    expect(bothLive.matrices.get(b)?.slice(12, 15)).toEqual([40, 0, 10]);
+    const stale = buildAssemblyView(
+      manager.document,
+      runtime,
+      (id) => id !== a
+    )!;
+    expect(stale.bodyByComponent.get('comp_a')).toBeNull();
+    expect(stale.bodyByComponent.get('comp_copy')).toBeNull();
+    expect(stale.solution.unsolved.get('joint_stale')).toBe('stale-source');
+    expect(stale.matrices.get(b)?.slice(12, 15)).toEqual([0, 0, 0]);
+    expect(stale.glyphs).toEqual([]);
+
+    // Grounding must freeze the displayed pose, even if document membership
+    // still contains the consumed source.
+    const rebuilt = withLiveBodies(manager.document, {
+      [a]: 'Blade A',
+      [b]: 'Blade B'
+    });
+    rebuilt.derived.bodyRepresentations[a]!.consumed = true;
+    const rebuiltManager = new CommandManager(rebuilt);
+    rebuiltManager.execute(
+      commandFactories.updateAssemblyComponent({
+        componentId: 'comp_b',
+        grounded: true
+      })
+    );
+    expect(
+      rebuiltManager.document.assembly?.components.find(
+        (part) => part.id === 'comp_b'
+      )?.placement.translation
+    ).toEqual({ x: 0, y: 0, z: 0 });
+  });
+
   it('previews a floating base exactly like Create, regardless of part order', () => {
     const { manager } = scissors();
     manager.execute(

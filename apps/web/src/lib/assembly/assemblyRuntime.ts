@@ -37,6 +37,8 @@ export interface AssemblyFramePick {
 export interface AssemblyJointToolState {
   /** Which end the next viewport pick fills; 'review' once both are set. */
   step: 'parent' | 'child' | 'review';
+  /** Optional instance chosen in the parts list for the next geometry pick. */
+  pickComponentId?: string | null;
   /** The end that stays (target). Picked second in the UI, stored as parent. */
   parent: AssemblyFramePick | null;
   /** The end that moves. Picked first in the UI. */
@@ -560,12 +562,28 @@ export const assemblyRuntime = {
   pickJointFrame(pick: AssemblyFramePick): void {
     const tool = state.jointTool;
     if (!tool || tool.step === 'review') return;
+    if (tool.pickComponentId && tool.pickComponentId !== pick.componentId)
+      return;
     if (tool.step === 'child') {
-      patch({ jointTool: { ...tool, child: pick, step: 'parent' } });
+      patch({
+        jointTool: {
+          ...tool,
+          child: pick,
+          step: 'parent',
+          pickComponentId: null
+        }
+      });
       return;
     }
     if (tool.child && tool.child.componentId === pick.componentId) return;
-    patch({ jointTool: { ...tool, parent: pick, step: 'review' } });
+    patch({
+      jointTool: {
+        ...tool,
+        parent: pick,
+        step: 'review',
+        pickComponentId: null
+      }
+    });
   },
   updateJointTool(
     partial: Partial<Omit<AssemblyJointToolState, 'parent' | 'child'>>
@@ -577,7 +595,9 @@ export const assemblyRuntime = {
   repickJointEnd(end: 'parent' | 'child'): void {
     const tool = state.jointTool;
     if (!tool) return;
-    patch({ jointTool: { ...tool, [end]: null, step: end } });
+    patch({
+      jointTool: { ...tool, [end]: null, step: end, pickComponentId: null }
+    });
   },
   createJoint(): void {
     const tool = state.jointTool;

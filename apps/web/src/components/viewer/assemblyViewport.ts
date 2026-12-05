@@ -191,6 +191,12 @@ export class AssemblyViewport {
     // Leaving Assemble already dropped every transient value.
     if (!view) this.endGesture(false);
     const changed = this.applyPoses();
+    const target = getAssemblyRuntime().jointTool?.pickComponentId;
+    if (view && target) {
+      const bodyId = view.renderBodyByComponent.get(target);
+      if (!bodyId || !this.deps.objectsByBodyId.get(bodyId)?.visible)
+        assemblyRuntime.updateJointTool({ pickComponentId: null });
+    }
     this.glyphs.setGlyphs(view?.glyphs ?? []);
     this.glyphs.group.visible = view !== null;
     if (!view) {
@@ -290,14 +296,21 @@ export class AssemblyViewport {
   }
 
   /** The component under the pointer, with the world hit. */
-  private componentAt(event: PointerEvent | MouseEvent): {
+  private componentAt(
+    event: PointerEvent | MouseEvent,
+    onlyComponentId?: string | null
+  ): {
     componentId: string;
     bodyId: string;
     candidate: PickCandidate;
   } | null {
     const view = this.view;
     if (!view) return null;
-    const candidate = this.deps.picker.pick(event);
+    const onlyBodyId = onlyComponentId
+      ? view.renderBodyByComponent.get(onlyComponentId)
+      : undefined;
+    if (onlyComponentId && !onlyBodyId) return null;
+    const candidate = this.deps.picker.pick(event, onlyBodyId);
     const bodyId = candidate?.selection?.bodyId;
     if (!candidate || !bodyId) return null;
     const componentId = view.componentByBody.get(bodyId);
@@ -520,7 +533,8 @@ export class AssemblyViewport {
     const solution = solveAssembly(
       view.set,
       runtime.editOverrides,
-      runtime.editDrivers
+      runtime.editDrivers,
+      view.staleComponents
     );
     const spec = dragSpecFor(view.set, solution, press.componentId);
     const joint = spec
@@ -695,7 +709,9 @@ export class AssemblyViewport {
     if (!found) return;
     assemblyRuntime.pickJointFrame({
       componentId: found.componentId,
-      bodyId: found.bodyId as BodyId,
+      bodyId:
+        this.view?.bodyByComponent.get(found.componentId) ??
+        (found.bodyId as BodyId),
       frame: found.pick.frame,
       source: found.pick.source
     });
@@ -717,7 +733,7 @@ export class AssemblyViewport {
     const view = this.view;
     const tool = getAssemblyRuntime().jointTool;
     if (!view || !tool) return null;
-    const hit = this.componentAt(event);
+    const hit = this.componentAt(event, tool.pickComponentId);
     if (!hit) return null;
     // The moving end and the target must be different components.
     if (tool.step === 'parent' && tool.child?.componentId === hit.componentId)

@@ -55,6 +55,8 @@ import {
 } from '@openzcad/command-system';
 import {
   ASSEMBLY_BOM_COLUMNS,
+  assemblyComponentBodies,
+  sharedAssemblySourceNames,
   assemblyExplodedMatrices,
   updateDrawingView
 } from '@openzcad/document-core';
@@ -950,6 +952,19 @@ export function retainedRowBodyIds(projectId: string): {
 }
 
 /** Projections for the sheet's views, cached by model and view intent. */
+const NO_SHARED_DRAWING_SOURCES: ReadonlyMap<BodyId, readonly string[]> =
+  new Map();
+
+function explodedSourceRefusal(
+  view: DrawingView,
+  sharedSources: ReadonlyMap<BodyId, readonly string[]>
+): string | null {
+  const names = view.bodyIds.flatMap((id) => sharedSources.get(id) ?? []);
+  return names.length > 0
+    ? `Exploded views cannot show shared-source assembly instances: ${names.join(', ')}.`
+    : null;
+}
+
 function useViewProjections(
   sheet: DrawingSheet | null,
   /** Every projection key some sheet draws of the current model. */
@@ -970,7 +985,8 @@ function useViewProjections(
   /** Changes as a text font or a source lands in the worker. */
   resources = '',
   /** Counts the geometry worker's respawns. */
-  workerSpawns = 0
+  workerSpawns = 0,
+  sharedSources = NO_SHARED_DRAWING_SOURCES
 ): Map<DrawingViewId, ViewState> {
   const client = useRef<DrawingProjectionClient | null>(null);
   /** Aborted on close: abandons tessellations still queued or running. */
@@ -1163,6 +1179,7 @@ function useViewProjections(
     /** Whether this pass answered a view itself, with no request. */
     let answered = false;
     for (const view of sheet.views) {
+      if (view.exploded && explodedSourceRefusal(view, sharedSources)) continue;
       const key = projectionKey(fingerprint, view);
       if (cache.current.has(key) || passMarkers.has(key)) continue;
       // #2463: the worker could not draw it: never asked again by a pass.
@@ -1611,10 +1628,26 @@ function useViewProjections(
     }
     // `revision` re-runs this pass after each answer, which re-requests any
     // view whose request was dropped.
-  }, [sheet, wanted, fingerprint, revision, resources, drawRows, workerSpawns]);
+  }, [
+    sheet,
+    wanted,
+    fingerprint,
+    revision,
+    resources,
+    drawRows,
+    workerSpawns,
+    sharedSources
+  ]);
   const states = new Map<DrawingViewId, ViewState>();
-  if (sheet && fingerprint)
+  if (sheet)
     for (const view of sheet.views) {
+      const refusal =
+        view.exploded && explodedSourceRefusal(view, sharedSources);
+      if (refusal) {
+        states.set(view.viewId, { state: 'error', message: refusal });
+        continue;
+      }
+      if (!fingerprint) continue;
       const key = projectionKey(fingerprint, view);
       const entry = cache.current.get(key);
       const outage =
@@ -4833,6 +4866,20 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
    * AS03 (v114): where exploded views draw each assembly body, while any
    * sheet has one; null otherwise, so other sheets never read the assembly.
    */
+  const sharedSources = useMemo(
+    () =>
+      document.assembly
+        ? sharedAssemblySourceNames(
+            document.assembly,
+            assemblyComponentBodies(
+              document,
+              (id) => !!bodies[id] && !bodies[id].consumed
+            )
+          )
+        : NO_SHARED_DRAWING_SOURCES,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [bodies, document.assembly, document.bodyOrder, document.nodes]
+  );
   const explodedMatrices = useMemo(
     () =>
       sheets.some((entry) => entry.views.some((view) => view.exploded))
@@ -5235,7 +5282,8 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     explodedMatrices,
     props.requestDrawRow ? drawRows : null,
     props.resources,
-    props.workerSpawns
+    props.workerSpawns,
+    sharedSources
   );
   // The rows the sheet draws now: never one a move still being checked asks.
   const liveRowBodies = useMemo(
@@ -5353,8 +5401,15 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
    * to fence the sheet to.
    */
   const rowErrors = sourceFailures.errors;
+  const sharedExplodedRefusal =
+    sheet?.views
+      .map((view) =>
+        view.exploded ? explodedSourceRefusal(view, sharedSources) : null
+      )
+      .find((reason) => reason !== null) ?? null;
   /** Why the sheet's source holds `step` back, or null: it is sound. */
   const sourceRefusal = (step: boolean | 'pinning'): string | null =>
+    sharedExplodedRefusal ??
     sheetSourceFailureMessage(sourceFailure, step) ??
     sheetRowErrorMessage(rowErrors, step) ??
     rowsUnavailableMessage(sourceFailures.unavailable);
@@ -5362,6 +5417,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   const exportSourceRefusal = (step: boolean): string | null => {
     const { drawn } = sourceFailureSets;
     return (
+      sharedExplodedRefusal ??
       sheetSourceFailureMessage(drawn.failed, step) ??
       sheetRowErrorMessage(drawn.errors, step) ??
       rowsUnavailableMessage(drawn.unavailable)
@@ -6201,6 +6257,11 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
    */
   const toggleExploded = (view: DrawingView, exploded: boolean) => {
     if (!sheet) return;
+    const refusal = exploded && explodedSourceRefusal(view, sharedSources);
+    if (refusal) {
+      props.onStatus(refusal);
+      return;
+    }
     let source: DrawingSheet['source'] | undefined;
     // No fence is saved over a row that failed: that sheet waits on an Update.
     if (status?.kind === 'ready' && sourceRefusal(false) === null)
@@ -8317,7 +8378,9 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   const exportFailureReason = substituting
     ? exportSourceRefusal(status.kind !== 'ready')
     : sourceFailureReason;
-  const failureBlocks = exportFailureReason !== null && keptDrawing === null;
+  const failureBlocks =
+    sharedExplodedRefusal !== null ||
+    (exportFailureReason !== null && keptDrawing === null);
   // A view that cannot be drawn (a section the kernel cannot cut, a model
   // that cannot be meshed) says so by name: it will not finish drawing.
   const refusedView = sheet.views.find(

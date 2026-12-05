@@ -1258,6 +1258,24 @@ export function mergeCollaborationDocuments(
     withoutVolatileState(incoming)
   );
   if (!merged) return null;
+  // Concurrent first adds of a source are still a conflict. Only deliberate
+  // additions to an existing source can merge as distinct instances.
+  const baseSources = new Set(
+    base.assembly?.components.map((part) => part.bodyId)
+  );
+  const firstAdds = (document: ProjectDocument) => {
+    const sources = new Map<BodyId, string>();
+    for (const part of document.assembly?.components ?? []) {
+      if (!baseSources.has(part.bodyId) && !sources.has(part.bodyId))
+        sources.set(part.bodyId, part.id);
+    }
+    return sources;
+  };
+  const latestAdds = firstAdds(latest);
+  for (const [bodyId, instanceId] of firstAdds(incoming)) {
+    const other = latestAdds.get(bodyId);
+    if (other !== undefined && other !== instanceId) return null;
+  }
   // Each side is valid on its own, but a field-by-field merge can still
   // compose an invalid document: one fork deletes an Objects folder while
   // the other files a body in it. That is a conflict the submitter resolves,

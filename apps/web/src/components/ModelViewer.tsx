@@ -564,7 +564,10 @@ import {
   NO_TOUCH_MODIFIERS,
   type TouchModifiers
 } from './viewer/touchNavigation';
-import type { AssemblyViewModel } from '../lib/assembly/assemblyView';
+import {
+  assemblyRenderBodies,
+  type AssemblyViewModel
+} from '../lib/assembly/assemblyView';
 import { useAssemblyRuntime } from '../lib/assembly/assemblyRuntime';
 import type { DatumPlaneDisplay } from '../lib/datumPlaneDisplay';
 import type { ReferenceImageDisplay } from '../lib/referenceImageDisplay';
@@ -3021,7 +3024,11 @@ export function ModelViewer({
     drawingBodiesRef.current = result;
     return result;
   }, [suppliedBodies]);
-  const { bodies, preparing, presentation } = usePreparedBodies(
+  const {
+    bodies: preparedBodies,
+    preparing,
+    presentation
+  } = usePreparedBodies(
     renderBodies,
     {
       selectedBodyIds: incomingSelectedBodyIds,
@@ -3037,6 +3044,11 @@ export function ModelViewer({
       edgeHandle: incomingEdgeHandle
     },
     sketchMode !== null
+  );
+  const assemblyCopies = assemblyView?.copiesByBody;
+  const bodies = useMemo(
+    () => assemblyRenderBodies(preparedBodies, assemblyCopies),
+    [preparedBodies, assemblyCopies]
   );
   // Selection and rigs describe the same projection as the bodies on screen,
   // including intermediate worker replies during rapid previews. Whether the
@@ -3080,7 +3092,7 @@ export function ModelViewer({
   );
   const assemblySelectedBodyKey = assemblySelectedComponentIds
     .flatMap((id) => {
-      const bodyId = assemblyView?.bodyByComponent.get(id);
+      const bodyId = assemblyView?.renderBodyByComponent.get(id);
       return bodyId ? [bodyId] : [];
     })
     .join('\n');

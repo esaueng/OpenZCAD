@@ -1,6 +1,7 @@
 import {
   Suspense,
   useMemo,
+  useRef,
   useState,
   type MouseEvent,
   type ReactNode
@@ -195,7 +196,10 @@ export function AssemblyPanel(props: AssemblyPanelProps) {
   return (
     <aside className="assembly-panel" aria-label="Assembly">
       {tool ? (
-        <JointToolCard document={document} touch={props.touch ?? false} />
+        <JointToolCard
+          document={props.displayDocument ?? document}
+          touch={props.touch ?? false}
+        />
       ) : setup ? (
         <MotionSetupCard
           document={document}
@@ -288,6 +292,7 @@ function AssemblyLists({
     (ContextMenuState & { target: MenuTarget }) | null
   >(null);
   const [renaming, setRenaming] = useState<MenuTarget | null>(null);
+  const focusNewInstance = useRef<string | null>(null);
   const candidates = useMemo(
     () => assemblyCandidateBodies(document),
     [document]
@@ -582,10 +587,10 @@ function AssemblyLists({
                         {missing ? (
                           <span
                             className="assembly-row-flag"
-                            title="Its body was deleted"
+                            title="The source body no longer resolves"
                           >
                             <TriangleAlert size={12} aria-hidden="true" />
-                            Body deleted
+                            Stale source
                           </span>
                         ) : unavailable ? (
                           <span
@@ -624,6 +629,31 @@ function AssemblyLists({
                     )}
                     <button
                       type="button"
+                      className="assembly-row-text-action"
+                      ref={(button) => {
+                        if (
+                          button &&
+                          focusNewInstance.current === component.id
+                        ) {
+                          focusNewInstance.current = null;
+                          button.focus();
+                        }
+                      }}
+                      aria-label={`Activate ${component.name}`}
+                      aria-pressed={expanded}
+                      disabled={
+                        missing ||
+                        !!unavailable ||
+                        checkingParts?.has(component.id)
+                      }
+                      onClick={() =>
+                        assemblyRuntime.selectComponent(component.id)
+                      }
+                    >
+                      {expanded ? 'Active' : 'Activate'}
+                    </button>
+                    <button
+                      type="button"
                       className={`assembly-row-action assembly-row-pin${
                         component.grounded ? ' is-on' : ''
                       }`}
@@ -645,6 +675,10 @@ function AssemblyLists({
                     <ComponentDetails
                       {...detailProps}
                       component={component}
+                      onInstanceAdded={(id) => {
+                        focusNewInstance.current = id;
+                        assemblyRuntime.selectComponent(id);
+                      }}
                       {...(unavailable ? { unavailable } : {})}
                       {...(touch
                         ? {
@@ -842,7 +876,9 @@ function AssemblyLists({
                               title={unsolvedReasonText(unsolved)}
                             >
                               <TriangleAlert size={12} aria-hidden="true" />
-                              Can’t move
+                              {unsolved === 'stale-source'
+                                ? 'Stale source'
+                                : 'Can’t move'}
                             </span>
                           ) : (
                             <span className="assembly-row-value">

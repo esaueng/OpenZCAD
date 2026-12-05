@@ -248,7 +248,9 @@ export type AssemblyUnsolvedReason =
   /** Both ends were already placed: the joint closes a loop (AS09). */
   | 'loop'
   /** Both ends are grounded, so the joint can never move. */
-  | 'grounded-both';
+  | 'grounded-both'
+  /** At least one instance no longer resolves its source geometry. */
+  | 'stale-source';
 
 /**
  * The joints the tree solve cannot move. A spanning forest in joint order
@@ -258,7 +260,8 @@ export type AssemblyUnsolvedReason =
  * naming a missing component is left out.
  */
 export function unsolvedAssemblyJoints(
-  set: Pick<AssemblySet, 'components' | 'joints'>
+  set: Pick<AssemblySet, 'components' | 'joints'>,
+  staleComponents?: ReadonlySet<string>
 ): Map<string, AssemblyUnsolvedReason> {
   const unsolved = new Map<string, AssemblyUnsolvedReason>();
   const GROUND = '\u0000ground';
@@ -283,6 +286,10 @@ export function unsolvedAssemblyJoints(
     const a = joint.parent.componentId;
     const b = joint.child.componentId;
     if (!parentOf.has(a) || !parentOf.has(b)) continue;
+    if (staleComponents?.has(a) || staleComponents?.has(b)) {
+      unsolved.set(joint.id, 'stale-source');
+      continue;
+    }
     const ra = find(a);
     const rb = find(b);
     if (ra === rb) {
@@ -555,7 +562,7 @@ export function assemblySetError(value: unknown): string | null {
     return `An assembly holds at most ${MAX_ASSEMBLY_STUDIES} motion studies.`;
 
   const componentIds = new Set<string>();
-  const bodies = new Set<string>();
+  const sources = new Map<string, unknown>();
   for (const component of value.components) {
     if (!isRecord(component) || !isId(component.id))
       return 'An assembly component has no id.';
@@ -564,9 +571,13 @@ export function assemblySetError(value: unknown): string | null {
     componentIds.add(id);
     if (!isName(component.name)) return `Component ${id} has no usable name.`;
     if (!isId(component.bodyId)) return `Component ${id} has no body.`;
-    if (bodies.has(component.bodyId))
-      return `Body ${component.bodyId} is in the assembly twice.`;
-    bodies.add(component.bodyId);
+    if (
+      sources.has(component.bodyId) &&
+      (sources.get(component.bodyId) !== undefined ||
+        component.configurationId !== undefined)
+    )
+      return `Instances of ${component.bodyId} must follow the active configuration.`;
+    sources.set(component.bodyId, component.configurationId);
     if (typeof component.grounded !== 'boolean')
       return `Component ${id} has no grounded state.`;
     const placement = placementError(component.placement);

@@ -39,11 +39,13 @@ import {
   assertAssemblyCouplingSchema,
   assertAssemblyScrewCouplingSchema,
   assertAssemblyExplodeSchema,
+  assertAssemblyInstancesSchema,
   assertAssemblySchema,
   assertComponentConfigurationSchema
 } from './document-content-schema';
 import { getParameterHiddenBodyIds } from './index';
 import { bodySourceMap } from './object-folders';
+import { isLiveAssemblyBody } from './assembly-bom';
 
 /**
  * AS01/AS02/AS06/AS07 assembly commands (schema v54). Each carries explicit
@@ -247,8 +249,23 @@ function placement(value: AssemblyPlacement): AssemblyPlacement {
 }
 
 /** Writes every component's solved pose into its placement. */
-function freezePlacements(set: AssemblySet): void {
-  const solution = solveAssembly(set);
+function freezePlacements(document: ProjectDocument, set: AssemblySet): void {
+  // A cold replay can lack a build. Use authored body membership there; an
+  // installed build also knows about consumed and unavailable geometry.
+  const derived = document.derived;
+  const built =
+    derived.featureWarnings !== undefined ||
+    Object.keys(derived.bodyRepresentations).length > 0;
+  const bodies = assemblyComponentBodies(
+    { ...document, assembly: set },
+    built ? (id) => isLiveAssemblyBody(document, id) : undefined
+  );
+  const solution = solveAssembly(
+    set,
+    undefined,
+    undefined,
+    staleAssemblyComponents(bodies)
+  );
   for (const c of set.components) {
     const pose = solution.poses.get(c.id);
     if (pose) c.placement = transformToPlacement(pose);
@@ -342,7 +359,7 @@ export function addAssemblyComponents(
       if (set.components.some((c) => c.id === entry.componentId))
         throw new Error(`Component ${entry.componentId} already exists.`);
       if (set.components.some((c) => c.bodyId === entry.bodyId))
-        throw new Error('That body is already a component.');
+        assertAssemblyInstancesSchema(document.schemaVersion);
       set.components.push({
         id: entry.componentId,
         name: cleanName(entry.name, 'A component'),
@@ -370,7 +387,7 @@ export function updateAssemblyComponent(
       throw new Error('That configuration is not in this document.');
   }
   return withAssembly(document, (set) => {
-    if (input.grounded !== undefined) freezePlacements(set);
+    if (input.grounded !== undefined) freezePlacements(document, set);
     const target = component(set, input.componentId);
     if (input.configurationId === null) delete target.configurationId;
     else if (input.configurationId !== undefined)
@@ -390,7 +407,7 @@ export function deleteAssemblyComponent(
 ): ProjectDocument {
   return withAssembly(document, (set) => {
     component(set, input.componentId);
-    freezePlacements(set);
+    freezePlacements(document, set);
     set.components = set.components.filter((c) => c.id !== input.componentId);
     if (set.explode && Object.hasOwn(set.explode.offsets, input.componentId)) {
       const { [input.componentId]: _removed, ...offsets } = set.explode.offsets;
@@ -425,7 +442,7 @@ export function addAssemblyJoint(
       incoming.child.componentId
     );
     if (error) throw new Error(error);
-    freezePlacements(set);
+    freezePlacements(document, set);
     const dofs = ASSEMBLY_JOINT_DOFS[incoming.kind].length;
     const limits = Array.from(
       { length: dofs },
@@ -453,7 +470,7 @@ export function updateAssemblyJoint(
       input.kind !== undefined ||
       input.parent !== undefined ||
       input.child !== undefined;
-    if (structural) freezePlacements(set);
+    if (structural) freezePlacements(document, set);
     const target = joint(set, input.jointId);
     if (input.name !== undefined)
       target.name = cleanName(input.name, 'A joint');
@@ -511,7 +528,7 @@ export function deleteAssemblyJoint(
 ): ProjectDocument {
   return withAssembly(document, (set) => {
     joint(set, input.jointId);
-    freezePlacements(set);
+    freezePlacements(document, set);
     set.joints = set.joints.filter((j) => j.id !== input.jointId);
     pruneJointReferences(set);
     return set;
@@ -791,8 +808,45 @@ export function assemblyComponentBodies(
         best = next;
     return best;
   };
-  for (const c of set.components) result.set(c.id, resolve(c.bodyId));
+  const sources = new Map<BodyId, BodyId | null>();
+  for (const c of set.components) {
+    if (!sources.has(c.bodyId)) sources.set(c.bodyId, resolve(c.bodyId));
+    result.set(c.id, sources.get(c.bodyId) ?? null);
+  }
   return result;
+}
+
+/** Names of occurrences that a one-placement-per-body consumer would collapse. */
+export function sharedAssemblySourceNames(
+  set: AssemblySet,
+  resolved: ReadonlyMap<string, BodyId | null>
+): Map<BodyId, string[]> {
+  const bySource = new Map<BodyId, AssemblyComponent[]>();
+  for (const component of set.components) {
+    const group = bySource.get(component.bodyId) ?? [];
+    group.push(component);
+    bySource.set(component.bodyId, group);
+  }
+  const repeated = new Map<BodyId, string[]>();
+  for (const group of bySource.values()) {
+    if (group.length < 2) continue;
+    const bodyId = resolved.get(group[0]!.id);
+    if (bodyId)
+      repeated.set(bodyId, [
+        ...(repeated.get(bodyId) ?? []),
+        ...group.map((c) => c.name)
+      ]);
+  }
+  return repeated;
+}
+
+/** Instance ids whose authored source has no live geometry in this view. */
+export function staleAssemblyComponents(
+  bodies: ReadonlyMap<string, BodyId | null>
+): Set<string> {
+  return new Set(
+    [...bodies].filter(([, bodyId]) => bodyId === null).map(([id]) => id)
+  );
 }
 
 /**

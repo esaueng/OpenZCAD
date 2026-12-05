@@ -75,6 +75,23 @@ Frames are right-handed, stored as origin + Z + X in the component's modelled
 coordinates; validation requires unit axes and perpendicularity within
 `1e-6`. Values are clamped into their limits on every write.
 
+### Shared-source instances (AS01, schema v166)
+
+Each component ID identifies one occurrence. Several occurrences can name the
+same local body ID and follow its lineage together. This slice supports shared
+sources that follow the active configuration. Each occurrence keeps its own
+placement, grounding and name. Add another instance starts a free occurrence
+at the modelled pose, and the Parts list can activate it and set its
+translation. The joint tool can limit its next geometry pick to one occurrence,
+including when the source's instances overlap.
+
+A source that stops resolving leaves the saved occurrences, placements and
+joints intact. The Parts and Joints lists mark affected entries stale and the
+viewport omits those joints from the solve. When the source resolves again the
+same occurrences and joints resume. File exporters and exploded drawing views
+that would collapse several instances into a single body refuse those
+instances by name. Inserting another project still makes a local copy.
+
 ### Couplings (schema v56)
 
 `assembly.couplings?: AssemblyCoupling[]` — absent means none, so a v54
