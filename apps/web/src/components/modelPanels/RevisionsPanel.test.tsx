@@ -360,3 +360,89 @@ describe('RevisionsPanel', () => {
     expect(onCompareCheckpoint).toHaveBeenCalledWith(stored);
   });
 });
+
+describe('RevisionsPanel syncOnce (the compact sheet)', () => {
+  // Owner design review N9: every row of an unsynced project repeated
+  // "This device" under its time.
+  const onDevice = [checkpoint('a', 1), checkpoint('b', 2), checkpoint('c', 3)];
+  const props = {
+    documentVersion: 9,
+    restorableCheckpointIds: new Set(['a', 'b', 'c']),
+    onRestoreCheckpoint: vi.fn(),
+    onBranchCheckpoint: vi.fn()
+  };
+
+  it('says where every save point is stored once, above the list', () => {
+    const { container } = render(
+      <RevisionsPanel
+        {...props}
+        syncOnce
+        revisions={{
+          visible: onDevice,
+          canonicalIds: new Set(['a', 'b', 'c']),
+          local: onDevice
+        }}
+      />
+    );
+    expect(container.querySelectorAll('.revision-sync')).toHaveLength(0);
+    // No author recorded: nothing else to say under the time.
+    expect(container.querySelectorAll('.revision-meta')).toHaveLength(0);
+    expect(screen.getAllByText('All stored on this device')).toHaveLength(1);
+  });
+
+  it('keeps who saved it on each row, without a dangling separator', () => {
+    const mine = {
+      ...checkpoint('a', 1),
+      author: { userId: 'user_me', name: 'Ada' }
+    };
+    const { container } = render(
+      <RevisionsPanel
+        {...props}
+        currentUserId="user_me"
+        syncOnce
+        revisions={{
+          visible: [mine],
+          canonicalIds: new Set(['a']),
+          local: [mine]
+        }}
+      />
+    );
+    expect(container.querySelector('.revision-meta')?.textContent).toBe('You');
+  });
+
+  it('keeps it on each row where the rows differ', () => {
+    const { container } = render(
+      <RevisionsPanel
+        {...props}
+        accountCheckpointIds={new Set(['a'])}
+        syncOnce
+        revisions={{
+          visible: onDevice,
+          canonicalIds: new Set(['a', 'b', 'c']),
+          local: onDevice
+        }}
+      />
+    );
+    expect(
+      [...container.querySelectorAll('.revision-sync')].map(
+        (sync) => sync.textContent
+      )
+    ).toEqual(['This device', 'This device', 'Device and account']);
+    expect(container.querySelector('.revision-sync-note')).toBeNull();
+  });
+
+  it('repeats it on each row without syncOnce, as the dock does', () => {
+    const { container } = render(
+      <RevisionsPanel
+        {...props}
+        revisions={{
+          visible: onDevice,
+          canonicalIds: new Set(['a', 'b', 'c']),
+          local: onDevice
+        }}
+      />
+    );
+    expect(container.querySelectorAll('.revision-sync')).toHaveLength(3);
+    expect(container.querySelector('.revision-sync-note')).toBeNull();
+  });
+});

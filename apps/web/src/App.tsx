@@ -43974,7 +43974,8 @@ export function App() {
                     />
                   ) : null,
                 onOpen: openCompactPanel,
-                warningCount: modelingLocked ? 0 : diagnostics.length
+                warningCount: modelingLocked ? 0 : diagnostics.length,
+                onStageCovered: requestClearStage
               },
               selection: compactSelectionSheet(),
               // The top bar's "Edit not applied", on the same terms.

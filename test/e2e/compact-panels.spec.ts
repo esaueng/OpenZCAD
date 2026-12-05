@@ -304,7 +304,14 @@ function aroundTabs(page: Page) {
       const hit = document.elementFromPoint(x!, y!);
       return hit?.closest('.compact-panel-body') ? hit.className : null;
     });
-    return { scrolled: body.scrollTop, hits };
+    const rows = body.querySelectorAll('.compact-row');
+    return {
+      scrolled: body.scrollTop,
+      end: body.scrollHeight - body.clientHeight,
+      lastRowBottom: rows[rows.length - 1]?.getBoundingClientRect().bottom,
+      barTop: box.top,
+      hits
+    };
   });
 }
 
@@ -442,10 +449,12 @@ test.describe('the compact workspace panels', () => {
       await expect(rows).toHaveCount(3);
       // Scrolled to their end, the rows stay in the sheet: none shows
       // through the panel bar under it. The page lost its segment strip to
-      // the bar, so three rows scroll a few pixels, not the strip's 20-odd:
-      // what counts is that they scrolled and nothing shows through.
+      // the bar, and History as text its row to the page's head, so three
+      // rows may no longer scroll at all: what counts is that the list is
+      // at its end, its last row above the bar, and nothing shows through.
       const around = await aroundTabs(page);
-      expect(around.scrolled).toBeGreaterThan(0);
+      expect(around.scrolled).toBeGreaterThanOrEqual(around.end - 1);
+      expect(around.lastRowBottom).toBeLessThanOrEqual(around.barTop);
       expect(around.hits).toEqual([null, null, null]);
       await page.evaluate(() => {
         document

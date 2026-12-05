@@ -298,6 +298,13 @@ export interface CompactPanels {
   onOpen(panel: CompactPanelId | null): void;
   /** Warnings on the model; the header's count opens Diagnostics. */
   warningCount: number;
+  /**
+   * Asks for the model to be kept clear of the sheet (the viewer reframes
+   * only if part of it is covered). Called once the panel sheet has risen
+   * at the stage's side, a phone held landscape: there it stood over the
+   * model's right half (owner design review N11).
+   */
+  onStageCovered?(): void;
 }
 
 /** One action the selection sheet offers. */

@@ -7,9 +7,18 @@ import {
   SlidersHorizontal,
   type LucideIcon
 } from 'lucide-react';
-import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
+import {
+  useEffect,
+  useRef,
+  type KeyboardEvent as ReactKeyboardEvent
+} from 'react';
 import type { CompactPanels } from './compactSlots';
-import { COMPACT_PANEL_TITLES, type CompactPanelId } from './panelSheet';
+import { whenSheetSettles } from './CompactTray';
+import {
+  COMPACT_PANEL_TITLES,
+  COMPACT_SIDE_SHEET_MEDIA,
+  type CompactPanelId
+} from './panelSheet';
 
 /** The regular panels' rail glyphs, and Comments' own. */
 export const PANEL_ICONS: Readonly<Record<CompactPanelId, LucideIcon>> = {
@@ -39,6 +48,24 @@ export function CompactPanelSheet({
   segments?: boolean;
 }) {
   const { open, available, content, onOpen } = panels;
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const coveredRef = useRef(panels.onStageCovered);
+  coveredRef.current = panels.onStageCovered;
+  // Held landscape the sheet rises at the stage's side, over the right of
+  // a model framed on the whole stage, and the view cube steps left beside
+  // it onto the model (owner design review N11). Once it has risen, ask
+  // for the model to be kept clear of it: the viewer slides it into the
+  // stage left of the sheet, and only if part of it is covered. Across the
+  // foot (upright) the panels leave the camera alone, as they always have.
+  useEffect(() => {
+    if (
+      typeof window.matchMedia !== 'function' ||
+      !window.matchMedia(COMPACT_SIDE_SHEET_MEDIA).matches
+    ) {
+      return;
+    }
+    return whenSheetSettles(rootRef.current, () => coveredRef.current?.());
+  }, []);
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     const step =
       event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
@@ -54,7 +81,7 @@ export function CompactPanelSheet({
     );
   };
   return (
-    <div className="compact-panel-sheet">
+    <div ref={rootRef} className="compact-panel-sheet">
       {/* Opaque from edge to edge, so the rows scrolled under the tabs do
           not show around them. */}
       {segments ? (

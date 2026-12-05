@@ -648,6 +648,27 @@
   padding: var(--sp-1) var(--sp-1) 0;
 }
 
+/* A page's one tool beside Close (SheetHeadAction): a column mirrored
+   by an empty one after Back, so the title stays centred. */
+.compact-sheet-head-actions {
+  display: flex;
+}
+
+.compact-sheet-head-actions:empty {
+  display: none;
+}
+
+.compact-sheet-head:has(> .compact-sheet-head-actions:not(:empty)) {
+  grid-template-columns:
+    var(--compact-target) var(--compact-target) minmax(0, 1fr)
+    var(--compact-target) var(--compact-target);
+}
+
+.compact-sheet-head:has(> .compact-sheet-head-actions:not(:empty))
+  > .compact-sheet-grabber {
+  grid-column: 3;
+}
+
 .compact-sheet-head-spacer {
   width: var(--compact-target);
   height: var(--compact-target);
@@ -1926,6 +1947,29 @@
 @media (orientation: landscape) and (max-height: 500px) {
   .app-shell[data-shell='compact'] {
     --compact-side-sheet-w: min(400px, 50vw);
+    /* The panel bar a single 44px row, each panel's name beside its icon
+       rather than under it: at its portrait height (58px and the home
+       indicator's inset) it took 78 of a 440pt stage (owner design
+       review N11). */
+    --compact-tabs-h: var(--compact-target);
+    /* The phone's cube, as upright (quiet-stage.css): beside the side
+       sheet the 112px desktop cube stood over the model's corner. */
+    --cube-size: 88px;
+  }
+
+  .app-shell[data-shell='compact'] .compact-tab {
+    flex-direction: row;
+    gap: 6px;
+    padding: 0 var(--sp-1);
+  }
+
+  .app-shell[data-shell='compact'] .compact-tab svg {
+    width: 20px;
+    height: 20px;
+  }
+
+  .app-shell[data-shell='compact'] .compact-tab-label {
+    font-size: 13px;
   }
 
   .app-shell[data-shell='compact'] .compact-sheet {
@@ -2957,11 +3001,6 @@
   font-size: 17px;
 }
 
-.compact-panel-tools {
-  display: flex;
-  justify-content: flex-end;
-}
-
 .compact-panel-empty {
   margin: 0;
   padding: var(--sp-4) var(--sp-2);
@@ -3109,9 +3148,18 @@
   height: 20px;
 }
 
+/* The name keeps its one line where the row has the room: the value
+   beside it gives way first, down to a few characters and an ellipsis,
+   and only then does the name wrap (owner design review N10: "Union L
+   bracket" wrapped beside "Base plate Body + W…", worse in the landscape
+   side sheet). The name starts at its one line's width; the value starts
+   at none and takes only what that leaves, up to its own width, so the
+   name shrinks only when even the value's least would not fit. What
+   both leave sits after the name, so the value stays at the row's end. */
 .compact-row-text {
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   min-width: 0;
+  margin-inline-end: auto;
 }
 
 /* Two lines, broken between words, rather than an ellipsis mid-word. */
@@ -3126,8 +3174,10 @@
 }
 
 .compact-row-value {
-  flex: 0 1 auto;
-  max-width: 55%;
+  flex: 1 1 0;
+  min-width: 4em;
+  max-width: max-content;
+  text-align: end;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3249,7 +3299,6 @@
 }
 
 .compact-panel-list .row-visibility,
-.compact-panel-list .disclosure-chevron,
 .compact-panel-list .object-folder-toggle,
 .compact-panel-list .object-folder-new,
 .compact-panel-list .consumed-toggle {
@@ -3261,6 +3310,64 @@
   flex-basis: var(--compact-target);
   width: var(--compact-target);
   height: var(--compact-target);
+}
+
+/* Objects at the sheet's density (owner design review N8): the regular
+   panel's 12-13px glyphs and 16px colour chip sat in 44px targets that
+   read as desktop-sized, and the folders' and source bodies' chevron (an
+   icon, not a button) took the 44px target size itself. Every glyph is
+   the compact 20px, the chip fills more of its target, the source bodies'
+   row is a body row's height in secondary type, and Find and the type
+   filter are the sheet's 44px fields. */
+.compact-panel-list.is-objects :is(.feature-icon, .row-visibility) svg,
+.compact-panel-list.is-objects .object-filter > svg,
+.compact-panel-list.is-objects .object-folder-new svg,
+.compact-panel-list.is-objects .disclosure-chevron {
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
+}
+
+.compact-panel-list.is-objects .feature-icon {
+  display: inline-grid;
+  flex: 0 0 24px;
+  place-items: center;
+}
+
+.compact-panel-list.is-objects .object-color-swatch::before {
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-md);
+}
+
+.compact-panel-list.is-objects .consumed-toggle {
+  box-sizing: border-box;
+  width: 100%;
+  gap: var(--sp-2);
+  padding: 0 6px;
+  color: var(--color-text-muted);
+  font-size: 15px;
+}
+
+.compact-panel-list.is-objects .object-toolbar {
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-1);
+}
+
+.compact-panel-list.is-objects .object-toolbar > .object-filter {
+  gap: var(--sp-2);
+  padding: 0 var(--sp-1) 0 var(--sp-3);
+  border-radius: var(--radius-lg);
+}
+
+.compact-panel-list.is-objects
+  .object-toolbar
+  .object-filter
+  :is(select, input) {
+  min-height: var(--compact-target);
+  padding-block: 0;
+  /* The no-zoom size: no field is drawn above it (touchContracts). */
+  font-size: 16px;
 }
 
 /* Parameters: the name over its field, its value and type, with the
@@ -3371,9 +3478,28 @@
   font-size: 15px;
 }
 
-/* Level with the first finger-sized action, as revisions.css's 24px is. */
+/* Level with the first finger-sized action, as revisions.css's 24px is.
+   A time of day in the sheet's secondary type, not the desktop's mono
+   caption (owner design review N9). */
 .compact-panel-list .revision-time {
   line-height: var(--compact-target);
+  color: var(--color-text-muted);
+  font-family: var(--font-ui);
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Where every save point is stored, said once above the list rather
+   than on each row (RevisionsPanel's syncOnce). */
+.compact-panel-list .revision-sync-note {
+  margin: 0;
+  padding: 0 var(--sp-1);
+  color: var(--color-text-muted);
+  font-size: 13px;
+}
+
+.compact-panel-list .revision-meta {
+  font-size: 13px;
 }
 
 .compact-panel-list .revision-actions {
@@ -3388,7 +3514,15 @@
 .compact-panel-list .revision-action {
   min-width: var(--compact-target);
   height: var(--compact-target);
-  padding: 0 6px;
+  padding: 0 var(--sp-2);
+  gap: 6px;
+  font-size: 15px;
+}
+
+.compact-panel-list .revision-action svg {
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
 }
 
 .compact-panel-list .revision-rename-input {
