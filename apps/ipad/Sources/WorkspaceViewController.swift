@@ -1,7 +1,8 @@
+import SafariServices
 import UIKit
 import WebKit
 
-final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKDownloadDelegate,
+final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate,
     UIDocumentPickerDelegate {
     private var webView: WKWebView!
     private var server: BundleServer?
@@ -69,6 +70,7 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKD
         installUserScripts(in: configuration.userContentController)
         webView = WKWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = self
+        webView.uiDelegate = self
         webView.scrollView.bounces = false
         webView.scrollView.contentInsetAdjustmentBehavior = .never
         webView.translatesAutoresizingMaskIntoConstraints = false
@@ -183,6 +185,27 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKD
             // `/api/*` is data for fetch, never a document.
             decisionHandler(Self.isWorkspaceURL(url) && !BundleServer.isApiRequest(url) ? .allow : .cancel)
         }
+    }
+
+    /// A `target="_blank"` link: the workspace's links to the privacy policy,
+    /// the source code and provider data policies. WKWebView drops it unless
+    /// this answers, which left those links doing nothing. An approved page
+    /// (`ExternalLinks`) opens in an in-app Safari view; no second web view
+    /// is ever made, so nil is always the answer.
+    func webView(
+        _ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+        for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures
+    ) -> WKWebView? {
+        let source = navigationAction.sourceFrame
+        guard webView === self.webView, source.isMainFrame,
+              source.securityOrigin.protocol == BundleServer.scheme,
+              source.securityOrigin.host == "app", source.securityOrigin.port == 0,
+              let url = ExternalLinks.approvedURL(navigationAction.request.url),
+              presentedViewController == nil else { return nil }
+        let safari = SFSafariViewController(url: url)
+        safari.dismissButtonStyle = .done
+        present(safari, animated: true)
+        return nil
     }
 
     /// The native session's admission: the workspace's own web view, past

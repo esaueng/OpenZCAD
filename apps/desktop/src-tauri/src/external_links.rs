@@ -14,6 +14,8 @@ use std::process::Command;
 const APPROVED_EXTERNAL_URLS: &[&str] = &[
     // The hosted service's privacy policy (Settings > Privacy & data, sign-in).
     "https://zcad.app/privacy",
+    // The source code (About).
+    "https://github.com/esaueng/OpenZCAD",
     // Assistant provider data policies (Settings > Assistant).
     "https://openrouter.ai/docs/guides/privacy/provider-logging",
     "https://developers.openai.com/api/docs/guides/your-data",

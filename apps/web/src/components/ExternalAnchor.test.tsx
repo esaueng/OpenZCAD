@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { invoke } from '@tauri-apps/api/core';
 import { ExternalAnchor } from './ExternalAnchor';
 import { privacyPolicyHref } from '../lib/privacyPolicy';
+import { SOURCE_REPOSITORY_URL } from './AboutDialog';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 
@@ -16,6 +17,7 @@ afterEach(() => {
   delete (window as TauriWindow).__TAURI_INTERNALS__;
   vi.mocked(invoke).mockReset();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe('ExternalAnchor', () => {
@@ -61,36 +63,56 @@ describe('ExternalAnchor', () => {
   });
 });
 
-describe('desktop external link allowlist', () => {
-  // The Rust shell opens only exact URLs from this list; a link the web app
-  // routes through it but the list omits would silently do nothing.
-  const rust = readFileSync(
-    resolve(__dirname, '../../../desktop/src-tauri/src/external_links.rs'),
-    'utf8'
-  );
-  const list = rust.slice(
-    rust.indexOf('APPROVED_EXTERNAL_URLS'),
-    rust.indexOf('];', rust.indexOf('APPROVED_EXTERNAL_URLS'))
-  );
-  const approved = [...list.matchAll(/"([^"]+)"/g)].map(
-    (match) => match[1] ?? ''
-  );
+/** The exact https links each native shell opens, read from its source. */
+function nativeAllowlist(path: string, name: string): string[] {
+  const source = readFileSync(resolve(__dirname, path), 'utf8');
+  // From the literal's opening `= [` (Rust `= &[`), past the type's brackets.
+  const from = source.indexOf(name);
+  const start = from + source.slice(from).search(/=\s*&?\[/);
+  const list = source.slice(start, source.indexOf(']', start));
+  return [...list.matchAll(/"([^"]+)"/g)].map((match) => match[1] ?? '');
+}
 
-  it('covers every external link the desktop app opens', () => {
-    (window as TauriWindow).__TAURI_INTERNALS__ = {};
-    // The provider data-policy links moved out of SettingsPage with the
-    // assistant connection rows (#1319); scan both so neither can drift.
-    const settings = ['SettingsPage.tsx', 'AssistantConnectionSettings.tsx']
-      .map((name) => readFileSync(resolve(__dirname, name), 'utf8'))
-      .join('\n');
-    const providerLinks = [
-      ...settings.matchAll(/href: '(https:\/\/[^']+)'/g)
-    ].map((match) => match[1]);
-    // OpenRouter's and OpenAI's data policies.
-    expect(providerLinks).toHaveLength(2);
-    for (const url of [privacyPolicyHref(), ...providerLinks]) {
-      expect(approved).toContain(url);
+/** Every external page the app links: policy, source and provider policies. */
+function appExternalLinks(): string[] {
+  // The provider data-policy links moved out of SettingsPage with the
+  // assistant connection rows (#1319); scan both so neither can drift.
+  const settings = ['SettingsPage.tsx', 'AssistantConnectionSettings.tsx']
+    .map((name) => readFileSync(resolve(__dirname, name), 'utf8'))
+    .join('\n');
+  const providerLinks = [
+    ...settings.matchAll(/href: '(https:\/\/[^']+)'/g)
+  ].map((match) => match[1] ?? '');
+  // OpenRouter's and OpenAI's data policies.
+  expect(providerLinks).toHaveLength(2);
+  return ['https://zcad.app/privacy', SOURCE_REPOSITORY_URL, ...providerLinks];
+}
+
+// Each native shell opens a link only when it is exactly on its list; a link
+// the web app shows but the list omits is dropped silently. The iPhone and
+// iPad app drops any other target="_blank" request; desktop refuses it.
+describe.each([
+  {
+    shell: 'iPhone and iPad',
+    path: '../../../ipad/Sources/ExternalLinks.swift',
+    name: 'static let approved',
+    enter: () => vi.stubGlobal('location', { protocol: 'zcad-ipad:' })
+  },
+  {
+    shell: 'desktop',
+    path: '../../../desktop/src-tauri/src/external_links.rs',
+    name: 'APPROVED_EXTERNAL_URLS',
+    enter: () => {
+      (window as TauriWindow).__TAURI_INTERNALS__ = {};
     }
+  }
+])('$shell external link allowlist', ({ path, name, enter }) => {
+  const approved = nativeAllowlist(path, name);
+
+  it('covers every external link the app shows', () => {
+    enter();
+    expect(privacyPolicyHref()).toBe('https://zcad.app/privacy');
+    for (const url of appExternalLinks()) expect(approved).toContain(url);
   });
 
   it('lists only https URLs without queries or fragments', () => {
