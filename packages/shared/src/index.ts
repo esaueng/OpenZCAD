@@ -662,7 +662,11 @@ export type SketchCompositeId = Brand<string, 'SketchCompositeId'>;
 // An older client would cut by the first plane only and lose the rest, so it
 // must refuse the document. Additive: earlier documents open unchanged.
 // Builds on v169 (#2732).
-export const PROJECT_DOCUMENT_SCHEMA_VERSION = 170 as const;
+// v171 adds D01 custom drawing views (`customFrame` on a drawing view): a
+// view looking along any stored direction, made from the 3D camera or typed
+// angles. An older client would draw it as the isometric, so it must refuse
+// the document. Additive: earlier documents open unchanged. Builds on v170.
+export const PROJECT_DOCUMENT_SCHEMA_VERSION = 171 as const;
 /** M04 (v133): a section vertex a loft connection starts from. */
 export type LoftConnectionVertex =
   | {

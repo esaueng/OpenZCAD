@@ -28,7 +28,8 @@ import {
   X,
   ZoomIn,
   SquareArrowOutUpRight,
-  ZoomOut
+  ZoomOut,
+  Camera
 } from 'lucide-react';
 import { createPortal } from 'react-dom';
 import { MoreText } from './MoreText';
@@ -138,7 +139,13 @@ import {
   type DrawingViewId,
   type DrawingViewOrientation,
   type ProjectDocument,
-  hasDraftDisplay
+  hasDraftDisplay,
+  drawingViewOrientationLabel,
+  drawingViewHasOwnFrame,
+  drawingCustomFrameKey,
+  drawingCustomViewAngles,
+  drawingCustomFrameFromAngles,
+  type DrawingCustomFrame
 } from '@openzcad/shared';
 import {
   readWheelSample,
@@ -386,9 +393,15 @@ import {
   auxiliaryEdgeRefusal
 } from '../lib/drawing/auxiliaryTool';
 import {
+  customFrameFromCameraPose,
+  parseCustomViewAngles
+} from '../lib/drawing/customView';
+import {
   detailDraft,
   detailRegionFromDrag,
-  detailSourceAt
+  detailSourceAt,
+  customViewAt,
+  CUSTOM_VIEW_SOURCE_REFUSAL
 } from '../lib/drawing/detailTool';
 import {
   drawingAssistantDigest,
@@ -580,6 +593,15 @@ export interface DrawingWorkspaceProps {
    * the handler the tool's key and toolbar button run.
    */
   onToolBridge?: (bridge: DrawingToolBridge | null) => void;
+  /**
+   * D01 (v171): the 3D camera's current pose, or null when the viewport
+   * has reported none yet; a custom view is made to look the way it does.
+   */
+  readCameraPose?: () => {
+    position: readonly [number, number, number];
+    target: readonly [number, number, number];
+    up?: readonly [number, number, number] | undefined;
+  } | null;
 }
 
 type SheetStatus =
@@ -703,7 +725,9 @@ function viewIntentKey(view: DrawingView): string {
   // AS03 (v114): an exploded view places its parts; the sheet's fence
   // carries where.
   const exploded = view.exploded ? '|exploded' : '';
-  return `${view.orientation}|${view.hiddenLines}|${[...view.bodyIds].sort().join(',')}${cut}${aux}${row}${exploded}`;
+  // D01 (v171): a custom view projects in its own frame.
+  const custom = drawingCustomFrameKey(view);
+  return `${view.orientation}|${view.hiddenLines}|${[...view.bodyIds].sort().join(',')}${cut}${aux}${custom}${row}${exploded}`;
 }
 
 /**
@@ -1279,7 +1303,11 @@ function useViewProjections(
         views.push({
           key,
           orientation: view.orientation,
-          ...(view.auxiliary ? { frame: drawingViewFrame(view) } : {}),
+          // D03 (v81) auxiliary and D01 (v171) custom views project in
+          // their own frame.
+          ...(view.auxiliary || view.customFrame
+            ? { frame: drawingViewFrame(view) }
+            : {}),
           hiddenLines: view.hiddenLines,
           // In the key's order: the lines come out in body order, and a view
           // whose bodies were removed and re-added must export the same bytes
@@ -1803,6 +1831,14 @@ function rowsUnavailableMessage(
 const WAITING_ROW_REASON =
   'A configuration this sheet draws is still waiting for a font or an imported file. Export once it has built.';
 
+/** D01 (v171): the New view choices beyond the named orientations. */
+const CUSTOM_FROM_CAMERA = 'custom-camera';
+const CUSTOM_FROM_ANGLES = 'custom-angles';
+type AddViewChoice =
+  | DrawingViewOrientation
+  | typeof CUSTOM_FROM_CAMERA
+  | typeof CUSTOM_FROM_ANGLES;
+
 /** A view's name in the editor: its orientation, or "Section A-A". */
 function viewLabel(view: DrawingView): string {
   return view.section
@@ -1811,7 +1847,7 @@ function viewLabel(view: DrawingView): string {
       ? `Detail ${view.detail.label}`
       : view.auxiliary
         ? `View ${view.auxiliary.label}`
-        : DRAWING_VIEW_LABELS[view.orientation];
+        : drawingViewOrientationLabel(view);
 }
 
 function statusMessage(status: SheetStatus): string | null {
@@ -4708,16 +4744,28 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     : '';
   const [addChoice, setAddChoice] = useState<{
     key: string;
-    orientation: DrawingViewOrientation;
+    orientation: AddViewChoice;
   } | null>(null);
-  const addOrientation: DrawingViewOrientation =
+  const addSelection: AddViewChoice =
     addChoice?.key === addKey
       ? addChoice.orientation
       : sheet
         ? nextViewOrientation(sheet)
         : 'front';
-  const setAddOrientation = (orientation: DrawingViewOrientation) =>
+  // D01 (v171): a custom view keeps the iso orientation.
+  const addCustom =
+    addSelection === CUSTOM_FROM_CAMERA || addSelection === CUSTOM_FROM_ANGLES
+      ? addSelection
+      : null;
+  const addOrientation: DrawingViewOrientation =
+    addCustom ? 'iso' : (addSelection as DrawingViewOrientation);
+  const setAddOrientation = (orientation: AddViewChoice) =>
     setAddChoice({ key: addKey, orientation });
+  // D01 (v171): the typed angles a new custom view is made from, as typed.
+  const [addAngles, setAddAngles] = useState({
+    azimuth: '30',
+    elevation: '20'
+  });
   const [drag, setDrag] = useState<{
     sheetId: DrawingSheetId;
     viewId: DrawingViewId;
@@ -6766,22 +6814,57 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     );
   };
 
+  /** D01 (v171): the frame the 3D camera sees now, or null. */
+  const readCameraFrame = (): DrawingCustomFrame | null => {
+    const pose = props.readCameraPose?.() ?? null;
+    return pose ? customFrameFromCameraPose(pose) : null;
+  };
+
   const addView = () => {
     if (!sheet) return;
     const bodyIds =
       selectedView?.bodyIds ?? sheet.views[0]?.bodyIds ?? props.defaultBodyIds;
-    const base = sheet.views.find(
-      (view) =>
-        view.parentViewId === undefined &&
-        drawingViewAlignment(view.orientation, addOrientation) !== null
-    );
+    // D01 (v171): a custom view's frame, from the 3D camera or typed angles.
+    let customFrame: DrawingCustomFrame | undefined;
+    if (addCustom === CUSTOM_FROM_CAMERA) {
+      const frame = readCameraFrame();
+      if (!frame) {
+        props.onStatus(
+          'The 3D view has no camera direction to read yet. Turn the model in Build, then add the view again.'
+        );
+        return;
+      }
+      customFrame = frame;
+    } else if (addCustom === CUSTOM_FROM_ANGLES) {
+      const angles = parseCustomViewAngles(addAngles);
+      if (typeof angles === 'string') {
+        props.onStatus(angles);
+        return;
+      }
+      customFrame = drawingCustomFrameFromAngles(angles);
+    }
+    const base = customFrame
+      ? undefined
+      : sheet.views.find(
+          (view) =>
+            view.parentViewId === undefined &&
+            !view.customFrame &&
+            drawingViewAlignment(view.orientation, addOrientation) !== null
+        );
     const viewBodies = bodyIds.filter((id) => liveBodies.includes(id));
     // A projected view goes beside its base, on the side the projection
     // angle gives it, clear of the base by a gap; anything else goes in the
     // free space nearest the middle of the sheet, clear of the other views.
     let centerMm: { x: number; y: number };
     if (!base) {
-      const extent = estimateViewExtent(bodies, viewBodies, addOrientation);
+      const extent = estimateViewExtent(
+        bodies,
+        viewBodies,
+        addOrientation,
+        customFrame
+          ? drawingViewFrame({ orientation: addOrientation, customFrame })
+          : undefined
+      );
       const k = drawingPaperPerModelUnit(sheet.scale, document.units);
       centerMm = freeViewCenter(sheet, viewExtents, document.units, {
         width: extent ? (extent.maxU - extent.minU) * k : 0,
@@ -6828,7 +6911,8 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       bodyIds: viewBodies,
       centerMm,
       hiddenLines: addOrientation !== 'iso',
-      ...(base ? { parentViewId: base.viewId } : {})
+      ...(base ? { parentViewId: base.viewId } : {}),
+      ...(customFrame ? { customFrame } : {})
     };
     if (view.bodyIds.length === 0) {
       props.onStatus('Pick at least one body for the view.');
@@ -7210,7 +7294,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
               bodies,
               view.bodyIds,
               view.orientation,
-              view.auxiliary || view.section?.frame
+              drawingViewHasOwnFrame(view)
                 ? drawingViewFrame(view)
                 : undefined
             );
@@ -8028,7 +8112,11 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     const at = paperPoint(event);
     if (!at) return;
     if (!detailSourceAt(shownSheet, drawnViews, at.point, document.units)) {
-      props.onStatus('Start the detail circle inside a view, at its centre.');
+      props.onStatus(
+        customViewAt(shownSheet, drawnViews, at.point, document.units)
+          ? CUSTOM_VIEW_SOURCE_REFUSAL
+          : 'Start the detail circle inside a view, at its centre.'
+      );
       panInstead(event);
       return;
     }
@@ -8193,7 +8281,9 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     if (!at) return;
     if (!sectionSourceAt(shownSheet, drawnViews, at.point, document.units)) {
       props.onStatus(
-        'Start the section line inside a front, top or side view.'
+        customViewAt(shownSheet, drawnViews, at.point, document.units)
+          ? CUSTOM_VIEW_SOURCE_REFUSAL
+          : 'Start the section line inside a front, top or side view.'
       );
       panInstead(event);
       return;
@@ -9260,6 +9350,75 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
             view: it stays aligned with it.
           </p>
         )}
+        {selectedView.customFrame &&
+          (() => {
+            // D01 (v171): a custom view's direction, as angles; each edit
+            // stores the whole frame again, one undo step.
+            const angles = drawingCustomViewAngles(selectedView.customFrame);
+            const turn = (customFrame: DrawingCustomFrame | null) => {
+              if (!customFrame) {
+                props.onStatus(
+                  'The 3D view has no camera direction to read yet. Turn the model in Build, then try again.'
+                );
+                return;
+              }
+              run(
+                commandFactories.updateDrawingView(
+                  {
+                    sheetId: sheet.sheetId,
+                    viewId: selectedView.viewId,
+                    customFrame
+                  },
+                  'Turn custom view'
+                )
+              );
+            };
+            const field = (
+              key: 'azimuth' | 'elevation' | 'roll',
+              label: string
+            ) => (
+              <DrawingNumberField
+                key={key}
+                label={label}
+                value={angles[key]}
+                disabled={!editable}
+                decimals={3}
+                trim
+                step={1}
+                canCommitOnLeave={viewStillHere(selectedView.viewId)}
+                onCommit={(value) => {
+                  const next = parseCustomViewAngles({
+                    ...angles,
+                    [key]: value
+                  });
+                  if (typeof next === 'string') props.onStatus(next);
+                  else turn(drawingCustomFrameFromAngles(next));
+                }}
+              />
+            );
+            return (
+              <>
+                <div className="drawing-field-row">
+                  {field('azimuth', 'Azimuth (°)')}
+                  {field('elevation', 'Elevation (°)')}
+                  {field('roll', 'Roll (°)')}
+                </div>
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={!editable}
+                  onClick={() => turn(readCameraFrame())}
+                >
+                  <Camera size={13} aria-hidden="true" /> Match 3D view
+                </button>
+                <p className="drawing-hint">
+                  Azimuth turns from the front toward the right side;
+                  elevation looks down from above. Lengths are true only
+                  where they lie parallel to this view.
+                </p>
+              </>
+            );
+          })()}
         <label className="drawing-check">
           <input
             type="checkbox"
@@ -9579,12 +9738,10 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         <label className="drawing-field">
           <span>New view</span>
           <select
-            value={addOrientation}
+            value={addSelection}
             disabled={!editable}
             onChange={(event) =>
-              setAddOrientation(
-                event.target.value as DrawingViewOrientation
-              )
+              setAddOrientation(event.target.value as AddViewChoice)
             }
           >
             {DRAWING_VIEW_ORIENTATIONS.map((orientation) => (
@@ -9592,6 +9749,8 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
                 {DRAWING_VIEW_LABELS[orientation]}
               </option>
             ))}
+            <option value={CUSTOM_FROM_CAMERA}>Custom: current 3D view</option>
+            <option value={CUSTOM_FROM_ANGLES}>Custom: typed angles</option>
           </select>
         </label>
         <button
@@ -9603,6 +9762,47 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
           <Plus size={13} aria-hidden="true" /> Add view
         </button>
       </div>
+      {addCustom === CUSTOM_FROM_ANGLES && (
+        <div className="drawing-field-row">
+          <label className="drawing-field">
+            <span>Azimuth (°)</span>
+            <input
+              type="number"
+              step="any"
+              value={addAngles.azimuth}
+              disabled={!editable}
+              onChange={(event) =>
+                setAddAngles((current) => ({
+                  ...current,
+                  azimuth: event.target.value
+                }))
+              }
+            />
+          </label>
+          <label className="drawing-field">
+            <span>Elevation (°)</span>
+            <input
+              type="number"
+              step="any"
+              min={-90}
+              max={90}
+              value={addAngles.elevation}
+              disabled={!editable}
+              onChange={(event) =>
+                setAddAngles((current) => ({
+                  ...current,
+                  elevation: event.target.value
+                }))
+              }
+            />
+          </label>
+        </div>
+      )}
+      {addCustom === CUSTOM_FROM_CAMERA && (
+        <p className="drawing-hint">
+          Looks the way the 3D view looks now. Turn the model in Build first.
+        </p>
+      )}
       <button
         type="button"
         className="secondary"
@@ -10419,7 +10619,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
                       bodies,
                       view.bodyIds,
                       view.orientation,
-                      view.auxiliary || view.section?.frame
+                      drawingViewHasOwnFrame(view)
                         ? drawingViewFrame(view)
                         : undefined
                     ));
@@ -10458,7 +10658,9 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
                   data-view={
                     view.section
                       ? `section-${view.section.label}`
-                      : view.orientation
+                      : view.customFrame
+                        ? 'custom'
+                        : view.orientation
                   }
                 >
                   {notBuilt && state?.state === 'error' && (

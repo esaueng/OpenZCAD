@@ -381,6 +381,16 @@ export interface DrawingView {
    */
   configurationId?: string;
   /**
+   * D01 (schema v171): a custom view, looking along any direction. Its
+   * frame is stored (`direction` of sight and page-right `x`, unit and
+   * square; page-up is `x × direction`), so it is exact and never drifts
+   * when the view is moved. A custom view keeps the `iso` orientation, which
+   * no section, auxiliary or projected view folds from; it is a base view
+   * and nothing is projected, cut, detailed or seen square from it. Absent
+   * on every other view.
+   */
+  customFrame?: DrawingCustomFrame;
+  /**
    * AS03 (schema v114): this view draws the assembly exploded: each part's
    * body at its solved pose with the stored exploded-view offset applied
    * (`T(offset) · pose`, `assembly.explode`), a body in no part where it was
@@ -418,15 +428,203 @@ export interface DrawingAuxiliary {
 }
 
 /**
+ * A custom view's frame (D01, schema v171): `direction` of sight and
+ * page-right `x`, unit and square to each other. Page-up is
+ * `x × direction`, as for every other view.
+ */
+export interface DrawingCustomFrame {
+  direction: Vector3;
+  x: Vector3;
+}
+
+/** What the editor and the printed caption call a custom view. */
+export const DRAWING_CUSTOM_VIEW_LABEL = 'Custom';
+
+/** A view's orientation name: its named orientation's, or Custom. */
+export function drawingViewOrientationLabel(
+  view: Pick<DrawingView, 'orientation' | 'customFrame'>
+): string {
+  return view.customFrame
+    ? DRAWING_CUSTOM_VIEW_LABEL
+    : DRAWING_VIEW_LABELS[view.orientation];
+}
+
+/**
+ * Whether a view is the true isometric: the `iso` orientation without a
+ * custom frame (v171). The isometric foreshortens every length, so the
+ * D02 rules refuse spans and angles on it whole; a custom view is held to
+ * the per-reference rules (true size only where parallel to the view).
+ */
+export function isIsometricDrawingView(
+  view: Pick<DrawingView, 'orientation' | 'customFrame'>
+): boolean {
+  return view.orientation === 'iso' && view.customFrame === undefined;
+}
+
+/** A custom frame as a cache-key fragment; '' for any other view. */
+export function drawingCustomFrameKey(
+  view: Pick<DrawingView, 'customFrame'>
+): string {
+  const frame = view.customFrame;
+  return frame
+    ? `|custom:${[frame.direction, frame.x]
+        .map((v) => `${v.x},${v.y},${v.z}`)
+        .join('|')}`
+    : '';
+}
+
+const DEG = Math.PI / 180;
+
+/**
+ * A custom view's frame from its angles, in degrees. The camera sits at
+ * azimuth `azimuth` about +Z, measured from the front view's camera (on −Y)
+ * toward the right view's (on +X), and elevation `elevation` above the XY
+ * plane; `roll` turns the drawing counter-clockwise on the page. Azimuth 0 / elevation 0 is the front view, 90 / 0 the right, 0 / 90 the
+ * top, and 45 / 35.26° the isometric, each with the same page axes as the
+ * named view.
+ */
+export function drawingCustomFrameFromAngles(angles: {
+  azimuth: number;
+  elevation: number;
+  roll?: number;
+}): DrawingCustomFrame {
+  const a = angles.azimuth * DEG;
+  const e = angles.elevation * DEG;
+  const r = (angles.roll ?? 0) * DEG;
+  const direction = {
+    x: -Math.cos(e) * Math.sin(a),
+    y: Math.cos(e) * Math.cos(a),
+    z: -Math.sin(e)
+  };
+  // Level page-right: square to the line of sight at any elevation,
+  // including straight down or up.
+  const level = { x: Math.cos(a), y: Math.sin(a), z: 0 };
+  const up = cross3(level, direction);
+  return normalizeDrawingCustomFrame({
+    direction,
+    x: {
+      x: Math.cos(r) * level.x - Math.sin(r) * up.x,
+      y: Math.cos(r) * level.y - Math.sin(r) * up.y,
+      z: Math.cos(r) * level.z - Math.sin(r) * up.z
+    }
+  })!;
+}
+
+/**
+ * A custom frame's angles in degrees, the inverse of
+ * {@link drawingCustomFrameFromAngles}: azimuth in (−180, 180], elevation in
+ * [−90, 90], roll in (−180, 180]. Looking straight down or up, azimuth and
+ * roll turn the page the same way, so the roll is read as 0.
+ */
+export function drawingCustomViewAngles(frame: DrawingCustomFrame): {
+  azimuth: number;
+  elevation: number;
+  roll: number;
+} {
+  const d = frame.direction;
+  const elevation = Math.asin(Math.max(-1, Math.min(1, -d.z))) / DEG;
+  const flat = Math.hypot(d.x, d.y);
+  const tidy = (value: number) => {
+    const rounded = Math.round(value * 1e9) / 1e9;
+    return rounded <= -180 ? rounded + 360 : rounded === 0 ? 0 : rounded;
+  };
+  if (flat < 1e-9) {
+    return {
+      azimuth: tidy(Math.atan2(frame.x.y, frame.x.x) / DEG),
+      elevation: tidy(elevation),
+      roll: 0
+    };
+  }
+  const azimuth = Math.atan2(-d.x, d.y);
+  const level = { x: Math.cos(azimuth), y: Math.sin(azimuth), z: 0 };
+  const up = cross3(level, d);
+  const roll = Math.atan2(-dot3(frame.x, up), dot3(frame.x, level));
+  return {
+    azimuth: tidy(azimuth / DEG),
+    elevation: tidy(elevation),
+    roll: tidy(roll / DEG)
+  };
+}
+
+/**
+ * The custom frame a camera looking along `sight` with screen-up `up` sees
+ * (both in model space), unit and square; null when they are parallel or
+ * not finite.
+ */
+export function drawingCustomFrameFromCamera(
+  sight: Vector3,
+  up: Vector3
+): DrawingCustomFrame | null {
+  return normalizeDrawingCustomFrame({ direction: sight, x: cross3(sight, up) });
+}
+
+/**
+ * `frame` made unit and square: `direction` normalised, `x` made square to
+ * it (Gram–Schmidt) and normalised. Null when either is degenerate.
+ */
+export function normalizeDrawingCustomFrame(
+  frame: DrawingCustomFrame
+): DrawingCustomFrame | null {
+  const unit = (v: Vector3): Vector3 | null => {
+    const length = Math.hypot(v.x, v.y, v.z);
+    if (!Number.isFinite(length) || length < 1e-12) return null;
+    return { x: v.x / length, y: v.y / length, z: v.z / length };
+  };
+  const direction = unit(frame.direction);
+  if (!direction) return null;
+  const along = dot3(frame.x, direction);
+  const rest = {
+    x: frame.x.x - along * direction.x,
+    y: frame.x.y - along * direction.y,
+    z: frame.x.z - along * direction.z
+  };
+  // `x` along the line of sight leaves no page-right.
+  if (
+    Math.hypot(rest.x, rest.y, rest.z) <=
+    1e-9 * Math.hypot(frame.x.x, frame.x.y, frame.x.z)
+  )
+    return null;
+  const x = unit(rest);
+  if (!x) return null;
+  // One more pass: the first leaves x square to within rounding, and the
+  // stored frame must pass the 1e-9 squareness check exactly.
+  const again = dot3(x, direction);
+  const square = unit({
+    x: x.x - again * direction.x,
+    y: x.y - again * direction.y,
+    z: x.z - again * direction.z
+  })!;
+  const clean = (v: Vector3): Vector3 => ({
+    x: v.x === 0 ? 0 : v.x,
+    y: v.y === 0 ? 0 : v.y,
+    z: v.z === 0 ? 0 : v.z
+  });
+  return { direction: clean(direction), x: clean(square) };
+}
+
+function dot3(a: Vector3, b: Vector3): number {
+  return a.x * b.x + a.y * b.y + a.z * b.z;
+}
+
+function cross3(a: Vector3, b: Vector3): Vector3 {
+  return {
+    x: a.y * b.z - a.z * b.y,
+    y: a.z * b.x - a.x * b.z,
+    z: a.x * b.y - a.y * b.x
+  };
+}
+
+/**
  * The frame a view projects in: its named orientation's, or an auxiliary
- * view's or free section's stored one (page-up `x × direction`).
+ * view's, free section's or (v171) custom view's stored one (page-up
+ * `x × direction`).
  */
 export function drawingViewFrame(
-  view: Pick<DrawingView, 'orientation' | 'auxiliary'> & {
+  view: Pick<DrawingView, 'orientation' | 'auxiliary' | 'customFrame'> & {
     section?: Pick<DrawingSectionCut, 'frame'> | undefined;
   }
 ): DrawingViewFrame {
-  const stored = view.auxiliary ?? view.section?.frame;
+  const stored = view.auxiliary ?? view.section?.frame ?? view.customFrame;
   if (!stored) return DRAWING_VIEW_FRAMES[view.orientation];
   const { direction: d, x } = stored;
   return {
@@ -442,13 +640,18 @@ export function drawingViewFrame(
 
 /**
  * Whether a view projects in a stored frame rather than its orientation's:
- * an auxiliary view (v81) or a free section (v91). Its axes are not model
- * axes, so axis-bound tools (auto-dimensioning, the audit) pass over it.
+ * an auxiliary view (v81), a free section (v91) or a custom view (v171).
+ * Its axes are not model axes, so axis-bound tools (auto-dimensioning, the
+ * audit) pass over it.
  */
 export function drawingViewHasOwnFrame(
-  view: Pick<DrawingView, 'auxiliary' | 'section'>
+  view: Pick<DrawingView, 'auxiliary' | 'section' | 'customFrame'>
 ): boolean {
-  return view.auxiliary !== undefined || view.section?.frame !== undefined;
+  return (
+    view.auxiliary !== undefined ||
+    view.section?.frame !== undefined ||
+    view.customFrame !== undefined
+  );
 }
 
 /**
@@ -1013,6 +1216,39 @@ function drawingViewError(view: unknown, where: string): string | null {
     )
       return `${where} cannot be an auxiliary view and a projected, section or detail view.`;
   }
+  if (view.customFrame !== undefined) {
+    const frame = view.customFrame;
+    const unit = (value: unknown) =>
+      isRecord(value) &&
+      Object.keys(value).length === 3 &&
+      [value.x, value.y, value.z].every(
+        (component) =>
+          typeof component === 'number' && Number.isFinite(component)
+      ) &&
+      Math.abs(
+        Math.hypot(value.x as number, value.y as number, value.z as number) - 1
+      ) <= 1e-9;
+    if (
+      !isRecord(frame) ||
+      !unit(frame.direction) ||
+      !unit(frame.x) ||
+      Object.keys(frame).some((key) => !['direction', 'x'].includes(key))
+    )
+      return `${where} has an invalid custom view frame.`;
+    const d = frame.direction as Vector3;
+    const x = frame.x as Vector3;
+    if (Math.abs(d.x * x.x + d.y * x.y + d.z * x.z) > 1e-9)
+      return `${where} has a custom view frame whose axes are not square.`;
+    if (view.orientation !== 'iso')
+      return `${where} is a custom view with a named orientation.`;
+    if (
+      view.parentViewId !== undefined ||
+      view.section !== undefined ||
+      view.detail !== undefined ||
+      view.auxiliary !== undefined
+    )
+      return `${where} cannot be a custom view and a projected, section, detail or auxiliary view.`;
+  }
   if (view.detail !== undefined) {
     const detail = view.detail;
     if (
@@ -1180,6 +1416,8 @@ export function drawingSheetError(value: unknown): string | null {
           view.orientation as DrawingViewOrientation
         )
       : null;
+    if (parent?.customFrame !== undefined)
+      return `${where} has a view projected from a custom view, which looks along no model axis.`;
     if (
       !parent ||
       parent.parentViewId !== undefined ||
@@ -1219,6 +1457,9 @@ export function drawingSheetError(value: unknown): string | null {
       (view.auxiliary as DrawingAuxiliary | undefined)?.sourceViewId;
     if (source !== undefined && views.get(source)?.exploded === true)
       return `${where} has a section, detail or auxiliary view taken from an exploded view.`;
+    // v171: a custom view is a source of none of them.
+    if (source !== undefined && views.get(source)?.customFrame !== undefined)
+      return `${where} has a section, detail or auxiliary view taken from a custom view.`;
   }
   const labels = new Set<string>();
   for (const view of views.values()) {
