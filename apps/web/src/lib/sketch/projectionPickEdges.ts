@@ -243,14 +243,18 @@ export function projectionPickOutcome(
               edge.adjacentFaceHashes?.some((hash) => hashes.has(hash)) === true
           )
         : edges;
-    // Boundary edges name their faces only by hash. When a face outside
-    // those patches shares one of their hashes (two halves of one cylinder
-    // can), the edges gathered here may bound either, so the outline is
-    // refused rather than clipped to a boundary the exact build would not
-    // read. Seams are left out already, so seam-only patches still trace.
-    const twins = faces.filter(
-      (candidate) => hashes.has(candidate.hash) && !patches.includes(candidate)
-    ).length;
+    // Boundary edges and seams name their faces only by hash. When any of
+    // those hashes belongs to more than one face (two halves of one
+    // cylinder, or two caps of one sphere cut unevenly, can share one), the
+    // rims and patches gathered here may be another face's, so the outline
+    // is refused rather than traced over a region the exact build, which
+    // follows face handles, would not read. Seams are left out already, so
+    // seam-only patches (a sphere primitive's two halves) still trace.
+    const twins = [...hashes].some(
+      (hash) => faces.filter((candidate) => candidate.hash === hash).length > 1
+    )
+      ? 1
+      : 0;
     const outline =
       twins > 0 && boundary.length > 0
         ? {

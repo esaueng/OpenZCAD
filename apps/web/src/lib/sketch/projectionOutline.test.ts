@@ -205,6 +205,75 @@ describe('outline projection from a picked curved face', () => {
     ).toThrow(/shares its identity hash with another face/);
   });
 
+  it('refuses a sphere cap whose hash another cap of the same sphere shares', () => {
+    // Sixth re-check regression: two caps left by an uneven cut publish one
+    // hash. Seams name faces by hash, so the pick could not tell the caps
+    // apart and traced both; the exact build follows one face. Refused.
+    const document = createProjectDocument('Caps', toUserId('user_outline'));
+    const sphere = (z: number): FaceTopology => ({
+      topologyId: `face:77:${z}`,
+      hash: 77,
+      reference: { ...faceReference, lineageName: `cap.${z}` },
+      triangleStart: 0,
+      triangleCount: 0,
+      geometry: {
+        surfaceType: 'sphere',
+        area: 100,
+        center: { x: 0, y: 0, z },
+        radius: 20,
+        sphereCenter: { x: 0, y: 0, z: 0 }
+      }
+    });
+    const cutRim = (z: number): EdgeTopology => ({
+      topologyId: `cut${z}`,
+      hash: 300 + z,
+      adjacentFaceHashes: [77, 400 + z],
+      curve: {
+        type: 'CIRCLE',
+        circle: {
+          center: { x: 0, y: 0, z },
+          axis: { x: 0, y: 0, z: 1 },
+          radius: Math.sqrt(400 - z * z)
+        }
+      },
+      vertexIds: [z, z],
+      points: [Math.sqrt(400 - z * z), 0, z, 0, Math.sqrt(400 - z * z), z]
+    });
+    const upper = sphere(9);
+    const lower = sphere(-8);
+    const body = {
+      mesh: {
+        kind: 'mesh',
+        vertices: new Float32Array(),
+        indices: new Uint32Array()
+      },
+      topology: { faces: [upper, lower], edges: [cutRim(9), cutRim(-8)] }
+    } as unknown as BodyRepresentation;
+    const caps = {
+      ...document,
+      derived: {
+        ...document.derived,
+        bodyRepresentations: { [bodyId]: body }
+      }
+    } as ProjectDocument;
+    expect(() =>
+      projectionFromPick({
+        document: caps,
+        sketch: null,
+        selection: {
+          bodyId,
+          kind: 'face',
+          topologyId: upper.topologyId,
+          hash: 77,
+          reference: upper.reference
+        },
+        basis,
+        mode: 'unlinked',
+        construction: false
+      })
+    ).toThrow(/shares its identity hash with another face/);
+  });
+
   it('names one outline piece as one source', () => {
     const part = (silhouettePart: number): SketchProjectionSource => ({
       bodyId,
