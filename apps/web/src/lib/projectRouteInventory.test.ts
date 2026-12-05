@@ -273,6 +273,14 @@ const INVENTORY: Record<string, typeof PREFIX | readonly Sample[]> = {
   [String.raw`/^\/api\/projects\/([^/]+)\/artifacts$/`]: [
     [`${P}/artifacts`, 'read']
   ],
+  // The L21 agent relay takes only WebSocket upgrades (GET). Its frames are
+  // agent-channel ciphertext under a key the server never holds, so no
+  // HTTP write carries a project's content.
+  [String.raw`/^\/api\/agent-relay\/slots\/([A-Za-z0-9_-]{21}[AQgw])\/(shim|tab)$/`]:
+    [
+      ['/api/agent-relay/slots/AAAAAAAAAAAAAAAAAAAAAA/shim', 'read'],
+      ['/api/agent-relay/slots/AAAAAAAAAAAAAAAAAAAAAA/tab', 'read']
+    ],
   // The room's frames are encrypted or not as their sender declares; its
   // ticket goes through the native host, and is held to the same rule.
   [String.raw`/^\/api\/projects\/([^/]+)\/collaboration$/`]: [
