@@ -17,16 +17,31 @@ const SHIM_PATH = new RegExp(
 /** Where Node's bundled undici keeps its global dispatcher. */
 const UNDICI_DISPATCHER = Symbol.for('undici.globalDispatcher.1');
 
-/** How long a shutdown waits for the relay's side of the close handshake. */
+/**
+ * The largest message the relay socket accepts, on the wire and inflated.
+ * A frame is at most `AGENT_CHANNEL_MAX_FRAME_BYTES`, but with
+ * permessage-deflate the cap applies to the compressed length too, and
+ * deflate makes encrypted (incompressible) bytes slightly longer: about
+ * 5 bytes per 16 KiB block, so 64 KiB is ample. The link refuses anything
+ * over the exact frame size once assembled.
+ */
+export const RELAY_MAX_PAYLOAD_BYTES = AGENT_CHANNEL_MAX_FRAME_BYTES + 65_536;
+
+/**
+ * How long the process may outlive its last stdout write, for the relay's
+ * side of the close handshake.
+ */
 const EXIT_GRACE_MS = 2_000;
 
 /**
  * Node's WebSocket client (undici) assembles a whole message, by default up
  * to 128 MiB, before any listener sees it, so the link's own size check
- * would come too late. No relay message is larger than one channel frame:
- * a dispatcher with that payload cap makes the parser fail the connection
- * as soon as a frame header claims more. Undefined where the runtime has no
- * such option (the link's check after assembly still applies there).
+ * would come too late. A fresh dispatcher of the global one's kind (an
+ * `Agent`, or `EnvHttpProxyAgent` under `--use-env-proxy`, which keeps the
+ * proxy routing) with a payload cap of about one frame makes the parser
+ * fail the connection as soon as a frame header claims more. Undefined
+ * where the runtime has no such option (the link's check after assembly
+ * still applies there).
  */
 export function relayDispatcher(): object | undefined {
   const current = (globalThis as Record<symbol, unknown>)[UNDICI_DISPATCHER];
@@ -36,11 +51,19 @@ export function relayDispatcher(): object | undefined {
   try {
     const dispatcher = new (
       Dispatcher as new (options: unknown) => {
-        webSocketOptions?: { maxPayloadSize?: number };
+        webSocketOptions?: { maxFragments?: number; maxPayloadSize?: number };
       }
-    )({ webSocket: { maxPayloadSize: AGENT_CHANNEL_MAX_FRAME_BYTES } });
+    )({ webSocket: { maxPayloadSize: RELAY_MAX_PAYLOAD_BYTES } });
+    const options = dispatcher.webSocketOptions;
+    if (options?.maxPayloadSize !== RELAY_MAX_PAYLOAD_BYTES) {
+      // EnvHttpProxyAgent does not pass `webSocket` on to its base class.
+      // The WebSocket client reads only this property, so set it here.
+      Object.defineProperty(dispatcher, 'webSocketOptions', {
+        value: { ...options, maxPayloadSize: RELAY_MAX_PAYLOAD_BYTES }
+      });
+    }
     return dispatcher.webSocketOptions?.maxPayloadSize ===
-      AGENT_CHANNEL_MAX_FRAME_BYTES
+      RELAY_MAX_PAYLOAD_BYTES
       ? dispatcher
       : undefined;
   } catch {
@@ -123,8 +146,10 @@ export async function runLive(
     framer.push(chunk);
   framer.push('\n');
   await bridge.shutdown();
-  // A relay that never completes the close handshake would hold the socket,
-  // and so this process, open after the host has gone.
+  // Every answer already written reaches the host first, however slowly it
+  // reads. After that, a relay that never completes the close handshake
+  // must not hold the socket, and so this process, open.
+  await new Promise<void>((resolve) => io.stdout.write('', () => resolve()));
   setTimeout(() => process.exit(0), EXIT_GRACE_MS).unref();
   return 0;
 }

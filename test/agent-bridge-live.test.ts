@@ -4,11 +4,12 @@
  * and the bridge itself paired with the tab's pipe over an in-memory relay
  * that behaves as `agentRelay.ts` does at its two sockets.
  */
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Duplex } from 'node:stream';
+import { deflateRawSync } from 'node:zlib';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   AGENT_API_LIVE_INSTRUCTIONS,
@@ -31,6 +32,7 @@ import {
   LiveBridge
 } from '../apps/agent-bridge/src/live/liveBridge';
 import {
+  RELAY_MAX_PAYLOAD_BYTES,
   installLiveNetworkGuard,
   relayDispatcher
 } from '../apps/agent-bridge/src/live/liveMain';
@@ -342,13 +344,49 @@ describe('live network guard', () => {
     expect(opened).toHaveLength(1);
   });
 
+  it('leaves room for a largest frame that permessage-deflate made longer', () => {
+    // An encrypted frame does not compress: deflate only adds block headers.
+    const frame = randomBytes(AGENT_CHANNEL_MAX_FRAME_BYTES);
+    expect(deflateRawSync(frame).byteLength).toBeGreaterThan(frame.byteLength);
+    expect(deflateRawSync(frame).byteLength).toBeLessThanOrEqual(
+      RELAY_MAX_PAYLOAD_BYTES
+    );
+    expect(RELAY_MAX_PAYLOAD_BYTES).toBeLessThan(
+      AGENT_CHANNEL_MAX_FRAME_BYTES + 128 * 1024
+    );
+  });
+
+  it('caps a proxy dispatcher that ignores the WebSocket option', () => {
+    const key = Symbol.for('undici.globalDispatcher.1');
+    const scope = globalThis as Record<symbol, unknown>;
+    const saved = scope[key];
+    // As EnvHttpProxyAgent (Node's --use-env-proxy) does: the option is not
+    // passed on, so the base class reports its 128 MiB default.
+    class ProxyLike {
+      get webSocketOptions() {
+        return { maxFragments: 131072, maxPayloadSize: 128 * 1024 * 1024 };
+      }
+    }
+    scope[key] = new ProxyLike();
+    try {
+      const dispatcher = relayDispatcher() as ProxyLike | undefined;
+      expect(dispatcher).toBeInstanceOf(ProxyLike);
+      expect(dispatcher?.webSocketOptions).toEqual({
+        maxFragments: 131072,
+        maxPayloadSize: RELAY_MAX_PAYLOAD_BYTES
+      });
+    } finally {
+      scope[key] = saved;
+    }
+  });
+
   it('fails a relay message larger than one frame as its header arrives', async () => {
     expect(
       (
         relayDispatcher() as
           { webSocketOptions?: { maxPayloadSize?: number } } | undefined
       )?.webSocketOptions?.maxPayloadSize
-    ).toBe(AGENT_CHANNEL_MAX_FRAME_BYTES);
+    ).toBe(RELAY_MAX_PAYLOAD_BYTES);
     // A relay that announces a 64 MiB message and then sends 1 KiB of it.
     const server = createServer();
     const sockets = new Set<Duplex>();

@@ -61,6 +61,8 @@ class LiveClient {
   stderr = '';
   readonly notifications: Message[] = [];
   readonly serverRequests: Message[] = [];
+  /** Responses received, in all. */
+  answered = 0;
   private buffer = '';
   private nextId = 1;
   private readonly waiting = new Map<number, (message: Message) => void>();
@@ -96,6 +98,7 @@ class LiveClient {
           this.serverRequests.push(message);
         else if (message.method) this.notifications.push(message);
         else {
+          this.answered += 1;
           this.waiting.get(message.id as number)?.(message);
           this.waiting.delete(message.id as number);
         }
@@ -496,6 +499,23 @@ printf '%s\\n' "$1" >> "$OPENZCAD_TEST_OPENED"
         server.signedIn = true;
         expect(await client.close(), client.stderr).toBe(0);
       }
+    });
+
+    it('delivers every answer to a host that reads slowly after closing stdin', async () => {
+      const client = start();
+      await client.initialize();
+      const before = client.answered;
+      // The host stops reading, sends a burst, closes stdin, and reads again
+      // only after the process's exit grace would have run out.
+      client.child.stdout.pause();
+      const count = 4_000;
+      for (let index = 0; index < count; index += 1)
+        client.send({ id: 10_000 + index, method: 'ping' });
+      client.child.stdin.end();
+      await new Promise((resolve) => setTimeout(resolve, 2_600));
+      client.child.stdout.resume();
+      expect(await client.exited, client.stderr).toBe(0);
+      expect(client.answered - before).toBe(count);
     });
   }
 );
