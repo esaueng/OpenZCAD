@@ -1296,16 +1296,13 @@
 /* Every segmented choice spans its row, as Library card size does: Theme,
    Interface density and Layout hugged their names, so three controls on
    one page stood at three widths. Options share the row, each at least
-   its longest word. Under 360px a choice of long names still wraps
-   (settings.css). */
-@media (min-width: 360px) {
-  .settings-page[data-shell='compact'] .settings-segmented {
-    display: grid;
-    grid-auto-flow: column;
-    grid-auto-columns: minmax(min-content, 1fr);
-    width: 100%;
-    box-sizing: border-box;
-  }
+   its longest word (the names wrap inside, settings.css), at any width. */
+.settings-page[data-shell='compact'] .settings-segmented {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(min-content, 1fr);
+  width: 100%;
+  box-sizing: border-box;
 }
 
 .settings-page[data-shell='compact']

@@ -2072,12 +2072,14 @@
   padding: 0;
 }
 
-/* Bare only while off: at this weight an on button's fill would go. */
+/* Bare only while off: at this weight an on button's fill would go. The
+   ✓ is always the accent, hovered or not. */
 .compact-tray.is-mode
   .compact-tray-button:not(
     .active,
     [aria-pressed='true'],
-    [aria-checked='true']
+    [aria-checked='true'],
+    .is-confirm
   ) {
   background: transparent;
 }
@@ -2086,7 +2088,8 @@
   .compact-tray-button:hover:not(
     .active,
     [aria-pressed='true'],
-    [aria-checked='true']
+    [aria-checked='true'],
+    .is-confirm
   ) {
   background: var(--color-surface-hover);
 }
@@ -2095,7 +2098,8 @@
   .compact-tray-button[aria-expanded='true']:not(
     .active,
     [aria-pressed='true'],
-    [aria-checked='true']
+    [aria-checked='true'],
+    .is-confirm
   ) {
   background: var(--color-accent-dim);
 }

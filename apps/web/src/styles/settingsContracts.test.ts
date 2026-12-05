@@ -182,13 +182,14 @@ describe('settings choices on the phone', () => {
       join(resolve(__dirname, 'components'), 'compact-surfaces.css'),
       'utf8'
     ).replace(/\/\*[\s\S]*?\*\//g, '');
-    const block = /@media \(min-width: 360px\) \{([\s\S]*?\})\s*\}/.exec(
-      compact
-    )?.[1];
-    const body =
-      /\.settings-page\[data-shell='compact'\] \.settings-segmented \{([^}]*)\}/.exec(
-        block ?? ''
-      )?.[1];
+    // At every phone width, not inside a media query: under 360px they
+    // hugged their names again.
+    const rule =
+      /(@media[^{]*\{\s*)?\.settings-page\[data-shell='compact'\] \.settings-segmented \{([^}]*)\}/.exec(
+        compact
+      );
+    expect(rule?.[1]).toBeUndefined();
+    const body = rule?.[2];
     expect(body).toMatch(/width:\s*100%/);
     expect(body).toMatch(/display:\s*grid/);
     expect(body).toMatch(/grid-auto-columns:\s*minmax\(min-content, 1fr\)/);

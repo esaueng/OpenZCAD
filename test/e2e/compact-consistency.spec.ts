@@ -236,6 +236,49 @@ for (const size of SIZES) {
     expect(unit.background).not.toBe(rest.background);
   });
 
+  test(`keeps a long card name clear of its ⋯ at ${size.width}×${size.height}`, async ({
+    page
+  }) => {
+    test.setTimeout(120_000);
+    await stubApi(page);
+    await preferCompact(page);
+    await page.setViewportSize(size);
+    await page.goto('/');
+    const name = 'Pipe Flange (copy) for the long run';
+    await newCompactProject(page, { name });
+    await page
+      .locator('.compact-header')
+      .getByRole('button', { name: 'Back to projects' })
+      .tap();
+    const card = page
+      .locator('.start-tile-grid:not(.is-list) .start-tile-project')
+      .filter({ hasText: 'Pipe Flange' });
+    await expect(card).toBeVisible({ timeout: 60_000 });
+    const menu = (await card.locator('.start-tile-menu-button').boundingBox())!;
+    // The name's box (a shortened name is drawn by its ::before, which a
+    // text range does not see) and the date's text both end before the
+    // button's column (N16).
+    for (const part of ['.start-tile-name', '.start-tile-meta time']) {
+      const right = await card.locator(part).evaluate((element) => {
+        const range = document.createRange();
+        range.selectNodeContents(element);
+        const lines = [...range.getClientRects()].filter((r) => r.width > 0);
+        return Math.max(
+          ...(lines.length > 0 ? lines : [element.getBoundingClientRect()]).map(
+            (rect) => rect.right
+          )
+        );
+      });
+      expect(right, part).toBeLessThanOrEqual(menu.x + 0.5);
+    }
+  });
+}
+
+/** Settings' choices, down to a 320px phone (an iPhone SE in Display
+ *  Zoom), where Theme, density and Layout hugged their names. */
+const SETTINGS_SIZES = [...SIZES, { width: 320, height: 568 }] as const;
+
+for (const size of SETTINGS_SIZES) {
   test(`keeps Settings' choices one width at ${size.width}×${size.height}`, async ({
     page
   }) => {
@@ -274,6 +317,17 @@ for (const size of SIZES) {
       widths.push(Math.round(box.width));
     }
     expect(new Set(widths).size, widths.join(', ')).toBe(1);
+    // Every option's name in view: none cut, none spilling past its row.
+    for (const option of await settings
+      .locator('.settings-segmented span')
+      .all()) {
+      const spill = await option.evaluate(
+        (span) =>
+          span.scrollWidth > span.clientWidth + 1 ||
+          span.scrollHeight > span.clientHeight + 1
+      );
+      expect(spill, (await option.textContent()) ?? '').toBe(false);
+    }
     // N13: the phone layout is named plainly.
     const layout = settings.getByRole('radiogroup', { name: 'Layout' });
     await expect(
@@ -283,42 +337,5 @@ for (const size of SIZES) {
       settings.getByText('This device only.', { exact: true })
     ).toBeVisible();
     await expect(settings.getByText(/early preview/)).toHaveCount(0);
-  });
-
-  test(`keeps a long card name clear of its ⋯ at ${size.width}×${size.height}`, async ({
-    page
-  }) => {
-    test.setTimeout(120_000);
-    await stubApi(page);
-    await preferCompact(page);
-    await page.setViewportSize(size);
-    await page.goto('/');
-    const name = 'Pipe Flange (copy) for the long run';
-    await newCompactProject(page, { name });
-    await page
-      .locator('.compact-header')
-      .getByRole('button', { name: 'Back to projects' })
-      .tap();
-    const card = page
-      .locator('.start-tile-grid:not(.is-list) .start-tile-project')
-      .filter({ hasText: 'Pipe Flange' });
-    await expect(card).toBeVisible({ timeout: 60_000 });
-    const menu = (await card.locator('.start-tile-menu-button').boundingBox())!;
-    // The name's box (a shortened name is drawn by its ::before, which a
-    // text range does not see) and the date's text both end before the
-    // button's column (N16).
-    for (const part of ['.start-tile-name', '.start-tile-meta time']) {
-      const right = await card.locator(part).evaluate((element) => {
-        const range = document.createRange();
-        range.selectNodeContents(element);
-        const lines = [...range.getClientRects()].filter((r) => r.width > 0);
-        return Math.max(
-          ...(lines.length > 0 ? lines : [element.getBoundingClientRect()]).map(
-            (rect) => rect.right
-          )
-        );
-      });
-      expect(right, part).toBeLessThanOrEqual(menu.x + 0.5);
-    }
   });
 }

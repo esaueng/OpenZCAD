@@ -1388,6 +1388,42 @@ describe('selected list rows', () => {
       expect(heavier).toEqual([]);
     });
 
+    it("keeps the tray's ✓ the accent under hover", () => {
+      // `.compact-tray.is-mode .compact-tray-button:hover:not(.active, …)`
+      // (0,5,0) outweighed the ✓'s own (0,4,0) accent: hovered, Finish
+      // spline's on-accent check sat on the hover grey (1.2:1).
+      const confirm = '.compact-tray.is-mode .compact-tray-button.is-confirm';
+      const shell = rules(
+        readFileSync(join(components, 'compact-shell.css'), 'utf8')
+      );
+      const at = shell.findIndex(({ selector }) => selector === confirm);
+      expect(shell[at]?.body).toMatch(/background:\s*var\(--color-accent\)/);
+      const heavier = sheets.flatMap(({ name, css }) =>
+        rules(css).flatMap(({ selector, body }, index) =>
+          /(^|;)\s*(color|background(-color)?)\s*:/.test(body)
+            ? parts(selector)
+                .filter((part) => {
+                  if (part.includes('::') || /is-confirm/.test(part))
+                    return false;
+                  if (!names(subject(part), 'compact-tray-button'))
+                    return false;
+                  const order = compare(
+                    specificity(part),
+                    specificity(confirm)
+                  );
+                  return (
+                    order > 0 ||
+                    (order === 0 &&
+                      (name !== 'compact-shell.css' || index > at))
+                  );
+                })
+                .map((part) => `${name}: ${part}`)
+            : []
+        )
+      );
+      expect(heavier).toEqual([]);
+    });
+
     it("keeps an on tray button's subject dot on its fill", () => {
       // The accent dot (a cut, hidden parts) vanished into the accent.
       const dot = onRule((selector) =>
