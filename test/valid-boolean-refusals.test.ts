@@ -10,7 +10,7 @@ import {
   transformBody
 } from '@openzcad/document-core';
 import {
-  toUserId,
+  requireExactBody, toUserId,
   type BodyId,
   type DerivedState,
   type FeatureWarning,
@@ -278,11 +278,11 @@ describe('#2333: Subtract of a torus wholly inside another', () => {
     );
     expect(message).not.toMatch(/reposition/i);
     // The refused operation leaves its operands as they were.
-    expect(derived.bodyRepresentations[outer.bodyId]!.volume).toBeCloseTo(
+    expect(requireExactBody(derived.bodyRepresentations[outer.bodyId]!).volume).toBeCloseTo(
       TORUS(3),
       3
     );
-    expect(derived.bodyRepresentations[inner.bodyId]!.volume).toBeCloseTo(
+    expect(requireExactBody(derived.bodyRepresentations[inner.bodyId]!).volume).toBeCloseTo(
       TORUS(1.8),
       3
     );
@@ -365,7 +365,7 @@ describe('#2161: a bore cut on the semicircular cap of a capsule', () => {
     expect(message).toContain(
       'a cylindrical face of one lies exactly on a cylindrical face of the other'
     );
-    expect(derived.bodyRepresentations[padId]!.volume).toBeCloseTo(
+    expect(requireExactBody(derived.bodyRepresentations[padId]!).volume).toBeCloseTo(
       (60 * 8 + Math.PI * 16) * 8,
       3
     );
@@ -586,7 +586,7 @@ describe('#2175: two bores cut in a plate with a spline wall', () => {
     // What the issue was told: a measurement failure that named no boolean.
     expect(message).not.toMatch(/measure extrusion overlap/i);
     // The edit is refused whole: the plate is as it was before the cut.
-    expect(derived.bodyRepresentations[padId]!.volume).toBeCloseTo(
+    expect(requireExactBody(derived.bodyRepresentations[padId]!).volume).toBeCloseTo(
       plateArea(24) * 8,
       2
     );
@@ -678,48 +678,43 @@ describe('#2075: a side-opening groove across a blind bore', () => {
       EXACT_ONLY(),
       NO_CAUSE
     );
-    expect(derived.bodyRepresentations[boredId]!.volume).toBeCloseTo(
+    expect(requireExactBody(derived.bodyRepresentations[boredId]!).volume).toBeCloseTo(
       STOCK - BORE,
       3
     );
   }, 300_000);
 
-  it('refuses the wrong body the kernel returns once the bore is turned about its axis', async () => {
-    // Turning the bore about its own axis moves no point of it. The kernel
-    // then reports the same subtraction as built, with the bore above the
-    // groove filled back in (187,159.389 mm³ for a 186,437.824 mm³ body).
+  it('refuses the side-opening groove once the bore is turned about its axis', async () => {
+    // Turning the bore about its own axis moves no point of it. Kernels up
+    // to Remus 83f47a4 then reported the subtraction as built, with the bore
+    // above the groove filled back in (187,159.389 mm³ for a 186,437.824 mm³
+    // body), and the material check refused it. From Remus a69a37a the
+    // kernel refuses the cut itself, exactly as it does the unturned bore.
     const { document, boredId } = model(5, 'subtract', 90);
-    const derived = await adapter.syncDocument(document);
-    const warnings = blocking(derived);
-    expect(warnings.map((warning) => warning.kernelRefusal)).toEqual([
-      {
-        family: 'validation',
-        category: 'internal',
-        code: 'cut_gained_material'
-      }
-    ]);
-    expect(warnings[0]!.message.split('\n')[0]).toBe(
-      'Feature "Groove cut": Subtract refused: the exact kernel returned material that lies outside "Stock Body". The target and tools were left unchanged.'
+    const { derived } = await refused(
+      document,
+      'Groove cut',
+      EXACT_ONLY(),
+      NO_CAUSE
     );
-    expect(derived.bodyRepresentations[boredId]!.volume).toBeCloseTo(
+    expect(requireExactBody(derived.bodyRepresentations[boredId]!).volume).toBeCloseTo(
       STOCK - BORE,
       3
     );
   }, 300_000);
 
-  it('refuses the same wrong body in stock 2,100 mm wide', async () => {
+  it('refuses the same groove in stock 2,100 mm wide', async () => {
     // Only the block's width changes. A search scaled to the whole block
-    // looked past the Ø8 bore and published the 721.565 mm³ excess.
+    // once looked past the Ø8 bore and published the 721.565 mm³ excess the
+    // kernel returned. From Remus a69a37a the kernel refuses the cut itself.
     const { document, boredId } = model(5, 'subtract', 90, 2_100);
-    const derived = await adapter.syncDocument(document);
-    expect(blocking(derived).map((warning) => warning.kernelRefusal)).toEqual([
-      {
-        family: 'validation',
-        category: 'internal',
-        code: 'cut_gained_material'
-      }
-    ]);
-    expect(derived.bodyRepresentations[boredId]!.volume).toBeCloseTo(
+    const { derived } = await refused(
+      document,
+      'Groove cut',
+      EXACT_ONLY(),
+      NO_CAUSE
+    );
+    expect(requireExactBody(derived.bodyRepresentations[boredId]!).volume).toBeCloseTo(
       96 * 2_100 * 56 - BORE,
       3
     );
@@ -928,7 +923,7 @@ describe('#2075: a side-opening groove across a blind bore', () => {
     expect(warnings[0]!.message).toContain(
       'lies inside the result and outside the target'
     );
-    expect(derived.bodyRepresentations[pocketed.bodyId]!.volume).toBeCloseTo(
+    expect(requireExactBody(derived.bodyRepresentations[pocketed.bodyId]!).volume).toBeCloseTo(
       20 ** 3 - 2,
       3
     );
@@ -974,7 +969,7 @@ describe('#2075: a side-opening groove across a blind bore', () => {
     expect(warnings[0]!.message).toMatch(
       /0\.03\d* outside the target's bounding box/
     );
-    expect(derived.bodyRepresentations[stock.bodyId]!.volume).toBeCloseTo(
+    expect(requireExactBody(derived.bodyRepresentations[stock.bodyId]!).volume).toBeCloseTo(
       Math.PI * 100 * 20,
       3
     );
@@ -1066,7 +1061,7 @@ describe('#2075: a side-opening groove across a blind bore', () => {
     expect(warnings[0]!.message).toContain(
       'lies inside the result and outside the target'
     );
-    expect(derived.bodyRepresentations[notched.bodyId]!.volume).toBeCloseTo(
+    expect(requireExactBody(derived.bodyRepresentations[notched.bodyId]!).volume).toBeCloseTo(
       20 * 20 * 8 - 6,
       3
     );
@@ -1075,15 +1070,15 @@ describe('#2075: a side-opening groove across a blind bore', () => {
   }, 300_000);
 
   it('refuses the Intersect of the same pair, whose result keeps the bore', async () => {
-    // The kernel's intersection is the groove's whole section, 5,755.576
-    // mm³, with the bore's 567.489 mm³ still in it.
-    const derived = await adapter.syncDocument(model(5, 'intersect').document);
-    expect(blocking(derived).map((warning) => warning.kernelRefusal)).toEqual([
-      {
-        family: 'validation',
-        category: 'internal',
-        code: 'intersect_kept_outside_material'
-      }
-    ]);
+    // Kernels up to Remus 83f47a4 returned the groove's whole section,
+    // 5,755.576 mm³, with the bore's 567.489 mm³ still in it, and the
+    // material check refused it. From Remus a69a37a the kernel refuses the
+    // intersection itself.
+    await refused(
+      model(5, 'intersect').document,
+      'Groove cut',
+      { ...EXACT_ONLY(), operation: 'intersect' },
+      NO_CAUSE
+    );
   }, 300_000);
 });

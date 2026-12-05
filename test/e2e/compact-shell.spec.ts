@@ -830,7 +830,7 @@ test.describe('the compact workspace frame', () => {
     await settings.getByLabel('Find a setting').fill('Layout');
     const layout = settings.getByRole('radiogroup', { name: 'Layout' });
     await expect(
-      layout.getByRole('radio', { name: 'Phone (preview)' })
+      layout.getByRole('radio', { name: 'Phone', exact: true })
     ).toBeChecked();
     await layout.getByRole('radio', { name: 'Full' }).check();
     await expect(layout.getByRole('radio', { name: 'Full' })).toBeChecked();

@@ -44,7 +44,7 @@ import {
 } from '@openzcad/kernel-adapter/exact';
 import { expectPassedThrough } from './support/failed-pass-through';
 import {
-  FEATURE_SUPPRESSED_METADATA_KEY,
+  requireExactBody, FEATURE_SUPPRESSED_METADATA_KEY,
   toUserId,
   type BodyId,
   type BodyRepresentation,
@@ -1538,7 +1538,7 @@ describe('exact kernel adapter', { timeout: 30_000 }, () => {
     // M4: fuseAll returns a valid six-plane solid, but it is exactly the plate
     // and silently loses the boss above z=8. The product must surface this as
     // a precommit warning instead of allowing the plausible result into undo.
-    expect(body.volume).toBeCloseTo(60 * 40 * 8, 6);
+    expect(requireExactBody(body).volume).toBeCloseTo(60 * 40 * 8, 6);
     expect(body.bbox.max.z).toBeCloseTo(8, 7);
     expect(derived.warnings[0]).toBe(
       'Feature "Tangent boss union": Union dropped geometry from operand "Boss Body": the result\'s maximum z is 8 mm, but the operand reaches 16 mm (8 mm missing). A cylindrical boss can trigger this kernel failure at exact tangency; move the operand slightly off tangency while keeping positive overlap, then try again.'
@@ -2666,7 +2666,7 @@ describe('exact kernel adapter', { timeout: 30_000 }, () => {
       'Feature "Deepen blind bore": This offset could only be built by replacing the body\'s exact surfaces with flat triangles, so it was refused and the body left unchanged.\n5 source faces (2 curved) became 6 result faces (0 curved)'
     );
     const preservedBody = after.bodyRepresentations[bodyId]!;
-    expect(preservedBody.volume).toBeCloseTo(exactBody.volume, 6);
+    expect(requireExactBody(preservedBody).volume).toBeCloseTo(exactBody.volume, 6);
     expect(preservedBody.faceCount).toBe(5);
     expect(
       preservedBody.topology!.faces.filter(

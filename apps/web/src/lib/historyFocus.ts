@@ -1,7 +1,11 @@
-import { ownEntry, transformStampBodyIds } from '@openzcad/shared';
+import {
+  ownEntry,
+  splitOtherBodyIds,
+  transformStampBodyIds
+} from '@openzcad/shared';
 import type {
   BodyId,
-  BodyRepresentation,
+  DerivedBodyRepresentation,
   FaceTopologyReferenceV5,
   FeatureId,
   FeatureNode,
@@ -140,7 +144,7 @@ function blendFacesOf(
 export function ghostBodiesFor(
   document: ProjectDocument,
   focus: HistoryFeatureFocus | null
-): BodyRepresentation[] {
+): DerivedBodyRepresentation[] {
   if (!focus || focus.kind !== 'focus') {
     return [];
   }
@@ -232,8 +236,8 @@ function lineageTracer(document: ProjectDocument) {
   const creators = new Map<BodyId, FeatureNode>();
   for (const feature of features) {
     if (feature.bodyId) creators.set(feature.bodyId, feature);
-    if (feature.data.featureKind === 'split') {
-      creators.set(feature.data.secondBodyId, feature);
+    for (const bodyId of splitOtherBodyIds(feature.data)) {
+      creators.set(bodyId, feature);
     }
     for (const bodyId of transformStampBodyIds(feature.data))
       creators.set(bodyId, feature);

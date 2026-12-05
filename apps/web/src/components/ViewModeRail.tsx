@@ -1,11 +1,11 @@
 import { Copy, Eye, EyeOff, Layers3, Scan } from 'lucide-react';
 import { createContext, useContext, type ReactNode } from 'react';
-import type { BodyRepresentation } from '@openzcad/shared';
+import type { DerivedBodyRepresentation } from '@openzcad/shared';
 import { Tooltip } from './Tooltip';
 
 interface PartsProps {
   /** Live bodies, hidden ones included — this is the list that unhides them. */
-  bodies: BodyRepresentation[];
+  bodies: DerivedBodyRepresentation[];
   hiddenBodyIds: ReadonlySet<string>;
   selectedBodyIds: string[];
   open: boolean;

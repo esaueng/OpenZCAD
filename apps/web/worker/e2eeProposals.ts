@@ -32,7 +32,7 @@
  * Without migration 0039 the listing is empty and says so, leaving answers
  * 503, and Commits, the owner's removals and role changes work as before.
  */
-import { toHex } from '@openzcad/crypto';
+import { fromBase64Url, toHex } from '@openzcad/crypto';
 import type {
   E2eeMlsProposalRecord,
   E2eeMlsProposalResponse,
@@ -446,8 +446,29 @@ export interface PreparedSettlement {
   readonly gateBinds: readonly unknown[];
   /** The proposals the Commit applies. */
   readonly applied: readonly string[];
+  /** The proposals the Commit rejects. */
+  readonly rejected: readonly string[];
+  /**
+   * The stored proposals the Commit applies, as their senders sent them,
+   * for judging a viewer's Commit (`judgeViewerCommit`).
+   */
+  readonly appliedProposals: readonly StoredProposal[];
   /** Chained after the rest of the Commit's batch (each changes one row). */
   chained(): D1PreparedStatement[];
+  /**
+   * After the batch wrote nothing: refuses as the read before it would
+   * have, when the proposals pending in the epoch moved meanwhile (a
+   * departure stored while the Commit was in flight), so its sender
+   * processes them and tries again. Returns otherwise.
+   */
+  explain(): Promise<void>;
+}
+
+/** A pending proposal as stored: its hash, bytes and authenticated sender. */
+export interface StoredProposal {
+  readonly hash: string;
+  readonly message: Uint8Array;
+  readonly senderUserId: string | null;
 }
 
 /**
@@ -482,37 +503,59 @@ export async function prepareProposalSettlement(
         'Stored proposals are unavailable until the database is updated.'
       );
     }
-    return { gateSql: '', gateBinds: [], applied: [], chained: () => [] };
+    return {
+      gateSql: '',
+      gateBinds: [],
+      applied: [],
+      rejected: [],
+      appliedProposals: [],
+      chained: () => [],
+      explain: async () => undefined
+    };
   }
   const keyEpoch = input.keyEpochBase + input.epoch;
-  const { results } = await db
-    .prepare(
-      `SELECT proposal_hash FROM e2ee_mls_proposals
-       WHERE project_id = ? AND key_epoch = ? AND outcome IS NULL`
-    )
-    .bind(projectId, keyEpoch)
-    .all<{ proposal_hash: string }>();
-  const pending = new Set((results ?? []).map((row) => row.proposal_hash));
-  if (input.kind === 'external') {
-    if (stated.length) invalid('An external Commit settles no proposals');
-    if (pending.size) {
+  const pendingNow = async () => {
+    const { results } = await db
+      .prepare(
+        `SELECT proposal_hash, message, sender_user_id FROM e2ee_mls_proposals
+         WHERE project_id = ? AND key_epoch = ? AND outcome IS NULL`
+      )
+      .bind(projectId, keyEpoch)
+      .all<{
+        proposal_hash: string;
+        message: string;
+        sender_user_id: string | null;
+      }>();
+    return new Map(
+      (results ?? []).map((row) => [row.proposal_hash, row] as const)
+    );
+  };
+  const judge = (pending: ReadonlyMap<string, unknown>) => {
+    if (input.kind === 'external') {
+      if (pending.size) {
+        refuse(
+          409,
+          'E2EE_DEPARTURE_PENDING',
+          'A member’s departure must be committed by another member before this device can rejoin.'
+        );
+      }
+    } else if (
+      pending.size !== stated.length ||
+      stated.some((hash) => !pending.has(hash))
+    ) {
       refuse(
         409,
-        'E2EE_DEPARTURE_PENDING',
-        'A member’s departure must be committed by another member before this device can rejoin.'
+        'E2EE_PROPOSALS_PENDING',
+        'This Commit does not settle the proposals pending in its epoch. Process them and try again.',
+        { pending: [...pending.keys()] }
       );
     }
-  } else if (
-    pending.size !== stated.length ||
-    stated.some((hash) => !pending.has(hash))
-  ) {
-    refuse(
-      409,
-      'E2EE_PROPOSALS_PENDING',
-      'This Commit does not settle the proposals pending in its epoch. Process them and try again.',
-      { pending: [...pending] }
-    );
+  };
+  if (input.kind === 'external' && stated.length) {
+    invalid('An external Commit settles no proposals');
   }
+  const pending = await pendingNow();
+  judge(pending);
   const pendingCount = `(SELECT COUNT(*) FROM e2ee_mls_proposals
     WHERE project_id = ? AND key_epoch = ? AND outcome IS NULL`;
   const gateSql = stated.length
@@ -542,10 +585,20 @@ export async function prepareProposalSettlement(
     gateSql,
     gateBinds,
     applied,
+    rejected,
+    appliedProposals: applied.map((hash) => {
+      const row = pending.get(hash)!;
+      return {
+        hash,
+        message: fromBase64Url(row.message),
+        senderUserId: row.sender_user_id
+      };
+    }),
     chained: () => [
       ...applied.map((hash) => settle(hash, 'committed')),
       ...rejected.map((hash) => settle(hash, 'rejected'))
-    ]
+    ],
+    explain: async () => judge(await pendingNow())
   };
 }
 

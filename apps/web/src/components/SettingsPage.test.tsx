@@ -540,6 +540,22 @@ describe('settings number fields', () => {
   });
 });
 
+describe('settings layout choice', () => {
+  it('names the phone layout plainly, as the iOS app ships it', () => {
+    // "Phone (preview)" and "Phone is an early preview." outlived the
+    // preview (N13); the choice is still this device's alone.
+    renderSettings(null, { initialSection: 'appearance' });
+    const layout = screen.getByRole('radiogroup', { name: 'Layout' });
+    expect(
+      within(layout)
+        .getAllByRole('radio')
+        .map((radio) => radio.closest('label')?.textContent)
+    ).toEqual(['Automatic', 'Phone', 'Full']);
+    expect(screen.getByText('This device only.')).toBeInTheDocument();
+    expect(screen.queryByText(/preview/i)).toBeNull();
+  });
+});
+
 describe('settings navigation', () => {
   it('lets Appearance break only at its syllable in the phone rail', async () => {
     renderSettings();
@@ -1443,7 +1459,11 @@ describe('settings offline mode', () => {
     expect(
       screen.getByRole('checkbox', { name: 'Cloud autosave' })
     ).toBeDisabled();
-    expect(screen.getByText('Disabled')).toBeInTheDocument();
+    expect(
+      screen.getByRole('spinbutton', {
+        name: 'Cloud autosave delay in seconds'
+      })
+    ).toBeDisabled();
 
     // Account stays reachable offline, holding only the way back: the cloud
     // switch, never the sign-in, sharing, or storage it would block.
@@ -1484,23 +1504,27 @@ describe('settings controls section', () => {
       null
     );
     const headers = container.querySelectorAll('.settings-group-head');
-    // The remappable keys under one header, then the keys that keep one
-    // meaning everywhere, then the pointer.
+    // The remappable keys under one header; the 3D mouse, the keys that
+    // keep one meaning everywhere and the pointer fold under one line.
     expect([...headers].map((header) => header.textContent)).toEqual([
       'Navigation',
+      expect.stringContaining('Keyboard'),
       expect.stringContaining('3D mouse'),
       'SpaceMouse keys',
-      expect.stringContaining('Keyboard'),
       expect.stringContaining('Fixed keys'),
       'Mouse & pointer'
     ]);
+    const fold = screen
+      .getByText('3D mouse and key reference')
+      .closest('details');
+    expect(fold).not.toHaveAttribute('open');
+    expect(fold).toContainElement(headers[2] as HTMLElement);
+    expect(fold).toContainElement(headers[5] as HTMLElement);
     expect(
       screen.getByRole('button', { name: 'Reset all shortcuts' })
     ).toBeDisabled();
     // The banner's guidance lives on beside the one header.
-    expect(headers[3]).toHaveTextContent(
-      'Workspace shortcuts pause while you type in a field'
-    );
+    expect(headers[1]).toHaveTextContent('Pause while you type');
   });
 });
 
@@ -1508,6 +1532,8 @@ describe('settings control reference details', () => {
   it('shows each binding’s explanation from a button, not only a tooltip', async () => {
     const user = userEvent.setup();
     renderSettings(null, { initialSection: 'controls' });
+    // The reference sits under the section's fold.
+    await user.click(screen.getByText('3D mouse and key reference'));
 
     const pointer = POINTER_CONTROL_GROUPS[0];
     const sample = pointer.items[0];
@@ -1712,6 +1738,28 @@ describe('settings advanced section', () => {
     expect(value.textContent).toMatch(/^OpenZCAD /);
   });
 
+  it('keeps only the two versions and About OpenZCAD in About this build', async () => {
+    const user = userEvent.setup();
+    renderSettings();
+
+    await user.click(screen.getByRole('button', { name: 'Advanced' }));
+
+    expect(screen.getByText('About this build')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'About' })).toHaveAttribute(
+      'aria-haspopup',
+      'dialog'
+    );
+    for (const title of [
+      'Geometry kernel',
+      'Document authority',
+      'Exports',
+      'Settings schema',
+      'Cloud project storage'
+    ]) {
+      expect(screen.queryByText(title)).toBeNull();
+    }
+  });
+
   it('regenerates project thumbnails from the library, with progress', async () => {
     const user = userEvent.setup();
     const onRegenerateThumbnails = vi.fn();
@@ -1756,7 +1804,7 @@ describe('settings advanced section', () => {
     await user.click(screen.getByRole('button', { name: 'Advanced' }));
     expect(screen.getByRole('button', { name: 'Regenerate' })).toBeDisabled();
     expect(
-      screen.getByText('Go back to your projects to redraw every project card.')
+      screen.getByText('Go back to your projects to run it.')
     ).toBeInTheDocument();
   });
 
@@ -1913,24 +1961,6 @@ describe('settings advanced section', () => {
 
     await user.clear(field);
     expect(within(rail).getAllByRole('button')).toHaveLength(sectionsBefore);
-  });
-
-  it('reports cloud project storage as not ready when health fails closed', async () => {
-    const user = userEvent.setup();
-    renderSettings({
-      status: 'ok',
-      environment: 'beta',
-      time: '2026-08-03T12:00:00.000Z',
-      documentStorageAccountingReady: false
-    });
-
-    await user.click(screen.getByRole('button', { name: 'Advanced' }));
-
-    expect(screen.getByText('Cloud project storage')).toBeInTheDocument();
-    expect(screen.getByText('Not ready')).toHaveClass(
-      'settings-state',
-      'warning'
-    );
   });
 });
 
@@ -2632,6 +2662,11 @@ describe('settings privacy and data section', () => {
     expect(
       screen.queryByRole('button', { name: 'Delete projects' })
     ).not.toBeInTheDocument();
+    // Local data's note is one tap away, under its row's More.
+    const localRow = screen
+      .getByText('Local project data')
+      .closest('.setting-row') as HTMLElement;
+    await user.click(within(localRow).getByText('More'));
     expect(screen.getByText(/Cloud deletion never touches it/)).toBeVisible();
   });
 
@@ -3220,11 +3255,248 @@ describe('settings page pattern', () => {
 describe('STEP protocol setting', () => {
   it('saves the protocol File › STEP writes, AP214 until changed', async () => {
     const user = userEvent.setup();
-    const { latest } = renderStatefulSettings({ initialSection: 'general' });
+    const { latest } = renderStatefulSettings({ initialSection: 'advanced' });
     const protocol = screen.getByLabelText('STEP protocol');
     expect(protocol).toHaveValue('ap214');
     await user.selectOptions(protocol, 'ap242');
     expect(latest().files.stepProtocol).toBe('ap242');
     expect(protocol).toHaveValue('ap242');
+  });
+});
+
+describe('settings search inside a closed group', () => {
+  // Each search starts clear of the one the last test left behind.
+  beforeEach(() => updateSettingsViewState({ query: '' }));
+  const fold = (title: string) =>
+    document.querySelector<HTMLDetailsElement>(
+      `details.settings-more[data-fold="${title}"]`
+    );
+
+  it('opens the 3D mouse fold for a row inside it, and scrolls to the row', async () => {
+    const scrolled: Element[] = [];
+    vi.spyOn(HTMLElement.prototype, 'scrollIntoView').mockImplementation(
+      function (this: HTMLElement) {
+        scrolled.push(this);
+      }
+    );
+    const user = userEvent.setup();
+    renderSettings();
+
+    await user.type(screen.getByLabelText('Find a setting'), 'Dead zone');
+
+    expect(screen.getByRole('button', { name: 'Controls' })).toHaveAttribute(
+      'aria-current',
+      'page'
+    );
+    expect(fold('3D mouse and key reference')?.open).toBe(true);
+    const row = screen.getByText('Dead zone').closest('.setting-row');
+    expect(scrolled).toContain(row);
+  });
+
+  it('opens the fold for its own words, such as the 3D mouse’s maker', async () => {
+    const user = userEvent.setup();
+    renderSettings();
+
+    await user.type(screen.getByLabelText('Find a setting'), 'space mouse');
+
+    expect(fold('3D mouse and key reference')?.open).toBe(true);
+  });
+
+  it('leaves the fold shut when the match is in plain view', async () => {
+    const user = userEvent.setup();
+    renderSettings();
+
+    // A remappable command: the keymap editor above the fold lists it.
+    await user.type(screen.getByLabelText('Find a setting'), 'fillet');
+
+    expect(screen.getByRole('button', { name: 'Controls' })).toHaveAttribute(
+      'aria-current',
+      'page'
+    );
+    expect(fold('3D mouse and key reference')?.open).toBe(false);
+  });
+
+  it('finds a closed group by its own title, and opens it', async () => {
+    const user = userEvent.setup();
+    const view = renderSettings();
+    await user.type(
+      screen.getByLabelText('Find a setting'),
+      '3D mouse and key reference'
+    );
+    expect(screen.getByRole('button', { name: 'Controls' })).toHaveAttribute(
+      'aria-current',
+      'page'
+    );
+    expect(fold('3D mouse and key reference')?.open).toBe(true);
+    view.unmount();
+
+    updateSettingsViewState({ query: '' });
+    const settings = defaultAppSettings();
+    settings.assistant.credentialSource = 'personal';
+    renderSettings(null, { settings });
+    await user.type(screen.getByLabelText('Find a setting'), 'Limits');
+    // Controls comes first (a key's reference names a joint's limits); the
+    // assistant is found beside it, and opens on its Limits.
+    await user.click(screen.getByRole('button', { name: 'AI Assistant' }));
+    expect(
+      screen.getByRole('button', { name: 'AI Assistant' })
+    ).toHaveAttribute('aria-current', 'page');
+    expect(fold('Limits')?.open).toBe(true);
+  });
+
+  it('finds no section for a row the page does not draw now', async () => {
+    // The built-in assistant draws no Limits, so its rows find nothing.
+    const user = userEvent.setup();
+    renderSettings();
+    for (const query of ['Output budget', 'Limits']) {
+      await user.clear(screen.getByLabelText('Find a setting'));
+      await user.type(screen.getByLabelText('Find a setting'), query);
+      expect(screen.queryByRole('button', { name: 'AI Assistant' })).toBeNull();
+    }
+    await user.clear(screen.getByLabelText('Find a setting'));
+    await user.type(screen.getByLabelText('Find a setting'), 'Output budget');
+    expect(screen.getByText(/Clear the search to see all/)).toBeInTheDocument();
+  });
+
+  it('keeps the found row in view after the switch’s scroll restore', async () => {
+    // The switch to Controls restores its scroll again once fonts settle;
+    // that retry used to land after the reveal and scroll the row away.
+    let fontsReady!: () => void;
+    const ready = new Promise<void>((resolve) => (fontsReady = resolve));
+    Object.defineProperty(document, 'fonts', {
+      configurable: true,
+      value: { ready }
+    });
+    vi.spyOn(HTMLElement.prototype, 'scrollIntoView').mockImplementation(
+      function (this: HTMLElement) {
+        const content = this.closest<HTMLElement>('.settings-content');
+        if (content) content.scrollTop = 480;
+      }
+    );
+    try {
+      const user = userEvent.setup();
+      const { container } = renderSettings(null, { initialSection: 'general' });
+      await user.type(screen.getByLabelText('Find a setting'), 'Dead zone');
+      const content =
+        container.querySelector<HTMLElement>('.settings-content')!;
+      expect(fold('3D mouse and key reference')?.open).toBe(true);
+      expect(content.scrollTop).toBe(480);
+
+      await act(async () => {
+        fontsReady();
+        await ready;
+      });
+      expect(content.scrollTop).toBe(480);
+    } finally {
+      delete (document as { fonts?: unknown }).fonts;
+    }
+  });
+
+  it('reopens the group a restored search found, keeping the saved scroll', () => {
+    const scrolled = vi
+      .spyOn(HTMLElement.prototype, 'scrollIntoView')
+      .mockImplementation(() => {});
+    // What a reload brings back: the section, its search and its scroll.
+    updateSettingsViewState({
+      open: true,
+      activeSection: 'controls',
+      sectionRequested: false
+    });
+    updateSettingsViewState({ query: 'Dead zone', scrollTop: 240 });
+
+    renderSettings();
+
+    expect(screen.getByRole('button', { name: 'Controls' })).toHaveAttribute(
+      'aria-current',
+      'page'
+    );
+    expect(fold('3D mouse and key reference')?.open).toBe(true);
+    expect(scrolled).not.toHaveBeenCalled();
+  });
+
+  it('opens the assistant’s Limits for a personal key’s output budget', async () => {
+    const settings = defaultAppSettings();
+    settings.assistant.credentialSource = 'personal';
+    const user = userEvent.setup();
+    renderSettings(null, { settings });
+
+    await user.type(screen.getByLabelText('Find a setting'), 'Output budget');
+
+    expect(
+      screen.getByRole('button', { name: 'AI Assistant' })
+    ).toHaveAttribute('aria-current', 'page');
+    expect(fold('Limits')?.open).toBe(true);
+  });
+});
+
+describe('settings saving and account status lines', () => {
+  const session = {
+    userId: toUserId('user_status_lines'),
+    displayName: 'person',
+    email: 'person@example.com',
+    mode: 'email-code' as const
+  };
+
+  it('says saves stay on this device until sign-in', () => {
+    const view = renderSettings(null, { initialSection: 'saving' });
+    expect(
+      screen.getByText('Saves stay on this device until sign-in.')
+    ).toBeVisible();
+    view.unmount();
+
+    // Signed in, or with cloud features off, there is nothing to wait for.
+    renderSettings(null, { initialSection: 'saving', session });
+    expect(
+      screen.queryByText('Saves stay on this device until sign-in.')
+    ).toBeNull();
+  });
+
+  it('says where preferences stand from the last save, never synced after a failure', () => {
+    const accountState = (synced: boolean): AppSettingsResponse => ({
+      settings: defaultAppSettings(),
+      revision: 0,
+      synced,
+      credential: { stored: false, storageAvailable: true },
+      effectiveAssistant: {
+        configured: false,
+        source: 'deployment',
+        provider: 'openrouter',
+        model: '',
+        reasoningEffort: 'provider-default'
+      }
+    });
+    const note = (
+      synced: boolean,
+      preferencesSave: ComponentProps<typeof SettingsPage>['preferencesSave']
+    ) => {
+      const view = renderSettings(null, {
+        initialSection: 'account',
+        authConfigStatus: 'ready',
+        session,
+        accountState: accountState(synced),
+        preferencesSave
+      });
+      const text = view.container.querySelector(
+        '.settings-group-head span'
+      )?.textContent;
+      view.unmount();
+      return text;
+    };
+    expect(note(true, null)).toBe('Preferences synced');
+    expect(note(true, 'saved')).toBe('Preferences synced');
+    expect(note(true, 'pending')).toBe('Saving preferences…');
+    expect(note(true, 'offline')).toBe('Preference sync paused');
+    // The head says the save failed; Profile must not say synced beside it.
+    expect(note(true, 'error')).toBe('Preference sync failed');
+    // A server without settings storage answers synced: false and refuses
+    // every save: never "ready to save", nor synced after its answer.
+    expect(note(false, null)).toBe('Preference sync unavailable');
+    expect(note(false, 'saved')).toBe('Preference sync unavailable');
+    expect(note(false, 'error')).toBe('Preference sync failed');
+  });
+
+  it('says preferences stay on this device while signed out', () => {
+    renderSettings(null, { initialSection: 'account' });
+    expect(screen.getByText('Preferences stay on this device')).toBeVisible();
   });
 });

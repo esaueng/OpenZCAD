@@ -6,7 +6,12 @@ import {
   importStepBody,
   booleanBodies
 } from '@openzcad/document-core';
-import { toArtifactId, toBodyId, toUserId } from '@openzcad/shared';
+import {
+  toArtifactId,
+  toBodyId,
+  toUserId,
+  type GeometryReadyState
+} from '@openzcad/shared';
 import { CommandManager } from '@openzcad/command-system';
 import type { GeometryWorkerResult } from '../worker/geometryWorker';
 import { useGeometryWorker } from './useGeometryWorker';
@@ -1376,6 +1381,140 @@ describe('useGeometryWorker', () => {
     }
   });
 
+  it.each([
+    ['offline, waiting for the connection', false],
+    ['online, respawning', true]
+  ])(
+    'takes back a restore shown body by body when its worker crashes (%s)',
+    async (_case, online) => {
+      // The crashed job's restore will not complete; a partial model must
+      // not stand while the replacement starts (or waits to).
+      installWorker();
+      vi.stubEnv('OZ_BUILD_COMMIT', '');
+      const onLine = vi
+        .spyOn(navigator, 'onLine', 'get')
+        .mockReturnValue(online);
+      try {
+        const document = createProjectDocument(
+          'Restore crash',
+          toUserId('user')
+        );
+        const host = {
+          manager: () => ({ document }) as CommandManager,
+          onDerived: vi.fn(),
+          onGeometryReady: vi.fn<(geometry: GeometryReadyState) => void>(),
+          onError: vi.fn(),
+          showRestoreProgressively: () => true
+        };
+        const { result } = renderHook(() => useGeometryWorker(host));
+        const worker = FakeWorker.instances[0]!;
+        const body = {
+          bodyId: 'first',
+          mesh: {
+            vertices: Float32Array.of(0, 0, 0, 1, 0, 0, 0, 1, 0),
+            indices: Uint32Array.of(0, 1, 2)
+          }
+        };
+        act(() => {
+          result.current.sync(document, [], {
+            persistSession: true,
+            progressiveRestore: true
+          });
+          worker.emit({
+            type: 'projection-delta',
+            projectId: document.projectId,
+            version: document.version,
+            restore: true,
+            packet: new ProjectionSender('restore-crash').encode(
+              document.projectId,
+              {
+                bodyRepresentations: { first: body },
+                warnings: [],
+                updatedAt: document.derived.updatedAt,
+                analysis: 'pending'
+              } as never
+            )
+          });
+        });
+        expect(
+          Object.keys(
+            host.onGeometryReady.mock.calls.at(-1)![0].bodyRepresentations
+          )
+        ).toEqual(['first']);
+        await act(async () => {
+          worker.onerror?.({} as ErrorEvent);
+        });
+        await vi.waitFor(() =>
+          expect(
+            host.onGeometryReady.mock.calls.at(-1)![0].bodyRepresentations
+          ).toEqual({})
+        );
+        expect(host.onGeometryReady).toHaveBeenCalledTimes(2);
+      } finally {
+        onLine.mockRestore();
+      }
+    }
+  );
+
+  it('takes back a restore shown body by body when its stream is rebuilt', () => {
+    installWorker();
+    const document = createProjectDocument('Restore resend', toUserId('user'));
+    const host = {
+      manager: () => ({ document }) as CommandManager,
+      onDerived: vi.fn(),
+      onGeometryReady: vi.fn<(geometry: GeometryReadyState) => void>(),
+      onError: vi.fn(),
+      showRestoreProgressively: () => true
+    };
+    const { result } = renderHook(() => useGeometryWorker(host));
+    const worker = FakeWorker.instances[0]!;
+    const sender = new ProjectionSender('restore-resend');
+    const shown = (bodyIds: string[]) =>
+      sender.encode(document.projectId, {
+        bodyRepresentations: Object.fromEntries(
+          bodyIds.map((bodyId) => [
+            bodyId,
+            {
+              bodyId,
+              mesh: {
+                vertices: Float32Array.of(0, 0, 0, 1, 0, 0, 0, 1, 0),
+                indices: Uint32Array.of(0, 1, 2)
+              }
+            }
+          ])
+        ),
+        warnings: [],
+        updatedAt: document.derived.updatedAt,
+        analysis: 'pending'
+      } as never);
+    const emit = (packet: ReturnType<typeof shown>) =>
+      worker.emit({
+        type: 'projection-delta',
+        projectId: document.projectId,
+        version: document.version,
+        restore: true,
+        packet
+      });
+    act(() => {
+      result.current.sync(document, [], {
+        persistSession: true,
+        progressiveRestore: true
+      });
+      emit(shown(['first']));
+      shown(['first', 'second']); // A publication was dropped.
+      emit(shown(['first', 'second', 'third']));
+    });
+    // The whole projection is asked for again, without the restore shown.
+    expect(worker.postMessage.mock.calls.at(-1)?.[0]).toMatchObject({
+      type: 'sync',
+      forceFull: true
+    });
+    expect(host.onGeometryReady).toHaveBeenCalledTimes(2);
+    expect(
+      host.onGeometryReady.mock.calls.at(-1)![0].bodyRepresentations
+    ).toEqual({});
+  });
+
   it('respawns a crashed worker so later requests still settle', async () => {
     installWorker();
     const document = createProjectDocument('Respawn', toUserId('user'));
@@ -2243,6 +2382,146 @@ describe('useGeometryWorker', () => {
       expect(FakeWorker.instances).toHaveLength(1);
     });
   });
+});
+
+it('applies an analysis completion already on the wire when drawing metadata advances', () => {
+  installWorker();
+  const initial = createProjectDocument('Drawing', toUserId('user'));
+  const manager = new CommandManager(initial);
+  const bodyId = toBodyId('body_imported');
+  const geometry = {
+    bodyId,
+    name: 'Imported',
+    source: 'imported-step' as const,
+    mesh: {
+      kind: 'mesh' as const,
+      vertices: new Float32Array(),
+      indices: new Uint32Array()
+    },
+    bbox: { min: { x: 0, y: 0, z: 0 }, max: { x: 1, y: 1, z: 1 } },
+    color: '#ffffff',
+    faceCount: 0,
+    consumed: false,
+    exportableStep: true
+  };
+  const exact = {
+    ...initial.derived,
+    bodyRepresentations: { [bodyId]: { ...geometry, volume: 1 } }
+  };
+  const pending = {
+    ...initial.derived,
+    bodyRepresentations: {
+      [bodyId]: {
+        ...geometry,
+        analysis: 'pending' as const,
+        volumeEstimate: 0.9
+      }
+    }
+  };
+  const { result } = renderHook(() =>
+    useGeometryWorker({
+      manager: () => manager,
+      onDerived: (value) => manager.commitDerivedState(value),
+      onError: vi.fn()
+    })
+  );
+  const worker = FakeWorker.instances[0]!;
+  const sender = new ProjectionSender('retained-worker');
+  const envelope = {
+    type: 'projection-delta' as const,
+    projectId: initial.projectId,
+    version: initial.version
+  };
+  act(() => {
+    result.current.sync(initial);
+    worker.emit({
+      ...envelope,
+      packet: sender.encode(initial.projectId, pending)
+    });
+    worker.emit({
+      type: 'state',
+      phase: 'ready',
+      projectId: initial.projectId,
+      version: initial.version,
+      stale: false
+    });
+  });
+  const completion = {
+    ...envelope,
+    analysisCompletion: true as const,
+    packet: sender.encode(initial.projectId, exact)
+  };
+  const edited = {
+    ...manager.document,
+    version: initial.version + 1,
+    drawings: { sheets: [] }
+  };
+  act(() => {
+    expect(result.current.retainReadyGeometry(edited)).toBe(true);
+    manager.document = edited;
+    result.current.sync(edited);
+    worker.emit(completion);
+  });
+  expect(manager.document.version).toBe(edited.version);
+  expect(manager.document.derived.bodyRepresentations[bodyId]).toMatchObject({
+    volume: 1
+  });
+  expect(result.current.isReadyFor(manager.document)).toBe(true);
+  expect(worker.postMessage).toHaveBeenCalledWith({
+    type: 'live-content',
+    projectId: edited.projectId,
+    contentKey: geometryContentKey(edited),
+    version: edited.version
+  });
+});
+
+it('keeps the delta base of an off-version analysis completion without adopting it', () => {
+  installWorker();
+  const initial = createProjectDocument('Analysis stream', toUserId('user'));
+  const manager = new CommandManager(initial);
+  const onDerived = vi.fn();
+  const { result } = renderHook(() =>
+    useGeometryWorker({ manager: () => manager, onDerived, onError: vi.fn() })
+  );
+  const worker = FakeWorker.instances[0]!;
+  const sender = new ProjectionSender('analysis-worker');
+  const emit = (
+    version: number,
+    packet: ReturnType<ProjectionSender['encode']>,
+    analysisCompletion?: true
+  ) =>
+    worker.emit({
+      type: 'projection-delta',
+      projectId: initial.projectId,
+      version,
+      packet,
+      analysisCompletion
+    });
+  act(() => {
+    result.current.sync(initial);
+    emit(initial.version, sender.encode(initial.projectId, initial.derived));
+  });
+  const oldAnalysis = { ...initial.derived, warnings: ['Old analysis'] };
+  const onTheWire = sender.encode(initial.projectId, oldAnalysis);
+  const edited = addPrimitiveFeature(initial, {
+    name: 'Box',
+    primitiveKind: 'box',
+    dimensions: { width: 1, height: 2, depth: 3 }
+  });
+  const editedProjection = { ...edited.derived, warnings: ['Edited geometry'] };
+  const next = sender.encode(edited.projectId, editedProjection);
+  expect(next.base).toBe(onTheWire.publication);
+  act(() => {
+    manager.document = edited;
+    result.current.sync(edited);
+    emit(initial.version, onTheWire, true);
+    emit(edited.version, next);
+  });
+  expect(worker.postMessage).not.toHaveBeenCalledWith(
+    expect.objectContaining({ type: 'sync', forceFull: true })
+  );
+  expect(onDerived).toHaveBeenCalledTimes(2);
+  expect(onDerived).toHaveBeenLastCalledWith(editedProjection);
 });
 
 it('requalifies live solved neighbors only after no-rebuild geometry equality and keeps old derived immutable', () => {

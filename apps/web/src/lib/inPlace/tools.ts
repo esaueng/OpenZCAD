@@ -23,6 +23,7 @@ import {
   type BodyId,
   type BooleanKeepOriginals,
   type BooleanOperation,
+  type ProfileOperationData,
   type DatumAxisDefinition,
   type DatumCsysDefinition,
   type DatumPointDefinition,
@@ -101,6 +102,7 @@ import {
 import { referenceImage, type ImageSlot } from './image';
 import type { PlaneEdgePick } from './splitEdgePlane';
 import { faceAlignSpec } from './faceAlign';
+import type { InPlaceReferenceAlign } from './referenceAlign';
 import { bendSpec, sheetMetalSpec, type SheetMetalRequest } from './sheetMetal';
 import { standardPartSpec, type StandardPartRequest } from './standardPart';
 
@@ -364,6 +366,22 @@ export interface InPlaceSlots {
    * order. Absent until one is picked; a resolved pair's plane is `plane`.
    */
   planeEdges?: readonly PlaneEdgePick[];
+  /**
+   * M11 (schema v170): a Split's tools held before the plane being picked,
+   * in order. The request cuts by these, then by `plane` when one is
+   * picked. Absent (or empty) is the one-plane Split.
+   */
+  splitTools?: readonly SplitToolHold[];
+}
+
+/**
+ * M11 (schema v170): one Split tool held while the next is picked: the
+ * plane as the Split stores it (already slid by its offset) and the words
+ * the bar lists it by.
+ */
+export interface SplitToolHold {
+  fields: PlaneFieldsText & { datumFeatureId?: FeatureId };
+  label: string;
 }
 
 /** A choice too rare for a handle: it lives in the bar's Options menu. */
@@ -579,6 +597,7 @@ export type GearRequest = Omit<
 export type InPlaceRequest =
   | {
       tool: 'revolve';
+      profileOperation?: ProfileOperationData;
       sketchId: SketchId;
       /** Absent only for an edited revolve that never stored one. */
       profile?: SketchProfileReference;
@@ -595,6 +614,7 @@ export type InPlaceRequest =
     }
   | {
       tool: 'loft';
+      profileOperation?: ProfileOperationData;
       sections: SketchSectionReference[];
       mode: 'ruled' | 'smooth';
       /** Closes the last section to this point (a pointed loft). */
@@ -604,6 +624,7 @@ export type InPlaceRequest =
     }
   | {
       tool: 'sweep';
+      profileOperation?: ProfileOperationData;
       profile: SketchSectionReference;
       path: { sketchId: SketchId; entityIds: string[] };
       mode: 'standard' | 'smooth';
@@ -686,6 +707,11 @@ export type InPlaceRequest =
       scale?: ParamValue;
       pivot?: ParametricVector3;
       axisRotation?: { axis: InPlaceAxisRef; angleDeg: ParamValue };
+      /**
+       * M10 (schema v168): Align by references; App adds the datums its
+       * picks name first, in the same step.
+       */
+      referenceAlign?: InPlaceReferenceAlign;
       copy?: boolean;
     }
   | {
@@ -929,6 +955,12 @@ export type HandleSpec = (
    */
   label?: string;
   /**
+   * What the chip reads in place of the value, while the value is not yet
+   * what Done commits (an untouched tapped through-hole's thread, which
+   * runs the whole bore: "whole bore"). A drag or an entry clears it.
+   */
+  reading?: string;
+  /**
    * How far the handle drags when the picks bound it (a thread's length,
    * up to the face's end), in place of the value's own `max`.
    */
@@ -986,6 +1018,17 @@ export interface InPlaceToolSpec {
   planeAtClick?: boolean;
   /** The datum sources its picks may be, and how a pick joins the others. */
   refKinds?: readonly RefKind[];
+  /**
+   * M10 (schema v168): while this option has this value, the command takes
+   * these datum sources (through `takeRef`) instead of its faces: Align by
+   * references.
+   */
+  refsWhen?: { optionId: string; value: string; kinds: readonly RefKind[] };
+  /**
+   * The kinds the next click may give, given the picks so far (an Align's
+   * target is the moving pick's kind); absent is every kind it takes.
+   */
+  narrowRefKinds?(refs: readonly RefPick[]): readonly RefKind[];
   takeRef?(refs: readonly RefPick[], ref: RefPick): RefPick[];
   /**
    * Nothing for the kernel to build (a reference image): the request is
@@ -4151,12 +4194,13 @@ const hole: InPlaceToolSpec = {
       ]
     }
   ],
-  defaults: (_slots, ctx, numbers, options) => ({
+  defaults: (slots, ctx, numbers, options) => ({
     ...((options && holeStandardStepSizes(options, ctx.units)) ??
       holeStepSizes(numbers.diameter ?? 6)),
-    // A thread stands at the bore's depth until it is dragged short.
+    // A thread runs the whole bore until it is dragged short: below a
+    // counterbore or countersink, to a blind floor or out the far side.
     ...(options && holeTappedChosen(options)
-      ? { tapLength: numbers.depth ?? 10 }
+      ? { tapLength: holeWholeThreadLength(slots, ctx, numbers, options) }
       : {})
   }),
   optionCarries(optionId, value, state, ctx, slots) {
@@ -4329,20 +4373,31 @@ const hole: InPlaceToolSpec = {
     }
     // M01: a tapped hole's thread length, down beside the bore, a diameter
     // and a half off the depth's arrow so neither's chip covers the other.
+    // It starts where the build starts the thread, at the bore's end nearer
+    // the entry (under a counterbore's floor, where a countersink's cone
+    // meets the bore), so its tip stands where the thread ends.
     if (holeTappedChosen(options)) {
       const reach = -Math.max(boreDiameter * 1.5, 1e-3);
+      const down = unit(face.normal);
+      const start = -holeBoreStart(options, values, boreDiameter);
       handles.push({
         valueId: 'tapLength',
         kind: 'linear',
         key: `${key}:tapLength`,
         params: {
           origin: {
-            x: entry.x + axes.v.x * reach,
-            y: entry.y + axes.v.y * reach,
-            z: entry.z + axes.v.z * reach
+            x: entry.x + axes.v.x * reach + down.x * start,
+            y: entry.y + axes.v.y * reach + down.y * start,
+            z: entry.z + axes.v.z * reach + down.z * start
           },
-          direction: scaled(unit(face.normal), -1)
-        }
+          direction: scaled(down, -1)
+        },
+        // U01: an untouched thread through the body runs the whole bore,
+        // whose length only the exact build knows; the arrow reaches the
+        // body's far side, but no number is shown for it.
+        ...(options.depthMode !== 'blind' && !ctx.touched?.includes('tapLength')
+          ? { reading: 'whole bore' }
+          : {})
       });
     }
     const style = options.style;
@@ -4564,6 +4619,77 @@ function holeStandardStepSizes(
 /** A table diameter as stored: to a micrometre's worth of digits. */
 function formatHoleDiameter(value: number): string {
   return String(Math.round(value * 1e6) / 1e6);
+}
+
+/**
+ * M01: how far below its entry a hole's bore starts, which is where the
+ * build starts a tapped hole's thread: the counterbore's depth, or where
+ * the countersink's cone narrows to the bore (as `holeToolSolids` cuts it);
+ * 0 for a simple hole. Lengths in document units, the angle in degrees.
+ */
+export function holeBoreStart(
+  options: Readonly<Record<string, string>>,
+  values: Readonly<Record<string, number>>,
+  boreDiameter: number
+): number {
+  if (options.style === 'counterbore') {
+    return Math.max(values.counterboreDepth ?? 0, 0);
+  }
+  if (options.style === 'countersink') {
+    const halfTangent = Math.tan(
+      ((values.countersinkAngleDeg ?? 90) * Math.PI) / 360
+    );
+    const sink =
+      ((values.countersinkDiameter ?? 0) - boreDiameter) / 2 / halfTangent;
+    return halfTangent > 0 && sink > 0 ? sink : 0;
+  }
+  return 0;
+}
+
+/**
+ * M01: the length an untouched tapped hole's thread runs, which is the
+ * whole bore: a blind bore's depth below where it starts (the build's
+ * thread length, exactly, while the bore ends inside the body; one deeper
+ * than the body stops at the body's reach), and for a through bore the
+ * body's reach past
+ * the entry plane below that start. The through reach is the bounding box
+ * the build drills to, an upper bound on the bore where the body's far
+ * side is not one plane square to it, so it only places the arrow: the
+ * chip reads "whole bore" for it, not a number.
+ */
+function holeWholeThreadLength(
+  slots: InPlaceSlots,
+  ctx: InPlaceContext,
+  numbers: Readonly<Record<string, number>>,
+  options: Readonly<Record<string, string>>
+): number {
+  const boreDiameter =
+    holeStandardChosenDiameter(options, ctx.units) ?? numbers.diameter ?? 6;
+  const start = holeBoreStart(options, numbers, boreDiameter);
+  const depth = numbers.depth ?? 10;
+  const face = slots.faces[0];
+  const on = face?.point ?? face?.centroid ?? face?.center;
+  const box = face ? ctx.bodyBounds?.(face.bodyId) : null;
+  let reach: number | null = null;
+  if (face?.normal && on && box) {
+    const n = unit(face.normal);
+    reach = 0;
+    for (const x of [box.min.x, box.max.x])
+      for (const y of [box.min.y, box.max.y])
+        for (const z of [box.min.z, box.max.z])
+          reach = Math.max(
+            reach,
+            (on.x - x) * n.x + (on.y - y) * n.y + (on.z - z) * n.z
+          );
+  }
+  if (options.depthMode === 'blind') {
+    // A blind bore deeper than the body breaks through: its bore ends
+    // where the body does, never past it.
+    return Math.max(Math.min(depth, reach ?? depth) - start, 0);
+  }
+  // With no reach to read, the arrow still starts below the step.
+  const run = reach !== null && reach > start ? reach : depth;
+  return Math.max(run - start, 0);
 }
 
 /** M01: whether the Hole's options tap its tap drill. */
@@ -5736,6 +5862,57 @@ const mirror: InPlaceToolSpec = {
   handles: planeHandles
 };
 
+/**
+ * M11 (schema v170): how the Split bar lists a tool: a datum plane, a plane
+ * square to a world axis by where it crosses it ("X = 5"), or a plane.
+ */
+export function splitToolLabel(fields: SplitToolHold['fields']): string {
+  if (fields.datumFeatureId) return 'Datum plane';
+  const normal = (['x', 'y', 'z'] as const).map((axis) =>
+    Number(fields.normal[axis])
+  );
+  if (normal.every(Number.isFinite)) {
+    const along = normal.flatMap((value, index) =>
+      Math.abs(value) > 0 ? [index] : []
+    );
+    if (along.length === 1) {
+      const axis = (['x', 'y', 'z'] as const)[along[0]!]!;
+      return `${axis.toUpperCase()} = ${fields.origin[axis]}`;
+    }
+  }
+  return 'Plane';
+}
+
+/**
+ * M11 (schema v170): the Split's current plane, slid by its offset, as a
+ * held tool, so another can be picked after it; null with no plane to hold.
+ */
+export function holdSplitTool(
+  slots: InPlaceSlots,
+  values: Record<string, ParamValue>,
+  options: Record<string, string>,
+  numbers: Record<string, number>
+): SplitToolHold | null {
+  const plane = commandPlane(slots, values, numbers, options);
+  if (!plane) return null;
+  const fields = offsetPlaneFields(plane, values.offset);
+  return { fields, label: splitToolLabel(fields) };
+}
+
+/** Every tool a Split request cuts by: the held ones, then the plane. */
+function splitRequestPlanes(
+  slots: InPlaceSlots,
+  values: Record<string, ParamValue>,
+  options: Record<string, string>,
+  numbers: Record<string, number>
+): SplitToolHold['fields'][] {
+  const plane = commandPlane(slots, values, numbers, options);
+  return [
+    ...(slots.splitTools ?? []).map((tool) => tool.fields),
+    ...(plane ? [offsetPlaneFields(plane, values.offset)] : [])
+  ];
+}
+
 const split: InPlaceToolSpec = {
   id: 'split',
   title: 'Split',
@@ -5758,17 +5935,33 @@ const split: InPlaceToolSpec = {
       initial: 'no'
     }
   ],
-  hint: (slots, options) =>
-    planeHint(slots, 'split', options, true) ??
-    'Slide the plane, or pick another',
+  hint: (slots, options) => {
+    const held = slots.splitTools?.length ?? 0;
+    if (held > 0 && slots.bodies.length > 0 && !slots.plane) {
+      return options?.planeMode === 'typed'
+        ? 'Slide the plane, or tap its chips to type'
+        : `${held} ${held === 1 ? 'tool' : 'tools'} · Pick another plane or flat face, or Done`;
+    }
+    return (
+      planeHint(slots, 'split', options, true) ??
+      'Slide the plane, or pick another'
+    );
+  },
   ready: (slots, options) =>
     slots.bodies.length > 0 &&
-    (slots.plane !== null || options?.planeMode === 'typed'),
+    (slots.plane !== null ||
+      options?.planeMode === 'typed' ||
+      (slots.splitTools?.length ?? 0) > 0),
   request(slots, values, options, _ctx, numbers) {
     const body = slots.bodies[0];
-    const plane = commandPlane(slots, values, numbers ?? {}, options);
-    if (!body || !plane) return null;
-    const fields = offsetPlaneFields(plane, values.offset);
+    // M11 (v170): the held tools first, then the plane being picked.
+    const [first, ...rest] = splitRequestPlanes(
+      slots,
+      values,
+      options,
+      numbers ?? {}
+    );
+    if (!body || !first) return null;
     return {
       tool: 'modeling',
       state: {
@@ -5776,8 +5969,9 @@ const split: InPlaceToolSpec = {
         value: {
           name: 'Split',
           targetBodyId: body.bodyId,
-          ...fields,
-          ...(options.keepOriginal === 'yes' ? { keepOriginal: true } : {})
+          ...first,
+          ...(options.keepOriginal === 'yes' ? { keepOriginal: true } : {}),
+          ...(rest.length ? { tools: rest } : {})
         }
       }
     };
@@ -6200,7 +6394,30 @@ export function inPlaceFaceMode(
 ): 'one' | 'many' | 'pair' | undefined {
   if (!spec) return undefined;
   if (takesFeatureFaces(spec, options)) return 'many';
+  if (takesRefsByOption(spec, options)) return undefined;
   return spec.faceMode;
+}
+
+function takesRefsByOption(
+  spec: InPlaceToolSpec,
+  options: Readonly<Record<string, string>> | undefined
+): boolean {
+  const rule = spec.refsWhen;
+  return rule !== undefined && options?.[rule.optionId] === rule.value;
+}
+
+/**
+ * The datum sources a command takes as its options now stand: its own list,
+ * or Align's while it aligns by references (M10). Undefined when it takes
+ * none.
+ */
+export function inPlaceRefKinds(
+  spec: InPlaceToolSpec | null | undefined,
+  options: Readonly<Record<string, string>> | undefined
+): readonly RefKind[] | undefined {
+  if (!spec) return undefined;
+  if (takesRefsByOption(spec, options)) return spec.refsWhen!.kinds;
+  return spec.refKinds;
 }
 
 const CYLINDER_SURFACES = ['cylinder'] as const;
@@ -6243,7 +6460,7 @@ export function inPlaceFacesOverEdges(
   if (!spec || !inPlaceFaceMode(spec, options)) return false;
   return (
     spec.edgeMode === undefined &&
-    spec.refKinds === undefined &&
+    inPlaceRefKinds(spec, options) === undefined &&
     !spec.axisPicks &&
     !spec.wantsAxis &&
     spec.takeDirection === undefined &&

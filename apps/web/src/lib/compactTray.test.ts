@@ -66,6 +66,21 @@ describe('the step chip', () => {
     }
   });
 
+  it('gives the step after a lead the row already says', () => {
+    // Extrude's Options button says "Auto": its chip said it again.
+    expect(trayStep('Auto · Drag the arrows, or tap a value', 'Auto')).toBe(
+      'Arrows'
+    );
+    expect(trayStep('New body · Through all', 'New body')).toBe('Through all');
+    // A lead that differs from it stays the step.
+    expect(trayStep('Preview: Add · Body 1 · Drag the arrows', 'Add')).toBe(
+      'Preview'
+    );
+    // A hint that is only the lead keeps it: the chip is never empty.
+    expect(trayStep('Auto', 'Auto')).toBe('Auto');
+    expect(trayStep('Auto · Drag the arrows')).toBe('Auto');
+  });
+
   it('says the state over the step while one stands', () => {
     expect(trayState({ locked: true })).toBe('Applying');
     expect(trayState({ queued: true, refused: true })).toBe('Applying');

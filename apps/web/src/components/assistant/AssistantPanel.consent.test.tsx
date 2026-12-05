@@ -104,8 +104,15 @@ function consentServer() {
     setUnavailable(value: boolean) {
       unavailable = value;
     },
-    /** A row the server wrote itself, MAC'd under a key that is not ours. */
-    async forge(projectId: string, sequence: number, key = new Uint8Array(32)) {
+    /**
+     * A row the server wrote itself, MAC'd under a key that is not ours
+     * (not all zeros: the MAC refuses a wiped key, #2618).
+     */
+    async forge(
+      projectId: string,
+      sequence: number,
+      key = new Uint8Array(32).fill(0x5a)
+    ) {
       const record = encodeAssistantConsent({
         userId: USER,
         projectId,

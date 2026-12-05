@@ -321,12 +321,16 @@ describe('exact Subtracts of valid geometry the pinned kernel refuses', () => {
       expect(volume(moved)).toBeGreaterThan(NOTCHED);
     }, 60_000);
 
-    it('builds 1 µm larger, with the boss removed whole', () => {
+    it('refuses 1 µm larger, with no cause it cannot prove (esaueng/remus#2158)', () => {
       // Not coincident: the cutter clears the boss wall by 1 µm and notches
       // the block. The kernel refused it with no established cause until
-      // esaueng/remus#2055's face-splitter fix. The block's x = 20 face
-      // comes out as two pieces, one either side of the notch, so the body
-      // has eight faces: those two, the notch wall, and the other five sides.
+      // esaueng/remus#2055's face-splitter fix, built it from then until
+      // Remus 83f47a4, and refuses it again from a69a37a, whose cylinder
+      // wall partition check (esaueng/remus#2151) declines the split.
+      // Tracked in esaueng/remus#2158; when it builds again, restore
+      // 'builds'. The expected body has eight faces: the block's x = 20
+      // face in two pieces either side of the notch, the notch wall, and
+      // the other five sides.
       const r = 5.001;
       expect(
         settle(
@@ -339,7 +343,7 @@ describe('exact Subtracts of valid geometry the pinned kernel refuses', () => {
           },
           undefined
         )
-      ).toBe('builds');
+      ).toBe('refuses');
     }, 60_000);
 
     it('does not name coincidence for faces on one cylinder that share no area', () => {
@@ -696,38 +700,29 @@ describe('exact Subtracts of valid geometry the pinned kernel refuses', () => {
       }
     }, 60_000);
 
-    it('is handed a wrong body for the same cut with the bore turned about its axis', () => {
+    it('refuses the same cut with the bore turned about its axis', () => {
       // Turning a cylinder about its own axis moves no point of it, so the
-      // body asked for is the same. The kernel reports this one built.
+      // body asked for is the same. Kernels up to Remus 83f47a4 reported
+      // this one built, with the bore above the groove (14 mm of it,
+      // 703.7 mm³) filled back in. From Remus a69a37a the kernel refuses
+      // it, as it does the unturned bore.
       const target = bored(5, 90);
-      const tool = groove(5);
       expect(volume(target)).toBeCloseTo(STOCK - BORE, 3);
-      const outcome = exactBooleanOutcome(kernel, 'cut', target, tool);
-      if (outcome.status === 'refused') {
-        // A kernel that refuses here has fixed the wrong body: drop this
-        // case's `ok` expectations and keep the gate's controls below.
-        expect(outcome.refusal.kernelCode).toBe('exact_only_unattainable');
-        expect.fail('the pinned kernel no longer returns the wrong body');
-      }
-      const result = outcome.solid;
-      expect(kernel.validateSolid(result)).toBe(0);
-      // Closed, valid, and 600 mm³ too heavy: the bore above the groove
-      // (14 mm of it, 703.7 mm³) is filled back in.
-      expect(volume(result) - expected(5)).toBeGreaterThan(600);
-      const witness = cutGainedMaterialWitness(kernel, target, tool, result);
-      expect(witness).not.toBeNull();
-      const [x, y, z] = witness!;
-      expect(Math.hypot(x - 12, y - 5)).toBeLessThan(4);
-      expect(z).toBeGreaterThan(24);
-      expect(z).toBeLessThan(38);
-      expect(kernel.classifyPoint(target, x, y, z, 1e-7)).toBe('outside');
-      expect(kernel.classifyPoint(result, x, y, z, 1e-7)).toBe('inside');
+      expect(
+        settle(
+          kernel,
+          () => exactCut(kernel, target, groove(5)),
+          { ...built, volume: expected(5) },
+          undefined
+        )
+      ).toBe('refuses');
     }, 60_000);
 
-    it("finds the filled bore in stock 2,100 mm wide, at the bore's own size", () => {
-      // Only the block's width changes: the bore, the groove and the wrong
-      // body the kernel hands back are the same.
-      const wide = 96 * 2_100 * 56;
+    it("finds gained bore material in stock 2,100 mm wide, at the bore's own size", () => {
+      // Only the block's width changes. The kernel now refuses this cut
+      // too, so the gate is checked against a stand-in that keeps the whole
+      // Ø8 bore filled: the unbored block. A search scaled to the whole
+      // block once looked past the bore.
       const target = exactCut(
         kernel,
         kernel.makeBox(96, 2_100, 56),
@@ -737,24 +732,18 @@ describe('exact Subtracts of valid geometry the pinned kernel refuses', () => {
         )
       );
       const tool = groove(5);
-      const outcome = exactBooleanOutcome(kernel, 'cut', target, tool);
-      if (outcome.status === 'refused') {
-        expect(outcome.refusal.kernelCode).toBe('exact_only_unattainable');
-        expect.fail('the pinned kernel no longer returns the wrong body');
-      }
-      const correct = wide - BORE - 53 * grooveArea(5) + CROSSING;
-      expect(volume(outcome.solid) - correct).toBeGreaterThan(600);
-      const witness = cutGainedMaterialWitness(
-        kernel,
-        target,
-        tool,
-        outcome.solid
+      expect(exactBooleanOutcome(kernel, 'cut', target, tool).status).toBe(
+        'refused'
       );
+      const filled = kernel.makeBox(96, 2_100, 56);
+      const witness = cutGainedMaterialWitness(kernel, target, tool, filled);
       expect(witness).not.toBeNull();
       const [x, y, z] = witness!;
       expect(Math.hypot(x - 12, y - 5)).toBeLessThan(4);
-      expect(z).toBeGreaterThan(24);
+      expect(z).toBeGreaterThan(0);
       expect(z).toBeLessThan(38);
+      expect(kernel.classifyPoint(target, x, y, z, 1e-7)).toBe('outside');
+      expect(kernel.classifyPoint(filled, x, y, z, 1e-7)).toBe('inside');
     }, 60_000);
 
     it('is searched for where the result weighs the same and stays in the box', () => {

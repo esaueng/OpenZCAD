@@ -26,6 +26,7 @@ import type {
 import {
   cachedSchemaProbe,
   erasePendingObjectOwnerStatement,
+  isE2eePendingBlobBudgetReady,
   isPendingObjectStorageReady,
   isProjectInstanceReady,
   isProjectStorageFormatReady,
@@ -828,6 +829,17 @@ export async function deleteAccountData(
           session.userId,
           input.scope
         )),
+        // Editor attribution belongs to the erasing account, even when
+        // another account is also erasing the project that holds the blob.
+        ...(input.scope === 'all' && (await isE2eePendingBlobBudgetReady(db))
+          ? [
+              db
+                .prepare(
+                  'UPDATE e2ee_content_blobs SET uploader_user_id = NULL WHERE uploader_user_id = ?'
+                )
+                .bind(session.userId)
+            ]
+          : []),
         // Before migration 0036 there are no revocation cutoffs.
         ...(await deviceRemovalErasureStatements(db, session.userId)),
         // Before migration 0037 there is no contacts table; its rows go

@@ -4,6 +4,7 @@ import {
   type FeatureUpdateInput
 } from '@openzcad/document-core';
 import {
+  splitOtherBodyIds,
   transformStampBodyIds,
   FEATURE_ROLLBACK_SUPPRESSED_METADATA_KEY,
   FEATURE_SUPPRESSED_METADATA_KEY,
@@ -52,6 +53,8 @@ import {
   type ResolvedInPlaceRequest,
   type InPlaceToolId,
   type PlanePick,
+  type SplitToolHold,
+  splitToolLabel,
   type ProfilePick
 } from './tools';
 
@@ -169,6 +172,11 @@ export interface InPlaceEditSeed {
     bodies: BodyPick[];
     plane: PlanePick | null;
     edges: EdgePick[];
+    /**
+     * M11 (schema v170): a Split by several tools' tools before its last,
+     * held; the last is `plane`, edited like a one-plane Split's.
+     */
+    splitTools?: SplitToolHold[];
   };
   values: Record<string, number>;
   raws: Record<string, string>;
@@ -285,6 +293,8 @@ export function inPlaceToolForFeature(data: FeatureData): InPlaceToolId | null {
       // Only a pure scale or a pure turn about a datum axis is that tool's
       // feature; anything that also moves the body is a Move.
       if (!zeroVector(translation) || !zeroVector(rotationDeg)) return null;
+      // M10 (schema v168): an Align by references reopens as a Move.
+      if (data.referenceAlign) return null;
       if (data.axisRotation && scale === undefined) return 'axis-rotate';
       if (scale !== undefined && !data.axisRotation) return 'scale';
       return null;
@@ -413,7 +423,7 @@ export function inPlaceEditSeed(
       ('targetBodyId' in data ? data.targetBodyId : undefined),
     ownBodyIds: [
       ...(feature.bodyId ? [feature.bodyId] : []),
-      ...(data.featureKind === 'split' ? [data.secondBodyId] : []),
+      ...splitOtherBodyIds(data),
       ...transformStampBodyIds(data)
     ],
     slots: {
@@ -513,6 +523,15 @@ export function inPlaceEditSeed(
     }
     value('offset', 0);
   };
+  if (
+    (data.featureKind === 'revolve' ||
+      data.featureKind === 'loft' ||
+      data.featureKind === 'sweep') &&
+    data.operation
+  ) {
+    seed.options.profileOperation = data.operation;
+    seed.options.profileTarget = data.targetBodyId ?? '';
+  }
   switch (data.featureKind) {
     case 'revolve': {
       if (data.profile) {
@@ -950,7 +969,35 @@ export function inPlaceEditSeed(
     case 'mirror':
     case 'split': {
       body(data.targetBodyId);
-      seedPlane(data.plane);
+      if (data.featureKind === 'split' && data.tools?.length) {
+        // M11 (v170): every tool but the last is held, in order; the last
+        // is the plane, slid and re-picked as a one-plane Split's is.
+        const planes = [data.plane, ...data.tools];
+        seed.slots.splitTools = planes.slice(0, -1).map((plane) => {
+          const fields = isDatumPlaneRef(plane)
+            ? {
+                origin: { x: '0', y: '0', z: '0' },
+                normal: { x: '0', y: '0', z: '1' },
+                datumFeatureId: plane.datumFeatureId
+              }
+            : {
+                origin: {
+                  x: String(plane.origin.x),
+                  y: String(plane.origin.y),
+                  z: String(plane.origin.z)
+                },
+                normal: {
+                  x: String(plane.normal.x),
+                  y: String(plane.normal.y),
+                  z: String(plane.normal.z)
+                }
+              };
+          return { fields, label: splitToolLabel(fields) };
+        });
+        seedPlane(planes.at(-1)!);
+      } else {
+        seedPlane(data.plane);
+      }
       if (data.featureKind === 'split') {
         seed.options.keepOriginal = data.keepOriginal ? 'yes' : 'no';
       }
@@ -1464,6 +1511,7 @@ export function inPlaceFeatureUpdate(
         name,
         data: {
           featureKind: 'revolve',
+          ...request.profileOperation,
           sketchId: request.sketchId,
           // A datum axis leaves the sketch axis it replaces as stored.
           ...('axis' in request.axis ? { axis: request.axis.axis } : {}),
@@ -1482,6 +1530,7 @@ export function inPlaceFeatureUpdate(
         name,
         data: {
           featureKind: 'loft',
+          ...request.profileOperation,
           sections: request.sections,
           mode: request.mode,
           ...(request.endPoint ? { endPoint: request.endPoint } : {}),
@@ -1522,6 +1571,7 @@ export function inPlaceFeatureUpdate(
         name,
         data: {
           featureKind: 'sweep',
+          ...request.profileOperation,
           profile: request.profile,
           path: {
             sketchId: request.path.sketchId,
@@ -2026,7 +2076,9 @@ function isIdentityTransform(data: FeatureData): boolean {
     still(translation) &&
     still(rotationDeg) &&
     (scale === undefined || scale === 1 || scale === '1') &&
-    (!data.axisRotation || zero(data.axisRotation.angleDeg))
+    (!data.axisRotation || zero(data.axisRotation.angleDeg)) &&
+    // M10 (schema v168): an Align by references moves the body by datums.
+    !data.referenceAlign
   );
 }
 
@@ -2310,6 +2362,9 @@ function undoTransformPoints(
   ctx: Pick<InPlaceEditContext, 'evaluate' | 'datumAxis'>
 ): Vector3[] | null {
   if (step.featureKind !== 'transform' || step.copy) return null;
+  // M10 (schema v168): where an Align by references puts the body is the
+  // build's to say, from its datums.
+  if (step.referenceAlign) return null;
   const turn = evaluated(step.transform.rotationDeg, ctx as InPlaceEditContext);
   const move = evaluated(step.transform.translation, ctx as InPlaceEditContext);
   const factor =

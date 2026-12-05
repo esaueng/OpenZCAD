@@ -1,6 +1,9 @@
 import * as THREE from 'three';
 import type { PlaneBasis } from '@openzcad/geometry';
-import type { BodyRepresentation, ProjectDocument } from '@openzcad/shared';
+import type {
+  DerivedBodyRepresentation,
+  ProjectDocument
+} from '@openzcad/shared';
 import { currentRenderProfile } from '../components/viewer/renderProfile';
 import {
   createSketchCurve,
@@ -14,13 +17,19 @@ import {
   aimCameraKey,
   clearGroup,
   createCameraKeyLight,
-  createFatLine,
+  createFatLineSegments,
   createObjectForBody,
   createStudioEnvironment,
   createStudioHemisphereLight,
   keepProgram,
   shouldRenderTopologyEdge
 } from '@openzcad/viewport';
+import type { PreparedBodyGeometry } from '../../../../packages/viewport/src/render/preparedBody';
+import { denseBodyNeedsPreparation } from '../components/viewer/bodyPreparationPolicy';
+import {
+  BodyPreparationChannel,
+  createPreparationWorker
+} from '../components/viewer/bodyPreparationChannel';
 import { thumbnailSketches } from './thumbnailSketches';
 import { preloadDocumentFonts } from './textFonts';
 
@@ -114,7 +123,7 @@ export function createThumbnailCamera(
   return camera;
 }
 
-function hasThumbnailMesh(body: BodyRepresentation): boolean {
+function hasThumbnailMesh(body: DerivedBodyRepresentation): boolean {
   return (
     !body.consumed &&
     body.mesh.vertices.length >= 9 &&
@@ -123,12 +132,86 @@ function hasThumbnailMesh(body: BodyRepresentation): boolean {
 }
 
 /**
+ * Display geometry prepared off the main thread for the next card, by body.
+ * Separate from the viewport's own cache: a card never consumes, and is never
+ * handed, the arrays the viewport installs.
+ */
+const preparedForCard = new WeakMap<
+  DerivedBodyRepresentation,
+  PreparedBodyGeometry
+>();
+
+/**
+ * Prepares the dense bodies a card draws in a preparation worker, the same
+ * preparation the viewport uses, so the synchronous frame does not build their
+ * smoothing on the main thread. Each worker message carries copies of the
+ * meshes, never the projection's own arrays. Never rejects: a body left
+ * unprepared (no worker, or one that fails) is built in the frame as before.
+ */
+export function prepareThumbnailBodies(
+  bodies: readonly DerivedBodyRepresentation[]
+): Promise<void> {
+  const dense = bodies.filter(
+    (body) =>
+      hasThumbnailMesh(body) &&
+      denseBodyNeedsPreparation(body) &&
+      !preparedForCard.has(body)
+  );
+  if (dense.length === 0) return Promise.resolve();
+  return new Promise((resolve) => {
+    let channel: BodyPreparationChannel | undefined;
+    const finish = () => {
+      channel?.terminate();
+      resolve();
+    };
+    try {
+      channel = new BodyPreparationChannel(createPreparationWorker(), finish);
+    } catch {
+      resolve();
+      return;
+    }
+    const started = channel.start(1, dense, {
+      chunk(chunk, prepared) {
+        chunk.forEach((body, index) => {
+          const geometry = prepared[index]!.geometry;
+          if (geometry)
+            preparedForCard.set(body as DerivedBodyRepresentation, geometry);
+        });
+      },
+      complete: finish
+    });
+    if (!started) finish();
+  });
+}
+
+/** Every drawn topology edge's polyline, as consecutive segment pairs. */
+export function thumbnailEdgeSegments(
+  body: DerivedBodyRepresentation
+): Float32Array {
+  const edges = (body.topology?.edges ?? []).filter(
+    (edge) => shouldRenderTopologyEdge(edge) && edge.points.length >= 6
+  );
+  let count = 0;
+  for (const edge of edges) count += Math.floor(edge.points.length / 3) - 1;
+  const segments = new Float32Array(count * 6);
+  let offset = 0;
+  for (const { points } of edges) {
+    const last = Math.floor(points.length / 3) - 1;
+    for (let index = 0; index < last; index += 1) {
+      for (let value = 0; value < 6; value += 1)
+        segments[offset++] = points[index * 3 + value]!;
+    }
+  }
+  return segments;
+}
+
+/**
  * Draws the card. Synchronous and unqueued so a caller that had to load
  * something first can hold a single queue slot for the whole job; reach for
  * {@link renderPartThumbnail} when the meshes are already to hand.
  */
 export function renderThumbnailFrame(
-  bodies: BodyRepresentation[],
+  bodies: DerivedBodyRepresentation[],
   sketchDocument?: ProjectDocument
 ): string | null {
   const visibleBodies = bodies.filter(hasThumbnailMesh);
@@ -206,25 +289,16 @@ export function renderThumbnailFrame(
     scene.add(keyLight);
 
     for (const body of visibleBodies) {
-      const object = createObjectForBody(body, resolution);
-      for (const edge of body.topology?.edges ?? []) {
-        if (!shouldRenderTopologyEdge(edge)) {
-          continue;
-        }
-        const points: THREE.Vector3[] = [];
-        for (let index = 0; index + 2 < edge.points.length; index += 3) {
-          points.push(
-            new THREE.Vector3(
-              edge.points[index],
-              edge.points[index + 1],
-              edge.points[index + 2]
-            )
-          );
-        }
-        if (points.length < 2) {
-          continue;
-        }
-        const line = createFatLine(points, {
+      const object = createObjectForBody(body, resolution, {
+        prepared: preparedForCard.get(body)
+      });
+      preparedForCard.delete(body);
+      const segments = thumbnailEdgeSegments(body);
+      if (segments.length > 0) {
+        // One draw for all of a body's edges: a fat polyline is drawn as its
+        // segments anyway, so this is the same ink as a line per edge, without
+        // a material and a draw call for each of a large import's edges.
+        const lines = createFatLineSegments(segments, {
           // The viewport's idle ink, so a card and the workspace agree.
           color: SELECTION_SEMANTICS.idle.edge,
           // Pixels of the capture, so they scale with it to keep the edge
@@ -233,8 +307,8 @@ export function renderThumbnailFrame(
           opacity: SELECTION_SEMANTICS.idle.edgeOpacity,
           resolution
         });
-        line.name = 'thumbnail-edge';
-        object.add(line);
+        lines.name = 'thumbnail-edge';
+        object.add(lines);
       }
       bodyGroup.add(object);
     }
@@ -320,11 +394,12 @@ function thumbnailRenderer(): THREE.WebGLRenderer {
  * ProjectDocument remains canonical; this result is only a card-sized cache.
  */
 export async function renderPartThumbnail(
-  bodies: BodyRepresentation[],
+  bodies: DerivedBodyRepresentation[],
   sketchDocument?: ProjectDocument
 ): Promise<string | null> {
   if (sketchDocument?.sketchOrder.length && !bodies.some(hasThumbnailMesh)) {
     await preloadDocumentFonts(sketchDocument);
   }
+  await prepareThumbnailBodies(bodies);
   return queuePartThumbnail(() => renderThumbnailFrame(bodies, sketchDocument));
 }

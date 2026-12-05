@@ -22,6 +22,7 @@ import {
   type ComponentProps,
   type ReactNode
 } from 'react';
+import { createPortal } from 'react-dom';
 import {
   VIEW_LABELS,
   type DisplayMode,
@@ -46,6 +47,8 @@ import {
 } from '../SavedViewsSection';
 import {
   SectionToolbox,
+  sectionCutKey,
+  sectionShownRange,
   sectionSliderStep,
   snapSectionOffset
 } from '../SectionToolbox';
@@ -84,6 +87,12 @@ export interface CompactViewTrayProps {
     onCommit(offset?: number): void;
     onFlip(): void;
     onExport(): void;
+    /** Arms or cancels a pick of a face or plane to cut on. */
+    onPick?(): void;
+    /** A face pick is armed: the next tap on the model is the plane. */
+    picking?: boolean;
+    /** The cut's face, datum or sketch no longer resolves: the note. */
+    sourceLost?: string | null;
   };
   display: {
     settings: ViewerSettings;
@@ -181,8 +190,8 @@ function SectionPage({ section }: Pick<CompactViewTrayProps, 'section'>) {
   if (current) lastCut.current = current;
   const cut = current ?? lastCut.current ?? { plane: 'XZ' as const };
   const { plane } = cut;
-  const range = section.rangeFor(cut);
-  if (!range) {
+  const modelRange = section.rangeFor(cut);
+  if (!modelRange) {
     return (
       <p className="compact-page-note">
         Nothing to cut yet. Add or show a body first.
@@ -190,15 +199,28 @@ function SectionPage({ section }: Pick<CompactViewTrayProps, 'section'>) {
     );
   }
   const shown = current ??
-    lastCut.current ?? { plane, offset: (range.min + range.max) / 2 };
+    lastCut.current ?? {
+      plane,
+      offset: (modelRange.min + modelRange.max) / 2
+    };
+  // The slider's span: out to a cut its lost source left outside the model.
+  const range = sectionShownRange(
+    modelRange,
+    shown.offset,
+    current !== null && Boolean(section.sourceLost)
+  );
   // Five per cent of the model a tap: the slider's own step is two hundred
-  // to the model, too fine for a thumb.
-  const nudgeStep = sectionSliderStep(range) * 10;
+  // to the model, too fine for a thumb. A tap lands on the slider's grid,
+  // the model's: a run-out span's coarser one rounded a tap on a thin model
+  // back to where the cut was.
+  const step = sectionSliderStep(modelRange);
+  const nudgeStep = step * 10;
   const nudge = (direction: 1 | -1) => {
     if (!current) return;
     const next = snapSectionOffset(
       current.offset + direction * nudgeStep,
-      range
+      range,
+      step
     );
     if (next === current.offset) return;
     section.onOffset(next);
@@ -208,9 +230,9 @@ function SectionPage({ section }: Pick<CompactViewTrayProps, 'section'>) {
     <>
       <SectionToolbox
         inline
-        key={shown.plane}
+        key={sectionCutKey(shown)}
         section={shown}
-        range={range}
+        range={modelRange}
         active={current !== null}
         outline={section.outline}
         units={section.units}
@@ -219,6 +241,10 @@ function SectionPage({ section }: Pick<CompactViewTrayProps, 'section'>) {
         onOffset={section.onOffset}
         onCommit={section.onCommit}
         onFlip={section.onFlip}
+        {...(section.onPick
+          ? { onPick: section.onPick, picking: section.picking === true }
+          : {})}
+        sourceLost={section.sourceLost ?? null}
         onExport={section.onExport}
       />
       <div
@@ -246,6 +272,44 @@ function SectionPage({ section }: Pick<CompactViewTrayProps, 'section'>) {
         </button>
       </div>
     </>
+  );
+}
+
+/**
+ * While a section pick is armed the stage is the control: the Section page
+ * goes down to the tray, a one-line prompt with Cancel stands above it, and
+ * the page comes back once the pick lands or is cancelled.
+ */
+function useSectionPickSheet(
+  section: CompactViewTrayProps['section']
+): ReactNode {
+  const tray = useCompactTray();
+  const picking = section.picking === true;
+  const trayRef = useRef(tray);
+  trayRef.current = tray;
+  const reopen = useRef(false);
+  useEffect(() => {
+    const current = trayRef.current;
+    if (!current) return;
+    if (picking) {
+      if (current.page === 'section') {
+        reopen.current = true;
+        current.closePage();
+      }
+    } else if (reopen.current) {
+      reopen.current = false;
+      current.openPage('section', PAGE_TITLES.section);
+    }
+  }, [picking]);
+  if (!picking || !tray?.stageHost || !section.onPick) return null;
+  return createPortal(
+    <div className="compact-section-pick" role="status">
+      <span>Tap a face or a plane to cut on</span>
+      <button type="button" onClick={section.onPick}>
+        Cancel
+      </button>
+    </div>,
+    tray.stageHost
   );
 }
 
@@ -408,6 +472,7 @@ export function CompactViewTray(props: CompactViewTrayProps) {
   const page = tray?.page ?? null;
   useMeasurePage(measure);
   useTrayPagesLeaveWithTray();
+  const sectionPickPrompt = useSectionPickSheet(section);
   const open = (key: ViewPage) => {
     if (page === key) tray?.closePage();
     else tray?.openPage(key, PAGE_TITLES[key]);
@@ -453,6 +518,7 @@ export function CompactViewTray(props: CompactViewTrayProps) {
   return (
     <>
       <TrayRow label="View tools" items={items} page={page} />
+      {sectionPickPrompt}
       <TrayPage page="measure" onStageCovered={onStageCovered}>
         {measure.dock}
       </TrayPage>

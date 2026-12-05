@@ -22,7 +22,7 @@ import {
   commandsForCadPatch
 } from '@openzcad/command-system';
 import { createExactKernelAdapter } from '@openzcad/kernel-adapter/exact';
-import { toUserId, type BodyTopology } from '@openzcad/shared';
+import { requireExactBody, toUserId, type BodyTopology } from '@openzcad/shared';
 import {
   RemusKernel,
   loadRemusTranslators
@@ -391,7 +391,7 @@ it('keeps a rotated moved holder at its world placement while the height grows, 
     }).document;
     imported = { ...imported, derived: await adapter.syncDocument(imported) };
     const recognition =
-      imported.derived.bodyRepresentations[bodyId]!.topology!.recognizedOpening;
+      requireExactBody(imported.derived.bodyRepresentations[bodyId]!).topology!.recognizedOpening;
     expect(recognition?.status).toBe('recognized');
     if (recognition?.status !== 'recognized')
       throw new Error('rotated holder was not recognized');

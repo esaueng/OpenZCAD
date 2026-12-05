@@ -12,7 +12,7 @@ import {
 } from '@openzcad/document-core';
 import { CommandManager } from '@openzcad/command-system';
 import {
-  toUserId,
+  requireExactBody, toUserId,
   type BodyId,
   type DerivedState,
   type EdgeTopology,
@@ -197,7 +197,7 @@ describe('QA 2026-11-14 P1 #3: draft and blends, in either order', () => {
     const derived = await built(drafted.document, drafted.bodyId);
     const verticals = verticalEdges(derived, drafted.bodyId);
     expect(verticals).toHaveLength(4);
-    const draftedVolume = derived.bodyRepresentations[drafted.bodyId]!.volume;
+    const draftedVolume = requireExactBody(derived.bodyRepresentations[drafted.bodyId]!).volume;
 
     // The edges between two 2° drafted walls round exactly (#2116). The
     // kernel always built them; the adapter's envelope guard refused the
@@ -280,7 +280,7 @@ describe('QA 2026-11-14 P1 #3: draft and blends, in either order', () => {
         size
       });
       const derived = await built(rounded.document, rounded.bodyId);
-      const before = derived.bodyRepresentations[rounded.bodyId]!.volume;
+      const before = requireExactBody(derived.bodyRepresentations[rounded.bodyId]!).volume;
       const result = expectBuilt(
         await outcome(
           draftSides(rounded.document, derived, rounded.bodyId).document
@@ -445,7 +445,7 @@ describe('QA 2026-11-14 P1 #6: face offset beside blends (esaueng/remus#1781)', 
       'preflightRejection' in plan! ? plan.preflightRejection : undefined
     ).toBeUndefined();
     expect(plan!.kind).toBe('direct-edit');
-    const before = derived.bodyRepresentations[id]!.volume;
+    const before = requireExactBody(derived.bodyRepresentations[id]!).volume;
     const manager = new CommandManager(document);
     manager.execute(plan!.command);
     return { result: await outcome(manager.document), before };
@@ -576,7 +576,7 @@ describe('QA 2026-11-14 P1 #7: pocket-floor fillet loops (esaueng/remus#1778)', 
       );
       // A concave round adds material along the 80 mm floor perimeter.
       expect(result.volumes[0]!).toBeGreaterThan(
-        pocketed.bodyRepresentations[last(document)]!.volume
+        requireExactBody(pocketed.bodyRepresentations[last(document)]!).volume
       );
     },
     300_000

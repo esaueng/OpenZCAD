@@ -1,15 +1,5 @@
-import {
-  AGENT_API_INSTRUCTIONS,
-  McpSession,
-  createAgentApi,
-  serveMcpLines
-} from '@openzcad/agent-api';
-import { createExactKernelAdapter } from '@openzcad/kernel-adapter/exact';
-import { preflightCadPatch } from '../../web/src/lib/aiPatchPreflight';
 import { USAGE, parseBridgeArguments } from './args';
-import { FileWorkspace, openGrants } from './fileWorkspace';
-
-export const BRIDGE_VERSION = '0.1.0';
+import { runLive } from './live/liveMain';
 
 export interface BridgeIo {
   stdin: NodeJS.ReadableStream & { isTTY?: boolean };
@@ -18,7 +8,7 @@ export interface BridgeIo {
 }
 
 /**
- * The server makes no network request: plaintext stays on this machine and
+ * In file mode the server makes no network request: plaintext stays on this machine and
  * goes only to the agent that spawned it. Replacing the web network globals
  * turns any accidental use into a loud refusal rather than a silent upload.
  */
@@ -55,6 +45,7 @@ function routeConsoleToStderr(stderr: NodeJS.WritableStream): void {
 
 export async function main(
   argv: readonly string[],
+  version: string,
   io: BridgeIo = process
 ): Promise<number> {
   let args;
@@ -68,6 +59,10 @@ export async function main(
     io.stdout.write(USAGE);
     return 0;
   }
+  if (args.version) {
+    io.stdout.write(`${version}\n`);
+    return 0;
+  }
   if (io.stdin.isTTY) {
     io.stderr.write(
       'openzcad-mcp: this server is started by an MCP agent host over stdio, not run in a terminal. See --help.\n'
@@ -75,40 +70,18 @@ export async function main(
     return 2;
   }
   routeConsoleToStderr(io.stderr);
-  installNetworkGuard();
-  let grants;
-  try {
-    grants = await openGrants(args.projects);
-  } catch (error) {
-    io.stderr.write(`openzcad-mcp: ${(error as Error).message}\n`);
-    return 2;
+  if (args.live) {
+    // Live mode: a relay to the app tab. No kernel, file or grant, so it
+    // also runs on Windows; its own guard allows only the relay.
+    try {
+      return await runLive(args, version, io);
+    } catch (error) {
+      io.stderr.write(`openzcad-mcp: ${(error as Error).message}\n`);
+      return 1;
+    }
   }
-  const workspace = new FileWorkspace(grants, (resolveSourceBytes) =>
-    createExactKernelAdapter({ resolveSourceBytes })
-  );
-  const api = createAgentApi({
-    workspace,
-    preflight: preflightCadPatch,
-    scope: args.scope,
-    limits: args.limits
-  });
-  const session = new McpSession({
-    api,
-    serverInfo: { name: 'openzcad', version: BRIDGE_VERSION },
-    instructions: AGENT_API_INSTRUCTIONS,
-    log: (message) => io.stderr.write(`openzcad-mcp: ${message}\n`)
-  });
-  io.stderr.write(
-    `openzcad-mcp: serving ${grants.map((grant) => grant.alias).join(', ')} with ${args.scope} scope\n`
-  );
-  try {
-    await serveMcpLines(
-      io.stdin as AsyncIterable<Uint8Array | string>,
-      (line) => io.stdout.write(line),
-      session
-    );
-  } finally {
-    await workspace.dispose();
-  }
-  return 0;
+  // File mode loads the exact kernel, whose module compiles its WASM as
+  // soon as it is imported: keep it out of live mode's process.
+  const { runFileMode } = await import('./fileMode');
+  return runFileMode(args, version, io);
 }

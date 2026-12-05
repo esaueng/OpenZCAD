@@ -1,3 +1,4 @@
+import type { ProfileOperationData } from '@openzcad/shared';
 import { listFeaturesInOrder } from './feature-order';
 export { listFeaturesInOrder } from './feature-order';
 export { withoutDerivedProjection } from './document-projection';
@@ -86,7 +87,10 @@ import {
   assertWrapSchema,
   assertStandardPartSchema,
   assertPatternContentSchema,
+  assertProfileOperationContentSchema,
   assertTransformStampsSchema,
+  assertReferenceAlignSchema,
+  assertSplitToolsSchema,
   assertHoleContentSchema,
   assertSketchObjectContentSchema,
   assertThreadContentSchema,
@@ -119,6 +123,7 @@ export * from './sketch-read-provenance';
 export * from './reference-images';
 export * from './model-pmi';
 export * from './body-consumption';
+export * from './boolean-repick-references';
 export {
   constantRigidTransform,
   rigidImportedSource
@@ -133,6 +138,8 @@ export {
 } from './document-history';
 import {
   configurationHiddenBodyIds,
+  STEP_STRUCTURE_IMPORT_ID_KEY,
+  STEP_STRUCTURE_REFUSAL_KEY,
   isDocumentHistory,
   isReservedRecordKey,
   ownEntry,
@@ -158,7 +165,11 @@ import {
   type HolePoints,
   type HoleStandard,
   type HoleTapped,
-  MAX_TRANSFORM_COPY_STAMPS
+  type SplitPiece,
+  MAX_TRANSFORM_COPY_STAMPS,
+  splitOtherBodyIds,
+  splitPieceNodeId,
+  splitPiecesProblem
 } from '@openzcad/shared';
 import {
   BODY_COLOR_CHOSEN_METADATA_KEY,
@@ -208,9 +219,15 @@ import {
   featureDatumAxisRefs,
   featureDatumCsysRefs,
   featureDatumPointRefs,
+  featureDatumPlaneRefs,
+  datumSourceBodyIds,
+  datumAxisSourceBodyIds,
+  datumPointSourceBodyIds,
+  transformStampBodyIds,
   type DatumAxisEdgeSource,
   type DatumCsysDefinition,
   type DatumCsysRef,
+  type TransformReferenceAlign,
   type DatumPointDefinition,
   isDatumPlaneRef,
   type BodyId,
@@ -235,6 +252,7 @@ import {
   type ThroughAllSide,
   type ExtrudeToFaceTarget,
   type ExtrudeToSurfaceTarget,
+  type ExtrudeStartPlane,
   type FeatureWarning,
   type FeatureId,
   type FeatureKind,
@@ -334,14 +352,43 @@ export function createBodyFeatureIds(): BodyFeatureIds {
 export interface SplitFeatureIds extends BodyFeatureIds {
   secondBodyId: BodyId;
   secondBodyNodeId: EntityId;
+  /**
+   * M11 (schema v170): the bodies of a Split's pieces past its first two, in
+   * piece order. Each body node's id is {@link splitPieceNodeId} of it.
+   */
+  moreBodyIds?: BodyId[];
 }
 
-export function createSplitFeatureIds(): SplitFeatureIds {
+/** `pieceCount` is how many pieces the Split makes (two for one plane). */
+export function createSplitFeatureIds(pieceCount = 2): SplitFeatureIds {
+  const more = Array.from({ length: Math.max(pieceCount - 2, 0) }, () =>
+    toBodyId(createId('body'))
+  );
   return {
     ...createBodyFeatureIds(),
     secondBodyId: toBodyId(createId('body')),
-    secondBodyNodeId: toEntityId(createId('ent'))
+    secondBodyNodeId: toEntityId(createId('ent')),
+    ...(more.length ? { moreBodyIds: more } : {})
   };
+}
+
+/**
+ * M11 (schema v170): the stored pieces for `sides`, reusing a Split's piece
+ * bodies by position (so the pieces an edit keeps keep their ids and names)
+ * and taking a fresh id from `fresh` for each piece past the ones it had.
+ * `bodyId` and `secondBodyId` are always the first two.
+ */
+export function splitPiecesFor(
+  sides: readonly string[],
+  bodyId: BodyId,
+  existing: Extract<FeatureData, { featureKind: 'split' }>,
+  fresh: () => BodyId = () => toBodyId(createId('body'))
+): SplitPiece[] {
+  const had = [bodyId, ...splitOtherBodyIds(existing)];
+  return sides.map((side, index) => ({
+    sides: side,
+    bodyId: had[index] ?? fresh()
+  }));
 }
 
 export function createSketchFeatureIds(objectCount = 1): SketchFeatureIds {
@@ -509,6 +556,11 @@ export interface ExtrudeInput {
    * sketch plane; blind or to-face only. Absent or zero starts on the plane.
    */
   startOffset?: ParamValue;
+  /**
+   * F01 (v172): the datum plane or planar face the extrusion starts at,
+   * parallel to the sketch; never beside a start offset or through all.
+   */
+  startPlane?: ExtrudeStartPlane;
   /** F01 (v29): wall draft in degrees; absent or zero is straight walls. */
   draftAngleDeg?: ParamValue;
   /**
@@ -519,7 +571,7 @@ export interface ExtrudeInput {
   ids?: BodyFeatureIds;
 }
 
-export interface RevolveInput {
+export interface RevolveInput extends ProfileOperationData {
   name: string;
   /**
    * The new body's name, resolved by the caller from the document it is
@@ -539,7 +591,7 @@ export interface RevolveInput {
   ids?: BodyFeatureIds;
 }
 
-export interface LoftInput {
+export interface LoftInput extends ProfileOperationData {
   name: string;
   /**
    * The new body's name, resolved by the caller from the document it is
@@ -559,7 +611,7 @@ export interface LoftInput {
   ids?: BodyFeatureIds;
 }
 
-export interface SweepInput {
+export interface SweepInput extends ProfileOperationData {
   name: string;
   /**
    * The new body's name, resolved by the caller from the document it is
@@ -659,6 +711,8 @@ export interface TransformInput {
   axisRotation?: { axis: DatumAxisRef; angleDeg: ParamValue };
   /** R01 (schema v99): see the transform `FeatureData`. */
   csysAlign?: { from?: DatumCsysRef; to: DatumCsysRef };
+  /** M10 (schema v168): see the transform `FeatureData`. */
+  referenceAlign?: TransformReferenceAlign;
   ids?: FeatureOnlyIds | BodyFeatureIds;
 }
 
@@ -816,6 +870,17 @@ export interface SplitInput {
   plane: ModelingPlaneReference;
   /** M11: leave the input body live beside the two halves. */
   keepOriginal?: true;
+  /**
+   * M11 (schema v170): further cutting tools after `plane`, in order. With
+   * them, `pieceSides` names every piece the tools cut the body into.
+   */
+  tools?: ModelingPlaneReference[];
+  /**
+   * M11 (schema v170), with `tools`: each piece's sides, in piece order (see
+   * {@link SplitPiece}). The first two are `bodyId` and `secondBodyId`; one
+   * more body is made for each further entry.
+   */
+  pieceSides?: string[];
   ids?: SplitFeatureIds;
 }
 
@@ -1011,6 +1076,8 @@ export interface ImportedStepInput {
   solidIndices?: number[];
   /** I02: number `solidIndices` by the product-structure reader. */
   stepReader?: 'structure';
+  /** The reason and shared import id for a flat fallback after a structure read. */
+  structureFallback?: { importId: string; reason: string };
   planarEmboss?: Extract<
     FeatureData,
     { featureKind: 'imported-step' }
@@ -1256,6 +1323,24 @@ export function mergeCollaborationDocuments(
     withoutVolatileState(incoming)
   );
   if (!merged) return null;
+  // Concurrent first adds of a source are still a conflict. Only deliberate
+  // additions to an existing source can merge as distinct instances.
+  const baseSources = new Set(
+    base.assembly?.components.map((part) => part.bodyId)
+  );
+  const firstAdds = (document: ProjectDocument) => {
+    const sources = new Map<BodyId, string>();
+    for (const part of document.assembly?.components ?? []) {
+      if (!baseSources.has(part.bodyId) && !sources.has(part.bodyId))
+        sources.set(part.bodyId, part.id);
+    }
+    return sources;
+  };
+  const latestAdds = firstAdds(latest);
+  for (const [bodyId, instanceId] of firstAdds(incoming)) {
+    const other = latestAdds.get(bodyId);
+    if (other !== undefined && other !== instanceId) return null;
+  }
   // Each side is valid on its own, but a field-by-field merge can still
   // compose an invalid document: one fork deletes an Objects folder while
   // the other files a body in it. That is a conflict the submitter resolves,
@@ -3104,6 +3189,28 @@ function validateToFaceTarget(target: unknown): void {
 }
 
 /**
+ * F01 (v172): a start plane is a datum plane by reference, or a planar face
+ * in the to-face target's lineage-qualified shape. Whether it is parallel to
+ * the sketch, and still resolves, is decided at each rebuild.
+ */
+function validateExtrudeStartPlane(plane: unknown): void {
+  const value = plane as Partial<ExtrudeStartPlane> | undefined;
+  if (value?.type === 'datum') {
+    if (typeof value.datumFeatureId !== 'string' || !value.datumFeatureId) {
+      throw new Error('A start plane names the datum plane it starts at.');
+    }
+    return;
+  }
+  try {
+    validateToFaceTarget(value);
+  } catch {
+    throw new Error(
+      'A start plane is a datum plane or a planar face with a qualified lineage reference; pick an exact planar face.'
+    );
+  }
+}
+
+/**
  * F01 (v131): a curved to-face target names its body and a lineage face
  * reference; the build re-finds the face and checks its kind there.
  */
@@ -3237,6 +3344,7 @@ export function validateExtrudeExtent(
     toSurface?: unknown;
     toFaceOffset?: unknown;
     startOffset?: unknown;
+    startPlane?: unknown;
     draftAngleDeg?: unknown;
     backDraftAngleDeg?: unknown;
     operation?: unknown;
@@ -3278,6 +3386,20 @@ export function validateExtrudeExtent(
     throw new Error(
       'A through-all extrude runs through the whole target, so it has no start offset.'
     );
+  }
+  if (data.startPlane !== undefined) {
+    // F01 (v172): one start, never two; through all spans its target.
+    validateExtrudeStartPlane(data.startPlane);
+    if (condition === 'through-all') {
+      throw new Error(
+        'A through-all extrude runs through the whole target, so it has no start plane.'
+      );
+    }
+    if (!resolvedZero(resolve)(data.startOffset)) {
+      throw new Error(
+        'An extrude starts at a start plane or at a start offset, not both; clear one.'
+      );
+    }
   }
   if (condition === 'blind') {
     if (data.throughAllSide !== undefined) {
@@ -3554,6 +3676,8 @@ export function extrudeSketch(
       ...(isZeroParam(input.startOffset)
         ? {}
         : { startOffset: input.startOffset! }),
+      // F01 (v172): absent starts on the sketch plane, byte for byte.
+      ...(input.startPlane ? { startPlane: deepClone(input.startPlane) } : {}),
       // A literal zero is the absent default, so it is never written.
       ...(isZeroParam(input.draftAngleDeg)
         ? {}
@@ -3585,10 +3709,47 @@ export function extrudeSketch(
   return { document: next, bodyId };
 }
 
+/** A profile operation only consumes an existing, earlier solid body. */
+export function validateProfileOperation(
+  document: ProjectDocument,
+  input: ProfileOperationData,
+  featureId?: FeatureId
+): void {
+  const { operation, targetBodyId } = input;
+  if (operation === undefined || operation === 'new-body') {
+    if (targetBodyId !== undefined)
+      throw new Error('New body takes no target body.');
+    return;
+  }
+  if (operation !== 'add' && operation !== 'cut')
+    throw new Error('Choose New body, Add or Cut.');
+  const target = targetBodyId && findBodyNode(document, targetBodyId);
+  const position = featureId
+    ? document.featureOrder.indexOf(featureId)
+    : document.featureOrder.length;
+  if (
+    !target ||
+    target.bodyType !== 'solid' ||
+    document.featureOrder.indexOf(target.featureId) >= position
+  ) {
+    throw new Error('Select an earlier solid body for Add or Cut.');
+  }
+}
+
+function storedProfileOperation(
+  input: ProfileOperationData
+): ProfileOperationData {
+  return input.operation === 'add' || input.operation === 'cut'
+    ? { operation: input.operation, targetBodyId: input.targetBodyId! }
+    : {};
+}
+
 export function revolveSketch(
   document: ProjectDocument,
   input: RevolveInput
 ): { document: ProjectDocument; bodyId: BodyId } {
+  assertProfileOperationContentSchema('revolve', input, document.schemaVersion);
+  validateProfileOperation(document, input);
   assertFeatureProfileProvenance(input, document);
   const next = cloneDocument(document);
   const { featureId, featureNodeId, bodyId, bodyNodeId } =
@@ -3605,6 +3766,7 @@ export function revolveSketch(
     featureKind: 'revolve',
     data: {
       featureKind: 'revolve',
+      ...storedProfileOperation(input),
       sketchId: input.sketchId,
       axis: input.axis,
       // Written only when asked for. An absent field is a full turn, so a
@@ -3619,7 +3781,14 @@ export function revolveSketch(
   next.nodes[bodyNodeId] = {
     id: bodyNodeId,
     kind: 'body',
-    name: input.bodyName ?? `${input.name} Body`,
+    name:
+      input.targetBodyId === undefined
+        ? (input.bodyName ?? `${input.name} Body`)
+        : derivedBodyName(
+            document,
+            input.targetBodyId,
+            input.bodyName ?? `${input.name} Body`
+          ),
     parentId: next.activePartId,
     revisionId: null,
     bodyId,
@@ -3699,6 +3868,8 @@ export function loftSections(
   document: ProjectDocument,
   input: LoftInput
 ): { document: ProjectDocument; bodyId: BodyId } {
+  assertProfileOperationContentSchema('loft', input, document.schemaVersion);
+  validateProfileOperation(document, input);
   assertFeatureProfileProvenance(input, document);
   validateLoftOptions(input);
   return addBodyResultFeature(
@@ -3707,6 +3878,7 @@ export function loftSections(
     'loft',
     {
       featureKind: 'loft',
+      ...storedProfileOperation(input),
       sections: deepClone(input.sections),
       mode: input.mode,
       // Written only when asked for. An absent apex point is a flat cap, so a
@@ -3720,7 +3892,13 @@ export function loftSections(
       ...(input.guides === undefined ? {} : { guides: deepClone(input.guides) })
     },
     suppliedIds(input.ids),
-    input.bodyName
+    input.targetBodyId === undefined
+      ? input.bodyName
+      : derivedBodyName(
+          document,
+          input.targetBodyId,
+          input.bodyName ?? `${input.name} Body`
+        )
   );
 }
 
@@ -3863,6 +4041,8 @@ export function sweepProfile(
   document: ProjectDocument,
   input: SweepInput
 ): { document: ProjectDocument; bodyId: BodyId } {
+  assertProfileOperationContentSchema('sweep', input, document.schemaVersion);
+  validateProfileOperation(document, input);
   assertFeatureProfileProvenance(input, document);
   validateSweepOptions(input);
   return addBodyResultFeature(
@@ -3871,6 +4051,7 @@ export function sweepProfile(
     'sweep',
     {
       featureKind: 'sweep',
+      ...storedProfileOperation(input),
       profile: deepClone(input.profile),
       path: deepClone(input.path),
       mode: input.mode,
@@ -3897,7 +4078,13 @@ export function sweepProfile(
         : { profilePosition: input.profilePosition })
     },
     suppliedIds(input.ids),
-    input.bodyName
+    input.targetBodyId === undefined
+      ? input.bodyName
+      : derivedBodyName(
+          document,
+          input.targetBodyId,
+          input.bodyName ?? `${input.name} Body`
+        )
   );
 }
 
@@ -4565,8 +4752,11 @@ export function datumPlaneDependents(
     } else if (data.featureKind === 'datum-csys') {
       // R01 (schema v99): a system on this plane's frame.
       uses = datumCsysPlaneSources(data.definition).some(usesDatum);
-    } else if (data.featureKind === 'mirror' || data.featureKind === 'split') {
+    } else if (data.featureKind === 'mirror') {
       uses = usesDatum(data.plane);
+    } else if (data.featureKind === 'split') {
+      // M11 (v170): any of a Split's tools.
+      uses = [data.plane, ...(data.tools ?? [])].some(usesDatum);
     } else if (data.featureKind === 'pattern' && data.mirrorPlane) {
       // M02 (schema v119): a mirror pattern's plane.
       uses = usesDatum(data.mirrorPlane);
@@ -4576,6 +4766,8 @@ export function datumPlaneDependents(
         planeRef?.type === 'datum' &&
         planeRef.datumFeatureId === datumFeatureId;
     }
+    // M10 (schema v168): a Move aligned by the plane.
+    if (featureDatumPlaneRefs(data).includes(datumFeatureId)) uses = true;
     if (uses) names.push(feature.name);
   }
   return names;
@@ -4732,6 +4924,103 @@ export function validateCsysAlign(
     throw new Error('A Move aligns between two different coordinate systems.');
 }
 
+/**
+ * M10 (schema v168): a Move's reference Align names two different earlier
+ * datums of the kind it aligns, and nothing else. Whether they resolve, and
+ * where, is the exact build's to say, by name.
+ */
+export function validateReferenceAlign(
+  document: ProjectDocument,
+  align: TransformReferenceAlign | undefined,
+  ownFeatureId: FeatureId | null,
+  targetBodyId?: BodyId
+): void {
+  if (align === undefined) return;
+  if (typeof align !== 'object' || align === null)
+    throw new Error('An Align names the datums it brings together.');
+  const allowed: Record<string, readonly string[]> = {
+    plane: ['kind', 'moving', 'target', 'flip', 'offset'],
+    axis: ['kind', 'moving', 'target', 'flip'],
+    point: ['kind', 'moving', 'target']
+  };
+  const keys = allowed[align.kind as string];
+  if (!keys)
+    throw new Error(
+      'An Align brings together two planes, two axes or two points.'
+    );
+  if (Object.keys(align).some((key) => !keys.includes(key)))
+    throw new Error(
+      `An Align of ${align.kind}s carries only its datums${align.kind === 'point' ? '' : ', flip'}${align.kind === 'plane' ? ' and offset' : ''}.`
+    );
+  if ('flip' in align && align.flip !== undefined && align.flip !== true)
+    throw new Error('An Align is flipped or not.');
+  if (align.kind === 'plane' && align.offset !== undefined)
+    requireFiniteLiteral(align.offset, 'The Align offset');
+  const refs = [align.moving, align.target];
+  for (const ref of refs) {
+    if (typeof ref !== 'object' || ref === null)
+      throw new Error('An Align names the datums it brings together.');
+    requireRefOnly(ref);
+  }
+  switch (align.kind) {
+    case 'plane':
+      for (const ref of [align.moving, align.target]) {
+        if (ref.type !== 'datum')
+          throw new Error('A plane Align brings together two datum planes.');
+        requireEarlierDatum(document, ref.datumFeatureId, ownFeatureId);
+      }
+      break;
+    case 'axis':
+      for (const ref of [align.moving, align.target]) {
+        if (ref.type !== 'datum-axis')
+          throw new Error('An axis Align brings together two datum axes.');
+        validateDatumAxisRef(document, ref, ownFeatureId);
+      }
+      break;
+    case 'point':
+      for (const ref of [align.moving, align.target]) {
+        if (ref.type !== 'datum-point')
+          throw new Error('A point Align brings together two datum points.');
+        requireEarlierDatumOf(
+          document,
+          'datum-point',
+          ref.datumFeatureId,
+          ownFeatureId
+        );
+      }
+      break;
+  }
+  if (align.moving.datumFeatureId === align.target.datumFeatureId)
+    throw new Error('An Align brings together two different datums.');
+  if (targetBodyId === undefined) return;
+  // The moving datum is read from the body the Align moves, and the target
+  // from anything else: an Align retargeted to another body would carry
+  // that body by datums on the first.
+  const bodiesOf = (datumFeatureId: FeatureId): BodyId[] => {
+    const data = listFeaturesInOrder(document).find(
+      (feature) => feature.featureId === datumFeatureId
+    )?.data;
+    switch (data?.featureKind) {
+      case 'datum-plane':
+        return datumSourceBodyIds(data.definition);
+      case 'datum-axis':
+        return datumAxisSourceBodyIds(data.definition);
+      case 'datum-point':
+        return datumPointSourceBodyIds(data.definition);
+      default:
+        return [];
+    }
+  };
+  if (!bodiesOf(align.moving.datumFeatureId).includes(targetBodyId))
+    throw new Error(
+      'An Align moves the body its first datum is built on; pick that datum on the body to move.'
+    );
+  if (bodiesOf(align.target.datumFeatureId).includes(targetBodyId))
+    throw new Error(
+      "An Align's target cannot be on the body it moves; pick it on another body or a datum."
+    );
+}
+
 /** The names of everything built on datum point `datumFeatureId`. */
 export function datumPointDependents(
   document: ProjectDocument,
@@ -4883,7 +5172,10 @@ export function transformBody(
     input.pivot?.x,
     input.pivot?.y,
     input.pivot?.z,
-    input.axisRotation?.angleDeg
+    input.axisRotation?.angleDeg,
+    input.referenceAlign?.kind === 'plane'
+      ? input.referenceAlign.offset
+      : undefined
   ];
   if (
     values.some((value) => typeof value === 'number' && !Number.isFinite(value))
@@ -4897,11 +5189,24 @@ export function transformBody(
     ...(input.pivot !== undefined ? { pivot: deepClone(input.pivot) } : {})
   };
   validateCsysAlign(document, input.csysAlign, null);
+  // An older document cannot hold the field at all: say so first.
+  assertReferenceAlignSchema(input, document.schemaVersion);
+  validateReferenceAlign(
+    document,
+    input.referenceAlign,
+    null,
+    input.targetBodyId
+  );
   const stampsProblem = transformStampsProblem(input.stamps, input.copy);
   if (stampsProblem) throw new Error(stampsProblem);
+  if (input.referenceAlign && (input.stamps ?? 1) > 1)
+    throw new Error(
+      'An Align places one copy; it cannot stamp repeated copies.'
+    );
   // A document that declares an older schema cannot hold stamps: it would
   // be refused the next time it opened.
   assertTransformStampsSchema(input, document.schemaVersion);
+  assertReferenceAlignSchema(input, document.schemaVersion);
   if (input.copy) {
     return transformCopyBody(document, input, transform);
   }
@@ -4922,7 +5227,8 @@ export function transformBody(
       targetBodyId: input.targetBodyId,
       transform,
       ...axisRotationField(input),
-      ...csysAlignField(input)
+      ...csysAlignField(input),
+      ...referenceAlignField(input)
     }
   };
 
@@ -4930,6 +5236,57 @@ export function transformBody(
   attachToPart(next, featureNodeId);
   next.version += 1;
   return { document: next, bodyId: input.targetBodyId };
+}
+
+/** M10 (schema v168): a Move's reference Align, written only when asked for. */
+function referenceAlignField(input: TransformInput): {
+  referenceAlign?: TransformReferenceAlign;
+} {
+  const align = input.referenceAlign;
+  if (!align) return {};
+  switch (align.kind) {
+    case 'plane':
+      return {
+        referenceAlign: {
+          kind: 'plane',
+          moving: {
+            type: 'datum',
+            datumFeatureId: align.moving.datumFeatureId
+          },
+          target: {
+            type: 'datum',
+            datumFeatureId: align.target.datumFeatureId
+          },
+          ...(align.flip ? { flip: true as const } : {}),
+          ...(align.offset !== undefined && align.offset !== 0
+            ? { offset: deepClone(align.offset) }
+            : {})
+        }
+      };
+    case 'axis':
+      return {
+        referenceAlign: {
+          kind: 'axis',
+          moving: datumAxisRefOnly(align.moving),
+          target: datumAxisRefOnly(align.target),
+          ...(align.flip ? { flip: true as const } : {})
+        }
+      };
+    case 'point':
+      return {
+        referenceAlign: {
+          kind: 'point',
+          moving: {
+            type: 'datum-point',
+            datumFeatureId: align.moving.datumFeatureId
+          },
+          target: {
+            type: 'datum-point',
+            datumFeatureId: align.target.datumFeatureId
+          }
+        }
+      };
+  }
 }
 
 /** R01 (schema v99): a Move's stored alignment, written only when asked for. */
@@ -5030,7 +5387,8 @@ function transformCopyBody(
         ? { stampBodyIds: stampIds.map((stamp) => stamp.bodyId) }
         : {}),
       ...axisRotationField(input),
-      ...csysAlignField(input)
+      ...csysAlignField(input),
+      ...referenceAlignField(input)
     }
   };
   const source = findBodyNode(document, input.targetBodyId);
@@ -5251,13 +5609,38 @@ export function addSplitFeature(
   input: SplitInput
 ): { document: ProjectDocument; bodyId: BodyId; secondBodyId: BodyId } {
   validateModelingPlane(document, input.plane, null);
+  for (const tool of input.tools ?? []) {
+    validateModelingPlane(document, tool, null);
+  }
   validateKeepOriginals({
     featureKind: 'split',
     keepOriginal: input.keepOriginal
   });
   const next = cloneDocument(document);
-  const ids = suppliedIds(input.ids) ?? createSplitFeatureIds();
+  const ids =
+    suppliedIds(input.ids) ??
+    createSplitFeatureIds(input.pieceSides?.length ?? 2);
   const { featureId, featureNodeId, bodyId, bodyNodeId } = ids;
+  // M11 (schema v170): a Split by several tools lists every piece it cuts.
+  const several = input.tools !== undefined || input.pieceSides !== undefined;
+  const pieceBodies = [bodyId, ids.secondBodyId, ...(ids.moreBodyIds ?? [])];
+  const pieces: SplitPiece[] | undefined = several
+    ? (input.pieceSides ?? []).map((sides, index) => ({
+        sides,
+        bodyId: pieceBodies[index]!
+      }))
+    : undefined;
+  if (several) {
+    if ((input.pieceSides?.length ?? 0) !== pieceBodies.length) {
+      throw new Error('A Split by several tools needs one body per piece.');
+    }
+    const problem = splitPiecesProblem({
+      tools: input.tools,
+      pieces,
+      secondBodyId: ids.secondBodyId
+    });
+    if (problem) throw new Error(problem);
+  }
   next.nodes[featureNodeId] = {
     id: featureNodeId,
     kind: 'feature',
@@ -5272,7 +5655,10 @@ export function addSplitFeature(
       targetBodyId: input.targetBodyId,
       plane: deepClone(input.plane),
       secondBodyId: ids.secondBodyId,
-      ...(input.keepOriginal === true ? { keepOriginal: true as const } : {})
+      ...(input.keepOriginal === true ? { keepOriginal: true as const } : {}),
+      ...(several
+        ? { tools: deepClone(input.tools ?? []), pieces: pieces! }
+        : {})
     }
   };
   const bodyNode = (
@@ -5293,6 +5679,27 @@ export function addSplitFeature(
     metadata: { color: featureColor('split') }
   });
   const sourceName = derivedBodyName(document, input.targetBodyId, input.name);
+  if (several) {
+    // M11 (schema v170): every piece is numbered in piece order, a name it
+    // keeps through each rebuild.
+    const nodeIds = [
+      bodyNodeId,
+      ids.secondBodyNodeId,
+      ...(ids.moreBodyIds ?? []).map(splitPieceNodeId)
+    ];
+    pieceBodies.forEach((pieceBodyId, index) => {
+      next.nodes[nodeIds[index]!] = bodyNode(
+        nodeIds[index]!,
+        pieceBodyId,
+        splitPieceName(sourceName, index)
+      );
+    });
+    next.featureOrder.push(featureId);
+    next.bodyOrder.push(...pieceBodies);
+    attachToPart(next, featureNodeId, ...nodeIds);
+    next.version += 1;
+    return { document: next, bodyId, secondBodyId: ids.secondBodyId };
+  }
   // M11: a kept original is still on screen under its own name, so the
   // positive half is labelled as a half rather than borrowing it.
   next.nodes[bodyNodeId] = bodyNode(
@@ -5310,6 +5717,11 @@ export function addSplitFeature(
   attachToPart(next, featureNodeId, bodyNodeId, ids.secondBodyNodeId);
   next.version += 1;
   return { document: next, bodyId, secondBodyId: ids.secondBodyId };
+}
+
+/** M11 (schema v170): the name of a Split's piece `index` (from 0). */
+export function splitPieceName(sourceName: string, index: number): string {
+  return `${sourceName} (piece ${index + 1})`;
 }
 
 /** Drills a hole feature; the target body is consumed by its drilled result. */
@@ -6093,6 +6505,14 @@ export function importStepBody(
     featureId,
     bodyId,
     featureKind: 'imported-step',
+    ...(input.structureFallback
+      ? {
+          metadata: {
+            [STEP_STRUCTURE_REFUSAL_KEY]: input.structureFallback.reason,
+            [STEP_STRUCTURE_IMPORT_ID_KEY]: input.structureFallback.importId
+          }
+        }
+      : {}),
     data: {
       featureKind: 'imported-step',
       artifactId: toArtifactId(input.artifactId),
@@ -6864,12 +7284,31 @@ const FEATURE_DATA_KEYS: Record<FeatureKind, readonly string[]> = {
     'toSurface',
     'toFaceOffset',
     'startOffset',
+    'startPlane',
     'draftAngleDeg',
     'backDraftAngleDeg'
   ],
-  revolve: ['sketchId', 'axis', 'angleDeg', 'axisRef', 'profile'],
-  loft: ['sections', 'mode', 'endPoint', 'connections', 'guides'],
+  revolve: [
+    'sketchId',
+    'axis',
+    'angleDeg',
+    'axisRef',
+    'profile',
+    'operation',
+    'targetBodyId'
+  ],
+  loft: [
+    'sections',
+    'mode',
+    'endPoint',
+    'connections',
+    'guides',
+    'operation',
+    'targetBodyId'
+  ],
   sweep: [
+    'operation',
+    'targetBodyId',
     'profile',
     'path',
     'mode',
@@ -6891,7 +7330,13 @@ const FEATURE_DATA_KEYS: Record<FeatureKind, readonly string[]> = {
     'construction'
   ],
   boolean: ['operation', 'targetBodyIds', 'keepOriginals'],
-  transform: ['targetBodyId', 'transform', 'axisRotation', 'csysAlign'],
+  transform: [
+    'targetBodyId',
+    'transform',
+    'axisRotation',
+    'csysAlign',
+    'referenceAlign'
+  ],
   mirror: ['targetBodyId', 'plane'],
   'datum-plane': ['definition'],
   'datum-axis': ['definition'],
@@ -6949,7 +7394,7 @@ const FEATURE_DATA_KEYS: Record<FeatureKind, readonly string[]> = {
     'thread'
   ],
   // `secondBodyId` is body wiring, not a parameter: never patchable.
-  split: ['targetBodyId', 'plane', 'keepOriginal'],
+  split: ['targetBodyId', 'plane', 'keepOriginal', 'tools', 'pieces'],
   hole: [
     'targetBodyId',
     'faceHash',
@@ -7121,6 +7566,7 @@ const FEATURE_DATA_CLEARABLE_KEYS: Partial<
     'toSurface',
     'toFaceOffset',
     'startOffset',
+    'startPlane',
     'draftAngleDeg',
     'backDraftAngleDeg'
   ],
@@ -7135,7 +7581,8 @@ const FEATURE_DATA_CLEARABLE_KEYS: Partial<
     'fixedPoint'
   ],
   boolean: ['keepOriginals'],
-  split: ['keepOriginal'],
+  // M11 (v170): a Split cut back to one plane drops its further tools.
+  split: ['keepOriginal', 'tools', 'pieces'],
   // M04 (v133): a cleared connection list or guide keeps section starts.
   loft: ['endPoint', 'connections', 'guides'],
   // M04 (v132): a cleared twist or scale is none.
@@ -7171,7 +7618,7 @@ const FEATURE_DATA_CLEARABLE_KEYS: Partial<
     'count3',
     'spacingMode3'
   ],
-  transform: ['axisRotation'],
+  transform: ['axisRotation', 'referenceAlign'],
   // M01: clearing a hole's sketch points (schema v64) drills it at its one
   // stored position again; clearing its standard (schema v65) drills its
   // stored diameter.
@@ -7277,6 +7724,150 @@ function separateKeptResultName(
       : `${feature.name} Body`;
 }
 
+function splitMoreBodyIdsOf(feature: FeatureNode): BodyId[] {
+  return feature.data.featureKind === 'split' && feature.data.pieces
+    ? feature.data.pieces.slice(2).map((piece) => piece.bodyId)
+    : [];
+}
+
+/**
+ * M11 (v170): after a patch of a Split's tools, its body nodes match its
+ * pieces again. A piece the patch keeps keeps its node, id and name; one it
+ * adds gets a node of its own (id from {@link splitPieceNodeId}, so replay
+ * makes the same one) named by its position; one it drops loses its node.
+ * The first two pieces are always the feature's `bodyId` and `secondBodyId`,
+ * which no patch may move, and while they still carry the names a one-plane
+ * Split gave them they take piece names beside the new pieces.
+ */
+function reconcileSplitPieces(
+  document: ProjectDocument,
+  feature: FeatureNode,
+  before: { second: BodyId; more: BodyId[] }
+): void {
+  const data = feature.data;
+  if (data.featureKind !== 'split') return;
+  if (data.secondBodyId !== before.second) {
+    throw new Error("A Split's second body cannot be changed.");
+  }
+  if ((data.tools === undefined) !== (data.pieces === undefined)) {
+    throw new Error(
+      'A Split by several tools stores its tools and its pieces together.'
+    );
+  }
+  const problem = splitPiecesProblem(data);
+  if (problem) throw new Error(problem);
+  if (data.pieces && data.pieces[0]!.bodyId !== feature.bodyId) {
+    throw new Error("A Split's first piece must be its own body.");
+  }
+  const after = splitMoreBodyIdsOf(feature);
+  // A piece the patch adds is a body of its own: never one the document
+  // already has (another feature's, or one of this Split's own).
+  const had0 = new Set(before.more);
+  const taken = new Set<string>([
+    ...document.bodyOrder,
+    ...Object.values(document.nodes).flatMap((node) =>
+      node.kind === 'body' ? [node.bodyId] : []
+    )
+  ]);
+  for (const bodyId of after) {
+    if (!had0.has(bodyId) && taken.has(bodyId)) {
+      throw new Error(
+        `A new Split piece cannot take body ${String(bodyId)}, which already exists.`
+      );
+    }
+  }
+  const kept = new Set(after);
+  const dropped = before.more.filter((bodyId) => !kept.has(bodyId));
+  const had = new Set(before.more);
+  const partIds = new Set(
+    Object.values(document.nodes)
+      .filter((node) => node.kind === 'part' || node.kind === 'assembly')
+      .map((node) => node.id)
+  );
+  for (const bodyId of dropped) {
+    const node = findBodyNode(document, bodyId);
+    if (!node) continue;
+    delete document.nodes[node.id];
+    for (const partId of partIds) {
+      const part = document.nodes[partId];
+      if (part && (part.kind === 'part' || part.kind === 'assembly')) {
+        part.childIds = part.childIds.filter((id) => id !== node.id);
+      }
+    }
+  }
+  document.bodyOrder = document.bodyOrder.filter(
+    (bodyId) => !dropped.includes(bodyId)
+  );
+  const target = findBodyNode(document, data.targetBodyId);
+  const sourceName = target?.name ?? feature.name;
+  if (after.length > 0 && before.more.length === 0) {
+    // A one-plane Split's halves, still named as halves, become pieces 1
+    // and 2 beside the new ones; a name the user gave is left alone.
+    for (const [index, bodyId] of [
+      feature.bodyId,
+      data.secondBodyId
+    ].entries()) {
+      const node = bodyId ? findBodyNode(document, bodyId) : null;
+      if (
+        node &&
+        [sourceName, `${sourceName} (front)`, `${sourceName} (back)`].includes(
+          node.name
+        )
+      ) {
+        node.name = splitPieceName(sourceName, index);
+      }
+    }
+  }
+  const secondNode = findBodyNode(document, data.secondBodyId);
+  let anchor = document.bodyOrder.indexOf(data.secondBodyId);
+  after.forEach((bodyId, offset) => {
+    if (had.has(bodyId)) {
+      anchor = Math.max(anchor, document.bodyOrder.indexOf(bodyId));
+      return;
+    }
+    const nodeId = splitPieceNodeId(bodyId);
+    if (document.nodes[nodeId]) {
+      throw new Error(`Body node ${nodeId} already exists.`);
+    }
+    document.nodes[nodeId] = {
+      id: nodeId,
+      kind: 'body',
+      name: splitPieceName(sourceName, offset + 2),
+      parentId: secondNode?.parentId ?? document.activePartId,
+      revisionId: null,
+      bodyId,
+      featureId: feature.featureId,
+      bodyType: 'solid',
+      representationSource: 'brep',
+      exportableStep: true,
+      metadata: { color: featureColor('split') }
+    };
+    const parent = getNode(
+      document,
+      secondNode?.parentId ?? document.activePartId
+    );
+    if (parent && (parent.kind === 'part' || parent.kind === 'assembly')) {
+      const at = secondNode ? parent.childIds.indexOf(secondNode.id) : -1;
+      const lastPiece = Math.max(
+        at,
+        ...parent.childIds.map((id, index) => {
+          const child = document.nodes[id];
+          return child?.kind === 'body' && child.featureId === feature.featureId
+            ? index
+            : -1;
+        })
+      );
+      parent.childIds.splice(
+        lastPiece >= 0 ? lastPiece + 1 : parent.childIds.length,
+        0,
+        nodeId
+      );
+    }
+    anchor = anchor >= 0 ? anchor + 1 : document.bodyOrder.length;
+    document.bodyOrder.splice(anchor, 0, bodyId);
+  });
+}
+
 export function updateFeature(
   document: ProjectDocument,
   input: FeatureUpdateInput
@@ -7289,7 +7880,17 @@ export function updateFeature(
   if (input.name !== undefined && input.name.trim().length > 0) {
     feature.name = input.name.trim();
   }
+  // M11 (v170): the piece bodies a Split had before this patch.
+  const splitBodiesBefore =
+    feature.data.featureKind === 'split'
+      ? { second: feature.data.secondBodyId, more: splitMoreBodyIdsOf(feature) }
+      : null;
   if (input.data) {
+    assertProfileOperationContentSchema(
+      feature.featureKind,
+      input.data,
+      document.schemaVersion
+    );
     assertFeatureProfileProvenance(input.data, document);
     if (feature.featureKind === 'thread') {
       assertThreadContentSchema(input.data, document.schemaVersion);
@@ -7388,6 +7989,17 @@ export function updateFeature(
     const problem = importedMeshPayloadUnitsProblem(feature.data);
     if (problem) throw new Error(problem);
   }
+  if (
+    feature.data.featureKind === 'revolve' ||
+    feature.data.featureKind === 'loft' ||
+    feature.data.featureKind === 'sweep'
+  ) {
+    if (feature.data.operation === 'new-body') {
+      delete feature.data.operation;
+      delete feature.data.targetBodyId;
+    }
+    validateProfileOperation(next, feature.data, feature.featureId);
+  }
   if (feature.data.featureKind === 'extrude') {
     validateExtrudeExtent(feature.data, extrudeParamResolver(next));
   } else if (feature.data.featureKind === 'loft') {
@@ -7404,6 +8016,12 @@ export function updateFeature(
     feature.data.featureKind === 'split'
   ) {
     validateKeepOriginals(feature.data);
+    if (feature.data.featureKind === 'split' && splitBodiesBefore) {
+      // M11 (v170): judged on the merged data, so a patch that does not
+      // name its kind cannot add tools to an older document.
+      assertSplitToolsSchema(feature.data, document.schemaVersion);
+      reconcileSplitPieces(next, feature, splitBodiesBefore);
+    }
     separateKeptResultName(next, feature);
   } else if (feature.data.featureKind === 'fillet') {
     // M03 (v151): per-vertex radii go with the variable law; a patch that
@@ -7450,11 +8068,30 @@ export function updateFeature(
     );
   } else if (feature.data.featureKind === 'transform') {
     validateCsysAlign(next, feature.data.csysAlign, feature.featureId);
+    validateReferenceAlign(
+      next,
+      feature.data.referenceAlign,
+      feature.featureId,
+      feature.data.targetBodyId
+    );
+    assertReferenceAlignSchema(feature.data, next.schemaVersion);
+    if (
+      feature.data.referenceAlign &&
+      transformStampBodyIds(feature.data).length > 0
+    )
+      throw new Error(
+        'An Align places one copy; it cannot stamp repeated copies.'
+      );
   } else if (
     feature.data.featureKind === 'mirror' ||
     feature.data.featureKind === 'split'
   ) {
     validateModelingPlane(next, feature.data.plane, feature.featureId);
+    if (feature.data.featureKind === 'split') {
+      for (const tool of feature.data.tools ?? []) {
+        validateModelingPlane(next, tool, feature.featureId);
+      }
+    }
   }
   validateFeatureDatumAxisRefs(next, feature.data, feature.featureId);
   if (feature.data.featureKind === 'pattern') {
@@ -7519,6 +8156,32 @@ export function updateFeature(
  * and all of them read as one explicit state: the extent is unresolved.
  */
 export const EXTRUDE_TO_FACE_UNRESOLVED = 'Target face is unresolved:';
+
+/**
+ * F01 (v172): the refusal for an extrude whose start plane (a datum plane
+ * or planar face) no longer resolves at the extrude's history position.
+ */
+export const EXTRUDE_START_PLANE_UNRESOLVED = 'Start plane is unresolved:';
+
+/** F01 (v172): the refusal for a start plane that is not parallel. */
+export const EXTRUDE_START_PLANE_NOT_PARALLEL =
+  'Start plane is not parallel to the sketch:';
+
+/**
+ * F01 (v172): where a start plane puts the extrusion's start, as the signed
+ * length along the sketch normal from the sketch plane (the start offset it
+ * stands for), or null when the plane is not parallel to the sketch. The
+ * exact build and the extrude card both decide with this.
+ */
+export function extrudeStartPlaneOffset(
+  sketch: { origin: ToFacePoint; normal: ToFacePoint },
+  plane: { origin: ToFacePoint; normal: ToFacePoint }
+): number | null {
+  return toFaceParallelHeight(sketch, {
+    point: plane.origin,
+    normal: plane.normal
+  });
+}
 
 /**
  * How far from parallel a to-face target may lean, as the sine of the angle

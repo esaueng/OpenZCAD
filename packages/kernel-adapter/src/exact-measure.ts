@@ -346,6 +346,9 @@ function measureFaceGeometryOnce(
     if (radius !== null) {
       geometry.radius = radius;
       geometry.diameter = radius * 2;
+      // I01: the exact centre, for tracing the sphere's outline.
+      const sphereCenter = finiteVec3(record.center);
+      if (sphereCenter) geometry.sphereCenter = sphereCenter;
     }
     return geometry;
   }

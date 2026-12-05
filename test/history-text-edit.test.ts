@@ -18,7 +18,7 @@ import {
   type ExactKernelAdapter
 } from '@openzcad/kernel-adapter/exact';
 import { compileHistoryEdit, printHistory } from '@openzcad/scripting';
-import { toUserId, type ProjectDocument } from '@openzcad/shared';
+import { requireExactBody, toUserId, type ProjectDocument } from '@openzcad/shared';
 import { preflightCadPatch } from '../apps/web/src/lib/aiPatchPreflight';
 
 /**
@@ -67,7 +67,7 @@ describe(
     function volumes(document: ProjectDocument): number[] {
       return document.bodyOrder.map(
         (bodyId) =>
-          document.derived.bodyRepresentations[bodyId]?.volume ?? Number.NaN
+          requireExactBody(document.derived.bodyRepresentations[bodyId])?.volume ?? Number.NaN
       );
     }
 

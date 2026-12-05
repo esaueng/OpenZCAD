@@ -475,6 +475,34 @@ describe('start screen keyboard focus', () => {
     );
   });
 
+  it('keeps that ring on a phone shelf segment a card is dragged over', () => {
+    // Archive and Trash light up under a dragged card with an inset edge;
+    // an outline there took the place of the focused one's focus ring.
+    const lit = [...compact.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter((m) =>
+      m[1]!.includes('.is-drop-target')
+    );
+    expect(lit.length).toBeGreaterThan(0);
+    for (const m of lit) {
+      expect(m[2]!, m[1]!.trim()).not.toMatch(/outline/);
+    }
+  });
+
+  it('marks a phone drop-target segment in a forced palette too', () => {
+    // Forced colours drop the inset edge (a box-shadow); a frame drawn in
+    // a system colour inside the segment marks it there instead, and
+    // leaves the focus ring alone.
+    const at = compact.indexOf('@media (forced-colors: active)');
+    expect(at).toBeGreaterThan(-1);
+    const forced = [
+      ...compact.slice(at).matchAll(/([^{}]+)\{([^{}]*)\}/g)
+    ].filter((m) => m[1]!.includes('.compact-segment.is-drop-target'));
+    expect(
+      forced.some(
+        (m) => /border:[^;]*\bHighlight\b/.test(m[2]!) && !/outline/.test(m[2]!)
+      )
+    ).toBe(true);
+  });
+
   it('keeps that ring while a phone row is hovered or pressed', () => {
     // The compact rows drop the hover lift's shadow, since a touch leaves
     // :hover standing; a rule that cleared every shadow on a hovered row
@@ -588,5 +616,30 @@ describe('compact library head', () => {
         `.start-account.is-${tone} .start-account-row > svg:not(.start-account-chevron)`
       );
     }
+  });
+});
+
+describe('phone library cards', () => {
+  it("keeps a card's name and date clear of its 44px ⋯ button", () => {
+    // The regular card's 40px right edge let a long name run under the
+    // phone's 44px button and its 4px margin (N16).
+    const compact = readFileSync(
+      join(resolve(__dirname, 'components'), 'compact-surfaces.css'),
+      'utf8'
+    ).replace(/\/\*[\s\S]*?\*\//g, '');
+    expect(
+      rule(
+        compact,
+        ".start-screen[data-shell='compact'] .start-tile-menu-button"
+      )
+    ).toMatch(/margin:\s*0 4px 4px 0/);
+    expect(
+      rule(
+        compact.replace(/\s+/g, ' '),
+        ".start-screen[data-shell='compact'] .start-tile-grid:not(.is-list) .start-tile-body"
+      )
+    ).toMatch(
+      /padding-right:\s*calc\(var\(--compact-target\) \+ 4px \+ var\(--sp-1\)\)/
+    );
   });
 });

@@ -26,7 +26,7 @@ import {
   toBase64Url,
   verifyShareCommentGrant
 } from '@openzcad/crypto';
-import { projectSharingPreferenceEnabledSql } from '@openzcad/cloudflare-adapters';
+import { ANONYMOUS_SHARE_LINK_LIVE } from './e2eeShareLinkLiveness';
 import {
   MAX_E2EE_LINK_COMMENTS,
   type E2eeShareCommentRecord,
@@ -400,22 +400,6 @@ interface CommenterLink {
   owner_identity_key: string;
 }
 
-/**
- * What keeps a commenter link (`l`, of project `p`) live, besides its
- * grant: not revoked, with a statement, on a live format-2 project, while
- * the owner's Project sharing switch is on (re-read per request, with the
- * default the snapshot route and plaintext links use) and the owner still
- * holds the share delegation that the snapshot route requires (a profile
- * deletion erases it with the owner's identity). The lookup and the insert
- * fence below share it, so a visitor's comments end with the same changes
- * that end the link's snapshot.
- */
-const COMMENTER_LINK_LIVE = `l.revoked_at IS NULL AND l.authority IS NOT NULL
-  AND p.storage_format = 2 AND p.status <> 'deleted'
-  AND ${projectSharingPreferenceEnabledSql('p')}
-  AND EXISTS (SELECT 1 FROM e2ee_share_delegations d
-              WHERE d.user_id = p.user_id)`;
-
 /** The owner's current identity key (base64url), in SQL over `p`. */
 const OWNER_IDENTITY_KEY = `(SELECT i.identity_key FROM e2ee_identities i
   WHERE i.user_id = p.user_id ORDER BY i.generation DESC LIMIT 1)`;
@@ -428,10 +412,11 @@ const OWNER_IDENTITY_KEY = `(SELECT i.identity_key FROM e2ee_identities i
 const COMMENTER_LINK_FENCE = `EXISTS (
   SELECT 1 FROM e2ee_share_links l
   JOIN projects p ON p.id = l.project_id
+  JOIN e2ee_share_delegations d ON d.user_id = p.user_id
   JOIN e2ee_share_comment_grants g
     ON g.project_id = l.project_id AND g.share_id = l.share_id
   WHERE l.project_id = ? AND l.share_id = ?
-    AND ${COMMENTER_LINK_LIVE}
+    AND ${ANONYMOUS_SHARE_LINK_LIVE}
     AND ${OWNER_IDENTITY_KEY} = ?)`;
 
 const commenterLinkFenceBinds = (link: CommenterLink) =>
@@ -460,9 +445,10 @@ async function commenterLink(
          ${OWNER_IDENTITY_KEY} AS owner_identity_key
        FROM e2ee_share_links l
        JOIN projects p ON p.id = l.project_id
+       JOIN e2ee_share_delegations d ON d.user_id = p.user_id
        JOIN e2ee_share_comment_grants g
          ON g.project_id = l.project_id AND g.share_id = l.share_id
-       WHERE l.token_hash = ? AND ${COMMENTER_LINK_LIVE}`
+       WHERE l.token_hash = ? AND ${ANONYMOUS_SHARE_LINK_LIVE}`
     )
     .bind(await tokenHash(token))
     .first<CommenterLink & { owner_identity_hash: string }>();

@@ -260,7 +260,7 @@ test(
     await expect(
       page
         .getByRole('complementary', { name: 'Assembly' })
-        .getByText('Body deleted')
+        .getByText('Stale source')
     ).toHaveCount(0);
     expect(errors).toEqual([]);
   }

@@ -27,6 +27,11 @@
  *   when the project is deleted: a capture still in flight then finds it in
  *   its own write transaction and stores nothing, for
  *   {@link KERNEL_SESSION_RETIRED_HOLD_MS}.
+ * - A session row counts the failed restores of its content and build
+ *   ({@link noteKernelSessionRestoreFailure}). The worker replaces a session
+ *   that failed with a capture of its replay, which keeps the count; the
+ *   second failure without a restore between them, whichever tab saved the
+ *   row in between, leaves a rejected marker. A restore resets it.
  *
  * Local project data is stored unencrypted on this device, and a session is
  * derived only from that same document, so it is stored the same way.
@@ -65,7 +70,30 @@ export interface KernelSessionIndexRecord {
   usedAt: number;
   /** A byte-free marker row rather than a session (see the module notes). */
   marker?: 'rejected' | 'retired';
+  /**
+   * Restores of this content and build that failed since one last
+   * succeeded (absent: none). A save of the same content and build keeps
+   * it; a save of anything else starts again.
+   */
+  failedRestores?: number;
 }
+
+/** Whether `row` is the session of exactly this content and build. */
+function isSessionOf(
+  row: KernelSessionIndexRecord | undefined,
+  contentKey: string,
+  identity: string
+): row is KernelSessionIndexRecord {
+  return (
+    !!row &&
+    !row.marker &&
+    row.contentKey === contentKey &&
+    row.identity === identity
+  );
+}
+
+/** Failed restores a content and build gets before it is rejected. */
+const MAX_FAILED_RESTORES = 2;
 
 interface KernelSessionRecord {
   projectId: string;
@@ -193,9 +221,15 @@ export function loadKernelSession(
   });
 }
 
-/** Marks a session as just used, so eviction keeps it longest. */
+/**
+ * The session of this content and build restored: marks it as just used,
+ * so eviction keeps it longest, and clears its failed restores. Another
+ * tab's row of other content or another build is left as it is.
+ */
 export function touchKernelSession(
   projectId: string,
+  contentKey: string,
+  identity: string,
   now = Date.now()
 ): Promise<void> {
   return withDatabase(async (database) => {
@@ -204,7 +238,10 @@ export function touchKernelSession(
     const store = transaction.objectStore(INDEX_STORE);
     const index = (await request(store.get(projectId))) as
       KernelSessionIndexRecord | undefined;
-    if (index && !index.marker) store.put({ ...index, usedAt: now });
+    if (isSessionOf(index, contentKey, identity)) {
+      const { failedRestores: _failed, ...row } = index;
+      store.put({ ...row, usedAt: now } satisfies KernelSessionIndexRecord);
+    }
     await completed;
   });
 }
@@ -248,7 +285,9 @@ function pruneMarkers(
  * least recently used others until the count and byte bounds hold. Resolves
  * false, storing nothing, when the session alone exceeds its bound (any
  * older session of the project goes too), when the project was deleted
- * moments ago, or when this content and build were rejected before.
+ * moments ago, or when this content and build were rejected before. A
+ * session of the content and build already stored keeps its failed
+ * restores (see {@link noteKernelSessionRestoreFailure}).
  */
 export function saveKernelSession(
   entry: Omit<KernelSessionIndexRecord, 'savedAt' | 'usedAt' | 'marker'> & {
@@ -273,8 +312,17 @@ export function saveKernelSession(
       return false;
     }
     if (entry.bytes > MAX_KERNEL_SESSION_BYTES) {
-      // The older session no longer describes the project either.
-      if (current && !current.marker) {
+      // Older content no longer describes the project either. A session of
+      // this very content and build still does: a capture too large to
+      // store (a replay's kernel, not yet compacted) leaves it in place.
+      if (
+        current &&
+        !current.marker &&
+        !(
+          current.contentKey === entry.contentKey &&
+          current.identity === entry.identity
+        )
+      ) {
         indexStore.delete(entry.projectId);
         sessionStore.delete(entry.projectId);
       }
@@ -304,7 +352,11 @@ export function saveKernelSession(
       identity: entry.identity,
       bytes: entry.bytes,
       savedAt: now,
-      usedAt: now
+      usedAt: now,
+      ...(isSessionOf(current, entry.contentKey, entry.identity) &&
+      current.failedRestores
+        ? { failedRestores: current.failedRestores }
+        : {})
     };
     sessionStore.put({
       projectId: entry.projectId,
@@ -334,24 +386,97 @@ function markKernelSession(
     const rows = (await request(
       indexStore.getAll()
     )) as KernelSessionIndexRecord[];
-    const current = rows.find((row) => row.projectId === projectId);
-    transaction.objectStore(SESSION_STORE).delete(projectId);
-    // A rejection never shortens a deleted project's hold.
-    const record: KernelSessionIndexRecord =
-      marker === 'rejected' && refuses(current, contentKey, identity, now)
-        ? current!
-        : {
-            projectId,
-            contentKey,
-            identity,
-            bytes: 0,
-            savedAt: now,
-            usedAt: now,
-            marker
-          };
-    indexStore.put(record);
-    pruneMarkers(indexStore, rows, record);
+    writeMarker(
+      transaction,
+      rows,
+      marker,
+      projectId,
+      contentKey,
+      identity,
+      now
+    );
     await completed;
+  });
+}
+
+/** {@link markKernelSession}'s writes, inside the caller's transaction. */
+function writeMarker(
+  transaction: IDBTransaction,
+  rows: readonly KernelSessionIndexRecord[],
+  marker: NonNullable<KernelSessionIndexRecord['marker']>,
+  projectId: string,
+  contentKey: string,
+  identity: string,
+  now: number
+): void {
+  const indexStore = transaction.objectStore(INDEX_STORE);
+  const current = rows.find((row) => row.projectId === projectId);
+  transaction.objectStore(SESSION_STORE).delete(projectId);
+  // A rejection never shortens a deleted project's hold.
+  const record: KernelSessionIndexRecord =
+    marker === 'rejected' && refuses(current, contentKey, identity, now)
+      ? current!
+      : {
+          projectId,
+          contentKey,
+          identity,
+          bytes: 0,
+          savedAt: now,
+          usedAt: now,
+          marker
+        };
+  indexStore.put(record);
+  pruneMarkers(indexStore, rows, record);
+}
+
+/**
+ * The stored session of this content and build failed to restore (any
+ * failure but cancellation). Counts it on that session's row, in one
+ * transaction: the second failure without a restore between them replaces
+ * the row with a rejected marker ({@link rejectKernelSession}) and resolves
+ * `rejected`. Otherwise resolves `retry`: the first failure, or a row that
+ * is no longer that content and build's session (another tab saved other
+ * content, or rejected or deleted it), which is left as it is.
+ */
+export function noteKernelSessionRestoreFailure(
+  projectId: string,
+  contentKey: string,
+  identity: string,
+  now = Date.now()
+): Promise<'rejected' | 'retry'> {
+  return withDatabase(async (database) => {
+    const transaction = database.transaction(
+      [INDEX_STORE, SESSION_STORE],
+      'readwrite'
+    );
+    const completed = done(transaction);
+    const indexStore = transaction.objectStore(INDEX_STORE);
+    const rows = (await request(
+      indexStore.getAll()
+    )) as KernelSessionIndexRecord[];
+    const current = rows.find((row) => row.projectId === projectId);
+    let verdict: 'rejected' | 'retry' = 'retry';
+    if (isSessionOf(current, contentKey, identity)) {
+      const failedRestores = (current.failedRestores ?? 0) + 1;
+      if (failedRestores >= MAX_FAILED_RESTORES) {
+        writeMarker(
+          transaction,
+          rows,
+          'rejected',
+          projectId,
+          contentKey,
+          identity,
+          now
+        );
+        verdict = 'rejected';
+      } else
+        indexStore.put({
+          ...current,
+          failedRestores
+        } satisfies KernelSessionIndexRecord);
+    }
+    await completed;
+    return verdict;
   });
 }
 

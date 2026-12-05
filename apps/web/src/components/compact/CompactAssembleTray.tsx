@@ -12,6 +12,7 @@ import {
   type AssemblyPanelSection
 } from '../assembly/AssemblyPanel';
 import { AssemblyPlayer, playerStudies } from '../assembly/AssemblyPlayer';
+import type { MotionStudyExportTarget } from '../assembly/MotionStudyExport';
 import { MotionStudyTimelineSlot } from '../assembly/MotionStudyTimelineSlot';
 import { useCompactTray } from './compactSlots';
 import {
@@ -28,6 +29,7 @@ export interface CompactAssembleTrayProps {
   /** What Assemble's sidebar is given: every page draws part of it. */
   panel: Omit<AssemblyPanelProps, 'sections' | 'touch' | 'studies'>;
   onStageCovered?(): void;
+  animationExport: MotionStudyExportTarget;
 }
 
 export type AssemblePage = 'joints' | 'motion' | 'explode' | 'parts' | 'play';
@@ -190,6 +192,7 @@ export function CompactAssembleTray(props: CompactAssembleTrayProps) {
             assembly={assembly}
             execute={panel.execute}
             lengthUnit={panel.document.units}
+            animationExport={props.animationExport}
             touch
           />
         ) : null}

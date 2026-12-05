@@ -986,6 +986,10 @@ export function StartScreen({
   const [query, setQuery] = useState(initialView.query);
   const [shelf, setShelf] = useState<ProjectStatus>(initialView.shelf);
   const [filter, setFilter] = useState<ShelfFilter>(initialView.filter);
+  // A phone offers no Pinned filter (its Pinned group heads the shelf), so
+  // a Pinned view stored earlier, or by a wider window, reads as All before
+  // it keys the scroll memory or the loading skeleton's saved layout.
+  if (compact && filter === 'pinned') setFilter('all');
   const [sort, setSort] = useState<ShelfSort>(initialView.sort);
   const [openFolderId, setOpenFolderId] = useState<string | null>(
     initialView.folder
@@ -1028,6 +1032,14 @@ export function StartScreen({
     () => new Set()
   );
   const selectionAnchor = useRef<string | null>(null);
+  // The card a phone's hold just picked (or unpicked): the same hold lifts
+  // it, and dragging it takes the pick back, as moving a held icon puts its
+  // menu away. Cleared by the next press on a card.
+  const heldPick = useRef<string | null>(null);
+  // The projects a card's drag carries, read at its press: the picked set
+  // when the card is picked, else that card alone. A drop reads this, not
+  // the selection a pending render (a hold's pick taken back) may change.
+  const draggedAtPress = useRef<string[]>([]);
   const [moveMenuOpen, setMoveMenuOpen] = useState(false);
   // A short line about a folder change, which the App's status never hears.
   const [notice, setNotice] = useState('');
@@ -1506,8 +1518,9 @@ export function StartScreen({
   // every project in it, so it repeated All, and the folder lists its
   // projects in its own order with no pinned group. The tab is not offered
   // there, and a Pinned filter chosen on the shelf waits until the folder
-  // closes.
-  const pinnedFilterShown = !openFolder;
+  // closes. A phone never offers it (4 Dec 2026 review): its Pinned group
+  // already heads the shelf, and the All / Pinned row only took space.
+  const pinnedFilterShown = !openFolder && !compact;
   const activeFilter: ShelfFilter =
     !filterable ||
     (filter === 'local' && !(signedIn && accountProjectListReached)) ||
@@ -1793,7 +1806,7 @@ export function StartScreen({
         : null;
     },
     onDropInto: (dragged, target) => {
-      const moving = draggedProjectIds(dragged);
+      const moving = draggedAtPress.current;
       if (target.startsWith('shelf:')) {
         sendToShelf(moving, target.slice('shelf:'.length) as ProjectStatus);
         return;
@@ -1814,7 +1827,11 @@ export function StartScreen({
       );
       setNotice(FOLDER_MADE_NOTICE);
     },
-    onCommit: (ids, moved) => commitOrder(ids, moved)
+    onCommit: (ids, moved) => commitOrder(ids, moved),
+    onTouchDrag: (id) => {
+      if (heldPick.current === id) toggleSelected(id);
+      heldPick.current = null;
+    }
   });
   // The column's folder list is dragged on its own, up and down. It saves
   // the same stored order the shelf shows its folders in under Custom order.
@@ -2399,6 +2416,7 @@ export function StartScreen({
           .filter(Boolean)
           .join(' ')}
         onPointerDown={(event) => {
+          heldPick.current = null;
           if (!renaming) reorder.onPointerDown(key, event);
         }}
         onDragStart={(event) => event.preventDefault()}
@@ -3019,8 +3037,14 @@ export function StartScreen({
           .filter(Boolean)
           .join(' ')}
         onPointerDown={(event) => {
-          if (renamingProject?.projectId !== project.projectId)
-            reorder.onPointerDown(project.projectId, event);
+          heldPick.current = null;
+          // Only the press the drag takes says what it carries: a second
+          // pointer (a finger beside a mouse's drag) changes nothing.
+          if (
+            renamingProject?.projectId !== project.projectId &&
+            reorder.onPointerDown(project.projectId, event)
+          )
+            draggedAtPress.current = draggedProjectIds(project.projectId);
         }}
         // The preview picture is an image, which the browser would otherwise
         // drag out on its own instead of moving the card.
@@ -3934,7 +3958,10 @@ export function StartScreen({
             onLayout={selectLayout}
             onOpenSettings={onOpenSettings}
             swipeActions={compactSwipeActions}
+            dropShelves={canReorder}
+            dropTarget={reorder.dropTarget?.target}
             onHold={(projectId) => {
+              heldPick.current = projectId;
               selectionAnchor.current = projectId;
               toggleSelected(projectId);
             }}
@@ -4676,7 +4703,10 @@ export function StartScreen({
                   // tab is about sharing, whatever else is on the shelves.
                   <>
                     <strong>Nothing shared yet</strong>
-                    <span>Shared projects show up here.</span>
+                    {/* The phone's title says it all (4 Dec 2026 review). */}
+                    {compact ? null : (
+                      <span>Shared projects show up here.</span>
+                    )}
                   </>
                 ) : shelf === 'active' && partsElsewhere ? (
                   <>
@@ -4686,7 +4716,9 @@ export function StartScreen({
                 ) : firstProjectPrompt ? (
                   <>
                     <strong>No projects yet</strong>
-                    <span>Start fresh, or try a demo below.</span>
+                    {compact ? null : (
+                      <span>Start fresh, or try a demo below.</span>
+                    )}
                     <div className="start-empty-actions">
                       <button
                         type="button"
@@ -4702,14 +4734,19 @@ export function StartScreen({
                 ) : shelf === 'archived' ? (
                   <>
                     <strong>Nothing archived.</strong>
-                    <span>Archive projects to keep them out of the grid.</span>
+                    {compact ? null : (
+                      <span>
+                        Archive projects to keep them out of the grid.
+                      </span>
+                    )}
                   </>
                 ) : (
                   <>
                     <strong>Nothing in the trash.</strong>
                     <span>
-                      Deleted projects wait here for {TRASH_RETENTION_DAYS} days
-                      before they are destroyed.
+                      {compact
+                        ? `Deleted projects are kept at least ${TRASH_RETENTION_DAYS} days, then destroyed.`
+                        : `Deleted projects wait here for ${TRASH_RETENTION_DAYS} days before they are destroyed.`}
                     </span>
                   </>
                 )}

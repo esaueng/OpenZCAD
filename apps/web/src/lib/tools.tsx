@@ -49,7 +49,7 @@ import {
   thickenGlyph,
   threadGlyph
 } from './toolIcons';
-import type { BodyRepresentation } from '@openzcad/shared';
+import type { DerivedBodyRepresentation } from '@openzcad/shared';
 import { platformShortcutLabel } from './platformShortcut';
 
 export type ToolId =
@@ -575,7 +575,7 @@ export interface ToolAvailability {
  */
 export function liveCylindricalFace(
   bodies: Readonly<
-    Record<string, Pick<BodyRepresentation, 'bodyId' | 'consumed' | 'topology'>>
+    Record<string, Pick<DerivedBodyRepresentation, 'bodyId' | 'consumed' | 'topology'>>
   > | null,
   hidden: ReadonlySet<string>
 ): boolean | undefined {

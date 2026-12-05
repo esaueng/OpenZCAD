@@ -90,6 +90,98 @@ describe('createThumbnailCapture', () => {
     );
   });
 
+  it('prepares dense meshes off the main thread before an idle capture, never before a leave flush', async () => {
+    vi.useFakeTimers();
+    const order: string[] = [];
+    let release!: () => void;
+    const prepare = vi.fn<NonNullable<ThumbnailCaptureHost['prepare']>>(
+      (bodies) => {
+        order.push(`prepare ${bodies.length}`);
+        return new Promise<void>((resolve) => {
+          release = resolve;
+        });
+      }
+    );
+    const capture = createThumbnailCapture();
+    const h = host({
+      prepare,
+      render: vi.fn<ThumbnailCaptureHost['render']>(() => {
+        order.push('render');
+        return 'data:image/webp;base64,1';
+      })
+    });
+    capture.stage(staged(3), h);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(order).toEqual(['prepare 1']);
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(order).toEqual(['prepare 1', 'render']);
+    // Leaving draws at once, from whatever is prepared by then.
+    capture.stage(staged(4), h);
+    await capture.flush();
+    expect(order).toEqual(['prepare 1', 'render', 'render']);
+    expect(h.save).toHaveBeenLastCalledWith(
+      PROJECT,
+      expect.objectContaining({ version: 4 })
+    );
+  });
+
+  it('never makes a leave wait on idle preparation already under way', async () => {
+    vi.useFakeTimers();
+    // A stalled worker: the idle capture's preparation never settles.
+    const prepare = vi.fn<NonNullable<ThumbnailCaptureHost['prepare']>>(
+      () => new Promise<void>(() => undefined)
+    );
+    const capture = createThumbnailCapture();
+    const h = host({ prepare });
+    capture.stage(staged(3), h);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(prepare).toHaveBeenCalledOnce();
+    expect(h.render).not.toHaveBeenCalled();
+    let left = false;
+    void capture.flush().then(() => {
+      left = true;
+    });
+    // Only microtasks: no worker deadline is allowed to pass.
+    await vi.advanceTimersByTimeAsync(0);
+    expect(left).toBe(true);
+    expect(h.render).toHaveBeenCalledOnce();
+    expect(h.save).toHaveBeenCalledWith(
+      PROJECT,
+      expect.objectContaining({ version: 3 })
+    );
+    expect(prepare).toHaveBeenCalledOnce();
+  });
+
+  it('drops an idle capture whose version moved on while it prepared', async () => {
+    vi.useFakeTimers();
+    let release!: () => void;
+    const h = host({
+      prepare: vi
+        .fn<NonNullable<ThumbnailCaptureHost['prepare']>>()
+        .mockImplementationOnce(
+          () =>
+            new Promise<void>((resolve) => {
+              release = resolve;
+            })
+        )
+        .mockResolvedValue(undefined)
+    });
+    const capture = createThumbnailCapture();
+    capture.stage(staged(2), h);
+    await vi.advanceTimersByTimeAsync(2000);
+    capture.stage(staged(5), h);
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.render).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(h.render).toHaveBeenCalledOnce();
+    expect(h.save).toHaveBeenCalledWith(
+      PROJECT,
+      expect.objectContaining({ version: 5 })
+    );
+  });
+
   it('skips an obsolete capture after storage loading instead of drawing it on the input thread', async () => {
     vi.useFakeTimers();
     let release!: (value: ProjectThumbnailRecord | null) => void;

@@ -14,6 +14,7 @@ import {
 } from '@openzcad/command-system';
 import {
   createProjectDocument,
+  getLatestSketchId,
   findSketch,
   importStepBody,
   listFeaturesInOrder,
@@ -24,6 +25,7 @@ import {
   type ExactKernelAdapter
 } from '@openzcad/kernel-adapter/exact';
 import {
+  requireExactBody,
   FEATURE_ROLLBACK_SUPPRESSED_METADATA_KEY,
   FEATURE_SUPPRESSED_METADATA_KEY,
   edgeTopologyWitnessHash,
@@ -560,7 +562,9 @@ describe('assistant auto-parameterization', () => {
         }
       }
     };
-    source.edgeReference.currentHash = edgeTopologyWitnessHash(source.edgeReference.witness);
+    source.edgeReference.currentHash = edgeTopologyWitnessHash(
+      source.edgeReference.witness
+    );
     manager.execute(
       commandFactories.addSketch({
         name: 'Mixed projections',
@@ -758,6 +762,72 @@ describe('assistant auto-parameterization', () => {
     expect(bindings).not.toEqual(
       expect.arrayContaining([
         expect.objectContaining({ featureId: otherFeatureId })
+      ])
+    );
+  });
+
+  it('reaches the body whose face an extrude starts at (F01, v172)', () => {
+    const manager = new CommandManager(
+      createProjectDocument('Start face', toUserId('user_auto_start'))
+    );
+    manager.execute(
+      commandFactories.addPrimitive({
+        name: 'Block',
+        primitiveKind: 'box',
+        dimensions: { width: 30, height: 20, depth: 4 }
+      })
+    );
+    const blockBodyId = manager.document.bodyOrder[0]!;
+    const blockFeatureId = manager.document.featureOrder[0]!;
+    manager.execute(
+      commandFactories.addSketch({
+        name: 'Riser sketch',
+        planeRef: { type: 'canonical', plane: 'XY', offset: 0 },
+        objects: [
+          {
+            objectKind: 'rectangle',
+            width: 4,
+            height: 4,
+            centerX: 5,
+            centerY: 5
+          }
+        ]
+      })
+    );
+    const sketchId = getLatestSketchId(manager.document)!;
+    const point = { x: 15, y: 10, z: 4 };
+    // The block's top face, as a lineage-qualified start plane.
+    const startPlane = {
+      type: 'face',
+      bodyId: blockBodyId,
+      faceReference: { kind: 'face', currentHash: 1 },
+      sourceCentroid: point,
+      sourceCenter: point,
+      sourceNormal: { x: 0, y: 0, z: 1 },
+      frame: {}
+    } as never;
+    manager.execute(
+      commandFactories.extrudeSketch({
+        name: 'Riser',
+        sketchId,
+        distance: 6,
+        startPlane
+      })
+    );
+    const riserBodyId = manager.document.bodyOrder.at(-1)!;
+    const proposal = createAutoParameterizeProposal(manager.document, {
+      featureIds: [],
+      bodyIds: [riserBodyId],
+      topologies: []
+    });
+    // The block's depth sets where the riser starts, so it is in scope.
+    expect(
+      proposal?.operations.filter(
+        (operation) => operation.kind === 'set_feature_dimension'
+      )
+    ).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ featureId: blockFeatureId })
       ])
     );
   });
@@ -1566,7 +1636,9 @@ describe(
       const after = applied.derived.bodyRepresentations[bodyId]!;
       expect(after.mesh.vertices).toEqual(before.mesh.vertices);
       expect(after.mesh.indices).toEqual(before.mesh.indices);
-      expect(after.volume).toBe(before.volume);
+      expect(requireExactBody(after).volume).toBe(
+        requireExactBody(before).volume
+      );
       expect(after.faceCount).toBe(before.faceCount);
       expect(after.topology?.faces.map((face) => face.reference)).toEqual(
         before.topology?.faces.map((face) => face.reference)
@@ -1651,7 +1723,7 @@ describe(
         const bodyId = imported.bodyOrder[0]!;
         const before = imported.derived.bodyRepresentations[bodyId]!;
         expect(
-          before.topology?.recognizedImportedFeatures?.map(
+          requireExactBody(before).topology?.recognizedImportedFeatures?.map(
             (feature) => feature.kind
           )
         ).toContain(expectations[style].proof);
@@ -1701,7 +1773,9 @@ describe(
         const after = applied.derived.bodyRepresentations[bodyId]!;
         expect(after.mesh.vertices).toEqual(before.mesh.vertices);
         expect(after.mesh.indices).toEqual(before.mesh.indices);
-        expect(after.volume).toBe(before.volume);
+        expect(requireExactBody(after).volume).toBe(
+          requireExactBody(before).volume
+        );
         expect(after.faceCount).toBe(before.faceCount);
         expect(
           listFeaturesInOrder(applied).filter(
@@ -1766,7 +1840,9 @@ describe(
         const liveBody = Object.values(
           manager.document.derived.bodyRepresentations
         ).find((body) => !body.consumed && body.exportableStep);
-        const proof = liveBody?.topology?.recognizedImportedFeatures?.find(
+        const proof = requireExactBody(
+          liveBody
+        )?.topology?.recognizedImportedFeatures?.find(
           (feature) => feature.kind === proofKind
         );
         expect(proof).toBeDefined();
@@ -1830,9 +1906,9 @@ describe(
 
     it('publishes and parses only pairs with a real changed-value proof', () => {
       const bodyId = imported.bodyOrder[0]!;
-      const pairs =
-        imported.derived.bodyRepresentations[bodyId]?.topology
-          ?.opposingPlanarFacePairs;
+      const pairs = requireExactBody(
+        imported.derived.bodyRepresentations[bodyId]
+      )?.topology?.opposingPlanarFacePairs;
       expect(
         pairs?.map((pair) => pair.distance).sort((left, right) => left - right)
       ).toEqual([8, 12, 20]);
@@ -1854,8 +1930,9 @@ describe(
       ).toHaveLength(proposal.operations.length);
 
       const withoutProof = structuredClone(imported);
-      for (const pair of withoutProof.derived.bodyRepresentations[bodyId]!
-        .topology?.opposingPlanarFacePairs ?? []) {
+      for (const pair of requireExactBody(
+        withoutProof.derived.bodyRepresentations[bodyId]!
+      ).topology?.opposingPlanarFacePairs ?? []) {
         pair.provenChangedDistance = pair.distance;
       }
       expect(
@@ -1911,7 +1988,9 @@ describe(
       const after = applied.derived.bodyRepresentations[bodyId]!;
       expect(after.mesh.vertices).toEqual(before.mesh.vertices);
       expect(after.mesh.indices).toEqual(before.mesh.indices);
-      expect(after.volume).toBe(before.volume);
+      expect(requireExactBody(after).volume).toBe(
+        requireExactBody(before).volume
+      );
       expect(after.faceCount).toBe(before.faceCount);
       expect(after.topology?.faces.map((face) => face.reference)).toEqual(
         before.topology?.faces.map((face) => face.reference)
@@ -1952,8 +2031,8 @@ describe(
           desired,
           7
         );
-        expect(after.volume).toBeCloseTo(
-          before.volume * (desired / edit.sourceDistance),
+        expect(requireExactBody(after).volume).toBeCloseTo(
+          requireExactBody(before).volume * (desired / edit.sourceDistance),
           6
         );
         expect((after.bbox.min[axis] + after.bbox.max[axis]) / 2).toBeCloseTo(

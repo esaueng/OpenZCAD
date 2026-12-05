@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Copy, Download, Search, Trash2 } from 'lucide-react';
+import { Copy, Download, Search, ShieldCheck, Trash2 } from 'lucide-react';
 import {
   ACTIVITY_LEVEL_LABELS,
   ACTIVITY_SOURCE_LABELS,
@@ -130,11 +130,7 @@ export function ActivityLogSettings({
   };
 
   return (
-    <Section
-      title="Activity log"
-      intro="This session’s messages and errors. Kept in this tab, never sent."
-      wide
-    >
+    <Section title="Activity log" wide>
       <div className="activity-log" role="region" aria-label="Activity log">
         <div className="activity-log-toolbar">
           <label className="activity-log-search">
@@ -289,6 +285,10 @@ export function ActivityLogSettings({
           ))}
         </ol>
       </div>
+      <p className="settings-footnote">
+        <ShieldCheck size={14} aria-hidden="true" />
+        <span>This session only. Kept in this tab, never sent.</span>
+      </p>
       {confirmDialog}
     </Section>
   );

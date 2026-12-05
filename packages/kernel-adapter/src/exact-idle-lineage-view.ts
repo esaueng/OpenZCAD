@@ -43,6 +43,9 @@ function independentLineageOutput(
     data.featureKind === 'extrude' &&
     (data.operation === undefined || data.operation === 'new-body') &&
     (data.endCondition === undefined || data.endCondition === 'blind') &&
+    // F01 (v172): a start plane is a frame resolved from earlier history
+    // (a face through its lineage, a datum from wherever it stands).
+    data.startPlane === undefined &&
     findSketch(document, data.sketchId)?.planeRef.type === 'canonical'
   );
 }
@@ -58,7 +61,10 @@ export function supportsIdleLineageView(
     (data.featureKind === 'sketch' &&
       findSketch(document, data.sketchId)?.planeRef.type === 'canonical') ||
     data.featureKind === 'boolean' ||
-    (data.featureKind === 'transform' && !data.axisRotation && !data.csysAlign)
+    (data.featureKind === 'transform' &&
+      !data.axisRotation &&
+      !data.csysAlign &&
+      !data.referenceAlign)
   );
 }
 

@@ -1244,7 +1244,9 @@ Decided 2026-10-19, on the evidence of the library spike
   module Worker on cipher suite 0x0002. Every MLS crate is pinned to an exact
   version (`=0.56.0` and its matching companions). A version bump is a
   reviewed change of its own, never a range update. Licences are
-  permissive (the spike found no copyleft in the dependency tree).
+  permissive (the spike found no copyleft in the dependency tree). The
+  current 0.58.0 pin uses the [vendored crates.io release](../../packages/mls/crate/vendor/README.md)
+  while the ReInit member-count fix awaits an upstream release.
 - **Why `mls-rs`.** The spike ran every scenario, including all the rejoin
   rules, in Node, Chrome, WebKit and Safari. Compared with OpenMLS it has
   smaller state (about 4 KB against 25–30 KB) and a smaller lazy WASM (407 KB
@@ -1564,6 +1566,22 @@ that may be "Keep both" or recovery copies of them.
   (`E2EE_PREFERENCE_UNVERIFIED`) rather than reading as no. A folder sync
   that meets the refusal mid-visit seals from its next round.
 
+### Encryption config on first use
+
+The hosted beta and stable web builds and their desktop and iOS bundles
+require a successful JSON response from `/api/e2ee/config` with a boolean
+`enabled` before a device without a pinned opt-in or post-quantum floor
+creates an account project or writes a library record. Either boolean is
+a valid answer and the normal encryption decision follows. A 404, HTML
+page or malformed reply stops the write. For a new project, the client shows
+“Can’t reach the encryption service” and offers Retry, which requests fresh
+config. Existing device pins continue to apply.
+
+The client selects this policy at build time with
+`OZ_REQUIRE_E2EE_CONFIG`. Self-hosted web builds leave it off so a missing
+encryption route still supports plaintext-only deployments. See
+[Self-hosting](../SELF_HOSTING.md#end-to-end-encryption).
+
 ### Account settings
 
 Settings are the user's own words and habits: custom assistant
@@ -1618,10 +1636,39 @@ account whose library is encrypted (the rule above) stores them sealed.
   settings, as accounts that store them readable always have. A save that
   merged becomes the new base, so an edit queued behind it merges too, and the
   state survives a reload; the page folds the merged result into what it
-  shows, keeping edits made meanwhile. A record sealed before an account-key
-  rotation is opened with that older key through the account-key history
-  (each replaced key is wrapped under its successor) and resealed under the
-  current one. A device that cannot open the record (keys locked, behind its
+  shows, keeping edits made meanwhile. A record sealed under a replaced
+  account key opens only when it is exactly the record this device last
+  opened or wrote (its digest is kept in device storage, and a read with
+  locked keys leaves it alone), with the key the page held until it saw the
+  rotation or through the account-key history across identity generations
+  (each replaced key is wrapped under its successor), and is resealed under
+  the current key at once. The replaced key vouches for nothing else,
+  whatever its sequence (#2618): a removed device, or a K₁ recovered from a
+  Seal 1 copy, could otherwise write settings, custom instructions included,
+  that every device adopts. Such a record is superseded: the device keeps
+  its own values, and its next save replaces the record rather than waiting
+  for a device that may never come back, past the record's sequence unless
+  that is above the Worker's restart ceiling (it can then only be forged).
+  The carry-over is per device and durable (`accountRecordRotation.ts`):
+  the page about to rotate reads the records first, under the key it is
+  replacing; once its key changes it carries what it accepted over; and the
+  commitment it last carried the records to is kept, so a later unlock under
+  any other key (a closed page, a rotation on another device) carries them
+  over through the history until every record kind succeeds. The page about
+  to rotate reads every record whose route is open, whether or not it ever
+  opened that record before: under the key being replaced it is the
+  account's own content, accepted only while that key is still the current
+  one when the read completes. A kind whose route is closed to the account
+  for now (link names and consents while encrypted projects are off) is not
+  asked and keeps the carry-over pending, since the flag may return over
+  records still there. Cancelled invitations are served to read whatever
+  the flags, so that read always runs; only their write waits for sharing. The
+  Worker stores a sealed record only when its header's commitment names the
+  key the device-list head certifies, fenced on that head in the same
+  statement (`sealedRecordSequence.ts`), and answers 409; the browser then reads the account
+  again and seals its pending edit under the key it holds. A save also checks,
+  right before it sends, that the page still holds the key it sealed with,
+  and seals from its own copy of it. A device that cannot open the record (keys locked, behind its
   pin, altered, or a key it cannot reach) saves the readable part only and
   reports the rest as kept on this device (`SETTINGS_SEAL_DEFERRED`), so its
   edit stays pending instead of reading as saved. The device keeps one copy
@@ -2012,12 +2059,24 @@ settings, which an account whose library is not encrypted stores readable.
   and a record below the pin is not merged but replaced by its own copy at a
   higher sequence. The Worker also refuses any write whose header sequence
   is not above the stored one, so no device or replayed request lowers it.
-- **Account-key rotation.** A record whose commitment names an older account
-  key is opened with that key through the account-key history, across
-  identity generations (a recovery-key replacement keeps the old key only
-  there), and resealed under the current key on the next write. A record sealed
-  under any key this browser cannot reach now is treated as unreadable, not
-  replaced: the key may be a newer one this browser has not caught up with,
+- **Account-key rotation.** A record whose commitment names a key this
+  account replaced (a removal, a recovery-key replacement, the post-quantum
+  switch) is opened, with the key the page held until it saw the rotation or
+  through the account-key history across identity generations (a
+  recovery-key replacement keeps the old key only there), only when it is
+  exactly the record this browser last opened or wrote, by digest: content
+  it already accepted under its key of the time, which it then reseals. Any
+  other record under a replaced key, at this browser's pin or past it, is
+  superseded (#2618): a removed device, or a K₁ recovered from a Seal 1
+  copy, could write it. The browser shows its own copy, and its next save
+  replaces the record with that copy; the carry-over after a rotation
+  (`accountRecordRotation.ts`, as for settings) also adds names the browser
+  holds that the record lacks, so a browser whose names another replaced
+  puts them back. The Worker stores a record only when its
+  commitment names the key the device-list head certifies, fenced on that
+  head in the same statement, as for settings and cancelled invitations. A
+  record sealed under any key this browser cannot reach now is treated as
+  unreadable, not replaced: the key may be a newer one this browser has not caught up with,
   or the history may have failed to load, and replacing it could lose names
   only another device holds. Unlike folders, link names are never
   overwritten on that basis.
@@ -2252,15 +2311,15 @@ statement bounded that. Two rules bound it again:
   `chainIssuedAt`, the issuance of the invitation's first statement, which
   every renewal keeps. Layout after the signer key hash: `u64 chainIssuedAt |
   u8 identity (0 or 1) [| 32-byte invitee identity key hash] | u8 link (0 or
-  1) [| 32-byte link token hash]`. Every reader (the Worker, the owner's
-  browser before an Add, the invitee's browser before it accepts) refuses a
-  statement that expires more than 30 days after `chainIssuedAt`
-  (`MAX_PROJECT_INVITATION_CHAIN_MS`), or whose chain begins after it. A
-  version 1 to 3 statement is a chain of one: its own `issuedAt` begins it.
-  The Worker refuses a renewal whose chain start differs from the stored
-  statement's, and a new invitation whose chain does not start with itself.
-  An owner device never signs past the bound: the last renewal ends exactly
-  30 days after the first statement.
+  1. [| 32-byte link token hash]`. Every reader (the Worker, the owner's
+browser before an Add, the invitee's browser before it accepts) refuses a
+statement that expires more than 30 days after `chainIssuedAt`
+(`MAX_PROJECT_INVITATION_CHAIN_MS`), or whose chain begins after it. A
+version 1 to 3 statement is a chain of one: its own `issuedAt` begins it.
+     The Worker refuses a renewal whose chain start differs from the stored
+     statement's, and a new invitation whose chain does not start with itself.
+     An owner device never signs past the bound: the last renewal ends exactly
+     30 days after the first statement.
 - **The owner's own tombstones.** Cancelling (or declining) an invitation
   first records its id in one account record sealed under the account key
   (`INVITATION_TOMBSTONES_RECORD`, the
@@ -2268,7 +2327,8 @@ statement bounded that. Two rules bound it again:
   `OpenZCAD E2EE v1 invitation tombstones key`, additional-data label
   `OpenZCAD E2EE v1 invitation tombstones`, a NUL, the user id, a NUL and the
   header), stored opaque at `/api/e2ee/invitations/tombstones` (migration
-  0068). Content: JSON `{"version":1,"invitations":{invitationId:cancelledAt}}`,
+  0068; a `PUT` needs encrypted projects and sharing open, a `GET` is served
+  whatever they are). Content: JSON `{"version":1,"invitations":{invitationId:cancelledAt}}`,
   at most 60 KiB; entries older than 60 days, past every statement they could
   stop, are dropped when it is sealed. Writes merge (a union) against the
   revision read, with a sequence above both the device's pin and the stored
@@ -2287,7 +2347,15 @@ statement bounded that. Two rules bound it again:
   device that cannot read the record (keys locked, an account key it cannot
   reach, altered bytes, a sequence below its pin, or no record where it has
   seen one) renews nothing and adds nobody: it fails closed. While that
-  lasts, it cannot cancel either; the dialog says so.
+  lasts, it cannot cancel either; the dialog says so. After an account-key
+  rotation, a record under the replaced key counts only when it is exactly
+  the one this device accepted, by digest, and is then sealed under the new
+  key (#2618). Any other record under a replaced key, at the device's pin
+  or past it, vouches for nothing: the device answers from its own copy,
+  which holds every record it accepted (what the server could already make
+  it use by serving the last of them), and its next cancellation replaces
+  the record. The carry-over (`accountRecordRotation.ts`) also seals in
+  cancellations the device holds that the record lacks.
 
 **What remains.** As with every sealed record, the server can withhold the
 record from, or roll it back for, a device that never saw the newer copy (a
@@ -2853,6 +2921,7 @@ from here to Per-credential migration are the stage (b) working design.
    `test/e2ee-pq-switch.test.ts` (an archive reachable only through K₁, an
    epoch under K₂ whose archive is never opened, a version saved after the
    switch, and the passkey unlock from Settings).
+
 5. **Recovery key first.** The switch must verify the recovery key
    **before** catch-up, so an account without it changes no project
    state. **Resolved** in the prepare phase (PR #2592):
@@ -2920,8 +2989,19 @@ I audited every statement kind in `packages/crypto/src` against this rule:
 | share authority, share link grant, tombstone, key wrap, forget, registration, comment grant          | owner or member device                     | project and share id                                                                                                     | version 1, stage (c) |
 | project invitation, invitation acceptance (`invitations.ts`)                                         | device                                     | project and invitation id                                                                                                | version 1, stage (c) |
 
-Assistant consent, account records and library folders use HMAC under
-symmetric keys, not signatures. They need no change.
+Assistant consent, account records and library folders use HMAC or AEAD
+under symmetric keys, not signatures, so their algorithms need no change.
+Their keys do: every one derives from the account key, which the switch
+replaces (K₁ to K₂), and K₁ keeps Seal 1 copies. So after the switch, as
+after every rotation, each device MACs or reseals under K₂ exactly the
+records it accepted under K₁ (settings, link names, cancelled invitations
+and assistant consents, `accountRecordRotation.ts`, durable across a closed
+page; the project preference through `resealProjectPreference`). K₁ vouches
+for no other record, whatever its sequence, on the device that rotated or
+any other (#2618): readers treat such a record as superseded, and a device's
+next save (for a consent, choosing again) replaces it, so none waits on a
+device that may never return. Library folders are rebuilt from each
+device's own copy instead.
 
 **Why project records wait.** A switched author's version log and key
 archives mix pre-floor and post-floor records. Nothing authenticated says
@@ -3068,6 +3148,31 @@ append it does the following:
   - It is keyed by **user id, not identity**. An identity replacement's
     new genesis entry must therefore itself be version 4 and hybrid
     signed. A marked client refuses a replacement list without that.
+  - Only the user removes it, on each browser that holds it, with an
+    explicit **reset** in Settings after a confirmation: "forget the keys
+    this browser remembers from an earlier version of this account". It
+    clears that browser's floor marker, device-list pin and device keys for
+    the account. Nothing a server answers triggers it, an erasure answer
+    included.
+    - The reset is offered only while the stored trust cannot be
+      satisfied: a list the pin or marker refuses (including no list
+      while a pin remains), or no account on the server while the marker
+      remains. User ids are stable per email, so after an erasure a new
+      setup in that browser is otherwise refused as a downgrade.
+    - An erasure answer retires neither the pin nor the marker, so a false
+      one leaves the live account verifiable, and recoverable with the
+      recovery key, when the server serves its list again.
+    - The reset clears exactly the pin and marker the offer was shown for,
+      read from storage (never one page's memory). It re-reads them before
+      and under the device lock and refuses if another tab changed them.
+      Under the lock it cancels this device's approval request (a failure
+      keeps it), deletes the device keys, then removes the marker and last
+      the pin, each compared and removed in one step. A failure leaves the
+      offer standing for a retry. If the pin moved after the marker went,
+      the reset puts the marker back unless another tab recorded one, and
+      refuses.
+    - Afterwards that browser trusts the next list on first sight, as a new
+      browser does. The user accepts this by confirming.
 - From then on, for that account, the client refuses on **send and
   receive**:
   - any Seal 1 record, with one exception: the read-only **historical
@@ -3479,13 +3584,13 @@ own device that was offline at the switch, or to a contact.
 
 ### Ordering
 
-| Stage | What ships                                                                                                                                                                                                                                                                                                                                                                                                                                   | Who it affects                                                                                       |
-| ----- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| a     | **Merged.** ML-KEM-768 behind its interface, the Seal 2 reader and writer, `@noble/post-quantum` 0.7.1, the `@openzcad/crypto/post-quantum` entry, ACVP and pinned Seal 2 vectors (PR #2583)                                                                                                                                                                                                                                                 | Library primitives used by stage (b).                                                                |
-| b     | **Implemented behind the closed rollout gate.** ML-DSA-65, desktop crates, hybrid-signature verifiers, device-list version 4, PQ key announcements; per-account switch: PQ keys on every device and on each migrated credential, the PQ floor, identity extension and account-key rotation, Seal-2-only delivery, the historical passkey unlock, hybrid-only new account-scoped signatures                                                   | Each eligible account, once the gate opens and the owner starts the switch                           |
-| c     | **Approved (owner, 2026-12-03)** by the follow-up amendment of 2026-12-03. MLS-group signatures, the shared-group PQ MLS transition by ReInit, and share-key rotation; each implementation PR gets its own review                                                                                                                                                                                                                            | Each project, once all its members switched, its cut-off passed or its owner moved it early          |
-| d     | Specified, not yet approved. Per-account deletion of Seal 1 records; deleting P-256 MLS state (old groups, KeyPackages, leaf records) waits for stage (c). Symmetric archive chains (`previous-account-key`, `archived-project-key`, project-key wraps under old account keys) are kept                                                                                                                                                      | Each account, after its credential and recovery-test conditions and a grace period (default 30 days) |
-| e     | Specified, not yet approved. Clients and the Worker refuse version 1 writes of account-scoped formats for every account; project-scoped and MLS formats follow stage (c)                                                                                                                                                                                                                                                                     | Released once the switch has shipped long enough; reading old data is unaffected                     |
+| Stage | What ships                                                                                                                                                                                                                                                                                                                                                                                 | Who it affects                                                                                       |
+| ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------- |
+| a     | **Merged.** ML-KEM-768 behind its interface, the Seal 2 reader and writer, `@noble/post-quantum` 0.7.1, the `@openzcad/crypto/post-quantum` entry, ACVP and pinned Seal 2 vectors (PR #2583)                                                                                                                                                                                               | Library primitives used by stage (b).                                                                |
+| b     | **Implemented behind the closed rollout gate.** ML-DSA-65, desktop crates, hybrid-signature verifiers, device-list version 4, PQ key announcements; per-account switch: PQ keys on every device and on each migrated credential, the PQ floor, identity extension and account-key rotation, Seal-2-only delivery, the historical passkey unlock, hybrid-only new account-scoped signatures | Each eligible account, once the gate opens and the owner starts the switch                           |
+| c     | **Approved (owner, 2026-12-03)** by the follow-up amendment of 2026-12-03. MLS-group signatures, the shared-group PQ MLS transition by ReInit, and share-key rotation; each implementation PR gets its own review                                                                                                                                                                          | Each project, once all its members switched, its cut-off passed or its owner moved it early          |
+| d     | Specified, not yet approved. Per-account deletion of Seal 1 records; deleting P-256 MLS state (old groups, KeyPackages, leaf records) waits for stage (c). Symmetric archive chains (`previous-account-key`, `archived-project-key`, project-key wraps under old account keys) are kept                                                                                                    | Each account, after its credential and recovery-test conditions and a grace period (default 30 days) |
+| e     | Specified, not yet approved. Clients and the Worker refuse version 1 writes of account-scoped formats for every account; project-scoped and MLS formats follow stage (c)                                                                                                                                                                                                                   | Released once the switch has shipped long enough; reading old data is unaffected                     |
 
 ### Access preservation and limits
 
@@ -4130,14 +4235,14 @@ committed WASM package, Worker route, migration or flag.
   with a one-line patch to its ReInit check, and 0.58.0. Every case met its expectation: Node 30 of 30 cases on 0.56.0 and on 0.58.0 and 23 of 23 on the patched build; Chromium and WebKit 27 of 27 on 0.56.0 and on 0.58.0. Sizes agree across hosts to within about 30 bytes.
   Safari and WKWebView did not run (see item 1).
 
-| Item | Verdict | Outcome |
-| --- | --- | --- |
-| 1. The PQ provider in WASM | **Partly settled** | Passes in Node, Chromium and WebKit, including the full PR #748 main and rejoin scenarios on 0xF002 and provider conformance. Safari and WKWebView remain. |
-| 2. ReInit with a sparse old tree | **Settled: fails as released** | mls-rs refuses the new group with `NotASubgroup` whenever a blank leaf lies left of the rightmost member. A one-line upstream fix, or the fresh-group fallback, works. An owner decision is needed. |
-| 3. Private-use suite through ReInit and KeyPackages | **Settled** | ReInit to 0xF002 works, and an offline device joins by its last-resort KeyPackage. Last-resort packages have no library reuse limit, so the Worker must set one. |
-| 4. Message sizes | **Settled: limits exceeded** | At the 50-member cap a one-joiner Welcome and the transition Welcome exceed `MAX_WELCOME_BYTES`. The leaf certification dominates. A reviewed change is needed. |
-| 5. The tightened PQ policy | **Partly settled** | The MLS-rules part passes, and the unchanged classical scenarios still pass with it on. The `firstKeyEpoch` lookups are application code the spike does not reach. |
-| 6. The mls-rs bump | **Settled: clean** | The production crate builds against 0.58.0 with no source change and passes its tests. The bump PR was not opened. |
+| Item                                                | Verdict                        | Outcome                                                                                                                                                                                             |
+| --------------------------------------------------- | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1. The PQ provider in WASM                          | **Partly settled**             | Passes in Node, Chromium and WebKit, including the full PR #748 main and rejoin scenarios on 0xF002 and provider conformance. Safari and WKWebView remain.                                          |
+| 2. ReInit with a sparse old tree                    | **Settled: fails as released** | mls-rs refuses the new group with `NotASubgroup` whenever a blank leaf lies left of the rightmost member. A one-line upstream fix, or the fresh-group fallback, works. An owner decision is needed. |
+| 3. Private-use suite through ReInit and KeyPackages | **Settled**                    | ReInit to 0xF002 works, and an offline device joins by its last-resort KeyPackage. Last-resort packages have no library reuse limit, so the Worker must set one.                                    |
+| 4. Message sizes                                    | **Settled: limits exceeded**   | At the 50-member cap a one-joiner Welcome and the transition Welcome exceed `MAX_WELCOME_BYTES`. The leaf certification dominates. A reviewed change is needed.                                     |
+| 5. The tightened PQ policy                          | **Partly settled**             | The MLS-rules part passes, and the unchanged classical scenarios still pass with it on. The `firstKeyEpoch` lookups are application code the spike does not reach.                                  |
+| 6. The mls-rs bump                                  | **Settled: clean**             | The production crate builds against 0.58.0 with no source change and passes its tests. The bump PR was not opened.                                                                                  |
 
 1. **The PQ provider in WASM — partly settled.**
    - Conformance (`run_conformance`):
@@ -4169,14 +4274,14 @@ committed WASM package, Worker route, migration or flag.
    - Results (`reinit-*`, ReInit from 0x0002 to 0xF002, one device
      offline):
 
-     | Old tree | Released 0.56.0 and 0.58.0 | Patched |
-     | --- | --- | --- |
-     | 4 leaves, no blank | joins | joins |
-     | 5 leaves, rightmost removed | joins (trailing blank trimmed) | joins |
-     | 5 or 6 leaves, a middle leaf removed | `NotASubgroup` | joins |
-     | 9 leaves, three removed | `NotASubgroup` | joins |
-     | 6 leaves, a middle and the rightmost removed | `NotASubgroup` | joins |
-     | a remaining leaf without a KeyPackage (dense or sparse) | `NotASubgroup` | `NotASubgroup` |
+     | Old tree                                                | Released 0.56.0 and 0.58.0     | Patched        |
+     | ------------------------------------------------------- | ------------------------------ | -------------- |
+     | 4 leaves, no blank                                      | joins                          | joins          |
+     | 5 leaves, rightmost removed                             | joins (trailing blank trimmed) | joins          |
+     | 5 or 6 leaves, a middle leaf removed                    | `NotASubgroup`                 | joins          |
+     | 9 leaves, three removed                                 | `NotASubgroup`                 | joins          |
+     | 6 leaves, a middle and the rightmost removed            | `NotASubgroup`                 | joins          |
+     | a remaining leaf without a KeyPackage (dense or sparse) | `NotASubgroup`                 | `NotASubgroup` |
 
    - What matters is the tree at the ReInit: a blank leaf that lies left
      of a surviving leaf, left by a removal that no later Add has refilled
@@ -4185,7 +4290,8 @@ committed WASM package, Worker route, migration or flag.
      creates such blanks whenever a removed leaf has a surviving leaf to
      its right, so as released the ReInit path fails for most real
      projects.
-   - **The patch** (`reinit-member-count.patch`) compares member counts
+   - **The patch** (upstream [awslabs/mls-rs#424](https://github.com/awslabs/mls-rs/pull/424),
+     carried in `packages/mls/crate/vendor/mls-rs`) compares member counts
      (`members_iter().count()`) instead. RFC 9420 requires the old members
      to be in the new group; it does not require the same tree width. With
      it, every sparse layout reaches epoch 1 with all members agreeing, the
@@ -4247,19 +4353,18 @@ committed WASM package, Worker route, migration or flag.
    with one device per member; 100 leaves is two devices each. Bytes;
    **bold** exceeds the 256 KiB (262,144-byte) Worker limit.
 
-   | Message | Classical, 50 | PQ, 16 | PQ, 50 | PQ, 50, v2 cert | PQ, 50, no tree | Classical, 100 | PQ, 100 |
-   | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-   | KeyPackage | 543 | 6,222 | 6,220 | 2,913 | 6,221 | 545 | 6,222 |
-   | Path Commit (steady state) | 2,914 | 19,757 | 30,549 | 27,238 | 30,547 | 5,071 | 53,471 |
-   | Add Commit, one joiner | 5,171 | 26,026 | 56,178 | 49,562 | 56,180 | 8,953 | 95,962 |
-   | Remove Commit | 6,493 | 18,558 | 69,230 | 65,923 | 69,231 | 12,129 | 128,277 |
-   | External Commit (rejoin) | 6,526 | 19,681 | 70,353 | 67,046 | 70,353 | 12,164 | 129,401 |
-   | Welcome, one joiner | 24,064 | 97,095 | **264,966** | 96,193 | 3,889 | 46,480 | **514,377** |
-   | Add Commit, all members (transition) | 27,636 | 103,420 | **317,408** | 151,950 | **317,398** | 54,874 | **629,646** |
-   | Welcome, all members (transition) | 32,232 | 103,559 | **317,310** | 151,854 | 65,043 | 63,850 | **629,144** |
-   | GroupInfo with external key | 23,422 | 90,874 | 258,741 | 93,278 | 258,727 | 45,839 | **508,155** |
-   | Ratchet tree alone | 20,749 | 88,582 | 254,886 | 89,422 | 254,873 | 40,867 | 502,000 |
-
+   | Message                              | Classical, 50 |  PQ, 16 |      PQ, 50 | PQ, 50, v2 cert | PQ, 50, no tree | Classical, 100 |     PQ, 100 |
+   | ------------------------------------ | ------------: | ------: | ----------: | --------------: | --------------: | -------------: | ----------: |
+   | KeyPackage                           |           543 |   6,222 |       6,220 |           2,913 |           6,221 |            545 |       6,222 |
+   | Path Commit (steady state)           |         2,914 |  19,757 |      30,549 |          27,238 |          30,547 |          5,071 |      53,471 |
+   | Add Commit, one joiner               |         5,171 |  26,026 |      56,178 |          49,562 |          56,180 |          8,953 |      95,962 |
+   | Remove Commit                        |         6,493 |  18,558 |      69,230 |          65,923 |          69,231 |         12,129 |     128,277 |
+   | External Commit (rejoin)             |         6,526 |  19,681 |      70,353 |          67,046 |          70,353 |         12,164 |     129,401 |
+   | Welcome, one joiner                  |        24,064 |  97,095 | **264,966** |          96,193 |           3,889 |         46,480 | **514,377** |
+   | Add Commit, all members (transition) |        27,636 | 103,420 | **317,408** |         151,950 |     **317,398** |         54,874 | **629,646** |
+   | Welcome, all members (transition)    |        32,232 | 103,559 | **317,310** |         151,854 |          65,043 |         63,850 | **629,144** |
+   | GroupInfo with external key          |        23,422 |  90,874 |     258,741 |          93,278 |         258,727 |         45,839 | **508,155** |
+   | Ratchet tree alone                   |        20,749 |  88,582 |     254,886 |          89,422 |         254,873 |         40,867 |     502,000 |
    - `PQ, 50, v2 cert` keeps the 73-byte certification on 0xF002, and
      `PQ, 50, no tree` drops the ratchet-tree extension from Welcomes and
      sends the tree out of band (GroupInfo still carries it). Together they
@@ -4311,10 +4416,12 @@ committed WASM package, Worker route, migration or flag.
        storing the authority record's GroupInfos by hash outside it,
        reducing the sizes first (the next two options), and raising
        limits only for what remains;
+
      - send the ratchet tree out of band, as an encrypted blob the Welcome
        names by hash, dropping the ratchet-tree extension;
      - carry the ML-DSA-65 certification outside the leaf credential, for
        example by hash in the credential and the bytes in the device list.
+
 5. **The tightened PQ policy — partly settled.** The spike's MLS rules
    apply only to 0xF002 groups (`policy-pq`, `policy-classical`):
    - an Update or Add by reference is refused, and the same Add inline is
@@ -4374,9 +4481,10 @@ amendment, which the owner accepted on 2026-12-03.
   dependencies. The amendment flags them as such.
 - **ReInit route: carry the member-count patch.** mls-rs is patched with
   the one-line `NotASubgroup` member-count fix
-  (`reinit-member-count.patch`). The patch is pinned: a
-  `[patch.crates-io]` entry against a fixed commit of a fork. The fix is
-  sent upstream, and the patch is dropped once a release contains it. The
+  (upstream awslabs/mls-rs#424; see `packages/mls/crate/vendor/README.md`).
+  A local `[patch.crates-io]` entry selects
+  the checksum-verified 0.58.0 release with the fix applied. The patch is
+  dropped in the reviewed bump to a release that includes the fix. The
   transition keeps the reinit PSK. The fresh-group fallback is not used.
 - **Sizes: shrink both ways.** PQ leaves keep the version 2 leaf
   certification (73 bytes), and the ratchet tree travels outside the
@@ -4610,18 +4718,17 @@ amendment governs.
   - It is offered upstream as
     [awslabs/mls-rs#424](https://github.com/awslabs/mls-rs/pull/424), with
     a regression test that fails without it.
-  - Until a release contains it, `packages/mls/crate/Cargo.toml` takes
-    mls-rs from a fork through `[patch.crates-io]`, pinned to one commit:
-    `petertoday/mls-rs` at `081ba1345451bb7ce37a2dddd54a2f7f7fd350f8`,
-    which is the 0.58.0 tag plus that one commit (branch
-    `v0.58.0-reinit-member-count`). `Cargo.lock` records the commit.
+  - Until a release contains it, `packages/mls/crate/Cargo.toml` uses a
+    local `[patch.crates-io]` entry pointing to `packages/mls/crate/vendor/mls-rs`.
+    It contains the checksum-verified crates.io 0.58.0 source with the
+    #424 patch applied. The [vendoring notes](../../packages/mls/crate/vendor/README.md)
+    record the checksum, licenses, and bump procedure.
   - A crate test in `packages/mls/crate` runs a ReInit from an old tree
     with an interior blank leaf. It fails if a later bump drops the patch
     before upstream has the fix.
   - The patch is removed in the bump to the first mls-rs release that
-    contains the fix. If upstream declines it, the fork stays pinned, and
-    each later mls-rs bump re-applies the one commit and re-runs that
-    test.
+    contains the fix. Each bump to a release that still needs the fix
+    re-vendors the new source, reapplies the patch, and reruns the test.
 - **The PQ provider**: the spike's `pq.rs`, moved into
   `packages/mls/crate`.
   - It wraps `mls-rs-crypto-rustcrypto` and serves the private-use suite
@@ -4634,7 +4741,8 @@ amendment governs.
 - **New dependencies** — accepted by the owner, 2026-12-03, and flagged
   here as **unaudited**: `hpke` 0.15.2 (rust-hpke), `ml-kem` 0.3.4 and
   `p256` 0.14, pure Rust, pinned exactly.
-  - They join the outside review's scope, with the pinned fork commit.
+  - They join the outside review's scope, along with the vendored mls-rs
+    release and its applied patch.
   - With mls-rs 0.58.0 the build carries one `p256` version.
   - KEM 0x0050 follows a draft. If the final RFC changes the combiner or
     its encoding, the new form gets a new private-use suite and projects
@@ -5039,5 +5147,267 @@ These add to the working design's Required tests.
 - This amendment had an independent review in PR #2610 and was accepted
   by the owner on 2026-12-03. Each implementation PR gets its own.
 - The outside review's scope gains `hpke` 0.15.2, `ml-kem` 0.3.4,
-  `p256` 0.14, mls-rs 0.58.0 with the pinned fork commit, and the 0xF002
+  `p256` 0.14, the vendored mls-rs 0.58.0 with the ReInit patch, and the 0xF002
   provider.
+
+## Amendment 2026-12-04: Commit authority by role
+
+### Status
+
+- **DECIDED (owner, 2026-12-04)**, issue #2667 item 1, for audit finding
+  `csf_4113490f` (an encrypted-project viewer can poison the canonical MLS
+  epoch with an internally invalid Commit; evidence in #2650). The owner
+  then chose, on review of #2698 (option A), to let a viewer commit a
+  member's departure only as that member signed it, instead of adding
+  recovery paths for departures only viewers could see. This amendment
+  records the rule and how the Worker enforces it.
+- It changes what the Worker sequences. It changes no MLS policy rule
+  (`policy.rs`), no wire format, and no D1 schema.
+
+### The rule
+
+The owner and editors submit any canonical MLS Commit for an encrypted
+project, as before. A viewer's Commit is sequenced only when it changes
+nothing but its own leaves and the leaves of members who left by their own
+signed SelfRemove, and rejects no stored proposal:
+
+| Kind                            | The Commit                                                                                                                                                                                                                                                                                                                                                                 |
+| ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| External rejoin of its own leaf | An External Commit (sender `new_member_commit`) with one ExternalInit, any PSKs (the rejoin PSK), and Removes only of leaves of the viewer's own identity (the last-leaf replacement). Its UpdatePath installs a leaf whose credential names the viewer and the device that signed the submission. A viewer's devices that the owner's Add did not bring in join this way. |
+| Updates for its own devices     | A member Commit sent from one of the viewer's leaves, whose proposals by value are only Removes of the viewer's other leaves (a device removal's rotation), or none (a path update of its own leaf). Its path installs a leaf of the viewer.                                                                                                                               |
+| A member's own departure        | The same member Commit may also commit by reference the SelfRemove proposals pending in its epoch, each exactly as its departing member signed it and the Worker stored it (`commitPendingDepartures`, as before).                                                                                                                                                         |
+| Self-removal                    | The SelfRemove proposal (`leaveProject`, unchanged: a proposal, never a Commit by the leaver), preceded by the member Commit that removes the viewer's other leaves, which is the kind above.                                                                                                                                                                              |
+
+Anything else is the owner's or an editor's: Removes of another identity's
+leaf by value, role and other GroupContext changes, Adds, proposals by
+reference that are not a stored departure, rejecting a stored proposal
+(`rejectedProposals`, which settles it for good and so would let a viewer
+cancel another member's departure), and anything else the MLS
+policy would let a member do, now or later. In particular the stage (c)
+superseded-leaf Remove of another identity's leaf (Amendment 2026-12-03,
+open issue 5) is the owner's or an editor's.
+
+### What the Worker can observe
+
+The Worker holds no group secret. It judges a Commit by what is cleartext
+in the bytes the members' engines process, never by a label the request
+states.
+
+- **Commits are PublicMessages.** `policy.rs` `encryption_options` keeps
+  handshake messages public, and the post-quantum amendment does not change
+  that: 0xF002 groups differ in their HPKE KEM, not in framing. A
+  PublicMessage Commit shows its sender (type and leaf index), every
+  proposal by value with its type and body (a Remove's target as a leaf
+  index), every proposal by reference as its `ProposalRef`, and the leaf
+  node its UpdatePath installs, whose credential names the user and device
+  (RFC 9420 §6.2, §12.4; `DeviceCredential`, credential type 0xF0A2).
+- **What it cannot see:** the confirmation and membership tags, the
+  encrypted path secrets, and the whole content of a PrivateMessage.
+- **Leaf identities.** A Remove names a leaf index, not an identity. The
+  Worker maps indices to identities with the ratchet-tree extension of the
+  GroupInfo stored for the Commit's epoch, which classical groups carry
+  (`session.rs` `group_info_message_allowing_ext_commit_with_extensions`).
+- **Departures.** Every pending SelfRemove is stored with the epoch it was
+  sent in, which is the epoch a Commit settling it is for, so the stored
+  GroupInfo holds that epoch's GroupContext and the departing leaf's
+  signature key. The Worker verifies the proposal's signature with them
+  (RFC 9420 §6.1, `FramedContentTBS`) and computes its `ProposalRef`
+  (§5.2: `RefHash("MLS 1.0 Proposal Reference", AuthenticatedContent)`).
+
+A viewer's Commit is sequenced only when all of these hold
+(`judgeViewerCommit`, `commitContent.ts`):
+
+- it is a PublicMessage. A PrivateMessage is refused, since its proposals
+  cannot be read;
+- every proposal by value is a Remove, PSK or ExternalInit, and the whole
+  message decodes exactly;
+- its sender kind matches the request's `kind` (also checked by the
+  framing check), a member Commit's sender leaf is the viewer's, a member
+  Commit carries no PSK or ExternalInit, and an External Commit carries no
+  proposal by reference;
+- every Remove by value targets a leaf of the viewer's identity, and a
+  member Commit does not remove its sender;
+- it states no proposal as rejected;
+- every proposal by reference is the `ProposalRef` of a stored pending
+  SelfRemove the request states as applied, each such proposal's
+  signature verifies against its sender leaf's key in the stored
+  GroupInfo, and that leaf's identity is the account the Worker stored it
+  from. Every proposal stated as applied is referenced. The settlement
+  check of slice 5-5 still requires the Commit to state every pending
+  proposal as applied or rejected;
+- an External Commit's path leaf names the viewer and the signing device,
+  and a member Commit's path leaf names the viewer;
+- the new GroupInfo's tree is the old tree, byte for byte, with only this
+  Commit's own changes applied: its Removes and the departing members'
+  leaves blanked, a member Commit's sender leaf replaced by the leaf node
+  its path installs, and, for an External Commit, that leaf node at the
+  leftmost blank leaf (RFC 9420 §12.4.3.2; mls-rs `insert_external_leaf`).
+  Every other leaf node, its encryption and signature keys, credential,
+  capabilities, extensions and signature included, must be unchanged.
+
+**Why the stored tree can be trusted.** The GroupInfo stored for an epoch
+comes from the Commit that made it. An owner's or editor's is trusted as
+their Commits are. A viewer's must pass the last check above, so a viewer
+cannot plant a tree that relabels or re-keys another member's leaf, for a
+later Remove, for a departure's signature check, or for a joiner that
+builds on the stored GroupInfo. Within the viewer's own identity, which
+device a leaf belongs to is the members' engines' check, as before. A
+tree stored before this amendment was never judged; see Residual risk.
+
+**Stage (c).** 0xF002 groups post their GroupInfo without the ratchet tree
+(Amendment 2026-12-03, The ratchet tree outside the Welcome), and their
+signatures are not ECDSA P-256. Until the tree store of Delivery step 6
+exists, the Worker has nothing to judge a viewer's leaves or a departure's
+signature by in such a group, and refuses the viewer's Commits there. Step
+6 must apply the same judgement to the stored tree the GroupInfo names by
+hash, after checking that hash, with that suite's signature and hash. No
+0xF002 group exists yet, so this changes nothing today.
+
+### Role races
+
+- The judgement decides the Commit's fence. A Commit a viewer could make
+  carries the member fence. Any other carries the writer fence: the
+  submitter must still be the owner or an editor when the sequencing batch
+  executes.
+- An editor demoted between admission and execution therefore writes
+  nothing, and is refused like a viewer (403 `E2EE_COMMIT_ROLE_FORBIDDEN`).
+  Its own-leaf Commits and departure Commits still land.
+- On an encrypted project a role change is itself a Commit (slice 5-4),
+  and the sequencer takes one Commit per epoch, so a demotion and an
+  editor's Commit for the same epoch cannot both land. The loser rebases
+  onto the new roles.
+
+### Errors and client behaviour
+
+- **403 `E2EE_COMMIT_ROLE_FORBIDDEN`**: a viewer's Commit beyond the kinds
+  above, or an editor's that a demotion overtook. The message says what
+  made it so. The browser drops the Commit, so no recovery resends it, and
+  reports `role-forbidden`. Dropping is not best effort: if the browser
+  cannot drop it from its stored session, that storage error is what the
+  caller sees, and the Commit stays recorded for the next recovery.
+- **409 `E2EE_PROPOSALS_PENDING`** when a proposal was stored after the
+  Commit was admitted and before it was sequenced: the Worker re-reads the
+  pending proposals when the sequencing batch wrote nothing, instead of
+  answering 401. The call that sent the Commit fails with that error; it
+  does not retry. The next call (the next write, catch-up or
+  `commitPendingDepartures`) processes the new proposal and commits again.
+- **401 `E2EE_SESSION_REQUIRED` comes first.** When the batch wrote
+  nothing, the Worker checks the session before any explanation a
+  concurrent change could give.
+- **A viewer does not reject.** A viewer whose engine refuses a stored
+  proposal cannot settle its epoch, so it commits nothing until an owner
+  or editor has rejected it. The sweeps of what is due
+  (`commitPendingDepartures`, and `ensureProjectRotated` when a device
+  opens the project) return without a Commit, leaving a due rotation until
+  the proposal is settled; a Commit the viewer asked for fails with
+  `role-forbidden` before it is sent. While the viewer's own rotation (a
+  removal of one of its devices) waits like this, the browser seals
+  nothing new under the current key, which the removed device may hold:
+  comments, view state and every other write fail with 409
+  `E2EE_MEMBER_ROTATION_PENDING` before an envelope is sent, and succeed
+  once the rotation lands. The removal reports the project as left, not
+  rotated. The Worker does not fence the member's own writes on its own
+  due rotation (it fences co-members' writes, slice 5-7): a browser that
+  sent one anyway would expose only that account's own write.
+- Everything else is as before: every member processes and settles the
+  proposals pending in its epoch before its Commit (a viewer by applying
+  them), and an External Commit waits while one is pending (409
+  `E2EE_DEPARTURE_PENDING`).
+
+### Residual risk and known limitations
+
+This narrows `csf_4113490f`. It does not close it.
+
+- **A viewer can still poison an epoch with an allowed kind.** The Worker
+  cannot check a Commit's confirmation tag or path secrets without group
+  secrets. A viewer can submit a self-update, a rejoin or a departure's
+  Commit with valid framing, identities and departures but a corrupt
+  confirmation tag, path secret or GroupInfo field, and members' engines
+  then refuse the canonical epoch, as before. What changes is that this is
+  the only thing a viewer's Commit can do beyond its own leaves and
+  members' own departures. Closing it needs an owner-acceptance or
+  rollback protocol, which the owner did not choose here.
+- **GroupInfos stored before this amendment (accepted, owner decision
+  2026-12-04).** One a viewer's Commit stored before deployment was never
+  judged. If a viewer planted a relabelled or re-keyed tree before then,
+  one later Remove judged by that tree could be sequenced. Members'
+  engines refuse a viewer's Remove of another identity's leaf (`policy.rs`
+  `filter_proposals`, `role-forbidden`), so the outcome is the poisoning
+  above, not a change of anyone's access. The next owner or editor Commit
+  replaces the tree. Closing this would need a migration recording whether
+  each stored tree was judged; the owner accepted the residual instead.
+- **Known limitation: a departure nobody with a session can commit.**
+  Trigger: a member has left (its SelfRemove is pending), and no remaining
+  member's device that holds the project's group state opens the project;
+  the owner's or an editor's device that lost its state then tries to
+  rejoin. An External Commit cannot carry a proposal by reference (RFC
+  9420 §12.4.3.2), so the rejoin waits (409 `E2EE_DEPARTURE_PENDING`), as
+  it did before this amendment. Workaround: open the project on an owner's
+  or editor's device that still holds its group state, which commits the
+  departure before anything else; a viewer's device that holds its state
+  does the same. The departure is already in force for access: the Worker
+  dropped the member's membership when it stored the proposal. In a stage
+  (c) group, until Delivery step 6, only the owner or an editor can commit
+  it.
+- **Known limitation: a departure whose member erased their account.**
+  Trigger: a member leaves and erases their account before anyone commits
+  the departure. Erasure clears the stored proposal's sender (migration
+  0039), so the Worker cannot tie its signature to an account and refuses
+  a viewer's Commit of it (403 `E2EE_COMMIT_ROLE_FORBIDDEN`). Workaround:
+  the owner or an editor opens the project, and their device commits it.
+  Until then a viewer's Commits wait.
+- **Known limitation: a proposal a viewer's engine refuses.** Only the
+  owner or an editor rejects one, so a viewer's own Commits wait until one
+  of them opens the project. An honest member's SelfRemove is one every
+  engine accepts, so this takes a faulty or malicious client, or a server
+  fault.
+
+### Required tests
+
+- `test/e2ee-commit-authority.test.ts`, with the real client, engine and
+  Worker over SQLite:
+  - each allowed viewer kind is sequenced: its first External Commit and a
+    second device's rejoin, an update of its own leaf, a Remove of its own
+    other leaf, and leaving;
+  - a viewer's disallowed Commit is refused with 403 and changes nothing:
+    a Remove of the owner's or an editor's leaf, a GroupContextExtensions
+    or Add proposal, a proposal by reference to no stated departure, a
+    sender relabelled as the owner's leaf, a PrivateMessage, and a new
+    GroupInfo whose tree relabels or re-keys another member's leaf. The
+    viewer's next honest Commit lands;
+  - a viewer's Commit of a member's departure that member signed is
+    sequenced, and the proposal is marked committed;
+  - a viewer's departure Commit is refused when the stored SelfRemove it
+    states and references does not verify as its member's, or when its
+    reference does not match the stored SelfRemove. After the mismatch,
+    its honest Commit lands. After the forged signature, its honest client
+    sends nothing (its own update fails locally), and the owner rejects
+    the proposal;
+  - a viewer facing a proposal its engine refuses, with a rotation due,
+    sends no Commit from `commitPendingDepartures`, and the proposal stays
+    pending;
+  - `test/e2ee-shared-device-removal.test.ts`: a viewer that removes one of
+    its devices while such a proposal waits reports the project as left,
+    seals no view state under the current key (409
+    `E2EE_MEMBER_ROTATION_PENDING`), and seals it under the new epoch once
+    the owner has settled the proposal and the rotation has landed;
+  - a viewer's own-leaf update that states a member's signed departure as
+    rejected is refused with 403, and the proposal stays pending until the
+    viewer's honest Commit applies it; an editor's Commit that rejects one
+    lands;
+  - a proposal stored after the Commit was admitted answers 409
+    `E2EE_PROPOSALS_PENDING`, and a session that ended meanwhile answers
+    401 even so;
+  - a refused Commit the browser fails to drop surfaces the storage error
+    and stays recorded until the next recovery;
+  - owner and editor Commits are unchanged: an editor commits a departure,
+    the owner changes roles, and the Worker does not judge an editor's
+    content;
+  - a role change racing a Commit: an editor demoted after admission is
+    refused for a Commit beyond a viewer's, and still lands an update of
+    its own leaf.
+- `commitContent.test.ts`: the parser reads an engine's Commit and
+  GroupInfo tree with whole leaf nodes, does not read a roles change, and
+  refuses bytes that do not decode exactly; a SelfRemove verifies against
+  the GroupInfo it was made in, with its sender leaf and reference, and
+  not with a changed byte, another epoch's GroupInfo or a Commit.

@@ -382,14 +382,23 @@ export function visibleWords(
 }
 
 /**
+ * The one word under each tray icon (owner decision, 5 Dec 2026). The plan
+ * allows a one-word label under an icon in the tray ("Less text"), and the
+ * budget is for sentences on the stage, so it leaves these words out; the
+ * tray's own spec (`compact-tray-labels.spec.ts`) holds them to a word or two.
+ */
+export const TRAY_CAPTION = '.compact-tray-caption';
+
+/**
  * The compact stage's words at rest: everything the compact shell draws,
  * less the project's name and the selection chip, which name the user's own
- * things (the plan's budget leaves them out).
+ * things (the plan's budget leaves them out), and the tray's icon labels.
  */
 export function stageWords(page: Page): Promise<string[]> {
   return visibleWords(page, '.app-shell[data-shell="compact"]', [
     '.compact-project-name',
-    '.compact-selection-chip'
+    '.compact-selection-chip',
+    TRAY_CAPTION
   ]);
 }
 

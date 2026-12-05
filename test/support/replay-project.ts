@@ -78,6 +78,7 @@ import { resolveFaceByFingerprint } from '../../packages/kernel-adapter/src/exac
 import { blendCarrierSnapshot } from '../../packages/kernel-adapter/src/exact-measure';
 import { RemusKernel } from '../../packages/kernel-adapter/src/remus-runtime';
 import { liveBodySolid } from './exact-adapter-access';
+import { requireExactBody } from '@openzcad/shared';
 
 // ------------------------------------------------------------- edit spec
 
@@ -561,8 +562,8 @@ function bodyReports(derived: DerivedState): ReplayBodyReport[] {
     id,
     name: body.name,
     consumed: body.consumed === true,
-    volume: body.volume,
-    faces: census(body)
+    volume: requireExactBody(body).volume,
+    faces: census(requireExactBody(body))
   }));
 }
 

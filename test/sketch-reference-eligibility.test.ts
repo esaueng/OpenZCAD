@@ -10,7 +10,7 @@ import {
 } from '@openzcad/kernel-adapter/exact';
 import { frameForPlaneRef } from '@openzcad/geometry';
 import {
-  FEATURE_ROLLBACK_SUPPRESSED_METADATA_KEY,
+  requireExactBody, FEATURE_ROLLBACK_SUPPRESSED_METADATA_KEY,
   FEATURE_SUPPRESSED_METADATA_KEY,
   type BodyId,
   type DerivedState,
@@ -129,9 +129,9 @@ describe('earlier-sketch reference eligibility (S06 / I01)', () => {
 
   it('builds the invented part', () => {
     const volumes = built.derived.bodyRepresentations;
-    expect(volumes[part.baseBodyId]!.volume).toBeCloseTo(VOLUMES.base, 6);
-    expect(volumes[part.bossBodyId]!.volume).toBeCloseTo(VOLUMES.boss, 6);
-    expect(volumes[part.capBodyId]!.volume).toBeCloseTo(VOLUMES.cap, 6);
+    expect(requireExactBody(volumes[part.baseBodyId]!).volume).toBeCloseTo(VOLUMES.base, 6);
+    expect(requireExactBody(volumes[part.bossBodyId]!).volume).toBeCloseTo(VOLUMES.boss, 6);
+    expect(requireExactBody(volumes[part.capBodyId]!).volume).toBeCloseTo(VOLUMES.cap, 6);
   });
 
   it('refuses a linked projection of the later face, naming the later feature', async () => {

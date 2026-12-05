@@ -67,6 +67,10 @@ function mount(fixture = scissorsManager({ joint: true })) {
   const recorder = recordingExecute(fixture.manager);
   const onStatus = vi.fn();
   const props = (): CompactAssembleTrayProps => ({
+    animationExport: {
+      projectName: fixture.live().name,
+      source: { current: null }
+    },
     measure: { on: false, toggle: vi.fn(), dock: null },
     panel: {
       document: fixture.live(),
@@ -130,6 +134,12 @@ describe('Assemble’s compact tray', () => {
       'Parts',
       'Player'
     ]);
+    // A short word under each icon, the full name the button's alone.
+    expect(
+      within(screen.getByRole('toolbar', { name: 'Assemble tools' }))
+        .getAllByRole('button')
+        .map((button) => button.textContent)
+    ).toEqual(['Joints', 'Motion', 'Explode', 'Parts', 'Player']);
     await waitFor(() => expect(detent()).toBe('peek'));
 
     // The page's own regions: the sheet is a region too.

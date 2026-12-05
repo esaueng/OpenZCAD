@@ -33,6 +33,7 @@ import {
   jpegInfo,
   sheetPageToDxf,
   sheetPageToPdf,
+  sheetPagesToPdf,
   sheetPageToSvg
 } from '../apps/web/src/lib/drawing/sheetExport';
 import {
@@ -439,6 +440,23 @@ describe('sheet image export', () => {
     expect(
       await loadPagePictures(page.images, async () => null, pictureDataUrl)
     ).toBeNull();
+  });
+
+  it('shares embedded JPEGs across pages and requires every picture', () => {
+    const pages = [page, { ...page, widthMm: 210, heightMm: 297 }];
+    const pdf = Buffer.from(
+      sheetPagesToPdf(
+        pages,
+        'Images',
+        new Map([[checksum, jpegHeader(400, 200)]])
+      )
+    ).toString('latin1');
+    expect(pdf.match(/\/Subtype \/Image/g)).toHaveLength(1);
+    expect(pdf.match(/\/XObject << \/Im1 7 0 R >>/g)).toHaveLength(2);
+    expect(pdf.match(/\/Im1 Do Q/g)).toHaveLength(2);
+    expect(() => sheetPagesToPdf(pages, 'Images')).toThrow(
+      SheetPictureUnavailableError
+    );
   });
 
   it('draws the picture into the PDF as a DCT image, once per picture', () => {

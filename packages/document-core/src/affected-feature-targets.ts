@@ -2,6 +2,7 @@ import { featureReplacedInputBody } from './body-consumption';
 import { listFeaturesInOrder } from './feature-order';
 import { findBodyNode, listNodesByKind } from './node-queries';
 import {
+  splitOtherBodyIds,
   transformStampBodyIds,
   datumAxisPlaneSources,
   datumAxisPointSources,
@@ -13,6 +14,7 @@ import {
   datumPointDefinitionPointSources,
   featureDatumCsysRefs,
   featureDatumPointRefs,
+  featureDatumPlaneRefs,
   type DatumPointSource,
   type FeatureData,
   featureDatumAxisRefs,
@@ -249,9 +251,12 @@ export function affectedFeatureTargets(
   // R01 (schema v99): whatever a feature reads by datum-point or
   // coordinate-system reference moves when that datum does.
   const datumRefsAffected = (data: FeatureData) =>
-    [...featureDatumPointRefs(data), ...featureDatumCsysRefs(data)].some((id) =>
-      affectedDatums.has(id)
-    );
+    [
+      ...featureDatumPointRefs(data),
+      ...featureDatumCsysRefs(data),
+      // M10 (schema v168): a Move aligned by datum planes.
+      ...featureDatumPlaneRefs(data)
+    ].some((id) => affectedDatums.has(id));
   const pointAffected = (point: DatumPointSource) =>
     (point.type === 'edge-vertex' && affectedBodies.has(point.bodyId)) ||
     (point.type === 'datum-point' && affectedDatums.has(point.datumFeatureId));
@@ -394,21 +399,30 @@ export function affectedFeatureTargets(
             (data.toFace !== undefined && planeAffected(data.toFace)) ||
             // F01 (v131): so does a curved face.
             (data.toSurface !== undefined &&
-              affectedBodies.has(data.toSurface.bodyId));
+              affectedBodies.has(data.toSurface.bodyId)) ||
+            // F01 (v172): so does its start plane, a datum or a face.
+            (data.startPlane !== undefined && planeAffected(data.startPlane));
           break;
         case 'revolve':
           affected =
+            (data.targetBodyId !== undefined &&
+              affectedBodies.has(data.targetBodyId)) ||
             affectedSketches.has(data.sketchId) ||
             (data.axisRef !== undefined &&
               affectedDatums.has(data.axisRef.datumFeatureId));
           break;
         case 'loft':
-          affected = data.sections.some((section) =>
-            affectedSketches.has(section.sketchId)
-          );
+          affected =
+            (data.targetBodyId !== undefined &&
+              affectedBodies.has(data.targetBodyId)) ||
+            data.sections.some((section) =>
+              affectedSketches.has(section.sketchId)
+            );
           break;
         case 'sweep':
           affected =
+            (data.targetBodyId !== undefined &&
+              affectedBodies.has(data.targetBodyId)) ||
             affectedSketches.has(data.profile.sketchId) ||
             affectedSketches.has(data.path.sketchId) ||
             (data.guide !== undefined &&
@@ -424,10 +438,17 @@ export function affectedFeatureTargets(
           break;
         case 'split':
         case 'mirror':
+          // M11 (v170): a Split's further tools as well as its plane.
           affected =
             affectedBodies.has(data.targetBodyId) ||
-            (isDatumPlaneRef(data.plane) &&
-              affectedDatums.has(data.plane.datumFeatureId));
+            [
+              data.plane,
+              ...(data.featureKind === 'split' ? (data.tools ?? []) : [])
+            ].some(
+              (plane) =>
+                isDatumPlaneRef(plane) &&
+                affectedDatums.has(plane.datumFeatureId)
+            );
           break;
         case 'rib':
           affected =
@@ -536,12 +557,13 @@ export function affectedFeatureTargets(
     });
     // A split's second half is a result body too; downstream features
     // targeting it are just as affected as those on the primary half.
-    if (data.featureKind === 'split') {
-      affectedBodies.add(data.secondBodyId);
+    // M11 (v170): and so is every further piece of a Split by several tools.
+    for (const pieceBodyId of splitOtherBodyIds(data)) {
+      affectedBodies.add(pieceBodyId);
       targets.push({
         featureName: feature.name,
         featureId: feature.featureId,
-        resultBodyId: data.secondBodyId,
+        resultBodyId: pieceBodyId,
         dependent: true
       });
     }

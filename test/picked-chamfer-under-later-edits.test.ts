@@ -24,6 +24,7 @@ import {
   orphanFaceDeletion
 } from '../apps/web/src/lib/featureDeletion';
 import { nativeDetail } from './fixtures/native-detail';
+import { requireExactBody } from '@openzcad/shared';
 
 /**
  * A chamfered hole rim, then a fillet rolled along the chamfer's edge, that
@@ -44,7 +45,7 @@ describe('a chamfer picked under later edits', () => {
       (body) => !body.consumed
     );
     expect(bodies).toHaveLength(1);
-    return bodies[0]!;
+    return requireExactBody(bodies[0]!);
   };
   const pick = (
     body: BodyRepresentation,

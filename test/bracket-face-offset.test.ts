@@ -5,7 +5,7 @@ import {
   type ExactKernelAdapter
 } from '@openzcad/kernel-adapter/exact';
 import {
-  toUserId,
+  requireExactBody, toUserId,
   type BodyId,
   type FaceTopology,
   type ProjectDocument
@@ -103,7 +103,7 @@ describe('demo bracket base-plate top face offset', () => {
       const derived = await build(offset);
       expect(derived.warnings).toEqual([]);
       const volume = derived.bodyRepresentations[bodyId]?.volume ?? 0;
-      const before = bracket.derived.bodyRepresentations[bodyId]!.volume;
+      const before = requireExactBody(bracket.derived.bodyRepresentations[bodyId]!).volume;
       // The face is 2503.45 mm² (the plate top less the two mount holes).
       expect(volume - before).toBeCloseTo(offset * 2503.45, 0);
     },

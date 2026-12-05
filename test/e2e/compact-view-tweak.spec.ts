@@ -806,6 +806,8 @@ test.describe('View and Tweak in the compact sheet', () => {
         await open('Section view');
         return sheet(page).getByRole('switch', { name: 'Section cut' });
       },
+      'view-section-pick': async () =>
+        inSheet('Pick a face or plane to cut on'),
       'view-display': async () => {
         await back(page);
         await open('Display mode');

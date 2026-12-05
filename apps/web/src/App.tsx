@@ -62,16 +62,25 @@ import {
   trackKernelRefusal
 } from './lib/analytics';
 import type { RefusalCapture } from './lib/refusalHarvest';
+import {
+  rememberSplitSides,
+  splitCommandWithSides,
+  splitPiecesFound
+} from './lib/splitPieces';
 import type * as FaceSetOffsetChain from './lib/faceSetOffsetChain';
 import { useRefusalHarvest } from './hooks/useRefusalHarvest';
+import { useClearStageRequests } from './hooks/useClearStageRequests';
 import {
   checkpointLabel,
   ownEntry,
+  projectionSourceReference,
   PROJECT_MIGRATING_CODE,
   type DrawingAnnotation,
   type DrawingSheetId,
   type GeometryBodyRepresentation,
   type GeometryReadyState,
+  MAX_SPLIT_TOOLS,
+  type ModelingPlaneReference,
   type ParameterKind,
   type PrimitiveKind,
   type UserId
@@ -95,7 +104,10 @@ import {
   referenceImagePlaneBasis
 } from './lib/referenceImageDisplay';
 import { hasDraftDisplay, referenceImagesWithHistory } from '@openzcad/shared';
-import type { SketchProjectionMode } from '@openzcad/shared';
+import type {
+  ExtrudeToFaceTarget,
+  SketchProjectionMode
+} from '@openzcad/shared';
 import type {
   ReferenceImage,
   ReferenceImageId,
@@ -306,6 +318,10 @@ import {
 } from './lib/shareOwnProject';
 import type { AutoDimensionPreview } from './lib/drawing/assistantPreflight';
 import type { PatchSource } from './components/modelPanels/modelPanelProps';
+import type {
+  LiveAgentCheck,
+  LiveAgentHost
+} from './lib/agent/liveAgentWorkspace';
 import {
   appendRevision,
   createCheckpoint,
@@ -335,6 +351,7 @@ import {
   reservedDocumentIdentifierError,
   numberedBodyName,
   createBodyFeatureIds,
+  splitPiecesFor,
   numberedFeatureName,
   extrudeToFaceUnresolved,
   repairedDirectEditOperation,
@@ -378,7 +395,7 @@ import type {
   ArtifactRecord,
   BodyId,
   BodyTopology,
-  BodyRepresentation,
+  DerivedBodyRepresentation,
   EntityId,
   FeatureId,
   FeatureNode,
@@ -470,7 +487,7 @@ import {
 import { resolveBoundaryRegionReference } from './lib/profileProvenance';
 import { sketchDimensionAnnotations } from './lib/sketch/dimensionAnnotations';
 import {
-  documentPickEdges,
+  pickMissingIdentity,
   projectionPickAccepted
 } from './lib/sketch/projectionPickEdges';
 import {
@@ -608,6 +625,7 @@ import {
   api,
   assistantHeldUnsettled,
   carryEncryptionRequirement,
+  E2EE_CONFIG_UNAVAILABLE_CODE,
   encryptedPinProblem,
   encryptedPinsResetElsewhere,
   encryptedProjectResetElsewhere,
@@ -1344,6 +1362,7 @@ import type { DrawnBounds } from './lib/drawnOffsetReport';
 import type {
   ExtrudeFaceTarget,
   ExtrudeFormValue,
+  ExtrudeStartPicking,
   ExtrudeToFacePicking
 } from './lib/extrudeDraft';
 import type {
@@ -1359,6 +1378,8 @@ import {
   extrudeToFaceRepair,
   extrudeHistoryDocument,
   extrudeToFaceTargetFromPick,
+  extrudeStartFaceFromPick,
+  extrudeStartPlaneInfo,
   toFaceReachEstimate,
   toFaceTargetLabel
 } from './lib/extrudeToFace';
@@ -1402,6 +1423,26 @@ import {
   carrySectionOffset,
   sectionRangeForBodies
 } from './lib/sectionAxisRange';
+import {
+  SECTION_PICK_NOTHING,
+  sectionCutOnFace,
+  faceResizeHeld,
+  sectionPickRefusal as sectionPickRefusalFor,
+  sectionPickStatus
+} from './lib/sectionFacePick';
+import {
+  SECTION_ON_PLANE_LABEL,
+  sectionAxisOfOriginPlane,
+  sectionCutOnPlaneTarget,
+  sectionOnPlaneItemState,
+  type SectionPlaneTarget
+} from './lib/sectionPlanePick';
+import type { SectionSourceFollow } from './lib/sectionSourceFollow';
+import {
+  loadedSectionFollower,
+  useSectionSourceFollow,
+  type SectionSourceFollower
+} from './hooks/useSectionSourceFollow';
 
 /**
  * Space activates focused buttons and belongs in free-text fields. Numeric and
@@ -1428,7 +1469,7 @@ function faceOffsetTargetFields(
 
 /** `localBlendGroupBoss` for the kernel this bundle carries. */
 function localBlendGroupBoss(
-  body: BodyRepresentation | undefined,
+  body: DerivedBodyRepresentation | undefined,
   concavity: 'hole' | 'boss' | undefined
 ): boolean {
   return sharedLocalBlendGroupBoss(
@@ -1980,7 +2021,25 @@ const LazySettingsPage = preloadableLazy(() =>
  * used to show an empty frame or two while the chunk evaluated, even with
  * the chunk already prefetched.
  */
+/**
+ * S06: how the Sketch tool reads its pick, loaded on first use (and while
+ * idle, below) to keep it out of the startup chunk. A failed load is
+ * forgotten, so the next use tries again.
+ */
+let sketchStartModule: typeof SketchStart | null = null;
+let sketchStartLoad: Promise<void> | null = null;
+function loadSketchStart(): Promise<void> {
+  return (sketchStartLoad ??= import('./lib/sketchStart').then(
+    (module) => {
+      sketchStartModule = module;
+    },
+    () => {
+      sketchStartLoad = null;
+    }
+  ));
+}
 const FIRST_USE_SURFACES = [
+  { preload: loadSketchStart },
   LazySettingsPage,
   LazyMoveOverlay,
   LazyNumericKeypad,
@@ -2332,6 +2391,7 @@ import {
 } from './lib/livePreview';
 import { mergeSweptFaces, useInPlaceCommand } from './hooks/useInPlaceCommand';
 import { createPrimitiveCommand } from './lib/primitivePlacement';
+import { referenceAlignCommand } from './lib/inPlace/referenceAlign';
 import { footprintPlacement } from './lib/inPlace/primitives';
 import {
   IN_PLACE_TOOL_SPECS,
@@ -2345,6 +2405,7 @@ import {
   booleanOperationSwitch,
   inPlaceBodyMode,
   inPlaceFaceMode,
+  inPlaceRefKinds,
   inPlaceFacePickSurfaces,
   inPlaceFacesOverEdges,
   takesFeatureFaces,
@@ -2618,6 +2679,8 @@ import {
 } from './lib/appSettings';
 import { refreshSettingsAfterRouteMismatch } from './lib/cloudSettingsAutosave';
 import { useCommandFold } from './hooks/useCommandFold';
+import { sketchEnterAction } from './lib/interaction/sketchEnter';
+import type * as SketchStart from './lib/sketchStart';
 import { sketchExitEscape } from './lib/interaction/sketchExitConfirm';
 import {
   sketchObjectLabels,
@@ -3369,7 +3432,7 @@ class ParameterCheckStale extends Error {
  */
 function refreshedEdgePicks(
   picks: readonly EdgePick[],
-  representations: Readonly<Record<string, BodyRepresentation>>,
+  representations: Readonly<Record<string, DerivedBodyRepresentation>>,
   edgePick: (
     bodyId: string,
     topologyId: string | undefined,
@@ -3709,6 +3772,7 @@ export function App() {
     appSettingsRef,
     syncedRevisionRef,
     cloudSettingsAutosaveRef,
+    preferencesSave,
     handleAppSettingsChange,
     commitPanelWidth,
     endCloudSettingsAutosave,
@@ -4257,6 +4321,11 @@ export function App() {
     source: FeatureSelectionSource;
   } | null>(null);
   const requestedFeatureNodeId = selectedFeatureNode?.id ?? null;
+  /** S06: what launchTool read from the pick for the Sketch tool. */
+  const sketchStartRef = useRef<{
+    face: FaceTarget | null;
+    start: SketchStart.IdleSketchStart;
+  } | null>(null);
   const featureSelectionSource = selectedFeatureNode?.source ?? null;
   function selectFeatureNode(
     id: string | null,
@@ -4297,17 +4366,38 @@ export function App() {
    * click is that pick; Escape disarms it.
    */
   const [toFacePick, setToFacePick] = useState<
-    | { kind: 'create' }
-    | { kind: 'edit'; featureId: FeatureId }
+    // F01 (v172): `purpose: 'start'` picks the planar face the extrusion
+    // starts at instead of the face it reaches.
+    | { kind: 'create'; purpose?: 'start' }
+    | { kind: 'edit'; featureId: FeatureId; purpose?: 'start' }
     | { kind: 'repair'; featureId: FeatureId; featureName: string }
     | null
   >(null);
   const regionToFaceSetter = useRef<
     ((target: ExtrudeFaceTarget) => void) | null
   >(null);
+  /**
+   * An armed section plane pick (the section panel's Pick): the next click
+   * on a flat face of the model is the plane the section cuts on. It only
+   * changes what is drawn, so it is open in every workspace mode; Escape,
+   * Pick again or switching the cut off disarms it.
+   */
+  const [sectionPick, setSectionPick] = useState(false);
+  /**
+   * Whether a primitive face's resize holds the pointer, as the viewer
+   * reports it (see {@link faceResizeHeld}): no operation's phase shows it.
+   */
+  const [faceResizeDragHeld, setFaceResizeDragHeld] = useState(false);
   const editToFaceSetter = useRef<((target: ExtrudeFaceTarget) => void) | null>(
     null
   );
+  /** F01 (v172): the open extrude bar's start-face receivers. */
+  const regionStartFaceSetter = useRef<
+    ((target: ExtrudeToFaceTarget) => void) | null
+  >(null);
+  const editStartFaceSetter = useRef<
+    ((target: ExtrudeToFaceTarget) => void) | null
+  >(null);
   /** The open Plane card's handler for a drag of its datum's handle. */
   const datumOffsetDragRef = useRef<((delta: number) => void) | null>(null);
   /** The open Plane card's draft Offset, drawn ahead of its Apply. */
@@ -4476,8 +4566,9 @@ export function App() {
   // left over from a fillet silently swallowed every face click while the
   // prompt still said "click a planar face". The manual choice survives and
   // takes over again once the sketch has a plane.
-  const selectionFilter =
-    datumRepair?.vertices || datumRepair?.edge
+  const selectionFilter = sectionPick
+    ? 'face'
+    : datumRepair?.vertices || datumRepair?.edge
       ? 'edge'
       : tool === 'sketch' || (inPlaceFeaturePick && !manualSelectionFilter)
         ? 'face'
@@ -4901,6 +4992,7 @@ export function App() {
     hiddenReferenceImageIds,
     setHiddenReferenceImageIds,
     restore: restoreProjectView,
+    restoredCamera: restoredProjectCamera,
     apply: applyProjectView,
     snapshot: projectViewSnapshot,
     onCameraChange: updateCameraPose,
@@ -4985,7 +5077,14 @@ export function App() {
   const [drawingPreview, setDrawingPreview] = useState<{
     sheetId: DrawingSheetId;
     annotations: DrawingAnnotation[];
+    /** The document version it was checked on; any later edit hides it. */
+    version: number;
   } | null>(null);
+  // It replaces the sheet's annotations, so drawn over a later edit it
+  // would hide that edit. A copy adopted at the same version (Use the cloud
+  // version) clears it in `hydrateDocument`.
+  const shownDrawingPreview =
+    drawingPreview?.version === doc?.version ? drawingPreview : null;
   // The sheet on screen in Draw, as the assistant reads and checks it.
   const drawingAssistantRef = useRef<DrawingAssistantSource | null>(null);
   const handleDrawingAssistantSource = useCallback(
@@ -5147,6 +5246,10 @@ export function App() {
       setResumeViewGeneration((value) => value + 1);
     },
     resetView() {
+      // A restore shown body by body is taken back first: the viewer then
+      // opens without a camera on an empty model and frames the complete
+      // one once, not the part shown so far.
+      geometry.withholdRestoreDisplay();
       forgetProjectView();
       setHiddenBodyIds(new Set());
       setSelectedBodyIds([]);
@@ -5337,7 +5440,21 @@ export function App() {
     },
     []
   );
-  const [fitSignal, setFitSignal] = useState(0);
+  // Fit, counted, with when the user last asked for it (`performance.now()`
+  // as they act): the viewer yields an automatic camera move wanted before
+  // then to it, whatever order the effects run in (re-check of #2712).
+  const [fitRequest, setFitRequest] = useState({
+    signal: 0,
+    requestedAt: Number.NEGATIVE_INFINITY
+  });
+  const fitSignal = fitRequest.signal;
+  const requestFit = useCallback(() => {
+    const requestedAt = performance.now();
+    setFitRequest((request) => ({
+      signal: request.signal + 1,
+      requestedAt
+    }));
+  }, []);
   // The compact sketch tray's ✓: finishes the spline being placed (U12).
   const [finishSketchCurveSignal, setFinishSketchCurveSignal] = useState(0);
   // The spline being placed, as the compact workspace follows it: ✓ only
@@ -5370,7 +5487,7 @@ export function App() {
         openSettingsAt('controls');
         return;
       case 'fit':
-        setFitSignal((value) => value + 1);
+        requestFit();
         return;
       case 'view':
         requestView(action.view);
@@ -5427,6 +5544,7 @@ export function App() {
   const [viewRequest, setViewRequest] = useState<{
     view: ViewRequestTarget;
     nonce: number;
+    requestedAt: number;
     projectId: string | null;
   } | null>(null);
   const projectViewRequest =
@@ -5970,6 +6088,7 @@ export function App() {
     mode: DimensionMode;
   } | null>(null);
   const geometry = useGeometryWorker({
+    showRestoreProgressively: restoredProjectCamera,
     onGeometryReady: (geometry, projectId, version) => {
       const committed = committedDerivedRef.current;
       setGeometrySnapshot({
@@ -10954,7 +11073,12 @@ export function App() {
     accountUserId: session?.userId
   });
   function syncWorkspaceGeometry() {
-    geometry.sync(doc, lineageDemand, { persistSession });
+    geometry.sync(doc, lineageDemand, {
+      persistSession,
+      // A restored session shows body by body only under a remembered
+      // camera, which the arriving bodies never move (`restoredCamera`).
+      progressiveRestore: doc ? restoredProjectCamera(doc.projectId) : false
+    });
   }
 
   // Submit an opened model before the viewer's passive WebGL setup. Both can
@@ -11397,7 +11521,7 @@ export function App() {
    * Which document that is gets decided HERE and nowhere else: `previewDoc`
    * replaces the live one wholesale, so these are then ITS bodies.
    */
-  const partBodies = useMemo<BodyRepresentation[]>(
+  const partBodies = useMemo<DerivedBodyRepresentation[]>(
     () =>
       Object.values(
         previewDoc
@@ -11489,7 +11613,7 @@ export function App() {
    */
   // Its own memo, so the array the viewer uploads meshes from keeps its
   // identity while a preview comes and goes over the top of it.
-  const completedViewerBodies = useMemo<BodyRepresentation[]>(
+  const completedViewerBodies = useMemo<DerivedBodyRepresentation[]>(
     () => [
       ...partBodies
         .filter((body) => !drawnHiddenBodyIds.has(body.bodyId))
@@ -11999,7 +12123,7 @@ export function App() {
       : undefined
   );
 
-  const edgeModifierBody = useMemo<BodyRepresentation | null>(() => {
+  const edgeModifierBody = useMemo<DerivedBodyRepresentation | null>(() => {
     const candidateId =
       selectedEdges[0]?.bodyId ??
       selectedTopology?.bodyId ??
@@ -12515,6 +12639,7 @@ export function App() {
     representations,
     renderedRepresentations,
     viewerBodies: completedViewerBodies,
+    demandAnalysis: geometry.demandAnalysis,
     setStatus
   });
   // #2422: where a save preview still building was asked from. Leaving it
@@ -12686,11 +12811,15 @@ export function App() {
       !displayedGeometryComplete ||
       movePreview ||
       tool ||
+      // An armed section pick only reads a face: a drag on one must not
+      // start the face's resize under it.
+      sectionPick ||
       currentGeometrySnapshot !== null
         ? EMPTY_BODY_IDS
         : directEditableBodyIds,
     [
       modelingLocked,
+      sectionPick,
       displayedGeometryComplete,
       movePreview,
       tool,
@@ -13325,6 +13454,10 @@ export function App() {
     setSaveState('saving');
     setDoc(normalized);
     setPreviewDoc(null);
+    // A sheet preview was checked on the document this one replaces, and so
+    // was any preview still being checked: the epoch withdraws it.
+    setDrawingPreview(null);
+    aiPreviewEpochRef.current += 1;
     setSelectedFeatureNode(null);
     setSelectedTopology(null);
     setSelectedEdges([]);
@@ -14308,6 +14441,52 @@ export function App() {
       setStatus(holdReason, { unlogged: true });
       return;
     }
+    // S06: the Sketch tool follows the pick. Read here, before a running
+    // command is cancelled or an armed face handle dropped, and refused
+    // here, so a pick that is not ready yet leaves everything as it was.
+    sketchStartRef.current = null;
+    if (
+      nextTool === 'sketch' &&
+      !modelingFeature &&
+      !toolDisabledReason('sketch', availability)
+    ) {
+      if (!sketchStartModule && !panelLoadSettled) {
+        // Pressed before the idle prefetch landed: this launch runs once
+        // the load settles, so the press is not lost, unless another
+        // launch took over meanwhile. A failed load asks for a plane.
+        const launch = ++toolLaunchRef.current;
+        const relaunch = () => {
+          if (toolLaunchRef.current !== launch) return;
+          viewportMenuHandlersRef.current.launchTool('sketch', undefined, true);
+        };
+        void loadSketchStart().then(relaunch);
+        return;
+      }
+    }
+    if (
+      nextTool === 'sketch' &&
+      !modelingFeature &&
+      sketchStartModule &&
+      !toolDisabledReason('sketch', availability)
+    ) {
+      const face = selectedPlanarFaceTarget();
+      const start = sketchStartModule.planIdleSketchStart({
+        tool,
+        command: inPlaceRef.current,
+        pinned: featureSelectionSource === 'pinned' ? selectedFeature : null,
+        editing: modelingEditFeature,
+        document: doc,
+        planarFace: face !== null,
+        exactReady:
+          !parameterDraftActive &&
+          geometry.isReadyFor(managerRef.current?.document ?? null)
+      });
+      if (start.kind === 'wait') {
+        setStatus(start.reason, { refusal: true });
+        return;
+      }
+      sketchStartRef.current = { face, start };
+    }
     // Over a running boolean, another boolean switches its operation as the
     // Options menu does, keeping the bodies it holds (#1654).
     const operation = modelingFeature
@@ -14514,7 +14693,8 @@ export function App() {
     ) => RefPick | { reason: string }
   ): boolean {
     const command = inPlaceRef.current;
-    if (!command.active || !command.spec?.refKinds) return false;
+    if (!command.active || !inPlaceRefKinds(command.spec, command.options))
+      return false;
     const tool = command.tool;
     void loadDatumPicks().then((picks) => {
       const document = managerRef.current?.document;
@@ -15750,6 +15930,11 @@ export function App() {
     // pointer event that changed the selection and armed a handle — so the
     // captured `interaction` predates both. Reading it live is what lets the
     // disarm below actually fire for the handle the right-click just armed.
+    // S06: the pick launchTool read for Sketch, before anything was reset.
+    const sketchPick = nextTool === 'sketch' ? sketchStartRef.current : null;
+    sketchStartRef.current = null;
+    const sketchFace = sketchPick?.face ?? null;
+    const sketchStart = sketchPick?.start ?? null;
     const liveInteraction = interactionRef.current;
     // A toolbar command owns the next gesture. Keep the body selection for
     // Move/boolean forms and release any armed handles or Extrude profile picks.
@@ -15781,6 +15966,14 @@ export function App() {
       return true;
     }
     if (nextTool === 'sketch') {
+      if (sketchStart?.kind === 'face' && sketchFace) {
+        return startSketchOnFace(sketchFace) !== null;
+      }
+      if (sketchStart?.kind === 'datum') {
+        clearSelection();
+        enterSketchOn(sketchStart.plane, sketchStart.status);
+        return true;
+      }
       clearSelection();
       setTool('sketch');
       // No plane is chosen yet: "on the selected plane" described a choice
@@ -15961,7 +16154,9 @@ export function App() {
         repairPickOpen:
           faceRepair !== null || datumRepair !== null || toFacePick !== null,
         modelPreviewShown:
-          previewDoc !== null || savePreview !== null || drawingPreview !== null
+          previewDoc !== null ||
+          savePreview !== null ||
+          shownDrawingPreview !== null
       })
     ) {
       setStatus(
@@ -16519,6 +16714,7 @@ export function App() {
     setViewRequest({
       view,
       nonce: ++viewNonceRef.current,
+      requestedAt: performance.now(),
       projectId: doc?.projectId ?? null
     });
   }
@@ -16567,15 +16763,29 @@ export function App() {
               viewport: { ...current.viewport, fieldOfView: view.fieldOfView }
             });
           }
-          // The exact section on screen belongs to the cut being replaced.
+          // The view keeps the plane its cut was on when it was saved: a
+          // face, datum or sketch it was cut on is looked up again now, as a
+          // rebuild would, and the saved view itself is left as it was.
+          const follower = loadedSectionFollower();
+          const followed =
+            view.sectionView && follower
+              ? settledSectionFollow(view.sectionView, follower)
+              : null;
+          const sectionView =
+            followed?.kind === 'moved'
+              ? sectionToProject(followed.section)
+              : view.sectionView;
+          // The exact section on screen belongs to the cut being replaced,
+          // and a pick armed over it with it.
           clearSectionOutline();
+          setSectionPick(false);
           setViewerSettings((current) => {
             const { sectionView: _previous, ...rest } = current;
             return {
               ...rest,
               displayMode: view.displayMode,
               xray: view.xray === true,
-              ...(view.sectionView ? { sectionView: view.sectionView } : {})
+              ...(sectionView ? { sectionView } : {})
             };
           });
           // A saved view is in the project's unit; over a previewed version
@@ -16590,8 +16800,8 @@ export function App() {
                 : view.camera,
             projection: view.projection
           });
-          persistSectionView(view.sectionView);
-          if (view.sectionView) void requestExactSection(view.sectionView);
+          persistSectionView(sectionView);
+          if (sectionView) void requestExactSection(sectionView);
           setStatus(`${view.name}.`);
         },
         onStatus: setStatus
@@ -16606,7 +16816,8 @@ export function App() {
     setNormalToFaceRequest({
       bodyId: normalToFaceTarget.bodyId,
       topologyId: normalToFaceTarget.topologyId,
-      nonce: ++viewNonceRef.current
+      nonce: ++viewNonceRef.current,
+      requestedAt: performance.now()
     });
     setStatus(`${normalToFaceTarget.label}: viewing normal to face.`);
   }
@@ -16840,7 +17051,16 @@ export function App() {
   const restoreExactSectionRef = useRef(requestExactSection);
   restoreExactSectionRef.current = requestExactSection;
   useEffect(() => {
-    if (!doc || pendingSectionRestoreRef.current !== doc.projectId) return;
+    // Preview cleanup restores the ref before React commits the settings
+    // and body visibility. Wait for that render even if the cut did not move.
+    if (
+      !doc ||
+      pendingSectionRestoreRef.current !== doc.projectId ||
+      savePreviewActive ||
+      viewerSettingsRef.current !== viewerSettings
+    ) {
+      return;
+    }
     const section = viewerSettings.sectionView;
     if (!section) {
       pendingSectionRestoreRef.current = null;
@@ -16868,7 +17088,8 @@ export function App() {
     doc,
     geometry,
     viewportGeometry,
-    viewerSettings.sectionView,
+    viewerSettings,
+    savePreviewActive,
     sectionOutline.kind
   ]);
 
@@ -16910,6 +17131,89 @@ export function App() {
     [viewerSettings, projectUnits, viewportUnits]
   );
 
+  /**
+   * What a rebuild did to a cut on a face, a datum or a sketch (see
+   * `followSectionSource`), or null while there is nothing settled to read
+   * it from: mid-drag of the slider, under a drag preview or an edit's
+   * uncommitted geometry, or before the worker has built this version. The
+   * plane is read off the settled model only, so a cut never chases
+   * geometry that is about to change, nor a move of the cut in flight.
+   */
+  function settledSectionFollow(
+    kept: SectionViewSettings,
+    followSectionSource: SectionSourceFollower
+  ): SectionSourceFollow | null {
+    if (
+      !doc ||
+      !kept.source ||
+      kept.source.kind === 'axis' ||
+      sectionMoving ||
+      currentGeometrySnapshot !== null ||
+      currentFaceGeometryPreview !== null ||
+      (previewDoc !== null && !savePreviewActive) ||
+      (viewportGeometry.standIns?.length ?? 0) > 0 ||
+      (!savePreviewActive && !geometry.isReadyFor(doc))
+    ) {
+      return null;
+    }
+    // Each kind read where a pick reads it (#2422, F06), in the unit of the
+    // geometry on screen; the cut goes back to the project's unit after.
+    return followSectionSource(
+      sectionToViewport(kept),
+      {
+        faces: viewportGeometry.document,
+        datums: overlayDocument,
+        sketches: sketchDisplay?.document ?? null
+      },
+      viewerBodies
+    );
+  }
+
+  // A cut on a face, a datum or a sketch follows its source through each
+  // rebuild, or keeps its place with a note when the source is gone. The
+  // view, not the document, keeps the moved cut: no undo step, nothing to
+  // save.
+  const sectionFollowGeometry = useMemo(
+    () => ({}),
+    // Identity only: a fresh token whenever what the source is read from,
+    // or whether it may be read now, can have changed.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      doc,
+      geometry.state,
+      viewportGeometry,
+      overlayDocument,
+      sketchDisplay,
+      sectionMoving
+    ]
+  );
+  const shownSectionSourceLost = useSectionSourceFollow({
+    projectId: doc?.projectId ?? null,
+    section: viewerSettings.sectionView,
+    geometry: sectionFollowGeometry,
+    follow: settledSectionFollow,
+    lineageDemand,
+    demandLineage: addLineageDemand,
+    shown: () => viewerSettingsRef.current.sectionView,
+    move(kept, followed) {
+      const section = sectionToProject(followed);
+      // A restore still waiting would ask for the cut where it was.
+      pendingSectionRestoreRef.current = null;
+      clearSectionOutline();
+      viewerSettingsRef.current = {
+        ...viewerSettingsRef.current,
+        sectionView: section
+      };
+      setViewerSettings((current) =>
+        current.sectionView === kept
+          ? { ...current, sectionView: section }
+          : current
+      );
+      persistSectionView(section);
+      void requestExactSection(section);
+    }
+  });
+
   // #2422: a previewed version is looked at with the project's view held.
   // Framing, cutting, hiding and display choices made over the version are
   // of its geometry, in its stored unit: none is written to the project,
@@ -16922,6 +17226,12 @@ export function App() {
     return () => {
       const restored = resumeProjectView();
       if (!restored) return;
+      // The project's cut is the one on screen from here, though state
+      // carries it only on the next render: the version's is not followed.
+      const { sectionView: _previewed, ...shown } = viewerSettingsRef.current;
+      viewerSettingsRef.current = restored.sectionView
+        ? { ...shown, sectionView: restored.sectionView }
+        : shown;
       // After this commit's effects: the remembered cut follows the section
       // on screen, which is still the one set over the version.
       queueMicrotask(() => {
@@ -16947,6 +17257,8 @@ export function App() {
 
   function turnSectionViewOff() {
     if (!viewerSettingsRef.current.sectionView) return;
+    // A pick armed over the cut ends with it.
+    setSectionPick(false);
     pendingSectionRestoreRef.current = null;
     setViewerSettings(({ sectionView: _cleared, ...rest }) => rest);
     persistSectionView(undefined);
@@ -17078,6 +17390,172 @@ export function App() {
       sectionView: next
     }));
     persistSectionView(next);
+  }
+
+  /**
+   * Why Pick cannot arm now, or null (see {@link sectionPickRefusalFor}).
+   * The palette's row gives the same reason.
+   */
+  function sectionPickRefusal(): string | null {
+    return sectionPickRefusalFor({
+      cuttable: viewerBodies.some((body) => !body.consumed),
+      assemble: assembleMode,
+      dragging:
+        faceResizeDragHeld ||
+        (isOperationState(interaction) && interaction.phase === 'dragging'),
+      busy:
+        measuring ||
+        tool !== null ||
+        inPlaceRef.current.active ||
+        interaction.mode === 'sketch' ||
+        faceRepair !== null ||
+        datumRepair !== null ||
+        toFacePick !== null ||
+        extrudeEditRef.current !== null ||
+        movePreview !== null ||
+        commentPlacingRef.current
+    });
+  }
+
+  /**
+   * The armed pick's prompt on the status line (see
+   * {@link sectionPickStatus}). `miss`: a click on nothing.
+   */
+  function promptSectionPick({ immediate = false, miss = false } = {}) {
+    const text = sectionPickStatus(compactShell && viewMode, miss);
+    if (text !== null) setStatus(text, { immediate });
+  }
+
+  /**
+   * The section panel's Pick: arms a pick of a flat face to cut on, or,
+   * armed, cancels it. Refused while {@link sectionPickRefusal} says why.
+   */
+  function toggleSectionPick() {
+    if (sectionPick) {
+      setSectionPick(false);
+      setStatus('Section pick canceled.', { immediate: true });
+      return;
+    }
+    const refusal = sectionPickRefusal();
+    if (refusal) {
+      setStatus(
+        refusal,
+        refusal === SECTION_PICK_NOTHING
+          ? { immediate: true }
+          : { refusal: true }
+      );
+      return;
+    }
+    setSectionPick(true);
+    promptSectionPick({ immediate: true });
+  }
+
+  /**
+   * Consumes a viewport pick while a section pick is armed: a flat face
+   * becomes the plane, cut one slider step inside it; anything else keeps
+   * the pick armed and says what it wants.
+   */
+  function handleSectionPick(selection: TopologySelection | null) {
+    if (!selection) {
+      promptSectionPick({ miss: true });
+      return;
+    }
+    if (sectionPickWhileUpdating()) return;
+    // The face as drawn: its topology and lengths are the geometry on
+    // screen's, and the cut goes back to the project's unit below.
+    const pick = sectionCutOnFace(
+      selection,
+      viewerBodies.find((body) => body.bodyId === selection.bodyId),
+      sectionRange
+    );
+    if (!pick.ok) {
+      setStatus(pick.reason, { refusal: true });
+      return;
+    }
+    applyPickedSection(pick.section);
+  }
+
+  /**
+   * True, having said so, while the model is still updating: what is on
+   * screen is about to change, so a plane read off it now would not last.
+   */
+  function sectionPickWhileUpdating(): boolean {
+    if (currentGeometrySnapshot === null) return false;
+    setStatus(
+      'The model is still updating. Pick the plane again when it finishes.'
+    );
+    return true;
+  }
+
+  /**
+   * An armed pick's click on a datum plane, or a sketch's profile: cut on
+   * that plane. A plane that does not resolve is refused, and the pick
+   * stays armed.
+   */
+  function handleSectionPickPlane(target: SectionPlaneTarget) {
+    if (sectionPickWhileUpdating()) return;
+    const pick = sectionCutOnDrawnPlane(target);
+    if (!pick.ok) {
+      setStatus(pick.reason, { refusal: true });
+      return;
+    }
+    applyPickedSection(pick.section);
+  }
+
+  /**
+   * The cut on a datum's or a sketch's plane, read off the document each is
+   * drawn from (#2422: over a previewed version, that version's, in its own
+   * unit; F06: in View showing another configuration, that row's sketches),
+   * with the slider's span on the geometry on screen.
+   */
+  function sectionCutOnDrawnPlane(target: SectionPlaneTarget) {
+    return sectionCutOnPlaneTarget(
+      target,
+      { datums: overlayDocument, sketches: sketchDisplay?.document ?? null },
+      viewerBodies
+    );
+  }
+
+  /** An armed pick's click on an origin plane: the cut its axis button makes. */
+  function handleSectionPickOrigin(plane: PlaneId) {
+    setSectionPick(false);
+    setPanelState((current) =>
+      current.sectionPanelOpen
+        ? current
+        : { ...current, sectionPanelOpen: true }
+    );
+    setSectionPlane(sectionAxisOfOriginPlane(plane));
+  }
+
+  /**
+   * Puts a picked cut on screen: a face's, a datum's or a sketch's plane,
+   * given in the unit of the geometry on screen and kept in the project's.
+   * Ends an armed pick, and turns the cut on, with its panel, when it was
+   * off.
+   */
+  function applyPickedSection(picked: SectionViewSettings) {
+    setSectionPick(false);
+    pendingSectionRestoreRef.current = null;
+    const section = sectionToProject(picked);
+    // Whatever was cut before, its exact section is of another plane.
+    clearSectionOutline();
+    setSectionMoving(false);
+    setPanelState((current) =>
+      current.sectionPanelOpen
+        ? current
+        : { ...current, sectionPanelOpen: true }
+    );
+    viewerSettingsRef.current = {
+      ...viewerSettingsRef.current,
+      sectionView: section
+    };
+    setViewerSettings((current) => ({ ...current, sectionView: section }));
+    persistSectionView(section);
+    setStatus(
+      `Section view on: ${sectionLabel(section)} · the model is untouched.`,
+      { immediate: true }
+    );
+    void requestExactSection(section);
   }
 
   /** Write the exact section — never the display caps — as a DXF drawing. */
@@ -18306,7 +18784,8 @@ export function App() {
   /** Resolves true once the new project is the one on screen. */
   async function handleCreateProject(
     name: string,
-    units: UnitSystem
+    units: UnitSystem,
+    offerRetry = false
   ): Promise<boolean> {
     let opened = false;
     const isCurrent = beginProjectNavigation();
@@ -18389,6 +18868,23 @@ export function App() {
         ) {
           setCloudAvailable(true);
           setStatus(errorMessage(error, 'Could not create the project.'));
+          if (error.code === E2EE_CONFIG_UNAVAILABLE_CODE && offerRetry) {
+            const userId = session?.userId;
+            announce(
+              error.message,
+              {
+                label: 'Retry',
+                run: () => {
+                  if (
+                    onStartScreenRef.current &&
+                    sessionRef.current?.userId === userId
+                  )
+                    void handleCreateProject(name, units, true);
+                }
+              },
+              { tone: 'warning' }
+            );
+          }
           return false;
         }
         const sessionExpired =
@@ -19151,7 +19647,9 @@ export function App() {
             title: 'This share link is unavailable',
             message:
               'It may have expired or been revoked, or the owner may have removed the model.',
-            guidance: 'Ask the owner for a new link.',
+            guidance: isEncryptedShareLink(pendingShareToken)
+              ? "Ask the owner to open the project's sharing settings, then try again. They can send a new link if needed."
+              : 'Ask the owner for a new link.',
             retryable: false
           });
           return;
@@ -21717,6 +22215,23 @@ export function App() {
 
   const aiPreviewEpochRef = useRef(0);
   /**
+   * L21: the assistant's own previews, which a connected agent waits for
+   * (the user comes first): checks under way, and the candidate it shows.
+   */
+  const assistantPreviewRef = useRef<{
+    checking: number;
+    shown: ProjectDocument | null;
+    /**
+     * The token queued with `shown`'s `setPreviewDoc` while no render has
+     * processed it yet (0 once one has).
+     */
+    unrendered: number;
+    tokens: number;
+  }>({ checking: 0, shown: null, unrendered: 0, tokens: 0 });
+  // Queued in the same batch as the assistant's `setPreviewDoc`: a render
+  // that holds this token holds that preview update too.
+  const [assistantPreviewToken, setAssistantPreviewToken] = useState(0);
+  /**
    * D06: the document an auto-dimension proposal was previewed on. The
    * generator plans again on Apply, so Apply refuses unless the document
    * is still the one the preview showed it on.
@@ -21727,11 +22242,9 @@ export function App() {
   // Otherwise panels, menus, workbenches and mode changes never move the
   // camera; the model stays where it was, and closing one never moves it
   // back.
-  const [clearStageRequest, setClearStageRequest] = useState(0);
-  const requestClearStage = useCallback(
-    () => setClearStageRequest((request) => request + 1),
-    []
-  );
+  // Each request is its own record, so the sheet that asked can take it
+  // back (it closed, or stopped standing over the stage) before it runs.
+  const [clearStageRequests, requestClearStage] = useClearStageRequests();
   // On a phone the parts list beside View's rail opens over the middle of
   // the model: once, as it comes up (opened, or shown again on a return to
   // View), the model slides into the stage it leaves. Judged at the width
@@ -21779,7 +22292,12 @@ export function App() {
   }
 
   async function handlePreviewPatch(
-    proposal: CadPatchProposal | null
+    proposal: CadPatchProposal | null,
+    /**
+     * L21: a connected agent's exact check, run in place of the assistant's
+     * own (it checks the document the agent loaded, on its deadline).
+     */
+    agentCheck?: () => Promise<LiveAgentCheck | null>
   ): Promise<AssistantPreviewOutcome> {
     const epoch = ++aiPreviewEpochRef.current;
     if (!proposal) {
@@ -21799,20 +22317,31 @@ export function App() {
           await import('./lib/drawing/assistantPreflight');
         if (epoch !== aiPreviewEpochRef.current)
           return { ok: false, reason: 'A newer preview replaced this one.' };
-        const { sheet, leftOut, commands } = preflightDrawingPatch(
-          current,
-          proposal,
-          drawingModeRef.current ? drawingAssistantRef.current : null
-        );
+        // L21: an agent's sheet check, which its own Apply commits.
+        const agent = agentCheck && (await agentCheck())?.drawing;
+        if (agentCheck && !agent)
+          return { ok: false, reason: 'The agent withdrew this check.' };
+        if (epoch !== aiPreviewEpochRef.current)
+          return { ok: false, reason: 'A newer preview replaced this one.' };
+        const { sheet, leftOut, commands } =
+          agent ??
+          preflightDrawingPatch(
+            current,
+            proposal,
+            drawingModeRef.current ? drawingAssistantRef.current : null
+          );
         // Kept for Apply, which applies exactly this plan.
-        autoDimensionPreviewRef.current = proposal.operations.some(
-          (operation) => operation.kind === 'auto_dimension_drawing'
-        )
-          ? { proposal, document: current, commands }
-          : null;
+        autoDimensionPreviewRef.current =
+          !agent &&
+          proposal.operations.some(
+            (operation) => operation.kind === 'auto_dimension_drawing'
+          )
+            ? { proposal, document: current, commands }
+            : null;
         setDrawingPreview({
           sheetId: sheet.sheetId,
-          annotations: sheet.annotations ?? []
+          annotations: sheet.annotations ?? [],
+          version: current.version
         });
         // An auto-dimension request says what its scope leaves out.
         setStatus(
@@ -21837,12 +22366,24 @@ export function App() {
       };
     try {
       setStatus('Checking the AI preview against exact geometry…');
-      const preflight = await preflightCadPatch(
-        current,
-        proposal,
-        (candidate, analysis) => geometry.syncOnce(candidate, analysis),
-        (document, sketchId) => geometry.solveSketch(document, sketchId)
-      );
+      let pending: Promise<{ candidate: ProjectDocument } | null>;
+      if (agentCheck) {
+        pending = agentCheck();
+      } else {
+        assistantPreviewRef.current.checking += 1;
+        pending = preflightCadPatch(
+          current,
+          proposal,
+          (candidate, analysis) => geometry.syncOnce(candidate, analysis),
+          (document, sketchId) => geometry.solveSketch(document, sketchId)
+        ).finally(() => {
+          assistantPreviewRef.current.checking -= 1;
+        });
+      }
+      const preflight = await pending;
+      // The agent's session discarded its own check: nothing shown changes.
+      if (!preflight)
+        return { ok: false, reason: 'The agent withdrew this check.' };
       const live = managerRef.current?.document;
       if (
         epoch !== aiPreviewEpochRef.current ||
@@ -21856,10 +22397,21 @@ export function App() {
             'The document changed during exact AI preflight. Review the refreshed proposal.'
         };
       }
+      assistantPreviewRef.current.shown = agentCheck
+        ? null
+        : preflight.candidate;
+      // Until a render processes it, `previewDoc` still reads the last one:
+      // the agent waits through that handoff too. Any other render (a
+      // transition resumed first) lacks the token and keeps it waiting.
+      if (!agentCheck) {
+        const token = ++assistantPreviewRef.current.tokens;
+        assistantPreviewRef.current.unrendered = token;
+        setAssistantPreviewToken(token);
+      }
       setPreviewDoc(preflight.candidate);
       // The proposal is reviewed on the model: keep it clear of the
       // assistant's stream and the panels (I6).
-      setClearStageRequest((request) => request + 1);
+      requestClearStage();
       setStatus('Previewing exact proposed geometry.');
       return { ok: true };
     } catch (error) {
@@ -21896,11 +22448,20 @@ export function App() {
   }
 
   async function applyDrawingPatch(
-    proposal: CadPatchProposal
+    proposal: CadPatchProposal,
+    label = 'Apply AI annotations',
+    agentChecked?: { base: ProjectDocument; commands: AnyCommand[] }
   ): Promise<boolean> {
     const current = managerRef.current?.document;
     if (!current || !ensureCanEditDrawings('apply this AI proposal')) {
       return false;
+    }
+    // L21: a connected agent's sheet edit, checked on this very document.
+    if (agentChecked) {
+      if (agentChecked.base !== current) return false;
+      const applied = requestTransaction(label, agentChecked.commands);
+      if (applied) setDrawingPreview(null);
+      return applied;
     }
     try {
       const { previewedAutoDimensionCommands, preflightDrawingPatch } =
@@ -21921,7 +22482,7 @@ export function App() {
           proposal,
           drawingModeRef.current ? drawingAssistantRef.current : null
         ).commands;
-      const applied = requestTransaction('Apply AI annotations', commands);
+      const applied = requestTransaction(label, commands);
       if (applied) setDrawingPreview(null);
       return applied;
     } catch (error) {
@@ -21933,9 +22494,15 @@ export function App() {
   async function applyPatch(
     proposal: CadPatchProposal,
     /** L15 history text: its wording, label and version fence. */
-    source?: PatchSource
+    source?: PatchSource,
+    /**
+     * L21: commands a connected agent already checked exactly against this
+     * very document (`base`), committed in place of a second check.
+     */
+    agentChecked?: { base: ProjectDocument; commands: AnyCommand[] }
   ): Promise<boolean> {
-    if (isDrawingProposal(proposal)) return applyDrawingPatch(proposal);
+    if (isDrawingProposal(proposal))
+      return applyDrawingPatch(proposal, source?.label, agentChecked);
     if (!ensureCanEdit(source?.action ?? 'apply this AI proposal')) {
       return false;
     }
@@ -21981,7 +22548,15 @@ export function App() {
         moved:
           source?.moved ??
           'The document changed during exact AI preflight. Review the refreshed proposal before applying it.',
-        check: async (base) => {
+        check: async (base): Promise<{ commands: AnyCommand[] }> => {
+          if (agentChecked) {
+            if (agentChecked.base !== base)
+              throw new Error(
+                source?.moved ??
+                  'The document changed while the change was checked.'
+              );
+            return agentChecked;
+          }
           const pending = preflightCadPatch(
             base,
             proposal,
@@ -22022,6 +22597,117 @@ export function App() {
       if (report().clearBusy) setBusy(false);
     }
   }
+
+  // L21 live agent bridge: the open workspace as a connected agent reaches
+  // it. Rebuilt each render, and read through the ref at call time, so the
+  // agent always acts through this render's guards.
+  const openProjectIdForAgent = doc?.projectId ?? null;
+  const agentProjectEpochRef = useRef(0);
+  useEffect(() => {
+    agentProjectEpochRef.current += 1;
+  }, [openProjectIdForAgent]);
+  const liveAgentHostRef = useRef<LiveAgentHost | null>(null);
+  // A render holding the assistant preview's token holds its `previewDoc`
+  // update too: from here `previewDoc` says whether it is still shown.
+  if (assistantPreviewRef.current.unrendered === assistantPreviewToken)
+    assistantPreviewRef.current.unrendered = 0;
+  liveAgentHostRef.current = {
+    document: () => managerRef.current?.document ?? null,
+    projectEpoch: () => agentProjectEpochRef.current,
+    userBusy: () =>
+      // A plain face or edge pick is only a selection, which get_selection
+      // reads; a refusal it holds is the user's to settle.
+      isParkableRefusal(interactionRef.current) ||
+      // The same surfaces that keep a parked refusal from reopening: an
+      // edit bar re-armed from History, a keypad, a running command.
+      !workspaceAtRestForReopen(interactionRef.current, {
+        keypadOpen: keypadRef.current !== null,
+        exactEntryQueued: exactEntryQueue.queued,
+        commandRunning: inPlaceRef.current.active,
+        toolOpen: toolRef.current !== null,
+        featureEditOpen:
+          extrudeEditRef.current !== null || modelingEditFeature !== null,
+        moveOpen: movePreview !== null,
+        repairPickOpen:
+          faceRepair !== null || datumRepair !== null || toFacePick !== null,
+        // A preview is not the user's work: the agent's own shows there.
+        modelPreviewShown: false
+      })
+        ? 'The user is editing in the viewport.'
+        : toolRef.current !== null
+          ? 'The user has a tool open.'
+          : savePreviewActiveRef.current
+            ? 'The user is previewing a saved version.'
+            : assistantPreviewRef.current.checking > 0 ||
+                assistantPreviewRef.current.unrendered !== 0 ||
+                (previewDoc !== null &&
+                  previewDoc === assistantPreviewRef.current.shown)
+              ? 'The user is reviewing an assistant proposal.'
+              : busy
+                ? 'OpenZCAD is finishing the last action.'
+                : geometryBusy ||
+                    (doc !== null &&
+                      geometry.state.phase !== 'ready' &&
+                      geometry.state.phase !== 'failed')
+                  ? 'The model is rebuilding.'
+                  : null,
+    editRefusal: (drawing) =>
+      projectYieldingRef.current
+        ? PROJECT_OPEN_ELSEWHERE_NOTICE
+        : drawing
+          ? drawingEditDisabledReasonRef.current
+          : editDisabledReasonRef.current,
+    selection: () => assistantSelection,
+    viewport: () => viewportImageRef.current,
+    drawingSource: () =>
+      drawingModeRef.current ? drawingAssistantRef.current : null,
+    undo: (expected) => {
+      if (managerRef.current?.document !== expected || shownParkedRefusal)
+        return 'conflict';
+      handleUndo();
+      return managerRef.current?.document === expected ? 'refused' : null;
+    },
+    derive: (document, analysis, signal) =>
+      geometry.syncOnce(document, analysis, undefined, { signal }),
+    preflight: (base, proposal, derive) =>
+      preflightCadPatch(base, proposal, derive, (document, sketchId) =>
+        geometry.solveSketch(document, sketchId)
+      ),
+    preview: async (proposal, check) => {
+      const outcome = await handlePreviewPatch(proposal, check);
+      return outcome.ok ? { ok: true } : { ok: false, reason: outcome.reason };
+    },
+    apply: ({ base, proposal, commands, label }) =>
+      applyPatch(
+        proposal,
+        {
+          label,
+          action: 'apply the agent’s change',
+          checking: 'Applying the agent’s checked change…',
+          moved:
+            'The project changed while the agent’s change was checked. Nothing was applied.',
+          baseVersion: base.version
+        },
+        { base, commands }
+      )
+  };
+  useEffect(() => {
+    // The in-process test pipe exists only in `VITE_E2E=1` builds; the
+    // constant drops this import from every other bundle.
+    if (!E2E_BUILD) return;
+    let uninstall: (() => void) | null = null;
+    let disposed = false;
+    void import('./lib/agent/e2eAgentPipe').then(
+      ({ installE2EAgentBridge }) => {
+        if (!disposed)
+          uninstall = installE2EAgentBridge(() => liveAgentHostRef.current);
+      }
+    );
+    return () => {
+      disposed = true;
+      uninstall?.();
+    };
+  }, []);
 
   async function archiveArtifact(input: ArchiveArtifactInput): Promise<string> {
     if (!doc) {
@@ -23313,12 +23999,12 @@ export function App() {
       try {
         const { restoreProjectInWorker } =
           await import('./lib/projectBackupWorkerClient');
-        const backup = await restoreProjectInWorker(
+        const { backup, sourceBodies } = await restoreProjectInWorker(
           file,
           session?.userId ?? localUserId
         );
         sink.update({ phase: 'saving', fraction: null });
-        await saveImportedProject(backup);
+        await saveImportedProject(backup, sourceBodies);
         if (isCurrent() && managerRef.current === origin) {
           await flushPendingLocalSave();
           if (isCurrent() && managerRef.current === origin) {
@@ -24468,10 +25154,14 @@ export function App() {
       return;
     }
     try {
-      const { createProjectDiagnosticBundle } = await projectDiagnostics();
+      // The app build loads with the export, not at boot: imported here
+      // statically it pulled its own chunk into the entry (2.5 KB).
+      const [{ createProjectDiagnosticBundle }, { APP_BUILD }] =
+        await Promise.all([projectDiagnostics(), import('./lib/appBuild')]);
       const bundle = createProjectDiagnosticBundle(doc, {
         remusVersion: KERNEL_BUILD.packageVersion,
-        remusCommit: KERNEL_BUILD.sourceCommit
+        remusCommit: KERNEL_BUILD.sourceCommit,
+        app: APP_BUILD
       });
       const fileName = `${exportFileStem(doc.name)}.openzcad-diagnostic.json`;
       downloadText(
@@ -24569,6 +25259,14 @@ export function App() {
   }
 
   function handleSelectSketchProfile(sketchId: string) {
+    // An armed section pick takes the sketch's plane, never a selection.
+    if (sectionPick) {
+      handleSectionPickPlane({
+        kind: 'sketch',
+        sketchId: sketchId as SketchId
+      });
+      return;
+    }
     if (interactionRef.current.mode !== 'sketch') {
       const pick: MoveSelectionPick = {
         kind: 'sketch-profile',
@@ -24753,6 +25451,56 @@ export function App() {
       tool: 'text',
       ...(anchor ? { textAnchor: anchor } : {})
     });
+  }
+
+  /** Opens a sketch on `plane`, saying `status` on the status line. */
+  function enterSketchOn(plane: SketchPlaneRef, status: string) {
+    dispatchInteraction({ type: 'enter-sketch', plane });
+    setTool(null);
+    setStatus(status, { sticky: true });
+  }
+
+  /**
+   * A double-click on a finished sketch's curves or regions (S06): re-opens
+   * it as its History row's double-click does. False keeps the double-click's
+   * other meaning: with a command, a pick or Measure running, or read-only.
+   */
+  function canEditSketchFromViewport(): boolean {
+    return !(
+      !managerRef.current?.document ||
+      editDisabledReason ||
+      tool !== null ||
+      inPlaceRef.current.active ||
+      interactionRef.current.mode === 'sketch' ||
+      // Extrude's profile pick takes a double-click's regions.
+      Boolean(
+        interactionRef.current.mode === 'idle' &&
+        interactionRef.current.boxSelectProfiles
+      ) ||
+      measuring ||
+      sectionPick ||
+      faceRepair ||
+      datumRepair ||
+      toFacePick ||
+      movePreview
+    );
+  }
+
+  function editSketchFromViewport(sketchId: string): boolean {
+    const current = managerRef.current?.document;
+    if (!current || !canEditSketchFromViewport()) return false;
+    const feature = listNodesByKind(current, 'feature').find(
+      (candidate) =>
+        candidate.data.featureKind === 'sketch' &&
+        candidate.data.sketchId === sketchId
+    );
+    if (!feature) return false;
+    // The pair's first click selected the profile; History's re-entry
+    // starts with none, and so does this one.
+    setSelectedProfiles([]);
+    setSelectedSketchProfileId(null);
+    editSketchFeatureInViewport(feature);
+    return true;
   }
 
   /** Starts a sketch on the face; the plane it took, or null if refused. */
@@ -25140,6 +25888,12 @@ export function App() {
       }
       return true;
     }
+    // An armed section pick owns the click: it names the plane to cut on,
+    // never a selection.
+    if (sectionPick && !contextMenu) {
+      handleSectionPick(selection);
+      return true;
+    }
     if (inPlaceRef.current.active) {
       // The command owns the model's clicks: profiles, axis lines, curves,
       // and the faces a face tool takes. A stray pick must not open a card
@@ -25155,7 +25909,11 @@ export function App() {
       }
       // A datum's sources: a face is a plane or a cylinder's axis, an edge
       // is its nearer end or (for an Axis) the edge itself.
-      const kinds = command.spec?.refKinds;
+      const takes = inPlaceRefKinds(command.spec, command.options);
+      // M10: an Align's target takes the moving pick's kind only.
+      const kinds = takes
+        ? (command.spec?.narrowRefKinds?.(command.slots.refs) ?? takes)
+        : undefined;
       if (kinds && (selection?.kind === 'face' || selection?.kind === 'edge')) {
         const picked = { ...selection };
         const at = detail?.point ? { ...detail.point } : null;
@@ -26023,7 +26781,7 @@ export function App() {
     }
   }
 
-  function handleSelectAllEdges(body: BodyRepresentation) {
+  function handleSelectAllEdges(body: DerivedBodyRepresentation) {
     const edges = (body.topology?.edges ?? [])
       .filter(
         (edge) =>
@@ -26148,7 +26906,8 @@ export function App() {
   const emptyBoxSelectExplainedRef = useRef(false);
 
   function handleBoxSelectFromViewer(bodyIds: string[]) {
-    if (extrudeEditRef.current) return;
+    // An armed section pick takes one face click; a sweep selects nothing.
+    if (extrudeEditRef.current || sectionPick) return;
     if (
       bodyIds.length > 0 &&
       deferMoveSelection({ kind: 'box', bodyIds: [...bodyIds] as BodyId[] })
@@ -26226,7 +26985,7 @@ export function App() {
     selections: TopologySelection[],
     kind: 'face' | 'edge'
   ) {
-    if (extrudeEditRef.current) return;
+    if (extrudeEditRef.current || sectionPick) return;
     if (selections.length === 0) {
       // A sweep during an in-place Fillet or Chamfer only adds edges, so
       // one that caught none leaves its edges, and their highlight, as
@@ -26694,7 +27453,9 @@ export function App() {
   const selectedEntityProjection = useMemo(() => {
     const projection = selectedSketchEntity?.data.projection;
     if (!selectedSketchEntity || !projection || !doc) return null;
-    const producer = projection.source?.edgeReference.producingFeatureId;
+    const producer = projection.source
+      ? projectionSourceReference(projection.source).producingFeatureId
+      : undefined;
     const state =
       projection.mode === 'linked'
         ? doc.derived.sketchProjections?.[selectedSketchEntity.id]
@@ -26965,7 +27726,9 @@ export function App() {
     const base = manager?.document;
     if (!session || !manager || !base || !sketchBasis) return;
     if (!selection) {
-      setStatus('Click a model edge, or a face for its whole boundary.');
+      setStatus(
+        'Click a model edge, a face for its whole boundary, or a curved face for its outline.'
+      );
       return;
     }
     if (!exactGeometryReady || geometryBusy || sketchSolving) {
@@ -26983,6 +27746,7 @@ export function App() {
         assertProjectionsResolve,
         projectionAddCommand,
         projectionFromPickWithLineage,
+        projectionPickSummary,
         repickedProjectionData
       } = await import('./lib/sketch/projection');
       const pick = await projectionFromPickWithLineage(
@@ -27084,10 +27848,9 @@ export function App() {
       if (mode === 'unlinked') {
         if (requestCommand(commit.command)) {
           done();
-          setStatus(
-            `Copied ${pick.objects.length} projected ${pick.objects.length === 1 ? 'edge' : 'edges'} into the sketch.${left}`,
-            { tone: left === '' ? 'ready' : 'warning' }
-          );
+          setStatus(`${projectionPickSummary(pick.objects, mode)}${left}`, {
+            tone: left === '' ? 'ready' : 'warning'
+          });
         }
         return;
       }
@@ -27096,7 +27859,7 @@ export function App() {
         targets,
         validateDerived: (derived) =>
           assertProjectionsResolve(derived, commit.objectIds),
-        successMessage: `Projected ${pick.objects.length} linked ${pick.objects.length === 1 ? 'edge' : 'edges'}.${left}`,
+        successMessage: `${projectionPickSummary(pick.objects, mode)}${left}`,
         successTone: left === '' ? 'ready' : 'warning',
         onSuccess: done,
         // The run has said its refusal, marked (re-check of #2546).
@@ -27309,7 +28072,9 @@ export function App() {
   async function handleUpdateSketchEntity(
     data: SketchObjectData,
     verb: 'Edit' | 'Move' | 'Rotate' = 'Edit',
-    capturedObjectId?: string
+    capturedObjectId?: string,
+    /** S07: the relation a viewport drag was released onto. */
+    relation?: SketchConstraintData
   ): Promise<boolean> {
     const base = managerRef.current?.document;
     // A viewport drag names the object it captured at release; an editor
@@ -27332,15 +28097,17 @@ export function App() {
     setSketchEditError(null);
     setSketchDiagnosticPoints([]);
     try {
-      const { sketchEntityEditCommands } = await import('./lib/sketch/editing');
-      const commands = await sketchEntityEditCommands(
+      const { sketchDragMoveCommands } = await import('./lib/sketch/editing');
+      const dragged = await sketchDragMoveCommands(
         base,
         sketchId,
         objectId,
         nextData,
+        relation,
         (document, id, anchor) =>
           geometry.solveSketch(document, id, anchor ? { anchor } : undefined)
       );
+      const { commands } = dragged;
       if (
         await commitSketchEdit(
           base,
@@ -27350,10 +28117,13 @@ export function App() {
           target.raceObjectId
         )
       ) {
+        if (dragged.constraintIds.length)
+          setRecentInferredConstraintIds(dragged.constraintIds);
         setStatus(
-          verb === 'Edit'
-            ? `Updated ${data.objectKind} geometry.`
-            : `${verb === 'Move' ? 'Moved' : 'Rotated'} ${data.objectKind}.`
+          dragged.status ??
+            (verb === 'Edit'
+              ? `Updated ${data.objectKind} geometry.`
+              : `${verb === 'Move' ? 'Moved' : 'Rotated'} ${data.objectKind}.`)
         );
         setSketchSolveStatus(null);
         return true;
@@ -27369,6 +28139,71 @@ export function App() {
         interactionRef.current.mode === 'sketch' &&
         interactionRef.current.session.sketchId === sketchId &&
         interactionRef.current.session.selectedObjectId === objectId
+      )
+        setSketchEditError(message);
+      setStatus(message);
+      return false;
+    } finally {
+      setSketchSolving(false);
+    }
+  }
+
+  /**
+   * S05: a multi-selection dragged together, written as one edit and one
+   * undo step through the same solver path a single drag takes. The drag
+   * names every member it moved, so selecting something else before the
+   * edit answers does not drop the move.
+   */
+  async function handleMoveSketchSelection(
+    updates: { objectId: string; data: SketchObjectData }[]
+  ): Promise<boolean> {
+    const base = managerRef.current?.document;
+    const target = sketchEntityEditTarget(
+      interactionRef.current,
+      updates[0]?.objectId
+    );
+    if (!base || !target || !updates.length || sketchSolving || geometryBusy)
+      return false;
+    const sketchId = target.sketchId as SketchId;
+    if (!requireCurrentSketchGeometry(sketchId)) return false;
+    // Construction geometry stays construction, as for a single drag.
+    const moved = updates.map(({ objectId, data }) => {
+      const stored = ownEntry(base.nodes, objectId);
+      return {
+        objectId: objectId as EntityId,
+        data:
+          stored?.kind === 'sketch-object' && stored.data.construction
+            ? { ...data, construction: true }
+            : data
+      };
+    });
+    setSketchSolving(true);
+    setSketchEditError(null);
+    setSketchDiagnosticPoints([]);
+    try {
+      const { sketchSelectionMoveCommands } =
+        await import('./lib/sketch/editing');
+      const { label, commands } = await sketchSelectionMoveCommands(
+        base,
+        sketchId,
+        moved,
+        (document, id, anchor) =>
+          geometry.solveSketch(document, id, anchor ? { anchor } : undefined)
+      );
+      // A move that changed nothing records nothing.
+      if (!commands.length) return true;
+      if (await commitSketchEdit(base, sketchId, commands, label)) {
+        setStatus(`Moved ${updates.length} entities.`);
+        setSketchSolveStatus(null);
+        return true;
+      }
+      return false;
+    } catch (error) {
+      if (error instanceof FeatureBuildError) recordHistoryFailure(error, base);
+      const message = errorMessage(error, 'The selection could not be moved.');
+      if (
+        interactionRef.current.mode === 'sketch' &&
+        interactionRef.current.session.sketchId === sketchId
       )
         setSketchEditError(message);
       setStatus(message);
@@ -28185,7 +29020,7 @@ export function App() {
         ? (selection: TopologySelection) => {
             if (
               !lineageDemand.includes(selection.bodyId) &&
-              documentPickEdges(doc, selection).some((edge) => !edge.reference)
+              pickMissingIdentity(doc, selection)
             ) {
               addLineageDemand([selection.bodyId]);
             }
@@ -28605,18 +29440,47 @@ export function App() {
     [selectedSketchEntity, interaction.mode]
   );
 
-  /**
-   * A constraint tool chosen from the entity editor: the selection is pick 1,
-   * so single-pick tools finish here and two-pick tools arm with one pick
-   * left. Choosing the armed tool again disarms it, as on the rail.
-   */
-  /** Finish Sketch: every edit is already committed, so nothing is lost. */
-  function finishSketchSession() {
+  async function finishSketchSession() {
+    const starting = interactionRef.current;
+    if (starting.mode !== 'sketch') return;
+    const generation = sketchSessionGenerationRef.current;
+    const manager = managerRef.current;
+    const valueEntry = keypadRef.current;
+    // A placed entity may still be settling its inferred relations. Leave
+    // the sketch open until that work lands so an immediate Finish keeps it.
+    const queued = sketchDrawQueueRef.current;
+    await queued;
+    const current = interactionRef.current;
+    if (
+      current.mode !== 'sketch' ||
+      current.session.plane !== starting.session.plane ||
+      sketchSessionGenerationRef.current !== generation ||
+      managerRef.current !== manager ||
+      // New work supersedes the pending exit.
+      sketchDrawQueueRef.current !== queued ||
+      current.session.tool !== starting.session.tool ||
+      current.session.drawing !== starting.session.drawing ||
+      current.session.pendingConstraint !==
+        starting.session.pendingConstraint ||
+      current.session.pendingEdit !== starting.session.pendingEdit ||
+      keypadRef.current !== valueEntry
+    ) {
+      return;
+    }
+    const sketchId =
+      current.session.sketchId ??
+      (startedSketchRef.current?.plane === current.session.plane
+        ? startedSketchRef.current.sketchId
+        : null);
+    const sketch =
+      manager && sketchId
+        ? findSketch(manager.document, sketchId as SketchId)
+        : null;
     dispatchInteraction({ type: 'exit-sketch' });
     setTool(null);
     setSketchEditError(null);
     setSketchDiagnosticPoints([]);
-    setStatus(`${editingSketchName} finished.`);
+    setStatus(sketch ? `${sketch.name} finished.` : 'Sketch closed.');
   }
 
   /**
@@ -28700,6 +29564,11 @@ export function App() {
     void applySketchRelation(built.data, [], 'Diameter');
   }
 
+  /**
+   * A constraint tool chosen from the entity editor: the selection is pick 1,
+   * so single-pick tools finish here and two-pick tools arm with one pick
+   * left. Choosing the armed tool again disarms it, as on the rail.
+   */
   function handleSelectionConstraintTool(kind: SketchConstraintToolKind) {
     if (
       interaction.mode !== 'sketch' ||
@@ -30596,11 +31465,26 @@ export function App() {
    */
   function inPlaceCommandFor(
     request: InPlaceRequest,
-    name: string
+    name: string,
+    resultIds?: ReturnType<typeof createBodyFeatureIds>
   ): AnyCommand {
+    // M10 (schema v168): an Align by references adds the datums its picks
+    // name, then the Move that aligns by them, in one step.
+    if (request.tool === 'transform' && request.referenceAlign) {
+      return referenceAlignCommand(
+        request.targetBodyId,
+        request.referenceAlign,
+        name,
+        (base) => newFeatureName(base)
+      );
+    }
     const definition = requestNewAxis(request);
     if (!definition) {
-      return inPlaceResolvedCommand(resolveNewAxis(request, null)!, name);
+      return inPlaceResolvedCommand(
+        resolveNewAxis(request, null)!,
+        name,
+        resultIds
+      );
     }
     const ids = createFeatureOnlyIds();
     const datum = commandFactories.addDatumAxis({
@@ -30610,13 +31494,15 @@ export function App() {
     });
     const command = inPlaceResolvedCommand(
       resolveNewAxis(request, ids.featureId)!,
-      name
+      name,
+      resultIds
     );
     return composeCommands(command.label, [datum, command]);
   }
   function inPlaceResolvedCommand(
     request: ResolvedInPlaceRequest,
-    name: string
+    name: string,
+    resultIds?: ReturnType<typeof createBodyFeatureIds>
   ): AnyCommand {
     const bodyName = newBodyName(name);
     switch (request.tool) {
@@ -30624,6 +31510,8 @@ export function App() {
         return commandFactories.revolveSketch({
           name,
           bodyName,
+          ...request.profileOperation,
+          ...(resultIds ? { ids: resultIds } : {}),
           sketchId: request.sketchId,
           profile: request.profile,
           ...('axis' in request.axis
@@ -30645,6 +31533,8 @@ export function App() {
         return commandFactories.loftSections({
           name,
           bodyName,
+          ...request.profileOperation,
+          ...(resultIds ? { ids: resultIds } : {}),
           sections: request.sections,
           mode: request.mode,
           ...(request.endPoint ? { endPoint: request.endPoint } : {}),
@@ -30661,6 +31551,8 @@ export function App() {
         return commandFactories.sweepProfile({
           name,
           bodyName,
+          ...request.profileOperation,
+          ...(resultIds ? { ids: resultIds } : {}),
           profile: request.profile,
           path: {
             sketchId: request.path.sketchId,
@@ -30884,6 +31776,81 @@ export function App() {
    * A face operation through the card's own submission builder, so one run
    * in place is validated and stored exactly as the card's was.
    */
+  /**
+   * M11 (v170): a Split request's tools past its plane, when it cuts by
+   * several; null for every other request.
+   */
+  function inPlaceSplitTools(request: InPlaceRequest): {
+    targetBodyId: BodyId;
+    plane: ModelingPlaneReference;
+    tools: ModelingPlaneReference[];
+  } | null {
+    if (
+      request.tool !== 'modeling' ||
+      request.state.operation !== 'split' ||
+      !request.state.value.tools?.length ||
+      !request.state.value.targetBodyId
+    ) {
+      return null;
+    }
+    let submission: ReturnType<typeof buildModelingOperationSubmission>;
+    try {
+      submission = buildModelingOperationSubmission(request.state, []);
+    } catch {
+      // A request the command itself refuses is refused there, by name.
+      return null;
+    }
+    if (submission.operation !== 'split' || !submission.input.tools) {
+      return null;
+    }
+    return {
+      targetBodyId: submission.input.targetBodyId,
+      plane: submission.input.plane,
+      tools: submission.input.tools
+    };
+  }
+  /**
+   * M11 (v170): builds a Split by several tools until its frame stores the
+   * pieces its build finds. The first build stores the pieces a build of
+   * the same tools last found, or every cell; one that finds others refuses
+   * with them, and the second build stores those.
+   */
+  async function resolveSplitPieces(input: {
+    base: ProjectDocument;
+    tools: NonNullable<ReturnType<typeof inPlaceSplitTools>>;
+    featureId: FeatureId | null;
+    command: AnyCommand;
+    /** The command again, storing `found`; a new Split keeps its ids. */
+    rebuild: (found: string[]) => AnyCommand;
+    apply: (command: AnyCommand, document: ProjectDocument) => ProjectDocument;
+    signal?: AbortSignal;
+  }): Promise<{
+    command: AnyCommand;
+    document: ProjectDocument;
+    derived: ProjectDocument['derived'];
+  }> {
+    const derive = (document: ProjectDocument) =>
+      syncCandidate(document, undefined, undefined, { signal: input.signal });
+    let command = input.command;
+    let document = input.apply(command, input.base);
+    let derived = await derive(document);
+    const found = input.featureId
+      ? splitPiecesFound(derived, input.featureId)
+      : null;
+    if (found) {
+      rememberSplitSides(
+        input.tools.targetBodyId,
+        input.tools.plane,
+        input.tools.tools,
+        found
+      );
+      command = input.rebuild(found);
+      command.validate(input.base);
+      document = input.apply(command, input.base);
+      derived = await derive(document);
+    }
+    return { command, document, derived };
+  }
   function inPlaceModelingCommand(
     state: ModelingOperationFormState,
     name: string
@@ -31042,6 +32009,36 @@ export function App() {
       );
       const built = modelingFeatureUpdate(edit.featureId, submission);
       if (!built) throw new Error(`${edit.name} cannot be edited this way.`);
+      // M11 (v170): the pieces of a Split by several tools, on the bodies
+      // the feature has (by position), and fresh ones past them.
+      if (
+        submission.operation === 'split' &&
+        submission.input.pieceSides &&
+        built.data &&
+        edit.data.featureKind === 'split'
+      ) {
+        const feature =
+          live ?? findFeature(managerRef.current!.document, edit.featureId);
+        if (!feature?.bodyId || feature.data.featureKind !== 'split') {
+          throw new Error(`${edit.name} cannot be edited this way.`);
+        }
+        built.data = {
+          ...built.data,
+          pieces: splitPiecesFor(
+            submission.input.pieceSides,
+            feature.bodyId,
+            feature.data
+          )
+        };
+      } else if (
+        submission.operation === 'split' &&
+        !submission.input.tools &&
+        live?.data.featureKind === 'split' &&
+        live.data.tools
+      ) {
+        // Cut back to one plane: its further tools and pieces go.
+        built.clearData = [...(built.clearData ?? []), 'tools', 'pieces'];
+      }
       const update = keepAbsentHoleSteps(
         built,
         edit.data,
@@ -31210,9 +32207,10 @@ export function App() {
           : undefined,
         { signal }
       ),
-    buildCommand: (request, title, edit) => {
+    buildCommand: (request, title, edit, inputs) => {
       if (edit) {
         const command = inPlaceEditCommand(request, edit);
+        const splitEdit = inPlaceSplitTools(request);
         // R01: an edited point or system has no body; its own resolution,
         // and every datum built on it, is the proof, as for a new one.
         const datumKind =
@@ -31228,6 +32226,23 @@ export function App() {
           apply: (document) =>
             withFeatureBuilt(command.apply(document), edit.featureId),
           resultBodyId: inPlaceEditResultBodyId(request, edit),
+          // M11 (v170): a Split by several tools stores the pieces a build
+          // finds, so its frame is built until it stores those.
+          ...(splitEdit && base
+            ? {
+                resolvePreview: (signal?: AbortSignal) =>
+                  resolveSplitPieces({
+                    base,
+                    tools: splitEdit,
+                    featureId: edit.featureId,
+                    command,
+                    rebuild: () => inPlaceEditCommand(request, edit),
+                    apply: (built, document) =>
+                      withFeatureBuilt(built.apply(document), edit.featureId),
+                    signal
+                  })
+              }
+            : {}),
           ...(datumKind
             ? {
                 check: (derived: ProjectDocument['derived']) =>
@@ -31269,19 +32284,62 @@ export function App() {
           }
         };
       }
-      // A pattern's frame is named as its commit names it, so Done can land
-      // this very command and keep the rebuild the frame already made.
-      const command = inPlaceCommandFor(
-        request,
-        request.tool === 'pattern' ? newFeatureName(title) : title
-      );
+      const profileTool =
+        request.tool === 'revolve' ||
+        request.tool === 'sweep' ||
+        request.tool === 'loft';
+      const name =
+        profileTool || request.tool === 'pattern'
+          ? newFeatureName(title)
+          : title;
+      const command = inPlaceCommandFor(request, name);
       const datum = inPlaceDatum(request, command);
       const base = managerRef.current?.document;
+      const splitNew = inPlaceSplitTools(request);
       return {
         command,
         validate: (document) => command.validate(document),
         apply: (document) => command.apply(document),
         resultBodyId: inPlaceResultBodyId(request, command),
+        // M11 (v170): see the edit above; the frame's command, pieces and
+        // ids are what Done commits.
+        ...(splitNew && base
+          ? {
+              resolvePreview: (signal?: AbortSignal) => {
+                const featureId = (
+                  command.payload as { ids?: { featureId?: FeatureId } }
+                ).ids?.featureId;
+                return resolveSplitPieces({
+                  base,
+                  tools: splitNew,
+                  featureId: featureId ?? null,
+                  command,
+                  rebuild: (found) => splitCommandWithSides(command, found),
+                  apply: (built, document) => built.apply(document),
+                  signal
+                });
+              }
+            }
+          : {}),
+        ...(profileTool && !request.profileOperation && base && inputs
+          ? {
+              resolvePreview: async (signal?: AbortSignal) => {
+                const { resolveInPlaceProfileOperation } =
+                  await extrudeInference();
+                return resolveInPlaceProfileOperation({
+                  base,
+                  request,
+                  inputs,
+                  command,
+                  commandFor: inPlaceCommandFor,
+                  name,
+                  derive: (document) =>
+                    syncCandidate(document, undefined, undefined, { signal }),
+                  signal
+                });
+              }
+            }
+          : {}),
         ...(datum
           ? {
               check: (derived: ProjectDocument['derived']) =>
@@ -31330,9 +32388,25 @@ export function App() {
         }).then((outcome) => outcome === 'committed');
       }
       // The frame Done was pressed on built this pattern already; see below.
+      const profileTool =
+        request.tool === 'revolve' ||
+        request.tool === 'sweep' ||
+        request.tool === 'loft';
+      if (profileTool && !previewed?.built.command) {
+        setStatus('Wait for the preview to finish updating.');
+        return Promise.resolve(false);
+      }
       const previewedPattern =
         request.tool === 'pattern' ? (previewed?.built.command ?? null) : null;
-      const command = previewedPattern ?? inPlaceCommandFor(request, name);
+      // M11 (v170): a Split by several tools commits the frame's own
+      // command, whose pieces that frame's build found.
+      const previewedSplit = inPlaceSplitTools(request)
+        ? (previewed?.built.command ?? null)
+        : null;
+      const command =
+        (profileTool ? previewed?.built.command : previewedPattern) ??
+        previewedSplit ??
+        inPlaceCommandFor(request, name);
       const datum = inPlaceDatum(request, command);
       if (datum) {
         // A datum has no body to validate: its resolved frame or line is
@@ -31425,6 +32499,15 @@ export function App() {
   useLayoutEffect(() => {
     setBooleanCommandRunning(inPlaceBooleanRunning);
   }, [inPlaceBooleanRunning]);
+  // M11: the Base and Tool labels can be hidden for one Boolean command, new
+  // or edited. Each command session starts with them shown (a re-armed edit
+  // of the same feature too; an operation switch keeps its session), and
+  // they go with it on Done or Cancel.
+  const [booleanLabelsHidden, setBooleanLabelsHidden] = useState(false);
+  const booleanLabelSession = inPlaceBooleanRunning ? inPlace.sessionId : null;
+  useLayoutEffect(() => {
+    setBooleanLabelsHidden(false);
+  }, [booleanLabelSession]);
   // U11: Objects lists what a Boolean's edit picks from, as it does for a
   // new Boolean: the inputs the feature consumed as rows to pick, and not
   // the result the edit is rebuilding. A row not live in the frame on
@@ -31564,6 +32647,12 @@ export function App() {
   const commandSetterRef = useRef<
     ((valueId: string, value: number) => void) | null
   >(null);
+  const profileOperationTool =
+    inPlace.tool === 'revolve' ||
+    inPlace.tool === 'sweep' ||
+    inPlace.tool === 'loft'
+      ? inPlace.tool
+      : null;
   const inPlaceSpec = inPlace.spec;
   const inPlaceUnits = doc?.units ?? 'mm';
   // I03: in-place lengths read in the display unit; values stay stored.
@@ -31852,8 +32941,15 @@ export function App() {
         inPlace.handles.find((handle) => handle.valueId === valueId)?.label ??
         valueSpec.label,
       // A parametric value opens as its expression, and comes back as one
-      // if entry is canceled.
-      initial: entry.typed ?? raw ?? keypadText(value),
+      // if entry is canceled. U01: a chip that reads text for a number Done
+      // does not commit (an untouched tapped through-hole's whole bore)
+      // opens empty, so Enter cannot store the arrow's estimate.
+      initial:
+        entry.typed ??
+        raw ??
+        (inPlace.handles.find((handle) => handle.valueId === valueId)?.reading
+          ? ''
+          : keypadText(value)),
       selectInitial: entry.typed === undefined,
       unitKind: valueSpec.unit,
       baseline: value,
@@ -32261,8 +33357,12 @@ export function App() {
         // A handle that names its own direction ("Y count") reads it first,
         // as a length's chip reads its label.
         const label = handle.label ?? valueSpec?.label ?? '';
-        const format =
-          valueSpec?.unit === 'angle'
+        // U01: a value Done does not commit as shown (an untouched tapped
+        // through-hole's whole-bore thread) reads what it commits instead.
+        const reading = handle.reading;
+        const format = reading
+          ? () => `${label} ${reading}`.trim()
+          : valueSpec?.unit === 'angle'
             ? (value: number) => `${round(value)}°`
             : valueSpec?.label === '×'
               ? (value: number) => `× ${round(value)}`
@@ -32285,13 +33385,15 @@ export function App() {
             ? {}
             : { max: handle.max ?? valueSpec!.max! }),
           format,
-          describe: (value: number) =>
-            commandChipName(
-              label,
-              round(value),
-              valueSpec?.unit,
-              inPlaceShownName
-            )
+          describe: reading
+            ? () => `${label} ${reading}`.trim()
+            : (value: number) =>
+                commandChipName(
+                  label,
+                  round(value),
+                  valueSpec?.unit,
+                  inPlaceShownName
+                )
         };
       }),
     // The viewer keys its rigs on `key`, so a value change here only moves
@@ -32584,24 +33686,56 @@ export function App() {
       : []),
     ...(inPlace.tool === 'chamfer' && inPlace.options.shape === 'two'
       ? [{ id: 'swap-distances', label: 'Swap the two faces' }]
+      : []),
+    // M11 (v170): hold the Split's plane as a tool and pick another.
+    ...(inPlace.tool === 'split' &&
+    inPlace.slots.bodies.length > 0 &&
+    (inPlace.slots.plane !== null || inPlace.options.planeMode === 'typed') &&
+    (inPlace.slots.splitTools?.length ?? 0) + 2 <= MAX_SPLIT_TOOLS
+      ? [{ id: 'split-add-tool', label: 'Add another tool' }]
       : [])
   ];
+  /**
+   * M11 (v170): how many pieces the Split on screen cuts: the pieces its
+   * preview stores once that preview has built them.
+   */
+  const inPlaceSplitPieces = useMemo(() => {
+    if (inPlace.tool !== 'split' || !previewDoc || !inPlace.canFinish) {
+      return null;
+    }
+    const featureId =
+      inPlace.editing?.featureId ?? previewDoc.featureOrder.at(-1);
+    const feature = featureId ? findFeature(previewDoc, featureId) : null;
+    return feature?.data.featureKind === 'split'
+      ? (feature.data.pieces?.length ?? 2)
+      : null;
+  }, [inPlace.tool, inPlace.editing, inPlace.canFinish, previewDoc]);
   /** A blend's edges by name, as its card listed them. */
-  const inPlacePicks = inPlaceSpec?.edgeMode
+  const inPlacePicks = inPlace.slots.splitTools?.length
     ? {
-        label:
-          inPlace.tool === 'chamfer' ? 'Chamfered edges' : 'Filleted edges',
-        minimum: 1,
-        items: inPlace.slots.edges.map((edge) => {
-          const owner = representations[edge.bodyId];
-          return {
-            id: String(edge.hash),
-            name: edgeLabel(owner, edge.hash, edge.topologyId || undefined),
-            ...(owner ? { owner: owner.name } : {})
-          };
-        })
+        // M11 (v170): a Split's held tools, each with its remove button.
+        label: 'Split tools',
+        minimum: 0,
+        items: inPlace.slots.splitTools.map((tool, index) => ({
+          id: `split-tool-${index}`,
+          name: `Tool ${index + 1} · ${tool.label}`
+        }))
       }
-    : null;
+    : inPlaceSpec?.edgeMode
+      ? {
+          label:
+            inPlace.tool === 'chamfer' ? 'Chamfered edges' : 'Filleted edges',
+          minimum: 1,
+          items: inPlace.slots.edges.map((edge) => {
+            const owner = representations[edge.bodyId];
+            return {
+              id: String(edge.hash),
+              name: edgeLabel(owner, edge.hash, edge.topologyId || undefined),
+              ...(owner ? { owner: owner.name } : {})
+            };
+          })
+        }
+      : null;
   function runInPlaceAction(actionId: string) {
     const command = inPlaceRef.current;
     if (actionId === 'all-edges' && inPlaceEdgeBody) {
@@ -32627,6 +33761,8 @@ export function App() {
           return pick ? [pick] : [];
         })
       ]);
+    } else if (actionId === 'split-add-tool') {
+      command.holdSplitTool();
     } else if (actionId === 'clear-edges') {
       command.setEdges([]);
     } else if (actionId === 'swap-distances') {
@@ -33246,6 +34382,14 @@ export function App() {
     region: RegionPickData,
     modifiers: { additive: boolean; toggle: boolean }
   ) {
+    // An armed section pick takes the profile's sketch plane.
+    if (sectionPick) {
+      handleSectionPickPlane({
+        kind: 'sketch',
+        sketchId: region.sketchId as SketchId
+      });
+      return;
+    }
     if (inPlaceRef.current.active) {
       const editing = inPlaceRef.current.editing;
       if (
@@ -33538,6 +34682,7 @@ export function App() {
       toSurface: regionExtrudeSettings.current?.toSurface,
       toFaceOffset: regionExtrudeSettings.current?.toFaceOffset,
       startOffset: regionExtrudeSettings.current?.startOffset,
+      startPlane: regionExtrudeSettings.current?.startPlane,
       draftAngleDeg: regionExtrudeSettings.current?.draftAngleDeg,
       backDraftAngleDeg: regionExtrudeSettings.current?.backDraftAngleDeg,
       profiles: profileReferencesForSelection(profiles, entityWideProfileSource)
@@ -36745,13 +37890,38 @@ export function App() {
     // the way to reach one a body hides in the viewport.
     const clicked = ownEntry(current.nodes, nodeId);
     // So is it a Plane's or Axis's source, or a plane for a picture.
+    // M10: an Align by references takes a datum axis's or point's row as
+    // its target too.
+    if (
+      inPlaceRef.current.active &&
+      clicked?.kind === 'feature' &&
+      (clicked.data.featureKind === 'datum-axis' ||
+        clicked.data.featureKind === 'datum-point') &&
+      inPlaceRefKinds(
+        inPlaceRef.current.spec,
+        inPlaceRef.current.options
+      )?.includes(
+        clicked.data.featureKind === 'datum-axis' ? 'datum-axis' : 'point'
+      )
+    ) {
+      const featureId = clicked.featureId;
+      pickDatumRef((picks, document) =>
+        picks.datumFeatureRef(document, featureId)
+      );
+      return;
+    }
     if (
       inPlaceRef.current.active &&
       clicked?.kind === 'feature' &&
       clicked.data.featureKind === 'datum-plane'
     ) {
       const featureId = clicked.featureId;
-      if (inPlaceRef.current.spec?.refKinds?.includes('plane')) {
+      if (
+        inPlaceRefKinds(
+          inPlaceRef.current.spec,
+          inPlaceRef.current.options
+        )?.includes('plane')
+      ) {
         pickDatumRef((picks, document) =>
           picks.datumPlaneRef(document, featureId)
         );
@@ -38080,7 +39250,7 @@ export function App() {
             shortcut: menuShortcut('view-fit'),
             section: leading.length > 0
           },
-          run: () => setFitSignal((value) => value + 1)
+          run: requestFit
         },
         {
           item: {
@@ -38308,7 +39478,7 @@ export function App() {
             icon: <Maximize2 size={13} aria-hidden="true" />,
             shortcut: menuShortcut('view-fit')
           },
-          run: () => setFitSignal((value) => value + 1)
+          run: requestFit
         },
         ...(sheetSource
           ? [
@@ -38408,12 +39578,13 @@ export function App() {
     unresolved = false,
     featureId?: FeatureId
   ): ExtrudeToFacePicking {
+    const mine = (armed: typeof toFacePick) =>
+      armed?.kind === kind && !('purpose' in armed && armed.purpose);
     return {
-      armed: toFacePick?.kind === kind,
+      armed: mine(toFacePick),
       unresolved,
       setterRef: kind === 'create' ? regionToFaceSetter : editToFaceSetter,
-      cancel: () =>
-        setToFacePick((armed) => (armed?.kind === kind ? null : armed)),
+      cancel: () => setToFacePick((armed) => (mine(armed) ? null : armed)),
       describe: (target) => {
         const key =
           doc && featureId
@@ -38435,7 +39606,7 @@ export function App() {
         };
       },
       onPick: () => {
-        if (toFacePick?.kind === kind) {
+        if (mine(toFacePick)) {
           setToFacePick(null);
           setStatus('Face pick canceled.');
           return;
@@ -38448,7 +39619,69 @@ export function App() {
             : { kind: 'create' }
         );
         setStatus(
-          'Click a planar or cylindrical face facing the sketch for the extrusion to reach · Esc cancels.'
+          'Click a planar or curved face facing the sketch for the extrusion to reach · Esc cancels.'
+        );
+      }
+    };
+  }
+
+  /**
+   * F01 (v172): the extrude bar's side of its start plane: the datum planes
+   * before it in history, a viewport pick for a planar face (sharing the
+   * to-face pick's one armed slot), and how a plane reads from the model as
+   * the extrude sees it.
+   */
+  function extrudeStartPicking(
+    kind: 'create' | 'edit',
+    sketchId: SketchId,
+    featureId?: FeatureId
+  ): ExtrudeStartPicking {
+    const mine = (armed: typeof toFacePick) =>
+      armed?.kind === kind && 'purpose' in armed && armed.purpose === 'start';
+    const features = doc ? listFeaturesInOrder(doc) : [];
+    const before =
+      kind === 'edit' && featureId
+        ? features.findIndex((feature) => feature.featureId === featureId)
+        : features.length;
+    return {
+      armed: mine(toFacePick),
+      setterRef:
+        kind === 'create' ? regionStartFaceSetter : editStartFaceSetter,
+      cancel: () => setToFacePick((armed) => (mine(armed) ? null : armed)),
+      datums: features
+        .slice(0, before < 0 ? features.length : before)
+        .filter((feature) => feature.data.featureKind === 'datum-plane')
+        .map((feature) => ({
+          datumFeatureId: feature.featureId,
+          name: feature.name
+        })),
+      describe: (plane) => {
+        const key =
+          doc && featureId
+            ? `${doc.projectId}:${doc.version}:${featureId}`
+            : null;
+        const history =
+          key && reachProjection?.key === key ? reachProjection : null;
+        const source = (kind === 'edit' ? history?.document : null) ?? doc;
+        return source
+          ? extrudeStartPlaneInfo(source, sketchId, plane)
+          : { label: 'plane', offset: null };
+      },
+      onPick: () => {
+        if (mine(toFacePick)) {
+          setToFacePick(null);
+          setStatus('Start face pick canceled.');
+          return;
+        }
+        setFaceRepair(null);
+        setDatumRepair(null);
+        setToFacePick(
+          kind === 'edit' && featureId
+            ? { kind, featureId, purpose: 'start' }
+            : { kind: 'create', purpose: 'start' }
+        );
+        setStatus(
+          'Click a planar face parallel to the sketch for the extrusion to start from · Esc cancels.'
         );
       }
     };
@@ -38468,7 +39701,7 @@ export function App() {
       featureName: feature.name
     });
     setStatus(
-      `Re-pick the face "${feature.name}" reaches: click a planar or cylindrical face facing its sketch · Esc cancels.`
+      `Re-pick the face "${feature.name}" reaches: click a planar or curved face facing its sketch · Esc cancels.`
     );
   }
 
@@ -38511,6 +39744,30 @@ export function App() {
           // The refusal shows in the status bar and the pick stays armed.
           onFailure: () => {}
         });
+        return;
+      }
+      const editingFeature =
+        armed.kind === 'edit' ? findFeature(doc, armed.featureId) : undefined;
+      if (armed.purpose === 'start') {
+        const starter =
+          armed.kind === 'create' ? regionStartFaceSetter : editStartFaceSetter;
+        if (!starter.current) {
+          setToFacePick(null);
+          setStatus(
+            'The extrude card closed; the start face pick is canceled.'
+          );
+          return;
+        }
+        const start = extrudeStartFaceFromPick(
+          doc,
+          selection,
+          editingFeature ?? undefined
+        );
+        starter.current(start);
+        setToFacePick(null);
+        setStatus(
+          `The extrusion starts at ${toFaceTargetLabel(doc, start)} · ${armed.kind === 'create' ? 'Create' : 'Apply'} saves it.`
+        );
         return;
       }
       const setter =
@@ -38625,6 +39882,38 @@ export function App() {
       setToFacePick(null);
     }
   }, [measuring, modelingLocked, interaction.mode, toFacePick?.kind, tool]);
+  // A section pick yields to anything that takes the model's clicks over
+  // after it was armed, and ends with the project it was armed on.
+  useEffect(() => {
+    if (
+      assembleMode ||
+      measuring ||
+      tool !== null ||
+      inPlace.active ||
+      interaction.mode === 'sketch' ||
+      commentPlacing ||
+      movePreview !== null ||
+      faceRepair !== null ||
+      datumRepair !== null ||
+      toFacePick !== null
+    ) {
+      setSectionPick(false);
+    }
+  }, [
+    assembleMode,
+    measuring,
+    tool,
+    inPlace.active,
+    interaction.mode,
+    commentPlacing,
+    movePreview,
+    faceRepair,
+    datumRepair,
+    toFacePick
+  ]);
+  useEffect(() => {
+    setSectionPick(false);
+  }, [doc?.projectId]);
 
   /**
    * Consumes a viewport pick while a face re-pick is armed. A pick that
@@ -38779,6 +40068,11 @@ export function App() {
     const repair = staleDirectEditFaceRepair(feature, warnings);
     const sketchId =
       feature.data.featureKind === 'sketch' ? feature.data.sketchId : null;
+    const sectionTarget = sketchId
+      ? ({ kind: 'sketch', sketchId } as const)
+      : feature.data.featureKind === 'datum-plane'
+        ? ({ kind: 'datum', featureId: feature.featureId } as const)
+        : null;
     const entries: Parameters<typeof openContextMenu>[2] = [
       {
         item: { id: 'edit', label: 'Edit properties' },
@@ -39056,6 +40350,31 @@ export function App() {
             }
           ]
         : []),
+      // A sketch's or a datum's plane as the section, turning the cut on.
+      // Read again when chosen: the menu may have stood open over a rebuild.
+      ...(sectionTarget
+        ? [
+            {
+              item: {
+                id: 'section-on-plane',
+                label: SECTION_ON_PLANE_LABEL,
+                icon: <SquareSplitVertical size={13} aria-hidden="true" />,
+                ...sectionOnPlaneItemState(
+                  sectionCutOnDrawnPlane(sectionTarget)
+                )
+              },
+              run: () => {
+                if (sectionPickWhileUpdating()) return;
+                const pick = sectionCutOnDrawnPlane(sectionTarget);
+                if (!pick.ok) {
+                  setStatus(pick.reason, { refusal: true });
+                  return;
+                }
+                applyPickedSection(pick.section);
+              }
+            }
+          ]
+        : []),
       ...(row
         ? [
             {
@@ -39215,7 +40534,7 @@ export function App() {
     'view-bottom': () => requestView('bottom'),
     'view-left': () => requestView('left'),
     'view-measure': () => toggleMeasure(!measuring),
-    'view-fit': () => setFitSignal((value) => value + 1),
+    'view-fit': requestFit,
     'view-grid': () =>
       setViewerSettings((current) => ({
         ...current,
@@ -39632,6 +40951,20 @@ export function App() {
       }
 
       if (interaction.mode === 'sketch' && event.key !== 'Escape') {
+        const enter = sketchEnterAction(
+          interaction,
+          event,
+          keypad !== null || sketchSlotEntry !== null
+        );
+        if (enter) {
+          event.preventDefault();
+          if (enter === 'end-chain') {
+            dispatchInteraction({ type: 'sketch-drawing', drawing: false });
+          } else {
+            void finishSketchSession();
+          }
+          return;
+        }
         // While text is being composed, no single key acts on the sketch: a
         // tool letter would switch tools and E would start an extrude, and
         // either drops the unplaced draft. Escape and the rail are the exits.
@@ -39681,7 +41014,7 @@ export function App() {
         }
         if (sketchCommand === 'sketch-finish') {
           event.preventDefault();
-          finishSketchSession();
+          void finishSketchSession();
           return;
         }
         // Select all takes every entity, never the page's text (I46). Copy
@@ -39859,6 +41192,12 @@ export function App() {
         selectedProfiles.length === 0;
       switch (meta || event.altKey ? null : event.key) {
         case 'Escape':
+          if (sectionPick) {
+            event.preventDefault();
+            setSectionPick(false);
+            setStatus('Section pick canceled.');
+            return;
+          }
           if (cancelPendingRegionExtrusion()) {
             event.preventDefault();
             return;
@@ -40410,6 +41749,7 @@ export function App() {
           authConfig={authConfig}
           authConfigStatus={authConfigStatus}
           accountResolving={accountResolving}
+          preferencesSave={preferencesSave}
           health={deploymentHealth}
           session={session}
           busy={settingsBusy}
@@ -40498,7 +41838,9 @@ export function App() {
           demos={START_SCREEN_DEMOS}
           defaultUnits={appSettings.general.defaultUnits}
           cardSize={appSettings.appearance.libraryCardSize}
-          onCreate={(name, units) => void handleCreateProject(name, units)}
+          onCreate={(name, units) =>
+            void handleCreateProject(name, units, true)
+          }
           onOpen={(projectId) => void handleOpenProject(projectId)}
           onOpenDemo={handleOpenDemo}
           onCopyDemo={handleCopyDemo}
@@ -41107,6 +42449,18 @@ export function App() {
       icon: <SquareSplitVertical size={16} aria-hidden="true" />,
       disabledReason: viewerBodies.length === 0 ? 'Create a body first' : null,
       run: toggleSectionView
+    },
+    {
+      id: 'view-section-pick',
+      label: sectionPick
+        ? 'Section: cancel the pick'
+        : 'Section: pick a face or plane',
+      group: 'View',
+      keywords: ['section', 'cut', 'clip', 'plane', 'face', 'pick'],
+      icon: <SquareSplitVertical size={16} aria-hidden="true" />,
+      // Armed, it cancels, which is never refused.
+      disabledReason: sectionPick ? null : sectionPickRefusal(),
+      run: toggleSectionPick
     },
     {
       id: 'edit-undo',
@@ -42481,7 +43835,7 @@ export function App() {
       className="workspace-column-finish"
       title="Finish Sketch"
       aria-label="Finish Sketch"
-      onClick={finishSketchSession}
+      onClick={() => void finishSketchSession()}
     >
       <Check size={16} aria-hidden="true" />
       <span className="workspace-column-finish-label">Finish Sketch</span>
@@ -42642,11 +43996,7 @@ export function App() {
       datumsReady={exactGeometryReady}
       onOffsetTextChange={setSketchPlaneOffsetText}
       onPickPlane={startSketchOnPlane}
-      onEnterSketch={(plane, message) => {
-        dispatchInteraction({ type: 'enter-sketch', plane });
-        setTool(null);
-        setStatus(message, { sticky: true });
-      }}
+      onEnterSketch={enterSketchOn}
       onCancel={() => {
         cancelPanel();
         setStatus('Sketch canceled · no plane was chosen.');
@@ -42971,6 +44321,10 @@ export function App() {
           // U12 slice 8: Assemble's sidebar, its timeline and the player as
           // the tray's pages, in place of the sidebar and the View bar.
           <LazyCompactAssembleTray
+            animationExport={{
+              projectName: doc.name,
+              source: viewportImageRef
+            }}
             measure={{
               on: measuring,
               toggle: toggleMeasure,
@@ -43020,7 +44374,10 @@ export function App() {
               onOffset: setSectionOffset,
               onCommit: commitSectionCut,
               onFlip: flipSectionDirection,
-              onExport: () => void handleExportSectionDxf()
+              onExport: () => void handleExportSectionDxf(),
+              onPick: toggleSectionPick,
+              picking: sectionPick,
+              sourceLost: shownSectionSourceLost
             }}
             display={{
               settings: viewerSettings,
@@ -43030,7 +44387,7 @@ export function App() {
               onToggleProjection: toggleProjection,
               onToggleOrbitMode: toggleOrbitMode,
               onToggleGrid: toggleGrid,
-              onFit: () => setFitSignal((value) => value + 1)
+              onFit: requestFit
             }}
             views={{
               onView: requestView,
@@ -43168,7 +44525,7 @@ export function App() {
                             label: sketchRailSolveStatus.label
                           }
                         : null,
-                      onFinish: finishSketchSession
+                      onFinish: () => void finishSketchSession()
                     }
                   : null,
               onClearSelection: clearSelection,
@@ -43207,7 +44564,8 @@ export function App() {
                     />
                   ) : null,
                 onOpen: openCompactPanel,
-                warningCount: modelingLocked ? 0 : diagnostics.length
+                warningCount: modelingLocked ? 0 : diagnostics.length,
+                onStageCovered: requestClearStage
               },
               selection: compactSelectionSheet(),
               // The top bar's "Edit not applied", on the same terms.
@@ -43492,7 +44850,7 @@ export function App() {
             projection={projection}
             measuring={measuring}
             onMeasure={toggleMeasure}
-            onFit={() => setFitSignal((value) => value + 1)}
+            onFit={requestFit}
             onToggleGrid={() =>
               setViewerSettings((current) => ({
                 ...current,
@@ -43654,6 +45012,9 @@ export function App() {
             sketches={viewerSketches}
             selectedBodyIds={selectedBodyIds}
             bodyPickRoles={inPlaceBodyPickRoles}
+            bodyPickLabelsHidden={
+              inPlaceBodyPickRoles !== null && booleanLabelsHidden
+            }
             selectedTopology={
               parameterPreview || currentGeometrySnapshot
                 ? null
@@ -43684,10 +45045,11 @@ export function App() {
             // #2422: the cut on the geometry on screen, in its stored unit.
             settings={viewportViewerSettings}
             fitSignal={fitSignal}
+            fitRequestedAt={fitRequest.requestedAt}
             finishSketchCurveSignal={finishSketchCurveSignal}
             autoFrame={autoFrame}
             creationFrame={creationFrame}
-            clearStageRequest={clearStageRequest}
+            clearStageRequests={clearStageRequests}
             viewRequest={projectViewRequest}
             normalToFaceRequest={normalToFaceRequest}
             units={viewportUnits ?? doc.units}
@@ -43850,8 +45212,10 @@ export function App() {
             onMovePreviewChange={handleMovePreviewChange}
             moveValuesSetterRef={moveValuesSetterRef}
             viewportImageRef={viewportImageRef}
+            // An armed section pick reads one face click: a selected face's,
+            // edge's or radius's handle must not take a drag meanwhile.
             offsetHandle={
-              modelingLocked || !displayedGeometryComplete
+              modelingLocked || !displayedGeometryComplete || sectionPick
                 ? null
                 : offsetHandleTarget
             }
@@ -43900,7 +45264,7 @@ export function App() {
             keypadAnchorRef={keypadAnchorRef}
             offsetSetterRef={offsetSetterRef}
             cylinderRadiusHandle={
-              modelingLocked || !displayedGeometryComplete
+              modelingLocked || !displayedGeometryComplete || sectionPick
                 ? null
                 : cylinderRadiusHandleTarget
             }
@@ -43914,7 +45278,7 @@ export function App() {
             cancelDirectManipulationRef={cancelDirectManipulationRef}
             openExactEntryRef={openExactEntryRef}
             edgeHandle={
-              modelingLocked || !displayedGeometryComplete
+              modelingLocked || !displayedGeometryComplete || sectionPick
                 ? null
                 : edgeHandleTarget
             }
@@ -43933,7 +45297,15 @@ export function App() {
               }
             }}
             onDirectManipulationChange={(dragging, source) => {
-              if (source === 'move') {
+              setFaceResizeDragHeld((held) =>
+                faceResizeHeld(held, dragging, source)
+              );
+              // A face's resize and a torn-down scene own no operation.
+              if (
+                source === 'move' ||
+                source === 'face' ||
+                source === 'teardown'
+              ) {
                 return;
               }
               if (interactionRef.current.mode === 'region') {
@@ -43976,9 +45348,10 @@ export function App() {
               !geometryBusy
             }
             onSketchMoveChange={dispatchInteraction}
-            onSketchMoveCommit={(objectId, data, verb) =>
-              handleUpdateSketchEntity(data, verb, objectId)
+            onSketchMoveCommit={(objectId, data, verb, relation) =>
+              handleUpdateSketchEntity(data, verb, objectId, relation)
             }
+            onSketchSelectionMoveCommit={handleMoveSketchSelection}
             onSketchSelectObject={(
               objectId,
               snapPoint,
@@ -44053,28 +45426,32 @@ export function App() {
             }
             onHoverRegion={handleHoverRegion}
             planePickerArmed={
-              !modelingLocked &&
-              (tool === 'sketch' ||
-                Boolean(
-                  inPlaceSpec?.wantsPlane &&
-                  (inPlace.slots.bodies.length > 0 ||
-                    // M02: a mirror pattern's features, picked first.
-                    inPlace.slots.faces.some((face) => face.feature))
-                ) ||
-                // Not while edges are filtered for: a ghost plane in front
-                // of an edge would take the click meant for its end.
-                Boolean(
-                  inPlaceSpec?.refKinds?.includes('plane') &&
-                  selectionFilter !== 'edge'
-                ) ||
-                Boolean(
-                  inPlace.slots.image &&
-                  imageNeedsPlane(inPlace.slots.image, inPlace.options)
-                ))
+              // An armed section pick offers the origin planes to cut on.
+              sectionPick ||
+              (!modelingLocked &&
+                (tool === 'sketch' ||
+                  Boolean(
+                    inPlaceSpec?.wantsPlane &&
+                    (inPlace.slots.bodies.length > 0 ||
+                      // M02: a mirror pattern's features, picked first.
+                      inPlace.slots.faces.some((face) => face.feature))
+                  ) ||
+                  // Not while edges are filtered for: a ghost plane in front
+                  // of an edge would take the click meant for its end.
+                  Boolean(
+                    inPlaceSpec?.refKinds?.includes('plane') &&
+                    selectionFilter !== 'edge'
+                  ) ||
+                  Boolean(
+                    inPlace.slots.image &&
+                    imageNeedsPlane(inPlace.slots.image, inPlace.options)
+                  )))
             }
             // A Plane or Axis in progress shows the datum it would add.
             datumDocument={
-              inPlace.active && inPlaceSpec?.refKinds && previewDoc
+              inPlace.active &&
+              inPlaceRefKinds(inPlaceSpec, inPlace.options) &&
+              previewDoc
                 ? previewDoc
                 : (overlayDocument ?? doc)
             }
@@ -44166,9 +45543,16 @@ export function App() {
               });
             }}
             onPickPlane={(plane, point) => {
+              if (sectionPick) {
+                handleSectionPickOrigin(plane);
+                return;
+              }
               // A Plane or Axis takes it as a source, and a picture lies on
               // it where it was clicked.
-              if (inPlace.active && inPlaceSpec?.refKinds?.includes('plane')) {
+              if (
+                inPlace.active &&
+                inPlaceRefKinds(inPlaceSpec, inPlace.options)?.includes('plane')
+              ) {
                 const { normal } = canonicalPlaneBasis(
                   plane,
                   CURRENT_CANONICAL_BASIS_REVISION
@@ -44206,36 +45590,46 @@ export function App() {
             // tool or card (Hole, Shell, a Plane draft…), a sketch, a
             // re-pick or Measure owns the click and keeps its draft.
             onPickDatum={
-              inPlace.active && inPlaceSpec?.refKinds?.includes('plane')
-                ? (featureId) => {
-                    pickDatumRef((picks, document) =>
-                      picks.datumPlaneRef(document, featureId as FeatureId)
-                    );
-                  }
-                : inPlace.active && inPlace.slots.image
-                  ? (featureId, point) =>
-                      inPlace.placeImage({
-                        plane: {
-                          type: 'datum',
-                          datumFeatureId: featureId as FeatureId
-                        },
-                        ...(point ? { point } : {})
-                      })
-                  : inPlace.active && inPlaceSpec?.wantsPlane
-                    ? (featureId) =>
-                        pickInPlaceDatumPlane(featureId as FeatureId)
-                    : faceRepair ||
-                        datumRepair ||
-                        toFacePick ||
-                        measuring ||
-                        tool !== null ||
-                        interaction.mode === 'sketch'
-                      ? undefined
-                      : (featureId) => {
-                          const node =
-                            doc && findFeature(doc, featureId as FeatureId);
-                          if (node) handleSelectFeatureFromTree(node.id, false);
-                        }
+              sectionPick
+                ? (featureId) =>
+                    handleSectionPickPlane({
+                      kind: 'datum',
+                      featureId: featureId as FeatureId
+                    })
+                : inPlace.active &&
+                    inPlaceRefKinds(inPlaceSpec, inPlace.options)?.includes(
+                      'plane'
+                    )
+                  ? (featureId) => {
+                      pickDatumRef((picks, document) =>
+                        picks.datumPlaneRef(document, featureId as FeatureId)
+                      );
+                    }
+                  : inPlace.active && inPlace.slots.image
+                    ? (featureId, point) =>
+                        inPlace.placeImage({
+                          plane: {
+                            type: 'datum',
+                            datumFeatureId: featureId as FeatureId
+                          },
+                          ...(point ? { point } : {})
+                        })
+                    : inPlace.active && inPlaceSpec?.wantsPlane
+                      ? (featureId) =>
+                          pickInPlaceDatumPlane(featureId as FeatureId)
+                      : faceRepair ||
+                          datumRepair ||
+                          toFacePick ||
+                          measuring ||
+                          tool !== null ||
+                          interaction.mode === 'sketch'
+                        ? undefined
+                        : (featureId) => {
+                            const node =
+                              doc && findFeature(doc, featureId as FeatureId);
+                            if (node)
+                              handleSelectFeatureFromTree(node.id, false);
+                          }
             }
             // A selected datum opens its Plane card; the handle feeds the
             // card's Offset field, and the card's own Apply commits it. Only
@@ -44323,9 +45717,10 @@ export function App() {
                           : { command: keypad.commandValueId }
                 }
               : {})}
-            facePickOnly={toFacePick !== null}
+            facePickOnly={toFacePick !== null || sectionPick}
+            sectionPlanePick={sectionPick}
             facePickSurfaces={
-              inPlace.active
+              inPlace.active && !sectionPick
                 ? inPlaceFacePickSurfaces(inPlaceSpec, inPlace.options)
                 : null
             }
@@ -44372,6 +45767,10 @@ export function App() {
                   )}
                   {assembleMode && !compactModeTray && (
                     <MotionStudyTimelineSlot
+                      animationExport={{
+                        projectName: doc.name,
+                        source: viewportImageRef
+                      }}
                       resetKey={doc.projectId}
                       floating
                       assembly={doc.assembly}
@@ -44780,6 +46179,8 @@ export function App() {
             xrayOpacity={appSettings.viewport.xrayOpacity / 100}
             tangentEdges={appSettings.viewport.tangentEdges}
             onSelectSketchProfile={handleSelectSketchProfile}
+            onEditSketch={editSketchFromViewport}
+            canEditSketch={canEditSketchFromViewport}
             onResizePrimitiveFace={handleResizePrimitiveFace}
             onContextMenu={handleViewportContextMenu}
             onToggleGrid={() =>
@@ -44788,7 +46189,7 @@ export function App() {
                 showGrid: !current.showGrid
               }))
             }
-            onFit={() => setFitSignal((value) => value + 1)}
+            onFit={requestFit}
             measuring={measuring}
             onMeasure={toggleMeasure}
             onView={requestView}
@@ -44817,6 +46218,9 @@ export function App() {
             onSectionPlane={setSectionPlane}
             onSectionOffset={setSectionOffset}
             onSectionFlip={flipSectionDirection}
+            onSectionPick={toggleSectionPick}
+            sectionPicking={sectionPick}
+            sectionSourceLost={shownSectionSourceLost}
             onSectionCommit={commitSectionCut}
             onExportSectionDxf={() => void handleExportSectionDxf()}
             sectionOutline={sectionOutline}
@@ -45447,6 +46851,7 @@ export function App() {
                     : null
                 }
                 defaultBodyIds={drawingDefaultBodyIds}
+                demandAnalysis={geometry.demandAnalysis}
                 requestTessellation={(source, bodyIds, signal) =>
                   geometry.drawingTessellation(source, bodyIds, { signal })
                 }
@@ -45469,8 +46874,9 @@ export function App() {
                 pointerNavigation={appSettings.viewport.pointerNavigation}
                 onAssistantSource={handleDrawingAssistantSource}
                 onActiveSheetChange={setDrawingActiveSheetId}
-                previewAnnotations={drawingPreview}
+                previewAnnotations={shownDrawingPreview}
                 onToolBridge={setDrawingTools}
+                readCameraPose={() => projectViewSnapshot()?.camera ?? null}
               />
             </Suspense>
           </ErrorBoundary>
@@ -45785,6 +47191,17 @@ export function App() {
                     ...option,
                     value: inPlace.options[option.id] ?? option.initial
                   }))}
+                  profileOperation={
+                    profileOperationTool
+                      ? {
+                          document: doc,
+                          editing: inPlace.editing?.featureId,
+                          operation: inPlace.options.profileOperation,
+                          target: inPlace.options.profileTarget,
+                          inferred: inPlace.inferredProfileOperation
+                        }
+                      : undefined
+                  }
                   onOption={inPlace.setOption}
                   onPreciseValues={
                     inPlace.tool === 'hole'
@@ -45804,18 +47221,33 @@ export function App() {
                       ? {
                           bodies: inPlace.slots.bodies,
                           name: (id) => representations[id]?.name,
-                          remove: inPlace.pickBody
+                          remove: inPlace.pickBody,
+                          labels: {
+                            shown: !booleanLabelsHidden,
+                            onToggle: () =>
+                              setBooleanLabelsHidden((hidden) => !hidden)
+                          }
                         }
                       : undefined
                   }
                   onRemovePick={(id) => {
+                    if (id.startsWith('split-tool-')) {
+                      inPlace.removeSplitTool(
+                        Number(id.slice('split-tool-'.length))
+                      );
+                      return;
+                    }
                     const edge = inPlace.slots.edges.find(
                       (candidate) => String(candidate.hash) === id
                     );
                     if (edge) inPlace.pickEdge(edge);
                   }}
                   sections={inPlacePanel?.sections}
-                  summary={inPlacePanel?.summary ?? null}
+                  summary={
+                    inPlaceSplitPieces !== null
+                      ? `${inPlaceSplitPieces} pieces`
+                      : (inPlacePanel?.summary ?? null)
+                  }
                   values={inPlacePanel?.values ?? []}
                   onValueCommit={commitInPlacePanelValue}
                   onValueRestore={inPlace.dropRefusal}
@@ -45892,6 +47324,11 @@ export function App() {
                     ),
                     extrudeEditFeature.featureId
                   )}
+                  startPicking={extrudeStartPicking(
+                    'edit',
+                    extrudeEditInitialDraft.sketchId,
+                    extrudeEditFeature.featureId
+                  )}
                   onOpenValue={(valueId, at) =>
                     openRegionExtrudeKeypad(valueId, at)
                   }
@@ -45966,6 +47403,10 @@ export function App() {
                   distanceSetterRef={regionDistanceSetter}
                   commandRef={regionExtrudeCommandRef}
                   toFacePicking={extrudeToFacePicking(
+                    'create',
+                    interaction.target.sketchId as SketchId
+                  )}
+                  startPicking={extrudeStartPicking(
                     'create',
                     interaction.target.sketchId as SketchId
                   )}

@@ -84,7 +84,8 @@ yet. `packages/mls/crate/Cargo.lock` is the authoritative inventory.
   `mls-rs-crypto-rustcrypto` 0.22.1, `mls-rs-crypto-hpke` 0.21.1,
   `mls-rs-crypto-traits` 0.22.0** — Copyright Amazon.com, Inc. or its
   affiliates and contributors; Apache-2.0 OR MIT. Source:
-  <https://github.com/awslabs/mls-rs>.
+  <https://github.com/awslabs/mls-rs>. The vendored `mls-rs` crate carries
+  both upstream license texts in `packages/mls/crate/vendor/mls-rs/`.
 - **RustCrypto crates** (`p256`, `p384`, `elliptic-curve`, `aes-gcm`,
   `chacha20poly1305`, `sha2`, `hkdf`, `hmac` and their support crates) —
   Copyright the RustCrypto developers; Apache-2.0 OR MIT.

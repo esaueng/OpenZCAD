@@ -31,6 +31,10 @@ import {
 } from '@openzcad/shared';
 import { unitSymbol } from '../../lib/assembly/assemblyUi';
 import { PlaybackControl } from './PlaybackControl';
+import {
+  MotionStudyExport,
+  type MotionStudyExportTarget
+} from './MotionStudyExport';
 import { useStageFootClaim } from '../../hooks/useStageFootClaim';
 import {
   assemblyRuntime,
@@ -85,6 +89,7 @@ export interface MotionStudyTimelineProps {
    * keyboard reaches with [ and ], beside Play.
    */
   touch?: boolean;
+  animationExport?: MotionStudyExportTarget;
 }
 
 const SPEEDS = [0.5, 1, 2] as const;
@@ -185,7 +190,8 @@ export function MotionStudyTimeline({
   readOnly = false,
   floating = false,
   lengthUnit = 'mm',
-  touch = false
+  touch = false,
+  animationExport
 }: MotionStudyTimelineProps) {
   const selectedStudyId = useAssemblyRuntime((s) => s.selectedStudyId);
   const studyTimeS = useAssemblyRuntime((s) => s.studyTimeS);
@@ -753,6 +759,15 @@ export function MotionStudyTimeline({
         >
           {speed}×
         </button>
+
+        {animationExport && (
+          <MotionStudyExport
+            key={studyKey}
+            assembly={set}
+            study={saved}
+            target={animationExport}
+          />
+        )}
 
         {selection && selectedKey && selectedKeyTrack && (
           <div

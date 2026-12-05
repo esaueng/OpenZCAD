@@ -1,5 +1,5 @@
 import type {
-  BodyRepresentation,
+  DerivedBodyRepresentation,
   BoundingBox,
   EdgeTopology,
   EdgeTopologyReferenceV5,
@@ -140,7 +140,7 @@ export type MeasurementDimension = 'length' | 'area' | 'volume' | 'angle';
 export type RadialDisplay = 'diameter' | 'radius';
 
 export interface MeasurementTarget {
-  bodyId: BodyRepresentation['bodyId'];
+  bodyId: DerivedBodyRepresentation['bodyId'];
   bodyName: string;
   kind: TopologySelection['kind'];
   topologyId?: string;
@@ -234,7 +234,7 @@ export interface MeasurementViewportAnnotation extends MeasurementAnnotation {
 
 /** A measured face's or body's box, and the body it was read from. */
 export interface MeasurementExtent extends BoundingBox {
-  bodyId: BodyRepresentation['bodyId'];
+  bodyId: DerivedBodyRepresentation['bodyId'];
 }
 
 /** Which graphic each measurement kind earns. */
@@ -398,7 +398,7 @@ function faceAreaQuality(geometry: {
   return geometry.areaProvenance === 'exact' ? 'exact-kernel' : 'tessellated';
 }
 
-function bodyCenter(body: BodyRepresentation): Vector3 {
+function bodyCenter(body: DerivedBodyRepresentation): Vector3 {
   return midpoint(body.bbox.min, body.bbox.max);
 }
 
@@ -421,7 +421,7 @@ function edgeEndpoints(edge: EdgeTopology): [Vector3, Vector3] | null {
  * previous `Array.prototype.find` was a live defect on a plain sphere.
  */
 function findEdge(
-  body: BodyRepresentation,
+  body: DerivedBodyRepresentation,
   selection: Pick<TopologySelection, 'topologyId' | 'hash' | 'reference'>
 ): EdgeTopology | undefined {
   const found = resolveEdge(body, selection);
@@ -429,7 +429,7 @@ function findEdge(
 }
 
 function findFace(
-  body: BodyRepresentation,
+  body: DerivedBodyRepresentation,
   selection: Pick<TopologySelection, 'topologyId' | 'hash' | 'reference'>
 ): FaceTopology | undefined {
   const found = resolveFace(body, selection);
@@ -443,7 +443,7 @@ function findFace(
  * person can act on, where "does not expose a trustworthy measurement" is not.
  */
 export function measurementSelectionFailure(
-  body: BodyRepresentation,
+  body: DerivedBodyRepresentation,
   selection: Pick<
     TopologySelection,
     'kind' | 'topologyId' | 'hash' | 'reference'
@@ -467,7 +467,7 @@ export function measurementSelectionFailure(
  */
 export function measurementTargetFailure(
   target: MeasurementTarget,
-  bodies: readonly BodyRepresentation[]
+  bodies: readonly DerivedBodyRepresentation[]
 ): TopologyResolutionReason | null {
   const body = bodies.find((candidate) => candidate.bodyId === target.bodyId);
   if (!body) {
@@ -748,7 +748,7 @@ export type NotablePointKind =
   | 'face-centroid';
 
 export function notablePointTarget(
-  body: BodyRepresentation,
+  body: DerivedBodyRepresentation,
   selection: TopologySelection,
   kind: NotablePointKind
 ): MeasurementTarget | null {
@@ -874,7 +874,7 @@ export function notablePointTarget(
  * the glyph did not mark.
  */
 export function measurementTargetFromSnap(
-  body: BodyRepresentation,
+  body: DerivedBodyRepresentation,
   snap: {
     edgeTopologyId: string;
     edgeHash: number;
@@ -918,7 +918,7 @@ export function measurementTargetFromSnap(
  * same vertex rather than the nearest one then.
  */
 export function pointKindTarget(
-  body: BodyRepresentation,
+  body: DerivedBodyRepresentation,
   selection: TopologySelection,
   kind: Exclude<MeasurePointKind, 'auto'>,
   point?: Vector3,
@@ -966,7 +966,7 @@ export function pointKindTarget(
  * records that edge's point rather than one of whatever the ray hit.
  */
 export function snapSourceSelection(
-  body: BodyRepresentation,
+  body: DerivedBodyRepresentation,
   source: {
     edgeTopologyId: string;
     edgeHash: number;
@@ -988,7 +988,7 @@ export function snapSourceSelection(
  * they agree to rounding, not bit for bit.
  */
 export function pointKindAgrees(
-  body: BodyRepresentation,
+  body: DerivedBodyRepresentation,
   target: MeasurementTarget | null,
   glyph: Vector3
 ): boolean {
@@ -1032,7 +1032,7 @@ export function pointKindFailure(
 const SNAP_AGREEMENT = 1e-7;
 
 export function measurementTargetFromSelection(
-  body: BodyRepresentation,
+  body: DerivedBodyRepresentation,
   selection: TopologySelection,
   point: Vector3 | undefined,
   purpose: MeasurementMode
@@ -1161,7 +1161,7 @@ function annotationForEdge(
 }
 
 export function createSmartMeasurement(
-  body: BodyRepresentation,
+  body: DerivedBodyRepresentation,
   selection: TopologySelection,
   point: Vector3 | undefined,
   sourceRevision: number,
@@ -1184,7 +1184,7 @@ export function createSmartMeasurement(
     visible: true
   };
   if (selection.kind === 'body') {
-    if (body.meshReference) return null;
+    if (body.meshReference || body.analysis === 'pending') return null;
     const components = vector(
       body.bbox.max.x - body.bbox.min.x,
       body.bbox.max.y - body.bbox.min.y,
@@ -1298,7 +1298,7 @@ export function createSmartMeasurement(
 }
 
 export function createEdgeTotalMeasurement(
-  bodies: readonly BodyRepresentation[],
+  bodies: readonly DerivedBodyRepresentation[],
   selections: readonly TopologySelection[],
   sourceRevision: number,
   sourceUnit: UnitSystem
@@ -1407,7 +1407,7 @@ export function createDistanceMeasurement(
  * its axis and radius. Null for a target with no such reading (a body).
  */
 function measureEntityOf(
-  bodies: readonly BodyRepresentation[],
+  bodies: readonly DerivedBodyRepresentation[],
   target: MeasurementTarget
 ): MeasureEntity | null {
   const body = bodies.find((candidate) => candidate.bodyId === target.bodyId);
@@ -1503,7 +1503,7 @@ const ENTITY_DISTANCE_LABELS: Record<EntityDistanceMode, string> = {
  */
 export function createEntityDistanceMeasurement(
   mode: EntityDistanceMode,
-  bodies: readonly BodyRepresentation[],
+  bodies: readonly DerivedBodyRepresentation[],
   first: MeasurementTarget,
   second: MeasurementTarget,
   sourceRevision: number,
@@ -1764,7 +1764,7 @@ export const MEASUREMENT_LIMIT_MESSAGE = `Measurement list is full at ${MEASUREM
 /** Re-derive a notable-point target from freshly resolved topology. */
 function resolveNotableTarget(
   target: MeasurementTarget,
-  body: BodyRepresentation
+  body: DerivedBodyRepresentation
 ): MeasurementTarget | null {
   const selection = selectionForTarget(target);
   if (
@@ -1832,7 +1832,7 @@ function resolveNotableTarget(
 
 function resolvedTarget(
   target: MeasurementTarget,
-  bodies: readonly BodyRepresentation[],
+  bodies: readonly DerivedBodyRepresentation[],
   purpose: MeasurementMode
 ): MeasurementTarget | null {
   const body = bodies.find((candidate) => candidate.bodyId === target.bodyId);
@@ -1898,7 +1898,7 @@ function resolvedTarget(
  */
 function resolvedEntityTarget(
   target: MeasurementTarget,
-  bodies: readonly BodyRepresentation[]
+  bodies: readonly DerivedBodyRepresentation[]
 ): MeasurementTarget | null {
   const body = bodies.find((candidate) => candidate.bodyId === target.bodyId);
   if (!body || target.kind === 'body') return null;
@@ -1939,7 +1939,7 @@ function retainRowState(
  */
 function firstTargetFailure(
   measurement: Measurement,
-  bodies: readonly BodyRepresentation[]
+  bodies: readonly DerivedBodyRepresentation[]
 ): TopologyResolutionReason | null {
   for (const target of measurement.targets) {
     const failure = measurementTargetFailure(target, bodies);
@@ -2097,14 +2097,14 @@ export function measurementInUnit(
 
 /** The face or edge entries of `body` a target of `kind` can name. */
 function topologyEntries(
-  body: BodyRepresentation,
+  body: DerivedBodyRepresentation,
   kind: 'face' | 'edge'
 ): readonly (FaceTopology | EdgeTopology)[] {
   return (kind === 'face' ? body.topology?.faces : body.topology?.edges) ?? [];
 }
 
 /** The size the geometry oracle scales its position allowances by. */
-function bodyScale(body: BodyRepresentation): number {
+function bodyScale(body: DerivedBodyRepresentation): number {
   const { min, max } = body.bbox;
   return Math.max(
     1,
@@ -2117,7 +2117,7 @@ function bodyScale(body: BodyRepresentation): number {
 /** The bodies a row was last measured on, in the unit they are stored in. */
 export interface MeasurementSourceBodies {
   unit: UnitSystem;
-  bodies: readonly BodyRepresentation[];
+  bodies: readonly DerivedBodyRepresentation[];
 }
 
 /**
@@ -2158,9 +2158,9 @@ export interface MeasurementSourceBodies {
  */
 function reattachedAcrossUnits(
   target: MeasurementTarget,
-  bodies: readonly BodyRepresentation[],
+  bodies: readonly DerivedBodyRepresentation[],
   factor: number,
-  previous: readonly BodyRepresentation[] | undefined
+  previous: readonly DerivedBodyRepresentation[] | undefined
 ): MeasurementTarget | null {
   if (target.kind === 'body') return target;
   const kind = target.kind;
@@ -2264,7 +2264,7 @@ function reattachedAcrossUnits(
  */
 function targetsInUnit(
   measurement: Measurement,
-  bodies: readonly BodyRepresentation[],
+  bodies: readonly DerivedBodyRepresentation[],
   unit: UnitSystem,
   previous: readonly MeasurementSourceBodies[] | undefined
 ): { stored: MeasurementTarget[]; resolvable: MeasurementTarget[] } {
@@ -2363,7 +2363,7 @@ function isUnmeasuredRow(
  */
 export function refreshMeasurements(
   list: readonly Measurement[],
-  bodies: readonly BodyRepresentation[],
+  bodies: readonly DerivedBodyRepresentation[],
   sourceRevision: number,
   options: {
     force?: boolean;
@@ -2717,7 +2717,7 @@ export function formatMeasurement(
 
 /** Box around one face's display triangles, from the body's own mesh. */
 function faceMeshBounds(
-  mesh: BodyRepresentation['mesh'],
+  mesh: DerivedBodyRepresentation['mesh'],
   face: Pick<FaceTopology, 'triangleStart' | 'triangleCount'>
 ): BoundingBox | null {
   const start = face.triangleStart * 3;
@@ -2761,7 +2761,7 @@ function faceMeshBounds(
  */
 export function measurementExtent(
   measurement: Measurement,
-  bodies: readonly BodyRepresentation[]
+  bodies: readonly DerivedBodyRepresentation[]
 ): MeasurementExtent | null {
   const [target, ...rest] = measurement.targets;
   if (
@@ -2792,7 +2792,7 @@ export function measurementToViewportAnnotation(
   measurement: Measurement,
   options: MeasurementDisplayOptions,
   selected: boolean,
-  bodies: readonly BodyRepresentation[] = []
+  bodies: readonly DerivedBodyRepresentation[] = []
 ): MeasurementViewportAnnotation | null {
   // An unresolved row's number belongs to geometry the model no longer
   // has, so nothing is drawn for it, whatever it still carries (#2359).

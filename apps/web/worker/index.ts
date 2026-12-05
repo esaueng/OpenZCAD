@@ -26,7 +26,7 @@ import {
   handleEncryptedLinkComments,
   isEncryptedLinkCommentsPath
 } from './e2eeShareComments';
-import { blobBucket } from './e2eeContentBlobs';
+import { blobBucket, sweepUnreferencedContentBlobs } from './e2eeContentBlobs';
 import type { E2eeInvitationHost } from './e2eeInvitations';
 import { withEncryptedProjectInfo } from './e2eeProjectDocuments';
 import { withProjectSharing } from './projectSharingListing';
@@ -59,6 +59,13 @@ import {
   stagedRevisionAuthor
 } from './e2eeReverseStaging';
 import { collaborationRoomHeaders, notifyEncryptedRoom } from './e2eeRoom';
+import {
+  AGENT_RELAY_ROUTE,
+  claimAgentRelaySlot,
+  openAgentRelaySlot,
+  type AgentRelay,
+  type AgentRelayAccount
+} from './agentRelay';
 import {
   assertApiRateLimitAvailable,
   enforceAccountReadRateLimit,
@@ -261,6 +268,7 @@ import {
   updateAppSettings,
   withRequestCustomInstructions
 } from './settings';
+import { recordSignatureOf } from './accountRecordWrites';
 import {
   acceptInvitation,
   createInvitation,
@@ -362,6 +370,8 @@ type Env = CloudflareEnv &
   RequestLimiterEnv & {
     ASSETS?: { fetch(request: Request): Promise<Response> };
     PROJECT_ROOM?: DurableObjectNamespace<ProjectCollaborationRoom>;
+    AGENT_RELAY?: DurableObjectNamespace<AgentRelay>;
+    AGENT_RELAY_ACCOUNTS?: DurableObjectNamespace<AgentRelayAccount>;
   };
 
 // The proposal parser can retain several copies of a large attachment body.
@@ -1336,6 +1346,13 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
         projectMeasurementStorageReady &&
         isCloudflareFeatureEnabled(env, 'PROJECT_PERSONAL_SYNC_ENABLED')
     });
+  }
+
+  // The live agent bridge relay (L21 B3). The shim opens its slot without
+  // an account; the tab's claim below needs the app session.
+  const agentRelayMatch = AGENT_RELAY_ROUTE.exec(pathname);
+  if (request.method === 'GET' && agentRelayMatch?.[2] === 'shim') {
+    return openAgentRelaySlot(request, env, agentRelayMatch[1]!);
   }
 
   if (request.method === 'GET' && pathname === '/api/auth/config') {
@@ -2534,6 +2551,13 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
   ) {
     await enforceAccountReadRateLimit(env, userId);
   }
+  if (request.method === 'GET' && agentRelayMatch?.[2] === 'tab') {
+    // A WebSocket upgrade carries the session cookie but skips the
+    // mutation-only origin check: refuse another site's page here.
+    assertSameOrigin(request);
+    await assertAccountNotErasing(env.DB, userId);
+    return claimAgentRelaySlot(request, env, agentRelayMatch[1]!, session);
+  }
   if (pathname.startsWith('/api/e2ee/')) {
     try {
       if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method)) {
@@ -2809,7 +2833,8 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
           !libraryEncrypted && settingsRequestOmitsReferenceDisplayUnit(body),
         keepStoredViewportFields,
         libraryEncrypted,
-        liveSession: await admittedSession(request, session, env)
+        liveSession: await admittedSession(request, session, env),
+        recordSignature: recordSignatureOf(body)
       }
     );
     // Only the switch turning off is news to the rooms. Settings save on every
@@ -4122,6 +4147,17 @@ export default {
             isE2eeDefaultOn(env, email)
         : undefined
     );
+    if (env.DB) {
+      try {
+        await sweepUnreferencedContentBlobs(
+          env.DB,
+          blobBucket(env),
+          projectBucket(env)
+        );
+      } catch (error) {
+        console.error('Encrypted file sweep failed.', error);
+      }
+    }
     await Promise.all([publishCensus(env), publishAdoption(env)]);
   },
   async fetch(
@@ -4460,3 +4496,4 @@ async function dispatchApiRequest(
 
 // The adapters' room, given the encrypted account seam (ADR-024 slice 4-9).
 export { ProjectCollaborationRoom } from './e2eeRoom';
+export { AgentRelay, AgentRelayAccount } from './agentRelay';

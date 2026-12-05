@@ -16,7 +16,11 @@ import {
   createExactKernelAdapter,
   type ExactKernelAdapter
 } from '@openzcad/kernel-adapter/exact';
-import { edgeTopologyWitnessHash, toUserId } from '@openzcad/shared';
+import {
+  edgeTopologyWitnessHash,
+  toUserId,
+  type SketchEdgeProjectionSource
+} from '@openzcad/shared';
 import type {
   BodyId,
   DerivedState,
@@ -231,7 +235,7 @@ describe('booleanEvolutionProbeNeeded', () => {
         }
       }
     };
-    const source = object.projection!.source!;
+    const source = object.projection!.source! as SketchEdgeProjectionSource;
     source.edgeReference.currentHash = edgeTopologyWitnessHash(source.edgeReference.witness);
     const projected = addSketchFeature(document, {
       name: 'Stored projection',

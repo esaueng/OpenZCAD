@@ -1,4 +1,5 @@
 import {
+  documentCommandUpdateKinds,
   documentNodesWithHistory,
   filletRadiusStationsProblem,
   filletVertexRadiiProblem,
@@ -7,6 +8,7 @@ import {
   patternOrientationProblem,
   patternSpacingModeProblem,
   patternThirdAxisProblem,
+  splitPiecesProblem,
   type AxisId,
   type FeatureData,
   type PatternKind,
@@ -87,6 +89,61 @@ export function assertTransformStampsSchema(
     (Array.isArray(data.stampIds) && data.stampIds.length > 0)
   )
     assertMinimumProjectSchema(version, 137, 'Repeated copy stamps');
+}
+
+/**
+ * M11 multi-tool Split (schema v170): a split, its command, or a patch of one
+ * that cuts by further tools or lists its pieces. An older reader would cut
+ * by the first plane only and lose every other piece.
+ */
+export function assertSplitToolsSchema(data: unknown, version: unknown): void {
+  if (!record(data)) return;
+  if (
+    data.tools !== undefined ||
+    data.pieces !== undefined ||
+    data.pieceSides !== undefined
+  )
+    assertMinimumProjectSchema(version, 170, 'Splits by several tools');
+}
+
+/** F01: the schema that first holds an extrude's start plane. */
+export const EXTRUDE_START_PLANE_SCHEMA_VERSION = 172;
+
+/**
+ * F01 extrude start plane (schema v172): an extrude, its command, or a patch
+ * of one that starts at a datum plane or planar face. An older reader would
+ * start it at the sketch plane instead.
+ */
+export function assertExtrudeStartPlaneSchema(
+  data: unknown,
+  version: unknown
+): void {
+  if (!record(data) || data.startPlane === undefined) return;
+  assertMinimumProjectSchema(
+    version,
+    EXTRUDE_START_PLANE_SCHEMA_VERSION,
+    'Extrudes that start from a plane'
+  );
+}
+
+/** M10: the schema that first holds a Move's reference Align. */
+export const REFERENCE_ALIGN_SCHEMA_VERSION = 168;
+
+/**
+ * M10 reference Align (schema v168): a Move, or the command that makes one,
+ * placing its body by two datums. An older reader would build the Move
+ * without it and leave the body where it was.
+ */
+export function assertReferenceAlignSchema(
+  data: unknown,
+  version: unknown
+): void {
+  if (!record(data) || data.referenceAlign === undefined) return;
+  assertMinimumProjectSchema(
+    version,
+    REFERENCE_ALIGN_SCHEMA_VERSION,
+    'Align by references'
+  );
 }
 
 /** M06 ribs (schema v106). */
@@ -251,6 +308,22 @@ export function assertAssemblySchema(version: unknown): void {
   assertMinimumProjectSchema(version, 54, 'Assemblies');
 }
 
+/** AS01: older readers refused assemblies that repeat a source body. */
+export function assertAssemblyInstancesSchema(version: unknown): void {
+  assertMinimumProjectSchema(version, 166, 'Shared-source assembly instances');
+}
+
+function hasRepeatedAssemblySources(assembly: unknown): boolean {
+  if (!record(assembly) || !Array.isArray(assembly.components)) return false;
+  const sources = new Set<string>();
+  for (const component of assembly.components) {
+    if (!record(component) || typeof component.bodyId !== 'string') continue;
+    if (sources.has(component.bodyId)) return true;
+    sources.add(component.bodyId);
+  }
+  return false;
+}
+
 /** AS02 joint couplings: `assembly.couplings` and its commands. */
 export function assertAssemblyCouplingSchema(version: unknown): void {
   assertMinimumProjectSchema(version, 56, 'Joint couplings');
@@ -361,6 +434,59 @@ export function assertDrawingExplodedViewSchema(version: unknown): void {
     version,
     DRAWING_EXPLODED_VIEW_SCHEMA_VERSION,
     'Exploded drawing views'
+  );
+}
+
+/** D01 per-view scale: an earlier reader would print at the sheet scale. */
+export const DRAWING_VIEW_SCALE_SCHEMA_VERSION = 167;
+
+export function assertDrawingViewScaleSchema(version: unknown): void {
+  assertMinimumProjectSchema(
+    version,
+    DRAWING_VIEW_SCALE_SCHEMA_VERSION,
+    'Drawing view scale'
+  );
+}
+
+function hasDrawingViewScale(drawings: unknown): boolean {
+  return (
+    record(drawings) &&
+    Array.isArray(drawings.sheets) &&
+    drawings.sheets.some(
+      (sheet) =>
+        record(sheet) &&
+        Array.isArray(sheet.views) &&
+        sheet.views.some((view) => record(view) && view.scale !== undefined)
+    )
+  );
+}
+
+/**
+ * D01 custom drawing views: an earlier reader would draw a custom view as
+ * the isometric.
+ */
+export const DRAWING_CUSTOM_VIEW_SCHEMA_VERSION = 171;
+
+export function assertDrawingCustomViewSchema(version: unknown): void {
+  assertMinimumProjectSchema(
+    version,
+    DRAWING_CUSTOM_VIEW_SCHEMA_VERSION,
+    'Custom drawing views'
+  );
+}
+
+function hasDrawingCustomView(drawings: unknown): boolean {
+  return (
+    record(drawings) &&
+    Array.isArray(drawings.sheets) &&
+    drawings.sheets.some(
+      (sheet) =>
+        record(sheet) &&
+        Array.isArray(sheet.views) &&
+        sheet.views.some(
+          (view) => record(view) && view.customFrame !== undefined
+        )
+    )
   );
 }
 
@@ -1157,6 +1283,12 @@ export function assertSketchObjectContentSchema(
 ): void {
   if (data.projection !== undefined)
     assertMinimumProjectSchema(version, 33, 'Sketch projections');
+  if (hasProjectionV169Content(data))
+    assertMinimumProjectSchema(
+      version,
+      PROJECTION_CURVES_SCHEMA_VERSION,
+      'Projected splines, approximated projections and face outline projections'
+    );
   if (data.objectKind === 'point')
     assertMinimumProjectSchema(version, 59, 'Sketch points');
   assertSketchObjectProjection(data, objectId);
@@ -1166,6 +1298,47 @@ function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+const PROJECTION_CURVES_SCHEMA_VERSION = 169;
+
+/**
+ * I01 (schema v169): a projected spline, an approximation label, or a face
+ * outline source. An older client would refuse the spline and drop the label
+ * or misread the face source as a missing edge.
+ */
+function hasProjectionV169Content(data: SketchObjectData): boolean {
+  const projection = (data as { projection?: unknown }).projection;
+  if (!record(projection)) return false;
+  return (
+    data.objectKind === 'spline' ||
+    projection.approximation !== undefined ||
+    (record(projection.source) && projection.source.faceReference !== undefined)
+  );
+}
+
+const PROFILE_OPERATION_SCHEMA_VERSION = 165;
+
+/** F01: an older reader would build a standalone body in place of Add or Cut. */
+export function assertProfileOperationContentSchema(
+  kind: unknown,
+  data: unknown,
+  version: unknown
+): void {
+  if (kind !== 'revolve' && kind !== 'sweep' && kind !== 'loft') return;
+  if (!record(data)) return;
+  if (data.operation !== undefined)
+    assertMinimumProjectSchema(
+      version,
+      PROFILE_OPERATION_SCHEMA_VERSION,
+      `${kind} operation fields`
+    );
+  if (data.targetBodyId !== undefined)
+    assertMinimumProjectSchema(
+      version,
+      PROFILE_OPERATION_SCHEMA_VERSION,
+      `${kind} targetBodyId fields`
+    );
+}
+
 /** Inspect only known command carriers, including saved undo/redo log copies. */
 export function assertDocumentContentCommandSchema(
   document: Pick<
@@ -1173,19 +1346,20 @@ export function assertDocumentContentCommandSchema(
     'schemaVersion' | 'commandLog' | 'editHistory'
   > & {
     /**
-     * The entities commands may name, when known: an S07 point-free tangent
-     * needs v164 only when one side is an arc, which the command alone does
-     * not say.
+     * Nodes can identify an arc in a point-free tangent or the kind of a
+     * feature changed by a patch.
      */
     nodes?: Record<string, unknown>;
   }
 ): void {
-  const pending: unknown[] = [document.commandLog];
+  const commandLogs: unknown[] = [document.commandLog];
   for (const entry of document.editHistory?.entries ?? [])
     for (const change of entry.changes)
       if (change.field === 'commandLog')
-        pending.push(change.before, change.after);
+        commandLogs.push(change.before, change.after);
+  const pending = [...commandLogs];
   const seen = new Set<object>();
+  let updateKinds: ReturnType<typeof documentCommandUpdateKinds> | undefined;
   // Objects whose kind or fields need a newer schema: a projection (v33)
   // or a point (v59), wherever a saved command carries one.
   const object = (value: unknown) => {
@@ -1248,6 +1422,11 @@ export function assertDocumentContentCommandSchema(
           'A logged coupling cannot be both a screw and a gear pair.'
         );
     }
+    if (
+      command.kind === 'assembly.components.add' &&
+      hasRepeatedAssemblySources(command.payload)
+    )
+      assertAssemblyInstancesSchema(document.schemaVersion);
     if (command.kind === 'assembly.explode.set')
       assertAssemblyExplodeSchema(document.schemaVersion);
     if (
@@ -1310,6 +1489,28 @@ export function assertDocumentContentCommandSchema(
       command.payload.configurationId !== undefined
     )
       assertDrawingViewConfigurationSchema(document.schemaVersion);
+    if (
+      record(command.payload) &&
+      ((command.kind === 'drawing.view.update' &&
+        command.payload.scale !== undefined) ||
+        (command.kind === 'drawing.view.add' &&
+          record(command.payload.view) &&
+          command.payload.view.scale !== undefined) ||
+        (command.kind === 'drawing.sheet.add' &&
+          hasDrawingViewScale({ sheets: [command.payload.sheet] })))
+    )
+      assertDrawingViewScaleSchema(document.schemaVersion);
+    if (
+      record(command.payload) &&
+      ((command.kind === 'drawing.view.update' &&
+        command.payload.customFrame !== undefined) ||
+        (command.kind === 'drawing.view.add' &&
+          record(command.payload.view) &&
+          command.payload.view.customFrame !== undefined) ||
+        (command.kind === 'drawing.sheet.add' &&
+          hasDrawingCustomView({ sheets: [command.payload.sheet] })))
+    )
+      assertDrawingCustomViewSchema(document.schemaVersion);
     if (
       (command.kind === 'drawing.view.update' &&
         record(command.payload) &&
@@ -1442,10 +1643,68 @@ export function assertDocumentContentCommandSchema(
       assertCustomFeatureSchema(document.schemaVersion);
     if (command.kind === 'feature.pattern')
       assertPatternContentSchema(command.payload, document.schemaVersion);
-    if (command.kind === 'feature.transform')
+    if (command.kind === 'feature.transform') {
       assertTransformStampsSchema(command.payload, document.schemaVersion);
+      assertReferenceAlignSchema(command.payload, document.schemaVersion);
+    }
+    if (command.kind === 'feature.split')
+      assertSplitToolsSchema(command.payload, document.schemaVersion);
+    if (command.kind === 'feature.extrude')
+      assertExtrudeStartPlaneSchema(command.payload, document.schemaVersion);
+    // An extrude patch, however it names its kind: `startPlane` is the
+    // extrude's alone.
+    if (
+      record(command.payload.data) &&
+      (command.payload.data.featureKind === undefined ||
+        command.payload.data.featureKind === 'extrude')
+    )
+      assertExtrudeStartPlaneSchema(
+        command.payload.data,
+        document.schemaVersion
+      );
+    // A Split patch, however it names its kind: `tools` and `pieces` are
+    // the Split's alone.
+    if (
+      record(command.payload.data) &&
+      (command.payload.data.featureKind === undefined ||
+        command.payload.data.featureKind === 'split')
+    )
+      assertSplitToolsSchema(command.payload.data, document.schemaVersion);
     if (command.kind === 'feature.hole')
       assertHoleContentSchema(command.payload, document.schemaVersion);
+    if (
+      command.kind === 'feature.revolve' ||
+      command.kind === 'feature.sweep' ||
+      command.kind === 'feature.loft'
+    )
+      assertProfileOperationContentSchema(
+        command.kind.slice('feature.'.length),
+        command.payload,
+        document.schemaVersion
+      );
+    // These fields predate v165 on other feature kinds. Resolve what the
+    // patch edits at its position in the log before applying the gate.
+    if (
+      command.kind === 'feature.update' &&
+      !(
+        Number.isSafeInteger(document.schemaVersion) &&
+        document.schemaVersion >= PROFILE_OPERATION_SCHEMA_VERSION
+      ) &&
+      record(command.payload.data) &&
+      (command.payload.data.operation !== undefined ||
+        command.payload.data.targetBodyId !== undefined)
+    ) {
+      updateKinds ??= documentCommandUpdateKinds(commandLogs, document);
+      assertProfileOperationContentSchema(
+        updateKinds.get(command.payload) ?? command.payload.data.featureKind,
+        command.payload.data,
+        document.schemaVersion
+      );
+    }
+    // M10 (schema v168): only a Move carries a reference Align, so a patch
+    // that does is a Move's, however it names its kind.
+    if (command.kind === 'feature.update')
+      assertReferenceAlignSchema(command.payload.data, document.schemaVersion);
     // A hole patch names its kind (the History edit sends the whole data).
     if (
       record(command.payload.data) &&
@@ -1694,6 +1953,26 @@ export function assertDocumentContentSchema(document: ProjectDocument): void {
     assertConfigurationSchema(document.schemaVersion);
   if (hasDrawingViewConfiguration(document.drawings))
     assertDrawingViewConfigurationSchema(document.schemaVersion);
+  if (hasDrawingViewScale(document.drawings))
+    assertDrawingViewScaleSchema(document.schemaVersion);
+  for (const entry of document.editHistory?.entries ?? [])
+    for (const change of entry.changes)
+      if (
+        change.field === 'drawings' &&
+        (hasDrawingViewScale(change.before) ||
+          hasDrawingViewScale(change.after))
+      )
+        assertDrawingViewScaleSchema(document.schemaVersion);
+  if (hasDrawingCustomView(document.drawings))
+    assertDrawingCustomViewSchema(document.schemaVersion);
+  for (const entry of document.editHistory?.entries ?? [])
+    for (const change of entry.changes)
+      if (
+        change.field === 'drawings' &&
+        (hasDrawingCustomView(change.before) ||
+          hasDrawingCustomView(change.after))
+      )
+        assertDrawingCustomViewSchema(document.schemaVersion);
   if (hasDrawingExplodedView(document.drawings))
     assertDrawingExplodedViewSchema(document.schemaVersion);
   for (const entry of document.editHistory?.entries ?? [])
@@ -1721,6 +2000,8 @@ export function assertDocumentContentSchema(document: ProjectDocument): void {
         assertConfigurationSchema(document.schemaVersion);
   if (document.assembly !== undefined)
     assertAssemblySchema(document.schemaVersion);
+  if (hasRepeatedAssemblySources(document.assembly))
+    assertAssemblyInstancesSchema(document.schemaVersion);
   if (hasCouplings(document.assembly))
     assertAssemblyCouplingSchema(document.schemaVersion);
   if (hasCouplingKind(document.assembly))
@@ -1734,6 +2015,11 @@ export function assertDocumentContentSchema(document: ProjectDocument): void {
       if (change.field === 'assembly') {
         if (change.before !== undefined || change.after !== undefined)
           assertAssemblySchema(document.schemaVersion);
+        if (
+          hasRepeatedAssemblySources(change.before) ||
+          hasRepeatedAssemblySources(change.after)
+        )
+          assertAssemblyInstancesSchema(document.schemaVersion);
         if (hasCouplings(change.before) || hasCouplings(change.after))
           assertAssemblyCouplingSchema(document.schemaVersion);
         if (hasCouplingKind(change.before) || hasCouplingKind(change.after))
@@ -1899,6 +2185,12 @@ export function assertDocumentContentSchema(document: ProjectDocument): void {
       )
         assertDrawingFormatSchema(document.schemaVersion);
   for (const node of documentNodesWithHistory(document)) {
+    if (node.kind === 'feature')
+      assertProfileOperationContentSchema(
+        node.data.featureKind,
+        node.data,
+        document.schemaVersion
+      );
     if (node.kind === 'sketch-object')
       assertSketchObjectContentSchema(
         node.data,
@@ -1931,8 +2223,23 @@ export function assertDocumentContentSchema(document: ProjectDocument): void {
       assertCustomFeatureSchema(document.schemaVersion);
     if (node.kind === 'feature' && node.data.featureKind === 'pattern')
       assertPatternContentSchema(node.data, document.schemaVersion);
-    if (node.kind === 'feature' && node.data.featureKind === 'transform')
+    if (node.kind === 'feature' && node.data.featureKind === 'transform') {
       assertTransformStampsSchema(node.data, document.schemaVersion);
+      assertReferenceAlignSchema(node.data, document.schemaVersion);
+    }
+    if (node.kind === 'feature' && node.data.featureKind === 'extrude')
+      assertExtrudeStartPlaneSchema(node.data, document.schemaVersion);
+    if (node.kind === 'feature' && node.data.featureKind === 'split') {
+      assertSplitToolsSchema(node.data, document.schemaVersion);
+      // M11 (v170): the stored pieces name the feature's own two bodies
+      // first, once each, in side order.
+      const problem =
+        splitPiecesProblem(node.data) ??
+        (node.data.pieces && node.data.pieces[0]?.bodyId !== node.bodyId
+          ? "A Split's first piece must be its own body."
+          : null);
+      if (problem) throw new Error(problem);
+    }
     if (node.kind === 'feature' && node.data.featureKind === 'hole')
       assertHoleContentSchema(node.data, document.schemaVersion);
     if (node.kind === 'feature' && node.data.featureKind === 'sheet-metal')

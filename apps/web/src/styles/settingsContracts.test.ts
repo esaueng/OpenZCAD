@@ -173,3 +173,25 @@ describe('settings sign-in security check', () => {
     );
   });
 });
+
+describe('settings choices on the phone', () => {
+  it('spans every segmented choice across its row, as Library card size does', () => {
+    // Theme, Interface density and Layout hugged their names while Library
+    // card size spanned the row: three widths on one page (N13).
+    const compact = readFileSync(
+      join(resolve(__dirname, 'components'), 'compact-surfaces.css'),
+      'utf8'
+    ).replace(/\/\*[\s\S]*?\*\//g, '');
+    // At every phone width, not inside a media query: under 360px they
+    // hugged their names again.
+    const rule =
+      /(@media[^{]*\{\s*)?\.settings-page\[data-shell='compact'\] \.settings-segmented \{([^}]*)\}/.exec(
+        compact
+      );
+    expect(rule?.[1]).toBeUndefined();
+    const body = rule?.[2];
+    expect(body).toMatch(/width:\s*100%/);
+    expect(body).toMatch(/display:\s*grid/);
+    expect(body).toMatch(/grid-auto-columns:\s*minmax\(min-content, 1fr\)/);
+  });
+});

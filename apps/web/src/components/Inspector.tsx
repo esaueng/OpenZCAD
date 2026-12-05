@@ -26,7 +26,8 @@ import {
   normalizeMassDensitySelection,
   configurationMaterial,
   parseCustomDensityKgPerM3,
-  resolveDensityKgPerM3
+  resolveDensityKgPerM3,
+  splitOtherBodyIds
 } from '@openzcad/shared';
 import type {
   FaceRecognitionSummary,
@@ -34,7 +35,7 @@ import type {
   UnitSystem,
   BodyId,
   BodyMassProperties,
-  BodyRepresentation,
+  DerivedBodyRepresentation,
   FaceGeometry,
   FeatureId,
   FeatureNode,
@@ -177,6 +178,14 @@ export interface InspectorCallbacks {
       bodyId: BodyId,
       options?: { signal?: AbortSignal }
     ) => Promise<MassPropertiesRead>;
+    /**
+     * W01 S3: asks for the exact analysis of a body the live model shows
+     * pending, so its volume and mass arrive first.
+     */
+    demandAnalysis?: (
+      document: ProjectDocument,
+      bodyIds: readonly BodyId[]
+    ) => void;
   };
   /**
    * Explicit recognition outcome, for tests only. When present (even null)
@@ -200,14 +209,14 @@ interface InspectorProps extends InspectorCallbacks {
   /** Sketch node backing the selected sketch feature, when applicable. */
   selectedSketch: SketchNode | null;
   selectedSketchObject: SketchObjectData | null;
-  selectedBody: BodyRepresentation | null;
+  selectedBody: DerivedBodyRepresentation | null;
   selectedTopology: TopologySelection | null;
   selectedEdges: TopologySelection[];
   /**
    * The committed body projections, so a split's History card can read out
    * its second half as well as the body it names.
    */
-  bodyRepresentations?: Readonly<Record<string, BodyRepresentation>>;
+  bodyRepresentations?: Readonly<Record<string, DerivedBodyRepresentation>>;
   scope: Record<string, number>;
   bodies: BodyOption[];
   units: UnitSystem;
@@ -331,7 +340,7 @@ function TopologyMeasurements({
   selection,
   units
 }: {
-  body: BodyRepresentation | undefined;
+  body: DerivedBodyRepresentation | undefined;
   selection: TopologySelection;
   units: UnitSystem;
 }) {
@@ -394,7 +403,7 @@ export function BodyStats({
   worker,
   lastApplied = false
 }: {
-  body: BodyRepresentation;
+  body: DerivedBodyRepresentation;
   units: UnitSystem;
   document?: ProjectDocument | null;
   worker?: InspectorProps['massPropertiesWorker'];
@@ -407,7 +416,7 @@ export function BodyStats({
   const [massOpen, setMassOpen] = useState(false);
   const [query, setQuery] = useState<{
     document: ProjectDocument | null | undefined;
-    body: BodyRepresentation;
+    body: DerivedBodyRepresentation;
     status: 'pending' | 'ready' | 'unavailable' | 'error';
     properties?: BodyMassProperties;
     message?: string;
@@ -437,8 +446,16 @@ export function BodyStats({
   const shownSelection = configuredMaterial ?? densitySelection;
   const workerRef = useRef(worker);
   workerRef.current = worker;
+  // W01 S3: the live model may show this body before its exact analysis;
+  // the readouts below say so, and the worker runs this body's next.
+  const analysisPending = body.analysis === 'pending';
   useEffect(() => {
-    if (!massOpen || body.massProperties) return;
+    if (!analysisPending || !document) return;
+    workerRef.current?.demandAnalysis?.(document, [body.bodyId]);
+  }, [analysisPending, document, body.bodyId]);
+  const publishedMass = body.analysis === 'pending' ? undefined : body.massProperties;
+  useEffect(() => {
+    if (!massOpen || publishedMass) return;
     let active = true;
     const controller = new AbortController();
     if (body.meshReference || !document || !workerRef.current) {
@@ -487,7 +504,7 @@ export function BodyStats({
       active = false;
       controller.abort();
     };
-  }, [massOpen, document, body]);
+  }, [massOpen, document, body, publishedMass]);
   const size = {
     x: body.bbox.max.x - body.bbox.min.x,
     y: body.bbox.max.y - body.bbox.min.y,
@@ -496,14 +513,15 @@ export function BodyStats({
   const currentQuery =
     query?.document === document && query?.body === body ? query : null;
   const mass =
-    body.massProperties ??
+    publishedMass ??
     (currentQuery?.status === 'ready' ? currentQuery.properties : undefined);
   const densityKgPerM3 = resolveDensityKgPerM3(shownSelection);
   // Physical mass comes from the published exact volume, not from the
   // kernel's own volume field, which the shared type deliberately withholds
-  // as the less accurate of the two.
+  // as the less accurate of the two. Never from an estimate: a pending body
+  // shows its mass once the exact volume arrives.
   const massKgValue =
-    densityKgPerM3 === null || body.meshReference
+    densityKgPerM3 === null || body.meshReference || body.analysis === 'pending'
       ? null
       : massKg(body.volume, units, densityKgPerM3);
   // I03: mass and inertia units follow the display unit (lb with inches);
@@ -599,6 +617,11 @@ export function BodyStats({
           <span>
             {body.meshReference ? (
               'Unavailable for mesh reference'
+            ) : body.analysis === 'pending' ? (
+              <span title="Measured from the display mesh while the exact volume is computed">
+                ≈ {formatMeasuredQuantity(shown.power(body.volumeEstimate, 3))}{' '}
+                {unitLabel('volume', shown.shown)} (estimate, exact pending)
+              </span>
             ) : (
               <>
                 {formatMeasuredQuantity(shown.power(body.volume, 3))}{' '}
@@ -692,6 +715,14 @@ export function BodyStats({
                 </span>
               </>
             )}
+            {densityKgPerM3 !== null &&
+              !body.meshReference &&
+              body.analysis === 'pending' && (
+                <>
+                  <b>mass</b>
+                  <span>Waiting for the exact volume…</span>
+                </>
+              )}
             <b>center of mass</b>
             <span>
               {formatNumber(shown.length(mass.centerOfMass.x))},{' '}
@@ -991,7 +1022,7 @@ function FaceDirectEdit({
   recognitionCache,
   recognitionWorker
 }: {
-  body: BodyRepresentation;
+  body: DerivedBodyRepresentation;
   selection: TopologySelection;
   scope: Record<string, number>;
   units: UnitSystem;
@@ -1711,11 +1742,14 @@ export function Inspector(props: InspectorProps) {
           ) ?? null)
         : selectedBody;
     const statsUnits = statsDocument?.units ?? units;
-    const splitHalf =
-      data.featureKind === 'split'
-        ? (statsDocument?.derived.bodyRepresentations[data.secondBodyId] ??
-          props.bodyRepresentations?.[data.secondBodyId])
-        : undefined;
+    // A split's other half, and (M11) every further piece it cut.
+    const splitPieces = splitOtherBodyIds(data).flatMap((pieceBodyId) => {
+      const piece =
+        statsDocument?.derived.bodyRepresentations[pieceBodyId] ??
+        props.bodyRepresentations?.[pieceBodyId];
+      return piece ? [piece] : [];
+    });
+    const splitHalf = splitPieces[0];
     const featurePanel = (
       <>
         {selectedTopology?.kind === 'edge' && (
@@ -1817,18 +1851,19 @@ export function Inspector(props: InspectorProps) {
           </>
         )}
         {/* A split leaves two halves, and its row is where both are read. */}
-        {statsBody && splitHalf && (
-          <>
-            <h3 className="section-title">{splitHalf.name}</h3>
-            <BodyStats
-              body={splitHalf}
-              units={statsUnits}
-              document={statsDocument}
-              worker={props.massPropertiesWorker}
-              lastApplied={measureLastApplied}
-            />
-          </>
-        )}
+        {statsBody &&
+          splitPieces.map((piece) => (
+            <Fragment key={piece.bodyId}>
+              <h3 className="section-title">{piece.name}</h3>
+              <BodyStats
+                body={piece}
+                units={statsUnits}
+                document={statsDocument}
+                worker={props.massPropertiesWorker}
+                lastApplied={measureLastApplied}
+              />
+            </Fragment>
+          ))}
         {selectedTopology?.kind !== 'body' && selectedTopology && (
           <div className="topology-selection">
             <b>{selectedTopology.kind}</b>

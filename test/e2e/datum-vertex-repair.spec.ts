@@ -12,7 +12,7 @@ import {
 } from '@openzcad/document-core';
 import { createExactKernelAdapter } from '@openzcad/kernel-adapter/exact';
 import {
-  toUserId,
+  requireExactBody, toUserId,
   type BodyId,
   type EdgeVertexPointSource,
   type ProjectDocument,
@@ -397,7 +397,7 @@ for (const kind of ['parallel', 'axis'] as const) {
       });
     } else throw new Error('The datum changed definition kind.');
     expect(
-      after.derived.bodyRepresentations[f.consumerBody]?.volume
+      requireExactBody(after.derived.bodyRepresentations[f.consumerBody])?.volume
     ).toBeCloseTo(kind === 'axis' ? 8 : 120, 6);
     await page.getByRole('button', { name: 'Undo', exact: true }).click();
     await expect.poll(() => drawn(page, kind === 'axis'), READ).toHaveLength(0);
@@ -540,7 +540,7 @@ test('stages all lost plane vertices atomically, cancels, and retries a refused 
       ]
     }
   });
-  expect(after.derived.bodyRepresentations[f.consumerBody]?.volume).toBeCloseTo(
+  expect(requireExactBody(after.derived.bodyRepresentations[f.consumerBody])?.volume).toBeCloseTo(
     120,
     6
   );

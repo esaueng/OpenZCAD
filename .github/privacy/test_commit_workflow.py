@@ -24,11 +24,13 @@ class MetadataWorkflowTests(unittest.TestCase):
             with self.subTest(compliant=compliant), tempfile.TemporaryDirectory() as directory:
                 event = Path(directory) / "event.json"
                 head, base = "b" * 40, "a" * 40
-                event.write_text(json.dumps({"pull_request": {"base": {"sha": base}, "head": {"sha": head, "ref": "topic"}}}))
+                event.write_text(json.dumps({"pull_request": {
+                    "base": {"sha": base, "ref": "main"},
+                    "head": {"sha": head, "ref": "topic", "repo": {"id": 1}}}}))
                 env = dict(GITHUB_EVENT_NAME="pull_request_target", GITHUB_EVENT_PATH=str(event),
                            GITHUB_API_URL="https://api.github.com", GITHUB_REPOSITORY="example/repo",
                            GH_TOKEN="synthetic-publisher", GH_READ_TOKEN="synthetic-reader",
-                           GITHUB_SHA=base, COMMIT_PRIVACY_SELF_TEST="0")
+                           GITHUB_SHA=base, GITHUB_REPOSITORY_ID="1", COMMIT_PRIVACY_SELF_TEST="0")
                 calls = []
 
                 def respond(request, timeout):

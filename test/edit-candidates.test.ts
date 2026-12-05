@@ -17,7 +17,7 @@ import {
   createExactKernelAdapter,
   type ExactKernelAdapter
 } from '@openzcad/kernel-adapter/exact';
-import { toUserId, type ProjectDocument } from '@openzcad/shared';
+import { requireExactBody, toUserId, type ProjectDocument } from '@openzcad/shared';
 import {
   RemusKernel,
   loadRemusTranslators,
@@ -129,10 +129,10 @@ describe('general measured edit candidates', () => {
       preflight.candidate.derived.bodyRepresentations
     )
       .filter((body) => !body.consumed)
-      .map((body) => body.volume);
+      .map((body) => requireExactBody(body).volume);
     expect(volumes).toHaveLength(2);
     expect(volumes.reduce((sum, volume) => sum + volume, 0)).toBeCloseTo(
-      before.volume,
+      requireExactBody(before).volume,
       5
     );
     const manager = new CommandManager(document);
@@ -181,8 +181,8 @@ describe('general measured edit candidates', () => {
     expect(named.candidate.derived.bodyRepresentations[bodyId]!.mesh).toEqual(
       baseline.candidate.derived.bodyRepresentations[bodyId]!.mesh
     );
-    expect(named.candidate.derived.bodyRepresentations[bodyId]!.volume).toBe(
-      document.derived.bodyRepresentations[bodyId]!.volume
+    expect(requireExactBody(named.candidate.derived.bodyRepresentations[bodyId]!).volume).toBe(
+      requireExactBody(document.derived.bodyRepresentations[bodyId]!).volume
     );
     for (const thickness of [5, 7]) {
       const manager = new CommandManager(named.candidate);
@@ -195,7 +195,7 @@ describe('general measured edit candidates', () => {
       manager.document.derived = await adapter.syncDocument(manager.document);
       expect(manager.document.derived.warnings).toEqual([]);
       expect(
-        manager.document.derived.bodyRepresentations[bodyId]!.volume
+        requireExactBody(manager.document.derived.bodyRepresentations[bodyId]!).volume
       ).toBeCloseTo(100 * 100 * thickness, 5);
       const step = await adapter.exportStep(manager.document, [bodyId]);
       expect(step).toContain('ISO-10303-21');
@@ -211,7 +211,7 @@ describe('general measured edit candidates', () => {
       reimported.derived = await adapter.syncDocument(reimported);
       expect(reimported.derived.warnings).toEqual([]);
       expect(
-        reimported.derived.bodyRepresentations[reimported.bodyOrder[0]!]!.volume
+        requireExactBody(reimported.derived.bodyRepresentations[reimported.bodyOrder[0]!]!).volume
       ).toBeCloseTo(100 * 100 * thickness, 5);
     }
   });
@@ -259,7 +259,7 @@ describe('general measured edit candidates', () => {
     const bodyId = document.bodyOrder[0]!;
     const before = document.derived.bodyRepresentations[bodyId]!;
     expect(before.faceCount).toBeGreaterThan(64);
-    expect(before.topology?.opposingPlanarFacePairs ?? []).toEqual([]);
+    expect(requireExactBody(before).topology?.opposingPlanarFacePairs ?? []).toEqual([]);
     const endpoints = before.topology!.faces.filter(
       (face) => Math.abs(face.geometry?.normal?.x ?? 0) > 0.99
     );
@@ -302,7 +302,7 @@ describe('general measured edit candidates', () => {
     expect(listParameters(preflight.candidate)).toHaveLength(1);
     expect(preflight.candidate.derived.warnings).toEqual([]);
     expect(
-      preflight.candidate.derived.bodyRepresentations[bodyId]!.volume
-    ).toBe(before.volume);
+      requireExactBody(preflight.candidate.derived.bodyRepresentations[bodyId]!).volume
+    ).toBe(requireExactBody(before).volume);
   }, 120_000);
 });

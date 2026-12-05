@@ -58,6 +58,7 @@ import {
   type BodyId,
   type BodyRepresentation,
   type DerivedState,
+  type ExactDerivedState,
   type FeatureId,
   type EdgeWitnessV1,
   type FaceGeometry,
@@ -1344,8 +1345,8 @@ type Vector = { x: number; y: number; z: number };
  * check.
  */
 function compareDatums(
-  source: DerivedState,
-  converted: DerivedState,
+  source: ExactDerivedState,
+  converted: ExactDerivedState,
   factor: number,
   mismatch: (subject: string, field: string, message: string) => void
 ): number {
@@ -1596,8 +1597,8 @@ function compareFaces(
  * {@link TessellatedBodyRecord}).
  */
 export function unitConversionGeometryOracle(
-  source: DerivedState,
-  converted: DerivedState,
+  source: ExactDerivedState,
+  converted: ExactDerivedState,
   factor: number,
   tessellatedEvidence: TessellatedFaceEvidence = new Map(),
   /** Per body, why its tessellated faces could not be compared. */
@@ -1822,7 +1823,7 @@ async function coldBuild(
   document: ProjectDocument,
   hooks: ReferenceRecaptureHooks,
   options: ConversionReferenceMapOptions
-): Promise<{ derived: DerivedState; milliseconds: number }> {
+): Promise<{ derived: ExactDerivedState; milliseconds: number }> {
   const adapter = options.createAdapter
     ? await options.createAdapter()
     : await (

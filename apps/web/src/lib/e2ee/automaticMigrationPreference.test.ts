@@ -14,6 +14,20 @@ import { rememberUnlockedAccount, lockAccount } from './unlockedKeys';
 import { localStoragePreferencePins } from './preferencePins';
 import { automaticProjectMigration } from './automaticMigration';
 
+// A certified device's signature over each sealed write (#2667 question 4);
+// the Worker stub does not verify it.
+vi.mock('./accountRecordSigning', () => ({
+  AccountRecordSignerUnavailable: class extends Error {},
+  signAccountRecordWrite: async () => ({
+    statement: 'signed-statement',
+    signature: 'signed-signature'
+  }),
+  signSealedSettingsWrite: async () => ({
+    statement: 'signed-statement',
+    signature: 'signed-signature'
+  })
+}));
+
 const KEY = new Uint8Array(32).fill(8);
 const fakes = vi.hoisted(() => ({
   load: vi.fn(),

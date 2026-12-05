@@ -1913,6 +1913,17 @@ export function createEncryptedProjectStore(
         'E2EE_EPOCH_STALE'
       );
     }
+    // This account's own removed device may still hold this key: the join
+    // rotates past it, unless a viewer's rotation waits for an owner or
+    // editor to settle a pending change (ADR-024, Amendment 2026-12-04).
+    // Nothing new is sealed under the key until then.
+    if (group.rotationDue) {
+      throw new ApiError(
+        409,
+        'You removed one of your devices, which may still hold this project’s current key, and the rotation past it is waiting for an owner or editor to settle a pending change. Saving resumes once one of them has opened the project.',
+        'E2EE_MEMBER_ROTATION_PENDING'
+      );
+    }
     // A co-member's removed device may still hold this key (slice 5-7).
     if (await pendingMemberRotation(groups, projectId, state.keyEpoch)) {
       throw new ApiError(

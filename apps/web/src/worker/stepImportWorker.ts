@@ -3,6 +3,7 @@ import {
   MAX_SOURCE_IMPORT_BYTES
 } from '@openzcad/shared';
 import type { StepStructure } from '@openzcad/kernel-adapter/exact';
+import { flatStepProductNames } from '@openzcad/io-step';
 
 import {
   deviceStepTranslationStore,
@@ -17,6 +18,8 @@ export type StepImportInspectionResult =
       structure?: StepStructure;
       /** I02: why the structure reader refused, when the flat one stood in. */
       structureRefusal?: string;
+      /** Product names paired with solidIndices, only for a flat fallback. */
+      flatProductNames?: (string | null)[];
     }
   | { ok: false; error: string };
 
@@ -57,8 +60,9 @@ self.onmessage = async (
           stepTranslationFormatOf(STEP_TRANSLATION_FORMAT)
         )
       : undefined;
-    const layout = await discoverStepLayout(
-      await request.file.arrayBuffer(),
+    const bytes = await request.file.arrayBuffer();
+    const { flatSolidCount, ...layout } = await discoverStepLayout(
+      bytes,
       request.structure,
       {
         ...(request.source ? { source: request.source } : {}),
@@ -66,7 +70,19 @@ self.onmessage = async (
       }
     );
     assertStepImportBodyBudget(layout.solidIndices.length);
-    const result: StepImportInspectionResult = { ok: true, ...layout };
+    const flatProductNames =
+      flatSolidCount !== undefined && layout.solidIndices.length > 0
+        ? flatStepProductNames(
+            new TextDecoder().decode(bytes),
+            flatSolidCount,
+            layout.solidIndices
+          )
+        : undefined;
+    const result: StepImportInspectionResult = {
+      ok: true,
+      ...layout,
+      ...(flatProductNames ? { flatProductNames } : {})
+    };
     self.postMessage(result);
     // W01: the answer is out, so a slow write never costs the inspection
     // its time limit. The translation this inspection ran is still being

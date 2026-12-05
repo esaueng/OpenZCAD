@@ -68,6 +68,21 @@ async function openCompactLibrary(
  * Where each element's first line of text starts (its box, for the search
  * field and an icon), rounded to the pixel: Settings' one left edge.
  */
+/**
+ * A pushed section has no header of its own (the page's head names it), so
+ * its first group starts the page: the card's edge, where its text was.
+ */
+async function firstGroupLeftEdge(page: Page) {
+  await expect(page.locator('.settings-section > header')).toBeHidden();
+  return page.evaluate(() =>
+    Math.round(
+      document
+        .querySelector('.settings-section > .settings-group')!
+        .getBoundingClientRect().left
+    )
+  );
+}
+
 function settingsLeftEdges(page: Page, selectors: string[]) {
   return page.evaluate(
     (list) =>
@@ -397,6 +412,28 @@ for (const size of SIZES) {
       await expect(
         actions.getByRole('button', { name: 'Move Alpha part to trash' })
       ).toBeVisible();
+      // The row's own buttons (⋯, pin) slide away with its face: none of
+      // them stands over a revealed action, where the ⋯ once drew over Trash.
+      await settled(page);
+      const covered = await actions.evaluate((group) =>
+        [...group.querySelectorAll('button')].flatMap((button) => {
+          const box = button.getBoundingClientRect();
+          return [0.15, 0.5, 0.85].flatMap((fx) =>
+            [0.25, 0.5, 0.75].flatMap((fy) => {
+              const hit = document.elementFromPoint(
+                box.left + box.width * fx,
+                box.top + box.height * fy
+              );
+              return hit && button.contains(hit)
+                ? []
+                : [
+                    `${button.getAttribute('aria-label')} under ${hit?.className}`
+                  ];
+            })
+          );
+        })
+      );
+      expect(covered).toEqual([]);
       await actions.getByRole('button', { name: 'Archive Alpha part' }).tap();
       await expect(tile(page, 'Alpha part')).toHaveCount(0);
 
@@ -560,9 +597,9 @@ for (const size of SIZES) {
       await expect(heading).toBeFocused();
       await settled(page);
       expect(
-        await leftEdges(['.settings-section > header p']),
-        `${section}'s text on the page's edge`
-      ).toEqual([12]);
+        await firstGroupLeftEdge(page),
+        `${section}'s first group on the page's edge`
+      ).toBe(12);
       expect(
         await settings
           .locator(
@@ -1011,9 +1048,7 @@ test('settings in landscape behind a notch: every control inside the safe inset,
     settings.getByRole('heading', { level: 1, name: 'Account' })
   ).toBeVisible();
   expect(await outside(), 'controls past the safe inset').toEqual([]);
-  expect(
-    await settingsLeftEdges(page, ['.settings-section > header p'])
-  ).toEqual([inset]);
+  expect(await firstGroupLeftEdge(page)).toBe(inset);
   // The × alone, as in portrait: its label showed beside Back on its side.
   const close = settings.getByRole('button', { name: /^Close settings/ });
   await expect(close).toHaveCSS('font-size', '0px');

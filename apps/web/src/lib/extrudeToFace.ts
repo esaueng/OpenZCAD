@@ -8,10 +8,12 @@ import {
   getParameterScope,
   listFeaturesInOrder,
   resolveParamValue,
+  extrudeStartPlaneOffset,
   toFaceReach
 } from '@openzcad/document-core';
 import type {
   BodyId,
+  ExtrudeStartPlane,
   ExtrudeToFaceTarget,
   ExtrudeToSurfaceTarget,
   FaceTopology,
@@ -147,15 +149,19 @@ function faceAtHistoryPosition(
   );
 }
 
+/** F01: the curved faces an extrusion reaches on the exact replay path. */
+const CURVED_TARGETS = new Set(['cylinder', 'cone', 'sphere', 'torus']);
+
 function targetForFace(
   document: ProjectDocument,
   bodyId: BodyId,
   face: FaceTopology | undefined
 ): ExtrudeToFaceTarget | ExtrudeToSurfaceTarget {
   // F01 (v131): a cylindrical face is a curved target, named by lineage as
-  // a wrap names its face; the build re-finds it and reads its cylinder.
-  if (face?.geometry?.surfaceType === 'cylinder') {
-    if (!face.reference) {
+  // a wrap names its face; the build re-finds it and reads its cylinder. A
+  // cone, sphere or torus face is one too, on the same exact path.
+  if (CURVED_TARGETS.has(face?.geometry?.surfaceType ?? '')) {
+    if (!face!.reference) {
       throw new Error(
         'This face has no identity a rebuild can find again, so an extrusion cannot follow it. Pick a face of an extruded, primitive or moved body.'
       );
@@ -163,8 +169,8 @@ function targetForFace(
     return {
       type: 'surface',
       bodyId,
-      faceReference: face.reference,
-      sourceCentroid: face.geometry.centroid ?? face.geometry.center
+      faceReference: face!.reference,
+      sourceCentroid: face!.geometry!.centroid ?? face!.geometry!.center
     };
   }
   const attachment = faceSketchAttachment({
@@ -174,7 +180,9 @@ function targetForFace(
   });
   if (!attachment.ok) {
     throw new Error(
-      'Pick an exact planar or cylindrical face for the extrusion to reach.'
+      face?.geometry?.surfaceType === 'bspline'
+        ? 'An extrusion cannot reach a B-spline face yet; pick a planar, cylindrical, conical, spherical or toroidal face.'
+        : 'Pick an exact planar, cylindrical, conical, spherical or toroidal face for the extrusion to reach.'
     );
   }
   const ref = attachment.planeRef;
@@ -332,4 +340,68 @@ export function extrudeToFaceRepair(
       label
     )
   };
+}
+
+/**
+ * F01 (v172): the start-plane target a viewport pick gives an extrude: a
+ * planar face, qualified and re-found where the extrude reads it exactly as
+ * a to-face target is. A curved face is refused by name.
+ */
+export function extrudeStartFaceFromPick(
+  document: ProjectDocument,
+  selection: TopologySelection,
+  editing?: FeatureNode
+): ExtrudeToFaceTarget {
+  if (selection.kind !== 'face') {
+    throw new Error(
+      'Click a planar face parallel to the sketch to start from.'
+    );
+  }
+  const target = extrudeToFaceTargetFromPick(document, selection, editing);
+  if (target.type === 'surface') {
+    throw new Error(
+      'An extrusion starts at a planar face or a datum plane; pick a planar face parallel to the sketch.'
+    );
+  }
+  return target;
+}
+
+/**
+ * F01 (v172): how a start plane reads, and the start offset it stands for
+ * from this document's projection, by the build's own rule
+ * ({@link extrudeStartPlaneOffset}); null when it is not parallel. A plane
+ * that cannot be placed here says why.
+ */
+export function extrudeStartPlaneInfo(
+  document: ProjectDocument,
+  sketchId: SketchId,
+  plane: ExtrudeStartPlane
+): { label: string; offset: number | null; problem?: string } {
+  const label =
+    plane.type === 'datum'
+      ? (listFeaturesInOrder(document).find(
+          (feature) => feature.featureId === plane.datumFeatureId
+        )?.name ?? 'Deleted datum plane')
+      : toFaceTargetLabel(document, plane);
+  const sketch = findSketch(document, sketchId);
+  if (!sketch) return { label, offset: null, problem: 'The sketch is gone.' };
+  const { scope } = getParameterScope(document);
+  const resolve = (value: ParamValue) =>
+    resolveParamValue(value, scope, 'sketch offset', document.units);
+  try {
+    const basis = resolvedSketchPlaneBasis(
+      document,
+      sketch.planeRef,
+      resolve,
+      sketch.name
+    );
+    const at = resolvedSketchPlaneBasis(document, plane, resolve, sketch.name);
+    return { label, offset: extrudeStartPlaneOffset(basis, at) };
+  } catch {
+    return {
+      label,
+      offset: null,
+      problem: `${label} cannot be placed here; pick another start plane.`
+    };
+  }
 }

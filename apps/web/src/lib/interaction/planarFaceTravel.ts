@@ -1,5 +1,5 @@
 import type {
-  BodyRepresentation,
+  DerivedBodyRepresentation,
   FaceTopology,
   Vector3
 } from '@openzcad/shared';
@@ -63,7 +63,7 @@ const WORK_BUDGET = 4_000_000;
  */
 const CHORD_ALLOWANCE_RATIO = 4e-4;
 
-const cache = new WeakMap<BodyRepresentation, Map<string, PlanarFaceTravel>>();
+const cache = new WeakMap<DerivedBodyRepresentation, Map<string, PlanarFaceTravel>>();
 
 /**
  * What windowed sweeps of one face have measured, per direction: how far the
@@ -79,7 +79,7 @@ interface SweepKnowledge {
 }
 
 const sweepCache = new WeakMap<
-  BodyRepresentation,
+  DerivedBodyRepresentation,
   Map<string, SweepKnowledge>
 >();
 
@@ -178,7 +178,7 @@ function segmentCrossing(
  * an obstacle, and crossings of an obstacle edge with a face edge.
  */
 export function planarFaceTravel(
-  representation: BodyRepresentation,
+  representation: DerivedBodyRepresentation,
   face: FaceTopology
 ): PlanarFaceTravel {
   const key = `${face.topologyId}:${face.hash}`;
@@ -211,7 +211,7 @@ export function planarFaceTravel(
  * decides only whether the display shows anything in the way.
  */
 export function planarFaceSweepClear(
-  representation: BodyRepresentation,
+  representation: DerivedBodyRepresentation,
   face: FaceTopology,
   offset: number
 ): boolean | null {
@@ -256,7 +256,7 @@ function slab(offset: number, reach: number): [number, number] {
   return offset > 0 ? [0, reach] : [-reach, 0];
 }
 
-function toleranceOf(representation: BodyRepresentation): number {
+function toleranceOf(representation: DerivedBodyRepresentation): number {
   const { min, max } = representation.bbox;
   const extent = Math.max(max.x - min.x, max.y - min.y, max.z - min.z, 0);
   return Number.isFinite(extent)
@@ -311,7 +311,7 @@ function clipToSlab(
  * height outside the window is not recorded.
  */
 function measure(
-  representation: BodyRepresentation,
+  representation: DerivedBodyRepresentation,
   face: FaceTopology,
   window: readonly [number, number] = [-Infinity, Infinity]
 ): PlanarFaceTravel | null {

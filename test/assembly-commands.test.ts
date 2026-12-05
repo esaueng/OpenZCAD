@@ -294,8 +294,62 @@ describe('assembly commands (AS01/AS02, schema v54)', () => {
     );
   });
 
+  it('adds a second instance of one source in one undo step and gates it by schema', () => {
+    const { manager, a } = assembled();
+    const before = manager.document.assembly;
+    const translation = { x: 30, y: 2, z: -4 };
+    manager.execute(
+      commandFactories.addAssemblyComponents({
+        components: [
+          {
+            componentId: 'comp_copy',
+            name: 'Blade A 2',
+            bodyId: a,
+            grounded: false,
+            placement: { translation, rotation: { x: 0, y: 0, z: 0, w: 1 } }
+          }
+        ]
+      })
+    );
+    const after = manager.document;
+    expect(
+      after.assembly?.components.filter((part) => part.bodyId === a)
+    ).toMatchObject([
+      {
+        id: 'comp_a',
+        grounded: true,
+        placement: { translation: { x: 0, y: 0, z: 0 } }
+      },
+      { id: 'comp_copy', grounded: false, placement: { translation } }
+    ]);
+    expect(() =>
+      normalizeDocument({
+        ...after,
+        // One below the v166 shared-source gate, not the current version
+        // minus one, which stops refusing once a later bump lands.
+        schemaVersion: 165
+      } as unknown as ProjectDocument)
+    ).toThrow(/Shared-source assembly instances/);
+    manager.undo();
+    expect(manager.document.assembly).toEqual(before);
+    manager.redo();
+    expect(manager.document.assembly).toEqual(after.assembly);
+  });
+
   it('follows a body that a later feature remade', () => {
     const { manager, a } = assembled();
+    manager.execute(
+      commandFactories.addAssemblyComponents({
+        components: [
+          {
+            componentId: 'comp_copy',
+            name: 'Blade A 2',
+            bodyId: a,
+            grounded: false
+          }
+        ]
+      })
+    );
     const document = structuredClone(manager.document);
     const remade = 'body_remade' as BodyId;
     const feature: FeatureNode = {
@@ -320,6 +374,7 @@ describe('assembly commands (AS01/AS02, schema v54)', () => {
     expect(assemblyComponentBodies(document).get('comp_a')).toBe(a);
     const live = assemblyComponentBodies(document, (id) => id !== a);
     expect(live.get('comp_a')).toBe(remade);
+    expect(live.get('comp_copy')).toBe(remade);
     expect(
       assemblyComponentBodies(document, () => false).get('comp_a')
     ).toBeNull();

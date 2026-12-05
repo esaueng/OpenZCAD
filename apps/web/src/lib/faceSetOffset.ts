@@ -2,7 +2,7 @@ import { commandFactories, type AnyCommand } from '@openzcad/command-system';
 import {
   ownEntry,
   type BodyId,
-  type BodyRepresentation,
+  type DerivedBodyRepresentation,
   type FaceTopology,
   type OffsetFaceSnapshot,
   type ParamValue,
@@ -56,7 +56,7 @@ interface ResolvedSetFace {
 
 /** The picked faces resolved on `body`, in pick order, or why they cannot be. */
 function resolveSet(
-  body: BodyRepresentation | undefined,
+  body: DerivedBodyRepresentation | undefined,
   selections: readonly TopologySelection[]
 ): ResolvedSetFace[] | string {
   if (selections.length < 2) {

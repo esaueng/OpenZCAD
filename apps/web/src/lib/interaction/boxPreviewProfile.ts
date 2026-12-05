@@ -1,5 +1,5 @@
 import type {
-  BodyRepresentation,
+  DerivedBodyRepresentation,
   FaceTopology,
   Vector3
 } from '@openzcad/shared';
@@ -21,7 +21,7 @@ const unit = (a: Vector3): Vector3 | null => {
  * edge rounds. This deliberately excludes holes, shells and general offsets.
  */
 export function boxPreviewProfile(
-  body: BodyRepresentation | undefined,
+  body: DerivedBodyRepresentation | undefined,
   direction: Vector3
 ): LinearPreviewProfile | null {
   const normal = unit(direction);

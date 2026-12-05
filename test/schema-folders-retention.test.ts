@@ -18,7 +18,7 @@ import {
   type ExactKernelAdapter
 } from '@openzcad/kernel-adapter/exact';
 import {
-  PROJECT_DOCUMENT_SCHEMA_VERSION,
+  requireExactBody, PROJECT_DOCUMENT_SCHEMA_VERSION,
   toArtifactId,
   toAssetId,
   toUserId,
@@ -304,7 +304,7 @@ describe('folder schema retains previously shipped document content', () => {
       const key = geometryContentKey(manager.document);
       const ready = await cache.get(key, load);
       expect(ready.warnings).toEqual([]);
-      expect(ready.bodyRepresentations[plateId]!.volume).toBeCloseTo(600, 8);
+      expect(requireExactBody(ready.bodyRepresentations[plateId]!).volume).toBeCloseTo(600, 8);
       manager.commitDerivedState(ready);
       const published = manager.document.derived;
       const folderEdit = async (command: AnyCommand) => {

@@ -4,6 +4,8 @@ import { lstat, open, realpath, rename, stat, unlink } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import {
   AgentToolError,
+  runCommitPlan,
+  type AgentCommitPlan,
   type AgentProjectSummary,
   type AgentWorkspace,
   type LoadedProject
@@ -15,6 +17,7 @@ import {
 import type { ExactKernelAdapter } from '@openzcad/kernel-adapter/exact';
 import type {
   EditAnalysisRequest,
+  ExactDerivedState,
   ImportedSourceReference,
   ProjectDocument
 } from '@openzcad/shared';
@@ -363,7 +366,7 @@ export class FileWorkspace implements AgentWorkspace {
     document: ProjectDocument,
     analysis: EditAnalysisRequest | undefined,
     cancelled: () => boolean
-  ): Promise<ProjectDocument['derived']> {
+  ): Promise<ExactDerivedState> {
     const adapter = await this.kernel();
     return adapter.syncDocument(document, undefined, undefined, analysis, {
       cancellation: { isCancelled: cancelled }
@@ -373,7 +376,7 @@ export class FileWorkspace implements AgentWorkspace {
   async commit(
     project: string,
     revision: string,
-    next: ProjectDocument
+    plan: AgentCommitPlan
   ): Promise<LoadedProject> {
     const grant = await this.grantFor(project);
     const current = this.parsed.get(grant.alias);
@@ -383,7 +386,8 @@ export class FileWorkspace implements AgentWorkspace {
         'conflict',
         `The project file for "${grant.alias}" changed while the patch was checked. Nothing was written; read it again.`
       );
-    const document = withoutDerivedProjection(next);
+    // The file has no app to apply the plan: run its one transaction here.
+    const document = withoutDerivedProjection(runCommitPlan(plan));
     const text = JSON.stringify({ ...current.backup, document });
     // Never write a file the app's own importer would refuse.
     const backup = await parseProjectBackup(text);

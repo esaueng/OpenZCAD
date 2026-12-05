@@ -13,8 +13,12 @@
 import process from 'node:process';
 import { URL, fileURLToPath } from 'node:url';
 import { createServer, createServerModuleRunner } from 'vite';
+import { buildAppVersion } from '../../../scripts/app-version.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
+const { version } = buildAppVersion(
+  fileURLToPath(new URL('../../..', import.meta.url))
+);
 const server = await createServer({
   root,
   configFile: false,
@@ -32,7 +36,7 @@ try {
   const { main } = await runner.import(
     fileURLToPath(new URL('../src/main.ts', import.meta.url))
   );
-  process.exitCode = await main(process.argv.slice(2));
+  process.exitCode = await main(process.argv.slice(2), version);
 } finally {
   await runner.close();
   await server.close();

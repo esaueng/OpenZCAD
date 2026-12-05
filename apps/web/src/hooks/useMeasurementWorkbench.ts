@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
-  BodyRepresentation,
+  BodyId,
+  DerivedBodyRepresentation,
   ProjectDocument,
   TopologySelection,
   UnitSystem
@@ -54,10 +55,11 @@ export interface MeasurementWorkbenchInput {
   /** Displayed geometry is still waiting for its measurement analysis. */
   geometryPending?: boolean;
   /** The committed exact projection; the only one allowed to refresh rows. */
-  representations: Record<string, BodyRepresentation>;
+  representations: Record<string, DerivedBodyRepresentation>;
   /** What the viewport draws right now, previews included; picks resolve here. */
-  renderedRepresentations: Record<string, BodyRepresentation>;
-  viewerBodies: BodyRepresentation[];
+  renderedRepresentations: Record<string, DerivedBodyRepresentation>;
+  viewerBodies: DerivedBodyRepresentation[];
+  demandAnalysis?: (document: ProjectDocument, bodyIds: readonly BodyId[]) => void;
   setStatus(message: string): void;
 }
 
@@ -76,6 +78,7 @@ export function useMeasurementWorkbench({
   representations,
   renderedRepresentations,
   viewerBodies,
+  demandAnalysis,
   setStatus
 }: MeasurementWorkbenchInput) {
   /** View-only measurement session. None of this enters document/history. */
@@ -360,7 +363,7 @@ export function useMeasurementWorkbench({
    */
   const lastExactBodiesRef = useRef<{
     projectId: string;
-    byUnit: Map<UnitSystem, BodyRepresentation[]>;
+    byUnit: Map<UnitSystem, DerivedBodyRepresentation[]>;
   } | null>(null);
 
   useEffect(() => {
@@ -642,7 +645,9 @@ export function useMeasurementWorkbench({
       point: detail?.point,
       snap: detail?.snap
     };
-    if (!pickIsMeasurable(measurementApi, readingsInput, pick)) {
+    const pendingVolume = selection.kind === 'body' && body.analysis === 'pending';
+    if (pendingVolume && doc) demandAnalysis?.(doc, [body.bodyId]);
+    if (!pendingVolume && !pickIsMeasurable(measurementApi, readingsInput, pick)) {
       setStatus(
         (measurementPointKind !== 'auto'
           ? measurementApi.pointKindFailure(
@@ -706,7 +711,9 @@ export function useMeasurementWorkbench({
       selection.kind === 'edge' ? [selection] : EMPTY_MEASURE_SESSION.edgeRun
     );
     setStatus(
-      `${label} selected · pick the second target to compare · Enter keeps.`
+      pendingVolume
+        ? 'Waiting for the exact volume…'
+        : `${label} selected · pick the second target to compare · Enter keeps.`
     );
     return true;
   }

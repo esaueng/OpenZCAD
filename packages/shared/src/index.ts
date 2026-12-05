@@ -643,7 +643,36 @@ export type SketchCompositeId = Brand<string, 'SketchCompositeId'>;
 // radius, drawing the circle twice its size, so it must refuse the
 // document. Additive: earlier documents open unchanged. Builds on v163
 // (#2669).
-export const PROJECT_DOCUMENT_SCHEMA_VERSION = 164 as const;
+// v165 stores Add or Cut and its target on revolves, lofts and sweeps.
+// v166 allows independent assembly instances of the same source body.
+// Builds on v164 (#2670).
+// v167 adds an optional D01 scale override to drawing views. An earlier
+// client would print those views at the sheet scale, so it must refuse.
+// Absent overrides inherit the sheet scale. Builds on v166.
+// v168 adds M10 reference Align: a Move's `referenceAlign` places the body
+// so a datum plane, axis or point read from it coincides with another,
+// re-solved at every rebuild. An older client would build the Move without
+// it, leaving the body where it was, so it must refuse the document.
+// Additive: earlier documents open unchanged. Builds on v167 (#2725).
+// v169 projects ellipse and B-spline edges and curved-face outlines into
+// sketches (I01): projected splines, approximation labels and face outline
+// sources. Builds on v168 (#2728).
+// v170 adds M11 multi-tool Split (`tools` and `pieces` on a split): one Split
+// cuts by several planes in one step and keeps every piece as its own body.
+// An older client would cut by the first plane only and lose the rest, so it
+// must refuse the document. Additive: earlier documents open unchanged.
+// Builds on v169 (#2732).
+// v171 adds D01 custom drawing views (`customFrame` on a drawing view): a
+// view looking along any stored direction, made from the 3D camera or typed
+// angles. An older client would draw it as the isometric, so it must refuse
+// the document. Additive: earlier documents open unchanged. Builds on v170.
+// v172 adds the F01 extrude start plane (`startPlane` on an extrude): the
+// extrusion starts at a datum plane or planar face parallel to the sketch,
+// re-found at every rebuild, instead of at the sketch plane. An older client
+// would build it from the sketch plane, so it must refuse the document.
+// Additive: absent starts on the sketch plane, and earlier documents open
+// unchanged. Builds on v171 (#2751).
+export const PROJECT_DOCUMENT_SCHEMA_VERSION = 172 as const;
 /** M04 (v133): a section vertex a loft connection starts from. */
 export type LoftConnectionVertex =
   | {
@@ -1223,6 +1252,116 @@ export interface DatumPlaneRef {
 /** A Split or Mirror plane: authored numbers, or a datum by reference. */
 export type ModelingPlaneReference = ParametricPlane | DatumPlaneRef;
 
+/**
+ * M11 (schema v170): one piece of a Split by several tools. `sides` holds one
+ * character per tool, `plane` first and then `tools` in order: `+` where the
+ * piece lies on the side the tool's normal points to, `-` on the other. A
+ * Split's pieces are the non-empty cells the tools cut the body into, sorted
+ * by `sides` (`+` before `-`), so with one tool the order is the positive
+ * half and then the negative one, as `bodyId` and `secondBodyId` always were.
+ */
+export interface SplitPiece {
+  sides: string;
+  bodyId: BodyId;
+}
+
+/** M11: most tools one Split may cut by in one step, `plane` included. */
+export const MAX_SPLIT_TOOLS = 6;
+
+/** M11 (schema v170): every tool a Split cuts by, `plane` first. */
+export function splitToolPlanes(data: FeatureData): ModelingPlaneReference[] {
+  return data.featureKind === 'split'
+    ? [data.plane, ...(data.tools ?? [])]
+    : [];
+}
+
+/**
+ * M11 (schema v170): the pieces a Split by several tools makes past its first
+ * two (`bodyId` and `secondBodyId`), in piece order. Empty for a one-plane
+ * Split and every other feature.
+ */
+export function splitMoreBodyIds(data: FeatureData): BodyId[] {
+  return data.featureKind === 'split' && data.pieces
+    ? data.pieces.slice(2).map((piece) => piece.bodyId)
+    : [];
+}
+
+/**
+ * Every body a Split makes past its own `bodyId`: the second half, then any
+ * further pieces. Empty for every other feature.
+ */
+export function splitOtherBodyIds(data: FeatureData): BodyId[] {
+  return data.featureKind === 'split'
+    ? [data.secondBodyId, ...splitMoreBodyIds(data)]
+    : [];
+}
+
+/**
+ * The body node id a Split piece past the first two is stored under, derived
+ * from its body id so an edit that adds a piece replays to the same node.
+ */
+export function splitPieceNodeId(bodyId: BodyId): EntityId {
+  return `ent_${bodyId}` as EntityId;
+}
+
+/**
+ * Every side pattern `toolCount` tools can cut, in piece order: the guess a
+ * Split makes before a build has said which cells the body fills.
+ */
+export function allSplitSides(toolCount: number): string[] {
+  let sides = [''];
+  for (let tool = 0; tool < toolCount; tool += 1) {
+    sides = sides.flatMap((prefix) => [`${prefix}+`, `${prefix}-`]);
+  }
+  return sides;
+}
+
+/** Why a Split's tools and pieces cannot be stored as they are, else null. */
+export function splitPiecesProblem(data: {
+  tools?: unknown;
+  pieces?: unknown;
+  secondBodyId?: unknown;
+}): string | null {
+  if (data.tools === undefined && data.pieces === undefined) return null;
+  if (!Array.isArray(data.tools) || data.tools.length === 0) {
+    return 'Split tools must list at least one tool after the plane.';
+  }
+  if (data.tools.length + 1 > MAX_SPLIT_TOOLS) {
+    return `Split takes at most ${MAX_SPLIT_TOOLS} tools.`;
+  }
+  if (!Array.isArray(data.pieces) || data.pieces.length < 2) {
+    return 'A Split by several tools must list at least two pieces.';
+  }
+  const width = data.tools.length + 1;
+  const bodies = new Set<unknown>();
+  let previous: string | null = null;
+  for (const piece of data.pieces as unknown[]) {
+    const entry = piece as { sides?: unknown; bodyId?: unknown } | null;
+    if (
+      !entry ||
+      typeof entry.sides !== 'string' ||
+      entry.sides.length !== width ||
+      !/^[+-]+$/.test(entry.sides) ||
+      typeof entry.bodyId !== 'string' ||
+      entry.bodyId.length === 0
+    ) {
+      return `Each Split piece needs a body and one side (+ or -) per tool.`;
+    }
+    if (previous !== null && !(entry.sides > previous)) {
+      return 'Split pieces must be listed once each, in side order.';
+    }
+    if (bodies.has(entry.bodyId)) {
+      return 'Each Split piece must be its own body.';
+    }
+    bodies.add(entry.bodyId);
+    previous = entry.sides;
+  }
+  if ((data.pieces[1] as { bodyId?: unknown }).bodyId !== data.secondBodyId) {
+    return "A Split's second piece must be its second body.";
+  }
+  return null;
+}
+
 export function isDatumPlaneRef(
   plane: ModelingPlaneReference | SketchPlaneRef
 ): plane is DatumPlaneRef {
@@ -1239,6 +1378,42 @@ export interface DatumAxisRef {
   type: 'datum-axis';
   datumFeatureId: FeatureId;
 }
+
+/**
+ * M10 (schema v168): a Move's reference Align, the minimal rigid placement
+ * that makes `moving` (a datum built on the body being moved, resolved where
+ * the body stands before this Move) coincide with `target` (a datum on
+ * another body or a free datum). Both are re-read at every rebuild, so an
+ * upstream edit that moves either moves the placement; a datum that cannot
+ * resolve refuses the Move by name and nothing stands in for it.
+ *
+ * - `plane`: the smallest turn taking the moving plane's normal against the
+ *   target's (onto it with `flip`), about the moving plane's origin, then a
+ *   move along the target normal that lands the planes together plus
+ *   `offset` (a gap out of the target along its normal). In-plane position
+ *   is kept. Exactly opposite normals turn half a turn about
+ *   `unit(n × X)`, or `unit(n × Y)` when |n·X| ≥ 0.9.
+ * - `axis`: the smallest turn taking the moving axis's direction onto the
+ *   target's (against it with `flip`), about the moving axis origin, then the
+ *   move square to the target that makes the lines collinear.
+ * - `point`: the move carrying the moving point onto the target.
+ */
+export type TransformReferenceAlign =
+  | {
+      kind: 'plane';
+      moving: DatumPlaneRef;
+      target: DatumPlaneRef;
+      flip?: true;
+      /** Gap out of the target plane along its normal; absent is flush. */
+      offset?: ParamValue;
+    }
+  | {
+      kind: 'axis';
+      moving: DatumAxisRef;
+      target: DatumAxisRef;
+      flip?: true;
+    }
+  | { kind: 'point'; moving: DatumPointRef; target: DatumPointRef };
 
 /**
  * Schema v99: a reference to an R01 datum point by the feature that defines
@@ -1683,8 +1858,8 @@ export type ExtrudeToFaceTarget = FacePlaneSource;
 
 /**
  * F01 (schema v131): a curved face an extrude reaches, named by verified
- * lineage like a wrap's face. Today a cylindrical face: the extrusion ends
- * on its cylinder, from outside or from inside, re-found at the feature's
+ * lineage like a wrap's face: a cylinder, cone, sphere or torus face. The
+ * extrusion ends on its surface, from outside or from inside, re-found at the feature's
  * history position on every rebuild. `sourceCentroid` is the pick-time
  * snapshot the editor reads before a build; the build never uses it.
  */
@@ -1694,6 +1869,14 @@ export interface ExtrudeToSurfaceTarget {
   faceReference: FaceTopologyReferenceV5;
   sourceCentroid: Vector3;
 }
+
+/**
+ * F01 (schema v172): the plane an extrude starts at instead of its sketch
+ * plane: an R01 datum plane by reference, or a planar face named by verified
+ * lineage (the to-face target's shape). It must be parallel to the sketch;
+ * each rebuild re-finds it at the extrude's history position.
+ */
+export type ExtrudeStartPlane = DatumPlaneRef | ExtrudeToFaceTarget;
 
 /**
  * Schema v99: a principal plane of a coordinate system, as a datum source.
@@ -2115,6 +2298,13 @@ export function featureDatumPointRefs(data: FeatureData): FeatureId[] {
     case 'datum-csys':
       points = datumCsysPointSources(data.definition);
       break;
+    case 'transform':
+      // M10 (schema v168): a reference Align between two datum points.
+      points =
+        data.referenceAlign?.kind === 'point'
+          ? [data.referenceAlign.moving, data.referenceAlign.target]
+          : [];
+      break;
     default:
       points = [];
   }
@@ -2123,13 +2313,39 @@ export function featureDatumPointRefs(data: FeatureData): FeatureId[] {
   );
 }
 
+/**
+ * M10 (schema v168): the datum planes a Move's reference Align reads, and
+ * (F01, schema v172) the datum plane an extrude starts at. Every other
+ * feature names its datum planes through its own plane sources, which the
+ * callers walk kind by kind. Suppressed features count.
+ */
+export function featureDatumPlaneRefs(data: FeatureData): FeatureId[] {
+  if (data.featureKind === 'extrude') {
+    return data.startPlane?.type === 'datum'
+      ? [data.startPlane.datumFeatureId]
+      : [];
+  }
+  return data.featureKind === 'transform' &&
+    data.referenceAlign?.kind === 'plane'
+    ? [
+        data.referenceAlign.moving.datumFeatureId,
+        data.referenceAlign.target.datumFeatureId
+      ]
+    : [];
+}
+
 export function featureDatumAxisRefs(data: FeatureData): DatumAxisRef[] {
   switch (data.featureKind) {
     case 'revolve':
     case 'pattern':
       return data.axisRef ? [data.axisRef] : [];
-    case 'transform':
-      return data.axisRotation ? [data.axisRotation.axis] : [];
+    case 'transform': {
+      const refs = data.axisRotation ? [data.axisRotation.axis] : [];
+      // M10 (schema v168): a reference Align between two datum axes.
+      if (data.referenceAlign?.kind === 'axis')
+        refs.push(data.referenceAlign.moving, data.referenceAlign.target);
+      return refs;
+    }
     case 'datum-point':
       return data.definition.kind === 'axis-plane'
         ? [data.definition.axis]
@@ -2657,9 +2873,9 @@ export type SketchObjectData = (
    */
   construction?: boolean;
   /**
-   * I01 (schema v33): this object was projected from a model edge. Only
-   * lines, arcs, circles and ellipses carry it. Absent is ordinary drawn
-   * geometry.
+   * I01 (schema v33): this object was projected from a model edge (or, from
+   * v169, traced from a curved face's outline). Only lines, arcs, circles,
+   * ellipses and (v169) splines carry it. Absent is ordinary drawn geometry.
    */
   projection?: SketchProjection;
 };
@@ -2669,9 +2885,56 @@ export type SketchObjectData = (
  * body and one of its edges by schema-v5 lineage, re-found at the sketch's
  * history position. No edge is ever found by proximity.
  */
-export interface SketchProjectionSource {
+export interface SketchEdgeProjectionSource {
   bodyId: BodyId;
   edgeReference: EdgeTopologyReferenceV5;
+}
+
+/**
+ * I01 (schema v169): the curved face whose outline (silhouette along the
+ * sketch normal) a projected sketch object traces, by schema-v5 lineage.
+ * `silhouettePart` says which piece of that outline the object is: a
+ * cylinder or cone seen from the side has two outline lines (part 0 on the
+ * side the canonical in-plane normal points to, part 1 opposite); a sphere,
+ * or a cylinder seen along its axis, has one outline circle or arc (part 0),
+ * and a clipped sphere at most two arcs (parts 0 and 1, by start angle).
+ */
+export interface SketchSilhouetteProjectionSource {
+  bodyId: BodyId;
+  faceReference: FaceTopologyReferenceV5;
+  silhouettePart: number;
+}
+
+/** I01: an edge (v33) or a face outline (v169) a projection follows. */
+export type SketchProjectionSource =
+  SketchEdgeProjectionSource | SketchSilhouetteProjectionSource;
+
+/** Whether a projection source traces a face outline rather than an edge. */
+export function isSilhouetteProjectionSource(
+  source: SketchProjectionSource
+): source is SketchSilhouetteProjectionSource {
+  return 'faceReference' in source;
+}
+
+/** The schema-v5 reference a projection source follows: its edge or face. */
+export function projectionSourceReference(
+  source: SketchProjectionSource
+): EdgeTopologyReferenceV5 | FaceTopologyReferenceV5 {
+  return isSilhouetteProjectionSource(source)
+    ? source.faceReference
+    : source.edgeReference;
+}
+
+/**
+ * I01 (schema v169): a projection that is not exact. A B-spline edge whose
+ * knots the sketch spline cannot carry is stored as a fit spline through
+ * samples of its exact projection; `maxDeviation` is the largest distance
+ * between the two found by dense sampling (a sampled maximum, never more than
+ * `tolerance`), both in document units.
+ */
+export interface SketchProjectionApproximation {
+  tolerance: number;
+  maxDeviation: number;
 }
 
 /**
@@ -2687,9 +2950,13 @@ export interface SketchProjectionSource {
  *   geometry from then on. `source` stays as provenance only (absent when
  *   the edge had no verified identity); nothing reads it during a rebuild.
  */
-export type SketchProjection =
+export type SketchProjection = (
   | { mode: 'linked'; source: SketchProjectionSource }
-  | { mode: 'unlinked'; source?: SketchProjectionSource };
+  | { mode: 'unlinked'; source?: SketchProjectionSource }
+) & {
+  /** I01 (schema v169): present only when the geometry approximates. */
+  approximation?: SketchProjectionApproximation;
+};
 
 export type SketchProjectionMode = SketchProjection['mode'];
 
@@ -2698,7 +2965,9 @@ export const SKETCH_PROJECTION_OBJECT_KINDS = [
   'line',
   'arc',
   'circle',
-  'ellipse'
+  'ellipse',
+  // I01 (schema v169): a projected B-spline edge.
+  'spline'
 ] as const satisfies readonly SketchObjectKind[];
 
 /**
@@ -2740,6 +3009,12 @@ export const FULL_REVOLVE_ANGLE_DEG = 360;
  * its target share; it is always explicit, never inferred.
  */
 export type ExtrudeOperation = 'new-body' | 'add' | 'cut' | 'intersect';
+
+/** A standalone profile solid has no target. Automatic is a creation choice. */
+export type ProfileOperationData = {
+  operation?: Exclude<ExtrudeOperation, 'intersect'>;
+  targetBodyId?: BodyId;
+};
 
 /**
  * Persistent reference to one derived bounded sketch cell.
@@ -2962,10 +3237,11 @@ export type FeatureData =
       toFace?: ExtrudeToFaceTarget;
       /**
        * F01 (schema v131): with `to-face`, the curved face it reaches instead
-       * of a planar `toFace` (exactly one of the two). A cylindrical face:
-       * each rebuild re-finds it by lineage and the extrusion stops on its
-       * cylinder; a deleted, ambiguous or non-cylindrical face refuses as
-       * unresolved, as a planar target does.
+       * of a planar `toFace` (exactly one of the two). A cylindrical face
+       * (and, with no schema change, a cone, sphere or torus face): each
+       * rebuild re-finds it by lineage and the extrusion stops on its exact
+       * surface; a deleted or ambiguous face, or any other surface type (a
+       * B-spline among them), refuses as unresolved, as a planar target does.
        */
       toSurface?: ExtrudeToSurfaceTarget;
       /**
@@ -2989,6 +3265,16 @@ export type FeatureData =
        * the sketch plane.
        */
       startOffset?: ParamValue;
+      /**
+       * F01 (schema v172): the plane the extrusion starts at, in place of a
+       * start offset (never both): a datum plane or planar face parallel to
+       * the sketch, re-found at the feature's history position on every
+       * rebuild, so the start follows it when it moves. Every extent is
+       * measured from it as from a start offset; through all refuses it. A
+       * plane that no longer resolves, or is no longer parallel to the
+       * sketch, refuses by name. Absent starts on the sketch plane.
+       */
+      startPlane?: ExtrudeStartPlane;
       /**
        * F01 (schema v29): wall draft in degrees, measured from the sketch
        * normal. Positive tapers the walls inward as the extrusion leaves the
@@ -3021,7 +3307,7 @@ export type FeatureData =
        */
       profiles?: SketchProfileReference[];
     }
-  | {
+  | ({
       featureKind: 'revolve';
       sketchId: SketchId;
       axis: RevolveAxis;
@@ -3049,8 +3335,8 @@ export type FeatureData =
        * rectangle drawn since S04.
        */
       profile?: SketchProfileReference;
-    }
-  | {
+    } & ProfileOperationData)
+  | ({
       featureKind: 'loft';
       /** User-authored section order; at least two are required. */
       sections: SketchSectionReference[];
@@ -3087,8 +3373,8 @@ export type FeatureData =
        * a curved guide, or several, is refused by name.
        */
       guides?: SketchPathReference[];
-    }
-  | {
+    } & ProfileOperationData)
+  | ({
       featureKind: 'sweep';
       profile: SketchSectionReference;
       path: SketchPathReference;
@@ -3166,7 +3452,7 @@ export type FeatureData =
        */
       profilePosition?:
         'auto' | 'intersection' | 'closest-point' | 'closest-endpoint';
-    }
+    } & ProfileOperationData)
   | {
       featureKind: 'helical-sweep';
       profile: SketchSectionReference;
@@ -3237,6 +3523,13 @@ export type FeatureData =
        * in `to`. Absent is the Move every older document holds.
        */
       csysAlign?: { from?: DatumCsysRef; to: DatumCsysRef };
+      /**
+       * M10 (schema v168): place the body so a datum read from it (`moving`)
+       * coincides with another (`target`), re-solved from both at every
+       * rebuild; applied before `csysAlign`, `axisRotation` and `transform`.
+       * Absent is the Move every older document holds.
+       */
+      referenceAlign?: TransformReferenceAlign;
     }
   | {
       featureKind: 'mirror';
@@ -3648,6 +3941,20 @@ export type FeatureData =
        * stored, so a cleared choice is the absent field, never `false`.
        */
       keepOriginal?: true;
+      /**
+       * M11 (schema v170): further cutting tools after `plane`, in order,
+       * all applied in this one step. Absent (never empty) is the one-plane
+       * Split every older document holds.
+       */
+      tools?: ModelingPlaneReference[];
+      /**
+       * M11 (schema v170), present exactly when `tools` is: every piece the
+       * tools cut, in piece order (see {@link SplitPiece}). `pieces[0]` is
+       * the feature's own `bodyId` and `pieces[1]` is `secondBodyId`; the
+       * rest are bodies of their own, so each piece keeps its id and name
+       * through every rebuild.
+       */
+      pieces?: SplitPiece[];
     }
   | {
       featureKind: 'shell';
@@ -4338,6 +4645,8 @@ export interface FaceGeometry {
   /** Exact cone apex and half-angle. */
   apex?: Vector3;
   halfAngle?: number;
+  /** I01: exact sphere centre (with `radius`), distinct from `center`. */
+  sphereCenter?: Vector3;
   /** Semantic surface role proven by the kernel adapter. */
   featureType?: 'through-hole' | 'blend';
   /** Rolling-ball radius for a recognized blend surface. */
@@ -4538,7 +4847,42 @@ export interface EdgeCurve {
     axis: Vector3;
     radius: number;
   };
+  /**
+   * I01: the full ellipse an `ELLIPSE` edge lies on, by its principal axes:
+   * the point at eccentric angle t is
+   * `center + majorRadius·cos t·majorAxis + minorRadius·sin t·minorAxis`.
+   * Published only for `type === 'ELLIPSE'` and only when the edge's own
+   * samples lie on it; like `circle`, it is never a subtended arc.
+   */
+  ellipse?: {
+    center: Vector3;
+    /** Unit direction of the major axis; its sign carries no meaning. */
+    majorAxis: Vector3;
+    /** Unit direction of the minor axis, perpendicular to `majorAxis`. */
+    minorAxis: Vector3;
+    majorRadius: number;
+    minorRadius: number;
+  };
+  /**
+   * I01: the exact NURBS of a `BSPLINE_CURVE` edge, restricted to the span
+   * the edge covers. Published only for curves with at most
+   * {@link MAX_PUBLISHED_BSPLINE_CONTROL_POINTS} control points, so a large
+   * import's payload does not grow with free-form curves nobody projects.
+   */
+  bspline?: {
+    degree: number;
+    knots: number[];
+    /** Flat `[x, y, z, …]`, one triple per control point. */
+    controlPoints: number[];
+    /** Absent when every weight is 1 (a non-rational curve). */
+    weights?: number[];
+    /** The `[start, end]` parameters of the edge on the curve. */
+    span: [number, number];
+  };
 }
+
+/** I01: the largest B-spline edge whose exact curve a topology publishes. */
+export const MAX_PUBLISHED_BSPLINE_CONTROL_POINTS = 64;
 
 /**
  * Runtime-only identity qualified from native construction vertex subjects.
@@ -4751,7 +5095,10 @@ export interface BodyRepresentation {
    * the inspector can offer per-solid selection. Absent on other sources.
    */
   importedStepDeclaredSolidCount?: number;
+  /** Exact: see {@link PendingAnalysisBodyRepresentation} for the estimate. */
   volume: number;
+  /** Absent: this body's analysis is complete and every quantity is exact. */
+  analysis?: undefined;
   /** Display-only source facets. `volume` is a compatibility placeholder. */
   meshReference?: true;
   bbox: BoundingBox;
@@ -4794,11 +5141,119 @@ export function hasDraftDisplay(
   return Object.values(bodies).some((body) => body?.displayQuality === 'draft');
 }
 
-/** Validated display geometry; quantities and optional analysis are absent. */
+/**
+ * Validated display geometry; quantities and optional analysis are absent.
+ * Its topology is the picking topology every body has before its analysis
+ * ran: an exact body's full topology is one too.
+ */
 export type GeometryBodyRepresentation = Omit<
   BodyRepresentation,
-  'volume' | 'massProperties'
+  'volume' | 'massProperties' | 'analysis' | 'topology'
+> & {
+  topology?: PendingAnalysisTopology;
+};
+
+/**
+ * The parts of a body's topology its exact analysis adds: imported-feature
+ * recognition, the opening and the planar distance proofs. A body whose
+ * analysis is pending has none of them, which is not the same as none
+ * recognized.
+ */
+export type BodyAnalysisTopologyKey =
+  | 'recognizedPlanarEmboss'
+  | 'recognizedImportedFeatures'
+  | 'opposingPlanarFacePairs'
+  | 'recognizedOpening';
+
+/** A body's topology before its analysis ran: picking identities only. */
+export type PendingAnalysisTopology = Omit<
+  BodyTopology,
+  BodyAnalysisTopologyKey
 >;
+
+/**
+ * W01 S3: a body of a complete rebuild whose exact analysis (volume,
+ * imported-feature recognition, the opening, planar distance proofs) has not
+ * run yet. Its display geometry, picking topology, bounds and validation are
+ * final; the analysis follows in the background or on demand, and the same
+ * revision is then re-published with an exact {@link BodyRepresentation}.
+ *
+ * It deliberately has no `volume`: reading one off a
+ * {@link DerivedBodyRepresentation} does not compile until the reader has
+ * decided what an estimate means to it. Anything committed, exported or
+ * proved must wait for the exact body instead.
+ */
+export type PendingAnalysisBodyRepresentation = GeometryBodyRepresentation & {
+  analysis: 'pending';
+  /**
+   * The enclosed volume of the display mesh, in cubic document units: an
+   * estimate for a provisional readout, never an exact quantity.
+   */
+  volumeEstimate: number;
+};
+
+/** A body of a rebuild: exact, or with its analysis still to come (S3). */
+export type DerivedBodyRepresentation =
+  BodyRepresentation | PendingAnalysisBodyRepresentation;
+
+/** Whether `body` is exact: its analysis ran and every quantity is final. */
+export function isExactBody(
+  body: DerivedBodyRepresentation
+): body is BodyRepresentation {
+  return body.analysis === undefined;
+}
+
+/**
+ * The topology carrying `body`'s analysis results (imported-feature
+ * recognition, planar distance proofs, the opening), or undefined while that
+ * analysis is pending (W01 S3) or the body has no topology. Undefined is
+ * "not known yet" for a pending body, never "none recognized".
+ */
+export function analysedTopology(
+  body: DerivedBodyRepresentation | undefined
+): BodyTopology | undefined;
+/**
+ * A display body (a viewer or drawing source) carries what analysis ran:
+ * none while pending, and possibly none for geometry published before it.
+ */
+export function analysedTopology(
+  body: (GeometryBodyRepresentation & { analysis?: 'pending' }) | undefined
+): (PendingAnalysisTopology & Partial<BodyTopology>) | undefined;
+export function analysedTopology(
+  body: (GeometryBodyRepresentation & { analysis?: 'pending' }) | undefined
+): (PendingAnalysisTopology & Partial<BodyTopology>) | undefined {
+  return body && body.analysis !== 'pending' ? body.topology : undefined;
+}
+
+/**
+ * `body` as exact, for a consumer that already awaited the exact result
+ * (a checked sync, a preflight, a test reading a rebuild). Throws on a body
+ * whose analysis is pending (W01 S3) instead of reading an estimate.
+ */
+export function requireExactBody(
+  body: DerivedBodyRepresentation
+): BodyRepresentation;
+export function requireExactBody(
+  body: DerivedBodyRepresentation | undefined
+): BodyRepresentation | undefined;
+export function requireExactBody(
+  body: DerivedBodyRepresentation | undefined
+): BodyRepresentation | undefined {
+  if (body?.analysis === 'pending')
+    throw new Error(
+      `Body ${body.name} is still being analysed; its exact result is not available yet.`
+    );
+  return body;
+}
+
+/** Whether any body of `bodies` still awaits its analysis (W01 S3). */
+export function hasPendingAnalysis(
+  bodies: Readonly<
+    Record<string, Pick<DerivedBodyRepresentation, 'analysis'> | undefined>
+  >
+): boolean {
+  return Object.values(bodies).some((body) => body?.analysis === 'pending');
+}
 
 /**
  * Disposable current-revision geometry, never a completed derived document.
@@ -5265,6 +5720,12 @@ export interface FeatureWarning {
      * values between it and the refused one were not tried.
      */
     builds?: number;
+    /**
+     * M11 (schema v170): the pieces a Split by several tools found, by their
+     * sides, when they are not the ones it stores (`split_pieces_changed`),
+     * so the Split's edit can store them.
+     */
+    pieces?: string[];
   };
   /**
    * What the adapter's size ladder proved about a refused fillet or chamfer.
@@ -5384,7 +5845,11 @@ export interface DatumCsysFrame {
 
 export interface DerivedState {
   editAnalysis?: EditAnalysisRequest;
-  bodyRepresentations: Record<BodyId, BodyRepresentation>;
+  /**
+   * W01 S3: a live rebuild may publish a body before its analysis ran
+   * ({@link PendingAnalysisBodyRepresentation}); see {@link ExactDerivedState}.
+   */
+  bodyRepresentations: Record<BodyId, DerivedBodyRepresentation>;
   /**
    * R01: each datum plane's frame as the exact build resolved it at its own
    * history position, so the browser places datum-attached sketches exactly
@@ -5452,6 +5917,34 @@ export interface DerivedState {
    * stripped like the repairs. Older adapter results may omit it.
    */
   featureWarnings?: FeatureWarning[];
+}
+
+/**
+ * A {@link DerivedState} whose every body is exact: what a commit, an
+ * export, a proof or anything else that reads a volume or a recognition
+ * result is built from. `syncDocument` returns one unless its caller asked
+ * for deferred analysis.
+ */
+export type ExactDerivedState = Omit<DerivedState, 'bodyRepresentations'> & {
+  bodyRepresentations: Record<BodyId, BodyRepresentation>;
+};
+
+/** Whether every body of `derived` is exact (W01 S3). */
+export function isExactDerivedState(
+  derived: DerivedState
+): derived is DerivedState & ExactDerivedState {
+  return !hasPendingAnalysis(derived.bodyRepresentations);
+}
+
+/** `derived` as exact; throws while any body's analysis is pending. */
+export function requireExactDerivedState<T extends DerivedState>(
+  derived: T
+): T & ExactDerivedState {
+  if (!isExactDerivedState(derived))
+    throw new Error(
+      'The model is still being analysed; its exact result is not available yet.'
+    );
+  return derived;
 }
 
 export interface ProjectDocument {
@@ -6444,6 +6937,14 @@ export interface E2eeProjectPreferenceResponse {
 export interface E2eeSaveProjectPreferenceRequest {
   record: string;
   recordMac: string;
+  /**
+   * An account record write ("OZU", `record` project-preferences) over
+   * `record` and `recordMac`, signed by a device the account's newest
+   * device list certifies (hybrid after its post-quantum floor). Required:
+   * a write without it is refused with
+   * `ACCOUNT_RECORD_SIGNATURE_REQUIRED_CODE` (#2667 question 4).
+   */
+  recordSignature?: E2eeSignedStatementRecord;
 }
 
 export interface E2eeAccountResponse {
@@ -7338,7 +7839,31 @@ export interface UpdateAppSettingsRequest {
    * as a device whose keys are locked does.
    */
   sealedSettings?: string;
+  /**
+   * With `sealedSettings`: an account record write ("OZU", `record`
+   * settings) over that record and `expectedRevision`, signed by a device
+   * the account's newest device list certifies (hybrid after its
+   * post-quantum floor), for the account key the newest list names. A
+   * sealed record without it is refused with
+   * `ACCOUNT_RECORD_SIGNATURE_REQUIRED_CODE` and nothing of the request is
+   * stored (#2667 question 4).
+   */
+  recordSignature?: E2eeSignedStatementRecord;
 }
+
+/**
+ * A sealed settings or project preference write without the signature of
+ * a certified device (#2667 question 4): the browser predates signed writes
+ * and must reload or update. Nothing of the request is stored.
+ */
+export const ACCOUNT_RECORD_SIGNATURE_REQUIRED_CODE =
+  'E2EE_RECORD_SIGNATURE_REQUIRED';
+
+/**
+ * A signed sealed settings write for an account key a rotation has since
+ * retired: the page reloads its keys and seals again.
+ */
+export const ACCOUNT_RECORD_KEY_STALE_CODE = 'E2EE_RECORD_KEY_STALE';
 
 /** Characters of a base64url sealed settings record the Worker stores. */
 export const MAX_SEALED_SETTINGS_CHARS = 64 * 1024;

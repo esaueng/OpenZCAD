@@ -1,5 +1,5 @@
 import type {
-  BodyRepresentation,
+  DerivedBodyRepresentation,
   TopologySelection,
   UnitSystem
 } from '@openzcad/shared';
@@ -68,9 +68,9 @@ export interface MeasureSessionView {
 
 export interface MeasureReadingsInput {
   /** Picks resolve against what the viewport draws, previews included. */
-  bodies: Record<string, BodyRepresentation>;
+  bodies: Record<string, DerivedBodyRepresentation>;
   /** The bodies on screen, which the entity distances read geometry from. */
-  viewerBodies: readonly BodyRepresentation[];
+  viewerBodies: readonly DerivedBodyRepresentation[];
   revision: number;
   units: UnitSystem;
   /** M13: the point a Distance reading records from each pick. */
@@ -168,7 +168,7 @@ function explicitPoints(
  */
 export function distanceTarget(
   api: typeof MeasurementModule,
-  body: BodyRepresentation,
+  body: DerivedBodyRepresentation,
   pick: MeasurePick,
   pointKind: MeasurePointKind
 ): MeasurementTarget | null {

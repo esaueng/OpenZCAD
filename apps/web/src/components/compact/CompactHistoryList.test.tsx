@@ -7,6 +7,7 @@ import {
   type CompactHistoryListProps
 } from './CompactHistoryList';
 import { SWIPE_ACTION_PX } from './rowGestures';
+import { SheetHeadActionHost } from './sheetHeadAction';
 
 function feature(
   index: number,
@@ -379,11 +380,39 @@ describe('CompactHistoryList', () => {
     expect(props.onResumeHistory).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps History as text in reach', () => {
+  it('keeps History as text in reach, in the sheet head rather than a row over the list', () => {
     const toggle = vi.fn();
-    list({ historyText: { open: false, toggle } });
-    fireEvent.click(screen.getByRole('button', { name: 'History as text' }));
+    const head = document.createElement('span');
+    document.body.append(head);
+    const props = {
+      features: [feature(1)],
+      representations: {},
+      selectedFeatureNodeId: null,
+      parameterValues: {},
+      units: 'mm' as const,
+      onFeatureContextMenu: vi.fn(),
+      onToggleFeatureSuppression: vi.fn(),
+      onRollbackAfterFeature: vi.fn(),
+      onResumeHistory: vi.fn(),
+      onReorderFeature: vi.fn(),
+      onEditStep: vi.fn()
+    };
+    const { container } = render(
+      <SheetHeadActionHost.Provider value={head}>
+        <CompactHistoryList {...props} historyText={{ open: false, toggle }} />
+      </SheetHeadActionHost.Provider>
+    );
+    const button = screen.getByRole('button', { name: 'History as text' });
+    // In the page's head beside Close (owner design review N10): the list
+    // starts with its first step, not a 44px row holding one button.
+    expect(head).toContainElement(button);
+    expect(container).not.toContainElement(button);
+    expect(
+      container.querySelector('.compact-panel-list')?.firstElementChild
+    ).toHaveClass('compact-rows');
+    fireEvent.click(button);
     expect(toggle).toHaveBeenCalledTimes(1);
+    head.remove();
   });
 
   it('reopens a refused edit of a step from its row, as the regular History does', () => {

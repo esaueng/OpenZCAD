@@ -16,6 +16,8 @@ import { TOOL_META } from '../tools';
 import { placementFrame } from './primitives';
 import {
   IN_PLACE_TOOL_SPECS,
+  holdSplitTool,
+  splitToolLabel,
   filletSelectionVertices,
   axisCandidatesFor,
   clampValue,
@@ -43,6 +45,7 @@ import {
   type ProfilePick,
   profileOutline
 } from './tools';
+import { profileTravelDirection } from './profileTravelDirection';
 
 const CTX: InPlaceContext = {
   sketchViews: [],
@@ -416,6 +419,151 @@ describe('face tools build the card state', () => {
     expect(spec.defaults!(slots, ctx, { depth: 12 }, options)).toMatchObject({
       tapLength: 12
     });
+  });
+
+  it('tapped through-hole (M01, U01): the thread arrow never reads the inactive blind depth', () => {
+    const spec = IN_PLACE_TOOL_SPECS.hole;
+    // An M8 tapped through a 20 mm plate whose top face is at z = 4.
+    const slots = { ...EMPTY, faces: [TOP] };
+    const options = {
+      standard: 'iso',
+      isoSize: 'M8',
+      holeFor: 'tap-drill',
+      tap: 'tapped',
+      tapFit: 'document',
+      tapForm: 'modeled',
+      depthMode: 'through',
+      style: 'simple'
+    };
+    const ctx: InPlaceContext = {
+      ...CTX,
+      units: 'mm',
+      bodyBounds: () => ({
+        min: { x: 0, y: 0, z: -16 },
+        max: { x: 40, y: 30, z: 4 }
+      })
+    };
+    // The blind depth (10) is inactive: the arrow reaches the far side.
+    const defaults = spec.defaults!(slots, ctx, { depth: 10 }, options);
+    expect(defaults.tapLength).toBeCloseTo(20, 9);
+    const tap = () =>
+      spec
+        .handles(slots, { depth: 10, tapLength: 20 }, ctx, options)
+        .find((handle) => handle.valueId === 'tapLength')!;
+    // No number is shown for it: Done threads the whole bore.
+    expect(tap().reading).toBe('whole bore');
+    expect(
+      spec.request(slots, { depth: 10, tapLength: 20 }, options, ctx)
+    ).toMatchObject({ state: { value: { depthMode: 'through', tapped: {} } } });
+    expect(
+      spec.request(slots, { depth: 10, tapLength: 20 }, options, ctx)
+    ).not.toHaveProperty('state.value.tapped.length');
+    // Dragged or typed, it reads its number and Done stores that length.
+    const touched = { ...ctx, touched: ['tapLength'] };
+    expect(
+      spec
+        .handles(slots, { depth: 10, tapLength: 12 }, touched, options)
+        .find((handle) => handle.valueId === 'tapLength')!.reading
+    ).toBeUndefined();
+    expect(
+      spec.request(slots, { depth: 10, tapLength: 12 }, options, touched)
+    ).toMatchObject({ state: { value: { tapped: { length: '12' } } } });
+    // A blind hole reads its number: the bore's whole depth.
+    const blind = { ...options, depthMode: 'blind' };
+    expect(
+      spec
+        .handles(slots, { depth: 10, tapLength: 10 }, ctx, blind)
+        .find((handle) => handle.valueId === 'tapLength')!.reading
+    ).toBeUndefined();
+    // With no bounds to reach, the number stays hidden all the same.
+    const unbounded = { ...ctx, bodyBounds: () => null };
+    expect(
+      spec
+        .handles(slots, { depth: 10, tapLength: 10 }, unbounded, options)
+        .find((handle) => handle.valueId === 'tapLength')!.reading
+    ).toBe('whole bore');
+    // A blind bore deeper than the 20 mm plate breaks through: it threads
+    // the plate, not the depth typed.
+    expect(
+      spec.defaults!(
+        slots,
+        ctx,
+        { depth: 30 },
+        { ...options, depthMode: 'blind' }
+      ).tapLength
+    ).toBeCloseTo(20, 9);
+    // With no reach to read, the arrow still starts below a counterbore.
+    expect(
+      spec.defaults!(
+        slots,
+        unbounded,
+        { depth: 10, counterboreDepth: 3 },
+        { ...options, style: 'counterbore' }
+      ).tapLength
+    ).toBe(7);
+    // Counterbored through the plate, the thread starts under the
+    // counterbore's floor and runs the 17 mm left.
+    const counterbored = { ...options, style: 'counterbore' };
+    expect(
+      spec.defaults!(
+        slots,
+        ctx,
+        { depth: 10, counterboreDepth: 3 },
+        counterbored
+      ).tapLength
+    ).toBeCloseTo(17, 9);
+  });
+
+  it('tapped counterbore and countersink (M01, U01): the thread arrow starts where the bore does', () => {
+    const spec = IN_PLACE_TOOL_SPECS.hole;
+    const slots = { ...EMPTY, faces: [TOP] };
+    const base = {
+      standard: 'iso',
+      isoSize: 'M6',
+      holeFor: 'tap-drill',
+      tap: 'tapped',
+      tapFit: 'document',
+      depthMode: 'blind'
+    };
+    const ctx: InPlaceContext = { ...CTX, units: 'mm' };
+    // A 12 mm blind bore under a 3 mm counterbore threads 9 mm untouched,
+    // as the build threads the bore's cylinder from the counterbore floor.
+    const counterbore = { ...base, style: 'counterbore' };
+    const numbers = { depth: 12, counterboreDepth: 3, counterboreDiameter: 11 };
+    expect(spec.defaults!(slots, ctx, numbers, counterbore).tapLength).toBe(9);
+    const origin = (
+      options: Record<string, string>,
+      values: Record<string, number>
+    ) => {
+      const tap = spec
+        .handles(slots, values, ctx, options)
+        .find((handle) => handle.valueId === 'tapLength')!;
+      return 'origin' in tap.params ? tap.params.origin : null;
+    };
+    // The click is at z = 4: the arrow starts 3 mm down, at the floor.
+    expect(origin(counterbore, { ...numbers, tapLength: 9 })!.z).toBeCloseTo(
+      1,
+      9
+    );
+    // A 90° Ø12 countersink over the Ø5 tap drill narrows to it 3.5 mm down.
+    const countersink = { ...base, style: 'countersink' };
+    const sunk = {
+      depth: 12,
+      countersinkDiameter: 12,
+      countersinkAngleDeg: 90
+    };
+    expect(spec.defaults!(slots, ctx, sunk, countersink).tapLength).toBeCloseTo(
+      8.5,
+      9
+    );
+    expect(origin(countersink, { ...sunk, tapLength: 8.5 })!.z).toBeCloseTo(
+      0.5,
+      9
+    );
+    // A simple hole's thread starts at the entry.
+    expect(
+      origin({ ...base, style: 'simple' }, { depth: 12, tapLength: 12 })!.z
+    ).toBeCloseTo(4, 9);
   });
 
   it('cosmetic thread (M01): described, not cut, and keeps no clearance', () => {
@@ -1133,6 +1281,90 @@ describe('profileOutline', () => {
   });
 });
 
+describe('face-attached profile travel', () => {
+  const sketchId = 'profile' as SketchId;
+  const pathSketchId = 'path' as SketchId;
+  const ctx: InPlaceContext = {
+    ...CTX,
+    sketchViews: [
+      {
+        sketchId,
+        basis: canonicalPlaneBasis('XY'),
+        regions: [
+          {
+            regionFingerprint: 1,
+            outer: [
+              { x: 2, y: 0 },
+              { x: 4, y: 0 },
+              { x: 4, y: 2 },
+              { x: 2, y: 2 }
+            ]
+          }
+        ]
+      }
+    ]
+  };
+  const pick = {
+    sketchId,
+    reference: { all: true as const, sourceEntityIds: [] },
+    regionFingerprint: 1
+  };
+
+  it('uses the initial turn only when the revolve stays on one side of the face', () => {
+    const axis = {
+      id: 'sketch-vertical',
+      label: 'Vertical axis',
+      origin: { x: 0, y: 0, z: 0 },
+      direction: { x: 0, y: 1, z: 0 },
+      choice: { axis: 'vertical' as const }
+    };
+    const request = {
+      tool: 'revolve' as const,
+      sketchId,
+      axis: { axis: 'vertical' as const }
+    };
+    const slots = { ...EMPTY, profiles: [pick], axis };
+    const reversed = {
+      ...slots,
+      axis: { ...axis, direction: { x: 0, y: -1, z: 0 } }
+    };
+    expect(
+      profileTravelDirection({ ...request, angleDeg: 90 }, slots, ctx)
+    ).toBe('into');
+    expect(
+      profileTravelDirection({ ...request, angleDeg: 90 }, reversed, ctx)
+    ).toBe('away');
+    expect(
+      profileTravelDirection({ ...request, angleDeg: 270 }, slots, ctx)
+    ).toBe('unknown');
+    expect(profileTravelDirection(request, reversed, ctx)).toBe('unknown');
+  });
+
+  it('uses the sweep end nearest the profile plane even when its line is drawn in reverse', () => {
+    const request = {
+      tool: 'sweep' as const,
+      profile: { sketchId, profile: pick.reference },
+      path: { sketchId: pathSketchId, entityIds: ['line'] },
+      mode: 'standard' as const,
+      construction: 'in-place' as const
+    };
+    const slots = { ...EMPTY, profiles: [pick] };
+    const endpoints = [
+      { x: 2, y: -4 },
+      { x: 2, y: 0 }
+    ];
+    for (const [start, end] of [endpoints, [...endpoints].reverse()]) {
+      const path: InPlaceContext['sketchPath'] = () => ({
+        basis: canonicalPlaneBasis('XZ'),
+        curves: [{ id: 'line', kind: 'line', start: start!, end: end! }]
+      });
+      expect(
+        profileTravelDirection(request, slots, { ...ctx, sketchPath: path })
+      ).toBe('away');
+    }
+  });
+});
+
 describe('a revolve about its profile middle', () => {
   it('still has its angle rig, square to the axis', () => {
     const square = (x: number) => [
@@ -1284,6 +1516,92 @@ describe('body tools', () => {
       }
     });
     expect(spec.handles(slots, {}, CTX, {})).toEqual([]);
+  });
+
+  // M11 (schema v170): a Split holds its plane as a tool and takes another.
+  it('split: held tools come first, then the plane being picked', () => {
+    const spec = IN_PLACE_TOOL_SPECS.split;
+    const yz = {
+      kind: 'principal' as const,
+      plane: 'YZ',
+      origin: { x: 0, y: 0, z: 0 },
+      normal: { x: 1, y: 0, z: 0 }
+    };
+    const picked: InPlaceSlots = { ...EMPTY, bodies: [BODY], plane: yz };
+    const held = holdSplitTool(picked, { offset: 5 }, {}, { offset: 5 });
+    expect(held).toEqual({
+      fields: {
+        origin: { x: '5', y: '0', z: '0' },
+        normal: { x: '1', y: '0', z: '0' }
+      },
+      label: 'X = 5'
+    });
+    const one: InPlaceSlots = {
+      ...EMPTY,
+      bodies: [BODY],
+      plane: null,
+      splitTools: [held!]
+    };
+    // One held tool and no plane yet: the one-plane Split, already ready.
+    expect(spec.ready(one, {})).toBe(true);
+    expect(spec.hint(one, {})).toMatch(/1 tool · Pick another plane/);
+    const single = spec.request(one, {}, {}, CTX);
+    expect(single).toMatchObject({
+      state: { operation: 'split', value: { origin: { x: '5' } } }
+    });
+    expect(
+      (single as { state: { value: object } }).state.value
+    ).not.toHaveProperty('tools');
+    const xz = {
+      kind: 'principal' as const,
+      plane: 'XZ',
+      origin: { x: 0, y: 0, z: 0 },
+      normal: { x: 0, y: 1, z: 0 }
+    };
+    expect(
+      spec.request(
+        { ...one, plane: xz },
+        { offset: 5 },
+        { keepOriginal: 'yes' },
+        CTX
+      )
+    ).toMatchObject({
+      state: {
+        operation: 'split',
+        value: {
+          origin: { x: '5', y: '0', z: '0' },
+          keepOriginal: true,
+          tools: [
+            {
+              origin: { x: '0', y: '5', z: '0' },
+              normal: { x: '0', y: '1', z: '0' }
+            }
+          ]
+        }
+      }
+    });
+  });
+
+  it('split: a held tool is listed by the axis it crosses, or as a datum', () => {
+    expect(
+      splitToolLabel({
+        origin: { x: '0', y: '0', z: 'depth / 2' },
+        normal: { x: '0', y: '0', z: '1' }
+      })
+    ).toBe('Z = depth / 2');
+    expect(
+      splitToolLabel({
+        origin: { x: '0', y: '0', z: '0' },
+        normal: { x: '0', y: '0', z: '1' },
+        datumFeatureId: 'plane_1' as FeatureId
+      })
+    ).toBe('Datum plane');
+    expect(
+      splitToolLabel({
+        origin: { x: '0', y: '0', z: '0' },
+        normal: { x: '1', y: '1', z: '0' }
+      })
+    ).toBe('Plane');
   });
 
   // M11 (owner decision D5): which Split inputs a refusal names over the

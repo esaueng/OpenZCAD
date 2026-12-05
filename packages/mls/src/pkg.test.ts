@@ -48,14 +48,17 @@ describe('@openzcad/mls build', () => {
       'crate/Cargo.toml',
       'crate/Cargo.lock',
       'crate/rust-toolchain.toml',
-      ...readdirSync(new URL('../crate/src', import.meta.url), {
-        recursive: true,
-        encoding: 'utf8'
-      })
-        .map((file) => `crate/src/${file.split(sep).join('/')}`)
-        .filter((file) =>
-          statSync(new URL(`../${file}`, import.meta.url)).isFile()
-        )
+      'crate/vendor/mls-rs/Cargo.toml',
+      ...['crate/src', 'crate/vendor/mls-rs/src'].flatMap((directory) =>
+        readdirSync(new URL(`../${directory}`, import.meta.url), {
+          recursive: true,
+          encoding: 'utf8'
+        })
+          .map((file) => `${directory}/${file.split(sep).join('/')}`)
+          .filter((file) =>
+            statSync(new URL(`../${file}`, import.meta.url)).isFile()
+          )
+      )
     ].sort();
     expect(Object.keys(manifest.sources ?? {}).sort()).toEqual(crateSources);
     for (const [file, sha] of Object.entries(manifest.sources ?? {})) {

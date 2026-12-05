@@ -18,7 +18,7 @@ import {
   type Vec3
 } from '@openzcad/geometry';
 import {
-  PROJECT_DOCUMENT_SCHEMA_VERSION,
+  requireExactBody, PROJECT_DOCUMENT_SCHEMA_VERSION,
   toUserId,
   type BodyId,
   type DerivedState,
@@ -500,8 +500,8 @@ function volumes(
   split: { bodyId: BodyId; secondBodyId: BodyId }
 ): [number, number] {
   return [
-    derived.bodyRepresentations[split.bodyId]!.volume,
-    derived.bodyRepresentations[split.secondBodyId]!.volume
+    requireExactBody(derived.bodyRepresentations[split.bodyId]!).volume,
+    requireExactBody(derived.bodyRepresentations[split.secondBodyId]!).volume
   ];
 }
 

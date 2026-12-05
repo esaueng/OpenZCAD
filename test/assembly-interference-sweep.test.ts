@@ -141,6 +141,17 @@ const at = (value: number, verdict: BodyClashVerdict) => ({
 });
 
 describe('AS04 interference through motion', () => {
+  it('refuses to sweep a joint whose source no longer resolves', async () => {
+    const manager = await rig();
+    expect(
+      planAssemblySweep(
+        manager.document,
+        { kind: 'joint', jointId: 'j_slide', dof: 0 },
+        (id) => id !== manager.document.bodyOrder[0]
+      )
+    ).toEqual({ ok: false, reason: 'Slide has a stale source.' });
+  });
+
   it('plans only the pairs that move against each other, and stores nothing', async () => {
     const manager = await rig();
     const document = manager.document;

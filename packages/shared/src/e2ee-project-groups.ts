@@ -100,6 +100,14 @@ export interface E2eeCreateProjectGroupRequest {
 export type E2eeMlsCommitKind = 'commit' | 'external';
 
 /**
+ * A viewer's Commit that changes more than its own leaves and members'
+ * own signed departures or rejects a stored proposal (ADR-024, Amendment
+ * 2026-12-04: Commit authority by role), or an editor's that a demotion to
+ * viewer overtook before it landed.
+ */
+export const E2EE_COMMIT_ROLE_FORBIDDEN = 'E2EE_COMMIT_ROLE_FORBIDDEN';
+
+/**
  * A Commit for `epoch` (the group's current epoch), with what the new epoch
  * (`epoch + 1`) needs: its GroupInfo, the project key and rejoin PSK under
  * the sender's account key, its key archive, and for an external Commit the
@@ -107,6 +115,17 @@ export type E2eeMlsCommitKind = 'commit' | 'external';
  * An owner's Add of an invitee (slice 5-3a, migration 0038) also states the
  * invitation, exactly the KeyPackages it claimed and the Welcome. An
  * owner’s role change (slice 5-4) states it in `roles`.
+ *
+ * The owner and editors make any canonical Commit (ADR-024, Amendment
+ * 2026-12-04: Commit authority by role). A viewer's Commit is sequenced
+ * only when its own bytes show it changes nothing but the viewer's own
+ * leaves and members' departures: an External Commit joining the
+ * submitting device, or a member Commit from the viewer's leaf that
+ * removes only its own other leaves and commits by reference only the
+ * pending SelfRemoves it states in `proposals`, each as its member signed
+ * it, and states no `rejectedProposals`. Any other viewer Commit is
+ * refused (403
+ * {@link E2EE_COMMIT_ROLE_FORBIDDEN}).
  */
 export interface E2eeMlsCommitRequest {
   epoch: number;
@@ -150,7 +169,9 @@ export interface E2eeMlsCommitRequest {
    * epoch the Commit applies by reference (slice 5-5, migration 0039), and
    * of those the committer's MLS engine refused. Together they must name
    * every proposal still pending in the epoch, or the Commit is refused
-   * (409 `E2EE_PROPOSALS_PENDING`).
+   * (409 `E2EE_PROPOSALS_PENDING`). Only the owner and editors reject one:
+   * a viewer's Commit with `rejectedProposals` is refused (403
+   * {@link E2EE_COMMIT_ROLE_FORBIDDEN}).
    */
   proposals?: string[];
   rejectedProposals?: string[];

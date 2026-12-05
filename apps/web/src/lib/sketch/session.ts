@@ -728,6 +728,8 @@ export type SnapTargetKind =
   | 'perpendicular'
   | 'tangent'
   | 'extension'
+  /** S07: anywhere along a curve, offered only while a point is dragged. */
+  | 'on-curve'
   | 'grid';
 
 export interface SnapTarget extends SketchPoint {
@@ -778,6 +780,7 @@ export const SKETCH_SNAP_PRIORITY: Record<SnapTargetKind, number> = {
   perpendicular: 6,
   tangent: 6,
   extension: 6,
+  'on-curve': 6,
   grid: 7
 };
 
@@ -793,6 +796,7 @@ export const SKETCH_SNAP_LABELS: Record<SnapTargetKind, string> = {
   perpendicular: 'Perpendicular',
   tangent: 'Tangent',
   extension: 'Extension',
+  'on-curve': 'On curve',
   grid: 'Grid'
 };
 
@@ -808,6 +812,7 @@ export const SKETCH_SNAP_GLYPHS: Record<SnapTargetKind, string> = {
   perpendicular: '⊥',
   tangent: '○',
   extension: '+',
+  'on-curve': '◌',
   grid: '•'
 };
 
@@ -1513,6 +1518,12 @@ export function translateSketchObject(
   dy: number,
   resolve: (value: unknown) => number
 ): SketchObjectData {
+  // No offset writes nothing: resolving would still rewrite a literal
+  // string as a number, which reads as a change and would record an empty
+  // undo step for a drag brought back to where it began.
+  if (dx === 0 && dy === 0) {
+    return data;
+  }
   if (data.objectKind === 'spline') {
     return {
       ...data,

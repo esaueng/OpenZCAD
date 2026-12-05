@@ -150,6 +150,15 @@ jobs:
           OPENZCAD_BUNDLE_GITHUB_SUMMARY: '1'
           OPENZCAD_BUNDLE_REPORT_PATH: ${{ runner.temp }}/bundle-size-report.json
         run: pnpm build
+      # Exercise the distributable once, outside the three root partitions:
+      # file mode offline, and live mode against the relay.
+      - name: Build and exercise the agent server
+        env:
+          OPENZCAD_TEST_AGENT_BUNDLE: '1'
+        run: |
+          pnpm --filter @openzcad/agent-bridge build
+          node apps/agent-bridge/pack-release.mjs "$RUNNER_TEMP/agent-bridge-release"
+          pnpm exec vitest run --config vitest.full.config.ts test/agent-bridge-e2e.test.ts test/agent-bridge-live-e2e.test.ts
       - name: Upload bundle size report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

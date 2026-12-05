@@ -1,4 +1,9 @@
-import type { EdgeTopology, SketchObjectData } from '@openzcad/shared';
+import {
+  MAX_PUBLISHED_BSPLINE_CONTROL_POINTS,
+  type EdgeTopology,
+  type SketchObjectData,
+  type SketchProjectionApproximation
+} from '@openzcad/shared';
 import type { PlaneBasis, Vec3 } from './index';
 
 /**
@@ -9,11 +14,15 @@ import type { PlaneBasis, Vec3 } from './index';
  * Pure and kernel-free so the browser (projecting a pick from the published
  * topology) and the exact build (re-projecting a linked edge at the sketch's
  * history position from kernel handles) produce the same object from the
- * same curve. Only exact curves project: a straight edge becomes a line; a
- * circle or arc becomes a circle or arc when its plane is parallel to the
- * sketch and an ellipse or elliptical arc otherwise. Anything else, and any
- * edge that collapses (a line along the normal, a circle seen edge-on), is
- * refused by name rather than approximated.
+ * same curve. A straight edge becomes a line; a circle or arc becomes a
+ * circle or arc when its plane is parallel to the sketch and an ellipse or
+ * elliptical arc otherwise; an ellipse or elliptical arc stays one (or
+ * becomes a circle or arc when it projects round). A B-spline edge (schema
+ * v169) becomes an exact control spline when the sketch spline can carry its
+ * knots, and otherwise a fit spline labelled with its sampled deviation
+ * (`sketch-projection-curves.ts`). Any other kind, and any edge that
+ * collapses (a line along the normal, a curve seen edge-on), is refused by
+ * name.
  */
 
 /** One model edge's exact curve in world coordinates. */
@@ -32,18 +41,48 @@ export type ProjectableEdgeCurve =
       arc?: { start: Vec3; end: Vec3; inside: Vec3 };
     }
   | {
+      kind: 'ellipse';
+      center: Vec3;
+      /** Unit major and minor directions, perpendicular. */
+      majorAxis: Vec3;
+      minorAxis: Vec3;
+      majorRadius: number;
+      minorRadius: number;
+      /** As for a circle: absent for a full ellipse. */
+      arc?: { start: Vec3; end: Vec3; inside: Vec3 };
+    }
+  | {
+      kind: 'bspline';
+      degree: number;
+      knots: readonly number[];
+      controlPoints: readonly Vec3[];
+      /** One per control point; all 1 for a non-rational curve. */
+      weights: readonly number[];
+      /** The edge's parameters on the curve, in either order. */
+      span: readonly [number, number];
+      /** Whether the edge's two ends meet. */
+      closed: boolean;
+    }
+  | {
       /** A curve kind no projection exists for yet, named for the refusal. */
       kind: 'unsupported';
       curveType: string;
+      /** Why it is refused, when the kind alone does not say. */
+      reason?: string;
     };
 
 export type SketchProjectionGeometry = Extract<
   SketchObjectData,
-  { objectKind: 'line' | 'arc' | 'circle' | 'ellipse' }
+  { objectKind: 'line' | 'arc' | 'circle' | 'ellipse' | 'spline' }
 >;
 
 export type SketchProjectionOutcome =
-  | { status: 'projected'; data: SketchProjectionGeometry }
+  | {
+      status: 'projected';
+      data: SketchProjectionGeometry;
+      /** Present only for an approximation (a fit through a B-spline). */
+      approximation?: SketchProjectionApproximation;
+    }
   | { status: 'refused'; reason: string };
 
 /** Below this cosine a circle's plane is treated as edge-on to the sketch. */
@@ -52,6 +91,8 @@ const EDGE_ON_COSINE = 1e-6;
 const PARALLEL_COSINE = 1 - 1e-12;
 /** Relative length below which a projected line has collapsed to a point. */
 const COLLAPSED_RELATIVE = 1e-9;
+/** Relative axis difference below which a projected ellipse is a circle. */
+const ROUND_RELATIVE = 1e-12;
 
 const sub = (a: Vec3, b: Vec3): Vec3 => ({
   x: a.x - b.x,
@@ -110,8 +151,11 @@ function ccwRange(
     : [endDeg, startDeg];
 }
 
-/** Project one exact edge curve onto the sketch plane. */
-export function projectEdgeToSketch(
+/**
+ * Project one exact edge curve onto the sketch plane: every kind but a
+ * B-spline, which `projectEdgeToSketch` adds.
+ */
+export function projectAnalyticEdgeToSketch(
   curve: ProjectableEdgeCurve,
   basis: PlaneBasis
 ): SketchProjectionOutcome {
@@ -121,8 +165,18 @@ export function projectEdgeToSketch(
   });
   if (curve.kind === 'unsupported') {
     return refuse(
-      `a ${curve.curveType.toLowerCase()} edge cannot be projected; only straight and circular edges project exactly.`
+      curve.reason ??
+        `a ${curve.curveType.toLowerCase()} edge cannot be projected; only straight, circular, elliptical and B-spline edges project.`
     );
+  }
+  if (curve.kind === 'ellipse') {
+    return projectEllipseEdge(curve, basis);
+  }
+  if (curve.kind === 'bspline') {
+    // B-splines project through `projectEdgeToSketch`
+    // (sketch-projection-curves.ts), kept apart so the exact build loads
+    // that code only for documents that hold such projections.
+    return refuse('the B-spline edge needs the full edge projection.');
   }
   if (curve.kind === 'line') {
     if (!finiteVec(curve.start) || !finiteVec(curve.end)) {
@@ -216,42 +270,68 @@ export function projectEdgeToSketch(
   // ellipse is the circle's own angle, so arc ends map without fitting.
   const majorWorld = cross(axis, basis.normal);
   const majorLength = length(majorWorld);
+  return ellipseOutcome(
+    basis,
+    center,
+    {
+      x: dot(majorWorld, basis.u) / majorLength,
+      y: dot(majorWorld, basis.v) / majorLength
+    },
+    radius,
+    radius * cosine,
+    curve.arc
+  );
+}
+
+/**
+ * A projected ellipse in sketch coordinates from its centre, major direction
+ * (a unit vector, either sign) and radii, with an arc's range read from the
+ * projected ends and interior point. Arc ends map through the projected
+ * ellipse's own eccentric angle, so no fitting is involved.
+ */
+function ellipseOutcome(
+  basis: PlaneBasis,
+  center: { x: number; y: number },
+  majorDirection: { x: number; y: number },
+  radiusX: number,
+  radiusY: number,
+  arc: { start: Vec3; end: Vec3; inside: Vec3 } | undefined
+): SketchProjectionOutcome {
   // Either direction along the major axis draws the same ellipse; the one
   // within a quarter turn of +u is kept, so the stored rotation does not
-  // depend on which way the circle's axis happened to point.
+  // depend on which way the source curve happened to point.
   const sense =
-    dot(majorWorld, basis.u) < 0 ||
-    (dot(majorWorld, basis.u) === 0 && dot(majorWorld, basis.v) < 0)
+    majorDirection.x < 0 || (majorDirection.x === 0 && majorDirection.y < 0)
       ? -1
       : 1;
-  const major = {
-    x: (sense * dot(majorWorld, basis.u)) / majorLength,
-    y: (sense * dot(majorWorld, basis.v)) / majorLength
-  };
+  const major = { x: sense * majorDirection.x, y: sense * majorDirection.y };
   const rotationDeg = clean(Math.atan2(major.y, major.x) * RAD_TO_DEG);
-  const minorRadius = radius * cosine;
   // `minor` is `major` turned a quarter counter-clockwise, as the sketch
   // ellipse defines its own axes.
   const eccentric = (dx: number, dy: number) =>
     Math.atan2(
-      (-major.y * dx + major.x * dy) / minorRadius,
-      (major.x * dx + major.y * dy) / radius
+      (-major.y * dx + major.x * dy) / radiusY,
+      (major.x * dx + major.y * dy) / radiusX
     ) * RAD_TO_DEG;
+  const angleAbout = (point: Vec3) => {
+    const local = projectPointToSketch(basis, point);
+    return eccentric(local.x - center.x, local.y - center.y);
+  };
   const ellipse = {
     objectKind: 'ellipse' as const,
     centerX: center.x,
     centerY: center.y,
-    radiusX: radius,
-    radiusY: minorRadius,
+    radiusX,
+    radiusY,
     rotationDeg
   };
-  if (!curve.arc) {
+  if (!arc) {
     return { status: 'projected', data: ellipse };
   }
   const [startParamDeg, endParamDeg] = ccwRange(
-    angleAbout(curve.arc.start, eccentric),
-    angleAbout(curve.arc.end, eccentric),
-    angleAbout(curve.arc.inside, eccentric)
+    angleAbout(arc.start),
+    angleAbout(arc.end),
+    angleAbout(arc.inside)
   );
   return {
     status: 'projected',
@@ -261,6 +341,108 @@ export function projectEdgeToSketch(
       endParamDeg: clean(endParamDeg)
     }
   };
+}
+
+/**
+ * An elliptical edge projects to an ellipse: its two semi-axes project to a
+ * pair of conjugate semi-diameters of the image, whose principal axes come
+ * in closed form (the extremes of |A cos t + B sin t|). It is a circle when
+ * those come out equal and refused when the image collapses to a segment.
+ */
+function projectEllipseEdge(
+  curve: Extract<ProjectableEdgeCurve, { kind: 'ellipse' }>,
+  basis: PlaneBasis
+): SketchProjectionOutcome {
+  const { majorRadius, minorRadius } = curve;
+  if (
+    !finiteVec(curve.center) ||
+    !finiteVec(curve.majorAxis) ||
+    !finiteVec(curve.minorAxis) ||
+    !(majorRadius > 0) ||
+    !(minorRadius > 0) ||
+    !Number.isFinite(majorRadius) ||
+    !Number.isFinite(minorRadius)
+  ) {
+    return {
+      status: 'refused',
+      reason: 'the elliptical edge has no finite centre, axes or radii.'
+    };
+  }
+  const a = {
+    x: majorRadius * dot(curve.majorAxis, basis.u),
+    y: majorRadius * dot(curve.majorAxis, basis.v)
+  };
+  const b = {
+    x: minorRadius * dot(curve.minorAxis, basis.u),
+    y: minorRadius * dot(curve.minorAxis, basis.v)
+  };
+  const aa = a.x * a.x + a.y * a.y;
+  const bb = b.x * b.x + b.y * b.y;
+  const ab = a.x * b.x + a.y * b.y;
+  const t0 = 0.5 * Math.atan2(2 * ab, aa - bb);
+  const p = {
+    x: a.x * Math.cos(t0) + b.x * Math.sin(t0),
+    y: a.y * Math.cos(t0) + b.y * Math.sin(t0)
+  };
+  const q = {
+    x: -a.x * Math.sin(t0) + b.x * Math.cos(t0),
+    y: -a.y * Math.sin(t0) + b.y * Math.cos(t0)
+  };
+  const lengthP = Math.hypot(p.x, p.y);
+  const lengthQ = Math.hypot(q.x, q.y);
+  const [major, radiusX, radiusY] =
+    lengthP >= lengthQ ? [p, lengthP, lengthQ] : [q, lengthQ, lengthP];
+  if (!(radiusX > 0) || radiusY < radiusX * EDGE_ON_COSINE) {
+    return {
+      status: 'refused',
+      reason:
+        'the elliptical edge is seen edge-on from the sketch plane, so it projects to a line.'
+    };
+  }
+  const center = projectPointToSketch(basis, curve.center);
+  if (radiusX - radiusY <= radiusX * ROUND_RELATIVE) {
+    // Seen so that it projects round: a circle or arc, read like one.
+    const radius = (radiusX + radiusY) / 2;
+    if (!curve.arc) {
+      return {
+        status: 'projected',
+        data: {
+          objectKind: 'circle',
+          centerX: center.x,
+          centerY: center.y,
+          radius
+        }
+      };
+    }
+    const polar = (point: Vec3) => {
+      const local = projectPointToSketch(basis, point);
+      return Math.atan2(local.y - center.y, local.x - center.x) * RAD_TO_DEG;
+    };
+    const [startAngleDeg, endAngleDeg] = ccwRange(
+      polar(curve.arc.start),
+      polar(curve.arc.end),
+      polar(curve.arc.inside)
+    );
+    return {
+      status: 'projected',
+      data: {
+        objectKind: 'arc',
+        centerX: center.x,
+        centerY: center.y,
+        radius,
+        startAngleDeg: clean(startAngleDeg),
+        endAngleDeg: clean(endAngleDeg)
+      }
+    };
+  }
+  return ellipseOutcome(
+    basis,
+    center,
+    { x: major.x / radiusX, y: major.y / radiusX },
+    radiusX,
+    radiusY,
+    curve.arc
+  );
 }
 
 /** Absolute agreement, in document units or degrees, for "unchanged". */
@@ -333,6 +515,21 @@ export function sameProjectedGeometry(
             nearAngle(ellipse.endParamDeg, fresh.endParamDeg)))
       );
     }
+    case 'spline': {
+      const spline = stored as typeof fresh;
+      return (
+        spline.method === fresh.method &&
+        (spline.method === 'fit' || spline.degree === fresh.degree) &&
+        (spline.closed === true) === (fresh.closed === true) &&
+        Array.isArray(spline.points) &&
+        spline.points.length === fresh.points.length &&
+        spline.points.every(
+          (point, index) =>
+            near(point.x, fresh.points[index]!.x) &&
+            near(point.y, fresh.points[index]!.y)
+        )
+      );
+    }
   }
 }
 
@@ -394,29 +591,82 @@ export function projectableCurveFromTopology(
   if (type === 'LINE') {
     return { kind: 'line', start, end };
   }
-  const circle = edge.curve?.circle;
-  if (type !== 'CIRCLE' || !circle) {
+  if (type === 'BSPLINE_CURVE') {
+    const bspline = edge.curve?.bspline;
+    if (!bspline) {
+      return {
+        kind: 'unsupported',
+        curveType: type,
+        reason: `the B-spline edge's exact curve is not published (it has more than ${MAX_PUBLISHED_BSPLINE_CONTROL_POINTS} control points), so it cannot be projected.`
+      };
+    }
+    return bsplineFromPublished(bspline, start, end);
+  }
+  const ellipse = type === 'ELLIPSE' ? edge.curve?.ellipse : undefined;
+  const circle = type === 'CIRCLE' ? edge.curve?.circle : undefined;
+  if (!circle && !ellipse) {
     return {
       kind: 'unsupported',
-      curveType: type === 'CIRCLE' ? 'unproven circle' : type
+      curveType:
+        type === 'CIRCLE'
+          ? 'unproven circle'
+          : type === 'ELLIPSE'
+            ? 'unproven ellipse'
+            : type
     };
   }
+  const scale = circle ? circle.radius : ellipse!.majorRadius;
   const closed =
     edge.vertexIds !== undefined
       ? edge.vertexIds[0] === edge.vertexIds[1]
-      : length(sub(start, end)) <= circle.radius * 1e-9;
+      : length(sub(start, end)) <= scale * 1e-9;
+  const exact: Extract<ProjectableEdgeCurve, { kind: 'circle' | 'ellipse' }> =
+    circle ? { kind: 'circle', ...circle } : { kind: 'ellipse', ...ellipse! };
   if (closed) {
-    return { kind: 'circle', ...circle };
+    return exact;
   }
   if (count < 3) {
     return {
       kind: 'unsupported',
-      curveType: 'circular arc without an interior sample'
+      curveType: `${circle ? 'circular' : 'elliptical'} arc without an interior sample`
     };
   }
   return {
-    kind: 'circle',
-    ...circle,
+    ...exact,
     arc: { start, end, inside: at(Math.floor((count - 1) / 2)) }
+  };
+}
+
+/**
+ * A published B-spline as a projectable curve: control points regrouped,
+ * absent weights read as 1, closed when the edge's ends meet.
+ */
+export function bsplineFromPublished(
+  bspline: NonNullable<NonNullable<EdgeTopology['curve']>['bspline']>,
+  start: Vec3,
+  end: Vec3
+): ProjectableEdgeCurve {
+  const flat = bspline.controlPoints;
+  const controlPoints = Array.from(
+    { length: Math.floor(flat.length / 3) },
+    (_, index) => ({
+      x: flat[index * 3]!,
+      y: flat[index * 3 + 1]!,
+      z: flat[index * 3 + 2]!
+    })
+  );
+  const extent = controlPoints.reduce(
+    (largest, point) =>
+      Math.max(largest, length(sub(point, controlPoints[0]!))),
+    0
+  );
+  return {
+    kind: 'bspline',
+    degree: bspline.degree,
+    knots: bspline.knots,
+    controlPoints,
+    weights: bspline.weights ?? controlPoints.map(() => 1),
+    span: bspline.span,
+    closed: length(sub(start, end)) <= Math.max(extent, 1) * 1e-9
   };
 }

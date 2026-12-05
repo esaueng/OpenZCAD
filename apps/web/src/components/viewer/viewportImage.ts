@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { BodyId } from '@openzcad/shared';
 import { OutputShader } from 'three/examples/jsm/shaders/OutputShader.js';
 import {
   IMAGE_EXPORT_MAX_PIXELS,
@@ -30,6 +31,8 @@ export interface ViewportImageRequest {
    * selection export passes the selected body alone.
    */
   bodyIds?: readonly string[];
+  /** Override body poses for this offscreen draw only. */
+  bodyMatrices?: ReadonlyMap<BodyId, number[]>;
 }
 
 export interface ViewportImagePixels {
@@ -39,6 +42,11 @@ export interface ViewportImagePixels {
   rgba: Uint8Array;
 }
 
+export interface MotionViewport {
+  bodyByComponent: ReadonlyMap<string, BodyId>;
+  capture(request: ViewportImageRequest): ViewportImagePixels;
+}
+
 /** What the viewer installs for the workspace while its scene lives. */
 export interface ViewportImageSource {
   capture(request: ViewportImageRequest): ViewportImagePixels;
@@ -46,6 +54,7 @@ export interface ViewportImageSource {
   viewSize(): { width: number; height: number };
   /** The largest side this renderer can draw. */
   maxSide: number;
+  motionView(): MotionViewport | null;
 }
 
 export interface ViewportImageScene {
@@ -318,6 +327,7 @@ export function renderViewportImage(
   }
 
   const restores: Array<() => void> = [];
+  const posed = request.bodyMatrices;
   const show = (object: THREE.Object3D, visible: boolean) => {
     const was = object.visible;
     object.visible = visible;
@@ -404,13 +414,13 @@ export function renderViewportImage(
   const shadowUpdate = renderer.shadowMap.needsUpdate;
   // The live map holds every visible body's shadow. A body-scoped picture
   // casts from its own bodies only, and the live view rebuilds afterwards.
-  if (bodyScoped) {
+  if (bodyScoped || posed) {
     renderer.shadowMap.needsUpdate = true;
     // After the mask above, so the fit sees the picture's bodies.
-    parts.fitShadows?.();
+    if (!posed) parts.fitShadows?.();
   }
   restores.push(() => {
-    if (bodyScoped) parts.refreshShadowMap();
+    if (bodyScoped || posed) parts.refreshShadowMap();
     else renderer.shadowMap.needsUpdate = shadowUpdate;
   });
   const previousTarget = renderer.getRenderTarget();
@@ -434,6 +444,25 @@ export function renderViewportImage(
   });
   const pass = outputPass(renderer);
   try {
+    if (posed) {
+      for (const [bodyId, matrix] of posed) {
+        const object = parts.objectsByBodyId.get(bodyId);
+        if (!object) continue;
+        const previous = object.matrix.clone();
+        const autoUpdate = object.matrixAutoUpdate;
+        restores.push(() => {
+          object.matrixAutoUpdate = autoUpdate;
+          object.matrix.copy(previous);
+          object.matrixWorldNeedsUpdate = true;
+          object.updateMatrixWorld(true);
+        });
+        object.matrixAutoUpdate = false;
+        object.matrix.fromArray(matrix);
+        object.matrixWorldNeedsUpdate = true;
+        object.updateMatrixWorld(true);
+      }
+      parts.fitShadows?.();
+    }
     renderer.setRenderTarget(scene3d);
     renderer.clear(true, true, true);
     renderer.render(scene, camera);

@@ -151,6 +151,7 @@ export function suggestJointKind(
 }
 
 export function unsolvedReasonText(reason: AssemblyUnsolvedReason): string {
+  if (reason === 'stale-source') return 'A part has a stale source';
   return reason === 'loop'
     ? 'Closes a loop, which is not solved yet'
     : 'Both ends are grounded, so it cannot move';

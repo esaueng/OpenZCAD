@@ -1,5 +1,5 @@
 import type {
-  BodyRepresentation,
+  DerivedBodyRepresentation,
   FaceTopology,
   Vector3
 } from '@openzcad/shared';
@@ -152,7 +152,7 @@ export function findResizedCylinderFace(
 
 /** History can change the radius too. Restore only a unique inward wall. */
 export function findHistoryBoreFace(
-  body: BodyRepresentation,
+  body: DerivedBodyRepresentation,
   axisStart: Vector3,
   axisEnd: Vector3
 ): FaceTopology | null {
@@ -210,7 +210,7 @@ export function findHistoryBoreFace(
  * stay on the exact-kernel preview path.
  */
 export function supportsRadialCylinderPreview(
-  body: BodyRepresentation | undefined,
+  body: DerivedBodyRepresentation | undefined,
   axisStart: Vector3,
   axisEnd: Vector3
 ): boolean {
@@ -426,7 +426,7 @@ export function snapCylinderRadius(
 
 /** Recognized round-rim profile; history eligibility is checked by the caller. */
 export function cylinderPreviewProfile(
-  body: BodyRepresentation | undefined
+  body: DerivedBodyRepresentation | undefined
 ): CylinderPreviewProfile | null {
   const faces = body?.topology?.faces;
   if (!faces || faces.length < 3 || faces.length > 5) return null;
@@ -514,7 +514,7 @@ export function cylinderPreviewProfile(
  * along the axis, which this radial-only projection cannot represent.
  */
 export function borePreviewProfile(
-  body: BodyRepresentation | undefined,
+  body: DerivedBodyRepresentation | undefined,
   wall: { axisStart: Vector3; axisEnd: Vector3; radius: number }
 ): BorePreviewProfile | null {
   const { axisStart, axisEnd, radius } = wall;

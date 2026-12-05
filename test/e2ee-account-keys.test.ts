@@ -49,6 +49,8 @@ import {
   deviceScanCode,
   enrollWithRecoveryKey,
   EncryptionFlowError,
+  earlierAccountTrustOffer,
+  forgetEarlierAccountTrust,
   forgetThisDevice,
   loadEncryption,
   lockAccount,
@@ -5388,7 +5390,8 @@ describe('profile deletion', () => {
     });
     expect(ended).toBe(false);
     expect(unlockedEncryptionKey(USER)).toBeNull();
-    expect(await laptop.store.loadPin(USER)).toBeNull();
+    // An erasure answer forgets no anti-downgrade trust (#2618).
+    expect(await laptop.store.loadPin(USER)).not.toBeNull();
     expect(await mls.loadStateKey(USER)).toBeNull();
     forget.mockRestore();
   });
@@ -5418,7 +5421,7 @@ describe('profile deletion', () => {
         userId: USER,
         store: {
           ...laptop.store,
-          forgetErasedIdentity: async () => {
+          deleteDevice: async () => {
             throw new Error('Device database unavailable');
           }
         },
@@ -5479,15 +5482,23 @@ describe('profile deletion', () => {
         }
       });
       expect(signedOut).toBe(true);
-      expect(await laptop.store.loadPin(USER)).toBeNull();
-      expect(await loadEncryption(laptop)).toMatchObject({
-        kind: 'not-set-up'
-      });
+      // The erasure answer forgets no trust (#2618): this browser still
+      // holds the erased account's pin, which reads the missing list as a
+      // fork until the user forgets it in Settings.
+      expect(await laptop.store.loadPin(USER)).toEqual(oldPin);
       // Erasure ended the key session; the app reopens it only on the next
       // sign-in (Encryption settings show nothing until then), and no key
       // enters the page's cache before it.
       expect(isKeySessionActive()).toBe(false);
       allowKeySession(getKeySessionRevision());
+      const erased = await loadEncryption(laptop);
+      expect(erased.kind).toBe('fork');
+      const offer = await earlierAccountTrustOffer(laptop, erased);
+      expect(offer).toMatchObject({ pin: oldPin });
+      expect(await forgetEarlierAccountTrust(laptop, offer!)).toMatchObject({
+        kind: 'not-set-up'
+      });
+      expect(await laptop.store.loadPin(USER)).toBeNull();
       const recovery = await generateRecoveryKey();
       expect(
         ready(
@@ -5510,7 +5521,7 @@ describe('profile deletion', () => {
         userId: USER,
         store: {
           ...laptop.store,
-          forgetErasedIdentity: async () => {
+          deleteDevice: async () => {
             expect(ended).toBe(true);
             expect(unlockedEncryptionKey(USER)).toBeNull();
             throw new Error('IndexedDB unavailable');
@@ -7575,7 +7586,9 @@ describe('desktop Keychain device keys', () => {
         onSignedOut: () => {}
       });
     // The Keychain refuses: erasure reports it, the record keeps the key id,
-    // and the pin and MLS cleanups still finish.
+    // and the MLS cleanup still finishes. The pin is kept either way: an
+    // erasure answer forgets no trust (#2618).
+    const pin = await mac.store.loadPin(USER);
     const remove = keychain.host.remove;
     keychain.host.remove = async () => {
       throw new Error('Keychain locked');
@@ -7583,7 +7596,7 @@ describe('desktop Keychain device keys', () => {
     await expect(erase()).rejects.toThrow('Keychain locked');
     expect(keychain.keys.size).toBe(1);
     expect(await mac.store.loadDevice(USER)).not.toBeNull();
-    expect(await mac.store.loadPin(USER)).toBeNull();
+    expect(await mac.store.loadPin(USER)).toEqual(pin);
     expect(await mls.loadStateKey(USER)).toBeNull();
     // The next removal for the account (here, another erasure) finishes it.
     keychain.host.remove = remove;

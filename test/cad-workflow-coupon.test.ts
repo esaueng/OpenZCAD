@@ -15,7 +15,7 @@ import {
 } from '@openzcad/document-core';
 import { CommandManager, commandFactories } from '@openzcad/command-system';
 import {
-  toUserId,
+  requireExactBody, toUserId,
   type BodyId,
   type BodyRepresentation,
   type DerivedState,
@@ -209,7 +209,7 @@ function solid(
     ),
     `${label}: closed`
   ).toBe(true);
-  return body!;
+  return requireExactBody(body!);
 }
 
 // ---------------------------------------------------------------- fixture
@@ -442,7 +442,7 @@ async function chain() {
     a4.document,
     d4,
     coupon,
-    wall(d4.bodyRepresentations[coupon]!, { x: -1, y: 0, z: 0 }, 22),
+    wall(requireExactBody(d4.bodyRepresentations[coupon]!), { x: -1, y: 0, z: 0 }, 22),
     1.5
   );
   const d5 = await record('A5', a5, coupon);
@@ -451,12 +451,12 @@ async function chain() {
     a5,
     d5,
     coupon,
-    wall(d5.bodyRepresentations[coupon]!, { x: 0, y: -1, z: 0 }, 28, [12, 22]),
+    wall(requireExactBody(d5.bodyRepresentations[coupon]!), { x: 0, y: -1, z: 0 }, 28, [12, 22]),
     -1
   );
   const d6 = await record('A6', a6, coupon);
 
-  const corners = channelTwoCorners(d6.bodyRepresentations[coupon]!);
+  const corners = channelTwoCorners(requireExactBody(d6.bodyRepresentations[coupon]!));
   expect(corners, 'A7: channel 2 has four vertical corners').toHaveLength(4);
   const a7 = filletEdges(a6, {
     name: 'Channel 2 fillet',
@@ -999,11 +999,11 @@ describe('K10 workflow coupon: the mixed chain (W1–W8, C1–C2, R1–R3)', () 
       removed: minus(before, after),
       added: minus(after, before)
     });
-    expect(diff(walls(couponAt('A4')), walls(couponAt('A5')))).toEqual({
+    expect(diff(walls(requireExactBody(couponAt('A4'))), walls(requireExactBody(couponAt('A5'))))).toEqual({
       removed: ['-x@22'],
       added: ['-x@20.5']
     });
-    expect(diff(walls(couponAt('A5')), walls(couponAt('A6')))).toEqual({
+    expect(diff(walls(requireExactBody(couponAt('A5'))), walls(requireExactBody(couponAt('A6'))))).toEqual({
       removed: ['-y@28'],
       added: ['-y@29']
     });
@@ -1154,7 +1154,7 @@ describe('K10 workflow coupon: the mixed chain (W1–W8, C1–C2, R1–R3)', () 
       'R2 undo'
     );
     expect(manager.document.bodyOrder).toEqual(document.bodyOrder);
-    expectVolume(undone.bodyRepresentations[coupon]?.volume, V.A7, 'R2 undo');
+    expectVolume(requireExactBody(undone.bodyRepresentations[coupon])?.volume, V.A7, 'R2 undo');
     for (const id of added)
       expect(undone.bodyRepresentations[id]).toBeUndefined();
 

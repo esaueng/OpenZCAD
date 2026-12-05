@@ -28,7 +28,8 @@ import {
   X,
   ZoomIn,
   SquareArrowOutUpRight,
-  ZoomOut
+  ZoomOut,
+  Camera
 } from 'lucide-react';
 import { createPortal } from 'react-dom';
 import { MoreText } from './MoreText';
@@ -55,6 +56,8 @@ import {
 } from '@openzcad/command-system';
 import {
   ASSEMBLY_BOM_COLUMNS,
+  assemblyComponentBodies,
+  sharedAssemblySourceNames,
   assemblyExplodedMatrices,
   updateDrawingView
 } from '@openzcad/document-core';
@@ -112,6 +115,8 @@ import {
   DRAWING_PAPER_LABELS,
   DRAWING_PAPER_SIZES_MM,
   DRAWING_SCALE_PRESETS,
+  isDrawingScale,
+  type DrawingScale,
   DRAWING_VIEW_LABELS,
   DRAWING_VIEW_ORIENTATIONS,
   drawingPaperMm,
@@ -124,7 +129,7 @@ import {
   projectedViewSide,
   MAX_DRAWING_TEXT_LENGTH,
   type BodyId,
-  type BodyRepresentation,
+  type DerivedBodyRepresentation,
   type DrawingPaperSize,
   type DrawingSheet,
   type DrawingSheetId,
@@ -134,7 +139,13 @@ import {
   type DrawingViewId,
   type DrawingViewOrientation,
   type ProjectDocument,
-  hasDraftDisplay
+  hasDraftDisplay,
+  drawingViewOrientationLabel,
+  drawingViewHasOwnFrame,
+  drawingCustomFrameKey,
+  drawingCustomViewAngles,
+  drawingCustomFrameFromAngles,
+  type DrawingCustomFrame
 } from '@openzcad/shared';
 import {
   readWheelSample,
@@ -167,7 +178,7 @@ import {
 import {
   autoScaleSheet,
   composeSheetPage,
-  sectionNoteRefusal,
+  sheetPrintNoteRefusal,
   sectionCaption,
   textWidthMm,
   detailCaption,
@@ -176,6 +187,8 @@ import {
   SHEET_STROKE_ORDER,
   type ComposedView,
   fitViewsToSheet,
+  differingViewScale,
+  viewPaperPerModelUnit,
   freeViewCenter,
   nextViewOrientation,
   sheetUnprintableCharacters,
@@ -206,6 +219,7 @@ import {
   drawingExportFileName,
   SheetPictureUnavailableError,
   sheetPageToPdf,
+  sheetPagesToPdf,
   sheetPageToDxf,
   sheetPageToSvg,
   sheetTextStart
@@ -379,9 +393,15 @@ import {
   auxiliaryEdgeRefusal
 } from '../lib/drawing/auxiliaryTool';
 import {
+  customFrameFromCameraPose,
+  parseCustomViewAngles
+} from '../lib/drawing/customView';
+import {
   detailDraft,
   detailRegionFromDrag,
-  detailSourceAt
+  detailSourceAt,
+  customViewAt,
+  CUSTOM_VIEW_SOURCE_REFUSAL
 } from '../lib/drawing/detailTool';
 import {
   drawingAssistantDigest,
@@ -431,7 +451,7 @@ export interface DrawingWorkspaceProps {
    */
   loadReferenceImage?: (checksumSha256: string) => Promise<Blob | null>;
   /** The last completed projection of the model; it may lag `document`. */
-  bodies: Readonly<Record<string, BodyRepresentation | undefined>>;
+  bodies: Readonly<Record<string, DerivedBodyRepresentation | undefined>>;
   /**
    * True while `bodies` is not the projection of `document` (a rebuild is in
    * flight). A sheet is never ready, drawn or exported then: old geometry
@@ -462,6 +482,11 @@ export interface DrawingWorkspaceProps {
    * selection and the export scope. Empty refuses the new sheet.
    */
   defaultBodyIds: BodyId[];
+  /** Prioritises recognition used to classify the sheet's dimensions. */
+  demandAnalysis?: (
+    document: ProjectDocument,
+    bodyIds: readonly BodyId[]
+  ) => void;
   /**
    * Each body's canonical drawing tessellation, from the geometry worker.
    * Views project from it, never from `bodies`' display meshes: the display
@@ -568,6 +593,15 @@ export interface DrawingWorkspaceProps {
    * the handler the tool's key and toolbar button run.
    */
   onToolBridge?: (bridge: DrawingToolBridge | null) => void;
+  /**
+   * D01 (v171): the 3D camera's current pose, or null when the viewport
+   * has reported none yet; a custom view is made to look the way it does.
+   */
+  readCameraPose?: () => {
+    position: readonly [number, number, number];
+    target: readonly [number, number, number];
+    up?: readonly [number, number, number] | undefined;
+  } | null;
 }
 
 type SheetStatus =
@@ -691,7 +725,9 @@ function viewIntentKey(view: DrawingView): string {
   // AS03 (v114): an exploded view places its parts; the sheet's fence
   // carries where.
   const exploded = view.exploded ? '|exploded' : '';
-  return `${view.orientation}|${view.hiddenLines}|${[...view.bodyIds].sort().join(',')}${cut}${aux}${row}${exploded}`;
+  // D01 (v171): a custom view projects in its own frame.
+  const custom = drawingCustomFrameKey(view);
+  return `${view.orientation}|${view.hiddenLines}|${[...view.bodyIds].sort().join(',')}${cut}${aux}${custom}${row}${exploded}`;
 }
 
 /**
@@ -950,6 +986,19 @@ export function retainedRowBodyIds(projectId: string): {
 }
 
 /** Projections for the sheet's views, cached by model and view intent. */
+const NO_SHARED_DRAWING_SOURCES: ReadonlyMap<BodyId, readonly string[]> =
+  new Map();
+
+function explodedSourceRefusal(
+  view: DrawingView,
+  sharedSources: ReadonlyMap<BodyId, readonly string[]>
+): string | null {
+  const names = view.bodyIds.flatMap((id) => sharedSources.get(id) ?? []);
+  return names.length > 0
+    ? `Exploded views cannot show shared-source assembly instances: ${names.join(', ')}.`
+    : null;
+}
+
 function useViewProjections(
   sheet: DrawingSheet | null,
   /** Every projection key some sheet draws of the current model. */
@@ -970,7 +1019,8 @@ function useViewProjections(
   /** Changes as a text font or a source lands in the worker. */
   resources = '',
   /** Counts the geometry worker's respawns. */
-  workerSpawns = 0
+  workerSpawns = 0,
+  sharedSources = NO_SHARED_DRAWING_SOURCES
 ): Map<DrawingViewId, ViewState> {
   const client = useRef<DrawingProjectionClient | null>(null);
   /** Aborted on close: abandons tessellations still queued or running. */
@@ -1163,6 +1213,7 @@ function useViewProjections(
     /** Whether this pass answered a view itself, with no request. */
     let answered = false;
     for (const view of sheet.views) {
+      if (view.exploded && explodedSourceRefusal(view, sharedSources)) continue;
       const key = projectionKey(fingerprint, view);
       if (cache.current.has(key) || passMarkers.has(key)) continue;
       // #2463: the worker could not draw it: never asked again by a pass.
@@ -1252,7 +1303,11 @@ function useViewProjections(
         views.push({
           key,
           orientation: view.orientation,
-          ...(view.auxiliary ? { frame: drawingViewFrame(view) } : {}),
+          // D03 (v81) auxiliary and D01 (v171) custom views project in
+          // their own frame.
+          ...(view.auxiliary || view.customFrame
+            ? { frame: drawingViewFrame(view) }
+            : {}),
           hiddenLines: view.hiddenLines,
           // In the key's order: the lines come out in body order, and a view
           // whose bodies were removed and re-added must export the same bytes
@@ -1611,10 +1666,26 @@ function useViewProjections(
     }
     // `revision` re-runs this pass after each answer, which re-requests any
     // view whose request was dropped.
-  }, [sheet, wanted, fingerprint, revision, resources, drawRows, workerSpawns]);
+  }, [
+    sheet,
+    wanted,
+    fingerprint,
+    revision,
+    resources,
+    drawRows,
+    workerSpawns,
+    sharedSources
+  ]);
   const states = new Map<DrawingViewId, ViewState>();
-  if (sheet && fingerprint)
+  if (sheet)
     for (const view of sheet.views) {
+      const refusal =
+        view.exploded && explodedSourceRefusal(view, sharedSources);
+      if (refusal) {
+        states.set(view.viewId, { state: 'error', message: refusal });
+        continue;
+      }
+      if (!fingerprint) continue;
       const key = projectionKey(fingerprint, view);
       const entry = cache.current.get(key);
       const outage =
@@ -1760,6 +1831,14 @@ function rowsUnavailableMessage(
 const WAITING_ROW_REASON =
   'A configuration this sheet draws is still waiting for a font or an imported file. Export once it has built.';
 
+/** D01 (v171): the New view choices beyond the named orientations. */
+const CUSTOM_FROM_CAMERA = 'custom-camera';
+const CUSTOM_FROM_ANGLES = 'custom-angles';
+type AddViewChoice =
+  | DrawingViewOrientation
+  | typeof CUSTOM_FROM_CAMERA
+  | typeof CUSTOM_FROM_ANGLES;
+
 /** A view's name in the editor: its orientation, or "Section A-A". */
 function viewLabel(view: DrawingView): string {
   return view.section
@@ -1768,7 +1847,7 @@ function viewLabel(view: DrawingView): string {
       ? `Detail ${view.detail.label}`
       : view.auxiliary
         ? `View ${view.auxiliary.label}`
-        : DRAWING_VIEW_LABELS[view.orientation];
+        : drawingViewOrientationLabel(view);
 }
 
 function statusMessage(status: SheetStatus): string | null {
@@ -4470,13 +4549,100 @@ function WeightField(props: {
   );
 }
 
+/** Presets or a typed paper:model ratio. Details keep their explicit scale. */
+function ViewScaleField({
+  label,
+  scale,
+  inherited,
+  disabled,
+  onCommit
+}: {
+  label: string;
+  scale: DrawingScale | undefined;
+  inherited?: DrawingScale;
+  disabled: boolean;
+  onCommit: (scale: DrawingScale | null) => void;
+}) {
+  const value = scale ? formatDrawingScale(scale) : '';
+  const [draft, setDraft] = useState<string | null>(null);
+  const resting = value || (inherited ? formatDrawingScale(inherited) : '');
+  useEffect(() => setDraft(null), [resting]);
+  const match = draft?.trim().match(/^(\d+)\s*:\s*(\d+)$/);
+  const typed = match
+    ? { numerator: Number(match[1]), denominator: Number(match[2]) }
+    : null;
+  const invalid = draft !== null && !isDrawingScale(typed);
+
+  const commit = () => {
+    if (isDrawingScale(typed) && formatDrawingScale(typed) !== resting)
+      onCommit(typed);
+    setDraft(null);
+  };
+  return (
+    <div className="drawing-field-row">
+      <label className="drawing-field">
+        <span>{label}</span>
+        <select
+          value={value}
+          disabled={disabled}
+          onChange={(event) => {
+            setDraft(null);
+            const preset = DRAWING_SCALE_PRESETS.find(
+              (entry) => formatDrawingScale(entry) === event.target.value
+            );
+            if (preset) onCommit(preset);
+            else if (event.target.value === '' && inherited) onCommit(null);
+          }}
+        >
+          {inherited && (
+            <option value="">
+              Sheet scale ({formatDrawingScale(inherited)})
+            </option>
+          )}
+          {DRAWING_SCALE_PRESETS.map((preset) => (
+            <option
+              key={formatDrawingScale(preset)}
+              value={formatDrawingScale(preset)}
+            >
+              {formatDrawingScale(preset)}
+            </option>
+          ))}
+          {value &&
+            !DRAWING_SCALE_PRESETS.some(
+              (preset) => formatDrawingScale(preset) === value
+            ) && <option value={value}>{value}</option>}
+        </select>
+      </label>
+      <label className="drawing-field">
+        <span>Custom ratio</span>
+        <input
+          type="text"
+          value={draft ?? resting}
+          disabled={disabled}
+          aria-invalid={invalid || undefined}
+          title="Paper to model, as two positive whole numbers, for example 3:2"
+          onChange={(event) => setDraft(event.target.value)}
+          onBlur={commit}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' && !invalid) commit();
+            if (event.key === 'Escape' && draft !== null) {
+              event.stopPropagation();
+              setDraft(null);
+            }
+          }}
+        />
+      </label>
+    </div>
+  );
+}
+
 export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   const { document, bodies, editDisabledReason } = props;
   // The document as last rendered, for a field committing as it goes.
   const documentRef = useRef(document);
   documentRef.current = document;
   const shownUnits = useDisplayUnits(document.units);
-  // A released edit's draft display (`BodyRepresentation.displayQuality`) is
+  // A released edit's draft display (`DerivedBodyRepresentation.displayQuality`) is
   // geometry still on its way: its box and mesh are refined a moment later,
   // and a sheet's fingerprint and layout must never read them.
   const geometryPending = props.geometryPending || hasDraftDisplay(bodies);
@@ -4499,8 +4665,25 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         : [];
     return (matching.length === 1 ? matching[0] : sheets[0]) ?? null;
   }, [sheets, props.defaultBodyIds, geometryPending]);
-  const sheet =
+  const [pdfBatch, setPdfBatch] = useState<{
+    document: ProjectDocument;
+    pages: readonly SheetPage[];
+    includesOutdated: boolean;
+  } | null>(null);
+  // Geometry and lazy analysis may publish a new document object with
+  // the same editable content while a sheet is being prepared.
+  const batchChanged =
+    pdfBatch !== null &&
+    (pdfBatch.document.projectId !== document.projectId ||
+      pdfBatch.document.version !== document.version ||
+      pdfBatch.document.drawings !== document.drawings ||
+      pdfBatch.document.name !== document.name ||
+      pdfBatch.document.units !== document.units);
+  const editingSheet =
     sheets.find((entry) => entry.sheetId === selectedSheetId) ?? initialSheet;
+  // Draw one sheet at a time through the ordinary projection, annotation
+  // and export checks. The user's sheet choice is retained throughout.
+  const sheet = (pdfBatch && sheets[pdfBatch.pages.length]) || editingSheet;
   /**
    * #2463: the views of this sheet the user chose, for one export, to draw
    * using the active configuration in place of a pinned row that cannot be
@@ -4514,6 +4697,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     parts: readonly RowSubstitution[];
   } | null>(null);
   const substituting =
+    !pdfBatch &&
     rowSubstitute &&
     rowSubstitute.document === document &&
     rowSubstitute.sheetId === sheet?.sheetId
@@ -4536,12 +4720,13 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   // Draw unmounts in Build. Keep the chosen sheet with its projections so
   // returning does not silently open a different body's sheet and draw it.
   useEffect(() => {
-    if (geometryPending || !sheet) return;
-    retainedFor(document.projectId).selectedSheetId = sheet.sheetId;
-    if (selectedSheetId !== sheet.sheetId) setSelectedSheetId(sheet.sheetId);
-  }, [document.projectId, geometryPending, selectedSheetId, sheet]);
+    if (geometryPending || !editingSheet) return;
+    retainedFor(document.projectId).selectedSheetId = editingSheet.sheetId;
+    if (selectedSheetId !== editingSheet.sheetId)
+      setSelectedSheetId(editingSheet.sheetId);
+  }, [document.projectId, geometryPending, selectedSheetId, editingSheet]);
   const { onActiveSheetChange } = props;
-  const shownSheetId = sheet?.sheetId ?? null;
+  const shownSheetId = editingSheet?.sheetId ?? null;
   useEffect(() => {
     if (!onActiveSheetChange) return;
     onActiveSheetChange(shownSheetId);
@@ -4559,16 +4744,28 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     : '';
   const [addChoice, setAddChoice] = useState<{
     key: string;
-    orientation: DrawingViewOrientation;
+    orientation: AddViewChoice;
   } | null>(null);
-  const addOrientation: DrawingViewOrientation =
+  const addSelection: AddViewChoice =
     addChoice?.key === addKey
       ? addChoice.orientation
       : sheet
         ? nextViewOrientation(sheet)
         : 'front';
-  const setAddOrientation = (orientation: DrawingViewOrientation) =>
+  // D01 (v171): a custom view keeps the iso orientation.
+  const addCustom =
+    addSelection === CUSTOM_FROM_CAMERA || addSelection === CUSTOM_FROM_ANGLES
+      ? addSelection
+      : null;
+  const addOrientation: DrawingViewOrientation =
+    addCustom ? 'iso' : (addSelection as DrawingViewOrientation);
+  const setAddOrientation = (orientation: AddViewChoice) =>
     setAddChoice({ key: addKey, orientation });
+  // D01 (v171): the typed angles a new custom view is made from, as typed.
+  const [addAngles, setAddAngles] = useState({
+    azimuth: '30',
+    elevation: '20'
+  });
   const [drag, setDrag] = useState<{
     sheetId: DrawingSheetId;
     viewId: DrawingViewId;
@@ -4815,7 +5012,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     canvasElement.addEventListener('wheel', listener, { passive: false });
     return () => canvasElement.removeEventListener('wheel', listener);
   }, [canvasElement]);
-  const editable = editDisabledReason === null;
+  const editable = !pdfBatch && editDisabledReason === null;
   // Fingerprinting sorts every face and edge hash: once per model or sheet
   // change, never per pointer move of a drag.
   // Each sheet under its own bodies' fingerprint: sheets drawing different
@@ -4833,6 +5030,20 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
    * AS03 (v114): where exploded views draw each assembly body, while any
    * sheet has one; null otherwise, so other sheets never read the assembly.
    */
+  const sharedSources = useMemo(
+    () =>
+      document.assembly
+        ? sharedAssemblySourceNames(
+            document.assembly,
+            assemblyComponentBodies(
+              document,
+              (id) => !!bodies[id] && !bodies[id].consumed
+            )
+          )
+        : NO_SHARED_DRAWING_SOURCES,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [bodies, document.assembly, document.bodyOrder, document.nodes]
+  );
   const explodedMatrices = useMemo(
     () =>
       sheets.some((entry) => entry.views.some((view) => view.exploded))
@@ -5235,7 +5446,8 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     explodedMatrices,
     props.requestDrawRow ? drawRows : null,
     props.resources,
-    props.workerSpawns
+    props.workerSpawns,
+    sharedSources
   );
   // The rows the sheet draws now: never one a move still being checked asks.
   const liveRowBodies = useMemo(
@@ -5353,8 +5565,15 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
    * to fence the sheet to.
    */
   const rowErrors = sourceFailures.errors;
+  const sharedExplodedRefusal =
+    sheet?.views
+      .map((view) =>
+        view.exploded ? explodedSourceRefusal(view, sharedSources) : null
+      )
+      .find((reason) => reason !== null) ?? null;
   /** Why the sheet's source holds `step` back, or null: it is sound. */
   const sourceRefusal = (step: boolean | 'pinning'): string | null =>
+    sharedExplodedRefusal ??
     sheetSourceFailureMessage(sourceFailure, step) ??
     sheetRowErrorMessage(rowErrors, step) ??
     rowsUnavailableMessage(sourceFailures.unavailable);
@@ -5362,6 +5581,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   const exportSourceRefusal = (step: boolean): string | null => {
     const { drawn } = sourceFailureSets;
     return (
+      sharedExplodedRefusal ??
       sheetSourceFailureMessage(drawn.failed, step) ??
       sheetRowErrorMessage(drawn.errors, step) ??
       rowsUnavailableMessage(drawn.unavailable)
@@ -5615,7 +5835,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   // The sheet as drawn: during a drag, the moved view (and the projected
   // views it carries) at the pointer, by the same rule the command applies.
   const shownSheet = useMemo(() => {
-    if (!sheet) return sheet;
+    if (!sheet || pdfBatch) return sheet;
     let shown = sheet;
     const preview = props.previewAnnotations;
     if (preview && preview.sheetId === sheet.sheetId)
@@ -5639,7 +5859,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         )
       };
     return shown;
-  }, [sheet, liveDrag, liveAnnotationDrag, document, props.previewAnnotations]);
+  }, [sheet, pdfBatch, liveDrag, liveAnnotationDrag, document, props.previewAnnotations]);
   const drawnViews: ComposedView[] = useMemo(
     () =>
       shownSheet
@@ -5679,7 +5899,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     );
     if (sections.length === 0 && exploded.length === 0 && rowViews.size === 0)
       return modelBodies;
-    const merged: Record<string, BodyRepresentation | undefined> = {
+    const merged: Record<string, DerivedBodyRepresentation | undefined> = {
       ...modelBodies
     };
     // F06: a view on another configuration row measures that row's bodies
@@ -5862,12 +6082,32 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   const sheetReady = status?.kind === 'ready' || keptDrawing !== null;
   // The assistant reads the sheet's own annotations, never a preview's, and
   // only once every view is drawn: a partial sheet lists partial edges.
-  const { onAssistantSource } = props;
+  const { demandAnalysis, onAssistantSource } = props;
+  const pendingAnalysisBodyIds = useMemo(
+    () =>
+      [...new Set(drawnViews.flatMap(({ view }) => view.bodyIds))].filter(
+        (bodyId) => modelBodies[bodyId]?.analysis === 'pending'
+      ),
+    [drawnViews, modelBodies]
+  );
+  const analysisPending = pendingAnalysisBodyIds.length > 0;
+  useEffect(() => {
+    if (sheetReady && analysisPending)
+      demandAnalysis?.(document, pendingAnalysisBodyIds);
+  }, [
+    analysisPending,
+    demandAnalysis,
+    document,
+    pendingAnalysisBodyIds,
+    sheetReady
+  ]);
   const assistantReady =
+    !pdfBatch &&
     sheetReady &&
     sheet !== null &&
     drawnViews.length === sheet.views.length &&
-    !geometryPending;
+    !geometryPending &&
+    !analysisPending;
   useEffect(() => {
     if (!onAssistantSource) return;
     if (!sheet) {
@@ -6146,7 +6386,9 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       ? 'Update the sheet to dimension it.'
       : drawnViews.length < (sheet?.views.length ?? 0)
         ? 'Wait for every view to be drawn.'
-        : null;
+        : analysisPending
+          ? 'Waiting for exact body analysis.'
+          : null;
   const startAutoDimension = () => {
     if (!sheet || !shownSheet || autoDisabledReason) return;
     setTool(null);
@@ -6201,6 +6443,11 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
    */
   const toggleExploded = (view: DrawingView, exploded: boolean) => {
     if (!sheet) return;
+    const refusal = exploded && explodedSourceRefusal(view, sharedSources);
+    if (refusal) {
+      props.onStatus(refusal);
+      return;
+    }
     let source: DrawingSheet['source'] | undefined;
     // No fence is saved over a row that failed: that sheet waits on an Update.
     if (status?.kind === 'ready' && sourceRefusal(false) === null)
@@ -6567,22 +6814,57 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     );
   };
 
+  /** D01 (v171): the frame the 3D camera sees now, or null. */
+  const readCameraFrame = (): DrawingCustomFrame | null => {
+    const pose = props.readCameraPose?.() ?? null;
+    return pose ? customFrameFromCameraPose(pose) : null;
+  };
+
   const addView = () => {
     if (!sheet) return;
     const bodyIds =
       selectedView?.bodyIds ?? sheet.views[0]?.bodyIds ?? props.defaultBodyIds;
-    const base = sheet.views.find(
-      (view) =>
-        view.parentViewId === undefined &&
-        drawingViewAlignment(view.orientation, addOrientation) !== null
-    );
+    // D01 (v171): a custom view's frame, from the 3D camera or typed angles.
+    let customFrame: DrawingCustomFrame | undefined;
+    if (addCustom === CUSTOM_FROM_CAMERA) {
+      const frame = readCameraFrame();
+      if (!frame) {
+        props.onStatus(
+          'The 3D view has no camera direction to read yet. Turn the model in Build, then add the view again.'
+        );
+        return;
+      }
+      customFrame = frame;
+    } else if (addCustom === CUSTOM_FROM_ANGLES) {
+      const angles = parseCustomViewAngles(addAngles);
+      if (typeof angles === 'string') {
+        props.onStatus(angles);
+        return;
+      }
+      customFrame = drawingCustomFrameFromAngles(angles);
+    }
+    const base = customFrame
+      ? undefined
+      : sheet.views.find(
+          (view) =>
+            view.parentViewId === undefined &&
+            !view.customFrame &&
+            drawingViewAlignment(view.orientation, addOrientation) !== null
+        );
     const viewBodies = bodyIds.filter((id) => liveBodies.includes(id));
     // A projected view goes beside its base, on the side the projection
     // angle gives it, clear of the base by a gap; anything else goes in the
     // free space nearest the middle of the sheet, clear of the other views.
     let centerMm: { x: number; y: number };
     if (!base) {
-      const extent = estimateViewExtent(bodies, viewBodies, addOrientation);
+      const extent = estimateViewExtent(
+        bodies,
+        viewBodies,
+        addOrientation,
+        customFrame
+          ? drawingViewFrame({ orientation: addOrientation, customFrame })
+          : undefined
+      );
       const k = drawingPaperPerModelUnit(sheet.scale, document.units);
       centerMm = freeViewCenter(sheet, viewExtents, document.units, {
         width: extent ? (extent.maxU - extent.minU) * k : 0,
@@ -6595,31 +6877,28 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         sheet.projectionAngle
       );
       const k = drawingPaperPerModelUnit(sheet.scale, document.units);
-      const baseBox = estimateViewExtent(
+      const baseExtent = estimateViewExtent(
         bodies,
         base.bodyIds,
         base.orientation
       );
+      const baseBox = baseExtent
+        ? viewPageBox(base, baseExtent, sheet, document.units)
+        : null;
       const box = estimateViewExtent(bodies, viewBodies, addOrientation);
       const gap = 15;
       if (drawingViewAlignment(base.orientation, addOrientation) === 'row') {
         const half =
-          ((baseBox?.maxU ?? 0) -
-            (baseBox?.minU ?? 0) +
-            ((box?.maxU ?? 0) - (box?.minU ?? 0))) *
-          k *
-          0.5;
+          ((baseBox?.width ?? 0) + ((box?.maxU ?? 0) - (box?.minU ?? 0)) * k) /
+          2;
         centerMm = {
           x: base.centerMm.x + side * (half + gap),
           y: base.centerMm.y
         };
       } else {
         const half =
-          ((baseBox?.maxV ?? 0) -
-            (baseBox?.minV ?? 0) +
-            ((box?.maxV ?? 0) - (box?.minV ?? 0))) *
-          k *
-          0.5;
+          ((baseBox?.height ?? 0) + ((box?.maxV ?? 0) - (box?.minV ?? 0)) * k) /
+          2;
         centerMm = {
           x: base.centerMm.x,
           y: base.centerMm.y + side * (half + gap)
@@ -6631,8 +6910,10 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       orientation: addOrientation,
       bodyIds: viewBodies,
       centerMm,
-      hiddenLines: addOrientation !== 'iso',
-      ...(base ? { parentViewId: base.viewId } : {})
+      // A custom view draws its hidden edges, as the principal views do.
+      hiddenLines: customFrame !== undefined || addOrientation !== 'iso',
+      ...(base ? { parentViewId: base.viewId } : {}),
+      ...(customFrame ? { customFrame } : {})
     };
     if (view.bodyIds.length === 0) {
       props.onStatus('Pick at least one body for the view.');
@@ -6695,7 +6976,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     if (substituting) setRowSubstitute(null);
     // #2110: nor with an approximate section's note printed over another
     // mark, where it would not be read.
-    const crowded = sectionNoteRefusal(page);
+    const crowded = sheetPrintNoteRefusal(page);
     if (crowded) {
       props.onStatus(crowded);
       return;
@@ -7014,7 +7295,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
               bodies,
               view.bodyIds,
               view.orientation,
-              view.auxiliary || view.section?.frame
+              drawingViewHasOwnFrame(view)
                 ? drawingViewFrame(view)
                 : undefined
             );
@@ -7832,7 +8113,11 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     const at = paperPoint(event);
     if (!at) return;
     if (!detailSourceAt(shownSheet, drawnViews, at.point, document.units)) {
-      props.onStatus('Start the detail circle inside a view, at its centre.');
+      props.onStatus(
+        customViewAt(shownSheet, drawnViews, at.point, document.units)
+          ? CUSTOM_VIEW_SOURCE_REFUSAL
+          : 'Start the detail circle inside a view, at its centre.'
+      );
       panInstead(event);
       return;
     }
@@ -7936,7 +8221,9 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       ? estimateViewExtent(bodies, source.bodyIds, orientation)
       : null;
     return (
-      ((across(viewExtents.get(source.viewId)) + across(own)) * k) / 2 + 15
+      (across(viewExtents.get(source.viewId)) *
+        viewPaperPerModelUnit(source, shownSheet, document.units) +
+        across(own) * k) / 2 + 15
     );
   };
   /** The section view the tool would place now, as a preview. */
@@ -7995,7 +8282,9 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     if (!at) return;
     if (!sectionSourceAt(shownSheet, drawnViews, at.point, document.units)) {
       props.onStatus(
-        'Start the section line inside a front, top or side view.'
+        customViewAt(shownSheet, drawnViews, at.point, document.units)
+          ? CUSTOM_VIEW_SOURCE_REFUSAL
+          : 'Start the section line inside a front, top or side view.'
       );
       panInstead(event);
       return;
@@ -8270,6 +8559,176 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     });
   }, [toolStatusKey]);
   useEffect(() => () => onToolBridgeRef.current?.(null), []);
+  const message = status ? statusMessage(status) : null;
+  // Why the sheet cannot export as laid out: a mark runs off the paper, or
+  // (#2110) an approximate section's note has no clear place by it.
+  const offPaper =
+    offPaperReason(composed?.offPaper) ??
+    (composed && !composed.ghost ? sheetPrintNoteRefusal(composed.page) : null);
+  // #2382: the model this sheet draws failed to rebuild. Without a kept
+  // drawing of the earlier model, nothing on screen is the design.
+  const sourceFailureReason = sourceRefusal(status?.kind !== 'ready');
+  // #2463: the export alone reads the sheet as a substitution draws it;
+  // Update and the sheet's status read it as it is.
+  const exportFailureReason = substituting
+    ? exportSourceRefusal(status?.kind !== 'ready')
+    : sourceFailureReason;
+  const failureBlocks =
+    sharedExplodedRefusal !== null ||
+    (exportFailureReason !== null && keptDrawing === null);
+  // A view that cannot be drawn (a section the kernel cannot cut, a model
+  // that cannot be meshed) says so by name: it will not finish drawing.
+  const refusedView = sheet?.views.find(
+    (view) => projections.get(view.viewId)?.state === 'error'
+  );
+  const refusedState = refusedView && projections.get(refusedView.viewId);
+  const refusalReason =
+    refusedView && refusedState?.state === 'error'
+      ? `${viewLabel(refusedView)} cannot be drawn: ${refusedState.message}`
+      : null;
+  const viewsPending = sheet?.views.some(
+    (view) => projections.get(view.viewId)?.state !== 'ready'
+  );
+  const exportReason = failureBlocks
+    ? exportFailureReason
+    : !sheetReady
+      ? message
+      : refusalReason
+        ? refusalReason
+        : drawsWaiting
+          ? WAITING_ROW_REASON
+          : viewsPending
+            ? outdated
+              ? 'Update the sheet to draw every view, then export.'
+              : 'Drawing the views…'
+            : brokenCount > 0
+              ? `${brokenCount === 1 ? 'An annotation has' : `${brokenCount} annotations have`} lost what ${brokenCount === 1 ? 'it measures' : 'they measure'}. Re-pick or delete ${brokenCount === 1 ? 'it' : 'them'} to export.`
+              : offPaper;
+
+  const setExportStatus = useRef(props.onStatus);
+  setExportStatus.current = props.onStatus;
+  const exportPending =
+    !failureBlocks &&
+    (status?.kind === 'pending' ||
+      !rowsSettled ||
+      (sheetReady &&
+        !outdated &&
+        !refusalReason &&
+        !drawsWaiting &&
+        viewsPending));
+  const pdfBatchFailure = !pdfBatch
+    ? null
+    : batchChanged
+      ? 'The drawing changed during export. Export all sheets again.'
+      : exportReason && !exportPending
+        ? `${sheet?.name ?? 'Drawing sheet'}: ${exportReason}`
+        : null;
+  const batchPage =
+    pdfBatch && !exportPending && exportReason === null && !composed?.ghost
+      ? page
+      : null;
+  const batchOutdated = keptDrawing !== null;
+  useEffect(() => {
+    if (!pdfBatch || pdfBatch.pages.length === sheets.length) return;
+    if (pdfBatchFailure) {
+      setPdfBatch(null);
+      setExportStatus.current(pdfBatchFailure);
+    } else if (batchPage) {
+      setPdfBatch({
+        ...pdfBatch,
+        pages: [...pdfBatch.pages, batchPage],
+        includesOutdated: pdfBatch.includesOutdated || batchOutdated
+      });
+    }
+  }, [pdfBatch, pdfBatchFailure, batchPage, batchOutdated, sheets.length]);
+
+  const loadReferenceImage = useRef(props.loadReferenceImage);
+  loadReferenceImage.current = props.loadReferenceImage;
+  useEffect(() => {
+    if (
+      !pdfBatch ||
+      pdfBatch.pages.length !== pdfBatch.document.drawings?.sheets.length
+    )
+      return;
+    if (batchChanged) {
+      setPdfBatch(null);
+      setExportStatus.current(
+        'The drawing changed during export. Export all sheets again.'
+      );
+      return;
+    }
+    let cancelled = false;
+    const save = async () => {
+      try {
+        const images = pdfBatch.pages.flatMap((page) => page.images ?? []);
+        const pictures = await loadPagePictures(
+          images,
+          loadReferenceImage.current,
+          pictureJpegBytes
+        );
+        if (cancelled) return;
+        if (images.length > 0 && !pictures)
+          throw new SheetPictureUnavailableError();
+        const name = drawingExportFileName(
+          pdfBatch.document.name,
+          'all-sheets',
+          'pdf'
+        );
+        const bytes = sheetPagesToPdf(
+          pdfBatch.pages,
+          pdfBatch.document.name,
+          pictures ?? undefined
+        );
+        const saved = await saveCadBinaryFile(
+          name,
+          'pdf',
+          bytes as Uint8Array<ArrayBuffer>
+        );
+        if (cancelled) return;
+        setExportStatus.current(
+          saved
+            ? `Exported ${pdfBatch.pages.length} sheets to ${name}.${pdfBatch.includesOutdated ? ' Includes drawings from an earlier model.' : ''}`
+            : 'Drawing export cancelled.'
+        );
+      } catch (error) {
+        if (!cancelled)
+          setExportStatus.current(
+            error instanceof Error ? error.message : 'Drawing export failed.'
+          );
+      } finally {
+        if (!cancelled) setPdfBatch(null);
+      }
+    };
+    void save();
+    return () => {
+      cancelled = true;
+    };
+  }, [pdfBatch, batchChanged]);
+
+  if (pdfBatch) {
+    const saving = pdfBatch.pages.length >= sheets.length;
+    return (
+      <section className="drawing-workspace" aria-label="Drawings">
+        <div className="drawing-empty">
+          <p role="status">
+            {saving
+              ? 'Saving drawing PDF…'
+              : `Preparing sheet ${pdfBatch.pages.length + 1} of ${sheets.length}: ${sheet?.name ?? ''}`}
+          </p>
+          {!saving && (
+            <button
+              type="button"
+              className="secondary"
+              onClick={() => setPdfBatch(null)}
+            >
+              Cancel export
+            </button>
+          )}
+        </div>
+      </section>
+    );
+  }
+
   if (!sheet || !shownSheet || !page || !status) {
     return (
       <section
@@ -8283,68 +8742,33 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
           <p>
             Front, top, side and isometric views, ready for PDF or SVG.
           </p>
-          <button
-            type="button"
-            className="primary"
-            onClick={createSheet}
-            disabled={!editable || geometryPending}
-            title={
-              editDisabledReason ??
-              (geometryPending
-                ? 'Waiting for the model to finish updating.'
-                : undefined)
-            }
-          >
-            <Plus size={14} aria-hidden="true" /> New drawing sheet
-          </button>
+          {/* On the phone the tray's New sheet, in thumb reach, is the one
+              way to start: a second button here asked the same twice. */}
+          {compact ? null : (
+            <button
+              type="button"
+              className="primary"
+              onClick={createSheet}
+              disabled={!editable || geometryPending}
+              title={
+                editDisabledReason ??
+                (geometryPending
+                  ? 'Waiting for the model to finish updating.'
+                  : undefined)
+              }
+            >
+              <Plus size={14} aria-hidden="true" /> New drawing sheet
+            </button>
+          )}
         </div>
       </section>
     );
   }
 
   const paper = drawingPaperMm(sheet.paper);
-  const message = statusMessage(status);
-  // Why the sheet cannot export as laid out: a mark runs off the paper, or
-  // (#2110) an approximate section's note has no clear place by it.
-  const offPaper =
-    offPaperReason(composed?.offPaper) ??
-    (composed && !composed.ghost ? sectionNoteRefusal(composed.page) : null);
-  // #2382: the model this sheet draws failed to rebuild. Without a kept
-  // drawing of the earlier model, nothing on screen is the design.
-  const sourceFailureReason = sourceRefusal(status.kind !== 'ready');
-  // #2463: the export alone reads the sheet as a substitution draws it;
-  // Update and the sheet's status read it as it is.
-  const exportFailureReason = substituting
-    ? exportSourceRefusal(status.kind !== 'ready')
-    : sourceFailureReason;
-  const failureBlocks = exportFailureReason !== null && keptDrawing === null;
-  // A view that cannot be drawn (a section the kernel cannot cut, a model
-  // that cannot be meshed) says so by name: it will not finish drawing.
-  const refusedView = sheet.views.find(
-    (view) => projections.get(view.viewId)?.state === 'error'
-  );
-  const refusedState = refusedView && projections.get(refusedView.viewId);
-  const refusalReason =
-    refusedView && refusedState?.state === 'error'
-      ? `${viewLabel(refusedView)} cannot be drawn: ${refusedState.message}`
-      : null;
-  const exportReason = failureBlocks
-    ? exportFailureReason
-    : !sheetReady
-      ? message
-      : refusalReason
-        ? refusalReason
-        : drawsWaiting
-          ? WAITING_ROW_REASON
-          : sheet.views.some(
-                (view) => projections.get(view.viewId)?.state !== 'ready'
-              )
-            ? outdated
-              ? 'Update the sheet to draw every view, then export.'
-              : 'Drawing the views…'
-            : brokenCount > 0
-              ? `${brokenCount === 1 ? 'An annotation has' : `${brokenCount} annotations have`} lost what ${brokenCount === 1 ? 'it measures' : 'they measure'}. Re-pick or delete ${brokenCount === 1 ? 'it' : 'them'} to export.`
-              : offPaper;
+  const startPdfBatch = () => {
+    setPdfBatch({ document, pages: [], includesOutdated: false });
+  };
   // Not blocking: on the paper, but over the border or the title block.
   const layoutWarning = (() => {
     const names = sheet.views
@@ -8724,6 +9148,26 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
             }
           />
         </div>
+        {!selectedView.detail && (
+          <ViewScaleField
+            label="View scale"
+            scale={selectedView.scale}
+            inherited={sheet.scale}
+            disabled={!editable}
+            onCommit={(scale) =>
+              run(
+                commandFactories.updateDrawingView(
+                  {
+                    sheetId: sheet.sheetId,
+                    viewId: selectedView.viewId,
+                    scale
+                  },
+                  'Scale drawing view'
+                )
+              )
+            }
+          />
+        )}
         {selectedView.section &&
           (() => {
             const section = selectedView.section;
@@ -8866,30 +9310,14 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
               );
             return (
               <>
-                <label className="drawing-field">
-                  <span>Detail scale</span>
-                  <select
-                    value={formatDrawingScale(detail.scale)}
-                    disabled={!editable}
-                    onChange={(event) => {
-                      const scale = DRAWING_SCALE_PRESETS.find(
-                        (preset) =>
-                          formatDrawingScale(preset) === event.target.value
-                      );
-                      if (scale)
-                        update({ scale: { ...scale } }, 'Scale detail');
-                    }}
-                  >
-                    {DRAWING_SCALE_PRESETS.map((preset) => (
-                      <option
-                        key={formatDrawingScale(preset)}
-                        value={formatDrawingScale(preset)}
-                      >
-                        {formatDrawingScale(preset)}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                <ViewScaleField
+                  label="Detail scale"
+                  scale={detail.scale}
+                  disabled={!editable}
+                  onCommit={(scale) => {
+                    if (scale) update({ scale }, 'Scale detail');
+                  }}
+                />
                 <DrawingNumberField
                   label={`Circle radius (${lengthUnitLabel})`}
                   value={detail.radius}
@@ -8923,6 +9351,75 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
             view: it stays aligned with it.
           </p>
         )}
+        {selectedView.customFrame &&
+          (() => {
+            // D01 (v171): a custom view's direction, as angles; each edit
+            // stores the whole frame again, one undo step.
+            const angles = drawingCustomViewAngles(selectedView.customFrame);
+            const turn = (customFrame: DrawingCustomFrame | null) => {
+              if (!customFrame) {
+                props.onStatus(
+                  'The 3D view has no camera direction to read yet. Turn the model in Build, then try again.'
+                );
+                return;
+              }
+              run(
+                commandFactories.updateDrawingView(
+                  {
+                    sheetId: sheet.sheetId,
+                    viewId: selectedView.viewId,
+                    customFrame
+                  },
+                  'Turn custom view'
+                )
+              );
+            };
+            const field = (
+              key: 'azimuth' | 'elevation' | 'roll',
+              label: string
+            ) => (
+              <DrawingNumberField
+                key={key}
+                label={label}
+                value={angles[key]}
+                disabled={!editable}
+                decimals={3}
+                trim
+                step={1}
+                canCommitOnLeave={viewStillHere(selectedView.viewId)}
+                onCommit={(value) => {
+                  const next = parseCustomViewAngles({
+                    ...angles,
+                    [key]: value
+                  });
+                  if (typeof next === 'string') props.onStatus(next);
+                  else turn(drawingCustomFrameFromAngles(next));
+                }}
+              />
+            );
+            return (
+              <>
+                <div className="drawing-field-row">
+                  {field('azimuth', 'Azimuth (°)')}
+                  {field('elevation', 'Elevation (°)')}
+                  {field('roll', 'Roll (°)')}
+                </div>
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={!editable}
+                  onClick={() => turn(readCameraFrame())}
+                >
+                  <Camera size={13} aria-hidden="true" /> Match 3D view
+                </button>
+                <p className="drawing-hint">
+                  Azimuth turns from the front toward the right side;
+                  elevation looks down from above. Lengths are true only
+                  where they lie parallel to this view.
+                </p>
+              </>
+            );
+          })()}
         <label className="drawing-check">
           <input
             type="checkbox"
@@ -9242,12 +9739,10 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         <label className="drawing-field">
           <span>New view</span>
           <select
-            value={addOrientation}
+            value={addSelection}
             disabled={!editable}
             onChange={(event) =>
-              setAddOrientation(
-                event.target.value as DrawingViewOrientation
-              )
+              setAddOrientation(event.target.value as AddViewChoice)
             }
           >
             {DRAWING_VIEW_ORIENTATIONS.map((orientation) => (
@@ -9255,6 +9750,8 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
                 {DRAWING_VIEW_LABELS[orientation]}
               </option>
             ))}
+            <option value={CUSTOM_FROM_CAMERA}>Custom: current 3D view</option>
+            <option value={CUSTOM_FROM_ANGLES}>Custom: typed angles</option>
           </select>
         </label>
         <button
@@ -9266,6 +9763,47 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
           <Plus size={13} aria-hidden="true" /> Add view
         </button>
       </div>
+      {addCustom === CUSTOM_FROM_ANGLES && (
+        <div className="drawing-field-row">
+          <label className="drawing-field">
+            <span>Azimuth (°)</span>
+            <input
+              type="number"
+              step="any"
+              value={addAngles.azimuth}
+              disabled={!editable}
+              onChange={(event) =>
+                setAddAngles((current) => ({
+                  ...current,
+                  azimuth: event.target.value
+                }))
+              }
+            />
+          </label>
+          <label className="drawing-field">
+            <span>Elevation (°)</span>
+            <input
+              type="number"
+              step="any"
+              min={-90}
+              max={90}
+              value={addAngles.elevation}
+              disabled={!editable}
+              onChange={(event) =>
+                setAddAngles((current) => ({
+                  ...current,
+                  elevation: event.target.value
+                }))
+              }
+            />
+          </label>
+        </div>
+      )}
+      {addCustom === CUSTOM_FROM_CAMERA && (
+        <p className="drawing-hint">
+          Looks the way the 3D view looks now. Turn the model in Build first.
+        </p>
+      )}
       <button
         type="button"
         className="secondary"
@@ -9590,6 +10128,8 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
               }
             : null,
           onExport: (format) => void exportSheet(format),
+          onExportAllPdf:
+            sheets.length > 1 && !substituting ? startPdfBatch : undefined,
           broken: brokenCount,
           canDeleteBroken,
           onDeleteBroken: deleteBrokenAnnotations,
@@ -9868,6 +10408,17 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
               >
                 <FileDown size={13} aria-hidden="true" /> Export PDF
               </button>
+              {sheets.length > 1 && (
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={substituting !== null}
+                  title="Export every sheet in tab order as one PDF"
+                  onClick={startPdfBatch}
+                >
+                  Export all sheets PDF
+                </button>
+              )}
               <button
                 type="button"
                 className="secondary"
@@ -10069,7 +10620,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
                       bodies,
                       view.bodyIds,
                       view.orientation,
-                      view.auxiliary || view.section?.frame
+                      drawingViewHasOwnFrame(view)
                         ? drawingViewFrame(view)
                         : undefined
                     ));
@@ -10077,7 +10628,9 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
               const box = viewPageBox(view, extent, shownSheet, document.units);
               const pad = 3;
               const ready = state?.state === 'ready';
-              const label = viewLabel(view);
+              const name = viewLabel(view);
+              const scale = differingViewScale(view, shownSheet);
+              const label = scale ? `${name} (${scale})` : name;
               const notBuilt =
                 state?.state === 'error' && state.notBuilt === true;
               const shownLabel =
@@ -10106,7 +10659,9 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
                   data-view={
                     view.section
                       ? `section-${view.section.label}`
-                      : view.orientation
+                      : view.customFrame
+                        ? 'custom'
+                        : view.orientation
                   }
                 >
                   {notBuilt && state?.state === 'error' && (
@@ -10136,7 +10691,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
                   <rect
                     className="drawing-view-hit"
                     role="button"
-                    aria-label={`${label} view`}
+                    aria-label={`${name} view`}
                     aria-pressed={view.viewId === selectedViewId}
                     x={box.x - pad}
                     y={paper.height - box.y - box.height - pad}

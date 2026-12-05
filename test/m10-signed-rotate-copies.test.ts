@@ -22,7 +22,7 @@ import {
   type ExactKernelAdapter
 } from '@openzcad/kernel-adapter/exact';
 import {
-  toUserId,
+  requireExactBody, toUserId,
   type BodyId,
   type DerivedState,
   type FeatureId,
@@ -340,7 +340,7 @@ describe(
           distanceToLine(p, line.origin, line.direction).toFixed(6)
         ).sort()
       );
-      expect(derived.bodyRepresentations[copyId]!.volume).toBeCloseTo(
+      expect(requireExactBody(derived.bodyRepresentations[copyId]!).volume).toBeCloseTo(
         VOLUME,
         6
       );
@@ -350,7 +350,7 @@ describe(
       expect(pointSet(vertices(derived, sourceId))).toEqual(
         pointSet(SOURCE_CORNERS)
       );
-      expect(derived.bodyRepresentations[sourceId]!.volume).toBeCloseTo(
+      expect(requireExactBody(derived.bodyRepresentations[sourceId]!).volume).toBeCloseTo(
         VOLUME,
         6
       );

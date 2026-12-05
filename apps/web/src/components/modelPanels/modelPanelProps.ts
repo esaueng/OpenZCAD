@@ -15,7 +15,7 @@ import type { LocalHistoryAppend } from '../../lib/localHistoryAppend';
 import type { ReactNode } from 'react';
 import type {
   BodyId,
-  BodyRepresentation,
+  DerivedBodyRepresentation,
   FeatureId,
   FeatureNode,
   ParameterKind,
@@ -52,13 +52,13 @@ export interface ModelPanelSource {
   parameterValues: Record<string, number>;
   features: FeatureNode[];
   localAppend?: LocalHistoryAppend | null;
-  representations: Record<string, BodyRepresentation>;
+  representations: Record<string, DerivedBodyRepresentation>;
   /**
    * U11: the bodies Objects lists in place of `representations` while a
    * command picks from another model than the one committed (a Boolean's
    * edit lists the inputs it consumed); absent, Objects lists those.
    */
-  objectRepresentations?: Record<string, BodyRepresentation>;
+  objectRepresentations?: Record<string, DerivedBodyRepresentation>;
   /**
    * U11: Objects rows that offer only the pick (no colour, rename, isolate,
    * hide or drag): bodies a running command lists that the frame on screen

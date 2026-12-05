@@ -1,8 +1,11 @@
 import {
+  isOperationStop,
+  primitivesFor,
   publicKeyHash,
   toBase64Url,
   toHex,
   type Bytes,
+  type GuardOptions,
   type ExternalDecapsulationKey,
   type ExternalMlDsaSigningKey
 } from '@openzcad/crypto';
@@ -121,9 +124,11 @@ async function sealSeeds(
   userId: string,
   deviceId: string,
   mlKemSeed: Uint8Array,
-  mlDsaSeed: Uint8Array
+  mlDsaSeed: Uint8Array,
+  guard?: GuardOptions
 ): Promise<PqDeviceKeyRecord['secret']> {
-  const key = await crypto.subtle.generateKey(
+  const p = primitivesFor(guard);
+  const key = await p.subtle.generateKey(
     { name: 'AES-GCM', length: 256 },
     false,
     ['encrypt', 'decrypt']
@@ -134,7 +139,7 @@ async function sealSeeds(
   plain.set(mlDsaSeed, ML_KEM_768_SEED_BYTES);
   try {
     const sealed = new Uint8Array(
-      await crypto.subtle.encrypt(
+      await p.subtle.encrypt(
         {
           name: 'AES-GCM',
           iv,
@@ -162,8 +167,11 @@ export interface PqDeviceSeeds {
  * `openPqDevicePrivateKeys` returns handles the host uses them through.
  */
 export async function openPqDeviceSeeds(
-  record: PqDeviceKeyRecord
+  record: PqDeviceKeyRecord,
+  /** The operation's guard, around the decryption (`GuardOptions`). */
+  guard?: GuardOptions
 ): Promise<PqDeviceSeeds> {
+  const p = primitivesFor(guard);
   const secret = record.secret;
   if (secret.kind !== 'sealed')
     throw new PqDeviceKeysError(
@@ -172,7 +180,7 @@ export async function openPqDeviceSeeds(
   let plain: Uint8Array;
   try {
     plain = new Uint8Array(
-      await crypto.subtle.decrypt(
+      await p.subtle.decrypt(
         {
           name: 'AES-GCM',
           iv: secret.iv,
@@ -182,7 +190,8 @@ export async function openPqDeviceSeeds(
         secret.sealed
       )
     );
-  } catch {
+  } catch (error) {
+    if (isOperationStop(error)) throw error;
     throw new PqDeviceKeysError(
       'This device’s post-quantum keys could not be opened.'
     );
@@ -225,7 +234,8 @@ async function keychainPrivateKeys(
   ctx: Pick<PqDeviceContext, 'keychainHost'>,
   device: StoredDevice,
   record: PqDeviceKeyRecord,
-  keychainKeyId: string
+  keychainKeyId: string,
+  guard?: GuardOptions
 ): Promise<PqDevicePrivateKeys | null> {
   if (keychainKeyIdOf(device) !== keychainKeyId)
     throw new PqDeviceKeysError(
@@ -233,7 +243,10 @@ async function keychainPrivateKeys(
     );
   const host = ctx.keychainHost ?? tauriKeychainHost;
   if (!host.decapsulate || !host.signPq || !host.pqPublicKeys) return null;
-  const handles = await keychainPqKeys(host, keychainKeyId);
+  const p = primitivesFor(guard);
+  const handles = await p.step(() =>
+    keychainPqKeys(host, keychainKeyId, p.hostGuard)
+  );
   if (
     !handles ||
     toHex(handles.decapsulation.publicKey) !== toHex(record.mlKemPublicKey) ||
@@ -257,7 +270,9 @@ async function keychainPrivateKeys(
 export async function openPqDevicePrivateKeys(
   ctx: Pick<PqDeviceContext, 'keychainHost'>,
   device: StoredDevice,
-  record: PqDeviceKeyRecord
+  record: PqDeviceKeyRecord,
+  /** The operation's guard, around each host call or decryption. */
+  guard?: GuardOptions
 ): Promise<PqDevicePrivateKeys> {
   const secret = record.secret;
   if (secret.kind === 'keychain') {
@@ -265,12 +280,13 @@ export async function openPqDevicePrivateKeys(
       ctx,
       device,
       record,
-      secret.keychainKeyId
+      secret.keychainKeyId,
+      guard
     );
     if (!keys) throw new PqDeviceKeysError(OUTDATED_HOST);
     return keys;
   }
-  const seeds = await openPqDeviceSeeds(record);
+  const seeds = await openPqDeviceSeeds(record, guard);
   return {
     mlKem: seeds.mlKemSeed,
     mlDsa: seeds.mlDsaSeed,
@@ -281,14 +297,20 @@ export async function openPqDevicePrivateKeys(
   };
 }
 
-/** The hybrid signing key of this device, for an approval grant. */
+/**
+ * The hybrid signing key of this device, for an approval grant. `assertActive`
+ * (the operation's guard) is checked as each signature starts and between
+ * its halves.
+ */
 export function hybridDeviceSigningKey(
   device: StoredDevice,
-  keys: PqDevicePrivateKeys
+  keys: PqDevicePrivateKeys,
+  assertActive?: () => void
 ): HybridSigningKey {
   return {
     ecdsaPrivateKey: device.signing.privateKey,
-    mlDsaSeed: keys.mlDsa
+    mlDsaSeed: keys.mlDsa,
+    ...(assertActive ? { assertActive } : {})
   };
 }
 
@@ -309,34 +331,39 @@ export function sealV2DeviceRecipient(
 /** Whether `record` holds the PQ keys of exactly this device. */
 export async function pqRecordBelongsTo(
   record: PqDeviceKeyRecord | null,
-  device: StoredDevice
+  device: StoredDevice,
+  guard?: GuardOptions
 ): Promise<boolean> {
   if (!record) return false;
   return (
     record.userId === device.userId &&
     record.deviceId === device.deviceId &&
     record.signingKeyHash ===
-      toHex(await publicKeyHash(device.signingPublicKey))
+      toHex(await publicKeyHash(device.signingPublicKey, guard))
   );
 }
 
 /** This device's stored PQ keys, or null when it has none yet. */
 export async function loadPqDeviceKeys(
   ctx: Pick<PqDeviceContext, 'pqKeys'>,
-  device: StoredDevice
+  device: StoredDevice,
+  /** The operation's guard, around the record's key check. */
+  guard?: GuardOptions
 ): Promise<PqDeviceKeyRecord | null> {
   const record = await (ctx.pqKeys ?? pqKeyStore()).loadKeys(device.userId);
-  return (await pqRecordBelongsTo(record, device)) ? record : null;
+  return (await pqRecordBelongsTo(record, device, guard)) ? record : null;
 }
 
 async function createRecord(
   ctx: PqDeviceContext,
-  device: StoredDevice
+  device: StoredDevice,
+  guard?: GuardOptions
 ): Promise<PqDeviceKeyRecord> {
+  const p = primitivesFor(guard);
   const base = {
     userId: device.userId,
     deviceId: device.deviceId,
-    signingKeyHash: toHex(await publicKeyHash(device.signingPublicKey)),
+    signingKeyHash: toHex(await publicKeyHash(device.signingPublicKey, p)),
     announcedFor: null,
     createdAt: (ctx.now ?? Date.now)()
   };
@@ -348,7 +375,8 @@ async function createRecord(
   if (keyId !== null) {
     // The seeds stay in the Keychain under the device's key id; only the
     // public halves reach the WebView.
-    const keys = await (ctx.keychainHost ?? tauriKeychainHost).createPq!(keyId);
+    const host = ctx.keychainHost ?? tauriKeychainHost;
+    const keys = await p.step(() => host.createPq!(keyId, p.hostGuard));
     return {
       ...base,
       mlKemPublicKey: new Uint8Array(keys.mlKemPublicKey),
@@ -356,9 +384,11 @@ async function createRecord(
       secret: { kind: 'keychain', keychainKeyId: keyId }
     };
   }
-  const kem = await generateMlKem768KeyPair();
-  const dsa = await generateMlDsa65KeyPair();
+  const kem = await generateMlKem768KeyPair(p);
+  let dsaSeed: Uint8Array | null = null;
   try {
+    const dsa = await generateMlDsa65KeyPair(p);
+    dsaSeed = dsa.seed;
     return {
       ...base,
       mlKemPublicKey: kem.publicKey,
@@ -367,12 +397,13 @@ async function createRecord(
         device.userId,
         device.deviceId,
         kem.seed,
-        dsa.seed
+        dsa.seed,
+        p
       )
     };
   } finally {
     kem.seed.fill(0);
-    dsa.seed.fill(0);
+    dsaSeed?.fill(0);
   }
 }
 
@@ -393,25 +424,40 @@ export interface StoredPqDeviceRecipient {
  * passkey as before.
  */
 export function storedPqDeviceRecipient(
-  ctx: Pick<PqDeviceContext, 'pqKeys' | 'keychainHost'>
+  ctx: Pick<PqDeviceContext, 'pqKeys' | 'keychainHost'> & {
+    /**
+     * The operation's guard: throws to stop. The record's key check, the
+     * seed decryption and the host calls run under it (`GuardOptions`),
+     * and it is checked again before the recipient is handed back, so a
+     * lock at any point opens no account key.
+     */
+    readonly assertActive?: () => void;
+  }
 ): StoredPqDeviceRecipient {
   const opened: PqDevicePrivateKeys[] = [];
+  const guard: GuardOptions = ctx.assertActive
+    ? { assertActive: ctx.assertActive }
+    : {};
   return {
     recipient: async (device) => {
-      const record = await loadPqDeviceKeys(ctx, device);
+      const record = await loadPqDeviceKeys(ctx, device, guard);
       if (!record) return null;
+      ctx.assertActive?.();
       const keys =
         record.secret.kind === 'keychain'
           ? await keychainPrivateKeys(
               ctx,
               device,
               record,
-              record.secret.keychainKeyId
+              record.secret.keychainKeyId,
+              guard
             )
-          : await openPqDevicePrivateKeys(ctx, device, record);
+          : await openPqDevicePrivateKeys(ctx, device, record, guard);
       if (!keys) return null;
       opened.push(keys);
       if (keys.mlDsa instanceof Uint8Array) keys.mlDsa.fill(0);
+      // `wipe` zeroes what was opened even when this throws.
+      ctx.assertActive?.();
       return sealV2DeviceRecipient(device, record, keys);
     },
     wipe: () => {
@@ -431,7 +477,8 @@ export function storedPqDeviceRecipient(
 async function recordKeysHeld(
   ctx: Pick<PqDeviceContext, 'keychainHost'>,
   device: StoredDevice,
-  record: PqDeviceKeyRecord
+  record: PqDeviceKeyRecord,
+  guard?: GuardOptions
 ): Promise<boolean> {
   const keyId = keychainKeyIdOf(device);
   if (record.secret.kind !== 'keychain') return keyId === null;
@@ -440,7 +487,8 @@ async function recordKeysHeld(
   // Without the command there is nothing to check against, and such a
   // host is refused before any announcement (`pqKeysUsableOn`).
   if (!host.pqPublicKeys) return false;
-  const held = await host.pqPublicKeys(keyId);
+  const p = primitivesFor(guard);
+  const held = await p.step(() => host.pqPublicKeys!(keyId, p.hostGuard));
   return (
     held !== null &&
     toHex(held.mlKemPublicKey) === toHex(record.mlKemPublicKey) &&
@@ -457,24 +505,118 @@ async function recordKeysHeld(
  */
 export async function getOrCreatePqDeviceKeys(
   ctx: PqDeviceContext,
-  device: StoredDevice
+  device: StoredDevice,
+  /**
+   * The operation's guard (`GuardOptions`), around every hash, key
+   * generation, seed sealing and Keychain call.
+   */
+  guard?: GuardOptions
 ): Promise<PqDeviceKeyRecord> {
   const store = pqStoreOf(ctx);
   for (let attempt = 0; attempt < 3; attempt++) {
     requireCurrent(ctx);
     const stored = await store.loadKeys(device.userId);
     if (
-      (await pqRecordBelongsTo(stored, device)) &&
-      (await recordKeysHeld(ctx, device, stored!))
+      (await pqRecordBelongsTo(stored, device, guard)) &&
+      (await recordKeysHeld(ctx, device, stored!, guard))
     )
       return stored!;
-    const created = await createRecord(ctx, device);
+    const created = await createRecord(ctx, device, guard);
     requireCurrent(ctx);
     if (await store.replaceKeysIfCurrent(stored, created)) return created;
   }
   throw new PqDeviceKeysError(
     'This device’s post-quantum keys changed in another tab. Reload and try again.'
   );
+}
+
+/**
+ * Where this page stands with the post-quantum keys `list` certifies for
+ * `device` (#2618):
+ * - `none`: not certified with PQ keys (pending: it upgrades in place), or
+ *   on a host that cannot hold PQ keys at all (`pqKeysUsableOn`);
+ * - `held`: its stored record holds exactly the certified keys;
+ * - `restored`: a desktop device whose record was missing or stale while
+ *   the Keychain still holds the certified keys: the record is rebuilt
+ *   from the host, and the next load opens K₂ by device;
+ * - `lost`: nothing here holds them (the browser's store was cleared, keys
+ *   were made again under the same id, or the Keychain lost them). Such a
+ *   device never opens its Seal 2 wrap and its id cannot be certified
+ *   again with new keys: it needs replacing.
+ */
+export async function checkCertifiedPqKeys(
+  ctx: Pick<PqDeviceContext, 'pqKeys' | 'keychainHost' | 'now'>,
+  list: AccountView['list'],
+  device: StoredDevice,
+  /**
+   * The operation's guard (`GuardOptions`): around every hash, the record's
+   * key check and the host's answer, before the cache is rebuilt.
+   */
+  guard?: GuardOptions
+): Promise<'none' | 'held' | 'restored' | 'lost'> {
+  const listed = list.devices.find(
+    (d) =>
+      d.deviceId === device.deviceId &&
+      toHex(d.signingKey) === toHex(device.signingPublicKey)
+  ) as
+    | {
+        readonly pq?: {
+          readonly mlKemKeyHash: Uint8Array;
+          readonly mlDsaKeyHash: Uint8Array;
+        } | null;
+      }
+    | undefined;
+  const pq = listed?.pq;
+  if (!pq || !pqKeysUsableOn(device, ctx)) return 'none';
+  const p = primitivesFor(guard);
+  const certifies = async (keys: DevicePqPublicKeys) =>
+    toHex(await pqPublicKeyHash('ML-KEM-768', keys.mlKemPublicKey, p)) ===
+      toHex(pq.mlKemKeyHash) &&
+    toHex(await pqPublicKeyHash('ML-DSA-65', keys.mlDsaPublicKey, p)) ===
+      toHex(pq.mlDsaKeyHash);
+  const record = await loadPqDeviceKeys(ctx, device, p);
+  if (
+    record &&
+    (await recordKeysHeld(ctx, device, record, p)) &&
+    (await certifies(record))
+  )
+    return 'held';
+  // Desktop: IndexedDB only caches the public halves of Keychain keys. A
+  // lost or stale cache is not lost keys; ask the host before saying so.
+  const keyId = keychainKeyIdOf(device);
+  const host = ctx.keychainHost ?? tauriKeychainHost;
+  if (keyId === null || !host.pqPublicKeys) return 'lost';
+  const held = await p.step(() => host.pqPublicKeys!(keyId, p.hostGuard));
+  if (!held) return 'lost';
+  const publics = {
+    mlKemPublicKey: new Uint8Array(held.mlKemPublicKey),
+    mlDsaPublicKey: new Uint8Array(held.mlDsaPublicKey)
+  };
+  if (!(await certifies(publics))) return 'lost';
+  const store = ctx.pqKeys ?? pqKeyStore();
+  const cached = await store.loadKeys(device.userId);
+  await store.replaceKeysIfCurrent(cached, {
+    userId: device.userId,
+    deviceId: device.deviceId,
+    signingKeyHash: toHex(await publicKeyHash(device.signingPublicKey, p)),
+    ...publics,
+    secret: { kind: 'keychain', keychainKeyId: keyId },
+    announcedFor: null,
+    createdAt: (ctx.now ?? Date.now)()
+  });
+  // Another tab wrote meanwhile: it holds the same host keys or newer
+  // ones, and the next check sees which.
+  return 'restored';
+}
+
+/** Whether `checkCertifiedPqKeys` finds this device's PQ keys lost. */
+export async function certifiedPqKeysLost(
+  ctx: Pick<PqDeviceContext, 'pqKeys' | 'keychainHost' | 'now'>,
+  list: AccountView['list'],
+  device: StoredDevice,
+  guard?: GuardOptions
+): Promise<boolean> {
+  return (await checkCertifiedPqKeys(ctx, list, device, guard)) === 'lost';
 }
 
 export type PqAnnouncementOutcome =

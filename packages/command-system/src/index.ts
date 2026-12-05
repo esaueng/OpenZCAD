@@ -1,3 +1,7 @@
+import {
+  assertBooleanRepickKeepsReferences,
+  validateProfileOperation
+} from '@openzcad/document-core';
 import { importedOpeningCommand } from './imported-opening';
 import {
   convertLegacySketchObject,
@@ -141,6 +145,8 @@ import {
   addDatumPoint,
   validateDatumCsysDefinition,
   validateCsysAlign,
+  validateReferenceAlign,
+  assertReferenceAlignSchema,
   validateDatumPointDefinition,
   addDatumPlane,
   addSplitFeature,
@@ -1150,6 +1156,35 @@ function validateToFaceBody(
   }
 }
 
+/**
+ * F01 (v172): a start plane names an existing datum plane, or a face of an
+ * existing body other than the extrude's own result. Whether it is parallel
+ * to the sketch, and resolves where the extrude reads it, is the build's.
+ */
+function validateStartPlaneSource(
+  document: ProjectDocument,
+  input: Pick<ExtrudeInput, 'startPlane'>,
+  ownBodyId: BodyId | undefined
+): void {
+  const plane = input.startPlane;
+  if (!plane) return;
+  if (plane.type === 'datum') {
+    const datum = findFeature(document, plane.datumFeatureId);
+    if (datum?.data.featureKind !== 'datum-plane') {
+      throw new Error(
+        `The start plane's datum plane ${plane.datumFeatureId} does not exist.`
+      );
+    }
+    return;
+  }
+  if (plane.bodyId === ownBodyId) {
+    throw new Error('An extrusion cannot start at a face of its own result.');
+  }
+  if (!document.bodyOrder.includes(plane.bodyId)) {
+    throw new Error(`The start plane's body ${plane.bodyId} does not exist.`);
+  }
+}
+
 function validateExtrudeInput(
   document: ProjectDocument,
   input: ExtrudeInput,
@@ -1159,6 +1194,7 @@ function validateExtrudeInput(
     throw new Error('Extrude requires an existing sketch.');
   }
   validateToFaceBody(document, input, ownBodyId);
+  validateStartPlaneSource(document, input, ownBodyId);
   const operation = input.operation ?? 'new-body';
   if (operation === 'new-body') {
     if (input.targetBodyId !== undefined) {
@@ -1320,26 +1356,36 @@ function validateSplitInput(
   input: SplitInput
 ): void {
   validateBodyTarget(document, input.targetBodyId);
-  if (isDatumPlaneRef(input.plane)) {
-    validateModelingPlane(document, input.plane, null);
-    return;
-  }
-  const { origin, normal } = input.plane;
-  for (const [label, value] of Object.entries({
-    'split origin X': origin.x,
-    'split origin Y': origin.y,
-    'split origin Z': origin.z
-  })) {
-    resolvedModelingValue(document, label, value);
-  }
-  const length = Math.hypot(
-    resolvedModelingValue(document, 'split normal X', normal.x),
-    resolvedModelingValue(document, 'split normal Y', normal.y),
-    resolvedModelingValue(document, 'split normal Z', normal.z)
-  );
-  if (!Number.isFinite(length) || length <= 1e-12) {
-    throw new Error('Split plane normal must be finite and non-zero.');
-  }
+  // M11 (v170): every tool of a Split by several tools, the plane first.
+  const tools = [input.plane, ...(input.tools ?? [])];
+  tools.forEach((plane, index) => {
+    const named = (what: string) =>
+      tools.length > 1 ? `split tool ${index + 1} ${what}` : `split ${what}`;
+    if (isDatumPlaneRef(plane)) {
+      validateModelingPlane(document, plane, null);
+      return;
+    }
+    const { origin, normal } = plane;
+    for (const [label, value] of Object.entries({
+      [named('origin X')]: origin.x,
+      [named('origin Y')]: origin.y,
+      [named('origin Z')]: origin.z
+    })) {
+      resolvedModelingValue(document, label, value);
+    }
+    const length = Math.hypot(
+      resolvedModelingValue(document, named('normal X'), normal.x),
+      resolvedModelingValue(document, named('normal Y'), normal.y),
+      resolvedModelingValue(document, named('normal Z'), normal.z)
+    );
+    if (!Number.isFinite(length) || length <= 1e-12) {
+      throw new Error(
+        tools.length > 1
+          ? `Split tool ${index + 1} normal must be finite and non-zero.`
+          : 'Split plane normal must be finite and non-zero.'
+      );
+    }
+  });
 }
 
 function validateHoleInput(
@@ -2423,6 +2469,16 @@ function validateModelingFeatureUpdate(
   const preview = updateFeature(document, input);
   const feature = findFeature(preview, input.featureId)!;
   validateFeatureHistoryPosition(preview, input.featureId);
+  // M11: a re-pick that would re-point a later reference at another body's
+  // face is refused by name, never rebound. A check, not part of the edit:
+  // a command log recorded before it replays unchanged.
+  if (feature.data.featureKind === 'boolean') {
+    assertBooleanRepickKeepsReferences(
+      document,
+      feature.featureId,
+      feature.data.targetBodyIds
+    );
+  }
   switch (feature.data.featureKind) {
     case 'extrude':
       validateExtrudeInput(
@@ -2435,7 +2491,10 @@ function validateModelingFeatureUpdate(
           targetBodyId: feature.data.targetBodyId,
           profile: feature.data.profile,
           profiles: feature.data.profiles,
-          ...(feature.data.toFace ? { toFace: feature.data.toFace } : {})
+          ...(feature.data.toFace ? { toFace: feature.data.toFace } : {}),
+          ...(feature.data.startPlane
+            ? { startPlane: feature.data.startPlane }
+            : {})
         },
         feature.bodyId
       );
@@ -2595,7 +2654,8 @@ function validateModelingFeatureUpdate(
       validateSplitInput(preview, {
         name: feature.name,
         targetBodyId: feature.data.targetBodyId,
-        plane: feature.data.plane
+        plane: feature.data.plane,
+        ...(feature.data.tools ? { tools: feature.data.tools } : {})
       });
       break;
     case 'hole':
@@ -3031,6 +3091,7 @@ export const commandFactories = {
       withIds,
       (document) => revolveSketch(document, withIds).document,
       (document) => {
+        validateProfileOperation(document, withIds);
         if (!findSketch(document, payload.sketchId)) {
           throw new Error('Revolve requires an existing sketch.');
         }
@@ -3052,6 +3113,7 @@ export const commandFactories = {
       withIds,
       (document) => loftSections(document, withIds).document,
       (document) => {
+        validateProfileOperation(document, withIds);
         if (withIds.sections.length < 2) {
           throw new Error('Loft requires at least two profile sections.');
         }
@@ -3075,6 +3137,7 @@ export const commandFactories = {
       withIds,
       (document) => sweepProfile(document, withIds).document,
       (document) => {
+        validateProfileOperation(document, withIds);
         if (!findSketch(document, withIds.profile.sketchId)) {
           throw new Error('Sweep profile sketch not found.');
         }
@@ -3179,6 +3242,13 @@ export const commandFactories = {
         if (payload.axisRotation)
           validateDatumAxisRef(document, payload.axisRotation.axis, null);
         validateCsysAlign(document, payload.csysAlign, null);
+        assertReferenceAlignSchema(payload, document.schemaVersion);
+        validateReferenceAlign(
+          document,
+          payload.referenceAlign,
+          null,
+          payload.targetBodyId
+        );
       }
     );
   },
@@ -3193,7 +3263,10 @@ export const commandFactories = {
     );
   },
   splitBody(payload: SplitInput): CommandDefinition<SplitInput> {
-    const withIds = { ...payload, ids: payload.ids ?? createSplitFeatureIds() };
+    const withIds = {
+      ...payload,
+      ids: payload.ids ?? createSplitFeatureIds(payload.pieceSides?.length ?? 2)
+    };
     return makeCommand(
       'feature.split',
       'Split body',
@@ -5328,10 +5401,17 @@ export function commandsForCadPatch(
           throw new Error(
             'Raised-feature separation requires an unmodified imported source.'
           );
-        const measured = ownEntry(
+        const projected = ownEntry(
           projectedDocument.derived.bodyRepresentations,
           bodyId
-        )?.topology?.recognizedPlanarEmboss;
+        );
+        // W01 S3: never validated against a body whose analysis has not
+        // run; the caller rebuilds it exactly first.
+        if (projected?.analysis === 'pending')
+          throw new Error(
+            'The body is still being analysed. Try again once it finishes.'
+          );
+        const measured = projected?.topology?.recognizedPlanarEmboss;
         if (
           !measured ||
           JSON.stringify(measured) !== JSON.stringify(operation.selection)

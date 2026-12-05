@@ -18,6 +18,11 @@ import {
 } from './exact-thread';
 import { drillFeatureBores } from './exact-point-hole-cuts';
 import { splitRefusalReason } from './exact-split-contact';
+import {
+  cutBySplitTools,
+  splitPiecesChanged,
+  type SplitToolPlane
+} from './exact-split-tools';
 import { requireValidSolid } from './kernel-validation';
 import { descendsFromMultiToolSubtract } from './exact-legacy-repair-guard';
 import {
@@ -42,13 +47,17 @@ import { type FaceEvolutionPayloadV1, type RemusKernel } from './remus-runtime';
 import {
   booleanConsumedBodyIds,
   documentPrintClearance,
+  featureWrittenBodyIds,
   featureReadsPrintClearance,
   findSketch,
   listFeaturesInOrder,
   resolveParamValue,
   validateExtrudeExtent,
   extrudeParamResolver,
-  validateKeepOriginals
+  validateKeepOriginals,
+  EXTRUDE_START_PLANE_NOT_PARALLEL,
+  EXTRUDE_START_PLANE_UNRESOLVED,
+  extrudeStartPlaneOffset
 } from '@openzcad/document-core';
 import { throughAllSpan, unionBounds } from './through-all';
 import { resolveToFaceTarget, toFaceSweepFeature } from './extrude-options';
@@ -72,6 +81,8 @@ import {
   pathStationAt,
   pathTurnDeg,
   csysAlignMatrix,
+  referenceAlignMatrix,
+  type ReferenceAlignGeometry,
   csysDatumAxis,
   offsetDatumPoint,
   placementDatumCsys,
@@ -105,15 +116,19 @@ import {
   millimetresPerUnit,
   isDatumPlaneRef,
   transformStampBodyIds,
+  splitPiecesProblem,
   filletVertexRadiiProblem,
   filletRadiusStationsProblem,
   type BodyId,
   type DatumPlaneSource,
   type DatumPointSource,
   type FaceReferenceRepair,
+  type FeatureId,
   type FeatureNode,
   type ModelingPlaneReference,
-  type ParamValue
+  type ParamValue,
+  type TransformReferenceAlign,
+  type Vector3
 } from '@openzcad/shared';
 import type {
   ExactBuildResult,
@@ -186,6 +201,7 @@ import {
   targetBodyUnavailable
 } from './adapter-refusal';
 import type { BlendRefusal } from './exact-blend-refusal';
+import { resolveTopologyReference } from './topology-lineage';
 import {
   resolveEdgeModifierEdges,
   resolveFeatureFaces
@@ -193,6 +209,7 @@ import {
 import {
   bodyName,
   copyShapeWithVerifiedLineage,
+  faceAttachmentCandidatesForShape,
   formatMeasuredVolume,
   importMeshSolid,
   inheritMeshOrigin,
@@ -1102,17 +1119,78 @@ function exactAddSpan(
   };
 }
 
-function buildExtrudeFeature(
+/**
+ * F01 (v172): the extrude a start plane stands for at this history
+ * position: the plane, re-found here (a datum plane as its own feature
+ * resolved it, a face through its verified lineage), becomes the start
+ * offset it puts the start at, and every extent after this is measured from
+ * it as from that offset. A plane that no longer resolves, or is no longer
+ * parallel to the sketch, refuses by name. The stored feature is never
+ * rewritten.
+ */
+function startPlaneFeature(
   ctx: FeatureBuildContext,
   feature: FeatureNode,
   data: FeatureDataOf<'extrude'>
+): { feature: FeatureNode; data: FeatureDataOf<'extrude'> } {
+  const { kernel, document, scope, result } = ctx;
+  const { startPlane, ...rest } = data;
+  if (!startPlane) return { feature, data };
+  const sketch = result.sketchBases.get(data.sketchId);
+  if (!sketch) {
+    throw new Error(
+      'Referenced sketch is unavailable at this point in history.'
+    );
+  }
+  let plane;
+  try {
+    plane = resolvePlaneRefAtHistory(
+      kernel,
+      document,
+      startPlane,
+      { kind: 'Extrude', name: feature.name },
+      result,
+      scope
+    );
+  } catch (error) {
+    throw new Error(
+      `${EXTRUDE_START_PLANE_UNRESOLVED} ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error }
+    );
+  }
+  const offset = extrudeStartPlaneOffset(sketch, plane);
+  if (offset === null) {
+    const cosine = Math.min(
+      1,
+      Math.abs(
+        plane.normal.x * sketch.normal.x +
+          plane.normal.y * sketch.normal.y +
+          plane.normal.z * sketch.normal.z
+      )
+    );
+    const degrees =
+      Math.round(((Math.acos(cosine) * 180) / Math.PI) * 100) / 100;
+    throw new Error(
+      `${EXTRUDE_START_PLANE_NOT_PARALLEL} it leans ${degrees}° off the sketch plane; pick a plane parallel to the sketch.`
+    );
+  }
+  const started = { ...rest, ...(offset === 0 ? {} : { startOffset: offset }) };
+  return { feature: { ...feature, data: started }, data: started };
+}
+
+function buildExtrudeFeature(
+  ctx: FeatureBuildContext,
+  stored: FeatureNode,
+  storedData: FeatureDataOf<'extrude'>
 ): void {
   const { kernel, document, scope, result } = ctx;
   // Every stored extent, blind included: an unknown end condition or a
   // stray side must fail closed, not rebuild at the dormant distance. Zeroes
   // resolve as at entry, so a draft whose parameter has since left 0 beside
   // a back distance refuses here by name.
-  validateExtrudeExtent(data, extrudeParamResolver(document, scope));
+  validateExtrudeExtent(storedData, extrudeParamResolver(document, scope));
+  // F01 (v172): from here a start plane is the start offset it resolves to.
+  const { feature, data } = startPlaneFeature(ctx, stored, storedData);
   if (feature.bodyId) {
     // A through-all cut sweeps a derived blind span; everything after this
     // point (the overlap check, the boolean, the coplanar retry) treats it as
@@ -1219,12 +1297,13 @@ function buildExtrudeFeature(
     if (operation === 'new-body') {
       // Recorded so a later boolean can rebuild this exact tool with pierce
       // travel (`exact-pierce-tool.ts`) while these handles are still it.
-      // Not for a to-face extrude: that rebuild reads the stored feature,
+      // Not for a to-face extrude, or one that starts from a plane (v172):
+      // that rebuild reads the stored feature,
       // whose distance is dormant, and the face it derives one from need not
       // be where it was by the boolean's position.
       result.shapes.set(
         feature.bodyId,
-        data.endCondition === 'to-face'
+        data.endCondition === 'to-face' || storedData.startPlane
           ? extrusion
           : {
               ...extrusion,
@@ -1236,344 +1315,387 @@ function buildExtrudeFeature(
       );
       return;
     }
-    const targetBodyId = data.targetBodyId;
-    if (!targetBodyId) {
-      throw new Error(`Stored ${operation} extrusion has no target body.`);
-    }
-    if (result.consumed.has(targetBodyId)) {
-      throw new Error(
-        `Stored ${operation} target ${bodyName(document, targetBodyId)} was already consumed.`
-      );
-    }
-    if (result.meshBodies.has(targetBodyId)) {
-      throw meshBooleanUnsupportedError(bodyName(document, targetBodyId));
-    }
-    const target = result.shapes.get(targetBodyId);
-    if (!target) {
-      throw targetBodyUnavailable(
-        `Stored ${operation} target ${bodyName(document, targetBodyId)} is unavailable.`
-      );
-    }
-    const targetBody = inferenceBodyForShape(
-      kernel,
-      target,
-      targetBodyId,
-      bodyName(document, targetBodyId)
-    );
-    const extrusionBody = inferenceBodyForShape(
-      kernel,
-      extrusion,
-      feature.bodyId,
-      feature.name
-    );
-    // A through-all tool carries empty travel from a possibly distant sketch
-    // plane, so neither its size nor the whole target's is the scale of the
-    // cut. The overlap can only lie where the two bounding boxes meet, so it
-    // is measured against that region (a small hole in a big block is a thin
-    // column, not the block); the remove-everything guard below is measured
-    // against the target, whose remainder it judges.
-    const throughAll = data.endCondition === 'through-all';
-    const overlapTolerance =
-      throughAll || toNext
-        ? overlapRegionTolerance(targetBody, extrusionBody)
-        : extrudeVolumeTolerance(targetBody, extrusionBody);
-    // Null where the kernel declines the measure (`sharedShapeVolume`): the
-    // operation then runs, and its own result answers the same question.
-    const sharedVolume = sharedShapeVolume(
-      kernel,
-      target,
-      extrusion,
-      targetBody,
-      extrusionBody,
-      overlapTolerance
-    );
-    // Wording unchanged on purpose: `isMeasuredZeroOverlap` in the web app
-    // matches this sentence to tell a measured zero-overlap candidate from
-    // a kernel refusal.
-    const noLongerOverlaps = () =>
-      new Error(
-        `Stored ${operation} extrusion no longer overlaps ${targetBody.name}; operation was not re-inferred.`
-      );
-    // A cut needs shared material: with none there is nothing to remove, and
-    // that can be settled before doing any work. That holds for through-all
-    // too, whose span covers the target along the normal but not a profile
-    // moved off the target's footprint. An intersect with no shared material
-    // would be an empty body (ZC-060), so it is refused the same way.
-    if (
-      (operation === 'cut' || operation === 'intersect') &&
-      sharedVolume !== null &&
-      sharedVolume <= 0
-    ) {
-      throw noLongerOverlaps();
-    }
-    const targetSolid = collapseShape(kernel, target);
-    const operandNames = [targetBody.name, extrusionBody.name];
-    const combine = (tool: ExactShape) => {
-      const operandLineage = [
-        booleanOperandLineage(kernel, target, 'target'),
-        booleanOperandLineage(kernel, tool, 'tool')
-      ];
-      const extrusionSolid = collapseShape(kernel, tool);
-      // GEOMETRY COMES FROM THE TYPED DETAILED ENTRY POINTS, through the
-      // cancellable twin when this rebuild carries a token. It keeps the
-      // kernel's exact-only policy: a boolean the exact pipeline cannot do
-      // refuses here by its named reason instead of shipping an approximate
-      // body. Provenance is read afterwards, from a separate probe that
-      // cannot touch this result — see `exact-boolean-evolution.ts`.
-      const coaxial =
-        operation === 'cut'
-          ? tryExactCoaxialCylinderCut(kernel, targetSolid, extrusionSolid)
-          : null;
-      const union =
-        operation === 'add'
-          ? fuseUniformSolidChecked(
-              kernel,
-              [...target.solids, ...tool.solids],
-              [
-                ...target.solids.map(() => targetBody.name),
-                ...tool.solids.map(() => extrusionBody.name)
-              ],
-              undefined,
-              ctx.strictVerdicts !== undefined
-            )
-          : null;
-      const solid = union
-        ? union.solid
-        : unifyBooleanFaces(
-            kernel,
-            coaxial ??
-              (operation === 'intersect'
-                ? exactIntersectWithCancellation(
-                    kernel,
-                    targetSolid,
-                    extrusionSolid,
-                    ctx.cancellation,
-                    operandNames
-                  )
-                : exactCutWithCancellation(
-                    kernel,
-                    targetSolid,
-                    extrusionSolid,
-                    ctx.cancellation,
-                    operandNames
-                  ))
-          );
-      return { tool, operandLineage, extrusionSolid, coaxial, solid, union };
-    };
-    let combined: ReturnType<typeof combine>;
-    try {
-      combined = combine(extrusion);
-    } catch (error) {
-      // remus#953: a tool whose start cap lies on the target's face is
-      // refused; the same tool with a hair of travel across the face is not,
-      // and where the gate holds that travel cannot change the result. The
-      // user's refusal stands if the gate fails or the twin is refused too.
-      // Intersect is never pierced, as for the Boolean feature: the pierce
-      // is qualified only for the cut and add it was proved against.
-      combined = retryCoplanarRefusal(
-        error,
-        () =>
-          // A to-next tool is regions of the target, not the swept feature
-          // a pierced twin rebuilds.
-          operation === 'intersect' || toNext || slanted || curved
-            ? null
-            : piercedExtrudeTool(
-                ctx,
-                sweepFeature,
-                target.solids,
-                extrusion.solids,
-                operation
-              ),
-        combine
-      );
-    }
-    // Some coplanar fuses return exact geometry but fail the strict solid
-    // gate. Try the same qualified, geometry-preserving travel used for a
-    // typed coplanar refusal; never accept an invalid result or extend a
-    // tool through an existing hole or a thin cavity roof.
-    if (combined.union && verdictRefusesUnion(combined.union.verdict)) {
-      if (combined.tool === extrusion && !toNext && !slanted && !curved) {
-        const pierced = piercedExtrudeTool(
-          ctx,
-          sweepFeature,
-          target.solids,
-          extrusion.solids,
-          // Only an add reaches the union gate.
-          'add'
-        );
-        if (pierced) combined = combine(pierced);
-      }
-      if (combined.union && verdictRefusesUnion(combined.union.verdict)) {
-        throw new AdapterRefusal(
-          'union_not_solid',
-          'Union produced an open, non-manifold, or inconsistently ' +
-            'oriented result. Adjust the overlap or placement and try again.'
-        );
-      }
-    }
-    const { operandLineage, extrusionSolid, coaxial, solid } = combined;
-    const resultVolume = kernel.volume(solid, MEASUREMENT_DEFLECTION);
-    // The Boolean feature's subtract gate (#2075), for the same operation
-    // reached through an extrusion: a cut can only remove, so material the
-    // result holds outside its target is a wrong body. A result that leaves
-    // the target's box is refused on that alone, and the target's faces are
-    // searched for the material whatever the volumes say: a removal that
-    // matches the measured overlap can hide a gain behind an equal loss.
-    if (operation === 'cut' && coaxial === null) {
-      const gained = cutGainedMaterialRefusalFor(
-        kernel,
-        'cut',
-        targetSolid,
-        extrusionSolid,
-        solid,
-        operandNames[0]
-      );
-      if (gained) throw gained;
-    }
-    // The Boolean feature's intersect gate (#1244), for the same operation
-    // reached through an extrusion: material the result holds outside the
-    // target or the extrusion is a wrong body, whatever route rebuilt it.
-    if (operation === 'intersect') {
-      const witness = intersectKeptOutsideMaterialWitness(
-        kernel,
-        targetSolid,
-        extrusionSolid,
-        solid
-      );
-      if (witness) {
-        throw intersectKeptOutsideMaterialRefusal(witness, [
-          operandNames[0]!,
-          operandNames[1]!
-        ]);
-      }
-    }
-    if (combined.union) {
-      ctx.strictVerdicts?.set(solid, combined.union.verdict);
-    }
-    // The overlap the kernel declined to measure, read from the body it did
-    // build: a cut removes exactly the shared material, an intersection is
-    // it, and a union holds it once where the operands hold it twice. Each
-    // is a difference of exact volumes, held to the bar the measure uses.
-    const builtOverlap = (): number => {
-      const overlap =
-        operation === 'intersect'
-          ? resultVolume
-          : operation === 'cut'
-            ? targetBody.volume - resultVolume
-            : targetBody.volume + extrusionBody.volume - resultVolume;
-      return overlap > overlapTolerance ? overlap : 0;
-    };
-    // A cut with no measure of what it should remove. The kernel is known to
-    // hand back a target untouched although the tool overlaps it
-    // (`result-acceptance.ts`), and a removal it did make proves only that
-    // it removed something, not all of the overlap: a result that kept
-    // material inside the target and the tool is a wrong body however much
-    // it took. A point inside all three bodies settles that, whatever was
-    // removed. A cut that removed nothing and keeps no such point leaves the
-    // overlap unknown, so "no longer overlaps" would be a claim.
-    if (operation === 'cut' && sharedVolume === null) {
-      const kept = cutRetainedToolMaterialWitness(
-        kernel,
-        targetSolid,
-        extrusionSolid,
-        solid
-      );
-      if (kept) throw cutKeptToolMaterialRefusal('cut', kept);
-      const keptOnMeshes = cutRetainedToolMaterialMeshWitness(
-        kernel,
-        targetSolid,
-        extrusionSolid,
-        solid
-      );
-      if (keptOnMeshes) {
-        throw cutKeptToolMaterialMeshRefusal('cut', keptOnMeshes);
-      }
-      if (builtOverlap() <= 0) throw extrusionOverlapUnmeasured();
-    }
-    // An add only needs the two to meet. Shared volume cannot answer that —
-    // a boss grown off the face it was sketched on meets its target exactly
-    // there and shares none — so contact is measured by exact distance. A
-    // pierced tool has already proved it: its gate found the cap lying on a
-    // boundary face of the target, material on one side and air on the
-    // other — and the exact contact probes refuse that very configuration.
-    if (
-      operation === 'add' &&
-      (sharedVolume ?? builtOverlap()) <= 0 &&
-      combined.tool === extrusion &&
-      !shapesShareMaterialOrTouch(kernel, target, extrusion)
-    ) {
-      throw noLongerOverlaps();
-    }
-    const resultBounds = kernel.boundingBox(solid);
-    const resultBody: ExtrudeInferenceBody = {
-      bodyId: feature.bodyId,
-      name: feature.name,
-      volume: resultVolume,
-      bbox: {
-        min: {
-          x: resultBounds[0]!,
-          y: resultBounds[1]!,
-          z: resultBounds[2]!
-        },
-        max: {
-          x: resultBounds[3]!,
-          y: resultBounds[4]!,
-          z: resultBounds[5]!
-        }
-      }
-    };
-    const removalTolerance = throughAll
-      ? extrudeVolumeTolerance(targetBody, targetBody)
-      : extrudeVolumeTolerance(targetBody, extrusionBody);
-    if (operation === 'cut' && resultBody.volume <= removalTolerance) {
-      throw new Error(
-        `Stored cut extrusion would remove all of ${targetBody.name}; operation was not changed.`
-      );
-    }
-    if (operation === 'intersect' && resultBody.volume <= removalTolerance) {
-      throw new Error(
-        `Stored intersect extrusion would leave nothing of ${targetBody.name}; operation was not changed.`
-      );
-    }
-    result.consumed.add(targetBodyId);
-    // One target solid and one tool solid is what the kernel's pairwise
-    // entity-evolution entry points take, and only then do the operand
-    // handles the payload names match the lineage measured above. A
-    // multi-solid operand, or a cut the exact coaxial path took, keeps carrier
-    // lineage and records the reason.
-    const pairwise =
-      target.solids.length === 1 && combined.tool.solids.length === 1;
-    const evidence =
-      coaxial !== null
-        ? declinedBooleanEvidence(COAXIAL_CUT_DECLINED)
-        : pairwise
-          ? probeBooleanEntityEvolution({
-              kernel,
-              operation: operation === 'add' ? 'fuse' : operation,
-              a: targetSolid,
-              b: extrusionSolid,
-              shipped: solid,
-              unify: (candidate) =>
-                operation === 'add'
-                  ? unifyUnionFaces(kernel, candidate)
-                  : unifyBooleanFaces(kernel, candidate),
-              operands: operandLineage
-            })
-          : declinedBooleanEvidence(
-              `The ${operation} extrude reduced more than one solid per operand.`
-            );
-    result.shapes.set(feature.bodyId, {
-      solids: [solid],
-      // The target's faces and the tool's own caps and walls keep their
-      // identity wherever either derivation can prove it, so a sketch on the
-      // boss, or on the plate beside it, still has a face to attach to.
-      lineage: deriveBooleanLineage({
-        evidence,
-        producingFeatureId: feature.featureId,
-        operands: operandLineage,
-        resultCandidates: topologyCandidatesForSolid(kernel, solid)
-      })
+    buildProfileBoolean(ctx, feature, extrusion, operation, data.targetBodyId, {
+      throughAll: data.endCondition === 'through-all',
+      tightOverlap: Boolean(toNext),
+      sweepFeature: toNext || slanted || curved ? undefined : sweepFeature
     });
+  }
+}
+
+/** Apply the same stored-operation checks to each kind of solid profile tool. */
+function buildProfileBoolean(
+  ctx: FeatureBuildContext,
+  feature: FeatureNode,
+  extrusion: ExactShape,
+  operation: 'add' | 'cut' | 'intersect',
+  targetBodyId: BodyId | undefined,
+  {
+    throughAll = false,
+    tightOverlap = false,
+    sweepFeature
+  }: {
+    throughAll?: boolean;
+    tightOverlap?: boolean;
+    sweepFeature?: FeatureNode;
+  } = {}
+): void {
+  const { kernel, document, result } = ctx;
+  const toolName =
+    feature.featureKind === 'extrude' ? 'extrusion' : feature.featureKind;
+  if (!feature.bodyId || !targetBodyId) {
+    throw new Error(`Stored ${operation} ${toolName} has no target body.`);
+  }
+  if (result.consumed.has(targetBodyId)) {
+    throw new Error(
+      `Stored ${operation} target ${bodyName(document, targetBodyId)} was already consumed.`
+    );
+  }
+  if (result.meshBodies.has(targetBodyId)) {
+    throw meshBooleanUnsupportedError(bodyName(document, targetBodyId));
+  }
+  const target = result.shapes.get(targetBodyId);
+  if (!target) {
+    throw targetBodyUnavailable(
+      `Stored ${operation} target ${bodyName(document, targetBodyId)} is unavailable.`
+    );
+  }
+  const targetBody = inferenceBodyForShape(
+    kernel,
+    target,
+    targetBodyId,
+    bodyName(document, targetBodyId)
+  );
+  const extrusionBody = inferenceBodyForShape(
+    kernel,
+    extrusion,
+    feature.bodyId,
+    feature.name
+  );
+  // A through-all tool carries empty travel from a possibly distant sketch
+  // plane, so neither its size nor the whole target's is the scale of the
+  // cut. The overlap can only lie where the two bounding boxes meet, so it
+  // is measured against that region (a small hole in a big block is a thin
+  // column, not the block); the remove-everything guard below is measured
+  // against the target, whose remainder it judges.
+  const overlapTolerance =
+    throughAll || tightOverlap
+      ? overlapRegionTolerance(targetBody, extrusionBody)
+      : extrudeVolumeTolerance(targetBody, extrusionBody);
+  // Null where the kernel declines the measure (`sharedShapeVolume`): the
+  // operation then runs, and its own result answers the same question.
+  const sharedVolume = sharedShapeVolume(
+    kernel,
+    target,
+    extrusion,
+    targetBody,
+    extrusionBody,
+    overlapTolerance
+  );
+  // Wording unchanged on purpose: `isMeasuredZeroOverlap` in the web app
+  // matches this sentence to tell a measured zero-overlap candidate from
+  // a kernel refusal.
+  const noLongerOverlaps = () =>
+    new Error(
+      `Stored ${operation} ${toolName} no longer overlaps ${targetBody.name}; operation was not re-inferred.`
+    );
+  // A cut needs shared material: with none there is nothing to remove, and
+  // that can be settled before doing any work. That holds for through-all
+  // too, whose span covers the target along the normal but not a profile
+  // moved off the target's footprint. An intersect with no shared material
+  // would be an empty body (ZC-060), so it is refused the same way.
+  if (
+    (operation === 'cut' || operation === 'intersect') &&
+    sharedVolume !== null &&
+    sharedVolume <= 0
+  ) {
+    throw noLongerOverlaps();
+  }
+  const targetSolid = collapseShape(kernel, target);
+  const operandNames = [targetBody.name, extrusionBody.name];
+  const combine = (tool: ExactShape) => {
+    const operandLineage = [
+      booleanOperandLineage(kernel, target, 'target'),
+      booleanOperandLineage(kernel, tool, 'tool')
+    ];
+    const extrusionSolid = collapseShape(kernel, tool);
+    // GEOMETRY COMES FROM THE TYPED DETAILED ENTRY POINTS, through the
+    // cancellable twin when this rebuild carries a token. It keeps the
+    // kernel's exact-only policy: a boolean the exact pipeline cannot do
+    // refuses here by its named reason instead of shipping an approximate
+    // body. Provenance is read afterwards, from a separate probe that
+    // cannot touch this result — see `exact-boolean-evolution.ts`.
+    const coaxial =
+      operation === 'cut'
+        ? tryExactCoaxialCylinderCut(kernel, targetSolid, extrusionSolid)
+        : null;
+    const union =
+      operation === 'add'
+        ? fuseUniformSolidChecked(
+            kernel,
+            [...target.solids, ...tool.solids],
+            [
+              ...target.solids.map(() => targetBody.name),
+              ...tool.solids.map(() => extrusionBody.name)
+            ],
+            undefined,
+            ctx.strictVerdicts !== undefined,
+            // The result is published as the feature's body: mesh the gate at
+            // its held chord, so measurement reuses this mesh after an edit.
+            feature.bodyId === undefined
+              ? undefined
+              : ctx.heldDisplayDeflection?.(feature.bodyId),
+            1 / millimetresPerUnit(ctx.document.units)
+          )
+        : null;
+    const solid = union
+      ? union.solid
+      : unifyBooleanFaces(
+          kernel,
+          coaxial ??
+            (operation === 'intersect'
+              ? exactIntersectWithCancellation(
+                  kernel,
+                  targetSolid,
+                  extrusionSolid,
+                  ctx.cancellation,
+                  operandNames
+                )
+              : exactCutWithCancellation(
+                  kernel,
+                  targetSolid,
+                  extrusionSolid,
+                  ctx.cancellation,
+                  operandNames
+                ))
+        );
+    return { tool, operandLineage, extrusionSolid, coaxial, solid, union };
+  };
+  let combined: ReturnType<typeof combine>;
+  try {
+    combined = combine(extrusion);
+  } catch (error) {
+    // remus#953: a tool whose start cap lies on the target's face is
+    // refused; the same tool with a hair of travel across the face is not,
+    // and where the gate holds that travel cannot change the result. The
+    // user's refusal stands if the gate fails or the twin is refused too.
+    // Intersect is never pierced, as for the Boolean feature: the pierce
+    // is qualified only for the cut and add it was proved against.
+    combined = retryCoplanarRefusal(
+      error,
+      () =>
+        operation === 'intersect' || !sweepFeature
+          ? null
+          : piercedExtrudeTool(
+              ctx,
+              sweepFeature,
+              target.solids,
+              extrusion.solids,
+              operation
+            ),
+      combine
+    );
+  }
+  // Some coplanar fuses return exact geometry but fail the strict solid
+  // gate. Try the same qualified, geometry-preserving travel used for a
+  // typed coplanar refusal; never accept an invalid result or extend a
+  // tool through an existing hole or a thin cavity roof.
+  if (combined.union && verdictRefusesUnion(combined.union.verdict)) {
+    if (combined.tool === extrusion && sweepFeature) {
+      const pierced = piercedExtrudeTool(
+        ctx,
+        sweepFeature,
+        target.solids,
+        extrusion.solids,
+        // Only an add reaches the union gate.
+        'add'
+      );
+      if (pierced) combined = combine(pierced);
+    }
+    if (combined.union && verdictRefusesUnion(combined.union.verdict)) {
+      throw new AdapterRefusal(
+        'union_not_solid',
+        'Union produced an open, non-manifold, or inconsistently ' +
+          'oriented result. Adjust the overlap or placement and try again.'
+      );
+    }
+  }
+  const { operandLineage, extrusionSolid, coaxial, solid } = combined;
+  const resultVolume = kernel.volume(solid, MEASUREMENT_DEFLECTION);
+  // The Boolean feature's subtract gate (#2075), for the same operation
+  // reached through an extrusion: a cut can only remove, so material the
+  // result holds outside its target is a wrong body. A result that leaves
+  // the target's box is refused on that alone, and the target's faces are
+  // searched for the material whatever the volumes say: a removal that
+  // matches the measured overlap can hide a gain behind an equal loss.
+  if (operation === 'cut' && coaxial === null) {
+    const gained = cutGainedMaterialRefusalFor(
+      kernel,
+      'cut',
+      targetSolid,
+      extrusionSolid,
+      solid,
+      operandNames[0]
+    );
+    if (gained) throw gained;
+  }
+  // The Boolean feature's intersect gate (#1244), for the same operation
+  // reached through an extrusion: material the result holds outside the
+  // target or the extrusion is a wrong body, whatever route rebuilt it.
+  if (operation === 'intersect') {
+    const witness = intersectKeptOutsideMaterialWitness(
+      kernel,
+      targetSolid,
+      extrusionSolid,
+      solid
+    );
+    if (witness) {
+      throw intersectKeptOutsideMaterialRefusal(witness, [
+        operandNames[0]!,
+        operandNames[1]!
+      ]);
+    }
+  }
+  if (combined.union) {
+    ctx.strictVerdicts?.set(solid, combined.union.verdict);
+  }
+  // The overlap the kernel declined to measure, read from the body it did
+  // build: a cut removes exactly the shared material, an intersection is
+  // it, and a union holds it once where the operands hold it twice. Each
+  // is a difference of exact volumes, held to the bar the measure uses.
+  const builtOverlap = (): number => {
+    const overlap =
+      operation === 'intersect'
+        ? resultVolume
+        : operation === 'cut'
+          ? targetBody.volume - resultVolume
+          : targetBody.volume + extrusionBody.volume - resultVolume;
+    return overlap > overlapTolerance ? overlap : 0;
+  };
+  // A cut with no measure of what it should remove. The kernel is known to
+  // hand back a target untouched although the tool overlaps it
+  // (`result-acceptance.ts`), and a removal it did make proves only that
+  // it removed something, not all of the overlap: a result that kept
+  // material inside the target and the tool is a wrong body however much
+  // it took. A point inside all three bodies settles that, whatever was
+  // removed. A cut that removed nothing and keeps no such point leaves the
+  // overlap unknown, so "no longer overlaps" would be a claim.
+  if (operation === 'cut' && sharedVolume === null) {
+    const kept = cutRetainedToolMaterialWitness(
+      kernel,
+      targetSolid,
+      extrusionSolid,
+      solid
+    );
+    if (kept) throw cutKeptToolMaterialRefusal('cut', kept);
+    const keptOnMeshes = cutRetainedToolMaterialMeshWitness(
+      kernel,
+      targetSolid,
+      extrusionSolid,
+      solid
+    );
+    if (keptOnMeshes) {
+      throw cutKeptToolMaterialMeshRefusal('cut', keptOnMeshes);
+    }
+    if (builtOverlap() <= 0) throw extrusionOverlapUnmeasured();
+  }
+  // An add only needs the two to meet. Shared volume cannot answer that —
+  // a boss grown off the face it was sketched on meets its target exactly
+  // there and shares none — so contact is measured by exact distance. A
+  // pierced tool has already proved it: its gate found the cap lying on a
+  // boundary face of the target, material on one side and air on the
+  // other — and the exact contact probes refuse that very configuration.
+  if (
+    operation === 'add' &&
+    (sharedVolume ?? builtOverlap()) <= 0 &&
+    combined.tool === extrusion &&
+    !shapesShareMaterialOrTouch(kernel, target, extrusion)
+  ) {
+    throw noLongerOverlaps();
+  }
+  const resultBounds = kernel.boundingBox(solid);
+  const resultBody: ExtrudeInferenceBody = {
+    bodyId: feature.bodyId,
+    name: feature.name,
+    volume: resultVolume,
+    bbox: {
+      min: {
+        x: resultBounds[0]!,
+        y: resultBounds[1]!,
+        z: resultBounds[2]!
+      },
+      max: {
+        x: resultBounds[3]!,
+        y: resultBounds[4]!,
+        z: resultBounds[5]!
+      }
+    }
+  };
+  const removalTolerance = throughAll
+    ? extrudeVolumeTolerance(targetBody, targetBody)
+    : extrudeVolumeTolerance(targetBody, extrusionBody);
+  if (operation === 'cut' && resultBody.volume <= removalTolerance) {
+    throw new Error(
+      `Stored cut ${toolName} would remove all of ${targetBody.name}; operation was not changed.`
+    );
+  }
+  if (operation === 'intersect' && resultBody.volume <= removalTolerance) {
+    throw new Error(
+      `Stored intersect ${toolName} would leave nothing of ${targetBody.name}; operation was not changed.`
+    );
+  }
+  result.consumed.add(targetBodyId);
+  // One target solid and one tool solid is what the kernel's pairwise
+  // entity-evolution entry points take, and only then do the operand
+  // handles the payload names match the lineage measured above. A
+  // multi-solid operand, or a cut the exact coaxial path took, keeps carrier
+  // lineage and records the reason.
+  const pairwise =
+    target.solids.length === 1 && combined.tool.solids.length === 1;
+  const evidence =
+    coaxial !== null
+      ? declinedBooleanEvidence(COAXIAL_CUT_DECLINED)
+      : pairwise
+        ? probeBooleanEntityEvolution({
+            kernel,
+            operation: operation === 'add' ? 'fuse' : operation,
+            a: targetSolid,
+            b: extrusionSolid,
+            shipped: solid,
+            unify: (candidate) =>
+              operation === 'add'
+                ? unifyUnionFaces(kernel, candidate)
+                : unifyBooleanFaces(kernel, candidate),
+            operands: operandLineage
+          })
+        : declinedBooleanEvidence(
+            `The ${operation} ${toolName} reduced more than one solid per operand.`
+          );
+  result.shapes.set(feature.bodyId, {
+    solids: [solid],
+    // The target's faces and the tool's own caps and walls keep their
+    // identity wherever either derivation can prove it, so a sketch on the
+    // boss, or on the plate beside it, still has a face to attach to.
+    lineage: deriveBooleanLineage({
+      evidence,
+      producingFeatureId: feature.featureId,
+      operands: operandLineage,
+      resultCandidates: topologyCandidatesForSolid(kernel, solid)
+    })
+  });
+}
+
+function publishProfileSolid(
+  ctx: FeatureBuildContext,
+  feature: FeatureNode,
+  data: { operation?: 'new-body' | 'add' | 'cut'; targetBodyId?: BodyId },
+  solid: ExactShape
+): void {
+  if (!feature.bodyId) return;
+  if (data.operation === 'add' || data.operation === 'cut') {
+    buildProfileBoolean(ctx, feature, solid, data.operation, data.targetBodyId);
+  } else {
+    ctx.result.shapes.set(feature.bodyId, solid);
   }
 }
 
@@ -1584,8 +1706,10 @@ function buildRevolveFeature(
 ): void {
   const { kernel, document, scope, result } = ctx;
   if (feature.bodyId) {
-    result.shapes.set(
-      feature.bodyId,
+    publishProfileSolid(
+      ctx,
+      feature,
+      data,
       buildSweep(
         kernel,
         document,
@@ -1602,7 +1726,10 @@ function buildRevolveFeature(
           )
       )
     );
-    if (resolveRevolveAngleDeg(data.angleDeg, scope) < FULL_REVOLVE_ANGLE_DEG) {
+    if (
+      !data.targetBodyId &&
+      resolveRevolveAngleDeg(data.angleDeg, scope) < FULL_REVOLVE_ANGLE_DEG
+    ) {
       result.partialRevolveBodies.add(feature.bodyId);
     }
   }
@@ -1610,12 +1737,15 @@ function buildRevolveFeature(
 
 function buildLoftFeature(
   ctx: FeatureBuildContext,
-  feature: FeatureNode
+  feature: FeatureNode,
+  data: FeatureDataOf<'loft'>
 ): void {
   const { kernel, document, scope, result } = ctx;
   if (feature.bodyId) {
-    result.shapes.set(
-      feature.bodyId,
+    publishProfileSolid(
+      ctx,
+      feature,
+      data,
       buildLoft(
         kernel,
         document,
@@ -1630,12 +1760,15 @@ function buildLoftFeature(
 
 function buildSweepFeature(
   ctx: FeatureBuildContext,
-  feature: FeatureNode
+  feature: FeatureNode,
+  data: FeatureDataOf<'sweep'>
 ): void {
   const { kernel, document, scope, result } = ctx;
   if (feature.bodyId) {
-    result.shapes.set(
-      feature.bodyId,
+    publishProfileSolid(
+      ctx,
+      feature,
+      data,
       buildProfileSweep(
         kernel,
         document,
@@ -1665,6 +1798,131 @@ function buildHelicalSweepFeature(
         (message) => raiseFeatureWarning(result, feature, message, 'advisory')
       )
     );
+  }
+}
+
+/**
+ * M10 (schema v168): the numbers a Move's reference Align brings together,
+ * each datum as its own feature resolved it earlier in this build. One that
+ * failed, is suppressed or comes later refuses the Move by name; nothing
+ * stands in for it.
+ */
+function resolveReferenceAlign(
+  ctx: FeatureBuildContext,
+  feature: FeatureNode,
+  data: FeatureDataOf<'transform'>,
+  align: TransformReferenceAlign
+): ReferenceAlignGeometry {
+  const { document, scope, result } = ctx;
+  const owner = `Move "${feature.name}"`;
+  const order = listFeaturesInOrder(document);
+  const nameOf = (id: FeatureId) =>
+    order.find((candidate) => candidate.featureId === id)?.name ?? id;
+  const unavailable = (kind: string, id: FeatureId): Error =>
+    new Error(
+      `${owner} cannot align by ${kind} "${nameOf(id)}" because it is unavailable at this point in history.`
+    );
+  const moveAt = order.findIndex(
+    (candidate) => candidate.featureId === feature.featureId
+  );
+  // A feature whose build failed passed its input through unchanged, and a
+  // suppressed one was skipped: neither changed the body.
+  const unbuilt = new Set(
+    result.featureWarnings
+      .filter(
+        (warning) =>
+          warning.kind === 'build-failed' || warning.kind === 'suppressed'
+      )
+      .map((warning) => warning.featureId)
+  );
+  /** The first feature between a datum and this Move that changes `bodyId`. */
+  const writtenBetween = (datumId: FeatureId, bodyId: BodyId) => {
+    const datumAt = order.findIndex(
+      (candidate) => candidate.featureId === datumId
+    );
+    if (datumAt < 0 || moveAt <= datumAt) return undefined;
+    return order
+      .slice(datumAt + 1, moveAt)
+      .find(
+        (candidate) =>
+          !unbuilt.has(candidate.featureId) &&
+          featureWrittenBodyIds(candidate).includes(bodyId)
+      );
+  };
+  // The moving datum read the body where it stood at the datum's own
+  // position; a feature between the two that changes the body would leave
+  // the datum somewhere the body no longer is, so the Align refuses rather
+  // than place the body by a stale datum.
+  const between = writtenBetween(
+    align.moving.datumFeatureId,
+    data.targetBodyId
+  );
+  if (between) {
+    throw new Error(
+      `${owner} cannot align by "${nameOf(align.moving.datumFeatureId)}": "${between.name}" changes the body after that datum reads it. Move "${between.name}" after the Align, or align again.`
+    );
+  }
+  /**
+   * Face to face means the faces' outward sides: a face datum's normal is
+   * taken with the sense its face had where the datum resolved (see
+   * `recordDatumFaceOutward`); any other datum plane with its own.
+   */
+  const outward = (id: FeatureId, normal: Vector3): Vector3 =>
+    result.datumFaceOutward?.get(id) === -1
+      ? { x: -normal.x, y: -normal.y, z: -normal.z }
+      : normal;
+  switch (align.kind) {
+    case 'plane': {
+      const plane = (id: FeatureId) => {
+        const frame = result.datumFrames.get(id);
+        if (!frame) throw unavailable('datum plane', id);
+        return { origin: frame.origin, normal: outward(id, frame.normal) };
+      };
+      return {
+        kind: 'plane',
+        moving: plane(align.moving.datumFeatureId),
+        target: plane(align.target.datumFeatureId),
+        flip: align.flip === true,
+        offset:
+          align.offset === undefined
+            ? 0
+            : resolveParamValue(
+                align.offset,
+                scope,
+                'Align offset',
+                document.units
+              )
+      };
+    }
+    case 'axis':
+      return {
+        kind: 'axis',
+        moving: resolveDatumAxisRefAtHistory(
+          document,
+          align.moving,
+          owner,
+          result
+        ),
+        target: resolveDatumAxisRefAtHistory(
+          document,
+          align.target,
+          owner,
+          result
+        ),
+        flip: align.flip === true
+      };
+    case 'point': {
+      const point = (id: FeatureId) => {
+        const at = result.datumPoints?.get(id);
+        if (!at) throw unavailable('datum point', id);
+        return at;
+      };
+      return {
+        kind: 'point',
+        moving: point(align.moving.datumFeatureId),
+        target: point(align.target.datumFeatureId)
+      };
+    }
   }
 }
 
@@ -1755,8 +2013,18 @@ function resolveTransformFeature(
         )
       )
     );
+  // M10 (schema v168): the reference Align places the body first, from the
+  // datums as they resolved earlier in this build.
+  const placed =
+    data.referenceAlign &&
+    affineMatrix(
+      referenceAlignMatrix(
+        resolveReferenceAlign(ctx, feature, data, data.referenceAlign)
+      )
+    );
   const turned = axisTurn ? composeAffine(authored, axisTurn) : authored;
-  const matrix = align ? composeAffine(turned, align) : turned;
+  const aligned = align ? composeAffine(turned, align) : turned;
+  const matrix = placed ? composeAffine(aligned, placed) : aligned;
   // Both primitive planners convert world-space drags through uniform scale.
   const allowUniformScale = ['cylinder', 'box'].includes(
     modifierChainRootPrimitive(document, data.targetBodyId) ?? ''
@@ -1796,7 +2064,12 @@ function buildTransformFeature(
   }
   try {
     // The alternate view follows one result body per transform.
-    if (data.axisRotation || data.csysAlign || stamps.length)
+    if (
+      data.axisRotation ||
+      data.csysAlign ||
+      data.referenceAlign ||
+      stamps.length
+    )
       ctx.idleLineageView?.abandon();
     else
       ctx.idleLineageView?.transform(
@@ -1824,7 +2097,8 @@ export function completePreparedFeatureLineage(
   try {
     const data = feature.data;
     if (data.featureKind === 'transform') {
-      if (data.axisRotation || data.csysAlign) return view.abandon();
+      if (data.axisRotation || data.csysAlign || data.referenceAlign)
+        return view.abandon();
       const { resultBodyId, matrix, allowUniformScale } =
         resolveTransformFeature(ctx, feature, data);
       const transformed = ctx.result.shapes.get(resultBodyId);
@@ -1887,6 +2161,43 @@ function resolveOperationPlane(
  * R01: resolves a datum plane's frame once at its history position, for every
  * later sketch, Mirror and Split to read. It makes no body.
  */
+/**
+ * M10 (schema v168): for a datum plane offset from a face, which way the
+ * face's outward side lies against the datum's normal, read here, where the
+ * datum resolved. A face datum keeps the sense it was picked with as the
+ * face turns upstream, so its normal can point into the body; an Align by
+ * references takes the outward side (the inward one for a reversed datum)
+ * from this, never from the body as a later step left it.
+ */
+function recordDatumFaceOutward(
+  ctx: FeatureBuildContext,
+  featureId: FeatureId,
+  source: DatumPlaneSource,
+  frame: PlaneBasis,
+  reversed: boolean
+): void {
+  if (source.type !== 'face' || !source.faceReference) return;
+  const shape = ctx.result.shapes.get(source.bodyId);
+  if (!shape) return;
+  const resolution = resolveTopologyReference(
+    source.faceReference,
+    faceAttachmentCandidatesForShape(ctx.kernel, shape)
+  );
+  const plane =
+    resolution.status === 'resolved' && resolution.via === 'lineage'
+      ? (resolution.candidate as { plane?: { normal: Vector3 } | null }).plane
+      : null;
+  if (!plane) return;
+  const along =
+    frame.normal.x * plane.normal.x +
+    frame.normal.y * plane.normal.y +
+    frame.normal.z * plane.normal.z;
+  (ctx.result.datumFaceOutward ??= new Map()).set(
+    featureId,
+    along < 0 !== reversed ? -1 : 1
+  );
+}
+
 function buildDatumPlaneFeature(
   ctx: FeatureBuildContext,
   feature: FeatureNode,
@@ -1986,6 +2297,14 @@ function buildDatumPlaneFeature(
       break;
   }
   ctx.result.datumFrames.set(feature.featureId, frame);
+  if (definition.kind === 'offset')
+    recordDatumFaceOutward(
+      ctx,
+      feature.featureId,
+      definition.source,
+      frame,
+      definition.reverseNormal === true
+    );
 }
 
 /**
@@ -2739,6 +3058,10 @@ function buildSplitFeature(
   if (!target) {
     throw targetBodyUnavailable('Split target is unavailable.');
   }
+  if (data.tools !== undefined || data.pieces !== undefined) {
+    buildMultiToolSplit(ctx, feature, data, target);
+    return;
+  }
   const { planePoint, planeNormal } = resolveOperationPlane(
     ctx,
     data.plane,
@@ -2800,6 +3123,70 @@ function buildSplitFeature(
   if (data.keepOriginal !== true) result.consumed.add(data.targetBodyId);
   inheritMeshOrigin(result, data.targetBodyId, feature.bodyId);
   inheritMeshOrigin(result, data.targetBodyId, data.secondBodyId);
+}
+
+/**
+ * M11 (schema v170): a Split by several tools. Every tool cuts each piece
+ * the ones before it made (`exact-split-tools.ts`); the pieces found must be
+ * exactly the ones the feature stores, by their sides, or the Split is
+ * refused, so no piece appears or vanishes on a rebuild unseen.
+ */
+function buildMultiToolSplit(
+  ctx: FeatureBuildContext,
+  feature: FeatureNode,
+  data: FeatureDataOf<'split'>,
+  target: ExactShape
+): void {
+  const { kernel, result } = ctx;
+  const problem =
+    splitPiecesProblem(data) ??
+    (data.pieces?.[0]?.bodyId !== feature.bodyId
+      ? "A Split's first piece must be its own body."
+      : null);
+  if (problem || !data.pieces) {
+    throw new Error(problem ?? 'A Split by several tools lists its pieces.');
+  }
+  const planes = [data.plane, ...(data.tools ?? [])];
+  const tools: SplitToolPlane[] = planes.map((plane, index) => {
+    const datum = isDatumPlaneRef(plane)
+      ? listFeaturesInOrder(ctx.document).find(
+          (candidate) => candidate.featureId === plane.datumFeatureId
+        )
+      : undefined;
+    const label = datum
+      ? `Tool ${index + 1} (${datum.name})`
+      : `Tool ${index + 1}`;
+    const { planePoint, planeNormal } = resolveOperationPlane(
+      ctx,
+      plane,
+      'split'
+    );
+    if (!planeNormal) {
+      throw new Error(`${label}: its normal must be finite and non-zero.`);
+    }
+    return { point: planePoint, normal: planeNormal, label };
+  });
+  const found = cutBySplitTools(kernel, collapseShape(kernel, target), tools);
+  const stored = data.pieces.map((piece) => piece.sides);
+  if (
+    found.length !== stored.length ||
+    found.some((piece, index) => piece.sides !== stored[index])
+  ) {
+    throw splitPiecesChanged(
+      stored,
+      found.map((piece) => piece.sides)
+    );
+  }
+  const lineageNote =
+    'The kernel split does not report face ancestry across the cut.';
+  data.pieces.forEach((piece, index) => {
+    result.shapes.set(piece.bodyId, {
+      solids: [found[index]!.solid],
+      lineage: remusHashOnlyLineage('split', lineageNote)
+    });
+    inheritMeshOrigin(result, data.targetBodyId, piece.bodyId);
+  });
+  if (data.keepOriginal !== true) result.consumed.add(data.targetBodyId);
 }
 
 /** A lineage worth publishing: it names at least one face or edge. */
@@ -3354,7 +3741,8 @@ function combineBooleanOperands(
       ctx.strictVerdicts !== undefined,
       feature.bodyId === undefined
         ? undefined
-        : ctx.heldDisplayDeflection?.(feature.bodyId)
+        : ctx.heldDisplayDeflection?.(feature.bodyId),
+      1 / millimetresPerUnit(ctx.document.units)
     );
     solid = unified.solid;
     unionVerdict = unified.verdict;
@@ -5860,10 +6248,10 @@ function buildFeatureByKind(
       buildRevolveFeature(ctx, feature, feature.data);
       break;
     case 'loft':
-      buildLoftFeature(ctx, feature);
+      buildLoftFeature(ctx, feature, data as FeatureDataOf<'loft'>);
       break;
     case 'sweep':
-      buildSweepFeature(ctx, feature);
+      buildSweepFeature(ctx, feature, data as FeatureDataOf<'sweep'>);
       break;
     case 'helical-sweep':
       buildHelicalSweepFeature(ctx, feature);

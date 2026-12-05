@@ -22,6 +22,8 @@ import {
 import { CommandManager, commandFactories } from '@openzcad/command-system';
 import {
   fromBase64Url,
+  EnvelopeKey,
+  encryptContentBlob,
   signShareDelegation,
   toBase64Url,
   type ContentBlobReference
@@ -81,7 +83,13 @@ import {
   type DeviceOptions,
   type Server
 } from './support/e2ee-documents';
+import { sqliteD1 } from './support/sqlite-d1';
 import { sharedProject } from './support/e2ee-members';
+import { racingDb, withDb } from './support/e2ee-races';
+import {
+  shareExpiryClock,
+  shareExpiryKinds
+} from './support/e2ee-share-expiry';
 import {
   putRawSnapshot,
   R2_PADDING,
@@ -397,6 +405,66 @@ describe('opening a link (slice 5-11)', { timeout: 120_000 }, () => {
     await revokeShareLink(laptop.shareLinks, projectId, created.shareId);
     expect(await visitor(srv).open(created.url)).toBe(null);
     expect((await anonymous(srv, blobPath)).status).toBe(404);
+  });
+
+  it('serves a live link’s blob when its snapshot is republished mid-request', async () => {
+    const { srv, laptop, projectId, blobId } = await sharedWithImport();
+    const link = await createShareLink(laptop.shareLinks, projectId, 'view');
+    const blobPath = sharedBlobUrl(link.fragment.token, blobId);
+
+    // An owner's save replaces the snapshot after the route has read it and
+    // charged the download, just before the final blob lookup.
+    const raced = await withDb(
+      srv,
+      racingDb(srv, "state = 'committed'", () => {
+        srv.db
+          .prepare(
+            'UPDATE e2ee_share_snapshots SET snapshot_hash = ? WHERE share_id = ?'
+          )
+          .run('f'.repeat(64), link.shareId);
+      }),
+      () => anonymous(srv, blobPath)
+    );
+    expect(raced.status).toBe(200);
+    await raced.arrayBuffer();
+  });
+
+  describe.each(shareExpiryKinds)('%s expiry', (kind) => {
+    it.each([
+      ['snapshot', '', 'SELECT envelope_inline FROM e2ee_share_snapshots'],
+      ['blob', '/blobs/', "state = 'committed'"]
+    ])(
+      'stops serving the %s when its link expires',
+      async (_, suffix, marker) => {
+        const { srv, laptop, projectId, blobId } = await sharedWithImport();
+        const link = await createShareLink(
+          laptop.shareLinks,
+          projectId,
+          'view'
+        );
+        const path = `/api/e2ee/share/${link.fragment.token}${suffix ? suffix + blobId : ''}`;
+        const clock = shareExpiryClock(srv, link.shareId, kind);
+        const allowed = await anonymous(srv, path);
+        expect(allowed.status).toBe(200);
+        await allowed.arrayBuffer();
+
+        const raced = await withDb(
+          srv,
+          racingDb(srv, marker, clock.expire),
+          () => anonymous(srv, path)
+        );
+        const expired = await anonymous(srv, path);
+        expect(await visitor(srv).open(link.url)).toBeNull();
+        await revokeShareLink(laptop.shareLinks, projectId, link.shareId);
+        const revoked = await anonymous(srv, path);
+        expect(revoked.status).toBe(404);
+        const body = await revoked.text();
+        for (const response of [raced, expired]) {
+          expect(response.status).toBe(revoked.status);
+          expect(await response.text()).toBe(body);
+        }
+      }
+    );
   });
 
   it('refuses an expired statement or delegation as not recently confirmed', async () => {
@@ -787,6 +855,152 @@ describe('the anonymous blob route (slice 5-11)', { timeout: 120_000 }, () => {
       };
     });
   }
+
+  it('keeps a blob named only by a legacy R2 snapshot during owner cleanup', async () => {
+    const shared = await sharedWithImport();
+    const { srv, projectId } = shared;
+    const [retained, orphan] = committedBlobs(srv, projectId, 2);
+    const snapshot = await r2Snapshot(shared, [retained!], '203.0.113.22');
+    // Simulate a snapshot stored before 0085 added the reference index.
+    srv.db
+      .prepare(
+        'UPDATE e2ee_share_snapshots SET blob_references = NULL WHERE project_id = ?'
+      )
+      .run(projectId);
+    const response = await srv.call(
+      'DELETE',
+      `/api/e2ee/projects/${projectId}/blobs`
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ deletedBlobs: 1 });
+    expect(await snapshot.fetchBlob(retained!.blobId)).toBe(200);
+    expect(srv.bucket.objects.has(`e2ee/${projectId}/${orphan!.blobId}`)).toBe(
+      false
+    );
+  });
+
+  it('releases the editor budget for a blob referenced only by a snapshot', async () => {
+    const shared = await sharedWithImport();
+    const { srv, projectId } = shared;
+    srv.env.PREMIUM_USER_EMAILS = 'premium@example.com';
+    srv.env.PREMIUM_STORAGE_LIMIT_BYTES = String(3 * 1024 ** 3);
+    srv.db
+      .prepare(
+        'UPDATE users SET email = ?, artifact_limit_bytes = ?, project_storage_limit_bytes = ? WHERE id = ?'
+      )
+      .run('premium@example.com', 3 * 1024 ** 3, 3 * 1024 ** 3, OWNER);
+    const [retained] = committedBlobs(srv, projectId, 1);
+    await r2Snapshot(shared, [retained!], '203.0.113.22');
+    srv.db.exec('DROP TRIGGER e2ee_content_blob_immutable');
+    srv.db
+      .prepare(
+        'UPDATE e2ee_content_blobs SET uploader_user_id = ?, ciphertext_bytes = ? WHERE blob_id = ?'
+      )
+      .run(OTHER, 1024 ** 3, retained!.blobId);
+
+    const incoming = await encryptContentBlob(
+      EnvelopeKey.generate(),
+      'import-source',
+      new Uint8Array([42])
+    );
+    const start = await srv.call(
+      'POST',
+      `/api/e2ee/projects/${projectId}/blobs/uploads`,
+      {
+        user: OTHER,
+        body: { blobId: incoming.reference.blobId, kind: 'import-source' }
+      }
+    );
+    expect(start.status).toBe(201);
+    const { session } = (await start.json()) as {
+      session: { uploadSessionId: string; uploadUrl: string };
+    };
+    expect(
+      (
+        await srv.call('PUT', session.uploadUrl, {
+          user: OTHER,
+          raw: incoming.envelope
+        })
+      ).status
+    ).toBe(204);
+    const finalized = await srv.call(
+      'POST',
+      `/api/e2ee/projects/${projectId}/blobs/${incoming.reference.blobId}/finalize`,
+      {
+        user: OTHER,
+        body: { uploadSessionId: session.uploadSessionId }
+      }
+    );
+    expect(finalized.status).toBe(200);
+  });
+
+  it('leaves the R2 bytes intact when an old snapshot writer races the final D1 delete', async () => {
+    const { srv, laptop, document, projectId } = await sharedWithImport();
+    const link = await createShareLink(laptop.shareLinks, projectId, 'view');
+    const [blob] = committedBlobs(srv, projectId, 1);
+    const sealed = await sealRawSnapshot(srv, laptop, projectId, link.shareId, {
+      document,
+      blobs: [blob!]
+    });
+    let raced = false;
+    srv.env.DB = sqliteD1(srv.db, {
+      onStatement(sql) {
+        if (raced || !sql.includes('DELETE FROM e2ee_content_blobs')) return;
+        raced = true;
+        // An older publication can replace the envelope while leaving the index behind.
+        srv.db
+          .prepare(
+            `UPDATE e2ee_share_snapshots
+          SET snapshot_hash = ?, envelope_inline = ?, envelope_key = NULL, envelope_bytes = ?, signature = ?
+          WHERE project_id = ? AND share_id = ?`
+          )
+          .run(
+            createHash('sha256').update(sealed.envelope).digest('hex'),
+            toBase64Url(sealed.envelope),
+            sealed.envelope.byteLength,
+            sealed.metadata.signature!,
+            projectId,
+            link.shareId
+          );
+      }
+    });
+    await srv.call('DELETE', `/api/e2ee/projects/${projectId}/blobs`);
+    expect(raced).toBe(true);
+    expect(srv.bucket.objects.has(`e2ee/${projectId}/${blob!.blobId}`)).toBe(
+      true
+    );
+    expect(
+      rows(
+        srv,
+        'SELECT blob_id FROM e2ee_content_blobs WHERE blob_id = ?',
+        blob!.blobId
+      )
+    ).toEqual([{ blob_id: blob!.blobId }]);
+  });
+
+  it('refuses to publish a snapshot once collection has claimed one of its files', async () => {
+    const { srv, laptop, document, projectId } = await sharedWithImport();
+    const link = await createShareLink(laptop.shareLinks, projectId, 'view');
+    const references = committedBlobs(srv, projectId, 1);
+    const sealed = await sealRawSnapshot(srv, laptop, projectId, link.shareId, {
+      document,
+      blobs: references
+    });
+    srv.db
+      .prepare(
+        "UPDATE e2ee_content_blobs SET state = 'deleting' WHERE project_id = ? AND blob_id = ?"
+      )
+      .run(projectId, references[0]!.blobId);
+    const response = await putRawSnapshot(
+      srv,
+      laptop,
+      projectId,
+      link.shareId,
+      sealed
+    );
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ code: 'E2EE_BLOB_UNKNOWN' });
+  });
 
   it('loads a 400-blob model without downloading its snapshot per blob: only its prefix, once (#935 review)', async () => {
     const shared = await sharedWithImport();

@@ -16,6 +16,7 @@ import { startMesh, warmMesh } from './point-pattern-mesh';
  */
 import {
   isFeatureSuppressed,
+  millimetresPerUnit,
   patternSourceProblem,
   type BodyId,
   type EdgeWitnessV1,
@@ -421,6 +422,14 @@ function sourceTools(
       sourceData,
       extrudeParamResolver(document, ctx.scope)
     );
+    // F01 (v172): a copy's start plane is the source's, re-found at the
+    // source; repeating it is not qualified yet, so it is refused by name
+    // rather than built from the sketch plane.
+    if (sourceData.startPlane) {
+      throw new Error(
+        `${source.name} starts from a plane, which a feature pattern does not repeat yet; use a start offset instead.`
+      );
+    }
     operation = sourceData.operation === 'add' ? 'add' : 'cut';
     shaped = true;
     const sweepFeature =
@@ -744,7 +753,8 @@ export function buildFeaturePattern(
           kernel,
           solid,
           ctx.heldDisplayDeflection?.(feature.bodyId),
-          ctx.cancellation?.signal
+          ctx.cancellation?.signal,
+          1 / millimetresPerUnit(ctx.document.units)
         );
 
       // M01 (schema v66): the copies of a tapped hole are tapped as it is,

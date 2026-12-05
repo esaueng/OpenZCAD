@@ -8,6 +8,7 @@ import {
   createNativeDeviceKeys,
   createNativeDevicePqKeys,
   decapsulateWithNativeDeviceKey,
+  deriveWithNativeDeviceKey,
   deleteNativeDeviceKeys,
   desktopCollaborationUrl,
   desktopFetch,
@@ -22,7 +23,8 @@ import {
   protectDesktopClose,
   saveCadBinaryFile,
   saveCadTextFile,
-  signPqWithNativeDeviceKey
+  signPqWithNativeDeviceKey,
+  signWithNativeDeviceKey
 } from './desktopBridge';
 import {
   CLOUD_FUNCTIONS_STORAGE_KEY,
@@ -625,6 +627,19 @@ describe('desktop bridge', () => {
       ciphertext: [1, 2]
     });
 
+    // Tauri's postMessage fallback (a WebView that blocks the custom IPC
+    // scheme) delivers the same raw bytes as a JSON number array. It is
+    // accepted, copied, and the host's array zeroed.
+    const fallback = bytes(32, 11);
+    vi.mocked(invoke).mockResolvedValueOnce(fallback);
+    const fallbackSecret = await decapsulateWithNativeDeviceKey(
+      keyId,
+      new Uint8Array([1, 2])
+    );
+    expect(fallbackSecret).toBeInstanceOf(Uint8Array);
+    expect(Array.from(fallbackSecret)).toEqual(bytes(32, 11));
+    expect(fallback).toEqual(new Array<number>(32).fill(0));
+
     vi.mocked(invoke).mockResolvedValueOnce(bytes(3309, 8));
     const signature = await signPqWithNativeDeviceKey(
       keyId,
@@ -656,6 +671,15 @@ describe('desktop bridge', () => {
     const keyId = 'dk_' + 'd'.repeat(32);
     const mlKem = new Array<number>(1184).fill(1);
     const mlDsa = new Array<number>(1952).fill(2);
+    // A sparse array of the right length, one hole at `hole`: `every`
+    // would skip it, and `Uint8Array.from` would turn it into a zero.
+    const sparse = (array: number[], hole: number) => {
+      const copy = new Array<unknown>(array.length);
+      array.forEach((byte, index) => {
+        if (index !== hole) copy[index] = byte;
+      });
+      return copy;
+    };
     const withByte = (array: number[], value: unknown) => {
       const copy: unknown[] = [...array];
       copy[7] = value;
@@ -671,7 +695,8 @@ describe('desktop bridge', () => {
       { mlKemPublicKey: mlKem, mlDsaPublicKey: withByte(mlDsa, -1) },
       { mlKemPublicKey: withByte(mlKem, 1.5), mlDsaPublicKey: mlDsa },
       { mlKemPublicKey: withByte(mlKem, '7'), mlDsaPublicKey: mlDsa },
-      { mlKemPublicKey: Uint8Array.from(mlKem), mlDsaPublicKey: mlDsa }
+      { mlKemPublicKey: Uint8Array.from(mlKem), mlDsaPublicKey: mlDsa },
+      { mlKemPublicKey: new Array<number>(1184), mlDsaPublicKey: mlDsa }
     ];
     for (const reply of malformedKeys) {
       vi.mocked(invoke).mockResolvedValueOnce(reply);
@@ -686,6 +711,7 @@ describe('desktop bridge', () => {
 
     const signature = new Array<number>(3309).fill(3);
     for (const reply of [
+      sparse(signature, 100),
       signature.slice(1),
       [...signature, 0],
       withByte(signature, 256),
@@ -699,17 +725,31 @@ describe('desktop bridge', () => {
       ).rejects.toThrow(/malformed ML-DSA signature/);
     }
 
-    for (const reply of [
+    const secretBytes = new Array<number>(32).fill(1);
+    const malformedSecrets: unknown[] = [
+      sparse(secretBytes, 7),
+      new Array<number>(32),
       new ArrayBuffer(31),
       new ArrayBuffer(33),
-      new Array<number>(32).fill(1),
+      secretBytes.slice(1),
+      [...secretBytes, 0],
+      withByte(secretBytes, 256),
+      withByte(secretBytes, -1),
+      withByte(secretBytes, 1.5),
+      withByte(secretBytes, '7'),
       new Uint8Array(32),
+      '0'.repeat(32),
       null
-    ]) {
+    ];
+    for (const reply of malformedSecrets) {
       vi.mocked(invoke).mockResolvedValueOnce(reply);
       await expect(
         decapsulateWithNativeDeviceKey(keyId, new Uint8Array(1088))
       ).rejects.toThrow(/malformed ML-KEM shared secret/);
+      // A refused array reply is still wiped.
+      if (Array.isArray(reply)) {
+        expect(reply.every((byte) => byte === 0)).toBe(true);
+      }
     }
   });
 
@@ -1398,5 +1438,55 @@ describe('a credential write whose key session ends while the bridge prepares (#
     active = false;
     await expect(sent).rejects.toHaveProperty('name', 'AbortError');
     expect(nativeCommands()).not.toContain('desktop_api_request');
+  });
+});
+
+describe('a Keychain command whose key session ends while the bridge loads Tauri (#2618 re-check)', () => {
+  const keyId = 'dk_' + 'c'.repeat(32);
+  const bytes = new Uint8Array([1, 2, 3]);
+  const calls: [string, (guard: () => void) => Promise<unknown>][] = [
+    ['sign', (guard) => signWithNativeDeviceKey(keyId, bytes, guard)],
+    ['derive', (guard) => deriveWithNativeDeviceKey(keyId, bytes, guard)],
+    ['create PQ keys', (guard) => createNativeDevicePqKeys(keyId, guard)],
+    ['read PQ public keys', (guard) => nativeDevicePqPublicKeys(keyId, guard)],
+    [
+      'decapsulate',
+      (guard) => decapsulateWithNativeDeviceKey(keyId, bytes, guard)
+    ],
+    [
+      'sign with ML-DSA',
+      (guard) => signPqWithNativeDeviceKey(keyId, bytes, bytes, guard)
+    ]
+  ];
+
+  it.each(calls)(
+    'never dispatches %s once the guard fails after the import',
+    async (_name, call) => {
+      markDesktopRuntime();
+      vi.mocked(invoke).mockResolvedValue([]);
+      let active = true;
+      const guard = vi.fn(() => {
+        if (!active) throw new DOMException('The session ended.', 'AbortError');
+      });
+      // The call starts while the session is live; it ends during the
+      // dynamic Tauri import, before the command is dispatched.
+      const sent = call(guard);
+      active = false;
+      await expect(sent).rejects.toHaveProperty('name', 'AbortError');
+      expect(guard).toHaveBeenCalledTimes(1);
+      expect(invoke).not.toHaveBeenCalled();
+    }
+  );
+
+  it('dispatches after a passing guard', async () => {
+    markDesktopRuntime();
+    vi.mocked(invoke).mockResolvedValueOnce([7, 8]);
+    const guard = vi.fn();
+    const signature = await signWithNativeDeviceKey(keyId, bytes, guard);
+    expect(Array.from(signature)).toEqual([7, 8]);
+    expect(guard).toHaveBeenCalledTimes(1);
+    expect(guard.mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(invoke).mock.invocationCallOrder[0]!
+    );
   });
 });

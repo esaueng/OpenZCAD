@@ -58,11 +58,10 @@ import type {
   BlendOrientationReport
 } from '../packages/kernel-adapter/src/blend-orientation';
 import { letteredHolder } from './support/lettered-holder';
-import {
+import { type ExactDerivedState,
   toFeatureId,
   toUserId,
   type BodyId,
-  type DerivedState,
   type EdgeTopology,
   type EdgeTopologyReferenceV5,
   type EdgeWitnessV1,
@@ -611,7 +610,7 @@ describe('computeConversionReferenceMap', { timeout: 120_000 }, () => {
 // Review regressions (PR #1977)
 // ---------------------------------------------------------------------------
 
-async function buildOnce(document: ProjectDocument): Promise<DerivedState> {
+async function buildOnce(document: ProjectDocument): Promise<ExactDerivedState> {
   const adapter = await createExactKernelAdapter();
   try {
     return await adapter.syncDocument(document);
@@ -749,7 +748,7 @@ describe('re-capture review regressions', { timeout: 180_000 }, () => {
         exportableBodyIds: [],
         warnings: [],
         datumPoints: { feat_point: point }
-      }) as unknown as DerivedState;
+      }) as unknown as ExactDerivedState;
     const k = MM_TO_INCH;
     const same = unitConversionGeometryOracle(
       empty({ x: 0, y: 10, z: 0 }),
@@ -1171,7 +1170,7 @@ describe('native blend orientation', { timeout: 180_000 }, () => {
   const tessellatedBody = (
     unit: number,
     faces: [string, number, number, boolean][]
-  ): DerivedState =>
+  ): ExactDerivedState =>
     ({
       bodyRepresentations: {
         ['body_a' as BodyId]: {
@@ -1207,7 +1206,7 @@ describe('native blend orientation', { timeout: 180_000 }, () => {
       },
       exportableBodyIds: ['body_a' as BodyId],
       warnings: []
-    }) as unknown as DerivedState;
+    }) as unknown as ExactDerivedState;
   const evidenceOf = (rows: [number, [number, number][]][]) =>
     new Map([
       ['body_a' as BodyId, new Map(rows.map(([i, row]) => [i, new Map(row)]))]
@@ -1535,7 +1534,7 @@ describe('native blend orientation', { timeout: 180_000 }, () => {
     const body = (
       unit: number,
       [left, right]: [number, number]
-    ): DerivedState =>
+    ): ExactDerivedState =>
       ({
         bodyRepresentations: {
           body_1: {
@@ -1574,7 +1573,7 @@ describe('native blend orientation', { timeout: 180_000 }, () => {
         },
         exportableBodyIds: ['body_1'],
         warnings: []
-      }) as unknown as DerivedState;
+      }) as unknown as ExactDerivedState;
     const kept = unitConversionGeometryOracle(
       body(1, [-1, 1]),
       body(k, [-1, 1]),
@@ -1600,7 +1599,7 @@ describe('datum position tolerance', () => {
       exportableBodyIds: [],
       warnings: [],
       datumPoints: { feat_point: { x, y, z: 0 } }
-    }) as unknown as DerivedState;
+    }) as unknown as ExactDerivedState;
 
   it('is per component: a far-out X never widens the check on Y', () => {
     for (const x of [0, 1000]) {

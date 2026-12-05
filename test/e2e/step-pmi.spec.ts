@@ -37,6 +37,8 @@ test(
     await page.goto('/');
     // AP242: the protocol that carries semantic PMI.
     await page.getByRole('button', { name: 'Open settings' }).click();
+    // The protocol is an expert choice, kept under Advanced.
+    await page.getByRole('button', { name: 'Advanced', exact: true }).click();
     await page
       .getByRole('combobox', { name: 'STEP protocol' })
       .selectOption('ap242');

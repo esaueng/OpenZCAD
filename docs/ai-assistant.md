@@ -2,7 +2,7 @@
 
 An optional console assistant turns plain-language requests into reviewable document patches. It is experimental and entirely optional — the workspace is fully functional without it. Provider-backed requests stay dormant until a provider key is configured; verified local recipes remain available without one.
 
-For agents you run yourself, see the local [agent API](../apps/agent-bridge/README.md) (`openzcad-mcp`) and [history text and scripts](scripting.md). Both submit the same validated patch operations and exact preflight the assistant uses.
+For agents you run yourself, see the local [agent API](../apps/agent-bridge/README.md) (`openzcad-mcp`) and [history text and scripts](scripting.md). Both submit the same validated patch operations and exact preflight the assistant uses. The agent API's [live mode](../apps/agent-bridge/README.md#live-mode-in-progress) (in progress, roadmap L21) runs those tools in the app tab against the open project, beside the user: an agent's preflight shows as a preview the way the assistant's does, an applied change is one "Apply agent patch" step, and the agent can also read the selection (`get_selection`), get the view as an image (`get_view_image`), undo its own newest change while nothing has happened since (`undo_agent_change`), and propose drawing-sheet edits while the sheet is open in Draw.
 
 ## Using it
 

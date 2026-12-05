@@ -36,6 +36,9 @@ import {
   buildRecordIsClean,
   modelPmiName,
   solveAssembly,
+  splitOtherBodyIds,
+  STEP_STRUCTURE_IMPORT_ID_KEY,
+  STEP_STRUCTURE_REFUSAL_KEY,
   transformStampBodyIds,
   transformToMatrix4
 } from '@openzcad/shared';
@@ -98,6 +101,8 @@ export type {
 } from './sketch-2d-ops';
 import {
   assemblyComponentBodies,
+  sharedAssemblySourceNames,
+  staleAssemblyComponents,
   assemblyExportRowEntries,
   assemblyExportRowIds,
   assemblyRowDraw,
@@ -134,12 +139,10 @@ import {
   type StlExportMesh
 } from '@openzcad/io-stl';
 import { faceDxfEntities } from './exact-dxf';
-import {
-  cncLayout,
-  cncRefusalText,
-  type CncLayoutExport,
-  type CncLayoutPart,
-  type CncLayoutRefusal
+import type {
+  CncLayoutExport,
+  CncLayoutPart,
+  CncLayoutRefusal
 } from './exact-cnc-layout';
 export type {
   CncLayoutExport,
@@ -224,7 +227,10 @@ import {
   type GeometryBodyRepresentation,
   type GeometryReadyState,
   type BodyTopology,
+  type DerivedBodyRepresentation,
   type DerivedState,
+  type ExactDerivedState,
+  isExactDerivedState,
   type FaceDistanceMoveMode,
   type FaceGeometry,
   type FaceRecognitionSummary,
@@ -247,6 +253,11 @@ import type {
   PreparedShapeMeasurement
 } from './exact-types';
 export type { DxfFaceSelector } from './exact-types';
+import {
+  DeferredBodyAnalysis,
+  MeasurementStageSink,
+  type MeasuredBodyKey
+} from './exact-deferred-analysis';
 import {
   diagnoseImportedSolid,
   importedSolidBoundary
@@ -485,14 +496,16 @@ import {
   type CheckpointMemoryStats,
   type RebuildCacheEvent
 } from './exact-history-cache';
+// Types only: the module itself loads on demand (a restore or a capture).
+import type * as RestoreMatching from './exact-session-restore';
 import {
   kernelSnapshotSupport,
-  projectionMatches,
   projectionSignature,
   restoreKernelSnapshot,
   reuseStateDigest,
   snapshotKernel,
   PERSISTED_HISTORY_SESSION_FORMAT,
+  type PersistedBodyMeasurement,
   type PersistedHistorySession
 } from './exact-session-snapshot';
 export {
@@ -508,9 +521,37 @@ import {
 } from './owned-mesh-output';
 import {
   documentDisplayMesh,
+  documentMassAndVolume,
+  documentMassProperties,
   millimetreVolume
 } from './millimetre-measurement';
 import { PrimitiveBuildCache } from './exact-primitive-cache';
+
+/**
+ * W01 S3: a body of a complete sync published before its analysis ran. Its
+ * topology is the picking topology alone: a deferred analysis that was
+ * interrupted part way has already added some of its results to the
+ * retained topology, and a pending body publishes none of them.
+ */
+function pendingAnalysisBody(
+  geometry: GeometryBodyRepresentation,
+  topology: BodyTopology,
+  volumeEstimate: number
+): DerivedBodyRepresentation {
+  const {
+    recognizedPlanarEmboss: _emboss,
+    recognizedImportedFeatures: _features,
+    opposingPlanarFacePairs: _pairs,
+    recognizedOpening: _opening,
+    ...picking
+  } = topology;
+  return {
+    ...geometry,
+    topology: structuredClone(picking),
+    analysis: 'pending',
+    volumeEstimate
+  };
+}
 
 /** A session's reuse tables with their digest, or nothing to store. */
 function reuseTables(
@@ -520,6 +561,43 @@ function reuseTables(
   const reuseDigest = reuseStateDigest(reuse);
   return reuseDigest === null ? {} : { reuse, reuseDigest };
 }
+
+/**
+ * Everything a body's analysis jobs read besides its exact shape (see
+ * `prepareShapeMeasurement`): a stored measurement taken with other inputs
+ * is not this sync's measurement.
+ */
+function measurementInputKey(
+  inputs: {
+    solidKey: string;
+    analysisKey: string | undefined;
+    strict: boolean;
+    recognizeImportedFeatures: boolean;
+    measureOpening: boolean;
+    millimetre: number;
+  },
+  /** The measurement's `volumeScreens`: what its volume was screened with. */
+  volumeScreens: readonly (number | null)[]
+): string {
+  return JSON.stringify([
+    inputs.solidKey,
+    inputs.analysisKey ?? null,
+    inputs.strict,
+    inputs.recognizeImportedFeatures,
+    inputs.measureOpening,
+    inputs.millimetre,
+    volumeScreens
+  ]);
+}
+
+/**
+ * Display mesh a restored session shows body by body. Past it the worker's
+ * projection stream stops keeping a delta base (`ProjectionSender`, 32 MiB),
+ * so every further update would send the whole model again: the restore
+ * then shows the rest at the end of the display pass, or with the complete
+ * projection when no analysis remains.
+ */
+export const RESTORE_PUBLICATION_MESH_BYTES = 32 * 1024 * 1024;
 import {
   booleanEvolutionProbeNeeded,
   isBooleanEvolutionProbeEligible
@@ -531,7 +609,6 @@ export {
   normalizeBooleanLineageDemand,
   type BooleanLineageDemand
 } from './exact-boolean-evolution';
-import { readBodyMassProperties } from './body-properties';
 import {
   inspectDisplayMeshClosure,
   inspectTriangleMeshClosure,
@@ -860,6 +937,80 @@ function provenOpposingPlanarFacePairs(
   }
   return published;
 }
+
+/**
+ * Per-sync options of `syncDocument`. `cancellation` is a cooperative cancel
+ * for a superseded rebuild: checked after the pre-build awaits and at each
+ * feature boundary; a fired signal rejects with the typed `cancelled`
+ * refusal and commits nothing. `lineageDemand` is the transient set of
+ * bodies whose producing booleans must run the evolution probe; it keys the
+ * history digest and never reaches the document.
+ */
+export type SyncDocumentOptions = {
+  cancellation?: BuildCancellationSignal;
+  lineageDemand?: readonly BodyId[] | ReadonlySet<BodyId>;
+  onGeometryReady?: (geometry: GeometryReadyState) => void;
+  onPatternMesh?: PatternMeshSink;
+  /** Deliver incoming worker messages between indivisible kernel operations. */
+  yieldControl?: () => Promise<void> | void;
+  /**
+   * An edit's validation: a hash-only fillet/chamfer selection the edit
+   * stranded may be carried, and the carry is reported in
+   * `edgeHashRepairs` for the caller to store with the edit. Without it a
+   * build depends on the document alone.
+   */
+  proposeCarry?: boolean;
+  /**
+   * The idle refinement of a draft display (see
+   * `exact-display-refinement.ts`): a drag that is still under way
+   * keeps what its frames recorded, so its release is drafted as if
+   * this sync had never run.
+   */
+  displayRefinement?: boolean;
+  /**
+   * A reopened project's persisted session: restored instead of
+   * replaying when it matches this document exactly, and published only
+   * once its projection matches the one it was captured with. Any
+   * mismatch or refusal replays as without it.
+   */
+  persistedSession?: PersistedHistorySession;
+  /**
+   * Show a restored session body by body as each is found to be the
+   * captured body (`onGeometryReady`, analysis pending), withdrawing
+   * them if it is refused. Only for a project whose viewer keeps a
+   * remembered camera: one that frames its opening view would frame,
+   * and remember, part of the model. Unset publishes nothing before
+   * the complete projection, as a restore did before it was shown
+   * progressively.
+   */
+  progressiveRestore?: boolean;
+  /**
+   * W01 S3, the live broadcast only: publish an imported body before its
+   * analysis (exact volume, imported-feature recognition, the opening and
+   * planar distance proofs) as a {@link PendingAnalysisBodyRepresentation}
+   * with its display mesh's volume as an estimate, and resolve once display
+   * geometry is final. The analysis is kept with the body's handles and runs
+   * when a later sync without this flag reaches the body (the worker's idle
+   * refinement, or any checked rebuild), producing exactly what the eager
+   * path produces. Ignored for a restored session, an explicit edit
+   * analysis and every body that is not a live import.
+   */
+  deferAnalysis?: boolean;
+  /**
+   * With `deferAnalysis`: bodies whose analysis runs in this sync after all,
+   * first and whatever the budget (an Inspector that asked for one).
+   */
+  analyzeFirst?: readonly BodyId[];
+  /**
+   * With `deferAnalysis`: after `analyzeFirst`, further deferred bodies are
+   * analysed in body order while this many milliseconds have not passed
+   * since the first of them started; 0 or absent analyses none. A body that
+   * starts runs to completion (cancellation still stops it between jobs and
+   * the next sync resumes it).
+   */
+  analysisBudgetMs?: number;
+};
+
 export interface ExactKernelAdapter {
   readonly kind: 'remus';
   /**
@@ -879,48 +1030,23 @@ export interface ExactKernelAdapter {
   ): Promise<GeometryReadyState>;
   /** Warm only the disposable full-quality mesh; never commit a feature. */
   refineEditPreview?(document: ProjectDocument): Promise<boolean>;
+  /**
+   * The complete exact rebuild of `document`. Every body is exact unless the
+   * caller passes `deferAnalysis` (see {@link SyncDocumentOptions}).
+   */
   syncDocument(
     document: ProjectDocument,
     onProgress?: RebuildProgressListener,
     onProjection?: (derived: DerivedState) => void,
     analysis?: EditAnalysisRequest,
-    /**
-     * Per-sync options. `cancellation` is a cooperative cancel for a
-     * superseded rebuild: checked after the pre-build awaits and at each
-     * feature boundary; a fired signal rejects with the typed `cancelled`
-     * refusal and commits nothing. `lineageDemand` is the transient set of
-     * bodies whose producing booleans must run the evolution probe; it keys
-     * the history digest and never reaches the document.
-     */
-    options?: {
-      cancellation?: BuildCancellationSignal;
-      lineageDemand?: readonly BodyId[] | ReadonlySet<BodyId>;
-      onGeometryReady?: (geometry: GeometryReadyState) => void;
-      onPatternMesh?: PatternMeshSink;
-      /** Deliver incoming worker messages between indivisible kernel operations. */
-      yieldControl?: () => Promise<void> | void;
-      /**
-       * An edit's validation: a hash-only fillet/chamfer selection the edit
-       * stranded may be carried, and the carry is reported in
-       * `edgeHashRepairs` for the caller to store with the edit. Without it a
-       * build depends on the document alone.
-       */
-      proposeCarry?: boolean;
-      /**
-       * The idle refinement of a draft display (see
-       * `exact-display-refinement.ts`): a drag that is still under way
-       * keeps what its frames recorded, so its release is drafted as if
-       * this sync had never run.
-       */
-      displayRefinement?: boolean;
-      /**
-       * A reopened project's persisted session: restored instead of
-       * replaying when it matches this document exactly, and published only
-       * once its projection matches the one it was captured with. Any
-       * mismatch or refusal replays as without it.
-       */
-      persistedSession?: PersistedHistorySession;
-    }
+    options?: SyncDocumentOptions & { deferAnalysis?: false }
+  ): Promise<ExactDerivedState>;
+  syncDocument(
+    document: ProjectDocument,
+    onProgress?: RebuildProgressListener,
+    onProjection?: (derived: DerivedState) => void,
+    analysis?: EditAnalysisRequest,
+    options?: SyncDocumentOptions
   ): Promise<DerivedState>;
   /** Whether the history kernel holds this project's state. */
   hasHistoryFor?(projectId: ProjectDocument['projectId']): boolean;
@@ -1497,6 +1623,11 @@ export interface ExactKernelAdapterOptions {
    * caching; nothing in the app sets it.
    */
   importedStepCacheBytes?: number;
+  /**
+   * Overrides {@link RESTORE_PUBLICATION_MESH_BYTES}; nothing in the app
+   * sets it.
+   */
+  restorePublicationMeshBytes?: number;
   /**
    * The device-local store of STEP translations (W01). Before a rebuild
    * reads a reference-form import's source, the prefetch asks it for that
@@ -2236,8 +2367,8 @@ function importedExactBodyIds(document: ProjectDocument): Set<BodyId> {
     if ((targetIsImported || booleanUsesImported) && feature.bodyId) {
       imported.add(feature.bodyId);
     }
-    if (targetIsImported && data.featureKind === 'split') {
-      imported.add(data.secondBodyId);
+    if (targetIsImported) {
+      for (const bodyId of splitOtherBodyIds(data)) imported.add(bodyId);
     }
     if (targetIsImported)
       for (const bodyId of transformStampBodyIds(data)) imported.add(bodyId);
@@ -2360,7 +2491,21 @@ function exportAssemblyPlacements(
   if (!set || set.components.length === 0) return placements;
   const written = new Set(bodies.map(({ bodyId }) => bodyId));
   const shown = assemblyComponentBodies(document, isLive);
-  const solution = solveAssembly(set);
+  for (const [bodyId, names] of sharedAssemblySourceNames(set, shown))
+    if (written.has(bodyId))
+      throw new Error(
+        `This export cannot write shared-source assembly instances: ${names.join(', ')}.`
+      );
+  const stale = staleAssemblyComponents(shown);
+  // A pinned row can supply geometry that the active model does not build.
+  for (const { componentId } of rowSolids.values()) stale.delete(componentId);
+  for (const component of set.components)
+    if (
+      component.configurationId &&
+      component.configurationId !== document.configurations?.activeRowId
+    )
+      stale.delete(component.id);
+  const solution = solveAssembly(set, undefined, undefined, stale);
   const place = (bodyId: BodyId, componentId: string) => {
     const pose = solution.poses.get(componentId);
     if (!pose) return;
@@ -2368,8 +2513,8 @@ function exportAssemblyPlacements(
     for (const index of [12, 13, 14]) matrix[index] = matrix[index]! * scale;
     placements.set(bodyId, matrix);
   };
-  // Display order, a later part winning a body two parts resolve to: the
-  // pose the Assemble viewport draws that body at.
+  // Preserve the established display order if distinct source lineages
+  // resolve to the same body.
   for (const component of set.components) {
     const bodyId = shown.get(component.id);
     if (!bodyId || !written.has(bodyId) || rowSolids.has(bodyId)) continue;
@@ -3838,8 +3983,25 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
    * of the sync that carries it; the build consumes it either way.
    */
   private offeredSession: PersistedHistorySession | null = null;
+  /** The offered session may be shown body by body (`progressiveRestore`). */
+  private offeredProgressively = false;
   /** The outcome of the last offered session, for the next cache event. */
   private sessionRestoreOutcome: 'restored' | 'rejected' | null = null;
+
+  /** Refuses the seeded session this sync restored; the caller throws it. */
+  private rejectSessionRestore(message: string): HistoryCacheIntegrityError {
+    this.sessionRestoreOutcome = 'rejected';
+    return new HistoryCacheIntegrityError(message);
+  }
+  /**
+   * A restore of the offered session failed: whatever the cause (damage,
+   * memory, the kernel, its code failing to load), the history replays and
+   * the record is not trusted as stored again (`rejected`). A superseded
+   * job says nothing at all.
+   */
+  private noteFailedRestore(error: unknown): void {
+    if (!isBuildCancelled(error)) this.sessionRestoreOutcome = 'rejected';
+  }
   /**
    * The history kernel came from a persisted session: it holds one
    * checkpoint, at the last feature, so an edit of an earlier feature would
@@ -3878,8 +4040,16 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
   private liveSession:
     | (NonNullable<RemusKernelAdapter['lastBuildRecord']> & {
         derived: DerivedState;
+        /**
+         * The analysis inputs (`measurementInputKey`) of each body the
+         * projection measured: a captured session stores those bodies'
+         * measurements under them.
+         */
+        measurementInputKeys?: ReadonlyMap<BodyId, string>;
       })
     | null = null;
+  /** `measurementInputKeys` of the last complete measured sync. */
+  private lastMeasurementInputKeys: ReadonlyMap<BodyId, string> | null = null;
 
   /** Task yields must not let another caller restore the owned live arena. */
   private historyJobs: Promise<void> = Promise.resolve();
@@ -3933,6 +4103,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     projectId: ProjectDocument['projectId'];
     version: number;
     epoch: number;
+    /** One millimetre in the document's units, for the millimetre copy. */
+    millimetre: number;
     bodies: Map<
       BodyId,
       { solid: number; properties?: BodyMassProperties | null }
@@ -3981,7 +4153,11 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       };
     }
     if (body.properties === undefined) {
-      body.properties = readBodyMassProperties(this.historyKernel, body.solid);
+      body.properties = documentMassProperties(
+        this.historyKernel,
+        body.solid,
+        snapshot.millimetre
+      );
     }
     return body.properties
       ? { status: 'ready', properties: body.properties, epoch: snapshot.epoch }
@@ -4006,7 +4182,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     kernel: RemusKernel,
     build: ExactBuildResult,
     hidden: ReadonlySet<BodyId>,
-    bodyId: BodyId
+    bodyId: BodyId,
+    millimetre: number
   ): DocumentMassRead {
     const shape = build.shapes.get(bodyId);
     if (
@@ -4021,14 +4198,13 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         status: 'unavailable',
         reason: 'Mass properties are unavailable for this body.'
       };
-    const solid = shape.solids[0]!;
-    const properties = readBodyMassProperties(kernel, solid);
-    return properties
-      ? {
-          status: 'ready',
-          properties,
-          volume: kernel.volume(solid, MEASUREMENT_DEFLECTION)
-        }
+    const measured = documentMassAndVolume(
+      kernel,
+      shape.solids[0]!,
+      millimetre
+    );
+    return measured
+      ? { status: 'ready', ...measured }
       : {
           status: 'unavailable',
           reason: 'The exact kernel could not integrate this body.'
@@ -4126,7 +4302,13 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     }
     const mass: Record<BodyId, DocumentMassRead> = {};
     for (const bodyId of request.bodyIds)
-      mass[bodyId] = this.bodyMass(kernel, build, hidden, bodyId);
+      mass[bodyId] = this.bodyMass(
+        kernel,
+        build,
+        hidden,
+        bodyId,
+        1 / millimetresPerUnit(row.units)
+      );
     return {
       tessellations,
       ...(tessellationError !== undefined ? { tessellationError } : {}),
@@ -4282,6 +4464,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         projectId: document.projectId,
         version: document.version,
         epoch: this.massPropertiesEpoch,
+        millimetre: 1 / millimetresPerUnit(document.units),
         bodies
       };
       return this.massPropertiesEpoch;
@@ -4303,6 +4486,13 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     MeasuredBodyCacheEntry
   >();
   private measuredShapeCacheBytes = 0;
+  /**
+   * W01 S3: bodies the live broadcast published before their analysis ran,
+   * with that analysis still to run (see `SyncDocumentOptions.deferAnalysis`).
+   * The same lifetime, key and witness check as {@link measuredShapeCache};
+   * a body moves from here to that cache once its analysis completes.
+   */
+  private readonly deferredAnalyses = new Map<BodyId, DeferredBodyAnalysis>();
   /**
    * Drag previews' own display projections, for bodies whose last complete
    * measurement no longer matches: a body a drag rebuilt with new handles is
@@ -4411,6 +4601,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     this.primitiveBuildCache.clear();
     this.measuredShapeCache.clear();
     this.measuredShapeCacheBytes = 0;
+    this.deferredAnalyses.clear();
     this.previewDisplayCache.clear();
     this.previewDisplayCacheBytes = 0;
     this.topologyWitnessStore.clear();
@@ -4451,7 +4642,17 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       entry.strict === strict &&
       entry.solidKey === solidKey &&
       sameMeasurementProvenance(entry.provenanceKey, provenanceKey);
-    const complete = this.measuredShapeCache.get(bodyId);
+    // A body whose analysis is still deferred has final display geometry:
+    // a preview draws it like a complete measurement.
+    const deferred = this.deferredAnalyses.get(bodyId);
+    const complete =
+      this.measuredShapeCache.get(bodyId) ??
+      (deferred?.kernel === kernel
+        ? {
+            ...deferred.key,
+            measured: deferred.geometry
+          }
+        : undefined);
     const completeKeyed =
       complete !== undefined &&
       complete.analysisKey === undefined &&
@@ -4564,6 +4765,50 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       this.previewDisplayCache.delete(bodyId);
       this.previewDisplayCacheBytes -= entry.bytes;
     }
+  }
+
+  /**
+   * The analysis `bodyId` was published without, when the body is still the
+   * entity it was then: the same kernel, cache key and a recounted witness
+   * that matches, exactly as a {@link measuredShapeCache} hit is proved. A
+   * different key drops the entry (the body is measured again); a matching
+   * key with a different witness abandons the arena, as a cache hit would.
+   */
+  private deferredAnalysisFor(
+    kernel: RemusKernel,
+    bodyId: BodyId,
+    shape: ExactShape,
+    key: Omit<MeasuredBodyKey, 'witness' | 'faceHandleCount'>
+  ): DeferredBodyAnalysis | null {
+    const entry = this.deferredAnalyses.get(bodyId);
+    if (!entry) return null;
+    if (
+      entry.kernel !== kernel ||
+      entry.key.analysisKey !== key.analysisKey ||
+      entry.key.solidKey !== key.solidKey ||
+      entry.key.strict !== key.strict ||
+      entry.key.recognizedImportedFeatures !==
+        key.recognizedImportedFeatures ||
+      entry.key.measuredOpening !== key.measuredOpening ||
+      !sameMeasurementProvenance(entry.key.provenanceKey, key.provenanceKey)
+    ) {
+      this.deferredAnalyses.delete(bodyId);
+      return null;
+    }
+    try {
+      const witness = measurementWitness(kernel, shape, key.strict);
+      if (
+        witness.solids.reduce((count, solid) => count + solid.faces.length, 0) !==
+          entry.key.faceHandleCount ||
+        JSON.stringify(witness) !== JSON.stringify(entry.key.witness)
+      )
+        throw new HistoryCacheIntegrityError('Measurement witness disagrees.');
+    } catch {
+      throw new HistoryCacheIntegrityError(
+        'Measurement handle or validation probe failed.'
+      );
+    }
+    return entry;
   }
 
   private evictMeasuredShape(bodyId: BodyId): void {
@@ -4938,6 +5183,27 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     ) {
       let restored: RemusKernel | null = null;
       try {
+        // Only a restore loads the matching code. A failed load replays
+        // without seeding, like any other failure below.
+        const restoreMatching = await import('./exact-session-restore');
+        // A superseded job stops before hashing meshes or decoding bytes.
+        throwIfBuildCancelled(cancellation);
+        // The stored shapes are read below and mesh references are shown as
+        // stored: refused unless they are well formed and the digest
+        // captured with the meshes holds (see `referenceMeshDigest`). The
+        // session matched this document, so its refusal is a rejected
+        // restore.
+        const meshDigest = restoreMatching.buildShapesWellFormed(offered.build)
+          ? restoreMatching.referenceMeshesDigest(offered.build)
+          : undefined;
+        if (
+          meshDigest === undefined ||
+          (meshDigest !== null && meshDigest !== offered.referenceMeshDigest)
+        )
+          throw this.rejectSessionRestore(
+            'The session shapes are damaged or their meshes disagree with their digest.'
+          );
+        throwIfBuildCancelled(cancellation);
         restored = restoreKernelSnapshot(offered);
         const checkpointId = restored.checkpoint();
         if (
@@ -4989,8 +5255,12 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         restored = null;
         seeded = offered;
         this.unvalidatedSeed = true;
-      } catch {
+      } catch (error) {
         restored?.free();
+        // Any failure but cancellation (damage the checks above found,
+        // running out of memory while the previous project's kernel is
+        // still held, the kernel itself) replays without seeding.
+        this.noteFailedRestore(error);
       }
     }
 
@@ -5375,7 +5645,10 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           for (const shape of initial?.shapes.values() ?? []) {
             for (const solid of shape.solids) kernel.boundingBox(solid);
           }
-        } catch {
+        } catch (error) {
+          // The seeded session is the only checkpoint: failing to restore or
+          // copy it (memory above all) replays like any other failure.
+          if (seeded) this.noteFailedRestore(error);
           cacheResetReason = 'checkpoint-restore';
           this.invalidateHistoryCache();
           kernel = null;
@@ -6052,6 +6325,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     // whose spacing equals its extent — never share an id.
     let nextVertexId = 0;
     const displayLinearDeflections: number[] = [];
+    const volumeScreens: (number | null)[] = [];
 
     for (const solid of shape.solids) {
       const bounds = kernel.boundingBox(solid);
@@ -6063,7 +6337,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       // per-face meshes only at the same deflection).
       const displayTessellation = solidDisplayTessellation(
         bounds,
-        heldDisplayDeflections?.[displayLinearDeflections.length]
+        heldDisplayDeflections?.[displayLinearDeflections.length],
+        millimetre
       );
       // The held value stays the full display quality a draft refines to.
       displayLinearDeflections.push(displayTessellation.linearDeflection);
@@ -6506,6 +6781,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           Math.min(max, publishedBounds[index + 3]! + slack)
         );
       }
+      volumeScreens.push(displayMeshVolume);
       analysisJobs.push(() => {
         const done = onStage?.('Volume');
         volume += reconcileVolume(
@@ -6582,6 +6858,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       bbox,
       solidBounds,
       displayLinearDeflections,
+      volumeScreens,
       ...(draftDisplay ? { draftDisplay: true as const } : {})
     };
     return {
@@ -6595,25 +6872,35 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     };
   }
 
+  syncDocument(
+    document: ProjectDocument,
+    onProgress?: RebuildProgressListener,
+    onProjection?: (derived: DerivedState) => void,
+    analysis?: EditAnalysisRequest,
+    options?: SyncDocumentOptions & { deferAnalysis?: false }
+  ): Promise<ExactDerivedState>;
+  syncDocument(
+    document: ProjectDocument,
+    onProgress?: RebuildProgressListener,
+    onProjection?: (derived: DerivedState) => void,
+    analysis?: EditAnalysisRequest,
+    options?: SyncDocumentOptions
+  ): Promise<DerivedState>;
   async syncDocument(
     document: ProjectDocument,
     onProgress?: RebuildProgressListener,
     onProjection?: (derived: DerivedState) => void,
     analysis?: EditAnalysisRequest,
-    options?: {
-      cancellation?: BuildCancellationSignal;
-      lineageDemand?: readonly BodyId[] | ReadonlySet<BodyId>;
-      onGeometryReady?: (geometry: GeometryReadyState) => void;
-      onPatternMesh?: PatternMeshSink;
-      yieldControl?: () => Promise<void> | void;
-      proposeCarry?: boolean;
-      displayRefinement?: boolean;
-      persistedSession?: PersistedHistorySession;
-    }
+    options?: SyncDocumentOptions
   ): Promise<DerivedState> {
     return this.runHistoryJob(async () => {
       this.patternMeshSink = options?.onPatternMesh;
       this.offeredSession = options?.persistedSession ?? null;
+      this.offeredProgressively = options?.progressiveRestore === true;
+      // A restore's outcome belongs to the sync that was offered the
+      // session: one a superseded job left behind is never reported by the
+      // next sync, which may have been offered another project's session.
+      this.sessionRestoreOutcome = null;
       // A complete sync ends a drag's draft and coarse-frame state. An idle
       // refinement that slipped into a paused drag hands it back unless the
       // history kernel itself was dropped (a fresh kernel holds no warm drag
@@ -6625,6 +6912,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
             coarseFaceMoveFrame: this.coarseFaceMoveFrame
           }
         : null;
+      this.lastMeasurementInputKeys = null;
       try {
         const result = await this.syncMeasuredDocument(
           document,
@@ -6639,24 +6927,48 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           false,
           false,
           false,
-          options?.proposeCarry === true
+          options?.proposeCarry === true,
+          undefined,
+          false,
+          options?.deferAnalysis === true
+            ? {
+                analyzeFirst: options.analyzeFirst ?? [],
+                budgetMs: options.analysisBudgetMs ?? 0
+              }
+            : null
         );
         if ('analysis' in result)
           throw new Error('Document analysis is pending.');
+        const exact = isExactDerivedState(result);
+        // The overloads promise an exact result to every caller that did
+        // not ask for deferral; never let one through that is not.
+        if (!exact && options?.deferAnalysis !== true)
+          throw new Error('A complete rebuild left body analysis pending.');
         const record = this.lastBuildRecord;
+        const measurementInputKeys = this.lastMeasurementInputKeys;
+        this.lastMeasurementInputKeys = null;
+        // Only an exact projection is a session: a provisional one would be
+        // captured with estimates in its signature (W01 S3).
         this.liveSession =
           record &&
           record.kernel === this.historyKernel &&
+          exact &&
           !analysis &&
           options?.proposeCarry !== true &&
           !this.transientResults.has(result)
-            ? { ...record, derived: result }
+            ? {
+                ...record,
+                derived: result,
+                ...(measurementInputKeys ? { measurementInputKeys } : {})
+              }
             : null;
         return result;
       } finally {
         this.patternMeshSink = undefined;
         if (this.historyKernel) resetPatternMesh(this.historyKernel);
         this.offeredSession = null;
+        this.offeredProgressively = false;
+        this.sessionRestoreOutcome = null;
         if (drag && kernel && this.historyKernel === kernel) {
           this.draftDisplaySource = drag.draftDisplaySource;
           this.coarseFaceMoveFrame = drag.coarseFaceMoveFrame;
@@ -6698,7 +7010,15 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       )
         return null;
       try {
+        // The tables a restore matches against load with its code; a
+        // failed load only means this state is not persisted. Nothing here
+        // keeps the failed import: each capture asks again. An engine that
+        // caches a failed module fetch for the life of the worker refuses
+        // every later capture too, until the worker is recreated (a reload
+        // or a respawn); a reopen then replays, as it would without one.
+        const tables = await import('./exact-session-restore');
         const kernelBytes = snapshotKernel(kernel);
+        const build = cloneBuildState(live.build);
         return {
           format: PERSISTED_HISTORY_SESSION_FORMAT,
           kernelBuildId: support.snapshotBuildId(),
@@ -6707,13 +7027,18 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           digests: [...live.digests],
           lineageProbeKey: live.lineageProbeKey,
           carryNeutral: live.carryNeutral,
-          build: cloneBuildState(live.build),
+          build,
           edgeSelections: this.edgeSelections.exportProject(document.projectId),
           kernelBytes,
           kernelDigest: support.snapshotDigest(kernelBytes),
           projectionSignature: projectionSignature(live.derived),
           replayWork: this.historyReplayWork,
-          ...reuseTables(this.primitiveBuildCache)
+          ...reuseTables(this.primitiveBuildCache),
+          ...tables.sessionMeasurements(
+            live.derived,
+            live.measurementInputKeys
+          ),
+          ...tables.referenceMeshTables(build)
         };
       } catch {
         // A refusal (`snapshot:poisoned`, `transient_state`, a limit) only
@@ -6836,6 +7161,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
             (digest, index) => digest === live.digests[index]
           )
         )
+          // Not its measurement inputs: they name the restored kernel's
+          // solid handles. A capture of this kernel stores no measurements.
           this.liveSession = { ...record, derived: live.derived };
         return true;
       } catch (error) {
@@ -6940,7 +7267,12 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
      * configuration row Draw reads is classified and weighed as an export
      * of it would be.
      */
-    checkedBlends = false
+    checkedBlends = false,
+    /** See `SyncDocumentOptions.deferAnalysis`; null analyses every body. */
+    deferral: {
+      analyzeFirst: readonly BodyId[];
+      budgetMs: number;
+    } | null = null
   ): Promise<DerivedState | GeometryReadyState> {
     cancellation = this.historySignal(cancellation);
     if (
@@ -6969,6 +7301,9 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     // A newer edit may have arrived while the awaits above yielded: stop a
     // superseded rebuild before it burns worker time, with the typed cancel.
     throwIfBuildCancelled(cancellation);
+    // A restored session's progressive display: if the sync fails after
+    // it showed anything, that is withdrawn (see the catch below).
+    let restoredGeometry: RestoreMatching.RestorePublication | null = null;
     // The history kernel outlives this call on purpose — its checkpoints are
     // what the next sync restores. On ANY throw the whole cache is dropped:
     // a failed sync must never leave a table the next sync would trust.
@@ -7060,12 +7395,20 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         ])
       );
       const importedBodyIds = importedExactBodyIds(document);
-      const bodyRepresentations: Record<BodyId, BodyRepresentation> = {};
+      const bodyRepresentations: Record<BodyId, DerivedBodyRepresentation> =
+        {};
       const geometryRepresentations: Record<
         BodyId,
         GeometryBodyRepresentation
       > = {};
       const finishBodies: (() => Promise<void>)[] = [];
+      /** W01 S3: bodies whose analysis this sync may still defer. */
+      const deferredBodies: {
+        bodyId: BodyId;
+        complete: () => Promise<MeasuredShape>;
+      }[] = [];
+      /** Deferred bodies this sync analysed after all. */
+      const analysedNow = new Set<BodyId>();
       /** Bodies published from a retained measurement this sync. */
       const sharedBodies = new Set<BodyId>();
       const scheduling = new CooperativeWork(
@@ -7095,6 +7438,9 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           this.evictPreviewDisplay(bodyId);
         }
       }
+      for (const bodyId of [...this.deferredAnalyses.keys()]) {
+        if (!build.shapes.has(bodyId)) this.deferredAnalyses.delete(bodyId);
+      }
       // Same for the held display deflections: a body this build no longer
       // produces will never be measured again under that id.
       for (const bodyId of [...this.heldDisplayDeflections.keys()]) {
@@ -7105,23 +7451,103 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       let remeasured = 0;
       let reusedMeasurements = 0;
       const measurementMisses: Record<string, number> = {};
+      const measurementInputKeys = new Map<BodyId, string>();
+      // A restored session (`exact-session-snapshot.ts`): its captured
+      // projection, read per body, and the measurements stored with it.
+      // Only a restore loads the matching code; a failed load replays like
+      // any other failure of the restore.
+      const restoreMatching = seededSession
+        ? await import('./exact-session-restore')
+        : null;
+      const captured =
+        seededSession && restoreMatching
+          ? new restoreMatching.CapturedProjection(
+              seededSession.projectionSignature
+            )
+          : null;
+      const storedMeasurements =
+        seededSession && restoreMatching
+          ? restoreMatching.readPersistedMeasurements(seededSession)
+          : null;
+      let servedMeasurements = 0;
+      // Display geometry of a restored session, shown body by body as each
+      // is measured and found to be the captured body; copies the analysis
+      // below cannot change. Only when asked (`progressiveRestore`):
+      // otherwise the restore publishes its complete projection alone.
+      if (
+        restoreMatching &&
+        onGeometryReady &&
+        !geometryOnly &&
+        this.offeredProgressively
+      )
+        restoredGeometry = new restoreMatching.RestorePublication(
+          build,
+          geometryRepresentations,
+          onGeometryReady,
+          this.options.restorePublicationMeshBytes ??
+            RESTORE_PUBLICATION_MESH_BYTES
+        );
+      // Bodies whose analysis still has to run after the display pass.
+      let analysisPending = 0;
+      const buildRefused = () =>
+        build.featureWarnings.some(
+          (warning) =>
+            warning.kind === 'build-failed' || warning.kind === 'refusal'
+        );
+      /**
+       * A restored body is the captured one, or the session is refused
+       * before anything of it is shown; then it is shown when due.
+       */
+      const admitRestoredBody = (bodyId: BodyId) => {
+        if (!captured) return;
+        if (!captured.geometryMatches(bodyId, geometryRepresentations[bodyId]))
+          throw this.rejectSessionRestore(
+            'A restored body disagrees with its captured projection.'
+          );
+        if (restoredGeometry && geometryValid && !buildRefused())
+          restoredGeometry.admit(bodyId);
+      };
 
+      const publishedStructureRefusals = new Set<string>();
       for (const bodyId of document.bodyOrder) {
         const pending = yieldControl?.();
         if (pending) await pending;
         throwIfBuildCancelled(cancellation);
         const body = bodies.find((candidate) => candidate.bodyId === bodyId);
-        const shape = build.shapes.get(bodyId);
-        if (!body || !shape) {
-          continue;
+        if (!body) continue;
+        const feature = features.get(body.featureId);
+        // A suppressed or rolled-back body is not in the model: it neither
+        // advises nor stands for its import in the diagnostics.
+        if (
+          feature?.data.featureKind === 'imported-step' &&
+          !isFeatureSuppressed(feature)
+        ) {
+          const reason = feature.metadata?.[STEP_STRUCTURE_REFUSAL_KEY];
+          if (typeof reason === 'string') {
+            const message =
+              `Feature "${feature.name}": The assembly structure could not be read. Imported flat solids. ${reason}`;
+            build.featureWarnings.push({
+              featureId: feature.featureId,
+              featureName: feature.name,
+              message,
+              kind: 'advisory'
+            });
+            const importId = feature.metadata?.[STEP_STRUCTURE_IMPORT_ID_KEY];
+            const key = typeof importId === 'string' ? importId : feature.id;
+            if (!publishedStructureRefusals.has(key)) {
+              publishedStructureRefusals.add(key);
+              build.warnings.push(message);
+            }
+          }
         }
+        const shape = build.shapes.get(bodyId);
+        if (!shape) continue;
         const measurementDone = report(
           'measurement',
           body.name,
           document.bodyOrder.indexOf(bodyId) + 1,
           document.bodyOrder.length
         );
-        const feature = features.get(body.featureId);
         const consumed = build.consumed.has(bodyId);
         if (shape.referenceMesh) {
           const display = projectReferenceMesh(shape.referenceMesh);
@@ -7142,6 +7568,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
             topology: { faces: [], edges: [] }
           };
           geometryRepresentations[bodyId] = representation;
+          admitRestoredBody(bodyId);
           finishBodies.push(async () => {
             bodyRepresentations[bodyId] = representation;
           });
@@ -7149,7 +7576,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           await scheduling.checkpoint();
           continue;
         }
-        // K0.6 import taxonomy. Both warnings describe the imported FILE, so
+        // Import diagnostics describe the source, so
         // they are driven by what the import measured rather than by the
         // body's state after later features edited it.
         const imported = build.importedStepDiagnostics.get(bodyId);
@@ -7508,6 +7935,14 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
             ? 'dimension-edit:planar-proofs-on-demand'
             : undefined;
         const cached = this.measuredShapeCache.get(bodyId);
+        const measurementInputs = {
+          solidKey,
+          analysisKey,
+          strict: requiresStrictUnionValidation,
+          recognizeImportedFeatures,
+          measureOpening,
+          millimetre: 1 / millimetresPerUnit(document.units)
+        };
         const provenanceKey = measurementProvenanceKey(
           shape,
           build.importedStepDiagnostics.get(bodyId),
@@ -7515,6 +7950,15 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         );
         let measured: Omit<MeasuredShape, 'volume'>;
         let completeMeasurement: () => Promise<MeasuredShape>;
+        // W01 S3: published before its analysis ran (see `deferAnalysis`).
+        let pendingAnalysis: DeferredBodyAnalysis | null = null;
+        const stageReport = (part: string) =>
+          report(
+            'measurement',
+            `${body.name}: ${part}`,
+            document.bodyOrder.indexOf(bodyId) + 1,
+            document.bodyOrder.length
+          );
         let displayMeshClosed = () =>
           isClosedConsistentlyOrientedMesh(
             inspectDisplayMeshClosure(measured.vertices, measured.indices)
@@ -7601,101 +8045,170 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           measured = reused;
           completeMeasurement = async () => reused;
           reusedMeasurements += 1;
+          this.deferredAnalyses.delete(bodyId);
         } else {
-          const reason = !cached
-            ? 'no-entry'
-            : cached.solidKey !== solidKey
-              ? 'solid-handles'
-              : cached.analysisKey !== analysisKey
-                ? 'analysis'
-                : cached.strict !== requiresStrictUnionValidation
-                  ? 'strictness'
-                  : cached.recognizedImportedFeatures !==
-                        recognizeImportedFeatures ||
-                      cached.measuredOpening !== measureOpening
-                    ? 'recognition'
-                    : 'provenance';
-          measurementMisses[reason] = (measurementMisses[reason] ?? 0) + 1;
-          // Inside the replay's read memo: a solid the replay just built (or
-          // the last sync measured) is not witnessed or classified again.
-          // Each face of the body is read once for the whole measurement —
-          // published geometry, recognition and the opening inventory share
-          // it — instead of up to three times (see withFaceGeometryMemo).
-          const faceGeometry = new Map<number, FaceGeometry | undefined>();
-          const faces = shape.solids.flatMap((solid) =>
-            Array.from(kernel.getSolidFaces(solid))
-          );
-          const inMeasurementScope = <T>(work: () => T): T =>
-            withSyncReadMemo(readMemo, () =>
-              withFaceGeometryMemo(kernel, faces, work, faceGeometry)
-            );
-          {
-            const ready = pendingMesh(kernel, shape.solids);
-            if (ready) await raceBuildCancellation(() => ready, cancellation);
-            throwIfBuildCancelled(cancellation);
-          }
-          const prepared = inMeasurementScope(() =>
-            this.prepareShapeMeasurement(
-              kernel,
-              shape,
-              requiresStrictUnionValidation,
-              recognizeImportedFeatures,
-              (part) =>
-                report(
-                  'measurement',
-                  `${body.name}: ${part}`,
-                  document.bodyOrder.indexOf(bodyId) + 1,
-                  document.bodyOrder.length
-                ),
-              analysisHashes,
-              1 / millimetresPerUnit(document.units),
-              strictVerdicts,
-              measureOpening,
-              this.heldDisplayDeflections.get(bodyId),
-              !deferPlanarProofs,
-              draftThisBody
-            )
-          );
-          measured = prepared.geometry;
-          // I03 stored-unit re-capture only: the oracle compares this body's
-          // tessellated faces while their handles are live.
-          referenceRecaptureHooks()?.noteBodyFaces?.(
-            bodyId,
-            kernel,
-            shape.solids,
-            faces
-          );
-          completeMeasurement = async () => {
-            for (const job of prepared.analysis) {
-              await scheduling.checkpoint();
-              throwIfBuildCancelled(cancellation);
-              inMeasurementScope(job);
-            }
-            return prepared.complete();
+          const key = {
+            ...(analysisKey ? { analysisKey } : {}),
+            solidKey,
+            provenanceKey,
+            strict: requiresStrictUnionValidation,
+            recognizedImportedFeatures: recognizeImportedFeatures,
+            measuredOpening: measureOpening
           };
-          remeasured += 1;
-          if (measured.displayLinearDeflections) {
-            this.heldDisplayDeflections.set(
+          // A body published before its analysis keeps that analysis with
+          // its handles: the same entity (the cache's key and recounted
+          // witness, below) runs or keeps deferring it rather than being
+          // measured again.
+          let bodyAnalysis = this.deferredAnalysisFor(
+            kernel,
+            bodyId,
+            shape,
+            key
+          );
+          // A restored session's stored measurement of this body, when it
+          // is served instead of running the analysis (below).
+          let served: PersistedBodyMeasurement | undefined;
+          if (bodyAnalysis) {
+            measured = bodyAnalysis.geometry;
+            reusedMeasurements += 1;
+            analysisPending += 1;
+          } else {
+            const reason = !cached
+              ? 'no-entry'
+              : cached.solidKey !== solidKey
+                ? 'solid-handles'
+                : cached.analysisKey !== analysisKey
+                  ? 'analysis'
+                  : cached.strict !== requiresStrictUnionValidation
+                    ? 'strictness'
+                    : cached.recognizedImportedFeatures !==
+                          recognizeImportedFeatures ||
+                        cached.measuredOpening !== measureOpening
+                      ? 'recognition'
+                      : 'provenance';
+            measurementMisses[reason] = (measurementMisses[reason] ?? 0) + 1;
+            // Inside the replay's read memo: a solid the replay just built (or
+            // the last sync measured) is not witnessed or classified again.
+            // Each face of the body is read once for the whole measurement —
+            // published geometry, recognition and the opening inventory share
+            // it — instead of up to three times (see withFaceGeometryMemo).
+            const faceGeometry = new Map<number, FaceGeometry | undefined>();
+            const faces = shape.solids.flatMap((solid) =>
+              Array.from(kernel.getSolidFaces(solid))
+            );
+            {
+              const ready = pendingMesh(kernel, shape.solids);
+              if (ready) await raceBuildCancellation(() => ready, cancellation);
+              throwIfBuildCancelled(cancellation);
+            }
+            const stages = new MeasurementStageSink();
+            stages.attach(stageReport);
+            const prepared = withSyncReadMemo(readMemo, () =>
+              withFaceGeometryMemo(
+                kernel,
+                faces,
+                () =>
+                  this.prepareShapeMeasurement(
+                    kernel,
+                    shape,
+                    requiresStrictUnionValidation,
+                    recognizeImportedFeatures,
+                    stages.report,
+                    analysisHashes,
+                    1 / millimetresPerUnit(document.units),
+                    strictVerdicts,
+                    measureOpening,
+                    this.heldDisplayDeflections.get(bodyId),
+                    !deferPlanarProofs,
+                    draftThisBody
+                  ),
+                faceGeometry
+              )
+            );
+            stages.attach(undefined);
+            measured = prepared.geometry;
+            // A restored session serves the measurement it was captured
+            // with, when that was taken with these inputs and says what the
+            // captured projection says; the body's geometry is matched to it
+            // below before anything is served.
+            const stored = storedMeasurements?.get(bodyId);
+            served =
+              stored &&
+              prepared.geometry.volumeScreens &&
+              stored.inputKey ===
+                measurementInputKey(
+                  measurementInputs,
+                  prepared.geometry.volumeScreens
+                ) &&
+              captured!.measurementMatches(bodyId, stored)
+                ? stored
+                : undefined;
+            if (served) servedMeasurements += 1;
+            else analysisPending += 1;
+            // I03 stored-unit re-capture only: the oracle compares this body's
+            // tessellated faces while their handles are live.
+            referenceRecaptureHooks()?.noteBodyFaces?.(
               bodyId,
-              measured.displayLinearDeflections
+              kernel,
+              shape.solids,
+              faces
+            );
+            remeasured += 1;
+            if (measured.displayLinearDeflections) {
+              this.heldDisplayDeflections.set(
+                bodyId,
+                measured.displayLinearDeflections
+              );
+            }
+            const witness = measured.witness;
+            bodyAnalysis = new DeferredBodyAnalysis(
+              {
+                ...key,
+                witness,
+                faceHandleCount: witness.solids.reduce(
+                  (count, solid) => count + solid.faces.length,
+                  0
+                )
+              },
+              prepared,
+              stages,
+              { kernel, faces, faceGeometry }
             );
           }
-          const analyze = completeMeasurement;
-          completeMeasurement = async () => {
-            const measured = await analyze();
+          // Only the live broadcast defers, and only a valid live import's
+          // analysis: an edit's explicit analysis, a strict union (its
+          // verdict is part of the geometry gate), a draft release and a
+          // restored session (matched against its captured, exact
+          // projection) are analysed here as before.
+          if (
+            deferral &&
+            !geometryOnly &&
+            !seededSession &&
+            recognizeImportedFeatures &&
+            analysisHashes === undefined &&
+            !requiresStrictUnionValidation &&
+            !draftThisBody &&
+            measured.valid
+          ) {
+            pendingAnalysis = bodyAnalysis;
+            this.deferredAnalyses.set(bodyId, bodyAnalysis);
+          } else {
+            this.deferredAnalyses.delete(bodyId);
+          }
+          const analysed = bodyAnalysis;
+          const servedMeasurement = served;
+          const analyse = async (): Promise<MeasuredShape> => {
+            const measured = servedMeasurement
+              ? analysed.serve(servedMeasurement)
+              : await analysed.run(readMemo, stageReport, async () => {
+                  await scheduling.checkpoint();
+                  throwIfBuildCancelled(cancellation);
+                });
+            if (this.deferredAnalyses.get(bodyId) === analysed)
+              this.deferredAnalyses.delete(bodyId);
             const witness = measured.witness;
             this.storeMeasuredShape(bodyId, {
-              ...(analysisKey ? { analysisKey } : {}),
-              solidKey,
-              provenanceKey,
-              witness,
-              strict: requiresStrictUnionValidation,
-              recognizedImportedFeatures: recognizeImportedFeatures,
-              measuredOpening: measureOpening,
-              faceHandleCount: witness.solids.reduce(
-                (count, solid) => count + solid.faces.length,
-                0
-              ),
+              ...analysed.key,
               bytes:
                 measuredShapeBytes(measured) +
                 new TextEncoder().encode(
@@ -7714,7 +8227,18 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
               topology: structuredClone(measured.topology)
             };
           };
+          // Once: a deferred body analysed ahead of the others is assembled
+          // with the rest below.
+          let completion: Promise<MeasuredShape> | undefined;
+          completeMeasurement = () => (completion ??= analyse());
         }
+        // What this body's measurement was taken with, for a captured
+        // session to store it under (none for one without its screens).
+        if (measured.volumeScreens)
+          measurementInputKeys.set(
+            bodyId,
+            measurementInputKey(measurementInputs, measured.volumeScreens)
+          );
         if (
           !consumed &&
           !hiddenBodies.has(bodyId) &&
@@ -7817,7 +8341,20 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
             (measured.strictValid &&
               measured.meshClosure !== null &&
               isClosedConsistentlyOrientedMesh(measured.meshClosure)));
+        admitRestoredBody(bodyId);
+        const deferred = pendingAnalysis;
+        if (deferred)
+          deferredBodies.push({ bodyId, complete: completeMeasurement });
         finishBodies.push(async () => {
+          if (deferred && !analysedNow.has(bodyId)) {
+            measurementDone();
+            bodyRepresentations[bodyId] = pendingAnalysisBody(
+              geometryRepresentations[bodyId]!,
+              measured.topology,
+              deferred.volumeEstimate
+            );
+            return;
+          }
           const complete = await completeMeasurement();
           measurementDone();
           bodyRepresentations[bodyId] = {
@@ -7867,15 +8404,20 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         );
       }
       if (
+        restoredGeometry &&
+        geometryValid &&
+        !buildRefused() &&
+        // Every body was admitted above; this shows the rest with the
+        // build's final warnings. The projection is still matched below.
+        restoredGeometry.publishRest(analysisPending > 0)
+      ) {
+        await scheduling.checkpoint(true);
+        throwIfBuildCancelled(cancellation);
+      } else if (
         onGeometryReady &&
-        // A restored session publishes nothing before its projection is
-        // matched below; it is complete moments later anyway.
         !seededSession &&
         geometryValid &&
-        !build.featureWarnings.some(
-          (warning) =>
-            warning.kind === 'build-failed' || warning.kind === 'refusal'
-        )
+        !buildRefused()
       ) {
         // Publications own buffers/topology; later analysis cannot mutate
         // them. A shared retained measurement is immutable and no analysis
@@ -7915,6 +8457,25 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         await scheduling.checkpoint(true);
         throwIfBuildCancelled(cancellation);
       }
+      if (deferral && deferredBodies.length > 0) {
+        // Asked-for bodies first, then body order within the budget; the
+        // rest are published pending and analysed by a later sync.
+        const first = new Set(deferral.analyzeFirst);
+        const ordered = [
+          ...deferredBodies.filter(({ bodyId }) => first.has(bodyId)),
+          ...deferredBodies.filter(({ bodyId }) => !first.has(bodyId))
+        ];
+        let backgroundStarted: number | undefined;
+        for (const { bodyId, complete } of ordered) {
+          if (!first.has(bodyId)) {
+            const now = performance.now();
+            backgroundStarted ??= now;
+            if (now - backgroundStarted >= deferral.budgetMs) break;
+          }
+          await complete();
+          analysedNow.add(bodyId);
+        }
+      }
       for (const finish of finishBodies) await finish();
       throwIfBuildCancelled(cancellation);
 
@@ -7927,7 +8488,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         // Never publish or build on a restored state that differs from what
         // the session showed when it was captured; recovery replays it.
         if (
-          !projectionMatches(
+          !restoreMatching?.projectionMatches(
             seededSession.projectionSignature,
             projectionSignature({
               bodyRepresentations,
@@ -7936,8 +8497,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
             })
           )
         ) {
-          this.sessionRestoreOutcome = 'rejected';
-          throw new HistoryCacheIntegrityError(
+          throw this.rejectSessionRestore(
             'The restored session disagrees with its captured projection.'
           );
         }
@@ -7973,6 +8533,9 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         restored,
         remeasured,
         reusedMeasurements,
+        ...(servedMeasurements > 0
+          ? { storedMeasurements: servedMeasurements }
+          : {}),
         ...(this.options.measurementCacheDiagnostics
           ? {
               checkpointMemory: checkpointMemoryStats(kernel),
@@ -7991,6 +8554,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         projectId: document.projectId,
         version: document.version,
         epoch: this.massPropertiesEpoch,
+        millimetre: 1 / millimetresPerUnit(document.units),
         bodies: massBodies
       };
       const derived: DerivedState = {
@@ -8047,8 +8611,14 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         featureWarnings: build.featureWarnings
       };
       if (transient) this.transientResults.add(derived);
+      this.lastMeasurementInputKeys = measurementInputKeys;
       return derived;
     } catch (error) {
+      // A restored session that showed some of its geometry and then failed
+      // (refused, threw or was superseded) withdraws all of it: whatever
+      // comes next, the replay below or a newer sync, replaces an empty
+      // model rather than one that was never matched.
+      restoredGeometry?.withdraw();
       // Cancellation is not a failure to recover from: it commits nothing —
       // no measured shapes, no mass snapshot, no cache event — and rethrows
       // typed, so the last valid model stays and a stale result can never
@@ -8058,8 +8628,16 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         if (this.unvalidatedSeed) this.invalidateHistoryCache();
         throw error;
       }
+      // A restored session that failed before its projection was matched,
+      // for whatever reason, is refused like a mismatch: the history
+      // replays, so a damaged session never surfaces as a failed sync.
+      const restoreFailed = this.unvalidatedSeed;
+      if (restoreFailed) this.noteFailedRestore(error);
       this.invalidateHistoryCache();
-      if (allowRecovery && error instanceof HistoryCacheIntegrityError) {
+      if (
+        allowRecovery &&
+        (error instanceof HistoryCacheIntegrityError || restoreFailed)
+      ) {
         return this.syncMeasuredDocument(
           document,
           onProgress,
@@ -8076,7 +8654,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           proposeCarry,
           // #2463: the retry's own build is the one a row is classified by.
           onBuild,
-          checkedBlends
+          checkedBlends,
+          deferral
         );
       }
       throw error;
@@ -9604,6 +10183,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       gapMm?: number;
     } & ExactExportPlanOptions = {}
   ): Promise<PlannedCncLayoutExport> {
+    const { cncLayout, cncRefusalText } = await import('./exact-cnc-layout');
     const units = options.units ?? 'mm';
     return this.withExactExportSelection(
       source,
@@ -11006,6 +11586,8 @@ export async function discoverStepLayout(
   solidIndices: number[];
   structure?: StepStructure;
   structureRefusal?: string;
+  /** Before rejection filtering, when the flat reader stood in. */
+  flatSolidCount?: number;
 }> {
   await loadRemusTranslators();
   const { source, translations: store } = options;
@@ -11076,7 +11658,12 @@ export async function discoverStepLayout(
       solidIndices,
       ...(imported.structure ? { structure: imported.structure } : {}),
       ...(imported.structureRefusal !== undefined
-        ? { structureRefusal: imported.structureRefusal }
+        ? {
+            structureRefusal: imported.structureRefusal,
+            ...(imported.report.solidCount === imported.solids.length
+              ? { flatSolidCount: imported.solids.length }
+              : {})
+          }
         : {})
     };
   } finally {

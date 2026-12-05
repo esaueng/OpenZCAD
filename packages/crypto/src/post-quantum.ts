@@ -40,6 +40,8 @@ export {
   SEAL_VERSION_2,
   openSealedKeyV2,
   sealKeyV2,
+  type OpenSealV2Options,
+  type SealV2Options,
   type SealV2PublicKeys,
   type SealV2Recipient
 } from './seal-v2';
@@ -101,6 +103,10 @@ export {
   type VerifyPqDeviceListOptions
 } from './devices-pq';
 export {
+  signHybridAccountRecordWrite,
+  verifyHybridAccountRecordWrite
+} from './account-record-writes-hybrid';
+export {
   identityFingerprintV2,
   identityFingerprintV2FromHashes
 } from './fingerprint-v2';
@@ -125,3 +131,27 @@ export {
   type VerifyContactsListHybridOptions,
   type VerifySealedContactsListHybridOptions
 } from './contacts-hybrid';
+export {
+  AGENT_CHANNEL_MAX_FRAME_BYTES,
+  AGENT_CHANNEL_MAX_PAYLOAD_BYTES,
+  AGENT_CHANNEL_SECRET_BYTES,
+  AGENT_CHANNEL_SLOT_ID_BYTES,
+  AGENT_CHANNEL_VERSION,
+  AgentChannelError,
+  acceptAgentChannelTab,
+  deriveAgentChannelFallbackPairing,
+  formatAgentChannelFragment,
+  generateAgentChannelPairing,
+  isAgentChannelError,
+  parseAgentChannelFragment,
+  startAgentChannelShim,
+  type AgentChannelMessage,
+  type AgentChannelPairing,
+  type AgentChannelRefusal,
+  type AgentChannelRole,
+  type AgentChannelSession,
+  type AgentChannelShimHandshake,
+  type AgentChannelShimStart,
+  type AgentChannelTabAccept,
+  type AgentChannelTabHandshake
+} from './agent-channel';

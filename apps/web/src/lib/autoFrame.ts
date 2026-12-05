@@ -1,5 +1,9 @@
-import { isTransformCopy, transformStampBodyIds } from '@openzcad/shared';
-import type { BodyId, BodyRepresentation, FeatureNode } from '@openzcad/shared';
+import {
+  isTransformCopy,
+  splitOtherBodyIds,
+  transformStampBodyIds
+} from '@openzcad/shared';
+import type { BodyId, DerivedBodyRepresentation, FeatureNode } from '@openzcad/shared';
 
 /**
  * One committed change to frame for: the body projections from before the
@@ -7,8 +11,8 @@ import type { BodyId, BodyRepresentation, FeatureNode } from '@openzcad/shared';
  * a local commit, never for a preview, an undo, or someone else's edit.
  */
 export interface AutoFrameRequest {
-  before: Readonly<Record<string, BodyRepresentation>>;
-  after: Readonly<Record<string, BodyRepresentation>>;
+  before: Readonly<Record<string, DerivedBodyRepresentation>>;
+  after: Readonly<Record<string, DerivedBodyRepresentation>>;
   /** Committed history order distinguishes edit results from independent additions. */
   features: readonly FeatureNode[];
 }
@@ -21,8 +25,8 @@ export interface AutoFrameRequest {
  * edits, while unrelated additions in the same transaction can still frame.
  */
 export function createdBodiesToFrame(
-  before: Readonly<Record<string, BodyRepresentation>>,
-  after: Readonly<Record<string, BodyRepresentation>>,
+  before: Readonly<Record<string, DerivedBodyRepresentation>>,
+  after: Readonly<Record<string, DerivedBodyRepresentation>>,
   features: readonly FeatureNode[]
 ): BodyId[] {
   const existing = new Set(Object.values(before).map((body) => body.bodyId));
@@ -44,7 +48,7 @@ export function createdBodiesToFrame(
           : [];
     if (!inputs.some((bodyId) => existing.has(bodyId))) continue;
     if (feature.bodyId) existing.add(feature.bodyId);
-    if (data.featureKind === 'split') existing.add(data.secondBodyId);
+    for (const bodyId of splitOtherBodyIds(data)) existing.add(bodyId);
     for (const bodyId of transformStampBodyIds(data)) existing.add(bodyId);
   }
   return Object.values(after)

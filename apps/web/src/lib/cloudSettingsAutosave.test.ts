@@ -6,7 +6,7 @@ import {
   type UpdateAppSettingsRequest
 } from '@openzcad/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ApiError } from './api';
+import { ApiError, SETTINGS_SEAL_DEFERRED_CODE } from './api';
 import {
   CloudSettingsAutosave,
   refreshSettingsAfterRouteMismatch,
@@ -134,6 +134,24 @@ afterEach(() => {
 });
 
 describe('cloud settings autosave', () => {
+  it.each([
+    ['online', true, 'pending'],
+    ['offline', false, 'offline']
+  ] as const)(
+    'says an edit queued before the session is saving once it connects (%s)',
+    (_name, online, state) => {
+      // Re-check on #2716: an edit made signed out was written on sign-in
+      // with no status, and Profile read the silence as synced.
+      const test = harness();
+      test.autosave.endSession();
+      test.autosave.schedule(settings(1));
+      test.connectivity.setOnline(online);
+      test.statuses.length = 0;
+      test.autosave.connectSession('user_test', account(settings(0), 0));
+      expect(test.statuses.at(-1)).toEqual({ state });
+    }
+  );
+
   it('coalesces ten rapid edits into one PATCH containing the final edit', async () => {
     const test = harness();
     for (let index = 1; index <= 10; index += 1) {
@@ -302,6 +320,31 @@ describe('cloud settings autosave', () => {
 
     expect(test.autosave.hasPendingChanges).toBe(true);
     expect(test.autosave.syncedRevision).toBeNull();
+  });
+
+  it('lets sign-out go on when the account kept the rest on this device (review of #2701)', async () => {
+    // A locked or read-only device, or one that cannot open the account's
+    // record: the readable part saved, the rest stays here. Retrying never
+    // changes that, so a drain before sign-out must not wait on it.
+    const test = harness(async () => {
+      throw new ApiError(
+        423,
+        'Saved on this device · only a device in your device list can save your private settings to your account.',
+        SETTINGS_SEAL_DEFERRED_CODE
+      );
+    });
+    const edited = settings(1);
+    test.autosave.schedule(edited, 60_000);
+
+    await expect(test.autosave.flushPending()).resolves.toBeNull();
+
+    // Still this device's pending edit, kept where sign-out leaves it.
+    expect(test.updateSettings).toHaveBeenCalledOnce();
+    expect(test.autosave.hasPendingChanges).toBe(true);
+    expect(test.localWrites.at(-1)).toEqual({
+      settings: edited,
+      revision: null
+    });
   });
 
   it('allows profile erasure after a failed locked-device save without losing the device copy', async () => {

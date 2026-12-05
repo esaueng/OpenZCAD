@@ -175,11 +175,26 @@ test('re-picks a lost datum face, and Measure takes the click over while armed',
   expect(await drawnDatumCount(canvas)).toBe(0);
   await page.keyboard.press('Escape');
 
-  // Armed again with nothing else in the way, the same click repairs it.
+  // Armed again over an armed section pick: the re-pick takes the click
+  // over, so the face repairs the plane and the cut stays where it was.
   await expect(measure).toHaveAttribute('aria-pressed', 'false');
+  const sectionButton = page.getByRole('button', { name: /^Section view/ });
+  await sectionButton.click();
+  await expect(sectionButton).toHaveAttribute('aria-pressed', 'true');
+  const pick = page.getByRole('button', {
+    name: 'Pick a face or plane to cut on'
+  });
+  await pick.click();
+  await expect(pick).toHaveAttribute('aria-pressed', 'true');
   await arm();
-  await clickFace();
+  await expect(pick).toHaveAttribute('aria-pressed', 'false');
+  await waitForStillViewport(page);
+  // The Front cut sits at y = 10; the top face is kept toward y = 0.
+  await clickWorldPoint(page, [40, 5, 8]);
   await expect.poll(() => drawnDatumCount(canvas), { timeout: 30_000 }).toBe(1);
+  await expect(
+    page.getByRole('button', { name: 'Front (XZ plane)' })
+  ).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByRole('contentinfo')).toContainText(
     '"Lid plane" follows the re-picked face.'
   );

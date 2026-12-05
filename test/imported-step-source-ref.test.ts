@@ -16,7 +16,7 @@ import {
   prepareProjectStorageSnapshot
 } from '@openzcad/persistence';
 import {
-  isImportedSourceReference,
+  requireExactBody, isImportedSourceReference,
   toUserId,
   type BodyId,
   type BodyRepresentation,
@@ -191,7 +191,7 @@ describe('imported source references', () => {
 
   const liveBodies = (derived: DerivedState) =>
     Object.values(derived.bodyRepresentations).filter(
-      (body) => !body.consumed && body.volume > 0
+      (body) => !body.consumed && requireExactBody(body).volume > 0
     ).length;
 
   it('retries a source that failed to resolve instead of restoring the miss', async () => {

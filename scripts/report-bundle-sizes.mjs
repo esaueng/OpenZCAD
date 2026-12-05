@@ -82,6 +82,18 @@ const CHECK = process.argv.includes('--check');
 // start screen runs at first paint) adds about 930. The tripwire stays a
 // tripwire.
 //
+// 2026-12-05: raised by 8 KiB at the maintainer's direction. Main stood at
+// 1,129,077 bytes, 1,419 under the edge; the L21 live agent bridge's App
+// wiring (the host a connected agent reaches the open workspace through,
+// which reads App's state on every render) adds about 1,960. The session,
+// pipe and workspace themselves load only when an agent connects. The
+// tripwire stays a tripwire.
+//
+// 2026-12-05: raised by 8 KiB at the maintainer's direction. Main stood at
+// 1,138,287 bytes, 401 under the edge; S06's sketch-start wiring (#2750),
+// with its logic lazy-loaded in `sketchStart`, adds about 1.2 KB. The
+// tripwire stays a tripwire.
+//
 // 2026-12-04: no raise. Main stood at 1,128,721 bytes, 1,775 under the edge,
 // with feature PRs queued behind it. Gesture-only code now loads on its
 // gesture instead: the Convert units dialog's check, commit and Convert a
@@ -91,7 +103,7 @@ const CHECK = process.argv.includes('--check');
 // unreadable copy, Redraw project cards and the interaction log export.
 // Entry chunk 1,128,721 → 1,120,449 bytes then; on main 55b733d76,
 // 1,115,585 → 1,107,312.
-const DEFAULT_RAW_BUDGET = (1024 + 80) * 1024;
+const DEFAULT_RAW_BUDGET = (1024 + 96) * 1024;
 const APPROVED_LAZY_ASSETS = [
   {
     // 2026-11-28: 24 KiB above the default at the maintainer's direction,
@@ -104,8 +116,14 @@ const APPROVED_LAZY_ASSETS = [
     // geometry worker's copy stood at 1,146,252 bytes on main, 628 under the
     // edge; reusing a device-stored STEP translation (W01, #2603) adds about
     // 2.5 KB to its build loop. The tripwire stays a tripwire.
+    //
+    // 2026-12-05: raised by 8 KiB at the maintainer's direction. The
+    // largest copy stood at 1,153,568 bytes on main, 1,504 under the edge,
+    // after the I01 curve projection and M10 reference Align landed; the M11
+    // multi-tool Split builder (#2729) takes it to 1,157,094. The tripwire
+    // stays a tripwire.
     pattern: /^assets\/exact-[A-Za-z0-9_-]{8}\.js$/,
-    maxBytes: (1024 + 104) * 1024,
+    maxBytes: (1024 + 112) * 1024,
     reason: 'Exact geometry adapter, loaded behind its lazy boundary'
   },
   {

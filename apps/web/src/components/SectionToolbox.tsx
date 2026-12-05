@@ -10,9 +10,11 @@ import {
   ArrowLeftRight,
   Crosshair,
   Download,
+  MousePointerClick,
   SquareSplitVertical
 } from 'lucide-react';
 import type { SectionPlaneId, SectionViewSettings } from '@openzcad/viewport';
+import { sectionSourceLabel } from '../lib/sectionPlaneLabels';
 import {
   describeSectionOutline,
   sectionOutlineExportable,
@@ -94,6 +96,37 @@ export function formatSectionOffset(value: number): string {
   return String(Number(value.toPrecision(12)));
 }
 
+/**
+ * Which plane the controls are for, as a React key: a new plane remounts
+ * them, so a drag position queued for the last one is dropped. A picked
+ * face's plane is its own, whatever axis lies nearest it.
+ */
+export function sectionCutKey(
+  section: Pick<SectionViewSettings, 'plane' | 'source' | 'basis'>
+): string {
+  const label = sectionSourceLabel(section);
+  if (label === null || !section.basis) return section.plane;
+  const { origin, normal } = section.basis;
+  return `${section.plane}:${label}:${origin.join(',')}:${normal.join(',')}`;
+}
+
+/**
+ * The slider's span for a cut: the model's, run out to the cut where a lost
+ * source left it outside the model (its face deleted, the bodies left
+ * lower), so the thumb stands at the cut rather than pinned at an end. Any
+ * other cut keeps the model's span as it is.
+ */
+export function sectionShownRange(
+  range: { min: number; max: number },
+  offset: number,
+  sourceLost: boolean
+): { min: number; max: number } {
+  if (!sourceLost || (offset >= range.min && offset <= range.max)) {
+    return range;
+  }
+  return { min: Math.min(range.min, offset), max: Math.max(range.max, offset) };
+}
+
 /** Two bodies whose display caps overlap inside the cut, by name. */
 export interface SectionOverlapNote {
   a: string;
@@ -140,6 +173,18 @@ interface SectionToolboxProps {
   onCommit(offset?: number): void;
   onFlip?(): void;
   onExport(): void;
+  /**
+   * Arms (or, armed, cancels) a pick of a face or plane to cut on. Absent, the
+   * panel offers no Pick button.
+   */
+  onPick?(): void;
+  /** A face pick is armed: the next click on the model is the plane. */
+  picking?: boolean;
+  /**
+   * The face, datum or sketch the cut was on no longer resolves: the
+   * sentence saying so, shown in place of the state's own, with Re-pick.
+   */
+  sourceLost?: string | null;
   /**
    * Laid out in its container's flow (the compact sheet's Section page)
    * rather than placed beside its rail button over the stage.
@@ -202,7 +247,7 @@ const SLIDER_KEYS = new Set([
 
 export function SectionToolbox({
   section,
-  range,
+  range: modelRange,
   outline,
   overlap = [],
   units,
@@ -213,8 +258,14 @@ export function SectionToolbox({
   onCommit,
   onFlip,
   onExport,
+  onPick,
+  picking = false,
+  sourceLost = null,
   inline = false
 }: SectionToolboxProps) {
+  // A cut on a picked face is named by its label, not an axis: the axis
+  // stored beside it is only the nearest one, and is never shown pressed.
+  const pickedLabel = sectionSourceLabel(section);
   const headingId = useId();
   const positionId = useId();
   const detailId = useId();
@@ -262,6 +313,16 @@ export function SectionToolbox({
     []
   );
   const shownOffset = dragOffset ?? section.offset;
+  // Where the cut stood when the slider's gesture began, held until its
+  // release: a lost source's run-out span reaches to the cut, and taken
+  // from the cut the gesture moves, the span's end followed the thumb in
+  // and pinned it there.
+  const [gestureOffset, setGestureOffset] = useState<number | null>(null);
+  const holdGesture = () => setGestureOffset((held) => held ?? section.offset);
+  // The pointer that holds the slider, or null: a key released mid-drag
+  // commits its step, but the drag goes on, and keeps its span until that
+  // pointer ends (another pointer's tap does not end it).
+  const sliderPointer = useRef<number | null>(null);
   if (sourceOffset !== section.offset) {
     setSourceOffset(section.offset);
     setDraft(formatSectionOffset(section.offset));
@@ -289,11 +350,17 @@ export function SectionToolbox({
       : stateKind === 'partial'
         ? 'Partial'
         : STATUS_LABELS[stateKind];
+  const range = sectionShownRange(
+    modelRange,
+    gestureOffset ?? section.offset,
+    active && Boolean(sourceLost)
+  );
   const span = range.max - range.min;
   // A drag or a key lands on this grid. The element's own step stays "any":
   // a stepped range input would also round a position typed in the field
-  // (3.125) to the grid, and a typed cut is exact on purpose.
-  const step = sectionSliderStep(range);
+  // (3.125) to the grid, and a typed cut is exact on purpose. The model's
+  // span sets it, also while the slider runs out to a kept cut.
+  const step = sectionSliderStep(modelRange);
   const fill =
     span > 0
       ? Math.min(100, Math.max(0, ((shownOffset - range.min) / span) * 100))
@@ -455,13 +522,61 @@ export function SectionToolbox({
     }
   }
 
-  function commitSlider() {
+  /** `keepGesture`: a pointer still holds the slider, so its span stays. */
+  function commitSlider({ keepGesture = false } = {}) {
     flushOffset();
     setDragOffset(null);
+    if (!keepGesture) setGestureOffset(null);
     const offset = pendingSliderOffset.current;
     if (offset === null) return;
     pendingSliderOffset.current = null;
     onCommit(offset);
+  }
+
+  function releaseSliderPointer() {
+    sliderPointer.current = null;
+    stopWatchingSliderRelease.current?.();
+    commitSlider();
+  }
+
+  // The holding pointer's release off the slider (dragged out and let go
+  // over the page) never reaches the slider's own handlers: watch the
+  // window for it, so a missed release cannot leave the span held.
+  const stopWatchingSliderRelease = useRef<(() => void) | null>(null);
+  // The latest release, not the press's: a rebuild finishing mid-drag
+  // hands the panel a new commit, which the release must call.
+  const releaseSliderPointerRef = useRef(releaseSliderPointer);
+  releaseSliderPointerRef.current = releaseSliderPointer;
+  function watchSliderRelease(pointerId: number) {
+    stopWatchingSliderRelease.current?.();
+    const end = (event: PointerEvent) => {
+      if (event.pointerId !== pointerId) return;
+      stop();
+      if (sliderPointer.current === pointerId) {
+        releaseSliderPointerRef.current();
+      }
+    };
+    const stop = () => {
+      window.removeEventListener('pointerup', end);
+      window.removeEventListener('pointercancel', end);
+      if (stopWatchingSliderRelease.current === stop) {
+        stopWatchingSliderRelease.current = null;
+      }
+    };
+    window.addEventListener('pointerup', end);
+    window.addEventListener('pointercancel', end);
+    stopWatchingSliderRelease.current = stop;
+  }
+  useEffect(() => () => stopWatchingSliderRelease.current?.(), []);
+
+  /** A pointer let go: the one that holds the slider ends its gesture. */
+  function endSliderPointer(event: { pointerId: number }) {
+    const held = sliderPointer.current;
+    if (held !== null && held !== event.pointerId) {
+      commitSlider({ keepGesture: true });
+      return;
+    }
+    releaseSliderPointer();
   }
 
   return (
@@ -519,10 +634,13 @@ export function SectionToolbox({
               className="rail-section-plane"
               data-axis={axis}
               aria-label={`${name} (${id} plane)`}
-              aria-pressed={active && section.plane === id}
+              aria-pressed={
+                active && pickedLabel === null && section.plane === id
+              }
               onClick={() => {
-                // Off, the last cut's plane switches that cut back on.
-                if (section.plane !== id) onPlane(id);
+                // Off, the last cut's plane switches that cut back on. On a
+                // picked face, any axis replaces it with that axis.
+                if (pickedLabel !== null || section.plane !== id) onPlane(id);
                 else if (!active) onSwitch();
               }}
             >
@@ -548,6 +666,48 @@ export function SectionToolbox({
           </button>
         </Tooltip>
       </div>
+      {onPick || pickedLabel !== null ? (
+        // What the cut lies on beyond the three axes: Pick arms a face pick,
+        // and beside it the prompt while armed, or the picked face's label.
+        // A row of its own: beside the axes it squeezed their names.
+        <div className="rail-section-source-row">
+          {onPick ? (
+            <Tooltip
+              label={picking ? 'Cancel the pick' : 'Pick a plane'}
+              description={
+                picking
+                  ? 'Esc also cancels'
+                  : 'Click a flat face, a datum or origin plane, or a sketch to cut on'
+              }
+            >
+              <button
+                type="button"
+                className="rail-section-pick"
+                aria-label="Pick a face or plane to cut on"
+                aria-pressed={picking}
+                onClick={onPick}
+              >
+                <MousePointerClick size={14} aria-hidden="true" />
+                <span>Pick</span>
+              </button>
+            </Tooltip>
+          ) : null}
+          {/* The compact sheet's stage prompt says this, with Cancel: the
+              page, opened again while armed, does not say it twice. */}
+          {picking && !inline ? (
+            <p className="rail-section-source is-picking" role="status">
+              Click a face or a plane · Esc cancels
+            </p>
+          ) : pickedLabel !== null ? (
+            <p className="rail-section-source">
+              <span>Cut on</span>
+              <strong>{pickedLabel}</strong>
+            </p>
+          ) : (
+            <p className="rail-section-source">a face or a plane to cut on</p>
+          )}
+        </div>
+      ) : null}
       <div className="rail-section-position">
         <label htmlFor={positionId}>Cut position</label>
         <Tooltip
@@ -560,8 +720,8 @@ export function SectionToolbox({
             disabled={!active}
             onClick={() => {
               const center = snapSectionOffset(
-                (range.min + range.max) / 2,
-                range,
+                (modelRange.min + modelRange.max) / 2,
+                modelRange,
                 step
               );
               onOffset(center);
@@ -611,7 +771,18 @@ export function SectionToolbox({
           disabled={!active}
           value={shownOffset}
           style={{ '--section-fill': `${fill}%` } as CSSProperties}
+          onPointerDown={(event) => {
+            // Only a primary press drags the thumb; another button's press
+            // starts no gesture to hold a span for.
+            if (event.button !== 0) return;
+            if (sliderPointer.current === null) {
+              sliderPointer.current = event.pointerId;
+              watchSliderRelease(event.pointerId);
+            }
+            holdGesture();
+          }}
           onChange={(event) => {
+            holdGesture();
             const offset = snapSectionOffset(
               Number(event.target.value),
               range,
@@ -637,6 +808,7 @@ export function SectionToolbox({
             const end = ends[event.key];
             if (move === undefined && end === undefined) return;
             event.preventDefault();
+            holdGesture();
             // A key goes straight through, after any drag position it follows.
             flushOffset();
             setDragOffset(null);
@@ -646,14 +818,16 @@ export function SectionToolbox({
             pendingSliderOffset.current = offset;
             onOffset(offset);
           }}
-          onPointerUp={commitSlider}
-          onPointerCancel={commitSlider}
+          onPointerUp={endSliderPointer}
+          onPointerCancel={endSliderPointer}
           onKeyUp={(event) => {
             // Only the slider's own keys move it, so only their release
             // commits: releasing Shift mid-drag must not end the drag.
-            if (SLIDER_KEYS.has(event.key)) commitSlider();
+            if (SLIDER_KEYS.has(event.key)) {
+              commitSlider({ keepGesture: sliderPointer.current !== null });
+            }
           }}
-          onBlur={commitSlider}
+          onBlur={releaseSliderPointer}
           aria-label="Section plane offset"
           aria-valuetext={`${formatSectionOffset(shownOffset)} ${units}`}
         />
@@ -669,9 +843,29 @@ export function SectionToolbox({
         </p>
       ) : null}
       <div className="rail-section-footer">
-        <p id={detailId} className="rail-section-state-detail">
-          {active ? detail : 'The cut is off. Switch it on or pick a plane.'}
-        </p>
+        {active && sourceLost ? (
+          // The cut stays on its last plane; Re-pick arms the pick that
+          // puts it on a face or plane that is there.
+          <div className="rail-section-lost">
+            <p id={detailId} className="rail-section-state-detail">
+              {sourceLost}
+            </p>
+            {onPick && !picking ? (
+              <button
+                type="button"
+                className="rail-section-repick"
+                onClick={onPick}
+              >
+                <MousePointerClick size={14} aria-hidden="true" />
+                Re-pick
+              </button>
+            ) : null}
+          </div>
+        ) : (
+          <p id={detailId} className="rail-section-state-detail">
+            {active ? detail : 'The cut is off. Switch it on or pick a plane.'}
+          </p>
+        )}
         <Tooltip
           label="Export section"
           description={

@@ -1,14 +1,24 @@
 import {
+  isSilhouetteSurfaceType,
   projectEdgeToSketch,
+  projectFaceSilhouette,
   projectableCurveFromTopology,
+  silhouetteFaceFromTopology,
+  seamConnectedPatches,
   type PlaneBasis,
   type SketchProjectionGeometry
 } from '@openzcad/geometry';
 import { listFeaturesInOrder } from '@openzcad/document-core';
-import { ownEntry } from '@openzcad/shared';
+import {
+  isSilhouetteProjectionSource,
+  ownEntry,
+  projectionSourceReference
+} from '@openzcad/shared';
 import type {
   EdgeTopology,
+  FaceTopology,
   ProjectDocument,
+  SketchProjectionApproximation,
   SketchNode,
   SketchObjectData,
   SketchProjectionMode,
@@ -23,17 +33,32 @@ import type {
  * exactly when the click would be accepted for it.
  */
 
-/** Whether two linked sources name the same model edge. */
+/**
+ * Whether two linked sources name the same model edge, or the same piece of
+ * the same face's outline.
+ */
 export function sameProjectionSource(
   a: SketchProjectionSource | undefined,
   b: SketchProjectionSource | undefined
 ): boolean {
+  if (a === undefined || b === undefined || a.bodyId !== b.bodyId) {
+    return false;
+  }
+  const silhouette = isSilhouetteProjectionSource(a);
+  if (silhouette !== isSilhouetteProjectionSource(b)) return false;
+  if (
+    silhouette &&
+    a.silhouettePart !==
+      (b as Extract<SketchProjectionSource, { silhouettePart: number }>)
+        .silhouettePart
+  ) {
+    return false;
+  }
+  const left = projectionSourceReference(a);
+  const right = projectionSourceReference(b);
   return (
-    a !== undefined &&
-    b !== undefined &&
-    a.bodyId === b.bodyId &&
-    a.edgeReference.producingFeatureId === b.edgeReference.producingFeatureId &&
-    a.edgeReference.lineageName === b.edgeReference.lineageName
+    left.producingFeatureId === right.producingFeatureId &&
+    left.lineageName === right.lineageName
   );
 }
 
@@ -79,6 +104,56 @@ export function projectionPickEdges(
   return [];
 }
 
+/**
+ * I01 (schema v169): the published face a pick names when it is a curved
+ * face whose outline projects (cylinder, cone or sphere), or null for an
+ * edge, a planar face or any other surface, which project their boundary.
+ * A pick carrying a verified reference names its face by lineage, since two
+ * patches of one sphere publish the same hash.
+ */
+export function silhouettePickFace(
+  document: ProjectDocument,
+  selection: TopologySelection
+): FaceTopology | null {
+  if (selection.kind !== 'face') return null;
+  const faces =
+    ownEntry(document.derived.bodyRepresentations, selection.bodyId)?.topology
+      ?.faces ?? [];
+  const reference =
+    selection.reference?.kind === 'face' ? selection.reference : undefined;
+  const face =
+    (reference &&
+      faces.find(
+        (candidate) =>
+          candidate.reference?.producingFeatureId ===
+            reference.producingFeatureId &&
+          candidate.reference.lineageName === reference.lineageName
+      )) ??
+    faces.find((candidate) =>
+      selection.topologyId !== undefined
+        ? candidate.topologyId === selection.topologyId
+        : candidate.hash === selection.hash
+    );
+  return face && isSilhouetteSurfaceType(face.geometry?.surfaceType)
+    ? face
+    : null;
+}
+
+/**
+ * Whether a linked pick still waits on an identity the build has not
+ * published: an edge it names, or the curved face whose outline it traces.
+ */
+export function pickMissingIdentity(
+  document: ProjectDocument,
+  selection: TopologySelection
+): boolean {
+  if (selection.kind === 'body') return false;
+  const face = silhouettePickFace(document, selection);
+  if (face) return !face.reference;
+  const edges = documentPickEdges(document, selection);
+  return edges.length === 0 || edges.some((edge) => !edge.reference);
+}
+
 /** The published edges a pick names, read from the document's topology. */
 export function documentPickEdges(
   document: ProjectDocument,
@@ -101,11 +176,14 @@ export interface ProjectionPickInput {
   repairing?: string;
 }
 
-/** One edge a pick would add, with its projection onto the plane. */
+/** One edge (or outline piece) a pick would add, with its projection. */
 export interface ProjectionPickEdge {
-  edge: EdgeTopology;
+  /** The edge projected; absent for a piece of a face's outline. */
+  edge?: EdgeTopology;
   source: SketchProjectionSource | undefined;
   data: SketchProjectionGeometry;
+  /** Present only when the geometry approximates the edge. */
+  approximation?: SketchProjectionApproximation;
 }
 
 /**
@@ -127,6 +205,8 @@ export function projectionPickOutcome(
   } = {}
 ): {
   edges: EdgeTopology[];
+  /** The curved face whose outline the pick traces, when it is one. */
+  silhouette: FaceTopology | null;
   added: ProjectionPickEdge[];
   skipped: string[];
 } {
@@ -139,6 +219,92 @@ export function projectionPickOutcome(
       : [];
   const added: ProjectionPickEdge[] = [];
   const skipped: string[] = [];
+  const face =
+    selection.kind === 'body' ? null : silhouettePickFace(document, selection);
+  if (face) {
+    const body = ownEntry(
+      document.derived.bodyRepresentations,
+      selection.bodyId
+    );
+    // A sphere is traced over the patches seams join it to: the seams bound
+    // nothing. Any other face is traced alone.
+    const faces = body?.topology?.faces ?? [];
+    const patches = seamConnectedPatches(
+      face,
+      faces,
+      body?.topology?.edges ?? []
+    );
+    const hashes = new Set(patches.map((patch) => patch.hash));
+    const boundary =
+      patches.length > 1
+        ? (body?.topology?.edges ?? []).filter(
+            (edge) =>
+              edge.displayRole !== 'seam' &&
+              edge.adjacentFaceHashes?.some((hash) => hashes.has(hash)) === true
+          )
+        : edges;
+    // Boundary edges and seams name their faces only by hash. When any of
+    // those hashes belongs to more than one face (two halves of one
+    // cylinder, or two caps of one sphere cut unevenly, can share one), the
+    // rims and patches gathered here may be another face's, so the outline
+    // is refused rather than traced over a region the exact build, which
+    // follows face handles, would not read. Seams are left out already, so
+    // seam-only patches (a sphere primitive's two halves) still trace.
+    const twins = [...hashes].some(
+      (hash) => faces.filter((candidate) => candidate.hash === hash).length > 1
+    )
+      ? 1
+      : 0;
+    const outline =
+      twins > 0 && boundary.length > 0
+        ? {
+            status: 'refused' as const,
+            reason:
+              'the face shares its identity hash with another face, so its own boundary cannot be told apart; project its edges instead.'
+          }
+        : projectFaceSilhouette(
+            silhouetteFaceFromTopology(face, boundary, body?.mesh, patches),
+            basis
+          );
+    if (outline.status === 'refused') {
+      return {
+        edges,
+        silhouette: face,
+        added,
+        skipped: [outline.reason.replace(/\.$/, '')]
+      };
+    }
+    if (mode === 'linked' && !face.reference && !options.keepUnverified) {
+      return {
+        edges,
+        silhouette: face,
+        added,
+        skipped: [
+          'the face has no verified identity, so its outline cannot stay linked (project it unlinked instead)'
+        ]
+      };
+    }
+    for (const { part, data } of outline.parts) {
+      const source: SketchProjectionSource | undefined = face.reference
+        ? {
+            bodyId: selection.bodyId,
+            faceReference: face.reference,
+            silhouettePart: part
+          }
+        : undefined;
+      if (
+        mode === 'linked' &&
+        existing.some((entry) => sameProjectionSource(entry, source))
+      ) {
+        skipped.push(
+          'the outline is already projected linked into this sketch'
+        );
+        continue;
+      }
+      added.push({ source, data });
+    }
+    return { edges, silhouette: face, added, skipped: [...new Set(skipped)] };
+  }
   for (const edge of edges) {
     const source = edge.reference
       ? { bodyId: selection.bodyId, edgeReference: edge.reference }
@@ -164,9 +330,19 @@ export function projectionPickOutcome(
       skipped.push(outcome.reason.replace(/\.$/, ''));
       continue;
     }
-    added.push({ edge, source, data: outcome.data });
+    added.push({
+      edge,
+      source,
+      data: outcome.data,
+      ...(outcome.approximation ? { approximation: outcome.approximation } : {})
+    });
   }
-  return { edges, added, skipped: [...new Set(skipped)] };
+  return {
+    edges,
+    silhouette: null,
+    added,
+    skipped: [...new Set(skipped)]
+  };
 }
 
 /** Whether a Project pick would add anything to the sketch. */
@@ -226,7 +402,9 @@ function sourceAtSketchPlace(
       feature.data.sketchId === sketch.sketchId
   );
   return sources.every((source) => {
-    const producer = order.get(source.edgeReference.producingFeatureId);
+    const producer = order.get(
+      projectionSourceReference(source).producingFeatureId
+    );
     return (
       bodies.includes(source.bodyId) &&
       (producer === undefined || producer <= sketchIndex)

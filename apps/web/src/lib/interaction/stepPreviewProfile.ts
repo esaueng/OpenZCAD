@@ -1,5 +1,5 @@
 import type {
-  BodyRepresentation,
+  DerivedBodyRepresentation,
   FaceTopology,
   Vector3
 } from '@openzcad/shared';
@@ -38,7 +38,7 @@ const PARALLEL_COSINE = 2e-3;
  * exact kernel still decides the result on release.
  */
 export function stepPreviewProfile(
-  body: BodyRepresentation | undefined,
+  body: DerivedBodyRepresentation | undefined,
   face: FaceTopology | undefined
 ): StepPreviewProfile | null {
   const faces = body?.topology?.faces;
@@ -278,7 +278,7 @@ interface Prepared {
 /** Face adjacency by welded position depends only on the body's mesh. */
 const preparedByMesh = new WeakMap<object, Prepared | null>();
 
-function prepare(body: BodyRepresentation): Prepared | null {
+function prepare(body: DerivedBodyRepresentation): Prepared | null {
   const cached = preparedByMesh.get(body.mesh);
   if (
     cached !== undefined &&
@@ -436,7 +436,7 @@ function prepare(body: BodyRepresentation): Prepared | null {
  * ever finds a crossing that is not there and shortens the preview.
  */
 function wallStretchBounds(
-  body: BodyRepresentation,
+  body: DerivedBodyRepresentation,
   info: FaceInfo,
   keyOf: (index: number) => number,
   movingKeys: ReadonlySet<number>,
@@ -610,7 +610,7 @@ function segmentGrid<T extends { u: number; v: number }>(
 
 /** The face's carrier contains the drag direction. */
 function ruledAlong(
-  body: BodyRepresentation,
+  body: DerivedBodyRepresentation,
   face: FaceTopology,
   normal: Vector3
 ): boolean {

@@ -116,6 +116,14 @@ export interface SketchModeRig {
    * call restores it. Null ends the preview.
    */
   setPreviewObject(objectId: string | null, data?: SketchObjectData): void;
+  /**
+   * S05: several objects drawn somewhere else at once, as a multi-selection
+   * drag moves them; the same contract as `setPreviewObject`, which is the
+   * one-entry case. Null or an empty list ends the preview.
+   */
+  setPreviewObjects(
+    entries: readonly { id: string; data: SketchObjectData }[] | null
+  ): void;
   /** Draws a fillet draft while preserving the original line pick proxies. */
   setFilletPreview(
     plan: SketchFilletBatchPlan | null,
@@ -507,7 +515,7 @@ export function buildSketchModeRig(
   }
   let committed: CommittedState | null = null;
   /** The object a preview stands in for; hidden from the committed draw. */
-  let previewedId: string | null = null;
+  let previewedIds: ReadonlySet<string> = new Set();
   let profilesVisible = false;
   let filletLines = new Map<string, 'trimmed' | 'conflict'>();
   let filletFirstLine: string | undefined;
@@ -532,7 +540,7 @@ export function buildSketchModeRig(
     };
   };
   const committedVisible = (id: string) =>
-    id !== previewedId && filletLines.get(id) !== 'trimmed';
+    !previewedIds.has(id) && filletLines.get(id) !== 'trimmed';
 
   const appendVisual = (
     container: THREE.Group,
@@ -725,6 +733,66 @@ export function buildSketchModeRig(
     appendDots(committedGroup, positions, colors);
   };
 
+  const setPreviewObjects: SketchModeRig['setPreviewObjects'] = (entries) => {
+    const state = committed;
+    if (!state) {
+      return;
+    }
+    if (!entries?.length) {
+      if (previewedIds.size > 0) {
+        disposeChildren(previewGroup);
+        for (const child of committedGroup.children) {
+          if (!(child instanceof Line2)) continue;
+          const id = child.userData.sketchObjectId as string;
+          if (previewedIds.has(id)) {
+            child.visible = filletLines.get(id) !== 'trimmed';
+          }
+        }
+        previewedIds = new Set();
+        rebuildCommittedDots(state);
+      }
+      return;
+    }
+    const ids = new Set(entries.map((entry) => entry.id));
+    if (
+      ids.size !== previewedIds.size ||
+      [...ids].some((id) => !previewedIds.has(id))
+    ) {
+      // First frame of this preview: hide the stored objects once.
+      for (const child of committedGroup.children) {
+        if (!(child instanceof Line2)) continue;
+        const id = child.userData.sketchObjectId as string;
+        if (previewedIds.has(id)) {
+          child.visible = filletLines.get(id) !== 'trimmed';
+        }
+        if (ids.has(id)) {
+          child.visible = false;
+        }
+      }
+      previewedIds = ids;
+      rebuildCommittedDots(state);
+    }
+    disposeChildren(previewGroup);
+    // The moved objects answer to the same text budget as the committed
+    // draw: a text the budget leaves out of `setObjects` gets no glyph
+    // outline mid-drag either. The budget keeps or drops each entry by
+    // identity, as in `setTextPreview`.
+    const previewEntries = new Map(
+      entries.map((entry) => [entry.id, { id: entry.id, data: entry.data }])
+    );
+    const budgeted = displayObjectsWithTextBudget(
+      state.objects.map((object) => previewEntries.get(object.id) ?? object),
+      state.textBudgetError
+    );
+    const dotPositions: number[] = [];
+    const dotColors: number[] = [];
+    for (const entry of budgeted) {
+      if (previewEntries.get(entry.id) !== entry) continue;
+      appendObject(previewGroup, state, entry, dotPositions, dotColors);
+    }
+    appendDots(previewGroup, dotPositions, dotColors);
+  };
+
   return {
     group,
     setObjects(
@@ -737,7 +805,7 @@ export function buildSketchModeRig(
     ) {
       disposeChildren(committedGroup);
       disposeChildren(previewGroup);
-      previewedId = null;
+      previewedIds = new Set();
       const state: CommittedState = {
         objects,
         selectedIds: new Set(
@@ -764,61 +832,11 @@ export function buildSketchModeRig(
       appendDots(committedGroup, dotPositions, dotColors);
     },
     setPreviewObject(objectId, data) {
-      const state = committed;
-      if (!state) {
-        return;
-      }
-      if (objectId === null || !data) {
-        if (previewedId !== null) {
-          disposeChildren(previewGroup);
-          for (const child of committedGroup.children) {
-            if (
-              child instanceof Line2 &&
-              child.userData.sketchObjectId === previewedId
-            ) {
-              child.visible = filletLines.get(previewedId) !== 'trimmed';
-            }
-          }
-          previewedId = null;
-          rebuildCommittedDots(state);
-        }
-        return;
-      }
-      if (previewedId !== objectId) {
-        // First frame of this preview: hide the stored object once.
-        for (const child of committedGroup.children) {
-          if (!(child instanceof Line2)) continue;
-          const id = child.userData.sketchObjectId as string;
-          if (id === previewedId) {
-            child.visible = filletLines.get(id) !== 'trimmed';
-          }
-          if (id === objectId) {
-            child.visible = false;
-          }
-        }
-        previewedId = objectId;
-        rebuildCommittedDots(state);
-      }
-      disposeChildren(previewGroup);
-      // The moved object answers to the same text budget as the committed
-      // draw: a text the budget leaves out of `setObjects` gets no glyph
-      // outline mid-drag either. The budget keeps or drops the entry by
-      // identity, as in `setTextPreview`.
-      const previewEntry = { id: objectId, data };
-      const budgeted = displayObjectsWithTextBudget(
-        state.objects.map((object) =>
-          object.id === objectId ? previewEntry : object
-        ),
-        state.textBudgetError
+      setPreviewObjects(
+        objectId === null || !data ? null : [{ id: objectId, data }]
       );
-      if (!budgeted.includes(previewEntry)) {
-        return;
-      }
-      const dotPositions: number[] = [];
-      const dotColors: number[] = [];
-      appendObject(previewGroup, state, previewEntry, dotPositions, dotColors);
-      appendDots(previewGroup, dotPositions, dotColors);
     },
+    setPreviewObjects,
     setFilletPreview(plan, firstLine) {
       const previous = filletLines;
       const previousFirstLine = filletFirstLine;

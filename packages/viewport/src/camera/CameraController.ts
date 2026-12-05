@@ -287,6 +287,20 @@ export interface CameraControllerOptions {
 }
 
 /**
+ * What can hold the camera, each until its own release: a canvas pointer
+ * gesture (OrbitControls), an external drag (the View Cube, a touch orbit,
+ * pan or pinch) and a 3D mouse motion. They can overlap, and one let go
+ * leaves the others held.
+ */
+type CameraHold = 'pointer' | 'drag' | 'six-dof';
+
+/**
+ * How far a held pointer travels, in CSS pixels, before it reads as moving
+ * the view rather than resting on it, as a click's slop.
+ */
+const HELD_POINTER_SLOP_PX = 3;
+
+/**
  * Owns the viewport's cameras, orbit controls, projection mode, and glides.
  *
  * Everything here is presentation: the controller never reads or writes
@@ -308,6 +322,15 @@ export class CameraController {
   /** Render-clock time of the previous `stepOrbit`, for frame gaps. */
   private lastOrbitStepAt: number | null = null;
   private gestureActive = false;
+  /** See `inputSerial` and `inputAt`. */
+  private inputTally = 0;
+  private lastInputAt = -Infinity;
+  /** What holds the camera now: the gesture lasts while any does. */
+  private readonly holds = new Set<CameraHold>();
+  /** Where the latest press on the canvas landed, for the pointer's slop. */
+  private pointerPress: { x: number; y: number } | null = null;
+  /** The held pointer has travelled past its slop. */
+  private pointerTravelled = false;
   private externalOrbitActive = false;
   private disposed = false;
   private zoomDynamics: ZoomDynamicsState = initialZoomDynamics();
@@ -415,6 +438,16 @@ export class CameraController {
       this.applyRightButtonModifier,
       true
     );
+    this.options.domElement.addEventListener(
+      'pointerdown',
+      this.notePointerPress,
+      { capture: true, passive: true }
+    );
+    this.options.domElement.addEventListener(
+      'pointermove',
+      this.noteHeldPointerMove,
+      { capture: true, passive: true }
+    );
     // Own wheel input at the outer viewport boundary so chrome layered beside
     // the canvas cannot leak a notch into page scrolling or bypass the camera.
     this.wheelElement.addEventListener('wheel', this.handleWheel, {
@@ -483,7 +516,11 @@ export class CameraController {
       event.preventDefault();
       event.stopImmediatePropagation();
       if (!this.orbit.enablePan) return;
+      // A packet that moves nothing (a trackpad's zero-delta start or end)
+      // neither takes the camera nor cuts a glide short.
+      if (event.deltaX === 0 && event.deltaY === 0) return;
       // A pan is the user taking over from any queued zoom or command glide.
+      this.inputCount += 1;
       this.cancelZoom();
       this.cancelTween();
       // Content follows the fingers, the way a document does: a swipe that
@@ -549,6 +586,7 @@ export class CameraController {
       window.clearTimeout(this.settleTimeout);
       this.settleTimeout = null;
     }
+    this.inputCount += 1;
     this.cancelTween();
     this.options.requestRender();
   };
@@ -585,6 +623,18 @@ export class CameraController {
     return this.gestureActive;
   }
 
+  /**
+   * Counts the user taking the camera: each wheel pan or zoom, each held
+   * gesture (an orbit, a pan, a pinch, a 3D mouse motion), and anything
+   * else that cuts a glide short. A glide started or replaced in code does
+   * not count. A move that waits for the camera to come free compares it
+   * across the wait: input that never holds the camera, such as a trackpad
+   * swipe or a wheel notch, still says the user chose the view meanwhile.
+   */
+  get inputSerial(): number {
+    return this.inputCount;
+  }
+
   get activeCamera(): THREE.Camera {
     return this.active;
   }
@@ -595,6 +645,71 @@ export class CameraController {
 
   get hasActiveTween(): boolean {
     return this.tween !== null;
+  }
+
+  /**
+   * When the user last moved the camera (`performance.now()`), or
+   * `-Infinity`: when `inputSerial` last counted, or later, as a hand that
+   * holds the camera moves it. A move wanted at some moment, and acted on
+   * later, compares this with that moment: input made since it, even input
+   * that never held the camera, came before the move was handed over, or
+   * carried on a gesture begun before it, says the user chose the view.
+   *
+   * A held gesture is read where its input arrives (a pointer past its
+   * slop, a drag's or pinch's travel, a 3D mouse's deflection), never from
+   * the camera moving: a glide or a damping tail moves it while a hand
+   * rests on it, and a pinch's zoom moves it without a change event. A
+   * hand held still is not counted again, so releasing it lets the move run
+   * (review of #2712).
+   */
+  get inputAt(): number {
+    return this.lastInputAt;
+  }
+
+  /** A hand holding the camera moved it: time only, not another count. */
+  private noteHeldInput() {
+    this.lastInputAt = performance.now();
+  }
+
+  private notePointerPress = (event: PointerEvent) => {
+    this.pointerPress = { x: event.clientX, y: event.clientY };
+  };
+
+  /** The canvas pointer's travel while it holds the camera, past its slop. */
+  private noteHeldPointerMove = (event: PointerEvent) => {
+    if (!this.holds.has('pointer') || !this.pointerPress) return;
+    if (
+      !this.pointerTravelled &&
+      Math.hypot(
+        event.clientX - this.pointerPress.x,
+        event.clientY - this.pointerPress.y
+      ) < HELD_POINTER_SLOP_PX
+    ) {
+      return;
+    }
+    this.pointerTravelled = true;
+    this.noteHeldInput();
+  };
+
+  private beginPointerHold = () => {
+    this.holds.add('pointer');
+    this.pointerTravelled = false;
+    this.beginGesture();
+  };
+
+  private endPointerHold = () => {
+    this.holds.delete('pointer');
+    this.settleDamping();
+  };
+
+  /** Each count also notes when it was made, for `inputAt`. */
+  private get inputCount(): number {
+    return this.inputTally;
+  }
+
+  private set inputCount(count: number) {
+    this.inputTally = count;
+    this.lastInputAt = performance.now();
   }
 
   hasTweenCompletion(onComplete: () => void): boolean {
@@ -636,6 +751,7 @@ export class CameraController {
       this.releaseRoll();
     }
     this.gestureActive = true;
+    this.inputCount += 1;
     this.orbitGlide = null;
     if (this.settleTimeout !== null) {
       window.clearTimeout(this.settleTimeout);
@@ -652,6 +768,10 @@ export class CameraController {
    * kick here is enough to play the whole glide out.
    */
   private settleDamping = () => {
+    // Another input still holds the camera (a 3D mouse panning as the View
+    // Cube lets go): the gesture ends, and its tail plays, with the last
+    // one (re-check of #2712).
+    if (this.holds.size > 0) return;
     this.gestureActive = false;
     if (this.options.reducedMotion()) {
       this.orbitGlide = null;
@@ -744,14 +864,23 @@ export class CameraController {
     );
     orbit.zoomToCursor = this.options.zoomToCursor();
     this.applyPointerBindings(orbit);
-    orbit.addEventListener('start', this.beginGesture);
-    orbit.addEventListener('end', this.settleDamping);
+    orbit.addEventListener('start', this.beginPointerHold);
+    orbit.addEventListener('end', this.endPointerHold);
     orbit.addEventListener('change', this.handleOrbitChange);
     return orbit;
   }
 
   private rebindControls(nextCamera: THREE.Camera) {
     const target = this.orbit.target.clone();
+    // The retired controls' gesture ends with them: they never report its
+    // release. With no other input holding the camera it ends as a release
+    // would, minus the tail (the new controls carry no motion), so a move
+    // waiting on the hand runs (re-check of #2712).
+    this.holds.delete('pointer');
+    if (this.holds.size === 0) {
+      this.gestureActive = false;
+      this.orbitGlide = null;
+    }
     this.disposeOrbit();
     this.orbit = this.createOrbit(nextCamera);
     this.orbit.target.copy(target);
@@ -766,8 +895,8 @@ export class CameraController {
    * Remove them from the root read while the canvas was attached as well.
    */
   private disposeOrbit() {
-    this.orbit.removeEventListener('start', this.beginGesture);
-    this.orbit.removeEventListener('end', this.settleDamping);
+    this.orbit.removeEventListener('start', this.beginPointerHold);
+    this.orbit.removeEventListener('end', this.endPointerHold);
     this.orbit.removeEventListener('change', this.handleOrbitChange);
     this.orbit.dispose();
     releaseOrbitKeyInterceptors(this.orbit, this.controlRoot);
@@ -824,11 +953,20 @@ export class CameraController {
     orthographic.updateProjectionMatrix();
   }
 
-  /** Switches projection, rebinding controls and syncing camera poses. */
-  applyProjection(mode: ProjectionMode) {
+  /**
+   * Switches projection, rebinding controls and syncing camera poses. A
+   * switch the user asked for (`userInput`) counts in `inputSerial`, as the
+   * user choosing the view; one made in code, such as sketch entry's, does
+   * not.
+   */
+  applyProjection(
+    mode: ProjectionMode,
+    { userInput = false }: { userInput?: boolean } = {}
+  ) {
     if (this.mode === mode) {
       return;
     }
+    if (userInput) this.inputCount += 1;
     // The rebind below constructs fresh OrbitControls, which snapshot the
     // camera's `up` once (see the constructor). Mid-glide that up is the
     // slerped tween frame, not world up; cancel first so the snapshot — and
@@ -955,6 +1093,7 @@ export class CameraController {
     const tween = this.tween;
     if (tween) {
       this.tween = null;
+      this.inputCount += 1;
       this.settleRoll(tween);
     }
   }
@@ -1038,6 +1177,7 @@ export class CameraController {
     // it always releases a held roll.
     this.releaseRoll();
     this.externalOrbitActive = true;
+    this.holds.add('drag');
     this.beginGesture();
   }
 
@@ -1055,6 +1195,7 @@ export class CameraController {
     ) {
       return;
     }
+    if (deltaX !== 0 || deltaY !== 0) this.noteHeldInput();
     const height = Math.max(this.options.domElement.clientHeight, 1);
     this.orbit.rotateLeft((2 * Math.PI * deltaX) / height);
     this.orbit.rotateUp((2 * Math.PI * deltaY) / height);
@@ -1073,6 +1214,7 @@ export class CameraController {
     }
     this.cancelTween();
     this.externalOrbitActive = true;
+    this.holds.add('drag');
     this.beginGesture();
   }
 
@@ -1091,6 +1233,7 @@ export class CameraController {
     ) {
       return;
     }
+    if (deltaX !== 0 || deltaY !== 0) this.noteHeldInput();
     this.orbit.pan(deltaX, deltaY);
     this.orbit.update();
     this.options.requestRender();
@@ -1133,6 +1276,9 @@ export class CameraController {
         this.zoomScratch
       )
     ) {
+      // Zoom alone, orthographic above all, changes no pose the controls
+      // report, so the spread is read here.
+      this.noteHeldInput();
       this.orbit.update();
       this.options.requestRender();
     }
@@ -1144,6 +1290,7 @@ export class CameraController {
       return;
     }
     this.externalOrbitActive = false;
+    this.holds.delete('drag');
     this.settleDamping();
   }
 
@@ -1331,6 +1478,7 @@ export class CameraController {
     }
     if (!this.sixDofActive) {
       this.sixDofActive = true;
+      this.holds.add('six-dof');
       this.sixDofRotated = false;
       this.sixDofLastStepAt = null;
       this.cancelTween();
@@ -1399,6 +1547,9 @@ export class CameraController {
         ) || moved;
     }
     if (moved) {
+      // The cap deflected and the view moved: the user's hand, zoom alone
+      // included.
+      this.noteHeldInput();
       this.options.requestRender();
     }
     return true;
@@ -1583,6 +1734,7 @@ export class CameraController {
 
   private endSixDof() {
     this.sixDofActive = false;
+    this.holds.delete('six-dof');
     this.sixDofPivot = null;
     this.sixDofRotated = false;
     this.sixDofLastStepAt = null;
@@ -1873,7 +2025,12 @@ export class CameraController {
       return;
     }
     this.cancelZoom();
+    // The view's settings changing (an account's adopted on sign-in) cut the
+    // glide, not the user: it still counts for `inputSerial`, but it is not
+    // a hand on the camera for `inputAt` (re-check of #2712).
+    const inputAt = this.lastInputAt;
     this.cancelTween();
+    this.lastInputAt = inputAt;
     this.followOrthographic();
     const ratio =
       Math.tan(THREE.MathUtils.degToRad(current / 2)) /
@@ -1907,6 +2064,16 @@ export class CameraController {
       this.applyRightButtonModifier,
       true
     );
+    this.options.domElement.removeEventListener(
+      'pointerdown',
+      this.notePointerPress,
+      { capture: true }
+    );
+    this.options.domElement.removeEventListener(
+      'pointermove',
+      this.noteHeldPointerMove,
+      { capture: true }
+    );
     this.wheelElement.removeEventListener('wheel', this.handleWheel, {
       capture: true
     });
@@ -1919,6 +2086,7 @@ export class CameraController {
     this.cancelZoom();
     this.gestureActive = false;
     this.externalOrbitActive = false;
+    this.holds.clear();
     this.sixDof = { ...SIX_DOF_IDLE };
     this.sixDofActive = false;
     this.orbitGlide = null;

@@ -16,7 +16,7 @@ import {
   type ExactKernelAdapter
 } from '@openzcad/kernel-adapter/exact';
 import {
-  toUserId,
+  requireExactBody, toUserId,
   type BodyId,
   type BodyRepresentation,
   type EdgeTopology,
@@ -222,7 +222,7 @@ describe('a failed feature passes its input body through', () => {
         (face) => face.geometry?.featureType === 'through-hole'
       )
     ).toHaveLength(2);
-    expect(tip.volume).toBeCloseTo(30_000 - 2 * Math.PI * 9 * 5, 3);
+    expect(requireExactBody(tip).volume).toBeCloseTo(30_000 - 2 * Math.PI * 9 * 5, 3);
 
     // The fillet's input is consumed: one body is on screen, the tip of the
     // chain, so a new feature can only land there — never on the union.
@@ -287,9 +287,9 @@ describe('a failed feature passes its input body through', () => {
 
     // Repairing the radius restores the filleted chain exactly.
     const filleted = signature(
-      (await synced(manager.document)).document.derived.bodyRepresentations[
+      requireExactBody((await synced(manager.document)).document.derived.bodyRepresentations[
         last
-      ]!
+      ]!)
     );
     const repaired = await synced(
       updateFeature(edited, {
@@ -299,7 +299,7 @@ describe('a failed feature passes its input body through', () => {
     );
     expect(repaired.document.derived.warnings).toEqual([]);
     expect(
-      signature(repaired.document.derived.bodyRepresentations[last]!)
+      signature(requireExactBody(repaired.document.derived.bodyRepresentations[last]!))
     ).toEqual(filleted);
   }, 300_000);
 
@@ -408,10 +408,10 @@ describe('a failed feature passes its input body through', () => {
       const fresh = await synced(resized);
       expect(
         signature(
-          restored.document.derived.bodyRepresentations[chamfer.bodyId]!
+          requireExactBody(restored.document.derived.bodyRepresentations[chamfer.bodyId]!)
         )
       ).toEqual(
-        signature(fresh.document.derived.bodyRepresentations[chamfer.bodyId]!)
+        signature(requireExactBody(fresh.document.derived.bodyRepresentations[chamfer.bodyId]!))
       );
     } finally {
       cached.dispose();
