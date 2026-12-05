@@ -1786,47 +1786,14 @@ function resolveReferenceAlign(
     );
   }
   /**
-   * A datum plane on a face keeps the sense it was picked with as the face
-   * turns upstream of it, so it can point into the body. Face to face means
-   * the faces' outward sides, so a face datum is read with its face's
-   * outward normal (reversed when the datum is), taken where the datum
-   * resolved: while nothing between the datum and this Move changed the
-   * face's body, the face here is the face the datum read. Otherwise the
-   * datum stands where it resolved, as every datum does, sense included.
+   * Face to face means the faces' outward sides: a face datum's normal is
+   * taken with the sense its face had where the datum resolved (see
+   * `recordDatumFaceOutward`); any other datum plane with its own.
    */
-  const outward = (id: FeatureId, normal: Vector3): Vector3 => {
-    const datum = order.find((candidate) => candidate.featureId === id);
-    const definition =
-      datum?.data.featureKind === 'datum-plane' ? datum.data.definition : null;
-    if (
-      definition?.kind !== 'offset' ||
-      definition.source.type !== 'face' ||
-      !definition.source.faceReference ||
-      writtenBetween(id, definition.source.bodyId)
-    )
-      return normal;
-    const shape = result.shapes.get(definition.source.bodyId);
-    if (!shape) throw unavailable('datum plane', id);
-    const resolution = resolveTopologyReference(
-      definition.source.faceReference,
-      faceAttachmentCandidatesForShape(ctx.kernel, shape)
-    );
-    const plane =
-      resolution.status === 'resolved' && resolution.via === 'lineage'
-        ? (resolution.candidate as { plane?: { normal: Vector3 } | null }).plane
-        : null;
-    if (!plane) {
-      throw new Error(
-        `${owner} cannot align by datum plane "${nameOf(id)}": the face it stands on is no longer a flat face of its body here.`
-      );
-    }
-    const along =
-      normal.x * plane.normal.x +
-      normal.y * plane.normal.y +
-      normal.z * plane.normal.z;
-    const against = along < 0 !== (definition.reverseNormal === true);
-    return against ? { x: -normal.x, y: -normal.y, z: -normal.z } : normal;
-  };
+  const outward = (id: FeatureId, normal: Vector3): Vector3 =>
+    result.datumFaceOutward?.get(id) === -1
+      ? { x: -normal.x, y: -normal.y, z: -normal.z }
+      : normal;
   switch (align.kind) {
     case 'plane': {
       const plane = (id: FeatureId) => {
@@ -2117,6 +2084,43 @@ function resolveOperationPlane(
  * R01: resolves a datum plane's frame once at its history position, for every
  * later sketch, Mirror and Split to read. It makes no body.
  */
+/**
+ * M10 (schema v168): for a datum plane offset from a face, which way the
+ * face's outward side lies against the datum's normal, read here, where the
+ * datum resolved. A face datum keeps the sense it was picked with as the
+ * face turns upstream, so its normal can point into the body; an Align by
+ * references takes the outward side (the inward one for a reversed datum)
+ * from this, never from the body as a later step left it.
+ */
+function recordDatumFaceOutward(
+  ctx: FeatureBuildContext,
+  featureId: FeatureId,
+  source: DatumPlaneSource,
+  frame: PlaneBasis,
+  reversed: boolean
+): void {
+  if (source.type !== 'face' || !source.faceReference) return;
+  const shape = ctx.result.shapes.get(source.bodyId);
+  if (!shape) return;
+  const resolution = resolveTopologyReference(
+    source.faceReference,
+    faceAttachmentCandidatesForShape(ctx.kernel, shape)
+  );
+  const plane =
+    resolution.status === 'resolved' && resolution.via === 'lineage'
+      ? (resolution.candidate as { plane?: { normal: Vector3 } | null }).plane
+      : null;
+  if (!plane) return;
+  const along =
+    frame.normal.x * plane.normal.x +
+    frame.normal.y * plane.normal.y +
+    frame.normal.z * plane.normal.z;
+  (ctx.result.datumFaceOutward ??= new Map()).set(
+    featureId,
+    along < 0 !== reversed ? -1 : 1
+  );
+}
+
 function buildDatumPlaneFeature(
   ctx: FeatureBuildContext,
   feature: FeatureNode,
@@ -2216,6 +2220,14 @@ function buildDatumPlaneFeature(
       break;
   }
   ctx.result.datumFrames.set(feature.featureId, frame);
+  if (definition.kind === 'offset')
+    recordDatumFaceOutward(
+      ctx,
+      feature.featureId,
+      definition.source,
+      frame,
+      definition.reverseNormal === true
+    );
 }
 
 /**

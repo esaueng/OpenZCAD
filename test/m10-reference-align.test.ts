@@ -644,6 +644,34 @@ describe('Align by references (M10, schema v168)', { timeout: 180_000 }, () => {
     );
     const aligned = faceFacing(derived, cube.bodyId, PLUS_Z).geometry!;
     expect(aligned.centroid?.z ?? aligned.center.z).toBeCloseTo(2, 9);
+
+    // A step on the block between its datum and the Align (a scale of 1)
+    // changes nothing: the datum keeps the outward side read where it
+    // resolved, and the cube stays under the block.
+    manager.execute(
+      commandFactories.transformBody({
+        name: 'Keep size',
+        targetBodyId: target.bodyId,
+        translation: { x: 0, y: 0, z: 0 },
+        rotationDeg: { x: 0, y: 0, z: 0 },
+        scale: 1
+      })
+    );
+    const steps = listFeaturesInOrder(manager.document);
+    manager.execute(
+      commandFactories.moveFeature({
+        featureId: steps.at(-1)!.featureId,
+        toIndex: steps.findIndex((feature) => feature.name === 'Align')
+      })
+    );
+    expect(
+      listFeaturesInOrder(manager.document)
+        .slice(-3)
+        .map((feature) => feature.name)
+    ).toEqual(['Align to 1', 'Keep size', 'Align']);
+    expect(cornerBox(await build(manager.document), cube.bodyId)).toEqual(
+      box([10.5, 0, 1], [11.5, 1, 2])
+    );
   });
 
   it('refuses by name when a step between the moving datum and the Align moves the body', async () => {
