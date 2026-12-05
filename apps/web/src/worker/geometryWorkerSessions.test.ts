@@ -369,7 +369,7 @@ describe('geometry worker persisted sessions', { timeout: 15_000 }, () => {
     }
   });
 
-  it('holds a parked retry back during a drag and runs it once the drag goes quiet', async () => {
+  it('holds a parked retry back during a drag and runs it once the drag ends', async () => {
     const exact = derived();
     const body = Object.values(exact.bodyRepresentations)[0]!;
     if (body.analysis === 'pending') throw new Error('Expected an exact body');
@@ -426,8 +426,15 @@ describe('geometry worker persisted sessions', { timeout: 15_000 }, () => {
         await vi.advanceTimersByTimeAsync(200);
         expect(attempts).toBe(2);
       }
-      // The drag ends without a release: quiet for the 1 s hold, the
-      // retry runs with no further request.
+      // The pointer is held still: nothing starts behind the gesture.
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(attempts).toBe(2);
+      // Ending the drag (a cancel releases its preview) runs the retry.
+      post(scope, {
+        type: 'release-edit-preview',
+        requestId: 'drag-end',
+        document
+      });
       await vi.advanceTimersByTimeAsync(1_500);
       expect(attempts).toBe(3);
     } finally {

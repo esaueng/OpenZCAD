@@ -3236,34 +3236,25 @@ function clearParkedRetry(): void {
  */
 function scheduleParkedRetry(pending: PendingAnalysisCompletion): void {
   clearParkedRetry();
-  const retryAt = (at: number) => {
-    parkedRetryTimer = setTimeout(
-      () => {
-        parkedRetryTimer = undefined;
-        if (
-          analysisForLiveBroadcast() !== pending ||
-          pending.failures < MAX_IDLE_ANALYSIS_FAILURES
-        )
-          return;
-        // Not during a drag: its frames hold idle work back, and a frame
-        // arriving after this arms it would displace it until the next
-        // request. Retried once the drag has been quiet for the hold.
-        const quietAt =
-          previewGestureFrameAtMs === null
-            ? 0
-            : previewGestureFrameAtMs + DISPLAY_REFINEMENT_GESTURE_HOLD_MS;
-        if (quietAt > performance.now()) {
-          retryAt(quietAt);
-          return;
-        }
-        pending.failures = 0;
-        analysisDemandSerial += 1;
-        armDisplayRefinement();
-      },
-      Math.max(0, at - performance.now())
-    );
-  };
-  retryAt(pending.retryAfterMs);
+  const round = pending.parkedRounds;
+  parkedRetryTimer = setTimeout(
+    () => {
+      parkedRetryTimer = undefined;
+      if (
+        analysisForLiveBroadcast() !== pending ||
+        pending.parkedRounds !== round ||
+        pending.failures < MAX_IDLE_ANALYSIS_FAILURES
+      )
+        return;
+      pending.failures = 0;
+      analysisDemandSerial += 1;
+      // Never during a drag (a frame since the last sync or release): main
+      // starts no idle work behind a gesture, held still or not. Runnable
+      // again, the round starts when the next request arms idle work.
+      if (previewGestureFrameAtMs === null) armDisplayRefinement();
+    },
+    Math.max(0, pending.retryAfterMs - performance.now())
+  );
 }
 
 function noteAnalysisDemand(
@@ -3290,7 +3281,10 @@ function noteAnalysisDemand(
     : demand.bodyIds.filter((bodyId) => !pending.demanded.includes(bodyId));
   if (prioritized.length === 0) return;
   pending.demanded = [...new Set([...prioritized, ...pending.demanded])];
-  if (retry) pending.failures = 0;
+  if (retry) {
+    pending.failures = 0;
+    clearParkedRetry();
+  }
   // A run under way stops at its next analysis job and the next one starts
   // with these bodies.
   analysisDemandSerial += 1;
