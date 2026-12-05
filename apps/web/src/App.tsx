@@ -16965,7 +16965,16 @@ export function App() {
   const restoreExactSectionRef = useRef(requestExactSection);
   restoreExactSectionRef.current = requestExactSection;
   useEffect(() => {
-    if (!doc || pendingSectionRestoreRef.current !== doc.projectId) return;
+    // Preview cleanup restores the ref before React commits the settings
+    // and body visibility. Wait for that render even if the cut did not move.
+    if (
+      !doc ||
+      pendingSectionRestoreRef.current !== doc.projectId ||
+      savePreviewActive ||
+      viewerSettingsRef.current !== viewerSettings
+    ) {
+      return;
+    }
     const section = viewerSettings.sectionView;
     if (!section) {
       pendingSectionRestoreRef.current = null;
@@ -16993,7 +17002,8 @@ export function App() {
     doc,
     geometry,
     viewportGeometry,
-    viewerSettings.sectionView,
+    viewerSettings,
+    savePreviewActive,
     sectionOutline.kind
   ]);
 
