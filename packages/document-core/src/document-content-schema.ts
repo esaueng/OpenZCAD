@@ -92,7 +92,7 @@ export function assertTransformStampsSchema(
 }
 
 /**
- * M11 multi-tool Split (schema v168): a split, its command, or a patch of one
+ * M11 multi-tool Split (schema v169): a split, its command, or a patch of one
  * that cuts by further tools or lists its pieces. An older reader would cut
  * by the first plane only and lose every other piece.
  */
@@ -103,7 +103,7 @@ export function assertSplitToolsSchema(data: unknown, version: unknown): void {
     data.pieces !== undefined ||
     data.pieceSides !== undefined
   )
-    assertMinimumProjectSchema(version, 168, 'Splits by several tools');
+    assertMinimumProjectSchema(version, 169, 'Splits by several tools');
 }
 
 /** M06 ribs (schema v106). */
@@ -2095,7 +2095,7 @@ export function assertDocumentContentSchema(document: ProjectDocument): void {
       assertTransformStampsSchema(node.data, document.schemaVersion);
     if (node.kind === 'feature' && node.data.featureKind === 'split') {
       assertSplitToolsSchema(node.data, document.schemaVersion);
-      // M11 (v168): the stored pieces name the feature's own two bodies
+      // M11 (v169): the stored pieces name the feature's own two bodies
       // first, once each, in side order.
       const problem =
         splitPiecesProblem(node.data) ??

@@ -173,7 +173,7 @@ export interface InPlaceEditSeed {
     plane: PlanePick | null;
     edges: EdgePick[];
     /**
-     * M11 (schema v168): a Split by several tools' tools before its last,
+     * M11 (schema v169): a Split by several tools' tools before its last,
      * held; the last is `plane`, edited like a one-plane Split's.
      */
     splitTools?: SplitToolHold[];
@@ -968,7 +968,7 @@ export function inPlaceEditSeed(
     case 'split': {
       body(data.targetBodyId);
       if (data.featureKind === 'split' && data.tools?.length) {
-        // M11 (v168): every tool but the last is held, in order; the last
+        // M11 (v169): every tool but the last is held, in order; the last
         // is the plane, slid and re-picked as a one-plane Split's is.
         const planes = [data.plane, ...data.tools];
         seed.slots.splitTools = planes.slice(0, -1).map((plane) => {

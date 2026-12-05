@@ -32022,7 +32022,7 @@ export function App() {
    * in place is validated and stored exactly as the card's was.
    */
   /**
-   * M11 (v168): a Split request's tools past its plane, when it cuts by
+   * M11 (v169): a Split request's tools past its plane, when it cuts by
    * several; null for every other request.
    */
   function inPlaceSplitTools(request: InPlaceRequest): {
@@ -32055,7 +32055,7 @@ export function App() {
     };
   }
   /**
-   * M11 (v168): builds a Split by several tools until its frame stores the
+   * M11 (v169): builds a Split by several tools until its frame stores the
    * pieces its build finds. The first build stores the pieces a build of
    * the same tools last found, or every cell; one that finds others refuses
    * with them, and the second build stores those.
@@ -32254,7 +32254,7 @@ export function App() {
       );
       const built = modelingFeatureUpdate(edit.featureId, submission);
       if (!built) throw new Error(`${edit.name} cannot be edited this way.`);
-      // M11 (v168): the pieces of a Split by several tools, on the bodies
+      // M11 (v169): the pieces of a Split by several tools, on the bodies
       // the feature has (by position), and fresh ones past them.
       if (
         submission.operation === 'split' &&
@@ -32471,7 +32471,7 @@ export function App() {
           apply: (document) =>
             withFeatureBuilt(command.apply(document), edit.featureId),
           resultBodyId: inPlaceEditResultBodyId(request, edit),
-          // M11 (v168): a Split by several tools stores the pieces a build
+          // M11 (v169): a Split by several tools stores the pieces a build
           // finds, so its frame is built until it stores those.
           ...(splitEdit && base
             ? {
@@ -32546,7 +32546,7 @@ export function App() {
         validate: (document) => command.validate(document),
         apply: (document) => command.apply(document),
         resultBodyId: inPlaceResultBodyId(request, command),
-        // M11 (v168): see the edit above; the frame's command, pieces and
+        // M11 (v169): see the edit above; the frame's command, pieces and
         // ids are what Done commits.
         ...(splitNew && base
           ? {
@@ -32643,7 +32643,7 @@ export function App() {
       }
       const previewedPattern =
         request.tool === 'pattern' ? (previewed?.built.command ?? null) : null;
-      // M11 (v168): a Split by several tools commits the frame's own
+      // M11 (v169): a Split by several tools commits the frame's own
       // command, whose pieces that frame's build found.
       const previewedSplit = inPlaceSplitTools(request)
         ? (previewed?.built.command ?? null)
@@ -33919,7 +33919,7 @@ export function App() {
     ...(inPlace.tool === 'chamfer' && inPlace.options.shape === 'two'
       ? [{ id: 'swap-distances', label: 'Swap the two faces' }]
       : []),
-    // M11 (v168): hold the Split's plane as a tool and pick another.
+    // M11 (v169): hold the Split's plane as a tool and pick another.
     ...(inPlace.tool === 'split' &&
     inPlace.slots.bodies.length > 0 &&
     (inPlace.slots.plane !== null || inPlace.options.planeMode === 'typed') &&
@@ -33928,7 +33928,7 @@ export function App() {
       : [])
   ];
   /**
-   * M11 (v168): how many pieces the Split on screen cuts: the pieces its
+   * M11 (v169): how many pieces the Split on screen cuts: the pieces its
    * preview stores once that preview has built them.
    */
   const inPlaceSplitPieces = useMemo(() => {
@@ -33945,7 +33945,7 @@ export function App() {
   /** A blend's edges by name, as its card listed them. */
   const inPlacePicks = inPlace.slots.splitTools?.length
     ? {
-        // M11 (v168): a Split's held tools, each with its remove button.
+        // M11 (v169): a Split's held tools, each with its remove button.
         label: 'Split tools',
         minimum: 0,
         items: inPlace.slots.splitTools.map((tool, index) => ({

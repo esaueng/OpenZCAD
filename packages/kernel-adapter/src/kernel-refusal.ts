@@ -164,7 +164,7 @@ export interface KernelRefusalInit {
    */
   builds?: number;
   /**
-   * M11 (schema v168): the pieces a Split by several tools found, by their
+   * M11 (schema v169): the pieces a Split by several tools found, by their
    * sides, when they are not the ones it stores (`split_pieces_changed`).
    */
   pieces?: readonly string[];

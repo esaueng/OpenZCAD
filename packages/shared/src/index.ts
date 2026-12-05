@@ -649,12 +649,12 @@ export type SketchCompositeId = Brand<string, 'SketchCompositeId'>;
 // v167 adds an optional D01 scale override to drawing views. An earlier
 // client would print those views at the sheet scale, so it must refuse.
 // Absent overrides inherit the sheet scale. Builds on v166.
-// v168 adds M11 multi-tool Split (`tools` and `pieces` on a split): one Split
+// v169 adds M11 multi-tool Split (`tools` and `pieces` on a split): one Split
 // cuts by several planes in one step and keeps every piece as its own body.
 // An older client would cut by the first plane only and lose the rest, so it
 // must refuse the document. Additive: earlier documents open unchanged.
-// Builds on v167.
-export const PROJECT_DOCUMENT_SCHEMA_VERSION = 168 as const;
+// Builds on v167 on main (v168 is claimed by #2728).
+export const PROJECT_DOCUMENT_SCHEMA_VERSION = 169 as const;
 /** M04 (v133): a section vertex a loft connection starts from. */
 export type LoftConnectionVertex =
   | {
@@ -1235,7 +1235,7 @@ export interface DatumPlaneRef {
 export type ModelingPlaneReference = ParametricPlane | DatumPlaneRef;
 
 /**
- * M11 (schema v168): one piece of a Split by several tools. `sides` holds one
+ * M11 (schema v169): one piece of a Split by several tools. `sides` holds one
  * character per tool, `plane` first and then `tools` in order: `+` where the
  * piece lies on the side the tool's normal points to, `-` on the other. A
  * Split's pieces are the non-empty cells the tools cut the body into, sorted
@@ -1250,7 +1250,7 @@ export interface SplitPiece {
 /** M11: most tools one Split may cut by in one step, `plane` included. */
 export const MAX_SPLIT_TOOLS = 6;
 
-/** M11 (schema v168): every tool a Split cuts by, `plane` first. */
+/** M11 (schema v169): every tool a Split cuts by, `plane` first. */
 export function splitToolPlanes(data: FeatureData): ModelingPlaneReference[] {
   return data.featureKind === 'split'
     ? [data.plane, ...(data.tools ?? [])]
@@ -1258,7 +1258,7 @@ export function splitToolPlanes(data: FeatureData): ModelingPlaneReference[] {
 }
 
 /**
- * M11 (schema v168): the pieces a Split by several tools makes past its first
+ * M11 (schema v169): the pieces a Split by several tools makes past its first
  * two (`bodyId` and `secondBodyId`), in piece order. Empty for a one-plane
  * Split and every other feature.
  */
@@ -3776,13 +3776,13 @@ export type FeatureData =
        */
       keepOriginal?: true;
       /**
-       * M11 (schema v168): further cutting tools after `plane`, in order,
+       * M11 (schema v169): further cutting tools after `plane`, in order,
        * all applied in this one step. Absent (never empty) is the one-plane
        * Split every older document holds.
        */
       tools?: ModelingPlaneReference[];
       /**
-       * M11 (schema v168), present exactly when `tools` is: every piece the
+       * M11 (schema v169), present exactly when `tools` is: every piece the
        * tools cut, in piece order (see {@link SplitPiece}). `pieces[0]` is
        * the feature's own `bodyId` and `pieces[1]` is `secondBodyId`; the
        * rest are bodies of their own, so each piece keeps its id and name
@@ -5518,7 +5518,7 @@ export interface FeatureWarning {
      */
     builds?: number;
     /**
-     * M11 (schema v168): the pieces a Split by several tools found, by their
+     * M11 (schema v169): the pieces a Split by several tools found, by their
      * sides, when they are not the ones it stores (`split_pieces_changed`),
      * so the Split's edit can store them.
      */

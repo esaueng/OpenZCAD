@@ -825,7 +825,7 @@ describe('an untouched edit writes the feature back as stored', () => {
     });
   });
 
-  // M11 (schema v168): every tool but the last is held; the last is the
+  // M11 (schema v169): every tool but the last is held; the last is the
   // plane, and an untouched edit asks for the Split exactly as stored.
   it('split: a Split by several tools reopens with its tools held, in order', () => {
     const data: FeatureData = {

@@ -78,7 +78,7 @@ interface AdapterRefusalSpec {
  *   Mirror of several bodies words after the refused body's name.
  * - `split_tool_misses_body`: one tool of a Split by several tools cuts no
  *   piece of the body (it misses it, or repeats another tool), named by its
- *   number. M11 (schema v168).
+ *   number. M11 (schema v169).
  * - `split_tool_refused`: the kernel refused one tool's cut of a piece for a
  *   reason other than a miss or a touch, named by the tool's number.
  * - `split_pieces_changed`: a Split by several tools now cuts the body into

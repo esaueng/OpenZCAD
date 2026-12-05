@@ -27,7 +27,7 @@ const X7: ModelingPlaneReference = {
 
 afterEach(() => forgetSplitSides());
 
-describe('split pieces (M11, schema v168)', () => {
+describe('split pieces (M11, schema v169)', () => {
   it('guesses every cell until a build has said which the body fills', () => {
     expect(knownSplitSides(BODY, X3, [X7])).toEqual(['++', '+-', '-+', '--']);
     rememberSplitSides(BODY, X3, [X7], ['++', '+-', '--']);
