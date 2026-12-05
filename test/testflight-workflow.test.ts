@@ -1,5 +1,12 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -101,8 +108,25 @@ function exportGuard(): string {
   return lines.slice(start, end + 1).join('\n');
 }
 
+/** A directory holding a `curl` that runs `command`, then serves the file URL. */
+function fakeCurl(cwd: string, command: string): string {
+  const bin = join(cwd, '..', 'bin');
+  mkdirSync(bin, { recursive: true });
+  const curl = join(bin, 'curl');
+  writeFileSync(
+    curl,
+    `#!/bin/sh\n${command}\nfor arg; do url="$arg"; done\ncat "\${url#file://}"\n`
+  );
+  chmodSync(curl, 0o755);
+  return bin;
+}
+
 /** Runs the export guard with zcad.app reporting `served` (or nothing). */
-function exportCheck(cwd: string, served: string | null) {
+function exportCheck(
+  cwd: string,
+  served: string | null,
+  duringLookup?: string
+) {
   const meta = join(cwd, '..', 'build-meta.json');
   if (served === null) rmSync(meta, { force: true });
   else writeFileSync(meta, JSON.stringify({ commit: served }));
@@ -110,6 +134,10 @@ function exportCheck(cwd: string, served: string | null) {
     cwd,
     env: {
       ...gitEnv,
+      // A stand-in curl runs `duringLookup` while the request is in flight.
+      PATH: duringLookup
+        ? `${fakeCurl(cwd, duringLookup)}:${process.env.PATH}`
+        : process.env.PATH,
       REQUIRE_STABLE_TIP: '1',
       PRODUCTION_BUILD_META_URL: `file://${meta}`
     },
@@ -193,7 +221,7 @@ describe('TestFlight workflow', () => {
     const behind = exportCheck(repo.work, repo.main);
     expect(behind.status).not.toBe(0);
     expect(behind.stderr).toContain(
-      `zcad.app serves ${repo.main}, not ${repo.stable}`
+      `zcad.app serves "${repo.main}", not ${repo.stable}`
     );
 
     // Production unreachable or reporting no commit.
@@ -217,5 +245,26 @@ describe('TestFlight workflow', () => {
     expect(result.stderr).toContain(
       `stable moved to ${repo.main} during the build`
     );
+  });
+  it('refuses to export when stable is promoted during the production lookup', () => {
+    const repo = scratch();
+    repo.git(repo.work, 'checkout', '--quiet', repo.stable);
+    const result = exportCheck(
+      repo.work,
+      repo.stable,
+      `git push --quiet origin ${repo.main}:refs/heads/stable`
+    );
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain(
+      `stable moved to ${repo.main} during the build`
+    );
+  });
+
+  it('refuses a served commit that only matches once a trailing newline is dropped', () => {
+    const repo = scratch();
+    repo.git(repo.work, 'checkout', '--quiet', repo.stable);
+    const result = exportCheck(repo.work, `${repo.stable}\n`);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('zcad.app serves');
   });
 });
