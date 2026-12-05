@@ -5,7 +5,7 @@ import type {
 } from '@openzcad/shared';
 import type { PlaneBasis, Vec3 } from './index';
 import {
-  projectEdgeToSketch,
+  projectAnalyticEdgeToSketch,
   projectPointToSketch,
   projectableCurveFromTopology,
   type ProjectableEdgeCurve,
@@ -391,7 +391,7 @@ function roundOutline(
             )
           }
         };
-  const outcome = projectEdgeToSketch(circle, basis);
+  const outcome = projectAnalyticEdgeToSketch(circle, basis);
   return outcome.status === 'projected'
     ? { status: 'projected', parts: [{ part: 0, data: outcome.data }] }
     : outcome;

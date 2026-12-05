@@ -9,6 +9,13 @@ import {
   type CurvePoint,
   type SplineGeometry
 } from './sketch-curves';
+import type { PlaneBasis } from './index';
+import {
+  projectAnalyticEdgeToSketch,
+  projectPointToSketch,
+  type ProjectableEdgeCurve,
+  type SketchProjectionOutcome
+} from './sketch-projection';
 
 /**
  * I01 (schema v168): a B-spline edge already projected onto the sketch plane
@@ -364,4 +371,40 @@ export function projectedBSplineToSketch(
     status: 'refused',
     reason: `the B-spline edge cannot be approximated within ${SKETCH_PROJECTION_APPROXIMATION_TOLERANCE} by a fit spline of at most ${MAX_SKETCH_SPLINE_POINTS} points.`
   };
+}
+
+/**
+ * Project one exact edge curve onto the sketch plane, B-splines included:
+ * see `projectAnalyticEdgeToSketch` for every other kind.
+ */
+export function projectEdgeToSketch(
+  curve: ProjectableEdgeCurve,
+  basis: PlaneBasis
+): SketchProjectionOutcome {
+  if (curve.kind !== 'bspline') {
+    return projectAnalyticEdgeToSketch(curve, basis);
+  }
+  const finite = (point: { x: number; y: number; z: number }) =>
+    Number.isFinite(point.x) &&
+    Number.isFinite(point.y) &&
+    Number.isFinite(point.z);
+  if (
+    !curve.controlPoints.every(finite) ||
+    curve.weights.length !== curve.controlPoints.length
+  ) {
+    return {
+      status: 'refused',
+      reason: 'the B-spline edge has a non-finite control point.'
+    };
+  }
+  return projectedBSplineToSketch({
+    degree: curve.degree,
+    knots: curve.knots,
+    controls: curve.controlPoints.map((point) =>
+      projectPointToSketch(basis, point)
+    ),
+    weights: curve.weights,
+    span: curve.span,
+    closed: curve.closed
+  });
 }

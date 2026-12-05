@@ -13,11 +13,11 @@ import {
   orientLikeStored,
   projectEdgeToSketch,
   projectFaceSilhouette,
+  type SilhouetteFace,
+  type SilhouetteSurface,
   sameProjectedGeometry,
   type PlaneBasis,
   type ProjectableEdgeCurve,
-  type SilhouetteFace,
-  type SilhouetteSurface,
   type SketchProjectionOutcome,
   type Vec3
 } from '@openzcad/geometry';
@@ -444,6 +444,39 @@ function faceCandidatesForShape(
   );
 }
 
+function article(kind: string): string {
+  return /^[aeiou]/.test(kind) ? `an ${kind}` : `a ${kind}`;
+}
+
+function edgeCandidatesForShape(
+  kernel: RemusKernel,
+  shape: ExactShape
+): EdgeTopologyResolutionCandidate[] {
+  return shape.solids.flatMap((solid) =>
+    Array.from(kernel.getSolidEdges(solid), (handle) => {
+      const witness = edgeWitnessOf(kernel, handle);
+      const reference = shape.lineage?.edgeReferences.get(handle);
+      return {
+        kind: 'edge' as const,
+        currentHash: topologyHashOfWitness('edge', witness),
+        witnessVersion: 1 as const,
+        witness,
+        value: handle,
+        ...(reference
+          ? {
+              lineage: {
+                source: 'derived' as const,
+                identity: {
+                  producingFeatureId: reference.producingFeatureId,
+                  lineageName: reference.lineageName
+                }
+              }
+            }
+          : {})
+      };
+    })
+  );
+}
 function finitePoint(value: unknown): Vec3 | null {
   if (!Array.isArray(value) || value.length !== 3) return null;
   const [x, y, z] = value as unknown[];
@@ -535,40 +568,6 @@ export function silhouetteFaceOf(
     }
   }
   return { surface, boundary, interior };
-}
-
-function article(kind: string): string {
-  return /^[aeiou]/.test(kind) ? `an ${kind}` : `a ${kind}`;
-}
-
-function edgeCandidatesForShape(
-  kernel: RemusKernel,
-  shape: ExactShape
-): EdgeTopologyResolutionCandidate[] {
-  return shape.solids.flatMap((solid) =>
-    Array.from(kernel.getSolidEdges(solid), (handle) => {
-      const witness = edgeWitnessOf(kernel, handle);
-      const reference = shape.lineage?.edgeReferences.get(handle);
-      return {
-        kind: 'edge' as const,
-        currentHash: topologyHashOfWitness('edge', witness),
-        witnessVersion: 1 as const,
-        witness,
-        value: handle,
-        ...(reference
-          ? {
-              lineage: {
-                source: 'derived' as const,
-                identity: {
-                  producingFeatureId: reference.producingFeatureId,
-                  lineageName: reference.lineageName
-                }
-              }
-            }
-          : {})
-      };
-    })
-  );
 }
 
 function vec3(flat: ArrayLike<number>, index: number): Vec3 {

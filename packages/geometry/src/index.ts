@@ -93,7 +93,7 @@ export {
   SKETCH_PROJECTION_TOLERANCE,
   bsplineFromPublished,
   orientLikeStored,
-  projectEdgeToSketch,
+  projectAnalyticEdgeToSketch,
   projectPointToSketch,
   projectableCurveFromTopology,
   sameProjectedGeometry,
@@ -104,6 +104,7 @@ export {
 export {
   SKETCH_PROJECTION_APPROXIMATION_TOLERANCE,
   evaluateProjectedBSpline,
+  projectEdgeToSketch,
   projectedBSplineToSketch
 } from './sketch-projection-curves';
 export {

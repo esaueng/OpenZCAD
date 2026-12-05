@@ -5,7 +5,6 @@ import {
   type SketchProjectionApproximation
 } from '@openzcad/shared';
 import type { PlaneBasis, Vec3 } from './index';
-import { projectedBSplineToSketch } from './sketch-projection-curves';
 
 /**
  * I01 sketch projection: one model edge, orthographically projected along
@@ -152,8 +151,11 @@ function ccwRange(
     : [endDeg, startDeg];
 }
 
-/** Project one exact edge curve onto the sketch plane. */
-export function projectEdgeToSketch(
+/**
+ * Project one exact edge curve onto the sketch plane: every kind but a
+ * B-spline, which `projectEdgeToSketch` adds.
+ */
+export function projectAnalyticEdgeToSketch(
   curve: ProjectableEdgeCurve,
   basis: PlaneBasis
 ): SketchProjectionOutcome {
@@ -171,22 +173,10 @@ export function projectEdgeToSketch(
     return projectEllipseEdge(curve, basis);
   }
   if (curve.kind === 'bspline') {
-    if (
-      !curve.controlPoints.every(finiteVec) ||
-      curve.weights.length !== curve.controlPoints.length
-    ) {
-      return refuse('the B-spline edge has a non-finite control point.');
-    }
-    return projectedBSplineToSketch({
-      degree: curve.degree,
-      knots: curve.knots,
-      controls: curve.controlPoints.map((point) =>
-        projectPointToSketch(basis, point)
-      ),
-      weights: curve.weights,
-      span: curve.span,
-      closed: curve.closed
-    });
+    // B-splines project through `projectEdgeToSketch`
+    // (sketch-projection-curves.ts), kept apart so the exact build loads
+    // that code only for documents that hold such projections.
+    return refuse('the B-spline edge needs the full edge projection.');
   }
   if (curve.kind === 'line') {
     if (!finiteVec(curve.start) || !finiteVec(curve.end)) {
