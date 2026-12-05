@@ -730,6 +730,10 @@ test(
       .getByRole('button', { name: 'Delete cloud projects', exact: true })
       .click();
     await expect.poll(() => chunkRequested).toBe(true);
+    // Said at confirmation, not once the module arrives.
+    await expect(
+      page.getByText('Permanently deleting cloud projects…').first()
+    ).toBeVisible();
     // The account edit's debounce (one second here) expires while the
     // deletion module is still loading.
     await page.clock.runFor(5_000);

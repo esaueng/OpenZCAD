@@ -18699,6 +18699,14 @@ export function App() {
   ) {
     const departingSession = sessionRef.current;
     setSettingsBusy(true);
+    // Said at confirmation, as before the split; the module says it again.
+    setSettingsMessage(
+      scope === 'projects'
+        ? 'Permanently deleting cloud projects…'
+        : scope === 'profile'
+          ? 'Permanently deleting cloud profile…'
+          : 'Permanently deleting all cloud data…'
+    );
     if (scope !== 'profile') {
       // Synchronously at confirmation, as before the module was split out: a
       // queued cloud mirror must not upload while the module loads. The
