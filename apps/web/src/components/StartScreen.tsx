@@ -4723,7 +4723,7 @@ export function StartScreen({
                     <strong>Nothing in the trash.</strong>
                     <span>
                       {compact
-                        ? `Deleted projects stay ${TRASH_RETENTION_DAYS} days, then are destroyed.`
+                        ? `Deleted projects are kept at least ${TRASH_RETENTION_DAYS} days, then destroyed.`
                         : `Deleted projects wait here for ${TRASH_RETENTION_DAYS} days before they are destroyed.`}
                     </span>
                   </>

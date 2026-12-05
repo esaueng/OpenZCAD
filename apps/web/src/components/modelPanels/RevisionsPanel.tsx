@@ -185,15 +185,7 @@ export type RevisionsPanelProps = Pick<
   | 'onPreviewCheckpoint'
   | 'onCompareCheckpoint'
   | 'previewingCheckpointId'
-> & {
-  revisions: RevisionCheckpoints;
-  /**
-   * Leaves out where each save is stored when every row says the same
-   * (the phone's Revisions page: "This device" on every row of a local
-   * project tells nothing a row does not).
-   */
-  omitUniformSync?: boolean;
-};
+> & { revisions: RevisionCheckpoints };
 
 /** Names a save point in place of its row's name; Escape leaves it as it was. */
 function RevisionRenameForm({
@@ -253,8 +245,7 @@ export function RevisionsPanel({
   onPreviewCheckpoint,
   onCompareCheckpoint,
   previewingCheckpointId,
-  revisions,
-  omitUniformSync = false
+  revisions
 }: RevisionsPanelProps) {
   const {
     visible: visibleCheckpoints,
@@ -265,15 +256,6 @@ export function RevisionsPanel({
   // hover (design review I82, I87).
   const [openId, setOpenId] = useState<string | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
-  const syncOf = (checkpoint: ProjectCheckpoint) =>
-    revisionSync(
-      localCheckpoints.some(
-        (point) => point.checkpointId === checkpoint.checkpointId
-      ),
-      accountCheckpointIds?.has(checkpoint.checkpointId) ?? false
-    );
-  const showSync =
-    !omitUniformSync || new Set(visibleCheckpoints.map(syncOf)).size > 1;
   if (visibleCheckpoints.length === 0) {
     return (
       <p className="muted sidebar-hint">
@@ -381,30 +363,22 @@ export function RevisionsPanel({
             )}
             {/* L03 columns: who saved, on which device, and where the
                 save's model is stored now. */}
-            {editor || checkpoint.author?.device || showSync ? (
-              <span className="revision-meta">
-                {/* A save from before save points recorded who made them
-                    shows only where it is stored. Separators are text, so a
-                    screen reader hears three values rather than one word. */}
-                {editor ? (
-                  <span className="revision-editor">
-                    {editor}
-                    {showSync || checkpoint.author?.device ? ' · ' : ''}
-                  </span>
-                ) : null}
-                {checkpoint.author?.device ? (
-                  <span className="revision-device">
-                    {checkpoint.author.device}
-                    {showSync ? ' · ' : ''}
-                  </span>
-                ) : null}
-                {showSync ? (
-                  <span className="revision-sync">
-                    {revisionSync(onDevice, inAccount)}
-                  </span>
-                ) : null}
+            <span className="revision-meta">
+              {/* A save from before save points recorded who made them
+                  shows only where it is stored. Separators are text, so a
+                  screen reader hears three values rather than one word. */}
+              {editor ? (
+                <span className="revision-editor">{editor} · </span>
+              ) : null}
+              {checkpoint.author?.device ? (
+                <span className="revision-device">
+                  {checkpoint.author.device} ·{' '}
+                </span>
+              ) : null}
+              <span className="revision-sync">
+                {revisionSync(onDevice, inAccount)}
               </span>
-            ) : null}
+            </span>
             {open ? (
               <div id={detailsId} className="revision-details">
                 {thumbnail ? (

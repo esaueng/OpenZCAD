@@ -623,7 +623,9 @@ describe('the compact library', () => {
     fireEvent.click(shelves.getByRole('button', { name: 'Trash' }));
     expect(screen.getByText('Nothing in the trash.')).toBeVisible();
     expect(
-      screen.getByText('Deleted projects stay 30 days, then are destroyed.')
+      screen.getByText(
+        'Deleted projects are kept at least 30 days, then destroyed.'
+      )
     ).toBeVisible();
   });
 

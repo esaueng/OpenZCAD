@@ -2955,14 +2955,11 @@
   display: none;
 }
 
-/* Lines a phone's dialog can do without (4 Dec 2026 review): the image
-   export's render scope, and the mesh export's note that its check is
-   optional, which its button already shows. */
-[data-shell='compact']
-  :is(
-    .export-dialog-scope.is-render-scope,
-    .export-dialog-hint.is-optional-check
-  ) {
+/* A line a phone's dialog can do without (4 Dec 2026 review): the mesh
+   export's note that its check is optional, which its button already
+   shows. The image export's render scope stays: it is the only line that
+   says a selected body is rendered alone. */
+[data-shell='compact'] .export-dialog-hint.is-optional-check {
   display: none;
 }
 

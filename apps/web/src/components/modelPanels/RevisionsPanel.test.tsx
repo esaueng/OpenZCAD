@@ -161,49 +161,6 @@ describe('RevisionsPanel', () => {
     expect(result.current.canonicalIds.size).toBe(0);
     expect(result.current.local).toEqual(result.current.visible);
   });
-  it('leaves out storage every row shares when asked (the phone), not a mixed one', () => {
-    const first = checkpoint('a', 1);
-    const second = {
-      ...checkpoint('b', 2),
-      author: { userId: 'user_me', name: 'Ada', device: 'Safari on iOS' }
-    };
-    const panel = (accountCheckpointIds: Set<string>) => (
-      <RevisionsPanel
-        documentVersion={9}
-        restorableCheckpointIds={new Set()}
-        accountCheckpointIds={accountCheckpointIds}
-        currentUserId="user_me"
-        onRestoreCheckpoint={vi.fn()}
-        onBranchCheckpoint={vi.fn()}
-        revisions={{
-          visible: [first, second],
-          canonicalIds: new Set(['a', 'b']),
-          local: [first, second]
-        }}
-        omitUniformSync
-      />
-    );
-    // Both on this device only: "This device" on each row says nothing.
-    const { container, rerender } = render(panel(new Set()));
-    let rows = [...container.querySelectorAll('.revision-row')];
-    expect(container.querySelector('.revision-sync')).toBeNull();
-    expect(container).not.toHaveTextContent('This device');
-    // Newest first: the authored save keeps who and where, unseparated.
-    expect(rows[0]?.querySelector('.revision-meta')?.textContent).toBe(
-      'You · Safari on iOS'
-    );
-    expect(rows[1]?.querySelector('.revision-meta')).toBeNull();
-    // One also in the account: each row's storage tells them apart again.
-    rerender(panel(new Set(['a'])));
-    rows = [...container.querySelectorAll('.revision-row')];
-    expect(rows[0]?.querySelector('.revision-meta')?.textContent).toBe(
-      'You · Safari on iOS · This device'
-    );
-    expect(rows[1]?.querySelector('.revision-sync')).toHaveTextContent(
-      'Device and account'
-    );
-  });
-
   it('shows the L03 columns: a renamed save, its editor, device and storage', async () => {
     const user = userEvent.setup();
     const mine = {
