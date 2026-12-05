@@ -68,6 +68,15 @@
   display: none;
 }
 
+/* A region extrude's Edit Sketch is the desktop's shortcut, placed under
+   its top bar's islands. The compact stage's top is the status line's
+   (below), where it stood over "Extruded region…" and its Undo and then
+   floated bare over the model (the iPhone review); the phone opens the
+   source sketch from its History row instead (CompactHistoryList). */
+.app-shell[data-shell='compact'] .revert-sketch-pill {
+  display: none;
+}
+
 /* The command bar shows only while it is open (the header's search opens
    it), standing over the sheet. Its guidance line is the stage's text,
    which the compact stage leaves out. */
@@ -194,9 +203,13 @@
   color: var(--color-text);
   cursor: pointer;
 }
-
-.compact-icon-button:hover {
-  background: var(--color-surface-hover);
+/* A touch leaves :hover standing on what it tapped: More kept a filled
+   circle after its sheet closed (the iPhone review, plainest in light).
+   Only a pointer that hovers lights the compact frame's controls. */
+@media (hover: hover) {
+  .compact-icon-button:hover {
+    background: var(--color-surface-hover);
+  }
 }
 
 .compact-icon-button:focus-visible,
@@ -315,9 +328,10 @@
 .compact-mode-item > svg {
   flex: 0 0 auto;
 }
-
-.compact-mode-item:hover {
-  background: var(--color-surface-hover);
+@media (hover: hover) {
+  .compact-mode-item:hover {
+    background: var(--color-surface-hover);
+  }
 }
 
 .compact-mode-item.active {
@@ -1029,9 +1043,10 @@
   text-align: left;
   cursor: pointer;
 }
-
-.compact-menu-row:hover {
-  background: var(--color-surface-hover);
+@media (hover: hover) {
+  .compact-menu-row:hover {
+    background: var(--color-surface-hover);
+  }
 }
 
 .compact-menu-row:disabled,
@@ -1160,9 +1175,10 @@
   width: 22px;
   height: 22px;
 }
-
-.compact-tray-button:hover {
-  background: var(--color-surface-hover);
+@media (hover: hover) {
+  .compact-tray-button:hover {
+    background: var(--color-surface-hover);
+  }
 }
 
 .compact-tray-button.active,
@@ -1885,9 +1901,10 @@
   border-radius: var(--radius-lg, 16px);
   cursor: pointer;
 }
-
-.compact-tool-tile:hover {
-  background: var(--color-surface-hover);
+@media (hover: hover) {
+  .compact-tool-tile:hover {
+    background: var(--color-surface-hover);
+  }
 }
 
 .compact-tool-tile.active {
@@ -2041,9 +2058,10 @@
   padding: 0;
   background: transparent;
 }
-
-.compact-tray.is-mode .compact-tray-button:hover {
-  background: var(--color-surface-hover);
+@media (hover: hover) {
+  .compact-tray.is-mode .compact-tray-button:hover {
+    background: var(--color-surface-hover);
+  }
 }
 
 .compact-tray.is-mode .compact-tray-button[aria-pressed='true'],
@@ -2785,9 +2803,10 @@
   color: var(--color-warning);
   cursor: pointer;
 }
-
-.compact-warning-badge:hover {
-  background: var(--color-surface-hover);
+@media (hover: hover) {
+  .compact-warning-badge:hover {
+    background: var(--color-surface-hover);
+  }
 }
 
 .compact-warning-badge:focus-visible,
@@ -2825,9 +2844,10 @@
   font: inherit;
   cursor: pointer;
 }
-
-.compact-refusal-chip:hover {
-  background: var(--color-surface-hover);
+@media (hover: hover) {
+  .compact-refusal-chip:hover {
+    background: var(--color-surface-hover);
+  }
 }
 
 .compact-refusal-chip:focus-visible {
@@ -3202,9 +3222,10 @@
   background: transparent;
   cursor: pointer;
 }
-
-.compact-row-refused.is-reopen:hover {
-  background: var(--color-surface-hover);
+@media (hover: hover) {
+  .compact-row-refused.is-reopen:hover {
+    background: var(--color-surface-hover);
+  }
 }
 
 .compact-row-refused.is-reopen:focus-visible {
@@ -3440,9 +3461,10 @@
   color: var(--color-text);
   cursor: pointer;
 }
-
-.compact-verb:hover {
-  background: var(--color-surface-hover);
+@media (hover: hover) {
+  .compact-verb:hover {
+    background: var(--color-surface-hover);
+  }
 }
 
 .compact-verb[aria-pressed='true'] {
@@ -3577,9 +3599,10 @@
   text-align: left;
   cursor: pointer;
 }
-
-.compact-action-sheet-item:hover {
-  background: var(--color-surface-hover);
+@media (hover: hover) {
+  .compact-action-sheet-item:hover {
+    background: var(--color-surface-hover);
+  }
 }
 
 .compact-action-sheet-item.is-section {

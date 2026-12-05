@@ -706,3 +706,22 @@ export function shiftIntoFrame(
   }
   return 0;
 }
+
+/**
+ * The upward move, in CSS pixels (negative: up the screen), that lifts a
+ * handle spanning `target.top`–`target.bottom` clear of what stands over
+ * the stage's foot from `floor` (a phone's sheet and the controls riding
+ * its edge), without lifting its top past `ceiling` (the stage's status
+ * line). A handle taller than the band keeps its top in it, the arrow's tip
+ * a finger drags. Zero when it is already clear: never down.
+ */
+export function liftAboveFoot(
+  target: { top: number; bottom: number },
+  floor: number,
+  ceiling: number
+): number {
+  if (!(target.bottom > floor)) return 0;
+  const lift = floor - target.bottom;
+  if (target.top + lift >= ceiling) return lift;
+  return Math.min(0, ceiling - target.top);
+}

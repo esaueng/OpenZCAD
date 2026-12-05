@@ -85,6 +85,13 @@
   border-color: var(--color-accent);
 }
 
+/* A value the first key replaces, held without a selection on a touch
+   screen (NumericKeypad): tinted as a selection reads, without the
+   system's drag handles a selected field draws there. */
+.keypad-value[data-replace] {
+  background: var(--color-accent-dim);
+}
+
 .keypad-value[aria-invalid='true'] {
   border-color: var(--color-error);
 }

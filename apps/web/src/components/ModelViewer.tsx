@@ -368,6 +368,7 @@ import {
 import {
   cornersClearOfStage,
   cornersWithinFrame,
+  liftAboveFoot,
   measureClearStage,
   measureClearStageRequestFrame,
   measureCreationFrame,
@@ -2628,6 +2629,12 @@ function compactSideSheetRect(canvas: HTMLElement): DOMRect | null {
 
 /** Air kept between a push/pull's arrow or value and the side sheet. */
 const SIDE_SHEET_HANDLE_MARGIN_PX = 16;
+
+/** Air kept between a handle and the controls riding a phone's sheet. */
+const FOOT_SHEET_HANDLE_MARGIN_PX = 12;
+
+/** The stage's top band a lifted handle stays under: the status line. */
+const FOOT_SHEET_STATUS_CLEAR_PX = 56;
 
 /**
  * What a handle's value chip and its tag come out from under, besides the
@@ -18368,6 +18375,141 @@ export function ModelViewer({
     });
     return () => cancelAnimationFrame(frame);
   }, [regionClearanceKey, modelPanelsHidden]);
+
+  // Upright, the compact workspace's sheet stands along the stage's foot
+  // and rises over it: a value's keypad brings it to half, which put a
+  // region's extrude arrow and a face's push/pull arrow under it and their
+  // value under the undo pair riding its edge (the iPhone review). Once the
+  // sheet settles higher than it last stood for this handle, glide the view
+  // up (no orbit, no zoom) just far enough to stand the arrow and its value
+  // clear above those controls. A handle already clear, a lowered sheet and
+  // every other layout leave the view alone.
+  const footClearanceKey = regionClearanceKey ?? offsetClearanceKey;
+  useEffect(() => {
+    const context = contextRef.current;
+    if (!context || !footClearanceKey) return;
+    const canvas = context.renderer.domElement;
+    const shell = canvas.closest('.app-shell[data-shell="compact"]');
+    const sheet = shell?.querySelector<HTMLElement>('.compact-sheet');
+    if (!shell || !sheet) return;
+    let frame = 0;
+    let lastTop = Infinity;
+    let stable = '';
+    const settle = () => {
+      cancelAnimationFrame(frame);
+      stable = '';
+      frame = requestAnimationFrame(check);
+    };
+    function check() {
+      const rect = sheet!.getBoundingClientRect();
+      const moving = sheet!
+        .getAnimations()
+        .some((animation) => animation.playState === 'running');
+      const read = `${rect.top.toFixed(1)},${rect.height.toFixed(1)}`;
+      if (moving || read !== stable) {
+        stable = moving ? '' : read;
+        frame = requestAnimationFrame(check);
+        return;
+      }
+      lift(rect);
+    }
+    function lift(sheetRect: DOMRect) {
+      if (!context || offsetDragActiveRef.current) return;
+      // Only a sheet newly risen above where it last stood for this handle.
+      const risen = sheetRect.top < lastTop - 0.5;
+      lastTop = sheetRect.top;
+      if (!risen || sheet!.hidden || sheet!.dataset.detent === 'full') return;
+      // Held landscape the sheet stands beside the stage instead.
+      if (compactSideSheetRect(canvas)) return;
+      const rigs = [
+        regionRigRef.current,
+        ...regionFollowerRigsRef.current,
+        offsetRigRef.current?.kind === 'offset-face'
+          ? offsetRigRef.current
+          : null
+      ].filter((rig): rig is DragRig => rig !== null);
+      const handle = new THREE.Box3();
+      for (const rig of rigs) handle.expandByObject(rig.group);
+      if (handle.isEmpty()) return;
+      const bounds = canvas.getBoundingClientRect();
+      if (!(bounds.height > 0)) return;
+      const camera = context.activeCamera;
+      const reach = { top: Infinity, bottom: -Infinity };
+      const corner = new THREE.Vector3();
+      for (let index = 0; index < 8; index += 1) {
+        corner
+          .set(
+            index & 1 ? handle.max.x : handle.min.x,
+            index & 2 ? handle.max.y : handle.min.y,
+            index & 4 ? handle.max.z : handle.min.z
+          )
+          .project(camera);
+        const y = bounds.top + ((1 - corner.y) / 2) * bounds.height;
+        reach.top = Math.min(reach.top, y);
+        reach.bottom = Math.max(reach.bottom, y);
+      }
+      const chip = offsetChipRef.current;
+      const chipRect =
+        chip && !chip.hidden ? chip.getBoundingClientRect() : null;
+      if (chipRect && chipRect.height > 0) {
+        reach.top = Math.min(reach.top, chipRect.top);
+        reach.bottom = Math.max(reach.bottom, chipRect.bottom);
+      }
+      // The floor: the controls riding the sheet's edge (the undo pair,
+      // the pick's chip), or the sheet itself.
+      const riding = [
+        ...shell!.querySelectorAll<HTMLElement>('.compact-stage-controls > *')
+      ]
+        .map((element) => element.getBoundingClientRect())
+        .filter((rect) => rect.width > 0 && rect.height > 0)
+        .map((rect) => rect.top);
+      const floor =
+        Math.min(sheetRect.top, ...riding) - FOOT_SHEET_HANDLE_MARGIN_PX;
+      const header = shell!
+        .querySelector('.compact-header')
+        ?.getBoundingClientRect();
+      const ceiling =
+        Math.max(bounds.top, header?.bottom ?? bounds.top) +
+        FOOT_SHEET_STATUS_CLEAR_PX;
+      const shift = liftAboveFoot(reach, floor, ceiling);
+      if (shift > -1) return;
+      const anchor = handle.getCenter(new THREE.Vector3());
+      const moved = anchor.clone().project(camera);
+      moved.y -= (shift / bounds.height) * 2;
+      moved.unproject(camera);
+      const travel = anchor.sub(moved);
+      const perspective = context.camera;
+      const heldUp = perspective.up.clone();
+      context.startCameraTween(
+        {
+          position: perspective.position.clone().add(travel),
+          target: context.controls.target.clone().add(travel),
+          near: perspective.near,
+          far: perspective.far,
+          // A held roll (a face view) stays as it is.
+          ...(heldUp.z === 1 ? {} : { up: heldUp })
+        },
+        () => {
+          if (context.projection === 'orthographic') {
+            context.syncOrthographic(false);
+          }
+        },
+        { ease: viewJumpEase }
+      );
+    }
+    // Two frames first: the rig is scaled to the screen and the sheet laid
+    // out. The sheet standing where it is counts as its first height.
+    frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(check);
+    });
+    const observer =
+      typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(settle);
+    observer?.observe(sheet);
+    return () => {
+      cancelAnimationFrame(frame);
+      observer?.disconnect();
+    };
+  }, [footClearanceKey]);
 
   // Ghost planes while the Sketch tool waits for one. Installed and torn
   // down with the armed state; the render loop keeps their screen size.

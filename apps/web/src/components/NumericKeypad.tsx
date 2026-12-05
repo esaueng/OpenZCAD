@@ -1037,13 +1037,25 @@ function NumericKeypadControl({
       ?.click();
   };
 
+  // A value opened to be replaced is selected, so the first key replaces
+  // it. On a touch screen that selection is held here instead of in the
+  // field: a programmatic selection there draws the system's drag handles
+  // around the value (WebKit on a phone), which the pad's keys never use.
+  // The field marks it (`data-replace`) and the caret waits at the end.
+  const [replacePending, setReplacePending] = useState(
+    () => selectInitial.current && coarsePointer
+  );
+  const replacePendingRef = useRef(replacePending);
+  replacePendingRef.current = replacePending;
+  const endReplace = () => {
+    replacePendingRef.current = false;
+    setReplacePending(false);
+  };
   useLayoutEffect(() => {
     inputRef.current?.focus();
-    if (selectInitial.current) inputRef.current?.select();
-    else {
-      const input = inputRef.current;
-      input?.setSelectionRange(input.value.length, input.value.length);
-    }
+    const input = inputRef.current;
+    if (selectInitial.current && !replacePendingRef.current) input?.select();
+    else input?.setSelectionRange(input.value.length, input.value.length);
   }, []);
 
   useEffect(() => {
@@ -1100,6 +1112,7 @@ function NumericKeypadControl({
   // 455 (the phone review).
   const fieldSelection = () => {
     const input = inputRef.current;
+    if (replacePendingRef.current) return { start: 0, end: value.length };
     return input &&
       input.selectionStart !== null &&
       input.selectionEnd !== null &&
@@ -1114,6 +1127,7 @@ function NumericKeypadControl({
   // 0 read 0, not 50.
   const typePadKey = (key: string) => {
     const next = appendKeypadKey(value, key, fieldSelection());
+    endReplace();
     previewIfValid(next);
     const input = inputRef.current;
     if (input && input.value === next) {
@@ -1124,6 +1138,7 @@ function NumericKeypadControl({
   const previewIfValid = (next: string, requestedMode = dimensionMode) => {
     if (next !== value) {
       untouchedPrefill.current = false;
+      if (replacePendingRef.current) endReplace();
     }
     const typedMode = dimensionModeForInput(next, scope);
     const nextMode = typedMode ?? requestedMode;
@@ -1404,7 +1419,28 @@ function NumericKeypadControl({
                 ? 'none'
                 : 'decimal'
           }
+          data-replace={replacePending || undefined}
+          onKeyDown={(event) => {
+            // A key typed on a keyboard replaces the held value as it
+            // would a selected one: the field is selected just before the
+            // key lands. Any other key (an arrow, a modifier) keeps it.
+            if (!replacePendingRef.current) return;
+            if (
+              (event.key.length === 1 ||
+                event.key === 'Backspace' ||
+                event.key === 'Delete') &&
+              !event.ctrlKey &&
+              !event.metaKey
+            ) {
+              event.currentTarget.select();
+              endReplace();
+            } else if (event.key.startsWith('Arrow')) {
+              endReplace();
+            }
+          }}
           onPointerDown={(event) => {
+            // A touch on the field places its own caret.
+            if (replacePendingRef.current) endReplace();
             if (
               coarsePointer &&
               !systemKeyboard &&

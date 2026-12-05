@@ -1629,14 +1629,48 @@ describe('the keypad on a touch screen', () => {
     matchPointer(true);
     try {
       const { input, onPreview } = setup('45');
-      expect(input.selectionStart).toBe(0);
+      // Held, not selected in the field: a phone draws its selection drag
+      // handles around a programmatically selected value (the iPhone
+      // review). The caret waits at the end and the field is marked.
+      expect(input.selectionStart).toBe(2);
       expect(input.selectionEnd).toBe(2);
+      expect(input).toHaveAttribute('data-replace');
       fireEvent.click(screen.getByRole('button', { name: '5' }));
       expect(input).toHaveValue('5');
+      expect(input).not.toHaveAttribute('data-replace');
       expect(onPreview).toHaveBeenLastCalledWith(5);
-      // The selection is gone: the next key appends.
+      // The replacement is spent: the next key appends.
       fireEvent.click(screen.getByRole('button', { name: '0' }));
       expect(input).toHaveValue('50');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('replaces the held value with a keyboard key, not a modifier', () => {
+    matchPointer(true);
+    try {
+      const { input } = setup('45');
+      // A modifier alone keeps the value held.
+      fireEvent.keyDown(input, { key: 'Shift' });
+      expect(input).toHaveAttribute('data-replace');
+      // A typed key lands on the selected value, as it did when the field
+      // opened selected.
+      fireEvent.keyDown(input, { key: '7' });
+      expect(input.selectionStart).toBe(0);
+      expect(input.selectionEnd).toBe(2);
+      expect(input).not.toHaveAttribute('data-replace');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('lets a touch on the held field place its own caret', () => {
+    matchPointer(true);
+    try {
+      const { input } = setup('45');
+      fireEvent.pointerDown(input, { pointerType: 'touch' });
+      expect(input).not.toHaveAttribute('data-replace');
     } finally {
       vi.unstubAllGlobals();
     }
