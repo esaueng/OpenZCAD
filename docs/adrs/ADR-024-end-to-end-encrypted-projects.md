@@ -5149,3 +5149,265 @@ These add to the working design's Required tests.
 - The outside review's scope gains `hpke` 0.15.2, `ml-kem` 0.3.4,
   `p256` 0.14, the vendored mls-rs 0.58.0 with the ReInit patch, and the 0xF002
   provider.
+
+## Amendment 2026-12-04: Commit authority by role
+
+### Status
+
+- **DECIDED (owner, 2026-12-04)**, issue #2667 item 1, for audit finding
+  `csf_4113490f` (an encrypted-project viewer can poison the canonical MLS
+  epoch with an internally invalid Commit; evidence in #2650). The owner
+  then chose, on review of #2698 (option A), to let a viewer commit a
+  member's departure only as that member signed it, instead of adding
+  recovery paths for departures only viewers could see. This amendment
+  records the rule and how the Worker enforces it.
+- It changes what the Worker sequences. It changes no MLS policy rule
+  (`policy.rs`), no wire format, and no D1 schema.
+
+### The rule
+
+The owner and editors submit any canonical MLS Commit for an encrypted
+project, as before. A viewer's Commit is sequenced only when it changes
+nothing but its own leaves and the leaves of members who left by their own
+signed SelfRemove, and rejects no stored proposal:
+
+| Kind                            | The Commit                                                                                                                                                                                                                                                                                                                                                                 |
+| ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| External rejoin of its own leaf | An External Commit (sender `new_member_commit`) with one ExternalInit, any PSKs (the rejoin PSK), and Removes only of leaves of the viewer's own identity (the last-leaf replacement). Its UpdatePath installs a leaf whose credential names the viewer and the device that signed the submission. A viewer's devices that the owner's Add did not bring in join this way. |
+| Updates for its own devices     | A member Commit sent from one of the viewer's leaves, whose proposals by value are only Removes of the viewer's other leaves (a device removal's rotation), or none (a path update of its own leaf). Its path installs a leaf of the viewer.                                                                                                                               |
+| A member's own departure        | The same member Commit may also commit by reference the SelfRemove proposals pending in its epoch, each exactly as its departing member signed it and the Worker stored it (`commitPendingDepartures`, as before).                                                                                                                                                         |
+| Self-removal                    | The SelfRemove proposal (`leaveProject`, unchanged: a proposal, never a Commit by the leaver), preceded by the member Commit that removes the viewer's other leaves, which is the kind above.                                                                                                                                                                              |
+
+Anything else is the owner's or an editor's: Removes of another identity's
+leaf by value, role and other GroupContext changes, Adds, proposals by
+reference that are not a stored departure, rejecting a stored proposal
+(`rejectedProposals`, which settles it for good and so would let a viewer
+cancel another member's departure), and anything else the MLS
+policy would let a member do, now or later. In particular the stage (c)
+superseded-leaf Remove of another identity's leaf (Amendment 2026-12-03,
+open issue 5) is the owner's or an editor's.
+
+### What the Worker can observe
+
+The Worker holds no group secret. It judges a Commit by what is cleartext
+in the bytes the members' engines process, never by a label the request
+states.
+
+- **Commits are PublicMessages.** `policy.rs` `encryption_options` keeps
+  handshake messages public, and the post-quantum amendment does not change
+  that: 0xF002 groups differ in their HPKE KEM, not in framing. A
+  PublicMessage Commit shows its sender (type and leaf index), every
+  proposal by value with its type and body (a Remove's target as a leaf
+  index), every proposal by reference as its `ProposalRef`, and the leaf
+  node its UpdatePath installs, whose credential names the user and device
+  (RFC 9420 §6.2, §12.4; `DeviceCredential`, credential type 0xF0A2).
+- **What it cannot see:** the confirmation and membership tags, the
+  encrypted path secrets, and the whole content of a PrivateMessage.
+- **Leaf identities.** A Remove names a leaf index, not an identity. The
+  Worker maps indices to identities with the ratchet-tree extension of the
+  GroupInfo stored for the Commit's epoch, which classical groups carry
+  (`session.rs` `group_info_message_allowing_ext_commit_with_extensions`).
+- **Departures.** Every pending SelfRemove is stored with the epoch it was
+  sent in, which is the epoch a Commit settling it is for, so the stored
+  GroupInfo holds that epoch's GroupContext and the departing leaf's
+  signature key. The Worker verifies the proposal's signature with them
+  (RFC 9420 §6.1, `FramedContentTBS`) and computes its `ProposalRef`
+  (§5.2: `RefHash("MLS 1.0 Proposal Reference", AuthenticatedContent)`).
+
+A viewer's Commit is sequenced only when all of these hold
+(`judgeViewerCommit`, `commitContent.ts`):
+
+- it is a PublicMessage. A PrivateMessage is refused, since its proposals
+  cannot be read;
+- every proposal by value is a Remove, PSK or ExternalInit, and the whole
+  message decodes exactly;
+- its sender kind matches the request's `kind` (also checked by the
+  framing check), a member Commit's sender leaf is the viewer's, a member
+  Commit carries no PSK or ExternalInit, and an External Commit carries no
+  proposal by reference;
+- every Remove by value targets a leaf of the viewer's identity, and a
+  member Commit does not remove its sender;
+- it states no proposal as rejected;
+- every proposal by reference is the `ProposalRef` of a stored pending
+  SelfRemove the request states as applied, each such proposal's
+  signature verifies against its sender leaf's key in the stored
+  GroupInfo, and that leaf's identity is the account the Worker stored it
+  from. Every proposal stated as applied is referenced. The settlement
+  check of slice 5-5 still requires the Commit to state every pending
+  proposal as applied or rejected;
+- an External Commit's path leaf names the viewer and the signing device,
+  and a member Commit's path leaf names the viewer;
+- the new GroupInfo's tree is the old tree, byte for byte, with only this
+  Commit's own changes applied: its Removes and the departing members'
+  leaves blanked, a member Commit's sender leaf replaced by the leaf node
+  its path installs, and, for an External Commit, that leaf node at the
+  leftmost blank leaf (RFC 9420 §12.4.3.2; mls-rs `insert_external_leaf`).
+  Every other leaf node, its encryption and signature keys, credential,
+  capabilities, extensions and signature included, must be unchanged.
+
+**Why the stored tree can be trusted.** The GroupInfo stored for an epoch
+comes from the Commit that made it. An owner's or editor's is trusted as
+their Commits are. A viewer's must pass the last check above, so a viewer
+cannot plant a tree that relabels or re-keys another member's leaf, for a
+later Remove, for a departure's signature check, or for a joiner that
+builds on the stored GroupInfo. Within the viewer's own identity, which
+device a leaf belongs to is the members' engines' check, as before. A
+tree stored before this amendment was never judged; see Residual risk.
+
+**Stage (c).** 0xF002 groups post their GroupInfo without the ratchet tree
+(Amendment 2026-12-03, The ratchet tree outside the Welcome), and their
+signatures are not ECDSA P-256. Until the tree store of Delivery step 6
+exists, the Worker has nothing to judge a viewer's leaves or a departure's
+signature by in such a group, and refuses the viewer's Commits there. Step
+6 must apply the same judgement to the stored tree the GroupInfo names by
+hash, after checking that hash, with that suite's signature and hash. No
+0xF002 group exists yet, so this changes nothing today.
+
+### Role races
+
+- The judgement decides the Commit's fence. A Commit a viewer could make
+  carries the member fence. Any other carries the writer fence: the
+  submitter must still be the owner or an editor when the sequencing batch
+  executes.
+- An editor demoted between admission and execution therefore writes
+  nothing, and is refused like a viewer (403 `E2EE_COMMIT_ROLE_FORBIDDEN`).
+  Its own-leaf Commits and departure Commits still land.
+- On an encrypted project a role change is itself a Commit (slice 5-4),
+  and the sequencer takes one Commit per epoch, so a demotion and an
+  editor's Commit for the same epoch cannot both land. The loser rebases
+  onto the new roles.
+
+### Errors and client behaviour
+
+- **403 `E2EE_COMMIT_ROLE_FORBIDDEN`**: a viewer's Commit beyond the kinds
+  above, or an editor's that a demotion overtook. The message says what
+  made it so. The browser drops the Commit, so no recovery resends it, and
+  reports `role-forbidden`. Dropping is not best effort: if the browser
+  cannot drop it from its stored session, that storage error is what the
+  caller sees, and the Commit stays recorded for the next recovery.
+- **409 `E2EE_PROPOSALS_PENDING`** when a proposal was stored after the
+  Commit was admitted and before it was sequenced: the Worker re-reads the
+  pending proposals when the sequencing batch wrote nothing, instead of
+  answering 401. The call that sent the Commit fails with that error; it
+  does not retry. The next call (the next write, catch-up or
+  `commitPendingDepartures`) processes the new proposal and commits again.
+- **401 `E2EE_SESSION_REQUIRED` comes first.** When the batch wrote
+  nothing, the Worker checks the session before any explanation a
+  concurrent change could give.
+- **A viewer does not reject.** A viewer whose engine refuses a stored
+  proposal cannot settle its epoch, so it commits nothing until an owner
+  or editor has rejected it. The sweeps of what is due
+  (`commitPendingDepartures`, and `ensureProjectRotated` when a device
+  opens the project) return without a Commit, leaving a due rotation until
+  the proposal is settled; a Commit the viewer asked for fails with
+  `role-forbidden` before it is sent. While the viewer's own rotation (a
+  removal of one of its devices) waits like this, the browser seals
+  nothing new under the current key, which the removed device may hold:
+  comments, view state and every other write fail with 409
+  `E2EE_MEMBER_ROTATION_PENDING` before an envelope is sent, and succeed
+  once the rotation lands. The removal reports the project as left, not
+  rotated. The Worker does not fence the member's own writes on its own
+  due rotation (it fences co-members' writes, slice 5-7): a browser that
+  sent one anyway would expose only that account's own write.
+- Everything else is as before: every member processes and settles the
+  proposals pending in its epoch before its Commit (a viewer by applying
+  them), and an External Commit waits while one is pending (409
+  `E2EE_DEPARTURE_PENDING`).
+
+### Residual risk and known limitations
+
+This narrows `csf_4113490f`. It does not close it.
+
+- **A viewer can still poison an epoch with an allowed kind.** The Worker
+  cannot check a Commit's confirmation tag or path secrets without group
+  secrets. A viewer can submit a self-update, a rejoin or a departure's
+  Commit with valid framing, identities and departures but a corrupt
+  confirmation tag, path secret or GroupInfo field, and members' engines
+  then refuse the canonical epoch, as before. What changes is that this is
+  the only thing a viewer's Commit can do beyond its own leaves and
+  members' own departures. Closing it needs an owner-acceptance or
+  rollback protocol, which the owner did not choose here.
+- **GroupInfos stored before this amendment (accepted, owner decision
+  2026-12-04).** One a viewer's Commit stored before deployment was never
+  judged. If a viewer planted a relabelled or re-keyed tree before then,
+  one later Remove judged by that tree could be sequenced. Members'
+  engines refuse a viewer's Remove of another identity's leaf (`policy.rs`
+  `filter_proposals`, `role-forbidden`), so the outcome is the poisoning
+  above, not a change of anyone's access. The next owner or editor Commit
+  replaces the tree. Closing this would need a migration recording whether
+  each stored tree was judged; the owner accepted the residual instead.
+- **Known limitation: a departure nobody with a session can commit.**
+  Trigger: a member has left (its SelfRemove is pending), and no remaining
+  member's device that holds the project's group state opens the project;
+  the owner's or an editor's device that lost its state then tries to
+  rejoin. An External Commit cannot carry a proposal by reference (RFC
+  9420 §12.4.3.2), so the rejoin waits (409 `E2EE_DEPARTURE_PENDING`), as
+  it did before this amendment. Workaround: open the project on an owner's
+  or editor's device that still holds its group state, which commits the
+  departure before anything else; a viewer's device that holds its state
+  does the same. The departure is already in force for access: the Worker
+  dropped the member's membership when it stored the proposal. In a stage
+  (c) group, until Delivery step 6, only the owner or an editor can commit
+  it.
+- **Known limitation: a departure whose member erased their account.**
+  Trigger: a member leaves and erases their account before anyone commits
+  the departure. Erasure clears the stored proposal's sender (migration
+  0039), so the Worker cannot tie its signature to an account and refuses
+  a viewer's Commit of it (403 `E2EE_COMMIT_ROLE_FORBIDDEN`). Workaround:
+  the owner or an editor opens the project, and their device commits it.
+  Until then a viewer's Commits wait.
+- **Known limitation: a proposal a viewer's engine refuses.** Only the
+  owner or an editor rejects one, so a viewer's own Commits wait until one
+  of them opens the project. An honest member's SelfRemove is one every
+  engine accepts, so this takes a faulty or malicious client, or a server
+  fault.
+
+### Required tests
+
+- `test/e2ee-commit-authority.test.ts`, with the real client, engine and
+  Worker over SQLite:
+  - each allowed viewer kind is sequenced: its first External Commit and a
+    second device's rejoin, an update of its own leaf, a Remove of its own
+    other leaf, and leaving;
+  - a viewer's disallowed Commit is refused with 403 and changes nothing:
+    a Remove of the owner's or an editor's leaf, a GroupContextExtensions
+    or Add proposal, a proposal by reference to no stated departure, a
+    sender relabelled as the owner's leaf, a PrivateMessage, and a new
+    GroupInfo whose tree relabels or re-keys another member's leaf. The
+    viewer's next honest Commit lands;
+  - a viewer's Commit of a member's departure that member signed is
+    sequenced, and the proposal is marked committed;
+  - a viewer's departure Commit is refused when the stored SelfRemove it
+    states and references does not verify as its member's, or when its
+    reference does not match the stored SelfRemove. After the mismatch,
+    its honest Commit lands. After the forged signature, its honest client
+    sends nothing (its own update fails locally), and the owner rejects
+    the proposal;
+  - a viewer facing a proposal its engine refuses, with a rotation due,
+    sends no Commit from `commitPendingDepartures`, and the proposal stays
+    pending;
+  - `test/e2ee-shared-device-removal.test.ts`: a viewer that removes one of
+    its devices while such a proposal waits reports the project as left,
+    seals no view state under the current key (409
+    `E2EE_MEMBER_ROTATION_PENDING`), and seals it under the new epoch once
+    the owner has settled the proposal and the rotation has landed;
+  - a viewer's own-leaf update that states a member's signed departure as
+    rejected is refused with 403, and the proposal stays pending until the
+    viewer's honest Commit applies it; an editor's Commit that rejects one
+    lands;
+  - a proposal stored after the Commit was admitted answers 409
+    `E2EE_PROPOSALS_PENDING`, and a session that ended meanwhile answers
+    401 even so;
+  - a refused Commit the browser fails to drop surfaces the storage error
+    and stays recorded until the next recovery;
+  - owner and editor Commits are unchanged: an editor commits a departure,
+    the owner changes roles, and the Worker does not judge an editor's
+    content;
+  - a role change racing a Commit: an editor demoted after admission is
+    refused for a Commit beyond a viewer's, and still lands an update of
+    its own leaf.
+- `commitContent.test.ts`: the parser reads an engine's Commit and
+  GroupInfo tree with whole leaf nodes, does not read a roles change, and
+  refuses bytes that do not decode exactly; a SelfRemove verifies against
+  the GroupInfo it was made in, with its sender leaf and reference, and
+  not with a changed byte, another epoch's GroupInfo or a Commit.

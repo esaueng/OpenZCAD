@@ -60,6 +60,7 @@ import {
 } from '@openzcad/cloudflare-adapters';
 import { prepareAddCommit, type PreparedAdd } from './e2eeInvitations';
 import { prepareMembershipCommit } from './e2eeMembership';
+import { judgeViewerCommit } from './e2eeCommitAuthority';
 import {
   parseCommitFrame,
   parseGroupInfoContext,
@@ -71,7 +72,10 @@ import {
   postProposal,
   prepareProposalSettlement
 } from './e2eeProposals';
-import { E2EE_MIGRATION_CODES } from '@openzcad/shared';
+import {
+  E2EE_COMMIT_ROLE_FORBIDDEN,
+  E2EE_MIGRATION_CODES
+} from '@openzcad/shared';
 import { checkStagingLease, type StagingLease } from './e2eeMigrationLease';
 import {
   ACCOUNT_KEY_STALE_CODE,
@@ -380,6 +384,9 @@ export type EncryptedProjectRole = 'owner' | 'editor' | 'viewer';
  * owner); `write` the owner or an editor (document versions, content
  * blobs, project info and measurements); `commit` any member, since every
  * member's browser runs the MLS policy that decides what a Commit may do.
+ * A viewer's Commit is further limited to its own leaves and members'
+ * own departures (ADR-024, Amendment 2026-12-04: Commit authority by role;
+ * `submitCommit`).
  */
 export type EncryptedProjectNeed = 'read' | 'write' | 'commit';
 
@@ -1131,7 +1138,6 @@ async function submitCommit(
   body: Record<string, unknown>,
   access?: EncryptedProjectAccess
 ): Promise<Response> {
-  const fence = projectFence(access, projectId, userId, 'member');
   if (!(await isE2eeCommitSignatureStorageReady(db))) {
     refuse(
       503,
@@ -1213,6 +1219,42 @@ async function submitCommit(
     messageField.bytes,
     groupInfoField.bytes
   );
+  // Every proposal pending in this epoch, settled (slice 5-5).
+  const settlement = await prepareProposalSettlement(db, {
+    projectId,
+    epoch,
+    keyEpochBase: group.key_epoch_base,
+    kind,
+    proposals: body.proposals,
+    rejectedProposals: body.rejectedProposals
+  });
+  // Commit authority by role (ADR-024, Amendment 2026-12-04): a viewer
+  // changes only its own leaves, and those of members who left by their
+  // own signed SelfRemove, read from the Commit's and the stored
+  // proposals' bytes, and rejects no proposal. Anything more is the
+  // owner's or an editor's, and its
+  // fence requires that role when the Commit lands, so a demotion racing
+  // it wins.
+  const viewerKind = await judgeViewerCommit({
+    userId,
+    deviceId,
+    kind,
+    message: messageField.bytes,
+    storedGroupInfo: fromBase64Url(group.group_info),
+    groupInfo: groupInfoField.bytes,
+    applied: settlement.appliedProposals,
+    rejected: settlement.rejected.length
+  });
+  const role = access?.role ?? 'viewer';
+  if (role === 'viewer' && !viewerKind.allowed) {
+    refuseViewerCommit(viewerKind.reason);
+  }
+  const fence = projectFence(
+    access,
+    projectId,
+    userId,
+    viewerKind.allowed ? 'member' : 'writer'
+  );
   const wraps = wrapsField(body.wraps, keyEpoch, account);
   // A pending device makes no Commit, and nothing wraps a new epoch's keys
   // under an account key with a Seal 1 copy (ADR-024 open issue 2).
@@ -1244,15 +1286,6 @@ async function submitCommit(
     roles: body.roles,
     dropUsers: body.dropUsers,
     invitee: add?.invitee ?? null
-  });
-  // Every proposal pending in this epoch, settled (slice 5-5).
-  const settlement = await prepareProposalSettlement(db, {
-    projectId,
-    epoch,
-    keyEpochBase: group.key_epoch_base,
-    kind,
-    proposals: body.proposals,
-    rejectedProposals: body.rejectedProposals
   });
   const now = new Date().toISOString();
   // The device was certified in this device-list head; a removal that
@@ -1346,6 +1379,31 @@ async function submitCommit(
     const current = await groupRow(db, projectId);
     if (current && current.epoch > epoch)
       await epochTaken(db, projectId, epoch);
+    // A session that ended meanwhile is the answer, before any refusal a
+    // change made meanwhile would explain.
+    const live = await db
+      .prepare(`SELECT 1 AS ok WHERE ${admitted.sql}`)
+      .bind(...admitted.binds)
+      .first<{ ok: number }>();
+    if (!live) {
+      refuse(
+        401,
+        'E2EE_SESSION_REQUIRED',
+        'Sign in again before changing encryption keys.'
+      );
+    }
+    if (!viewerKind.allowed && role === 'editor') {
+      // Demoted to viewer since the request was admitted.
+      const now = await requireEncryptedProjectAccess(
+        db,
+        userId,
+        projectId,
+        'commit'
+      );
+      if (now.role === 'viewer') refuseViewerCommit(viewerKind.reason);
+    }
+    // A departure stored while this Commit was in flight.
+    await settlement.explain();
     if (add) await add.explain();
     await membership.explain();
     refuse(
@@ -1358,6 +1416,18 @@ async function submitCommit(
     commit: commitRecord((await commitRow(db, projectId, epoch))!),
     group: groupRecord((await groupRow(db, projectId))!)
   } satisfies E2eeMlsCommitResponse);
+}
+
+/**
+ * A viewer's Commit beyond its own leaves (ADR-024, Amendment 2026-12-04:
+ * Commit authority by role): 403, with what made it so.
+ */
+function refuseViewerCommit(reason: string): never {
+  refuse(
+    403,
+    E2EE_COMMIT_ROLE_FORBIDDEN,
+    `Viewers can only join, update or remove their own devices, or commit a member’s own departure, in this encrypted project. ${reason}`
+  );
 }
 
 /**
@@ -1813,7 +1883,9 @@ export async function handleE2eeProjectRequest(
       );
     }
     // Any member reads the group and sends Commits; the MLS policy in every
-    // member's browser decides what a Commit may change (slice 5-2). The
+    // member's browser decides what a Commit may change (slice 5-2), and a
+    // viewer's may change only its own leaves and commit departures
+    // (`judgeViewerCommit`). The
     // owner reads a project in the recycle bin, as in plaintext (4-8).
     const access = await requireEncryptedProjectAccess(
       db,

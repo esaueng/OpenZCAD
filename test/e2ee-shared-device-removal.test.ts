@@ -65,6 +65,7 @@ import { rememberExpectedProjectOwner } from '../apps/web/src/lib/e2ee/projectAu
 import {
   ProjectGroupError,
   catchUpProjectGroup,
+  commitPendingDepartures,
   commitProjectGroup,
   createProjectGroupsApi,
   dedupeSecretForProject,
@@ -1629,6 +1630,72 @@ describe('device removal across shared encrypted projects (slice 5-7)', () => {
       { user: BOB, body: {} }
     );
     expect([403, 404]).toContain(byMember.status);
+  });
+
+  it('seals nothing under a key a viewer’s removed device may hold while its rotation waits on a pending change (ADR-024, Amendment 2026-12-04)', async () => {
+    const { srv, alice, bob, bobRecovery, bobPhone } = await people();
+    const projectId = await createEncrypted(alice, 'Shared');
+    await share(alice, projectId, bob, 'viewer');
+    await joinProjectGroup(bobPhone.groups, projectId);
+    await catchUpProjectGroup(alice.groups, projectId);
+    await catchUpProjectGroup(bob.groups, projectId);
+    // A pending proposal no engine accepts: only the owner or an editor
+    // may reject it, so the viewer's sweeps wait for them.
+    srv.db
+      .prepare(
+        `INSERT INTO e2ee_mls_proposals
+           (project_id, key_epoch, proposal_hash, kind, sender_user_id,
+            sender_device_id, message, created_at)
+         VALUES (?, ?, ?, 'self-remove', NULL, NULL, 'AAAA', ?)`
+      )
+      .run(
+        projectId,
+        keyEpochOf(srv, projectId),
+        'f'.repeat(64),
+        new Date().toISOString()
+      );
+    const before = keyEpochOf(srv, projectId);
+
+    // Bob removes his phone; the rotation past it waits, and the removal
+    // reports the project as left, not rotated.
+    const { participant, seen } = participantFor(bob);
+    await removeDevice(
+      bob.e2ee,
+      bob.account,
+      deviceIdOf(bobPhone),
+      bobRecovery,
+      participant
+    );
+    await refresh(bob);
+    expect(seen.outcome!.rotated).toEqual([]);
+    expect(seen.outcome!.left.map((l) => l.projectId)).toEqual([projectId]);
+    expect(keyEpochOf(srv, projectId)).toBe(before);
+
+    // Nothing is sealed under the key the phone may hold, so nothing is
+    // sent.
+    const seal = () =>
+      bob.store.replaced.seal(
+        projectId,
+        {
+          kind: 'view-state',
+          sequence: 1,
+          previousHash: null,
+          blobIds: []
+        },
+        () => new Uint8Array([1])
+      );
+    await expect(seal()).rejects.toMatchObject({
+      code: 'E2EE_MEMBER_ROTATION_PENDING'
+    });
+
+    // The owner settles the proposal; Bob's next open rotates, and the same
+    // write is sealed under the new epoch.
+    await commitPendingDepartures(alice.groups, projectId);
+    expect(keyEpochOf(srv, projectId)).toBe(before + 1);
+    await joinProjectGroup(bob.groups, projectId);
+    expect(keyEpochOf(srv, projectId)).toBe(before + 2);
+    const sealed = await seal();
+    expect(sealed.keyEpoch).toBe(before + 2);
   });
 
   it('holds co-members off when a removal stops right after its device-list entry lands', async () => {
