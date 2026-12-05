@@ -8,6 +8,7 @@ import {
   drawnOffsetReporter,
   type DrawnBounds
 } from '../lib/drawnOffsetReport';
+import { sketchReentryId } from '../lib/interaction/sketchStart';
 import type * as AnalysisOverlayTypes from '@openzcad/viewport/analysis-overlay';
 import type { ParameterVisualPreview } from '../lib/parameterVisualPreview';
 import {
@@ -2087,6 +2088,11 @@ export interface ModelViewerProps {
    */
   onSketchBoxSelect?(objectIds: string[], additive: boolean): void;
   onSelectSketchProfile(sketchId: string): void;
+  /**
+   * S06: a double-click on a finished sketch's curves or regions. True when
+   * the host re-opened the sketch; false keeps the double-click's meaning.
+   */
+  onEditSketch?(sketchId: string): boolean;
   onResizePrimitiveFace(commit: FaceResizeCommit): void;
   /**
    * Fired when a move-gizmo drag settles; values are already snapped. Not
@@ -3181,6 +3187,7 @@ export function ModelViewer({
   onSketchSelectionMoveCommit,
   onSketchSelectObject,
   onSelectSketchProfile,
+  onEditSketch,
   onResizePrimitiveFace,
   onMovePreviewChange,
   moveValuesSetterRef,
@@ -3348,6 +3355,8 @@ export function ModelViewer({
   const hoverDwellRef = useRef(new HoverDwell<PickCandidate>(hoverKeyOf));
   const onSelectSketchProfileRef = useRef(onSelectSketchProfile);
   onSelectSketchProfileRef.current = onSelectSketchProfile;
+  const onEditSketchRef = useRef(onEditSketch);
+  onEditSketchRef.current = onEditSketch;
   const movePreviewRef = useRef(movePreview);
   movePreviewRef.current = movePreview;
   const moveCommitHoldRef = useRef(moveCommitHold);
@@ -14918,6 +14927,10 @@ export function ModelViewer({
       // Rounding a lip means selecting every edge around it, and a filleted
       // rim is a run of lines and arcs rather than one edge.
       const picked = picker.pick(event);
+      // S06: a finished sketch's curve or region re-opens that sketch, as
+      // its History row's double-click does.
+      const reentry = sketchReentryId(picked, Boolean(sketchModeRef.current));
+      if (reentry && onEditSketchRef.current?.(reentry)) return;
       if (picked?.selection?.kind === 'edge' && picked.selection.topologyId) {
         const body = bodiesRef.current.find(
           (candidate) => candidate.bodyId === picked.selection?.bodyId

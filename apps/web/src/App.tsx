@@ -2633,6 +2633,10 @@ import {
 import { refreshSettingsAfterRouteMismatch } from './lib/cloudSettingsAutosave';
 import { useCommandFold } from './hooks/useCommandFold';
 import { sketchEnterAction } from './lib/interaction/sketchEnter';
+import {
+  idleSketchStart,
+  type IdleSketchStart
+} from './lib/interaction/sketchStart';
 import { sketchExitEscape } from './lib/interaction/sketchExitConfirm';
 import {
   sketchObjectLabels,
@@ -15857,6 +15861,16 @@ export function App() {
     // pointer event that changed the selection and armed a handle — so the
     // captured `interaction` predates both. Reading it live is what lets the
     // disarm below actually fire for the handle the right-click just armed.
+    // S06: the Sketch tool follows the pick, read before the disarm below
+    // drops an armed face handle.
+    const sketchFace =
+      nextTool === 'sketch' ? selectedPlanarFaceTarget() : null;
+    const sketchStart =
+      nextTool === 'sketch' ? idleSketchStartFor(sketchFace) : null;
+    if (sketchStart?.kind === 'wait') {
+      setStatus(sketchStart.reason, { refusal: true });
+      return false;
+    }
     const liveInteraction = interactionRef.current;
     // A toolbar command owns the next gesture. Keep the body selection for
     // Move/boolean forms and release any armed handles or Extrude profile picks.
@@ -15888,6 +15902,25 @@ export function App() {
       return true;
     }
     if (nextTool === 'sketch') {
+      if (sketchStart?.kind === 'face' && sketchFace) {
+        return startSketchOnFace(sketchFace) !== null;
+      }
+      if (sketchStart?.kind === 'datum') {
+        clearSelection();
+        dispatchInteraction({
+          type: 'enter-sketch',
+          plane: {
+            type: 'datum',
+            datumFeatureId: sketchStart.featureId as FeatureId
+          }
+        });
+        setTool(null);
+        setStatus(
+          `Sketching on ${sketchStart.name} · Finish Sketch when done.`,
+          { sticky: true }
+        );
+        return true;
+      }
       clearSelection();
       setTool('sketch');
       // No plane is chosen yet: "on the selected plane" described a choice
@@ -25751,6 +25784,67 @@ export function App() {
       tool: 'text',
       ...(anchor ? { textAnchor: anchor } : {})
     });
+  }
+
+  /**
+   * What the Sketch tool does with the current pick (S06): the picked flat
+   * face, or a datum plane picked in the viewport or History, is the plane.
+   */
+  function idleSketchStartFor(face: FaceTarget | null): IdleSketchStart {
+    const feature =
+      featureSelectionSource === 'pinned' &&
+      selectedFeature?.data.featureKind === 'datum-plane' &&
+      doc &&
+      earlierDatumPlanes(doc, null).some(
+        (datum) => datum.featureId === selectedFeature.featureId
+      )
+        ? selectedFeature
+        : null;
+    return idleSketchStart({
+      planarFace: face !== null,
+      datum: feature
+        ? {
+            featureId: feature.featureId,
+            name: feature.name,
+            resolved: Boolean(doc?.derived.datumFrames?.[feature.featureId])
+          }
+        : null,
+      exactReady:
+        !parameterDraftActive &&
+        geometry.isReadyFor(managerRef.current?.document ?? null)
+    });
+  }
+
+  /**
+   * A double-click on a finished sketch's curves or regions (S06): re-opens
+   * it as its History row's double-click does. False keeps the double-click's
+   * other meaning: with a command, a pick or Measure running, or read-only.
+   */
+  function editSketchFromViewport(sketchId: string): boolean {
+    const current = managerRef.current?.document;
+    if (
+      !current ||
+      editDisabledReason ||
+      tool !== null ||
+      inPlaceRef.current.active ||
+      interactionRef.current.mode === 'sketch' ||
+      measuring ||
+      sectionPick ||
+      faceRepair ||
+      datumRepair ||
+      toFacePick ||
+      movePreview
+    ) {
+      return false;
+    }
+    const feature = listNodesByKind(current, 'feature').find(
+      (candidate) =>
+        candidate.data.featureKind === 'sketch' &&
+        candidate.data.sketchId === sketchId
+    );
+    if (!feature) return false;
+    editSketchFeatureInViewport(feature);
+    return true;
   }
 
   /** Starts a sketch on the face; the plane it took, or null if refused. */
@@ -46438,6 +46532,7 @@ export function App() {
             xrayOpacity={appSettings.viewport.xrayOpacity / 100}
             tangentEdges={appSettings.viewport.tangentEdges}
             onSelectSketchProfile={handleSelectSketchProfile}
+            onEditSketch={editSketchFromViewport}
             onResizePrimitiveFace={handleResizePrimitiveFace}
             onContextMenu={handleViewportContextMenu}
             onToggleGrid={() =>
