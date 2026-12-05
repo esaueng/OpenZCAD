@@ -557,6 +557,101 @@ test.describe('the compact workspace panels', () => {
     }
   );
 
+  // Review of #2712: three steps no longer overflow the sheet, so the
+  // case above stopped proving the list scrolls. Enough of them must, and
+  // the last is then reached and taken by a finger above the panel bar.
+  test('scrolls a long History to its last step, above the bar and tappable', async ({
+    page
+  }) => {
+    test.setTimeout(240_000);
+    await page.setViewportSize({ width: 360, height: 640 });
+    await openCompactProject(page);
+    const steps = 9;
+    for (let step = 0; step < steps; step += 1) await placeBox(page);
+    await openPanelsFromMore(page);
+    const rows = sheet(page).locator('.compact-row');
+    await expect(rows).toHaveCount(steps);
+    const around = await aroundTabs(page);
+    // It had to scroll, by more than a row, to reach its end.
+    expect(around.end).toBeGreaterThan(44);
+    expect(around.scrolled).toBeGreaterThanOrEqual(around.end - 1);
+    expect(around.lastRowBottom).toBeLessThanOrEqual(around.barTop);
+    expect(around.hits).toEqual([null, null, null]);
+    const last = rows.nth(steps - 1);
+    const lastName = (await last
+      .locator('.compact-row-name')
+      .textContent())!.trim();
+    const face = last.locator('.compact-row-main');
+    await expectReachable(face);
+    await face.tap();
+    const inspector = sheet(page).getByRole('region', {
+      name: 'Feature inspector'
+    });
+    await expect(inspector).toBeVisible();
+    await expect(
+      inspector.getByRole('heading', { name: lastName })
+    ).toBeVisible();
+  });
+
+  // Review of #2712: held landscape on a 360pt-wide phone, with Comments in
+  // the bar each tab is about 70px, and "Parameters" beside its icon ran
+  // past its button. Names give way to icons alone; each keeps its name.
+  test('keeps every panel’s name inside its tab, landscape at 360 × 320', async ({
+    page
+  }) => {
+    test.setTimeout(120_000);
+    await page.setViewportSize({ width: 360, height: 320 });
+    await openCompactProject(page);
+    const tabs = panelBar(page);
+    await expect(tabs.getByRole('button')).toHaveCount(BAR_PANELS.length);
+    for (const title of BAR_PANELS) {
+      await expect(panelButton(page, title)).toBeVisible();
+    }
+    const spills = await tabs.getByRole('button').evaluateAll((all) =>
+      all.flatMap((button) => {
+        const box = button.getBoundingClientRect();
+        const label = button.querySelector<HTMLElement>('.compact-tab-label');
+        const parts = [
+          ...button.querySelectorAll<HTMLElement | SVGElement>('svg'),
+          ...(label && getComputedStyle(label).display !== 'none'
+            ? [label]
+            : [])
+        ];
+        const out = parts.filter((part) => {
+          const inner = part.getBoundingClientRect();
+          return inner.left < box.left - 0.5 || inner.right > box.right + 0.5;
+        });
+        const cut =
+          label !== null &&
+          getComputedStyle(label).display !== 'none' &&
+          label.scrollWidth > label.clientWidth + 1;
+        return out.length > 0 || cut || box.width < 44 || box.height < 44
+          ? [
+              `${button.getAttribute('aria-label')} ${Math.round(box.width)}×${Math.round(box.height)}`
+            ]
+          : [];
+      })
+    );
+    expect(spills).toEqual([]);
+    expect(
+      await tabs
+        .getByRole('button')
+        .evaluateAll((all) =>
+          all.every(
+            (button) =>
+              button.scrollWidth <= button.clientWidth + 1 &&
+              button.parentElement!.scrollWidth <=
+                button.parentElement!.clientWidth + 1
+          )
+        )
+    ).toBe(true);
+    // Wide enough, the names stand beside their icons again.
+    await page.setViewportSize({ width: 956, height: 440 });
+    await expect(
+      panelButton(page, 'Parameters').locator('.compact-tab-label')
+    ).toBeVisible();
+  });
+
   test('takes a finger in Parameters and Revisions at 360px, with whole names and values', async ({
     page
   }) => {

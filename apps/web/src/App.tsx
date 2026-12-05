@@ -8,6 +8,12 @@ import {
 } from './lib/appleTouch';
 import { compactSplineStatus } from './lib/compactTray';
 import { documentRevision } from './lib/documentRevision';
+import {
+  addClearStageRequest,
+  withdrawClearStageRequest,
+  type ClearStageRequest,
+  type RequestClearStage
+} from './lib/autoCamera';
 import { registerOfflineShell } from './lib/offlineShell';
 import {
   canShowWelcome,
@@ -22248,11 +22254,27 @@ export function App() {
   // Otherwise panels, menus, workbenches and mode changes never move the
   // camera; the model stays where it was, and closing one never moves it
   // back.
-  const [clearStageRequest, setClearStageRequest] = useState(0);
-  const requestClearStage = useCallback(
-    () => setClearStageRequest((request) => request + 1),
-    []
-  );
+  // Each request is its own record, so the sheet that asked can take it
+  // back (it closed, or stopped standing over the stage) before it runs.
+  const [clearStageRequests, setClearStageRequests] = useState<
+    readonly ClearStageRequest[]
+  >([]);
+  const clearStageSeqRef = useRef(0);
+  const requestClearStage = useCallback<RequestClearStage>((options) => {
+    clearStageSeqRef.current += 1;
+    const id = clearStageSeqRef.current;
+    // Read only as a number: a handler passed straight to an element gets
+    // its event here.
+    const since =
+      typeof options?.since === 'number' ? options.since : performance.now();
+    setClearStageRequests((requests) =>
+      addClearStageRequest(requests, { id, since })
+    );
+    return () =>
+      setClearStageRequests((requests) =>
+        withdrawClearStageRequest(requests, id)
+      );
+  }, []);
   // On a phone the parts list beside View's rail opens over the middle of
   // the model: once, as it comes up (opened, or shown again on a return to
   // View), the model slides into the stage it leaves. Judged at the width
@@ -22380,7 +22402,7 @@ export function App() {
       setPreviewDoc(preflight.candidate);
       // The proposal is reviewed on the model: keep it clear of the
       // assistant's stream and the panels (I6).
-      setClearStageRequest((request) => request + 1);
+      requestClearStage();
       setStatus('Previewing exact proposed geometry.');
       return { ok: true };
     } catch (error) {
@@ -44458,7 +44480,7 @@ export function App() {
             finishSketchCurveSignal={finishSketchCurveSignal}
             autoFrame={autoFrame}
             creationFrame={creationFrame}
-            clearStageRequest={clearStageRequest}
+            clearStageRequests={clearStageRequests}
             viewRequest={projectViewRequest}
             normalToFaceRequest={normalToFaceRequest}
             units={viewportUnits ?? doc.units}

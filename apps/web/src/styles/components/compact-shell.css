@@ -1957,19 +1957,39 @@
     --cube-size: 88px;
   }
 
+  /* Every tab is as wide as the others (flex: 1 1 0), so each one, as a
+     container, answers for them all whether a name fits beside its icon. */
   .app-shell[data-shell='compact'] .compact-tab {
+    container: compact-tab / inline-size;
     flex-direction: row;
     gap: 6px;
     padding: 0 var(--sp-1);
+    overflow: hidden;
   }
 
   .app-shell[data-shell='compact'] .compact-tab svg {
+    flex: none;
     width: 20px;
     height: 20px;
   }
 
   .app-shell[data-shell='compact'] .compact-tab-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     font-size: 13px;
+  }
+
+  /* Too narrow for "Parameters" beside its icon (a 360pt-wide phone held
+     landscape, Comments in the bar: tabs of about 70px), the bar shows its
+     icons alone rather than names spilling past their buttons; each keeps
+     its name as its accessible name (review of #2712). The ellipsis above
+     covers a name that still would not fit. */
+  @container compact-tab (max-width: 107.98px) {
+    .app-shell[data-shell='compact'] .compact-tab-label {
+      display: none;
+    }
   }
 
   .app-shell[data-shell='compact'] .compact-sheet {

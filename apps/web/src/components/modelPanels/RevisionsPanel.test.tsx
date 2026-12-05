@@ -431,6 +431,60 @@ describe('RevisionsPanel syncOnce (the compact sheet)', () => {
     expect(container.querySelector('.revision-sync-note')).toBeNull();
   });
 
+  // Review of #2712: the account's answer arriving while a name was being
+  // typed took the note away, the list remounted, and the draft was lost.
+  it('keeps a name being typed as the note comes and goes', async () => {
+    const user = userEvent.setup();
+    const revisions = {
+      visible: onDevice,
+      canonicalIds: new Set(['a', 'b', 'c']),
+      local: onDevice
+    };
+    const { container, rerender } = render(
+      <RevisionsPanel
+        {...props}
+        onRenameCheckpoint={vi.fn()}
+        syncOnce
+        revisions={revisions}
+      />
+    );
+    expect(container.querySelector('.revision-sync-note')).not.toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Save a' }));
+    await user.click(screen.getByRole('button', { name: 'Rename Save a' }));
+    const field = screen.getByRole('textbox', { name: 'Name for Save a' });
+    await user.clear(field);
+    await user.type(field, 'Half typed');
+    rerender(
+      <RevisionsPanel
+        {...props}
+        accountCheckpointIds={new Set(['a'])}
+        onRenameCheckpoint={vi.fn()}
+        syncOnce
+        revisions={revisions}
+      />
+    );
+    expect(container.querySelector('.revision-sync-note')).toBeNull();
+    const after = screen.getByRole('textbox', { name: 'Name for Save a' });
+    expect(after).toBe(field);
+    expect(after).toHaveValue('Half typed');
+    // And back, once every row is in the account too.
+    rerender(
+      <RevisionsPanel
+        {...props}
+        accountCheckpointIds={new Set(['a', 'b', 'c'])}
+        onRenameCheckpoint={vi.fn()}
+        syncOnce
+        revisions={revisions}
+      />
+    );
+    expect(container.querySelector('.revision-sync-note')).toHaveTextContent(
+      'All stored on this device and in your account'
+    );
+    expect(
+      screen.getByRole('textbox', { name: 'Name for Save a' })
+    ).toHaveValue('Half typed');
+  });
+
   it('repeats it on each row without syncOnce, as the dock does', () => {
     const { container } = render(
       <RevisionsPanel

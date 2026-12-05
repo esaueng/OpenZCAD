@@ -478,10 +478,14 @@ export function RevisionsPanel({
       })}
     </div>
   );
-  if (syncNote === null) return list;
+  // One shape whether or not the note shows: a sync state that comes or
+  // goes as the account answers must not remount the rows, or a name being
+  // typed into one is lost (review of #2712).
   return (
     <>
-      <p className="revision-sync-note">{syncNote}</p>
+      {syncNote === null ? null : (
+        <p className="revision-sync-note">{syncNote}</p>
+      )}
       {list}
     </>
   );

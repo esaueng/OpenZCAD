@@ -104,6 +104,34 @@ describe('compact landscape (N11)', () => {
     ).toMatch(/flex-direction:\s*row/);
   });
 
+  // Review of #2712: at 360 × 320 with Comments in the bar each tab was
+  // about 70px, and "Parameters" beside its icon ran past its button.
+  it('never lets a panel’s name spill past its tab', () => {
+    const label = rules(
+      sideSheet!,
+      ".app-shell[data-shell='compact'] .compact-tab-label"
+    ).join('');
+    expect(label).toMatch(/overflow:\s*hidden/);
+    expect(label).toMatch(/text-overflow:\s*ellipsis/);
+    expect(label).toMatch(/white-space:\s*nowrap/);
+    expect(
+      rules(sideSheet!, ".app-shell[data-shell='compact'] .compact-tab").join(
+        ''
+      )
+    ).toMatch(/container:\s*compact-tab \/ inline-size/);
+    const narrow =
+      /@container compact-tab \(max-width: [\d.]+px\) \{([^{}]*\{[^{}]*\})\s*\}/.exec(
+        sideSheet!
+      );
+    expect(narrow).not.toBeNull();
+    expect(
+      rules(
+        narrow![1]!,
+        ".app-shell[data-shell='compact'] .compact-tab-label"
+      ).join('')
+    ).toMatch(/display:\s*none/);
+  });
+
   it('draws the phone’s 88px cube beside the side sheet', () => {
     expect(sideSheet).toMatch(/--cube-size:\s*88px/);
   });

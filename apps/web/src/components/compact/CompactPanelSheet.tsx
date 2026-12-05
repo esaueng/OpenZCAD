@@ -12,6 +12,7 @@ import {
   useRef,
   type KeyboardEvent as ReactKeyboardEvent
 } from 'react';
+import { useMediaQuery } from '../../hooks/useMediaQuery';
 import type { CompactPanels } from './compactSlots';
 import { whenSheetSettles } from './CompactTray';
 import {
@@ -57,15 +58,22 @@ export function CompactPanelSheet({
   // for the model to be kept clear of it: the viewer slides it into the
   // stage left of the sheet, and only if part of it is covered. Across the
   // foot (upright) the panels leave the camera alone, as they always have.
+  // The request belongs to the side sheet standing there: turned upright or
+  // closed before the viewer acts on it, it is taken back; turned to
+  // landscape with the sheet open, it is asked for then (review of #2712).
+  const standing = useMediaQuery(COMPACT_SIDE_SHEET_MEDIA) && open !== null;
   useEffect(() => {
-    if (
-      typeof window.matchMedia !== 'function' ||
-      !window.matchMedia(COMPACT_SIDE_SHEET_MEDIA).matches
-    ) {
-      return;
-    }
-    return whenSheetSettles(rootRef.current, () => coveredRef.current?.());
-  }, []);
+    if (!standing) return;
+    const since = performance.now();
+    let withdraw: (() => void) | undefined;
+    const stop = whenSheetSettles(rootRef.current, () => {
+      withdraw = coveredRef.current?.({ since });
+    });
+    return () => {
+      stop();
+      withdraw?.();
+    };
+  }, [standing]);
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     const step =
       event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
