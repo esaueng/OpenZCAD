@@ -24304,12 +24304,12 @@ export function App() {
       try {
         const { restoreProjectInWorker } =
           await import('./lib/projectBackupWorkerClient');
-        const backup = await restoreProjectInWorker(
+        const { backup, sourceBodies } = await restoreProjectInWorker(
           file,
           session?.userId ?? localUserId
         );
         sink.update({ phase: 'saving', fraction: null });
-        await saveImportedProject(backup);
+        await saveImportedProject(backup, sourceBodies);
         if (isCurrent() && managerRef.current === origin) {
           await flushPendingLocalSave();
           if (isCurrent() && managerRef.current === origin) {
