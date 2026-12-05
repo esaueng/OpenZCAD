@@ -649,7 +649,9 @@ describe('the section button and its panel', () => {
       { plane: 'XY', offset: 3 },
       { onSectionPick, sectionPicking: true }
     );
-    const pick = screen.getByRole('button', { name: 'Pick a face to cut on' });
+    const pick = screen.getByRole('button', {
+      name: 'Pick a face or plane to cut on'
+    });
     expect(pick.getAttribute('aria-pressed')).toBe('true');
     pick.focus();
     fireEvent.keyDown(window, { key: 'Escape' });

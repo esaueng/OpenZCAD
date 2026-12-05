@@ -7,7 +7,12 @@ import {
   type SectionPlaneSelection
 } from '@openzcad/viewport/section-plane';
 
-type RangeBody = Pick<GeometryBodyRepresentation, 'bbox' | 'consumed'>;
+/** A displayed body, as far as a section's range reads it. */
+export type SectionRangeBody = Pick<
+  GeometryBodyRepresentation,
+  'bbox' | 'consumed'
+>;
+type RangeBody = SectionRangeBody;
 
 /**
  * The section slider and initial plane follow the bodies displayed now: the

@@ -150,7 +150,7 @@ interface ViewerToolbarProps {
   onSectionCommit(offset?: number): void;
   onSectionFlip?(): void;
   /**
-   * Arms or cancels a pick of a flat face to cut on (the panel's Pick);
+   * Arms or cancels a pick of a face or plane to cut on (the panel's Pick);
    * absent, the panel offers none.
    */
   onSectionPick?(): void;
