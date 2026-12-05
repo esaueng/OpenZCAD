@@ -157,6 +157,7 @@
   "sketch-legacy-conversion.spec.ts": 70,
   "sketch-modify-tools.spec.ts": 58,
   "sketch-move.spec.ts": 99,
+  "sketch-selection-move.spec.ts": 20,
   "sketch-projection-constraints.spec.ts": 28,
   "sketch-projection.spec.ts": 13,
   "sketch-reference-dimensions.spec.ts": 92,
