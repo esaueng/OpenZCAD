@@ -1,7 +1,7 @@
 import { findFeature, findSketch } from '@openzcad/document-core';
 import { FaceAttachmentResolutionError } from '@openzcad/kernel-adapter/face-attachment';
 import type { BodyId, ProjectDocument, Vector3 } from '@openzcad/shared';
-import { ownEntry } from '@openzcad/shared';
+import { datumPlaneSources, ownEntry } from '@openzcad/shared';
 import {
   nearestSectionAxis,
   sectionBasisGeometry,
@@ -10,6 +10,7 @@ import {
 import type {
   SectionPlaneBasis,
   SectionPlaneSource,
+  SectionVector3,
   SectionViewSettings
 } from '@openzcad/viewport/types';
 import {
@@ -19,6 +20,7 @@ import {
   type SectionRangeBody
 } from './sectionAxisRange';
 import {
+  datumFaceNormal,
   sectionBodyRanges,
   sketchHistoryName,
   strictPlaneOffset
@@ -53,11 +55,12 @@ export type SectionSourcePlane =
       status: 'resolved';
       basis: SectionPlaneBasis;
       /**
-       * Found again from a face, whose normal's sign the resolver guesses
-       * from the frame it was first attached with: a cut on it is turned
-       * to face the way it did (see `facing`).
+       * Resolves through a face, whose normal's sign is read against the
+       * frame it was first attached with.
        */
       onFace?: true;
+      /** The orientation inherited from a face, before the datum's own edits. */
+      datumFaceNormal?: SectionVector3;
     }
   | { status: 'lost'; reason: SectionSourceLostReason };
 
@@ -102,12 +105,14 @@ export function resolveSectionSource(
     const frame = document.derived.datumFrames?.[ref.datumFeatureId];
     if (!frame) return lost('unresolved');
     const { definition } = feature.data;
-    return resolved(
-      frame,
-      definition.kind === 'offset' &&
-        definition.source.type === 'face' &&
-        definition.source.faceReference !== undefined
-    );
+    const faceNormal = datumFaceNormal(document, definition, frame);
+    const onFace =
+      faceNormal !== undefined ||
+      datumPlaneSources(definition).some(
+        (planeSource) =>
+          planeSource.type === 'face' && planeSource.faceReference !== undefined
+      );
+    return resolved(frame, onFace, faceNormal);
   }
   const document = ref.type === 'face' ? documents.faces : documents.datums;
   if (!document) return lost('gone');
@@ -146,16 +151,18 @@ export function resolveSectionSource(
 
 function resolved(
   plane: { origin: Vector3; normal: Vector3 },
-  onFace = false
+  onFace = false,
+  datumFaceNormal?: SectionVector3
 ): SectionSourcePlane {
   const { origin, normal } = plane;
   return {
     status: 'resolved',
     basis: {
       origin: [origin.x, origin.y, origin.z],
-      normal: [normal.x, normal.y, normal.z]
+      normal: [normal.x + 0, normal.y + 0, normal.z + 0]
     },
-    ...(onFace ? { onFace: true as const } : {})
+    ...(onFace ? { onFace: true as const } : {}),
+    ...(datumFaceNormal ? { datumFaceNormal } : {})
   };
 }
 
@@ -212,17 +219,29 @@ export function followSectionSource(
       ...(bodyId ? { bodyId } : {})
     };
   }
-  // A face resolver can change the sign when the normal crosses the seed's
-  // hemisphere. A cut inherits that ambiguity from a picked face, a sketch
-  // on it, or a datum offset from it. Keep the cut's side and use the
-  // rebuilt plane's origin. Authored frames carry the cut as they turn.
-  const basis = plane.onFace
-    ? facing(plane.basis, section.basis?.normal)
+  // For a face-backed datum compare its underlying face directions, so
+  // changing Reverse or an authored angle still carries the cut. Older
+  // views keep their visible side on the first resolve, which seeds it.
+  const { datumFaceNormal: previousFaceNormal, ...kept } = section;
+  const faceNormal = plane.datumFaceNormal;
+  const onDatum = source.kind === 'reference' && source.ref.type === 'datum';
+  const shown = section.basis?.normal;
+  const reverse =
+    faceNormal && previousFaceNormal
+      ? directionsDot(faceNormal, previousFaceNormal) < 0
+      : (onDatum ? faceNormal !== undefined : plane.onFace) &&
+        shown !== undefined &&
+        directionsDot(plane.basis.normal, shown) < 0;
+  const basis = reverse
+    ? { ...plane.basis, normal: reverseNormal(plane.basis.normal) }
     : plane.basis;
+  const nextFaceNormal =
+    faceNormal && (reverse ? reverseNormal(faceNormal) : faceNormal);
   const atPlane: SectionViewSettings = {
-    ...section,
+    ...kept,
     plane: nearestSectionAxis(basis.normal),
-    basis
+    basis,
+    ...(nextFaceNormal ? { datumFaceNormal: nextFaceNormal } : {})
   };
   const now = sectionBasisGeometry(atPlane);
   if (!now) {
@@ -233,7 +252,23 @@ export function followSectionSource(
     };
   }
   const before = sectionBasisGeometry(section);
-  if (before && samePlane(before, now)) return { kind: 'unchanged' };
+  if (before && samePlane(before, now)) {
+    const sameFaceNormal =
+      previousFaceNormal && nextFaceNormal
+        ? directionsDot(previousFaceNormal, nextFaceNormal) >= 1 - 1e-12
+        : previousFaceNormal === nextFaceNormal;
+    if (sameFaceNormal) return { kind: 'unchanged' };
+    // Preserve the old geometry and offset when only the face direction
+    // was recorded or changed.
+    return {
+      kind: 'moved',
+      section: {
+        ...atPlane,
+        plane: section.plane,
+        basis: section.basis ?? basis
+      }
+    };
+  }
   return {
     kind: 'moved',
     section: {
@@ -259,23 +294,12 @@ function isFixedFrame(source: PlaneSource): boolean {
   return ref.type === 'frame' || (ref.type === 'face' && !ref.faceReference);
 }
 
-/**
- * `basis` with its normal turned toward `shown`, the cut's normal on screen,
- * where the two point apart. A face is found with the sense it was picked
- * with: one turned past square to that (a body's rotation edited from 89°
- * to 91°) comes back reversed, and the cut would swap the side it keeps.
- */
-function facing(
-  basis: SectionPlaneBasis,
-  shown: SectionPlaneBasis['normal'] | undefined
-): SectionPlaneBasis {
-  const [x, y, z] = basis.normal;
-  if (!shown || x * shown[0] + y * shown[1] + z * shown[2] >= 0) return basis;
-  const reversed = (value: number) => (value === 0 ? 0 : -value);
-  return {
-    origin: basis.origin,
-    normal: [reversed(x), reversed(y), reversed(z)]
-  };
+function reverseNormal([x, y, z]: SectionVector3): SectionVector3 {
+  return [x === 0 ? 0 : -x, y === 0 ? 0 : -y, z === 0 ? 0 : -z];
+}
+
+function directionsDot(u: SectionVector3, v: SectionVector3): number {
+  return u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
 }
 
 /** The section panel's line for a cut whose source no longer resolves. */
@@ -294,11 +318,9 @@ export function sectionSourceLostNote(
  * (a face found again is anchored on its centre now), which moves no cut.
  */
 function samePlane(a: SectionPlaneGeometry, b: SectionPlaneGeometry): boolean {
-  const dot = (u: readonly number[], v: readonly number[]) =>
-    u[0]! * v[0]! + u[1]! * v[1]! + u[2]! * v[2]!;
-  if (!(dot(a.normal, b.normal) >= 1 - 1e-12)) return false;
-  const from = dot(a.normal, a.origin);
-  const to = dot(a.normal, b.origin);
+  if (!(directionsDot(a.normal, b.normal) >= 1 - 1e-12)) return false;
+  const from = directionsDot(a.normal, a.origin);
+  const to = directionsDot(a.normal, b.origin);
   return (
     Math.abs(from - to) <= 1e-9 * Math.max(1, Math.abs(from), Math.abs(to))
   );

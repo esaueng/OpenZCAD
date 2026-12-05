@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { BodyId } from '@openzcad/shared';
 import type {
   SectionPlaneSource,
@@ -8,6 +8,7 @@ import type {
   followSectionSource,
   SectionSourceFollow
 } from '../lib/sectionSourceFollow';
+import { loadRetryingOnReconnect, loadWhenOnline } from '../lib/staleChunk';
 
 /** The resolver a follow reads the settled model with. */
 export type SectionSourceFollower = typeof followSectionSource;
@@ -18,11 +19,20 @@ export type SectionSourceFollower = typeof followSectionSource;
  * stays under its budget without it).
  */
 let loadedFollower: SectionSourceFollower | null = null;
-const loadFollower = (): Promise<SectionSourceFollower> =>
-  import('../lib/sectionSourceFollow').then((module) => {
-    loadedFollower = module.followSectionSource;
-    return loadedFollower;
-  });
+let pendingFollower: Promise<SectionSourceFollower> | null = null;
+
+function loadFollower(): Promise<SectionSourceFollower> {
+  return (pendingFollower ??= loadRetryingOnReconnect(() =>
+    loadWhenOnline(() => import('../lib/sectionSourceFollow'))
+  )
+    .then((module) => {
+      loadedFollower = module.followSectionSource;
+      return loadedFollower;
+    })
+    .finally(() => {
+      pendingFollower = null;
+    }));
+}
 
 /**
  * The resolver if a cut with a source has loaded it already, for a caller
@@ -87,25 +97,28 @@ export function useSectionSourceFollow(
   latest.current = input;
   const { projectId, section, geometry, lineageDemand } = input;
   const follower = input.follower ?? loaded;
-  const wantsFollower =
-    follower === null &&
-    section?.source !== undefined &&
-    section.source.kind !== 'axis';
+  const source = section?.source;
+  const sourceKey = useMemo(
+    () => (projectId && source ? sectionSourceKey(projectId, source) : null),
+    [projectId, source]
+  );
+  const loadKey =
+    follower === null && source?.kind !== 'axis' ? sourceKey : null;
   useEffect(() => {
-    if (!wantsFollower) return;
+    if (!loadKey) return;
     let current = true;
-    let loading = false;
+    let waiting = false;
     const load = () => {
-      if (loading) return;
-      loading = true;
+      if (waiting) return;
+      waiting = true;
       void loadFollower().then(
         (loadedFollower) => {
           if (current) setLoaded(() => loadedFollower);
         },
         () => {
-          // Vite reports the failure globally. Wait for a new cut or a
+          // Vite reports the failure globally. Wait for a different source or a
           // connection event before trying the import again.
-          loading = false;
+          waiting = false;
         }
       );
     };
@@ -115,7 +128,7 @@ export function useSectionSourceFollow(
       current = false;
       window.removeEventListener('online', load);
     };
-  }, [section, wantsFollower]);
+  }, [loadKey]);
   useEffect(() => {
     const { follow, demandLineage, move, shown } = latest.current;
     const kept = section;
@@ -140,12 +153,7 @@ export function useSectionSourceFollow(
     setLost(null);
     if (result.kind === 'moved') move(kept, result.section);
   }, [projectId, section, geometry, lineageDemand, follower]);
-  return projectId &&
-    lost &&
-    section?.source &&
-    lost.key === sectionSourceKey(projectId, section.source)
-    ? lost.note
-    : null;
+  return lost && lost.key === sourceKey ? lost.note : null;
 }
 
 /**

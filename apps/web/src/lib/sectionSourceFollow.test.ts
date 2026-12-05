@@ -6,10 +6,17 @@ import {
   createProjectDocument,
   deleteFeature,
   findFeature,
-  listFeaturesInOrder
+  listFeaturesInOrder,
+  updateFeature
 } from '@openzcad/document-core';
-import { offsetDatumPlane } from '@openzcad/geometry';
+import {
+  edgeAngleDatumPlane,
+  midDatumPlane,
+  offsetDatumPlane,
+  parallelDatumPlane
+} from '@openzcad/geometry';
 import type {
+  DatumPlaneDefinition,
   FaceTopology,
   GeometryBodyRepresentation,
   ProjectDocument
@@ -33,6 +40,7 @@ import {
   strictPlaneOffset
 } from './sectionPlanePick';
 import { resolvedSketchPlaneBasis } from './sketch/planeBasis';
+import { isStoredSectionView } from './storedSectionView';
 import { scaledSectionView } from './storedUnitView';
 import {
   followSectionSource,
@@ -347,6 +355,214 @@ function turnedTop(degrees: number): GeometryBodyRepresentation {
 }
 
 describe('followSectionSource keeps the side it cuts away', () => {
+  function faceDatum(
+    definitionFor: (
+      face: Extract<DatumPlaneDefinition, { kind: 'offset' }>['source']
+    ) => DatumPlaneDefinition
+  ) {
+    const { ref } = faceSource(pickedTop(10));
+    const { faceReference, sourceCentroid } = ref;
+    if (!faceReference || !sourceCentroid)
+      throw new Error('Expected a qualified face.');
+    const definition = definitionFor({ ...ref, faceReference, sourceCentroid });
+    const { document, featureId } = addDatumPlane(
+      { ...built([]), bodyOrder: [bodyId] },
+      { name: 'Face datum', definition }
+    );
+    const at = (frame: ReturnType<typeof lidFrame>, next = definition) => {
+      const model =
+        next === definition
+          ? document
+          : updateFeature(document, {
+              featureId,
+              data: { featureKind: 'datum-plane', definition: next }
+            });
+      return {
+        ...model,
+        derived: { ...model.derived, datumFrames: { [featureId]: frame } }
+      };
+    };
+    const pickAt = (frame: ReturnType<typeof lidFrame>) => {
+      const picked = sectionCutOnDatum(at(frame), featureId, cube);
+      if (!picked.ok) throw new Error(picked.reason);
+      return picked.section;
+    };
+    return { definition, at, pickAt };
+  }
+
+  it.each([false, true])(
+    'honors an authored reversal on a face offset (previously reversed: %s)',
+    (reverseNormal) => {
+      const { at, definition, pickAt } = faceDatum((source) => ({
+        kind: 'offset',
+        source,
+        offset: 2,
+        reverseNormal
+      }));
+      const section = pickAt(offsetDatumPlane(lidFrame(10), 2, reverseNormal));
+      const reversed = at(offsetDatumPlane(lidFrame(10), 2, !reverseNormal), {
+        ...definition,
+        reverseNormal: !reverseNormal
+      });
+      expect(
+        followSectionSource(section, onFaces(reversed), cube)
+      ).toMatchObject({
+        kind: 'moved',
+        section: {
+          basis: { origin: [0, 0, 12], normal: [0, 0, reverseNormal ? 1 : -1] },
+          offset: section.offset
+        }
+      });
+    }
+  );
+
+  it('records the face direction of a legacy view while keeping its cut in place', () => {
+    const { at, definition, pickAt } = faceDatum((source) => ({
+      kind: 'offset',
+      source,
+      offset: 2
+    }));
+    const frame = offsetDatumPlane(lidFrame(10), 2);
+    const { datumFaceNormal: _legacy, ...section } = pickAt(frame);
+    expect(isStoredSectionView(section)).toBe(true);
+    const restored = followSectionSource(section, onFaces(at(frame)), cube);
+    expect(restored).toEqual({
+      kind: 'moved',
+      section: { ...section, datumFaceNormal: [0, 0, 1] }
+    });
+    if (restored?.kind !== 'moved')
+      throw new Error('Expected the face direction to be recorded.');
+    const stored: unknown = JSON.parse(JSON.stringify(restored.section));
+    if (!isStoredSectionView(stored))
+      throw new Error('Expected a storable cut.');
+    expect(scaledSectionView(stored, 2).datumFaceNormal).toEqual([0, 0, 1]);
+    const reversed = at(offsetDatumPlane(lidFrame(10), 2, true), {
+      ...definition,
+      reverseNormal: true
+    });
+    expect(followSectionSource(stored, onFaces(reversed), cube)).toMatchObject({
+      kind: 'moved',
+      section: { basis: { normal: [0, 0, -1] } }
+    });
+  });
+
+  it.each(['parallel-point', 'midplane'] as const)(
+    'keeps the side on a face-backed %s and still honors Reverse',
+    (kind) => {
+      const point = { x: 0, y: 0, z: 5 };
+      const other = lidFrame(0);
+      const { at, definition, pickAt } = faceDatum((source) =>
+        kind === 'parallel-point'
+          ? { kind, source, point: { type: 'point', point } }
+          : {
+              kind,
+              sources: [source, { type: 'canonical', plane: 'XY', offset: 0 }]
+            }
+      );
+      const frame = (face: ReturnType<typeof lidFrame>, reverse = false) =>
+        kind === 'parallel-point'
+          ? parallelDatumPlane(face, point, reverse)
+          : midDatumPlane(face, other, reverse);
+      const face = lidFrame(10);
+      const guessed = offsetDatumPlane(face, 0, true);
+      const section = pickAt(frame(face));
+      expect(
+        followSectionSource(section, onFaces(at(frame(guessed))), cube)
+      ).toEqual({ kind: 'unchanged' });
+      expect(
+        followSectionSource(
+          section,
+          onFaces(
+            at(frame(guessed, true), {
+              ...definition,
+              reverseNormal: true
+            })
+          ),
+          cube
+        )
+      ).toMatchObject({
+        kind: 'moved',
+        section: { basis: { normal: [0, 0, -1] } }
+      });
+    }
+  );
+
+  it('marks a midplane that takes its spacing from a face', () => {
+    const first = lidFrame(0);
+    const { at, pickAt } = faceDatum((source) => ({
+      kind: 'midplane',
+      sources: [{ type: 'canonical', plane: 'XY', offset: 0 }, source]
+    }));
+    const frame = midDatumPlane(first, lidFrame(10));
+    const section = pickAt(frame);
+    if (section.source?.kind !== 'reference')
+      throw new Error('Expected a datum pick.');
+    expect(
+      resolveSectionSource(section.source, onFaces(at(frame)))
+    ).toMatchObject({ onFace: true });
+    const guessed = midDatumPlane(
+      first,
+      offsetDatumPlane(lidFrame(10), 0, true)
+    );
+    expect(followSectionSource(section, onFaces(at(guessed)), cube)).toEqual({
+      kind: 'unchanged'
+    });
+  });
+
+  it('keeps the face side through an authored edge-angle edit past square', () => {
+    const { at, definition, pickAt } = faceDatum((reference) => ({
+      kind: 'edge-angle',
+      reference,
+      angleDeg: 0,
+      edge: {
+        type: 'edge',
+        bodyId,
+        edgeReference: {
+          kind: 'edge',
+          producingFeatureId: topFace(10).reference!.producingFeatureId,
+          lineageName: 'edge:top',
+          currentHash: 1,
+          witnessVersion: 1,
+          witness: {
+            curveType: 'LINE',
+            length: 10,
+            closed: false,
+            endpoints: [
+              [0, 0, 0],
+              [10e6, 0, 0]
+            ],
+            midpoint: [5e6, 0, 0]
+          }
+        }
+      }
+    }));
+    if (definition.kind !== 'edge-angle')
+      throw new Error('Expected an edge angle.');
+    const face = lidFrame(0);
+    const frame = (reference: typeof face, angle: number) =>
+      edgeAngleDatumPlane(face.origin, { x: 10, y: 0, z: 0 }, reference, angle);
+    const section = pickAt(frame(face, 0));
+    const angleDeg = 150;
+    const expected = frame(face, angleDeg).normal;
+    const guessed = offsetDatumPlane(face, 0, true);
+    const follow = followSectionSource(
+      section,
+      onFaces(
+        at(frame(guessed, angleDeg), {
+          ...definition,
+          angleDeg: `${angleDeg} deg`
+        })
+      ),
+      cube
+    );
+    expect(follow).toMatchObject({ kind: 'moved' });
+    if (follow?.kind !== 'moved') throw new Error('Expected the cut to turn.');
+    const normal = follow.section.basis!.normal;
+    expect(normal[0]).toBeCloseTo(expected.x);
+    expect(normal[1]).toBeCloseTo(expected.y);
+    expect(normal[2]).toBeCloseTo(expected.z);
+  });
+
   it.each([false, true])(
     'when a datum is offset from a face turning past square (reversed: %s)',
     (reverseNormal) => {
