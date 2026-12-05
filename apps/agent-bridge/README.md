@@ -11,18 +11,41 @@ contacts OpenZCAD, and holds no account credentials or keys. It works on
 
 ## Install
 
-On macOS or Linux, use Node.js 22.12 or later. To build the standalone
-server, run `pnpm install --frozen-lockfile` and
-`pnpm --filter @openzcad/agent-bridge build` from a checkout. You can move
-the resulting `apps/agent-bridge/dist` directory anywhere and run it with
-Node.js. Keep the files together.
+On macOS or Linux, use Node.js 22.12 or later. In OpenZCAD, find your
+app version under **Settings → Advanced → About this build**. Download the
+matching `openzcad-mcp-<version>.tar.gz` or `openzcad-mcp-<version>.mcpb`
+from [GitHub Releases](https://github.com/esaueng/OpenZCAD/releases), along
+with `openzcad-mcp-<version>.sha256`. Compare the downloaded file's hash
+with its line in the checksum file before installing:
 
-Run `node /path/to/openzcad-mcp/openzcad-mcp.mjs --version` and compare the
-version with OpenZCAD's **About** panel. The server writes its own document
-schema version, so use the same version as the app.
+```sh
+shasum -a 256 openzcad-mcp-<version>.tar.gz
+# For the MCP Bundle, use the .mcpb filename instead.
+```
 
+Replace `<version>` with the version you downloaded.
+
+### Tarball
+
+Extract the archive with `tar -xzf openzcad-mcp-<version>.tar.gz`. Move the
+whole extracted directory to the location you want to keep it in. Run
+`node /path/to/openzcad-mcp-<version>/openzcad-mcp.mjs --version` to confirm
+it matches the app, then use that launcher path in the configuration below.
+
+### MCP Bundle
+
+Open the `.mcpb` file in an MCP Bundle-compatible host that supports Node.js
+22.12 or later. In the installation settings, choose your exported project
+backup and enter `read`, `preflight` (the default), or `edit` for project
+access. The bundle configures the server command for you.
+
+### Build from source
+
+From a checkout, run `pnpm install --frozen-lockfile` and
+`pnpm --filter @openzcad/agent-bridge build`. You can move the resulting
+`apps/agent-bridge/dist` directory anywhere and run its launcher with Node.js.
 For source development, point your host at
-`apps/agent-bridge/bin/openzcad-mcp.mjs` instead.
+`apps/agent-bridge/bin/openzcad-mcp.mjs`.
 
 ## Use
 
@@ -35,8 +58,8 @@ For source development, point your host at
    or that another account owns.
    It checks again on every read and write, and refuses a file that was moved
    or replaced by a link after it started.
-3. Add the server to your MCP host's configuration using the path to your
-   standalone build:
+3. Configure the project and scope in your MCP Bundle settings, or add the
+   standalone launcher to your MCP host's configuration:
 
    ```json
    {

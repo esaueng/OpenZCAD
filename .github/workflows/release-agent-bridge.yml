@@ -1,0 +1,158 @@
+name: Release agent bridge
+
+# Stable promotion deploys the Worker. Release downloads are published only
+# when this workflow is dispatched for a specific stable source commit.
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Full SHA of the stable OpenZCAD build to package
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-agent-bridge
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      sha: ${{ steps.source.outputs.sha }}
+      version: ${{ steps.pack.outputs.version }}
+      checksum_digest: ${{ steps.pack.outputs.checksum_digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/stable
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the release source against stable
+        id: source
+        env:
+          SOURCE_SHA: ${{ inputs.commit }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]] ||
+            ! git rev-list --first-parent HEAD | grep -Fx "$SOURCE_SHA" >/dev/null; then
+            echo "::error::Specify a full commit SHA from stable's first-parent history."
+            exit 1
+          fi
+          git switch --detach "$SOURCE_SHA"
+          echo "sha=$SOURCE_SHA" >> "$GITHUB_OUTPUT"
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        with:
+          version: 10.8.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @openzcad/agent-bridge build
+      - name: Pack and verify release assets
+        id: pack
+        run: |
+          set -euo pipefail
+          version=$(node apps/agent-bridge/pack-release.mjs release-assets)
+          checksum_digest=$(sha256sum "release-assets/openzcad-mcp-$version.sha256")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "checksum_digest=${checksum_digest%% *}" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: agent-bridge-release
+          path: release-assets/
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: agent-bridge-release
+          path: release-assets
+      - name: Verify and publish GitHub Release assets
+        working-directory: release-assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ needs.build.outputs.sha }}
+          VERSION: ${{ needs.build.outputs.version }}
+          CHECKSUM_DIGEST: ${{ needs.build.outputs.checksum_digest }}
+        run: |
+          set -euo pipefail
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ && "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$CHECKSUM_DIGEST" =~ ^[0-9a-f]{64}$ ]]
+          tag="v$VERSION"
+          name="openzcad-mcp-$VERSION"
+          assets=("$name.tar.gz" "$name.mcpb" "$name.sha256")
+          printf '%s  %s\n' "$CHECKSUM_DIGEST" "$name.sha256" | sha256sum --check --strict
+          sha256sum --check --strict "$name.sha256"
+
+          verify_tag() {
+            # Prefer the peeled commit when the tag is annotated.
+            refs=$(git ls-remote "https://github.com/$GH_REPO.git" "refs/tags/$tag" "refs/tags/$tag^{}")
+            tagged_sha=$(printf '%s\n' "$refs" | awk -v ref="refs/tags/$tag" '
+              $2 == ref { tag = $1 }
+              $2 == ref "^{}" { peeled = $1 }
+              END { print (peeled ? peeled : tag) }
+            ')
+            if [[ -n "$tagged_sha" && "$tagged_sha" != "$SHA" ]]; then
+              echo "::error::$tag already points to $tagged_sha, expected $SHA."
+              exit 1
+            fi
+          }
+          verify_tag
+
+          # Listing includes drafts owned by this token. Fail on API errors
+          # before attempting to create anything.
+          release=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" |
+            jq -cs --arg tag "$tag" 'flatten | map(select(.tag_name == $tag)) | first // empty')
+          if [[ -z "$release" ]]; then
+            release=$(gh api --method POST "repos/$GH_REPO/releases" \
+              -f tag_name="$tag" -f target_commitish="$SHA" -F draft=true \
+              -f name="OpenZCAD $VERSION" \
+              -f body="Local OpenZCAD MCP server for app version $VERSION, built from $SHA.")
+          fi
+          if [[ -z "$tagged_sha" && "$(jq -r .target_commitish <<< "$release")" != "$SHA" ]]; then
+            echo "::error::The draft release targets a different commit."
+            exit 1
+          fi
+          release_id=$(jq -er .id <<< "$release")
+          existing=$(gh api --paginate "repos/$GH_REPO/releases/$release_id/assets?per_page=100" |
+            jq -cs flatten)
+          for file in "${assets[@]}"; do
+            digest=$(sha256sum "$file")
+            expected="sha256:${digest%% *}"
+            uploaded=$(jq -r --arg file "$file" '.[] | select(.name == $file) | .digest // "unknown"' <<< "$existing")
+            if [[ -z "$uploaded" ]]; then
+              gh release upload "$tag" "$file"
+            elif [[ "$uploaded" != "$expected" ]]; then
+              echo "::error::Existing release asset $file has different bytes."
+              exit 1
+            fi
+          done
+
+          uploaded=$(gh api --paginate "repos/$GH_REPO/releases/$release_id/assets?per_page=100" |
+            jq -cs flatten)
+          for file in "${assets[@]}"; do
+            digest=$(sha256sum "$file")
+            jq -e --arg file "$file" --arg digest "sha256:${digest%% *}" \
+              'any(.[]; .name == $file and .digest == $digest and .state == "uploaded")' \
+              <<< "$uploaded" > /dev/null
+          done
+          verify_tag
+          if [[ "$(jq -r .draft <<< "$release")" == true ]]; then
+            gh api --method PATCH "repos/$GH_REPO/releases/$release_id" -F draft=false --silent
+          fi
+          verify_tag
+          [[ "$tagged_sha" == "$SHA" ]]
+          gh release view "$tag" --json url --jq .url >> "$GITHUB_STEP_SUMMARY"

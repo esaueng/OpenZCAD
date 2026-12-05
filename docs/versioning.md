@@ -117,3 +117,17 @@ the version text in each file. Title the PR
 the count, and the count restarts from its merge. Once it merges, beta
 reports the new version; stable reports it after the next promotion
 ([release channels](release-channels.md)).
+
+## Publishing agent bridge downloads
+
+Stable promotion deploys the hosted app. To publish local MCP downloads for
+a stable build, dispatch **Release agent bridge** from `main` with the
+build's full source SHA from `build-meta.json`. The SHA must be on stable's
+first-parent history and contain the packaging workflow's bridge build and
+packaging files. The workflow derives the version from that checkout and
+publishes the tarball, MCP Bundle and SHA-256 checksum file on `v<version>`
+in GitHub Releases.
+
+Several commits can share an app version. Use the same source SHA when
+retrying a release. A tag for a different commit or an existing asset with
+different bytes causes publication to fail.
