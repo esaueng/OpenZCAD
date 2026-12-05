@@ -204,6 +204,23 @@ describe('useTileReorder by touch', () => {
     expect(scrolls('a')).toBe(true);
   });
 
+  it('holds the page still though the node the finger touched has left it', () => {
+    // A preview that loads under the finger replaces the placeholder it
+    // touched; the finger's moves still go to that placeholder, off the
+    // page, where neither the tile nor the window hears them.
+    render(<Shelf calls={calls} />);
+    const placeholder = document.createElement('span');
+    tile('a').querySelector('button')!.append(placeholder);
+    fireEvent.pointerDown(placeholder, finger(8, 50));
+    placeholder.remove();
+    wait(TOUCH_HOLD_MS);
+    expect(tile('a')).toHaveClass('is-dragging');
+    const move = new Event('touchmove', { bubbles: true, cancelable: true });
+    placeholder.dispatchEvent(move);
+    expect(move.defaultPrevented).toBe(true);
+    lift(finger(8, 50));
+  });
+
   it('leaves a touch that moves before its hold to the scroll', () => {
     render(<Shelf calls={calls} />);
     press('a', finger(2, 50));

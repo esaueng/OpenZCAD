@@ -527,6 +527,7 @@ export function useTileReorder({
     if (!tile) {
       return;
     }
+    const touched = event.target;
     const box = tile.getBoundingClientRect();
     const pending = latest.current.moved;
     const shownGroup = (tileId: string) =>
@@ -763,6 +764,7 @@ export function useTileReorder({
         window.removeEventListener('pointerdown', press, { capture: true });
         window.removeEventListener('contextmenu', menu, { capture: true });
         window.removeEventListener('touchmove', holdPageStill);
+        touched.removeEventListener('touchmove', holdPageStill);
         document.removeEventListener('visibilitychange', hidden);
         document.documentElement.classList.remove(LIFTED_ROOT_CLASS);
       }
@@ -786,8 +788,12 @@ export function useTileReorder({
     if (current.touch) {
       window.addEventListener('pointerdown', press, { capture: true });
       window.addEventListener('contextmenu', menu, { capture: true });
-      // Where the tile's own listener cannot see the move: the tile taken
-      // into another group is a new element, and the old one is gone.
+      // A finger's moves all go to the node it first touched, even once that
+      // node has left the page: a picture that loaded under the finger
+      // during the hold, or the tile itself, taken into another group as a
+      // new element. Neither the tile's listener nor the window's sees a
+      // move there, so the node carries its own.
+      touched.addEventListener('touchmove', holdPageStill, { passive: false });
       window.addEventListener('touchmove', holdPageStill, { passive: false });
       document.addEventListener('visibilitychange', hidden);
       current.hold = window.setTimeout(lift, TOUCH_HOLD_MS);
@@ -798,7 +804,7 @@ export function useTileReorder({
 }
 
 /** Cancels a finger's scroll while a tile it lifted is being dragged. */
-function holdPageStill(event: TouchEvent) {
+function holdPageStill(event: Event) {
   if (
     event.cancelable &&
     document.documentElement.classList.contains(LIFTED_ROOT_CLASS)
