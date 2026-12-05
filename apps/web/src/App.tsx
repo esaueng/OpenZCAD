@@ -2003,10 +2003,10 @@ const LazySettingsPage = preloadableLazy(() =>
  */
 /**
  * S06: how the Sketch tool reads its pick, loaded on first use (and while
- * idle, below) to keep it out of the startup chunk. False after a failed
- * load: the tool then asks for a plane as it did before.
+ * idle, below) to keep it out of the startup chunk. A failed load is
+ * forgotten, so the next use tries again.
  */
-let sketchStartModule: typeof SketchStart | null | false = null;
+let sketchStartModule: typeof SketchStart | null = null;
 let sketchStartLoad: Promise<void> | null = null;
 function loadSketchStart(): Promise<void> {
   return (sketchStartLoad ??= import('./lib/sketchStart').then(
@@ -2014,7 +2014,7 @@ function loadSketchStart(): Promise<void> {
       sketchStartModule = module;
     },
     () => {
-      sketchStartModule = false;
+      sketchStartLoad = null;
     }
   ));
 }
@@ -14460,17 +14460,27 @@ export function App() {
     if (
       nextTool === 'sketch' &&
       !modelingFeature &&
-      sketchStartModule !== false &&
       !toolDisabledReason('sketch', availability)
     ) {
-      if (!sketchStartModule) {
+      if (!sketchStartModule && !panelLoadSettled) {
         // Pressed before the idle prefetch landed: this launch runs once
-        // the module is here, so the press is not lost.
-        void loadSketchStart().then(() =>
-          viewportMenuHandlersRef.current.launchTool('sketch')
-        );
+        // the load settles, so the press is not lost, unless another
+        // launch took over meanwhile. A failed load asks for a plane.
+        const launch = ++toolLaunchRef.current;
+        const relaunch = () => {
+          if (toolLaunchRef.current !== launch) return;
+          viewportMenuHandlersRef.current.launchTool('sketch', undefined, true);
+        };
+        void loadSketchStart().then(relaunch);
         return;
       }
+    }
+    if (
+      nextTool === 'sketch' &&
+      !modelingFeature &&
+      sketchStartModule &&
+      !toolDisabledReason('sketch', availability)
+    ) {
       const face = selectedPlanarFaceTarget();
       const start = sketchStartModule.planIdleSketchStart({
         tool,
