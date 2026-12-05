@@ -890,26 +890,34 @@ function SketchToolsPage(props: CompactSketchTrayProps & { onDone(): void }) {
     <>
       <section className="compact-sketch-section" aria-label="Modify">
         <h3 className="compact-sketch-heading">Modify</h3>
-        <div className="compact-choice-grid">
+        {/* All tools' tiles, an icon over its name: one tile style for
+            every tool page on the phone. */}
+        <ul className="compact-tool-grid">
           {SKETCH_EDIT_TOOL_SPECS.map(({ kind, label, hint }) => {
             const Icon = EDIT_TOOL_ICONS[kind];
+            const armed = pendingEdit?.kind === kind;
             return (
-              <button
-                key={kind}
-                type="button"
-                className="compact-choice"
-                aria-label={label}
-                aria-pressed={pendingEdit?.kind === kind}
-                disabled={!canConstrain}
-                title={editReason ?? hint}
-                onClick={() => pickEdit(kind, hint)}
-              >
-                <Icon size={22} aria-hidden="true" />
-                <span aria-hidden="true">{label}</span>
-              </button>
+              <li key={kind}>
+                <button
+                  type="button"
+                  className={`compact-tool-tile${armed ? ' active' : ''}`}
+                  aria-label={label}
+                  aria-pressed={armed}
+                  disabled={!canConstrain}
+                  title={editReason ?? hint}
+                  onClick={() => pickEdit(kind, hint)}
+                >
+                  <span className="compact-tool-icon" aria-hidden="true">
+                    <Icon size={22} />
+                  </span>
+                  <span className="compact-tool-label" aria-hidden="true">
+                    {label}
+                  </span>
+                </button>
+              </li>
             );
           })}
-        </div>
+        </ul>
         <ModifyOptions
           pendingEdit={pendingEdit}
           modifyOptions={modifyOptions}

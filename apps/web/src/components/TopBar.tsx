@@ -1661,7 +1661,7 @@ export function DisplayUnitsRow({
         Units
       </strong>
       <div
-        className="topbar-units"
+        className="topbar-units oz-segmented"
         role="radiogroup"
         aria-labelledby={labelId}
         aria-describedby={noteId}
@@ -1694,7 +1694,7 @@ export function DisplayUnitsRow({
             aria-label={UNIT_SYSTEM_NAMES[unit]}
             data-unit={unit}
             tabIndex={shown === unit ? 0 : -1}
-            className={shown === unit ? 'active' : undefined}
+            className={`oz-segment${shown === unit ? ' active' : ''}`}
             disabled={disabled}
             title={disabledReason ?? UNIT_SYSTEM_NAMES[unit]}
             onClick={() => {

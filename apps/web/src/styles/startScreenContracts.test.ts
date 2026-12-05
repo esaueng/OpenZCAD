@@ -590,3 +590,28 @@ describe('compact library head', () => {
     }
   });
 });
+
+describe('phone library cards', () => {
+  it("keeps a card's name and date clear of its 44px ⋯ button", () => {
+    // The regular card's 40px right edge let a long name run under the
+    // phone's 44px button and its 4px margin (N16).
+    const compact = readFileSync(
+      join(resolve(__dirname, 'components'), 'compact-surfaces.css'),
+      'utf8'
+    ).replace(/\/\*[\s\S]*?\*\//g, '');
+    expect(
+      rule(
+        compact,
+        ".start-screen[data-shell='compact'] .start-tile-menu-button"
+      )
+    ).toMatch(/margin:\s*0 4px 4px 0/);
+    expect(
+      rule(
+        compact.replace(/\s+/g, ' '),
+        ".start-screen[data-shell='compact'] .start-tile-grid:not(.is-list) .start-tile-body"
+      )
+    ).toMatch(
+      /padding-right:\s*calc\(var\(--compact-target\) \+ 4px \+ var\(--sp-1\)\)/
+    );
+  });
+});
