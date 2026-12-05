@@ -15,8 +15,12 @@ On macOS or Linux, use Node.js 22.12 or later. In OpenZCAD, find your
 app version under **Settings → Advanced → About this build**. Download the
 matching `openzcad-mcp-<version>.tar.gz` or `openzcad-mcp-<version>.mcpb`
 from [GitHub Releases](https://github.com/esaueng/OpenZCAD/releases), along
-with `openzcad-mcp-<version>.sha256`. Compare the downloaded file's hash
-with its line in the checksum file before installing:
+with `openzcad-mcp-<version>.sha256`. Check that the source commit in the
+release notes starts with the commit shown in **About this build**. Commits
+with the same app version can use different Remus kernel pins. If the commits
+differ, build from the checkout for your app's commit to use its exact kernel.
+Compare the downloaded file's hash with its line in the checksum file before
+installing:
 
 ```sh
 shasum -a 256 openzcad-mcp-<version>.tar.gz

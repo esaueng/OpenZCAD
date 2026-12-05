@@ -128,6 +128,7 @@ packaging files. The workflow derives the version from that checkout and
 publishes the tarball, MCP Bundle and SHA-256 checksum file on `v<version>`
 in GitHub Releases.
 
-Several commits can share an app version. Use the same source SHA when
-retrying a release. A tag for a different commit or an existing asset with
-different bytes causes publication to fail.
+Several commits can share an app version, including commits that update the
+Remus pin. The release notes identify the source SHA used for the server.
+Use that same SHA when retrying a release. A tag for a different commit or
+an existing uploaded asset with different bytes causes publication to fail.

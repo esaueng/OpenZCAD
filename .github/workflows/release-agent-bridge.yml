@@ -19,7 +19,6 @@ concurrency:
 
 jobs:
   build:
-    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     outputs:
@@ -27,6 +26,14 @@ jobs:
       version: ${{ steps.pack.outputs.version }}
       checksum_digest: ${{ steps.pack.outputs.checksum_digest }}
     steps:
+      - name: Require main
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          if [[ "$REF" != refs/heads/main ]]; then
+            echo "::error::Run Release agent bridge from main."
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: refs/heads/stable
@@ -132,10 +139,16 @@ jobs:
           for file in "${assets[@]}"; do
             digest=$(sha256sum "$file")
             expected="sha256:${digest%% *}"
-            uploaded=$(jq -r --arg file "$file" '.[] | select(.name == $file) | .digest // "unknown"' <<< "$existing")
-            if [[ -z "$uploaded" ]]; then
+            asset=$(jq -c --arg file "$file" '.[] | select(.name == $file)' <<< "$existing")
+            if [[ -z "$asset" ]]; then
               gh release upload "$tag" "$file"
-            elif [[ "$uploaded" != "$expected" ]]; then
+            elif jq -e '.state == "starter" and .size == 0' <<< "$asset" >/dev/null; then
+              # GitHub may leave an empty starter asset after an interrupted upload.
+              asset_id=$(jq -er .id <<< "$asset")
+              gh api --method DELETE "repos/$GH_REPO/releases/assets/$asset_id" --silent
+              gh release upload "$tag" "$file"
+            elif ! jq -e --arg digest "$expected" '.state == "uploaded" and .digest == $digest' \
+              <<< "$asset" >/dev/null; then
               echo "::error::Existing release asset $file has different bytes."
               exit 1
             fi
@@ -151,7 +164,8 @@ jobs:
           done
           verify_tag
           if [[ "$(jq -r .draft <<< "$release")" == true ]]; then
-            gh api --method PATCH "repos/$GH_REPO/releases/$release_id" -F draft=false --silent
+            gh api --method PATCH "repos/$GH_REPO/releases/$release_id" \
+              -F draft=false -f make_latest=false --silent
           fi
           verify_tag
           [[ "$tagged_sha" == "$SHA" ]]
