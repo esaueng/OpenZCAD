@@ -31,7 +31,6 @@ import {
   CONNECT_TOOL_NAME,
   LiveBridge
 } from '../apps/agent-bridge/src/live/liveBridge';
-import { HostOutput } from '../apps/agent-bridge/src/live/hostOutput';
 import {
   RELAY_MAX_PAYLOAD_BYTES,
   installLiveNetworkGuard,
@@ -991,57 +990,5 @@ describe('relay link bounds', () => {
     expect(await second.next()).toBeNull();
     socket.emit('close', { code: 1000, reason: '' });
     expect(await link.next()).toBeNull();
-  });
-});
-
-describe('host output', () => {
-  /** A stdout that completes each write only when the test says so. */
-  function heldStdout() {
-    const written: string[] = [];
-    const callbacks: (() => void)[] = [];
-    const stdout = {
-      write(line: string, callback: () => void) {
-        written.push(line);
-        callbacks.push(callback);
-        return true;
-      }
-    } as unknown as NodeJS.WritableStream;
-    return { stdout, written, callbacks };
-  }
-
-  it('keeps one line in flight, in order, and counts each as progress', async () => {
-    const { stdout, written, callbacks } = heldStdout();
-    let clock = 0;
-    const output = new HostOutput(stdout, () => clock);
-    output.write('a\n');
-    output.write('b\n');
-    output.write('c\n');
-    // Node would batch b and c behind a; here they wait their turn.
-    expect(written).toEqual(['a\n']);
-    clock = 7_000;
-    expect(output.stalledFor()).toBe(7_000);
-    let drained = false;
-    void output.drained().then(() => (drained = true));
-    callbacks.shift()!();
-    expect(written).toEqual(['a\n', 'b\n']);
-    expect(output.stalledFor()).toBe(0);
-    callbacks.shift()!();
-    callbacks.shift()!();
-    await Promise.resolve();
-    expect(written).toEqual(['a\n', 'b\n', 'c\n']);
-    expect(drained).toBe(true);
-  });
-
-  it('measures stalls on a clock that wall-clock changes do not move', () => {
-    const { stdout } = heldStdout();
-    const output = new HostOutput(stdout);
-    output.markProgress();
-    const now = Date.now();
-    const spy = vi.spyOn(Date, 'now').mockReturnValue(now + 60_000);
-    try {
-      expect(output.stalledFor()).toBeLessThan(1_000);
-    } finally {
-      spy.mockRestore();
-    }
   });
 });

@@ -7,7 +7,6 @@ import {
 } from '../../../web/src/lib/agent/relayChannel';
 import type { BridgeArguments } from '../args';
 import type { BridgeIo } from '../main';
-import { HostOutput } from './hostOutput';
 import { LiveBridge } from './liveBridge';
 import { openInBrowser } from './opener';
 
@@ -46,15 +45,6 @@ export const RELAY_MAX_PAYLOAD_BYTES = deflateBound(
  * side of the close handshake.
  */
 const EXIT_GRACE_MS = 2_000;
-
-/**
- * After the host closes stdin, the process exits once the host has taken
- * no line of its queued answers for this long: a host that waits for the
- * exit before reading would otherwise wait forever, while one that reads,
- * however slowly, still gets every answer.
- */
-const EXIT_STALL_MS = 10_000;
-const EXIT_STALL_CHECK_MS = 500;
 
 /**
  * Node's WebSocket client (undici) assembles a whole message, by default up
@@ -149,11 +139,10 @@ export async function runLive(
   io: BridgeIo
 ): Promise<number> {
   const openSocket = installLiveNetworkGuard(args.origin);
-  const output = new HostOutput(io.stdout);
   const bridge = new LiveBridge({
     origin: args.origin,
     version,
-    write: (message) => output.write(`${JSON.stringify(message)}\n`),
+    write: (message) => io.stdout.write(`${JSON.stringify(message)}\n`),
     log: (text) => io.stderr.write(`openzcad-mcp: ${text}\n`),
     openUrl: (url) => openInBrowser(url),
     openSocket
@@ -169,15 +158,16 @@ export async function runLive(
   for await (const chunk of io.stdin as AsyncIterable<Uint8Array | string>)
     framer.push(chunk);
   framer.push('\n');
-  output.markProgress();
-  setInterval(() => {
-    if (output.stalledFor() >= EXIT_STALL_MS) process.exit(0);
-  }, EXIT_STALL_CHECK_MS).unref();
   await bridge.shutdown();
   // Every answer already written reaches the host first, however slowly it
-  // reads. After that, a relay that never completes the close handshake
-  // must not hold the socket, and so this process, open.
-  await output.drained();
+  // reads: this callback runs once all earlier writes are with the OS, and
+  // what the pipe holds outlives the process. Until then the process stays,
+  // and ending a host that never reads is the host's part of shutdown
+  // (closing stdin, then SIGTERM and SIGKILL, as the MCP stdio transport
+  // defines it; file mode works the same). After that, a relay that never
+  // completes the close handshake must not hold the socket, and so this
+  // process, open.
+  await new Promise<void>((resolve) => io.stdout.write('', () => resolve()));
   setTimeout(() => process.exit(0), EXIT_GRACE_MS).unref();
   return 0;
 }

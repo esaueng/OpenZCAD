@@ -501,49 +501,87 @@ printf '%s\\n' "$1" >> "$OPENZCAD_TEST_OPENED"
       }
     });
 
-    it('delivers every answer to a host that reads slowly after closing stdin', async () => {
-      const client = start();
-      await client.initialize();
-      const before = client.answered;
-      // The host sends a burst, closes stdin, waits past the exit's grace
-      // after a flush, then reads 1 KiB every 200 ms until past the stall
-      // limit (Node would batch the queued answers into writes that take
-      // far longer than that to drain), and only then reads at full speed.
-      const stdout = client.child.stdout;
-      stdout.pause();
+    it('delivers every answer to a host that reads slowly after closing stdin, then exits', async () => {
+      // The shim's stdout is a socket pair, as when a Node host spawns it
+      // (writes then complete asynchronously, unlike into a Linux pipe).
+      // Its other end is a reader that takes 48 bytes every 400 ms for
+      // about 11.6 s, far slower than the shim writes, then reads the rest
+      // at full speed. Every answer must arrive whole, and the shim must
+      // still exit on its own once they are out.
       const count = 30_000;
-      for (let index = 0; index < count; index += 1)
-        client.send({ id: 10_000 + index, method: 'ping' });
-      const closed = Date.now();
-      client.child.stdin.end();
-      await new Promise((resolve) => setTimeout(resolve, 2_600));
-      const trickle = setInterval(() => void stdout.read(1024), 200);
-      await new Promise((resolve) => setTimeout(resolve, 9_000));
-      clearInterval(trickle);
-      // Still answers left to read: the slow phase outlasted the limit.
-      expect(client.answered - before).toBeLessThan(count);
-      stdout.resume();
-      expect(await client.exited, client.stderr).toBe(0);
-      expect(client.answered - before).toBe(count);
-      expect(Date.now() - closed).toBeGreaterThan(10_000);
-    });
-
-    it('exits after a deadline when the host closes stdin and never reads', async () => {
-      const client = start();
-      await client.initialize();
-      // Enough answers to fill the pipe, which this host never drains
-      // before the process exits.
-      client.child.stdout.pause();
-      for (let index = 0; index < 8_000; index += 1)
-        client.send({ id: 20_000 + index, method: 'ping' });
-      const closed = Date.now();
-      client.child.stdin.end();
-      const code = await new Promise<number | null>((resolve) =>
-        client.child.once('exit', resolve)
+      const reader = spawn(
+        'sh',
+        [
+          '-c',
+          `sleep 2.6
+i=0
+while [ $i -lt 23 ]; do
+  dd bs=48 count=1 2>/dev/null
+  sleep 0.4
+  i=$((i + 1))
+done
+cat`
+        ],
+        { stdio: ['pipe', 'pipe', 'ignore'] }
       );
-      expect(code).toBe(0);
-      expect(Date.now() - closed).toBeLessThan(15_000);
-      client.child.stdout.resume();
+      const chunks: Buffer[] = [];
+      reader.stdout.on('data', (chunk: Buffer) => chunks.push(chunk));
+      const read = new Promise<void>((resolve) =>
+        reader.on('close', () => resolve())
+      );
+      const host = spawn(
+        process.execPath,
+        ['--import', TRIPWIRE, bin, '--live', '--origin', server.origin],
+        {
+          cwd: directory,
+          stdio: ['pipe', reader.stdin, 'pipe'],
+          env: {
+            ...process.env,
+            OPENZCAD_TRIPWIRE_ALLOW: server.origin.replace('http://', '')
+          }
+        }
+      );
+      // Only the shim holds the reader's input now, so it ends with the shim.
+      reader.stdin.destroy();
+      let stderr = '';
+      host.stderr.setEncoding('utf8');
+      host.stderr.on('data', (text: string) => (stderr += text));
+      const exited = new Promise<number | null>((resolve) =>
+        host.on('close', resolve)
+      );
+      const started = Date.now();
+      const lines: Record<string, unknown>[] = [
+        {
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'initialize',
+          params: {
+            protocolVersion: '2025-06-18',
+            capabilities: {},
+            clientInfo: { name: 'slow', version: '1' }
+          }
+        },
+        { jsonrpc: '2.0', method: 'notifications/initialized' }
+      ];
+      for (let index = 0; index < count; index += 1)
+        lines.push({ jsonrpc: '2.0', id: 10_000 + index, method: 'ping' });
+      host.stdin.end(lines.map((line) => `${JSON.stringify(line)}\n`).join(''));
+      expect(await exited, stderr).toBe(0);
+      expect(Date.now() - started).toBeGreaterThan(10_000);
+      await read;
+      const received = Buffer.concat(chunks)
+        .toString('utf8')
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as Message);
+      const answered = new Set(
+        received
+          .filter(
+            (message) => typeof message.id === 'number' && message.id >= 10_000
+          )
+          .map((message) => message.id)
+      );
+      expect(answered.size).toBe(count);
     });
   }
 );
