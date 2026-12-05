@@ -6,7 +6,11 @@ import {
   listFeaturesInOrder
 } from '@openzcad/document-core';
 import { parseCadPatchProposal } from '@openzcad/ai-contracts';
-import { type ExactDerivedState, toUserId, type ProjectDocument } from '@openzcad/shared';
+import {
+  type ExactDerivedState,
+  toUserId,
+  type ProjectDocument
+} from '@openzcad/shared';
 import {
   AGENT_HISTORY_TEXT_UNDO_LABEL,
   AGENT_PATCH_UNDO_LABEL,
@@ -22,8 +26,11 @@ import {
   TokenBucket,
   boundedRateLimits,
   createAgentApi,
+  createAgentPipe,
+  runCommitPlan,
   serveMcpLines,
   type AgentApiOptions,
+  type AgentCommitPlan,
   type AgentWorkspace,
   type LoadedProject,
   type PatchPreflight
@@ -74,9 +81,12 @@ class MemoryWorkspace implements AgentWorkspace {
     this.derives += 1;
     return emptyDerived();
   }
-  async commit(project: string, revision: string, next: ProjectDocument) {
+  plans: AgentCommitPlan[] = [];
+  async commit(project: string, revision: string, plan: AgentCommitPlan) {
     if (revision !== String(this.revision))
       throw new AgentToolError('conflict', 'Moved.');
+    this.plans.push(plan);
+    const next = runCommitPlan(plan);
     this.document = next;
     this.revision += 1;
     this.commits.push(next);
@@ -304,6 +314,52 @@ describe('agent API patch contract', () => {
     expect(undone.editHistory!.cursor).toBe(history.cursor - 1);
   });
 
+  it('commits a checked plan, not a finished document', async () => {
+    // A live workspace hands the plan to the app's own Apply: it must carry
+    // the preflight's commands, the base they were built against, the
+    // proposal and the undo label, and never a document to store.
+    const { api: edit, workspace } = api();
+    const before = workspace.document;
+    const proposal = widthProposal(before, 60);
+    const result = await edit.call('apply_patch', {
+      project: 'block',
+      expectedVersion: before.version,
+      proposal
+    });
+    expect(parsed(result)).toMatchObject({ ok: true, applied: true });
+    expect(workspace.plans).toHaveLength(1);
+    const plan = workspace.plans[0]!;
+    expect(plan.label).toBe(AGENT_PATCH_UNDO_LABEL);
+    expect(plan.proposal.proposalId).toBe('widen');
+    expect(plan.base.projectId).toBe(before.projectId);
+    expect(plan.base.version).toBe(before.version);
+    expect(JSON.stringify(plan.commands)).toBe(
+      JSON.stringify(
+        commandsForCadPatch(before, parseCadPatchProposal(proposal))
+      )
+    );
+    expect(plan).not.toHaveProperty('document');
+    // The file workspace's transaction is the one the plan describes.
+    const next = runCommitPlan(plan);
+    expect(next.editHistory!.entries.at(-1)!.label).toBe(
+      AGENT_PATCH_UNDO_LABEL
+    );
+    expect(next.derived).toBe(plan.derived);
+  });
+
+  it('refuses an empty or unundoable plan before the workspace sees it', async () => {
+    const base = boxDocument();
+    expect(() =>
+      runCommitPlan({
+        base,
+        proposal: parseCadPatchProposal(widthProposal(base, 60)),
+        commands: [],
+        label: AGENT_PATCH_UNDO_LABEL,
+        derived: emptyDerived()
+      })
+    ).toThrow(/changes nothing/);
+  });
+
   it('refuses a change whose undo entry the history cannot keep', async () => {
     // A rename snapshots the whole node before and after. A node carrying a
     // multi-megabyte payload turns a one-operation proposal into an undo
@@ -346,6 +402,7 @@ describe('agent API patch contract', () => {
     expect(refusal).toMatchObject({ ok: false, error: 'refused' });
     expect(refusal.message).toMatch(/too large for the undo history/);
     expect(workspace.commits).toHaveLength(0);
+    expect(workspace.plans).toHaveLength(0);
   });
 
   it('accepts only a transaction that kept its own newest undo entry', () => {
@@ -859,6 +916,69 @@ describe('kernel gate', () => {
     });
     expect(parsed(result)).toMatchObject({ ok: true, applied: true });
     expect(workspace.commits).toHaveLength(1);
+  });
+});
+
+describe('agent pipe', () => {
+  function pipe() {
+    const sent: string[] = [];
+    const mcp = new McpSession({
+      api: api().api,
+      serverInfo: { name: 'openzcad', version: 'test' }
+    });
+    return {
+      sent,
+      pipe: createAgentPipe(mcp, (message) => sent.push(message), 4096)
+    };
+  }
+  const initialize = JSON.stringify({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'initialize',
+    params: { protocolVersion: '2025-06-18' }
+  });
+
+  it('answers whole messages through the dispatcher', async () => {
+    const { sent, pipe: agent } = pipe();
+    await agent.receive(initialize);
+    await agent.receive(
+      JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })
+    );
+    await agent.receive(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'call',
+        method: 'tools/call',
+        params: { name: 'list_projects', arguments: {} }
+      })
+    );
+    expect(sent).toHaveLength(2);
+    expect(JSON.parse(sent[0]!)).toMatchObject({
+      id: 1,
+      result: { protocolVersion: '2025-06-18' }
+    });
+    const listed = JSON.parse(sent[1]!) as {
+      id: unknown;
+      result: { structuredContent: { projects: { alias: string }[] } };
+    };
+    expect(listed.id).toBe('call');
+    expect(listed.result.structuredContent.projects[0]!.alias).toBe('block');
+  });
+
+  it('refuses unparseable and oversized messages, and goes quiet once closed', async () => {
+    const { sent, pipe: agent } = pipe();
+    await agent.receive('{not json');
+    await agent.receive(`"${'x'.repeat(5000)}"`);
+    expect(
+      sent.map(
+        (message) =>
+          (JSON.parse(message) as { error: { code: number } }).error.code
+      )
+    ).toEqual([JSON_RPC_PARSE_ERROR, JSON_RPC_INVALID_REQUEST]);
+    agent.close();
+    expect(agent.closed).toBe(true);
+    await agent.receive(initialize);
+    expect(sent).toHaveLength(2);
   });
 });
 

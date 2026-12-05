@@ -64,6 +64,7 @@ import {
 import type { RefusalCapture } from './lib/refusalHarvest';
 import type * as FaceSetOffsetChain from './lib/faceSetOffsetChain';
 import { useRefusalHarvest } from './hooks/useRefusalHarvest';
+import { useClearStageRequests } from './hooks/useClearStageRequests';
 import {
   checkpointLabel,
   ownEntry,
@@ -306,6 +307,7 @@ import {
 } from './lib/shareOwnProject';
 import type { AutoDimensionPreview } from './lib/drawing/assistantPreflight';
 import type { PatchSource } from './components/modelPanels/modelPanelProps';
+import type { LiveAgentHost } from './lib/agent/liveAgentWorkspace';
 import {
   appendRevision,
   createCheckpoint,
@@ -1412,6 +1414,12 @@ import {
   sectionOnPlaneItemState,
   type SectionPlaneTarget
 } from './lib/sectionPlanePick';
+import type { SectionSourceFollow } from './lib/sectionSourceFollow';
+import {
+  loadedSectionFollower,
+  useSectionSourceFollow,
+  type SectionSourceFollower
+} from './hooks/useSectionSourceFollow';
 
 /**
  * Space activates focused buttons and belongs in free-text fields. Numeric and
@@ -2604,6 +2612,7 @@ import {
 } from './lib/appSettings';
 import { refreshSettingsAfterRouteMismatch } from './lib/cloudSettingsAutosave';
 import { useCommandFold } from './hooks/useCommandFold';
+import { sketchEnterAction } from './lib/interaction/sketchEnter';
 import { sketchExitEscape } from './lib/interaction/sketchExitConfirm';
 import {
   sketchObjectLabels,
@@ -5337,7 +5346,21 @@ export function App() {
     },
     []
   );
-  const [fitSignal, setFitSignal] = useState(0);
+  // Fit, counted, with when the user last asked for it (`performance.now()`
+  // as they act): the viewer yields an automatic camera move wanted before
+  // then to it, whatever order the effects run in (re-check of #2712).
+  const [fitRequest, setFitRequest] = useState({
+    signal: 0,
+    requestedAt: Number.NEGATIVE_INFINITY
+  });
+  const fitSignal = fitRequest.signal;
+  const requestFit = useCallback(() => {
+    const requestedAt = performance.now();
+    setFitRequest((request) => ({
+      signal: request.signal + 1,
+      requestedAt
+    }));
+  }, []);
   // The compact sketch tray's ✓: finishes the spline being placed (U12).
   const [finishSketchCurveSignal, setFinishSketchCurveSignal] = useState(0);
   // The spline being placed, as the compact workspace follows it: ✓ only
@@ -5370,7 +5393,7 @@ export function App() {
         openSettingsAt('controls');
         return;
       case 'fit':
-        setFitSignal((value) => value + 1);
+        requestFit();
         return;
       case 'view':
         requestView(action.view);
@@ -5427,6 +5450,7 @@ export function App() {
   const [viewRequest, setViewRequest] = useState<{
     view: ViewRequestTarget;
     nonce: number;
+    requestedAt: number;
     projectId: string | null;
   } | null>(null);
   const projectViewRequest =
@@ -16565,6 +16589,7 @@ export function App() {
     setViewRequest({
       view,
       nonce: ++viewNonceRef.current,
+      requestedAt: performance.now(),
       projectId: doc?.projectId ?? null
     });
   }
@@ -16613,6 +16638,18 @@ export function App() {
               viewport: { ...current.viewport, fieldOfView: view.fieldOfView }
             });
           }
+          // The view keeps the plane its cut was on when it was saved: a
+          // face, datum or sketch it was cut on is looked up again now, as a
+          // rebuild would, and the saved view itself is left as it was.
+          const follower = loadedSectionFollower();
+          const followed =
+            view.sectionView && follower
+              ? settledSectionFollow(view.sectionView, follower)
+              : null;
+          const sectionView =
+            followed?.kind === 'moved'
+              ? sectionToProject(followed.section)
+              : view.sectionView;
           // The exact section on screen belongs to the cut being replaced,
           // and a pick armed over it with it.
           clearSectionOutline();
@@ -16623,7 +16660,7 @@ export function App() {
               ...rest,
               displayMode: view.displayMode,
               xray: view.xray === true,
-              ...(view.sectionView ? { sectionView: view.sectionView } : {})
+              ...(sectionView ? { sectionView } : {})
             };
           });
           // A saved view is in the project's unit; over a previewed version
@@ -16638,8 +16675,8 @@ export function App() {
                 : view.camera,
             projection: view.projection
           });
-          persistSectionView(view.sectionView);
-          if (view.sectionView) void requestExactSection(view.sectionView);
+          persistSectionView(sectionView);
+          if (sectionView) void requestExactSection(sectionView);
           setStatus(`${view.name}.`);
         },
         onStatus: setStatus
@@ -16654,7 +16691,8 @@ export function App() {
     setNormalToFaceRequest({
       bodyId: normalToFaceTarget.bodyId,
       topologyId: normalToFaceTarget.topologyId,
-      nonce: ++viewNonceRef.current
+      nonce: ++viewNonceRef.current,
+      requestedAt: performance.now()
     });
     setStatus(`${normalToFaceTarget.label}: viewing normal to face.`);
   }
@@ -16958,6 +16996,89 @@ export function App() {
     [viewerSettings, projectUnits, viewportUnits]
   );
 
+  /**
+   * What a rebuild did to a cut on a face, a datum or a sketch (see
+   * `followSectionSource`), or null while there is nothing settled to read
+   * it from: mid-drag of the slider, under a drag preview or an edit's
+   * uncommitted geometry, or before the worker has built this version. The
+   * plane is read off the settled model only, so a cut never chases
+   * geometry that is about to change, nor a move of the cut in flight.
+   */
+  function settledSectionFollow(
+    kept: SectionViewSettings,
+    followSectionSource: SectionSourceFollower
+  ): SectionSourceFollow | null {
+    if (
+      !doc ||
+      !kept.source ||
+      kept.source.kind === 'axis' ||
+      sectionMoving ||
+      currentGeometrySnapshot !== null ||
+      currentFaceGeometryPreview !== null ||
+      (previewDoc !== null && !savePreviewActive) ||
+      (viewportGeometry.standIns?.length ?? 0) > 0 ||
+      (!savePreviewActive && !geometry.isReadyFor(doc))
+    ) {
+      return null;
+    }
+    // Each kind read where a pick reads it (#2422, F06), in the unit of the
+    // geometry on screen; the cut goes back to the project's unit after.
+    return followSectionSource(
+      sectionToViewport(kept),
+      {
+        faces: viewportGeometry.document,
+        datums: overlayDocument,
+        sketches: sketchDisplay?.document ?? null
+      },
+      viewerBodies
+    );
+  }
+
+  // A cut on a face, a datum or a sketch follows its source through each
+  // rebuild, or keeps its place with a note when the source is gone. The
+  // view, not the document, keeps the moved cut: no undo step, nothing to
+  // save.
+  const sectionFollowGeometry = useMemo(
+    () => ({}),
+    // Identity only: a fresh token whenever what the source is read from,
+    // or whether it may be read now, can have changed.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      doc,
+      geometry.state,
+      viewportGeometry,
+      overlayDocument,
+      sketchDisplay,
+      sectionMoving
+    ]
+  );
+  const shownSectionSourceLost = useSectionSourceFollow({
+    projectId: doc?.projectId ?? null,
+    section: viewerSettings.sectionView,
+    geometry: sectionFollowGeometry,
+    follow: settledSectionFollow,
+    lineageDemand,
+    demandLineage: addLineageDemand,
+    shown: () => viewerSettingsRef.current.sectionView,
+    move(kept, followed) {
+      const section = sectionToProject(followed);
+      // A restore still waiting would ask for the cut where it was.
+      pendingSectionRestoreRef.current = null;
+      clearSectionOutline();
+      viewerSettingsRef.current = {
+        ...viewerSettingsRef.current,
+        sectionView: section
+      };
+      setViewerSettings((current) =>
+        current.sectionView === kept
+          ? { ...current, sectionView: section }
+          : current
+      );
+      persistSectionView(section);
+      void requestExactSection(section);
+    }
+  });
+
   // #2422: a previewed version is looked at with the project's view held.
   // Framing, cutting, hiding and display choices made over the version are
   // of its geometry, in its stored unit: none is written to the project,
@@ -16970,6 +17091,12 @@ export function App() {
     return () => {
       const restored = resumeProjectView();
       if (!restored) return;
+      // The project's cut is the one on screen from here, though state
+      // carries it only on the next render: the version's is not followed.
+      const { sectionView: _previewed, ...shown } = viewerSettingsRef.current;
+      viewerSettingsRef.current = restored.sectionView
+        ? { ...shown, sectionView: restored.sectionView }
+        : shown;
       // After this commit's effects: the remembered cut follows the section
       // on screen, which is still the one set over the version.
       queueMicrotask(() => {
@@ -22314,6 +22441,23 @@ export function App() {
 
   const aiPreviewEpochRef = useRef(0);
   /**
+   * L21: the assistant's own previews, which a connected agent waits for
+   * (the user comes first): checks under way, and the candidate it shows.
+   */
+  const assistantPreviewRef = useRef<{
+    checking: number;
+    shown: ProjectDocument | null;
+    /**
+     * The token queued with `shown`'s `setPreviewDoc` while no render has
+     * processed it yet (0 once one has).
+     */
+    unrendered: number;
+    tokens: number;
+  }>({ checking: 0, shown: null, unrendered: 0, tokens: 0 });
+  // Queued in the same batch as the assistant's `setPreviewDoc`: a render
+  // that holds this token holds that preview update too.
+  const [assistantPreviewToken, setAssistantPreviewToken] = useState(0);
+  /**
    * D06: the document an auto-dimension proposal was previewed on. The
    * generator plans again on Apply, so Apply refuses unless the document
    * is still the one the preview showed it on.
@@ -22324,11 +22468,9 @@ export function App() {
   // Otherwise panels, menus, workbenches and mode changes never move the
   // camera; the model stays where it was, and closing one never moves it
   // back.
-  const [clearStageRequest, setClearStageRequest] = useState(0);
-  const requestClearStage = useCallback(
-    () => setClearStageRequest((request) => request + 1),
-    []
-  );
+  // Each request is its own record, so the sheet that asked can take it
+  // back (it closed, or stopped standing over the stage) before it runs.
+  const [clearStageRequests, requestClearStage] = useClearStageRequests();
   // On a phone the parts list beside View's rail opens over the middle of
   // the model: once, as it comes up (opened, or shown again on a return to
   // View), the model slides into the stage it leaves. Judged at the width
@@ -22376,7 +22518,12 @@ export function App() {
   }
 
   async function handlePreviewPatch(
-    proposal: CadPatchProposal | null
+    proposal: CadPatchProposal | null,
+    /**
+     * L21: a connected agent's exact check, run in place of the assistant's
+     * own (it checks the document the agent loaded, on its deadline).
+     */
+    agentCheck?: () => Promise<{ candidate: ProjectDocument } | null>
   ): Promise<AssistantPreviewOutcome> {
     const epoch = ++aiPreviewEpochRef.current;
     if (!proposal) {
@@ -22434,12 +22581,24 @@ export function App() {
       };
     try {
       setStatus('Checking the AI preview against exact geometry…');
-      const preflight = await preflightCadPatch(
-        current,
-        proposal,
-        (candidate, analysis) => geometry.syncOnce(candidate, analysis),
-        (document, sketchId) => geometry.solveSketch(document, sketchId)
-      );
+      let pending: Promise<{ candidate: ProjectDocument } | null>;
+      if (agentCheck) {
+        pending = agentCheck();
+      } else {
+        assistantPreviewRef.current.checking += 1;
+        pending = preflightCadPatch(
+          current,
+          proposal,
+          (candidate, analysis) => geometry.syncOnce(candidate, analysis),
+          (document, sketchId) => geometry.solveSketch(document, sketchId)
+        ).finally(() => {
+          assistantPreviewRef.current.checking -= 1;
+        });
+      }
+      const preflight = await pending;
+      // The agent's session discarded its own check: nothing shown changes.
+      if (!preflight)
+        return { ok: false, reason: 'The agent withdrew this check.' };
       const live = managerRef.current?.document;
       if (
         epoch !== aiPreviewEpochRef.current ||
@@ -22453,10 +22612,21 @@ export function App() {
             'The document changed during exact AI preflight. Review the refreshed proposal.'
         };
       }
+      assistantPreviewRef.current.shown = agentCheck
+        ? null
+        : preflight.candidate;
+      // Until a render processes it, `previewDoc` still reads the last one:
+      // the agent waits through that handoff too. Any other render (a
+      // transition resumed first) lacks the token and keeps it waiting.
+      if (!agentCheck) {
+        const token = ++assistantPreviewRef.current.tokens;
+        assistantPreviewRef.current.unrendered = token;
+        setAssistantPreviewToken(token);
+      }
       setPreviewDoc(preflight.candidate);
       // The proposal is reviewed on the model: keep it clear of the
       // assistant's stream and the panels (I6).
-      setClearStageRequest((request) => request + 1);
+      requestClearStage();
       setStatus('Previewing exact proposed geometry.');
       return { ok: true };
     } catch (error) {
@@ -22530,7 +22700,12 @@ export function App() {
   async function applyPatch(
     proposal: CadPatchProposal,
     /** L15 history text: its wording, label and version fence. */
-    source?: PatchSource
+    source?: PatchSource,
+    /**
+     * L21: commands a connected agent already checked exactly against this
+     * very document (`base`), committed in place of a second check.
+     */
+    agentChecked?: { base: ProjectDocument; commands: AnyCommand[] }
   ): Promise<boolean> {
     if (isDrawingProposal(proposal)) return applyDrawingPatch(proposal);
     if (!ensureCanEdit(source?.action ?? 'apply this AI proposal')) {
@@ -22578,7 +22753,15 @@ export function App() {
         moved:
           source?.moved ??
           'The document changed during exact AI preflight. Review the refreshed proposal before applying it.',
-        check: async (base) => {
+        check: async (base): Promise<{ commands: AnyCommand[] }> => {
+          if (agentChecked) {
+            if (agentChecked.base !== base)
+              throw new Error(
+                source?.moved ??
+                  'The document changed while the change was checked.'
+              );
+            return agentChecked;
+          }
           const pending = preflightCadPatch(
             base,
             proposal,
@@ -22619,6 +22802,103 @@ export function App() {
       if (report().clearBusy) setBusy(false);
     }
   }
+
+  // L21 live agent bridge: the open workspace as a connected agent reaches
+  // it. Rebuilt each render, and read through the ref at call time, so the
+  // agent always acts through this render's guards.
+  const openProjectIdForAgent = doc?.projectId ?? null;
+  const agentProjectEpochRef = useRef(0);
+  useEffect(() => {
+    agentProjectEpochRef.current += 1;
+  }, [openProjectIdForAgent]);
+  const liveAgentHostRef = useRef<LiveAgentHost | null>(null);
+  // A render holding the assistant preview's token holds its `previewDoc`
+  // update too: from here `previewDoc` says whether it is still shown.
+  if (assistantPreviewRef.current.unrendered === assistantPreviewToken)
+    assistantPreviewRef.current.unrendered = 0;
+  liveAgentHostRef.current = {
+    document: () => managerRef.current?.document ?? null,
+    projectEpoch: () => agentProjectEpochRef.current,
+    userBusy: () =>
+      interactionRef.current.mode !== 'idle' ||
+      // The same surfaces that keep a parked refusal from reopening: an
+      // edit bar re-armed from History, a keypad, a running command.
+      !workspaceAtRestForReopen(interactionRef.current, {
+        keypadOpen: keypadRef.current !== null,
+        exactEntryQueued: exactEntryQueue.queued,
+        commandRunning: inPlaceRef.current.active,
+        toolOpen: toolRef.current !== null,
+        featureEditOpen:
+          extrudeEditRef.current !== null || modelingEditFeature !== null,
+        moveOpen: movePreview !== null,
+        repairPickOpen:
+          faceRepair !== null || datumRepair !== null || toFacePick !== null,
+        // A preview is not the user's work: the agent's own shows there.
+        modelPreviewShown: false
+      })
+        ? 'The user is editing in the viewport.'
+        : toolRef.current !== null
+          ? 'The user has a tool open.'
+          : savePreviewActiveRef.current
+            ? 'The user is previewing a saved version.'
+            : assistantPreviewRef.current.checking > 0 ||
+                assistantPreviewRef.current.unrendered !== 0 ||
+                (previewDoc !== null &&
+                  previewDoc === assistantPreviewRef.current.shown)
+              ? 'The user is reviewing an assistant proposal.'
+              : busy
+                ? 'OpenZCAD is finishing the last action.'
+                : geometryBusy ||
+                    (doc !== null &&
+                      geometry.state.phase !== 'ready' &&
+                      geometry.state.phase !== 'failed')
+                  ? 'The model is rebuilding.'
+                  : null,
+    editRefusal: () =>
+      projectYieldingRef.current
+        ? PROJECT_OPEN_ELSEWHERE_NOTICE
+        : editDisabledReasonRef.current,
+    derive: (document, analysis, signal) =>
+      geometry.syncOnce(document, analysis, undefined, { signal }),
+    preflight: (base, proposal, derive) =>
+      preflightCadPatch(base, proposal, derive, (document, sketchId) =>
+        geometry.solveSketch(document, sketchId)
+      ),
+    preview: async (proposal, check) => {
+      const outcome = await handlePreviewPatch(proposal, check);
+      return outcome.ok ? { ok: true } : { ok: false, reason: outcome.reason };
+    },
+    apply: ({ base, proposal, commands, label }) =>
+      applyPatch(
+        proposal,
+        {
+          label,
+          action: 'apply the agent’s change',
+          checking: 'Applying the agent’s checked change…',
+          moved:
+            'The project changed while the agent’s change was checked. Nothing was applied.',
+          baseVersion: base.version
+        },
+        { base, commands }
+      )
+  };
+  useEffect(() => {
+    // The in-process test pipe exists only in `VITE_E2E=1` builds; the
+    // constant drops this import from every other bundle.
+    if (!E2E_BUILD) return;
+    let uninstall: (() => void) | null = null;
+    let disposed = false;
+    void import('./lib/agent/e2eAgentPipe').then(
+      ({ installE2EAgentBridge }) => {
+        if (!disposed)
+          uninstall = installE2EAgentBridge(() => liveAgentHostRef.current);
+      }
+    );
+    return () => {
+      disposed = true;
+      uninstall?.();
+    };
+  }, []);
 
   async function archiveArtifact(input: ArchiveArtifactInput): Promise<string> {
     if (!doc) {
@@ -29296,18 +29576,46 @@ export function App() {
     [selectedSketchEntity, interaction.mode]
   );
 
-  /**
-   * A constraint tool chosen from the entity editor: the selection is pick 1,
-   * so single-pick tools finish here and two-pick tools arm with one pick
-   * left. Choosing the armed tool again disarms it, as on the rail.
-   */
-  /** Finish Sketch: every edit is already committed, so nothing is lost. */
-  function finishSketchSession() {
+  async function finishSketchSession() {
+    const starting = interactionRef.current;
+    if (starting.mode !== 'sketch') return;
+    const generation = sketchSessionGenerationRef.current;
+    const manager = managerRef.current;
+    const valueEntry = keypadRef.current;
+    // A placed entity may still be settling its inferred relations. Leave
+    // the sketch open until that work lands so an immediate Finish keeps it.
+    const queued = sketchDrawQueueRef.current;
+    await queued;
+    const current = interactionRef.current;
+    if (
+      current.mode !== 'sketch' ||
+      current.session.plane !== starting.session.plane ||
+      sketchSessionGenerationRef.current !== generation ||
+      managerRef.current !== manager ||
+      // New work supersedes the pending exit.
+      sketchDrawQueueRef.current !== queued ||
+      current.session.tool !== starting.session.tool ||
+      current.session.drawing !== starting.session.drawing ||
+      current.session.pendingConstraint !== starting.session.pendingConstraint ||
+      current.session.pendingEdit !== starting.session.pendingEdit ||
+      keypadRef.current !== valueEntry
+    ) {
+      return;
+    }
+    const sketchId =
+      current.session.sketchId ??
+      (startedSketchRef.current?.plane === current.session.plane
+        ? startedSketchRef.current.sketchId
+        : null);
+    const sketch =
+      manager && sketchId
+        ? findSketch(manager.document, sketchId as SketchId)
+        : null;
     dispatchInteraction({ type: 'exit-sketch' });
     setTool(null);
     setSketchEditError(null);
     setSketchDiagnosticPoints([]);
-    setStatus(`${editingSketchName} finished.`);
+    setStatus(sketch ? `${sketch.name} finished.` : 'Sketch closed.');
   }
 
   /**
@@ -29391,6 +29699,11 @@ export function App() {
     void applySketchRelation(built.data, [], 'Diameter');
   }
 
+  /**
+   * A constraint tool chosen from the entity editor: the selection is pick 1,
+   * so single-pick tools finish here and two-pick tools arm with one pick
+   * left. Choosing the armed tool again disarms it, as on the rail.
+   */
   function handleSelectionConstraintTool(kind: SketchConstraintToolKind) {
     if (
       interaction.mode !== 'sketch' ||
@@ -38951,7 +39264,7 @@ export function App() {
             shortcut: menuShortcut('view-fit'),
             section: leading.length > 0
           },
-          run: () => setFitSignal((value) => value + 1)
+          run: requestFit
         },
         {
           item: {
@@ -39179,7 +39492,7 @@ export function App() {
             icon: <Maximize2 size={13} aria-hidden="true" />,
             shortcut: menuShortcut('view-fit')
           },
-          run: () => setFitSignal((value) => value + 1)
+          run: requestFit
         },
         ...(sheetSource
           ? [
@@ -40148,7 +40461,7 @@ export function App() {
     'view-bottom': () => requestView('bottom'),
     'view-left': () => requestView('left'),
     'view-measure': () => toggleMeasure(!measuring),
-    'view-fit': () => setFitSignal((value) => value + 1),
+    'view-fit': requestFit,
     'view-grid': () =>
       setViewerSettings((current) => ({
         ...current,
@@ -40565,6 +40878,20 @@ export function App() {
       }
 
       if (interaction.mode === 'sketch' && event.key !== 'Escape') {
+        const enter = sketchEnterAction(
+          interaction,
+          event,
+          keypad !== null || sketchSlotEntry !== null
+        );
+        if (enter) {
+          event.preventDefault();
+          if (enter === 'end-chain') {
+            dispatchInteraction({ type: 'sketch-drawing', drawing: false });
+          } else {
+            void finishSketchSession();
+          }
+          return;
+        }
         // While text is being composed, no single key acts on the sketch: a
         // tool letter would switch tools and E would start an extrude, and
         // either drops the unplaced draft. Escape and the rail are the exits.
@@ -40614,7 +40941,7 @@ export function App() {
         }
         if (sketchCommand === 'sketch-finish') {
           event.preventDefault();
-          finishSketchSession();
+          void finishSketchSession();
           return;
         }
         // Select all takes every entity, never the page's text (I46). Copy
@@ -43434,7 +43761,7 @@ export function App() {
       className="workspace-column-finish"
       title="Finish Sketch"
       aria-label="Finish Sketch"
-      onClick={finishSketchSession}
+      onClick={() => void finishSketchSession()}
     >
       <Check size={16} aria-hidden="true" />
       <span className="workspace-column-finish-label">Finish Sketch</span>
@@ -43979,7 +44306,8 @@ export function App() {
               onFlip: flipSectionDirection,
               onExport: () => void handleExportSectionDxf(),
               onPick: toggleSectionPick,
-              picking: sectionPick
+              picking: sectionPick,
+              sourceLost: shownSectionSourceLost
             }}
             display={{
               settings: viewerSettings,
@@ -43989,7 +44317,7 @@ export function App() {
               onToggleProjection: toggleProjection,
               onToggleOrbitMode: toggleOrbitMode,
               onToggleGrid: toggleGrid,
-              onFit: () => setFitSignal((value) => value + 1)
+              onFit: requestFit
             }}
             views={{
               onView: requestView,
@@ -44127,7 +44455,7 @@ export function App() {
                             label: sketchRailSolveStatus.label
                           }
                         : null,
-                      onFinish: finishSketchSession
+                      onFinish: () => void finishSketchSession()
                     }
                   : null,
               onClearSelection: clearSelection,
@@ -44166,7 +44494,8 @@ export function App() {
                     />
                   ) : null,
                 onOpen: openCompactPanel,
-                warningCount: modelingLocked ? 0 : diagnostics.length
+                warningCount: modelingLocked ? 0 : diagnostics.length,
+                onStageCovered: requestClearStage
               },
               selection: compactSelectionSheet(),
               // The top bar's "Edit not applied", on the same terms.
@@ -44451,7 +44780,7 @@ export function App() {
             projection={projection}
             measuring={measuring}
             onMeasure={toggleMeasure}
-            onFit={() => setFitSignal((value) => value + 1)}
+            onFit={requestFit}
             onToggleGrid={() =>
               setViewerSettings((current) => ({
                 ...current,
@@ -44646,10 +44975,11 @@ export function App() {
             // #2422: the cut on the geometry on screen, in its stored unit.
             settings={viewportViewerSettings}
             fitSignal={fitSignal}
+            fitRequestedAt={fitRequest.requestedAt}
             finishSketchCurveSignal={finishSketchCurveSignal}
             autoFrame={autoFrame}
             creationFrame={creationFrame}
-            clearStageRequest={clearStageRequest}
+            clearStageRequests={clearStageRequests}
             viewRequest={projectViewRequest}
             normalToFaceRequest={normalToFaceRequest}
             units={viewportUnits ?? doc.units}
@@ -45771,7 +46101,7 @@ export function App() {
                 showGrid: !current.showGrid
               }))
             }
-            onFit={() => setFitSignal((value) => value + 1)}
+            onFit={requestFit}
             measuring={measuring}
             onMeasure={toggleMeasure}
             onView={requestView}
@@ -45802,6 +46132,7 @@ export function App() {
             onSectionFlip={flipSectionDirection}
             onSectionPick={toggleSectionPick}
             sectionPicking={sectionPick}
+            sectionSourceLost={shownSectionSourceLost}
             onSectionCommit={commitSectionCut}
             onExportSectionDxf={() => void handleExportSectionDxf()}
             sectionOutline={sectionOutline}

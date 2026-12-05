@@ -1,0 +1,47 @@
+{
+  "manifest_version": "0.3",
+  "name": "openzcad-mcp",
+  "display_name": "OpenZCAD",
+  "description": "Read, preflight, or edit an OpenZCAD project backup through a local MCP server.",
+  "author": {
+    "name": "OpenZCAD",
+    "url": "https://github.com/esaueng/OpenZCAD"
+  },
+  "license": "Apache-2.0",
+  "server": {
+    "type": "node",
+    "entry_point": "openzcad-mcp.mjs",
+    "mcp_config": {
+      "command": "node",
+      "args": [
+        "${__dirname}/openzcad-mcp.mjs",
+        "--project",
+        "${user_config.project}",
+        "--scope",
+        "${user_config.scope}"
+      ]
+    }
+  },
+  "tools_generated": true,
+  "compatibility": {
+    "platforms": ["darwin", "linux"],
+    "runtimes": {
+      "node": ">=22.12.0"
+    }
+  },
+  "user_config": {
+    "project": {
+      "type": "file",
+      "title": "OpenZCAD project backup",
+      "description": "Choose the .openzcad project file the agent may access.",
+      "required": true
+    },
+    "scope": {
+      "type": "string",
+      "title": "Project access",
+      "description": "Use read to inspect, preflight to also check patches, or edit to allow writes.",
+      "required": true,
+      "default": "preflight"
+    }
+  }
+}

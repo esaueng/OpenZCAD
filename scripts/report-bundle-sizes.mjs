@@ -81,7 +81,14 @@ const CHECK = process.argv.includes('--check');
 // its shelf and shrinking it over a drop target (useTileReorder, which the
 // start screen runs at first paint) adds about 930. The tripwire stays a
 // tripwire.
-const DEFAULT_RAW_BUDGET = (1024 + 80) * 1024;
+//
+// 2026-12-05: raised by 8 KiB at the maintainer's direction. Main stood at
+// 1,129,077 bytes, 1,419 under the edge; the L21 live agent bridge's App
+// wiring (the host a connected agent reaches the open workspace through,
+// which reads App's state on every render) adds about 1,960. The session,
+// pipe and workspace themselves load only when an agent connects. The
+// tripwire stays a tripwire.
+const DEFAULT_RAW_BUDGET = (1024 + 88) * 1024;
 const APPROVED_LAZY_ASSETS = [
   {
     // 2026-11-28: 24 KiB above the default at the maintainer's direction,
