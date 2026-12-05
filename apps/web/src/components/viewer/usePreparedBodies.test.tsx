@@ -550,6 +550,35 @@ describe('dense body preparation', () => {
     );
     expect(recent.size).toBe(1);
   });
+  it('sends a replacement at once even after a removed request has returned a chunk', () => {
+    vi.stubGlobal('Worker', FakeWorker);
+    const small = body('small', 10);
+    const view = renderHook(({ source }) => usePreparedBodies(source), {
+      initialProps: { source: [small] }
+    });
+    const removed = [
+      small,
+      body('A', 100_000),
+      body('B', 100_000),
+      body('C', 100_000)
+    ];
+    view.rerender({ source: removed });
+    const worker = FakeWorker.instances[0]!;
+    worker.complete();
+    expect(worker.postMessage).toHaveBeenCalledTimes(3);
+    const replaced = [small, body('X')];
+    view.rerender({ source: replaced });
+    // X does not wait behind B and C.
+    expect(worker.posted().at(-1)).toEqual(firstVertex([replaced[1]!]));
+    // B's chunk, in progress, returns; the worker dropped C's.
+    worker.complete();
+    const { id, chunk } = worker.postMessage.mock.calls[3]![0];
+    act(() => worker.reply({ id, chunk, prepared: [preparation] }));
+    expect(view.result.current).toMatchObject({
+      bodies: replaced,
+      preparing: false
+    });
+  });
   it('falls back from a stalled worker during a drag, posting nothing it will never reach', () => {
     vi.useFakeTimers();
     const { view, worker } = start();

@@ -25,6 +25,8 @@ interface Request<T> extends Snapshot<T> {
   bodies: Body[];
   /** Ids of the request's bodies whose chunk has not returned. */
   pending: Set<Body['bodyId']>;
+  /** Started with nothing in flight, not as another request's replacement. */
+  yields: boolean;
 }
 const NOTHING_SHOWN: Bodies = Object.freeze([]);
 
@@ -54,22 +56,25 @@ export class RecentPreparations {
 
 /**
  * Whether `request` should give way to a newer source at once rather than
- * finish first: none of its chunks has returned yet, and it prepares a body
- * the source no longer has or the source waits for a body it does not
- * prepare. A request with a chunk back finishes, so every drag, whether its
- * previews keep their body ids or bring new ones, still shows its steps;
- * a drag of the same bodies always finishes each request.
+ * finish first: it is still preparing a body the source no longer has, or
+ * the source waits for a body it does not prepare. A drag of the same bodies
+ * therefore finishes each request. A request that itself replaced another
+ * gives way only until its first chunk returns, then finishes: a drag whose
+ * previews bring new body ids abandons at most one request in a row, and
+ * still shows its steps.
  */
 function supersedes(
   request: Request<unknown>,
   source: Bodies,
   waiting: Body[]
 ) {
-  if (request.pending.size < request.bodies.length) return false;
+  if (!request.yields && request.pending.size < request.bodies.length)
+    return false;
   const ids = new Set(source.map((body) => body.bodyId));
+  const preparing = new Set(request.bodies.map((body) => body.bodyId));
   return (
     [...request.pending].some((id) => !ids.has(id)) ||
-    waiting.some((body) => !request.pending.has(body.bodyId))
+    waiting.some((body) => !preparing.has(body.bodyId))
   );
 }
 const waitsForPreparation = (body: Body) =>
@@ -246,7 +251,8 @@ export function usePreparedBodies<T = undefined>(
       source,
       presentation,
       bodies,
-      pending: new Set(bodies.map((body) => body.bodyId))
+      pending: new Set(bodies.map((body) => body.bodyId)),
+      yields: !active.current
     };
     active.current = request;
     let workerMs = 0;
