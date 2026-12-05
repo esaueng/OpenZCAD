@@ -23,6 +23,7 @@ import {
   discoverStepLayout,
   type ExactKernelAdapter
 } from '@openzcad/kernel-adapter/exact';
+import { flatStepProductNames } from '../packages/io-step/src/flat-product-names';
 import {
   BODY_COLOR_CHOSEN_METADATA_KEY,
   BODY_COLOR_METADATA_KEY,
@@ -80,15 +81,27 @@ async function importThroughTheRun(
   adapter: ExactKernelAdapter,
   bytes: Uint8Array,
   fileName: string,
-  initial: ProjectDocument
+  initial: ProjectDocument,
+  expectsFlatFallback = false
 ) {
   const manager = new CommandManager(initial);
   let status = '';
+  let warnings: string[] = [];
   const deps: StepImportRunDeps = {
     file: new File([Uint8Array.from(bytes)], fileName),
     contentType: 'model/step',
-    inspectStructure: async () =>
-      discoverStepLayout(bytes.slice().buffer, true),
+    inspectStructure: async () => {
+      const layout = await discoverStepLayout(bytes.slice().buffer, true);
+      const flatProductNames =
+        layout.flatSolidCount === undefined
+          ? undefined
+          : flatStepProductNames(
+              new TextDecoder().decode(bytes),
+              layout.flatSolidCount,
+              layout.solidIndices
+            );
+      return { ...layout, ...(flatProductNames ? { flatProductNames } : {}) };
+    },
     store: {
       ...localStepImportSourceStore,
       ensureLocalProjectStorage: async () => 'ready',
@@ -104,7 +117,8 @@ async function importThroughTheRun(
       run: async (command, options) => {
         const candidate = command.apply(manager.document);
         const derived = await adapter.syncDocument(candidate);
-        expect(derived.warnings).toEqual([]);
+        warnings = derived.warnings;
+        if (!expectsFlatFallback) expect(warnings).toEqual([]);
         manager.execute(await options.finalize!());
         const message =
           typeof options.successMessage === 'function'
@@ -125,7 +139,7 @@ async function importThroughTheRun(
   };
   const result = await runStepImport(deps);
   expect(result.outcome).toBe('committed');
-  return { manager, status };
+  return { manager, status, warnings };
 }
 
 function bodies(document: ProjectDocument) {
@@ -297,28 +311,59 @@ it('round-trips OpenZCAD body names and colours through its own STEP', async () 
 
 it('falls back to the flat reader, and says so, when the structure cannot be read', async () => {
   // Mapped-item assemblies are outside the structure reader's subset.
-  const text = new TextDecoder().decode(ASSEMBLY);
+  // Put the plate's lower-numbered B-rep after the pin in the source.
+  const text = new TextDecoder()
+    .decode(ASSEMBLY)
+    .replace("#41 = MANIFOLD_SOLID_BREP('',#42);", '');
   const at = text.lastIndexOf('ENDSEC;');
   const mapped = new TextEncoder().encode(
-    `${text.slice(0, at)}#9001 = REPRESENTATION_MAP(#11,#40);\n#9002 = MAPPED_ITEM('',#9001,#15);\n${text.slice(at)}`
+    `${text.slice(0, at)}#41 = MANIFOLD_SOLID_BREP('',#42);\n#9001 = REPRESENTATION_MAP(#11,#40);\n#9002 = MAPPED_ITEM('',#9001,#15);\n${text.slice(at)}`
   );
   const adapter = await createExactKernelAdapter({
     resolveSourceBytes: async () => mapped
   });
+  const kernel = new RemusKernel();
   try {
-    const { manager, status } = await importThroughTheRun(
+    const { manager, status, warnings } = await importThroughTheRun(
       adapter,
       mapped,
       'mapped.step',
-      createProjectDocument('Mapped', toUserId('user_i02'))
+      createProjectDocument('Mapped', toUserId('user_i02')),
+      true
     );
-    expect(manager.document.bodyOrder).toHaveLength(2);
+    expect(bodies(manager.document).map((body) => body.name)).toEqual([
+      'Base plate',
+      'Pin'
+    ]);
+    const build = buildDocumentHistory(
+      kernel,
+      manager.document,
+      new Map([[sourceRef(mapped).checksumSha256, mapped]])
+    );
+    manager.document.bodyOrder.forEach((bodyId, index) => {
+      const [solid] = build.shapes.get(bodyId)!.solids;
+      const box = kernel.boundingBox(solid!);
+      const expected = index === 0 ? [40, 30, 5] : [6, 6, 12];
+      expected.forEach((length, axis) =>
+        expect(box[axis + 3]! - box[axis]!).toBeCloseTo(length, 6)
+      );
+    });
     expect(status).toContain('assembly structure could not be read');
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('Feature "Base plate":');
+    expect(warnings[0]).toContain('MAPPED_ITEM');
     for (const node of Object.values(manager.document.nodes)) {
       if (node.kind === 'feature' && node.data.featureKind === 'imported-step')
         expect(node.data.stepReader).toBeUndefined();
     }
+    manager.undo();
+    expect((await adapter.syncDocument(manager.document)).warnings).toEqual([]);
+    manager.redo();
+    expect((await adapter.syncDocument(manager.document)).warnings).toEqual(
+      warnings
+    );
   } finally {
+    kernel.free();
     adapter.dispose();
   }
 }, 120_000);

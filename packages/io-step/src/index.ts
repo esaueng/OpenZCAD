@@ -189,3 +189,5 @@ export function parseStepMetadata(
   );
   return { name: fileName, products, colors };
 }
+
+export { flatStepProductNames } from './flat-product-names';

@@ -536,6 +536,9 @@ export function cloneBuildState(result: ExactBuildResult): ExactBuildResult {
     datumAxes: new Map(result.datumAxes),
     datumPoints: new Map(result.datumPoints ?? []),
     datumCsys: new Map(result.datumCsys ?? []),
+    ...(result.datumFaceOutward
+      ? { datumFaceOutward: new Map(result.datumFaceOutward) }
+      : {}),
     consumed: new Set(result.consumed),
     importedStepDiagnostics: new Map(result.importedStepDiagnostics),
     meshBodies: new Set(result.meshBodies),

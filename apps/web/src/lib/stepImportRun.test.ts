@@ -6,6 +6,7 @@ import {
 } from '@openzcad/document-core';
 import {
   MAX_STEP_IMPORT_BODIES,
+  MAX_NODE_NAME_LENGTH,
   toUserId,
   type ProjectDocument
 } from '@openzcad/shared';
@@ -94,6 +95,111 @@ describe('runStepImport naming', () => {
     await importOnce(manager);
     expect(names(manager.document, 'feature')).toEqual(['root', 'root 2']);
     expect(names(manager.document, 'body')).toEqual(['root', 'root 2']);
+  });
+
+  it.each([
+    {
+      supplied: ['Pin', 'Pin', null],
+      expected: ['Pin', 'Pin (2)', 'sleeve — Body 3']
+    },
+    {
+      // A trailing number is part of a product's name, never a copy count.
+      supplied: ['Screw M3 x 10', 'Screw M3 x 10', 'Screw M3 x 2'],
+      expected: ['Screw M3 x 10', 'Screw M3 x 10 (2)', 'Screw M3 x 2']
+    },
+    {
+      supplied: ['Screw M3 x 10', 'Screw M3 x 10', 'Screw M3 x 10'],
+      expected: ['Screw M3 x 10', 'Screw M3 x 10 (2)', 'Screw M3 x 10 (3)']
+    },
+    {
+      supplied: undefined,
+      expected: ['sleeve — Body 1', 'sleeve — Body 2', 'sleeve — Body 3']
+    },
+    {
+      supplied: [
+        'P'.repeat(MAX_NODE_NAME_LENGTH),
+        'P'.repeat(MAX_NODE_NAME_LENGTH),
+        null
+      ],
+      expected: [
+        'P'.repeat(MAX_NODE_NAME_LENGTH),
+        'P'.repeat(MAX_NODE_NAME_LENGTH - 4) + ' (2)',
+        'sleeve — Body 3'
+      ]
+    }
+  ])('names flat fallback bodies $expected', async ({ supplied, expected }) => {
+    const manager = new CommandManager(
+      createProjectDocument('Sleeve', toUserId('user_step_naming'))
+    );
+    const result = await runStepImport({
+      file: new File([STEP_TEXT], 'sleeve.step'),
+      contentType: 'model/step',
+      inspectStructure: async () => ({
+        solidIndices: [0, 2, 4],
+        structureRefusal: 'unsupported entity MAPPED_ITEM',
+        ...(supplied ? { flatProductNames: supplied } : {})
+      }),
+      store: {
+        ...localStepImportSourceStore,
+        ensureLocalProjectStorage: async () => 'unavailable'
+      },
+      archive: async () => 'artifact_sleeve',
+      validatedFeature: {
+        reserve: () => ({ release() {} }),
+        run: async (_command, options) => {
+          manager.execute(await options.finalize!());
+          return 'committed';
+        }
+      },
+      status: { setStatus() {}, setFeatureFormError() {} },
+      marks: {
+        inFlight: createInFlightImportChecksums(),
+        abandoned: new Set()
+      },
+      currentDocument: () => manager.document,
+      editDisabledReason: () => null,
+      newId: () => crypto.randomUUID()
+    });
+    expect(result.outcome).toBe('committed');
+    expect(names(manager.document, 'feature')).toEqual(expected);
+    expect(names(manager.document, 'body')).toEqual(expected);
+  });
+
+  it('keeps the file product name for a single flat body without its own product', async () => {
+    const manager = new CommandManager(
+      createProjectDocument('Sleeve', toUserId('user_step_naming'))
+    );
+    const result = await runStepImport({
+      file: new File([STEP_TEXT], 'sleeve.step'),
+      contentType: 'model/step',
+      inspectStructure: async () => ({
+        solidIndices: [0],
+        structureRefusal: 'unsupported entity MAPPED_ITEM',
+        flatProductNames: [null]
+      }),
+      store: {
+        ...localStepImportSourceStore,
+        ensureLocalProjectStorage: async () => 'unavailable'
+      },
+      archive: async () => 'artifact_sleeve',
+      validatedFeature: {
+        reserve: () => ({ release() {} }),
+        run: async (_command, options) => {
+          manager.execute(await options.finalize!());
+          return 'committed';
+        }
+      },
+      status: { setStatus() {}, setFeatureFormError() {} },
+      marks: {
+        inFlight: createInFlightImportChecksums(),
+        abandoned: new Set()
+      },
+      currentDocument: () => manager.document,
+      editDisabledReason: () => null,
+      newId: () => crypto.randomUUID()
+    });
+    expect(result.outcome).toBe('committed');
+    expect(names(manager.document, 'body')).toEqual(['root']);
   });
 });
 

@@ -2329,6 +2329,7 @@ import {
 } from './lib/livePreview';
 import { mergeSweptFaces, useInPlaceCommand } from './hooks/useInPlaceCommand';
 import { createPrimitiveCommand } from './lib/primitivePlacement';
+import { referenceAlignCommand } from './lib/inPlace/referenceAlign';
 import { footprintPlacement } from './lib/inPlace/primitives';
 import {
   IN_PLACE_TOOL_SPECS,
@@ -2342,6 +2343,7 @@ import {
   booleanOperationSwitch,
   inPlaceBodyMode,
   inPlaceFaceMode,
+  inPlaceRefKinds,
   inPlaceFacePickSurfaces,
   inPlaceFacesOverEdges,
   takesFeatureFaces,
@@ -14585,7 +14587,8 @@ export function App() {
     ) => RefPick | { reason: string }
   ): boolean {
     const command = inPlaceRef.current;
-    if (!command.active || !command.spec?.refKinds) return false;
+    if (!command.active || !inPlaceRefKinds(command.spec, command.options))
+      return false;
     const tool = command.tool;
     void loadDatumPicks().then((picks) => {
       const document = managerRef.current?.document;
@@ -26061,7 +26064,11 @@ export function App() {
       }
       // A datum's sources: a face is a plane or a cylinder's axis, an edge
       // is its nearer end or (for an Axis) the edge itself.
-      const kinds = command.spec?.refKinds;
+      const takes = inPlaceRefKinds(command.spec, command.options);
+      // M10: an Align's target takes the moving pick's kind only.
+      const kinds = takes
+        ? (command.spec?.narrowRefKinds?.(command.slots.refs) ?? takes)
+        : undefined;
       if (kinds && (selection?.kind === 'face' || selection?.kind === 'edge')) {
         const picked = { ...selection };
         const at = detail?.point ? { ...detail.point } : null;
@@ -31721,6 +31728,16 @@ export function App() {
     name: string,
     resultIds?: ReturnType<typeof createBodyFeatureIds>
   ): AnyCommand {
+    // M10 (schema v168): an Align by references adds the datums its picks
+    // name, then the Move that aligns by them, in one step.
+    if (request.tool === 'transform' && request.referenceAlign) {
+      return referenceAlignCommand(
+        request.targetBodyId,
+        request.referenceAlign,
+        name,
+        (base) => newFeatureName(base)
+      );
+    }
     const definition = requestNewAxis(request);
     if (!definition) {
       return inPlaceResolvedCommand(
@@ -37935,13 +37952,38 @@ export function App() {
     // the way to reach one a body hides in the viewport.
     const clicked = ownEntry(current.nodes, nodeId);
     // So is it a Plane's or Axis's source, or a plane for a picture.
+    // M10: an Align by references takes a datum axis's or point's row as
+    // its target too.
+    if (
+      inPlaceRef.current.active &&
+      clicked?.kind === 'feature' &&
+      (clicked.data.featureKind === 'datum-axis' ||
+        clicked.data.featureKind === 'datum-point') &&
+      inPlaceRefKinds(
+        inPlaceRef.current.spec,
+        inPlaceRef.current.options
+      )?.includes(
+        clicked.data.featureKind === 'datum-axis' ? 'datum-axis' : 'point'
+      )
+    ) {
+      const featureId = clicked.featureId;
+      pickDatumRef((picks, document) =>
+        picks.datumFeatureRef(document, featureId)
+      );
+      return;
+    }
     if (
       inPlaceRef.current.active &&
       clicked?.kind === 'feature' &&
       clicked.data.featureKind === 'datum-plane'
     ) {
       const featureId = clicked.featureId;
-      if (inPlaceRef.current.spec?.refKinds?.includes('plane')) {
+      if (
+        inPlaceRefKinds(
+          inPlaceRef.current.spec,
+          inPlaceRef.current.options
+        )?.includes('plane')
+      ) {
         pickDatumRef((picks, document) =>
           picks.datumPlaneRef(document, featureId)
         );
@@ -45377,7 +45419,9 @@ export function App() {
             }
             // A Plane or Axis in progress shows the datum it would add.
             datumDocument={
-              inPlace.active && inPlaceSpec?.refKinds && previewDoc
+              inPlace.active &&
+              inPlaceRefKinds(inPlaceSpec, inPlace.options) &&
+              previewDoc
                 ? previewDoc
                 : (overlayDocument ?? doc)
             }
@@ -45475,7 +45519,10 @@ export function App() {
               }
               // A Plane or Axis takes it as a source, and a picture lies on
               // it where it was clicked.
-              if (inPlace.active && inPlaceSpec?.refKinds?.includes('plane')) {
+              if (
+                inPlace.active &&
+                inPlaceRefKinds(inPlaceSpec, inPlace.options)?.includes('plane')
+              ) {
                 const { normal } = canonicalPlaneBasis(
                   plane,
                   CURRENT_CANONICAL_BASIS_REVISION
@@ -45519,7 +45566,10 @@ export function App() {
                       kind: 'datum',
                       featureId: featureId as FeatureId
                     })
-                : inPlace.active && inPlaceSpec?.refKinds?.includes('plane')
+                : inPlace.active &&
+                    inPlaceRefKinds(inPlaceSpec, inPlace.options)?.includes(
+                      'plane'
+                    )
                   ? (featureId) => {
                       pickDatumRef((picks, document) =>
                         picks.datumPlaneRef(document, featureId as FeatureId)

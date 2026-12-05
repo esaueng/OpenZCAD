@@ -1270,6 +1270,162 @@ export function csysAlignMatrix(from: DatumCsys, to: DatumCsys): number[] {
 }
 
 /**
+ * M10 (schema v168): below this sine of the angle between two directions an
+ * Align counts them as parallel: no turn when they already point the wanted
+ * way, the deterministic half turn when they point exactly against it. The
+ * same threshold as the in-place Align by numbers.
+ */
+export const REFERENCE_ALIGN_PARALLEL_SINE = 1e-9;
+
+/**
+ * The axis of the half turn when two directions point exactly against each
+ * other: `unit(n × X)`, or `unit(n × Y)` when |n·X| ≥ 0.9. It is square to
+ * `n` and does not jump for a direction a hair off a principal one.
+ */
+export function referenceAlignHalfTurnAxis(n: DatumVector): DatumVector {
+  const e: DatumVector =
+    Math.abs(n.x) < 0.9 ? { x: 1, y: 0, z: 0 } : { x: 0, y: 1, z: 0 };
+  const c = datumCross(n, e);
+  return datumScale(c, 1 / datumLength(c));
+}
+
+type Rows3 = [DatumVector, DatumVector, DatumVector];
+
+function turnRows(k: DatumVector, cos: number, sin: number): Rows3 {
+  const t = 1 - cos;
+  return [
+    {
+      x: cos + k.x * k.x * t,
+      y: k.x * k.y * t - k.z * sin,
+      z: k.x * k.z * t + k.y * sin
+    },
+    {
+      x: k.y * k.x * t + k.z * sin,
+      y: cos + k.y * k.y * t,
+      z: k.y * k.z * t - k.x * sin
+    },
+    {
+      x: k.z * k.x * t - k.y * sin,
+      y: k.z * k.y * t + k.x * sin,
+      z: cos + k.z * k.z * t
+    }
+  ];
+}
+
+/**
+ * The smallest turn (rows of a 3×3 rotation) taking unit `from` onto unit
+ * `to`. Its axis is the part of `to` across `from`, so `from`'s image is
+ * exact even when the two are nearly opposite; parallel within
+ * {@link REFERENCE_ALIGN_PARALLEL_SINE} is no turn, or the half turn about
+ * {@link referenceAlignHalfTurnAxis}.
+ */
+export function referenceAlignTurn(from: DatumVector, to: DatumVector): Rows3 {
+  const along = datumDot(from, to);
+  const cos = Math.max(-1, Math.min(1, along));
+  const across = datumSub(to, datumScale(from, along));
+  const sin = datumLength(across);
+  if (sin < REFERENCE_ALIGN_PARALLEL_SINE) {
+    if (cos > 0)
+      return [
+        { x: 1, y: 0, z: 0 },
+        { x: 0, y: 1, z: 0 },
+        { x: 0, y: 0, z: 1 }
+      ];
+    return turnRows(referenceAlignHalfTurnAxis(from), -1, 0);
+  }
+  const k = datumCross(from, datumScale(across, 1 / sin));
+  return turnRows(datumScale(k, 1 / datumLength(k)), cos, sin);
+}
+
+/** What a reference Align brings together, resolved to numbers. */
+export type ReferenceAlignGeometry =
+  | {
+      kind: 'plane';
+      moving: { origin: DatumVector; normal: DatumVector };
+      target: { origin: DatumVector; normal: DatumVector };
+      flip: boolean;
+      offset: number;
+    }
+  | { kind: 'axis'; moving: DatumAxis; target: DatumAxis; flip: boolean }
+  | { kind: 'point'; moving: DatumVector; target: DatumVector };
+
+function unitOrRefuse(v: DatumVector, what: string): DatumVector {
+  const length = datumLength(v);
+  if (!Number.isFinite(length) || length < 1e-12) {
+    throw new Error(
+      `The ${what} has no direction, so nothing can be aligned to it.`
+    );
+  }
+  return datumScale(v, 1 / length);
+}
+
+/**
+ * M10 (schema v168): the row-major 3×4 rigid transform a reference Align
+ * applies (see `TransformReferenceAlign`): a turn about the moving datum's
+ * origin `p`, then a move `t`, so x′ = R(x − p) + p + t.
+ */
+export function referenceAlignMatrix(align: ReferenceAlignGeometry): number[] {
+  let rows: Rows3 = [
+    { x: 1, y: 0, z: 0 },
+    { x: 0, y: 1, z: 0 },
+    { x: 0, y: 0, z: 1 }
+  ];
+  let pivot: DatumVector = { x: 0, y: 0, z: 0 };
+  let move: DatumVector;
+  switch (align.kind) {
+    case 'plane': {
+      const from = unitOrRefuse(align.moving.normal, 'moving plane');
+      const target = unitOrRefuse(align.target.normal, 'target plane');
+      rows = referenceAlignTurn(
+        from,
+        align.flip ? target : datumScale(target, -1)
+      );
+      pivot = align.moving.origin;
+      // The pivot stays put under the turn and lies in the turned plane, so
+      // carrying it onto the target plane (plus the gap) lands the planes.
+      const distance =
+        datumDot(datumSub(align.target.origin, pivot), target) + align.offset;
+      move = datumScale(target, distance);
+      break;
+    }
+    case 'axis': {
+      const from = unitOrRefuse(align.moving.direction, 'moving axis');
+      const target = unitOrRefuse(align.target.direction, 'target axis');
+      rows = referenceAlignTurn(
+        from,
+        align.flip ? datumScale(target, -1) : target
+      );
+      pivot = align.moving.origin;
+      // Square to the target only: the turned line through the pivot is
+      // carried onto the target line without sliding along it.
+      const delta = datumSub(align.target.origin, pivot);
+      move = datumSub(delta, datumScale(target, datumDot(delta, target)));
+      break;
+    }
+    case 'point':
+      move = datumSub(align.target, align.moving);
+      break;
+  }
+  const shift = (row: DatumVector, p: number, t: number) =>
+    p + t - datumDot(row, pivot);
+  const [r0, r1, r2] = rows;
+  return [
+    r0.x,
+    r0.y,
+    r0.z,
+    shift(r0, pivot.x, move.x),
+    r1.x,
+    r1.y,
+    r1.z,
+    shift(r1, pivot.y, move.y),
+    r2.x,
+    r2.y,
+    r2.z,
+    shift(r2, pivot.z, move.z)
+  ];
+}
+
+/**
  * Resolves a sketch plane reference to a concrete basis. This is the single
  * shared resolution path — the kernel adapter and the viewport must agree on
  * where a sketch plane sits. Canonical refs carry a parametric offset, so the

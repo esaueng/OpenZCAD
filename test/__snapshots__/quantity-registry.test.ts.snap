@@ -1021,6 +1021,7 @@ exports[`quantity registry > runtime coverage > keeps every sample leaf in its c
   "feature:thread .data.starts number expression",
   "feature:thread .data.upperFlankAngleDeg angle expression",
   "feature:transform .data.axisRotation.angleDeg angle expression",
+  "feature:transform .data.referenceAlign.offset length expression",
   "feature:transform .data.transform.pivot.x position expression",
   "feature:transform .data.transform.pivot.y position expression",
   "feature:transform .data.transform.pivot.z position expression",

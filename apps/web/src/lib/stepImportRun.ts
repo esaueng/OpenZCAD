@@ -1,6 +1,8 @@
 import {
   boundedName,
   importedStepSourceFormat,
+  MAX_NODE_NAME_LENGTH,
+  STEP_STRUCTURE_REFUSAL_KEY,
   MAX_SOURCE_IMPORT_BYTES,
   assertStepImportBodyBudget
 } from '@openzcad/shared';
@@ -57,6 +59,7 @@ import {
   type StepInspection
 } from './stepImportWorkerClient';
 import { stepStructureLayout } from './stepStructureLayout';
+import { freeNames } from './projectInsert';
 import {
   settleImportSource,
   stepSourceArchive,
@@ -735,8 +738,8 @@ export async function runStepImport(
     // Last boundary before the disposable exact-rebuild worker is created.
     stopIfCancelled();
     const productName = metadata.products[0]?.trim();
-    const importName =
-      productName || file.name.replace(/\.(step|stp|igs|iges)$/i, '');
+    const fileStem = file.name.replace(/\.(step|stp|igs|iges)$/i, '');
+    const importName = productName || fileStem;
     // Numbered like every other new feature: importing the same file twice
     // listed two bodies and two History rows with one name ("root", the
     // product a CAD exporter wrote), which could not be told apart. The name
@@ -804,10 +807,34 @@ export async function runStepImport(
       throw new Error(`No body in ${file.name} could be read back.`);
     }
     const selections = solidIndices.length > 1 ? solidIndices : [undefined];
+    // A single body without a product keeps the name it had before S7 (the
+    // file's first product, numbered like any new feature).
+    const flatNames =
+      structureRefusal !== undefined &&
+      solidIndices.length > 0 &&
+      (solidIndices.length > 1 ||
+        Boolean(structureInspection?.flatProductNames?.[0]))
+        ? freeNames(
+            current,
+            solidIndices.map((_, index) => {
+              const product = structureInspection?.flatProductNames?.[index];
+              if (product) return product;
+              const suffix = ` — Body ${index + 1}`;
+              const stem = fileStem
+                .slice(0, MAX_NODE_NAME_LENGTH - suffix.length)
+                .replace(/[\uD800-\uDBFF]$/, '');
+              return stem + suffix;
+            }),
+            MAX_NODE_NAME_LENGTH,
+            'parenthesized'
+          )
+        : undefined;
     const plans: { name: string; solidIndices?: number[] }[] = layout
       ? layout.bodies
       : selections.map((solidIndex, index) => ({
-          name: selections.length > 1 ? `${name} — Body ${index + 1}` : name,
+          name:
+            flatNames?.[index] ??
+            (selections.length > 1 ? `${name} — Body ${index + 1}` : name),
           ...(solidIndex === undefined ? {} : { solidIndices: [solidIndex] })
         }));
     // Preassign every id so validation and the finalized command name the
@@ -831,9 +858,25 @@ export async function runStepImport(
         ),
         ...(extras ?? [])
       ];
+      if (structureRefusal !== undefined) {
+        commands.push(
+          commandFactories.setNodeMetadata({
+            nodeId: payloads[0]!.ids.featureNodeId,
+            metadata: {
+              [STEP_STRUCTURE_REFUSAL_KEY]: boundedName(structureRefusal)
+            }
+          })
+        );
+      }
       return commands.length === 1
         ? commands[0]!
-        : composeCommands(layout?.label ?? 'Import STEP bodies', commands);
+        : composeCommands(
+            layout?.label ??
+              (payloads.length === 1
+                ? `Import ${payloads[0]!.name}`
+                : 'Import STEP bodies'),
+            commands
+          );
     };
     // The artifact id is geometry-inert: the worker resolves source bytes by
     // checksum from the local blob store and reaches for the archive only as a
@@ -945,10 +988,8 @@ export async function runStepImport(
           bodies: payloads.length,
           archiveFailure
         }) +
-          // I02: the flat reader stood in, so an assembly's parts sit at their
-          // own origins, without names or colours from the file.
           (structureRefusal !== undefined
-            ? ` Its assembly structure could not be read (${structureRefusal}), so parts keep their own placements, without the file's names and colours.`
+            ? ' Its assembly structure could not be read. Imported flat solids. See Diagnostics for details.'
             : ''),
       // Imported, but without the structure the file declared: news to read.
       successTone: () =>

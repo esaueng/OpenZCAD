@@ -7,6 +7,9 @@ export const MAX_MESH_SOLID_CONVERSION_TRIANGLES = 200_000;
 /** Bounds main-thread body, history and command construction for one STEP import. */
 export const MAX_STEP_IMPORT_BODIES = 10_000;
 
+/** Feature metadata explains why an ordinary STEP import fell back to flat solids. */
+export const STEP_STRUCTURE_REFUSAL_KEY = 'stepStructureRefusal';
+
 export function assertStepImportBodyBudget(count: number): void {
   if (count > MAX_STEP_IMPORT_BODIES)
     throw new Error(

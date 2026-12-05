@@ -36,6 +36,7 @@ import {
   buildRecordIsClean,
   modelPmiName,
   solveAssembly,
+  STEP_STRUCTURE_REFUSAL_KEY,
   transformStampBodyIds,
   transformToMatrix4
 } from '@openzcad/shared';
@@ -7534,11 +7535,26 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           await scheduling.checkpoint();
           continue;
         }
-        // K0.6 import taxonomy. Both warnings describe the imported FILE, so
+        // Import diagnostics describe the source, so
         // they are driven by what the import measured rather than by the
         // body's state after later features edited it.
         const imported = build.importedStepDiagnostics.get(bodyId);
         const publishImportDiagnostics = () => {
+          const structureRefusal =
+            feature?.data.featureKind === 'imported-step'
+              ? feature.metadata?.[STEP_STRUCTURE_REFUSAL_KEY]
+              : undefined;
+          if (feature && typeof structureRefusal === 'string') {
+            const message =
+              `Feature "${feature.name}": The assembly structure could not be read. Imported flat solids. ${structureRefusal}`;
+            build.warnings.push(message);
+            build.featureWarnings.push({
+              featureId: feature.featureId,
+              featureName: feature.name,
+              message,
+              kind: 'advisory'
+            });
+          }
           if (imported && imported.rejections.length > 0) {
             build.warnings.push(
               importedStepDroppedSolidWarning(
@@ -11543,6 +11559,8 @@ export async function discoverStepLayout(
   solidIndices: number[];
   structure?: StepStructure;
   structureRefusal?: string;
+  /** Before rejection filtering, when the flat reader stood in. */
+  flatSolidCount?: number;
 }> {
   await loadRemusTranslators();
   const { source, translations: store } = options;
@@ -11613,7 +11631,12 @@ export async function discoverStepLayout(
       solidIndices,
       ...(imported.structure ? { structure: imported.structure } : {}),
       ...(imported.structureRefusal !== undefined
-        ? { structureRefusal: imported.structureRefusal }
+        ? {
+            structureRefusal: imported.structureRefusal,
+            ...(imported.report.solidCount === imported.solids.length
+              ? { flatSolidCount: imported.solids.length }
+              : {})
+          }
         : {})
     };
   } finally {

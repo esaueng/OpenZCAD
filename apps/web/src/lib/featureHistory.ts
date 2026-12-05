@@ -12,6 +12,7 @@ import {
   featureDatumAxisRefs,
   featureDatumCsysRefs,
   featureDatumPointRefs,
+  featureDatumPlaneRefs,
   isDatumPlaneRef,
   isInPlaceTransform
 } from '@openzcad/shared';
@@ -78,7 +79,9 @@ export function featureHistory(document: ProjectDocument) {
     // reference, whatever feature holds them.
     for (const id of [
       ...featureDatumPointRefs(feature.data),
-      ...featureDatumCsysRefs(feature.data)
+      ...featureDatumCsysRefs(feature.data),
+      // M10 (schema v168): the datum planes a Move aligns by.
+      ...featureDatumPlaneRefs(feature.data)
     ])
       datum(id);
     const data = feature.data;
