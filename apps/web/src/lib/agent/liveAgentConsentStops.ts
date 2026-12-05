@@ -94,6 +94,16 @@ export interface LiveAgentConsentStops {
    * Revoke in another tab may be held only there, so nothing is allowed.
    */
   shared(userId: string, projectId: string): boolean;
+  /**
+   * Runs `locked` under the lock if it is free now (or there are no Web
+   * Locks: nothing can race it then), else `busy`, without waiting.
+   */
+  whenFree<T>(
+    userId: string,
+    projectId: string,
+    locked: () => Promise<T>,
+    busy: () => Promise<T>
+  ): Promise<T>;
   /** Runs a consent check under the lock. Throws without Web Locks. */
   check<T>(
     userId: string,
@@ -274,6 +284,16 @@ export function createLiveAgentConsentStops(
 
     shared(userId, projectId) {
       return shares(scope(userId, projectId));
+    },
+
+    whenFree(userId, projectId, work, busy) {
+      const manager = locks();
+      if (!manager) return work();
+      return manager.request(
+        lockName(userId, projectId),
+        { ifAvailable: true },
+        (lock) => (lock ? work() : busy())
+      );
     },
 
     check(userId, projectId, work) {

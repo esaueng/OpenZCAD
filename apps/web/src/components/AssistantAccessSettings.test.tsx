@@ -433,11 +433,12 @@ describe('Settings › Encryption › Local agent access (L21 B5)', () => {
         />
       );
       expect(await screen.findByText('Local agent access')).toBeTruthy();
+      // The group shows once the list is read; its rows once verified.
       expect(
-        screen.getByText('Allowed for a local agent you connect.')
+        await screen.findByText('Allowed for a local agent you connect.')
       ).toBeTruthy();
       await user.click(
-        screen.getByRole('button', {
+        await screen.findByRole('button', {
           name: 'Revoke local agent access to Secret bracket'
         })
       );
@@ -459,6 +460,61 @@ describe('Settings › Encryption › Local agent access (L21 B5)', () => {
     } finally {
       window.removeEventListener(LIVE_AGENT_CONSENT_STOPPED_EVENT, stopped);
       localStorage.clear();
+      resetLiveAgentConsentStopsForTests();
+    }
+  });
+
+  it('pins a verified record under the consent lock when it is free', async () => {
+    unlock();
+    const locks = withLockManager();
+    resetLiveAgentConsentStopsForTests();
+    // Another device revoked: sequence 3. This device pinned 1 before.
+    const revoked = await agentRow('proj_a', 3);
+    const record = encodeLiveAgentConsent({
+      userId: USER,
+      projectId: 'proj_a',
+      allowed: false,
+      copyVersion: LIVE_AGENT_CONSENT_COPY_VERSION,
+      route: '',
+      sequence: 3
+    });
+    const agent = fakeApi([
+      {
+        ...revoked,
+        record: toBase64Url(record),
+        recordMac: toBase64Url(await macLiveAgentConsent(ACCOUNT_KEY, record)),
+        allowed: false,
+        route: '',
+        revokedAt: '2026-12-05T00:00:00.000Z'
+      }
+    ]);
+    const pins = memoryConsentPins('live-agent');
+    await pins.write(USER, 'proj_a', 1);
+    const name = `openzcad:live-agent-consent:v1:${USER}:proj_a`;
+    const write = pins.write.bind(pins);
+    let heldWhileWriting: boolean | null = null;
+    pins.write = async (...args) => {
+      heldWhileWriting = locks.isHeld(name);
+      return write(...args);
+    };
+    try {
+      render(
+        <AssistantAccessSettings
+          userId={USER}
+          unlocked
+          kind="live-agent"
+          api={agent.api}
+          pins={pins}
+          loadProjectName={loadProjectName}
+        />
+      );
+      // A later replay of the older allowance is then a rollback here.
+      await waitFor(async () =>
+        expect(await pins.read(USER, 'proj_a')).toBe(3)
+      );
+      expect(heldWhileWriting).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
       resetLiveAgentConsentStopsForTests();
     }
   });
@@ -494,7 +550,7 @@ describe('Settings › Encryption › Local agent access (L21 B5)', () => {
         await screen.findByText('Allowed for a local agent you connect.')
       ).toBeTruthy();
       expect(
-        screen.getByRole('button', {
+        await screen.findByRole('button', {
           name: 'Revoke local agent access to Secret bracket'
         })
       ).toBeTruthy();
