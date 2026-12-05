@@ -331,22 +331,124 @@ test('Assemble refuses a section pick and ends one armed in Build', async ({
   await expect(pick).toHaveAttribute('aria-pressed', 'true');
 
   // Assemble's viewport takes the primary click for its own picks: the
-  // pick ends there, and the palette's Pick is refused.
+  // pick ends there, and the palette's Pick is disabled, saying why.
   const assemble = page.getByRole('button', { name: 'Assemble', exact: true });
   await assemble.click();
   await expect(assemble).toHaveAttribute('aria-pressed', 'true');
   const field = page.getByRole('combobox', { name: 'Search commands' });
   const options = page.getByRole('listbox', { name: 'Commands' });
   await field.fill('/section pick');
-  await expect(options.getByRole('option').first()).toContainText(
-    'Section: pick a plane'
+  const row = options.getByRole('option', {
+    name: /^Section: pick a face or plane/
+  });
+  await expect(row).toHaveAttribute('aria-disabled', 'true');
+  await expect(row).toContainText('Pick a section plane in Build or View.');
+});
+
+test('a held face resize refuses a section pick from the palette', async ({
+  page
+}) => {
+  test.setTimeout(120_000);
+  await stubApi(page);
+  await page.goto('/');
+  await page.getByLabel('Project name').fill('Held Resize Section');
+  await page.getByRole('button', { name: 'New project' }).click();
+  const canvas = page.locator('.viewer-host canvas');
+  await expect(canvas).toBeVisible();
+  await createPrimitiveInPlace(page, 'box', {
+    sizes: { width: '40', depth: '30', height: '20' },
+    name: 'Plate'
+  });
+  await expect(
+    page.locator('.feature-row-main', { hasText: 'Plate' })
+  ).toBeVisible();
+  await waitForStillViewport(page);
+  const before = await selectTopFace(page);
+  expect(before).not.toBeNull();
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  await waitForStillViewport(page);
+  const [start] = await canvas.evaluate(
+    (element, points) =>
+      new Promise<{ x: number; y: number }[]>((resolve) => {
+        element.dispatchEvent(
+          new CustomEvent('openzcad:e2e-project-points', {
+            detail: {
+              points,
+              resolve: (state: { points: { x: number; y: number }[] }) =>
+                resolve(state.points)
+            }
+          })
+        );
+      }),
+    [[before!.center.x, before!.center.y - 7.5, before!.center.z]]
   );
-  await page.keyboard.press('Enter');
-  await expect(page.getByRole('contentinfo')).toContainText(
-    'Pick a section plane in Build or View.'
-  );
+
+  // The unselected top face's resize, held mid-drag: the palette's Pick
+  // is disabled, saying why, since the release writes the new height.
+  await page.mouse.move(start!.x, start!.y);
+  await page.mouse.down();
+  await page.mouse.move(start!.x, start!.y - 40, { steps: 6 });
+  const field = page.getByRole('combobox', { name: 'Search commands' });
+  const options = page.getByRole('listbox', { name: 'Commands' });
   await field.fill('/section pick');
-  await expect(options.getByRole('option').first()).toContainText(
-    'Section: pick a plane'
+  const row = options.getByRole('option', {
+    name: /^Section: pick a face or plane/
+  });
+  await expect(row).toHaveAttribute('aria-disabled', 'true');
+  await expect(row).toContainText(
+    'Let go of the handle, then pick the section plane.'
   );
+  await field.press('Enter');
+  await page.mouse.up();
+
+  // The release resized the box and picked no section plane.
+  const sectionButton = page.getByRole('button', { name: /^Section view/ });
+  await expect(sectionButton).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.locator('.rail-section-source strong')).toHaveCount(0);
+
+  // Let go, Pick arms again.
+  await field.fill('/section pick');
+  await expect(row).not.toHaveAttribute('aria-disabled', 'true');
+  await page.keyboard.press('Escape');
+
+  // The drag was the face's resize: its release raised the top.
+  await expect
+    .poll(async () => (await selectTopFace(page))?.center.z ?? 0, {
+      timeout: 30_000
+    })
+    .toBeGreaterThan(before!.center.z + 1);
+  const raised = (await selectTopFace(page))!;
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  await waitForStillViewport(page);
+
+  // A resize Escape cancels mid-drag lets Pick arm once the hand lets go.
+  const [again] = await canvas.evaluate(
+    (element, points) =>
+      new Promise<{ x: number; y: number }[]>((resolve) => {
+        element.dispatchEvent(
+          new CustomEvent('openzcad:e2e-project-points', {
+            detail: {
+              points,
+              resolve: (state: { points: { x: number; y: number }[] }) =>
+                resolve(state.points)
+            }
+          })
+        );
+      }),
+    [[raised.center.x, raised.center.y - 7.5, raised.center.z]]
+  );
+  await page.mouse.move(again!.x, again!.y);
+  await page.mouse.down();
+  await page.mouse.move(again!.x, again!.y - 40, { steps: 6 });
+  // Held: the resize's readout shows, so Escape has a drag to cancel.
+  const readout = page.locator('.viewer-host .direct-edit-hud');
+  await expect(readout).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(readout).toBeHidden();
+  await page.mouse.up();
+  await field.fill('/section pick');
+  await expect(row).not.toHaveAttribute('aria-disabled', 'true');
+  await page.keyboard.press('Escape');
 });

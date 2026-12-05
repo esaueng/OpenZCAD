@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { sectionPickTarget } from './sectionPickTarget';
+import {
+  extrudeHandlesWhilePicking,
+  sectionPickTarget
+} from './sectionPickTarget';
 
 // Seen from above, a 40 mm box on the origin: the camera 100 above it, so
 // its top is 60 along the ray and the XY ghost plane, at Z 0, is 100.
@@ -84,5 +87,23 @@ describe('sectionPickTarget', () => {
     expect(
       sectionPickTarget({ ghost: null, face: null, sketch: null, datum: null })
     ).toBe('face');
+  });
+});
+
+describe('extrudeHandlesWhilePicking', () => {
+  // A selected profile's arrow and its command's handles, as App passes them.
+  const region = { sketchId: 'sketch_1', regionFingerprint: 'r1' };
+  const command = [{ id: 'distance' }];
+
+  it('stands the arrow and the command handles down while a pick is armed', () => {
+    expect(extrudeHandlesWhilePicking({ region, command }, true)).toEqual({
+      region: null,
+      command: undefined
+    });
+  });
+
+  it('passes both through otherwise', () => {
+    const handles = { region, command };
+    expect(extrudeHandlesWhilePicking(handles, false)).toBe(handles);
   });
 });

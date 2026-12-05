@@ -113,7 +113,9 @@ test('a face cut follows a height edit and stays when the face is gone', async (
   );
   await expect(source).toHaveText(label!);
   await expect(position).toHaveValue('-0.1');
-  await expect(ends).toHaveText(['-30', '-20']);
+  // The slider runs from the Base's floor out to the kept cut, its thumb
+  // at the cut rather than pinned at the Base's top, 20 under it.
+  await expect(ends).toHaveText(['-30', '-0.1']);
   for (const name of [
     'Top (XY plane)',
     'Front (XZ plane)',

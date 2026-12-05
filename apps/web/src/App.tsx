@@ -1410,7 +1410,13 @@ import {
   carrySectionOffset,
   sectionRangeForBodies
 } from './lib/sectionAxisRange';
-import { SECTION_PICK_PROMPT, sectionCutOnFace } from './lib/sectionFacePick';
+import {
+  SECTION_PICK_NOTHING,
+  sectionCutOnFace,
+  faceResizeHeld,
+  sectionPickRefusal as sectionPickRefusalFor,
+  sectionPickStatus
+} from './lib/sectionFacePick';
 import {
   SECTION_ON_PLANE_LABEL,
   sectionAxisOfOriginPlane,
@@ -4314,6 +4320,11 @@ export function App() {
    * Pick again or switching the cut off disarms it.
    */
   const [sectionPick, setSectionPick] = useState(false);
+  /**
+   * Whether a primitive face's resize holds the pointer, as the viewer
+   * reports it (see {@link faceResizeHeld}): no operation's phase shows it.
+   */
+  const [faceResizeDragHeld, setFaceResizeDragHeld] = useState(false);
   const editToFaceSetter = useRef<((target: ExtrudeFaceTarget) => void) | null>(
     null
   );
@@ -17278,9 +17289,42 @@ export function App() {
   }
 
   /**
+   * Why Pick cannot arm now, or null (see {@link sectionPickRefusalFor}).
+   * The palette's row gives the same reason.
+   */
+  function sectionPickRefusal(): string | null {
+    return sectionPickRefusalFor({
+      cuttable: viewerBodies.some((body) => !body.consumed),
+      assemble: assembleMode,
+      dragging:
+        faceResizeDragHeld ||
+        (isOperationState(interaction) && interaction.phase === 'dragging'),
+      busy:
+        measuring ||
+        tool !== null ||
+        inPlaceRef.current.active ||
+        interaction.mode === 'sketch' ||
+        faceRepair !== null ||
+        datumRepair !== null ||
+        toFacePick !== null ||
+        extrudeEditRef.current !== null ||
+        movePreview !== null ||
+        commentPlacingRef.current
+    });
+  }
+
+  /**
+   * The armed pick's prompt on the status line (see
+   * {@link sectionPickStatus}). `miss`: a click on nothing.
+   */
+  function promptSectionPick({ immediate = false, miss = false } = {}) {
+    const text = sectionPickStatus(compactShell && viewMode, miss);
+    if (text !== null) setStatus(text, { immediate });
+  }
+
+  /**
    * The section panel's Pick: arms a pick of a flat face to cut on, or,
-   * armed, cancels it. Refused while something else owns the model's
-   * clicks (a tool, a command, Measure, a sketch, a re-pick, a Move).
+   * armed, cancels it. Refused while {@link sectionPickRefusal} says why.
    */
   function toggleSectionPick() {
     if (sectionPick) {
@@ -17288,36 +17332,18 @@ export function App() {
       setStatus('Section pick canceled.', { immediate: true });
       return;
     }
-    if (!viewerBodies.some((body) => !body.consumed)) {
-      setStatus('Nothing to cut yet · add or show a body first.', {
-        immediate: true
-      });
-      return;
-    }
-    if (assembleMode) {
-      // Assemble's viewport takes every primary click for its own picks.
-      setStatus('Pick a section plane in Build or View.', { refusal: true });
-      return;
-    }
-    if (
-      measuring ||
-      tool !== null ||
-      inPlaceRef.current.active ||
-      interaction.mode === 'sketch' ||
-      faceRepair !== null ||
-      datumRepair !== null ||
-      toFacePick !== null ||
-      extrudeEditRef.current !== null ||
-      movePreview !== null ||
-      commentPlacingRef.current
-    ) {
-      setStatus('Finish or cancel what is open, then pick the section plane.', {
-        refusal: true
-      });
+    const refusal = sectionPickRefusal();
+    if (refusal) {
+      setStatus(
+        refusal,
+        refusal === SECTION_PICK_NOTHING
+          ? { immediate: true }
+          : { refusal: true }
+      );
       return;
     }
     setSectionPick(true);
-    setStatus(SECTION_PICK_PROMPT, { immediate: true });
+    promptSectionPick({ immediate: true });
   }
 
   /**
@@ -17327,7 +17353,7 @@ export function App() {
    */
   function handleSectionPick(selection: TopologySelection | null) {
     if (!selection) {
-      setStatus(SECTION_PICK_PROMPT);
+      promptSectionPick({ miss: true });
       return;
     }
     if (sectionPickWhileUpdating()) return;
@@ -42480,12 +42506,13 @@ export function App() {
     {
       id: 'view-section-pick',
       label: sectionPick
-        ? 'Section: cancel the plane pick'
-        : 'Section: pick a plane',
+        ? 'Section: cancel the pick'
+        : 'Section: pick a face or plane',
       group: 'View',
       keywords: ['section', 'cut', 'clip', 'plane', 'face', 'pick'],
       icon: <SquareSplitVertical size={16} aria-hidden="true" />,
-      disabledReason: viewerBodies.length === 0 ? 'Create a body first' : null,
+      // Armed, it cancels, which is never refused.
+      disabledReason: sectionPick ? null : sectionPickRefusal(),
       run: toggleSectionPick
     },
     {
@@ -45327,7 +45354,15 @@ export function App() {
               }
             }}
             onDirectManipulationChange={(dragging, source) => {
-              if (source === 'move') {
+              setFaceResizeDragHeld((held) =>
+                faceResizeHeld(held, dragging, source)
+              );
+              // A face's resize and a torn-down scene own no operation.
+              if (
+                source === 'move' ||
+                source === 'face' ||
+                source === 'teardown'
+              ) {
                 return;
               }
               if (interactionRef.current.mode === 'region') {
