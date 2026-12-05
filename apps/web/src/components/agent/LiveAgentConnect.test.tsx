@@ -9,7 +9,10 @@ import {
   requestAgentConnectLink
 } from '../../lib/agent/agentConnectLink';
 import { liveAgentConnections } from '../../lib/agent/liveAgentConnections';
-import { ASSISTANT_CONSENT_STOPPED_EVENT } from '../../lib/e2ee/assistantConsentGrants';
+import {
+  ASSISTANT_CONSENT_STOPPED_EVENT,
+  ASSISTANT_STOP_PREFIX
+} from '../../lib/e2ee/assistantConsentGrants';
 import type * as AgentRelayModule from '../../lib/agent/agentRelay';
 import type { LiveAgentHost } from '../../lib/agent/liveAgentWorkspace';
 import { fakeRelayModule } from '../../test/fakeRelayAgentPipe';
@@ -328,6 +331,39 @@ describe('LiveAgentConnect', () => {
     );
     expect(mocks.sessions[0]?.closed).toBe(true);
     expect(mocks.relay!.relays[0]!.closedByTab()).toBe(true);
+  });
+
+  it('another tab reserving a stop generation is not a Stop; changing one is', async () => {
+    const user = userEvent.setup();
+    mocks.check.mockResolvedValue({ kind: 'allowed' });
+    render(
+      <LiveAgentConnect
+        {...props({ project: { id: 'p1', name: 'Secret', encrypted: true } })}
+      />
+    );
+    const card = await openCard();
+    await user.click(within(card).getByRole('button', { name: 'Approve' }));
+    await vi.waitFor(() => expect(mocks.sessions).toHaveLength(1));
+    const key = `${ASSISTANT_STOP_PREFIX}u1:p1`;
+    // The assistant's prompt opening in another tab creates the key.
+    await act(async () => {
+      window.dispatchEvent(
+        new StorageEvent('storage', { key, oldValue: null, newValue: 'g1' })
+      );
+      await Promise.resolve();
+    });
+    expect(mocks.sessions[0]?.closed).toBe(false);
+    expect(mocks.relay!.relays[0]!.closedByTab()).toBe(false);
+    // A Stop there moves the generation.
+    act(() => {
+      window.dispatchEvent(
+        new StorageEvent('storage', { key, oldValue: 'g1', newValue: 'g2' })
+      );
+    });
+    expect((await screen.findByRole('status')).textContent).toContain(
+      'withdrawn'
+    );
+    expect(mocks.sessions[0]?.closed).toBe(true);
   });
 
   it('a user made a viewer while the card is open cannot approve', async () => {

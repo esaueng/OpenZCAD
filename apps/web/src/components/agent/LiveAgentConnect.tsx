@@ -133,8 +133,13 @@ export function LiveAgentConnect({
       );
     };
     const storage = (event: StorageEvent) => {
-      if (event.key === null || isAssistantGrantKey(event.key))
-        liveAgentConnections.consentStopped(null, event.key ?? undefined);
+      if (event.key !== null && !isAssistantGrantKey(event.key)) return;
+      // A Stop replaces or removes an existing generation. A new key is
+      // only the assistant reserving one before its own prompt: no Stop,
+      // so sessions just verify again.
+      const stopKey =
+        event.key !== null && event.oldValue !== null ? event.key : undefined;
+      liveAgentConnections.consentStopped(null, stopKey);
     };
     window.addEventListener(ASSISTANT_CONSENT_STOPPED_EVENT, stopped);
     window.addEventListener('storage', storage);
