@@ -1,7 +1,6 @@
 import type { Locator, Page } from '@playwright/test';
 import type { GeometryBodyRepresentation } from '@openzcad/shared';
 import {
-  clickWorldPoint,
   createPrimitiveInPlace,
   enterCommandValue,
   expect,
@@ -11,15 +10,14 @@ import {
   pressTool,
   revealModelPanel,
   stubApi,
-  test,
-  waitForStillViewport
+  test
 } from './openzcad-fixtures';
 
 /**
  * M11 (schema v167): a Split by several tools in one step, through the real
- * workspace. A 10 mm cube is cut by x = 5 (its +X face slid 5 in) and, as a
- * second tool added on the card, by the typed plane z = 5: four 5 × 5 × 10
- * pieces of 250 mm³ each, 1000 in all. Root-test twin with the closed-form
+ * workspace. A 10 mm cube is cut by the typed plane x = 5 and, as a second
+ * tool added on the card, by the typed plane z = 5: four 5 × 5 × 10 pieces
+ * of 250 mm³ each, 1000 in all. Root-test twin with the closed-form
  * oracles: `test/multi-tool-split.test.ts`.
  */
 
@@ -76,7 +74,10 @@ async function storedSplit(
       new Promise<
         {
           name: string;
-          nodes: Record<string, { kind: string; data?: Record<string, unknown> }>;
+          nodes: Record<
+            string,
+            { kind: string; data?: Record<string, unknown> }
+          >;
         }[]
       >((resolve, reject) => {
         const request = indexedDB.open('openzcad-v2');
@@ -109,7 +110,7 @@ async function storedSplit(
 const done = (bar: Locator) => bar.getByRole('button', { name: /Done/ });
 
 async function openOptions(bar: Locator) {
-  const options = bar.locator('details.in-place-command-options');
+  const options = bar.locator('details.in-place-command-parameters');
   if ((await options.getAttribute('open')) === null) {
     await options.locator('summary').click();
   }
@@ -117,7 +118,7 @@ async function openOptions(bar: Locator) {
 }
 
 async function closeOptions(bar: Locator) {
-  const options = bar.locator('details.in-place-command-options');
+  const options = bar.locator('details.in-place-command-parameters');
   if ((await options.getAttribute('open')) !== null) {
     await options.locator('summary').click();
   }
@@ -146,14 +147,17 @@ test(
     const historyRows = page.locator('.feature-row:not(.is-sketch)');
     const rowsBefore = await historyRows.count();
 
-    // 1. The first tool: the +X face, slid 5 in to x = 5.
+    // 1. The first tool, typed: x = 5.
     await pressTool(page, /^Split — /);
     await pickObjectsBody(page, 'Cube');
     const bar = page.getByRole('group', { name: 'Split command' });
     await expect(bar).toContainText('Pick a plane or flat face');
-    await waitForStillViewport(page);
-    await clickWorldPoint(page, [10, 5, 5]);
-    await enterCommandValue(page, 'offset', '-5');
+    await openOptions(bar);
+    await pickBarChoice(bar, 'Plane', 'Typed');
+    await closeOptions(bar);
+    await enterCommandValue(page, 'planeNZ', '0');
+    await enterCommandValue(page, 'planeNX', '1');
+    await enterCommandValue(page, 'planeOX', '5');
     await expect(done(bar)).toBeEnabled({ timeout: 30_000 });
     await expect
       .poll(() => drawnVolumes(page), { timeout: 30_000 })
@@ -184,9 +188,9 @@ test(
       '4 pieces'
     );
     // The Keep original choice stays on the card beside the tools.
-    await expect(bar.locator('details.in-place-command-options')).toContainText(
-      'Original'
-    );
+    await expect(
+      bar.locator('details.in-place-command-parameters')
+    ).toContainText('Original');
     await closeOptions(bar);
 
     // 4. Done: one History row, four bodies, the tools and pieces stored.

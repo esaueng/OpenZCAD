@@ -84,7 +84,9 @@ export function exactPatchTargets(
       ids?.bodyId ?? payload.targetBodyId,
       ids?.secondBodyId,
       // M11 (v167): and every further piece of a Split by several tools.
-      ...(Array.isArray(ids?.moreBodyIds) ? ids.moreBodyIds : []),
+      ...(Array.isArray(ids?.moreBodyIds)
+        ? (ids.moreBodyIds as unknown[])
+        : []),
       ...stamps
     ].flatMap((bodyId) =>
       typeof bodyId === 'string'

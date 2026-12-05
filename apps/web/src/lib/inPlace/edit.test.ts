@@ -855,7 +855,11 @@ describe('an untouched edit writes the feature back as stored', () => {
     ]);
     expect(armed.seed.options.planeMode).toBe('typed');
     expect(
-      untouched(feature(data), {}, { ...EDIT_CTX, datumPlaneUsable: () => true })
+      untouched(
+        feature(data),
+        {},
+        { ...EDIT_CTX, datumPlaneUsable: () => true }
+      )
     ).toMatchObject({
       state: {
         operation: 'split',

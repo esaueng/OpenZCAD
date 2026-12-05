@@ -5205,8 +5205,8 @@ describe('useInPlaceCommand: a Split by several tools', () => {
     normal: { x: 0, y: 1, z: 0 }
   };
   const valueOf = (request: InPlaceRequest | undefined) =>
-    (request as unknown as { state: { value: Record<string, unknown> } })
-      ?.state.value;
+    (request as unknown as { state: { value: Record<string, unknown> } })?.state
+      .value;
 
   it('holds the slid plane, asks for the next, and lets a tool go again', async () => {
     const { hook, built } = setup();
@@ -5226,9 +5226,9 @@ describe('useInPlaceCommand: a Split by several tools', () => {
     });
     expect(held).toBe(true);
     expect(hook.result.current.slots.plane).toBeNull();
-    expect(hook.result.current.slots.splitTools?.map((tool) => tool.label)).toEqual(
-      ['X = 5']
-    );
+    expect(
+      hook.result.current.slots.splitTools?.map((tool) => tool.label)
+    ).toEqual(['X = 5']);
     // The held tool alone is the one-plane Split; the slide starts over.
     expect(hook.result.current.values.offset ?? 0).toBe(0);
     act(() => {

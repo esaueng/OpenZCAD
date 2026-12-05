@@ -7593,8 +7593,7 @@ function reconcileSplitPieces(
         at,
         ...parent.childIds.map((id, index) => {
           const child = document.nodes[id];
-          return child?.kind === 'body' &&
-            child.featureId === feature.featureId
+          return child?.kind === 'body' && child.featureId === feature.featureId
             ? index
             : -1;
         })

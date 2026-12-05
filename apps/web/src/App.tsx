@@ -31705,10 +31705,13 @@ export function App() {
     ) {
       return null;
     }
-    const submission = buildModelingOperationSubmission(
-      request.state,
-      []
-    );
+    let submission: ReturnType<typeof buildModelingOperationSubmission>;
+    try {
+      submission = buildModelingOperationSubmission(request.state, []);
+    } catch {
+      // A request the command itself refuses is refused there, by name.
+      return null;
+    }
     if (submission.operation !== 'split' || !submission.input.tools) {
       return null;
     }
@@ -31925,7 +31928,8 @@ export function App() {
         built.data &&
         edit.data.featureKind === 'split'
       ) {
-        const feature = live ?? findFeature(managerRef.current!.document, edit.featureId);
+        const feature =
+          live ?? findFeature(managerRef.current!.document, edit.featureId);
         if (!feature?.bodyId || feature.data.featureKind !== 'split') {
           throw new Error(`${edit.name} cannot be edited this way.`);
         }
@@ -33616,20 +33620,20 @@ export function App() {
         }))
       }
     : inPlaceSpec?.edgeMode
-    ? {
-        label:
-          inPlace.tool === 'chamfer' ? 'Chamfered edges' : 'Filleted edges',
-        minimum: 1,
-        items: inPlace.slots.edges.map((edge) => {
-          const owner = representations[edge.bodyId];
-          return {
-            id: String(edge.hash),
-            name: edgeLabel(owner, edge.hash, edge.topologyId || undefined),
-            ...(owner ? { owner: owner.name } : {})
-          };
-        })
-      }
-    : null;
+      ? {
+          label:
+            inPlace.tool === 'chamfer' ? 'Chamfered edges' : 'Filleted edges',
+          minimum: 1,
+          items: inPlace.slots.edges.map((edge) => {
+            const owner = representations[edge.bodyId];
+            return {
+              id: String(edge.hash),
+              name: edgeLabel(owner, edge.hash, edge.topologyId || undefined),
+              ...(owner ? { owner: owner.name } : {})
+            };
+          })
+        }
+      : null;
   function runInPlaceAction(actionId: string) {
     const command = inPlaceRef.current;
     if (actionId === 'all-edges' && inPlaceEdgeBody) {

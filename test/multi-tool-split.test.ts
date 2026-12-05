@@ -44,12 +44,17 @@ import {
  */
 const CUBE = 1000;
 
-const plane = (
-  axis: 'x' | 'y' | 'z',
-  at: number
-): ModelingPlaneReference => ({
-  origin: { x: axis === 'x' ? at : 0, y: axis === 'y' ? at : 0, z: axis === 'z' ? at : 0 },
-  normal: { x: axis === 'x' ? 1 : 0, y: axis === 'y' ? 1 : 0, z: axis === 'z' ? 1 : 0 }
+const plane = (axis: 'x' | 'y' | 'z', at: number): ModelingPlaneReference => ({
+  origin: {
+    x: axis === 'x' ? at : 0,
+    y: axis === 'y' ? at : 0,
+    z: axis === 'z' ? at : 0
+  },
+  normal: {
+    x: axis === 'x' ? 1 : 0,
+    y: axis === 'y' ? 1 : 0,
+    z: axis === 'z' ? 1 : 0
+  }
 });
 
 function cube(): { document: ProjectDocument; cubeId: BodyId } {
@@ -64,7 +69,10 @@ function cube(): { document: ProjectDocument; cubeId: BodyId } {
   return { document, cubeId: document.bodyOrder[0]! };
 }
 
-function bodyName(document: ProjectDocument, bodyId: BodyId): string | undefined {
+function bodyName(
+  document: ProjectDocument,
+  bodyId: BodyId
+): string | undefined {
   return Object.values(document.nodes).find(
     (node) => node.kind === 'body' && node.bodyId === bodyId
   )?.name;
@@ -127,9 +135,7 @@ describe('Split by several tools: document contract', () => {
       [1, 2, 3, 4].map((index) => `${source} (piece ${index})`)
     );
     for (const bodyId of bodies.slice(2)) {
-      expect(split.document.nodes[splitPieceNodeId(bodyId)]?.kind).toBe(
-        'body'
-      );
+      expect(split.document.nodes[splitPieceNodeId(bodyId)]?.kind).toBe('body');
     }
   });
 
@@ -160,7 +166,9 @@ describe('Split by several tools: document contract', () => {
         secondBodyId: 'b'
       })
     ).toMatch(/second body/);
-    expect(splitPiecesProblem({ tools: [], pieces: [] })).toMatch(/at least one tool/);
+    expect(splitPiecesProblem({ tools: [], pieces: [] })).toMatch(
+      /at least one tool/
+    );
   });
 
   it('refuses a v166 document that cuts by several tools', () => {
@@ -284,9 +292,9 @@ describe('Split by several tools: document contract', () => {
       pieceSides: allSplitSides(2)
     }).document;
     expect(datumPlaneDependents(split, datum.featureId)).toEqual(['Split']);
-    expect(() =>
-      deleteFeature(split, { featureId: datum.featureId })
-    ).toThrow(/Split/);
+    expect(() => deleteFeature(split, { featureId: datum.featureId })).toThrow(
+      /Split/
+    );
   });
 });
 
@@ -320,9 +328,13 @@ describe('Split by several tools: exact build', () => {
     return { ...split, cubeId };
   }
 
-  function pieceVolumes(document: ProjectDocument, derived: ProjectDocument['derived']) {
+  function pieceVolumes(
+    document: ProjectDocument,
+    derived: Awaited<ReturnType<ExactKernelAdapter['syncDocument']>>
+  ): number[] {
     return splitData(document).data.pieces!.map(
-      (piece) => derived.bodyRepresentations[piece.bodyId]?.volume ?? NaN
+      (piece): number =>
+        derived.bodyRepresentations[piece.bodyId]?.volume ?? Number.NaN
     );
   }
 
@@ -354,7 +366,11 @@ describe('Split by several tools: exact build', () => {
   });
 
   it('keeps the original whole beside the pieces when asked', async () => {
-    const split = splitBy([plane('x', 5), plane('y', 5)], allSplitSides(2), true);
+    const split = splitBy(
+      [plane('x', 5), plane('y', 5)],
+      allSplitSides(2),
+      true
+    );
     const derived = await adapter.syncDocument(split.document);
     expect(derived.warnings).toEqual([]);
     for (const volume of pieceVolumes(split.document, derived)) {
@@ -386,7 +402,10 @@ describe('Split by several tools: exact build', () => {
   });
 
   it('refuses a tool that misses the body by its number, and builds nothing', async () => {
-    const split = splitBy([plane('x', 5), plane('x', 20)], ['++', '+-', '-+', '--']);
+    const split = splitBy(
+      [plane('x', 5), plane('x', 20)],
+      ['++', '+-', '-+', '--']
+    );
     const derived = await adapter.syncDocument(split.document);
     const warning = derived.featureWarnings?.find(
       (entry) => entry.kernelRefusal?.code === 'split_tool_misses_body'

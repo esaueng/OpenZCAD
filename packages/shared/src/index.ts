@@ -1249,7 +1249,9 @@ export const MAX_SPLIT_TOOLS = 6;
 
 /** M11 (schema v167): every tool a Split cuts by, `plane` first. */
 export function splitToolPlanes(data: FeatureData): ModelingPlaneReference[] {
-  return data.featureKind === 'split' ? [data.plane, ...(data.tools ?? [])] : [];
+  return data.featureKind === 'split'
+    ? [data.plane, ...(data.tools ?? [])]
+    : [];
 }
 
 /**
