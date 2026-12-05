@@ -132,6 +132,29 @@ describe('sectionCutOnDatum', () => {
     expect(pick.ok && pick.section.offset).toBe(6);
   });
 
+  it('moves into the nearest body when the middle falls in the gap too', () => {
+    // Z 0–1 and Z 3–4 with a datum at Z 2: the middle of the model is the
+    // datum itself, so the cut starts in the middle of a body instead.
+    const { featureId, resolved } = withDatum(2);
+    const gapFrame = { ...lidFrame, origin: { x: 0, y: 0, z: 2 } };
+    const pair = [
+      {
+        bbox: { min: { x: 0, y: 0, z: 0 }, max: { x: 40, y: 40, z: 1 } },
+        consumed: false
+      },
+      {
+        bbox: { min: { x: 0, y: 0, z: 3 }, max: { x: 40, y: 40, z: 4 } },
+        consumed: false
+      }
+    ];
+    const pick = sectionCutOnDatum(resolved(gapFrame), featureId, pair);
+    expect(pick.ok).toBe(true);
+    if (!pick.ok) return;
+    // Both bodies are 1 mm from the plane; the first found, below it, at
+    // Z 0.5.
+    expect(pick.section.offset).toBe(-1.5);
+  });
+
   it('stays at a datum that cuts one body of several', () => {
     const { featureId, resolved } = withDatum(10);
     const stacked = [

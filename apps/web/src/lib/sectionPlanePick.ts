@@ -178,7 +178,8 @@ function strictPlaneOffset(document: ProjectDocument) {
  * that cuts no body on screen (a datum above the part, or in the gap between
  * two) starts at the middle of the model along its normal instead, on the
  * slider's grid, so the first cut shows something rather than everything or
- * nothing.
+ * nothing. Where that middle falls in a gap too, it starts in the middle of
+ * the body nearest the plane.
  */
 function sectionCutOnPlane(
   source: Exclude<SectionPlaneSource, { kind: 'axis' }>,
@@ -204,14 +205,37 @@ function sectionCutOnPlane(
   const span = sectionRangeForBodies(atPlane, bodies);
   if (!span) return { ok: false, reason: SECTION_NOTHING_TO_CUT };
   // Each body on its own: the span of them all runs across any gap.
-  const cutsABody = bodies.some((body) => {
+  const ranges = bodies.flatMap((body) => {
     const own = sectionRangeForBodies(atPlane, [body]);
-    return own !== null && own.min < 0 && own.max > 0;
+    return own ? [own] : [];
   });
-  const offset = cutsABody
-    ? 0
-    : snapSectionOffset((span.min + span.max) / 2, span);
-  return { ok: true, section: { ...atPlane, offset } };
+  const cuts = (offset: number) =>
+    ranges.some((own) => own.min < offset && offset < own.max);
+  return {
+    ok: true,
+    section: { ...atPlane, offset: firstCut(ranges, span, cuts) }
+  };
+}
+
+/** Where {@link sectionCutOnPlane} starts: see there. */
+function firstCut(
+  ranges: readonly { min: number; max: number }[],
+  span: { min: number; max: number },
+  cuts: (offset: number) => boolean
+): number {
+  if (cuts(0)) return 0;
+  const middle = snapSectionOffset((span.min + span.max) / 2, span);
+  if (cuts(middle)) return middle;
+  // The body whose range lies nearest the plane, by the gap between them.
+  const gap = (own: { min: number; max: number }) =>
+    own.min > 0 ? own.min : -own.max;
+  const nearest = ranges.reduce((best, own) =>
+    gap(own) < gap(best) ? own : best
+  );
+  const inside = (nearest.min + nearest.max) / 2;
+  const snapped = snapSectionOffset(inside, span);
+  // A body thinner than a step keeps its own middle, off the grid.
+  return snapped > nearest.min && snapped < nearest.max ? snapped : inside;
 }
 
 /**

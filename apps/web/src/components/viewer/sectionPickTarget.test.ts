@@ -49,6 +49,19 @@ describe('sectionPickTarget', () => {
     ).toBe('datum');
   });
 
+  it('takes a ghost plane 0.04 mm in front of a datum from near or far', () => {
+    for (const ghost of [100, 500]) {
+      expect(
+        sectionPickTarget({
+          ghost,
+          face: null,
+          sketch: null,
+          datum: ghost + 0.04
+        })
+      ).toBe('ghost');
+    }
+  });
+
   it('takes a ghost plane in front of a sketch or a datum', () => {
     expect(
       sectionPickTarget({ ghost: 50, face: top, sketch: 60, datum: null })

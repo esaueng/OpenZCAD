@@ -29,11 +29,14 @@ export function sectionPickTarget(hits: {
   // A ghost plane wins through faces (see ghostPlaneTakesPick), but not
   // through a sketch's profile or a datum plane in front of it: those are
   // what the click meant. One level with the ghost, on its own plane, is
-  // the same plane named, so it wins too.
+  // the same plane named, so it wins too. Level means within the ray's
+  // float roundoff, a millionth of the distance: a coarser share of it let
+  // the camera's distance alone decide a plane a few hundredths of a
+  // millimetre behind the ghost.
   if (
     ghost !== null &&
     ghostPlaneTakesPick(ghost, face) &&
-    ghost < plane - Math.max(1e-6, 1e-4 * ghost)
+    ghost < plane - Math.max(1e-6, 1e-6 * ghost)
   ) {
     return 'ghost';
   }
