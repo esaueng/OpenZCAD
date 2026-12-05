@@ -49,7 +49,16 @@ type PlaneSource = Exclude<SectionPlaneSource, { kind: 'axis' }>;
 export type SectionSourceLostReason = 'gone' | 'unresolved';
 
 export type SectionSourcePlane =
-  | { status: 'resolved'; basis: SectionPlaneBasis }
+  | {
+      status: 'resolved';
+      basis: SectionPlaneBasis;
+      /**
+       * Found again on a face, whose normal's sign the resolver guesses
+       * from the frame it was first attached with: a cut on it is turned
+       * to face the way it did (see `facing`).
+       */
+      onFace?: true;
+    }
   | { status: 'lost'; reason: SectionSourceLostReason };
 
 /**
@@ -76,7 +85,8 @@ export function resolveSectionSource(
           sketch.planeRef,
           strictPlaneOffset(document),
           name
-        )
+        ),
+        sketch.planeRef.type === 'face'
       );
     } catch {
       return lost('unresolved');
@@ -114,7 +124,8 @@ export function resolveSectionSource(
         ref,
         strictPlaneOffset(document),
         source.label
-      )
+      ),
+      ref.type === 'face'
     );
   } catch (error) {
     return lost(
@@ -126,17 +137,18 @@ export function resolveSectionSource(
   }
 }
 
-function resolved(plane: {
-  origin: Vector3;
-  normal: Vector3;
-}): SectionSourcePlane {
+function resolved(
+  plane: { origin: Vector3; normal: Vector3 },
+  onFace = false
+): SectionSourcePlane {
   const { origin, normal } = plane;
   return {
     status: 'resolved',
     basis: {
       origin: [origin.x, origin.y, origin.z],
       normal: [normal.x, normal.y, normal.z]
-    }
+    },
+    ...(onFace ? { onFace: true as const } : {})
   };
 }
 
@@ -193,13 +205,13 @@ export function followSectionSource(
       ...(bodyId ? { bodyId } : {})
     };
   }
-  // Only a face's normal is found again with a guessed sign (its pick is
-  // the seed); a datum's or a sketch's is authored, and a datum turned
-  // past square is meant to carry its cut over with it.
-  const basis =
-    source.kind === 'reference' && source.ref.type === 'face'
-      ? facing(plane.basis, section.basis?.normal)
-      : plane.basis;
+  // Only a face's normal is found again with a guessed sign (its first
+  // attachment is the seed), whether the cut is on the face or on a sketch
+  // drawn on it; a datum's, or a sketch's on a datum or an origin plane,
+  // is authored, and one turned past square carries its cut over with it.
+  const basis = plane.onFace
+    ? facing(plane.basis, section.basis?.normal)
+    : plane.basis;
   const atPlane: SectionViewSettings = {
     ...section,
     plane: nearestSectionAxis(basis.normal),

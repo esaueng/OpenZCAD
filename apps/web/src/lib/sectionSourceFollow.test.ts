@@ -360,6 +360,45 @@ describe('followSectionSource keeps the side it cuts away', () => {
     expect(second.section.flipped).toBe(first.section.flipped);
   });
 
+  it('when a face a sketch is drawn on turns past square', () => {
+    // A sketch attached to the box top by the face's own reference: its
+    // plane is found again by the same face resolver, sign and all.
+    const picked = pickedTop(10);
+    const { ref } = faceSource(picked);
+    const onTurned = (degrees: number) => {
+      const turned = turnedTop(degrees);
+      const { document, sketchId } = addSketchFeature(built([turned]), {
+        name: 'Lid sketch',
+        planeRef: ref
+      });
+      return { document, sketchId, turned };
+    };
+    const at89 = onTurned(89);
+    const cut: SectionViewSettings = {
+      ...picked,
+      source: { kind: 'sketch', sketchId: at89.sketchId, label: 'Lid sketch' }
+    };
+    const first = followSectionSource(cut, onFaces(at89.document), [
+      at89.turned
+    ]);
+    if (first?.kind !== 'moved') throw new Error('The sketch did not move.');
+    const at91 = onTurned(91);
+    const second = followSectionSource(
+      {
+        ...first.section,
+        source: { kind: 'sketch', sketchId: at91.sketchId, label: 'Lid sketch' }
+      },
+      onFaces(at91.document),
+      [at91.turned]
+    );
+    if (second?.kind !== 'moved') throw new Error('The sketch did not move.');
+    const [a, b] = [first.section.basis!.normal, second.section.basis!.normal];
+    expect(a[0] * b[0] + a[1] * b[1] + a[2] * b[2]).toBeCloseTo(
+      Math.cos((2 * Math.PI) / 180),
+      9
+    );
+  });
+
   it('and reads a face found reversed as the plane it was', () => {
     const picked = pickedTop(10);
     const { source, ref } = faceSource(picked);
