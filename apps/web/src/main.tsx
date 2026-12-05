@@ -22,6 +22,7 @@ import {
   installRuntimeErrorCapture,
   readStoredErrors
 } from './lib/activityLog';
+import { startAgentConnectLink } from './lib/agent/agentConnectLink';
 import { installAccountRecordRotation } from './lib/e2ee/accountRecordRotation';
 import { mark } from './lib/perf';
 import { installRuntimeDiagnostics } from './lib/runtimeDiagnostics';
@@ -72,6 +73,9 @@ void import('./lib/activityLogPersistence').then(
     restoreActivityLog({ stored: storedErrors, loadedAt }),
   () => undefined
 );
+// L21: an `/agent-connect#<slot>.<secret>` link leaves the address bar and
+// history before anything else reads the URL.
+startAgentConnectLink();
 // Uncaught errors join the activity log (Settings › Activity log).
 installRuntimeErrorCapture();
 // Opt-in fixed diagnostic codes: unresponsive page and out-of-memory signals.

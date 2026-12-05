@@ -40,6 +40,7 @@ import type {
 } from '@openzcad/shared';
 import {
   isE2eeAssistantConsentStorageReady,
+  isE2eeLiveAgentConsentStorageReady,
   isE2eeMlsProposalStorageReady
 } from '@openzcad/cloudflare-adapters';
 import {
@@ -178,6 +179,17 @@ export async function accessCleanupStatements(
           db
             .prepare(
               `DELETE FROM e2ee_assistant_consents
+               WHERE project_id = ? AND user_id = ? AND ${landedSql}`
+            )
+            .bind(projectId, userId, ...landedBinds)
+        ]
+      : []),
+    // A live local agent's consent goes with the membership too (0086).
+    ...((await isE2eeLiveAgentConsentStorageReady(db))
+      ? [
+          db
+            .prepare(
+              `DELETE FROM e2ee_live_agent_consents
                WHERE project_id = ? AND user_id = ? AND ${landedSql}`
             )
             .bind(projectId, userId, ...landedBinds)

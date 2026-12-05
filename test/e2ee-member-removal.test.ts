@@ -90,24 +90,36 @@ const wrapsOf = (srv: Server, projectId: string, userId: string) =>
     userId
   )[0]!.n;
 
+/** The assistant's consent and a live agent's (migration 0086), alike. */
+const CONSENT_TABLES = [
+  'e2ee_assistant_consents',
+  'e2ee_live_agent_consents'
+] as const;
+
 function consentRow(srv: Server, projectId: string, userId: string) {
-  srv.db
-    .prepare(
-      `INSERT INTO e2ee_assistant_consents
-         (user_id, project_id, allowed, copy_version, route, record,
-          record_mac, sequence, updated_at)
-       VALUES (?, ?, 1, 1, 'r', 'x', ?, 1, ?)`
-    )
-    .run(userId, projectId, 'A'.repeat(43), NOW);
+  for (const table of CONSENT_TABLES)
+    srv.db
+      .prepare(
+        `INSERT INTO ${table}
+           (user_id, project_id, allowed, copy_version, route, record,
+            record_mac, sequence, updated_at)
+         VALUES (?, ?, 1, 1, 'r', 'x', ?, 1, ?)`
+      )
+      .run(userId, projectId, 'A'.repeat(43), NOW);
 }
 
-const consentsOf = (srv: Server, projectId: string) =>
-  rows<{ user_id: string }>(
-    srv,
-    `SELECT user_id FROM e2ee_assistant_consents WHERE project_id = ?
-     ORDER BY user_id`,
-    projectId
-  ).map((row) => row.user_id);
+/** Who still has a consent row; both tables must agree. */
+const consentsOf = (srv: Server, projectId: string) => {
+  const [assistant, agent] = CONSENT_TABLES.map((table) =>
+    rows<{ user_id: string }>(
+      srv,
+      `SELECT user_id FROM ${table} WHERE project_id = ? ORDER BY user_id`,
+      projectId
+    ).map((row) => row.user_id)
+  );
+  expect(agent).toEqual(assistant);
+  return assistant!;
+};
 
 const proposals = (srv: Server, projectId: string) =>
   rows<{

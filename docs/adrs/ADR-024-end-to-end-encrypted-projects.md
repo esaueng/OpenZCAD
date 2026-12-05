@@ -986,6 +986,30 @@ asks every account once, before its first request on any project, whether to
 use it at all; the Worker enforces that answer (`ASSISTANT_DATA_CONSENT_REQUIRED`),
 and an encrypted project still needs its own per-project consent as well.
 
+Live local agents (2026-12-05, L21 slice B5, owner decision D3). A local MCP
+agent connected to the open tab through the live bridge receives plaintext
+tool results on the user's own machine, over the end-to-end encrypted relay
+channel, and passes them to whatever model it uses. On an encrypted project
+the tab asks before the agent's session exists, with a per-project record
+of its own beside the assistant's: the same canonical format with its own
+`kind` (`live-agent-consent`) and its own HKDF label for the MAC under the
+account key (`OpenZCAD E2EE v1 live agent consent mac`), its own per-device
+sequence pin, its own table (`e2ee_live_agent_consents`, migration 0086,
+the same erasure fences, forward-only sequence and live row) and route
+(`/api/e2ee/live-agent-consents`), naming the route `local-agent|v1` and the
+agent's own copy series (`LIVE_AGENT_CONSENT_COPY_VERSION` = 1). Neither kind
+opens as the other, so the Worker cannot replay one as the other, and
+allowing or revoking one never replaces or re-prompts the other (owner
+decision, 2026-12-05). Its copy names the local agent instead of a provider
+route, lists what the tools return (including `get_view_image`'s picture of
+the view) and says that what the agent's model has received cannot be
+recalled. Settings › Encryption › Local agent access lists and revokes it; a
+Revoke ends this device's sessions on the project at once and asks again
+here until an Allow replaces it. Rotation, membership removal, the reverse
+migration, project purge and profile erasure carry or remove it as they do
+the assistant's. The assistant's record, checks and gate are unchanged. The
+plaintext reaches only the user's machine; the Worker relays ciphertext.
+
 ### Settled product decisions
 
 | Question                           | Decision                                                                                                                                                               |

@@ -134,6 +134,8 @@ const ENCRYPTED_TABLES = [
   'e2ee_group_resets',
   // Phase 5 and 6 rows kept beside the group (migrations 0038, 0039, 0041).
   'e2ee_assistant_consents',
+  // A live local agent's consents (L21 B5, migration 0086).
+  'e2ee_live_agent_consents',
   'e2ee_mls_proposals',
   'e2ee_welcomes',
   'e2ee_key_packages',
@@ -152,6 +154,14 @@ function insertSettledSharingRows(srv: Server, projectId: string): void {
          (user_id, project_id, allowed, copy_version, route, record,
           record_mac, sequence, updated_at)
        VALUES (?, ?, 1, 1, '/api/ai', 'record', ?, 1, 'now')`
+    )
+    .run(OWNER, projectId, 'm'.repeat(43));
+  srv.db
+    .prepare(
+      `INSERT INTO e2ee_live_agent_consents
+         (user_id, project_id, allowed, copy_version, route, record,
+          record_mac, sequence, updated_at)
+       VALUES (?, ?, 1, 1, 'local-agent|v1', 'record', ?, 1, 'now')`
     )
     .run(OWNER, projectId, 'm'.repeat(43));
   srv.db

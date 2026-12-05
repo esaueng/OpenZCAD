@@ -233,6 +233,7 @@ import {
   useReducer,
   useRef,
   useState,
+  useSyncExternalStore,
   type ChangeEvent,
   type ComponentProps,
   type JSXElementConstructor
@@ -240,6 +241,7 @@ import {
 import { useRetryingImport } from './hooks/useRetryingImport';
 import { ExportDialogBoundary } from './components/ExportDialogBoundary';
 import {
+  Bot,
   Box,
   DraftingCompass,
   Camera,
@@ -322,6 +324,12 @@ import type {
   LiveAgentCheck,
   LiveAgentHost
 } from './lib/agent/liveAgentWorkspace';
+import {
+  agentConnectActive,
+  agentConnectState,
+  requestAgentConnectCode,
+  subscribeAgentConnect
+} from './lib/agent/agentConnectLink';
 import {
   appendRevision,
   createCheckpoint,
@@ -1596,6 +1604,13 @@ function withSuspense<P extends object>(Lazy: JSXElementConstructor<P>) {
 const SharePage = preloadableSlot('Shared link', () =>
   import('./components/SharePage').then((module) => ({
     default: module.SharePage
+  }))
+);
+// L21: the live agent connect card and pills, loaded only once a link, a
+// connect-code request or a connection exists.
+const LiveAgentConnect = preloadableLazy(() =>
+  import('./components/agent/LiveAgentConnect').then((module) => ({
+    default: module.LiveAgentConnect
   }))
 );
 const LazyNumericKeypad = preloadableLazy(() =>
@@ -22996,6 +23011,29 @@ export function App() {
         { base, commands }
       )
   };
+  // L21 B5: an `/agent-connect` link opened in another tab is handed to
+  // this one while it has a project open and nothing waiting.
+  const agentConnect = useSyncExternalStore(
+    subscribeAgentConnect,
+    agentConnectState
+  );
+  const agentCanTakeRef = useRef(false);
+  agentCanTakeRef.current = doc !== null && agentConnect.request === null;
+  useEffect(() => {
+    // The answering half loads after mount, out of the entry chunk.
+    let stop: (() => void) | null = null;
+    let live = true;
+    void import('./lib/agent/agentConnectHandoff')
+      .then((module) => {
+        if (live)
+          stop = module.listenForAgentConnect(() => agentCanTakeRef.current);
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+      stop?.();
+    };
+  }, []);
   useEffect(() => {
     // The in-process test pipe exists only in `VITE_E2E=1` builds; the
     // constant drops this import from every other bundle.
@@ -42174,6 +42212,37 @@ export function App() {
     </div>
   ) : null;
 
+  const agentConnectOverlay = agentConnectActive(agentConnect) ? (
+    <Suspense fallback={null}>
+      <LiveAgentConnect
+        host={() => liveAgentHostRef.current}
+        project={
+          doc
+            ? {
+                id: doc.projectId,
+                name: doc.name,
+                encrypted: encryptedProjectOpen
+              }
+            : null
+        }
+        userId={session?.userId ?? null}
+        refusal={
+          shareSession
+            ? 'share'
+            : encryptedMemberRole === 'viewer' ||
+                collaboration.role === 'viewer'
+              ? 'viewer'
+              : // A device copy of encrypted data, or a project whose
+                // encryption is unsettled here: the assistant is off for
+                // it, and no consent can be stored for it.
+                assistantHeldEncrypted
+                ? 'unsettled'
+                : null
+        }
+      />
+    </Suspense>
+  ) : null;
+
   if (!doc) {
     return (
       <>
@@ -42292,6 +42361,7 @@ export function App() {
           workspace="Projects"
         />
         {settingsOverlay}
+        {agentConnectOverlay}
         {confirmDialog}
         {pinResetDialog}
         {sharedInvitationDialog}
@@ -43176,6 +43246,18 @@ export function App() {
               if (!current) return;
               void handleDuplicateProject(openProjectSummary(current));
             }
+          } satisfies PaletteCommand
+        ]
+      : []),
+    ...(doc && session && !shareSession
+      ? [
+          {
+            id: 'agent-connect-code',
+            label: 'Connect an agent with a code',
+            group: 'General',
+            keywords: ['agent', 'mcp', 'live', 'claude', 'codex'],
+            icon: <Bot size={16} aria-hidden="true" />,
+            run: requestAgentConnectCode
           } satisfies PaletteCommand
         ]
       : []),
@@ -48747,6 +48829,7 @@ export function App() {
             />
           )}
           {settingsOverlay}
+          {agentConnectOverlay}
           {confirmDialog}
         </>
       }

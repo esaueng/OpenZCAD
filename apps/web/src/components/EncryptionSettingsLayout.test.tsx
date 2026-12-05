@@ -41,7 +41,13 @@ vi.mock('./EncryptedInvitations', () => ({
 }));
 vi.mock('./EncryptedPinReset', () => ({ EncryptedPinRecovery: () => null }));
 vi.mock('./AssistantAccessSettings', () => ({
-  AssistantAccessSettings: () => <div>Assistant access stub</div>
+  AssistantAccessSettings: ({ kind }: { kind?: string }) => (
+    <div>
+      {kind === 'live-agent'
+        ? 'Local agent access stub'
+        : 'Assistant access stub'}
+    </div>
+  )
 }));
 vi.mock('./StopProjectEncryption', () => ({
   StopProjectEncryption: () => null
@@ -127,6 +133,7 @@ describe('Settings › Encryption layout', () => {
     expect(advanced.contains(refresh)).toBe(true);
     expect(advanced.open).toBe(false);
     expect(within(advanced).getByText('Assistant access stub')).toBeTruthy();
+    expect(within(advanced).getByText('Local agent access stub')).toBeTruthy();
     expect(within(advanced).getByText('Your contact code stub')).toBeTruthy();
     // One Unlock group: passkeys and the recovery key.
     expect(screen.getByRole('heading', { name: 'Unlock' })).toBeTruthy();
