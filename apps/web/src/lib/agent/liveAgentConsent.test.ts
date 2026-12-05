@@ -32,6 +32,7 @@ import {
   LIVE_AGENT_STORAGE_UNAVAILABLE,
   LiveAgentLocksUnavailableError,
   createLiveAgentConsentStops,
+  isLiveAgentStopFor,
   liveAgentConsentStops,
   resetLiveAgentConsentStopsForTests
 } from './liveAgentConsentStops';
@@ -801,108 +802,117 @@ describe('the live agent consent', () => {
       expect(agent.rows.size).toBe(0);
     });
 
-    it('refuses an Allow when storage fills while the allowance is stored', async () => {
-      const { deps } = account();
-      let full = false;
-      const filling: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> = {
+    /**
+     * localStorage with a quota, as browsers keep one per origin: every
+     * key and value counts, and a write that would pass it throws. A value
+     * replaced in place needs only its growth. `onSet` runs after a write.
+     */
+    function quota(capacity: number, onSet?: (key: string) => void) {
+      const used = () =>
+        Object.keys(localStorage).reduce(
+          (total, key) =>
+            total + key.length + (localStorage.getItem(key)?.length ?? 0),
+          0
+        );
+      const storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> = {
         getItem: (key) => localStorage.getItem(key),
         setItem: (key, value) => {
-          if (full) throw new DOMException('full', 'QuotaExceededError');
+          const before = localStorage.getItem(key);
+          const after =
+            used() -
+            (before === null ? 0 : key.length + before.length) +
+            key.length +
+            value.length;
+          if (after > capacity)
+            throw new DOMException('full', 'QuotaExceededError');
           localStorage.setItem(key, value);
+          onSet?.(key);
         },
         removeItem: (key) => localStorage.removeItem(key)
       };
+      return { storage, used };
+    }
+    const pendingKey = `openzcad:e2ee-live-agent-stop:v1:revoking:${USER}:${PROJECT}`;
+
+    it('an Allow never takes the space another tab’s Revoke needs (re-check 11)', async () => {
+      const { deps, agent } = account();
+      const locks = new FakeLockManager();
+      // Nearly full: 200 bytes left, room for an Allow's own write (the
+      // old probe: 160) but not for that and a Revoke's pending key (82).
+      localStorage.setItem('filler', 'x'.repeat(1000));
+      const capacity = quota(0).used() + 200;
+      const b = createLiveAgentConsentStops({
+        storage: () => quota(capacity).storage,
+        locks: () => locks,
+        dispatch: () => undefined
+      });
+      // Tab B revokes the moment tab A's first write lands, and the
+      // revocation never reaches the account.
+      const tabB: { revoking?: Promise<void> } = {};
       const a = createLiveAgentConsentStops({
-        storage: () => filling,
-        locks: () => new FakeLockManager(),
+        storage: () =>
+          quota(capacity, () => {
+            tabB.revoking ??= expect(
+              b.revoke(USER, PROJECT, failing)
+            ).rejects.toThrow('offline');
+          }).storage,
+        locks: () => locks,
         dispatch: () => undefined
       });
-      await expect(
-        allowLiveAgentConsent(USER, PROJECT, 0, {
-          ...deps,
-          stops: {
-            ...a,
-            allow: (userId, projectId, store) =>
-              a.allow(userId, projectId, async () => {
-                const ok = await store();
-                full = true;
-                return ok;
-              })
-          }
-        })
-      ).rejects.toThrow(LIVE_AGENT_STORAGE_UNAVAILABLE);
+      const allowed = allowLiveAgentConsent(USER, PROJECT, 0, {
+        ...deps,
+        stops: a
+      });
+      // Tab B's Revoke wins: tab A starts nothing.
+      await expect(allowed).resolves.toBe(false);
+      expect(tabB.revoking).toBeDefined();
+      await tabB.revoking;
+      for (const stops of [a, b]) {
+        expect(stops.stopped(USER, PROJECT)).toBe(true);
+        await expect(
+          checkLiveAgentConsent(USER, PROJECT, { ...deps, stops })
+        ).resolves.toMatchObject({ kind: 'ask' });
+      }
+      // The account holds the allowance; this browser asks again anyway.
+      expect(agent.rows.get(PROJECT)).toMatchObject({ allowed: true });
     });
 
-    it('admits no connection when storage fills while the account is read', async () => {
-      const { deps, agent } = account();
-      await allowLiveAgentConsent(USER, PROJECT, 0, deps);
-      let full = false;
-      const stops = createLiveAgentConsentStops({
-        storage: () => ({
-          getItem: (key) => localStorage.getItem(key),
-          setItem: (key, value) => {
-            if (full) throw new DOMException('full', 'QuotaExceededError');
-            localStorage.setItem(key, value);
-          },
-          removeItem: (key) => localStorage.removeItem(key)
-        }),
-        locks: () => new FakeLockManager(),
-        dispatch: () => undefined
-      });
-      const load = agent.api.load;
-      agent.api.load = async (projectId) => {
-        const answer = await load(projectId);
-        // Storage fills meanwhile; a Revoke in another tab can write nothing.
-        full = true;
-        return answer;
-      };
-      await expect(
-        checkLiveAgentConsent(USER, PROJECT, { ...deps, stops })
-      ).resolves.toEqual({
-        kind: 'unavailable',
-        reason: LIVE_AGENT_STORAGE_UNAVAILABLE
-      });
-    });
-
-    it('probes storage with no less than a Revoke’s pending key and mark need', async () => {
-      const { deps, agent } = account();
-      const room =
-        `openzcad:e2ee-live-agent-stop:v1:revoking:${USER}:${PROJECT}`.length +
-        24;
-      // Room for a Revoke's pending key, and not a byte more per item.
-      const stops = createLiveAgentConsentStops({
-        storage: () => ({
-          getItem: (key) => localStorage.getItem(key),
-          setItem: (key, value) => {
-            if (key.length + value.length > room)
-              throw new DOMException('full', 'QuotaExceededError');
-            localStorage.setItem(key, value);
-          },
-          removeItem: (key) => localStorage.removeItem(key)
-        }),
-        locks: () => new FakeLockManager(),
-        dispatch: () => undefined
-      });
-      await expect(
-        allowLiveAgentConsent(USER, PROJECT, 0, { ...deps, stops })
-      ).rejects.toThrow(LIVE_AGENT_STORAGE_UNAVAILABLE);
-      expect(agent.rows.size).toBe(0);
-    });
-
-    it('admits no connection on an existing allowance while storage refuses writes', async () => {
+    it('a Revoke writes its pending key in place once storage is full', async () => {
       const { deps } = account();
       const locks = new FakeLockManager();
       await allowLiveAgentConsent(USER, PROJECT, 0, deps);
-      // Tab B's Revoke could write neither mark, nor reach the account.
-      const full = createLiveAgentConsentStops({
+      expect(localStorage.getItem(pendingKey)).not.toBeNull();
+      // Storage fills to the last byte after the reservation.
+      const { storage, used } = quota(0);
+      const capacity = used();
+      const b = createLiveAgentConsentStops({
         storage: () => ({
-          getItem: (key) => localStorage.getItem(key),
-          setItem: () => {
-            throw new DOMException('full', 'QuotaExceededError');
-          },
-          removeItem: (key) => localStorage.removeItem(key)
+          ...storage,
+          setItem: quota(capacity).storage.setItem
         }),
         locks: () => locks,
+        dispatch: () => undefined
+      });
+      const revoked = b.revoke(USER, PROJECT, failing);
+      // At once, before the lock: every tab sees it.
+      expect(localStorage.getItem(pendingKey)).toMatch(/^[0-9a-f]{24}$/);
+      await expect(revoked).rejects.toThrow('offline');
+      // The mark found no room, so the pending key stays the stop.
+      expect(localStorage.getItem(pendingKey)).toMatch(/^[0-9a-f]{24}$/);
+      await expect(
+        checkLiveAgentConsent(USER, PROJECT, { ...deps, stops: b })
+      ).resolves.toMatchObject({ kind: 'ask' });
+    });
+
+    it('admits nothing while storage refuses the reservation', async () => {
+      const { deps, agent } = account();
+      // An allowance stored from another device; this browser never
+      // reserved the key, and its storage is full.
+      await allowLiveAgentConsent(USER, PROJECT, 0, deps);
+      localStorage.removeItem(pendingKey);
+      const full = createLiveAgentConsentStops({
+        storage: () => quota(0).storage,
+        locks: () => new FakeLockManager(),
         dispatch: () => undefined
       });
       await expect(
@@ -911,6 +921,20 @@ describe('the live agent consent', () => {
         kind: 'unavailable',
         reason: LIVE_AGENT_STORAGE_UNAVAILABLE
       });
+      const rows = agent.rows.size;
+      await expect(
+        allowLiveAgentConsent(USER, PROJECT, 1, { ...deps, stops: full })
+      ).rejects.toThrow(LIVE_AGENT_STORAGE_UNAVAILABLE);
+      expect(agent.rows.size).toBe(rows);
+    });
+
+    it('a reservation is no stop: it ends no session in another tab', () => {
+      expect(isLiveAgentStopFor(pendingKey, '-'.repeat(24), PROJECT)).toBe(
+        false
+      );
+      expect(isLiveAgentStopFor(pendingKey, 'a'.repeat(24), PROJECT)).toBe(
+        true
+      );
     });
 
     it('reseals the agent’s records after a key rotation under the consent lock', async () => {
