@@ -955,6 +955,12 @@ export type HandleSpec = (
    */
   label?: string;
   /**
+   * What the chip reads in place of the value, while the value is not yet
+   * what Done commits (an untouched tapped through-hole's thread, which
+   * runs the whole bore: "whole bore"). A drag or an entry clears it.
+   */
+  reading?: string;
+  /**
    * How far the handle drags when the picks bound it (a thread's length,
    * up to the face's end), in place of the value's own `max`.
    */
@@ -4188,12 +4194,13 @@ const hole: InPlaceToolSpec = {
       ]
     }
   ],
-  defaults: (_slots, ctx, numbers, options) => ({
+  defaults: (slots, ctx, numbers, options) => ({
     ...((options && holeStandardStepSizes(options, ctx.units)) ??
       holeStepSizes(numbers.diameter ?? 6)),
-    // A thread stands at the bore's depth until it is dragged short.
+    // A thread runs the whole bore until it is dragged short: below a
+    // counterbore or countersink, to a blind floor or out the far side.
     ...(options && holeTappedChosen(options)
-      ? { tapLength: numbers.depth ?? 10 }
+      ? { tapLength: holeWholeThreadLength(slots, ctx, numbers, options) }
       : {})
   }),
   optionCarries(optionId, value, state, ctx, slots) {
@@ -4366,20 +4373,31 @@ const hole: InPlaceToolSpec = {
     }
     // M01: a tapped hole's thread length, down beside the bore, a diameter
     // and a half off the depth's arrow so neither's chip covers the other.
+    // It starts where the build starts the thread, at the bore's end nearer
+    // the entry (under a counterbore's floor, where a countersink's cone
+    // meets the bore), so its tip stands where the thread ends.
     if (holeTappedChosen(options)) {
       const reach = -Math.max(boreDiameter * 1.5, 1e-3);
+      const down = unit(face.normal);
+      const start = -holeBoreStart(options, values, boreDiameter);
       handles.push({
         valueId: 'tapLength',
         kind: 'linear',
         key: `${key}:tapLength`,
         params: {
           origin: {
-            x: entry.x + axes.v.x * reach,
-            y: entry.y + axes.v.y * reach,
-            z: entry.z + axes.v.z * reach
+            x: entry.x + axes.v.x * reach + down.x * start,
+            y: entry.y + axes.v.y * reach + down.y * start,
+            z: entry.z + axes.v.z * reach + down.z * start
           },
-          direction: scaled(unit(face.normal), -1)
-        }
+          direction: scaled(down, -1)
+        },
+        // U01: an untouched thread through the body runs the whole bore,
+        // whose length only the exact build knows; the arrow reaches the
+        // body's far side, but no number is shown for it.
+        ...(options.depthMode !== 'blind' && !ctx.touched?.includes('tapLength')
+          ? { reading: 'whole bore' }
+          : {})
       });
     }
     const style = options.style;
@@ -4601,6 +4619,68 @@ function holeStandardStepSizes(
 /** A table diameter as stored: to a micrometre's worth of digits. */
 function formatHoleDiameter(value: number): string {
   return String(Math.round(value * 1e6) / 1e6);
+}
+
+/**
+ * M01: how far below its entry a hole's bore starts, which is where the
+ * build starts a tapped hole's thread: the counterbore's depth, or where
+ * the countersink's cone narrows to the bore (as `holeToolSolids` cuts it);
+ * 0 for a simple hole. Lengths in document units, the angle in degrees.
+ */
+export function holeBoreStart(
+  options: Readonly<Record<string, string>>,
+  values: Readonly<Record<string, number>>,
+  boreDiameter: number
+): number {
+  if (options.style === 'counterbore') {
+    return Math.max(values.counterboreDepth ?? 0, 0);
+  }
+  if (options.style === 'countersink') {
+    const halfTangent = Math.tan(
+      ((values.countersinkAngleDeg ?? 90) * Math.PI) / 360
+    );
+    const sink =
+      ((values.countersinkDiameter ?? 0) - boreDiameter) / 2 / halfTangent;
+    return halfTangent > 0 && sink > 0 ? sink : 0;
+  }
+  return 0;
+}
+
+/**
+ * M01: the length an untouched tapped hole's thread runs, which is the
+ * whole bore: a blind bore's depth below where it starts (the build's
+ * thread length, exactly), and for a through bore the body's reach past
+ * the entry plane below that start. The through reach is the bounding box
+ * the build drills to, an upper bound on the bore where the body's far
+ * side is not one plane square to it, so it only places the arrow: the
+ * chip reads "whole bore" for it, not a number.
+ */
+function holeWholeThreadLength(
+  slots: InPlaceSlots,
+  ctx: InPlaceContext,
+  numbers: Readonly<Record<string, number>>,
+  options: Readonly<Record<string, string>>
+): number {
+  const boreDiameter =
+    holeStandardChosenDiameter(options, ctx.units) ?? numbers.diameter ?? 6;
+  const start = holeBoreStart(options, numbers, boreDiameter);
+  if (options.depthMode === 'blind') {
+    return Math.max((numbers.depth ?? 10) - start, 0);
+  }
+  const face = slots.faces[0];
+  const on = face?.point ?? face?.centroid ?? face?.center;
+  const box = face ? ctx.bodyBounds?.(face.bodyId) : null;
+  if (!face?.normal || !on || !box) return numbers.depth ?? 10;
+  const n = unit(face.normal);
+  let reach = 0;
+  for (const x of [box.min.x, box.max.x])
+    for (const y of [box.min.y, box.max.y])
+      for (const z of [box.min.z, box.max.z])
+        reach = Math.max(
+          reach,
+          (on.x - x) * n.x + (on.y - y) * n.y + (on.z - z) * n.z
+        );
+  return reach > start ? reach - start : (numbers.depth ?? 10);
 }
 
 /** M01: whether the Hole's options tap its tap drill. */

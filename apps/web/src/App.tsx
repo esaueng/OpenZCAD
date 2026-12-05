@@ -33706,8 +33706,12 @@ export function App() {
         // A handle that names its own direction ("Y count") reads it first,
         // as a length's chip reads its label.
         const label = handle.label ?? valueSpec?.label ?? '';
-        const format =
-          valueSpec?.unit === 'angle'
+        // U01: a value Done does not commit as shown (an untouched tapped
+        // through-hole's whole-bore thread) reads what it commits instead.
+        const reading = handle.reading;
+        const format = reading
+          ? () => `${label} ${reading}`.trim()
+          : valueSpec?.unit === 'angle'
             ? (value: number) => `${round(value)}°`
             : valueSpec?.label === '×'
               ? (value: number) => `× ${round(value)}`
@@ -33730,13 +33734,15 @@ export function App() {
             ? {}
             : { max: handle.max ?? valueSpec!.max! }),
           format,
-          describe: (value: number) =>
-            commandChipName(
-              label,
-              round(value),
-              valueSpec?.unit,
-              inPlaceShownName
-            )
+          describe: reading
+            ? () => `${label} ${reading}`.trim()
+            : (value: number) =>
+                commandChipName(
+                  label,
+                  round(value),
+                  valueSpec?.unit,
+                  inPlaceShownName
+                )
         };
       }),
     // The viewer keys its rigs on `key`, so a value change here only moves
