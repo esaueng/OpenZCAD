@@ -537,6 +537,7 @@ import {
   type CheckpointMemoryStats,
   type RebuildCacheEvent
 } from './exact-history-cache';
+import { textObjectsAwaitingFonts } from './feature-profile-dependencies';
 // Types only: the module itself loads on demand (a restore or a capture).
 import type * as RestoreMatching from './exact-session-restore';
 import {
@@ -2459,6 +2460,58 @@ function isCheckpointHandle(handle: number): boolean {
   return Number.isSafeInteger(handle) && handle >= 0 && handle <= 0xffff_ffff;
 }
 
+/**
+ * What a build read besides the document's content (`modelContentHash`):
+ * which import sources it went without, which text faces had not loaded,
+ * and what its features came to. The same document builds otherwise when a
+ * source arrives or goes, or a face loads, so a result of one build is a
+ * result of another only when both are the same.
+ */
+interface BuildEnvironment {
+  /** What the build started from: known before it runs a feature. */
+  inputs: string;
+  /** The inputs and what the build made of them. */
+  build: string;
+}
+
+/**
+ * The inputs of a build about to run: the import sources the prefetch could
+ * not obtain, for any reason, and the text objects still waiting on a face.
+ */
+function buildEnvironmentInputs(
+  missingSources: ReadonlySet<string>,
+  fontlessText: readonly string[]
+): string {
+  return JSON.stringify([[...missingSources].sort(), fontlessText]);
+}
+
+/**
+ * What `build` came to, from the inputs it started with: each failed or
+ * refused feature (a restored checkpoint's record included), the consumed
+ * bodies and each body's solid count. A build a solver fault decided is
+ * this moment's alone and matches no other.
+ */
+function buildEnvironmentOf(
+  inputs: string,
+  build: ExactBuildResult,
+  fault: string | null
+): BuildEnvironment {
+  if (fault !== null) return { inputs: fault, build: fault };
+  const failed = build.featureWarnings
+    .filter(
+      (warning) => warning.kind === 'build-failed' || warning.kind === 'refusal'
+    )
+    .map((warning) => `${warning.featureId}:${warning.kind}`)
+    .sort();
+  const bodies = [...build.shapes]
+    .map(([bodyId, shape]) => `${bodyId}:${shape.solids.length}`)
+    .sort();
+  return {
+    inputs,
+    build: JSON.stringify([inputs, failed, [...build.consumed].sort(), bodies])
+  };
+}
+
 /** Each region's settled boundary, or null while any is still to check. */
 function settledBoundaries(
   regions: ReadonlyArray<{
@@ -4016,6 +4069,18 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
    * device may recover from. Read by the build of the same history job.
    */
   private unresolvedSources = new Set<string>();
+  /**
+   * Every checksum the preceding prefetch did not obtain, a permanent miss
+   * included: part of what its build read (`BuildEnvironment`).
+   */
+  private missingSources = new Set<string>();
+  /**
+   * What the last build that completed read besides its document; null
+   * while a build is under way or after one failed.
+   */
+  private lastBuildEnvironment: BuildEnvironment | null = null;
+  /** Numbers the builds a solver fault decided, so no two match. */
+  private buildFaultSerial = 0;
   private readonly transientResults = new WeakSet<object>();
 
   hasTransientFailures(result: object): boolean {
@@ -4641,6 +4706,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     kernel: RemusKernel;
     /** The model it was cut from. */
     document: ProjectDocument;
+    /** What the build it was cut from read besides the model. */
+    environment: BuildEnvironment;
     regions: Array<{
       bodyId: BodyId;
       solid: number;
@@ -5019,6 +5086,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     const offered = this.offeredSession;
     this.offeredSession = null;
     this.lastBuildRecord = null;
+    this.lastBuildEnvironment = null;
     if (this.unvalidatedSeed) this.invalidateHistoryCache();
     const features = listFeaturesInOrder(document);
     const terminal = features.at(-1);
@@ -5059,6 +5127,10 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     );
     // This build's own misses: a later prefetch starts another set.
     const unresolvedSources = this.unresolvedSources;
+    const environmentInputs = buildEnvironmentInputs(
+      this.missingSources,
+      hasText ? textObjectsAwaitingFonts(document) : []
+    );
     const awaitsEnvironment = (feature: (typeof features)[number]) =>
       !isFeatureSuppressed(feature) &&
       featureAwaitsEnvironment(document, feature, unresolvedSources, hasText);
@@ -5086,6 +5158,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       // fresh kernel: its probes are measured here, before they go.
       await this.settleSectionBoundaryBeforeRecycle(
         document,
+        environmentInputs,
         cancellation,
         yieldControl
       );
@@ -6215,6 +6288,11 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
             build
           }
         : null;
+    this.lastBuildEnvironment = buildEnvironmentOf(
+      environmentInputs,
+      build,
+      solverFault ? `fault:${(this.buildFaultSerial += 1)}` : null
+    );
     // The cache event is emitted by syncDocument AFTER the measure pass, so
     // it can carry the measure-reuse counts alongside the replay counts.
     return {
@@ -6268,6 +6346,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     const pinned = new Set<string>();
     const meshPayloads = new Map<string, Uint8Array>();
     this.unresolvedSources = new Set();
+    this.missingSources = new Set();
     for (const feature of listFeaturesInOrder(document)) {
       // STEP sources and mesh payloads: both rebuild from bytes held by
       // checksum outside the document. An import that also embeds its data
@@ -6354,6 +6433,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       }
       const resolveSourceBytes = this.options.resolveSourceBytes;
       if (!resolveSourceBytes) {
+        this.missingSources.add(ref.checksumSha256);
         continue;
       }
       const { artifactId, sourceName } = data;
@@ -6369,6 +6449,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         if (mesh) meshPayloads.set(ref.checksumSha256, bytes);
       } catch (error) {
         if (isBuildCancelled(error)) throw error;
+        this.missingSources.add(ref.checksumSha256);
         // Each import case reports the miss with the feature's name.
         if (!(error as { permanent?: unknown } | null)?.permanent) {
           this.unresolvedSources.add(ref.checksumSha256);
@@ -10572,6 +10653,11 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           token,
           kernel,
           document,
+          // Set by this job's build, which has just completed.
+          environment: this.lastBuildEnvironment ?? {
+            inputs: token,
+            build: token
+          },
           regions: pending
         };
         return { plane, regions, refusals, boundaryCheck: { token } };
@@ -10608,6 +10694,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
    */
   private async settleSectionBoundaryBeforeRecycle(
     document: ProjectDocument,
+    environmentInputs: string,
     cancellation: BuildCancellationSignal | undefined,
     yieldControl: (() => Promise<void> | void) | undefined
   ): Promise<void> {
@@ -10618,7 +10705,10 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       !kernel ||
       held.kernel !== kernel ||
       settledBoundaries(held.regions) ||
-      modelContentHash(held.document) !== modelContentHash(document)
+      modelContentHash(held.document) !== modelContentHash(document) ||
+      // A source that arrived or went, or a face that loaded, since the
+      // cut: the model builds otherwise and the cut is stale.
+      held.environment.inputs !== environmentInputs
     )
       return;
     const { sectionBoundaryVerdictCooperatively } = await loadSectionModule();
@@ -10680,6 +10770,13 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       async (kernel, build) => {
         const pending = this.pendingSectionBoundary;
         if (pending?.token !== token) return null;
+        // A build that read anything else than the cut's did (a source that
+        // arrived or went, a face that loaded) is not the model it was cut
+        // from, even where it still holds the very solids.
+        if (pending.environment.build !== this.lastBuildEnvironment?.build) {
+          this.pendingSectionBoundary = null;
+          return null;
+        }
         // The probes are points of THESE solids' sections: the verdict holds
         // only while the build still holds the very same solids, in the same
         // kernel, with the same faces. A region settled when it was cut
@@ -10687,7 +10784,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         if (pending.kernel !== kernel) {
           this.pendingSectionBoundary = null;
           // Recycled since the cut, which measured every probe first: those
-          // verdicts stand while the model is the one it was cut from.
+          // verdicts stand while the model is the one it was cut from (its
+          // build environment is, above).
           const settled = settledBoundaries(pending.regions);
           return settled &&
             modelContentHash(pending.document) === modelContentHash(document)
@@ -11814,6 +11912,9 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     // Export and solve methods own short-lived kernels, but the history
     // kernel and its checkpoints are adapter-scoped and must be released.
     this.invalidateHistoryCache();
+    // `invalidateHistoryCache` keeps a settled check; a disposed adapter
+    // keeps nothing, least of all a document and a freed kernel.
+    this.pendingSectionBoundary = null;
     this.sweepRows = null;
     this.importedSteps.clear();
     this.edgeSelections.clear();

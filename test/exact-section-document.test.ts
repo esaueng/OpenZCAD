@@ -1083,6 +1083,138 @@ describe('sectionOutline on release', () => {
     }
   }, 180_000);
 
+  /**
+   * A pin at the origin, then the imported cube, subtracted from the pin:
+   * the cube takes the pin's (+x, +y) quarter once its source arrives.
+   */
+  const pinCutByImport = (ref: ImportedSourceReference) => {
+    const pinned = withCylinders(
+      createProjectDocument('Arrival', toUserId('user_section')),
+      [0]
+    );
+    const withImport = importing(pinned, ref);
+    return booleanBodies(withImport, {
+      name: 'Cut pin',
+      operation: 'subtract',
+      targetBodyIds: [pinned.bodyOrder.at(-1)!, withImport.bodyOrder.at(-1)!]
+    }).document;
+  };
+
+  /** An adapter whose import source arrives only once `source.bytes` is set. */
+  const withLateSource = async () => {
+    const source: { bytes: Uint8Array | null } = { bytes: null };
+    const exact = await createExactKernelAdapter({
+      resolveSourceBytes: async () => {
+        if (!source.bytes) throw new Error('The source could not be fetched.');
+        return source.bytes;
+      }
+    });
+    return { exact, source };
+  };
+
+  it('settles nothing for a cut whose build lacked a source that has since arrived', async () => {
+    const { ref, bytes } = await referencedCube();
+    const { exact, source } = await withLateSource();
+    try {
+      const document = pinCutByImport(ref);
+      await exact.syncDocument(document);
+      // The outline cuts the whole pin (the cube is still to come) and
+      // spends the budget, so the check's build recycles the kernel.
+      lifetime(exact).historyReplayWork = MAX_HISTORY_REPLAY_WORK - 1;
+      const deferred = await exact.sectionOutline(document, at(3), undefined, {
+        deferBoundaryCheck: true
+      });
+      expect(deferred.boundaryCheck).toBeDefined();
+      expect(deferred.regions[0]!.area).toBeCloseTo(Math.PI * 4, 1);
+      expect(lifetime(exact).historyReplayWork).toBeGreaterThanOrEqual(
+        MAX_HISTORY_REPLAY_WORK
+      );
+      // The source arrives: the same model now builds the cut pin.
+      source.bytes = bytes;
+      const distance = vi.spyOn(RemusKernel.prototype, 'pointToSolidDistance');
+      try {
+        expect(
+          await exact.checkSectionBoundary(
+            document,
+            deferred.boundaryCheck!.token
+          )
+        ).toBeNull();
+        // The stale cut is not measured on its way out either.
+        expect(distance).not.toHaveBeenCalled();
+      } finally {
+        distance.mockRestore();
+      }
+      // The model as it builds now no longer holds the whole pin.
+      const current = await exact.sectionOutline(document, at(3));
+      expect(
+        current.regions.filter(
+          (region) => Math.abs(region.area - Math.PI * 4) < 0.1
+        )
+      ).toEqual([]);
+    } finally {
+      exact.dispose();
+    }
+  }, 180_000);
+
+  it('settles nothing for a cut whose build had a source that has since gone', async () => {
+    const { ref, bytes } = await referencedCube();
+    const { exact, source } = await withLateSource();
+    try {
+      source.bytes = bytes;
+      const document = pinsBeforeImport([30], ref);
+      await exact.syncDocument(document);
+      const deferred = await exact.sectionOutline(document, at(3), undefined, {
+        deferBoundaryCheck: true
+      });
+      // Both the pin and the cube are cut, from checkpointed solids left to
+      // the check.
+      expect(deferred.regions).toHaveLength(2);
+      expect(deferred.boundaryCheck).toBeDefined();
+      // The check's build recycles the kernel.
+      lifetime(exact).historyReplayWork = MAX_HISTORY_REPLAY_WORK;
+      // Evicted: the next build's prefetch must read the source again.
+      (
+        exact as unknown as { importedSteps: { clear(): void } }
+      ).importedSteps.clear();
+      source.bytes = null;
+      expect(
+        await exact.checkSectionBoundary(
+          document,
+          deferred.boundaryCheck!.token
+        )
+      ).toBeNull();
+    } finally {
+      exact.dispose();
+    }
+  }, 180_000);
+
+  it('lets go of a settled check when it is disposed', async () => {
+    const { ref, bytes } = await referencedCube();
+    const { exact, source } = await withLateSource();
+    const slot = () =>
+      (exact as unknown as { pendingSectionBoundary: unknown })
+        .pendingSectionBoundary;
+    try {
+      source.bytes = bytes;
+      const document = pinsBeforeImport([30], ref);
+      await exact.syncDocument(document);
+      const deferred = await exact.sectionOutline(document, at(3), undefined, {
+        deferBoundaryCheck: true
+      });
+      expect(deferred.boundaryCheck).toBeDefined();
+      // A sync of the same model recycles the kernel and settles the slot.
+      lifetime(exact).historyReplayWork = MAX_HISTORY_REPLAY_WORK;
+      await exact.syncDocument(document);
+      expect(lifetime(exact).historyReplayWork).toBeLessThan(
+        MAX_HISTORY_REPLAY_WORK
+      );
+      expect(slot()).not.toBeNull();
+    } finally {
+      exact.dispose();
+    }
+    expect(slot()).toBeNull();
+  }, 180_000);
+
   it('settles to the immediate verdict when its job wears the arena out', async () => {
     const exact = await createExactKernelAdapter();
     const native = RemusKernel.prototype.checkpointMemoryStats;
