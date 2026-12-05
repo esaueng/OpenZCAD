@@ -1368,7 +1368,9 @@ function buildProfileBoolean(
               ...tool.solids.map(() => extrusionBody.name)
             ],
             undefined,
-            ctx.strictVerdicts !== undefined
+            ctx.strictVerdicts !== undefined,
+            undefined,
+            1 / millimetresPerUnit(ctx.document.units)
           )
         : null;
     const solid = union
@@ -3596,7 +3598,8 @@ function combineBooleanOperands(
       ctx.strictVerdicts !== undefined,
       feature.bodyId === undefined
         ? undefined
-        : ctx.heldDisplayDeflection?.(feature.bodyId)
+        : ctx.heldDisplayDeflection?.(feature.bodyId),
+      1 / millimetresPerUnit(ctx.document.units)
     );
     solid = unified.solid;
     unionVerdict = unified.verdict;

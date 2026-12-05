@@ -98,8 +98,14 @@ Follow-ups:
 - Show S7's structure-refusal advisory on every body of the import, not
   only the first.
 - Compute body mass at document scale.
-- Re-anchor `DISPLAY_MIN_LINEAR_DEFLECTION` to millimetres (cause 1); S1
-  did not change it.
+- Re-anchor `DISPLAY_MIN_LINEAR_DEFLECTION` to millimetres (cause 1): done.
+  Metre and inch documents now mesh small bodies as millimetre ones do.
+- Some meshes still skip S1's millimetre copy and tessellate at document
+  scale: the union gate's retained closure mesh, the point-pattern mesh
+  worker, section caps (`exact-section.ts`) and drawing tessellations
+  (`exact-drawing-tessellation.ts`, `exact-drawing-section.ts`). The
+  drawing and section paths also keep the document-unit chord floor, since
+  they do not know the document's units.
 
 ## Causes
 

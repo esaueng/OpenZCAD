@@ -1,0 +1,5 @@
+---
+row: W01
+---
+
+Large STEP follow-up (cause 1, docs/plans/large-step-project-plan-2026-12-03.md): `DISPLAY_MIN_LINEAR_DEFLECTION` is now 1e-5 mm (10 nm) in every unit system, not 1e-5 document units. That floor was 10 µm in a metre document, so it coarsened every body under 50 mm, and 0.25 µm in an inch document. The sync measurement, projections, draft refinement, the point-pattern mesh worker and the union gate's retained closure mesh all take the document's millimetre. Millimetre documents are unchanged. In metre and inch documents, the same small bodies now mesh to exactly the millimetre triangle counts: an exported M6 modelled-thread screw goes from 91,646 to 112,098 triangles and the nut from 60,998 to 86,000 in metres, and a 5 mm sphere from 22,350 to 24,964. Bodies under 0.05 mm keep the same floor as in millimetres, and the 0.06 rad angular limit caps them. Sync time moves by under 3% (`test/millimetre-measurement.test.ts`, `display-tessellation.test.ts`, `union-display-mesh-reuse.test.ts`).
