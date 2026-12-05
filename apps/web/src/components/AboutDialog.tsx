@@ -1,69 +1,106 @@
 import { useId, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  ArrowUpRight,
   Cloud,
+  Code,
   History,
   HardDrive,
   MousePointer2,
   RotateCcw,
+  ShieldCheck,
   Sparkles,
   X
 } from 'lucide-react';
 import { useModalFocus } from '../lib/useModalFocus';
 import { PLANS_PRIVATE_AI_NOTE, planRows } from '../lib/planAllowances';
 import { privacyPolicyHref } from '../lib/privacyPolicy';
-import { APP_BUILD, appBuildLabel } from '../lib/appBuild';
+import { APP_BUILD, appBuildDetail } from '../lib/appBuild';
+import { shortCommit } from '../lib/kernelBuild';
+import { isDesktopApp } from '../lib/desktopBridge';
+import { isIosShell } from '../lib/nativeShell';
+import { BrandMark } from './BrandMark';
 import { ExternalAnchor } from './ExternalAnchor';
 import { MoreText } from './MoreText';
 
 export const SOURCE_REPOSITORY_URL = 'https://github.com/esaueng/OpenZCAD';
 
-const HIGHLIGHTS: ReadonlyArray<{
+type Highlight = {
   Icon: typeof History;
   title: string;
   body: string;
-}> = [
-  {
-    Icon: History,
-    title: 'Exact parametric modeling',
-    body: 'Sketch, extrude, fillet and more, with a history you can edit.'
-  },
-  {
-    Icon: MousePointer2,
-    title: 'Model on the geometry',
-    body: 'Drag faces and edges, or type an exact value.'
-  },
-  {
-    Icon: HardDrive,
-    title: 'Your device first',
-    body: 'Saves in this browser, no account needed.'
-  },
-  {
-    Icon: Cloud,
-    title: 'An account when you want one',
-    body: 'Cloud saves, sharing, live collaboration and encryption.'
-  },
-  {
-    Icon: Sparkles,
-    title: 'An AI assistant, only if you ask for it',
-    body: 'The built-in assistant asks before anything is sent and uses providers that keep no data and don’t train on it. With your own key, your provider’s terms apply.'
-  }
-];
+};
+
+/**
+ * Where this copy of OpenZCAD runs, which decides where "your device"
+ * keeps projects: the iPhone and iPad app and the Mac app save on the
+ * device, the web app in the browser's storage.
+ */
+type AboutHost = 'ios' | 'mac' | 'browser';
+
+export function aboutHost(): AboutHost {
+  if (isIosShell()) return 'ios';
+  if (isDesktopApp()) return 'mac';
+  return 'browser';
+}
+
+const LEADS: Readonly<Record<AboutHost, string>> = {
+  ios: 'OpenZCAD is open-source parametric CAD for iPhone and iPad.',
+  mac: 'OpenZCAD is open-source parametric CAD for the Mac.',
+  browser: 'OpenZCAD is open-source parametric CAD that runs in your browser.'
+};
+
+const DEVICE_FIRST: Readonly<Record<AboutHost, string>> = {
+  ios: 'Projects save on this device, no account needed.',
+  mac: 'Projects save on this Mac, no account needed.',
+  browser: 'Projects save in this browser, no account needed.'
+};
+
+function highlights(host: AboutHost): readonly Highlight[] {
+  return [
+    {
+      Icon: History,
+      title: 'Exact parametric modeling',
+      body: 'Sketch, extrude, fillet and more, with a history you can edit.'
+    },
+    {
+      Icon: MousePointer2,
+      title: 'Model on the geometry',
+      body: 'Drag faces and edges, or type an exact value.'
+    },
+    {
+      Icon: HardDrive,
+      title: 'Your device first',
+      body: DEVICE_FIRST[host]
+    },
+    {
+      Icon: Cloud,
+      title: 'An account when you want one',
+      body: 'Cloud saves, sharing, live collaboration and encryption.'
+    },
+    {
+      Icon: Sparkles,
+      title: 'An AI assistant, only if you ask',
+      body: 'It asks before anything is sent, and its providers keep no data and don’t train on it. With your own key, your provider’s terms apply.'
+    }
+  ];
+}
 
 /**
  * What OpenZCAD is, said once: the welcome card and About › Overview both
  * render this, so closing the card never loses what it showed.
  */
-export function AboutOverview() {
+export function AboutOverview({ lead = true }: { lead?: boolean }) {
+  const host = aboutHost();
   return (
     <div className="about-overview">
-      <p className="about-lead">
-        OpenZCAD is open-source parametric CAD that runs in your browser.
-      </p>
+      {lead && <p className="about-lead">{LEADS[host]}</p>}
       <ul className="about-highlights">
-        {HIGHLIGHTS.map(({ Icon, title, body }) => (
+        {highlights(host).map(({ Icon, title, body }) => (
           <li key={title}>
-            <Icon size={16} aria-hidden="true" />
+            <span className="about-highlight-icon" aria-hidden="true">
+              <Icon size={16} />
+            </span>
             <div>
               <strong>{title}</strong>
               <span>{body}</span>
@@ -74,6 +111,30 @@ export function AboutOverview() {
       <p className="about-note">
         Still in active development. Keep backups of important work.
       </p>
+    </div>
+  );
+}
+
+/**
+ * Who this is, at the top of About: the mark, what it is, and the exact
+ * build, so a screenshot of the page names the version it came from.
+ */
+function AboutIdentity() {
+  const host = aboutHost();
+  return (
+    <div className="about-identity">
+      <span className="about-identity-mark">
+        <BrandMark />
+      </span>
+      <div className="about-identity-text">
+        <p className="about-identity-lead">{LEADS[host]}</p>
+        <p className="about-identity-build" title={appBuildDetail(APP_BUILD)}>
+          Version {APP_BUILD.version}
+          <span className="about-identity-commit">
+            {shortCommit(APP_BUILD.sourceCommit)}
+          </span>
+        </p>
+      </div>
     </div>
   );
 }
@@ -168,7 +229,7 @@ function DialogFrame({
             aria-label="Close"
             onClick={onClose}
           >
-            <X size={15} aria-hidden="true" />
+            <X size={18} aria-hidden="true" />
           </button>
         </header>
         {children}
@@ -257,6 +318,7 @@ export function AboutDialog({
       titleId={`${id}-title`}
       onClose={onClose}
     >
+      <AboutIdentity />
       <div className="about-tabs" role="tablist" aria-label="About">
         {TABS.map((entry, index) => (
           <button
@@ -299,24 +361,35 @@ export function AboutDialog({
         role="tabpanel"
         aria-labelledby={`${id}-tab-${tab}`}
       >
-        {tab === 'overview' ? <AboutOverview /> : <PlansTable />}
+        {tab === 'overview' ? <AboutOverview lead={false} /> : <PlansTable />}
       </div>
       <footer className="about-actions about-links">
-        <span className="about-build">{appBuildLabel(APP_BUILD)}</span>
-        <ExternalAnchor href={SOURCE_REPOSITORY_URL}>
-          Source code
+        <ExternalAnchor className="about-link" href={SOURCE_REPOSITORY_URL}>
+          <Code size={16} aria-hidden="true" />
+          <span>Source code</span>
+          <ArrowUpRight
+            className="about-link-out"
+            size={14}
+            aria-hidden="true"
+          />
         </ExternalAnchor>
-        <ExternalAnchor href={privacyPolicyHref()}>
-          Privacy policy
+        <ExternalAnchor className="about-link" href={privacyPolicyHref()}>
+          <ShieldCheck size={16} aria-hidden="true" />
+          <span>Privacy policy</span>
+          <ArrowUpRight
+            className="about-link-out"
+            size={14}
+            aria-hidden="true"
+          />
         </ExternalAnchor>
         {onShowWelcomeAgain && (
           <button
             type="button"
-            className="secondary about-welcome-again"
+            className="about-link about-welcome-again"
             onClick={onShowWelcomeAgain}
           >
-            <RotateCcw size={13} aria-hidden="true" />
-            Show welcome again
+            <RotateCcw size={16} aria-hidden="true" />
+            <span>Show welcome again</span>
           </button>
         )}
       </footer>

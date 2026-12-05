@@ -82,6 +82,7 @@ import { AssistantConnectionSettings } from './AssistantConnectionSettings';
 import { currentAssistantStatus } from '../lib/assistantSettingsStatus';
 import { api } from '../lib/api';
 import { APP_BUILD, appBuildDetail, appBuildLabel } from '../lib/appBuild';
+import { useCompactDocument } from '../lib/compactDocument';
 import { APP_SETTINGS_NUMBER_BOUNDS } from '../lib/appSettings';
 import { isDesktopApp } from '../lib/desktopBridge';
 import { isIosShell, nativeSessionAvailable } from '../lib/nativeShell';
@@ -858,6 +859,10 @@ export function SettingsPage({
   const [query, setQuery] = useState(
     initialSection === undefined ? initialViewState.query : ''
   );
+  // Compact Settings marks the document compact too, so About and the other
+  // dialogs it portals to the body take the phone layout when Settings is
+  // the only compact surface on screen (opened from the library).
+  useCompactDocument(compact);
   // Compact: whether a section is pushed over the list. A section asked for
   // by name opens on that section: a caller-specified one (a task flow), or
   // one stored as requested (Account storage and Sign in to share from the
