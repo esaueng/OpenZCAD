@@ -1848,8 +1848,8 @@ export type ExtrudeToFaceTarget = FacePlaneSource;
 
 /**
  * F01 (schema v131): a curved face an extrude reaches, named by verified
- * lineage like a wrap's face. Today a cylindrical face: the extrusion ends
- * on its cylinder, from outside or from inside, re-found at the feature's
+ * lineage like a wrap's face: a cylinder, cone, sphere or torus face. The
+ * extrusion ends on its surface, from outside or from inside, re-found at the feature's
  * history position on every rebuild. `sourceCentroid` is the pick-time
  * snapshot the editor reads before a build; the build never uses it.
  */
@@ -2883,8 +2883,7 @@ export interface SketchSilhouetteProjectionSource {
 
 /** I01: an edge (v33) or a face outline (v169) a projection follows. */
 export type SketchProjectionSource =
-  | SketchEdgeProjectionSource
-  | SketchSilhouetteProjectionSource;
+  SketchEdgeProjectionSource | SketchSilhouetteProjectionSource;
 
 /** Whether a projection source traces a face outline rather than an edge. */
 export function isSilhouetteProjectionSource(
@@ -3214,10 +3213,11 @@ export type FeatureData =
       toFace?: ExtrudeToFaceTarget;
       /**
        * F01 (schema v131): with `to-face`, the curved face it reaches instead
-       * of a planar `toFace` (exactly one of the two). A cylindrical face:
-       * each rebuild re-finds it by lineage and the extrusion stops on its
-       * cylinder; a deleted, ambiguous or non-cylindrical face refuses as
-       * unresolved, as a planar target does.
+       * of a planar `toFace` (exactly one of the two). A cylindrical face
+       * (and, with no schema change, a cone, sphere or torus face): each
+       * rebuild re-finds it by lineage and the extrusion stops on its exact
+       * surface; a deleted or ambiguous face, or any other surface type (a
+       * B-spline among them), refuses as unresolved, as a planar target does.
        */
       toSurface?: ExtrudeToSurfaceTarget;
       /**

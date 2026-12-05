@@ -147,15 +147,19 @@ function faceAtHistoryPosition(
   );
 }
 
+/** F01: the curved faces an extrusion reaches on the exact replay path. */
+const CURVED_TARGETS = new Set(['cylinder', 'cone', 'sphere', 'torus']);
+
 function targetForFace(
   document: ProjectDocument,
   bodyId: BodyId,
   face: FaceTopology | undefined
 ): ExtrudeToFaceTarget | ExtrudeToSurfaceTarget {
   // F01 (v131): a cylindrical face is a curved target, named by lineage as
-  // a wrap names its face; the build re-finds it and reads its cylinder.
-  if (face?.geometry?.surfaceType === 'cylinder') {
-    if (!face.reference) {
+  // a wrap names its face; the build re-finds it and reads its cylinder. A
+  // cone, sphere or torus face is one too, on the same exact path.
+  if (CURVED_TARGETS.has(face?.geometry?.surfaceType ?? '')) {
+    if (!face!.reference) {
       throw new Error(
         'This face has no identity a rebuild can find again, so an extrusion cannot follow it. Pick a face of an extruded, primitive or moved body.'
       );
@@ -163,8 +167,8 @@ function targetForFace(
     return {
       type: 'surface',
       bodyId,
-      faceReference: face.reference,
-      sourceCentroid: face.geometry.centroid ?? face.geometry.center
+      faceReference: face!.reference,
+      sourceCentroid: face!.geometry!.centroid ?? face!.geometry!.center
     };
   }
   const attachment = faceSketchAttachment({
@@ -174,7 +178,9 @@ function targetForFace(
   });
   if (!attachment.ok) {
     throw new Error(
-      'Pick an exact planar or cylindrical face for the extrusion to reach.'
+      face?.geometry?.surfaceType === 'bspline'
+        ? 'An extrusion cannot reach a B-spline face yet; pick a planar, cylindrical, conical, spherical or toroidal face.'
+        : 'Pick an exact planar, cylindrical, conical, spherical or toroidal face for the extrusion to reach.'
     );
   }
   const ref = attachment.planeRef;

@@ -39950,7 +39950,7 @@ export function App() {
             : { kind: 'create' }
         );
         setStatus(
-          'Click a planar or cylindrical face facing the sketch for the extrusion to reach · Esc cancels.'
+          'Click a planar or curved face facing the sketch for the extrusion to reach · Esc cancels.'
         );
       }
     };
@@ -39970,7 +39970,7 @@ export function App() {
       featureName: feature.name
     });
     setStatus(
-      `Re-pick the face "${feature.name}" reaches: click a planar or cylindrical face facing its sketch · Esc cancels.`
+      `Re-pick the face "${feature.name}" reaches: click a planar or curved face facing its sketch · Esc cancels.`
     );
   }
 
