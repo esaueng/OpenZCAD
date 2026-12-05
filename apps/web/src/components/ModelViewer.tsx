@@ -2119,6 +2119,11 @@ export interface SceneContext {
   cameraGestureHeld(): boolean;
   /** Whether a camera glide (a view, Fit, a clearance pan) is running. */
   cameraTweenActive(): boolean;
+  /**
+   * Counts the user taking the camera: a wheel or trackpad pan or zoom, a
+   * held orbit, pan or pinch, or anything else that cuts a glide short.
+   */
+  cameraInputSerial(): number;
   /** Viewport size in CSS pixels, the unit fat-line widths are given in. */
   fatLineResolution(): FatLineResolution;
   dimensionLabels: Set<DimensionLabelBinding>;
@@ -4459,6 +4464,7 @@ export function ModelViewer({
       hasFitCamera: false,
       cameraGestureHeld: () => cameraRig.gestureHeld,
       cameraTweenActive: () => cameraRig.hasActiveTween,
+      cameraInputSerial: () => cameraRig.inputSerial,
       get hoveredBodyId() {
         return selection.hoveredBodyId;
       },
@@ -8092,6 +8098,7 @@ export function ModelViewer({
             controlsEnabled: boolean;
             controlState: number | null;
             mouseButtons: OrbitControls<THREE.Camera>['mouseButtons'];
+            tweenActive: boolean;
           }) => void;
         }>
       ).detail;
@@ -8105,7 +8112,8 @@ export function ModelViewer({
         camera: cameraRig.capture(),
         controlsEnabled: controls.enabled,
         controlState: controls.state ?? null,
-        mouseButtons: { ...controls.mouseButtons }
+        mouseButtons: { ...controls.mouseButtons },
+        tweenActive: cameraRig.hasActiveTween
       });
     };
     /** Force a high-DPI backing store when a hosted Mac exposes a 1x display. */
@@ -18391,11 +18399,13 @@ export function ModelViewer({
   // Only a settled sheet counts: not one a finger is still dragging (a pause
   // mid-drag reads as settled, and the drag may come back down), nor one
   // still gliding to its detent. The camera is the user's first: a rise
-  // during which they held an orbit, pan or zoom lifts nothing, even after
-  // they let go, since the view they left is the one they chose; and a glide
-  // already running (a View Cube face, Fit, a clearance pan) runs to its end
-  // before the handle is measured again from where it left the view, so the
-  // lift composes after it instead of cutting it short.
+  // during which they took it (held an orbit, pan or zoom, or swiped a
+  // trackpad or turned a wheel, which hold nothing) lifts nothing, even
+  // after they let go, since the view they left is the one they chose; and
+  // a glide already running (a View Cube face, Fit, a clearance pan) runs to
+  // its end before the handle is measured again from where it left the
+  // view, so the lift composes after it instead of cutting it short. The
+  // user cutting that glide short is the user taking the camera.
   //
   // A face re-armed by a commit (`movedFrom`) is watched too, so reopening
   // its value lifts it, but the sheet it is re-armed under only sets where
@@ -18419,16 +18429,28 @@ export function ModelViewer({
     let stable = '';
     // The first settled sheet a re-armed face sees is only where it stands.
     let baselineOnly = footClearanceKey.startsWith('rearmed|');
-    // Whether a hand held the camera (or a handle) since the sheet was last
-    // measured settled.
+    // Whether a hand took the camera (or held a handle) while the sheet
+    // moved and settled: the camera's input count moved from where it stood
+    // when the sheet started to (whatever the input was), or a handle drag
+    // was seen. What the hand did while the sheet stood still came before.
     let tookCamera = false;
+    let watching = true;
+    let inputSerial = context.cameraInputSerial();
     const settle = () => {
+      if (!watching) {
+        watching = true;
+        inputSerial = context.cameraInputSerial();
+      }
       cancelAnimationFrame(frame);
       stable = '';
       frame = requestAnimationFrame(check);
     };
     function check() {
-      if (context!.cameraGestureHeld() || offsetDragActiveRef.current) {
+      if (
+        context!.cameraGestureHeld() ||
+        context!.cameraInputSerial() !== inputSerial ||
+        offsetDragActiveRef.current
+      ) {
         tookCamera = true;
       }
       const rect = sheet!.getBoundingClientRect();
@@ -18456,6 +18478,7 @@ export function ModelViewer({
       lastTop = sheetRect.top;
       baselineOnly = false;
       tookCamera = false;
+      watching = false;
       if (!context || !risen || !handsOff) return;
       if (sheet!.hidden || sheet!.dataset.detent === 'full') return;
       // Held landscape the sheet stands beside the stage instead.

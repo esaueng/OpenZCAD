@@ -479,6 +479,63 @@ describe('CameraController external orbit lifecycle', () => {
     expect(controller.gestureHeld).toBe(false);
   });
 
+  it('counts every hand on the camera, held or not, but no glide started in code', () => {
+    // Review on #2710: a deferred lift outran a trackpad pan that cut a View
+    // Cube glide short, since a swipe never holds the camera.
+    const { controller, wheel } = createController(false, undefined, {
+      pointerNavigation: () => 'trackpad'
+    });
+    const pose = (x: number) => ({
+      position: new THREE.Vector3(x, -120, 80),
+      target: new THREE.Vector3(0, 0, 0),
+      near: 0.1,
+      far: 4000
+    });
+    let serial = controller.inputSerial;
+    // A glide started, or replaced, in code is not the user's.
+    controller.startTween(pose(40));
+    controller.startTween(pose(-40));
+    expect(controller.inputSerial).toBe(serial);
+    // A trackpad pan cuts it short and counts.
+    wheel({ deltaX: 4, deltaY: 10 });
+    expect(controller.hasActiveTween).toBe(false);
+    expect(controller.gestureHeld).toBe(false);
+    expect(controller.inputSerial).toBeGreaterThan(serial);
+    serial = controller.inputSerial;
+    // So does a pan with no glide to cut, and a pinch zoom.
+    wheel({ deltaX: 4, deltaY: 10 });
+    expect(controller.inputSerial).toBeGreaterThan(serial);
+    serial = controller.inputSerial;
+    wheel({ ctrlKey: true, deltaY: -10 });
+    expect(controller.inputSerial).toBeGreaterThan(serial);
+    serial = controller.inputSerial;
+    // A held orbit counts from its start.
+    const orbit = controller.controls as unknown as THREE.EventDispatcher<{
+      start: object;
+      end: object;
+    }> & { state: number };
+    orbit.state = 0; // ROTATE
+    orbit.dispatchEvent({ type: 'start' });
+    expect(controller.inputSerial).toBeGreaterThan(serial);
+    orbit.dispatchEvent({ type: 'end' });
+    orbit.state = -1;
+    serial = controller.inputSerial;
+    // Anything else that cuts a glide short counts; with none running it
+    // cuts nothing.
+    controller.cancelTween();
+    expect(controller.inputSerial).toBe(serial);
+    controller.startTween(pose(40));
+    controller.cancelTween();
+    expect(controller.inputSerial).toBeGreaterThan(serial);
+    serial = controller.inputSerial;
+    // A glide run to its end is not cut short.
+    controller.startTween(pose(-40));
+    controller.stepTween(performance.now() + 60_000);
+    expect(controller.hasActiveTween).toBe(false);
+    expect(controller.inputSerial).toBe(serial);
+    controller.dispose();
+  });
+
   it('lands a held roll when its glide is interrupted, and releases it to an orbit', () => {
     const { controller } = createController(false);
     const v = new THREE.Vector3(1, 0, 0);

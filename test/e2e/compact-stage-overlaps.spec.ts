@@ -547,6 +547,116 @@ test.describe('the compact stage over a running Extrude (iPhone review)', () => 
     expect(view[0]! / length).toBeCloseTo(0, 3);
     expect(view[1]! / length).toBeCloseTo(0, 3);
     expect(view[2]! / length).toBeCloseTo(-1, 3);
+    // And the lift waited for it rather than being dropped: from the view
+    // reached, the arrow and its value stand clear above the risen sheet.
+    const floor = await ridingTop(page);
+    const { grab, chip } = await handleAndChip(page);
+    expect(grab).not.toBeNull();
+    expect(grab!.y).toBeLessThan(floor);
+    if (chip) expect(chip.y + chip.height).toBeLessThanOrEqual(floor);
+  });
+
+  test('lifts nothing once a trackpad pan cuts a View Cube glide short', async ({
+    page
+  }) => {
+    // Review on #2710: the pan cancels the glide but holds nothing, so the
+    // lift waiting on the glide ran next and moved the view off the pose
+    // the pan had just chosen.
+    test.setTimeout(240_000);
+    await armedExtrudeAboveSheet(page);
+    const canvas = page.locator('.viewer-host canvas');
+    const panned = await canvas.evaluate(
+      (element) =>
+        new Promise<boolean>((resolve) => {
+          const tweening = () => {
+            let active = false;
+            element.dispatchEvent(
+              new CustomEvent('openzcad:e2e-input-state', {
+                detail: {
+                  resolve: (state: { tweenActive: boolean }) => {
+                    active = state.tweenActive;
+                  }
+                }
+              })
+            );
+            return active;
+          };
+          const sheet = document.querySelector('.compact-sheet')!;
+          const rest = sheet.getBoundingClientRect().top;
+          document
+            .querySelector<HTMLButtonElement>(
+              '.compact-command-row .compact-tray-row button[aria-label^="Extrude options, "]'
+            )!
+            .click();
+          document
+            .querySelector('.orientation-cube [aria-label="Bottom view"]')!
+            .dispatchEvent(new MouseEvent('click', { bubbles: true }));
+          const started = performance.now();
+          // Frames since the sheet was first seen rising.
+          let rising = 0;
+          const wait = () => {
+            if (rising > 0 || sheet.getBoundingClientRect().top < rest - 1) {
+              rising += 1;
+            }
+            // The swipe comes once the sheet is on its way, the glide still
+            // running: the lift is waiting on both.
+            if (rising < 3 || !tweening()) {
+              if (performance.now() - started > 5_000) resolve(false);
+              else requestAnimationFrame(wait);
+              return;
+            }
+            // A two-finger swipe, mid-glide: fine deltas on both axes, the
+            // content (the arrow with it) moved down and a little across.
+            for (let packet = 0; packet < 4; packet++) {
+              element.dispatchEvent(
+                new WheelEvent('wheel', {
+                  deltaX: 2,
+                  deltaY: 15,
+                  deltaMode: 0,
+                  bubbles: true,
+                  cancelable: true
+                })
+              );
+            }
+            resolve(!tweening());
+          };
+          requestAnimationFrame(wait);
+        })
+    );
+    // The swipe took the camera from the glide, short of Bottom.
+    expect(panned).toBe(true);
+    await expect(sheet(page)).toHaveAttribute('data-detent', 'half');
+    await waitForSheetToSettle(page);
+    await page.waitForTimeout(1_500);
+    await waitForStillViewport(page);
+    // The arrow stays under the risen sheet, where a lift would have moved
+    // it clear: the camera holds the pose the swipe left.
+    expect((await regionGrab(page))!.y).toBeGreaterThan(await ridingTop(page));
+    const { position, target } = await cameraPose(page);
+    const view = position.map((value, axis) => value - target[axis]!);
+    expect(view[2]! / Math.hypot(...view)).toBeGreaterThan(-0.99);
+  });
+
+  test('keeps the first hardware key undoable in the held value', async ({
+    page
+  }) => {
+    // Review on #2710: a hardware key over the held value was written here
+    // rather than by the field, which left no undo step back to it.
+    test.setTimeout(240_000);
+    const { bar, options } = await armedExtrudeAboveSheet(page);
+    await options.tap();
+    await bar.getByRole('button', { name: 'Distance', exact: true }).tap();
+    const keypad = bar.getByRole('dialog', { name: /value$/ });
+    const field = keypad.getByRole('textbox').first();
+    await expect(field).toHaveAttribute('data-replace', 'true');
+    const held = await field.inputValue();
+    expect(held).not.toBe('');
+    expect(held).not.toBe('7');
+    await page.keyboard.press('7');
+    await expect(field).toHaveValue('7');
+    await expect(field).not.toHaveAttribute('data-replace');
+    await page.keyboard.press('ControlOrMeta+z');
+    await expect(field).toHaveValue(held);
   });
 
   test('lifts nothing for a sheet held above the arrow mid-drag', async ({

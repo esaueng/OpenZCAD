@@ -308,6 +308,8 @@ export class CameraController {
   /** Render-clock time of the previous `stepOrbit`, for frame gaps. */
   private lastOrbitStepAt: number | null = null;
   private gestureActive = false;
+  /** See `inputSerial`. */
+  private inputCount = 0;
   private externalOrbitActive = false;
   private disposed = false;
   private zoomDynamics: ZoomDynamicsState = initialZoomDynamics();
@@ -484,6 +486,7 @@ export class CameraController {
       event.stopImmediatePropagation();
       if (!this.orbit.enablePan) return;
       // A pan is the user taking over from any queued zoom or command glide.
+      this.inputCount += 1;
       this.cancelZoom();
       this.cancelTween();
       // Content follows the fingers, the way a document does: a swipe that
@@ -549,6 +552,7 @@ export class CameraController {
       window.clearTimeout(this.settleTimeout);
       this.settleTimeout = null;
     }
+    this.inputCount += 1;
     this.cancelTween();
     this.options.requestRender();
   };
@@ -583,6 +587,18 @@ export class CameraController {
    */
   get gestureHeld(): boolean {
     return this.gestureActive;
+  }
+
+  /**
+   * Counts the user taking the camera: each wheel pan or zoom, each held
+   * gesture (an orbit, a pan, a pinch, a 3D mouse motion), and anything
+   * else that cuts a glide short. A glide started or replaced in code does
+   * not count. A move that waits for the camera to come free compares it
+   * across the wait: input that never holds the camera, such as a trackpad
+   * swipe or a wheel notch, still says the user chose the view meanwhile.
+   */
+  get inputSerial(): number {
+    return this.inputCount;
   }
 
   get activeCamera(): THREE.Camera {
@@ -636,6 +652,7 @@ export class CameraController {
       this.releaseRoll();
     }
     this.gestureActive = true;
+    this.inputCount += 1;
     this.orbitGlide = null;
     if (this.settleTimeout !== null) {
       window.clearTimeout(this.settleTimeout);
@@ -955,6 +972,7 @@ export class CameraController {
     const tween = this.tween;
     if (tween) {
       this.tween = null;
+      this.inputCount += 1;
       this.settleRoll(tween);
     }
   }

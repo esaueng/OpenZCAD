@@ -1165,12 +1165,13 @@ function NumericKeypadControl({
     inputRef.current?.focus({ preventScroll: asSheetRef.current });
   };
 
-  // Whatever the field itself would write over a held value (a typed key,
-  // a paste, a drop, an autocorrection, a deletion) replaces it, as it
-  // would a selected one: a held value has no selection in the field, so
-  // the browser's own edit would land at the caret (45, then a pasted 7,
-  // read 457). The edit is taken here instead; an IME's composition, which
-  // cannot be cancelled, starts over the field selected.
+  // Whatever the field itself would write over a held value (a key its
+  // `keydown` did not already select the value for, a paste, a drop, an
+  // autocorrection, a deletion) replaces it, as it would a selected one: a
+  // held value has no selection in the field, so the browser's own edit
+  // would land at the caret (45, then a pasted 7, read 457). The edit is
+  // taken here instead; an IME's composition, which cannot be cancelled,
+  // starts over the field selected.
   const previewIfValidRef = useRef(previewIfValid);
   previewIfValidRef.current = previewIfValid;
   useEffect(() => {
@@ -1476,9 +1477,30 @@ function NumericKeypadControl({
           data-replace={replacePending || undefined}
           onKeyDown={(event) => {
             // A key that moves the caret lets go of a held value: the
-            // caret goes where it says. A key that edits replaces it (the
-            // field's `beforeinput` above); a modifier keeps it.
+            // caret goes where it says. A key that edits replaces it; a
+            // modifier keeps it.
             if (!replacePendingRef.current) return;
+            const { nativeEvent } = event;
+            if (
+              (event.key.length === 1 ||
+                event.key === 'Backspace' ||
+                event.key === 'Delete') &&
+              !event.ctrlKey &&
+              !event.metaKey &&
+              !event.altKey &&
+              !nativeEvent.isComposing
+            ) {
+              // A typed key or a deletion: the value is selected for the
+              // moment the key takes, so the browser's own edit replaces it
+              // and Cmd/Ctrl+Z brings it back (review on #2710: one written
+              // here left no undo step). The selection lasts only until the
+              // key lands, so no drag handles are drawn around it. What the
+              // field writes without a key (a paste, a drop, an emoji or an
+              // autocorrection) is replaced in `beforeinput` above.
+              endReplace();
+              event.currentTarget.select();
+              return;
+            }
             if (
               event.key.startsWith('Arrow') ||
               event.key === 'Home' ||

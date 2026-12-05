@@ -1731,6 +1731,58 @@ describe('the keypad on a touch screen', () => {
   });
 
   it.each([
+    ['a typed digit', '7'],
+    ['Backspace', 'Backspace'],
+    ['Delete', 'Delete']
+  ])(
+    'leaves %s on a hardware keyboard to the field, the held value selected',
+    (_name, key) => {
+      // Review on #2710: a key the handler wrote through React state left
+      // the browser no undo step, so Cmd/Ctrl+Z could not bring 45 back.
+      // Selected as the key goes down, the field's own edit replaces it.
+      matchPointer(true);
+      try {
+        const { input } = setup('45', undefined, compactHost());
+        const down = new KeyboardEvent('keydown', {
+          key,
+          bubbles: true,
+          cancelable: true
+        });
+        act(() => {
+          input.dispatchEvent(down);
+        });
+        expect(down.defaultPrevented).toBe(false);
+        expect(input.selectionStart).toBe(0);
+        expect(input.selectionEnd).toBe(2);
+        expect(input).not.toHaveAttribute('data-replace');
+        // The edit the key then makes is the browser's, not taken here.
+        const edit = fieldEdit(
+          input,
+          key.length === 1 ? 'insertText' : 'deleteContentBackward',
+          key.length === 1 ? key : null
+        );
+        expect(edit.defaultPrevented).toBe(false);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    }
+  );
+
+  it('keeps the held value under a shortcut', () => {
+    matchPointer(true);
+    try {
+      const { input } = setup('45', undefined, compactHost());
+      fireEvent.keyDown(input, { key: 'z', metaKey: true });
+      fireEvent.keyDown(input, { key: 'a', ctrlKey: true });
+      expect(input).toHaveAttribute('data-replace');
+      expect(input.selectionStart).toBe(2);
+      expect(input.selectionEnd).toBe(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each([
     ['a paste (Cmd/Ctrl+V)', 'insertFromPaste'],
     ['a drop', 'insertFromDrop'],
     ['an autocorrection', 'insertReplacementText']
