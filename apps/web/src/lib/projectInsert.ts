@@ -40,7 +40,8 @@ export interface ProjectInsertLayout extends StepImportLayout {
  */
 export function freeNames(
   document: ProjectDocument | null,
-  wanted: readonly string[]
+  wanted: readonly string[],
+  maxLength = Infinity
 ): string[] {
   const taken = new Set(
     document
@@ -50,15 +51,27 @@ export function freeNames(
         ].map((node) => node.name.trim())
       : []
   );
+  const truncate = (name: string, room: number) =>
+    name.length <= room
+      ? name
+      : name
+          .slice(0, room)
+          .replace(/[\uD800-\uDBFF]$/, '')
+          .trimEnd();
   const nextSuffix = new Map<string, number>();
   return wanted.map((raw) => {
-    const name = raw.trim() || 'Body';
+    const name = truncate(raw.trim(), maxLength) || 'Body';
     let candidate = name;
     if (taken.has(candidate)) {
       const stem = /^(.*\S)\s+[1-9]\d*$/.exec(name)?.[1] ?? name;
       let number = nextSuffix.get(stem) ?? 2;
-      while (taken.has(`${stem} ${number}`)) number += 1;
-      candidate = `${stem} ${number}`;
+      const numbered = (suffix: string) =>
+        truncate(stem, maxLength - suffix.length) + suffix;
+      candidate = numbered(` ${number}`);
+      while (taken.has(candidate)) {
+        number += 1;
+        candidate = numbered(` ${number}`);
+      }
       nextSuffix.set(stem, number + 1);
     }
     taken.add(candidate);

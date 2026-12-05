@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import {
   STEP_INSPECTION_WRITE_BUDGET_MS,
+  inspectStepInWorker,
   inspectStepSolidsInWorker,
   stepInspectionWritesSettled
 } from './stepImportWorkerClient';
@@ -44,6 +45,22 @@ it('returns declared solid indices unchanged and releases the worker', async () 
   } as MessageEvent<StepImportInspectionResult>);
   await expect(pending).resolves.toEqual([0, 2]);
   expect(FakeWorker.latest.terminate).toHaveBeenCalledTimes(1);
+});
+
+it('returns the flat product labels alongside their accepted indices', async () => {
+  vi.stubGlobal('Worker', FakeWorker);
+  const pending = inspectStepInWorker(new File(['step'], 'two.step'), {
+    structure: true
+  });
+  const inspection = {
+    solidIndices: [1, 3],
+    structureRefusal: 'unsupported entity MAPPED_ITEM',
+    flatProductNames: ['Pin', null]
+  };
+  FakeWorker.latest.onmessage?.({
+    data: { ok: true, ...inspection }
+  } as MessageEvent<StepImportInspectionResult>);
+  await expect(pending).resolves.toEqual(inspection);
 });
 
 it('terminates a synchronous worker at the wall-clock deadline', async () => {
