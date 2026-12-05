@@ -267,14 +267,12 @@ describe('geometry worker persisted sessions', { timeout: 15_000 }, () => {
       post(scope, demand);
       await vi.advanceTimersByTimeAsync(1_000);
       expect(attempts).toBe(2);
-      // Parked: a demand within the 30 s back-off does not run it again.
+      // Parked: a demand within the 30 s back-off does not run it at once,
+      // but retries it when the back-off ends, with no further demand.
       post(scope, demand);
       await vi.advanceTimersByTimeAsync(1_000);
       expect(attempts).toBe(2);
       await vi.advanceTimersByTimeAsync(30_000);
-      expect(attempts).toBe(2);
-      post(scope, demand);
-      await vi.advanceTimersByTimeAsync(1_000);
       expect(attempts).toBe(3);
       expect(adapter.syncDocument.mock.calls.at(-1)?.[4]).toMatchObject({
         analyzeFirst: [body.bodyId]
@@ -338,20 +336,25 @@ describe('geometry worker persisted sessions', { timeout: 15_000 }, () => {
       };
       await edit();
       expect(attempts).toBe(2);
-      // Ten edits inside the first back-off run nothing.
+      // Ten edits inside the first back-off run nothing at once; their
+      // demands retry the round once it ends, which parks again for twice
+      // as long.
       for (let i = 0; i < 10; i += 1) await edit();
       expect(attempts).toBe(2);
-      // After it, one edit's demand runs a round, which parks again for
-      // twice as long.
-      await vi.advanceTimersByTimeAsync(30_000);
-      await edit();
+      await vi.advanceTimersByTimeAsync(25_000);
       expect(attempts).toBe(4);
-      await vi.advanceTimersByTimeAsync(40_000);
+      // The second back-off is 60 s: an edit's demand 40 s in still waits.
       await edit();
+      await vi.advanceTimersByTimeAsync(40_000);
       expect(attempts).toBe(4);
       await vi.advanceTimersByTimeAsync(20_000);
-      await edit();
       expect(attempts).toBe(6);
+      // With nothing asking, a parked round stays parked; a demand after
+      // its back-off retries at once.
+      await vi.advanceTimersByTimeAsync(300_000);
+      expect(attempts).toBe(6);
+      await edit();
+      expect(attempts).toBe(8);
     } finally {
       post(scope, { type: 'cancel' });
       vi.useRealTimers();

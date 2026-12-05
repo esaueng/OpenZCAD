@@ -3219,6 +3219,31 @@ function enqueueAnalysisCompletion(): void {
   });
 }
 
+let parkedRetryTimer: ReturnType<typeof setTimeout> | undefined;
+
+/**
+ * A demand inside a parked round's back-off retries it once the back-off
+ * ends: an Inspector asks once per selection, and a body still selected
+ * then must not stay pending for want of another demand.
+ */
+function scheduleParkedRetry(pending: PendingAnalysisCompletion): void {
+  if (parkedRetryTimer !== undefined) clearTimeout(parkedRetryTimer);
+  parkedRetryTimer = setTimeout(
+    () => {
+      parkedRetryTimer = undefined;
+      if (
+        analysisForLiveBroadcast() !== pending ||
+        pending.failures < MAX_IDLE_ANALYSIS_FAILURES
+      )
+        return;
+      pending.failures = 0;
+      analysisDemandSerial += 1;
+      armDisplayRefinement();
+    },
+    Math.max(0, pending.retryAfterMs - performance.now())
+  );
+}
+
 function noteAnalysisDemand(
   demand: Extract<GeometryWorkerRequest, { type: 'analysis-demand' }>
 ): void {
@@ -3235,6 +3260,7 @@ function noteAnalysisDemand(
   const retry = parked && performance.now() >= pending.retryAfterMs;
   if (parked && !retry) {
     pending.demanded = [...new Set([...demand.bodyIds, ...pending.demanded])];
+    scheduleParkedRetry(pending);
     return;
   }
   const prioritized = retry
