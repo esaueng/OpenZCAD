@@ -24,8 +24,8 @@
 #   UPLOAD=0                       export an .ipa instead of uploading it
 #   WORK_DIR                       where the archive and logs go; it must be
 #                                  new, empty, or an earlier run's directory
-#   REQUIRE_MAIN_TIP=1             refuse to export unless HEAD is still
-#                                  origin's main tip (the workflow sets it)
+#   REQUIRE_STABLE_TIP=1           refuse to export unless HEAD is still
+#                                  origin's stable tip (the workflow sets it)
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
@@ -120,10 +120,10 @@ plist() { /usr/libexec/PlistBuddy -c "Print :$1" "$app/Info.plist"; }
 [ "$(plist CFBundleVersion)" = "$BUILD_NUMBER" ] \
   || { echo "Archived build number is $(plist CFBundleVersion)" >&2; exit 1; }
 
-if [ "${REQUIRE_MAIN_TIP:-0}" = 1 ]; then
-  tip="$(git ls-remote origin refs/heads/main | cut -f1)"
+if [ "${REQUIRE_STABLE_TIP:-0}" = 1 ]; then
+  tip="$(git ls-remote origin refs/heads/stable | awk '$2 == "refs/heads/stable" { print $1 }')"
   if [ -z "$tip" ] || [ "$(git rev-parse HEAD)" != "$tip" ]; then
-    echo "main moved to ${tip:-an unknown commit} during the build; run the workflow again from main" >&2
+    echo "stable moved to ${tip:-an unknown commit} during the build; run the workflow again on stable" >&2
     exit 1
   fi
 fi
