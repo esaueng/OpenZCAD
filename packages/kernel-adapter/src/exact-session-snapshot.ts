@@ -13,16 +13,38 @@
  *
  * Correctness over speed: a session is only seeded when every digest, the
  * probe signature, the parameter scope, the project and the kernel build
- * identity agree, and the sync it serves publishes nothing until its complete
- * projection matches the {@link projectionSignature} recorded when the
- * session was captured ({@link projectionMatches}). Any refusal, throw or
- * mismatch drops the restored kernel and replays the history as before.
+ * identity agree. The sync it serves publishes each body's display geometry
+ * only once that body matches its part of the {@link projectionSignature}
+ * recorded when the session was captured (`CapturedProjection`), and
+ * completes only once its whole projection does (`projectionMatches`; both
+ * in `exact-session-restore.ts`, loaded only by a restore or a capture).
+ * Any refusal, throw or mismatch drops the restored kernel, withdraws what
+ * was shown and replays the history as before.
+ *
+ * Measurements (volume, imported-feature recognition, the opening and the
+ * planar distance proofs) are stored with the session
+ * ({@link PersistedBodyMeasurement}), so a matching restore does not compute
+ * them again. A stored measurement is used only when its digest, its
+ * analysis inputs and the captured projection all agree with it; anything
+ * else is ignored and measured afresh.
  */
-import type { DerivedState } from '@openzcad/shared';
+import type { BodyTopology, DerivedState } from '@openzcad/shared';
 import type { ExactBuildResult } from './exact-types';
 import type { EdgeSelectionMemoryState } from './exact-edge-selection-transport';
 import type { PrimitiveReuseState } from './exact-primitive-cache';
 import { RemusKernel } from './remus-runtime';
+import {
+  denseEvery,
+  isObject,
+  isShape,
+  signatureReplacer,
+  structuredDigest
+} from './exact-session-values';
+import type { MEASUREMENT_TOPOLOGY_KEYS } from './exact-session-values';
+export {
+  measurementsDigest,
+  MEASUREMENT_TOPOLOGY_KEYS
+} from './exact-session-values';
 
 /**
  * Bumped whenever the JS half of a persisted session changes shape. 2: edge
@@ -78,40 +100,47 @@ export interface PersistedHistorySession {
    * (the edit replays) rather than trusted. Present exactly when `reuse` is.
    */
   reuseDigest?: string;
+  /**
+   * The measurements the captured projection published, per body, so a
+   * matching restore serves them instead of measuring again. Absent in
+   * records written before it existed, and dropped from a session that
+   * would otherwise exceed its storage bound; either way the restore
+   * measures. Never part of the structural check: damage here costs only
+   * the measurements, never the restore.
+   */
+  measurements?: PersistedBodyMeasurement[];
+  /** {@link measurementsDigest} of `measurements`; present exactly with it. */
+  measurementsDigest?: string;
+  /**
+   * `referenceMeshesDigest` (`exact-session-restore.ts`) of the build's
+   * mesh references. Those
+   * meshes are shown as stored, live outside the kernel bytes and are not
+   * in the projection signature, so a session whose build holds one is
+   * restored only when this digest holds.
+   */
+  referenceMeshDigest?: string;
 }
 
+export type BodyMeasurementTopology = Pick<
+  BodyTopology,
+  (typeof MEASUREMENT_TOPOLOGY_KEYS)[number]
+>;
+
 /**
- * A type-tagged, injective encoding of a structured-clonable value: a map,
- * a set, an array, a typed array, a plain object and a primitive each get
- * their own tag, so no value of one type encodes like another (a plain
- * object shaped like an encoded map included). Maps keep their order.
+ * One body's measurements as the captured projection published them: its
+ * volume and the topology fields its analysis wrote.
  */
-function canonicalJson(value: unknown): string {
-  const encode = (item: unknown): unknown => {
-    if (item instanceof Map)
-      return [
-        'M',
-        [...item].map(([key, entry]) => [encode(key), encode(entry)])
-      ];
-    if (item instanceof Set) return ['S', [...item].map(encode)];
-    if (Array.isArray(item)) return ['A', item.map(encode)];
-    if (ArrayBuffer.isView(item))
-      return [
-        'B',
-        item.constructor.name,
-        Array.from(item as unknown as ArrayLike<number>)
-      ];
-    if (item !== null && typeof item === 'object')
-      return [
-        'O',
-        Object.keys(item).map((key) => [
-          key,
-          encode((item as Record<string, unknown>)[key])
-        ])
-      ];
-    return ['P', item === undefined ? null : item, typeof item];
-  };
-  return JSON.stringify(encode(value));
+export interface PersistedBodyMeasurement {
+  bodyId: string;
+  /**
+   * The analysis inputs they were measured with (`measurementInputKey` in
+   * the adapter): solid handles, strictness, recognition, opening and proof
+   * options and the document's millimetre. A restore that would measure the
+   * body with any other input measures it.
+   */
+  inputKey: string;
+  volume: number;
+  topology: BodyMeasurementTopology;
 }
 
 /**
@@ -121,70 +150,11 @@ function canonicalJson(value: unknown): string {
  * live only in this device's own local store.
  */
 export function reuseStateDigest(state: PrimitiveReuseState): string | null {
-  let text: string;
-  try {
-    text = canonicalJson(state);
-  } catch {
-    return null;
-  }
-  const hash = (seed: number) => {
-    let h1 = 0xdeadbeef ^ seed;
-    let h2 = 0x41c6ce57 ^ seed;
-    for (let index = 0; index < text.length; index += 1) {
-      const code = text.charCodeAt(index);
-      h1 = Math.imul(h1 ^ code, 2654435761);
-      h2 = Math.imul(h2 ^ code, 1597334677);
-    }
-    h1 =
-      Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^
-      Math.imul(h2 ^ (h2 >>> 13), 3266489909);
-    h2 =
-      Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^
-      Math.imul(h1 ^ (h1 >>> 13), 3266489909);
-    return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
-  };
-  return `${text.length.toString(36)}-${hash(0)}-${hash(0x9e3779b9)}`;
+  return structuredDigest(state);
 }
 
-/** A dense array (no holes) whose every item passes `check`. */
-function denseEvery(value: unknown, check: (item: unknown) => boolean) {
-  if (!Array.isArray(value)) return false;
-  for (let index = 0; index < value.length; index += 1)
-    if (!(index in value) || !check(value[index])) return false;
-  return true;
-}
-
-const isObject = (value: unknown): value is Record<string, unknown> =>
-  !!value && typeof value === 'object';
-const isHandleList = (value: unknown): value is number[] =>
-  denseEvery(value, (item) => Number.isSafeInteger(item));
 const isStringList = (value: unknown) =>
   denseEvery(value, (item) => typeof item === 'string');
-/**
- * A shape as a build stores it: handle list, and (when present) lineage
- * whose reference tables are maps and whose diagnostics are a list, as the
- * reuse copy reads them.
- */
-const isShape = (value: unknown) =>
-  isObject(value) &&
-  isHandleList(value.solids) &&
-  (value.rectangularStock === undefined ||
-    (value.solids.length === 1 &&
-      value.rectangularStock === value.solids[0])) &&
-  (value.lineage === undefined ||
-    (isObject(value.lineage) &&
-      value.lineage.faceReferences instanceof Map &&
-      value.lineage.edgeReferences instanceof Map &&
-      Array.isArray(value.lineage.diagnostics))) &&
-  (value.nativeVertices === undefined ||
-    (isObject(value.nativeVertices) &&
-      value.nativeVertices.bySolid instanceof Map &&
-      value.nativeVertices.withheldBySolid instanceof Map)) &&
-  (value.referenceMesh === undefined ||
-    (isObject(value.referenceMesh) &&
-      value.referenceMesh.vertices instanceof Float64Array &&
-      value.referenceMesh.indices instanceof Uint32Array));
-
 /**
  * Shape checks on stored reuse tables; any doubt refuses the session. Each
  * prepared entry may only mark consumed, mesh or partial-revolve the bodies
@@ -344,35 +314,12 @@ export function isPersistedHistorySession(
     Array.isArray(build.referenceRepairs) &&
     (session.reuse === undefined
       ? session.reuseDigest === undefined
-      : typeof session.reuseDigest === 'string' && isReuseState(session.reuse))
+      : typeof session.reuseDigest === 'string' &&
+        isReuseState(session.reuse)) &&
+    (session.referenceMeshDigest === undefined ||
+      typeof session.referenceMeshDigest === 'string')
   );
 }
-
-/**
- * Projection fields that describe how a body was drawn or labelled rather
- * than what the exact model is: display meshes and the per-face triangle
- * ranges and sampled edge polylines cut from them (a held display deflection
- * or a draft display changes those without changing the model), bounds
- * tightened from that mesh, display metadata the document supplies, the
- * worker session's projection revision and lazily integrated mass properties.
- * The raw outer bound is also excluded: it is fresh projection metadata and
- * must not change the signature of a previously captured session.
- */
-const PRESENTATION_KEYS = new Set([
-  'mesh',
-  'bbox',
-  'solidBounds',
-  'triangleStart',
-  'triangleCount',
-  'points',
-  'name',
-  'color',
-  'opacity',
-  'displayQuality',
-  'projectionRevision',
-  'massProperties',
-  'updatedAt'
-]);
 
 /**
  * Deterministic text of everything a projection says about the exact model:
@@ -394,88 +341,8 @@ export function projectionSignature(
       warnings: derived.warnings,
       featureWarnings: derived.featureWarnings ?? []
     },
-    (key, entry: unknown) => {
-      if (PRESENTATION_KEYS.has(key)) return undefined;
-      if (ArrayBuffer.isView(entry)) return undefined;
-      if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
-        const record = entry as Record<string, unknown>;
-        const sorted: Record<string, unknown> = {};
-        for (const name of Object.keys(record).sort()) {
-          if (record[name] !== undefined) sorted[name] = record[name];
-        }
-        return sorted;
-      }
-      // JSON has no NaN or Infinity; keep them distinct from null.
-      if (typeof entry === 'number' && !Number.isFinite(entry))
-        return `#${String(entry)}`;
-      return entry;
-    }
+    signatureReplacer
   );
-}
-
-/**
- * Relative agreement required of floating-point measurements (volumes, face
- * and edge measurements, witness positions). The restored topology is the
- * captured one bit for bit, but the kernel's measurement routines are not
- * bit-stable across its cache state: a restored, a replayed and the original
- * session can disagree in the last unit in the last place. Anything beyond
- * this is a different model.
- */
-export const PROJECTION_RELATIVE_TOLERANCE = 1e-9;
-
-/**
- * Whether two {@link projectionSignature}s describe the same model: the same
- * structure, every string, boolean, integer (hashes, ids, counts), lineage
- * name and reference exactly equal, and fractional numbers within
- * {@link PROJECTION_RELATIVE_TOLERANCE}.
- */
-export function projectionMatches(stored: string, current: string): boolean {
-  if (stored === current) return true;
-  let a: unknown;
-  let b: unknown;
-  try {
-    a = JSON.parse(stored);
-    b = JSON.parse(current);
-  } catch {
-    return false;
-  }
-  const stack: [unknown, unknown][] = [[a, b]];
-  while (stack.length > 0) {
-    const [left, right] = stack.pop()!;
-    if (typeof left === 'number' && typeof right === 'number') {
-      if (left === right) continue;
-      if (Number.isInteger(left) && Number.isInteger(right)) return false;
-      const scale = Math.max(1, Math.abs(left), Math.abs(right));
-      if (Math.abs(left - right) > PROJECTION_RELATIVE_TOLERANCE * scale)
-        return false;
-      continue;
-    }
-    if (left === null || right === null || typeof left !== 'object') {
-      if (left !== right) return false;
-      continue;
-    }
-    if (
-      typeof right !== 'object' ||
-      Array.isArray(left) !== Array.isArray(right)
-    )
-      return false;
-    if (Array.isArray(left)) {
-      const other = right as unknown[];
-      if (left.length !== other.length) return false;
-      for (let index = 0; index < left.length; index += 1)
-        stack.push([left[index], other[index]]);
-      continue;
-    }
-    const leftRecord = left as Record<string, unknown>;
-    const rightRecord = right as Record<string, unknown>;
-    const keys = Object.keys(leftRecord);
-    if (keys.length !== Object.keys(rightRecord).length) return false;
-    for (const key of keys) {
-      if (!Object.hasOwn(rightRecord, key)) return false;
-      stack.push([leftRecord[key], rightRecord[key]]);
-    }
-  }
-  return true;
 }
 
 /**

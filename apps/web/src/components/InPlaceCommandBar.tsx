@@ -495,13 +495,7 @@ export function InPlaceCommandBar({
   useEffect(() => {
     if (tray && refusal) raiseCompactSheet(commandRef.current, 'half');
   }, [tray, refusal]);
-  const step =
-    trayState({
-      locked,
-      queued,
-      refused: Boolean(refusal),
-      building
-    }) ?? trayStep(hint);
+
   const hintRef = useRef<HTMLSpanElement>(null);
   const hintId = useId();
   // A refusal wraps to three lines; one longer than that offers the rest
@@ -560,6 +554,15 @@ export function InPlaceCommandBar({
     values.length > 0 ||
     actions.length > 0 ||
     Boolean(picks);
+  // The chip says the step; Options keeps the operation, so a hint led by
+  // the operation is not said twice in the row.
+  const step =
+    trayState({
+      locked,
+      queued,
+      refused: Boolean(refusal),
+      building
+    }) ?? trayStep(hint, hasOptions ? operationLabel : undefined);
   const cancelButton = (
     <button
       type="button"

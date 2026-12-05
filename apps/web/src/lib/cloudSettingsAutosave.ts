@@ -187,8 +187,12 @@ export class CloudSettingsAutosave {
     this.#session = { userId, epoch, account };
     this.#automaticRetries = 0;
     this.#lastFailedEditEpoch = null;
-    if (this.#pending && this.#connectivity.isOnline()) {
-      this.#armTimer(0);
+    // An edit queued before the session (made signed out, say) is said as
+    // it is: saving, or paused offline, never as synced.
+    if (this.#pending) {
+      const online = this.#connectivity.isOnline();
+      this.#options.onStatus?.({ state: online ? 'pending' : 'offline' });
+      if (online) this.#armTimer(0);
     }
   }
 

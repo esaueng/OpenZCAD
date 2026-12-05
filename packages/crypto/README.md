@@ -1077,6 +1077,20 @@ after it (`MAX_PROJECT_INVITATION_CHAIN_MS`), which encoding and decoding
 both enforce. Versions 1 to 3 are a chain of one
 (`invitationChainIssuedAt(value)` is their `issuedAt`).
 
+## Live agent channel
+
+`agent-channel.ts` (on the `@openzcad/crypto/post-quantum` entry) is the end-to-end
+encrypted pipe between `openzcad-mcp --live` and the app tab for the live
+agent bridge (roadmap L21). Its three-message handshake is a hybrid of
+ephemeral ECDH P-256 and ML-KEM-768, combined as in Seal 2, with a 256-bit pairing
+secret from the connect link's fragment and the transcript hash mixed into
+the key schedule. Both sides confirm the keys. Frames use direction-separated AES-256-GCM
+keys and strict sequence numbers, with an authenticated close. Any replayed,
+reordered, truncated, oversized, reflected or altered frame ends the session
+with an `AgentChannelError`. The
+[protocol specification](../../docs/plans/l21-agent-channel-protocol.md)
+gives the message formats, key schedule, labels and refusal order.
+
 ## Tests
 
 `vectors.test.ts` holds fixed vectors built from injected keys, blob ids, IVs,

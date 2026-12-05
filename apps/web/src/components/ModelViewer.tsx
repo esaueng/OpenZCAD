@@ -368,6 +368,7 @@ import {
 import {
   cornersClearOfStage,
   cornersWithinFrame,
+  liftAboveFoot,
   measureClearStage,
   measureClearStageRequestFrame,
   measureCreationFrame,
@@ -2132,8 +2133,14 @@ export interface SceneContext {
   readonly activeCamera: THREE.Camera;
   readonly projection: ProjectionMode;
   readonly controls: OrbitControls<THREE.Camera>;
-  /** Switches projection, rebinding controls and syncing camera poses. */
-  applyProjection(mode: ProjectionMode): void;
+  /**
+   * Switches projection, rebinding controls and syncing camera poses. A
+   * switch the user asked for counts as the user choosing the view.
+   */
+  applyProjection(
+    mode: ProjectionMode,
+    options?: { userInput?: boolean }
+  ): void;
   /** Widens or narrows the perspective view, keeping the framing. */
   setFieldOfView(degrees: number): void;
   /** Mirrors the perspective pose onto the ortho camera and its frustum. */
@@ -2200,6 +2207,13 @@ export interface SceneContext {
   hasFitCamera: boolean;
   /** Whether an orbit, pan or zoom is held on the camera. */
   cameraGestureHeld(): boolean;
+  /** Whether a camera glide (a view, Fit, a clearance pan) is running. */
+  cameraTweenActive(): boolean;
+  /**
+   * Counts the user taking the camera: a wheel or trackpad pan or zoom, a
+   * held orbit, pan or pinch, or anything else that cuts a glide short.
+   */
+  cameraInputSerial(): number;
   /** Viewport size in CSS pixels, the unit fat-line widths are given in. */
   fatLineResolution(): FatLineResolution;
   dimensionLabels: Set<DimensionLabelBinding>;
@@ -2712,6 +2726,12 @@ function compactSideSheetRect(canvas: HTMLElement): DOMRect | null {
 
 /** Air kept between a push/pull's arrow or value and the side sheet. */
 const SIDE_SHEET_HANDLE_MARGIN_PX = 16;
+
+/** Air kept between a handle and the controls riding a phone's sheet. */
+const FOOT_SHEET_HANDLE_MARGIN_PX = 12;
+
+/** The stage's top band a lifted handle stays under: the status line. */
+const FOOT_SHEET_STATUS_CLEAR_PX = 56;
 
 /**
  * What a handle's value chip and its tag come out from under, besides the
@@ -4506,7 +4526,8 @@ export function ModelViewer({
       get controls() {
         return cameraRig.controls;
       },
-      applyProjection: (mode) => cameraRig.applyProjection(mode),
+      applyProjection: (mode, options) =>
+        cameraRig.applyProjection(mode, options),
       setFieldOfView: (degrees) => cameraRig.setFieldOfView(degrees),
       syncOrthographic: (resetZoom) => cameraRig.syncOrthographic(resetZoom),
       refreshNavigation: () => cameraRig.refreshNavigationPreferences(),
@@ -4540,6 +4561,8 @@ export function ModelViewer({
       renderedBodies: null,
       hasFitCamera: false,
       cameraGestureHeld: () => cameraRig.gestureHeld,
+      cameraTweenActive: () => cameraRig.hasActiveTween,
+      cameraInputSerial: () => cameraRig.inputSerial,
       get hoveredBodyId() {
         return selection.hoveredBodyId;
       },
@@ -8173,6 +8196,7 @@ export function ModelViewer({
             controlsEnabled: boolean;
             controlState: number | null;
             mouseButtons: OrbitControls<THREE.Camera>['mouseButtons'];
+            tweenActive: boolean;
           }) => void;
         }>
       ).detail;
@@ -8186,7 +8210,8 @@ export function ModelViewer({
         camera: cameraRig.capture(),
         controlsEnabled: controls.enabled,
         controlState: controls.state ?? null,
-        mouseButtons: { ...controls.mouseButtons }
+        mouseButtons: { ...controls.mouseButtons },
+        tweenActive: cameraRig.hasActiveTween
       });
     };
     /** Force a high-DPI backing store when a hosted Mac exposes a 1x display. */
@@ -17659,7 +17684,9 @@ export function ModelViewer({
   }, [movePreview, moveCommitHold, bodies, sketchViews]);
 
   useEffect(() => {
-    contextRef.current?.applyProjection(projection);
+    // The toolbar's projection toggle: the user choosing the view, so a
+    // lift waiting on the rising sheet stands down (re-check on #2710).
+    contextRef.current?.applyProjection(projection, { userInput: true });
   }, [projection]);
 
   useEffect(() => {
@@ -18721,6 +18748,192 @@ export function ModelViewer({
     });
     return () => cancelAnimationFrame(frame);
   }, [regionClearanceKey, modelPanelsHidden]);
+
+  // Upright, the compact workspace's sheet stands along the stage's foot
+  // and rises over it: a value's keypad brings it to half, which put a
+  // region's extrude arrow and a face's push/pull arrow under it and their
+  // value under the undo pair riding its edge (the iPhone review). Once the
+  // sheet settles higher than it last stood for this handle, glide the view
+  // up (no orbit, no zoom) just far enough to stand the arrow and its value
+  // clear above those controls. A handle already clear, a lowered sheet and
+  // every other layout leave the view alone.
+  //
+  // Only a settled sheet counts: not one a finger is still dragging (a pause
+  // mid-drag reads as settled, and the drag may come back down), nor one
+  // still gliding to its detent. The camera is the user's first: a rise
+  // during which they took it (held an orbit, pan or zoom, or swiped a
+  // trackpad or turned a wheel, which hold nothing) lifts nothing, even
+  // after they let go, since the view they left is the one they chose; and
+  // a glide already running (a View Cube face, Fit, a clearance pan) runs to
+  // its end before the handle is measured again from where it left the
+  // view, so the lift composes after it instead of cutting it short. The
+  // user cutting that glide short is the user taking the camera.
+  //
+  // A face re-armed by a commit (`movedFrom`) is watched too, so reopening
+  // its value lifts it, but the sheet it is re-armed under only sets where
+  // the sheet stood: the view is not moved off where a drag left its arrow.
+  const footClearanceKey =
+    regionClearanceKey ??
+    (offsetHandle
+      ? `${offsetHandle.movedFrom ? 'rearmed' : 'picked'}|${
+          offsetHandle.bodyId
+        }|${offsetHandle.topologyId}`
+      : null);
+  useEffect(() => {
+    const context = contextRef.current;
+    if (!context || !footClearanceKey) return;
+    const canvas = context.renderer.domElement;
+    const shell = canvas.closest('.app-shell[data-shell="compact"]');
+    const sheet = shell?.querySelector<HTMLElement>('.compact-sheet');
+    if (!shell || !sheet) return;
+    let frame = 0;
+    let lastTop = Infinity;
+    let stable = '';
+    // The first settled sheet a re-armed face sees is only where it stands.
+    let baselineOnly = footClearanceKey.startsWith('rearmed|');
+    // Whether a hand took the camera (or held a handle) while the sheet
+    // moved and settled: the camera's input count moved from where it stood
+    // when the sheet started to (whatever the input was), or a handle drag
+    // was seen. What the hand did while the sheet stood still came before.
+    let tookCamera = false;
+    let watching = true;
+    let inputSerial = context.cameraInputSerial();
+    const settle = () => {
+      if (!watching) {
+        watching = true;
+        inputSerial = context.cameraInputSerial();
+      }
+      cancelAnimationFrame(frame);
+      stable = '';
+      frame = requestAnimationFrame(check);
+    };
+    function check() {
+      if (
+        context!.cameraGestureHeld() ||
+        context!.cameraInputSerial() !== inputSerial ||
+        offsetDragActiveRef.current
+      ) {
+        tookCamera = true;
+      }
+      const rect = sheet!.getBoundingClientRect();
+      const moving =
+        sheet!.classList.contains('is-dragging') ||
+        sheet!
+          .getAnimations()
+          .some((animation) => animation.playState === 'running');
+      const read = `${rect.top.toFixed(1)},${rect.height.toFixed(1)}`;
+      if (moving || read !== stable || context!.cameraTweenActive()) {
+        stable = moving ? '' : read;
+        frame = requestAnimationFrame(check);
+        return;
+      }
+      lift(rect);
+    }
+    function lift(sheetRect: DOMRect) {
+      // Only a sheet newly risen above where it last stood for this handle,
+      // with the camera left to it while it rose.
+      const risen = !baselineOnly && sheetRect.top < lastTop - 0.5;
+      const handsOff =
+        !tookCamera &&
+        !context!.cameraGestureHeld() &&
+        !offsetDragActiveRef.current;
+      lastTop = sheetRect.top;
+      baselineOnly = false;
+      tookCamera = false;
+      watching = false;
+      if (!context || !risen || !handsOff) return;
+      if (sheet!.hidden || sheet!.dataset.detent === 'full') return;
+      // Held landscape the sheet stands beside the stage instead.
+      if (compactSideSheetRect(canvas)) return;
+      const rigs = [
+        regionRigRef.current,
+        ...regionFollowerRigsRef.current,
+        offsetRigRef.current?.kind === 'offset-face'
+          ? offsetRigRef.current
+          : null
+      ].filter((rig): rig is DragRig => rig !== null);
+      const handle = new THREE.Box3();
+      for (const rig of rigs) handle.expandByObject(rig.group);
+      if (handle.isEmpty()) return;
+      const bounds = canvas.getBoundingClientRect();
+      if (!(bounds.height > 0)) return;
+      const camera = context.activeCamera;
+      const reach = { top: Infinity, bottom: -Infinity };
+      const corner = new THREE.Vector3();
+      for (let index = 0; index < 8; index += 1) {
+        corner
+          .set(
+            index & 1 ? handle.max.x : handle.min.x,
+            index & 2 ? handle.max.y : handle.min.y,
+            index & 4 ? handle.max.z : handle.min.z
+          )
+          .project(camera);
+        const y = bounds.top + ((1 - corner.y) / 2) * bounds.height;
+        reach.top = Math.min(reach.top, y);
+        reach.bottom = Math.max(reach.bottom, y);
+      }
+      const chip = offsetChipRef.current;
+      const chipRect =
+        chip && !chip.hidden ? chip.getBoundingClientRect() : null;
+      if (chipRect && chipRect.height > 0) {
+        reach.top = Math.min(reach.top, chipRect.top);
+        reach.bottom = Math.max(reach.bottom, chipRect.bottom);
+      }
+      // The floor: the controls riding the sheet's edge (the undo pair,
+      // the pick's chip), or the sheet itself.
+      const riding = [
+        ...shell!.querySelectorAll<HTMLElement>('.compact-stage-controls > *')
+      ]
+        .map((element) => element.getBoundingClientRect())
+        .filter((rect) => rect.width > 0 && rect.height > 0)
+        .map((rect) => rect.top);
+      const floor =
+        Math.min(sheetRect.top, ...riding) - FOOT_SHEET_HANDLE_MARGIN_PX;
+      const header = shell!
+        .querySelector('.compact-header')
+        ?.getBoundingClientRect();
+      const ceiling =
+        Math.max(bounds.top, header?.bottom ?? bounds.top) +
+        FOOT_SHEET_STATUS_CLEAR_PX;
+      const shift = liftAboveFoot(reach, floor, ceiling);
+      if (shift > -1) return;
+      const anchor = handle.getCenter(new THREE.Vector3());
+      const moved = anchor.clone().project(camera);
+      moved.y -= (shift / bounds.height) * 2;
+      moved.unproject(camera);
+      const travel = anchor.sub(moved);
+      const perspective = context.camera;
+      const heldUp = perspective.up.clone();
+      context.startCameraTween(
+        {
+          position: perspective.position.clone().add(travel),
+          target: context.controls.target.clone().add(travel),
+          near: perspective.near,
+          far: perspective.far,
+          // A held roll (a face view) stays as it is.
+          ...(heldUp.z === 1 ? {} : { up: heldUp })
+        },
+        () => {
+          if (context.projection === 'orthographic') {
+            context.syncOrthographic(false);
+          }
+        },
+        { ease: viewJumpEase }
+      );
+    }
+    // Two frames first: the rig is scaled to the screen and the sheet laid
+    // out. The sheet standing where it is counts as its first height.
+    frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(check);
+    });
+    const observer =
+      typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(settle);
+    observer?.observe(sheet);
+    return () => {
+      cancelAnimationFrame(frame);
+      observer?.disconnect();
+    };
+  }, [footClearanceKey]);
 
   // Ghost planes while the Sketch tool waits for one. Installed and torn
   // down with the armed state; the render loop keeps their screen size.

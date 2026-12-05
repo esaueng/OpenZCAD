@@ -818,9 +818,13 @@ export interface RebuildCacheEvent {
   };
   kind: 'full-rebuild' | 'prefix-restore' | 'independent-reuse';
   /**
-   * A persisted session was offered and seeded: `restored` when its
-   * projection matched and it was published, `rejected` when it did not and
-   * this sync replayed the history instead.
+   * The persisted session offered to this sync: `restored` when its
+   * projection matched and it was published; `rejected` when restoring it
+   * failed for any reason but cancellation (damage, memory, the kernel,
+   * its matching code failing to load) and this sync replayed the history
+   * instead. The record is then not trusted as stored again: the caller
+   * replaces it with a capture of the replay. Only ever reported by the
+   * sync the session was offered to.
    */
   sessionRestore?: 'restored' | 'rejected';
   /**
@@ -848,4 +852,9 @@ export interface RebuildCacheEvent {
   remeasured: number;
   /** Bodies whose measurement was served from the per-body cache. */
   reusedMeasurements: number;
+  /**
+   * Of the {@link remeasured} bodies, those a restored session served its
+   * stored measurements for: tessellated, but not analysed again.
+   */
+  storedMeasurements?: number;
 }
