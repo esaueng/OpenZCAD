@@ -510,7 +510,11 @@ export function useTileReorder({
     follow(current);
   }
 
-  function onPointerDown(id: string, event: ReactPointerEvent<HTMLElement>) {
+  /** Whether the press is taken, as the start of a drag (or its hold). */
+  function onPointerDown(
+    id: string,
+    event: ReactPointerEvent<HTMLElement>
+  ): boolean {
     if (
       !latest.current.enabled ||
       session.current ||
@@ -522,11 +526,11 @@ export function useTileReorder({
       !(event.target instanceof Element) ||
       event.target.closest(NO_DRAG_SELECTOR)
     ) {
-      return;
+      return false;
     }
     const tile = tileRefs.current.get(id);
     if (!tile) {
-      return;
+      return false;
     }
     const touched = event.target;
     const box = tile.getBoundingClientRect();
@@ -806,6 +810,7 @@ export function useTileReorder({
       }
       hold = window.setTimeout(lift, TOUCH_HOLD_MS);
     }
+    return true;
   }
 
   return { order, moved, draggingId, dropTarget, onPointerDown };

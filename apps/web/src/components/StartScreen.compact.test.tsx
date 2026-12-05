@@ -1059,6 +1059,48 @@ describe('the compact library by touch drag', () => {
     expect(shown.onMoveToShelf).toHaveBeenCalledWith(bracket, 'deleted');
   });
 
+  it("keeps a mouse drag's project when a finger taps another card meanwhile", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { props: shown } = await renderCompact();
+    layOut();
+    const trash = screen.getByRole('button', { name: 'Trash' });
+    const rowHit = document.elementFromPoint;
+    document.elementFromPoint = (x: number, y: number) =>
+      y < 100 ? trash : rowHit(x, y);
+    // A mouse drags Bracket off its spot...
+    const mouse = { ...finger(50), pointerType: 'mouse', pointerId: 31 };
+    fireEvent.pointerDown(
+      tileOf('Bracket').querySelector('.start-tile-open')!,
+      mouse
+    );
+    act(() => {
+      window.dispatchEvent(
+        new PointerEvent('pointermove', { ...mouse, clientX: 60 })
+      );
+    });
+    expect(tileOf('Bracket')).toHaveClass('is-dragging');
+    // ...a finger on the touchscreen taps Gear, which the drag under way
+    // does not take...
+    const tap = { ...finger(150), pointerId: 32 };
+    fireEvent.pointerDown(
+      tileOf('Gear').querySelector('.start-tile-open')!,
+      tap
+    );
+    fireEvent.pointerUp(window, tap);
+    // ...and the mouse lets go over Trash: Bracket goes, and only Bracket.
+    const over = { ...mouse, clientX: 150, clientY: 50 };
+    act(() => {
+      window.dispatchEvent(new PointerEvent('pointermove', over));
+      window.dispatchEvent(new PointerEvent('pointerup', over));
+    });
+    expect(shown.onMoveToShelf).toHaveBeenCalledTimes(1);
+    expect(shown.onMoveToShelf).toHaveBeenCalledWith(bracket, 'deleted');
+    // The mouse's drop click is swallowed for one task; let that pass.
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+  });
+
   it('lets a key press a shelf segment after a hold that sent no click', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     await renderCompact();

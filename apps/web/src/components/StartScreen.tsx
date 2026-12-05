@@ -3038,9 +3038,13 @@ export function StartScreen({
           .join(' ')}
         onPointerDown={(event) => {
           heldPick.current = null;
-          draggedAtPress.current = draggedProjectIds(project.projectId);
-          if (renamingProject?.projectId !== project.projectId)
-            reorder.onPointerDown(project.projectId, event);
+          // Only the press the drag takes says what it carries: a second
+          // pointer (a finger beside a mouse's drag) changes nothing.
+          if (
+            renamingProject?.projectId !== project.projectId &&
+            reorder.onPointerDown(project.projectId, event)
+          )
+            draggedAtPress.current = draggedProjectIds(project.projectId);
         }}
         // The preview picture is an image, which the browser would otherwise
         // drag out on its own instead of moving the card.

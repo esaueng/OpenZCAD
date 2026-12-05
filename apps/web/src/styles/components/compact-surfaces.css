@@ -243,6 +243,24 @@
   box-shadow: inset 0 0 0 1px var(--color-error);
 }
 
+/* A forced palette drops that edge (a box-shadow): a frame in the system
+   highlight, drawn inside the segment, marks it there instead. Not an
+   outline, which is the focus ring's. */
+@media (forced-colors: active) {
+  .compact-segmented > .compact-segment.is-drop-target {
+    position: relative;
+  }
+
+  .compact-segmented > .compact-segment.is-drop-target::after {
+    content: '';
+    position: absolute;
+    inset: 2px;
+    border: 2px solid Highlight;
+    border-radius: inherit;
+    pointer-events: none;
+  }
+}
+
 .compact-library-clear:focus-visible,
 .compact-swipe-action:focus-visible {
   outline: 2px solid var(--color-accent);
