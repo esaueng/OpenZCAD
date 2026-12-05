@@ -306,6 +306,7 @@ import {
 } from './lib/shareOwnProject';
 import type { AutoDimensionPreview } from './lib/drawing/assistantPreflight';
 import type { PatchSource } from './components/modelPanels/modelPanelProps';
+import type { LiveAgentHost } from './lib/agent/liveAgentWorkspace';
 import {
   appendRevision,
   createCheckpoint,
@@ -22314,6 +22315,23 @@ export function App() {
 
   const aiPreviewEpochRef = useRef(0);
   /**
+   * L21: the assistant's own previews, which a connected agent waits for
+   * (the user comes first): checks under way, and the candidate it shows.
+   */
+  const assistantPreviewRef = useRef<{
+    checking: number;
+    shown: ProjectDocument | null;
+    /**
+     * The token queued with `shown`'s `setPreviewDoc` while no render has
+     * processed it yet (0 once one has).
+     */
+    unrendered: number;
+    tokens: number;
+  }>({ checking: 0, shown: null, unrendered: 0, tokens: 0 });
+  // Queued in the same batch as the assistant's `setPreviewDoc`: a render
+  // that holds this token holds that preview update too.
+  const [assistantPreviewToken, setAssistantPreviewToken] = useState(0);
+  /**
    * D06: the document an auto-dimension proposal was previewed on. The
    * generator plans again on Apply, so Apply refuses unless the document
    * is still the one the preview showed it on.
@@ -22376,7 +22394,12 @@ export function App() {
   }
 
   async function handlePreviewPatch(
-    proposal: CadPatchProposal | null
+    proposal: CadPatchProposal | null,
+    /**
+     * L21: a connected agent's exact check, run in place of the assistant's
+     * own (it checks the document the agent loaded, on its deadline).
+     */
+    agentCheck?: () => Promise<{ candidate: ProjectDocument } | null>
   ): Promise<AssistantPreviewOutcome> {
     const epoch = ++aiPreviewEpochRef.current;
     if (!proposal) {
@@ -22434,12 +22457,24 @@ export function App() {
       };
     try {
       setStatus('Checking the AI preview against exact geometry…');
-      const preflight = await preflightCadPatch(
-        current,
-        proposal,
-        (candidate, analysis) => geometry.syncOnce(candidate, analysis),
-        (document, sketchId) => geometry.solveSketch(document, sketchId)
-      );
+      let pending: Promise<{ candidate: ProjectDocument } | null>;
+      if (agentCheck) {
+        pending = agentCheck();
+      } else {
+        assistantPreviewRef.current.checking += 1;
+        pending = preflightCadPatch(
+          current,
+          proposal,
+          (candidate, analysis) => geometry.syncOnce(candidate, analysis),
+          (document, sketchId) => geometry.solveSketch(document, sketchId)
+        ).finally(() => {
+          assistantPreviewRef.current.checking -= 1;
+        });
+      }
+      const preflight = await pending;
+      // The agent's session discarded its own check: nothing shown changes.
+      if (!preflight)
+        return { ok: false, reason: 'The agent withdrew this check.' };
       const live = managerRef.current?.document;
       if (
         epoch !== aiPreviewEpochRef.current ||
@@ -22452,6 +22487,17 @@ export function App() {
           reason:
             'The document changed during exact AI preflight. Review the refreshed proposal.'
         };
+      }
+      assistantPreviewRef.current.shown = agentCheck
+        ? null
+        : preflight.candidate;
+      // Until a render processes it, `previewDoc` still reads the last one:
+      // the agent waits through that handoff too. Any other render (a
+      // transition resumed first) lacks the token and keeps it waiting.
+      if (!agentCheck) {
+        const token = ++assistantPreviewRef.current.tokens;
+        assistantPreviewRef.current.unrendered = token;
+        setAssistantPreviewToken(token);
       }
       setPreviewDoc(preflight.candidate);
       // The proposal is reviewed on the model: keep it clear of the
@@ -22530,7 +22576,12 @@ export function App() {
   async function applyPatch(
     proposal: CadPatchProposal,
     /** L15 history text: its wording, label and version fence. */
-    source?: PatchSource
+    source?: PatchSource,
+    /**
+     * L21: commands a connected agent already checked exactly against this
+     * very document (`base`), committed in place of a second check.
+     */
+    agentChecked?: { base: ProjectDocument; commands: AnyCommand[] }
   ): Promise<boolean> {
     if (isDrawingProposal(proposal)) return applyDrawingPatch(proposal);
     if (!ensureCanEdit(source?.action ?? 'apply this AI proposal')) {
@@ -22578,7 +22629,15 @@ export function App() {
         moved:
           source?.moved ??
           'The document changed during exact AI preflight. Review the refreshed proposal before applying it.',
-        check: async (base) => {
+        check: async (base): Promise<{ commands: AnyCommand[] }> => {
+          if (agentChecked) {
+            if (agentChecked.base !== base)
+              throw new Error(
+                source?.moved ??
+                  'The document changed while the change was checked.'
+              );
+            return agentChecked;
+          }
           const pending = preflightCadPatch(
             base,
             proposal,
@@ -22619,6 +22678,103 @@ export function App() {
       if (report().clearBusy) setBusy(false);
     }
   }
+
+  // L21 live agent bridge: the open workspace as a connected agent reaches
+  // it. Rebuilt each render, and read through the ref at call time, so the
+  // agent always acts through this render's guards.
+  const openProjectIdForAgent = doc?.projectId ?? null;
+  const agentProjectEpochRef = useRef(0);
+  useEffect(() => {
+    agentProjectEpochRef.current += 1;
+  }, [openProjectIdForAgent]);
+  const liveAgentHostRef = useRef<LiveAgentHost | null>(null);
+  // A render holding the assistant preview's token holds its `previewDoc`
+  // update too: from here `previewDoc` says whether it is still shown.
+  if (assistantPreviewRef.current.unrendered === assistantPreviewToken)
+    assistantPreviewRef.current.unrendered = 0;
+  liveAgentHostRef.current = {
+    document: () => managerRef.current?.document ?? null,
+    projectEpoch: () => agentProjectEpochRef.current,
+    userBusy: () =>
+      interactionRef.current.mode !== 'idle' ||
+      // The same surfaces that keep a parked refusal from reopening: an
+      // edit bar re-armed from History, a keypad, a running command.
+      !workspaceAtRestForReopen(interactionRef.current, {
+        keypadOpen: keypadRef.current !== null,
+        exactEntryQueued: exactEntryQueue.queued,
+        commandRunning: inPlaceRef.current.active,
+        toolOpen: toolRef.current !== null,
+        featureEditOpen:
+          extrudeEditRef.current !== null || modelingEditFeature !== null,
+        moveOpen: movePreview !== null,
+        repairPickOpen:
+          faceRepair !== null || datumRepair !== null || toFacePick !== null,
+        // A preview is not the user's work: the agent's own shows there.
+        modelPreviewShown: false
+      })
+        ? 'The user is editing in the viewport.'
+        : toolRef.current !== null
+          ? 'The user has a tool open.'
+          : savePreviewActiveRef.current
+            ? 'The user is previewing a saved version.'
+            : assistantPreviewRef.current.checking > 0 ||
+                assistantPreviewRef.current.unrendered !== 0 ||
+                (previewDoc !== null &&
+                  previewDoc === assistantPreviewRef.current.shown)
+              ? 'The user is reviewing an assistant proposal.'
+              : busy
+                ? 'OpenZCAD is finishing the last action.'
+                : geometryBusy ||
+                    (doc !== null &&
+                      geometry.state.phase !== 'ready' &&
+                      geometry.state.phase !== 'failed')
+                  ? 'The model is rebuilding.'
+                  : null,
+    editRefusal: () =>
+      projectYieldingRef.current
+        ? PROJECT_OPEN_ELSEWHERE_NOTICE
+        : editDisabledReasonRef.current,
+    derive: (document, analysis, signal) =>
+      geometry.syncOnce(document, analysis, undefined, { signal }),
+    preflight: (base, proposal, derive) =>
+      preflightCadPatch(base, proposal, derive, (document, sketchId) =>
+        geometry.solveSketch(document, sketchId)
+      ),
+    preview: async (proposal, check) => {
+      const outcome = await handlePreviewPatch(proposal, check);
+      return outcome.ok ? { ok: true } : { ok: false, reason: outcome.reason };
+    },
+    apply: ({ base, proposal, commands, label }) =>
+      applyPatch(
+        proposal,
+        {
+          label,
+          action: 'apply the agent’s change',
+          checking: 'Applying the agent’s checked change…',
+          moved:
+            'The project changed while the agent’s change was checked. Nothing was applied.',
+          baseVersion: base.version
+        },
+        { base, commands }
+      )
+  };
+  useEffect(() => {
+    // The in-process test pipe exists only in `VITE_E2E=1` builds; the
+    // constant drops this import from every other bundle.
+    if (!E2E_BUILD) return;
+    let uninstall: (() => void) | null = null;
+    let disposed = false;
+    void import('./lib/agent/e2eAgentPipe').then(
+      ({ installE2EAgentBridge }) => {
+        if (!disposed)
+          uninstall = installE2EAgentBridge(() => liveAgentHostRef.current);
+      }
+    );
+    return () => {
+      disposed = true;
+      uninstall?.();
+    };
+  }, []);
 
   async function archiveArtifact(input: ArchiveArtifactInput): Promise<string> {
     if (!doc) {

@@ -33,6 +33,7 @@ import {
 } from './limits';
 import {
   scopeAllows,
+  type AgentCommitPlan,
   type AgentScope,
   type AgentWorkspace,
   type LoadedProject,
@@ -427,6 +428,31 @@ export function assertRetainedUndo(
 }
 
 /**
+ * Runs a checked plan as one transaction on its base, as the app's own
+ * Apply does, and returns the next document with the checked derivation.
+ * Refuses a plan that changes nothing or whose undo entry the history
+ * cannot keep. Nothing is stored.
+ */
+export function runCommitPlan(plan: AgentCommitPlan): ProjectDocument {
+  let next: ProjectDocument;
+  try {
+    next = new CommandManager(plan.base).runTransaction(
+      plan.label,
+      plan.commands
+    );
+  } catch (error) {
+    throw new AgentToolError('refused', errorMessage(error));
+  }
+  if (next === plan.base)
+    throw new AgentToolError(
+      'refused',
+      'The proposal changes nothing. Nothing was applied.'
+    );
+  assertRetainedUndo(plan.base, next, plan.label);
+  return { ...next, derived: plan.derived };
+}
+
+/**
  * The agent API: the assistant's validated patch, exact preflight and single
  * transaction behind scope, rate limits and a one-job kernel gate. Transport
  * free; `createMcpSession` puts it on the wire.
@@ -709,23 +735,21 @@ export function createAgentApi(options: AgentApiOptions): AgentApi {
     return gate.run(async (deadline) => {
       const loaded = await read(() => workspace.load(project));
       assertVersion(loaded, expected);
-      const { base, report, result } = await checkedPatch(
+      const { base, proposal, report, result } = await checkedPatch(
         loaded,
         proposalFor(loaded),
         deadline
       );
-      let next: ProjectDocument;
-      try {
-        next = new CommandManager(base).runTransaction(label, result.commands);
-      } catch (error) {
-        throw new AgentToolError('refused', errorMessage(error));
-      }
-      if (next === base)
-        throw new AgentToolError(
-          'refused',
-          'The proposal changes nothing. Nothing was applied.'
-        );
-      assertRetainedUndo(base, next, label);
+      const plan: AgentCommitPlan = {
+        base,
+        proposal,
+        commands: result.commands,
+        label,
+        derived: result.candidate.derived
+      };
+      // Refuse an empty or unundoable change before anything is written,
+      // whichever workspace commits it.
+      runCommitPlan(plan);
       const committed = await read(() => {
         // Claim only after getting a slot, so a timeout while waiting cannot
         // turn into a late write.
@@ -734,10 +758,7 @@ export function createAgentApi(options: AgentApiOptions): AgentApi {
             'timeout',
             'The call ran past its time budget before it applied. Nothing was written.'
           );
-        return workspace.commit(project, loaded.revision, {
-          ...next,
-          derived: result.candidate.derived
-        });
+        return workspace.commit(project, loaded.revision, plan);
       });
       derivedCache.set(committed.document.projectId, {
         revision: committed.revision,
