@@ -444,6 +444,89 @@ describe('B-spline edge projection', () => {
     });
   });
 
+  it('fits with half the tolerance to spare and reads any number of weights', () => {
+    // Second re-check regressions. A shallow quadratic bump the sampling
+    // measured at 0.0009997 while it truly reached 0.0010001: any fit
+    // accepted now is within the tolerance by an independent check.
+    const knots = [0, 0, 0, 0.03, 0.04, 0.06, 0.094, 1, 1, 1];
+    const greville = [0, 0.015, 0.035, 0.05, 0.077, 0.547, 1];
+    const controls = greville.map((x, index) =>
+      v(x, index === 3 ? 0.00131266 : 0, 0)
+    );
+    const curve = {
+      degree: 2,
+      knots,
+      controls: controls.map((point) => ({ x: point.x, y: point.y })),
+      weights: controls.map(() => 1)
+    };
+    const outcome = projectEdgeToSketch(
+      {
+        kind: 'bspline',
+        degree: 2,
+        knots,
+        controlPoints: controls,
+        weights: controls.map(() => 1),
+        span: [0, 1],
+        closed: false
+      },
+      xy
+    );
+    if (outcome.status === 'projected') {
+      expect(outcome.approximation!.maxDeviation).toBeLessThanOrEqual(
+        SKETCH_PROJECTION_APPROXIMATION_TOLERANCE / 2
+      );
+      const fit = sampleSpline(
+        resolveSplineGeometry(
+          outcome.data as Extract<SketchObjectData, { objectKind: 'spline' }>,
+          Number
+        ),
+        400
+      );
+      for (let index = 0; index <= 2000; index += 1) {
+        const point = evaluateProjectedBSpline(curve, index / 2000);
+        const nearest = Math.min(
+          ...fit.map((other) =>
+            Math.hypot(point.x - other.x, point.y - other.y)
+          )
+        );
+        expect(nearest).toBeLessThanOrEqual(
+          SKETCH_PROJECTION_APPROXIMATION_TOLERANCE
+        );
+      }
+    } else {
+      expect(outcome.reason).toMatch(/cannot be approximated within/);
+    }
+    // 200 000 weights once threw a RangeError (spread into Math.max).
+    const count = 200_000;
+    const many = Array.from({ length: count }, (_, index) =>
+      v(index, index % 2, 0)
+    );
+    expect(
+      projectEdgeToSketch(
+        {
+          kind: 'bspline',
+          degree: 6,
+          knots: [
+            ...Array<number>(7).fill(0),
+            ...Array.from(
+              { length: count - 7 },
+              (_, i) => (i + 1) / (count - 6)
+            ),
+            ...Array<number>(7).fill(1)
+          ],
+          controlPoints: many,
+          weights: many.map(() => 1),
+          span: [0, 1],
+          closed: false
+        },
+        xy
+      )
+    ).toEqual({
+      status: 'refused',
+      reason: expect.stringMatching(/degree 6/) as unknown
+    });
+  });
+
   it('refuses a planar B-spline seen edge-on, and compares stored splines point by point', () => {
     expect(
       projectEdgeToSketch(
@@ -890,6 +973,70 @@ describe('curved-face outlines', () => {
           interior: [v(0, 1, 0.1)]
         },
         xy
+      )
+    ).toMatchObject({ status: 'refused' });
+  });
+
+  it('names a cap by its exact area and does not merge nearly coplanar circles', () => {
+    // Second re-check regressions. A radius-20 sphere at z = 99 999 999
+    // with its rim at z = 100 000 017: Float32 puts every cap point on one
+    // value, under the rim plane. The cap's exact area (2πR·2) still names
+    // the small upper cap: the arc 64.2°..115.8° seen from the side.
+    const centerZ = 99999999;
+    const small = silhouette(
+      {
+        surface: { kind: 'sphere', center: v(0, 0, centerZ), radius: 20 },
+        boundary: [
+          {
+            kind: 'circle',
+            center: v(0, 0, centerZ + 18),
+            axis: v(0, 0, 1),
+            radius: Math.sqrt(20 * 20 - 18 * 18)
+          }
+        ],
+        interior: [v(1, 0, 100000016), v(-1, 0, 100000016), v(0, 1, 100000016)],
+        area: 2 * Math.PI * 20 * 2
+      },
+      xz
+    );
+    expect(small).toHaveLength(1);
+    const arc = small[0]!.data as {
+      startAngleDeg: number;
+      endAngleDeg: number;
+    };
+    const sweep = (((arc.endAngleDeg - arc.startAngleDeg) % 360) + 360) % 360;
+    close(sweep, (2 * Math.acos(18 / 20)) / DEG, 9);
+    // Two great semicircles 4e-5 rad apart share their ends but not their
+    // plane: not one full rim, so the face is no cap and is refused.
+    const tilt = 4e-5;
+    const tilted = v(0, -Math.sin(tilt), Math.cos(tilt));
+    expect(
+      projectFaceSilhouette(
+        {
+          surface: { kind: 'sphere', center: v(0, 0, 0), radius: 1 },
+          boundary: [
+            {
+              kind: 'circle',
+              center: v(0, 0, 0),
+              axis: v(0, 0, 1),
+              radius: 1,
+              arc: { start: v(1, 0, 0), end: v(-1, 0, 0), inside: v(0, 1, 0) }
+            },
+            {
+              kind: 'circle',
+              center: v(0, 0, 0),
+              axis: tilted,
+              radius: 1,
+              arc: {
+                start: v(-1, 0, 0),
+                end: v(1, 0, 0),
+                inside: v(0, -Math.cos(tilt), -Math.sin(tilt))
+              }
+            }
+          ],
+          interior: [v(0, 0, 1)]
+        },
+        xz
       )
     ).toMatchObject({ status: 'refused' });
   });

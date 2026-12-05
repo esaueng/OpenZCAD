@@ -16,7 +16,8 @@ degree 2 or 3, clamped and uniformly knotted over its whole domain; any
 other B-spline becomes a fit spline through samples of its exact projection
 (8, 16, 32 or 64 points), stored with a `projection.approximation` label
 whose `tolerance` is 0.001 document units and whose `maxDeviation` is the
-sampled two-way maximum; one that cannot meet it is refused by name. Remus's
+sampled two-way maximum, accepted only at half the tolerance or less; one
+that cannot meet it is refused by name. Remus's
 `projectCurvesOntoSketchPlane` is the oracle for the ellipse case; it cannot
 serve the pick, which must decide synchronously in the browser. A picked
 cylinder, cone or sphere face now projects its outline along the sketch
@@ -25,7 +26,8 @@ across its height (its circle, or arc for a partial wall, when its axis is
 along the normal), a cone's two tangent generator lines (refused by name
 when the normal lies inside its half-angle, where its rims are the outline),
 and a sphere's circle of radius r, clipped to the arc or arcs within a cap
-(one full boundary circle; which cap from its mesh) or a zone between two
+(one full boundary circle; which cap from its exact area, or its mesh for a
+hemisphere) or a zone between two
 parallel full circles; a cone closing at its apex reads its one rim and
 the apex. Seams, including the
 join between a sphere's two patches, do not bound an outline. A face bounded

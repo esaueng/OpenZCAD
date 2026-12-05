@@ -567,7 +567,15 @@ export function silhouetteFaceOf(
       mesh.free();
     }
   }
-  return { surface, boundary, interior };
+  // The published face area, from the same measurement (I01 cap side).
+  return {
+    surface,
+    boundary,
+    interior,
+    ...(surface.kind === 'sphere'
+      ? { area: kernel.faceArea(face, MEASUREMENT_DEFLECTION) }
+      : {})
+  };
 }
 
 function vec3(flat: ArrayLike<number>, index: number): Vec3 {

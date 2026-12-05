@@ -364,7 +364,13 @@ export function projectedBSplineToSketch(
   // degree a fixed number of samples bounds what lies between them, but a
   // high degree or widely spread weights can hide a spike between any fixed
   // samples, so such a curve is refused rather than labelled wrongly.
-  const weightSpread = Math.max(...curve.weights) / Math.min(...curve.weights);
+  let heaviest = 0;
+  let lightest = Infinity;
+  for (const weight of curve.weights) {
+    heaviest = Math.max(heaviest, weight);
+    lightest = Math.min(lightest, weight);
+  }
+  const weightSpread = heaviest / lightest;
   if (
     curve.degree > MAX_APPROXIMATED_DEGREE ||
     weightSpread > MAX_APPROXIMATED_WEIGHT_SPREAD
@@ -404,7 +410,9 @@ export function projectedBSplineToSketch(
       fit,
       curve.closed
     );
-    if (deviation <= SKETCH_PROJECTION_APPROXIMATION_TOLERANCE) {
+    // The sampled maximum can fall a little short of the true one, so a fit
+    // is taken only with half the tolerance to spare.
+    if (deviation <= SKETCH_PROJECTION_APPROXIMATION_TOLERANCE / 2) {
       return {
         status: 'projected',
         data: {

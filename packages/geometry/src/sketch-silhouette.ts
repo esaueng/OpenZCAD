@@ -51,6 +51,11 @@ export interface SilhouetteFace {
    * sphere's boundary circle the face lies on. Only spheres read them.
    */
   interior: readonly Vec3[];
+  /**
+   * The face's exact area, which tells a sphere cap from its complement
+   * exactly; the mesh decides only a hemisphere, whose two caps are equal.
+   */
+  area?: number;
 }
 
 export interface SilhouettePart {
@@ -67,6 +72,12 @@ export type SilhouetteOutcome =
 const ALONG_NORMAL_COSINE = 1 - 1e-12;
 /** Relative distance agreement for "lies on the surface". */
 const ON_SURFACE_RELATIVE = 1e-6;
+/**
+ * How far below 1 two boundary circles' |cos| may be and still count as one
+ * plane (about 1.4e-6 rad): arcs of one circle agree to rounding, and two
+ * different planes this close leave an outline error under 1.4e-6·r.
+ */
+const COPLANAR_COSINE_GAP = 1e-12;
 /** Angular agreement, in radians, for arc ranges and parallel axes. */
 const ANGLE_TOLERANCE = 1e-9;
 const TWO_PI = Math.PI * 2;
@@ -681,7 +692,7 @@ function sphereOutline(
     }
     let plane = planes.find(
       (candidate) =>
-        Math.abs(dot(candidate.normal, axis)) >= 1 - 1e-9 &&
+        Math.abs(dot(candidate.normal, axis)) >= 1 - COPLANAR_COSINE_GAP &&
         Math.abs(dot(sub(curve.center, candidate.point), candidate.normal)) <=
           tolerance
     );
@@ -711,7 +722,8 @@ function sphereOutline(
     planes.length > 2 ||
     planes.some((plane) => plane.covered !== 'all') ||
     (planes.length === 2 &&
-      Math.abs(dot(planes[0]!.normal, planes[1]!.normal)) < 1 - 1e-9)
+      Math.abs(dot(planes[0]!.normal, planes[1]!.normal)) <
+        1 - COPLANAR_COSINE_GAP)
   ) {
     return refuseShape;
   }
@@ -722,10 +734,7 @@ function sphereOutline(
     // A zone lies toward the other circle; a cap on the side its points are.
     const side = other
       ? dot(sub(other.point, plane.point), plane.normal)
-      : face.interior.reduce(
-          (sum, point) => sum + dot(sub(point, plane.point), plane.normal),
-          0
-        );
+      : capSide(face, center, radius, plane);
     if (!(Math.abs(side) > 0)) {
       return {
         status: 'refused',
@@ -796,6 +805,40 @@ function sphereOutline(
       }
     }))
   };
+}
+
+/**
+ * Which side of its one boundary plane a sphere cap lies on, as a signed
+ * number (positive along the plane's normal), or 0 when it is not known.
+ * The two caps' areas are 2πR(R ∓ s) for the plane at signed offset s from
+ * the centre, so the face's exact area names its cap; only a hemisphere,
+ * whose caps are equal, is read from its mesh.
+ */
+function capSide(
+  face: SilhouetteFace,
+  center: Vec3,
+  radius: number,
+  plane: { point: Vec3; normal: Vec3 }
+): number {
+  const offset = dot(sub(plane.point, center), plane.normal);
+  const sphere = 4 * Math.PI * radius * radius;
+  const along = 2 * Math.PI * radius * (radius - offset);
+  const against = 2 * Math.PI * radius * (radius + offset);
+  if (
+    face.area !== undefined &&
+    Number.isFinite(face.area) &&
+    Math.abs(along - against) > sphere * 1e-6
+  ) {
+    const toAlong = Math.abs(face.area - along);
+    const toAgainst = Math.abs(face.area - against);
+    // The area must be one cap's, to well within the caps' difference.
+    if (Math.min(toAlong, toAgainst) > Math.abs(along - against) / 4) return 0;
+    return toAlong < toAgainst ? 1 : -1;
+  }
+  return face.interior.reduce(
+    (sum, point) => sum + dot(sub(point, plane.point), plane.normal),
+    0
+  );
 }
 
 /** Trace one curved face's outline along the sketch normal. */
@@ -882,7 +925,10 @@ export function silhouetteFaceFromTopology(
     boundary: edges
       .filter((edge) => edge.displayRole !== 'seam')
       .map((edge) => projectableCurveFromTopology(edge)),
-    interior: surface.kind === 'sphere' ? meshCentroids(face, mesh) : []
+    interior: surface.kind === 'sphere' ? meshCentroids(face, mesh) : [],
+    ...(surface.kind === 'sphere' && geometry?.area !== undefined
+      ? { area: geometry.area }
+      : {})
   };
 }
 
