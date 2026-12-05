@@ -92,7 +92,7 @@ export interface MirrorFormState {
   /** Split only (M11): leave the input body live beside the halves. */
   keepOriginal?: boolean;
   /**
-   * Split only (M11, schema v169): further tools after this plane, in
+   * Split only (M11, schema v170): further tools after this plane, in
    * order, each a plane like this one's fields.
    */
   tools?: PlaneFormFields[];
@@ -716,7 +716,7 @@ export function modelingFeatureUpdate(
         pieceSides: _sides,
         ...parameters
       } = submission.input;
-      // M11 (v169): with tools, the caller adds the pieces (their bodies
+      // M11 (v170): with tools, the caller adds the pieces (their bodies
       // are the feature's, which this patch cannot see), and clears both
       // when a Split by several tools is cut back to one plane.
       return {
@@ -1333,7 +1333,7 @@ export function buildModelingOperationSubmission(
     if (state.operation === 'mirror') {
       return { operation: 'mirror', input: { name, targetBodyId, plane } };
     }
-    // M11 (v169): further tools, and the pieces the last build found for
+    // M11 (v170): further tools, and the pieces the last build found for
     // them (every cell, until a build has said which the body fills).
     const tools = state.value.tools?.length
       ? state.value.tools.map(formPlane)

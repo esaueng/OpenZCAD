@@ -452,9 +452,15 @@ export default defineConfig(async ({ command, isPreview, mode }) => {
                 // exact chunk, and the barrel's re-export then makes every
                 // worker load that chunk (and its mesh-payload split) at
                 // startup. Its own leaf chunk keeps the exact boundary lazy.
+                // The same holds for its curve and outline helpers (I01,
+                // v169): projected B-splines and curved-face outlines.
                 name: 'geometry-sketch-projection',
                 test: (id: string) =>
-                  id.includes('/packages/geometry/src/sketch-projection.ts'),
+                  id.includes('/packages/geometry/src/sketch-projection.ts') ||
+                  id.includes(
+                    '/packages/geometry/src/sketch-projection-curves.ts'
+                  ) ||
+                  id.includes('/packages/geometry/src/sketch-silhouette.ts'),
                 includeDependenciesRecursively: false
               }
             ]

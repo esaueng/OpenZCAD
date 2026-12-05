@@ -3118,11 +3118,21 @@ interface PendingAnalysisCompletion {
   heldUntilMs: number;
   /** Non-cancellation failures since the current round of attempts began. */
   failures: number;
+  /** Rounds parked so far; a demand reopens at most `MAX_ANALYSIS_ROUNDS`. */
+  parkedRounds: number;
 }
 let pendingAnalysisCompletion: PendingAnalysisCompletion | null = null;
 /** Analysis per idle run before its progress is published. */
 const ANALYSIS_COMPLETION_BUDGET_MS = 1_500;
 const MAX_IDLE_ANALYSIS_FAILURES = 2;
+/**
+ * Rounds of attempts one content's analysis gets in all. An Inspector
+ * demands again after every presentation edit (each is a new version of
+ * the same content), and a demand reopens a parked round: without a cap a
+ * persistently failing analysis reran twice per drawing or rename edit.
+ * New content starts again.
+ */
+const MAX_ANALYSIS_ROUNDS = 3;
 /** Counts demands, so a run without the newest demand stops for it. */
 let analysisDemandSerial = 0;
 
@@ -3149,7 +3159,8 @@ function notePendingAnalysis(
           )
         : [],
     heldUntilMs: 0,
-    failures: 0
+    failures: 0,
+    parkedRounds: 0
   };
 }
 
@@ -3215,7 +3226,10 @@ function noteAnalysisDemand(
     pending.liveVersion !== demand.version
   )
     return;
-  const retry = pending.failures >= MAX_IDLE_ANALYSIS_FAILURES;
+  const parked = pending.failures >= MAX_IDLE_ANALYSIS_FAILURES;
+  // Its last round is spent: this content's analysis is not run again.
+  if (parked && pending.parkedRounds >= MAX_ANALYSIS_ROUNDS) return;
+  const retry = parked;
   const prioritized = retry
     ? demand.bodyIds
     : demand.bodyIds.filter((bodyId) => !pending.demanded.includes(bodyId));
@@ -3342,7 +3356,9 @@ async function completePendingAnalysis(
     // A failure here is outside edit validation. Allow one automatic retry,
     // then park this broadcast's analysis until another explicit demand.
     pending.failures += 1;
-    return pending.failures < MAX_IDLE_ANALYSIS_FAILURES;
+    if (pending.failures < MAX_IDLE_ANALYSIS_FAILURES) return true;
+    pending.parkedRounds += 1;
+    return false;
   }
 }
 

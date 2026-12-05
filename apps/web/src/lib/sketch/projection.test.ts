@@ -409,6 +409,54 @@ describe('writing a moved projection back', () => {
     });
   });
 
+  it('writes the fresh approximation label back with the fresh geometry, and unlink keeps it', () => {
+    // Review regression: write-back kept the stored label, so an unchanged
+    // rebuild compared the old label and reported moved again; unlink
+    // dropped the label from geometry that is still an approximation.
+    const { document, objectId, stored } = projectedSketch();
+    const labelled = (maxDeviation: number) =>
+      ({
+        ...stored,
+        projection: {
+          ...stored.projection!,
+          approximation: { tolerance: 1e-3, maxDeviation }
+        }
+      }) as SketchObjectData;
+    const node = document.nodes[objectId];
+    const before = {
+      ...document,
+      nodes: {
+        ...document.nodes,
+        [objectId]: { ...node, data: labelled(1e-4) }
+      }
+    } as typeof document;
+    const moved = { ...labelled(6e-4), x2: 9 } as SketchObjectData;
+    const next = projectionWriteBackCommand(before, {
+      sketchProjections: { [objectId]: { status: 'moved', data: moved } }
+    })!.apply(before);
+    const written = next.nodes[objectId];
+    expect(
+      written?.kind === 'sketch-object' && written.data.projection
+    ).toMatchObject({ mode: 'linked', approximation: { maxDeviation: 6e-4 } });
+    // An exact re-projection drops the label.
+    const exact = projectionWriteBackCommand(before, {
+      sketchProjections: {
+        [objectId]: {
+          status: 'moved',
+          data: { ...stored, x2: 9 } as SketchObjectData
+        }
+      }
+    })!.apply(before);
+    const plain = exact.nodes[objectId];
+    expect(
+      plain?.kind === 'sketch-object' && plain.data.projection?.approximation
+    ).toBeUndefined();
+    expect(unlinkedProjectionData(labelled(1e-4)).projection).toMatchObject({
+      mode: 'unlinked',
+      approximation: { tolerance: 1e-3, maxDeviation: 1e-4 }
+    });
+  });
+
   it('leaves alone what is current, broken, unlinked or re-sourced since', () => {
     const { document, objectId, stored } = projectedSketch();
     const states = (state: SketchProjectionState) => ({

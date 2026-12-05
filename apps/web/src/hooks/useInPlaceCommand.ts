@@ -390,7 +390,7 @@ interface Session {
    */
   planeEdges?: PlaneEdgeState;
   /**
-   * M11 (schema v169): a Split's tools held before its plane, in order.
+   * M11 (schema v170): a Split's tools held before its plane, in order.
    * Absent until one is held.
    */
   splitTools?: readonly SplitToolHold[];
@@ -565,12 +565,12 @@ export interface InPlaceCommand {
   /** Replaces the command's edges (Select all, Clear); false without any. */
   setEdges(edges: readonly EdgePick[]): boolean;
   /**
-   * M11 (schema v169): a Split holds its plane, slid as it stands, as a
+   * M11 (schema v170): a Split holds its plane, slid as it stands, as a
    * tool and takes another; false when there is no plane to hold or the
    * Split already has its most tools.
    */
   holdSplitTool(): boolean;
-  /** M11 (schema v169): lets go of the held Split tool at `index`. */
+  /** M11 (schema v170): lets go of the held Split tool at `index`. */
   removeSplitTool(index: number): boolean;
   pickPlane(plane: PlanePick): boolean;
   /**
@@ -1650,7 +1650,7 @@ export function useInPlaceCommand(
       // numbers a slide starts from are its fields read again.
       const plane = current.slots.plane;
       let slots = current.slots;
-      // M11 (v169): a Split's held tools, followed like any slot below.
+      // M11 (v170): a Split's held tools, followed like any slot below.
       let splitTools = current.splitTools;
       if (plane?.kind === 'saved') {
         // Its fields as the feature stores them now: a collaborator may
@@ -1836,7 +1836,7 @@ export function useInPlaceCommand(
           changed = true;
         };
         for (const key of SLOT_KEYS) takeSlot(key);
-        // M11 (v169): so do a Split's held tools, while the user has not
+        // M11 (v170): so do a Split's held tools, while the user has not
         // changed them: a collaborator's tool replaced since is not written
         // back over by an edit that never touched it.
         // Compared whole: a held tool's `fields` are its plane, which

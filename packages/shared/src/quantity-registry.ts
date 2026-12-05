@@ -431,7 +431,16 @@ const PICKED_FACE = {
 } as const;
 
 const PROJECTION: QuantityMap<SketchProjection> = {
-  source: { edgeReference: EDGE_REFERENCE }
+  source: {
+    edgeReference: EDGE_REFERENCE,
+    // I01 (schema v169): a face outline's source.
+    faceReference: FACE_REFERENCE,
+    silhouettePart: literal('index')
+  },
+  approximation: {
+    tolerance: literal('length'),
+    maxDeviation: literal('length')
+  }
 };
 
 // ---------------------------------------------------------------------------

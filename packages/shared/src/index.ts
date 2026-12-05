@@ -654,12 +654,15 @@ export type SketchCompositeId = Brand<string, 'SketchCompositeId'>;
 // re-solved at every rebuild. An older client would build the Move without
 // it, leaving the body where it was, so it must refuse the document.
 // Additive: earlier documents open unchanged. Builds on v167 (#2725).
-// v169 adds M11 multi-tool Split (`tools` and `pieces` on a split): one Split
+// v169 projects ellipse and B-spline edges and curved-face outlines into
+// sketches (I01): projected splines, approximation labels and face outline
+// sources. Builds on v168 (#2728).
+// v170 adds M11 multi-tool Split (`tools` and `pieces` on a split): one Split
 // cuts by several planes in one step and keeps every piece as its own body.
 // An older client would cut by the first plane only and lose the rest, so it
 // must refuse the document. Additive: earlier documents open unchanged.
-// Builds on v168 (#2728).
-export const PROJECT_DOCUMENT_SCHEMA_VERSION = 169 as const;
+// Builds on v169 (#2732).
+export const PROJECT_DOCUMENT_SCHEMA_VERSION = 170 as const;
 /** M04 (v133): a section vertex a loft connection starts from. */
 export type LoftConnectionVertex =
   | {
@@ -1240,7 +1243,7 @@ export interface DatumPlaneRef {
 export type ModelingPlaneReference = ParametricPlane | DatumPlaneRef;
 
 /**
- * M11 (schema v169): one piece of a Split by several tools. `sides` holds one
+ * M11 (schema v170): one piece of a Split by several tools. `sides` holds one
  * character per tool, `plane` first and then `tools` in order: `+` where the
  * piece lies on the side the tool's normal points to, `-` on the other. A
  * Split's pieces are the non-empty cells the tools cut the body into, sorted
@@ -1255,7 +1258,7 @@ export interface SplitPiece {
 /** M11: most tools one Split may cut by in one step, `plane` included. */
 export const MAX_SPLIT_TOOLS = 6;
 
-/** M11 (schema v169): every tool a Split cuts by, `plane` first. */
+/** M11 (schema v170): every tool a Split cuts by, `plane` first. */
 export function splitToolPlanes(data: FeatureData): ModelingPlaneReference[] {
   return data.featureKind === 'split'
     ? [data.plane, ...(data.tools ?? [])]
@@ -1263,7 +1266,7 @@ export function splitToolPlanes(data: FeatureData): ModelingPlaneReference[] {
 }
 
 /**
- * M11 (schema v169): the pieces a Split by several tools makes past its first
+ * M11 (schema v170): the pieces a Split by several tools makes past its first
  * two (`bodyId` and `secondBodyId`), in piece order. Empty for a one-plane
  * Split and every other feature.
  */
@@ -2846,9 +2849,9 @@ export type SketchObjectData = (
    */
   construction?: boolean;
   /**
-   * I01 (schema v33): this object was projected from a model edge. Only
-   * lines, arcs, circles and ellipses carry it. Absent is ordinary drawn
-   * geometry.
+   * I01 (schema v33): this object was projected from a model edge (or, from
+   * v169, traced from a curved face's outline). Only lines, arcs, circles,
+   * ellipses and (v169) splines carry it. Absent is ordinary drawn geometry.
    */
   projection?: SketchProjection;
 };
@@ -2858,9 +2861,57 @@ export type SketchObjectData = (
  * body and one of its edges by schema-v5 lineage, re-found at the sketch's
  * history position. No edge is ever found by proximity.
  */
-export interface SketchProjectionSource {
+export interface SketchEdgeProjectionSource {
   bodyId: BodyId;
   edgeReference: EdgeTopologyReferenceV5;
+}
+
+/**
+ * I01 (schema v169): the curved face whose outline (silhouette along the
+ * sketch normal) a projected sketch object traces, by schema-v5 lineage.
+ * `silhouettePart` says which piece of that outline the object is: a
+ * cylinder or cone seen from the side has two outline lines (part 0 on the
+ * side the canonical in-plane normal points to, part 1 opposite); a sphere,
+ * or a cylinder seen along its axis, has one outline circle or arc (part 0),
+ * and a clipped sphere at most two arcs (parts 0 and 1, by start angle).
+ */
+export interface SketchSilhouetteProjectionSource {
+  bodyId: BodyId;
+  faceReference: FaceTopologyReferenceV5;
+  silhouettePart: number;
+}
+
+/** I01: an edge (v33) or a face outline (v169) a projection follows. */
+export type SketchProjectionSource =
+  | SketchEdgeProjectionSource
+  | SketchSilhouetteProjectionSource;
+
+/** Whether a projection source traces a face outline rather than an edge. */
+export function isSilhouetteProjectionSource(
+  source: SketchProjectionSource
+): source is SketchSilhouetteProjectionSource {
+  return 'faceReference' in source;
+}
+
+/** The schema-v5 reference a projection source follows: its edge or face. */
+export function projectionSourceReference(
+  source: SketchProjectionSource
+): EdgeTopologyReferenceV5 | FaceTopologyReferenceV5 {
+  return isSilhouetteProjectionSource(source)
+    ? source.faceReference
+    : source.edgeReference;
+}
+
+/**
+ * I01 (schema v169): a projection that is not exact. A B-spline edge whose
+ * knots the sketch spline cannot carry is stored as a fit spline through
+ * samples of its exact projection; `maxDeviation` is the largest distance
+ * between the two found by dense sampling (a sampled maximum, never more than
+ * `tolerance`), both in document units.
+ */
+export interface SketchProjectionApproximation {
+  tolerance: number;
+  maxDeviation: number;
 }
 
 /**
@@ -2876,9 +2927,13 @@ export interface SketchProjectionSource {
  *   geometry from then on. `source` stays as provenance only (absent when
  *   the edge had no verified identity); nothing reads it during a rebuild.
  */
-export type SketchProjection =
+export type SketchProjection = (
   | { mode: 'linked'; source: SketchProjectionSource }
-  | { mode: 'unlinked'; source?: SketchProjectionSource };
+  | { mode: 'unlinked'; source?: SketchProjectionSource }
+) & {
+  /** I01 (schema v169): present only when the geometry approximates. */
+  approximation?: SketchProjectionApproximation;
+};
 
 export type SketchProjectionMode = SketchProjection['mode'];
 
@@ -2887,7 +2942,9 @@ export const SKETCH_PROJECTION_OBJECT_KINDS = [
   'line',
   'arc',
   'circle',
-  'ellipse'
+  'ellipse',
+  // I01 (schema v169): a projected B-spline edge.
+  'spline'
 ] as const satisfies readonly SketchObjectKind[];
 
 /**
@@ -3851,13 +3908,13 @@ export type FeatureData =
        */
       keepOriginal?: true;
       /**
-       * M11 (schema v169): further cutting tools after `plane`, in order,
+       * M11 (schema v170): further cutting tools after `plane`, in order,
        * all applied in this one step. Absent (never empty) is the one-plane
        * Split every older document holds.
        */
       tools?: ModelingPlaneReference[];
       /**
-       * M11 (schema v169), present exactly when `tools` is: every piece the
+       * M11 (schema v170), present exactly when `tools` is: every piece the
        * tools cut, in piece order (see {@link SplitPiece}). `pieces[0]` is
        * the feature's own `bodyId` and `pieces[1]` is `secondBodyId`; the
        * rest are bodies of their own, so each piece keeps its id and name
@@ -4554,6 +4611,8 @@ export interface FaceGeometry {
   /** Exact cone apex and half-angle. */
   apex?: Vector3;
   halfAngle?: number;
+  /** I01: exact sphere centre (with `radius`), distinct from `center`. */
+  sphereCenter?: Vector3;
   /** Semantic surface role proven by the kernel adapter. */
   featureType?: 'through-hole' | 'blend';
   /** Rolling-ball radius for a recognized blend surface. */
@@ -4754,7 +4813,42 @@ export interface EdgeCurve {
     axis: Vector3;
     radius: number;
   };
+  /**
+   * I01: the full ellipse an `ELLIPSE` edge lies on, by its principal axes:
+   * the point at eccentric angle t is
+   * `center + majorRadius·cos t·majorAxis + minorRadius·sin t·minorAxis`.
+   * Published only for `type === 'ELLIPSE'` and only when the edge's own
+   * samples lie on it; like `circle`, it is never a subtended arc.
+   */
+  ellipse?: {
+    center: Vector3;
+    /** Unit direction of the major axis; its sign carries no meaning. */
+    majorAxis: Vector3;
+    /** Unit direction of the minor axis, perpendicular to `majorAxis`. */
+    minorAxis: Vector3;
+    majorRadius: number;
+    minorRadius: number;
+  };
+  /**
+   * I01: the exact NURBS of a `BSPLINE_CURVE` edge, restricted to the span
+   * the edge covers. Published only for curves with at most
+   * {@link MAX_PUBLISHED_BSPLINE_CONTROL_POINTS} control points, so a large
+   * import's payload does not grow with free-form curves nobody projects.
+   */
+  bspline?: {
+    degree: number;
+    knots: number[];
+    /** Flat `[x, y, z, …]`, one triple per control point. */
+    controlPoints: number[];
+    /** Absent when every weight is 1 (a non-rational curve). */
+    weights?: number[];
+    /** The `[start, end]` parameters of the edge on the curve. */
+    span: [number, number];
+  };
 }
+
+/** I01: the largest B-spline edge whose exact curve a topology publishes. */
+export const MAX_PUBLISHED_BSPLINE_CONTROL_POINTS = 64;
 
 /**
  * Runtime-only identity qualified from native construction vertex subjects.
@@ -5593,7 +5687,7 @@ export interface FeatureWarning {
      */
     builds?: number;
     /**
-     * M11 (schema v169): the pieces a Split by several tools found, by their
+     * M11 (schema v170): the pieces a Split by several tools found, by their
      * sides, when they are not the ones it stores (`split_pieces_changed`),
      * so the Split's edit can store them.
      */

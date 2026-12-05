@@ -367,7 +367,7 @@ export interface InPlaceSlots {
    */
   planeEdges?: readonly PlaneEdgePick[];
   /**
-   * M11 (schema v169): a Split's tools held before the plane being picked,
+   * M11 (schema v170): a Split's tools held before the plane being picked,
    * in order. The request cuts by these, then by `plane` when one is
    * picked. Absent (or empty) is the one-plane Split.
    */
@@ -375,7 +375,7 @@ export interface InPlaceSlots {
 }
 
 /**
- * M11 (schema v169): one Split tool held while the next is picked: the
+ * M11 (schema v170): one Split tool held while the next is picked: the
  * plane as the Split stores it (already slid by its offset) and the words
  * the bar lists it by.
  */
@@ -5774,7 +5774,7 @@ const mirror: InPlaceToolSpec = {
 };
 
 /**
- * M11 (schema v169): how the Split bar lists a tool: a datum plane, a plane
+ * M11 (schema v170): how the Split bar lists a tool: a datum plane, a plane
  * square to a world axis by where it crosses it ("X = 5"), or a plane.
  */
 export function splitToolLabel(fields: SplitToolHold['fields']): string {
@@ -5795,7 +5795,7 @@ export function splitToolLabel(fields: SplitToolHold['fields']): string {
 }
 
 /**
- * M11 (schema v169): the Split's current plane, slid by its offset, as a
+ * M11 (schema v170): the Split's current plane, slid by its offset, as a
  * held tool, so another can be picked after it; null with no plane to hold.
  */
 export function holdSplitTool(
@@ -5865,7 +5865,7 @@ const split: InPlaceToolSpec = {
       (slots.splitTools?.length ?? 0) > 0),
   request(slots, values, options, _ctx, numbers) {
     const body = slots.bodies[0];
-    // M11 (v169): the held tools first, then the plane being picked.
+    // M11 (v170): the held tools first, then the plane being picked.
     const [first, ...rest] = splitRequestPlanes(
       slots,
       values,

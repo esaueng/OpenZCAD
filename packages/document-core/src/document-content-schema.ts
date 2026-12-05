@@ -92,7 +92,7 @@ export function assertTransformStampsSchema(
 }
 
 /**
- * M11 multi-tool Split (schema v169): a split, its command, or a patch of one
+ * M11 multi-tool Split (schema v170): a split, its command, or a patch of one
  * that cuts by further tools or lists its pieces. An older reader would cut
  * by the first plane only and lose every other piece.
  */
@@ -103,7 +103,7 @@ export function assertSplitToolsSchema(data: unknown, version: unknown): void {
     data.pieces !== undefined ||
     data.pieceSides !== undefined
   )
-    assertMinimumProjectSchema(version, 169, 'Splits by several tools');
+    assertMinimumProjectSchema(version, 170, 'Splits by several tools');
 }
 
 /** M10: the schema that first holds a Move's reference Align. */
@@ -1234,6 +1234,12 @@ export function assertSketchObjectContentSchema(
 ): void {
   if (data.projection !== undefined)
     assertMinimumProjectSchema(version, 33, 'Sketch projections');
+  if (hasProjectionV169Content(data))
+    assertMinimumProjectSchema(
+      version,
+      PROJECTION_CURVES_SCHEMA_VERSION,
+      'Projected splines, approximated projections and face outline projections'
+    );
   if (data.objectKind === 'point')
     assertMinimumProjectSchema(version, 59, 'Sketch points');
   assertSketchObjectProjection(data, objectId);
@@ -1241,6 +1247,23 @@ export function assertSketchObjectContentSchema(
 
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+const PROJECTION_CURVES_SCHEMA_VERSION = 169;
+
+/**
+ * I01 (schema v169): a projected spline, an approximation label, or a face
+ * outline source. An older client would refuse the spline and drop the label
+ * or misread the face source as a missing edge.
+ */
+function hasProjectionV169Content(data: SketchObjectData): boolean {
+  const projection = (data as { projection?: unknown }).projection;
+  if (!record(projection)) return false;
+  return (
+    data.objectKind === 'spline' ||
+    projection.approximation !== undefined ||
+    (record(projection.source) && projection.source.faceReference !== undefined)
+  );
 }
 
 const PROFILE_OPERATION_SCHEMA_VERSION = 165;
@@ -2123,7 +2146,7 @@ export function assertDocumentContentSchema(document: ProjectDocument): void {
     }
     if (node.kind === 'feature' && node.data.featureKind === 'split') {
       assertSplitToolsSchema(node.data, document.schemaVersion);
-      // M11 (v169): the stored pieces name the feature's own two bodies
+      // M11 (v170): the stored pieces name the feature's own two bodies
       // first, once each, in side order.
       const problem =
         splitPiecesProblem(node.data) ??

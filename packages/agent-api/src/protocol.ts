@@ -1,4 +1,4 @@
-import { AGENT_TOOL_DEFINITIONS, type AgentApi } from './tools';
+import type { AgentApi } from './tools';
 
 /**
  * The Model Context Protocol subset the agent API needs: `initialize`,
@@ -184,9 +184,7 @@ export class McpSession {
     ) {
       // A tool outside the granted scope is reported by the API as a scope
       // refusal, so the agent learns which grant it lacks.
-      const known =
-        typeof name === 'string' &&
-        AGENT_TOOL_DEFINITIONS.some((tool) => tool.name === name);
+      const known = typeof name === 'string' && this.options.api.knows(name);
       if (!known)
         return failure(
           id,

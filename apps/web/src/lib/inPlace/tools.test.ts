@@ -1373,7 +1373,7 @@ describe('body tools', () => {
     expect(spec.handles(slots, {}, CTX, {})).toEqual([]);
   });
 
-  // M11 (schema v169): a Split holds its plane as a tool and takes another.
+  // M11 (schema v170): a Split holds its plane as a tool and takes another.
   it('split: held tools come first, then the plane being picked', () => {
     const spec = IN_PLACE_TOOL_SPECS.split;
     const yz = {

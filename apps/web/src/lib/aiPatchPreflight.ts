@@ -83,7 +83,7 @@ export function exactPatchTargets(
     return [
       ids?.bodyId ?? payload.targetBodyId,
       ids?.secondBodyId,
-      // M11 (v169): and every further piece of a Split by several tools.
+      // M11 (v170): and every further piece of a Split by several tools.
       ...(Array.isArray(ids?.moreBodyIds)
         ? (ids.moreBodyIds as unknown[])
         : []),

@@ -14,7 +14,7 @@ import {
 } from './openzcad-fixtures';
 
 /**
- * M11 (schema v169): a Split by several tools in one step, through the real
+ * M11 (schema v170): a Split by several tools in one step, through the real
  * workspace. A 10 mm cube is cut by the typed plane x = 5 and, as a second
  * tool added on the card, by the typed plane z = 5: four 5 × 5 × 10 pieces
  * of 250 mm³ each, 1000 in all. Root-test twin with the closed-form

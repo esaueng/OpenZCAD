@@ -191,6 +191,7 @@
   "sketch-reference-display-units.spec.ts": 16,
   "sketch-reference-eligibility.spec.ts": 40,
   "sketch-reference-hover.spec.ts": 80,
+  "sketch-outline-projection.spec.ts": 60,
   "sketch-review-fixes.spec.ts": 20,
   "sketch-shape-reference-targets.spec.ts": 16,
   "sketch-transition-continuity.spec.ts": 26,
@@ -260,7 +261,7 @@
   "refusal-toast.spec.ts": 45,
   "sketch-arc-tangency.spec.ts": 30,
   "boolean-card-repick.spec.ts": 60,
-  "live-agent-workspace.spec.ts": 30,
+  "live-agent-workspace.spec.ts": 50,
   "compact-about.spec.ts": 6,
   "touch-tile-reorder.spec.ts": 4
 }

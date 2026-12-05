@@ -578,6 +578,27 @@
   transition: none;
 }
 
+/* A card's pin and ⋯ sit in a `display: contents` wrapper, which draws no
+   box and so ignores the slide above: they stayed put over the revealed
+   Trash. They take the slide themselves. The list moves the wrapper, which
+   is a real box there. */
+.start-screen[data-shell='compact']
+  .start-tile-grid:not(.is-list)
+  .start-tile-project
+  > .start-tile-actions
+  > * {
+  transform: translateX(var(--swipe-x, 0px));
+  transition: transform var(--dur-base) var(--ease-out);
+}
+
+.start-screen[data-shell='compact']
+  .start-tile-grid:not(.is-list)
+  .start-tile-project.is-swiping
+  > .start-tile-actions
+  > * {
+  transition: none;
+}
+
 .compact-swipe-actions {
   position: absolute;
   inset: 0 0 0 auto;

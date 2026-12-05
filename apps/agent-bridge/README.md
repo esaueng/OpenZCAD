@@ -115,12 +115,39 @@ from your agent to its model provider under that provider's terms. OpenZCAD
 does not choose or reach that provider. The in-app assistant's consent dialog
 does not apply here: granting a file to an agent is that consent.
 
+## Live mode (in progress)
+
+The live bridge ([roadmap L21](../../ROADMAP.md#l21)) lets an agent work on
+the project open in an OpenZCAD tab instead of a file. The tab runs the same
+tools against its open project, through the app's own preview, apply and
+undo. The tab side is built; connecting an agent to it (`openzcad-mcp --live`
+and the app's connect card) comes in later slices, so live mode cannot be
+used yet.
+
+A live session serves one project, under the alias `open`, with the scope the
+user chose in the app. It also lists tools that need the open workspace; the
+file server never lists them:
+
+| Tool                | Scope     | Does                                                                                                                                                                                                                         |
+| ------------------- | --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `get_selection`     | read      | The user's selection: features, bodies, and faces and edges by the topology ids, hashes and exact references that `get_digest` lists and patch operations take, in pick order.                                               |
+| `get_view_image`    | read      | The user's current view, drawn offscreen without moving it, as an MCP PNG image: longer side at most 1024 px, at most 2 MiB (refused rather than sent larger). Refused while there is no model or the viewport is not shown. |
+| `undo_agent_change` | edit      | Undoes the session's own newest applied change through the app's Undo. Refused with `conflict`, changing nothing, once the user has edited, undone or redone anything since.                                                 |
+| Drawing operations  | preflight | `preflight_patch` and `apply_patch` accept drawing-sheet proposals while the user has the sheet open in Draw; `get_digest` then includes it as `drawing`. Otherwise they are refused with that reason.                       |
+
+Every live call answers `busy` with `retryAfterMs` while the user is working
+(a gesture, a typed value or a check, an edit session, a tool, a preview,
+a rebuild); a plain face or edge selection does not count, so the agent can
+read it. Once the user opens another project, every call answers `paused`.
+The rate limits above apply unchanged.
+
 ## Limitations
 
 - Project grants require POSIX ownership, permissions and no-follow file
   access, as available on macOS and Linux. The server refuses grants on Windows.
-- Drawing-sheet operations are not available yet.
+- Drawing-sheet operations need the Draw workspace, so only live mode offers
+  them; this file server refuses them.
 - Text features need the app's fonts, which the server does not load; a
   project with text features may not derive.
-- It edits a file, not the open workspace. A live bridge to an open project is
-  a separate, later decision (see the design note, Phase 2).
+- It edits a file, not the open workspace; live mode (above) is how an agent
+  will reach the open project.

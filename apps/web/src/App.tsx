@@ -73,6 +73,7 @@ import { useClearStageRequests } from './hooks/useClearStageRequests';
 import {
   checkpointLabel,
   ownEntry,
+  projectionSourceReference,
   PROJECT_MIGRATING_CODE,
   type DrawingAnnotation,
   type DrawingSheetId,
@@ -314,7 +315,10 @@ import {
 } from './lib/shareOwnProject';
 import type { AutoDimensionPreview } from './lib/drawing/assistantPreflight';
 import type { PatchSource } from './components/modelPanels/modelPanelProps';
-import type { LiveAgentHost } from './lib/agent/liveAgentWorkspace';
+import type {
+  LiveAgentCheck,
+  LiveAgentHost
+} from './lib/agent/liveAgentWorkspace';
 import {
   appendRevision,
   createCheckpoint,
@@ -481,7 +485,7 @@ import {
 import { resolveBoundaryRegionReference } from './lib/profileProvenance';
 import { sketchDimensionAnnotations } from './lib/sketch/dimensionAnnotations';
 import {
-  documentPickEdges,
+  pickMissingIdentity,
   projectionPickAccepted
 } from './lib/sketch/projectionPickEdges';
 import {
@@ -5000,7 +5004,14 @@ export function App() {
   const [drawingPreview, setDrawingPreview] = useState<{
     sheetId: DrawingSheetId;
     annotations: DrawingAnnotation[];
+    /** The document version it was checked on; any later edit hides it. */
+    version: number;
   } | null>(null);
+  // It replaces the sheet's annotations, so drawn over a later edit it
+  // would hide that edit. A copy adopted at the same version (Use the cloud
+  // version) clears it in `hydrateDocument`.
+  const shownDrawingPreview =
+    drawingPreview?.version === doc?.version ? drawingPreview : null;
   // The sheet on screen in Draw, as the assistant reads and checks it.
   const drawingAssistantRef = useRef<DrawingAssistantSource | null>(null);
   const handleDrawingAssistantSource = useCallback(
@@ -13405,6 +13416,10 @@ export function App() {
     setSaveState('saving');
     setDoc(normalized);
     setPreviewDoc(null);
+    // A sheet preview was checked on the document this one replaces, and so
+    // was any preview still being checked: the epoch withdraws it.
+    setDrawingPreview(null);
+    aiPreviewEpochRef.current += 1;
     setSelectedFeatureNode(null);
     setSelectedTopology(null);
     setSelectedEdges([]);
@@ -16042,7 +16057,9 @@ export function App() {
         repairPickOpen:
           faceRepair !== null || datumRepair !== null || toFacePick !== null,
         modelPreviewShown:
-          previewDoc !== null || savePreview !== null || drawingPreview !== null
+          previewDoc !== null ||
+          savePreview !== null ||
+          shownDrawingPreview !== null
       })
     ) {
       setStatus(
@@ -22534,7 +22551,7 @@ export function App() {
      * L21: a connected agent's exact check, run in place of the assistant's
      * own (it checks the document the agent loaded, on its deadline).
      */
-    agentCheck?: () => Promise<{ candidate: ProjectDocument } | null>
+    agentCheck?: () => Promise<LiveAgentCheck | null>
   ): Promise<AssistantPreviewOutcome> {
     const epoch = ++aiPreviewEpochRef.current;
     if (!proposal) {
@@ -22554,20 +22571,31 @@ export function App() {
           await import('./lib/drawing/assistantPreflight');
         if (epoch !== aiPreviewEpochRef.current)
           return { ok: false, reason: 'A newer preview replaced this one.' };
-        const { sheet, leftOut, commands } = preflightDrawingPatch(
-          current,
-          proposal,
-          drawingModeRef.current ? drawingAssistantRef.current : null
-        );
+        // L21: an agent's sheet check, which its own Apply commits.
+        const agent = agentCheck && (await agentCheck())?.drawing;
+        if (agentCheck && !agent)
+          return { ok: false, reason: 'The agent withdrew this check.' };
+        if (epoch !== aiPreviewEpochRef.current)
+          return { ok: false, reason: 'A newer preview replaced this one.' };
+        const { sheet, leftOut, commands } =
+          agent ??
+          preflightDrawingPatch(
+            current,
+            proposal,
+            drawingModeRef.current ? drawingAssistantRef.current : null
+          );
         // Kept for Apply, which applies exactly this plan.
-        autoDimensionPreviewRef.current = proposal.operations.some(
-          (operation) => operation.kind === 'auto_dimension_drawing'
-        )
-          ? { proposal, document: current, commands }
-          : null;
+        autoDimensionPreviewRef.current =
+          !agent &&
+          proposal.operations.some(
+            (operation) => operation.kind === 'auto_dimension_drawing'
+          )
+            ? { proposal, document: current, commands }
+            : null;
         setDrawingPreview({
           sheetId: sheet.sheetId,
-          annotations: sheet.annotations ?? []
+          annotations: sheet.annotations ?? [],
+          version: current.version
         });
         // An auto-dimension request says what its scope leaves out.
         setStatus(
@@ -22674,11 +22702,20 @@ export function App() {
   }
 
   async function applyDrawingPatch(
-    proposal: CadPatchProposal
+    proposal: CadPatchProposal,
+    label = 'Apply AI annotations',
+    agentChecked?: { base: ProjectDocument; commands: AnyCommand[] }
   ): Promise<boolean> {
     const current = managerRef.current?.document;
     if (!current || !ensureCanEditDrawings('apply this AI proposal')) {
       return false;
+    }
+    // L21: a connected agent's sheet edit, checked on this very document.
+    if (agentChecked) {
+      if (agentChecked.base !== current) return false;
+      const applied = requestTransaction(label, agentChecked.commands);
+      if (applied) setDrawingPreview(null);
+      return applied;
     }
     try {
       const { previewedAutoDimensionCommands, preflightDrawingPatch } =
@@ -22699,7 +22736,7 @@ export function App() {
           proposal,
           drawingModeRef.current ? drawingAssistantRef.current : null
         ).commands;
-      const applied = requestTransaction('Apply AI annotations', commands);
+      const applied = requestTransaction(label, commands);
       if (applied) setDrawingPreview(null);
       return applied;
     } catch (error) {
@@ -22718,7 +22755,8 @@ export function App() {
      */
     agentChecked?: { base: ProjectDocument; commands: AnyCommand[] }
   ): Promise<boolean> {
-    if (isDrawingProposal(proposal)) return applyDrawingPatch(proposal);
+    if (isDrawingProposal(proposal))
+      return applyDrawingPatch(proposal, source?.label, agentChecked);
     if (!ensureCanEdit(source?.action ?? 'apply this AI proposal')) {
       return false;
     }
@@ -22831,7 +22869,9 @@ export function App() {
     document: () => managerRef.current?.document ?? null,
     projectEpoch: () => agentProjectEpochRef.current,
     userBusy: () =>
-      interactionRef.current.mode !== 'idle' ||
+      // A plain face or edge pick is only a selection, which get_selection
+      // reads; a refusal it holds is the user's to settle.
+      isParkableRefusal(interactionRef.current) ||
       // The same surfaces that keep a parked refusal from reopening: an
       // edit bar re-armed from History, a keypad, a running command.
       !workspaceAtRestForReopen(interactionRef.current, {
@@ -22865,10 +22905,22 @@ export function App() {
                       geometry.state.phase !== 'failed')
                   ? 'The model is rebuilding.'
                   : null,
-    editRefusal: () =>
+    editRefusal: (drawing) =>
       projectYieldingRef.current
         ? PROJECT_OPEN_ELSEWHERE_NOTICE
-        : editDisabledReasonRef.current,
+        : drawing
+          ? drawingEditDisabledReasonRef.current
+          : editDisabledReasonRef.current,
+    selection: () => assistantSelection,
+    viewport: () => viewportImageRef.current,
+    drawingSource: () =>
+      drawingModeRef.current ? drawingAssistantRef.current : null,
+    undo: (expected) => {
+      if (managerRef.current?.document !== expected || shownParkedRefusal)
+        return 'conflict';
+      handleUndo();
+      return managerRef.current?.document === expected ? 'refused' : null;
+    },
     derive: (document, analysis, signal) =>
       geometry.syncOnce(document, analysis, undefined, { signal }),
     preflight: (base, proposal, derive) =>
@@ -27615,7 +27667,9 @@ export function App() {
   const selectedEntityProjection = useMemo(() => {
     const projection = selectedSketchEntity?.data.projection;
     if (!selectedSketchEntity || !projection || !doc) return null;
-    const producer = projection.source?.edgeReference.producingFeatureId;
+    const producer = projection.source
+      ? projectionSourceReference(projection.source).producingFeatureId
+      : undefined;
     const state =
       projection.mode === 'linked'
         ? doc.derived.sketchProjections?.[selectedSketchEntity.id]
@@ -27886,7 +27940,9 @@ export function App() {
     const base = manager?.document;
     if (!session || !manager || !base || !sketchBasis) return;
     if (!selection) {
-      setStatus('Click a model edge, or a face for its whole boundary.');
+      setStatus(
+        'Click a model edge, a face for its whole boundary, or a curved face for its outline.'
+      );
       return;
     }
     if (!exactGeometryReady || geometryBusy || sketchSolving) {
@@ -27904,6 +27960,7 @@ export function App() {
         assertProjectionsResolve,
         projectionAddCommand,
         projectionFromPickWithLineage,
+        projectionPickSummary,
         repickedProjectionData
       } = await import('./lib/sketch/projection');
       const pick = await projectionFromPickWithLineage(
@@ -28006,7 +28063,7 @@ export function App() {
         if (requestCommand(commit.command)) {
           done();
           setStatus(
-            `Copied ${pick.objects.length} projected ${pick.objects.length === 1 ? 'edge' : 'edges'} into the sketch.${left}`,
+            `${projectionPickSummary(pick.objects, mode)}${left}`,
             { tone: left === '' ? 'ready' : 'warning' }
           );
         }
@@ -28017,7 +28074,7 @@ export function App() {
         targets,
         validateDerived: (derived) =>
           assertProjectionsResolve(derived, commit.objectIds),
-        successMessage: `Projected ${pick.objects.length} linked ${pick.objects.length === 1 ? 'edge' : 'edges'}.${left}`,
+        successMessage: `${projectionPickSummary(pick.objects, mode)}${left}`,
         successTone: left === '' ? 'ready' : 'warning',
         onSuccess: done,
         // The run has said its refusal, marked (re-check of #2546).
@@ -29171,7 +29228,7 @@ export function App() {
         ? (selection: TopologySelection) => {
             if (
               !lineageDemand.includes(selection.bodyId) &&
-              documentPickEdges(doc, selection).some((edge) => !edge.reference)
+              pickMissingIdentity(doc, selection)
             ) {
               addLineageDemand([selection.bodyId]);
             }
@@ -29611,7 +29668,8 @@ export function App() {
       sketchDrawQueueRef.current !== queued ||
       current.session.tool !== starting.session.tool ||
       current.session.drawing !== starting.session.drawing ||
-      current.session.pendingConstraint !== starting.session.pendingConstraint ||
+      current.session.pendingConstraint !==
+        starting.session.pendingConstraint ||
       current.session.pendingEdit !== starting.session.pendingEdit ||
       keypadRef.current !== valueEntry
     ) {
@@ -32039,7 +32097,7 @@ export function App() {
    * in place is validated and stored exactly as the card's was.
    */
   /**
-   * M11 (v169): a Split request's tools past its plane, when it cuts by
+   * M11 (v170): a Split request's tools past its plane, when it cuts by
    * several; null for every other request.
    */
   function inPlaceSplitTools(request: InPlaceRequest): {
@@ -32072,7 +32130,7 @@ export function App() {
     };
   }
   /**
-   * M11 (v169): builds a Split by several tools until its frame stores the
+   * M11 (v170): builds a Split by several tools until its frame stores the
    * pieces its build finds. The first build stores the pieces a build of
    * the same tools last found, or every cell; one that finds others refuses
    * with them, and the second build stores those.
@@ -32271,7 +32329,7 @@ export function App() {
       );
       const built = modelingFeatureUpdate(edit.featureId, submission);
       if (!built) throw new Error(`${edit.name} cannot be edited this way.`);
-      // M11 (v169): the pieces of a Split by several tools, on the bodies
+      // M11 (v170): the pieces of a Split by several tools, on the bodies
       // the feature has (by position), and fresh ones past them.
       if (
         submission.operation === 'split' &&
@@ -32488,7 +32546,7 @@ export function App() {
           apply: (document) =>
             withFeatureBuilt(command.apply(document), edit.featureId),
           resultBodyId: inPlaceEditResultBodyId(request, edit),
-          // M11 (v169): a Split by several tools stores the pieces a build
+          // M11 (v170): a Split by several tools stores the pieces a build
           // finds, so its frame is built until it stores those.
           ...(splitEdit && base
             ? {
@@ -32563,7 +32621,7 @@ export function App() {
         validate: (document) => command.validate(document),
         apply: (document) => command.apply(document),
         resultBodyId: inPlaceResultBodyId(request, command),
-        // M11 (v169): see the edit above; the frame's command, pieces and
+        // M11 (v170): see the edit above; the frame's command, pieces and
         // ids are what Done commits.
         ...(splitNew && base
           ? {
@@ -32660,7 +32718,7 @@ export function App() {
       }
       const previewedPattern =
         request.tool === 'pattern' ? (previewed?.built.command ?? null) : null;
-      // M11 (v169): a Split by several tools commits the frame's own
+      // M11 (v170): a Split by several tools commits the frame's own
       // command, whose pieces that frame's build found.
       const previewedSplit = inPlaceSplitTools(request)
         ? (previewed?.built.command ?? null)
@@ -33936,7 +33994,7 @@ export function App() {
     ...(inPlace.tool === 'chamfer' && inPlace.options.shape === 'two'
       ? [{ id: 'swap-distances', label: 'Swap the two faces' }]
       : []),
-    // M11 (v169): hold the Split's plane as a tool and pick another.
+    // M11 (v170): hold the Split's plane as a tool and pick another.
     ...(inPlace.tool === 'split' &&
     inPlace.slots.bodies.length > 0 &&
     (inPlace.slots.plane !== null || inPlace.options.planeMode === 'typed') &&
@@ -33945,7 +34003,7 @@ export function App() {
       : [])
   ];
   /**
-   * M11 (v169): how many pieces the Split on screen cuts: the pieces its
+   * M11 (v170): how many pieces the Split on screen cuts: the pieces its
    * preview stores once that preview has built them.
    */
   const inPlaceSplitPieces = useMemo(() => {
@@ -33962,7 +34020,7 @@ export function App() {
   /** A blend's edges by name, as its card listed them. */
   const inPlacePicks = inPlace.slots.splitTools?.length
     ? {
-        // M11 (v169): a Split's held tools, each with its remove button.
+        // M11 (v170): a Split's held tools, each with its remove button.
         label: 'Split tools',
         minimum: 0,
         items: inPlace.slots.splitTools.map((tool, index) => ({
@@ -47028,7 +47086,7 @@ export function App() {
                 pointerNavigation={appSettings.viewport.pointerNavigation}
                 onAssistantSource={handleDrawingAssistantSource}
                 onActiveSheetChange={setDrawingActiveSheetId}
-                previewAnnotations={drawingPreview}
+                previewAnnotations={shownDrawingPreview}
                 onToolBridge={setDrawingTools}
               />
             </Suspense>
