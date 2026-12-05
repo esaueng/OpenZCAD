@@ -265,6 +265,8 @@ Slices 2 and 3 may land in one pull request: the core has no other host to
 exercise it end to end yet.
 
 Phase 2 is a separate row decision after the owner chooses its transport.
+The [live bridge proposal](l14-live-agent-bridge-plan.md) sets out the
+options, a recommendation and the decisions it needs.
 
 ## Risks
 
