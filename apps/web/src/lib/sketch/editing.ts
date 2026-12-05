@@ -213,16 +213,21 @@ export class SketchEditUnkeptError extends Error {
 
 /**
  * S05: a multi-selection dragged by one rigid offset, as one edit and one
- * undo step, through the same solver and anchor a single edit's held retry
- * uses (no second solver path). Every member is held where the drag put it
- * as a whole object (each point, a circle's radius, an ellipse's axes and
- * turn), so the solve can only move geometry outside the selection, which
- * follows; driving dimensions stay as written. The move is kept only when
- * that solve converges with nothing unsatisfied. Members are then written
- * exactly as requested and only the geometry around them takes the solve's
- * values, so no tolerance on a member decides rigidity. When a lock or a
- * dimension to geometry that cannot follow holds any member, the whole
- * selection holds and the refusal says so; nothing is torn apart.
+ * undo step, through the same solver, anchor and free solve a single edit
+ * uses (no second solver path). Geometry outside the selection follows;
+ * driving dimensions stay as written.
+ *
+ * First every member is held where the drag put it as a whole object (each
+ * point, a circle's radius, an ellipse's axes and turn, a spline's points).
+ * When that solve does not settle (a deviation an earlier relation left
+ * under the write-back cutoff, or roundoff on held points), the move falls
+ * back to the free solve main's edit path starts with. Either solve is
+ * accepted only when it converged with nothing unsatisfied and the solve's
+ * own points for every member (`rigidMoveMiss`) are where the move asked.
+ * Members are then written exactly as moved and the rest takes the solve's
+ * values. When neither solve keeps the selection rigid, a lock or a
+ * dimension to geometry that cannot follow holds it, and the whole move is
+ * refused by name; nothing is torn apart.
  */
 export async function sketchSelectionMoveCommands(
   base: ProjectDocument,
@@ -249,24 +254,197 @@ export async function sketchSelectionMoveCommands(
   if (!findSketch(prospective, sketchId)?.constraints?.length)
     return { label, commands };
   const members = new Set<string>(updates.map(({ objectId }) => objectId));
+  const keeps = (outcome: SketchSolveOutcome) =>
+    outcome.converged &&
+    !outcome.rolledBack &&
+    outcome.classification !== 'unsatisfied' &&
+    rigidMoveMiss(prospective, updates, outcome) === undefined;
+  const followers = (outcome: SketchSolveOutcome) =>
+    solvedSketchUpdates(prospective, sketchId, outcome)
+      .filter((payload) => !members.has(payload.objectId))
+      .map((payload) =>
+        commandFactories.updateSketchObject(payload, 'Solve sketch')
+      );
   const held = await solve(prospective, sketchId, {
     objectIds: [...members]
   });
-  if (
-    !held.converged ||
-    held.rolledBack ||
-    held.classification === 'unsatisfied'
-  ) {
-    throw new SketchEditUnkeptError(
-      'A constraint holds part of the selection where it is (a lock, or a dimension to geometry that cannot follow). Remove or edit it to move the selection; nothing was moved.'
-    );
+  if (keeps(held))
+    return { label, commands: [...commands, ...followers(held)] };
+  const free = await solve(prospective, sketchId);
+  if (keeps(free))
+    return { label, commands: [...commands, ...followers(free)] };
+  throw new SketchEditUnkeptError(
+    'A constraint holds part of the selection where it is (a lock, or a dimension to geometry that cannot follow). Remove or edit it to move the selection; nothing was moved.'
+  );
+}
+
+/**
+ * How far a solve may leave a point from where the move asked and still
+ * count as not moved: the model's length tolerance, or, where coarser, the
+ * float resolution at that magnitude (64 ulps). That is an approximation by
+ * design: around 1e10 units from the origin a double cannot resolve 1e-6,
+ * so geometry that far out is checked to about 1e-4 instead.
+ */
+function pointTolerance(values: readonly number[]): number {
+  return Math.max(
+    MODEL_LENGTH_TOLERANCE,
+    64 * Number.EPSILON * Math.max(1, ...values.map(Math.abs))
+  );
+}
+
+/** A sketch object in the solver's read-back shape, numbers resolved. */
+type RigidShape = { kind: string } & Record<string, unknown>;
+
+/**
+ * The points that fix an object's geometry, with sizes as one-value
+ * samples: line ends; a point; a circle's centre and radius; an arc's
+ * centre, both ends, the middle of its sweep (so a short arc that flips to
+ * the long way round is caught) and radius; an ellipse's centre, both axis
+ * tips (a turn shows on whichever axis is long) and radii; every spline
+ * point. Null for a kind the solver does not carry.
+ */
+function rigidSamples(shape: RigidShape): number[][] | null {
+  const n = (value: unknown) => Number(value);
+  const along = (cx: number, cy: number, r: number, radians: number) => [
+    cx + r * Math.cos(radians),
+    cy + r * Math.sin(radians)
+  ];
+  const rad = (deg: number) => (deg * Math.PI) / 180;
+  switch (shape.kind) {
+    case 'line':
+      return [
+        [n(shape.x1), n(shape.y1)],
+        [n(shape.x2), n(shape.y2)]
+      ];
+    case 'point':
+      return [[n(shape.x), n(shape.y)]];
+    case 'circle':
+      return [[n(shape.centerX), n(shape.centerY)], [n(shape.radius)]];
+    case 'arc': {
+      const [cx, cy, r] = [n(shape.centerX), n(shape.centerY), n(shape.radius)];
+      const start = n(shape.startAngleDeg);
+      const sweep = (((n(shape.endAngleDeg) - start) % 360) + 360) % 360;
+      return [
+        [cx, cy],
+        along(cx, cy, r, rad(start)),
+        along(cx, cy, r, rad(start + sweep)),
+        along(cx, cy, r, rad(start + sweep / 2)),
+        [r]
+      ];
+    }
+    case 'ellipse': {
+      const [cx, cy] = [n(shape.centerX), n(shape.centerY)];
+      const [rx, ry] = [n(shape.radiusX), n(shape.radiusY)];
+      const turn = rad(n(shape.rotationDeg));
+      return [
+        [cx, cy],
+        along(cx, cy, rx, turn),
+        along(cx, cy, ry, turn + Math.PI / 2),
+        [rx],
+        [ry]
+      ];
+    }
+    case 'spline':
+      return (shape.points as { x: unknown; y: unknown }[]).map((p) => [
+        n(p.x),
+        n(p.y)
+      ]);
+    default:
+      return null;
   }
-  const followed = solvedSketchUpdates(prospective, sketchId, held)
-    .filter((payload) => !members.has(payload.objectId))
-    .map((payload) =>
-      commandFactories.updateSketchObject(payload, 'Solve sketch')
+}
+
+/** The requested data in the solver's read-back shape. */
+function requestedShape(
+  data: SketchObjectData,
+  resolve: (value: ParamValue) => number
+): RigidShape | null {
+  switch (data.objectKind) {
+    case 'line':
+      return {
+        kind: 'line',
+        x1: resolve(data.x1),
+        y1: resolve(data.y1),
+        x2: resolve(data.x2),
+        y2: resolve(data.y2)
+      };
+    case 'point':
+      return { kind: 'point', x: resolve(data.x), y: resolve(data.y) };
+    case 'circle':
+      return {
+        kind: 'circle',
+        centerX: resolve(data.centerX),
+        centerY: resolve(data.centerY),
+        radius: resolve(data.radius)
+      };
+    case 'arc':
+      return {
+        kind: 'arc',
+        centerX: resolve(data.centerX),
+        centerY: resolve(data.centerY),
+        radius: resolve(data.radius),
+        startAngleDeg: resolve(data.startAngleDeg),
+        endAngleDeg: resolve(data.endAngleDeg)
+      };
+    case 'ellipse':
+      return {
+        kind: 'ellipse',
+        centerX: resolve(data.centerX),
+        centerY: resolve(data.centerY),
+        radiusX: resolve(data.radiusX),
+        radiusY: resolve(data.radiusY),
+        rotationDeg: resolve(data.rotationDeg)
+      };
+    case 'spline':
+      return {
+        kind: 'spline',
+        points: data.points.map((point) => ({
+          x: resolve(point.x),
+          y: resolve(point.y)
+        }))
+      };
+    default:
+      return null;
+  }
+}
+
+/**
+ * S05: the first member whose solved geometry is not where the move put
+ * it, read from the solve itself, before the solve-to-command step drops
+ * changes under its own cutoffs: a nano-degree turn of an arc a million
+ * units across still moves its end by more than the model tolerance.
+ * Undefined when every sample landed.
+ */
+function rigidMoveMiss(
+  prospective: ProjectDocument,
+  updates: readonly { objectId: EntityId; data: SketchObjectData }[],
+  outcome: SketchSolveOutcome
+): { objectId: EntityId } | undefined {
+  const scope = getParameterScope(prospective).scope;
+  const resolve = (value: ParamValue) =>
+    resolveParamValue(value, scope, undefined, prospective.units);
+  for (const { objectId, data } of updates) {
+    const solvedObject = outcome.objects.find(
+      (object) => object.objectId === objectId
     );
-  return { label, commands: [...commands, ...followed] };
+    const requested = requestedShape(data, resolve);
+    // Geometry the solve does not carry (text, legacy composites) is
+    // written as moved.
+    if (!solvedObject || !requested) continue;
+    const want = rigidSamples(requested);
+    const got = rigidSamples(solvedObject);
+    if (!want || !got || want.length !== got.length) return { objectId };
+    for (const [index, sample] of want.entries()) {
+      const landed = got[index]!;
+      const gap = Math.hypot(
+        ...sample.map((value, axis) => value - (landed[axis] ?? Number.NaN))
+      );
+      if (!(gap <= pointTolerance([...sample, ...landed]))) {
+        return { objectId };
+      }
+    }
+  }
+  return undefined;
 }
 
 /** A requested value the solve did not keep, and where it landed. */

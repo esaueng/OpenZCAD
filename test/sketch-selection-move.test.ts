@@ -652,7 +652,7 @@ describe('S05 multi-selection drag on the pinned kernel', () => {
     ).rejects.toBeInstanceOf(SketchEditUnkeptError);
   });
 
-  it('a locked arc start ten billion units out holds against a 1e-5 move', async () => {
+  it('a locked arc start ten billion units out holds against a move beyond float resolution', async () => {
     const fixture = looseSketch([
       {
         objectKind: 'arc',
@@ -664,6 +664,9 @@ describe('S05 multi-selection drag on the pinned kernel', () => {
       },
       { objectKind: 'line', x1: 10, y1: 10, x2: 20, y2: 10 }
     ]);
+    // At this magnitude a double resolves about 1e-4 (64 ulps), so the
+    // rigid check is held to that there: a documented approximation. A
+    // 0.001 miss is well beyond it and is refused.
     const [arcId, lineId] = fixture.ids as [string, string];
     fixture.constrain({
       constraintKind: 'lock',
@@ -675,7 +678,7 @@ describe('S05 multi-selection drag on the pinned kernel', () => {
       sketchSelectionMoveCommands(
         fixture.manager.document,
         fixture.sketchId,
-        fixture.moved([arcId, lineId], 0, 0.00001),
+        fixture.moved([arcId, lineId], 0, 0.001),
         fixture.solve
       )
     ).rejects.toBeInstanceOf(SketchEditUnkeptError);
@@ -755,6 +758,109 @@ describe('S05 multi-selection drag on the pinned kernel', () => {
     expect(fixture.data(ellipseId)).toEqual(updates[0]!.data);
     expect(fixture.data(lineId)).toEqual(updates[1]!.data);
   });
+
+  it('a line Horizontal left within the write-back cutoff still moves as a group', async () => {
+    // Horizontal solved, but the 5e-10 correction is under the write-back
+    // cutoff, so the stored end stays as drawn. Holding the line exactly
+    // cannot absorb that; the move falls back to the free solve.
+    const fixture = looseSketch([
+      { objectKind: 'line', x1: 10, y1: 10, x2: 20, y2: 10 + 5e-10 },
+      { objectKind: 'point', x: 0, y: 0 }
+    ]);
+    const [lineId, pointId] = fixture.ids as [string, string];
+    fixture.constrain({
+      constraintKind: 'horizontal',
+      objectId: lineId as EntityId
+    });
+    const updates = fixture.moved([lineId, pointId], 2, -1);
+    const { label, commands } = await sketchSelectionMoveCommands(
+      fixture.manager.document,
+      fixture.sketchId,
+      updates,
+      fixture.solve
+    );
+    fixture.manager.execute(composeCommands(label, commands));
+    expect(fixture.data(lineId)).toEqual(updates[0]!.data);
+    expect(fixture.data(pointId)).toEqual(updates[1]!.data);
+  });
+
+  it('roundoff that rolls back the held solve falls back and moves exactly', async () => {
+    // A radius-1e6 arc moved by 1e6: its held end points round apart, so
+    // the held solve rolls back; the free solve keeps every point.
+    const fixture = looseSketch([
+      {
+        objectKind: 'arc',
+        centerX: 0,
+        centerY: 0,
+        radius: 1_000_000,
+        startAngleDeg: 20,
+        endAngleDeg: 90
+      },
+      { objectKind: 'line', x1: 10, y1: 10, x2: 20, y2: 10 },
+      { objectKind: 'line', x1: 0, y1: -50, x2: 5, y2: -50 }
+    ]);
+    const [arcId, lineId, lockedId] = fixture.ids as [string, string, string];
+    fixture.constrain({
+      constraintKind: 'lock',
+      point: point(lockedId, 'start'),
+      x: 0,
+      y: -50
+    });
+    const updates = fixture.moved([arcId, lineId], 1_000_000, 0);
+    const { label, commands } = await sketchSelectionMoveCommands(
+      fixture.manager.document,
+      fixture.sketchId,
+      updates,
+      fixture.solve
+    );
+    fixture.manager.execute(composeCommands(label, commands));
+    expect(fixture.data(arcId)).toEqual(updates[0]!.data);
+  });
+
+  for (const long of ['x', 'y'] as const) {
+    it(`an ellipse the solve turns along its long ${long} axis is refused`, async () => {
+      // Semiaxes 1e9 and 1e4 with a locked point on the carrier: the solve
+      // satisfies it by turning the ellipse under a nano-degree, which
+      // moves the long axis tip by about 0.01. Both axis tips are checked.
+      const [radiusX, radiusY] = long === 'x' ? [1e9, 1e4] : [1e4, 1e9];
+      const [pinX, pinY] = long === 'x' ? [8e8, 6000] : [6000, 8e8];
+      const fixture = looseSketch([
+        {
+          objectKind: 'ellipse',
+          centerX: 0,
+          centerY: 0,
+          radiusX,
+          radiusY,
+          rotationDeg: 0,
+          startParamDeg: 0,
+          endParamDeg: 180
+        },
+        { objectKind: 'line', x1: 10, y1: 10, x2: 20, y2: 10 },
+        { objectKind: 'point', x: pinX, y: pinY }
+      ]);
+      const [ellipseId, lineId, pin] = fixture.ids as [string, string, string];
+      fixture.constrain({
+        constraintKind: 'lock',
+        point: point(pin, 'center'),
+        x: pinX,
+        y: pinY
+      });
+      fixture.constrain({
+        constraintKind: 'point-on-object',
+        point: point(pin, 'center'),
+        objectId: ellipseId as EntityId
+      });
+      const [dx, dy] = long === 'x' ? [0, 0.01] : [0.01, 0];
+      await expect(
+        sketchSelectionMoveCommands(
+          fixture.manager.document,
+          fixture.sketchId,
+          fixture.moved([ellipseId, lineId], dx, dy),
+          fixture.solve
+        )
+      ).rejects.toBeInstanceOf(SketchEditUnkeptError);
+    });
+  }
 
   it('a relation anchored on a spline end still lets that end move', async () => {
     // Relation apply holds its first pick by point. A spline start held
