@@ -185,13 +185,13 @@ describe('geometry worker persisted sessions', { timeout: 15_000 }, () => {
       expect(published(scope, document.version)).toBe(true)
     );
     post(scope, { type: 'sync', document, requestId: 'checked-edit' });
-    const editReply = () =>
-      messages(scope).find(
+    const editReply = () => {
+      const reply = messages(scope).find(
         (message) =>
-          message.type === 'sync' &&
-          message.ok &&
-          message.requestId === 'checked-edit'
+          message.type === 'sync' && message.requestId === 'checked-edit'
       );
+      return reply?.type === 'sync' && reply.ok ? reply : undefined;
+    };
     try {
       await vi.waitFor(() =>
         expect(adapter.syncDocument).toHaveBeenCalledTimes(2)

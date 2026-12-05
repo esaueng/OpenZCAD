@@ -15,7 +15,11 @@ import {
   printHistory,
   type HistoryTextDiagnostic
 } from '@openzcad/scripting';
-import type { DerivedBodyRepresentation, ProjectDocument } from '@openzcad/shared';
+import {
+  requireExactBody,
+  type DerivedBodyRepresentation,
+  type ProjectDocument
+} from '@openzcad/shared';
 import { AgentToolError, errorMessage } from './errors';
 import {
   KernelGate,
@@ -337,8 +341,7 @@ function assertVersion(loaded: LoadedProject, expected: number | undefined) {
 
 interface BodySummary {
   name: string;
-  /** Null while the body's exact analysis is pending (W01 S3). */
-  volume: number | null;
+  volume: number;
   bbox: [number, number, number, number, number, number];
   faceCount: number;
   consumed: boolean;
@@ -347,7 +350,7 @@ interface BodySummary {
 function bodySummary(body: DerivedBodyRepresentation): BodySummary {
   return {
     name: body.name,
-    volume: body.analysis === 'pending' ? null : body.volume,
+    volume: requireExactBody(body).volume,
     bbox: [
       body.bbox.min.x,
       body.bbox.min.y,

@@ -134,12 +134,10 @@ import {
   type StlExportMesh
 } from '@openzcad/io-stl';
 import { faceDxfEntities } from './exact-dxf';
-import {
-  cncLayout,
-  cncRefusalText,
-  type CncLayoutExport,
-  type CncLayoutPart,
-  type CncLayoutRefusal
+import type {
+  CncLayoutExport,
+  CncLayoutPart,
+  CncLayoutRefusal
 } from './exact-cnc-layout';
 export type {
   CncLayoutExport,
@@ -9869,6 +9867,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       gapMm?: number;
     } & ExactExportPlanOptions = {}
   ): Promise<PlannedCncLayoutExport> {
+    const { cncLayout, cncRefusalText } = await import('./exact-cnc-layout');
     const units = options.units ?? 'mm';
     return this.withExactExportSelection(
       source,
