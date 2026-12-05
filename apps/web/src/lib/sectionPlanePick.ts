@@ -100,13 +100,7 @@ export function sectionCutOnSketch(
   if (!sketch) {
     return { ok: false, reason: 'That sketch is no longer in History.' };
   }
-  // The History row's name: renaming the step renames the feature.
-  const name =
-    listFeaturesInOrder(document).find(
-      (feature) =>
-        feature.data.featureKind === 'sketch' &&
-        feature.data.sketchId === sketchId
-    )?.name ?? sketch.name;
+  const name = sketchHistoryName(document, sketchId, sketch.name);
   let basis: { origin: Vector3; normal: Vector3 };
   try {
     basis = resolvedSketchPlaneBasis(
@@ -155,12 +149,27 @@ export function sectionCutOnPlaneTarget(
     : sectionCutOnSketch(document, target.sketchId, bodies);
 }
 
+/** A sketch's name as its History row shows it: renaming the step renames the feature. */
+export function sketchHistoryName(
+  document: ProjectDocument,
+  sketchId: SketchId,
+  fallback: string
+): string {
+  return (
+    listFeaturesInOrder(document).find(
+      (feature) =>
+        feature.data.featureKind === 'sketch' &&
+        feature.data.sketchId === sketchId
+    )?.name ?? fallback
+  );
+}
+
 /**
  * A sketch plane's offset, refused rather than read as 0 when its expression
  * does not evaluate (a parameter it names is gone): the sketch would be cut
  * on a plane it does not stand on.
  */
-function strictPlaneOffset(document: ProjectDocument) {
+export function strictPlaneOffset(document: ProjectDocument) {
   const resolve = requiredValueResolver(
     getParameterScope(document).scope,
     document.units

@@ -521,6 +521,8 @@ interface ViewerShellProps {
   onSectionPick?(): void;
   /** A section face pick is armed. */
   sectionPicking?: boolean;
+  /** The cut's face, datum or sketch no longer resolves: the panel's note. */
+  sectionSourceLost?: string | null;
   onExportSectionDxf(): void;
   /**
    * What the section view is showing. The viewport's kernel geometry is
@@ -737,6 +739,7 @@ export function ViewerShell({
   onSectionFlip,
   onSectionPick,
   sectionPicking = false,
+  sectionSourceLost = null,
   onExportSectionDxf,
   sectionOutline,
   runSurfaceAnalysis
@@ -1004,6 +1007,7 @@ export function ViewerShell({
       onSectionFlip={onSectionFlip}
       {...(onSectionPick ? { onSectionPick } : {})}
       sectionPicking={sectionPicking}
+      sectionSourceLost={sectionSourceLost}
       onExportSectionDxf={onExportSectionDxf}
       sectionOutline={drawnSection}
       sectionOverlap={sectionOverlap}
