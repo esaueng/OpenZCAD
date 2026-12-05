@@ -204,7 +204,12 @@ export class KernelSessionPersistence {
           );
         })
       ]);
-      if (!loaded || !this.deps.isSession(loaded.session)) return undefined;
+      if (!loaded || !this.deps.isSession(loaded.session)) {
+        // A miss: whatever this worker last knew it stored is gone (another
+        // tab evicted or replaced it), so a replay is captured again.
+        this.stored.delete(document.projectId);
+        return undefined;
+      }
       this.stored.set(document.projectId, contentKey);
       this.offered.set(document.projectId, {
         contentKey,
@@ -213,6 +218,7 @@ export class KernelSessionPersistence {
       });
       return loaded.session;
     } catch {
+      this.stored.delete(document.projectId);
       return undefined;
     } finally {
       this.deps.clearTimer(timer);
@@ -434,6 +440,12 @@ export class KernelSessionPersistence {
     const identity = this.deps.identity();
     if (identity === null) return;
     const { adapter, document, contentKey } = pending;
+    // Stored since it was scheduled (an earlier capture of the same content
+    // landed, or a refused replacement left another tab's row standing):
+    // nothing to write, and nothing to write over.
+    const alreadyStored = () =>
+      this.stored.get(document.projectId) === contentKey;
+    if (alreadyStored()) return;
     const generation = this.generation;
     this.capturing = true;
     try {
@@ -441,7 +453,7 @@ export class KernelSessionPersistence {
       // Not the kernel's current state any more, or not snapshotable: the
       // next complete result schedules again. Forgotten meanwhile (closed,
       // or no longer a document to persist): nothing is stored.
-      if (!session || generation !== this.generation) return;
+      if (!session || generation !== this.generation || alreadyStored()) return;
       this.lastWriteAt.set(document.projectId, this.deps.now());
       let bytes = this.deps.estimateBytes(session);
       if (

@@ -206,6 +206,53 @@ describe('offer', () => {
     expect(deps.save).toHaveBeenCalledOnce();
   });
 
+  it('drops a capture of that content queued behind a refused replacement', async () => {
+    let refuse!: (saved: boolean) => void;
+    const { persistence, adapter, deps } = harness({
+      save: vi.fn(
+        (_entry: unknown) =>
+          new Promise<boolean>((resolve) => {
+            refuse = resolve;
+          })
+      )
+    });
+    await persistence.offer(adapter, document, 'key');
+    persistence.noteOutcome(document.projectId, 'key', 'rejected');
+    persistence.schedule(adapter, document, 'key');
+    await vi.advanceTimersByTimeAsync(KERNEL_SESSION_IDLE_MS);
+    expect(deps.save).toHaveBeenCalledOnce();
+    // While that replacement is being saved, a sync of the same content
+    // queues another capture; then another tab's newer revision refuses
+    // the replacement.
+    persistence.schedule(adapter, document, 'key');
+    refuse(false);
+    await vi.advanceTimersByTimeAsync(KERNEL_SESSION_MIN_INTERVAL_MS * 2);
+    // The queued capture never writes over that tab's row.
+    expect(deps.save).toHaveBeenCalledOnce();
+    expect(adapter.captureHistorySession).toHaveBeenCalledOnce();
+  });
+
+  it('captures again once a reopen finds the stored session gone', async () => {
+    const { persistence, adapter, deps } = harness({
+      save: vi.fn(async (_entry: unknown) => false)
+    });
+    await persistence.offer(adapter, document, 'key');
+    persistence.noteOutcome(document.projectId, 'key', 'rejected');
+    persistence.schedule(adapter, document, 'key');
+    await vi.advanceTimersByTimeAsync(KERNEL_SESSION_IDLE_MS);
+    // Refused: another tab evicted the failed row meanwhile. A later reopen
+    // in this worker misses the store and replays; that replay is stored.
+    deps.load.mockResolvedValueOnce(null);
+    deps.save.mockResolvedValue(true);
+    expect(await persistence.offer(adapter, document, 'key')).toBeUndefined();
+    persistence.schedule(adapter, document, 'key');
+    await vi.advanceTimersByTimeAsync(KERNEL_SESSION_MIN_INTERVAL_MS * 2);
+    expect(deps.save).toHaveBeenCalledTimes(2);
+    expect(deps.save).toHaveBeenLastCalledWith(
+      expect.not.objectContaining({ replaces: ROW })
+    );
+  });
+
   it('never captures again the content whose replacement failed too', async () => {
     const { persistence, adapter, deps } = harness({
       load: vi.fn(async () => ({

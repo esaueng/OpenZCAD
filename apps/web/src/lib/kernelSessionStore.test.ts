@@ -406,6 +406,26 @@ describe('kernel session store', () => {
     expect(await replace(both.token, 8)).toBe(false);
   });
 
+  it('tells apart two saves of the same content in the same millisecond', async () => {
+    await save('proj-a', 1024, 1);
+    const failed = await loadA();
+    // Another tab saves the same content and build again at the same time:
+    // only the per-save id tells the rows apart.
+    await save('proj-a', 1024, 1);
+    expect((await loadA()).token).not.toBe(failed.token);
+    expect(await replace(failed.token, 1)).toBe(false);
+    expect(
+      await rejectKernelSession(
+        'proj-a',
+        'content-a',
+        IDENTITY,
+        failed.token,
+        1
+      )
+    ).toBe(false);
+    expect((await loadA()).session).toEqual(session('proj-a'));
+  });
+
   it('keeps markers out of the session bounds, and bounds them too', async () => {
     for (let index = 0; index < MAX_KERNEL_SESSIONS; index += 1)
       await save(`proj-${index}`, 1024, 10 + index);
