@@ -820,8 +820,8 @@ describe('live bridge', () => {
     expect(await live.names()).toEqual([CONNECT_TOOL_NAME]);
   });
 
-  it('answers connect_workspace and closes the slot when logging throws mid-connect', async () => {
-    // The first log line comes once the attempt is installed.
+  it('keeps connecting when the log callback throws', async () => {
+    // Logging is diagnostics only: a throwing callback loses the line.
     const live = liveHarness({
       log: () => {
         throw new Error('log failed');
@@ -829,9 +829,30 @@ describe('live bridge', () => {
     });
     await live.initialize();
     const connect = await live.call(CONNECT_TOOL_NAME);
-    expect(connect.isError).toBe(true);
-    expect(connect.structuredContent.error?.code).toBe('connect_failed');
+    expect(connect.isError).toBe(false);
+    expect(connect.structuredContent.status).toBe('waiting_for_approval');
+    const pipe = await live.tab();
+    live.serve(pipe);
+    await live.until(() => live.listChanges() === 1, 'list_changed');
+    expect((await live.call('list_projects')).isError).toBe(false);
+  });
+
+  it('survives a throwing logger when the relay closes while the opener runs', async () => {
+    let release!: (opened: boolean) => void;
+    const live = liveHarness({
+      openUrl: () => new Promise((resolve) => (release = resolve)),
+      log: () => {
+        throw new Error('log failed');
+      }
+    });
+    await live.initialize();
+    const pending = live.call(CONNECT_TOOL_NAME);
+    await live.until(() => live.links.length === 1, 'the opener');
+    live.relay.end(4408, 'slot-expired');
     await live.until(() => live.relay.shim!.readyState === 3, 'the close');
+    release(true);
+    await pending;
+    // Any rejection left unobserved would fail this test run.
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(await live.names()).toEqual([CONNECT_TOOL_NAME]);
   });

@@ -172,6 +172,18 @@ export class LiveBridge {
 
   constructor(private readonly options: LiveBridgeOptions) {}
 
+  /**
+   * A diagnostic line on stderr. Logging is never allowed to break the
+   * session: a callback that throws loses the line, nothing else.
+   */
+  private log(text: string): void {
+    try {
+      this.options.log(text);
+    } catch {
+      // Diagnostics only.
+    }
+  }
+
   /** One line from the agent host. */
   handleLine(line: string): void {
     let message: unknown;
@@ -498,7 +510,7 @@ export class LiveBridge {
     void this.pair(attempt, pairing);
 
     if (mode === 'link') {
-      this.options.log(
+      this.log(
         'Opened OpenZCAD in the browser. Waiting for the user to approve the connection there.'
       );
       this.answerConnect(
@@ -514,7 +526,7 @@ export class LiveBridge {
       );
       return;
     }
-    this.options.log(
+    this.log(
       `Could not open a browser. Connect code: ${slotId}. Enter it in OpenZCAD under Agent › Connect with a code.`
     );
     this.answerConnect(
@@ -603,7 +615,7 @@ export class LiveBridge {
       );
       if (isEnded(attempt)) return;
       attempt.phase = 'ready';
-      this.options.log('Connected to the OpenZCAD tab.');
+      this.log('Connected to the OpenZCAD tab.');
       this.options.write({
         jsonrpc: '2.0',
         method: 'notifications/tools/list_changed'
@@ -636,7 +648,7 @@ export class LiveBridge {
    * the same code. The model neither sees nor answers an elicitation.
    */
   private async confirmCode(attempt: Attempt, code: string): Promise<boolean> {
-    this.options.log(
+    this.log(
       `Check code for this connection: ${code}. Confirm in OpenZCAD and here only if both show exactly this code.`
     );
     const key = `${INTERNAL_ID}confirm/${attempt.generation}`;
@@ -740,7 +752,7 @@ export class LiveBridge {
     try {
       message = JSON.parse(text);
     } catch {
-      this.options.log('The tab sent a message that is not JSON; dropped it.');
+      this.log('The tab sent a message that is not JSON; dropped it.');
       return;
     }
     if (!isObject(message)) return;
@@ -772,7 +784,7 @@ export class LiveBridge {
     // (an `elicitation/create` under this server's name, say). The tab's
     // tool session never asks the host anything: only notifications pass.
     if (Object.hasOwn(message, 'id')) {
-      this.options.log('The tab sent a request to the agent host; dropped it.');
+      this.log('The tab sent a request to the agent host; dropped it.');
       return;
     }
     if (attempt.phase === 'ready') this.options.write(message);
@@ -800,7 +812,7 @@ export class LiveBridge {
     }
     attempt.forwarded.clear();
     if (this.attempt === attempt)
-      this.options.log(`Live session ended: ${describeRelayEnd(reason)}`);
+      this.log(`Live session ended: ${describeRelayEnd(reason)}`);
     if (wasReady)
       this.options.write({
         jsonrpc: '2.0',
