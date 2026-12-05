@@ -97,9 +97,9 @@ import { solvedConfigurationRow } from '../lib/sketch/parameterResolve';
 import { exportFailureReader, rowExportScope } from '../lib/rowExportScope';
 import {
   kernelSessionIdentity,
-  rejectKernelSession,
   loadKernelSession,
   MAX_KERNEL_SESSION_BYTES,
+  noteKernelSessionRestoreFailure,
   saveKernelSession,
   touchKernelSession
 } from '../lib/kernelSessionStore';
@@ -1123,7 +1123,7 @@ const kernelSessions = new KernelSessionPersistence({
         }),
   load: loadKernelSession,
   save: saveKernelSession,
-  reject: rejectKernelSession,
+  noteRestoreFailure: noteKernelSessionRestoreFailure,
   touch: touchKernelSession,
   isSession: (value): value is PersistedHistorySession =>
     sessionModule?.isPersistedHistorySession(value) ?? false,

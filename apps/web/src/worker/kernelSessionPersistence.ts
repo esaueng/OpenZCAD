@@ -17,18 +17,15 @@
  *   project switched, the job was superseded) leaves the record as it is.
  * - **Replacement**: a restore that failed for any other reason (damage,
  *   memory, the kernel, its code failing to load) replayed the history, and
- *   its record is not trusted as stored again: the replay's capture
- *   overwrites it, flagged `recaptured`, even though that content is
- *   stored. Only when such a replacement fails to restore too is the
- *   content and build rejected: a marker takes its place, so the same state
- *   is neither offered nor written again. A replacement that restores is
- *   trusted again (`touch` drops the flag).
- * - **Other tabs** share the store. The touch, the rejection and the
- *   replacement that follow an offer name the row it loaded (its `token`)
- *   and write nothing once another tab has restored, replaced or rejected
- *   it: a stale flag never rejects another tab's newer session, a restore
- *   of the original never trusts another tab's replacement, and a late
- *   replacement never overwrites a newer revision.
+ *   its record is not trusted as stored again: the replay's capture is an
+ *   ordinary save that overwrites it, though that content is stored. The
+ *   store counts the failures of the row's content and build
+ *   (`noteRestoreFailure`): a second failure without a restore between them,
+ *   whichever tab saved the row in between, replaces it with a rejection
+ *   marker, so the same state is neither offered nor written again. A
+ *   restore resets the count (`touch`).
+ * - **Other tabs** share the store with one row per project: the last
+ *   write stands, as for any capture.
  * - **Capture**: off the critical path. After a live, complete result
  *   (never a draft display or a transient one) the worker waits until it
  *   has been idle for {@link KERNEL_SESSION_IDLE_MS}, at most once per
@@ -77,41 +74,26 @@ export interface KernelSessionPersistenceDeps {
     projectId: string,
     contentKey: string,
     identity: string
-  ): Promise<{
-    session: PersistedHistorySession;
-    /** It replaced a session of this content and build that failed. */
-    recaptured: boolean;
-    /** Names the stored row as loaded, for the writes that follow. */
-    token: string;
-  } | null>;
+  ): Promise<PersistedHistorySession | null>;
   save(entry: {
     projectId: string;
     contentKey: string;
     identity: string;
     bytes: number;
     session: PersistedHistorySession;
-    /**
-     * The token of a loaded session that failed to restore: this capture
-     * replaces exactly that row, flagged `recaptured`, or nothing.
-     */
-    replaces?: string;
   }): Promise<boolean>;
   /**
-   * A replacement session of that content and build failed to restore as
-   * well: never store it again, unless the row changed since it was loaded
-   * (resolves false).
+   * The stored session of that content and build failed to restore: counts
+   * it, and rejects that content and build (never stored again) at the
+   * second failure without a restore between them.
    */
-  reject(
+  noteRestoreFailure(
     projectId: string,
     contentKey: string,
-    identity: string,
-    expected: string
-  ): Promise<boolean>;
-  /**
-   * The session loaded as `expected` restored: refreshes it and trusts it
-   * again, unless the row changed since (resolves false).
-   */
-  touch(projectId: string, expected: string): Promise<boolean>;
+    identity: string
+  ): Promise<'rejected' | 'retry'>;
+  /** The stored session of that content and build restored. */
+  touch(projectId: string, contentKey: string, identity: string): Promise<void>;
   isSession(value: unknown): value is PersistedHistorySession;
   estimateBytes(session: PersistedHistorySession): number;
   /**
@@ -144,19 +126,8 @@ interface PendingCapture {
 export class KernelSessionPersistence {
   /** Content this worker knows the store holds, per project. */
   private readonly stored = new Map<string, string>();
-  /** The session offered to a project's sync, until its outcome. */
-  private readonly offered = new Map<
-    string,
-    { contentKey: string; recaptured: boolean; token: string }
-  >();
-  /**
-   * Content whose stored session failed to restore, per project, and that
-   * session's token: the next capture of it replaces exactly that row.
-   */
-  private readonly replacing = new Map<
-    string,
-    { contentKey: string; token: string }
-  >();
+  /** The content whose session was offered to a project's sync. */
+  private readonly offered = new Map<string, string>();
   private readonly lastWriteAt = new Map<string, number>();
   private pending: PendingCapture | null = null;
   /**
@@ -195,7 +166,7 @@ export class KernelSessionPersistence {
     if (identity === null) return undefined;
     let timer: unknown;
     try {
-      const loaded = await Promise.race([
+      const session = await Promise.race([
         this.deps.load(document.projectId, contentKey, identity),
         new Promise<null>((resolve) => {
           timer = this.deps.setTimer(
@@ -204,14 +175,10 @@ export class KernelSessionPersistence {
           );
         })
       ]);
-      if (!loaded || !this.deps.isSession(loaded.session)) return undefined;
+      if (!session || !this.deps.isSession(session)) return undefined;
       this.stored.set(document.projectId, contentKey);
-      this.offered.set(document.projectId, {
-        contentKey,
-        recaptured: loaded.recaptured === true,
-        token: loaded.token
-      });
-      return loaded.session;
+      this.offered.set(document.projectId, contentKey);
+      return session;
     } catch {
       return undefined;
     } finally {
@@ -222,9 +189,9 @@ export class KernelSessionPersistence {
   /**
    * What the adapter made of the session offered for `contentKey`: a
    * restore refreshes it; a failure (the history replayed) has the replay
-   * captured in its place, or rejects that content and build when the
-   * session was itself such a replacement. A cancelled restore reports no
-   * outcome and leaves the record as it is.
+   * captured over it, until the store rejects that content and build at its
+   * second failure. A cancelled restore reports no outcome and leaves the
+   * record as it is.
    */
   noteOutcome(
     projectId: string,
@@ -234,29 +201,32 @@ export class KernelSessionPersistence {
     const offered = this.offered.get(projectId);
     this.offered.delete(projectId);
     // Only the session offered for this content has an outcome.
-    if (!offered || offered.contentKey !== contentKey) return;
+    if (offered !== contentKey || !outcome) return;
+    const identity = this.deps.identity();
+    if (identity === null) return;
     if (outcome === 'restored') {
-      void this.deps.touch(projectId, offered.token).catch(() => undefined);
-    } else if (outcome === 'rejected') {
-      if (offered.recaptured) {
-        // The replacement failed as its predecessor did: the same content
-        // would be captured, stored and fail again on every reopen. Mark
-        // it instead, here and in the store.
-        this.replacing.delete(projectId);
-        this.stored.set(projectId, contentKey);
-        if (this.pending?.document.projectId === projectId) this.cancel();
-        const identity = this.deps.identity();
-        if (identity !== null)
-          void this.deps
-            .reject(projectId, contentKey, identity, offered.token)
-            .catch(() => undefined);
-      } else {
-        // The record is not trusted as stored: the replay's capture
-        // overwrites it, though the store holds that content.
-        this.stored.delete(projectId);
-        this.replacing.set(projectId, { contentKey, token: offered.token });
-      }
+      void this.deps
+        .touch(projectId, contentKey, identity)
+        .catch(() => undefined);
+      return;
     }
+    // Not trusted as stored: the replay's capture overwrites it.
+    this.stored.delete(projectId);
+    void this.deps
+      .noteRestoreFailure(projectId, contentKey, identity)
+      .then((verdict) => {
+        if (verdict !== 'rejected') return;
+        // The same content would be captured, stored and fail again on
+        // every reopen: the store marked it, and refuses any save of it
+        // already in flight. Nothing of it is scheduled here either.
+        this.stored.set(projectId, contentKey);
+        if (
+          this.pending?.document.projectId === projectId &&
+          this.pending.contentKey === contentKey
+        )
+          this.cancel();
+      })
+      .catch(() => undefined);
   }
 
   /**
@@ -434,11 +404,6 @@ export class KernelSessionPersistence {
     const identity = this.deps.identity();
     if (identity === null) return;
     const { adapter, document, contentKey } = pending;
-    // Stored since it was scheduled (an earlier capture of the same content
-    // landed): nothing to write.
-    const alreadyStored = () =>
-      this.stored.get(document.projectId) === contentKey;
-    if (alreadyStored()) return;
     const generation = this.generation;
     this.capturing = true;
     try {
@@ -446,7 +411,7 @@ export class KernelSessionPersistence {
       // Not the kernel's current state any more, or not snapshotable: the
       // next complete result schedules again. Forgotten meanwhile (closed,
       // or no longer a document to persist): nothing is stored.
-      if (!session || generation !== this.generation || alreadyStored()) return;
+      if (!session || generation !== this.generation) return;
       this.lastWriteAt.set(document.projectId, this.deps.now());
       let bytes = this.deps.estimateBytes(session);
       if (
@@ -463,16 +428,12 @@ export class KernelSessionPersistence {
         bytes = this.deps.estimateBytes(session);
       }
       const started = this.deps.now();
-      const replacing = this.replacing.get(document.projectId);
-      const replaces =
-        replacing?.contentKey === contentKey ? replacing.token : undefined;
       const saved = await this.deps.save({
         projectId: document.projectId,
         contentKey,
         identity,
         bytes,
-        session,
-        ...(replaces !== undefined ? { replaces } : {})
+        session
       });
       this.deps.report?.({
         kind: 'capture',
@@ -480,18 +441,6 @@ export class KernelSessionPersistence {
         bytes,
         ms: Math.round(this.deps.now() - started)
       });
-      // Done with the row it replaced: stored over it, or refused because
-      // another tab restored, replaced, rejected or evicted that row, or
-      // saved a newer revision, meanwhile. A newer failure's replacement
-      // (another token) still stands.
-      if (
-        replaces !== undefined &&
-        this.replacing.get(document.projectId)?.token === replaces
-      )
-        this.replacing.delete(document.projectId);
-      // Refused, this content is not stored: a later capture of it is an
-      // ordinary one, as for any project two tabs hold (the last write
-      // stands).
       if (saved) this.stored.set(document.projectId, contentKey);
       else this.stored.delete(document.projectId);
     } catch {
