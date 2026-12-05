@@ -472,21 +472,63 @@ describe('dense body preparation', () => {
     // once a newer preview is waiting, as a step of the drag.
     const { view, worker } = start();
     worker.complete();
-    const previews = Array.from({ length: 4 }, (_, step) => [
+    const previews = Array.from({ length: 5 }, (_, step) => [
       body(`fillet-${step}`)
     ]);
     view.rerender({ source: previews[0]! });
-    for (let step = 1; step < previews.length; step += 1) {
-      view.rerender({ source: previews[step]! });
-      expect(worker.posted().at(-1)).toEqual(firstVertex(previews[step]!));
-      worker.complete();
-      expect(view.result.current.bodies).toBe(previews[step - 1]);
-    }
+    // The second preview replaces the first at once.
+    view.rerender({ source: previews[1]! });
+    expect(worker.posted().at(-1)).toEqual(firstVertex(previews[1]!));
+    // A replacement finishes before the next preview is sent.
+    view.rerender({ source: previews[2]! });
+    expect(worker.posted().at(-1)).toEqual(firstVertex(previews[1]!));
+    worker.complete();
+    expect(view.result.current.bodies).toBe(previews[0]);
+    worker.complete();
+    expect(view.result.current.bodies).toBe(previews[1]);
+    expect(worker.posted().at(-1)).toEqual(firstVertex(previews[2]!));
+    view.rerender({ source: previews[3]! });
+    expect(worker.posted().at(-1)).toEqual(firstVertex(previews[3]!));
+    view.rerender({ source: previews[4]! });
+    worker.complete();
+    expect(view.result.current.bodies).toBe(previews[2]);
+    worker.complete();
+    expect(view.result.current.bodies).toBe(previews[3]);
     worker.complete();
     expect(view.result.current).toMatchObject({
-      bodies: previews.at(-1),
+      bodies: previews[4],
       preparing: false
     });
+  });
+  it('never abandons a replacement, whatever order earlier replies arrive in', () => {
+    const { view, worker } = start();
+    worker.complete();
+    const projection = (prefix: string) =>
+      ['a', 'b', 'c', 'd'].map((name) => body(`${prefix}${name}`, 100_000));
+    const answer = (index: number) => {
+      const { id, chunk, bodies } = worker.postMessage.mock.calls[index]![0];
+      act(() =>
+        worker.reply({ id, chunk, prepared: bodies.map(() => preparation) })
+      );
+    };
+    const [first, second, third] = ['one-', 'two-', 'three-'].map(projection);
+    view.rerender({ source: first! });
+    answer(2);
+    expect(worker.postMessage).toHaveBeenCalledTimes(5);
+    view.rerender({ source: second! });
+    expect(worker.postMessage).toHaveBeenCalledTimes(7);
+    // The first request's next two chunks were finished before the worker
+    // saw the second; their replies land after a third preview is waiting.
+    view.rerender({ source: third! });
+    answer(3);
+    answer(4);
+    expect(worker.postMessage).toHaveBeenCalledTimes(7);
+    for (const index of [5, 6, 7, 8]) answer(index);
+    expect(view.result.current.bodies).toBe(second);
+    expect(worker.posted().slice(9)).toEqual([
+      firstVertex([third![0]!]),
+      firstVertex([third![1]!])
+    ]);
   });
   it("sends a replacement for a removed body at once, with the removed chunk's time on top of its own", () => {
     vi.useFakeTimers();

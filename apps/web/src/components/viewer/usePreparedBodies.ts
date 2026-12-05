@@ -59,17 +59,17 @@ export class RecentPreparations {
  * finish first: it is still preparing a body the source no longer has, or
  * the source waits for a body it does not prepare. A drag of the same bodies
  * therefore finishes each request. A request that itself replaced another
- * gives way only until its first chunk returns, then finishes: a drag whose
- * previews bring new body ids abandons at most one request in a row, and
- * still shows its steps.
+ * always finishes, so at most one request in a row is abandoned: a drag
+ * whose previews bring new body ids still shows its steps, the channel holds
+ * at most one superseded request, and a stalled worker's deadline is
+ * extended at most once before it runs out.
  */
 function supersedes(
   request: Request<unknown>,
   source: Bodies,
   waiting: Body[]
 ) {
-  if (!request.yields && request.pending.size < request.bodies.length)
-    return false;
+  if (!request.yields) return false;
   const ids = new Set(source.map((body) => body.bodyId));
   const preparing = new Set(request.bodies.map((body) => body.bodyId));
   return (
@@ -213,17 +213,8 @@ export function usePreparedBodies<T = undefined>(
     // One request in flight, then the latest source. This bounds memory, avoids
     // copying an unchanged dense body again, and lets fast drags make progress.
     // A request for other bodies gives way at once (see `supersedes`); the
-    // chunk the worker is preparing for it still lands and is shown. Only
-    // once that chunk is back may the next request give way in turn: the
-    // channel then holds at most one superseded request, copies no meshes
-    // for previews a stalled worker will never reach, and a stall still meets
-    // its deadline, which only progress extends.
-    if (
-      active.current &&
-      (channelRef.current?.settling ||
-        !supersedes(active.current, source, bodies))
-    )
-      return;
+    // chunk the worker is preparing for it still lands and is shown.
+    if (active.current && !supersedes(active.current, source, bodies)) return;
     const fail = (reason: PreparationFailure | 'construction') => {
       active.current = null;
       channelRef.current?.terminate();
