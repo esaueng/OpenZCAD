@@ -366,6 +366,22 @@ export interface InPlaceSlots {
    * order. Absent until one is picked; a resolved pair's plane is `plane`.
    */
   planeEdges?: readonly PlaneEdgePick[];
+  /**
+   * M11 (schema v170): a Split's tools held before the plane being picked,
+   * in order. The request cuts by these, then by `plane` when one is
+   * picked. Absent (or empty) is the one-plane Split.
+   */
+  splitTools?: readonly SplitToolHold[];
+}
+
+/**
+ * M11 (schema v170): one Split tool held while the next is picked: the
+ * plane as the Split stores it (already slid by its offset) and the words
+ * the bar lists it by.
+ */
+export interface SplitToolHold {
+  fields: PlaneFieldsText & { datumFeatureId?: FeatureId };
+  label: string;
 }
 
 /** A choice too rare for a handle: it lives in the bar's Options menu. */
@@ -5757,6 +5773,57 @@ const mirror: InPlaceToolSpec = {
   handles: planeHandles
 };
 
+/**
+ * M11 (schema v170): how the Split bar lists a tool: a datum plane, a plane
+ * square to a world axis by where it crosses it ("X = 5"), or a plane.
+ */
+export function splitToolLabel(fields: SplitToolHold['fields']): string {
+  if (fields.datumFeatureId) return 'Datum plane';
+  const normal = (['x', 'y', 'z'] as const).map((axis) =>
+    Number(fields.normal[axis])
+  );
+  if (normal.every(Number.isFinite)) {
+    const along = normal.flatMap((value, index) =>
+      Math.abs(value) > 0 ? [index] : []
+    );
+    if (along.length === 1) {
+      const axis = (['x', 'y', 'z'] as const)[along[0]!]!;
+      return `${axis.toUpperCase()} = ${fields.origin[axis]}`;
+    }
+  }
+  return 'Plane';
+}
+
+/**
+ * M11 (schema v170): the Split's current plane, slid by its offset, as a
+ * held tool, so another can be picked after it; null with no plane to hold.
+ */
+export function holdSplitTool(
+  slots: InPlaceSlots,
+  values: Record<string, ParamValue>,
+  options: Record<string, string>,
+  numbers: Record<string, number>
+): SplitToolHold | null {
+  const plane = commandPlane(slots, values, numbers, options);
+  if (!plane) return null;
+  const fields = offsetPlaneFields(plane, values.offset);
+  return { fields, label: splitToolLabel(fields) };
+}
+
+/** Every tool a Split request cuts by: the held ones, then the plane. */
+function splitRequestPlanes(
+  slots: InPlaceSlots,
+  values: Record<string, ParamValue>,
+  options: Record<string, string>,
+  numbers: Record<string, number>
+): SplitToolHold['fields'][] {
+  const plane = commandPlane(slots, values, numbers, options);
+  return [
+    ...(slots.splitTools ?? []).map((tool) => tool.fields),
+    ...(plane ? [offsetPlaneFields(plane, values.offset)] : [])
+  ];
+}
+
 const split: InPlaceToolSpec = {
   id: 'split',
   title: 'Split',
@@ -5779,17 +5846,33 @@ const split: InPlaceToolSpec = {
       initial: 'no'
     }
   ],
-  hint: (slots, options) =>
-    planeHint(slots, 'split', options, true) ??
-    'Slide the plane, or pick another',
+  hint: (slots, options) => {
+    const held = slots.splitTools?.length ?? 0;
+    if (held > 0 && slots.bodies.length > 0 && !slots.plane) {
+      return options?.planeMode === 'typed'
+        ? 'Slide the plane, or tap its chips to type'
+        : `${held} ${held === 1 ? 'tool' : 'tools'} · Pick another plane or flat face, or Done`;
+    }
+    return (
+      planeHint(slots, 'split', options, true) ??
+      'Slide the plane, or pick another'
+    );
+  },
   ready: (slots, options) =>
     slots.bodies.length > 0 &&
-    (slots.plane !== null || options?.planeMode === 'typed'),
+    (slots.plane !== null ||
+      options?.planeMode === 'typed' ||
+      (slots.splitTools?.length ?? 0) > 0),
   request(slots, values, options, _ctx, numbers) {
     const body = slots.bodies[0];
-    const plane = commandPlane(slots, values, numbers ?? {}, options);
-    if (!body || !plane) return null;
-    const fields = offsetPlaneFields(plane, values.offset);
+    // M11 (v170): the held tools first, then the plane being picked.
+    const [first, ...rest] = splitRequestPlanes(
+      slots,
+      values,
+      options,
+      numbers ?? {}
+    );
+    if (!body || !first) return null;
     return {
       tool: 'modeling',
       state: {
@@ -5797,8 +5880,9 @@ const split: InPlaceToolSpec = {
         value: {
           name: 'Split',
           targetBodyId: body.bodyId,
-          ...fields,
-          ...(options.keepOriginal === 'yes' ? { keepOriginal: true } : {})
+          ...first,
+          ...(options.keepOriginal === 'yes' ? { keepOriginal: true } : {}),
+          ...(rest.length ? { tools: rest } : {})
         }
       }
     };

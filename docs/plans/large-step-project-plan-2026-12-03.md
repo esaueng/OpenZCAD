@@ -61,6 +61,52 @@ What remains is the 38 s between geometry and input (S3), a reopen that
 still shows nothing for 51 s, slower than a cold open's first geometry
 (S4), and main-thread tasks up to 1.1 s (S5).
 
+### After S3 to S7 (5 December 2026)
+
+Each slice was measured on its own branch build, the same way and on the
+same machine as above:
+
+| Slice             | Measure                                     | Before  | After      |
+| ----------------- | ------------------------------------------- | ------- | ---------- |
+| S3 (#2706, #2730) | Cold open: input ready                      | 77 s    | 36 s       |
+| S3                | Input ready after first geometry            | 38 s    | 0.17 s     |
+| S4 (#2677)        | Warm reopen: first geometry                 | 51 s    | 1.6–2.1 s  |
+| S4                | Warm reopen: input ready                    | 51 s    | 11.3 s     |
+| S5 (#2736)        | Longest main-thread task as the model shows | 801 ms  | 156 ms     |
+| S5                | Longest task in a cold open                 | 766 ms  | 413 ms     |
+| S5                | Longest task in a warm reopen               | 928 ms  | 205–263 ms |
+| S5                | Longest task in the project-card thumbnail  | 790 ms  | 169 ms     |
+| S7 (#2731)        | Bodies named from their own product         | 0 of 25 | 25 of 25   |
+
+S6 (#2674) shows the rebuild stage and body count while a project opens.
+S2 stays deferred: the scene is far under its budget.
+
+Acceptance:
+
+- S3: input ready 0.17 s after first geometry, within the 15 s target.
+- S4: a warm reopen shows geometry in about 2 s, within the 10 s target.
+- S5: met while the model appears, but not for the whole open. The
+  remaining cold-open task (413 ms) decodes the local backup, and the
+  warm-reopen tasks (205–263 ms) are outside the preparation path.
+- S7: no body falls back to "<file> — Body N". Six groups share a product
+  name and are numbered "(2)", "(3)" and so on.
+
+Follow-ups:
+
+- The two remaining long tasks above: backup decode on a cold open, and the
+  warm-reopen tasks.
+- Show S7's structure-refusal advisory on every body of the import, not
+  only the first.
+- Compute body mass at document scale.
+- Re-anchor `DISPLAY_MIN_LINEAR_DEFLECTION` to millimetres (cause 1): done.
+  Metre and inch documents now mesh small bodies as millimetre ones do.
+- Some meshes still skip S1's millimetre copy and tessellate at document
+  scale: the union gate's retained closure mesh, the point-pattern mesh
+  worker, section caps (`exact-section.ts`) and drawing tessellations
+  (`exact-drawing-tessellation.ts`, `exact-drawing-section.ts`). The
+  drawing and section paths also keep the document-unit chord floor, since
+  they do not know the document's units.
+
 ## Causes
 
 1. **Units scale the kernel's work.** `buildImportedStepFeature` scales

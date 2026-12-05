@@ -6,7 +6,7 @@ import {
   useRef,
   useState
 } from 'react';
-import { ownEntry } from '@openzcad/shared';
+import { MAX_SPLIT_TOOLS, ownEntry } from '@openzcad/shared';
 import type {
   BodyId,
   FeatureData,
@@ -44,6 +44,8 @@ import {
   type PlanePick,
   type ProfilePick,
   type RefPick,
+  type SplitToolHold,
+  holdSplitTool as heldSplitTool,
   inPlaceBodyMode,
   inPlaceFaceMode,
   inPlaceRefKinds
@@ -86,7 +88,8 @@ export interface InPlaceBuiltCommand {
     command: AnyCommand;
     document: ProjectDocument;
     derived: ProjectDocument['derived'];
-    profileOperation: ProfileOperationData;
+    /** A revolve, sweep or loft's inferred Add or Cut; absent otherwise. */
+    profileOperation?: ProfileOperationData;
   }>;
   validate(document: ProjectDocument): void;
   apply(document: ProjectDocument): ProjectDocument;
@@ -309,7 +312,10 @@ function sessionFromSeed(
     options: { ...seed.options },
     values: { ...seed.values },
     raws: { ...seed.raws },
-    touched: [...seed.touched]
+    touched: [...seed.touched],
+    ...(seed.slots.splitTools?.length
+      ? { splitTools: [...seed.slots.splitTools] }
+      : {})
   };
 }
 
@@ -383,6 +389,11 @@ interface Session {
    * why the last edge pick gave none. Absent until an edge is picked.
    */
   planeEdges?: PlaneEdgeState;
+  /**
+   * M11 (schema v170): a Split's tools held before its plane, in order.
+   * Absent until one is held.
+   */
+  splitTools?: readonly SplitToolHold[];
   /**
    * Whether a later direct edit reshapes the edited body, as the feature
    * stands now (its seed said so when armed; an undo may change it).
@@ -553,6 +564,14 @@ export interface InPlaceCommand {
   pickEdge(edge: EdgePick): boolean;
   /** Replaces the command's edges (Select all, Clear); false without any. */
   setEdges(edges: readonly EdgePick[]): boolean;
+  /**
+   * M11 (schema v170): a Split holds its plane, slid as it stands, as a
+   * tool and takes another; false when there is no plane to hold or the
+   * Split already has its most tools.
+   */
+  holdSplitTool(): boolean;
+  /** M11 (schema v170): lets go of the held Split tool at `index`. */
+  removeSplitTool(index: number): boolean;
   pickPlane(plane: PlanePick): boolean;
   /**
    * M11 (D2): a straight edge toward a plane through two edges (a curved one
@@ -945,6 +964,9 @@ export function useInPlaceCommand(
             image: session.slots.image,
             ...(session.planeEdges
               ? { planeEdges: session.planeEdges.picks }
+              : {}),
+            ...(session.splitTools?.length
+              ? { splitTools: session.splitTools }
               : {})
           }
         : EMPTY_SLOTS,
@@ -1628,6 +1650,8 @@ export function useInPlaceCommand(
       // numbers a slide starts from are its fields read again.
       const plane = current.slots.plane;
       let slots = current.slots;
+      // M11 (v170): a Split's held tools, followed like any slot below.
+      let splitTools = current.splitTools;
       if (plane?.kind === 'saved') {
         // Its fields as the feature stores them now: a collaborator may
         // have retyped the plane itself.
@@ -1812,6 +1836,22 @@ export function useInPlaceCommand(
           changed = true;
         };
         for (const key of SLOT_KEYS) takeSlot(key);
+        // M11 (v170): so do a Split's held tools, while the user has not
+        // changed them: a collaborator's tool replaced since is not written
+        // back over by an edit that never touched it.
+        // Compared whole: a held tool's `fields` are its plane, which
+        // `slotIdentity` would drop as placement.
+        const heldIdentity = (held: readonly SplitToolHold[] | undefined) =>
+          JSON.stringify(held ?? []);
+        const heldNow = heldIdentity(splitTools);
+        if (heldNow === heldIdentity(baseline.slots.splitTools)) {
+          const liveHeld = live.slots.splitTools ?? [];
+          nextBaseline.slots = { ...nextBaseline.slots, splitTools: liveHeld };
+          if (heldIdentity(liveHeld) !== heldNow) {
+            splitTools = liveHeld.length ? [...liveHeld] : undefined;
+            changed = true;
+          }
+        }
         // Whether a later edit reshapes the body is the feature's now too.
         const reshaped = live.reshapedLater === true;
         if (
@@ -1858,21 +1898,23 @@ export function useInPlaceCommand(
           changed = true;
         }
       }
-      return changed
-        ? {
-            ...current,
-            tool,
-            options: chosen,
-            slots,
-            values,
-            raws,
-            touched,
-            ...(reshapedLater !== undefined ? { reshapedLater } : {}),
-            ...(targetMissing !== undefined ? { targetMissing } : {}),
-            ...(missingOperands !== undefined ? { missingOperands } : {}),
-            ...(operandsNotice !== undefined ? { operandsNotice } : {})
-          }
-        : current;
+      if (!changed) return current;
+      const next: Session = {
+        ...current,
+        tool,
+        options: chosen,
+        slots,
+        values,
+        raws,
+        touched,
+        ...(reshapedLater !== undefined ? { reshapedLater } : {}),
+        ...(targetMissing !== undefined ? { targetMissing } : {}),
+        ...(missingOperands !== undefined ? { missingOperands } : {}),
+        ...(operandsNotice !== undefined ? { operandsNotice } : {})
+      };
+      if (splitTools?.length) next.splitTools = splitTools;
+      else delete next.splitTools;
+      return next;
     });
   }, [modelKey, committing]);
 
@@ -2407,6 +2449,63 @@ export function useInPlaceCommand(
     setSession((latest) =>
       latest ? withEdges(latest, sameBodyEdges(edges)) : latest
     );
+    return true;
+  }, []);
+
+  const holdSplitTool = useCallback(() => {
+    if (committingRef.current) return false;
+    if (sessionTargetMissing(sessionRef.current)) return false;
+    const current = sessionRef.current;
+    if (!current || current.tool !== 'split') return false;
+    const values: Record<string, ParamValue> = { ...numbersFor(current) };
+    for (const [id, raw] of Object.entries(current.raws)) values[id] = raw;
+    const hold = heldSplitTool(
+      slotsOf(current),
+      values,
+      { ...current.options },
+      numbersFor(current)
+    );
+    if (!hold || (current.splitTools?.length ?? 0) + 2 > MAX_SPLIT_TOOLS) {
+      return false;
+    }
+    setSession((latest) => {
+      if (!latest || latest.id !== current.id) return latest;
+      // The next plane is picked afresh: no plane, no slide, no typed one.
+      const next = withPlane(latest, null);
+      delete next.planeEdges;
+      const typedIds = new Set(
+        ['planeO', 'planeN'].flatMap((prefix) =>
+          ['X', 'Y', 'Z'].map((axis) => `${prefix}${axis}`)
+        )
+      );
+      return {
+        ...next,
+        splitTools: [...(latest.splitTools ?? []), hold],
+        options: { ...next.options, planeMode: 'picked' },
+        values: Object.fromEntries(
+          Object.entries(next.values).filter(([id]) => !typedIds.has(id))
+        ),
+        raws: Object.fromEntries(
+          Object.entries(next.raws).filter(([id]) => !typedIds.has(id))
+        ),
+        touched: next.touched.filter((id) => !typedIds.has(id))
+      };
+    });
+    return true;
+  }, []);
+
+  const removeSplitTool = useCallback((index: number) => {
+    if (committingRef.current) return false;
+    const current = sessionRef.current;
+    if (!current?.splitTools || !current.splitTools[index]) return false;
+    setSession((latest) => {
+      if (!latest?.splitTools || latest.id !== current.id) return latest;
+      const splitTools = latest.splitTools.filter((_, at) => at !== index);
+      const next = { ...latest };
+      if (splitTools.length) next.splitTools = splitTools;
+      else delete next.splitTools;
+      return next;
+    });
     return true;
   }, []);
 
@@ -3101,6 +3200,8 @@ export function useInPlaceCommand(
     pickBody,
     pickEdge,
     setEdges,
+    holdSplitTool,
+    removeSplitTool,
     pickPlane,
     pickPlaneEdge,
     placeFootprint,
@@ -3213,7 +3314,8 @@ function slotsOf(session: Session): InPlaceSlots {
     refs: session.slots.refs,
     image: session.slots.image,
     edges: session.slots.edges,
-    ...(session.planeEdges ? { planeEdges: session.planeEdges.picks } : {})
+    ...(session.planeEdges ? { planeEdges: session.planeEdges.picks } : {}),
+    ...(session.splitTools?.length ? { splitTools: session.splitTools } : {})
   };
 }
 

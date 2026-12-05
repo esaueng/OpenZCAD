@@ -62,6 +62,11 @@ import {
   trackKernelRefusal
 } from './lib/analytics';
 import type { RefusalCapture } from './lib/refusalHarvest';
+import {
+  rememberSplitSides,
+  splitCommandWithSides,
+  splitPiecesFound
+} from './lib/splitPieces';
 import type * as FaceSetOffsetChain from './lib/faceSetOffsetChain';
 import { useRefusalHarvest } from './hooks/useRefusalHarvest';
 import { useClearStageRequests } from './hooks/useClearStageRequests';
@@ -74,6 +79,8 @@ import {
   type DrawingSheetId,
   type GeometryBodyRepresentation,
   type GeometryReadyState,
+  MAX_SPLIT_TOOLS,
+  type ModelingPlaneReference,
   type ParameterKind,
   type PrimitiveKind,
   type UserId
@@ -350,6 +357,7 @@ import {
   reservedDocumentIdentifierError,
   numberedBodyName,
   createBodyFeatureIds,
+  splitPiecesFor,
   numberedFeatureName,
   extrudeToFaceUnresolved,
   repairedDirectEditOperation,
@@ -16973,7 +16981,16 @@ export function App() {
   const restoreExactSectionRef = useRef(requestExactSection);
   restoreExactSectionRef.current = requestExactSection;
   useEffect(() => {
-    if (!doc || pendingSectionRestoreRef.current !== doc.projectId) return;
+    // Preview cleanup restores the ref before React commits the settings
+    // and body visibility. Wait for that render even if the cut did not move.
+    if (
+      !doc ||
+      pendingSectionRestoreRef.current !== doc.projectId ||
+      savePreviewActive ||
+      viewerSettingsRef.current !== viewerSettings
+    ) {
+      return;
+    }
     const section = viewerSettings.sectionView;
     if (!section) {
       pendingSectionRestoreRef.current = null;
@@ -17001,7 +17018,8 @@ export function App() {
     doc,
     geometry,
     viewportGeometry,
-    viewerSettings.sectionView,
+    viewerSettings,
+    savePreviewActive,
     sectionOutline.kind
   ]);
 
@@ -32138,6 +32156,81 @@ export function App() {
    * A face operation through the card's own submission builder, so one run
    * in place is validated and stored exactly as the card's was.
    */
+  /**
+   * M11 (v170): a Split request's tools past its plane, when it cuts by
+   * several; null for every other request.
+   */
+  function inPlaceSplitTools(request: InPlaceRequest): {
+    targetBodyId: BodyId;
+    plane: ModelingPlaneReference;
+    tools: ModelingPlaneReference[];
+  } | null {
+    if (
+      request.tool !== 'modeling' ||
+      request.state.operation !== 'split' ||
+      !request.state.value.tools?.length ||
+      !request.state.value.targetBodyId
+    ) {
+      return null;
+    }
+    let submission: ReturnType<typeof buildModelingOperationSubmission>;
+    try {
+      submission = buildModelingOperationSubmission(request.state, []);
+    } catch {
+      // A request the command itself refuses is refused there, by name.
+      return null;
+    }
+    if (submission.operation !== 'split' || !submission.input.tools) {
+      return null;
+    }
+    return {
+      targetBodyId: submission.input.targetBodyId,
+      plane: submission.input.plane,
+      tools: submission.input.tools
+    };
+  }
+  /**
+   * M11 (v170): builds a Split by several tools until its frame stores the
+   * pieces its build finds. The first build stores the pieces a build of
+   * the same tools last found, or every cell; one that finds others refuses
+   * with them, and the second build stores those.
+   */
+  async function resolveSplitPieces(input: {
+    base: ProjectDocument;
+    tools: NonNullable<ReturnType<typeof inPlaceSplitTools>>;
+    featureId: FeatureId | null;
+    command: AnyCommand;
+    /** The command again, storing `found`; a new Split keeps its ids. */
+    rebuild: (found: string[]) => AnyCommand;
+    apply: (command: AnyCommand, document: ProjectDocument) => ProjectDocument;
+    signal?: AbortSignal;
+  }): Promise<{
+    command: AnyCommand;
+    document: ProjectDocument;
+    derived: ProjectDocument['derived'];
+  }> {
+    const derive = (document: ProjectDocument) =>
+      syncCandidate(document, undefined, undefined, { signal: input.signal });
+    let command = input.command;
+    let document = input.apply(command, input.base);
+    let derived = await derive(document);
+    const found = input.featureId
+      ? splitPiecesFound(derived, input.featureId)
+      : null;
+    if (found) {
+      rememberSplitSides(
+        input.tools.targetBodyId,
+        input.tools.plane,
+        input.tools.tools,
+        found
+      );
+      command = input.rebuild(found);
+      command.validate(input.base);
+      document = input.apply(command, input.base);
+      derived = await derive(document);
+    }
+    return { command, document, derived };
+  }
   function inPlaceModelingCommand(
     state: ModelingOperationFormState,
     name: string
@@ -32296,6 +32389,36 @@ export function App() {
       );
       const built = modelingFeatureUpdate(edit.featureId, submission);
       if (!built) throw new Error(`${edit.name} cannot be edited this way.`);
+      // M11 (v170): the pieces of a Split by several tools, on the bodies
+      // the feature has (by position), and fresh ones past them.
+      if (
+        submission.operation === 'split' &&
+        submission.input.pieceSides &&
+        built.data &&
+        edit.data.featureKind === 'split'
+      ) {
+        const feature =
+          live ?? findFeature(managerRef.current!.document, edit.featureId);
+        if (!feature?.bodyId || feature.data.featureKind !== 'split') {
+          throw new Error(`${edit.name} cannot be edited this way.`);
+        }
+        built.data = {
+          ...built.data,
+          pieces: splitPiecesFor(
+            submission.input.pieceSides,
+            feature.bodyId,
+            feature.data
+          )
+        };
+      } else if (
+        submission.operation === 'split' &&
+        !submission.input.tools &&
+        live?.data.featureKind === 'split' &&
+        live.data.tools
+      ) {
+        // Cut back to one plane: its further tools and pieces go.
+        built.clearData = [...(built.clearData ?? []), 'tools', 'pieces'];
+      }
       const update = keepAbsentHoleSteps(
         built,
         edit.data,
@@ -32467,6 +32590,7 @@ export function App() {
     buildCommand: (request, title, edit, inputs) => {
       if (edit) {
         const command = inPlaceEditCommand(request, edit);
+        const splitEdit = inPlaceSplitTools(request);
         // R01: an edited point or system has no body; its own resolution,
         // and every datum built on it, is the proof, as for a new one.
         const datumKind =
@@ -32482,6 +32606,23 @@ export function App() {
           apply: (document) =>
             withFeatureBuilt(command.apply(document), edit.featureId),
           resultBodyId: inPlaceEditResultBodyId(request, edit),
+          // M11 (v170): a Split by several tools stores the pieces a build
+          // finds, so its frame is built until it stores those.
+          ...(splitEdit && base
+            ? {
+                resolvePreview: (signal?: AbortSignal) =>
+                  resolveSplitPieces({
+                    base,
+                    tools: splitEdit,
+                    featureId: edit.featureId,
+                    command,
+                    rebuild: () => inPlaceEditCommand(request, edit),
+                    apply: (built, document) =>
+                      withFeatureBuilt(built.apply(document), edit.featureId),
+                    signal
+                  })
+              }
+            : {}),
           ...(datumKind
             ? {
                 check: (derived: ProjectDocument['derived']) =>
@@ -32534,11 +32675,32 @@ export function App() {
       const command = inPlaceCommandFor(request, name);
       const datum = inPlaceDatum(request, command);
       const base = managerRef.current?.document;
+      const splitNew = inPlaceSplitTools(request);
       return {
         command,
         validate: (document) => command.validate(document),
         apply: (document) => command.apply(document),
         resultBodyId: inPlaceResultBodyId(request, command),
+        // M11 (v170): see the edit above; the frame's command, pieces and
+        // ids are what Done commits.
+        ...(splitNew && base
+          ? {
+              resolvePreview: (signal?: AbortSignal) => {
+                const featureId = (
+                  command.payload as { ids?: { featureId?: FeatureId } }
+                ).ids?.featureId;
+                return resolveSplitPieces({
+                  base,
+                  tools: splitNew,
+                  featureId: featureId ?? null,
+                  command,
+                  rebuild: (found) => splitCommandWithSides(command, found),
+                  apply: (built, document) => built.apply(document),
+                  signal
+                });
+              }
+            }
+          : {}),
         ...(profileTool && !request.profileOperation && base && inputs
           ? {
               resolvePreview: async (signal?: AbortSignal) => {
@@ -32616,8 +32778,14 @@ export function App() {
       }
       const previewedPattern =
         request.tool === 'pattern' ? (previewed?.built.command ?? null) : null;
+      // M11 (v170): a Split by several tools commits the frame's own
+      // command, whose pieces that frame's build found.
+      const previewedSplit = inPlaceSplitTools(request)
+        ? (previewed?.built.command ?? null)
+        : null;
       const command =
         (profileTool ? previewed?.built.command : previewedPattern) ??
+        previewedSplit ??
         inPlaceCommandFor(request, name);
       const datum = inPlaceDatum(request, command);
       if (datum) {
@@ -33885,24 +34053,56 @@ export function App() {
       : []),
     ...(inPlace.tool === 'chamfer' && inPlace.options.shape === 'two'
       ? [{ id: 'swap-distances', label: 'Swap the two faces' }]
+      : []),
+    // M11 (v170): hold the Split's plane as a tool and pick another.
+    ...(inPlace.tool === 'split' &&
+    inPlace.slots.bodies.length > 0 &&
+    (inPlace.slots.plane !== null || inPlace.options.planeMode === 'typed') &&
+    (inPlace.slots.splitTools?.length ?? 0) + 2 <= MAX_SPLIT_TOOLS
+      ? [{ id: 'split-add-tool', label: 'Add another tool' }]
       : [])
   ];
+  /**
+   * M11 (v170): how many pieces the Split on screen cuts: the pieces its
+   * preview stores once that preview has built them.
+   */
+  const inPlaceSplitPieces = useMemo(() => {
+    if (inPlace.tool !== 'split' || !previewDoc || !inPlace.canFinish) {
+      return null;
+    }
+    const featureId =
+      inPlace.editing?.featureId ?? previewDoc.featureOrder.at(-1);
+    const feature = featureId ? findFeature(previewDoc, featureId) : null;
+    return feature?.data.featureKind === 'split'
+      ? (feature.data.pieces?.length ?? 2)
+      : null;
+  }, [inPlace.tool, inPlace.editing, inPlace.canFinish, previewDoc]);
   /** A blend's edges by name, as its card listed them. */
-  const inPlacePicks = inPlaceSpec?.edgeMode
+  const inPlacePicks = inPlace.slots.splitTools?.length
     ? {
-        label:
-          inPlace.tool === 'chamfer' ? 'Chamfered edges' : 'Filleted edges',
-        minimum: 1,
-        items: inPlace.slots.edges.map((edge) => {
-          const owner = representations[edge.bodyId];
-          return {
-            id: String(edge.hash),
-            name: edgeLabel(owner, edge.hash, edge.topologyId || undefined),
-            ...(owner ? { owner: owner.name } : {})
-          };
-        })
+        // M11 (v170): a Split's held tools, each with its remove button.
+        label: 'Split tools',
+        minimum: 0,
+        items: inPlace.slots.splitTools.map((tool, index) => ({
+          id: `split-tool-${index}`,
+          name: `Tool ${index + 1} · ${tool.label}`
+        }))
       }
-    : null;
+    : inPlaceSpec?.edgeMode
+      ? {
+          label:
+            inPlace.tool === 'chamfer' ? 'Chamfered edges' : 'Filleted edges',
+          minimum: 1,
+          items: inPlace.slots.edges.map((edge) => {
+            const owner = representations[edge.bodyId];
+            return {
+              id: String(edge.hash),
+              name: edgeLabel(owner, edge.hash, edge.topologyId || undefined),
+              ...(owner ? { owner: owner.name } : {})
+            };
+          })
+        }
+      : null;
   function runInPlaceAction(actionId: string) {
     const command = inPlaceRef.current;
     if (actionId === 'all-edges' && inPlaceEdgeBody) {
@@ -33928,6 +34128,8 @@ export function App() {
           return pick ? [pick] : [];
         })
       ]);
+    } else if (actionId === 'split-add-tool') {
+      command.holdSplitTool();
     } else if (actionId === 'clear-edges') {
       command.setEdges([]);
     } else if (actionId === 'swap-distances') {
@@ -47353,13 +47555,23 @@ export function App() {
                       : undefined
                   }
                   onRemovePick={(id) => {
+                    if (id.startsWith('split-tool-')) {
+                      inPlace.removeSplitTool(
+                        Number(id.slice('split-tool-'.length))
+                      );
+                      return;
+                    }
                     const edge = inPlace.slots.edges.find(
                       (candidate) => String(candidate.hash) === id
                     );
                     if (edge) inPlace.pickEdge(edge);
                   }}
                   sections={inPlacePanel?.sections}
-                  summary={inPlacePanel?.summary ?? null}
+                  summary={
+                    inPlaceSplitPieces !== null
+                      ? `${inPlaceSplitPieces} pieces`
+                      : (inPlacePanel?.summary ?? null)
+                  }
                   values={inPlacePanel?.values ?? []}
                   onValueCommit={commitInPlacePanelValue}
                   onValueRestore={inPlace.dropRefusal}

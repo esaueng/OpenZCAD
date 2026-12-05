@@ -136,6 +136,8 @@ export interface SectionViewSettings {
    * cut is placed on it; absent or degenerate falls back to the `plane` axis.
    */
   basis?: SectionPlaneBasis;
+  /** Unreversed face normal last used to orient a followed datum. */
+  datumFaceNormal?: SectionVector3;
   /** Plane position along its normal, in model units. */
   offset: number;
   /** Keep the positive side instead; absent preserves the original direction. */

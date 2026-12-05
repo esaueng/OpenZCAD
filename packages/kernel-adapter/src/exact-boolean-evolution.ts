@@ -1,4 +1,5 @@
 import {
+  splitOtherBodyIds,
   transformStampBodyIds,
   datumAxisPlaneSources,
   datumAxisPointSources,
@@ -669,12 +670,8 @@ function producedBodyIds(feature: FeatureNode): BodyId[] {
   if (feature.bodyId !== undefined) {
     bodies.push(feature.bodyId);
   }
-  if (
-    feature.data.featureKind === 'split' &&
-    feature.data.secondBodyId !== undefined &&
-    feature.data.secondBodyId !== feature.bodyId
-  ) {
-    bodies.push(feature.data.secondBodyId);
+  for (const bodyId of splitOtherBodyIds(feature.data)) {
+    if (bodyId !== undefined && bodyId !== feature.bodyId) bodies.push(bodyId);
   }
   bodies.push(...transformStampBodyIds(feature.data));
   return bodies;
