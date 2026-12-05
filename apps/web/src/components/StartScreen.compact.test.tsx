@@ -265,6 +265,37 @@ describe('the compact library', () => {
     expect(sheet.queryByRole('menuitemradio', { name: 'Name' })).toBeNull();
   });
 
+  // Review of #2708: a Pinned view stored before the phone dropped the tab
+  // (or by a wider window) kept narrowing the shelf with no tab to undo it.
+  it('reads a stored Pinned view as All', async () => {
+    sessionStorage.setItem(
+      'openzcad.start.view',
+      JSON.stringify({ shelf: 'active', filter: 'pinned' })
+    );
+    const { container } = await renderCompact({
+      projects: [
+        {
+          ...bracket,
+          organization: { status: 'active', pinned: true, sortOrder: 0 }
+        },
+        gear,
+        old
+      ]
+    });
+    expect(tileOf('Bracket')).not.toBeNull();
+    expect(tileOf('Gear')).not.toBeNull();
+    expect(container.querySelector('.start-filters')).toBeNull();
+    await waitFor(() =>
+      expect(
+        (
+          JSON.parse(sessionStorage.getItem('openzcad.start.view') ?? '{}') as {
+            filter?: string;
+          }
+        ).filter
+      ).not.toBe('pinned')
+    );
+  });
+
   it('draws no lone "All" tab, and the filters once there is a choice', async () => {
     const { container, rerender, props: given } = await renderCompact();
     expect(container.querySelector('.start-filters')).toBeNull();

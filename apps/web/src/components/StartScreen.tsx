@@ -986,6 +986,10 @@ export function StartScreen({
   const [query, setQuery] = useState(initialView.query);
   const [shelf, setShelf] = useState<ProjectStatus>(initialView.shelf);
   const [filter, setFilter] = useState<ShelfFilter>(initialView.filter);
+  // A phone offers no Pinned filter (its Pinned group heads the shelf), so
+  // a Pinned view stored earlier, or by a wider window, reads as All before
+  // it keys the scroll memory or the loading skeleton's saved layout.
+  if (compact && filter === 'pinned') setFilter('all');
   const [sort, setSort] = useState<ShelfSort>(initialView.sort);
   const [openFolderId, setOpenFolderId] = useState<string | null>(
     initialView.folder
