@@ -811,8 +811,8 @@ function sphereOutline(
  * Which side of its one boundary plane a sphere cap lies on, as a signed
  * number (positive along the plane's normal), or 0 when it is not known.
  * The two caps' areas are 2πR(R ∓ s) for the plane at signed offset s from
- * the centre, so the face's exact area names its cap; only a hemisphere,
- * whose caps are equal, is read from its mesh.
+ * the centre, so the face's exact area names its cap; a hemisphere, whose
+ * caps are equal, and a patch of a split sphere are read from their mesh.
  */
 function capSide(
   face: SilhouetteFace,
@@ -831,9 +831,12 @@ function capSide(
   ) {
     const toAlong = Math.abs(face.area - along);
     const toAgainst = Math.abs(face.area - against);
-    // The area must be one cap's, to well within the caps' difference.
-    if (Math.min(toAlong, toAgainst) > Math.abs(along - against) / 4) return 0;
-    return toAlong < toAgainst ? 1 : -1;
+    // When the area is one cap's, to well within the caps' difference, it
+    // names the cap. A patch of a sphere split along a seam has only part of
+    // its cap's area; the mesh, below, tells its side.
+    if (Math.min(toAlong, toAgainst) <= Math.abs(along - against) / 4) {
+      return toAlong < toAgainst ? 1 : -1;
+    }
   }
   return face.interior.reduce(
     (sum, point) => sum + dot(sub(point, plane.point), plane.normal),

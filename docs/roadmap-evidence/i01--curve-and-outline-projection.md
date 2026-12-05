@@ -27,14 +27,14 @@ along the normal), a cone's two tangent generator lines (refused by name
 when the normal lies inside its half-angle, where its rims are the outline),
 and a sphere's circle of radius r, clipped to the arc or arcs within a cap
 (one full boundary circle; which cap from its exact area, or its mesh for a
-hemisphere) or a zone between two
+hemisphere or a patch of a split sphere) or a zone between two
 parallel full circles; a cone closing at its apex reads its one rim and
 the apex. Seams, including the
 join between a sphere's two patches, do not bound an outline. A face bounded
 by anything other than its rims and straight sides (split sides must
 together run its whole height, rims at two heights must cover the same
 angles), any other sphere patch, and torus and B-spline faces are refused
-by name. B-splines above degree 5 or with weights spread over 100× are
+by name. Rational B-splines and B-splines above degree 3 are
 refused rather than fitted, since sampling cannot vouch for their fit. Outline objects store a `faceReference` source
 with a `silhouettePart` (0 or 1 by a canonical side rule) and follow the
 existing linked contract: re-found by verified lineage only, re-traced each

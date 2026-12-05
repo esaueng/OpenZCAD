@@ -332,33 +332,45 @@ describe('B-spline edge projection', () => {
     expect(stored.at(-1)).toEqual(projectPointToSketch(xz, controls[4]!));
   });
 
-  it('approximates a rational quarter circle on its true radius', () => {
-    const r = 10;
-    const outcome = projected({
-      kind: 'bspline',
-      degree: 2,
-      knots: [0, 0, 0, 1, 1, 1],
-      controlPoints: [v(r, 0, 0), v(r, r, 0), v(0, r, 0)],
-      weights: [1, Math.SQRT1_2, 1],
-      span: [0, 1],
-      closed: false
+  it('refuses rational and higher-degree curves its sampling cannot vouch for', () => {
+    // A rational quarter circle, and (third re-check regression) a degree-5
+    // rational curve whose spike in [0, 0.01] slipped between fixed samples:
+    // neither is fitted.
+    const quarter = projectEdgeToSketch(
+      {
+        kind: 'bspline',
+        degree: 2,
+        knots: [0, 0, 0, 1, 1, 1],
+        controlPoints: [v(10, 0, 0), v(10, 10, 0), v(0, 10, 0)],
+        weights: [1, Math.SQRT1_2, 1],
+        span: [0, 1],
+        closed: false
+      },
+      xy
+    );
+    expect(quarter).toEqual({
+      status: 'refused',
+      reason: expect.stringMatching(/rational, degree 2/) as unknown
     });
-    expect(outcome.approximation).toBeDefined();
-    const spline = outcome.data as Extract<
-      SketchObjectData,
-      { objectKind: 'spline' }
-    >;
-    for (const point of spline.points as { x: number; y: number }[]) {
-      close(Math.hypot(point.x, point.y), r, 9);
-    }
-    for (const point of sampleSpline(
-      resolveSplineGeometry(spline, Number),
-      64
-    )) {
-      expect(Math.abs(Math.hypot(point.x, point.y) - r)).toBeLessThanOrEqual(
-        SKETCH_PROJECTION_APPROXIMATION_TOLERANCE
-      );
-    }
+    const controls = Array.from({ length: 11 }, (_, index) =>
+      v(index, index === 1 ? 0.5 : index === 10 ? 1 : 0, 0)
+    );
+    expect(
+      projectEdgeToSketch(
+        {
+          kind: 'bspline',
+          degree: 5,
+          knots: [
+            0, 0, 0, 0, 0, 0, 0.01, 0.01, 0.01, 0.01, 0.01, 1, 1, 1, 1, 1, 1
+          ],
+          controlPoints: controls,
+          weights: controls.map((_, index) => (index === 1 ? 100 : 1)),
+          span: [0, 1],
+          closed: false
+        },
+        xy
+      )
+    ).toMatchObject({ status: 'refused' });
   });
 
   it('sees a feature narrower than the fit spacing and refuses rather than under-report it', () => {
@@ -440,7 +452,7 @@ describe('B-spline edge projection', () => {
     );
     expect(outcome).toEqual({
       status: 'refused',
-      reason: expect.stringMatching(/weights spread/) as unknown
+      reason: expect.stringMatching(/rational/) as unknown
     });
   });
 
@@ -1039,6 +1051,39 @@ describe('curved-face outlines', () => {
         xz
       )
     ).toMatchObject({ status: 'refused' });
+  });
+
+  it('reads a patch of a split sphere by its mesh when its area is no whole cap', () => {
+    // Third re-check regression: a radius-20 sphere split at z = 4; the band
+    // 0 < z < 4 of the larger piece (area 160π) has the z = 4 rim and the
+    // equator seam. Its seam does not bound the outline, so it traces the
+    // larger cap's outline, from 168.5° through 0° to 11.5° seen from the side.
+    const parts = silhouette(
+      {
+        surface: { kind: 'sphere', center: v(0, 0, 0), radius: 20 },
+        boundary: [
+          {
+            kind: 'circle',
+            center: v(0, 0, 4),
+            axis: v(0, 0, 1),
+            radius: Math.sqrt(400 - 16)
+          }
+        ],
+        interior: [v(19, 0, 2), v(-19, 0, 3), v(0, 19, 1)],
+        area: 160 * Math.PI
+      },
+      xz
+    );
+    expect(parts).toHaveLength(1);
+    const arc = parts[0]!.data as {
+      startAngleDeg: number;
+      endAngleDeg: number;
+    };
+    close(
+      (((arc.endAngleDeg - arc.startAngleDeg) % 360) + 360) % 360,
+      180 + (2 * Math.asin(0.2)) / DEG,
+      9
+    );
   });
 
   it('refuses faces whose outline it cannot clip exactly, by name', () => {
