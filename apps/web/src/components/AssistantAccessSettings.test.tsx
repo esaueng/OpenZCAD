@@ -519,11 +519,12 @@ describe('Settings › Encryption › Local agent access (L21 B5)', () => {
     }
   });
 
-  it('lists the agent’s records without waiting on, or writing outside, the consent lock', async () => {
+  it('lists the agent’s records at once while the lock is held, and pins them once it frees', async () => {
     unlock();
     const locks = withLockManager();
     resetLiveAgentConsentStopsForTests();
     const agent = fakeApi([await agentRow('proj_a', 2)]);
+    const pins = memoryConsentPins('live-agent');
     let release!: () => void;
     const held = new Promise<void>((resolve) => {
       release = resolve;
@@ -540,7 +541,7 @@ describe('Settings › Encryption › Local agent access (L21 B5)', () => {
           unlocked
           kind="live-agent"
           api={agent.api}
-          pins={memoryConsentPins()}
+          pins={pins}
           loadProjectName={loadProjectName}
         />
       );
@@ -555,10 +556,15 @@ describe('Settings › Encryption › Local agent access (L21 B5)', () => {
         })
       ).toBeTruthy();
       expect(agent.api.save).not.toHaveBeenCalled();
+      // Its writes wait for the lock, behind the Allow, and then land.
       expect(
         locks.pendingCount(`openzcad:live-agent-consent:v1:${USER}:proj_a`)
-      ).toBe(0);
+      ).toBe(1);
+      expect(await pins.read(USER, 'proj_a')).toBeNull();
       release();
+      await waitFor(async () =>
+        expect(await pins.read(USER, 'proj_a')).toBe(2)
+      );
     } finally {
       vi.unstubAllGlobals();
       resetLiveAgentConsentStopsForTests();

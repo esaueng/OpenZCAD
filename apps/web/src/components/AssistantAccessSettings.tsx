@@ -8,7 +8,10 @@ import {
   LIVE_AGENT_CONSENT_TRANSIT
 } from '../lib/agent/liveAgentConsentCopy';
 import type { E2eeAssistantConsentRecord } from '@openzcad/shared';
-import { liveAgentConsentStops } from '../lib/agent/liveAgentConsentStops';
+import {
+  LiveAgentLocksUnavailableError,
+  liveAgentConsentStops
+} from '../lib/agent/liveAgentConsentStops';
 import {
   assistantConsentContext,
   consentFloor,
@@ -85,20 +88,26 @@ const KINDS = {
     // here until an Allow replaces it.
     revoke: <T,>(userId: string, projectId: string, send: () => Promise<T>) =>
       liveAgentConsentStops().revoke(userId, projectId, send),
-    // Verifying pins the record (and MACs one under a replaced key again)
-    // under the consent lock when it is free, as the consent check does; an
-    // Allow holding it only makes the list read without writing, never
-    // wait, so its Revoke stays on screen.
-    verify: (
+    // The list shows what a read-only verification finds, so it (and its
+    // Revoke) never waits on the consent lock or a re-MAC. The writes (the
+    // pin, the remembered record, a re-MAC under a replaced key) follow
+    // under the lock, once it is free, as the consent check makes them.
+    verify: async (
       ctx: AssistantConsentContext,
       stored: E2eeAssistantConsentRecord
-    ) =>
-      liveAgentConsentStops().whenFree(
-        ctx.userId,
-        stored.projectId,
-        () => verifyListedConsent(ctx, stored),
-        () => verifyListedConsent(ctx, stored, false)
-      ),
+    ) => {
+      const shown = await verifyListedConsent(ctx, stored, false);
+      const record = () => verifyListedConsent(ctx, stored);
+      void liveAgentConsentStops()
+        .check(ctx.userId, stored.projectId, record)
+        .catch((caught: unknown) =>
+          // No Web Locks: no Allow or check can run to race it.
+          caught instanceof LiveAgentLocksUnavailableError ? record() : null
+        )
+        // A write that fails is made by the next check or list.
+        .catch(() => null);
+      return shown;
+    },
     staleCode: 'E2EE_LIVE_AGENT_CONSENT_STALE',
     group: 'Local agent access',
     title: 'Encrypted projects a local agent may read',
