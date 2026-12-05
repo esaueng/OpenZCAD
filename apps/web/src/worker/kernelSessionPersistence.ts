@@ -126,6 +126,11 @@ interface PendingCapture {
 export class KernelSessionPersistence {
   /** Content this worker knows the store holds, per project. */
   private readonly stored = new Map<string, string>();
+  /**
+   * Content the store rejected, per project: a capture of it refused after
+   * the verdict still leaves it marked stored, so it is not taken again.
+   */
+  private readonly rejected = new Map<string, string>();
   /** The content whose session was offered to a project's sync. */
   private readonly offered = new Map<string, string>();
   private readonly lastWriteAt = new Map<string, number>();
@@ -216,6 +221,7 @@ export class KernelSessionPersistence {
       .noteRestoreFailure(projectId, contentKey, identity)
       .then((verdict) => {
         if (verdict !== 'rejected') return;
+        this.rejected.set(projectId, contentKey);
         // The same content would be captured, stored and fail again on
         // every reopen: the store marked it, and refuses any save of it
         // already in flight. Nothing of it is scheduled here either.
@@ -442,7 +448,8 @@ export class KernelSessionPersistence {
         ms: Math.round(this.deps.now() - started)
       });
       if (saved) this.stored.set(document.projectId, contentKey);
-      else this.stored.delete(document.projectId);
+      else if (this.rejected.get(document.projectId) !== contentKey)
+        this.stored.delete(document.projectId);
     } catch {
       // Storage is best effort; a reopen without a session replays.
     } finally {

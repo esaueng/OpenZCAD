@@ -141,9 +141,21 @@ describe('kernel session store', () => {
 
   it('refuses a session over its own bound', async () => {
     await save('proj-a');
-    expect(await save('proj-a', MAX_KERNEL_SESSION_BYTES + 1)).toBe(false);
+    expect(
+      await save('proj-a', MAX_KERNEL_SESSION_BYTES + 1, 2, 'content-b')
+    ).toBe(false);
     // The older content is gone too: it no longer describes the project.
     expect(await listKernelSessions()).toEqual([]);
+  });
+
+  it('keeps the session of the same content when its capture is too large', async () => {
+    await save('proj-a');
+    // A replay after a failed restore captures the same content and build
+    // from a kernel too large to store: the stored session still holds.
+    expect(await save('proj-a', MAX_KERNEL_SESSION_BYTES + 1, 2)).toBe(false);
+    expect(
+      await loadKernelSession('proj-a', 'content-a', IDENTITY)
+    ).not.toBeNull();
   });
 
   it('evicts the least recently used sessions over the count bound', async () => {

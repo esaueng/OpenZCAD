@@ -312,8 +312,17 @@ export function saveKernelSession(
       return false;
     }
     if (entry.bytes > MAX_KERNEL_SESSION_BYTES) {
-      // The older session no longer describes the project either.
-      if (current && !current.marker) {
+      // Older content no longer describes the project either. A session of
+      // this very content and build still does: a capture too large to
+      // store (a replay's kernel, not yet compacted) leaves it in place.
+      if (
+        current &&
+        !current.marker &&
+        !(
+          current.contentKey === entry.contentKey &&
+          current.identity === entry.identity
+        )
+      ) {
         indexStore.delete(entry.projectId);
         sessionStore.delete(entry.projectId);
       }

@@ -208,6 +208,40 @@ describe('offer', () => {
     expect(deps.save).not.toHaveBeenCalled();
   });
 
+  it('keeps rejected content marked when a capture in flight is refused', async () => {
+    let verdict!: (value: 'rejected' | 'retry') => void;
+    let refuse!: (saved: boolean) => void;
+    const { persistence, adapter, deps } = harness({
+      noteRestoreFailure: vi.fn(
+        () =>
+          new Promise<'rejected' | 'retry'>((resolve) => {
+            verdict = resolve;
+          })
+      ),
+      save: vi.fn(
+        (_entry: unknown) =>
+          new Promise<boolean>((resolve) => {
+            refuse = resolve;
+          })
+      )
+    });
+    await persistence.offer(adapter, document, 'key');
+    persistence.noteOutcome(document.projectId, 'key', 'rejected');
+    persistence.schedule(adapter, document, 'key');
+    // The replay's capture is saving when the store's verdict arrives.
+    await vi.advanceTimersByTimeAsync(KERNEL_SESSION_IDLE_MS);
+    expect(deps.save).toHaveBeenCalledOnce();
+    verdict('rejected');
+    await vi.advanceTimersByTimeAsync(0);
+    refuse(false);
+    await vi.advanceTimersByTimeAsync(0);
+    // A later complete result of the same content takes no snapshot.
+    persistence.schedule(adapter, document, 'key');
+    await vi.advanceTimersByTimeAsync(KERNEL_SESSION_MIN_INTERVAL_MS * 2);
+    expect(adapter.captureHistorySession).toHaveBeenCalledOnce();
+    expect(deps.save).toHaveBeenCalledOnce();
+  });
+
   it('captures content again after an edit was stored in between', async () => {
     const { persistence, adapter, deps } = harness();
     await persistence.offer(adapter, document, 'key');
