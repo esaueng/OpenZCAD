@@ -1201,18 +1201,19 @@ function compactFeatureData(document: ProjectDocument, data: unknown): unknown {
   return feature;
 }
 
-export function createCadDocumentDigest(
-  document: ProjectDocument,
+function selectionContext(
   selection?: TopologySelection | CadSelectionContext | null
-): CadDocumentDigest {
-  const context: CadSelectionContext =
-    selection && 'topologies' in selection
-      ? selection
-      : {
-          featureIds: [],
-          bodyIds: selection ? [selection.bodyId] : [],
-          topologies: selection ? [selection] : []
-        };
+): CadSelectionContext {
+  return selection && 'topologies' in selection
+    ? selection
+    : {
+        featureIds: [],
+        bodyIds: selection ? [selection.bodyId] : [],
+        topologies: selection ? [selection] : []
+      };
+}
+
+function selectedBodyIdsOf(context: CadSelectionContext): string[] {
   const bodyIds = [...new Set(context.bodyIds.map(String))];
   for (const topology of context.topologies) {
     const bodyId = String(topology.bodyId);
@@ -1220,6 +1221,37 @@ export function createCadDocumentDigest(
       bodyIds.push(bodyId);
     }
   }
+  return bodyIds;
+}
+
+/**
+ * The digest's `selection` block for a selection: its features, bodies and
+ * the faces and edges by the topology ids, hashes and exact references that
+ * patch operations take. L21's `get_selection` answers it alone.
+ */
+export function createCadDigestSelection(
+  selection?: TopologySelection | CadSelectionContext | null
+): CadDigestSelection {
+  const context = selectionContext(selection);
+  return {
+    featureIds: [...new Set(context.featureIds.map(String))],
+    bodyIds: selectedBodyIdsOf(context),
+    topologies: context.topologies.map((topology) => ({
+      bodyId: String(topology.bodyId),
+      kind: topology.kind,
+      topologyId: topology.topologyId ?? `body:${String(topology.bodyId)}`,
+      hash: topology.hash ?? null,
+      ...(topology.reference ? { reference: topology.reference } : {})
+    }))
+  };
+}
+
+export function createCadDocumentDigest(
+  document: ProjectDocument,
+  selection?: TopologySelection | CadSelectionContext | null
+): CadDocumentDigest {
+  const context = selectionContext(selection);
+  const bodyIds = selectedBodyIdsOf(context);
 
   const orderedFeatures = listFeaturesInOrder(document);
   const primitiveKindByBodyId = new Map(
@@ -1433,17 +1465,7 @@ export function createCadDocumentDigest(
           ]
         : [];
     }),
-    selection: {
-      featureIds: [...new Set(context.featureIds.map(String))],
-      bodyIds,
-      topologies: context.topologies.map((topology) => ({
-        bodyId: String(topology.bodyId),
-        kind: topology.kind,
-        topologyId: topology.topologyId ?? `body:${String(topology.bodyId)}`,
-        hash: topology.hash ?? null,
-        ...(topology.reference ? { reference: topology.reference } : {})
-      }))
-    },
+    selection: createCadDigestSelection(context),
     warnings: document.derived.warnings
   };
 }

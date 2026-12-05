@@ -27,7 +27,11 @@ export function latestLiveAgentHost(
     document: () => current()?.document() ?? null,
     projectEpoch: () => host().projectEpoch(),
     userBusy: () => host().userBusy(),
-    editRefusal: () => host().editRefusal(),
+    editRefusal: (drawing) => host().editRefusal(drawing),
+    selection: () => host().selection(),
+    viewport: () => host().viewport(),
+    drawingSource: () => host().drawingSource(),
+    undo: (expected) => host().undo(expected),
     derive: (document, analysis, signal) =>
       host().derive(document, analysis, signal),
     preflight: (base, proposal, derive) =>

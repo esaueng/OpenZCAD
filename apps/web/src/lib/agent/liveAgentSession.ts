@@ -1,5 +1,5 @@
 import {
-  AGENT_API_INSTRUCTIONS,
+  AGENT_API_LIVE_INSTRUCTIONS,
   McpSession,
   createAgentApi,
   createAgentPipe,
@@ -55,12 +55,13 @@ export function createLiveAgentSession(
   const api = createAgentApi({
     workspace,
     preflight: workspace.preflight,
-    scope: options.scope
+    scope: options.scope,
+    live: workspace
   });
   const session = new McpSession({
     api,
     serverInfo: { name: 'openzcad-live', version: APP_BUILD.version },
-    instructions: AGENT_API_INSTRUCTIONS
+    instructions: AGENT_API_LIVE_INSTRUCTIONS
   });
   const pipe = createAgentPipe(session, options.send);
   return {

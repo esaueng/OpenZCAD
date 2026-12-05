@@ -259,7 +259,7 @@
   "refusal-toast.spec.ts": 45,
   "sketch-arc-tangency.spec.ts": 30,
   "boolean-card-repick.spec.ts": 60,
-  "live-agent-workspace.spec.ts": 30,
+  "live-agent-workspace.spec.ts": 50,
   "compact-about.spec.ts": 6,
   "touch-tile-reorder.spec.ts": 4
 }

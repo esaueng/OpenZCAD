@@ -1,4 +1,8 @@
-import type { CadPatchProposal } from '@openzcad/ai-contracts';
+import type {
+  CadDigestDrawing,
+  CadDigestSelection,
+  CadPatchProposal
+} from '@openzcad/ai-contracts';
 import type { AnyCommand } from '@openzcad/command-system';
 import type {
   EditAnalysisRequest,
@@ -97,6 +101,57 @@ export interface PatchPreflightResult {
   commands: AnyCommand[];
   candidate: ProjectDocument;
   targets: { featureName: string; resultBodyId: string }[];
+  /**
+   * (Live workspace) a drawing-sheet proposal's sheet as it would leave it,
+   * and what an auto-dimension request leaves out. Absent for a model edit.
+   */
+  sheet?: AgentSheetChange;
+}
+
+export interface AgentSheetChange {
+  sheetId: string;
+  annotationsBefore: number;
+  annotationsAfter: number;
+  leftOut: string[];
+}
+
+/** The viewport as `get_view_image` returns it. */
+export interface AgentViewImage {
+  /** The document version the picture shows. */
+  version: number;
+  width: number;
+  height: number;
+  png: Uint8Array;
+}
+
+/**
+ * What only the project open in the app can answer (L21 live-only tools).
+ * The file server has no such workspace, so it never lists these tools.
+ * Every member answers `paused` and `busy` as `AgentWorkspace.load` does.
+ */
+export interface AgentLiveWorkspace {
+  /** The user's selection, as the digest's `selection` block. */
+  selection(
+    project: string
+  ): Promise<{ version: number; selection: CadDigestSelection }>;
+  /**
+   * The user's view, drawn offscreen without moving or redrawing it, as a
+   * PNG whose longer side is at most `maxEdge` pixels.
+   */
+  viewImage(project: string, maxEdge: number): Promise<AgentViewImage>;
+  /**
+   * The drawing sheet open in Draw, as the digest's `drawing` block, or
+   * null while the user is not in Draw with a sheet open.
+   */
+  drawing(): CadDigestDrawing | null;
+  /**
+   * Undoes this session's newest applied change through the app's Undo,
+   * only while it is still the newest step in the history; otherwise
+   * throws `AgentToolError('conflict')` and changes nothing.
+   */
+  undoAgentChange(
+    project: string
+  ): Promise<{ previousVersion: number; version: number; undoLabel: string }>;
 }
 
 export type PatchPreflight = (

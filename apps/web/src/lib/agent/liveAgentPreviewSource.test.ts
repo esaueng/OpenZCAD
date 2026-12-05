@@ -83,9 +83,85 @@ describe('the agent preview path in App.tsx', () => {
     expect(render).toMatch(
       /if \(assistantPreviewRef\.current\.unrendered === assistantPreviewToken\)\s*assistantPreviewRef\.current\.unrendered = 0;/
     );
-    const busy = blockFrom('userBusy: () =>', 'editRefusal: () =>');
+    const busy = blockFrom('userBusy: () =>', 'editRefusal: (drawing) =>');
     expect(busy).toMatch(/assistantPreviewRef\.current\.checking > 0/);
     expect(busy).toMatch(/assistantPreviewRef\.current\.unrendered !== 0/);
     expect(busy).toMatch(/previewDoc === assistantPreviewRef\.current\.shown/);
+  });
+
+  it('shows nothing for a discarded agent sheet check, and keeps no auto-dimension plan for it', () => {
+    // L21 B6: an agent's drawing check runs in the drawing branch, which
+    // must return on a discarded (null) check before drawing a preview or a
+    // status, and must not leave its plan for the assistant's Apply.
+    const handler = blockFrom(
+      'async function handlePreviewPatch(',
+      'function handleApplyPatch('
+    );
+    const branch = handler.slice(
+      handler.indexOf('if (isDrawingProposal(proposal)) {'),
+      handler.indexOf('if (drawingModeRef.current)\n      return {')
+    );
+    const checked = branch.indexOf('await agentCheck()');
+    expect(checked).toBeGreaterThan(-1);
+    const discarded = branch.search(/if \(agentCheck && !agent\)\s*return/);
+    expect(discarded).toBeGreaterThan(checked);
+    expect(branch.slice(checked, discarded)).not.toMatch(
+      /aiPreviewEpochRef\.current\s*(\+\+|\+=|=)|setPreviewDoc|setStatus|setDrawingPreview/
+    );
+    expect(branch).toMatch(/autoDimensionPreviewRef\.current =\s*!agent &&/);
+  });
+
+  it('undoes for the agent only on the document it read, never past a parked refusal', () => {
+    const undo = blockFrom(
+      'undo: (expected) => {',
+      'preflight: (base, proposal, derive)'
+    );
+    const guard = undo.indexOf(
+      'managerRef.current?.document !== expected || shownParkedRefusal'
+    );
+    expect(guard).toBeGreaterThan(-1);
+    expect(undo.indexOf('handleUndo()')).toBeGreaterThan(guard);
+  });
+
+  it('draws a sheet preview only on the document it was checked on', () => {
+    // It replaces the sheet's annotations: over a later edit, or a copy
+    // adopted at the same version (Use the cloud version), it would hide it.
+    // A save keeps the version and the sheets, and keeps the preview.
+    expect(app).toMatch(
+      /const shownDrawingPreview =\s*drawingPreview\?\.version === doc\?\.version \? drawingPreview : null;/
+    );
+    expect(app).toMatch(/previewAnnotations=\{shownDrawingPreview\}/);
+    expect(app).not.toMatch(/previewAnnotations=\{drawingPreview\}/);
+    expect(app).toMatch(
+      /setDrawingPreview\(\{\s*sheetId: sheet\.sheetId,\s*annotations: sheet\.annotations \?\? \[\],\s*version: current\.version\s*\}\)/
+    );
+    const hydrate = blockFrom(
+      'function hydrateDocumentInner(',
+      'setSelectedFeatureNode(null);'
+    );
+    // A preview still being checked (its module loading, its check under
+    // way) was checked on the replaced document too: the epoch withdraws it.
+    expect(hydrate).toMatch(
+      /setDoc\(normalized\);\s*setPreviewDoc\(null\);[\s\S]*setDrawingPreview\(null\);\s*aiPreviewEpochRef\.current \+= 1;\s*$/
+    );
+    const handler = blockFrom(
+      'async function handlePreviewPatch(',
+      'function handleApplyPatch('
+    );
+    const branch = handler.slice(
+      handler.indexOf('if (isDrawingProposal(proposal)) {'),
+      handler.indexOf('setDrawingPreview({')
+    );
+    // The sheet branch rechecks the epoch after each await, before it
+    // publishes anything.
+    const imported = branch.indexOf(
+      "await import('./lib/drawing/assistantPreflight')"
+    );
+    const checked = branch.indexOf('await agentCheck()');
+    expect(imported).toBeGreaterThan(-1);
+    for (const awaited of [imported, checked])
+      expect(
+        branch.slice(awaited).search(/epoch !== aiPreviewEpochRef\.current/)
+      ).toBeGreaterThan(-1);
   });
 });
