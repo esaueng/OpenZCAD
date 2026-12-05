@@ -546,17 +546,124 @@ describe('agent relay session end', () => {
     try {
       void deliver(relays, slot, shim, frame(AGENT_RELAY_MAX_FRAME_BYTES, 17));
       void deliver(relays, slot, shim, frame(AGENT_RELAY_MAX_FRAME_BYTES, 18));
+      const closedAt = Date.now();
       void clientCloses(relays, slot, shim);
+      // The close itself schedules the deadline; nothing else wakes the
+      // object sooner than the session's own two-minute check.
+      await vi.waitFor(() =>
+        expect(relays.relayContexts.get(slot)!.alarm()).toBe(
+          closedAt + AGENT_RELAY_CLOSE_DRAIN_MS
+        )
+      );
       await relays.relay(slot).alarm();
       expect(tab.closed).toBeNull();
-      vi.setSystemTime(Date.now() + AGENT_RELAY_CLOSE_DRAIN_MS);
+      vi.setSystemTime(closedAt + AGENT_RELAY_CLOSE_DRAIN_MS);
       await relays.relay(slot).alarm();
       expect(tab.closed).toEqual({
         code: AGENT_RELAY_CLOSE.peerClosed,
         reason: 'peer-gone'
       });
+      expect(await relays.account('user_a').usageNow()).toMatchObject({
+        sessions: 0
+      });
     } finally {
       spy.mockRestore();
+    }
+  });
+
+  it('ends a session whose closing tab stalls, from the alarm', async () => {
+    const relays = new RelayNamespaces();
+    const slot = slotId(33);
+    const { shim, tab } = await pair(relays, slot, 'user_a', PREMIUM);
+    const account = relays.account('user_a');
+    const spy = vi
+      .spyOn(account, 'reserve')
+      .mockImplementation(() => new Promise(() => {}));
+    try {
+      // The tab's second frame waits on a reservation that never settles,
+      // then the tab closes; the shim stays open and the session is fresh.
+      void deliver(relays, slot, tab, frame(AGENT_RELAY_MAX_FRAME_BYTES, 19));
+      void deliver(relays, slot, tab, frame(AGENT_RELAY_MAX_FRAME_BYTES, 20));
+      const closedAt = Date.now();
+      void clientCloses(relays, slot, tab);
+      await vi.waitFor(() =>
+        expect(relays.relayContexts.get(slot)!.alarm()).toBe(
+          closedAt + AGENT_RELAY_CLOSE_DRAIN_MS
+        )
+      );
+      vi.setSystemTime(closedAt + AGENT_RELAY_CLOSE_DRAIN_MS);
+      await relays.relay(slot).alarm();
+      expect(shim.closed).toEqual({
+        code: AGENT_RELAY_CLOSE.peerClosed,
+        reason: 'peer-gone'
+      });
+      expect(await relays.account('user_a').usageNow()).toMatchObject({
+        sessions: 0
+      });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('returns a grant for a closing end even when refunds fail mid-session', async () => {
+    const relays = new RelayNamespaces();
+    const slot = slotId(34);
+    const { shim, tab } = await pair(relays, slot, 'user_a', PREMIUM);
+    const account = relays.account('user_a');
+    const reserve = account.reserve.bind(account);
+    const refund = account.refund.bind(account);
+    let started!: () => void;
+    const inFlight = new Promise<void>((resolve) => (started = resolve));
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const granted: number[] = [];
+    const reserveSpy = vi
+      .spyOn(account, 'reserve')
+      .mockImplementation(async (...args: Parameters<typeof reserve>) => {
+        started();
+        await gate;
+        const grant = await reserve(...args);
+        granted.push(grant.granted);
+        return grant;
+      });
+    // The account is unreachable for refunds until the session has ended.
+    const refundSpy = vi
+      .spyOn(account, 'refund')
+      .mockImplementation(async (...args: Parameters<typeof refund>) => {
+        const record = relays.relayContexts.get(slot)!.values.get('slot') as {
+          state: string;
+        };
+        if (record.state !== 'ended') throw new Error('unavailable');
+        return refund(...args);
+      });
+    try {
+      // The first frame fits the claim's reservation; the second needs more.
+      const toShim = [
+        deliver(relays, slot, tab, frame(AGENT_RELAY_MAX_FRAME_BYTES, 21)),
+        deliver(relays, slot, tab, frame(AGENT_RELAY_MAX_FRAME_BYTES, 22))
+      ];
+      const last = frame(100, 23);
+      const fromShim = deliver(relays, slot, shim, last);
+      await inFlight;
+      // The shim closes while the reservation is in flight; it is granted.
+      const closing = clientCloses(relays, slot, shim);
+      release();
+      await Promise.all([...toShim, fromShim, closing]);
+      expect(granted).toEqual([AGENT_RELAY_RESERVATION_BYTES]);
+      expect(shim.frames()).toHaveLength(1);
+      expect(tab.frames()).toEqual([last]);
+      expect(tab.closed).toEqual({
+        code: AGENT_RELAY_CLOSE.peerClosed,
+        reason: 'peer-closed'
+      });
+      // Only what crossed stays charged.
+      expect(await relays.account('user_a').usageNow()).toEqual({
+        sessions: 0,
+        bytes: AGENT_RELAY_MAX_FRAME_BYTES + AGENT_RELAY_MIN_FRAME_CHARGE_BYTES
+      });
+    } finally {
+      reserveSpy.mockRestore();
+      refundSpy.mockRestore();
     }
   });
 

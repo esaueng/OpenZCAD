@@ -681,15 +681,23 @@ export class AgentRelay extends DurableObject {
         }
         return;
       }
+      if (grant.granted > 0) {
+        session = {
+          ...after.session,
+          allowance:
+            (grant.period === session.allowancePeriod ? session.allowance : 0) +
+            grant.granted,
+          allowancePeriod: grant.period
+        };
+        // Held by the socket at once, so an end before this frame crosses
+        // returns the grant to its month.
+        relaySocket(after.socket).serializeAttachment(session);
+      }
       if (!this.socket(to) && this.closingEnd(to)) {
         // The receiver closed while the reservation ran: this frame goes
-        // nowhere, so it needs no budget (and must not end the session
-        // before what the closing end sent has crossed).
-        if (grant.granted > 0) {
-          await this.accounts(session.accountId)
-            .refund(session.accountId, grant.period, grant.granted)
-            .catch(() => {});
-        }
+        // nowhere (and must not end the session before what the closing
+        // end sent has crossed). Its grant stays with the session, whose
+        // end returns it.
         return;
       }
       if (grant.granted <= 0) {
@@ -699,16 +707,6 @@ export class AgentRelay extends DurableObject {
         await this.end('budget-exhausted', AGENT_RELAY_CLOSE.budgetExhausted);
         return;
       }
-      session = {
-        ...after.session,
-        allowance:
-          (grant.period === session.allowancePeriod ? session.allowance : 0) +
-          grant.granted,
-        allowancePeriod: grant.period
-      };
-      // Held by the socket at once, so an end before this frame crosses
-      // returns the grant to its month.
-      relaySocket(after.socket).serializeAttachment(session);
     }
     const target = this.socket(to);
     if (!target) {
@@ -733,8 +731,16 @@ export class AgentRelay extends DurableObject {
     // the session ends: its last frame is usually the channel's
     // authenticated close, which tells the other end the session ended on
     // purpose rather than being cut. Forwarding never rejects.
-    if (this.closing.size === 0) this.closingSince = Date.now();
+    const first = this.closing.size === 0;
+    if (first) this.closingSince = Date.now();
     this.closing.add(socket);
+    if (first && (await this.load())?.state === 'paired') {
+      // A drain that stalls (a reservation that never settles) is ended by
+      // the alarm at this deadline.
+      await this.relayContext.storage.setAlarm(
+        this.closingSince + AGENT_RELAY_CLOSE_DRAIN_MS
+      );
+    }
     await this.forwarding;
     await this.end('peer-closed', AGENT_RELAY_CLOSE.peerClosed, socket);
   }
@@ -768,13 +774,16 @@ export class AgentRelay extends DurableObject {
     // A close is draining what its end sent; that close ends the session,
     // unless the drain stalls (a reservation that never settles): then the
     // alarm ends it after AGENT_RELAY_CLOSE_DRAIN_MS.
-    if (
-      this.closing.size > 0 &&
-      now - this.closingSince < AGENT_RELAY_CLOSE_DRAIN_MS
-    ) {
-      await this.relayContext.storage.setAlarm(
-        this.closingSince + AGENT_RELAY_CLOSE_DRAIN_MS
-      );
+    if (this.closing.size > 0) {
+      if (now - this.closingSince < AGENT_RELAY_CLOSE_DRAIN_MS) {
+        await this.relayContext.storage.setAlarm(
+          this.closingSince + AGENT_RELAY_CLOSE_DRAIN_MS
+        );
+      } else {
+        // The closing end's attachment would still pass for a live
+        // session below; a stalled drain ends here.
+        await this.end('peer-gone', AGENT_RELAY_CLOSE.peerClosed);
+      }
       return;
     }
     const tab = this.tabSession();
