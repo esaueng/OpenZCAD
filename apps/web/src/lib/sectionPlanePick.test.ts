@@ -155,6 +155,21 @@ describe('sectionCutOnDatum', () => {
     expect(pick.section.offset).toBe(-1.5);
   });
 
+  it('refuses a datum between two bodies flat along its normal', () => {
+    // Two single-triangle sheets at Z 0 and Z 4: the model spans them, but
+    // neither has a thickness to cut through.
+    const { featureId, resolved } = withDatum(2);
+    const gapFrame = { ...lidFrame, origin: { x: 0, y: 0, z: 2 } };
+    const sheets = [0, 4].map((z) => ({
+      bbox: { min: { x: 0, y: 0, z }, max: { x: 40, y: 40, z } },
+      consumed: false
+    }));
+    expect(sectionCutOnDatum(resolved(gapFrame), featureId, sheets)).toEqual({
+      ok: false,
+      reason: SECTION_NOTHING_TO_CUT
+    });
+  });
+
   it('stays at a datum that cuts one body of several', () => {
     const { featureId, resolved } = withDatum(10);
     const stacked = [

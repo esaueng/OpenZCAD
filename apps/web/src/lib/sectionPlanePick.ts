@@ -209,6 +209,9 @@ function sectionCutOnPlane(
     const own = sectionRangeForBodies(atPlane, [body]);
     return own ? [own] : [];
   });
+  // Bodies flat along the normal (an imported sheet seen edge on) span the
+  // model between them, yet none has a thickness a cut could pass through.
+  if (ranges.length === 0) return { ok: false, reason: SECTION_NOTHING_TO_CUT };
   const cuts = (offset: number) =>
     ranges.some((own) => own.min < offset && offset < own.max);
   return {
