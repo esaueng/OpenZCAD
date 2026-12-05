@@ -1,4 +1,7 @@
-import { validateProfileOperation } from '@openzcad/document-core';
+import {
+  assertBooleanRepickKeepsReferences,
+  validateProfileOperation
+} from '@openzcad/document-core';
 import { importedOpeningCommand } from './imported-opening';
 import {
   convertLegacySketchObject,
@@ -2424,6 +2427,16 @@ function validateModelingFeatureUpdate(
   const preview = updateFeature(document, input);
   const feature = findFeature(preview, input.featureId)!;
   validateFeatureHistoryPosition(preview, input.featureId);
+  // M11: a re-pick that would re-point a later reference at another body's
+  // face is refused by name, never rebound. A check, not part of the edit:
+  // a command log recorded before it replays unchanged.
+  if (feature.data.featureKind === 'boolean') {
+    assertBooleanRepickKeepsReferences(
+      document,
+      feature.featureId,
+      feature.data.targetBodyIds
+    );
+  }
   switch (feature.data.featureKind) {
     case 'extrude':
       validateExtrudeInput(

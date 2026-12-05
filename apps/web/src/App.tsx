@@ -31981,12 +31981,11 @@ export function App() {
     setBooleanCommandRunning(inPlaceBooleanRunning);
   }, [inPlaceBooleanRunning]);
   // M11: the Base and Tool labels can be hidden for one Boolean command, new
-  // or edited. Each command starts with them shown, and they go with it on
-  // Done or Cancel.
+  // or edited. Each command session starts with them shown (a re-armed edit
+  // of the same feature too; an operation switch keeps its session), and
+  // they go with it on Done or Cancel.
   const [booleanLabelsHidden, setBooleanLabelsHidden] = useState(false);
-  const booleanLabelSession = inPlaceBooleanRunning
-    ? `${inPlace.editing?.featureId ?? 'new'}`
-    : null;
+  const booleanLabelSession = inPlaceBooleanRunning ? inPlace.sessionId : null;
   useLayoutEffect(() => {
     setBooleanLabelsHidden(false);
   }, [booleanLabelSession]);

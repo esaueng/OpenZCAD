@@ -1,8 +1,9 @@
-import type {
-  BodyId,
-  FeatureId,
-  FeatureNode,
-  ProjectDocument
+import {
+  isFeatureSuppressed,
+  type BodyId,
+  type FeatureId,
+  type FeatureNode,
+  type ProjectDocument
 } from '@openzcad/shared';
 import { listFeaturesInOrder } from './feature-order';
 import { findBodyNode, findFeature } from './node-queries';
@@ -32,6 +33,11 @@ import { findBodyNode, findFeature } from './node-queries';
  *   past that feature's own leading slot counts, so a deeper Boolean's slot
  *   with the same index may refuse a re-pick that would in fact be safe. It
  *   never misses one.
+ * - a Boolean that may pass its Base through unchanged (one with
+ *   `activeWhen`, which a configuration or parameter can turn off, or one
+ *   that is suppressed) adds no prefix of its own there, so the names a
+ *   later feature publishes from it carry the Base's own names alone. Every
+ *   such reference is then taken to read the Base as well.
  *
  * Positions whose body is unchanged (a tool added at the end, the last tool
  * removed while nothing reads it, the operation or Keep originals changed)
@@ -169,6 +175,8 @@ export function booleanRepickBreaks(
   };
   if (!before.some((_, index) => changed(index))) return [];
   const chain = featuresOnResult(document, feature);
+  const passesBase =
+    feature.data.activeWhen !== undefined || isFeatureSuppressed(feature);
   const breaks = new Map<string, { name: string; indices: Set<number> }>();
   const record = (holder: string, name: string, indices: number[]) => {
     if (indices.length === 0) return;
@@ -183,10 +191,11 @@ export function booleanRepickBreaks(
       if (stored.producingFeatureId === featureId) {
         record(holder, name, ownSlots(stored.lineageName).flatMap(slotChanged));
       } else if (chain.has(stored.producingFeatureId)) {
+        const slots: Slot[] = inheritedSlots(stored.lineageName);
         record(
           holder,
           name,
-          inheritedSlots(stored.lineageName).flatMap(slotChanged)
+          (passesBase ? [0, ...slots] : slots).flatMap(slotChanged)
         );
       }
     }

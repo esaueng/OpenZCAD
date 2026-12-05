@@ -1,5 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { CommandManager, commandFactories } from '@openzcad/command-system';
+import {
+  CommandManager,
+  commandFactories,
+  replayCommands
+} from '@openzcad/command-system';
 import {
   addPrimitiveFeature,
   booleanBodies,
@@ -186,25 +190,43 @@ describe('M11 re-pick from the card: references read through a slot', () => {
     expect(sentence).toBe(
       `Subtract cannot change its bodies this way: ${offsetName} uses faces or edges from Post Body, which would move onto another body. Edit or delete ${offsetName} first.`
     );
-    // Every path that writes the feature refuses it, and the undoable
-    // command leaves the document as it was.
-    expect(() =>
+    // The edit command's check refuses it (the in-place preview runs the
+    // same check), and the document is left as it was.
+    const swap = commandFactories.updateFeature({
+      featureId: fixture.boolean.featureId,
+      data: { featureKind: 'boolean', targetBodyIds: swapped }
+    });
+    expect(() => swap.validate(fixture.document)).toThrow(sentence!);
+    const manager = new CommandManager(fixture.document);
+    const before = manager.document;
+    expect(() => manager.execute(swap)).toThrow(sentence!);
+    expect(manager.document).toBe(before);
+  });
+
+  it('replays a command log that recorded such a swap before the check (review finding)', async () => {
+    // A log written before this check may hold the swap; replay skips
+    // validation refusals, so the saved document still reconstructs.
+    const fixture = await offsetOfPostWall();
+    const swapped = [fixture.post, fixture.block, fixture.core];
+    const recorded = commandFactories
+      .updateFeature({
+        featureId: fixture.boolean.featureId,
+        data: { featureKind: 'boolean', targetBodyIds: swapped }
+      })
+      .serialize();
+    const replayed = replayCommands(fixture.document, [recorded]);
+    expect(
+      listFeaturesInOrder(replayed).find(
+        (feature) => feature.featureId === fixture.boolean.featureId
+      )!.data
+    ).toMatchObject({ targetBodyIds: swapped });
+    // The plain edit applies too: the refusal is the command's check.
+    expect(
       updateFeature(fixture.document, {
         featureId: fixture.boolean.featureId,
         data: { featureKind: 'boolean', targetBodyIds: swapped }
       })
-    ).toThrow(sentence!);
-    const manager = new CommandManager(fixture.document);
-    const before = manager.document;
-    expect(() =>
-      manager.execute(
-        commandFactories.updateFeature({
-          featureId: fixture.boolean.featureId,
-          data: { featureKind: 'boolean', targetBodyIds: swapped }
-        })
-      )
-    ).toThrow(sentence!);
-    expect(manager.document).toBe(before);
+    ).toBeDefined();
   });
 
   it('refuses taking out the tool the offset reads, and a replacement in its place', async () => {
@@ -311,6 +333,33 @@ describe('M11 re-pick from the card: references read through a slot', () => {
     );
     expect(broken(wrapped, swapped)).toEqual([fixture.post]);
     expect(broken(wrapped, coreOut)).toEqual([]);
+    // A Boolean that may pass its Base through (activeWhen, or suppressed)
+    // adds no prefix there: a later Subtract's name from it carries the
+    // Base's own name alone, so it is taken to read the Base (review
+    // finding: an inactive Boolean let the offset follow a new Base).
+    const passedName = renamed(
+      'boolean.face.operand.0.primitive.box.face.z-max',
+      offset.featureId
+    );
+    expect(broken(passedName, swapped)).toEqual([]);
+    const conditional = structuredClone(passedName);
+    const own = Object.values(conditional.nodes).find(
+      (candidate) =>
+        candidate.kind === 'feature' &&
+        candidate.featureId === fixture.boolean.featureId
+    ) as FeatureNode;
+    (own.data as { activeWhen?: unknown }).activeWhen = 'ShowCut';
+    expect(broken(conditional, swapped)).toEqual([fixture.block]);
+    // Its tools never pass through: taking Core out still breaks nothing.
+    expect(broken(conditional, coreOut)).toEqual([]);
+    const suppressed = structuredClone(passedName);
+    const node = Object.values(suppressed.nodes).find(
+      (candidate) =>
+        candidate.kind === 'feature' &&
+        candidate.featureId === fixture.boolean.featureId
+    ) as FeatureNode;
+    node.metadata = { ...node.metadata, suppressed: true };
+    expect(broken(suppressed, swapped)).toEqual([fixture.block]);
     // A name with no slot (held by hash alone elsewhere) breaks nothing.
     expect(broken(renamed('direct-edit.face.offset'), swapped)).toEqual([]);
     // Neither does a name of a feature that does not build on the result.

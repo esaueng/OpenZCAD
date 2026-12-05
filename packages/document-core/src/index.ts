@@ -1,6 +1,5 @@
 import type { ProfileOperationData } from '@openzcad/shared';
 import { listFeaturesInOrder } from './feature-order';
-import { assertBooleanRepickKeepsReferences } from './boolean-repick-references';
 export { listFeaturesInOrder } from './feature-order';
 export { withoutDerivedProjection } from './document-projection';
 export { sharedProjectSnapshotDocument } from './shared-snapshot';
@@ -7496,15 +7495,6 @@ export function updateFeature(
     feature.data.featureKind === 'split'
   ) {
     validateKeepOriginals(feature.data);
-    // M11: a re-pick that would re-point a later reference at another
-    // body's face is refused by name, never rebound.
-    if (feature.data.featureKind === 'boolean') {
-      assertBooleanRepickKeepsReferences(
-        document,
-        feature.featureId,
-        feature.data.targetBodyIds
-      );
-    }
     separateKeptResultName(next, feature);
   } else if (feature.data.featureKind === 'fillet') {
     // M03 (v151): per-vertex radii go with the variable law; a patch that
