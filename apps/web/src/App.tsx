@@ -43465,7 +43465,7 @@ export function App() {
       className="workspace-column-finish"
       title="Finish Sketch"
       aria-label="Finish Sketch"
-      onClick={finishSketchSession}
+      onClick={() => void finishSketchSession()}
     >
       <Check size={16} aria-hidden="true" />
       <span className="workspace-column-finish-label">Finish Sketch</span>
@@ -44158,7 +44158,7 @@ export function App() {
                             label: sketchRailSolveStatus.label
                           }
                         : null,
-                      onFinish: finishSketchSession
+                      onFinish: () => void finishSketchSession()
                     }
                   : null,
               onClearSelection: clearSelection,
