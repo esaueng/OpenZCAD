@@ -856,6 +856,163 @@ describe('the compact library', () => {
   });
 });
 
+describe('the compact library by touch drag', () => {
+  // Each card 100px wide in one row at y 200–300, drawn from its place on
+  // screen (happy-dom lays nothing out); the dragged card lets the finger
+  // through to the card beneath, as `pointer-events: none` does.
+  const ROW_Y = 250;
+  const slot = (tile: Element) =>
+    [
+      ...tile.parentElement!.querySelectorAll(':scope > [data-tile-id]')
+    ].indexOf(tile);
+  let restore: () => void = () => undefined;
+
+  function layOut() {
+    const rect = Element.prototype.getBoundingClientRect;
+    const hit = document.elementFromPoint;
+    Element.prototype.getBoundingClientRect = function (this: Element) {
+      if (this instanceof HTMLElement && this.dataset.tileId) {
+        return DOMRect.fromRect({
+          x: slot(this) * 100,
+          y: 200,
+          width: 100,
+          height: 100
+        });
+      }
+      return DOMRect.fromRect({ x: 0, y: 0, width: 0, height: 0 });
+    };
+    document.elementFromPoint = (x: number, y: number) => {
+      if (y < 200 || y >= 300) return null;
+      const under = [
+        ...document.querySelectorAll<HTMLElement>(
+          '.start-tile-project[data-tile-id]'
+        )
+      ].find(
+        (tile) =>
+          !tile.classList.contains('is-dragging') &&
+          Math.floor(x / 100) === slot(tile)
+      );
+      return under?.querySelector('.start-tile-open') ?? null;
+    };
+    restore = () => {
+      Element.prototype.getBoundingClientRect = rect;
+      document.elementFromPoint = hit;
+    };
+  }
+
+  afterEach(() => {
+    restore();
+    // A folder made here is kept on this device.
+    localStorage.clear();
+  });
+
+  const finger = (clientX: number) => ({
+    pointerType: 'touch',
+    isPrimary: true,
+    pointerId: 21,
+    button: 0,
+    clientX,
+    clientY: ROW_Y
+  });
+
+  /** Holds a finger on Bracket (the first card) until it lifts. */
+  function holdBracket() {
+    fireEvent.pointerDown(
+      tileOf('Bracket').querySelector('.start-tile-open')!,
+      finger(50)
+    );
+    act(() => {
+      vi.advanceTimersByTime(600);
+    });
+  }
+
+  function moveTo(clientX: number) {
+    act(() => {
+      window.dispatchEvent(new PointerEvent('pointermove', finger(clientX)));
+    });
+  }
+
+  function release(clientX: number) {
+    act(() => {
+      window.dispatchEvent(new PointerEvent('pointerup', finger(clientX)));
+    });
+  }
+
+  it('lifts a held card and picks it; dragged off its spot, the pick gives way and the order saves', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { props: shown } = await renderCompact();
+    layOut();
+    holdBracket();
+    // The hold does both: the card rises, and the selection bar shows.
+    expect(tileOf('Bracket')).toHaveClass('is-dragging');
+    expect(
+      screen.getByRole('checkbox', { name: 'Select Bracket' })
+    ).toHaveAttribute('aria-checked', 'true');
+    expect(
+      await screen.findByRole('toolbar', { name: '1 project selected' })
+    ).toBeVisible();
+
+    // Over Gear's far side: the cards trade places, and the pick is taken
+    // back, as moving a held icon puts its menu away.
+    moveTo(190);
+    expect(
+      screen.getByRole('checkbox', { name: 'Select Bracket' })
+    ).toHaveAttribute('aria-checked', 'false');
+    expect(screen.queryByRole('toolbar', { name: /selected/ })).toBeNull();
+    release(190);
+    expect(shown.onReorder).toHaveBeenCalledWith([
+      gear.projectId,
+      bracket.projectId
+    ]);
+    // The drop is not a tap: nothing opens.
+    fireEvent.click(tileOf('Bracket').querySelector('.start-tile-open')!);
+    expect(shown.onOpen).not.toHaveBeenCalled();
+  });
+
+  it('makes a folder of a card held to rest on another', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { props: shown } = await renderCompact();
+    layOut();
+    holdBracket();
+    // Onto Gear's middle, then a rest there arms the merge.
+    moveTo(150);
+    expect(tileOf('Gear')).toHaveClass('is-drop-pending');
+    act(() => {
+      vi.advanceTimersByTime(500);
+    });
+    expect(tileOf('Gear')).toHaveClass('is-drop-target');
+    release(150);
+    expect(
+      await screen.findByRole('textbox', { name: 'Folder name' })
+    ).toBeVisible();
+    expect(shown.onReorder).not.toHaveBeenCalled();
+    expect(
+      screen.queryByRole('checkbox', { name: 'Select Bracket' })
+    ).toBeNull();
+  });
+
+  it('only picks under a search, where the shelf cannot be reordered', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { props: shown } = await renderCompact();
+    fireEvent.change(
+      screen.getByRole('searchbox', { name: 'Search projects' }),
+      {
+        target: { value: 'r' }
+      }
+    );
+    layOut();
+    holdBracket();
+    expect(tileOf('Bracket')).not.toHaveClass('is-dragging');
+    expect(document.documentElement).not.toHaveClass('is-tile-lifted');
+    moveTo(190);
+    release(190);
+    expect(shown.onReorder).not.toHaveBeenCalled();
+    expect(
+      screen.getByRole('checkbox', { name: 'Select Bracket' })
+    ).toHaveAttribute('aria-checked', 'true');
+  });
+});
+
 describe('the compact storage card', () => {
   const MB = 1024 * 1024;
 

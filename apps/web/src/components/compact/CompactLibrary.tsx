@@ -19,6 +19,7 @@ import {
   type RefObject
 } from 'react';
 import { createPortal } from 'react-dom';
+import { TOUCH_HOLD_MS } from '../../hooks/useTileReorder';
 import { useMenuKeyboard } from '../../lib/useMenuKeyboard';
 import { BrandMark } from '../BrandMark';
 import { ProjectImportInput } from '../ProjectImportButton';
@@ -91,8 +92,11 @@ const SHELVES: readonly { shelf: CompactShelf; label: string }[] = [
 
 /** How far a finger moves before a press becomes a swipe or a scroll. */
 const SLOP_PX = 10;
-/** How long a still press is held before it picks the row. */
-const HOLD_MS = 500;
+/**
+ * How long a still press is held before it picks the row: the time the same
+ * hold lifts the card to drag (useTileReorder), so the two come together.
+ */
+const HOLD_MS = TOUCH_HOLD_MS;
 /** Each revealed action's width. */
 const ACTION_PX = 84;
 
@@ -116,7 +120,9 @@ interface Press {
  * Swipe and hold on the library's rows (U12 slice 10). A finger dragged
  * left across a project reveals its shelf actions (Archive and Trash on
  * Projects); a still press held on it picks it for the selection bar.
- * Touch and pen only: a mouse keeps the regular drag to reorder.
+ * Where the shelf can be reordered, the same hold also lifts the card, and
+ * a lifted card dragged off its spot takes the pick back (see heldPick in
+ * StartScreen). Touch and pen only: a mouse keeps the regular drag.
  */
 function SwipeLayer({
   rootRef,

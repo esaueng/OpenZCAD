@@ -1032,6 +1032,14 @@ export function StartScreen({
     () => new Set()
   );
   const selectionAnchor = useRef<string | null>(null);
+  // The pick a phone's hold just made, and the selection before it: the same
+  // hold lifts the card, and dragging it takes the pick back (as moving a
+  // held icon dismisses its menu). Cleared by the next press on a card.
+  const heldPick = useRef<{
+    id: string;
+    before: ReadonlySet<string>;
+    anchor: string | null;
+  } | null>(null);
   const [moveMenuOpen, setMoveMenuOpen] = useState(false);
   // A short line about a folder change, which the App's status never hears.
   const [notice, setNotice] = useState('');
@@ -1819,7 +1827,14 @@ export function StartScreen({
       );
       setNotice(FOLDER_MADE_NOTICE);
     },
-    onCommit: (ids, moved) => commitOrder(ids, moved)
+    onCommit: (ids, moved) => commitOrder(ids, moved),
+    onTouchDrag: (id) => {
+      const pick = heldPick.current;
+      heldPick.current = null;
+      if (pick?.id !== id) return;
+      setSelected(pick.before);
+      selectionAnchor.current = pick.anchor;
+    }
   });
   // The column's folder list is dragged on its own, up and down. It saves
   // the same stored order the shelf shows its folders in under Custom order.
@@ -2404,6 +2419,7 @@ export function StartScreen({
           .filter(Boolean)
           .join(' ')}
         onPointerDown={(event) => {
+          heldPick.current = null;
           if (!renaming) reorder.onPointerDown(key, event);
         }}
         onDragStart={(event) => event.preventDefault()}
@@ -3024,6 +3040,7 @@ export function StartScreen({
           .filter(Boolean)
           .join(' ')}
         onPointerDown={(event) => {
+          heldPick.current = null;
           if (renamingProject?.projectId !== project.projectId)
             reorder.onPointerDown(project.projectId, event);
         }}
@@ -3940,6 +3957,11 @@ export function StartScreen({
             onOpenSettings={onOpenSettings}
             swipeActions={compactSwipeActions}
             onHold={(projectId) => {
+              heldPick.current = {
+                id: projectId,
+                before: selected,
+                anchor: selectionAnchor.current
+              };
               selectionAnchor.current = projectId;
               toggleSelected(projectId);
             }}
