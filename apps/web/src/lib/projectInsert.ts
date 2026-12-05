@@ -41,7 +41,14 @@ export interface ProjectInsertLayout extends StepImportLayout {
 export function freeNames(
   document: ProjectDocument | null,
   wanted: readonly string[],
-  maxLength = Infinity
+  maxLength = Infinity,
+  /**
+   * `counter` reads a trailing number as an earlier copy's ("Body 2" →
+   * "Body 3"). `parenthesized` leaves the name whole and appends " (2)":
+   * for names from a file, where a trailing number is part of the name
+   * ("Screw M3 x 10" must not become "Screw M3 x 2").
+   */
+  numbering: 'counter' | 'parenthesized' = 'counter'
 ): string[] {
   const taken = new Set(
     document
@@ -63,14 +70,19 @@ export function freeNames(
     const name = truncate(raw.trim(), maxLength) || 'Body';
     let candidate = name;
     if (taken.has(candidate)) {
-      const stem = /^(.*\S)\s+[1-9]\d*$/.exec(name)?.[1] ?? name;
+      const stem =
+        numbering === 'counter'
+          ? (/^(.*\S)\s+[1-9]\d*$/.exec(name)?.[1] ?? name)
+          : name;
       let number = nextSuffix.get(stem) ?? 2;
+      const suffixFor = (n: number) =>
+        numbering === 'counter' ? ` ${n}` : ` (${n})`;
       const numbered = (suffix: string) =>
         truncate(stem, maxLength - suffix.length) + suffix;
-      candidate = numbered(` ${number}`);
+      candidate = numbered(suffixFor(number));
       while (taken.has(candidate)) {
         number += 1;
-        candidate = numbered(` ${number}`);
+        candidate = numbered(suffixFor(number));
       }
       nextSuffix.set(stem, number + 1);
     }

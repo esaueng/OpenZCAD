@@ -282,20 +282,31 @@ export function flatStepProductNames(
       seen.product = null;
     }
   };
+  // A representation some definition owns, whose product this reader cannot
+  // resolve (a complex or subtyped definition, say), is owned by an unknown
+  // product: it must not inherit a placing assembly's name instead.
+  const unresolved: number[] = [];
   for (const [shape, representation] of owners) {
     const shapeLink = definitions.get(shape);
-    if (shapeLink?.kind !== 'PRODUCT_DEFINITION_SHAPE') continue;
-    const definition = definitions.get(shapeLink.target);
-    if (definition?.kind !== 'PRODUCT_DEFINITION') continue;
-    const formation = definitions.get(definition.target);
+    const definition =
+      shapeLink?.kind === 'PRODUCT_DEFINITION_SHAPE'
+        ? definitions.get(shapeLink.target)
+        : undefined;
+    const formation =
+      definition?.kind === 'PRODUCT_DEFINITION'
+        ? definitions.get(definition.target)
+        : undefined;
     if (
       formation &&
       FORMATION_TYPES.has(formation.kind) &&
       labels.has(formation.target)
     ) {
       discover(representation, 0, formation.target);
+    } else {
+      unresolved.push(representation);
     }
   }
+  for (const representation of unresolved) discover(representation, 0, null);
   for (const entity of queue) {
     const { distance, product } = nearest.get(entity)!;
     for (const child of descendants.get(entity) ?? []) {

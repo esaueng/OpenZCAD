@@ -807,8 +807,13 @@ export async function runStepImport(
       throw new Error(`No body in ${file.name} could be read back.`);
     }
     const selections = solidIndices.length > 1 ? solidIndices : [undefined];
+    // A single body without a product keeps the name it had before S7 (the
+    // file's first product, numbered like any new feature).
     const flatNames =
-      structureRefusal !== undefined && solidIndices.length > 0
+      structureRefusal !== undefined &&
+      solidIndices.length > 0 &&
+      (solidIndices.length > 1 ||
+        Boolean(structureInspection?.flatProductNames?.[0]))
         ? freeNames(
             current,
             solidIndices.map((_, index) => {
@@ -820,7 +825,8 @@ export async function runStepImport(
                 .replace(/[\uD800-\uDBFF]$/, '');
               return stem + suffix;
             }),
-            MAX_NODE_NAME_LENGTH
+            MAX_NODE_NAME_LENGTH,
+            'parenthesized'
           )
         : undefined;
     const plans: { name: string; solidIndices?: number[] }[] = layout

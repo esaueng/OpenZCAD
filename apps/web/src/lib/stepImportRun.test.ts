@@ -100,7 +100,16 @@ describe('runStepImport naming', () => {
   it.each([
     {
       supplied: ['Pin', 'Pin', null],
-      expected: ['Pin', 'Pin 2', 'sleeve — Body 3']
+      expected: ['Pin', 'Pin (2)', 'sleeve — Body 3']
+    },
+    {
+      // A trailing number is part of a product's name, never a copy count.
+      supplied: ['Screw M3 x 10', 'Screw M3 x 10', 'Screw M3 x 2'],
+      expected: ['Screw M3 x 10', 'Screw M3 x 10 (2)', 'Screw M3 x 2']
+    },
+    {
+      supplied: ['Screw M3 x 10', 'Screw M3 x 10', 'Screw M3 x 10'],
+      expected: ['Screw M3 x 10', 'Screw M3 x 10 (2)', 'Screw M3 x 10 (3)']
     },
     {
       supplied: undefined,
@@ -114,7 +123,7 @@ describe('runStepImport naming', () => {
       ],
       expected: [
         'P'.repeat(MAX_NODE_NAME_LENGTH),
-        'P'.repeat(MAX_NODE_NAME_LENGTH - 2) + ' 2',
+        'P'.repeat(MAX_NODE_NAME_LENGTH - 4) + ' (2)',
         'sleeve — Body 3'
       ]
     }
@@ -154,6 +163,43 @@ describe('runStepImport naming', () => {
     expect(result.outcome).toBe('committed');
     expect(names(manager.document, 'feature')).toEqual(expected);
     expect(names(manager.document, 'body')).toEqual(expected);
+  });
+
+  it('keeps the file product name for a single flat body without its own product', async () => {
+    const manager = new CommandManager(
+      createProjectDocument('Sleeve', toUserId('user_step_naming'))
+    );
+    const result = await runStepImport({
+      file: new File([STEP_TEXT], 'sleeve.step'),
+      contentType: 'model/step',
+      inspectStructure: async () => ({
+        solidIndices: [0],
+        structureRefusal: 'unsupported entity MAPPED_ITEM',
+        flatProductNames: [null]
+      }),
+      store: {
+        ...localStepImportSourceStore,
+        ensureLocalProjectStorage: async () => 'unavailable'
+      },
+      archive: async () => 'artifact_sleeve',
+      validatedFeature: {
+        reserve: () => ({ release() {} }),
+        run: async (_command, options) => {
+          manager.execute(await options.finalize!());
+          return 'committed';
+        }
+      },
+      status: { setStatus() {}, setFeatureFormError() {} },
+      marks: {
+        inFlight: createInFlightImportChecksums(),
+        abandoned: new Set()
+      },
+      currentDocument: () => manager.document,
+      editDisabledReason: () => null,
+      newId: () => crypto.randomUUID()
+    });
+    expect(result.outcome).toBe('committed');
+    expect(names(manager.document, 'body')).toEqual(['root']);
   });
 });
 

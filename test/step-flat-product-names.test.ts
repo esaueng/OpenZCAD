@@ -91,6 +91,22 @@ SHAPE_REPRESENTATION_RELATIONSHIP());
     expect(flatStepProductNames(transformed, 1, [0])).toEqual(['Owner']);
   });
 
+  it('does not let a placed part inherit its assembly when its own product is unreadable', () => {
+    const subtyped = step(`
+${product(100, 'Assembly', 210)}
+#110=PRODUCT('bolt','Bolt','',(#1));
+#111=PRODUCT_DEFINITION_FORMATION('','',#110);
+#112=PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS('','',#111,#1,());
+#113=PRODUCT_DEFINITION_SHAPE('','',#112);
+#114=SHAPE_DEFINITION_REPRESENTATION(#113,#211);
+#210=SHAPE_REPRESENTATION('',(#251),#1);
+#211=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#301),#1);
+#241=REPRESENTATION_MAP(#1,#211);
+#251=MAPPED_ITEM('',#241,#1);
+#301=MANIFOLD_SOLID_BREP('',#1);`);
+    expect(flatStepProductNames(subtyped, 1, [0])).toEqual([null]);
+  });
+
   it('does not align by position when the declared root count disagrees', () => {
     expect(flatStepProductNames(assembly, 6, [0, 1])).toBeUndefined();
     expect(flatStepProductNames(assembly, 4, [0, 1])).toBeUndefined();
