@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest';
 import {
   addClearStageRequest,
   autoCameraMove,
+  clearStageRequest,
   latestClearStageId,
   pendingClearStage,
+  withdraw,
   withdrawClearStageRequest,
   type ClearStageRequest
 } from './autoCamera';
@@ -11,13 +13,15 @@ import {
 const idle = {
   inputHeld: false,
   tweenActive: false,
-  cameraRequestedAt: -Infinity
+  cameraRequestedAt: -Infinity,
+  cameraInputAt: -Infinity
 };
 
 describe('autoCameraMove', () => {
   it('runs with the camera at rest and nothing asked for since', () => {
     expect(autoCameraMove(idle, 100)).toBe('go');
     expect(autoCameraMove({ ...idle, cameraRequestedAt: 90 }, 100)).toBe('go');
+    expect(autoCameraMove({ ...idle, cameraInputAt: 90 }, 100)).toBe('go');
   });
 
   it('waits while a hand holds the camera', () => {
@@ -42,10 +46,27 @@ describe('autoCameraMove', () => {
       )
     ).toBe('drop');
   });
+
+  // Review of #2712: a trackpad pan while the sheet rose was overridden by
+  // its clearance on the next frame, since a swipe never holds the camera.
+  it('yields to the user taking the camera after it was wanted', () => {
+    expect(autoCameraMove({ ...idle, cameraInputAt: 120 }, 100)).toBe('drop');
+    // Even while their hand is still on it.
+    expect(
+      autoCameraMove({ ...idle, cameraInputAt: 120, inputHeld: true }, 100)
+    ).toBe('drop');
+  });
+
+  it('gives a tie to the user', () => {
+    expect(autoCameraMove({ ...idle, cameraRequestedAt: 100 }, 100)).toBe(
+      'drop'
+    );
+    expect(autoCameraMove({ ...idle, cameraInputAt: 100 }, 100)).toBe('drop');
+  });
 });
 
 describe('clear-stage requests', () => {
-  const at = (id: number, since: number): ClearStageRequest => ({ id, since });
+  const at = (id: number, since: number) => clearStageRequest(id, since);
 
   it('owes nothing once every request is handled', () => {
     expect(pendingClearStage([at(1, 10), at(2, 20)], 2)).toBeNull();
@@ -69,6 +90,19 @@ describe('clear-stage requests', () => {
     expect(pendingClearStage(requests, 0)).toBeNull();
     // Withdrawing again changes nothing (and is the same list).
     expect(withdrawClearStageRequest(requests, 1)).toBe(requests);
+  });
+
+  // Review of #2712: the list without a withdrawn request renders a frame
+  // or more later; a frame queued with the old list must see it gone.
+  it('owes nothing for a request marked withdrawn, still listed', () => {
+    const first = at(1, 10);
+    const second = at(2, 20);
+    const requests = [first, second];
+    withdraw(second);
+    expect(second.withdrawn).toBe(true);
+    expect(pendingClearStage(requests, 0)).toEqual({ since: 10 });
+    withdraw(first);
+    expect(pendingClearStage(requests, 0)).toBeNull();
   });
 
   it('keeps the newest few, and knows the latest id', () => {

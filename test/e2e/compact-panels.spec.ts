@@ -286,15 +286,16 @@ async function openPanelsFromMore(page: Page) {
  * What a finger lands on across the bottom panel bar once the panel's rows
  * have scrolled to their end: at its corners and its middle. Null where it
  * lands on the bar (or anything else outside the panel); a row's class
- * where a row shows through.
+ * where a row shows through. `scroll: false` reads the list where the
+ * user's own scrolling left it instead of setting it to its end.
  */
-function aroundTabs(page: Page) {
-  return page.evaluate(() => {
+function aroundTabs(page: Page, { scroll = true } = {}) {
+  return page.evaluate((scrollToEnd) => {
     const tabs = document.querySelector('.compact-tabs[aria-label="Panels"]')!;
     const body = document
       .querySelector('.compact-sheet .compact-panel-body')!
       .closest<HTMLElement>('.compact-sheet-body')!;
-    body.scrollTop = body.scrollHeight;
+    if (scrollToEnd) body.scrollTop = body.scrollHeight;
     const box = tabs.getBoundingClientRect();
     const hits = [
       [box.left + 3, box.top + 3],
@@ -312,7 +313,7 @@ function aroundTabs(page: Page) {
       barTop: box.top,
       hits
     };
-  });
+  }, scroll);
 }
 
 async function closeSheet(page: Page) {
@@ -571,7 +572,24 @@ test.describe('the compact workspace panels', () => {
     await openPanelsFromMore(page);
     const rows = sheet(page).locator('.compact-row');
     await expect(rows).toHaveCount(steps);
-    const around = await aroundTabs(page);
+    // Scrolled by input, as a hand would (review of #2712): the list, not
+    // the viewport behind it, takes it.
+    const list = sheet(page)
+      .locator('.compact-sheet-body')
+      .filter({
+        has: page.locator('.compact-panel-body')
+      });
+    const box = (await rows.first().boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await expect(async () => {
+      await page.mouse.wheel(0, 400);
+      expect(
+        await list.evaluate(
+          (body) => body.scrollHeight - body.clientHeight - body.scrollTop
+        )
+      ).toBeLessThanOrEqual(1);
+    }).toPass();
+    const around = await aroundTabs(page, { scroll: false });
     // It had to scroll, by more than a row, to reach its end.
     expect(around.end).toBeGreaterThan(44);
     expect(around.scrolled).toBeGreaterThanOrEqual(around.end - 1);

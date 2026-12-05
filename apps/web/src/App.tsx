@@ -8,12 +8,6 @@ import {
 } from './lib/appleTouch';
 import { compactSplineStatus } from './lib/compactTray';
 import { documentRevision } from './lib/documentRevision';
-import {
-  addClearStageRequest,
-  withdrawClearStageRequest,
-  type ClearStageRequest,
-  type RequestClearStage
-} from './lib/autoCamera';
 import { registerOfflineShell } from './lib/offlineShell';
 import {
   canShowWelcome,
@@ -70,6 +64,7 @@ import {
 import type { RefusalCapture } from './lib/refusalHarvest';
 import type * as FaceSetOffsetChain from './lib/faceSetOffsetChain';
 import { useRefusalHarvest } from './hooks/useRefusalHarvest';
+import { useClearStageRequests } from './hooks/useClearStageRequests';
 import {
   checkpointLabel,
   ownEntry,
@@ -22256,25 +22251,7 @@ export function App() {
   // back.
   // Each request is its own record, so the sheet that asked can take it
   // back (it closed, or stopped standing over the stage) before it runs.
-  const [clearStageRequests, setClearStageRequests] = useState<
-    readonly ClearStageRequest[]
-  >([]);
-  const clearStageSeqRef = useRef(0);
-  const requestClearStage = useCallback<RequestClearStage>((options) => {
-    clearStageSeqRef.current += 1;
-    const id = clearStageSeqRef.current;
-    // Read only as a number: a handler passed straight to an element gets
-    // its event here.
-    const since =
-      typeof options?.since === 'number' ? options.since : performance.now();
-    setClearStageRequests((requests) =>
-      addClearStageRequest(requests, { id, since })
-    );
-    return () =>
-      setClearStageRequests((requests) =>
-        withdrawClearStageRequest(requests, id)
-      );
-  }, []);
+  const [clearStageRequests, requestClearStage] = useClearStageRequests();
   // On a phone the parts list beside View's rail opens over the middle of
   // the model: once, as it comes up (opened, or shown again on a return to
   // View), the model slides into the stage it leaves. Judged at the width
