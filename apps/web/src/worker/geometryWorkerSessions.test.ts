@@ -369,7 +369,7 @@ describe('geometry worker persisted sessions', { timeout: 15_000 }, () => {
     }
   });
 
-  it('runs a parked retry that a drag frame displaced once the drag goes quiet', async () => {
+  it('holds a parked retry back during a drag and runs it once the drag goes quiet', async () => {
     const exact = derived();
     const body = Object.values(exact.bodyRepresentations)[0]!;
     if (body.analysis === 'pending') throw new Error('Expected an exact body');
@@ -410,22 +410,25 @@ describe('geometry worker persisted sessions', { timeout: 15_000 }, () => {
       post(scope, demand);
       await vi.advanceTimersByTimeAsync(1_000);
       expect(attempts).toBe(2);
-      // Demanded inside the back-off; as it ends, one drag frame arrives
-      // and the drag then ends without a release.
+      // Demanded inside the back-off; a drag's frames arrive every 200 ms
+      // from just before the back-off ends until 2 s after it.
       post(scope, demand);
-      // The back-off's retry has armed idle work (100 ms out) when the
-      // frame arrives.
       await vi.advanceTimersByTimeAsync(
-        parkedAt + 30_000 + 25 - performance.now()
+        parkedAt + 30_000 - 500 - performance.now()
       );
-      expect(attempts).toBe(2);
-      post(scope, {
-        type: 'preview-geometry',
-        requestId: 'drag-frame',
-        document,
-        deferTopology: true
-      });
-      await vi.advanceTimersByTimeAsync(3_000);
+      for (let frame = 0; frame < 13; frame += 1) {
+        post(scope, {
+          type: 'preview-geometry',
+          requestId: `drag-frame-${frame}`,
+          document,
+          deferTopology: true
+        });
+        await vi.advanceTimersByTimeAsync(200);
+        expect(attempts).toBe(2);
+      }
+      // The drag ends without a release: quiet for the 1 s hold, the
+      // retry runs with no further request.
+      await vi.advanceTimersByTimeAsync(1_500);
       expect(attempts).toBe(3);
     } finally {
       post(scope, { type: 'cancel' });

@@ -2758,11 +2758,8 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
     if (job.requestId) {
       cancelledRequests.delete(job.requestId);
     }
-    // A drag's frames say a gesture is under way: idle work waits until it
-    // has been quiet for the gesture hold (`armDisplayRefinement`). Armed
-    // after a frame too, so work a frame displaced still runs when a drag
-    // ends without a release (cancelled, or its last frame left standing).
-    armDisplayRefinement();
+    // A drag's frames say a gesture is under way: no idle work behind them.
+    if (request.type !== 'preview-geometry') armDisplayRefinement();
   }
 }
 
@@ -3192,6 +3189,7 @@ function analysisForLiveBroadcast(): PendingAnalysisCompletion | null {
   const pending = pendingAnalysisCompletion;
   if (pending && !broadcastGate.isCurrent(pending.broadcastToken)) {
     pendingAnalysisCompletion = null;
+    clearParkedRetry();
     return null;
   }
   return pending;
@@ -3238,20 +3236,34 @@ function clearParkedRetry(): void {
  */
 function scheduleParkedRetry(pending: PendingAnalysisCompletion): void {
   clearParkedRetry();
-  parkedRetryTimer = setTimeout(
-    () => {
-      parkedRetryTimer = undefined;
-      if (
-        analysisForLiveBroadcast() !== pending ||
-        pending.failures < MAX_IDLE_ANALYSIS_FAILURES
-      )
-        return;
-      pending.failures = 0;
-      analysisDemandSerial += 1;
-      armDisplayRefinement();
-    },
-    Math.max(0, pending.retryAfterMs - performance.now())
-  );
+  const retryAt = (at: number) => {
+    parkedRetryTimer = setTimeout(
+      () => {
+        parkedRetryTimer = undefined;
+        if (
+          analysisForLiveBroadcast() !== pending ||
+          pending.failures < MAX_IDLE_ANALYSIS_FAILURES
+        )
+          return;
+        // Not during a drag: its frames hold idle work back, and a frame
+        // arriving after this arms it would displace it until the next
+        // request. Retried once the drag has been quiet for the hold.
+        const quietAt =
+          previewGestureFrameAtMs === null
+            ? 0
+            : previewGestureFrameAtMs + DISPLAY_REFINEMENT_GESTURE_HOLD_MS;
+        if (quietAt > performance.now()) {
+          retryAt(quietAt);
+          return;
+        }
+        pending.failures = 0;
+        analysisDemandSerial += 1;
+        armDisplayRefinement();
+      },
+      Math.max(0, at - performance.now())
+    );
+  };
+  retryAt(pending.retryAfterMs);
 }
 
 function noteAnalysisDemand(
@@ -3380,6 +3392,7 @@ async function completePendingAnalysis(
       return true;
     }
     pendingAnalysisCompletion = null;
+    clearParkedRetry();
     // Complete now: the live model may be captured and warmed, as after
     // any complete broadcast.
     if (!transient && !sync.proposeCarry)
@@ -3453,9 +3466,10 @@ self.onmessage = (event: MessageEvent<GeometryWorkerRequest>) => {
       if (
         pending.sync.document.projectId !== live.projectId ||
         pending.contentKey !== live.contentKey
-      )
+      ) {
         pendingAnalysisCompletion = null;
-      else if (live.version !== undefined) pending.liveVersion = live.version;
+        clearParkedRetry();
+      } else if (live.version !== undefined) pending.liveVersion = live.version;
     }
     if (live.requestId !== undefined) {
       const checked = checkedCapturable;
