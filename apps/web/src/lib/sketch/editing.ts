@@ -224,8 +224,10 @@ export class SketchEditUnkeptError extends Error {
  * back to the free solve main's edit path starts with. Either solve is
  * accepted only when it converged with nothing unsatisfied and the solve's
  * own points for every member (`rigidMoveMiss`) are where the move asked.
- * Members are then written exactly as moved and the rest takes the solve's
- * values. When neither solve keeps the selection rigid, a lock or a
+ * After the held solve members are written exactly as moved and the rest
+ * takes the solve's values; after the free solve everything takes the
+ * solve's values, members within the rigid tolerance of where they were
+ * put. When neither solve keeps the selection rigid, a lock or a
  * dimension to geometry that cannot follow holds it, and the whole move is
  * refused by name; nothing is torn apart.
  */
@@ -270,9 +272,20 @@ export async function sketchSelectionMoveCommands(
   });
   if (keeps(held))
     return { label, commands: [...commands, ...followers(held)] };
+  // The free solve may settle a relation to outside geometry by moving a
+  // member within the rigid tolerance (a 1e-7 tilt that keeps a point
+  // 10,000 out on a line). That correction is written, members included,
+  // as main's edit path writes it, so the saved sketch satisfies what the
+  // solve satisfied; only the held solve writes members exactly as moved.
   const free = await solve(prospective, sketchId);
   if (keeps(free))
-    return { label, commands: [...commands, ...followers(free)] };
+    return {
+      label,
+      commands: [
+        ...commands,
+        ...solvedSketchCommands(prospective, sketchId, free)
+      ]
+    };
   throw new SketchEditUnkeptError(
     'A constraint holds part of the selection where it is (a lock, or a dimension to geometry that cannot follow). Remove or edit it to move the selection; nothing was moved.'
   );
@@ -323,7 +336,9 @@ function rigidSamples(shape: RigidShape): number[][] | null {
     case 'arc': {
       const [cx, cy, r] = [n(shape.centerX), n(shape.centerY), n(shape.radius)];
       const start = n(shape.startAngleDeg);
-      const sweep = (((n(shape.endAngleDeg) - start) % 360) + 360) % 360;
+      // The sweep in (0, 360]: an arc whose ends round together reads back
+      // as a full turn, not as no sweep at all.
+      const sweep = (((n(shape.endAngleDeg) - start) % 360) + 360) % 360 || 360;
       return [
         [cx, cy],
         along(cx, cy, r, rad(start)),

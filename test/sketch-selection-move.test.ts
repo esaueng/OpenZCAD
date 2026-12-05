@@ -862,6 +862,78 @@ describe('S05 multi-selection drag on the pinned kernel', () => {
     });
   }
 
+  it('the free fallback keeps the correction a relation outside the selection needed', async () => {
+    // A unit line with a point locked 10,000 out on its extension. Dragged
+    // up by 0.001 with an unrelated point, the free solve keeps the point on
+    // the line by tilting it 1e-7, within the rigid tolerance. That tilt is
+    // written, so the locked point stays on the saved line.
+    const fixture = looseSketch([
+      { objectKind: 'line', x1: 0, y1: 0, x2: 1, y2: 0 },
+      { objectKind: 'point', x: 5, y: 5 },
+      { objectKind: 'point', x: 10_000, y: 0 }
+    ]);
+    const [lineId, freeId, pin] = fixture.ids as [string, string, string];
+    fixture.constrain({
+      constraintKind: 'lock',
+      point: point(pin, 'center'),
+      x: 10_000,
+      y: 0
+    });
+    fixture.constrain({
+      constraintKind: 'point-on-object',
+      point: point(pin, 'center'),
+      objectId: lineId as EntityId
+    });
+    const { label, commands } = await sketchSelectionMoveCommands(
+      fixture.manager.document,
+      fixture.sketchId,
+      fixture.moved([lineId, freeId], 0, 0.001),
+      fixture.solve
+    );
+    fixture.manager.execute(composeCommands(label, commands));
+    const line = fixture.data(lineId) as unknown as Record<string, number>;
+    // The pin at (10000, 0) lies on the saved line through its two ends.
+    const cross =
+      (line.x2! - line.x1!) * (0 - line.y1!) -
+      (line.y2! - line.y1!) * (10_000 - line.x1!);
+    const length = Math.hypot(line.x2! - line.x1!, line.y2! - line.y1!);
+    expect(Math.abs(cross / length)).toBeLessThan(1e-6);
+    // Still the selection's move, within the rigid tolerance.
+    expect(Math.abs(line.y1! - 0.001)).toBeLessThan(1e-6);
+    expect(Math.abs(line.y2! - 0.001)).toBeLessThan(1e-6);
+  });
+
+  it('a near-full arc that reads back as a full turn moves', async () => {
+    const fixture = looseSketch([
+      {
+        objectKind: 'arc',
+        centerX: 0,
+        centerY: 0,
+        radius: 10,
+        startAngleDeg: 0,
+        endAngleDeg: 359.9999999999
+      },
+      { objectKind: 'line', x1: 30, y1: 30, x2: 40, y2: 30 },
+      { objectKind: 'point', x: -50, y: -50 }
+    ]);
+    const [arcId, lineId, pin] = fixture.ids as [string, string, string];
+    fixture.constrain({
+      constraintKind: 'lock',
+      point: point(pin, 'center'),
+      x: -50,
+      y: -50
+    });
+    const updates = fixture.moved([arcId, lineId], 0, 1_000_000);
+    const { label, commands } = await sketchSelectionMoveCommands(
+      fixture.manager.document,
+      fixture.sketchId,
+      updates,
+      fixture.solve
+    );
+    fixture.manager.execute(composeCommands(label, commands));
+    expect(fixture.data(arcId)).toEqual(updates[0]!.data);
+  });
+
   it('a relation anchored on a spline end still lets that end move', async () => {
     // Relation apply holds its first pick by point. A spline start held
     // that way stays free, so Coincident onto a line whose far end is
