@@ -27,6 +27,10 @@ import {
 } from '../../lib/agent/liveAgentConsent';
 import type { LiveAgentHost } from '../../lib/agent/liveAgentWorkspace';
 import { latestLiveAgentHost } from '../../lib/agent/inProcessAgentPipe';
+import {
+  ASSISTANT_CONSENT_STOPPED_EVENT,
+  isAssistantGrantKey
+} from '../../lib/e2ee/assistantConsentGrants';
 import { useModalFocus } from '../../lib/useModalFocus';
 import { LiveAgentConsentDialog } from './LiveAgentConsentDialog';
 
@@ -115,6 +119,35 @@ export function LiveAgentConnect({
   useEffect(() => {
     if (!userId) liveAgentConnections.closeAll();
   }, [userId]);
+  // Losing the right to connect (made a viewer, a share link, encryption
+  // unsettled) ends a pending card and a running session alike.
+  useEffect(() => {
+    if (refusal)
+      liveAgentConnections.closeAll(
+        `${refusal}, so the agent was disconnected.`
+      );
+  }, [refusal]);
+  // A Stop or Revoke of an encrypted project's consent: in this tab it
+  // names the project; another tab's changes the stop generation in
+  // storage, and every consent-held session verifies again.
+  useEffect(() => {
+    const stopped = (event: Event) => {
+      const detail = (event as CustomEvent<{ projectId?: unknown }>).detail;
+      liveAgentConnections.consentStopped(
+        typeof detail?.projectId === 'string' ? detail.projectId : null
+      );
+    };
+    const storage = (event: StorageEvent) => {
+      if (event.key === null || isAssistantGrantKey(event.key))
+        liveAgentConnections.consentStopped(null);
+    };
+    window.addEventListener(ASSISTANT_CONSENT_STOPPED_EVENT, stopped);
+    window.addEventListener('storage', storage);
+    return () => {
+      window.removeEventListener(ASSISTANT_CONSENT_STOPPED_EVENT, stopped);
+      window.removeEventListener('storage', storage);
+    };
+  }, []);
 
   const request = state.request;
   const ready = Boolean(project && userId && !refusal);
@@ -351,6 +384,14 @@ function ConnectCodeDialog({ requestId }: { requestId: number }) {
   );
 }
 
+/** The session's recurring check that its consent still verifies. */
+function consentCheck(userId: string, projectId: string) {
+  return {
+    check: async () =>
+      (await checkLiveAgentConsent(userId, projectId)).kind === 'allowed'
+  };
+}
+
 function ConnectCard({
   view,
   project,
@@ -369,7 +410,13 @@ function ConnectCard({
   } | null>(null);
   const decline = () => liveAgentConnections.disconnect(view.id);
   const release = () =>
-    void liveAgentConnections.release(view.id, latestLiveAgentHost(host));
+    void liveAgentConnections.release(
+      view.id,
+      latestLiveAgentHost(host),
+      view.phase === 'consenting' && userId && view.projectId
+        ? consentCheck(userId, view.projectId)
+        : undefined
+    );
 
   // An encrypted project asks before the session exists: nothing is sent
   // to the agent until a verified record permits it.

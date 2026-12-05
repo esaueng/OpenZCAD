@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { AgentScope } from '@openzcad/agent-api';
 import { fakeRelayModule } from '../../test/fakeRelayAgentPipe';
 import {
+  LIVE_AGENT_CONSENT_RECHECK_MS,
   LiveAgentConnections,
   MAX_HELD_AGENT_MESSAGES,
   cleanClientName,
@@ -290,6 +291,83 @@ describe('LiveAgentConnections', () => {
     expect(report).toHaveBeenLastCalledWith(1);
     manager.disconnect(id);
     expect(report).toHaveBeenLastCalledWith(0);
+  });
+});
+
+describe('an encrypted project’s consent while connected', () => {
+  const call = JSON.stringify({
+    jsonrpc: '2.0',
+    id: 9,
+    method: 'tools/call',
+    params: { name: 'get_document', arguments: {} }
+  });
+
+  async function consentSession(check: () => Promise<boolean>) {
+    const relay = fakeRelayModule();
+    const { made, createSession } = sessions();
+    let now = 0;
+    const manager = new LiveAgentConnections({
+      loadRelay: async () => relay,
+      createSession,
+      report: () => undefined,
+      now: () => now
+    });
+    const id = await manager.open({
+      path: 'link',
+      slotId: SLOT,
+      secret: pairingSecret()
+    });
+    manager.approve(id, 'read', { id: 'p1', name: 'P', consent: true });
+    expect(manager.list()[0]?.phase).toBe('consenting');
+    // Approved with consent, it cannot start without the recurring check.
+    await manager.release(id, host());
+    expect(createSession).not.toHaveBeenCalled();
+    await manager.release(id, host(), { check });
+    return {
+      manager,
+      made,
+      fake: relay.relays[0]!,
+      advance: (ms: number) => {
+        now += ms;
+      }
+    };
+  }
+
+  it('verifies again before a later tool call, and ends once it no longer does', async () => {
+    let permitted = true;
+    const check = vi.fn(async () => permitted);
+    const { manager, made, fake, advance } = await consentSession(check);
+    await fake.agentSends(call);
+    expect(check).not.toHaveBeenCalled();
+    expect(made[0]?.received).toHaveLength(1);
+
+    permitted = false;
+    advance(LIVE_AGENT_CONSENT_RECHECK_MS);
+    await fake.agentSends(call);
+    expect(check).toHaveBeenCalledTimes(1);
+    // Refused before the session saw it: nothing more was returned.
+    expect(made[0]?.received).toHaveLength(1);
+    expect(fake.sent).toHaveLength(1);
+    expect(manager.list()[0]).toMatchObject({
+      phase: 'ended',
+      message: expect.stringMatching(/withdrawn/) as string
+    });
+  });
+
+  it('ends at once when this tab stops the project’s consent', async () => {
+    const { manager, fake, made } = await consentSession(async () => true);
+    manager.consentStopped('other-project');
+    expect(manager.list()[0]?.phase).toBe('connected');
+    manager.consentStopped('p1');
+    expect(manager.list()[0]?.phase).toBe('ended');
+    expect(fake.closedByTab()).toBe(true);
+    expect(made[0]?.closed).toBe(true);
+  });
+
+  it('verifies again when another tab changes a consent', async () => {
+    const { manager } = await consentSession(async () => false);
+    manager.consentStopped(null);
+    await vi.waitFor(() => expect(manager.list()[0]?.phase).toBe('ended'));
   });
 });
 

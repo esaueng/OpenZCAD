@@ -187,10 +187,23 @@ export function listenForAgentConnect(
 ): () => void {
   const channel = openChannel();
   if (!channel) return () => undefined;
+  // One offer at a time: a second answered before the first's fragment
+  // arrived would overwrite it, though both senders were told it was taken.
+  let promised: { id: string; until: number } | null = null;
   channel.onmessage = (event: MessageEvent<HandoffMessage>) => {
     const message = event.data;
     if (!message || typeof message.id !== 'string') return;
-    if (message.t === 'offer' && message.from !== tabId && canTake()) {
+    if (promised && Date.now() > promised.until) promised = null;
+    if (
+      message.t === 'offer' &&
+      message.from !== tabId &&
+      promised === null &&
+      canTake()
+    ) {
+      promised = {
+        id: message.id,
+        until: Date.now() + AGENT_CONNECT_HANDOFF_MS
+      };
       channel.postMessage({
         t: 'can',
         id: message.id,
@@ -199,9 +212,16 @@ export function listenForAgentConnect(
     } else if (
       message.t === 'take' &&
       message.tab === tabId &&
-      typeof message.fragment === 'string' &&
-      AGENT_CONNECT_FRAGMENT.test(message.fragment)
+      message.id === promised?.id
     ) {
+      promised = null;
+      // Unacknowledged, the sender keeps the link and shows it itself.
+      if (
+        typeof message.fragment !== 'string' ||
+        !AGENT_CONNECT_FRAGMENT.test(message.fragment) ||
+        state.request !== null
+      )
+        return;
       requestAgentConnectLink(message.fragment);
       channel.postMessage({
         t: 'taken',

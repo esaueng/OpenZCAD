@@ -41894,7 +41894,12 @@ export function App() {
             : encryptedMemberRole === 'viewer' ||
                 collaboration.role === 'viewer'
               ? 'You can view this project but not edit it'
-              : null
+              : // A device copy of encrypted data, or a project whose
+                // encryption is unsettled here: the assistant is off for
+                // it, and no consent can be stored for it.
+                assistantHeldEncrypted
+                ? 'This project must stay encrypted and isn’t settled as an encrypted project on this device'
+                : null
         }
       />
     </Suspense>

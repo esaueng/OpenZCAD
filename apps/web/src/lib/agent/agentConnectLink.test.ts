@@ -83,6 +83,20 @@ describe('the BroadcastChannel handoff', () => {
     }
   });
 
+  it('takes one of two simultaneous offers; the other tab keeps its link', async () => {
+    const stop = listenForAgentConnect(() => true, 'open-tab');
+    try {
+      const results = await Promise.all([
+        handOffAgentConnect(FRAGMENT, 300, 'first-tab'),
+        handOffAgentConnect(FRAGMENT.replace('A', 'C'), 300, 'second-tab')
+      ]);
+      expect(results.filter(Boolean)).toHaveLength(1);
+      expect(agentConnectState().request).toMatchObject({ kind: 'link' });
+    } finally {
+      stop();
+    }
+  });
+
   it('does not answer its own offer', async () => {
     const stop = listenForAgentConnect(() => true, 'same-tab');
     try {

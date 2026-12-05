@@ -9,6 +9,7 @@ import {
   requestAgentConnectLink
 } from '../../lib/agent/agentConnectLink';
 import { liveAgentConnections } from '../../lib/agent/liveAgentConnections';
+import { ASSISTANT_CONSENT_STOPPED_EVENT } from '../../lib/e2ee/assistantConsentGrants';
 import type * as AgentRelayModule from '../../lib/agent/agentRelay';
 import type { LiveAgentHost } from '../../lib/agent/liveAgentWorkspace';
 import { fakeRelayModule } from '../../test/fakeRelayAgentPipe';
@@ -302,6 +303,51 @@ describe('LiveAgentConnect', () => {
       );
       expect(mocks.sessions).toEqual([]);
     });
+  });
+
+  it('a Stop of the project’s consent in this tab ends the session', async () => {
+    const user = userEvent.setup();
+    mocks.check.mockResolvedValue({ kind: 'allowed' });
+    render(
+      <LiveAgentConnect
+        {...props({ project: { id: 'p1', name: 'Secret', encrypted: true } })}
+      />
+    );
+    const card = await openCard();
+    await user.click(within(card).getByRole('button', { name: 'Approve' }));
+    await vi.waitFor(() => expect(mocks.sessions).toHaveLength(1));
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent(ASSISTANT_CONSENT_STOPPED_EVENT, {
+          detail: { userId: 'u1', projectId: 'p1' }
+        })
+      );
+    });
+    expect((await screen.findByRole('status')).textContent).toContain(
+      'withdrawn'
+    );
+    expect(mocks.sessions[0]?.closed).toBe(true);
+    expect(mocks.relay!.relays[0]!.closedByTab()).toBe(true);
+  });
+
+  it('a user made a viewer while the card is open cannot approve', async () => {
+    const { rerender } = render(<LiveAgentConnect {...props()} />);
+    await openCard();
+    rerender(
+      <LiveAgentConnect
+        {...props({ refusal: 'You can view this project but not edit it' })}
+      />
+    );
+    await vi.waitFor(() =>
+      expect(
+        screen.queryByRole('dialog', { name: 'Connect an agent' })
+      ).toBeNull()
+    );
+    expect(mocks.relay!.relays[0]!.closedByTab()).toBe(true);
+    expect(mocks.sessions).toEqual([]);
+    expect(screen.getByRole('status').textContent).toContain(
+      'so the agent was disconnected'
+    );
   });
 
   it('tells a viewer why it cannot connect, and opens no channel', async () => {

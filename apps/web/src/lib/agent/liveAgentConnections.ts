@@ -70,7 +70,30 @@ interface Connection {
   held: Held[];
   /** Messages are passed to the session in order, one at a time. */
   queue: Promise<void>;
+  /** An encrypted project's consent, verified again while in use. */
+  consent: ConsentHold | null;
 }
+
+/** How an encrypted project's session keeps checking its consent. */
+export interface LiveAgentConsentCheck {
+  /** Reads and verifies the record again; true while it still permits. */
+  check(): Promise<boolean>;
+}
+
+interface ConsentHold extends LiveAgentConsentCheck {
+  projectId: string;
+  verifiedAt: number;
+}
+
+/** Read through a call: TypeScript keeps an earlier narrowing across awaits. */
+function ended(connection: Connection): boolean {
+  return connection.view.phase === 'ended';
+}
+
+/** A tool call after this long verifies the consent record again. */
+export const LIVE_AGENT_CONSENT_RECHECK_MS = 60_000;
+const CONSENT_WITHDRAWN =
+  'Disconnected: access to this encrypted project was withdrawn.';
 
 export interface LiveAgentConnectionsOptions {
   loadRelay?: () => Promise<RelayAgentPipeModule | null>;
@@ -79,6 +102,7 @@ export interface LiveAgentConnectionsOptions {
     scope: AgentScope;
     send(message: string): void;
   }) => Promise<LiveAgentSession>;
+  now?: () => number;
   /** Reports how many connections exist (the entry chunk's mount flag). */
   report?: (count: number) => void;
 }
@@ -185,7 +209,8 @@ export class LiveAgentConnections {
       relay: null,
       session: null,
       held: [],
-      queue: Promise.resolve()
+      queue: Promise.resolve(),
+      consent: null
     };
     this.connections.set(id, connection);
     this.changed();
@@ -238,7 +263,8 @@ export class LiveAgentConnections {
       relay: null,
       session: null,
       held: [],
-      queue: Promise.resolve()
+      queue: Promise.resolve(),
+      consent: null
     });
     this.changed();
   }
@@ -287,8 +313,25 @@ export class LiveAgentConnections {
 
   private forward(connection: Connection, message: string): Promise<void> {
     const run = connection.queue.then(async () => {
+      if (!connection.session || connection.view.phase === 'ended') return;
+      // A tool call on an encrypted project runs only while its consent
+      // still verifies: a revocation on another device ends it here.
+      const consent = connection.consent;
+      if (
+        consent &&
+        message.includes('"tools/call"') &&
+        (this.options.now ?? Date.now)() - consent.verifiedAt >=
+          LIVE_AGENT_CONSENT_RECHECK_MS
+      ) {
+        const permitted = await consent.check().catch(() => false);
+        if (!permitted) {
+          this.finish(connection, CONSENT_WITHDRAWN);
+          return;
+        }
+        consent.verifiedAt = (this.options.now ?? Date.now)();
+      }
       const session = connection.session;
-      if (!session || connection.view.phase === 'ended') return;
+      if (!session || ended(connection)) return;
       await session.pipe.receive(message);
     });
     connection.queue = run.catch(() => undefined);
@@ -324,7 +367,12 @@ export class LiveAgentConnections {
    * agent's held messages in order. `host` must still hold the project
    * the user approved.
    */
-  async release(id: number, host: LiveAgentHost): Promise<void> {
+  async release(
+    id: number,
+    host: LiveAgentHost,
+    /** Required for a connection approved with consent. */
+    consent?: LiveAgentConsentCheck
+  ): Promise<void> {
     const connection = this.connections.get(id);
     const view = connection?.view;
     if (
@@ -340,6 +388,15 @@ export class LiveAgentConnections {
       );
       return;
     }
+    if (view.phase === 'consenting' && !consent) return;
+    connection.consent =
+      view.phase === 'consenting' && consent
+        ? {
+            check: consent.check,
+            projectId: view.projectId,
+            verifiedAt: (this.options.now ?? Date.now)()
+          }
+        : null;
     const relay = connection.relay;
     const session = await (this.options.createSession ?? defaultCreateSession)({
       host,
@@ -406,9 +463,33 @@ export class LiveAgentConnections {
   }
 
   /** Ends every connection (sign-out, page teardown). */
-  closeAll(): void {
+  closeAll(message = relayClosedMessage('disconnected')): void {
     for (const connection of this.connections.values())
-      this.finish(connection, relayClosedMessage('disconnected'));
+      this.finish(connection, message);
+  }
+
+  /**
+   * The user stopped or revoked consent for an encrypted project (this tab,
+   * or `null` when another tab's change does not say which): sessions that
+   * hold it end, or verify again at once.
+   */
+  consentStopped(projectId: string | null): void {
+    for (const connection of this.connections.values()) {
+      const consent = connection.consent;
+      if (!consent || connection.view.phase === 'ended') continue;
+      if (projectId === consent.projectId) {
+        this.finish(connection, CONSENT_WITHDRAWN);
+      } else if (projectId === null) {
+        void consent
+          .check()
+          .catch(() => false)
+          .then((permitted) => {
+            if (permitted)
+              consent.verifiedAt = (this.options.now ?? Date.now)();
+            else this.finish(connection, CONSENT_WITHDRAWN);
+          });
+      }
+    }
   }
 
   private ended(connection: Connection, reason: string): void {
