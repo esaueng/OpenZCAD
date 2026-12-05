@@ -43,12 +43,17 @@ const PENDING_PREFIX = `${LIVE_AGENT_STOP_PREFIX}revoking:`;
  * could have taken (re-check 11). A key of its own, which only an Allow or
  * check (under the lock) creates and only a Revoke removes, so making room
  * never overwrites a Revoke; and no stop key, so it ends no session.
+ *
+ * Its value is a fresh token. An Allow or check notes it once, when it
+ * starts, and never makes room again; finding it gone or changed when it
+ * ends means a Revoke took it meanwhile (re-check 15), even one whose own
+ * writes all failed, so it refuses and writes the stop mark in the space
+ * that Revoke freed.
  */
 export const LIVE_AGENT_ROOM_PREFIX = 'openzcad:e2ee-live-agent-room:v1:';
 /** At least as long, with its key, as a pending key with its mark. */
-export const LIVE_AGENT_ROOM = '-'.repeat(
-  PENDING_PREFIX.length + 24 - LIVE_AGENT_ROOM_PREFIX.length + 8
-);
+export const LIVE_AGENT_ROOM_LENGTH =
+  PENDING_PREFIX.length + 24 - LIVE_AGENT_ROOM_PREFIX.length + 8;
 /** Dispatched on `window` with `{userId, projectId}`. */
 export const LIVE_AGENT_CONSENT_STOPPED_EVENT =
   'openzcad:live-agent-consent-stopped';
@@ -105,11 +110,16 @@ export interface LiveAgentConsentStops {
     store: () => Promise<boolean>
   ): Promise<boolean>;
   /**
-   * Keeps room for the project's pending key (`LIVE_AGENT_ROOM`); false
+   * Keeps room for the project's pending key and answers its token; null
    * while storage refuses it, when a Revoke in another tab may be held only
-   * there, so nothing is admitted.
+   * there, so nothing is admitted. Once per check, at its start.
    */
-  shared(userId: string, projectId: string): boolean;
+  keep(userId: string, projectId: string): string | null;
+  /**
+   * Whether a Revoke took the room `keep` answered since; if so the stop
+   * mark is written, and nothing may be admitted.
+   */
+  taken(userId: string, projectId: string, room: string): boolean;
   /** Runs a consent check under the lock. Throws without Web Locks. */
   check<T>(
     userId: string,
@@ -173,23 +183,42 @@ export function createLiveAgentConsentStops(
   const revoking = (key: string): string | null => read(PENDING_PREFIX + key);
   /**
    * Keeps room for the project's pending key, so a Revoke from any tab has
-   * space this tab's writes never took. Never writes the pending key. False
-   * when storage refuses (full or blocked): nothing may be admitted then,
-   * since a Revoke may be held only in its own tab.
+   * space this tab's writes never took, and answers its token. Never writes
+   * the pending key. Null when storage refuses (full or blocked): nothing
+   * may be admitted then, since a Revoke may be held only in its own tab.
    */
-  const reserve = (key: string): boolean => {
+  const keep = (key: string): string | null => {
     try {
-      // A Revoke's pending key sits in the room it took: the room is used,
-      // not missing, and that Revoke wins on its own.
-      if (revoking(key) !== null) return true;
-      if (read(LIVE_AGENT_ROOM_PREFIX + key) === null)
-        writable().setItem(LIVE_AGENT_ROOM_PREFIX + key, LIVE_AGENT_ROOM);
-      return (
-        read(LIVE_AGENT_ROOM_PREFIX + key) !== null || revoking(key) !== null
-      );
+      const room = read(LIVE_AGENT_ROOM_PREFIX + key);
+      if (room !== null) return room;
+      // A Revoke's pending key sits in the room it took: no room to note,
+      // and `taken` finds it so.
+      if (revoking(key) !== null) return '';
+      const made = newMark().padEnd(LIVE_AGENT_ROOM_LENGTH, '-');
+      writable().setItem(LIVE_AGENT_ROOM_PREFIX + key, made);
+      const now = read(LIVE_AGENT_ROOM_PREFIX + key);
+      if (now === made) return made;
+      // Only a Revoke removes the room: it took it the moment it was made,
+      // even if its own pending write then failed.
+      return now === null ? '' : null;
     } catch {
-      return false;
+      return null;
     }
+  };
+  /**
+   * Whether a Revoke took the room noted as `room` since: then the stop
+   * mark is written in the space it freed (this tab holds it if even that
+   * fails), whatever that Revoke managed to write itself.
+   */
+  const taken = (key: string, room: string): boolean => {
+    if (room !== '' && read(LIVE_AGENT_ROOM_PREFIX + key) === room)
+      return false;
+    try {
+      writable().setItem(LIVE_AGENT_STOP_PREFIX + key, newMark());
+    } catch {
+      stoppedHere.add(key);
+    }
+    return true;
   };
   /** The stop state an Allow must find unchanged. */
   const state = (userId: string, projectId: string) => {
@@ -289,13 +318,14 @@ export function createLiveAgentConsentStops(
         }
         if (state(userId, projectId) !== before) return false;
         // Room for a pending key first, before this Allow writes anything: a
-        // Revoke from any tab then has space this Allow never took.
-        // Storage that refuses even that (full, or blocked) may hold a
-        // Revoke only in its own tab: refused, closed. Again after storing,
-        // in case storage was cleared meanwhile.
-        if (!reserve(key)) throw new Error(LIVE_AGENT_STORAGE_UNAVAILABLE);
+        // Revoke from any tab then has space this Allow never took. Storage
+        // that refuses even that (full, or blocked) may hold a Revoke only
+        // in its own tab: refused, closed. The room is made once; a Revoke
+        // that took it meanwhile wins, whatever it could write.
+        const room = keep(key);
+        if (room === null) throw new Error(LIVE_AGENT_STORAGE_UNAVAILABLE);
         if (!(await store())) return false;
-        if (!reserve(key)) throw new Error(LIVE_AGENT_STORAGE_UNAVAILABLE);
+        if (taken(key, room)) return false;
         // A Revoke started while the allowance was stored (its pending key
         // is written outside the lock) wins too.
         if (state(userId, projectId) !== before) return false;
@@ -313,8 +343,12 @@ export function createLiveAgentConsentStops(
       });
     },
 
-    shared(userId, projectId) {
-      return reserve(scope(userId, projectId));
+    keep(userId, projectId) {
+      return keep(scope(userId, projectId));
+    },
+
+    taken(userId, projectId, room) {
+      return taken(scope(userId, projectId), room);
     },
 
     check(userId, projectId, work) {

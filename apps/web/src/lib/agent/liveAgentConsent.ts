@@ -75,8 +75,10 @@ export async function checkLiveAgentConsent(
     if (!opened) return { kind: 'unavailable', reason: LOCKED };
     return await stops.check(userId, projectId, async () => {
       // Another tab's Revoke may be held only there while storage refuses
-      // writes: nothing is allowed meanwhile.
-      if (!stops.shared(userId, projectId))
+      // writes: nothing is allowed meanwhile. Room for a Revoke's mark is
+      // kept first; one that took it while this read waited wins.
+      const room = stops.keep(userId, projectId);
+      if (room === null)
         return {
           kind: 'unavailable',
           reason: LIVE_AGENT_STORAGE_UNAVAILABLE
@@ -85,12 +87,10 @@ export async function checkLiveAgentConsent(
         opened.ctx,
         projectId
       );
-      // Again once the account answered: storage may have filled while
-      // this read waited, and a Revoke with it.
-      if (!stops.shared(userId, projectId))
+      if (stops.taken(userId, projectId, room))
         return {
-          kind: 'unavailable',
-          reason: LIVE_AGENT_STORAGE_UNAVAILABLE
+          kind: 'ask',
+          floor: opened.module.consentFloor(state)
         } as const;
       // Revoked or revoking on this device: asked again whatever the
       // account says, until an Allow here replaces it (the Revoke's write
