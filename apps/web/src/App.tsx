@@ -22660,14 +22660,16 @@ export function App() {
         ? 'The user is editing in the viewport.'
         : toolRef.current !== null
           ? 'The user has a tool open.'
-          : busy
-            ? 'OpenZCAD is finishing the last action.'
-            : geometryBusy ||
-                (doc !== null &&
-                  geometry.state.phase !== 'ready' &&
-                  geometry.state.phase !== 'failed')
-              ? 'The model is rebuilding.'
-              : null,
+          : savePreviewActiveRef.current
+            ? 'The user is previewing a saved version.'
+            : busy
+              ? 'OpenZCAD is finishing the last action.'
+              : geometryBusy ||
+                  (doc !== null &&
+                    geometry.state.phase !== 'ready' &&
+                    geometry.state.phase !== 'failed')
+                ? 'The model is rebuilding.'
+                : null,
     editRefusal: () =>
       projectYieldingRef.current
         ? PROJECT_OPEN_ELSEWHERE_NOTICE
@@ -22679,7 +22681,21 @@ export function App() {
         geometry.solveSketch(document, sketchId)
       ),
     preview: async (proposal, check) => {
-      const outcome = await handlePreviewPatch(proposal, check);
+      const outcome = await handlePreviewPatch(proposal, async () => {
+        try {
+          return await check();
+        } catch (error) {
+          // The agent's session discarded its own check (`AGENT_CHECK_
+          // DISCARDED`, read by name so the bridge stays lazy): a newer epoch
+          // makes the preview path return without clearing what is shown.
+          if (
+            error instanceof Error &&
+            (error as { agentCheckDiscarded?: boolean }).agentCheckDiscarded
+          )
+            aiPreviewEpochRef.current += 1;
+          throw error;
+        }
+      });
       return outcome.ok ? { ok: true } : { ok: false, reason: outcome.reason };
     },
     apply: ({ base, proposal, commands, label }) =>

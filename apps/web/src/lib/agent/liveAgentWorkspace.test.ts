@@ -13,6 +13,7 @@ import {
 } from '@openzcad/shared';
 import { connectInProcessAgent } from './inProcessAgentPipe';
 import {
+  AGENT_CHECK_DISCARDED,
   LIVE_AGENT_RETRY_AFTER_MS,
   LIVE_PROJECT_ALIAS,
   type LiveAgentHost
@@ -54,7 +55,9 @@ function fakeTab(document = boxDocument()) {
     busy: null as string | null,
     refusal: null as string | null,
     previews: [] as ProjectDocument[],
-    applies: 0
+    applies: 0,
+    /** Checks the workspace discarded; the app shows nothing for them. */
+    discarded: 0
   };
   const host: LiveAgentHost = {
     document: () => tab.manager?.document ?? null,
@@ -79,6 +82,8 @@ function fakeTab(document = boxDocument()) {
         tab.previews.push((await check()).candidate);
         return { ok: true };
       } catch (error) {
+        if ((error as Record<string, unknown>)[AGENT_CHECK_DISCARDED] === true)
+          tab.discarded += 1;
         return { ok: false, reason: (error as Error).message };
       }
     },
@@ -403,6 +408,27 @@ describe('LiveAgentWorkspace', () => {
     release();
     expect(await pending).toBeNull();
     expect(tab.previews).toHaveLength(0);
+    expect(tab.discarded).toBe(1);
+  });
+
+  it('shows nothing for a check that finishes after the user started working', async () => {
+    const { host, tab } = fakeTab();
+    const agent = await connect(host);
+    const before = tab.manager!.document;
+    const preflight = host.preflight;
+    host.preflight = async (...args) => {
+      const result = await preflight(...args);
+      tab.busy = 'The user is previewing a saved version.';
+      return result;
+    };
+    expect(
+      await call(agent, 'preflight_patch', {
+        project: LIVE_PROJECT_ALIAS,
+        proposal: widthProposal(before, 60)
+      })
+    ).toMatchObject({ ok: false, error: 'busy' });
+    expect(tab.previews).toHaveLength(0);
+    expect(tab.discarded).toBe(1);
   });
 
   it('keeps a preflight across a rebuild that only attaches derived state', async () => {

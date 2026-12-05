@@ -305,3 +305,48 @@ test(
     ).toMatchObject({ version: digest.version });
   }
 );
+
+test(
+  'an agent waits while the user previews a saved version',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    test.setTimeout(120_000);
+    await stubApi(page);
+    await createProject(page, 'Live agent saved version');
+    await createPrimitiveInPlace(page, 'box');
+    await expectBodyCount(page, 1);
+    await page.keyboard.press('ControlOrMeta+s');
+    const saved = page.locator('.revision-row', {
+      has: page.locator('.revision-reason', { hasText: 'Manual save' })
+    });
+    await expect(saved).toBeVisible();
+    await expect(
+      page.getByRole('group', { name: 'Workspace status' })
+    ).not.toContainText('Saving');
+    // A version the model has moved on from offers its preview.
+    await createPrimitiveInPlace(page, 'cylinder');
+    await expectBodyCount(page, 2);
+
+    await connectAgent(page, 'edit');
+    const digest = await callTool(page, 'get_digest', { project: 'open' });
+    await saved.hover();
+    await saved.getByRole('button', { name: 'Preview Manual save' }).click();
+    const notice = page.getByRole('region', { name: 'Save preview' });
+    await expect(notice).toContainText('Previewing “Manual save”');
+
+    // The agent's preview would replace the version the user is reading.
+    const response = await rpc(page, 'tools/call', {
+      name: 'preflight_patch',
+      arguments: {
+        project: 'open',
+        expectedVersion: digest.version,
+        proposal: CUBE_PROPOSAL
+      }
+    });
+    expect(
+      (response.result as { structuredContent: ToolResult }).structuredContent
+    ).toMatchObject({ ok: false, error: 'busy' });
+    await expect(notice).toContainText('Previewing “Manual save”');
+    await expect(saved).toHaveClass(/is-previewing/);
+  }
+);

@@ -25,6 +25,13 @@ export const LIVE_AGENT_RETRY_AFTER_MS = 1_000;
 /** How often a running derivation reads its call's deadline. */
 const CANCEL_POLL_MS = 250;
 
+/**
+ * Set (true) on an error an agent check throws when the workspace discarded
+ * its result: the session closed or paused, the user started working, or
+ * the model moved on. The app's preview path then changes nothing it shows.
+ */
+export const AGENT_CHECK_DISCARDED = 'agentCheckDiscarded';
+
 /** What the app tells the preview path about the agent's check. */
 export type LivePreviewOutcome = { ok: true } | { ok: false; reason: string };
 
@@ -62,7 +69,9 @@ export interface LiveAgentHost {
   ): Promise<PatchPreflightResult>;
   /**
    * The app's preview path: runs `check` in place of the assistant's own
-   * check and shows its candidate in the viewport.
+   * check and shows its candidate in the viewport. A check that throws an
+   * error carrying `AGENT_CHECK_DISCARDED` leaves the viewport, any open
+   * preview and the status as they are.
    */
   preview(
     proposal: CadPatchProposal,
@@ -147,9 +156,17 @@ export class LiveAgentWorkspace implements AgentWorkspace {
     const outcome = await this.host.preview(proposal, async () => {
       try {
         const checked = await this.host.preflight(base, proposal, derive);
-        // Nothing reaches the viewport for a session that closed or paused
-        // meanwhile, or for a model that is no longer the one open.
-        this.assertModel(this.bound(), base);
+        try {
+          // Nothing reaches the viewport for a session that closed or
+          // paused meanwhile, a user who started working, or a model that
+          // is no longer the one open.
+          this.assertModel(this.live(), base);
+        } catch (error) {
+          // The app leaves its preview state as the user has it.
+          throw Object.assign(error as AgentToolError, {
+            [AGENT_CHECK_DISCARDED]: true
+          });
+        }
         run.checked = checked;
         return checked;
       } catch (error) {
