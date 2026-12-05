@@ -156,11 +156,14 @@ AES-256-GCM.
    Session keys exist only in memory on both ends, and no long-lived token is
    written to disk (a Phase 2 requirement in the design note).
 6. **Fallback when the opener fails** (headless, remote or sandboxed host).
-   The app's Agent menu shows a short connect code, and the user gives it to
-   the agent. That code does pass through the model provider, so this path
-   also requires the user to confirm a comparison code
-   (`formatComparisonCode` over the transcript) in the app before any tool
-   is listed. The pattern is the same as device approval.
+   `connect_workspace` answers with a short connect code (the slot id), the
+   agent shows it, and the user enters it in the app's **Connect with a
+   code**. That code passes through the model provider, so both ends derive
+   a public pairing secret from the slot, and the user confirms a comparison
+   code (`formatComparisonCode` over the transcript) in the app and in the
+   agent host's own prompt (MCP elicitation) before any tool is listed. The
+   protocol note's "Fallback pairing" section is normative. The pattern is
+   the same as device approval.
 
 After pairing, the shim sends `notifications/tools/list_changed`, and
 `tools/list` returns the tools the user's chosen scope allows.

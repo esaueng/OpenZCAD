@@ -139,6 +139,7 @@ export {
   AGENT_CHANNEL_VERSION,
   AgentChannelError,
   acceptAgentChannelTab,
+  deriveAgentChannelFallbackPairing,
   formatAgentChannelFragment,
   generateAgentChannelPairing,
   isAgentChannelError,

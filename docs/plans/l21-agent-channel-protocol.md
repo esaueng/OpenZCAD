@@ -1,8 +1,9 @@
 # Live agent bridge: channel protocol, version 1
 
 **Status:** implemented in `packages/crypto/src/agent-channel.ts`, slice B2 of
-roadmap row [L21](../../ROADMAP.md#l21). Not yet used by the app or the shim:
-the relay (B3), `openzcad-mcp --live` (B4) and the connect card (B5) adopt it.
+roadmap row [L21](../../ROADMAP.md#l21). The relay (B3) carries it,
+`openzcad-mcp --live` and the tab's pipe (`relayAgentPipe.ts`, B4) speak it,
+and the connect card (B5) shows its comparison code.
 The design that motivates it is
 [Agent API next steps](l14-live-agent-bridge-plan.md), sections "Pairing and
 channel crypto", "Relay" and "Threat model". This note is the normative
@@ -71,9 +72,9 @@ Both parts are unpadded base64url: 22 and 43 characters. A parser accepts only
 the canonical encoding (the unused low bits of the last character are zero),
 an optional leading `#`, and exactly that length.
 
-Any other way of carrying the pairing (the plan's fallback "connect code")
-must carry the full 256-bit secret. Section [Comparison code](#comparison-code)
-covers the case where the secret passed through a third party.
+The one other way to pair is the fallback connect code (section
+[Fallback pairing](#fallback-pairing)), where the secret is derived from the
+slot and the comparison code authenticates the session instead.
 
 ## Handshake
 
@@ -294,6 +295,47 @@ On the primary path (the OS opener, the fragment never leaves the user's
 machine), only the two ends know `secret`. Key confirmation alone then
 stops a relay man in the middle.
 
+## Fallback pairing
+
+When the shim cannot open a browser (a headless, remote or sandboxed host),
+it pairs with a **connect code** instead of a link. The connect code is the
+slot id alone, as the same 22 base64url characters. The shim returns it in
+`connect_workspace`'s answer, the agent shows it to the user, and the user
+enters it in the app. Both ends then use
+
+```
+secret_fb = SHA-256( L("v1 agent channel fallback secret") ‖ slot )
+```
+
+(`deriveAgentChannelFallbackPairing`) as the pairing secret, and the
+handshake and frames are unchanged.
+
+The connect code always passes through the agent's model provider, so on
+this path a secret could not stay secret whatever it was. `secret_fb` is
+public, and key confirmation then proves only that both ends ran the same
+handshake, not who the other end is. **The comparison code is the only
+authentication on this path**, and the rule of the previous section applies
+without exception: each end holds all tool traffic until the user has
+confirmed the code on that end.
+
+- The tab (`openRelayAgentPipe` with `secret: null`) returns the code for
+  the connect card, hands no message to the session and sends none until
+  `confirm()`.
+- The shim writes the code to stderr (the server log) and asks the user
+  through an MCP `elicitation/create` request, which the host shows in its
+  own interface and the model neither sees nor answers. It sends no MCP
+  request to the tab, and so lists no tool, until the user accepts. A host
+  without elicitation support gets a refusal instead of this path: the shim
+  has no channel to the user that the model does not control.
+
+What this costs, compared with a connect code that also carried a random
+secret: a relay that also learns nothing from the model provider could run
+the man in the middle by itself, rather than only together with the
+provider. In both designs the comparison code is what stops it, and the
+attacker still has to hit a 133-bit second preimage. The derived secret
+differs from every link pairing's secret, so a link's handshake never
+verifies against a fallback one on the same slot.
+
 ## Security properties
 
 | Threat (plan, Threat model)                          | Property                                                                                                                                                                                                           |
@@ -323,6 +365,7 @@ stays out of the package index.
 generateAgentChannelPairing(): AgentChannelPairing          // shim
 formatAgentChannelFragment(p): string                       // shim
 parseAgentChannelFragment(text): AgentChannelPairing        // tab
+deriveAgentChannelFallbackPairing(slot) → pairing           // both, fallback
 startAgentChannelShim(p) → { hello, handshake }             // shim, step 1
 acceptAgentChannelTab(p, hello) → { reply, handshake }      // tab, step 2
 handshake.finish(reply) → { finish, session }               // shim, step 3
@@ -354,7 +397,9 @@ internal (`@internal`) and not exported from any entry, and
     transport ends, a seal in flight during a refusal, and a frame after
     the peer's close;
   - no key material in serialized sessions;
-  - fragment canonicality.
+  - fragment canonicality;
+  - the fallback pairing's derived secret, re-derived from this note, and a
+    link handshake refused against a fallback one on the same slot.
 - `fuzz.test.ts`, "agent channel fuzzing": seeded mutations of all three
   handshake messages, data and close frames, and fragments. Each is accepted
   only when unchanged and otherwise refused with an `AgentChannelError`.
@@ -369,9 +414,10 @@ internal (`@internal`) and not exported from any entry, and
 - **B3 (relay):** forward frames up to `AGENT_CHANNEL_MAX_FRAME_BYTES` and
   handshake messages of 1252, 1188 and 35 bytes. Never store frames. The
   relay sees the slot id and must not be given the fragment.
-- **B4 (shim):** keep the pairing in memory only. Call `transportEnded()`
-  when the relay socket closes. On the fallback path, show the comparison
-  code on a channel the model does not relay, and send or accept no tool
-  traffic until the user confirms it there.
+- **B4 (shim), done:** the pairing stays in memory only (the secret's
+  buffers are wiped after the handshake; the link string is passed only to
+  the OS opener). `transportEnded()` runs when the relay socket closes. On
+  the fallback path the code goes to stderr and an elicitation prompt, and
+  no tool traffic flows until the user accepts it there.
 - **B5 (tab):** list tools only after `confirm` resolves and, on the
   fallback path, only after the user confirms the comparison code.

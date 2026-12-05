@@ -5,13 +5,19 @@ lets the AI agent of your choice read and edit an OpenZCAD project with the
 same validated patch operations and exact-kernel preflight the in-app
 assistant uses. Design: [L14 agent API design](../../docs/plans/l14-agent-api-design.md).
 
-It runs on your machine over stdio. It opens no network connection, never
-contacts OpenZCAD, and holds no account credentials or keys. It works on
-`.openzcad` project files you grant it.
+It runs on your machine over stdio and has two modes:
+
+- **File mode** (`--project`) works on `.openzcad` project files you grant
+  it. It opens no network connection, never contacts OpenZCAD, and holds no
+  account credentials or keys.
+- **Live mode** (`--live`) connects the agent to the project open in your
+  OpenZCAD tab, through an end-to-end encrypted relay. See
+  [Live mode](#live-mode).
 
 ## Install
 
-On macOS or Linux, use Node.js 22.12 or later. In OpenZCAD, find your
+Use Node.js 22.12 or later: on macOS or Linux for file mode, and also on
+Windows for live mode. In OpenZCAD, find your
 app version under **Settings → Advanced → About this build**. Download the
 matching `openzcad-mcp-<version>.tar.gz` or `openzcad-mcp-<version>.mcpb`
 from [GitHub Releases](https://github.com/esaueng/OpenZCAD/releases), along
@@ -39,9 +45,11 @@ it matches the app, then use that launcher path in the configuration below.
 ### MCP Bundle
 
 Open the `.mcpb` file in an MCP Bundle-compatible host that supports Node.js
-22.12 or later. In the installation settings, choose your exported project
-backup and enter `read`, `preflight` (the default), or `edit` for project
-access. The bundle configures the server command for you.
+22.12 or later. In the installation settings, either turn on **Live mode**
+(and change the OpenZCAD address if you do not use `https://beta.zcad.app`),
+or leave it off, choose your exported project backup and enter `read`,
+`preflight` (the default), or `edit` for project access. The bundle
+configures the server command for you.
 
 ### Build from source
 
@@ -115,14 +123,92 @@ from your agent to its model provider under that provider's terms. OpenZCAD
 does not choose or reach that provider. The in-app assistant's consent dialog
 does not apply here: granting a file to an agent is that consent.
 
-## Live mode (in progress)
+## Live mode
 
-The live bridge ([roadmap L21](../../ROADMAP.md#l21)) lets an agent work on
-the project open in an OpenZCAD tab instead of a file. The tab runs the same
-tools against its open project, through the app's own preview, apply and
-undo. The tab side is built; connecting an agent to it (`openzcad-mcp --live`
-and the app's connect card) comes in later slices, so live mode cannot be
-used yet.
+Live mode ([roadmap L21](../../ROADMAP.md#l21)) lets an agent work on the
+project open in your OpenZCAD tab instead of on a file. The tab runs the
+tools on its open project, through the app's own preview, apply and undo.
+`openzcad-mcp --live` only carries messages: it loads no kernel and holds no
+project, file grant or account credential, so it also runs on Windows.
+
+### Set up
+
+Add the launcher to your MCP host's configuration with `--live`. Add
+`--origin` if you do not use the default deployment, `https://beta.zcad.app`:
+for example `https://zcad.app` or your self-hosted address. Only `https`
+origins are accepted (plain `http` only for `localhost`).
+
+```json
+{
+  "mcpServers": {
+    "openzcad": {
+      "command": "node",
+      "args": [
+        "/path/to/openzcad-mcp/openzcad-mcp.mjs",
+        "--live",
+        "--origin",
+        "https://zcad.app"
+      ]
+    }
+  }
+}
+```
+
+### Connect
+
+1. Open the project in OpenZCAD and sign in.
+2. Ask your agent to connect. Until it does, its only OpenZCAD tool is
+   `connect_workspace`.
+3. `connect_workspace` opens a relay slot and opens
+   `<origin>/agent-connect#…` in your default browser. The part after `#` is a
+   one-time 256-bit pairing secret. Browsers never send it to the server, and
+   the agent's model never sees it: the tool's answer does not contain it.
+4. In OpenZCAD, approve the connection and choose what the agent may do:
+   read, preflight or edit. The agent never chooses its own scope. The link
+   expires after 5 minutes.
+5. The agent's tool list then changes to the tools you allowed
+   (`notifications/tools/list_changed`). `connect_workspace` stays listed so
+   the agent can connect again after a session ends.
+
+**Connect with a code.** When no browser can be opened (a headless or remote
+machine), `connect_workspace` answers with a short connect code instead. The
+agent shows it to you, and you enter it in OpenZCAD under **Connect with a
+code**. That code passes through the agent's model provider, so this path
+also has you compare a 40-digit check code: OpenZCAD shows one, and your
+agent host asks you to confirm the one it received (an MCP elicitation
+prompt, which the model cannot answer for you; the code is also written to
+the server's log). Confirm on both sides only if the two codes match exactly.
+Nothing reaches the project before both sides confirm. A host without
+elicitation support cannot use this path.
+
+A session ends when you disconnect in the app, sign out or close the tab;
+after 30 minutes without traffic; or when the account's relay allowance runs
+out. Opening another project pauses it (see below). The agent's next call then fails with a message that says
+why, and it can call `connect_workspace` again.
+
+### What the relay can see
+
+The connection goes through the deployment's relay (a Durable Object on its
+Worker). Messages are end-to-end encrypted between this process and your tab
+(hybrid P-256 + ML-KEM-768 key exchange, AES-256-GCM; see the
+[channel protocol](../../docs/plans/l21-agent-channel-protocol.md)), and the
+relay forwards them without storing or logging them. It can see:
+
+- the slot id, and the network address that opened it;
+- the account that claimed the slot from the tab;
+- when each end connected and disconnected;
+- the size and time of every message.
+
+It cannot read or change the messages, and it never receives the pairing
+secret. Relay traffic counts against your plan: one live session at a time
+and 1 GiB a month on Free, three sessions and 10 GiB a month on Premium.
+Whatever a tool returns still goes from your agent to its model provider,
+as in file mode.
+
+This process connects only to the configured deployment's relay route. It
+replaces every other network API with a refusal.
+
+### Live-only tools
 
 A live session serves one project, under the alias `open`, with the scope the
 user chose in the app. It also lists tools that need the open workspace; the
@@ -143,11 +229,14 @@ The rate limits above apply unchanged.
 
 ## Limitations
 
-- Project grants require POSIX ownership, permissions and no-follow file
-  access, as available on macOS and Linux. The server refuses grants on Windows.
+- File-mode project grants require POSIX ownership, permissions and
+  no-follow file access, as available on macOS and Linux. The server refuses
+  grants on Windows; live mode works there.
 - Drawing-sheet operations need the Draw workspace, so only live mode offers
   them; this file server refuses them.
 - Text features need the app's fonts, which the server does not load; a
   project with text features may not derive.
-- It edits a file, not the open workspace; live mode (above) is how an agent
-  will reach the open project.
+- File mode edits a file, not the open workspace; live mode (above) is how
+  an agent reaches the open project.
+- Live mode needs the app's connect card (L21 slice B5) to approve a
+  connection.
