@@ -23,7 +23,11 @@ import {
   FeatureBuildError,
   validatedFeatureRejection
 } from '../featureValidation';
-import { solvedSketchCommands, solveStatusLabel } from './applySolve';
+import {
+  solvedSketchCommands,
+  solvedSketchUpdates,
+  solveStatusLabel
+} from './applySolve';
 
 function apply(document: ProjectDocument, commands: AnyCommand[]) {
   return commands.reduce((current, command) => {
@@ -155,15 +159,7 @@ export async function sketchEntitiesEditCommands(
   ) => Promise<SketchSolveOutcome>,
   label?: string,
   /** Relation changes that ride the same edit, applied before the solve. */
-  relations: readonly AnyCommand[] = [],
-  /**
-   * S05: the edited entities must land exactly where they were put, as one
-   * rigid move: every solved point of each, including the ones the edit
-   * left alone, is checked against the requested geometry. A member
-   * sliding along an axis the drag did not move breaks the move as much
-   * as one that stays behind.
-   */
-  options: { rigid?: boolean } = {}
+  relations: readonly AnyCommand[] = []
 ): Promise<AnyCommand[]> {
   const befores = updates.map(({ objectId }) => {
     const before = ownEntry(base.nodes, objectId);
@@ -189,10 +185,7 @@ export async function sketchEntitiesEditCommands(
     );
   }
   const solved = solvedSketchCommands(prospective, sketchId, outcome);
-  const rigid = options.rigid === true;
-  const firstMiss =
-    unkeptRequest(prospective, solved, updates, befores) ??
-    (rigid ? rigidMoveMiss(prospective, updates, outcome) : undefined);
+  const firstMiss = unkeptRequest(prospective, solved, updates, befores);
   if (!firstMiss) return [...commands, ...solved];
   // A free solve settled by moving what the user changed, say a pattern's
   // source back toward its instances. Hold the edited entities where they
@@ -203,31 +196,33 @@ export async function sketchEntitiesEditCommands(
   let miss = firstMiss;
   if (held.converged && !held.rolledBack) {
     const followed = solvedSketchCommands(prospective, sketchId, held);
-    const heldMiss =
-      unkeptRequest(prospective, followed, updates, befores) ??
-      (rigid ? rigidMoveMiss(prospective, updates, held) : undefined);
+    const heldMiss = unkeptRequest(prospective, followed, updates, befores);
     if (!heldMiss) return [...commands, ...followed];
     miss = heldMiss;
   }
-  throw new SketchEditUnkeptError(unkeptRequestMessage(prospective, miss));
+  throw new Error(unkeptRequestMessage(prospective, miss));
 }
 
 /**
- * Thrown when the solve cannot keep a value the edit asked for: a
- * constraint holds it where it was. Nothing is committed.
+ * Thrown when a constraint holds geometry an edit moved, so the move cannot
+ * be kept. Nothing is committed.
  */
 export class SketchEditUnkeptError extends Error {
   override name = 'SketchEditUnkeptError';
 }
 
 /**
- * S05: a multi-selection dragged by one rigid offset, as one edit. Every
- * member's moved data is solved together through the single-entity edit
- * path (one solve, no second solver path), so relations among the members
- * hold by construction, geometry outside the selection follows, and
- * driving dimensions stay as written. When a lock or a dimension to
- * geometry that cannot follow holds any member, the whole selection holds
- * and the refusal says so; nothing is torn apart or committed.
+ * S05: a multi-selection dragged by one rigid offset, as one edit and one
+ * undo step, through the same solver and anchor a single edit's held retry
+ * uses (no second solver path). Every member is held where the drag put it
+ * as a whole object (each point, a circle's radius, an ellipse's axes and
+ * turn), so the solve can only move geometry outside the selection, which
+ * follows; driving dimensions stay as written. The move is kept only when
+ * that solve converges with nothing unsatisfied. Members are then written
+ * exactly as requested and only the geometry around them takes the solve's
+ * values, so no tolerance on a member decides rigidity. When a lock or a
+ * dimension to geometry that cannot follow holds any member, the whole
+ * selection holds and the refusal says so; nothing is torn apart.
  */
 export async function sketchSelectionMoveCommands(
   base: ProjectDocument,
@@ -242,31 +237,36 @@ export async function sketchSelectionMoveCommands(
   if (!updates.length) throw new Error('Nothing is selected to move.');
   const sketch = findSketch(base, sketchId);
   for (const { objectId } of updates) {
-    if (!sketch?.objectIds.includes(objectId))
+    const node = ownEntry(base.nodes, objectId);
+    if (!sketch?.objectIds.includes(objectId) || node?.kind !== 'sketch-object')
       throw new Error('The selected geometry is no longer available.');
   }
   const label = `Move ${updates.length} entities`;
-  try {
-    return {
-      label,
-      commands: await sketchEntitiesEditCommands(
-        base,
-        sketchId,
-        updates,
-        solve,
-        label,
-        [],
-        { rigid: true }
-      )
-    };
-  } catch (error) {
-    if (error instanceof SketchEditUnkeptError) {
-      throw new SketchEditUnkeptError(
-        'A constraint holds part of the selection where it is (a lock, or a dimension to geometry that cannot follow). Remove or edit it to move the selection; nothing was moved.'
-      );
-    }
-    throw error;
+  const commands = updates.map(({ objectId, data }) =>
+    commandFactories.updateSketchObject({ sketchId, objectId, data }, label)
+  );
+  const prospective = apply(base, commands);
+  if (!findSketch(prospective, sketchId)?.constraints?.length)
+    return { label, commands };
+  const members = new Set<string>(updates.map(({ objectId }) => objectId));
+  const held = await solve(prospective, sketchId, {
+    objectIds: [...members]
+  });
+  if (
+    !held.converged ||
+    held.rolledBack ||
+    held.classification === 'unsatisfied'
+  ) {
+    throw new SketchEditUnkeptError(
+      'A constraint holds part of the selection where it is (a lock, or a dimension to geometry that cannot follow). Remove or edit it to move the selection; nothing was moved.'
+    );
   }
+  const followed = solvedSketchUpdates(prospective, sketchId, held)
+    .filter((payload) => !members.has(payload.objectId))
+    .map((payload) =>
+      commandFactories.updateSketchObject(payload, 'Solve sketch')
+    );
+  return { label, commands: [...commands, ...followed] };
 }
 
 /** A requested value the solve did not keep, and where it landed. */
@@ -351,168 +351,6 @@ function unkeptRequest(
       const landed = resolve(actual);
       if (Math.abs(wanted - landed) > 1e-9) {
         return { requested: wanted, actual: landed };
-      }
-    }
-  }
-  return undefined;
-}
-
-/** Where a solve may leave a point and still count as not moved. */
-function pointTolerance(...values: number[]): number {
-  // The model's length tolerance, or the float resolution at this
-  // magnitude where that is coarser (an approximation: geometry ten
-  // billion units out cannot be told apart below about 1e-4).
-  return Math.max(
-    MODEL_LENGTH_TOLERANCE,
-    64 * Number.EPSILON * Math.max(1, ...values.map(Math.abs))
-  );
-}
-
-/**
- * Points, and sizes as lengths, that fix an object's solved geometry, from
- * the solver's own read-back shape. Null for a kind the check cannot read.
- */
-function rigidSamples(
-  object:
-    | SketchSolveOutcome['objects'][number]
-    | {
-        kind: string;
-        [key: string]: unknown;
-      }
-): number[][] | null {
-  const n = (value: unknown) => Number(value);
-  const o = object as Record<string, unknown> & { kind: string };
-  const turn = (cx: number, cy: number, r: number, deg: number) => [
-    cx + r * Math.cos((deg * Math.PI) / 180),
-    cy + r * Math.sin((deg * Math.PI) / 180)
-  ];
-  switch (o.kind) {
-    case 'line':
-      return [
-        [n(o.x1), n(o.y1)],
-        [n(o.x2), n(o.y2)]
-      ];
-    case 'point':
-      return [[n(o.x), n(o.y)]];
-    case 'circle':
-      return [[n(o.centerX), n(o.centerY)], [n(o.radius)]];
-    case 'arc': {
-      const [cx, cy, r] = [n(o.centerX), n(o.centerY), n(o.radius)];
-      return [
-        [cx, cy],
-        turn(cx, cy, r, n(o.startAngleDeg)),
-        turn(cx, cy, r, n(o.endAngleDeg)),
-        [r]
-      ];
-    }
-    case 'ellipse': {
-      const [cx, cy, rx] = [n(o.centerX), n(o.centerY), n(o.radiusX)];
-      return [
-        [cx, cy],
-        turn(cx, cy, rx, n(o.rotationDeg)),
-        [rx],
-        [n(o.radiusY)]
-      ];
-    }
-    case 'spline':
-      return (o.points as { x: unknown; y: unknown }[]).map((p) => [
-        n(p.x),
-        n(p.y)
-      ]);
-    default:
-      return null;
-  }
-}
-
-/** The requested data in the solver's read-back shape, for `rigidSamples`. */
-function requestedShape(
-  data: SketchObjectData,
-  resolve: (value: ParamValue) => number
-): { kind: string; [key: string]: unknown } | null {
-  switch (data.objectKind) {
-    case 'line':
-      return {
-        kind: 'line',
-        x1: resolve(data.x1),
-        y1: resolve(data.y1),
-        x2: resolve(data.x2),
-        y2: resolve(data.y2)
-      };
-    case 'point':
-      return { kind: 'point', x: resolve(data.x), y: resolve(data.y) };
-    case 'circle':
-      return {
-        kind: 'circle',
-        centerX: resolve(data.centerX),
-        centerY: resolve(data.centerY),
-        radius: resolve(data.radius)
-      };
-    case 'arc':
-      return {
-        kind: 'arc',
-        centerX: resolve(data.centerX),
-        centerY: resolve(data.centerY),
-        radius: resolve(data.radius),
-        startAngleDeg: resolve(data.startAngleDeg),
-        endAngleDeg: resolve(data.endAngleDeg)
-      };
-    case 'ellipse':
-      return {
-        kind: 'ellipse',
-        centerX: resolve(data.centerX),
-        centerY: resolve(data.centerY),
-        radiusX: resolve(data.radiusX),
-        radiusY: resolve(data.radiusY),
-        rotationDeg: resolve(data.rotationDeg)
-      };
-    case 'spline':
-      return {
-        kind: 'spline',
-        points: data.points.map((point) => ({
-          x: resolve(point.x),
-          y: resolve(point.y)
-        }))
-      };
-    default:
-      return null;
-  }
-}
-
-/**
- * S05: the first edited entity whose solved geometry is not where the edit
- * put it. Read from the solve itself, before the solve-to-command step
- * drops changes under its own cutoffs: an arc's start angle corrected by
- * under a nano-degree still moves a point a million units out by more than
- * the model tolerance. Undefined when every point landed.
- */
-function rigidMoveMiss(
-  prospective: ProjectDocument,
-  updates: readonly { objectId: EntityId; data: SketchObjectData }[],
-  outcome: SketchSolveOutcome
-): UnkeptRequest | undefined {
-  const scope = getParameterScope(prospective).scope;
-  const resolve = (value: ParamValue) =>
-    resolveParamValue(value, scope, undefined, prospective.units);
-  for (const { objectId, data } of updates) {
-    const solvedObject = outcome.objects.find(
-      (object) => object.objectId === objectId
-    );
-    const requested = requestedShape(data, resolve);
-    // Geometry the solve does not carry (text, legacy composites) is
-    // written as asked.
-    if (!solvedObject || !requested) continue;
-    const want = rigidSamples(requested);
-    const got = rigidSamples(solvedObject);
-    if (!want || !got || want.length !== got.length) {
-      return { requested: Number.NaN };
-    }
-    for (const [index, sample] of want.entries()) {
-      const landed = got[index]!;
-      const gap = Math.hypot(
-        ...sample.map((value, axis) => value - (landed[axis] ?? Number.NaN))
-      );
-      if (!(gap <= pointTolerance(...sample, ...landed))) {
-        return { requested: sample[0]!, actual: landed[0] };
       }
     }
   }
