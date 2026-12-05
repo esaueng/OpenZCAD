@@ -1413,6 +1413,12 @@ import {
   sectionOnPlaneItemState,
   type SectionPlaneTarget
 } from './lib/sectionPlanePick';
+import type { SectionSourceFollow } from './lib/sectionSourceFollow';
+import {
+  loadedSectionFollower,
+  useSectionSourceFollow,
+  type SectionSourceFollower
+} from './hooks/useSectionSourceFollow';
 
 /**
  * Space activates focused buttons and belongs in free-text fields. Numeric and
@@ -16614,6 +16620,18 @@ export function App() {
               viewport: { ...current.viewport, fieldOfView: view.fieldOfView }
             });
           }
+          // The view keeps the plane its cut was on when it was saved: a
+          // face, datum or sketch it was cut on is looked up again now, as a
+          // rebuild would, and the saved view itself is left as it was.
+          const follower = loadedSectionFollower();
+          const followed =
+            view.sectionView && follower
+              ? settledSectionFollow(view.sectionView, follower)
+              : null;
+          const sectionView =
+            followed?.kind === 'moved'
+              ? sectionToProject(followed.section)
+              : view.sectionView;
           // The exact section on screen belongs to the cut being replaced,
           // and a pick armed over it with it.
           clearSectionOutline();
@@ -16624,7 +16642,7 @@ export function App() {
               ...rest,
               displayMode: view.displayMode,
               xray: view.xray === true,
-              ...(view.sectionView ? { sectionView: view.sectionView } : {})
+              ...(sectionView ? { sectionView } : {})
             };
           });
           // A saved view is in the project's unit; over a previewed version
@@ -16639,8 +16657,8 @@ export function App() {
                 : view.camera,
             projection: view.projection
           });
-          persistSectionView(view.sectionView);
-          if (view.sectionView) void requestExactSection(view.sectionView);
+          persistSectionView(sectionView);
+          if (sectionView) void requestExactSection(sectionView);
           setStatus(`${view.name}.`);
         },
         onStatus: setStatus
@@ -16959,6 +16977,89 @@ export function App() {
     [viewerSettings, projectUnits, viewportUnits]
   );
 
+  /**
+   * What a rebuild did to a cut on a face, a datum or a sketch (see
+   * `followSectionSource`), or null while there is nothing settled to read
+   * it from: mid-drag of the slider, under a drag preview or an edit's
+   * uncommitted geometry, or before the worker has built this version. The
+   * plane is read off the settled model only, so a cut never chases
+   * geometry that is about to change, nor a move of the cut in flight.
+   */
+  function settledSectionFollow(
+    kept: SectionViewSettings,
+    followSectionSource: SectionSourceFollower
+  ): SectionSourceFollow | null {
+    if (
+      !doc ||
+      !kept.source ||
+      kept.source.kind === 'axis' ||
+      sectionMoving ||
+      currentGeometrySnapshot !== null ||
+      currentFaceGeometryPreview !== null ||
+      (previewDoc !== null && !savePreviewActive) ||
+      (viewportGeometry.standIns?.length ?? 0) > 0 ||
+      (!savePreviewActive && !geometry.isReadyFor(doc))
+    ) {
+      return null;
+    }
+    // Each kind read where a pick reads it (#2422, F06), in the unit of the
+    // geometry on screen; the cut goes back to the project's unit after.
+    return followSectionSource(
+      sectionToViewport(kept),
+      {
+        faces: viewportGeometry.document,
+        datums: overlayDocument,
+        sketches: sketchDisplay?.document ?? null
+      },
+      viewerBodies
+    );
+  }
+
+  // A cut on a face, a datum or a sketch follows its source through each
+  // rebuild, or keeps its place with a note when the source is gone. The
+  // view, not the document, keeps the moved cut: no undo step, nothing to
+  // save.
+  const sectionFollowGeometry = useMemo(
+    () => ({}),
+    // Identity only: a fresh token whenever what the source is read from,
+    // or whether it may be read now, can have changed.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      doc,
+      geometry.state,
+      viewportGeometry,
+      overlayDocument,
+      sketchDisplay,
+      sectionMoving
+    ]
+  );
+  const shownSectionSourceLost = useSectionSourceFollow({
+    projectId: doc?.projectId ?? null,
+    section: viewerSettings.sectionView,
+    geometry: sectionFollowGeometry,
+    follow: settledSectionFollow,
+    lineageDemand,
+    demandLineage: addLineageDemand,
+    shown: () => viewerSettingsRef.current.sectionView,
+    move(kept, followed) {
+      const section = sectionToProject(followed);
+      // A restore still waiting would ask for the cut where it was.
+      pendingSectionRestoreRef.current = null;
+      clearSectionOutline();
+      viewerSettingsRef.current = {
+        ...viewerSettingsRef.current,
+        sectionView: section
+      };
+      setViewerSettings((current) =>
+        current.sectionView === kept
+          ? { ...current, sectionView: section }
+          : current
+      );
+      persistSectionView(section);
+      void requestExactSection(section);
+    }
+  });
+
   // #2422: a previewed version is looked at with the project's view held.
   // Framing, cutting, hiding and display choices made over the version are
   // of its geometry, in its stored unit: none is written to the project,
@@ -16971,6 +17072,12 @@ export function App() {
     return () => {
       const restored = resumeProjectView();
       if (!restored) return;
+      // The project's cut is the one on screen from here, though state
+      // carries it only on the next render: the version's is not followed.
+      const { sectionView: _previewed, ...shown } = viewerSettingsRef.current;
+      viewerSettingsRef.current = restored.sectionView
+        ? { ...shown, sectionView: restored.sectionView }
+        : shown;
       // After this commit's effects: the remembered cut follows the section
       // on screen, which is still the one set over the version.
       queueMicrotask(() => {
@@ -44135,7 +44242,8 @@ export function App() {
               onFlip: flipSectionDirection,
               onExport: () => void handleExportSectionDxf(),
               onPick: toggleSectionPick,
-              picking: sectionPick
+              picking: sectionPick,
+              sourceLost: shownSectionSourceLost
             }}
             display={{
               settings: viewerSettings,
@@ -45958,6 +46066,7 @@ export function App() {
             onSectionFlip={flipSectionDirection}
             onSectionPick={toggleSectionPick}
             sectionPicking={sectionPick}
+            sectionSourceLost={shownSectionSourceLost}
             onSectionCommit={commitSectionCut}
             onExportSectionDxf={() => void handleExportSectionDxf()}
             sectionOutline={sectionOutline}
