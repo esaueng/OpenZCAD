@@ -398,6 +398,39 @@ describe('the live agent consent', () => {
     ).resolves.toMatchObject({ kind: 'ask' });
   });
 
+  it('a verification landing between its last two reads still wins', async () => {
+    const { deps, agentCtx } = account();
+    await allowLiveAgentConsent(USER, PROJECT, 0, deps);
+    // Another verification in this tab pins a revocation at sequence 2
+    // right after this check's first read of the final look, before it
+    // remembers the record.
+    const base = agentCtx.pins;
+    let remembered = false;
+    let injected = false;
+    const after = async <T>(value: Promise<T>): Promise<T> => {
+      const result = await value;
+      if (remembered && !injected) {
+        injected = true;
+        await base.write(USER, PROJECT, 2);
+      }
+      return result;
+    };
+    const pins: consentModule.ConsentPinStore = {
+      read: (...args) => after(base.read(...args)),
+      write: (...args) => base.write(...args),
+      seen: (...args) => after(base.seen!(...args)),
+      remember: async (...args) => {
+        await base.remember!(...args);
+        remembered = true;
+      }
+    };
+    await expect(
+      checkLiveAgentConsent(USER, PROJECT, {
+        context: () => ({ ...agentCtx, pins })
+      })
+    ).resolves.toMatchObject({ kind: 'ask', floor: 2 });
+  });
+
   it('keeps the first record remembered at a sequence', async () => {
     const pins = consentModule.memoryConsentPins('live-agent');
     await pins.remember!(USER, PROJECT, 2, 'revocation');

@@ -483,8 +483,12 @@ async function verify(
    */
   const overtaken = async (): Promise<AssistantConsentState | null> => {
     if (!strict) return null;
-    const now = await ctx.pins.read(ctx.userId, projectId);
+    // The remembered record first, then the pin: a verification writes the
+    // pin, then the record. Read in the other order, a pin still old means
+    // the record read before it was current too, and a newer verification
+    // between the two reads shows in the pin.
     const seen = await ctx.pins.seen?.(ctx.userId, projectId);
+    const now = await ctx.pins.read(ctx.userId, projectId);
     return (now !== null && opened.sequence < now) ||
       (seen &&
         (seen.sequence > opened.sequence ||
