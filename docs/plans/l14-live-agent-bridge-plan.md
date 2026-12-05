@@ -190,7 +190,8 @@ Object storage (no D1 migration).
   claim ends the slot. No frame is stored or logged: storage holds the slot's
   lifecycle record and the account's live slot ids and monthly byte count.
   The frame cap is `AGENT_CHANNEL_MAX_FRAME_BYTES`, 4 194 331 bytes (the
-  4 MiB payload cap plus the 27-byte header and tag). The session ends when
+  4 MiB payload cap plus the 27-byte header and tag), and a message shorter
+  than the protocol's smallest (27 bytes) ends the slot. The session ends when
   either end closes, after 30 minutes without a frame, when the claiming
   sign-in ends (re-checked every 2 minutes) or when a budget runs out. The
   relay's close codes: 1000 peer closed, 4400 protocol, 4401 signed out,
@@ -199,8 +200,12 @@ Object storage (no D1 migration).
 - **Budgets under [L10](../../ROADMAP.md#l10)** (D5), from the account tier:
   one concurrent session on Free and three on Premium, and a relay byte
   budget per UTC calendar month of 1 GiB on Free and 10 GiB on Premium, both
-  directions counted. A session reserves bytes from its account 8 MiB at a
-  time and returns what it did not use when it ends.
+  directions counted, each frame at least 1 KiB so tiny frames are not free.
+  A session reserves bytes from its account 8 MiB at a time and returns what
+  it did not use when it ends. A reservation is never refunded into a month
+  that has closed. If the runtime resets the slot's object and the tab
+  socket's state is lost with it, that session's unspent reservation (at
+  most 8 MiB plus one frame) stays charged.
 - **Visible to the server:** the slot id, the address that opened the slot,
   the account that claimed it, connection times, and frame sizes and timing.
   The pairing secret never reaches the server. The privacy copy says so.

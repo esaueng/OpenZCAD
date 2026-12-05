@@ -41,6 +41,16 @@ import {
  * bytes) is far below it. A larger message ends the session unforwarded.
  */
 export const AGENT_RELAY_MAX_FRAME_BYTES = 4 * 1024 * 1024 + 11 + 16;
+/**
+ * The protocol's smallest message, a close frame (header and tag). Anything
+ * shorter is not a channel message and ends the session.
+ */
+export const AGENT_RELAY_MIN_FRAME_BYTES = 11 + 16;
+/**
+ * Each frame counts at least this much against the byte budget, so tiny
+ * frames cannot spend the relay's per-message capacity for free.
+ */
+export const AGENT_RELAY_MIN_FRAME_CHARGE_BYTES = 1024;
 /** How long an opened slot waits for a tab's claim. */
 export const AGENT_RELAY_UNPAIRED_MS = 5 * 60_000;
 /** A paired session ends after this long without a frame either way. */
@@ -73,7 +83,10 @@ export const AGENT_RELAY_MAX_QUEUED_BYTES = 4 * AGENT_RELAY_MAX_FRAME_BYTES;
 export interface AgentRelayLimits {
   /** Paired sessions the account may hold at once. */
   sessions: number;
-  /** Bytes relayed per UTC calendar month, both directions counted. */
+  /**
+   * Bytes relayed per UTC calendar month, both directions counted, each
+   * frame at least {@link AGENT_RELAY_MIN_FRAME_CHARGE_BYTES}.
+   */
   monthlyBytes: number;
 }
 
@@ -568,6 +581,10 @@ export class AgentRelay extends DurableObject {
       await this.end('frame-too-large', AGENT_RELAY_CLOSE.frameTooLarge);
       return;
     }
+    if (size < AGENT_RELAY_MIN_FRAME_BYTES) {
+      await this.end('frame-too-small', AGENT_RELAY_CLOSE.protocol);
+      return;
+    }
     if (this.queuedBytes + size > AGENT_RELAY_MAX_QUEUED_BYTES) {
       await this.end('overloaded', AGENT_RELAY_CLOSE.overloaded);
       return;
@@ -605,11 +622,18 @@ export class AgentRelay extends DurableObject {
       return;
     }
     const size = frame.byteLength;
+    const charge = Math.max(size, AGENT_RELAY_MIN_FRAME_CHARGE_BYTES);
     let { session } = tab;
-    if (session.allowance < size) {
-      // A whole frame's worth, so a month that closed meanwhile (whose
-      // remainder no longer counts) cannot leave the frame short.
-      const need = size;
+    // A remainder charged to a month that has closed stays charged there (a
+    // closed month takes no refund) and funds nothing in the new one.
+    const period = utcPeriod(Date.now());
+    if (session.allowancePeriod !== period) {
+      session = { ...session, allowance: 0, allowancePeriod: period };
+    }
+    // Twice at most: the month can close while the first reservation runs.
+    for (let attempt = 0; session.allowance < charge && attempt < 2;) {
+      attempt += 1;
+      const need = charge - session.allowance;
       const grant = await this.accounts(session.accountId).reserve(
         session.accountId,
         record.slot,
@@ -627,7 +651,6 @@ export class AgentRelay extends DurableObject {
         }
         return;
       }
-      session = after.session;
       if (grant.granted < need) {
         if (grant.granted > 0) {
           await this.accounts(session.accountId)
@@ -637,19 +660,17 @@ export class AgentRelay extends DurableObject {
         await this.end('budget-exhausted', AGENT_RELAY_CLOSE.budgetExhausted);
         return;
       }
-      // A remainder charged to a month that has closed stays charged there
-      // (a closed month takes no refund); only this month's grant counts.
       session = {
-        ...session,
+        ...after.session,
         allowance:
           (grant.period === session.allowancePeriod ? session.allowance : 0) +
           grant.granted,
         allowancePeriod: grant.period
       };
-      if (session.allowance < size) {
-        await this.end('budget-exhausted', AGENT_RELAY_CLOSE.budgetExhausted);
-        return;
-      }
+    }
+    if (session.allowance < charge) {
+      await this.end('budget-exhausted', AGENT_RELAY_CLOSE.budgetExhausted);
+      return;
     }
     const target = from === 'shim' ? this.socket('tab') : this.socket('shim');
     if (!target) {
@@ -661,7 +682,7 @@ export class AgentRelay extends DurableObject {
     if (tabSocket) {
       relaySocket(tabSocket).serializeAttachment({
         ...session,
-        allowance: session.allowance - size,
+        allowance: session.allowance - charge,
         lastFrameAt: Date.now()
       } satisfies TabSession);
     }

@@ -19,6 +19,8 @@ import {
   AGENT_RELAY_CLOSE,
   AGENT_RELAY_IDLE_MS,
   AGENT_RELAY_MAX_FRAME_BYTES,
+  AGENT_RELAY_MIN_FRAME_BYTES,
+  AGENT_RELAY_MIN_FRAME_CHARGE_BYTES,
   AGENT_RELAY_RESERVATION_BYTES,
   AGENT_RELAY_SESSION_RECHECK_MS,
   AGENT_RELAY_SLOT_TOMBSTONE_MS,
@@ -384,10 +386,11 @@ describe('agent relay forwarding', () => {
     await deliver(relays, slot, tab, frame(2000));
     expect(shim.frames()).toHaveLength(1);
     await clientCloses(relays, slot, tab);
-    // Only what crossed is charged once the session returns its allowance.
+    // Only what crossed is charged once the session returns its allowance
+    // (the 1000-byte frame at the 1 KiB floor).
     expect(await relays.account('user_a').usageNow()).toEqual({
       sessions: 0,
-      bytes: 3000
+      bytes: AGENT_RELAY_MIN_FRAME_CHARGE_BYTES + 2000
     });
   });
 });
@@ -590,14 +593,70 @@ describe('agent relay budgets', () => {
     const sizes = [
       AGENT_RELAY_MAX_FRAME_BYTES,
       AGENT_RELAY_MAX_FRAME_BYTES,
-      10
+      100
     ];
     for (const size of sizes) await deliver(relays, slot, shim, frame(size));
     await clientCloses(relays, slot, tab);
     expect(await relays.account('user_a').usageNow()).toEqual({
       sessions: 0,
-      bytes: sizes.reduce((sum, size) => sum + size, 0)
+      bytes: sizes.reduce(
+        (sum, size) => sum + Math.max(size, AGENT_RELAY_MIN_FRAME_CHARGE_BYTES),
+        0
+      )
     });
+  });
+
+  it('ends the session on a message shorter than any channel message', async () => {
+    const relays = new RelayNamespaces();
+    const slot = slotId(45);
+    const { shim, tab } = await pair(relays, slot);
+    await deliver(relays, slot, shim, frame(AGENT_RELAY_MIN_FRAME_BYTES));
+    expect(tab.frames()).toHaveLength(1);
+    await deliver(relays, slot, shim, new ArrayBuffer(0));
+    expect(tab.frames()).toHaveLength(1);
+    expect(shim.closed).toEqual({
+      code: AGENT_RELAY_CLOSE.protocol,
+      reason: 'frame-too-small'
+    });
+    // The 27-byte frame counted the 1 KiB floor.
+    expect((await relays.account('user_a').usageNow()).bytes).toBe(
+      AGENT_RELAY_MIN_FRAME_CHARGE_BYTES
+    );
+  });
+
+  it('funds frames from the new month once the month has closed', async () => {
+    vi.setSystemTime(Date.UTC(2026, 11, 31, 23, 59, 0));
+    const relays = new RelayNamespaces();
+    const slot = slotId(46);
+    const { shim, tab } = await pair(relays, slot, 'user_a', PREMIUM);
+    vi.setSystemTime(Date.UTC(2027, 0, 1, 0, 0, 1));
+    expect((await relays.account('user_a').usageNow()).bytes).toBe(0);
+    // December's unspent reservation does not carry this frame.
+    await deliver(relays, slot, shim, frame(2048));
+    expect(tab.frames()).toHaveLength(1);
+    expect((await relays.account('user_a').usageNow()).bytes).toBe(
+      AGENT_RELAY_RESERVATION_BYTES
+    );
+    await clientCloses(relays, slot, tab);
+    expect((await relays.account('user_a').usageNow()).bytes).toBe(2048);
+  });
+
+  it('tops up a short allowance with only what the frame lacks', async () => {
+    const relays = new RelayNamespaces();
+    const MIB = 1024 * 1024;
+    const limits = {
+      sessions: 3,
+      monthlyBytes: 2 * AGENT_RELAY_RESERVATION_BYTES + MIB
+    };
+    const first = await pair(relays, slotId(47), 'user_a', limits);
+    await pair(relays, slotId(48), 'user_a', limits);
+    // Two claims took 16 MiB: 1 MiB of the month is left.
+    await deliver(relays, slotId(47), first.shim, frame(4 * MIB));
+    await deliver(relays, slotId(47), first.shim, frame(2 * MIB));
+    // 2 MiB left on the socket and 1 MiB in the account cover 3 MiB.
+    await deliver(relays, slotId(47), first.shim, frame(3 * MIB));
+    expect(first.tab.frames()).toHaveLength(3);
+    expect(first.shim.closed).toBeNull();
   });
 
   it('clears an idle account record once its month has closed', async () => {

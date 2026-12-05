@@ -97,7 +97,13 @@ function harness(options: { binding?: boolean } = {}) {
           },
           AGENT_RELAY_ACCOUNTS: relays.env.AGENT_RELAY_ACCOUNTS
         };
-  return { db, env, relays, forwarded };
+  return {
+    db,
+    // The fake relay namespace stands in for the runtime's stubs.
+    env: env as unknown as Parameters<typeof worker.fetch>[1],
+    relays,
+    forwarded
+  };
 }
 
 function shimRequest(
