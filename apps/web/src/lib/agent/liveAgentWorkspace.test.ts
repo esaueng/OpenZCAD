@@ -13,7 +13,6 @@ import {
 } from '@openzcad/shared';
 import { connectInProcessAgent } from './inProcessAgentPipe';
 import {
-  AGENT_CHECK_DISCARDED,
   LIVE_AGENT_RETRY_AFTER_MS,
   LIVE_PROJECT_ALIAS,
   type LiveAgentHost
@@ -57,7 +56,9 @@ function fakeTab(document = boxDocument()) {
     previews: [] as ProjectDocument[],
     applies: 0,
     /** Checks the workspace discarded; the app shows nothing for them. */
-    discarded: 0
+    discarded: 0,
+    /** Refusals the app's preview path showed the user. */
+    refusals: [] as string[]
   };
   const host: LiveAgentHost = {
     document: () => tab.manager?.document ?? null,
@@ -77,13 +78,19 @@ function fakeTab(document = boxDocument()) {
         targets: []
       };
     },
+    // The app's preview path: a discarded check (null) changes nothing it
+    // shows; a refusal clears the preview and is shown as the status.
     async preview(_proposal, check) {
       try {
-        tab.previews.push((await check()).candidate);
+        const checked = await check();
+        if (!checked) {
+          tab.discarded += 1;
+          return { ok: false, reason: 'The agent withdrew this check.' };
+        }
+        tab.previews.push(checked.candidate);
         return { ok: true };
       } catch (error) {
-        if ((error as Record<string, unknown>)[AGENT_CHECK_DISCARDED] === true)
-          tab.discarded += 1;
+        tab.refusals.push((error as Error).message);
         return { ok: false, reason: (error as Error).message };
       }
     },
@@ -409,6 +416,55 @@ describe('LiveAgentWorkspace', () => {
     expect(await pending).toBeNull();
     expect(tab.previews).toHaveLength(0);
     expect(tab.discarded).toBe(1);
+  });
+
+  it('shows no refusal for a check that fails after the session closed', async () => {
+    const { host, tab } = fakeTab();
+    const agent = await connect(host);
+    const before = tab.manager!.document;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    host.preflight = async () => {
+      await held;
+      throw new Error('Feature "Block": the exact rebuild warned.');
+    };
+    const pending = agent.request(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'closed-refusal',
+        method: 'tools/call',
+        params: {
+          name: 'preflight_patch',
+          arguments: {
+            project: LIVE_PROJECT_ALIAS,
+            proposal: widthProposal(before, 60)
+          }
+        }
+      })
+    );
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    agent.close();
+    release();
+    expect(await pending).toBeNull();
+    expect(tab.refusals).toEqual([]);
+    expect(tab.discarded).toBe(1);
+  });
+
+  it('still shows a refusal for a live session', async () => {
+    const { host, tab } = fakeTab();
+    const agent = await connect(host);
+    host.preflight = async () => {
+      throw new Error('Feature "Block": the exact rebuild warned.');
+    };
+    const refused = await call(agent, 'preflight_patch', {
+      project: LIVE_PROJECT_ALIAS,
+      proposal: widthProposal(tab.manager!.document, 60)
+    });
+    expect(refused).toMatchObject({ ok: false, error: 'refused' });
+    expect(tab.refusals).toEqual([
+      'Feature "Block": the exact rebuild warned.'
+    ]);
+    expect(tab.discarded).toBe(0);
   });
 
   it('shows nothing for a check that finishes after the user started working', async () => {

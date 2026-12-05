@@ -22370,7 +22370,7 @@ export function App() {
      * L21: a connected agent's exact check, run in place of the assistant's
      * own (it checks the document the agent loaded, on its deadline).
      */
-    agentCheck?: () => Promise<{ candidate: ProjectDocument }>
+    agentCheck?: () => Promise<{ candidate: ProjectDocument } | null>
   ): Promise<AssistantPreviewOutcome> {
     const epoch = ++aiPreviewEpochRef.current;
     if (!proposal) {
@@ -22435,6 +22435,9 @@ export function App() {
           (candidate, analysis) => geometry.syncOnce(candidate, analysis),
           (document, sketchId) => geometry.solveSketch(document, sketchId)
         ));
+      // The agent's session discarded its own check: nothing shown changes.
+      if (!preflight)
+        return { ok: false, reason: 'The agent withdrew this check.' };
       const live = managerRef.current?.document;
       if (
         epoch !== aiPreviewEpochRef.current ||
@@ -22681,21 +22684,7 @@ export function App() {
         geometry.solveSketch(document, sketchId)
       ),
     preview: async (proposal, check) => {
-      const outcome = await handlePreviewPatch(proposal, async () => {
-        try {
-          return await check();
-        } catch (error) {
-          // The agent's session discarded its own check (`AGENT_CHECK_
-          // DISCARDED`, read by name so the bridge stays lazy): a newer epoch
-          // makes the preview path return without clearing what is shown.
-          if (
-            error instanceof Error &&
-            (error as { agentCheckDiscarded?: boolean }).agentCheckDiscarded
-          )
-            aiPreviewEpochRef.current += 1;
-          throw error;
-        }
-      });
+      const outcome = await handlePreviewPatch(proposal, check);
       return outcome.ok ? { ok: true } : { ok: false, reason: outcome.reason };
     },
     apply: ({ base, proposal, commands, label }) =>

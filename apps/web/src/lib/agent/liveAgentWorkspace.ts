@@ -25,13 +25,6 @@ export const LIVE_AGENT_RETRY_AFTER_MS = 1_000;
 /** How often a running derivation reads its call's deadline. */
 const CANCEL_POLL_MS = 250;
 
-/**
- * Set (true) on an error an agent check throws when the workspace discarded
- * its result: the session closed or paused, the user started working, or
- * the model moved on. The app's preview path then changes nothing it shows.
- */
-export const AGENT_CHECK_DISCARDED = 'agentCheckDiscarded';
-
 /** What the app tells the preview path about the agent's check. */
 export type LivePreviewOutcome = { ok: true } | { ok: false; reason: string };
 
@@ -69,13 +62,13 @@ export interface LiveAgentHost {
   ): Promise<PatchPreflightResult>;
   /**
    * The app's preview path: runs `check` in place of the assistant's own
-   * check and shows its candidate in the viewport. A check that throws an
-   * error carrying `AGENT_CHECK_DISCARDED` leaves the viewport, any open
-   * preview and the status as they are.
+   * check and shows its candidate in the viewport. A check that resolves
+   * null was discarded by the agent's session: the path then leaves the
+   * viewport, any open preview and the status as they are.
    */
   preview(
     proposal: CadPatchProposal,
-    check: () => Promise<PatchPreflightResult>
+    check: () => Promise<PatchPreflightResult | null>
   ): Promise<LivePreviewOutcome>;
   /**
    * The app's Apply path (`applyPatch` → `commitCheckedPatch`) for a plan
@@ -154,25 +147,28 @@ export class LiveAgentWorkspace implements AgentWorkspace {
     this.assertModel(this.live(), base);
     const run: { checked?: PatchPreflightResult; failure?: unknown } = {};
     const outcome = await this.host.preview(proposal, async () => {
+      const settled = await this.host.preflight(base, proposal, derive).then(
+        (checked) => ({ checked }),
+        (error: unknown) => ({
+          failure: error instanceof Error ? error : new Error(String(error))
+        })
+      );
+      // Neither a candidate nor a refusal reaches the viewport or the status
+      // for a session that closed or paused meanwhile, a user who started
+      // working, or a model that is no longer the one open: the check is
+      // discarded and the app leaves what it shows alone.
       try {
-        const checked = await this.host.preflight(base, proposal, derive);
-        try {
-          // Nothing reaches the viewport for a session that closed or
-          // paused meanwhile, a user who started working, or a model that
-          // is no longer the one open.
-          this.assertModel(this.live(), base);
-        } catch (error) {
-          // The app leaves its preview state as the user has it.
-          throw Object.assign(error as AgentToolError, {
-            [AGENT_CHECK_DISCARDED]: true
-          });
-        }
-        run.checked = checked;
-        return checked;
+        this.assertModel(this.live(), base);
       } catch (error) {
         run.failure = error;
-        throw error;
+        return null;
       }
+      if ('failure' in settled) {
+        run.failure = settled.failure;
+        throw settled.failure;
+      }
+      run.checked = settled.checked;
+      return settled.checked;
     });
     // A refusal the workspace raised (busy, paused, timeout) keeps its code.
     if (run.failure instanceof AgentToolError) throw run.failure;
