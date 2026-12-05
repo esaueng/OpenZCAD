@@ -456,7 +456,7 @@ function finitePoint(value: unknown): Vec3 | null {
 }
 
 /**
- * I01 (schema v167): one kernel face as a silhouette input, read the way the
+ * I01 (schema v168): one kernel face as a silhouette input, read the way the
  * browser reads the published face: its analytic surface, its boundary edges
  * other than seams (the same seam rule the topology publishes), and, for a
  * sphere, its tessellation's triangle centroids.

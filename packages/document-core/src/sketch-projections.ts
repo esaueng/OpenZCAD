@@ -17,7 +17,7 @@ function nonEmptyString(value: unknown): boolean {
 function isProjectionSource(value: unknown): value is SketchProjectionSource {
   if (!isRecord(value) || !nonEmptyString(value.bodyId)) return false;
   if (value.faceReference !== undefined) {
-    // I01 (v167): a face outline names its face and which outline piece.
+    // I01 (v168): a face outline names its face and which outline piece.
     return (
       value.edgeReference === undefined &&
       storedTopologyReferenceError(value.faceReference, 'face') === null &&

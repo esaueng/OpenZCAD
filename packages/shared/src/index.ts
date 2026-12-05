@@ -646,7 +646,7 @@ export type SketchCompositeId = Brand<string, 'SketchCompositeId'>;
 // v165 stores Add or Cut and its target on revolves, lofts and sweeps.
 // v166 allows independent assembly instances of the same source body.
 // Builds on v164 (#2670).
-export const PROJECT_DOCUMENT_SCHEMA_VERSION = 167 as const;
+export const PROJECT_DOCUMENT_SCHEMA_VERSION = 168 as const;
 /** M04 (v133): a section vertex a loft connection starts from. */
 export type LoftConnectionVertex =
   | {
@@ -2661,8 +2661,8 @@ export type SketchObjectData = (
   construction?: boolean;
   /**
    * I01 (schema v33): this object was projected from a model edge (or, from
-   * v167, traced from a curved face's outline). Only lines, arcs, circles,
-   * ellipses and (v167) splines carry it. Absent is ordinary drawn geometry.
+   * v168, traced from a curved face's outline). Only lines, arcs, circles,
+   * ellipses and (v168) splines carry it. Absent is ordinary drawn geometry.
    */
   projection?: SketchProjection;
 };
@@ -2678,7 +2678,7 @@ export interface SketchEdgeProjectionSource {
 }
 
 /**
- * I01 (schema v167): the curved face whose outline (silhouette along the
+ * I01 (schema v168): the curved face whose outline (silhouette along the
  * sketch normal) a projected sketch object traces, by schema-v5 lineage.
  * `silhouettePart` says which piece of that outline the object is: a
  * cylinder or cone seen from the side has two outline lines (part 0 on the
@@ -2692,7 +2692,7 @@ export interface SketchSilhouetteProjectionSource {
   silhouettePart: number;
 }
 
-/** I01: an edge (v33) or a face outline (v167) a projection follows. */
+/** I01: an edge (v33) or a face outline (v168) a projection follows. */
 export type SketchProjectionSource =
   | SketchEdgeProjectionSource
   | SketchSilhouetteProjectionSource;
@@ -2714,7 +2714,7 @@ export function projectionSourceReference(
 }
 
 /**
- * I01 (schema v167): a projection that is not exact. A B-spline edge whose
+ * I01 (schema v168): a projection that is not exact. A B-spline edge whose
  * knots the sketch spline cannot carry is stored as a fit spline through
  * samples of its exact projection; `maxDeviation` is the largest distance
  * between the two found by dense sampling (a sampled maximum, never more than
@@ -2742,7 +2742,7 @@ export type SketchProjection = (
   | { mode: 'linked'; source: SketchProjectionSource }
   | { mode: 'unlinked'; source?: SketchProjectionSource }
 ) & {
-  /** I01 (schema v167): present only when the geometry approximates. */
+  /** I01 (schema v168): present only when the geometry approximates. */
   approximation?: SketchProjectionApproximation;
 };
 
@@ -2754,7 +2754,7 @@ export const SKETCH_PROJECTION_OBJECT_KINDS = [
   'arc',
   'circle',
   'ellipse',
-  // I01 (schema v167): a projected B-spline edge.
+  // I01 (schema v168): a projected B-spline edge.
   'spline'
 ] as const satisfies readonly SketchObjectKind[];
 

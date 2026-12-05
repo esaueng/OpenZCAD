@@ -10,7 +10,7 @@ import {
 } from './openzcad-fixtures';
 
 /**
- * I01 (schema v167) through the real rail and viewport: with Project armed
+ * I01 (schema v168) through the real rail and viewport: with Project armed
  * on a Front (XZ) sketch, a click on a cylinder's wall projects the wall's
  * outline — its two lines at ±r across the axis — linked to the face, not
  * its rims (which the sketch sees edge-on). The stored document proves the

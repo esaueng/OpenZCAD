@@ -22,7 +22,7 @@ import type {
 } from '@openzcad/shared';
 
 /**
- * I01 (schema v167): ellipse and B-spline edge projection and curved-face
+ * I01 (schema v168): ellipse and B-spline edge projection and curved-face
  * outlines, against closed-form oracles. Exact results are compared to
  * 1e-12; the one approximation (a fit through a B-spline the sketch spline
  * cannot carry) is checked against its stated tolerance by an independent

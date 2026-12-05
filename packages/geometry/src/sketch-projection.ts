@@ -19,7 +19,7 @@ import { projectedBSplineToSketch } from './sketch-projection-curves';
  * circle or arc when its plane is parallel to the sketch and an ellipse or
  * elliptical arc otherwise; an ellipse or elliptical arc stays one (or
  * becomes a circle or arc when it projects round). A B-spline edge (schema
- * v167) becomes an exact control spline when the sketch spline can carry its
+ * v168) becomes an exact control spline when the sketch spline can carry its
  * knots, and otherwise a fit spline labelled with its sampled deviation
  * (`sketch-projection-curves.ts`). Any other kind, and any edge that
  * collapses (a line along the normal, a curve seen edge-on), is refused by

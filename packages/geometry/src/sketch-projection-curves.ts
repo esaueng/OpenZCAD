@@ -11,7 +11,7 @@ import {
 } from './sketch-curves';
 
 /**
- * I01 (schema v167): a B-spline edge already projected onto the sketch plane
+ * I01 (schema v168): a B-spline edge already projected onto the sketch plane
  * (its control points in sketch coordinates; an orthographic projection is
  * affine, so the projected NURBS with the same knots and weights is the exact
  * projection) turned into a sketch spline.
