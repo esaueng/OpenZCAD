@@ -605,6 +605,43 @@ describe('ModelViewer clear-stage request', () => {
     }
   });
 
+  // Re-check of #2712: requests are stamped with when they were asked for,
+  // and an older one the viewer reaches later must not move the stamp back
+  // past a newer one.
+  it('keeps the newest request when an older one is seen after it', () => {
+    const props = viewerProps();
+    const { view, ask, glides, rerender } = mount({ ...props, bodies: [] });
+    try {
+      const askedEarlier = clock;
+      clock += 5;
+      const since = clock;
+      act(() => {
+        ask.current!({ since });
+      });
+      clock += 5;
+      // Fit after the sheet opened, with nothing yet to frame.
+      rerender({ ...props, bodies: [], fitSignal: 1 });
+      clock += 5;
+      // Then a normal-to asked for before it opened reaches the viewer, its
+      // face arriving with the model.
+      rerender({
+        ...props,
+        fitSignal: 1,
+        normalToFaceRequest: {
+          bodyId: 'plate',
+          topologyId: 'top',
+          nonce: 1,
+          requestedAt: askedEarlier
+        }
+      });
+      settle();
+      // The normal-to glide alone: Fit, the newer, still drops the clearance.
+      expect(glides).toHaveBeenCalledTimes(1);
+    } finally {
+      view.unmount();
+    }
+  });
+
   it('keeps it for a normal-to asked for before the sheet opened', () => {
     const props = viewerProps();
     const { view, ask, glides, rerender } = mount({ ...props, bodies: [] });

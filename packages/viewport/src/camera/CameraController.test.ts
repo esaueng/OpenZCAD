@@ -675,6 +675,110 @@ describe('CameraController external orbit lifecycle', () => {
     }
   });
 
+  it('notes a pinch that only zooms, orthographic, while it is held', () => {
+    // Re-check of #2712: an orthographic zoom changes no pose the controls
+    // report, so a spread with the midpoint still went unnoticed.
+    const { controller } = createController(false);
+    const now = vi.spyOn(performance, 'now');
+    try {
+      controller.applyProjection('orthographic');
+      now.mockReturnValue(1000);
+      controller.beginPinchDrag();
+      now.mockReturnValue(1500);
+      controller.zoomByPinch(1.25, 400, 300);
+      expect(controller.inputAt).toBe(1500);
+      // A pinch held still notes nothing.
+      now.mockReturnValue(1800);
+      controller.zoomByPinch(1, 400, 300);
+      controller.panByPixels(0, 0);
+      expect(controller.inputAt).toBe(1500);
+      controller.endOrbitDrag();
+    } finally {
+      now.mockRestore();
+      controller.dispose();
+    }
+  });
+
+  it('notes nothing for a glide that moves the camera under a hand held still', () => {
+    // Re-check of #2712: an automatic Fit gliding while the user rested a
+    // finger on the camera read as the user moving it.
+    const { controller } = createController(false);
+    const now = vi.spyOn(performance, 'now');
+    const orbit = controller.controls as unknown as THREE.EventDispatcher<{
+      start: object;
+      end: object;
+    }> & { state: number };
+    try {
+      now.mockReturnValue(1000);
+      orbit.state = 2; // PAN
+      orbit.dispatchEvent({ type: 'start' });
+      expect(controller.gestureHeld).toBe(true);
+      expect(controller.inputAt).toBe(1000);
+      controller.startTween({
+        position: new THREE.Vector3(60, -140, 90),
+        target: new THREE.Vector3(5, 0, 0),
+        near: 0.1,
+        far: 4000
+      });
+      for (let frame = 1; frame <= 30; frame += 1) {
+        now.mockReturnValue(1000 + frame * 16);
+        controller.stepTween(1000 + frame * 16);
+        controller.stepOrbit(1000 + frame * 16);
+      }
+      expect(controller.inputAt).toBe(1000);
+      orbit.dispatchEvent({ type: 'end' });
+      orbit.state = -1;
+      expect(controller.gestureHeld).toBe(false);
+    } finally {
+      now.mockRestore();
+      controller.dispose();
+    }
+  });
+
+  it('notes a held canvas pointer once it travels past its slop', () => {
+    const { controller } = createController(false);
+    const canvas = (
+      controller.controls as unknown as { domElement: HTMLElement }
+    ).domElement;
+    const listener = (type: string) =>
+      (
+        canvas.addEventListener as unknown as ReturnType<typeof vi.fn>
+      ).mock.calls.find(
+        (call) => call[0] === type && typeof call[2] === 'object'
+      )?.[1] as (event: { clientX: number; clientY: number }) => void;
+    const press = listener('pointerdown');
+    const move = listener('pointermove');
+    const orbit = controller.controls as unknown as THREE.EventDispatcher<{
+      start: object;
+      end: object;
+    }>;
+    const now = vi.spyOn(performance, 'now');
+    try {
+      now.mockReturnValue(1000);
+      press({ clientX: 100, clientY: 100 });
+      orbit.dispatchEvent({ type: 'start' });
+      // A hand resting on the canvas jitters within the slop.
+      now.mockReturnValue(1200);
+      move({ clientX: 101, clientY: 101 });
+      expect(controller.inputAt).toBe(1000);
+      now.mockReturnValue(1300);
+      move({ clientX: 110, clientY: 100 });
+      expect(controller.inputAt).toBe(1300);
+      // Past it, every move counts.
+      now.mockReturnValue(1400);
+      move({ clientX: 111, clientY: 100 });
+      expect(controller.inputAt).toBe(1400);
+      orbit.dispatchEvent({ type: 'end' });
+      // Released, a move is no hand on the camera.
+      now.mockReturnValue(1500);
+      move({ clientX: 140, clientY: 100 });
+      expect(controller.inputAt).toBe(1400);
+    } finally {
+      now.mockRestore();
+      controller.dispose();
+    }
+  });
+
   it('starts an orbit from a view straight down without snapping its roll', () => {
     const { controller } = createController(false);
     // Exactly on the pole, world Z is the view axis and fixes no roll, so
@@ -2410,6 +2514,39 @@ describe('CameraController 3D mouse motion', () => {
       now.mockRestore();
       controller.dispose();
     }
+  });
+
+  it('notes a held cap that only zooms', () => {
+    // Re-check of #2712: a 3D mouse zoom moves the camera without a change
+    // event from the controls.
+    const { controller } = createController(false);
+    const now = vi.spyOn(performance, 'now');
+    try {
+      now.mockReturnValue(1000);
+      controller.setSixDofInput({ ...IDLE, tz: 1 });
+      controller.stepSixDof(1_000);
+      now.mockReturnValue(1500);
+      controller.stepSixDof(1_000 + FRAME_MS);
+      expect(controller.inputAt).toBe(1500);
+    } finally {
+      now.mockRestore();
+      controller.dispose();
+    }
+  });
+
+  it('stays held while a cap moves after the View Cube lets go', () => {
+    // Re-check of #2712: letting go of the cube cleared the one held flag
+    // while the cap still panned, and a waiting move ran over the pan.
+    const { controller } = createController(false);
+    controller.beginOrbitDrag();
+    controller.setSixDofInput({ ...IDLE, tx: 1 });
+    controller.stepSixDof(1_000);
+    controller.endOrbitDrag();
+    expect(controller.gestureHeld).toBe(true);
+    controller.setSixDofInput(IDLE);
+    controller.stepSixDof(1_000 + FRAME_MS);
+    expect(controller.gestureHeld).toBe(false);
+    controller.dispose();
   });
 
   it('lets a view glide land before a held cap takes over', () => {
