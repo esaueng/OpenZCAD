@@ -26,6 +26,7 @@ import {
   buildDirectEditFixture,
   clearInteractionDiagnostics,
   createInteractionDiagnosticBundle,
+  interactionLogFile,
   listInteractionDiagnostics,
   recordInteractionDiagnostic,
   type InteractionDiagnosticEntry
@@ -484,5 +485,26 @@ describe('createInteractionDiagnosticBundle', () => {
       byOp: { 'offset-face': 2, fillet: 1 },
       byLineage: { semantic: 1, 'hash-only': 2 }
     });
+  });
+});
+
+describe('the interaction log file', () => {
+  it('is null with nothing recorded, and otherwise names its count and refusals', async () => {
+    expect(await interactionLogFile(KERNEL, factory)).toBeNull();
+    await recordInteractionDiagnostic(boxFixture(), factory);
+
+    const file = await interactionLogFile(KERNEL, factory);
+    expect(file?.fileName).toMatch(
+      /^openzcad-interaction-log-\d{4}-\d{2}-\d{2}\.json$/
+    );
+    expect(JSON.parse(file!.text)).toMatchObject({
+      summary: { total: 1 }
+    });
+    expect(file?.text.endsWith('\n')).toBe(true);
+    expect(file?.message).toMatch(
+      new RegExp(
+        `^Exported 1 recorded direct-edit attempts \\(\\d+ refused\\) to ${file!.fileName.replace('.', '\\.')}\\.$`
+      )
+    );
   });
 });

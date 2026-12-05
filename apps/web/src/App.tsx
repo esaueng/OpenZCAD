@@ -347,7 +347,6 @@ import {
   tweakableShareDocument,
   type ExtrudeInput,
   type StaleDirectEditFaceRepair,
-  unitsConvertCheckpointName,
   type ConvertibleUnit
 } from '@openzcad/document-core';
 import {
@@ -1507,6 +1506,27 @@ function focusedControlOwnsSpace(target: HTMLElement | null): boolean {
 const stepImportRun = () => import('./lib/stepImportRun');
 const featureDeletionRun = () => import('./lib/featureDeletionRun');
 const projectInsertRun = () => import('./lib/projectInsertRun');
+/** An account Duplicate or Branch; a device copy loads nothing (see the module). */
+const projectDuplicateRun = () => import('./lib/projectDuplicateRun');
+/** I03 Convert units: the check, the commit and Convert a copy. */
+const unitsConversionRun = () => import('./lib/unitsConversionRun');
+/**
+ * The same, for the dialog's check and convert, which show a rejection's own
+ * message: a chunk that cannot load says the stale-chunk or offline notice
+ * rather than the browser's import error.
+ */
+const loadUnitsConversionRun = () =>
+  unitsConversionRun().catch((error: unknown) => {
+    throw new Error(errorMessage(error, 'The conversion could not load.'));
+  });
+/** Settings → Delete cloud data, loaded with the confirmed action. */
+const cloudDataDeletionRun = () => import('./lib/cloudDataDeletionRun');
+/** Restoring an unreadable account copy from this device. */
+const accountProjectRestoreRun = () => import('./lib/accountProjectRestoreRun');
+/** Settings → Sign out, after its guard (see the module). */
+const signOutRun = () => import('./lib/signOutRun');
+/** Library → Redraw project cards, with its regeneration modules. */
+const projectCardRedrawRun = () => import('./lib/thumbnailRegenerationRun');
 
 /**
  * Extrude classification runs only once a region extrude is previewed or
@@ -2224,7 +2244,6 @@ import {
   chooseProjectDocument,
   projectsHaveSameRebuildInputs,
   clearAllLastSyncedVersions,
-  clearLastSyncedVersion,
   deleteLocalProject,
   isLocalStorageBlockedError,
   listLocalProjectOrganizations,
@@ -2243,7 +2262,6 @@ import {
   loadProjectThumbnail,
   loadSourceBlob,
   purgeExpiredLocalProjects,
-  restoreDuplicateDerivedProjection,
   saveLastSyncedVersion,
   saveLocalProjectOrganization,
   saveLocalProjectOrganizationIfCurrent,
@@ -2257,7 +2275,7 @@ import {
   withMatchingLocalDerived,
   type LocalProjectOrganizationSnapshot
 } from './lib/localProjectStore';
-import { cacheCopyPictures, cacheCopySources } from './lib/sourceBlobClaims';
+import { cacheCopySources } from './lib/sourceBlobClaims';
 import {
   mirrorPendingOrganization,
   mirrorPendingReorder,
@@ -2289,6 +2307,9 @@ import {
 } from './lib/projectCopyLandings';
 import { SEALED_SHELF_APPLIED_EVENT } from './lib/sealedShelfCore';
 import type * as SealedShelf from './lib/sealedShelfState';
+import type * as UnitsConversionRun from './lib/unitsConversionRun';
+import type * as CloudDataDeletionRun from './lib/cloudDataDeletionRun';
+import type * as AccountProjectRestoreRun from './lib/accountProjectRestoreRun';
 import {
   preparePartThumbnails,
   rememberCapturedThumbnail
@@ -2540,11 +2561,13 @@ import {
   type DepartureRecoveryHost
 } from './lib/departureRecoveryCopy';
 import { collaborationClientId } from './lib/collaborationProtocol';
-import { copyLineageNote, withCopyBranchPoint } from './lib/copyBranchPoint';
-import type { UnitsConversionCollaborationState } from './lib/unitsConversion';
+import { withCopyBranchPoint } from './lib/copyBranchPoint';
+import {
+  unitsConversionRefusalOf,
+  type UnitsConversionCollaborationState
+} from './lib/unitsConversionRefusal';
 import type {
   ConvertCopyState,
-  ConvertCopyStep,
   ConvertUnitsOutcome,
   PreparedConversion
 } from './components/ConvertUnitsDialog';
@@ -6393,35 +6416,18 @@ export function App() {
       }
       return !run.controller.signal.aborted;
     };
-    let done = 0;
     setThumbnailRegeneration({ done: 0, total: list.length });
     try {
-      const [
-        { regenerateProjectThumbnails, ThumbnailRegenerationStopped },
-        { renderPartThumbnail }
-      ] = await Promise.all([
-        import('./lib/projectThumbnailRegeneration'),
-        import('./lib/partThumbnail')
-      ]);
-      const result = await regenerateProjectThumbnails(list, {
+      const { redrawProjectCards } = await projectCardRedrawRun();
+      const { note, finished } = await redrawProjectCards({
+        projects: list,
+        signedIn: Boolean(session),
+        cloudProjectIds: cloudIds,
         active,
-        loadLocal: loadLocalProject,
-        ...(session
-          ? {
-              loadAccount: (projectId: string) =>
-                cloudIds.has(projectId)
-                  ? api.loadProject(projectId)
-                  : Promise.reject(new Error('Not stored in the account.'))
-            }
-          : {}),
         rebuild: (document) =>
           geometry.syncOnce(document, undefined, undefined, {
             signal: run.controller.signal
           }),
-        render: renderPartThumbnail,
-        // Fenced inside the store's transaction, after its waits.
-        save: (projectId, thumbnail) =>
-          saveProjectThumbnail(projectId, thumbnail, { shouldWrite: active }),
         drawn: (project, source) =>
           rememberCapturedThumbnail({
             projectId: project.projectId,
@@ -6429,29 +6435,11 @@ export function App() {
             accountId,
             protected: isEncryptedProject(project.projectId)
           }),
-        progress: (count, total) => {
-          done = count;
-          if (active()) setThumbnailRegeneration({ done: count, total });
-        }
-      }).catch((error: unknown) => {
-        if (error instanceof ThumbnailRegenerationStopped) return null;
-        throw error;
+        progress: (count, total) =>
+          setThumbnailRegeneration({ done: count, total })
       });
-      if (!result) {
-        const note = `Stopped after ${done} of ${list.length} project cards: a project was opened, the account changed, or encrypted projects were locked.`;
-        setThumbnailRegenerationNote(note);
-        return;
-      }
-      const note = [
-        `Redrew ${result.redrawn} ${result.redrawn === 1 ? 'project card' : 'project cards'}.`,
-        ...(result.skipped > 0
-          ? [
-              `${result.skipped} kept ${result.skipped === 1 ? 'its' : 'their'} card: unreadable here, not rebuilt, or unchanged.`
-            ]
-          : [])
-      ].join(' ');
       setThumbnailRegenerationNote(note);
-      setStatus(note);
+      if (finished) setStatus(note);
     } catch (error) {
       const note = errorMessage(error, 'Could not redraw the project cards.');
       setThumbnailRegenerationNote(note);
@@ -18286,117 +18274,49 @@ export function App() {
     setSettingsBusy(true);
     setSettingsMessage('Signing out…');
     try {
-      // Both queues drain before the session goes away, or their contents
-      // become unsendable the moment the cookie does.
-      const { signOutAfterSaving } = await import('./lib/e2ee/signOut');
-      await signOutAfterSaving({
-        userId: choice.userId,
-        keepDevice: choice.keepDevice,
-        isCurrentSession,
-        savePending: async () => {
-          await cloudProjectAutosaveRef.current?.flushPending();
-          if (!isCurrentSession()) {
-            throw new Error(
-              'The signed-in account changed. Try signing out again.'
-            );
-          }
-          await cloudSettingsAutosaveRef.current?.flushPending();
+      // Both queues drain before the session goes away (lib/signOutRun).
+      const run = await signOutRun();
+      await run.signOut(
+        {
+          session: () => sessionRef.current,
+          projectAutosave: () => cloudProjectAutosaveRef.current,
+          settingsAutosave: () => cloudSettingsAutosaveRef.current,
+          manager: () => managerRef.current,
+          cloudFunctionsEnabled: () => cloudFunctionsEnabledRef.current,
+          inShareSession: () => Boolean(shareSessionRef.current),
+          accountUnavailableProjectId: () =>
+            accountDocumentUnavailableProjectIdRef.current,
+          clearAccountUnavailable: () => {
+            accountDocumentUnavailableProjectIdRef.current = null;
+          },
+          remoteVersions: remoteVersionsRef.current,
+          confirmSignedOut: () => organizationBackground.confirmSignedOut(),
+          listProjects: (accountId) => loadProjectSummaries(accountId),
+          keepingLandedCopies,
+          endCloudSettingsAutosave,
+          endSession: () => {
+            sessionRef.current = null;
+            setSession(null);
+            accountSettingsRef.current = null;
+            setAccountSettings(null);
+            setCollaborationRollout(DISABLED_COLLABORATION_ROLLOUT);
+            setCloudAvailable(false);
+          },
+          clearPendingInvitation: () => {
+            pendingInvitationAttemptRef.current = null;
+            setPendingInvitationError(null);
+          },
+          pendingInvitationToken,
+          setProjects,
+          setCloudProjectIds,
+          setAccountProjectListReached,
+          setSaveState,
+          setStatus,
+          setSettingsMessage
         },
-        revokeSession: async () => {
-          const controller = cloudProjectAutosaveRef.current;
-          const projectId = managerRef.current?.document.projectId;
-          const wasHalted = controller?.isHalted ?? false;
-          controller?.closeProject();
-          try {
-            await api.logout();
-          } catch (error) {
-            const canResume = () =>
-              Boolean(
-                controller &&
-                controller === cloudProjectAutosaveRef.current &&
-                cloudFunctionsEnabledRef.current &&
-                departingSession &&
-                sessionRef.current === departingSession &&
-                !shareSessionRef.current &&
-                projectId &&
-                managerRef.current?.document.projectId === projectId &&
-                managerRef.current.document.ownerUserId ===
-                  departingSession.userId &&
-                accountDocumentUnavailableProjectIdRef.current !== projectId
-              );
-            if (canResume() && projectId && wasHalted) {
-              // Reopening must not clear a pre-existing conflict/refusal.
-              setStatus(
-                'Cloud autosave remains paused after sign-out failed. Reopen this project to retry syncing.'
-              );
-            } else if (canResume() && projectId) {
-              try {
-                const durable = await loadLocalProject(projectId);
-                const baseline = remoteVersionsRef.current.get(projectId);
-                if (canResume() && baseline !== undefined) {
-                  controller!.openProject(projectId, baseline);
-                  if (
-                    durable &&
-                    !controller!.hasPendingChanges &&
-                    durable.version > baseline
-                  ) {
-                    controller!.schedule(durable);
-                  }
-                }
-              } catch {
-                setStatus(
-                  'Cloud autosave could not resume after sign-out failed. Reopen this project to retry syncing.'
-                );
-              }
-            }
-            throw error;
-          }
-        }
-      });
-      if (!isCurrentSession()) return;
-      organizationBackground.confirmSignedOut();
-      // The server session is gone: no unlocked key outlives it, even if the
-      // local cleanup below fails.
-      lockAccountsExcept(null);
-      clearAssistantHistory();
-      const listed = await loadProjectSummaries(null);
-      if (!isCurrentSession()) return;
-      remoteVersionsRef.current.clear();
-      accountDocumentUnavailableProjectIdRef.current = null;
-      endCloudSettingsAutosave();
-      // The next sign-in on this device may be a different account. Awaited so
-      // it cannot be cut short by whatever navigation follows sign-out, and a
-      // failure is reported rather than left for a later reconciliation to
-      // resolve against a baseline belonging to the account that just left.
-      let baselinesCleared = true;
-      try {
-        await clearAllLastSyncedVersions();
-      } catch {
-        baselinesCleared = false;
-      }
-      if (!isCurrentSession()) return;
-      sessionRef.current = null;
-      setSession(null);
-      accountSettingsRef.current = null;
-      setAccountSettings(null);
-      setCollaborationRollout(DISABLED_COLLABORATION_ROLLOUT);
-      setCloudAvailable(false);
-      // Signed out just above: the session is the listing's (none).
-      const kept = keepingLandedCopies(listed, null);
-      if (kept) setProjects(kept.projects());
-      // Nothing is in "the account" once there is no account in session, so the
-      // shelf must stop claiming otherwise.
-      setCloudProjectIds(new Set());
-      setAccountProjectListReached(false);
-      setSaveState('local');
-      pendingInvitationAttemptRef.current = null;
-      setPendingInvitationError(null);
-      setSettingsMessage(
-        !baselinesCleared
-          ? 'Signed out · this account’s sync baselines could not be cleared, so check which copy you keep if one of its projects is opened again here.'
-          : pendingInvitationToken
-            ? 'Signed out · sign in with the email address that received the project invitation.'
-            : 'Signed out · device settings remain active.'
+        choice,
+        departingSession,
+        isCurrentSession
       );
     } catch (error) {
       setSettingsMessage(errorMessage(error, 'Sign-out failed.'));
@@ -18413,131 +18333,47 @@ export function App() {
   ) {
     const departingSession = sessionRef.current;
     setSettingsBusy(true);
-    setSettingsMessage(
-      scope === 'projects'
-        ? 'Permanently deleting cloud projects…'
-        : scope === 'profile'
-          ? 'Permanently deleting cloud profile…'
-          : 'Permanently deleting all cloud data…'
-    );
+    if (scope !== 'profile') {
+      // Synchronously at confirmation, as before the module was split out: a
+      // queued cloud mirror must not upload while the module loads. The
+      // module closes it again (idempotent) and waits for any request in
+      // flight; a profile erasure flushes first instead.
+      cloudProjectAutosaveRef.current?.closeProject();
+    }
+    let run: typeof CloudDataDeletionRun;
     try {
-      const projectController = cloudProjectAutosaveRef.current;
-      if (scope === 'profile') {
-        await projectController?.flushPending();
-        projectController?.closeProject();
-      } else {
-        // The device copy is already authoritative and safe. Discard a queued
-        // cloud mirror before erasure instead of recreating data the user just
-        // confirmed they want gone, then wait for any request already in flight.
-        projectController?.closeProject();
-        await projectController?.whenIdle();
-      }
-      if (sessionRef.current !== departingSession)
-        throw new Error('The signed-in account changed. Try deleting again.');
-      const erase = () =>
-        api.deleteAccountData(
-          scope,
-          confirmation,
-          acknowledgedEncryptedProjectCount
-        );
-      const eraseProfile = () =>
-        import('./lib/e2ee/accountErasure').then(
-          ({ eraseAccountWithKeyCleanup }) =>
-            eraseAccountWithKeyCleanup({
-              userId: departingSession?.userId ?? null,
-              isCurrentSession: () => sessionRef.current === departingSession,
-              erase,
-              onSignedOut: () => {
-                endCloudSettingsSession();
-                projectController?.closeProject();
-              }
-            })
-        );
-      const settingsController = cloudSettingsAutosaveRef.current;
-      const deleted =
-        scope === 'projects'
-          ? await (async () => {
-              await settingsController?.flushPending();
-              if (sessionRef.current !== departingSession)
-                throw new Error(
-                  'The signed-in account changed. Try deleting again.'
-                );
-              return erase();
-            })()
-          : settingsController
-            ? await settingsController.withProfileErasure(eraseProfile)
-            : await eraseProfile();
-      if (scope === 'projects' && departingSession)
-        forgetShelfProjectNames(
-          departingSession.userId,
-          deleted.deletedProjectIds
-        );
-      // Gone from the account, kept on this device: a listing already under
-      // way must not list them as the account's again.
-      projectCopyLandings.remove(deleted.deletedProjectIds, false);
-      if (deleted.signedOut) {
-        if (sessionRef.current !== null) return;
-        organizationBackground.confirmSignedOut();
-        projectController?.closeProject();
-        const listed = await loadProjectSummaries(null);
-        if (sessionRef.current !== null) return;
-        remoteVersionsRef.current.clear();
-        setCloudAvailable(false);
-        // Still signed out (checked above), as the listing was.
-        const kept = keepingLandedCopies(listed, null);
-        if (kept) setProjects(kept.projects());
-        setCloudProjectIds(new Set());
-        setAccountProjectListReached(false);
-        setSaveState('local');
-        setSettingsMessage(
-          scope === 'all'
-            ? 'All cloud data deleted permanently · local data remains on this device.'
-            : 'Cloud profile deleted permanently · cloud projects and local data remain.'
-        );
-        return;
-      }
-
-      await Promise.all(
-        deleted.deletedProjectIds.map(async (projectId) => {
-          remoteVersionsRef.current.delete(projectId);
-          await clearLastSyncedVersion(projectId).catch(() => undefined);
-        })
-      );
-      const listed = await loadProjectSummaries(
-        sessionRef.current?.userId ?? null
-      );
-      // A sign-out or another account since leaves the shelf to its own
-      // listing.
-      const kept = keepingLandedCopies(
-        listed,
-        sessionRef.current?.userId ?? null
-      );
-      if (kept) {
-        setProjects(kept.projects());
-        setCloudProjectIds(kept.cloudProjectIds());
-        setAccountProjectListReached(listed.remoteReached);
-        const currentProjectId = doc?.projectId;
-        const currentIsCloud = Boolean(
-          currentProjectId && listed.cloudProjectIds.has(currentProjectId)
-        );
-        setCloudAvailable(currentIsCloud);
-        setSaveState(currentIsCloud ? 'synced' : 'local');
-        const currentVersion = currentProjectId
-          ? remoteVersionsRef.current.get(currentProjectId)
-          : undefined;
-        if (currentProjectId && currentVersion !== undefined) {
-          projectController?.openProject(currentProjectId, currentVersion);
-        }
-      }
-      setSettingsMessage(
-        `${countLabel(deleted.deletedProjectIds.length, 'cloud project', 'cloud projects')} deleted permanently · local copies remain.`
-      );
+      run = await cloudDataDeletionRun();
     } catch (error) {
       setSettingsMessage(errorMessage(error, 'Cloud data deletion failed.'));
-      throw error;
-    } finally {
       setSettingsBusy(false);
+      throw error;
     }
+    await run.deleteCloudData(
+      {
+        session: () => sessionRef.current,
+        projectAutosave: () => cloudProjectAutosaveRef.current,
+        settingsAutosave: () => cloudSettingsAutosaveRef.current,
+        endCloudSettingsSession,
+        forgetLandedCopies: (projectIds, fromDevice) =>
+          projectCopyLandings.remove(projectIds, fromDevice),
+        confirmSignedOut: () => organizationBackground.confirmSignedOut(),
+        listProjects: (accountId) => loadProjectSummaries(accountId),
+        keepingLandedCopies,
+        remoteVersions: remoteVersionsRef.current,
+        currentProjectId: doc?.projectId,
+        setProjects,
+        setCloudProjectIds,
+        setAccountProjectListReached,
+        setCloudAvailable,
+        setSaveState,
+        setSettingsBusy,
+        setSettingsMessage
+      },
+      departingSession,
+      scope,
+      confirmation,
+      acknowledgedEncryptedProjectCount
+    );
   }
 
   async function handleResetAppSettings() {
@@ -20496,161 +20332,25 @@ export function App() {
       if (session && !deviceOnlySaveState && options.demo?.listed !== false) {
         try {
           // The browser builds the copy and the account stores it (ADR-024
-          // Phase 1). Loaded on demand: only Duplicate and Branch get here.
-          const { buildCloudProjectCopy, publishCopyPictures } =
-            await import('./lib/cloudProjectCopy');
-          const request = await buildCloudProjectCopy(
+          // Phase 1). Loaded on demand: only an account Duplicate and Branch
+          // get here, and they need the network anyway; a device copy below
+          // loads nothing, so it works offline.
+          const { duplicateInAccount } = await projectDuplicateRun();
+          return await duplicateInAccount(
             {
-              projectId: project.projectId,
-              projectName: project.name,
-              ...(saveState
-                ? {
-                    saveState: {
-                      revisionId: saveState.revisionId,
-                      reason: saveState.reason
-                    }
-                  }
-                : options.branchReason
-                  ? { branchReason: options.branchReason }
-                  : {})
+              projectNames: projects.map((summary) => summary.name),
+              syncOnce: (document) => geometry.syncOnce(document),
+              copyDuplicateMeasurements,
+              copyDuplicateSaveStates,
+              seedCopyThumbnail,
+              landProjectCopy,
+              setStatus
             },
-            session.userId,
-            projects.map((summary) => summary.name),
-            options.recovered && saveState
-              ? {
-                  // The recovery read checks the save state against the
-                  // head this browser already trusts; reading the current
-                  // head first would move the source's pin, so the open
-                  // document stands in for it.
-                  loadProject: async (projectId: string) =>
-                    openDocument?.projectId === projectId
-                      ? openDocument
-                      : api.loadProject(projectId),
-                  loadRevision: api.recoverRevision
-                }
-              : api,
-            (document) => cacheCopyPictures(document, loadSourceBlob, sha256Hex)
+            { session, madeBy, openDocument, measurementsFlushed },
+            project,
+            saveState,
+            options
           );
-          if (!request) {
-            // The account no longer stores that save state; this device may.
-            throw new ApiError(404, 'That save state is no longer stored.');
-          }
-          const response = await api.duplicateProject(
-            project.projectId,
-            request
-          );
-          // Reference images arrive under device-local ids (the account
-          // copies import sources only): upload them into the copy now, so
-          // no other device opens it without its pictures.
-          const { archiveArtifact: archiveArtifactBody } =
-            await import('./lib/archiveArtifact');
-          const pictures = await publishCopyPictures(
-            response.document,
-            response.project.documentVersion ?? response.document.version,
-            {
-              loadSourceBytes: loadSourceBlob,
-              archive: (input) =>
-                archiveArtifactBody(api, response.document.projectId, input),
-              save: (document, expectedVersion) =>
-                api.saveProjectDocument({
-                  projectId: document.projectId,
-                  expectedVersion,
-                  document
-                })
-            }
-          ).catch(() => null);
-          const copied = pictures?.document ?? response.document;
-          const pictureWarning = pictures
-            ? sourceUploadMessage(pictures.result)
-            : 'Its images are still on this device only; open the copy and save it to upload them.';
-          const localSource = await loadLocalProject(project.projectId).catch(
-            () => null
-          );
-          let localCopy = restoreDuplicateDerivedProjection(
-            copied,
-            localSource
-          );
-          if (localCopy === copied) {
-            // This device may not have the exact source revision cached. The
-            // kernel stays in the browser, so rebuild the copy here rather
-            // than asking cloud persistence to store a derived projection.
-            const derived = await geometry.syncOnce(copied).catch(() => null);
-            if (derived) {
-              localCopy = { ...copied, derived };
-            }
-          }
-          // Kept on the device too, so the copy opens offline exactly like the
-          // original it was made from.
-          await saveLocalProject(localCopy).catch(() => undefined);
-          // A branch starts from a save state; the readings were kept on the
-          // head, so only a plain copy of the head carries them.
-          const measurementWarning = saveState
-            ? null
-            : await copyDuplicateMeasurements(
-                project.projectId,
-                localCopy.projectId,
-                { toAccount: true, flushed: measurementsFlushed }
-              );
-          if (measurementWarning)
-            options.onMeasurementWarning?.(measurementWarning);
-          // With the save states it lists, where this device holds them: the
-          // account stores only the copy's own (F018). An encrypted copy
-          // keeps the source's blob ids, which a re-homed save state would not.
-          if (!isEncryptedProject(project.projectId)) {
-            await copyDuplicateSaveStates(project.projectId, localCopy);
-          }
-          // A sealed shelf keeps the copy beside its source on this device
-          // (and in the sealed record); the account row holds the default.
-          const shelf =
-            response.project.organization && session
-              ? await loadSealedShelf().catch(() => null)
-              : null;
-          const copyOrganization =
-            response.project.organization &&
-            shelf?.isShelfSealed(session?.userId)
-              ? {
-                  ...response.project.organization,
-                  sortOrder: projectOrganization(project).sortOrder
-                }
-              : response.project.organization;
-          if (copyOrganization) {
-            await saveLocalProjectOrganization(
-              response.project.projectId,
-              copyOrganization
-            ).catch(() => undefined);
-            if (
-              session &&
-              shelf &&
-              copyOrganization !== response.project.organization
-            )
-              shelf.journalShelfEdit(
-                session.userId,
-                response.project.projectId,
-                DEFAULT_PROJECT_ORGANIZATION,
-                copyOrganization
-              );
-          }
-          await seedCopyThumbnail(localSource ?? localCopy, localCopy);
-          // Measured on what the account now holds: uploading the copy's
-          // images saves a version after the one the response describes, and
-          // an encrypted account's response carries no size at all.
-          const copyRow = withSavedVersion(
-            copyOrganization
-              ? { ...response.project, organization: copyOrganization }
-              : response.project,
-            copied
-          );
-          landProjectCopy(copyRow, madeBy, true);
-          setStatus(
-            [
-              saveState
-                ? `Branched ${project.name} from “${saveState.reason}” as ${response.project.name}.`
-                : `Duplicated ${project.name} as ${response.project.name}.`,
-              ...(pictureWarning ? [pictureWarning] : []),
-              ...(measurementWarning ? [measurementWarning] : [])
-            ].join(' ')
-          );
-          return response.project.projectId;
         } catch (error) {
           // A project the account has never seen is not a failure — it just
           // means the device holding it has to make the copy.
@@ -21662,65 +21362,47 @@ export function App() {
     }
   }
 
+  /** The account-copy check and restore's host (`lib/accountProjectRestoreRun`). */
+  function accountRestoreHost(): AccountProjectRestoreRun.AccountProjectRetryHost {
+    return {
+      remoteVersions: remoteVersionsRef.current,
+      endCloudSettingsSession,
+      setStatus,
+      setSaveState,
+      setCloudAvailable,
+      confirmInPage,
+      manager: () => managerRef.current,
+      archiveLocalSources: () => handleArchiveLocalSources(true),
+      acceptAccountDocument,
+      clearAccountUnavailable: () => {
+        accountDocumentUnavailableProjectIdRef.current = null;
+      },
+      setCloudProjectIds,
+      projectAutosave: () => cloudProjectAutosaveRef.current,
+      setAccountConflict,
+      restoreUnavailable: restoreUnavailableAccountProject
+    };
+  }
+
   async function retryUnavailableAccountProject(
     localDocument: ProjectDocument
   ): Promise<void> {
     setStatus('Checking the account copy…');
+    let run: typeof AccountProjectRestoreRun;
     try {
-      const [remote, lastSyncedVersion] = await Promise.all([
-        api.loadProject(localDocument.projectId),
-        loadLastSyncedVersion(localDocument.projectId)
-      ]);
-      accountDocumentUnavailableProjectIdRef.current = null;
-      remoteVersionsRef.current.set(remote.projectId, remote.version);
-      setCloudProjectIds((current) => new Set(current).add(remote.projectId));
-      setCloudAvailable(true);
-      const outcome = chooseProjectDocument(
-        localDocument,
-        remote,
-        lastSyncedVersion
-      );
-      if (outcome.choice === 'diverged') {
-        cloudProjectAutosaveRef.current?.haltForConflict(
-          outcome.local.projectId
-        );
-        setAccountConflict(
-          conflictFromDocuments(outcome.local, outcome.remote, 'account')
-        );
-        setSaveState('conflict');
-        setStatus(
-          `${localDocument.name} changed here and in your account. Nothing has been discarded — choose which to keep.`
-        );
-        return;
-      }
-      if (outcome.choice === 'remote') {
-        await acceptAccountDocument(outcome.document, localDocument);
-        setStatus('The account copy is available again.');
-        return;
-      }
-      if (outcome.choice === 'local') {
-        const controller = cloudProjectAutosaveRef.current;
-        controller?.adoptAccountVersion(remote.projectId, remote.version);
-        controller?.schedule(outcome.document);
-        setSaveState(controller ? 'syncing' : 'offline');
-        setStatus(
-          controller
-            ? 'The account copy is available again · updating it from this device…'
-            : 'The account copy is available again; save again to update it.'
-        );
-        return;
-      }
-      setSaveState('offline');
+      run = await accountProjectRestoreRun();
     } catch (error) {
-      if (isProjectDocumentUnavailableError(error)) {
-        await restoreUnavailableAccountProject(localDocument);
-        return;
-      }
+      // Reported as the account check that could not run.
       setSaveState('offline');
       setStatus(
         `${errorMessage(error, 'Could not check the account copy.')} Your work remains saved on this device.`
       );
+      return;
     }
+    await run.retryUnavailableAccountProject(
+      accountRestoreHost(),
+      localDocument
+    );
   }
 
   async function restoreUnavailableAccountProject(
@@ -21729,90 +21411,20 @@ export function App() {
     accountDocumentUnavailableProjectIdRef.current = localDocument.projectId;
     setCloudAvailable(false);
     setSaveState('repair');
-
-    let summary: ProjectSummary | undefined;
+    let run: typeof AccountProjectRestoreRun;
     try {
-      summary = (await api.listProjects()).projects.find(
-        (project) => project.projectId === localDocument.projectId
-      );
+      run = await accountProjectRestoreRun();
     } catch (error) {
-      if (error instanceof ApiError && error.status === 401) {
-        remoteVersionsRef.current.clear();
-        endCloudSettingsSession();
-      }
+      // Reported as the account check that could not run.
       setStatus(
         `${errorMessage(error, 'Could not verify the account record.')} Your work remains saved on this device.`
       );
       return;
     }
-    if (summary?.documentVersion === undefined) {
-      setStatus(
-        'The account record could not be verified, so nothing was replaced. Your work remains saved on this device.'
-      );
-      return;
-    }
-    if (localDocument.version < summary.documentVersion) {
-      setStatus(
-        `The account record is newer than this device (version ${summary.documentVersion} vs ${localDocument.version}), so nothing was replaced. Your work remains saved on this device.`
-      );
-      return;
-    }
-    if (
-      !(await confirmInPage({
-        title: `Restore ${localDocument.name} in your account from the copy saved on this device?`,
-        body: 'The unreadable current account copy will be replaced. Existing revisions are not changed.',
-        confirmLabel: 'Restore from this device',
-        tone: 'default'
-      }))
-    ) {
-      setStatus(
-        'Account restore canceled. Your work remains saved on this device.'
-      );
-      return;
-    }
-
-    setSaveState('saving');
-    setStatus('Restoring the account copy from this device…');
-    try {
-      const originatingManager = managerRef.current;
-      const { restoreAccountProjectFromDevice } =
-        await import('./lib/projectIdentityTransfer');
-      const restored = await restoreAccountProjectFromDevice(
-        localDocument,
-        summary,
-        {
-          archive: () => handleArchiveLocalSources(true),
-          currentDocument: () =>
-            managerRef.current === originatingManager
-              ? (originatingManager?.document ?? null)
-              : null,
-          remoteVersions: remoteVersionsRef.current
-        }
-      );
-      await acceptAccountDocument(
-        restored.document,
-        localDocument,
-        restored.project
-      );
-      setStatus('Restored the account copy from this device.');
-    } catch (error) {
-      if (error instanceof ApiError && error.status === 409) {
-        setSaveState('repair');
-        setStatus(
-          'The account record changed during restore, so nothing was overwritten. Retry after checking the other device.'
-        );
-        return;
-      }
-      if (error instanceof ApiError && error.status === 401) {
-        remoteVersionsRef.current.clear();
-        endCloudSettingsSession();
-      }
-      setCloudAvailable(false);
-      setSaveState('repair');
-      setStatus(
-        `${errorMessage(error, 'Could not restore the account copy.')} Your work remains saved on this device.`
-      );
-    }
+    await run.restoreUnavailableAccountProject(
+      accountRestoreHost(),
+      localDocument
+    );
   }
 
   /**
@@ -25007,27 +24619,17 @@ export function App() {
 
   async function handleExportInteractionLog() {
     try {
-      const diagnostics = await interactionDiagnostics();
-      const entries = await diagnostics.listInteractionDiagnostics();
-      if (entries.length === 0) {
+      const file = await (
+        await interactionDiagnostics()
+      ).interactionLogFile(KERNEL_BUILD);
+      if (!file) {
         reportSupportExport(
           'No direct-edit attempts have been recorded on this device yet.'
         );
         return;
       }
-      const bundle = diagnostics.createInteractionDiagnosticBundle(
-        entries,
-        KERNEL_BUILD
-      );
-      const fileName = `openzcad-interaction-log-${bundle.capturedAt.slice(0, 10)}.json`;
-      downloadText(
-        fileName,
-        `${JSON.stringify(bundle, null, 2)}\n`,
-        'application/json'
-      );
-      reportSupportExport(
-        `Exported ${bundle.summary.total} recorded direct-edit attempts (${bundle.summary.byOutcome.refused} refused) to ${fileName}.`
-      );
+      downloadText(file.fileName, file.text, 'application/json');
+      reportSupportExport(file.message);
     } catch (error) {
       reportSupportExport(
         errorMessage(error, 'Interaction log export failed.')
@@ -30338,224 +29940,112 @@ export function App() {
     return changed;
   }
 
-  /** The conversion dialog's refusal for something outside the conversion. */
-  function unitsConversionRefusalOf(message: string): ConvertUnitsOutcome {
+  /**
+   * The Convert units dialog's host, read when each step runs: the steps
+   * themselves load with the dialog's first check (`lib/unitsConversionRun`).
+   */
+  function unitsConversionHost(): UnitsConversionRun.UnitsConversionHost {
     return {
-      ok: false,
-      refusals: [
-        { stage: 'payload', code: 'unavailable', subject: 'document', message }
-      ]
+      manager: () => managerRef.current,
+      sources: unitsConversionSourcesRef.current,
+      editRefusal: () => {
+        const reason = editDisabledReasonRef.current;
+        if (!reason) return null;
+        return projectOpenElsewhereRef.current
+          ? PROJECT_OPEN_ELSEWHERE_NOTICE
+          : cannotSentence('convert stored units', reason);
+      },
+      ownership: () =>
+        shareSessionRef.current ? null : projectOwnershipRef.current,
+      openElsewhereNotice: PROJECT_OPEN_ELSEWHERE_NOTICE,
+      deviceOnlyHistory: () => sharedAccountProjectRef.current,
+      collaboration: () => unitsConversionRoomRef.current,
+      showConverted: (result) => {
+        const next = result.document;
+        recordLocalCommit(next, result.checkpoint.derived.bodyRepresentations);
+        clearAutoFrame();
+        // Every mesh on screen is in the unit being left.
+        geometry.invalidate();
+        setPreviewDoc(null);
+        setDoc(next);
+        setSelectedFeatureNode(null);
+        setSelectedTopology(null);
+        setSelectedEdges([]);
+        setSelectedBodyIds([]);
+        setSelectedSketchProfileId(null);
+        setSelectedProfiles([]);
+        setTool(null);
+      },
+      setStatus
     };
   }
 
-  /**
-   * I03 phase 6: checks converting the open project to `to` in a disposable
-   * worker, for the manager that will commit it (its actor's undo history).
-   * With `expectedProjectId`, refuses (`stale`) unless that project is open.
-   * A passing check is bound to the exact document it read
-   * ({@link unitsConversionSourcesRef}); only that document can commit it.
-   */
   async function prepareStoredUnitsConversion(
     to: ConvertibleUnit,
     signal?: AbortSignal,
     expectedProjectId?: string
   ): Promise<UnitsConversionPreparation> {
-    const manager = managerRef.current;
-    if (!manager) throw new Error('No project is open to convert.');
-    const source = manager.document;
-    if (
-      expectedProjectId !== undefined &&
-      source.projectId !== expectedProjectId
-    )
-      return {
-        ok: false,
-        sourceVersion: source.version,
-        warnings: [],
-        refusals: [
-          {
-            stage: 'payload',
-            code: 'stale',
-            subject: 'document',
-            message:
-              'A different project is open now than the one to convert. Nothing was converted.'
-          }
-        ]
-      };
-    const { prepareUnitsConversionInWorker } =
-      await import('./lib/unitsConversionWorkerClient');
-    const preparation = await prepareUnitsConversionInWorker(source, to, {
-      actorUserId: manager.actorUserId,
-      ...(signal ? { signal } : {})
-    });
-    if (preparation.ok)
-      unitsConversionSourcesRef.current.set(preparation, source);
-    return preparation;
+    const run = await loadUnitsConversionRun();
+    return run.prepareStoredUnitsConversion(
+      unitsConversionHost(),
+      to,
+      signal,
+      expectedProjectId
+    );
   }
 
-  /**
-   * I03 phase 6: converts the open project's stored units in place, after
-   * the safety checkpoint (plan §5.2, §5.3). `commitUnitsConversion` reads
-   * the manager, the room and the clock when it commits, not when this
-   * render was made. It refuses as `stale`, before writing anything, unless
-   * the active manager still holds the exact project and document the check
-   * read, and writes the checkpoint only once this tab's claim on that
-   * project's storage is confirmed (the wait autosave makes, so a second
-   * tab's newer save is never overwritten). Only an applied conversion is
-   * put on screen.
-   */
   async function convertStoredUnitsInPlace(
     prepared: PreparedConversion
   ): Promise<ConvertUnitsOutcome> {
-    const source = unitsConversionSourcesRef.current.get(prepared);
-    if (!source)
-      return {
-        ok: false,
-        refusals: [
-          {
-            stage: 'payload',
-            code: 'stale',
-            subject: 'document',
-            message:
-              'This check is not for the project open now. Check the conversion again.'
-          }
-        ]
-      };
-    const reason = editDisabledReasonRef.current;
-    if (reason)
-      return unitsConversionRefusalOf(
-        projectOpenElsewhereRef.current
-          ? PROJECT_OPEN_ELSEWHERE_NOTICE
-          : cannotSentence('convert stored units', reason)
-      );
-    const {
-      CONVERT_UNIT_WORDS,
-      commitUnitsConversion,
-      unitsConversionWriteAccess
-    } = await import('./lib/unitsConversion');
-    const result = await commitUnitsConversion(
-      () => managerRef.current,
-      prepared,
-      {
-        expectedProjectId: source.projectId,
-        expectedDocument: source,
-        confirmWriteAccess: (document) =>
-          unitsConversionWriteAccess(
-            () =>
-              shareSessionRef.current ? null : projectOwnershipRef.current,
-            document.projectId,
-            PROJECT_OPEN_ELSEWHERE_NOTICE
-          ),
-        writeAccessLostMessage: PROJECT_OPEN_ELSEWHERE_NOTICE,
-        deviceOnlyHistory: sharedAccountProjectRef.current,
-        collaboration: () => unitsConversionRoomRef.current,
-        now: () => Date.now()
-      }
-    );
-    if (!result.ok) return { ok: false, refusals: result.refusals };
-    const next = result.document;
-    recordLocalCommit(next, result.checkpoint.derived.bodyRepresentations);
-    clearAutoFrame();
-    // Every mesh on screen is in the unit being left.
-    geometry.invalidate();
-    setPreviewDoc(null);
-    setDoc(next);
-    setSelectedFeatureNode(null);
-    setSelectedTopology(null);
-    setSelectedEdges([]);
-    setSelectedBodyIds([]);
-    setSelectedSketchProfileId(null);
-    setSelectedProfiles([]);
-    setTool(null);
-    const { from, to } = prepared.payload;
-    const message = `Converted stored units to ${CONVERT_UNIT_WORDS[to]}. “${unitsConvertCheckpointName(from, to)}” was saved first: restore it from Revisions to go back.`;
-    setStatus(message);
-    return { ok: true, message };
+    const run = await loadUnitsConversionRun();
+    return run.convertStoredUnitsInPlace(unitsConversionHost(), prepared);
   }
   const convertStoredUnitsInPlaceRef = useRef(convertStoredUnitsInPlace);
   convertStoredUnitsInPlaceRef.current = convertStoredUnitsInPlace;
   const prepareStoredUnitsConversionRef = useRef(prepareStoredUnitsConversion);
   prepareStoredUnitsConversionRef.current = prepareStoredUnitsConversion;
 
-  /**
-   * I03 phase 6, "Convert a copy" (plan §5.3): duplicates the project the
-   * usual way, recording the original in the copy's `branchedFrom`, opens
-   * the copy, checks the conversion again on the copy and converts it in
-   * place there. The original is never changed. Each step after the copy
-   * opens runs through refs, so it acts for the copy's manager and room,
-   * not the original's, and both the check and the commit are bound to the
-   * copy's id: a project opened meanwhile (an accepted invitation, say)
-   * refuses instead of being converted.
-   */
-  async function convertStoredUnitsCopy(
-    to: ConvertibleUnit,
-    onStep: (step: ConvertCopyStep) => void
-  ): Promise<ConvertUnitsOutcome> {
-    const current = managerRef.current?.document;
-    if (!current)
-      return unitsConversionRefusalOf('No project is open to convert.');
-    const project =
-      projects.find((summary) => summary.projectId === current.projectId) ??
-      summarizeLocalDocument(current, DEFAULT_PROJECT_ORGANIZATION);
-    const { CONVERT_UNIT_WORDS, unitsConvertCopyBranchReason } =
-      await import('./lib/unitsConversion');
-    onStep('copying');
-    // The copy's status line is replaced by this run's outcome, so a
-    // measurement-copy warning rides along in it (#2433).
-    let measurementWarning = '';
-    const copyId = await handleDuplicateProject(project, undefined, {
-      branchReason: unitsConvertCopyBranchReason(to),
-      onMeasurementWarning: (warning) => {
-        measurementWarning = ` ${warning}`;
-      }
-    });
-    if (!copyId)
-      return unitsConversionRefusalOf(
-        `${project.name} could not be copied, so nothing was converted.`
-      );
-    await handleOpenProject(copyId);
-    const opened = managerRef.current?.document;
-    if (opened?.projectId !== copyId)
-      return {
-        ...unitsConversionRefusalOf(
-          `The copy was made but did not open. Open it from the project list and convert it there.${measurementWarning}`
-        )
-      };
-    const notConverted = `The copy “${opened.name}” is open, still stored in ${CONVERT_UNIT_WORDS[opened.units]}. ${project.name} is unchanged.${measurementWarning}`;
-    onStep('checking');
-    const preparation = await prepareStoredUnitsConversionRef.current(
-      to,
-      undefined,
-      copyId
-    );
-    if (!preparation.ok)
-      return {
-        ok: false,
-        context: notConverted,
-        refusals: preparation.refusals
-      };
-    onStep('converting');
-    const outcome = await convertStoredUnitsInPlaceRef.current(preparation);
-    if (!outcome.ok) return { ...outcome, context: notConverted };
-    const message = `Made “${opened.name}” and converted it to ${CONVERT_UNIT_WORDS[to]}. ${project.name} is unchanged. “${unitsConvertCheckpointName(preparation.payload.from, to)}” was saved in the copy first.${copyLineageNote(opened, project.name)}${measurementWarning}`;
-    setStatus(message);
-    return { ok: true, message };
-  }
-
   /** Runs "Convert a copy", reporting each step (and its target) to the dialog. */
   function startStoredUnitsCopy(to: ConvertibleUnit) {
     setConvertUnitsCopy({ to, step: 'copying' });
-    convertStoredUnitsCopy(to, (step) =>
-      setConvertUnitsCopy({ to, step })
-    ).then(
-      (outcome) => setConvertUnitsCopy({ to, outcome }),
-      (error: unknown) =>
-        setConvertUnitsCopy({
+    unitsConversionRun()
+      .then((run) =>
+        run.convertStoredUnitsCopy(
+          {
+            openDocument: () => managerRef.current?.document,
+            listed: (projectId) =>
+              projects.find((summary) => summary.projectId === projectId),
+            duplicate: (project, branchReason, onMeasurementWarning) =>
+              handleDuplicateProject(project, undefined, {
+                branchReason,
+                onMeasurementWarning
+              }),
+            openProject: handleOpenProject,
+            // Through refs: the copy's manager and room, not the original's.
+            prepare: (unit, projectId) =>
+              prepareStoredUnitsConversionRef.current(
+                unit,
+                undefined,
+                projectId
+              ),
+            convert: (prepared) =>
+              convertStoredUnitsInPlaceRef.current(prepared),
+            setStatus
+          },
           to,
-          outcome: unitsConversionRefusalOf(
-            errorMessage(error, 'The copy could not be converted.')
-          )
-        })
-    );
+          (step) => setConvertUnitsCopy({ to, step })
+        )
+      )
+      .then(
+        (outcome) => setConvertUnitsCopy({ to, outcome }),
+        (error: unknown) =>
+          setConvertUnitsCopy({
+            to,
+            outcome: unitsConversionRefusalOf(
+              errorMessage(error, 'The copy could not be converted.')
+            )
+          })
+      );
   }
 
   /** L09: sets or clears the print clearance; answers with a refusal. */
