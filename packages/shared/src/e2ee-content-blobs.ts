@@ -77,3 +77,10 @@ export interface E2eeBlobFinalizeResponse {
 export interface E2eeBlobLookupResponse {
   readonly blobId: string | null;
 }
+
+/** `DELETE /api/e2ee/projects/:id/blobs`, one bounded owner cleanup batch. */
+export interface E2eeBlobCleanupResponse {
+  readonly deletedBlobs: number;
+  readonly deletedBytes: number;
+  readonly more: boolean;
+}

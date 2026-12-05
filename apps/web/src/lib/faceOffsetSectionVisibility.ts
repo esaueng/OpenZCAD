@@ -66,9 +66,6 @@ export interface OffsetFaceExtent {
   normal: Vector3;
 }
 
-/** The axis a canonical section plane cuts across. */
-const CUT_AXIS = { XY: 'z', XZ: 'y', YZ: 'x' } as const;
-
 /**
  * Whether the section view on screen hides part of a face being offset, or
  * part of where its preview puts it.
@@ -105,7 +102,9 @@ export function sectionHidesFaceOffset(
       ? input.previewOffset
       : 0;
   const { normal: cut, constant } = sectionClippingPlane(section);
-  const axis = CUT_AXIS[section.plane];
+  // The coordinates the cut is measured along: the one axis of a canonical
+  // plane, every axis an oblique (picked face) normal leans on.
+  const measured = AXES.filter((each) => cut[each] !== 0);
   const boxes: BoundingBox[] = [];
   const moved = input.movedTopologyIds ? new Set(input.movedTopologyIds) : null;
   for (const { topologyId, bounds, normal } of input.faces) {
@@ -129,7 +128,7 @@ export function sectionHidesFaceOffset(
   // The slack scales with the coordinate the cut is measured along only: a
   // face far from the origin across the plane keeps a fine tolerance along
   // the cut axis, where the mesh still resolves it.
-  let scale = Math.max(1, Math.abs(section.offset));
+  let scale = Math.max(1, Math.abs(section.offset), Math.abs(constant));
   for (const box of boxes) {
     for (const each of AXES) {
       const low = box.min[each];
@@ -138,15 +137,22 @@ export function sectionHidesFaceOffset(
         return false;
       }
     }
-    scale = Math.max(scale, Math.abs(box.min[axis]), Math.abs(box.max[axis]));
+    for (const each of measured) {
+      scale = Math.max(scale, Math.abs(box.min[each]), Math.abs(box.max[each]));
+    }
   }
   const clearance = scale * FLOAT32_CLIP_SLACK;
-  // Canonical sections have one nonzero normal component, so the box's
-  // lowest signed distance is at one of its two opposite corners.
-  return boxes.some(
-    (box) =>
-      Math.min(cut.dot(box.min), cut.dot(box.max)) + constant < -clearance
-  );
+  // The box's lowest signed distance is at the corner that takes, on each
+  // axis, the end the clipping normal points away from. Two opposite corners
+  // were enough for a canonical cut, but not for an oblique one: a face can
+  // cross it with both of those corners on the kept side.
+  return boxes.some((box) => {
+    let lowest = constant;
+    for (const each of AXES) {
+      lowest += cut[each] * (cut[each] >= 0 ? box.min[each] : box.max[each]);
+    }
+    return lowest < -clearance;
+  });
 }
 
 /**

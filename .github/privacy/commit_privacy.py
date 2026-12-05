@@ -1,6 +1,6 @@
 import json
 from pathlib import Path
-from history_privacy import select_event
+from history_privacy import PrivacyError, select_event
 import os
 import re
 import sys
@@ -317,7 +317,7 @@ def main(publish=False):
 if __name__ == "__main__":
     try:
         sys.exit(main(publish="--publish" in sys.argv))
-    except (CheckError, KeyError, TypeError, OSError, AssertionError) as error:
+    except (CheckError, PrivacyError, KeyError, TypeError, ValueError, OSError, AssertionError) as error:
         message = str(error) if isinstance(error, CheckError) else "Commit privacy verification failed; details redacted."
         print("::error::" + message)
         sys.exit(1)

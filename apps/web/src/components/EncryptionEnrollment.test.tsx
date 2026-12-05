@@ -17,8 +17,10 @@ vi.mock('../lib/e2ee/accountKeys', async (original) => ({
 const { EncryptionFlowError, isPqPendingDevice, needsPqCredentialUnlock } =
   await import('../lib/e2ee/accountKeys');
 const {
+  AWAITING_GRANT_TEXT,
   CREDENTIAL_EACH_TIME_TEXT,
   EnrollPanel,
+  PQ_KEYS_LOST_TEXT,
   PQ_PENDING_DEVICE_TEXT,
   statusLine,
   UNLOCK_FRESHNESS_NOTE
@@ -278,5 +280,95 @@ describe('a device a credential unlocked for this page (#2619 final note)', () =
     const line = statusLine(account, false, true);
     expect(line.tone).toBe('good');
     expect(line.text).not.toContain(CREDENTIAL_EACH_TIME_TEXT);
+  });
+});
+
+describe('an approval whose grant never reached this device (#2618)', () => {
+  const key = new Uint8Array(65).fill(4);
+  const account = {
+    device: {
+      deviceId: 'dev_phone',
+      label: 'Phone',
+      signingPublicKey: key,
+      awaitingGrant: true,
+      approval: { id: 'apr_1' }
+    },
+    deviceStatus: 'pending',
+    unlocked: false,
+    historical: null,
+    unlockError: null,
+    list: {
+      floor: { sequence: 4 },
+      devices: [{ deviceId: 'dev_phone', signingKey: key, pq: {} }]
+    }
+  } as unknown as AccountView;
+
+  it('says the approval did not finish, and offers to resume it', () => {
+    const line = statusLine(account, false, true);
+    expect(line.title).toBe('Finish approving this device');
+    expect(line.text).toBe(AWAITING_GRANT_TEXT);
+    render(
+      <EnrollPanel
+        account={account}
+        ctx={{ userId: 'user_alice' } as E2eeContext}
+        busy={false}
+        run={vi.fn()}
+        setStep={vi.fn()}
+        passkey={false}
+        onUnlock={vi.fn()}
+        step={null}
+      />
+    );
+    expect(
+      screen.getByRole('heading', { name: 'Finish approving this device' })
+    ).toBeVisible();
+    expect(
+      screen.getByRole('button', { name: 'Resume approval' })
+    ).toBeVisible();
+  });
+});
+
+describe('a device that lost its post-quantum keys (#2618)', () => {
+  it('offers a replacement instead of an approval under its old id', () => {
+    const onReplace = vi.fn();
+    render(
+      <EnrollPanel
+        account={
+          {
+            device: { deviceId: 'dev_mac', label: 'Mac' },
+            deviceStatus: 'certified',
+            unlocked: false,
+            historical: null,
+            unlockError: 'This device has no post-quantum keys.',
+            list: {
+              floor: { sequence: 4 },
+              devices: [{ deviceId: 'dev_mac', pq: { mlKemKeyHash: 'x' } }]
+            }
+          } as unknown as AccountView
+        }
+        ctx={{ userId: 'user_alice' } as E2eeContext}
+        busy={false}
+        run={vi.fn()}
+        setStep={vi.fn()}
+        passkey={false}
+        pqCredential
+        pqKeysLost
+        onReplace={onReplace}
+        onUnlock={vi.fn()}
+        step={null}
+      />
+    );
+    expect(screen.getByText(PQ_KEYS_LOST_TEXT)).toBeVisible();
+    expect(
+      screen.queryByRole('button', { name: 'Ask for approval' })
+    ).toBeNull();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Replace this device' })
+    );
+    expect(onReplace).toHaveBeenCalledOnce();
+    // The page-only unlock stays on offer.
+    expect(
+      screen.getByRole('button', { name: 'Enter recovery key' })
+    ).toBeVisible();
   });
 });

@@ -82,7 +82,10 @@ manifest() {
   # The inputs the WASM is built from, so pkg.test.ts (in CI, which has no
   # Rust) fails when a source change is committed without rebuilding pkg/.
   local sources
-  sources="$(cd "$crate" && { printf '%s\n' Cargo.toml Cargo.lock rust-toolchain.toml; find src -type f; } | LC_ALL=C sort)"
+  sources="$(cd "$crate" && {
+    printf '%s\n' Cargo.toml Cargo.lock rust-toolchain.toml vendor/mls-rs/Cargo.toml
+    find src vendor/mls-rs/src -type f
+  } | LC_ALL=C sort)"
   first=1
   while IFS= read -r file; do
     [[ $first == 1 ]] || printf ',\n'

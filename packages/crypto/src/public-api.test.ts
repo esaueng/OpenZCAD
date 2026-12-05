@@ -96,7 +96,10 @@ it('keeps Seal 2, hybrid signatures, ML-KEM, ML-DSA and the post-quantum account
     'sealContactsEntriesHybrid',
     'verifyContactsListHybrid',
     'verifySealedContactsChainHybrid',
-    'verifySealedContactsListHybrid'
+    'verifySealedContactsListHybrid',
+    // Signed sealed-settings and preference writes (#2667 question 4).
+    'signHybridAccountRecordWrite',
+    'verifyHybridAccountRecordWrite'
   ];
   const postQuantumNames = [
     ...seal2Names,

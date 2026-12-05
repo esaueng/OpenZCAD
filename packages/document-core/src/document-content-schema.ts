@@ -1,4 +1,5 @@
 import {
+  documentCommandUpdateKinds,
   documentNodesWithHistory,
   filletRadiusStationsProblem,
   filletVertexRadiiProblem,
@@ -1166,6 +1167,30 @@ function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+const PROFILE_OPERATION_SCHEMA_VERSION = 165;
+
+/** F01: an older reader would build a standalone body in place of Add or Cut. */
+export function assertProfileOperationContentSchema(
+  kind: unknown,
+  data: unknown,
+  version: unknown
+): void {
+  if (kind !== 'revolve' && kind !== 'sweep' && kind !== 'loft') return;
+  if (!record(data)) return;
+  if (data.operation !== undefined)
+    assertMinimumProjectSchema(
+      version,
+      PROFILE_OPERATION_SCHEMA_VERSION,
+      `${kind} operation fields`
+    );
+  if (data.targetBodyId !== undefined)
+    assertMinimumProjectSchema(
+      version,
+      PROFILE_OPERATION_SCHEMA_VERSION,
+      `${kind} targetBodyId fields`
+    );
+}
+
 /** Inspect only known command carriers, including saved undo/redo log copies. */
 export function assertDocumentContentCommandSchema(
   document: Pick<
@@ -1173,19 +1198,20 @@ export function assertDocumentContentCommandSchema(
     'schemaVersion' | 'commandLog' | 'editHistory'
   > & {
     /**
-     * The entities commands may name, when known: an S07 point-free tangent
-     * needs v164 only when one side is an arc, which the command alone does
-     * not say.
+     * Nodes can identify an arc in a point-free tangent or the kind of a
+     * feature changed by a patch.
      */
     nodes?: Record<string, unknown>;
   }
 ): void {
-  const pending: unknown[] = [document.commandLog];
+  const commandLogs: unknown[] = [document.commandLog];
   for (const entry of document.editHistory?.entries ?? [])
     for (const change of entry.changes)
       if (change.field === 'commandLog')
-        pending.push(change.before, change.after);
+        commandLogs.push(change.before, change.after);
+  const pending = [...commandLogs];
   const seen = new Set<object>();
+  let updateKinds: ReturnType<typeof documentCommandUpdateKinds> | undefined;
   // Objects whose kind or fields need a newer schema: a projection (v33)
   // or a point (v59), wherever a saved command carries one.
   const object = (value: unknown) => {
@@ -1446,6 +1472,35 @@ export function assertDocumentContentCommandSchema(
       assertTransformStampsSchema(command.payload, document.schemaVersion);
     if (command.kind === 'feature.hole')
       assertHoleContentSchema(command.payload, document.schemaVersion);
+    if (
+      command.kind === 'feature.revolve' ||
+      command.kind === 'feature.sweep' ||
+      command.kind === 'feature.loft'
+    )
+      assertProfileOperationContentSchema(
+        command.kind.slice('feature.'.length),
+        command.payload,
+        document.schemaVersion
+      );
+    // These fields predate v165 on other feature kinds. Resolve what the
+    // patch edits at its position in the log before applying the gate.
+    if (
+      command.kind === 'feature.update' &&
+      !(
+        Number.isSafeInteger(document.schemaVersion) &&
+        document.schemaVersion >= PROFILE_OPERATION_SCHEMA_VERSION
+      ) &&
+      record(command.payload.data) &&
+      (command.payload.data.operation !== undefined ||
+        command.payload.data.targetBodyId !== undefined)
+    ) {
+      updateKinds ??= documentCommandUpdateKinds(commandLogs, document);
+      assertProfileOperationContentSchema(
+        updateKinds.get(command.payload) ?? command.payload.data.featureKind,
+        command.payload.data,
+        document.schemaVersion
+      );
+    }
     // A hole patch names its kind (the History edit sends the whole data).
     if (
       record(command.payload.data) &&
@@ -1899,6 +1954,12 @@ export function assertDocumentContentSchema(document: ProjectDocument): void {
       )
         assertDrawingFormatSchema(document.schemaVersion);
   for (const node of documentNodesWithHistory(document)) {
+    if (node.kind === 'feature')
+      assertProfileOperationContentSchema(
+        node.data.featureKind,
+        node.data,
+        document.schemaVersion
+      );
     if (node.kind === 'sketch-object')
       assertSketchObjectContentSchema(
         node.data,

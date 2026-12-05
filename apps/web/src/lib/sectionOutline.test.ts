@@ -5,14 +5,18 @@ import {
   type BodyRepresentation,
   type ProjectDocument
 } from '@openzcad/shared';
+import type { SectionViewSettings } from '@openzcad/viewport';
 import {
   describeSectionOutline,
   measurementAnnotationsOnScreen,
   resolveSectionOutline,
   sectionOutlineExportable,
   sectionOutlineFor,
+  sectionOnPickedFace,
   sectionOutlineFromReport,
+  sectionRefusalDetail,
   sectionSourceOf,
+  SECTION_ON_PICKED_FACE_DETAIL,
   writeSectionDxf,
   type ViewportGeometry,
   type ViewportStandIn
@@ -906,5 +910,69 @@ describe('measurement labels are placed against the drawing', () => {
       onScreen(document, [toBodyId('body_b')])
     );
     expect(hidden).not.toHaveProperty('extent');
+  });
+});
+
+describe('a cut left on the face it was picked from', () => {
+  // The top face of a 10 mm cube, picked: the cut sits on it at offset 0.
+  const onTop = (offset: number): SectionViewSettings => ({
+    plane: 'XY',
+    source: {
+      kind: 'reference',
+      ref: {
+        type: 'frame',
+        frame: {
+          origin: { x: 5, y: 5, z: 10 },
+          xAxis: { x: 1, y: 0, z: 0 },
+          yAxis: { x: 0, y: 1, z: 0 },
+          zAxis: { x: 0, y: 0, z: 1 }
+        }
+      },
+      label: 'Face 6 · Body 1'
+    },
+    basis: { origin: [5, 5, 10], normal: [0, 0, 1] },
+    offset
+  });
+
+  it('is told apart from a cut moved into the body or an axis cut', () => {
+    expect(sectionOnPickedFace(onTop(0))).toBe(true);
+    expect(sectionOnPickedFace(onTop(-0.05))).toBe(false);
+    expect(sectionOnPickedFace({ plane: 'XY', offset: 0 })).toBe(false);
+  });
+
+  it('says to move the cut into the body instead of that it misses', () => {
+    const misses = { reason: 'plane-misses-body' } as const;
+    expect(sectionRefusalDetail(misses, { onPickedFace: true })).toBe(
+      'The cut lies on the picked face · move it into the body.'
+    );
+    expect(
+      sectionRefusalDetail({ reason: 'empty-section' }, { onPickedFace: true })
+    ).toBe(SECTION_ON_PICKED_FACE_DETAIL);
+    // Any other cut keeps its own sentence.
+    expect(sectionRefusalDetail(misses)).toBe(
+      'The section plane does not pass through this body.'
+    );
+    // A refusal that is not about the plane touching keeps its own, too.
+    expect(
+      sectionRefusalDetail({ reason: 'area-mismatch' }, { onPickedFace: true })
+    ).toBe('Area is approximate for this cut.');
+  });
+
+  it('reaches the panel from the exact section of a flush cut', async () => {
+    const sectionOutline = vi.fn(async () =>
+      report(
+        [],
+        [{ bodyId: 'body_a', reason: 'plane-misses-body', message: 'misses' }]
+      )
+    );
+    const state = await resolveSectionOutline(
+      { sectionOutline },
+      onScreen(document, [toBodyId('body_a')]),
+      onTop(0)
+    );
+    expect(state).toEqual({
+      kind: 'refused',
+      detail: SECTION_ON_PICKED_FACE_DETAIL
+    });
   });
 });

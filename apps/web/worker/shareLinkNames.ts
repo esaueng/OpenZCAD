@@ -1,4 +1,9 @@
 import { cachedSchemaProbe } from '@openzcad/cloudflare-adapters';
+import {
+  ACCOUNT_RECORD_KEY_CHANGED_CODE,
+  ACCOUNT_RECORD_KEY_CHANGED_MESSAGE,
+  accountRecordKeyFence
+} from './accountRecordKey';
 
 /**
  * The owner's names for the share links of end-to-end encrypted projects
@@ -7,8 +12,9 @@ import { cachedSchemaProbe } from '@openzcad/cloudflare-adapters';
  * (`src/lib/e2ee/sealedShareLinkNames.ts`). The Worker never reads a name.
  * It checks only what the sealed record's plaintext header says: the layout
  * version and the sequence, which must rise with every write, so no device
- * (or a replayed request) can store an older record over a newer one. The
- * browser owns the merge: a write states the revision it last read, and a
+ * (or a replayed request) can store an older record over a newer one, and
+ * the commitment, which must name the account key the device list
+ * certifies now (`accountRecordKey.ts`, #2618). The browser owns the merge: a write states the revision it last read, and a
  * second device writing at once is told the current copy, merges it and
  * writes again.
  */
@@ -182,22 +188,25 @@ export async function saveShareLinkNames(
   now = new Date().toISOString()
 ): Promise<ShareLinkNamesSnapshot> {
   const revision = input.expectedRevision + 1;
+  const fence = await accountRecordKeyFence(db, userId, input.record);
+  if (!fence) refuseStaleKey();
   const result =
     input.expectedRevision === 0
       ? await db
           .prepare(
             `INSERT INTO e2ee_share_link_names
                (user_id, revision, sequence, record, updated_at)
-             VALUES (?, 1, ?, ?, ?)
+             SELECT ?, 1, ?, ?, ? WHERE ${fence.sql}
              ON CONFLICT(user_id) DO NOTHING`
           )
-          .bind(userId, input.sequence, input.record, now)
+          .bind(userId, input.sequence, input.record, now, ...fence.binds)
           .run()
       : await db
           .prepare(
             `UPDATE e2ee_share_link_names
              SET revision = ?, sequence = ?, record = ?, updated_at = ?
-             WHERE user_id = ? AND revision = ? AND sequence < ?`
+             WHERE user_id = ? AND revision = ? AND sequence < ?
+               AND ${fence.sql}`
           )
           .bind(
             revision,
@@ -206,13 +215,13 @@ export async function saveShareLinkNames(
             now,
             userId,
             input.expectedRevision,
-            input.sequence
+            input.sequence,
+            ...fence.binds
           )
           .run();
   if (result.meta?.changes !== 1) {
-    throw new ShareLinkNamesConflictError(
-      await loadShareLinkNames(db, userId)
-    );
+    if (await fence.moved()) refuseStaleKey();
+    throw new ShareLinkNamesConflictError(await loadShareLinkNames(db, userId));
   }
   return {
     revision,
@@ -220,6 +229,14 @@ export async function saveShareLinkNames(
     record: input.record,
     updatedAt: now
   };
+}
+
+function refuseStaleKey(): never {
+  throw new ShareLinkNamesRequestError(
+    409,
+    ACCOUNT_RECORD_KEY_CHANGED_CODE,
+    ACCOUNT_RECORD_KEY_CHANGED_MESSAGE
+  );
 }
 
 /** Profile erasure removes the names with the rest of the profile. */

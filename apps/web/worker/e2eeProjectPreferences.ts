@@ -2,8 +2,9 @@
  * The account's "Encrypt new projects" opt-in (ADR-024 Phase 4, decision
  * D2). The browser writes a canonical record MAC'd under its account key;
  * the Worker cannot verify the MAC and does not try. It checks what it can —
- * the record is canonical, names this account, and moves the sequence
- * forward — and reads `encrypt_new_projects` for one purpose: refusing new
+ * the record is canonical, names this account, moves the sequence forward,
+ * and comes with the signature of a device the account's newest device
+ * list certifies (`admitAccountRecordWrite`, #2667 question 4) — and reads `encrypt_new_projects` for one purpose: refusing new
  * plaintext projects once an account has opted in.
  *
  * Served under `/api/e2ee/project-preferences` by `handleE2eeRequest`, which
@@ -27,6 +28,7 @@ import {
   STALE_PREFERENCE_KEY,
   preferenceRecordAdmission
 } from './e2eePqAccountKeys';
+import { admitAccountRecordWrite } from './accountRecordWrites';
 
 export const PROJECT_PREFERENCES_ROUTE = '/api/e2ee/project-preferences';
 
@@ -237,6 +239,23 @@ export async function handleProjectPreferenceRequest(
     const { status, code, message } = admission.refusal;
     return refusal(status, code, message);
   }
+  // #2667 question 4: only a device the account's newest device list
+  // certifies may store a record. The Worker cannot check the MAC, so
+  // without this a session alone could store a forged maximum-sequence
+  // record no device could ever follow. Its device list is fenced into the
+  // write with the key rule's guard.
+  const signedWrite = () =>
+    admitAccountRecordWrite(db, userId, input.recordSignature, {
+      record: 'project-preferences',
+      content: recordBytes,
+      mac,
+      expectedRevision: 0
+    });
+  let signed = await signedWrite();
+  if ('refusal' in signed) {
+    const { status, code, message } = signed.refusal;
+    return refusal(status, code, message);
+  }
   if (defaultOn && !decoded.encryptNewProjects) {
     return refusal(
       409,
@@ -279,7 +298,14 @@ export async function handleProjectPreferenceRequest(
       .prepare(`SELECT 1 AS held WHERE ${guard.sql}`)
       .bind(...guard.binds)
       .first<{ held: number }>()) !== null;
-  let guard = admission.guard;
+  const withSigner = (
+    keyRule: { sql: string; binds: unknown[] },
+    signer: { fence: { sql: string; binds: (string | number)[] } }
+  ) => ({
+    sql: `(${keyRule.sql}) AND (${signer.fence.sql})`,
+    binds: [...keyRule.binds, ...signer.fence.binds]
+  });
+  let guard = withSigner(admission.guard, signed);
   let written = await upsert(guard);
   // The device list moved between the check and the write. Asked again:
   // a rotation (or the floor) refuses the record now; an append that kept
@@ -303,7 +329,14 @@ export async function handleProjectPreferenceRequest(
       const { status, code, message } = STALE_PREFERENCE_KEY;
       return refusal(status, code, message);
     }
-    guard = overtaken.guard;
+    // The signer must still be certified under the new head: a removal of
+    // it is a list change like any other.
+    signed = await signedWrite();
+    if ('refusal' in signed) {
+      const { status, code, message } = signed.refusal;
+      return refusal(status, code, message);
+    }
+    guard = withSigner(overtaken.guard, signed);
     written = await upsert(guard);
   }
   const row = await storedRow(db, userId);

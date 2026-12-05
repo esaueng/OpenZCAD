@@ -26,7 +26,7 @@ import {
   handleEncryptedLinkComments,
   isEncryptedLinkCommentsPath
 } from './e2eeShareComments';
-import { blobBucket } from './e2eeContentBlobs';
+import { blobBucket, sweepUnreferencedContentBlobs } from './e2eeContentBlobs';
 import type { E2eeInvitationHost } from './e2eeInvitations';
 import { withEncryptedProjectInfo } from './e2eeProjectDocuments';
 import { withProjectSharing } from './projectSharingListing';
@@ -261,6 +261,7 @@ import {
   updateAppSettings,
   withRequestCustomInstructions
 } from './settings';
+import { recordSignatureOf } from './accountRecordWrites';
 import {
   acceptInvitation,
   createInvitation,
@@ -2809,7 +2810,8 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
           !libraryEncrypted && settingsRequestOmitsReferenceDisplayUnit(body),
         keepStoredViewportFields,
         libraryEncrypted,
-        liveSession: await admittedSession(request, session, env)
+        liveSession: await admittedSession(request, session, env),
+        recordSignature: recordSignatureOf(body)
       }
     );
     // Only the switch turning off is news to the rooms. Settings save on every
@@ -4122,6 +4124,17 @@ export default {
             isE2eeDefaultOn(env, email)
         : undefined
     );
+    if (env.DB) {
+      try {
+        await sweepUnreferencedContentBlobs(
+          env.DB,
+          blobBucket(env),
+          projectBucket(env)
+        );
+      } catch (error) {
+        console.error('Encrypted file sweep failed.', error);
+      }
+    }
     await Promise.all([publishCensus(env), publishAdoption(env)]);
   },
   async fetch(

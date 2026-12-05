@@ -99,6 +99,7 @@ vi.mock('./e2ee/projectPreferences', () => preferences);
 
 afterEach(() => {
   vi.clearAllMocks();
+  vi.unstubAllEnvs();
   pinned.optedIn = false;
   unlocked.account = undefined;
 });
@@ -1066,6 +1067,95 @@ describe('the encrypt-new-projects decision fails closed (D2)', () => {
     ).rejects.toMatchObject({ code });
     expect(sentPlaintextTo('/api/projects')).toBe(false);
   }
+
+  it.each([
+    ['404', () => json({ enabled: false }, 404)],
+    [
+      'HTML',
+      () =>
+        new Response('<html></html>', {
+          headers: { 'content-type': 'text/html' }
+        })
+    ],
+    ['JSON without enabled', () => json({ defaultOn: true })],
+    ['JSON with a non-boolean enabled', () => json({ enabled: 'false' })]
+  ] as const)(
+    'requires positive config in an official build when the service returns %s, and retries after recovery',
+    async (_, config) => {
+      vi.stubEnv('OZ_REQUIRE_E2EE_CONFIG', '1');
+      account({ config });
+      await sendsNothing('E2EE_CONFIG_UNAVAILABLE');
+      await expect(
+        api.duplicateProject('proj_source', { document: device() })
+      ).rejects.toMatchObject({ code: 'E2EE_CONFIG_UNAVAILABLE' });
+      const folders = { expectedRevision: 0, format: 1, record: '{}' } as const;
+      for (const format of [1, 2] as const) {
+        await expect(
+          api.saveLibraryFolders({ ...folders, format })
+        ).rejects.toMatchObject({
+          code: 'E2EE_CONFIG_UNAVAILABLE',
+          message:
+            'Can’t reach the encryption service. Nothing was sent. Try again.'
+        });
+      }
+      expect(sentPlaintextTo('/api/library-folders')).toBe(false);
+      expect(encryptedModule.createEncryptedProject).not.toHaveBeenCalled();
+
+      account({ open: false });
+      await api.createProject({ name: 'Plain', initialDocument: device() });
+      await api.saveLibraryFolders(folders);
+      expect(sentPlaintextTo('/api/projects')).toBe(true);
+      expect(sentPlaintextTo('/api/library-folders')).toBe(true);
+    }
+  );
+
+  it('preserves a pinned opt-in in an official build', async () => {
+    vi.stubEnv('OZ_REQUIRE_E2EE_CONFIG', '1');
+    pinned.optedIn = true;
+    account({ config: () => json({}, 404) });
+    await sendsNothing('E2EE_PREFERENCE_UNVERIFIED');
+    account();
+    encryptedModule.createEncryptedProject.mockResolvedValue(created);
+    await expect(
+      api.createProject({ name: 'Secret', initialDocument: device() })
+    ).resolves.toBe(created);
+    expect(sentPlaintextTo('/api/projects')).toBe(false);
+  });
+
+  it('does not treat an official library config recheck as closed when the route disappears', async () => {
+    vi.stubEnv('OZ_REQUIRE_E2EE_CONFIG', '1');
+    const config = vi
+      .fn(() => json({}, 404))
+      .mockImplementationOnce(() =>
+        json({ enabled: true, projectsEnabled: true })
+      );
+    const preference = vi
+      .fn(() => json({}, 404))
+      .mockImplementationOnce(() => json({ preference: null }));
+    account({ config, preference });
+    await expect(
+      api.adoptProject(device(), 'user_1' as never)
+    ).rejects.toMatchObject({ code: 'E2EE_CONFIG_UNAVAILABLE' });
+    expect(sentPlaintextTo('/api/projects')).toBe(false);
+    expect(encryptedModule.createEncryptedProject).not.toHaveBeenCalled();
+  });
+
+  it('keeps plaintext projects and library writes on a self-host without the config route', async () => {
+    vi.stubEnv('OZ_REQUIRE_E2EE_CONFIG', '');
+    account({
+      config: () => json({}, 404),
+      preference: () => json({}, 404)
+    });
+    await expect(encryptsAccountLibrary()).resolves.toBe(false);
+    await api.createProject({ name: 'Plain', initialDocument: device() });
+    await api.saveLibraryFolders({
+      expectedRevision: 0,
+      format: 1,
+      record: '{}'
+    });
+    expect(sentPlaintextTo('/api/projects')).toBe(true);
+    expect(sentPlaintextTo('/api/library-folders')).toBe(true);
+  });
 
   it.each(['unset', 'off', 'unreachable'] as const)(
     'routes default-on creates and adoptions to encryption with an %s beta preference',

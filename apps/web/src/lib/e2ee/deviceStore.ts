@@ -68,6 +68,57 @@ export interface StoredDevice {
       readonly confirmed: boolean;
     };
   } | null;
+  /**
+   * This device joins by approval and has not finished it (#2618): until
+   * the grant verifies and this device adopts the approver's contacts
+   * head, it stays pending even once a certifying entry lists it, and
+   * never unlocks by device. Cleared with the request when the grant is
+   * accepted, or when a recovery key or passkey enrolls it instead.
+   * Absent on records from before it existed: such a record with an open
+   * request counts as waiting too (`deviceAwaitsGrant`), and clearing
+   * that request records it so.
+   */
+  readonly awaitingGrant?: boolean;
+  /**
+   * The listed device this one replaced because it lost its post-quantum
+   * keys (#2618): this browser's previous device id, whose entry the user
+   * removes once this one is certified. Informational only.
+   */
+  readonly replacesDeviceId?: string | null;
+  /**
+   * The Keychain key id of the device this one replaced (desktop): kept,
+   * keys and all, while that device is still listed, and removed once its
+   * entry is gone (`forgetReplacedDeviceKeys`). Null in browsers.
+   */
+  readonly replacedKeychainKeyId?: string | null;
+}
+
+/**
+ * Whether this device still waits for an approval grant (#2618): marked
+ * so, or a record from before the mark with a request open. Default-deny:
+ * a request a previous build left open may already have certified this
+ * device without a grant.
+ */
+export function deviceAwaitsGrant(
+  device: Pick<StoredDevice, 'awaitingGrant' | 'approval'>
+): boolean {
+  return (
+    device.awaitingGrant === true ||
+    (device.awaitingGrant === undefined && (device.approval ?? null) !== null)
+  );
+}
+
+/**
+ * `device` without its request. A record from before `awaitingGrant` keeps
+ * waiting for a grant (`deviceAwaitsGrant`): only an accepted grant or a
+ * credential enrolment clears that, never a withdrawn request.
+ */
+function withoutApproval(device: StoredDevice): StoredDevice {
+  return {
+    ...device,
+    approval: null,
+    awaitingGrant: device.awaitingGrant ?? true
+  };
 }
 
 /** The parts of a device record that hold its private keys. */
@@ -86,7 +137,15 @@ export interface DeviceKeyStore {
   /** Refuse to overwrite keys or approval state changed by another context. */
   replaceDeviceIfCurrent(
     expected: StoredDevice | null,
-    candidate: StoredDevice
+    candidate: StoredDevice,
+    options?: {
+      /**
+       * Keep the replaced device's native keys (a Keychain item) although
+       * no record holds them any more: a device replaced while still
+       * listed (`replaceThisDevice`). The candidate names them instead.
+       */
+      readonly keepReplacedKeys?: boolean;
+    }
   ): Promise<boolean>;
   deleteDevice(userId: string): Promise<void>;
   /**
@@ -106,16 +165,27 @@ export interface DeviceKeyStore {
     list: VerifiedDeviceList,
     options?: PinUpdateOptions
   ): Promise<void>;
-  /** Retire only the identity captured before a confirmed account erasure. */
-  forgetErasedIdentity(
+  /**
+   * The user's explicit reset of what this browser remembers of the
+   * account (`forgetEarlierAccountTrust`): drops the pin record only while the stored pin is exactly `expected`
+   * (null: no pin), so a pin another tab moved since is kept. Nothing a
+   * server answers calls it.
+   */
+  forgetPinIfCurrent(
     userId: string,
     expected: DeviceListPin | null
-  ): Promise<void>;
+  ): Promise<boolean>;
 }
 
+/**
+ * The stored pin record. `erasedIdentities` is what an account erasure
+ * retired before #2618; an erasure answer no longer retires anything (only
+ * the user's reset forgets trust), so a pin write leaves the list empty and
+ * an identity it named is no longer refused: a false erasure answer must not
+ * keep the live account out of this browser for good.
+ */
 interface StoredPin {
   pin: DeviceListPin | null;
-  /** Prevent an in-flight old response from restoring deliberately erased trust. */
   erasedIdentities: Uint8Array[];
 }
 
@@ -125,40 +195,12 @@ function storedPin(value?: StoredPin | DeviceListPin): StoredPin {
     : { pin: value ?? null, erasedIdentities: [] };
 }
 
-function retireIdentity(
-  current: StoredPin,
-  expected: DeviceListPin | null
-): StoredPin {
-  if (!expected) return current;
-  const erasedIdentities = current.erasedIdentities.map(
-    (hash) => new Uint8Array(hash)
-  );
-  if (
-    !erasedIdentities.some((hash) => sameBytes(hash, expected.identityKeyHash))
-  )
-    erasedIdentities.push(new Uint8Array(expected.identityKeyHash));
-  return {
-    pin:
-      current.pin &&
-      sameBytes(current.pin.identityKeyHash, expected.identityKeyHash)
-        ? null
-        : current.pin,
-    erasedIdentities
-  };
-}
-
 function acceptPin(
   current: StoredPin,
   next: ReturnType<typeof pinUpdate>
 ): StoredPin {
-  if (
-    current.erasedIdentities.some((hash) =>
-      sameBytes(hash, next.pin.identityKeyHash)
-    )
-  )
-    throw new DeviceListPinConflict('identity');
   checkPinUpdate(current.pin, next);
-  return { pin: next.pin, erasedIdentities: current.erasedIdentities };
+  return { pin: next.pin, erasedIdentities: [] };
 }
 
 export interface PinUpdateOptions {
@@ -229,6 +271,9 @@ function sameDeviceState(
     a.deviceId !== b.deviceId ||
     a.label !== b.label ||
     a.createdAt !== b.createdAt ||
+    (a.awaitingGrant === true) !== (b.awaitingGrant === true) ||
+    (a.replacesDeviceId ?? null) !== (b.replacesDeviceId ?? null) ||
+    (a.replacedKeychainKeyId ?? null) !== (b.replacedKeychainKeyId ?? null) ||
     !sameBytes(a.signingPublicKey, b.signingPublicKey) ||
     !sameBytes(a.unlockPublicKey, b.unlockPublicKey)
   )
@@ -324,7 +369,7 @@ export function memoryDeviceStore(): DeviceKeyStore {
     clearApprovalIfCurrent: async (userId, approvalId) => {
       const device = devices.get(userId);
       if (device?.approval?.id === approvalId)
-        devices.set(userId, { ...device, approval: null });
+        devices.set(userId, withoutApproval(device));
     },
     loadPin: async (userId) => {
       const pin = pins.get(userId)?.pin;
@@ -334,8 +379,10 @@ export function memoryDeviceStore(): DeviceKeyStore {
       const next = pinUpdate(userId, list, options);
       pins.set(userId, acceptPin(storedPin(pins.get(userId)), next));
     },
-    forgetErasedIdentity: async (userId, expected) => {
-      pins.set(userId, retireIdentity(storedPin(pins.get(userId)), expected));
+    forgetPinIfCurrent: async (userId, expected) => {
+      if (!samePin(storedPin(pins.get(userId)).pin, expected)) return false;
+      pins.delete(userId);
+      return true;
     }
   };
 }
@@ -528,7 +575,7 @@ export function indexedDbDeviceStore(): DeviceKeyStore {
         read.onsuccess = () => {
           const device = read.result as StoredDevice | undefined;
           if (device?.approval?.id === approvalId)
-            objects.put({ ...device, approval: null });
+            objects.put(withoutApproval(device));
         };
       });
     },
@@ -539,24 +586,26 @@ export function indexedDbDeviceStore(): DeviceKeyStore {
       const pin = storedPin(value as StoredPin | DeviceListPin | undefined).pin;
       return pin ? copyPin(pin) : null;
     },
-    forgetErasedIdentity: async (userId, expected) => {
+    forgetPinIfCurrent: async (userId, expected) => {
       const snapshot = expected ? copyPin(expected) : null;
       const db = await openDatabase();
-      await new Promise<void>((resolve, reject) => {
+      return new Promise<boolean>((resolve, reject) => {
         const tx = db.transaction(PINS, 'readwrite');
         const objects = tx.objectStore(PINS);
-        tx.oncomplete = () => resolve();
+        let forgot = false;
+        tx.oncomplete = () => resolve(forgot);
         tx.onabort = tx.onerror = () =>
-          reject(tx.error ?? new Error('IndexedDB pin erasure failed'));
+          reject(tx.error ?? new Error('IndexedDB pin reset failed'));
         const read = objects.get(userId);
-        read.onsuccess = () =>
-          objects.put(
-            retireIdentity(
-              storedPin(read.result as StoredPin | DeviceListPin | undefined),
-              snapshot
-            ),
-            userId
-          );
+        read.onsuccess = () => {
+          // One transaction: compare the stored pin and delete it together.
+          const current = storedPin(
+            read.result as StoredPin | DeviceListPin | undefined
+          ).pin;
+          if (!samePin(current, snapshot)) return;
+          forgot = true;
+          objects.delete(userId);
+        };
       });
     },
     savePin: async (userId, list, options = {}) => {

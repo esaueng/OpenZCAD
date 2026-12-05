@@ -32,6 +32,7 @@ import {
   pqAccountKeyState
 } from '../apps/web/worker/e2eePqAccountKeys';
 import { newServer, type Server } from './support/e2ee-documents';
+import { signedPreference } from './support/account-record-writes';
 import {
   announcementBody,
   appendPq,
@@ -53,8 +54,19 @@ async function classical(extraEnv: Record<string, unknown> = {}) {
     ...extraEnv
   });
   const account = await seedClassicalAccount(srv.db, USER, ['dev_a']);
+  signers.set(srv, account.devices.get('dev_a')!);
   return { srv, account };
 }
+
+/** Each server's signing device, `dev_a`. */
+const signers = new WeakMap<Server, Parameters<typeof signedPreference>[2]>();
+
+/**
+ * `body` signed by `dev_a` (#2667 question 4): hybrid once the account is
+ * past its floor, as the Worker requires.
+ */
+const signed = (srv: Server, body: ReturnType<typeof preferenceBody>) =>
+  signedPreference(srv.db, USER, signers.get(srv)!, body);
 
 /** Switches the account: records its post-quantum floor. */
 async function recordFloor(
@@ -310,7 +322,7 @@ describe('plaintext project creates after the post-quantum floor (#2618)', () =>
     const { srv } = await classical();
     const off = await srv.call('PUT', PREFERENCES, {
       user: USER,
-      body: preferenceBody(1, false)
+      body: await signed(srv, preferenceBody(1, false))
     });
     expect(off.status, await off.clone().text()).toBe(200);
     await expectAll(srv, await plaintextSource(srv), 201);
@@ -320,7 +332,10 @@ describe('plaintext project creates after the post-quantum floor (#2618)', () =>
     const { srv } = await classical();
     const named = await srv.call('PUT', PREFERENCES, {
       user: USER,
-      body: preferenceBody(1, false, { generation: 1, keySequence: 0 })
+      body: await signed(
+        srv,
+        preferenceBody(1, false, { generation: 1, keySequence: 0 })
+      )
     });
     expect(named.status).toBe(400);
   });
@@ -339,7 +354,7 @@ describe('plaintext project creates after the post-quantum floor (#2618)', () =>
     const { srv, account } = await classical();
     const off = await srv.call('PUT', PREFERENCES, {
       user: USER,
-      body: preferenceBody(1, false)
+      body: await signed(srv, preferenceBody(1, false))
     });
     expect(off.status).toBe(200);
     const sourceId = await plaintextSource(srv);
@@ -383,7 +398,7 @@ describe('plaintext project creates after the post-quantum floor (#2618)', () =>
     await recordFloor(srv, account);
     const write = await srv.call('PUT', PREFERENCES, {
       user: USER,
-      body: preferenceBody(1, false, await currentKey(srv))
+      body: await signed(srv, preferenceBody(1, false, await currentKey(srv)))
     });
     expect(write.status, await write.clone().text()).toBe(200);
     await expectAll(srv, sourceId, 201);
@@ -397,7 +412,7 @@ describe('plaintext project creates after the post-quantum floor (#2618)', () =>
     await recordFloor(srv, account);
     const write = await srv.call('PUT', PREFERENCES, {
       user: USER,
-      body: preferenceBody(1, false, await currentKey(srv))
+      body: await signed(srv, preferenceBody(1, false, await currentKey(srv)))
     });
     expect(write.status).toBe(200);
     srv.db
@@ -415,7 +430,7 @@ describe('plaintext project creates after the post-quantum floor (#2618)', () =>
     await recordFloor(srv, account);
     const on = await srv.call('PUT', PREFERENCES, {
       user: USER,
-      body: preferenceBody(1, true, await currentKey(srv))
+      body: await signed(srv, preferenceBody(1, true, await currentKey(srv)))
     });
     expect(on.status).toBe(200);
     await expectAll(srv, sourceId, 409, ENCRYPTED_PROJECTS_REQUIRED_CODE);
@@ -621,7 +636,7 @@ describe('plaintext project creates after the post-quantum floor (#2618)', () =>
     try {
       const write = await srv.call('PUT', PREFERENCES, {
         user: USER,
-        body: preferenceBody(1, false)
+        body: await signed(srv, preferenceBody(1, false))
       });
       expect(armed).toBe(false);
       expect(write.status).toBe(409);
@@ -864,13 +879,13 @@ describe('plaintext project creates after the post-quantum floor (#2618)', () =>
     const key = await currentKey(srv);
     const same = await putRacing(
       await lands(false),
-      preferenceBody(1, false, key)
+      await signed(srv, preferenceBody(1, false, key))
     );
     expect(same.status, await same.clone().text()).toBe(200);
 
     const rotated = await putRacing(
       await lands(true),
-      preferenceBody(2, false, await currentKey(srv))
+      await signed(srv, preferenceBody(2, false, await currentKey(srv)))
     );
     expect(rotated.status).toBe(409);
     expect(await rotated.json()).toMatchObject({
