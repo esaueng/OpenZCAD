@@ -53,6 +53,8 @@ import {
   type ResolvedInPlaceRequest,
   type InPlaceToolId,
   type PlanePick,
+  type SplitToolHold,
+  splitToolLabel,
   type ProfilePick
 } from './tools';
 
@@ -170,6 +172,11 @@ export interface InPlaceEditSeed {
     bodies: BodyPick[];
     plane: PlanePick | null;
     edges: EdgePick[];
+    /**
+     * M11 (schema v167): a Split by several tools' tools before its last,
+     * held; the last is `plane`, edited like a one-plane Split's.
+     */
+    splitTools?: SplitToolHold[];
   };
   values: Record<string, number>;
   raws: Record<string, string>;
@@ -960,7 +967,35 @@ export function inPlaceEditSeed(
     case 'mirror':
     case 'split': {
       body(data.targetBodyId);
-      seedPlane(data.plane);
+      if (data.featureKind === 'split' && data.tools?.length) {
+        // M11 (v167): every tool but the last is held, in order; the last
+        // is the plane, slid and re-picked as a one-plane Split's is.
+        const planes = [data.plane, ...data.tools];
+        seed.slots.splitTools = planes.slice(0, -1).map((plane) => {
+          const fields = isDatumPlaneRef(plane)
+            ? {
+                origin: { x: '0', y: '0', z: '0' },
+                normal: { x: '0', y: '0', z: '1' },
+                datumFeatureId: plane.datumFeatureId
+              }
+            : {
+                origin: {
+                  x: String(plane.origin.x),
+                  y: String(plane.origin.y),
+                  z: String(plane.origin.z)
+                },
+                normal: {
+                  x: String(plane.normal.x),
+                  y: String(plane.normal.y),
+                  z: String(plane.normal.z)
+                }
+              };
+          return { fields, label: splitToolLabel(fields) };
+        });
+        seedPlane(planes.at(-1)!);
+      } else {
+        seedPlane(data.plane);
+      }
       if (data.featureKind === 'split') {
         seed.options.keepOriginal = data.keepOriginal ? 'yes' : 'no';
       }

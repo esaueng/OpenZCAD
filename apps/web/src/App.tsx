@@ -73,6 +73,7 @@ import {
   type DrawingSheetId,
   type GeometryBodyRepresentation,
   type GeometryReadyState,
+  MAX_SPLIT_TOOLS,
   type ModelingPlaneReference,
   type ParameterKind,
   type PrimitiveKind,
@@ -33571,10 +33572,42 @@ export function App() {
       : []),
     ...(inPlace.tool === 'chamfer' && inPlace.options.shape === 'two'
       ? [{ id: 'swap-distances', label: 'Swap the two faces' }]
+      : []),
+    // M11 (v167): hold the Split's plane as a tool and pick another.
+    ...(inPlace.tool === 'split' &&
+    inPlace.slots.bodies.length > 0 &&
+    (inPlace.slots.plane !== null || inPlace.options.planeMode === 'typed') &&
+    (inPlace.slots.splitTools?.length ?? 0) + 2 <= MAX_SPLIT_TOOLS
+      ? [{ id: 'split-add-tool', label: 'Add another tool' }]
       : [])
   ];
+  /**
+   * M11 (v167): how many pieces the Split on screen cuts: the pieces its
+   * preview stores once that preview has built them.
+   */
+  const inPlaceSplitPieces = useMemo(() => {
+    if (inPlace.tool !== 'split' || !previewDoc || !inPlace.canFinish) {
+      return null;
+    }
+    const featureId =
+      inPlace.editing?.featureId ?? previewDoc.featureOrder.at(-1);
+    const feature = featureId ? findFeature(previewDoc, featureId) : null;
+    return feature?.data.featureKind === 'split'
+      ? (feature.data.pieces?.length ?? 2)
+      : null;
+  }, [inPlace.tool, inPlace.editing, inPlace.canFinish, previewDoc]);
   /** A blend's edges by name, as its card listed them. */
-  const inPlacePicks = inPlaceSpec?.edgeMode
+  const inPlacePicks = inPlace.slots.splitTools?.length
+    ? {
+        // M11 (v167): a Split's held tools, each with its remove button.
+        label: 'Split tools',
+        minimum: 0,
+        items: inPlace.slots.splitTools.map((tool, index) => ({
+          id: `split-tool-${index}`,
+          name: `Tool ${index + 1} · ${tool.label}`
+        }))
+      }
+    : inPlaceSpec?.edgeMode
     ? {
         label:
           inPlace.tool === 'chamfer' ? 'Chamfered edges' : 'Filleted edges',
@@ -33614,6 +33647,8 @@ export function App() {
           return pick ? [pick] : [];
         })
       ]);
+    } else if (actionId === 'split-add-tool') {
+      command.holdSplitTool();
     } else if (actionId === 'clear-edges') {
       command.setEdges([]);
     } else if (actionId === 'swap-distances') {
@@ -46934,13 +46969,23 @@ export function App() {
                       : undefined
                   }
                   onRemovePick={(id) => {
+                    if (id.startsWith('split-tool-')) {
+                      inPlace.removeSplitTool(
+                        Number(id.slice('split-tool-'.length))
+                      );
+                      return;
+                    }
                     const edge = inPlace.slots.edges.find(
                       (candidate) => String(candidate.hash) === id
                     );
                     if (edge) inPlace.pickEdge(edge);
                   }}
                   sections={inPlacePanel?.sections}
-                  summary={inPlacePanel?.summary ?? null}
+                  summary={
+                    inPlaceSplitPieces !== null
+                      ? `${inPlaceSplitPieces} pieces`
+                      : (inPlacePanel?.summary ?? null)
+                  }
                   values={inPlacePanel?.values ?? []}
                   onValueCommit={commitInPlacePanelValue}
                   onValueRestore={inPlace.dropRefusal}
