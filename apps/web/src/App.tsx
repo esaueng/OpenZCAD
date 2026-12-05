@@ -22303,6 +22303,14 @@ export function App() {
 
   const aiPreviewEpochRef = useRef(0);
   /**
+   * L21: the assistant's own previews, which a connected agent waits for
+   * (the user comes first): checks under way, and the candidate it shows.
+   */
+  const assistantPreviewRef = useRef<{
+    checking: number;
+    shown: ProjectDocument | null;
+  }>({ checking: 0, shown: null });
+  /**
    * D06: the document an auto-dimension proposal was previewed on. The
    * generator plans again on Apply, so Apply refuses unless the document
    * is still the one the preview showed it on.
@@ -22428,13 +22436,21 @@ export function App() {
       };
     try {
       setStatus('Checking the AI preview against exact geometry…');
-      const preflight = await (agentCheck?.() ??
-        preflightCadPatch(
+      let pending: Promise<{ candidate: ProjectDocument } | null>;
+      if (agentCheck) {
+        pending = agentCheck();
+      } else {
+        assistantPreviewRef.current.checking += 1;
+        pending = preflightCadPatch(
           current,
           proposal,
           (candidate, analysis) => geometry.syncOnce(candidate, analysis),
           (document, sketchId) => geometry.solveSketch(document, sketchId)
-        ));
+        ).finally(() => {
+          assistantPreviewRef.current.checking -= 1;
+        });
+      }
+      const preflight = await pending;
       // The agent's session discarded its own check: nothing shown changes.
       if (!preflight)
         return { ok: false, reason: 'The agent withdrew this check.' };
@@ -22451,6 +22467,9 @@ export function App() {
             'The document changed during exact AI preflight. Review the refreshed proposal.'
         };
       }
+      assistantPreviewRef.current.shown = agentCheck
+        ? null
+        : preflight.candidate;
       setPreviewDoc(preflight.candidate);
       // The proposal is reviewed on the model: keep it clear of the
       // assistant's stream and the panels (I6).
@@ -22665,14 +22684,18 @@ export function App() {
           ? 'The user has a tool open.'
           : savePreviewActiveRef.current
             ? 'The user is previewing a saved version.'
-            : busy
-              ? 'OpenZCAD is finishing the last action.'
-              : geometryBusy ||
-                  (doc !== null &&
-                    geometry.state.phase !== 'ready' &&
-                    geometry.state.phase !== 'failed')
-                ? 'The model is rebuilding.'
-                : null,
+            : assistantPreviewRef.current.checking > 0 ||
+                (previewDoc !== null &&
+                  previewDoc === assistantPreviewRef.current.shown)
+              ? 'The user is reviewing an assistant proposal.'
+              : busy
+                ? 'OpenZCAD is finishing the last action.'
+                : geometryBusy ||
+                    (doc !== null &&
+                      geometry.state.phase !== 'ready' &&
+                      geometry.state.phase !== 'failed')
+                  ? 'The model is rebuilding.'
+                  : null,
     editRefusal: () =>
       projectYieldingRef.current
         ? PROJECT_OPEN_ELSEWHERE_NOTICE

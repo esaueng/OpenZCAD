@@ -29,7 +29,7 @@ describe('the agent preview path in App.tsx', () => {
       'async function handlePreviewPatch(',
       'function handleApplyPatch('
     );
-    const checked = handler.indexOf('await (agentCheck?.() ??');
+    const checked = handler.indexOf('const preflight = await pending;');
     expect(checked).toBeGreaterThan(-1);
     const after = handler.slice(checked);
     const discarded = after.search(/if \(!preflight\)\s*return/);
@@ -50,5 +50,24 @@ describe('the agent preview path in App.tsx', () => {
     const preview = host.slice(host.indexOf('preview:'));
     expect(preview).toMatch(/handlePreviewPatch\(proposal, check\)/);
     expect(preview).not.toMatch(/aiPreviewEpochRef/);
+  });
+
+  it('makes the agent wait while the assistant checks or shows a preview', () => {
+    // An agent preview starting would take the shared epoch from the
+    // assistant's check under way, or replace the proposal it shows.
+    const handler = blockFrom(
+      'async function handlePreviewPatch(',
+      'function handleApplyPatch('
+    );
+    const assistantBranch = handler.slice(handler.indexOf('} else {'));
+    expect(assistantBranch).toMatch(
+      /assistantPreviewRef\.current\.checking \+= 1;[\s\S]*?preflightCadPatch\([\s\S]*?\.finally\(\(\) => \{\s*assistantPreviewRef\.current\.checking -= 1;/
+    );
+    expect(handler).toMatch(
+      /assistantPreviewRef\.current\.shown = agentCheck\s*\?\s*null\s*:\s*preflight\.candidate;\s*setPreviewDoc\(preflight\.candidate\)/
+    );
+    const busy = blockFrom('userBusy: () =>', 'editRefusal: () =>');
+    expect(busy).toMatch(/assistantPreviewRef\.current\.checking > 0/);
+    expect(busy).toMatch(/previewDoc === assistantPreviewRef\.current\.shown/);
   });
 });
