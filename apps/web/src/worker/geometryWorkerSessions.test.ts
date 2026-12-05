@@ -267,6 +267,12 @@ describe('geometry worker persisted sessions', { timeout: 15_000 }, () => {
       post(scope, demand);
       await vi.advanceTimersByTimeAsync(1_000);
       expect(attempts).toBe(2);
+      // Parked: a demand within the 30 s back-off does not run it again.
+      post(scope, demand);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(attempts).toBe(2);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(attempts).toBe(2);
       post(scope, demand);
       await vi.advanceTimersByTimeAsync(1_000);
       expect(attempts).toBe(3);
@@ -277,6 +283,75 @@ describe('geometry worker persisted sessions', { timeout: 15_000 }, () => {
         type: 'projection-delta',
         analysisCompletion: true
       });
+    } finally {
+      post(scope, { type: 'cancel' });
+      vi.useRealTimers();
+    }
+  });
+
+  it('backs off a parked analysis that presentation edits keep demanding', async () => {
+    const exact = derived();
+    const body = Object.values(exact.bodyRepresentations)[0]!;
+    if (body.analysis === 'pending') throw new Error('Expected an exact body');
+    const { volume, ...geometry } = body;
+    const provisional: ProjectDocument['derived'] = {
+      ...exact,
+      bodyRepresentations: {
+        [body.bodyId]: {
+          ...geometry,
+          analysis: 'pending',
+          volumeEstimate: volume
+        }
+      }
+    };
+    let attempts = 0;
+    const { scope } = await installWorker(async (...args) => {
+      if (!(args[4] as { analysisBudgetMs?: number }).analysisBudgetMs)
+        return provisional;
+      attempts += 1;
+      throw new Error('Persistent analysis failure');
+    });
+    vi.useFakeTimers();
+    try {
+      post(scope, { type: 'sync', document });
+      await vi.waitFor(() =>
+        expect(published(scope, document.version)).toBe(true)
+      );
+      let version = document.version;
+      // A drawing or rename edit: the same geometry at a new version, and
+      // the Inspector asks for the body again.
+      const edit = async () => {
+        version += 1;
+        post(scope, {
+          type: 'live-content',
+          projectId: document.projectId,
+          contentKey: geometryContentKey(document),
+          version
+        });
+        post(scope, {
+          type: 'analysis-demand',
+          projectId: document.projectId,
+          version,
+          bodyIds: [body.bodyId]
+        });
+        await vi.advanceTimersByTimeAsync(1_000);
+      };
+      await edit();
+      expect(attempts).toBe(2);
+      // Ten edits inside the first back-off run nothing.
+      for (let i = 0; i < 10; i += 1) await edit();
+      expect(attempts).toBe(2);
+      // After it, one edit's demand runs a round, which parks again for
+      // twice as long.
+      await vi.advanceTimersByTimeAsync(30_000);
+      await edit();
+      expect(attempts).toBe(4);
+      await vi.advanceTimersByTimeAsync(40_000);
+      await edit();
+      expect(attempts).toBe(4);
+      await vi.advanceTimersByTimeAsync(20_000);
+      await edit();
+      expect(attempts).toBe(6);
     } finally {
       post(scope, { type: 'cancel' });
       vi.useRealTimers();

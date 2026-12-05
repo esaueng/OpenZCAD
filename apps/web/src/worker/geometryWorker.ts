@@ -3118,11 +3118,23 @@ interface PendingAnalysisCompletion {
   heldUntilMs: number;
   /** Non-cancellation failures since the current round of attempts began. */
   failures: number;
+  /** Rounds parked so far: each doubles the wait before a demand retries. */
+  parkedRounds: number;
+  /** A parked round is retried by a demand only from then on. */
+  retryAfterMs: number;
 }
 let pendingAnalysisCompletion: PendingAnalysisCompletion | null = null;
 /** Analysis per idle run before its progress is published. */
 const ANALYSIS_COMPLETION_BUDGET_MS = 1_500;
 const MAX_IDLE_ANALYSIS_FAILURES = 2;
+/**
+ * A parked analysis waits this long before a demand retries it, doubling
+ * per parked round up to the cap. An Inspector demands again after every
+ * presentation edit (each is a new version), and a failing analysis would
+ * otherwise rerun twice per edit.
+ */
+const ANALYSIS_RETRY_BACKOFF_MS = 30_000;
+const MAX_ANALYSIS_RETRY_BACKOFF_MS = 10 * 60_000;
 /** Counts demands, so a run without the newest demand stops for it. */
 let analysisDemandSerial = 0;
 
@@ -3149,7 +3161,9 @@ function notePendingAnalysis(
           )
         : [],
     heldUntilMs: 0,
-    failures: 0
+    failures: 0,
+    parkedRounds: 0,
+    retryAfterMs: 0
   };
 }
 
@@ -3215,7 +3229,14 @@ function noteAnalysisDemand(
     pending.liveVersion !== demand.version
   )
     return;
-  const retry = pending.failures >= MAX_IDLE_ANALYSIS_FAILURES;
+  const parked = pending.failures >= MAX_IDLE_ANALYSIS_FAILURES;
+  // Within its back-off a parked round stays parked; the demand still
+  // leads the next round.
+  const retry = parked && performance.now() >= pending.retryAfterMs;
+  if (parked && !retry) {
+    pending.demanded = [...new Set([...demand.bodyIds, ...pending.demanded])];
+    return;
+  }
   const prioritized = retry
     ? demand.bodyIds
     : demand.bodyIds.filter((bodyId) => !pending.demanded.includes(bodyId));
@@ -3342,7 +3363,15 @@ async function completePendingAnalysis(
     // A failure here is outside edit validation. Allow one automatic retry,
     // then park this broadcast's analysis until another explicit demand.
     pending.failures += 1;
-    return pending.failures < MAX_IDLE_ANALYSIS_FAILURES;
+    if (pending.failures < MAX_IDLE_ANALYSIS_FAILURES) return true;
+    pending.parkedRounds += 1;
+    pending.retryAfterMs =
+      performance.now() +
+      Math.min(
+        ANALYSIS_RETRY_BACKOFF_MS * 2 ** (pending.parkedRounds - 1),
+        MAX_ANALYSIS_RETRY_BACKOFF_MS
+      );
+    return false;
   }
 }
 
