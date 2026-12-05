@@ -24,19 +24,26 @@
  *   a Revoke settled is a new choice and replaces it.
  * - The consent check runs under the lock and reads both keys.
  *
- * Without Web Locks nothing is allowed (fail closed); a Revoke still runs.
+ * Without Web Locks, or while storage refuses writes, nothing is allowed
+ * (fail closed); a Revoke still runs.
  * Small and import-free: the Settings page and the connect UI both load it.
  */
 
 export const LIVE_AGENT_STOP_PREFIX = 'openzcad:e2ee-live-agent-stop:v1:';
 /** A Revoke under way: written at once, before it waits for the lock. */
 const PENDING_PREFIX = `${LIVE_AGENT_STOP_PREFIX}revoking:`;
+/** An Allow's write test; not a stop key. */
+const PROBE_PREFIX = 'openzcad:e2ee-live-agent-allow-probe:v1:';
 /** Dispatched on `window` with `{userId, projectId}`. */
 export const LIVE_AGENT_CONSENT_STOPPED_EVENT =
   'openzcad:live-agent-consent-stopped';
 /** Why nothing can be allowed in a browser without Web Locks. */
 export const LIVE_AGENT_LOCKS_UNAVAILABLE =
   'This browser can’t coordinate your choice between its tabs, so a local agent can’t be allowed on an encrypted project here. Use a current browser.';
+
+/** Why nothing can be allowed while this page's storage refuses writes. */
+export const LIVE_AGENT_STORAGE_UNAVAILABLE =
+  'This browser can’t save your choice where its other tabs can see it (its storage is full or blocked), so a local agent can’t be allowed here. Free some space and try again.';
 
 type StopStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 type Locks = Pick<LockManager, 'request'>;
@@ -223,14 +230,25 @@ export function createLiveAgentConsentStops(
           return false;
         }
         if (state(userId, projectId) !== before) return false;
+        // A Revoke whose marks storage refused (full, or blocked) lives only
+        // in its own tab. The quota is the origin's, so an Allow that cannot
+        // write here either refuses rather than miss it.
+        try {
+          const shared = writable();
+          shared.setItem(PROBE_PREFIX + key, newMark());
+          shared.removeItem(PROBE_PREFIX + key);
+        } catch {
+          throw new Error(LIVE_AGENT_STORAGE_UNAVAILABLE);
+        }
         if (!(await store())) return false;
         // A Revoke started while the allowance was stored (its pending key
         // is written outside the lock) wins too.
         if (state(userId, projectId) !== before) return false;
         stoppedHere.delete(key);
         try {
+          // Only the mark: a pending key is a Revoke written outside the
+          // lock after the check above, and it stays to win.
           storage()?.removeItem(LIVE_AGENT_STOP_PREFIX + key);
-          storage()?.removeItem(PENDING_PREFIX + key);
         } catch {
           // A mark left behind only asks again.
         }

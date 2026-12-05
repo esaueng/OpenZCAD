@@ -28,6 +28,7 @@ import {
 } from './liveAgentConsentCopy';
 import {
   LIVE_AGENT_LOCKS_UNAVAILABLE,
+  LIVE_AGENT_STORAGE_UNAVAILABLE,
   LiveAgentLocksUnavailableError,
   createLiveAgentConsentStops,
   liveAgentConsentStops,
@@ -569,9 +570,14 @@ describe('the live agent consent', () => {
       const gate = new Promise<void>((resolve) => {
         land = resolve;
       });
+      let stored!: () => void;
+      const wasStored = new Promise<void>((resolve) => {
+        stored = resolve;
+      });
       const save = agent.api.save;
       agent.api.save = async (projectId, request) => {
         const answer = await save(projectId, request);
+        stored();
         await gate;
         return answer;
       };
@@ -580,7 +586,8 @@ describe('the live agent consent', () => {
         ...deps,
         stops: a
       });
-      await Promise.resolve();
+      await wasStored;
+      expect(agent.rows.get(PROJECT)).toMatchObject({ allowed: true });
       // Tab B revokes meanwhile, and its write to the account fails.
       const revoking = expect(b.revoke(USER, PROJECT, failing)).rejects.toThrow(
         'offline'
@@ -647,6 +654,92 @@ describe('the live agent consent', () => {
       await expect(
         allowLiveAgentConsent(USER, PROJECT, 0, { ...deps, stops: a })
       ).resolves.toBe(true);
+    });
+
+    it('an Allow never erases a Revoke written after its last check', async () => {
+      const { deps } = account();
+      const locks = new FakeLockManager();
+      const pendingKey = `openzcad:e2ee-live-agent-stop:v1:revoking:${USER}:${PROJECT}`;
+      let storedAllowance = false;
+      let pendingReads = 0;
+      // Tab A's storage: once the allowance is stored, tab B (another
+      // process, outside the lock) writes its pending Revoke just after
+      // tab A's last read of that key, and closes before taking the lock.
+      const racing: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> = {
+        getItem: (key) => {
+          const value = localStorage.getItem(key);
+          if (key === pendingKey && storedAllowance && ++pendingReads === 1)
+            localStorage.setItem(pendingKey, 'tab-b');
+          return value;
+        },
+        setItem: (key, value) => localStorage.setItem(key, value),
+        removeItem: (key) => localStorage.removeItem(key)
+      };
+      const a = createLiveAgentConsentStops({
+        storage: () => racing,
+        locks: () => locks,
+        dispatch: () => undefined
+      });
+      const allowed = allowLiveAgentConsent(USER, PROJECT, 0, {
+        ...deps,
+        stops: {
+          ...a,
+          allow: (userId, projectId, store) =>
+            a.allow(userId, projectId, async () => {
+              const ok = await store();
+              storedAllowance = true;
+              return ok;
+            })
+        }
+      });
+      // Tab A saw no Revoke when it checked, so it answers allowed; its
+      // sessions end on the pending key's storage event.
+      await expect(allowed).resolves.toBe(true);
+      expect(localStorage.getItem(pendingKey)).toBe('tab-b');
+      // A tab opened later asks again, whatever the account holds.
+      const later = createLiveAgentConsentStops({
+        storage: () => localStorage,
+        locks: () => locks,
+        dispatch: () => undefined
+      });
+      expect(later.stopped(USER, PROJECT)).toBe(true);
+      await expect(
+        checkLiveAgentConsent(USER, PROJECT, { ...deps, stops: later })
+      ).resolves.toMatchObject({ kind: 'ask' });
+    });
+
+    it('refuses an Allow while storage refuses writes, so a Revoke kept only in its own tab wins', async () => {
+      const { deps, agent } = account();
+      const locks = new FakeLockManager();
+      // The origin's quota is full: no tab can write its marks.
+      const full: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> = {
+        getItem: (key) => localStorage.getItem(key),
+        setItem: () => {
+          throw new DOMException('full', 'QuotaExceededError');
+        },
+        removeItem: (key) => localStorage.removeItem(key)
+      };
+      const tab = () =>
+        createLiveAgentConsentStops({
+          storage: () => full,
+          locks: () => locks,
+          dispatch: () => undefined
+        });
+      const a = tab();
+      const b = tab();
+      // Tab B revokes; neither mark is written and the account write fails.
+      const revoking = expect(b.revoke(USER, PROJECT, failing)).rejects.toThrow(
+        'offline'
+      );
+      // Tab A's Allow, begun meanwhile, sees no shared change.
+      const allowing = allowLiveAgentConsent(USER, PROJECT, 0, {
+        ...deps,
+        stops: a
+      });
+      await revoking;
+      expect(b.stopped(USER, PROJECT)).toBe(true);
+      await expect(allowing).rejects.toThrow(LIVE_AGENT_STORAGE_UNAVAILABLE);
+      expect(agent.rows.size).toBe(0);
     });
 
     it('fails closed without Web Locks: nothing is allowed, and it says why', async () => {

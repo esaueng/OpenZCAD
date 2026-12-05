@@ -30,6 +30,7 @@ import {
 } from '../lib/agent/liveAgentConsentStops';
 import { lockAccount, rememberUnlockedAccount } from '../lib/e2ee/unlockedKeys';
 import { assistantConsentRoute } from '../lib/assistant/consentCopy';
+import { withLockManager } from '../test/fakeLockManager';
 import { AssistantAccessSettings, routeWords } from './AssistantAccessSettings';
 import { AssistantConsentSummary } from './assistant/AssistantConsentSummary';
 
@@ -458,6 +459,48 @@ describe('Settings › Encryption › Local agent access (L21 B5)', () => {
     } finally {
       window.removeEventListener(LIVE_AGENT_CONSENT_STOPPED_EVENT, stopped);
       localStorage.clear();
+      resetLiveAgentConsentStopsForTests();
+    }
+  });
+  it('verifies (and may MAC again) the agent’s records under the consent lock', async () => {
+    unlock();
+    const locks = withLockManager();
+    resetLiveAgentConsentStopsForTests();
+    const agent = fakeApi([await agentRow('proj_a', 2)]);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    // Another tab's Allow holds the project's lock.
+    void locks.request(
+      `openzcad:live-agent-consent:v1:${USER}:proj_a`,
+      () => held
+    );
+    try {
+      render(
+        <AssistantAccessSettings
+          userId={USER}
+          unlocked
+          kind="live-agent"
+          api={agent.api}
+          pins={memoryConsentPins()}
+          loadProjectName={loadProjectName}
+        />
+      );
+      await waitFor(() =>
+        expect(
+          locks.pendingCount(`openzcad:live-agent-consent:v1:${USER}:proj_a`)
+        ).toBe(1)
+      );
+      expect(
+        screen.queryByText('Allowed for a local agent you connect.')
+      ).toBeNull();
+      release();
+      expect(
+        await screen.findByText('Allowed for a local agent you connect.')
+      ).toBeTruthy();
+    } finally {
+      vi.unstubAllGlobals();
       resetLiveAgentConsentStopsForTests();
     }
   });

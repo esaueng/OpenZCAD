@@ -7,7 +7,10 @@ import {
   LIVE_AGENT_CONSENT_FINALITY,
   LIVE_AGENT_CONSENT_TRANSIT
 } from '../lib/agent/liveAgentConsentCopy';
-import { liveAgentConsentStops } from '../lib/agent/liveAgentConsentStops';
+import {
+  LiveAgentLocksUnavailableError,
+  liveAgentConsentStops
+} from '../lib/agent/liveAgentConsentStops';
 import {
   assistantConsentContext,
   consentFloor,
@@ -57,6 +60,9 @@ const KINDS = {
       stopAssistantGrant(userId, projectId);
       return send();
     },
+    // The assistant's records are verified as they always were.
+    guard: <T,>(_userId: string, _projectId: string, work: () => Promise<T>) =>
+      work(),
     staleCode: 'E2EE_ASSISTANT_CONSENT_STALE',
     group: 'Assistant access',
     title: 'Encrypted projects the assistant may read',
@@ -77,6 +83,17 @@ const KINDS = {
     // here until an Allow replaces it.
     revoke: <T,>(userId: string, projectId: string, send: () => Promise<T>) =>
       liveAgentConsentStops().revoke(userId, projectId, send),
+    // A record verified under a replaced key is MAC'd again, a write: under
+    // the consent lock like every other. Where there are no Web Locks no
+    // Allow can run, so it runs as it is.
+    guard: <T,>(userId: string, projectId: string, work: () => Promise<T>) =>
+      liveAgentConsentStops()
+        .check(userId, projectId, work)
+        .catch((caught: unknown) =>
+          caught instanceof LiveAgentLocksUnavailableError
+            ? work()
+            : Promise.reject(caught as Error)
+        ),
     staleCode: 'E2EE_LIVE_AGENT_CONSENT_STALE',
     group: 'Local agent access',
     title: 'Encrypted projects a local agent may read',
@@ -160,7 +177,9 @@ export function AssistantAccessSettings({
         consents.map(async (stored) => ({
           projectId: stored.projectId,
           route: stored.route,
-          state: await verifyListedConsent(ctx, stored)
+          state: await KINDS[kind].guard(ctx.userId, stored.projectId, () =>
+            verifyListedConsent(ctx, stored)
+          )
         }))
       );
       setListed(entries);
