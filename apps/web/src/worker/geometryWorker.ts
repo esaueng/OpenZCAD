@@ -2758,8 +2758,11 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
     if (job.requestId) {
       cancelledRequests.delete(job.requestId);
     }
-    // A drag's frames say a gesture is under way: no idle work behind them.
-    if (request.type !== 'preview-geometry') armDisplayRefinement();
+    // A drag's frames say a gesture is under way: idle work waits until it
+    // has been quiet for the gesture hold (`armDisplayRefinement`). Armed
+    // after a frame too, so work a frame displaced still runs when a drag
+    // ends without a release (cancelled, or its last frame left standing).
+    armDisplayRefinement();
   }
 }
 
@@ -3143,6 +3146,7 @@ function notePendingAnalysis(
   derived: ProjectDocument['derived'],
   broadcastToken: number | null
 ): void {
+  clearParkedRetry();
   if (!hasPendingAnalysis(derived)) {
     pendingAnalysisCompletion = null;
     return;
@@ -3221,13 +3225,19 @@ function enqueueAnalysisCompletion(): void {
 
 let parkedRetryTimer: ReturnType<typeof setTimeout> | undefined;
 
+/** Its analysis is gone: the timer must not keep that document alive. */
+function clearParkedRetry(): void {
+  if (parkedRetryTimer !== undefined) clearTimeout(parkedRetryTimer);
+  parkedRetryTimer = undefined;
+}
+
 /**
  * A demand inside a parked round's back-off retries it once the back-off
  * ends: an Inspector asks once per selection, and a body still selected
  * then must not stay pending for want of another demand.
  */
 function scheduleParkedRetry(pending: PendingAnalysisCompletion): void {
-  if (parkedRetryTimer !== undefined) clearTimeout(parkedRetryTimer);
+  clearParkedRetry();
   parkedRetryTimer = setTimeout(
     () => {
       parkedRetryTimer = undefined;
@@ -3509,6 +3519,7 @@ self.onmessage = (event: MessageEvent<GeometryWorkerRequest>) => {
       // Nothing is live: no draft is left to refine, no analysis to run.
       noteLiveContent(null);
       pendingAnalysisCompletion = null;
+      clearParkedRetry();
       // The project closed: nothing of it is captured or warmed any more,
       // so deleting it right after cannot be undone by a late write.
       liveSessionPolicy = null;

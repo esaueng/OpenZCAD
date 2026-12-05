@@ -112,6 +112,14 @@ async function installWorker(
     captureHistorySession: vi.fn(async () => SESSION),
     needsHistoryWarmup: vi.fn(() => true),
     warmHistory: vi.fn(async () => true),
+    previewGeometry: vi.fn(async () => ({
+      bodyRepresentations: {},
+      warnings: [],
+      updatedAt: document.derived.updatedAt,
+      analysis: 'pending' as const
+    })),
+    refineEditPreview: vi.fn(async () => true),
+    releaseEditPreview: vi.fn(),
     dispose: vi.fn()
   };
   vi.stubGlobal('self', scope);
@@ -355,6 +363,70 @@ describe('geometry worker persisted sessions', { timeout: 15_000 }, () => {
       expect(attempts).toBe(6);
       await edit();
       expect(attempts).toBe(8);
+    } finally {
+      post(scope, { type: 'cancel' });
+      vi.useRealTimers();
+    }
+  });
+
+  it('runs a parked retry that a drag frame displaced once the drag goes quiet', async () => {
+    const exact = derived();
+    const body = Object.values(exact.bodyRepresentations)[0]!;
+    if (body.analysis === 'pending') throw new Error('Expected an exact body');
+    const { volume, ...geometry } = body;
+    const provisional: ProjectDocument['derived'] = {
+      ...exact,
+      bodyRepresentations: {
+        [body.bodyId]: {
+          ...geometry,
+          analysis: 'pending',
+          volumeEstimate: volume
+        }
+      }
+    };
+    let attempts = 0;
+    let parkedAt = 0;
+    const { scope } = await installWorker(async (...args) => {
+      if (!(args[4] as { analysisBudgetMs?: number }).analysisBudgetMs)
+        return provisional;
+      if (++attempts <= 2) {
+        parkedAt = performance.now();
+        throw new Error('Temporary analysis failure');
+      }
+      return exact;
+    });
+    vi.useFakeTimers();
+    try {
+      const demand = {
+        type: 'analysis-demand' as const,
+        projectId: document.projectId,
+        version: document.version,
+        bodyIds: [body.bodyId]
+      };
+      post(scope, { type: 'sync', document });
+      await vi.waitFor(() =>
+        expect(published(scope, document.version)).toBe(true)
+      );
+      post(scope, demand);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(attempts).toBe(2);
+      // Demanded inside the back-off; as it ends, one drag frame arrives
+      // and the drag then ends without a release.
+      post(scope, demand);
+      // The back-off's retry has armed idle work (100 ms out) when the
+      // frame arrives.
+      await vi.advanceTimersByTimeAsync(
+        parkedAt + 30_000 + 25 - performance.now()
+      );
+      expect(attempts).toBe(2);
+      post(scope, {
+        type: 'preview-geometry',
+        requestId: 'drag-frame',
+        document,
+        deferTopology: true
+      });
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(attempts).toBe(3);
     } finally {
       post(scope, { type: 'cancel' });
       vi.useRealTimers();
