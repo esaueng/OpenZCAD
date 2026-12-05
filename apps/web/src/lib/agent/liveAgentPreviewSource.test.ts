@@ -71,8 +71,10 @@ describe('the agent preview path in App.tsx', () => {
     // The token is queued in the same batch as the preview, so only a render
     // that processed the preview clears it; another render (a transition
     // resumed first) does not.
+    // Each preview takes a fresh token: a reused one would let a render still
+    // holding the previous preview clear the next one's handoff.
     expect(handler).toMatch(
-      /assistantPreviewRef\.current\.unrendered = token;\s*setAssistantPreviewToken\(token\);\s*\}\s*setPreviewDoc\(preflight\.candidate\)/
+      /const token = \+\+assistantPreviewRef\.current\.tokens;\s*assistantPreviewRef\.current\.unrendered = token;\s*setAssistantPreviewToken\(token\);\s*\}\s*setPreviewDoc\(preflight\.candidate\)/
     );
     const render = blockFrom(
       'const liveAgentHostRef = useRef<LiveAgentHost | null>(null);',
