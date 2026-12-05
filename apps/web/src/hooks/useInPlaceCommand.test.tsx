@@ -5181,3 +5181,89 @@ describe('useInPlaceCommand: M11 Mirror of several bodies', () => {
     );
   });
 });
+
+/**
+ * M11 (schema v167): the Split command holds its plane, slid as it stands,
+ * as a tool and takes another; each held tool can be let go of again.
+ */
+describe('useInPlaceCommand: a Split by several tools', () => {
+  const CUBE = {
+    bodyId: 'body_cube' as BodyId,
+    min: { x: 0, y: 0, z: 0 },
+    max: { x: 10, y: 10, z: 10 }
+  };
+  const YZ = {
+    kind: 'principal' as const,
+    plane: 'YZ',
+    origin: { x: 0, y: 0, z: 0 },
+    normal: { x: 1, y: 0, z: 0 }
+  };
+  const XZ = {
+    kind: 'principal' as const,
+    plane: 'XZ',
+    origin: { x: 0, y: 0, z: 0 },
+    normal: { x: 0, y: 1, z: 0 }
+  };
+  const valueOf = (request: InPlaceRequest | undefined) =>
+    (request as unknown as { state: { value: Record<string, unknown> } })
+      ?.state.value;
+
+  it('holds the slid plane, asks for the next, and lets a tool go again', async () => {
+    const { hook, built } = setup();
+    act(() => hook.result.current.start('split', [], [], [CUBE]));
+    act(() => {
+      hook.result.current.pickPlane(YZ);
+    });
+    act(() => {
+      hook.result.current.setValue('offset', 5);
+    });
+    await waitFor(() =>
+      expect(valueOf(built.at(-1))?.origin).toEqual({ x: '5', y: '0', z: '0' })
+    );
+    let held = false;
+    act(() => {
+      held = hook.result.current.holdSplitTool();
+    });
+    expect(held).toBe(true);
+    expect(hook.result.current.slots.plane).toBeNull();
+    expect(hook.result.current.slots.splitTools?.map((tool) => tool.label)).toEqual(
+      ['X = 5']
+    );
+    // The held tool alone is the one-plane Split; the slide starts over.
+    expect(hook.result.current.values.offset ?? 0).toBe(0);
+    act(() => {
+      hook.result.current.pickPlane(XZ);
+    });
+    act(() => {
+      hook.result.current.setValue('offset', 5);
+    });
+    await waitFor(() =>
+      expect(valueOf(built.at(-1))?.tools).toEqual([
+        {
+          origin: { x: '0', y: '5', z: '0' },
+          normal: { x: '0', y: '1', z: '0' }
+        }
+      ])
+    );
+    expect(valueOf(built.at(-1))?.origin).toEqual({ x: '5', y: '0', z: '0' });
+    act(() => {
+      hook.result.current.removeSplitTool(0);
+    });
+    expect(hook.result.current.slots.splitTools).toBeUndefined();
+    await waitFor(() =>
+      expect(valueOf(built.at(-1))?.origin).toEqual({ x: '0', y: '5', z: '0' })
+    );
+    expect(valueOf(built.at(-1))).not.toHaveProperty('tools');
+  });
+
+  it('holds nothing before a plane is picked', () => {
+    const { hook } = setup();
+    act(() => hook.result.current.start('split', [], [], [CUBE]));
+    let held = true;
+    act(() => {
+      held = hook.result.current.holdSplitTool();
+    });
+    expect(held).toBe(false);
+    expect(hook.result.current.slots.splitTools).toBeUndefined();
+  });
+});
