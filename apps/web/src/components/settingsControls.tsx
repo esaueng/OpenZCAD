@@ -375,7 +375,7 @@ export function MoreGroups({
   children: ReactNode;
 }) {
   return (
-    <details className="settings-more">
+    <details className="settings-more" data-fold={title}>
       <summary>{title}</summary>
       <div className="settings-more-body">{children}</div>
     </details>

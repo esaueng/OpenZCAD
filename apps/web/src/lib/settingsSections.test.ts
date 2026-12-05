@@ -1,6 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { SETTINGS_SECTION_IDS } from './settingsSectionIds';
-import { SETTINGS_SECTIONS, visibleSettingsSections } from './settingsSections';
+import {
+  CONTROL_REFERENCE_SEARCH_TERMS,
+  FIXED_REFERENCE_SEARCH_TERMS,
+  REMAPPABLE_REFERENCE_SEARCH_TERMS
+} from './controlReference';
+import {
+  SETTINGS_SECTIONS,
+  settingsFoldForQuery,
+  visibleSettingsSections
+} from './settingsSections';
 
 function matches(query: string): string[] {
   return visibleSettingsSections({ query }).map((section) => section.id);
@@ -116,5 +125,64 @@ describe('section ids', () => {
     expect([...SETTINGS_SECTION_IDS].sort()).toEqual(
       SETTINGS_SECTIONS.map((section) => section.id).sort()
     );
+  });
+});
+
+describe('closed groups in the search index', () => {
+  const section = (id: string) =>
+    SETTINGS_SECTIONS.find((candidate) => candidate.id === id)!;
+  const context = {
+    signedIn: false,
+    profileShown: false,
+    assistant: {
+      credentialSource: 'deployment' as const,
+      provider: 'openrouter' as const
+    }
+  };
+
+  it('holds only rows its section lists', () => {
+    for (const meta of SETTINGS_SECTIONS) {
+      for (const fold of meta.folds ?? []) {
+        for (const title of fold.settings) {
+          expect(meta.settings, `${meta.id} › ${fold.title}`).toContain(title);
+        }
+      }
+    }
+  });
+
+  it('splits the control reference without losing a word', () => {
+    expect(
+      new Set([
+        ...REMAPPABLE_REFERENCE_SEARCH_TERMS,
+        ...FIXED_REFERENCE_SEARCH_TERMS
+      ])
+    ).toEqual(new Set(CONTROL_REFERENCE_SEARCH_TERMS));
+  });
+
+  it('lands inside a fold only when the first match is there', () => {
+    const controls = section('controls');
+    expect(settingsFoldForQuery(controls, 'dead zone', context)).toEqual({
+      fold: '3D mouse and key reference',
+      title: 'Dead zone'
+    });
+    expect(settingsFoldForQuery(controls, 'space mouse', context)).toEqual({
+      fold: '3D mouse and key reference',
+      title: null
+    });
+    // A row in plain view, the section's own words, or a remappable command.
+    for (const query of ['scroll wheel', 'controls', 'fillet', 'keyboard']) {
+      expect(settingsFoldForQuery(controls, query, context), query).toBeNull();
+    }
+    // A row the section does not draw now opens nothing.
+    const assistant = section('assistant');
+    expect(
+      settingsFoldForQuery(assistant, 'output budget', context)
+    ).toBeNull();
+    expect(
+      settingsFoldForQuery(assistant, 'output budget', {
+        ...context,
+        assistant: { credentialSource: 'personal', provider: 'openrouter' }
+      })
+    ).toEqual({ fold: 'Limits', title: 'Output budget' });
   });
 });

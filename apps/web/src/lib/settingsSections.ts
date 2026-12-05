@@ -1,4 +1,7 @@
-import { CONTROL_REFERENCE_SEARCH_TERMS } from './controlReference';
+import {
+  FIXED_REFERENCE_SEARCH_TERMS,
+  REMAPPABLE_REFERENCE_SEARCH_TERMS
+} from './controlReference';
 import { KEYMAP_COMMANDS } from './keymap';
 import type { AppSettings } from '@openzcad/shared';
 import type { SettingsSectionId } from './settingsSectionIds';
@@ -38,6 +41,32 @@ export interface SettingsSectionMeta {
    * drawn (`shownSettingTitles`).
    */
   shownWhen?: Readonly<Record<string, (context: SettingRowContext) => boolean>>;
+  /**
+   * The closed groups at the section's foot (`MoreGroups`), each by the
+   * title its summary shows. A search that finds something inside one opens
+   * it (`settingsFoldForQuery`, `settingsFoldOfSetting`).
+   */
+  folds?: readonly SettingsFoldMeta[];
+}
+
+/** A section's closed group and what it holds. */
+export interface SettingsFoldMeta {
+  /** The summary line the page draws for it. */
+  title: string;
+  /** Of the section's `settings`, the rows inside it. */
+  settings: readonly string[];
+  /**
+   * Words for what it holds besides those rows (the 3D mouse's makers, the
+   * fixed keys). They find the section like its own `searchTerms` do.
+   */
+  searchTerms?: readonly string[];
+}
+
+/** Where a search lands inside a closed group: the group, and its row. */
+export interface SettingsFoldTarget {
+  fold: string;
+  /** The row to bring into view, or null for the group itself. */
+  title: string | null;
 }
 
 /** What decides whether a section draws one of its conditional rows. */
@@ -178,11 +207,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
       'free orbit',
       'rotate',
       'upside down',
-      'spacemouse pro',
-      'space mouse',
-      '3dconnexion',
-      '6dof',
-      ...CONTROL_REFERENCE_SEARCH_TERMS,
+      ...REMAPPABLE_REFERENCE_SEARCH_TERMS,
       // Every remappable command by name, so "fillet" finds where to give
       // Fillet a key, and the words people use for remapping.
       ...KEYMAP_COMMANDS.map((command) => command.label),
@@ -192,6 +217,31 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
       'hotkey',
       'customize shortcuts',
       'Reset all shortcuts'
+    ],
+    folds: [
+      {
+        title: '3D mouse and key reference',
+        settings: [
+          '3D mouse',
+          'Pan and zoom speed',
+          'Rotation speed',
+          'Dead zone',
+          'One motion at a time',
+          'Rotate around',
+          'Roll',
+          'Reverse'
+        ],
+        searchTerms: [
+          'spacemouse pro',
+          'space mouse',
+          '3dconnexion',
+          '6dof',
+          'SpaceMouse keys',
+          'Fixed keys',
+          'Mouse & pointer',
+          ...FIXED_REFERENCE_SEARCH_TERMS
+        ]
+      }
     ]
   },
   {
@@ -341,6 +391,9 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
       'Output budget': personalAssistantRow,
       'Request timeout': personalAssistantRow
     },
+    folds: [
+      { title: 'Limits', settings: ['Output budget', 'Request timeout'] }
+    ],
     searchTerms: [
       'api key',
       'deployment',
@@ -425,15 +478,15 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
       'Export diagnostics',
       'Export interaction log',
       'About OpenZCAD',
+      'App version',
+      'Kernel version',
       'Reset application settings'
     ],
     searchTerms: [
       'ap214',
       'ap242',
-      // The build rows About OpenZCAD replaced; their words still find it.
-      'app version',
+      // The build rows that were removed; their words still find Advanced.
       'geometry kernel',
-      'kernel version',
       'document authority',
       'settings schema',
       'cloud project storage',
@@ -516,11 +569,61 @@ export function visibleSettingsSections({
   const normalized = query.trim().toLowerCase();
   return normalized
     ? available.filter((section) =>
-        `${section.label} ${section.detail} ${section.settings.join(' ')} ${section.searchTerms?.join(' ') ?? ''}`
+        `${section.label} ${section.detail} ${section.settings.join(' ')} ${allSearchTerms(section).join(' ')}`
           .toLowerCase()
           .includes(normalized)
       )
     : available;
+}
+
+/** A section's own words and those of its closed groups. */
+function allSearchTerms(section: SettingsSectionMeta): string[] {
+  return [
+    ...(section.searchTerms ?? []),
+    ...(section.folds ?? []).flatMap((fold) => fold.searchTerms ?? [])
+  ];
+}
+
+/** The closed group a row sits in, if any. */
+export function settingsFoldOfSetting(
+  section: SettingsSectionMeta,
+  title: string
+): string | null {
+  return (
+    section.folds?.find((fold) => fold.settings.includes(title))?.title ?? null
+  );
+}
+
+/**
+ * Where a search for `query` lands in `section` when the match is inside a
+ * closed group, or null when the first thing it finds is in plain view.
+ * A row's name beats any other words: a drawn row outside the groups, then
+ * one inside. Then the section's own words, which leave the groups shut,
+ * and last a group's own words, which open it at its top.
+ */
+export function settingsFoldForQuery(
+  section: SettingsSectionMeta,
+  query: string,
+  context: SettingRowContext
+): SettingsFoldTarget | null {
+  const wanted = query.trim().toLowerCase();
+  if (!wanted || !section.folds?.length) return null;
+  const has = (text: string) => text.toLowerCase().includes(wanted);
+  const titles = shownSettingTitles(section, context).filter(has);
+  const first = titles[0];
+  if (first === undefined) {
+    const own = [section.label, section.detail, ...(section.searchTerms ?? [])];
+    if (own.some(has)) return null;
+    const fold = section.folds.find((candidate) =>
+      candidate.searchTerms?.some(has)
+    );
+    return fold ? { fold: fold.title, title: null } : null;
+  }
+  if (titles.some((title) => !settingsFoldOfSetting(section, title))) {
+    return null;
+  }
+  const fold = settingsFoldOfSetting(section, first);
+  return fold ? { fold, title: first } : null;
 }
 
 /**
@@ -563,9 +666,9 @@ export function compactSettingMatches(
     if (titles.length > 0) {
       return titles.map((title) => ({ section, title }));
     }
-    const own = `${section.label} ${section.detail} ${
-      section.searchTerms?.join(' ') ?? ''
-    }`.toLowerCase();
+    const own = `${section.label} ${section.detail} ${allSearchTerms(
+      section
+    ).join(' ')}`.toLowerCase();
     return own.includes(wanted) ? [{ section, title: null }] : [];
   });
 }

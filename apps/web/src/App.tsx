@@ -786,6 +786,7 @@ import { countClosedProfileSketches } from './lib/sketch/profileAvailability';
 import { useDocumentFonts } from './lib/textFonts';
 import type { DirectEditFixtureOutcome } from './lib/directEditFixture';
 import type * as InteractionDiagnostics from './lib/interactionDiagnostics';
+import { APP_BUILD } from './lib/appBuild';
 import { KERNEL_BUILD, supportsBlendGroupEdits } from './lib/kernelBuild';
 import { sampledShoulderMove } from './lib/interaction/sampledShoulderMove';
 import {
@@ -25056,7 +25057,8 @@ export function App() {
       const { createProjectDiagnosticBundle } = await projectDiagnostics();
       const bundle = createProjectDiagnosticBundle(doc, {
         remusVersion: KERNEL_BUILD.packageVersion,
-        remusCommit: KERNEL_BUILD.sourceCommit
+        remusCommit: KERNEL_BUILD.sourceCommit,
+        app: APP_BUILD
       });
       const fileName = `${exportFileStem(doc.name)}.openzcad-diagnostic.json`;
       downloadText(

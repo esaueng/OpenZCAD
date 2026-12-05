@@ -224,6 +224,78 @@ describe('compact Settings', () => {
     );
   });
 
+  it('opens a closed group for a result inside it, by name or by its words', () => {
+    const fold = () =>
+      document.querySelector<HTMLDetailsElement>(
+        'details.settings-more[data-fold="3D mouse and key reference"]'
+      );
+    const search = (query: string) => {
+      fireEvent.change(screen.getByLabelText('Find a setting'), {
+        target: { value: query }
+      });
+      return within(screen.getByRole('list', { name: 'Matching settings' }));
+    };
+    renderCompact();
+
+    // A row by its name.
+    fireEvent.click(
+      search('Dead zone').getByRole('button', { name: /^Dead zone/ })
+    );
+    expect(page()).toHaveClass('is-compact-section');
+    expect(fold()?.open).toBe(true);
+
+    // The section by the fold's own words: a result with no row title.
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Back to all settings' })
+    );
+    fold()?.removeAttribute('open');
+    fireEvent.click(
+      search('space mouse').getByRole('button', { name: /^Controls/ })
+    );
+    expect(page()).toHaveClass('is-compact-section');
+    expect(fold()?.open).toBe(true);
+  });
+
+  it('says on a pushed page where saves and preferences stay signed out', () => {
+    renderCompact();
+    fireEvent.click(screen.getByRole('button', { name: 'Saving' }));
+    expect(
+      screen.getByText('Saves stay on this device until sign-in.')
+    ).toBeVisible();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Back to all settings' })
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Account' }));
+    expect(screen.getByText('Preferences stay on this device')).toBeVisible();
+  });
+
+  it('says on the pushed Account page that a new profile is ready to save', () => {
+    renderCompact({
+      authConfigStatus: 'ready',
+      session: {
+        userId: toUserId('user_compact_sync'),
+        displayName: 'person',
+        mode: 'email-code'
+      },
+      accountState: {
+        settings: defaultAppSettings(),
+        revision: 0,
+        synced: false,
+        credential: { stored: false, storageAvailable: true },
+        effectiveAssistant: {
+          configured: false,
+          source: 'deployment',
+          provider: 'openrouter',
+          model: '',
+          reasoningEffort: 'provider-default'
+        }
+      }
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Account' }));
+    expect(page()).toHaveClass('is-compact-section');
+    expect(screen.getByText('Preferences ready to save')).toBeVisible();
+  });
+
   // Account storage and Sign in to share on the project sheet, an
   // invitation or a device-approval link: each stores the section it wants.
   it('opens on the requested Account section, not the list', () => {

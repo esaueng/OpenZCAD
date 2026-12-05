@@ -583,14 +583,50 @@ export const POINTER_CONTROL_GROUPS = [
   }
 ] as const satisfies readonly ControlReferenceGroup[];
 
+function itemSearchTerms(item: ControlReferenceItem): string[] {
+  return [...item.keys, item.action, item.detail];
+}
+
 export const CONTROL_REFERENCE_SEARCH_TERMS = [
   ...KEYBOARD_CONTROL_GROUPS,
   ...POINTER_CONTROL_GROUPS
 ].flatMap((group) => [
   group.title,
   group.description,
-  ...group.items.flatMap((item) => [...item.keys, item.action, item.detail])
+  ...group.items.flatMap(itemSearchTerms)
 ]);
+
+/**
+ * The remappable items' words. Settings lists these in the keymap editor,
+ * which is never folded away.
+ */
+export const REMAPPABLE_REFERENCE_SEARCH_TERMS =
+  KEYBOARD_CONTROL_GROUPS.flatMap((group): string[] =>
+    group.items.flatMap((item: ControlReferenceItem) =>
+      item.commands ? itemSearchTerms(item) : []
+    )
+  );
+
+/**
+ * The rest of the reference: the fixed keys and the pointer, which Settings
+ * folds under Controls' "3D mouse and key reference". With
+ * `REMAPPABLE_REFERENCE_SEARCH_TERMS` it covers every
+ * `CONTROL_REFERENCE_SEARCH_TERMS` word.
+ */
+export const FIXED_REFERENCE_SEARCH_TERMS = [
+  ...KEYBOARD_CONTROL_GROUPS.flatMap((group): string[] => [
+    group.title,
+    group.description,
+    ...group.items.flatMap((item: ControlReferenceItem) =>
+      item.commands ? [] : itemSearchTerms(item)
+    )
+  ]),
+  ...POINTER_CONTROL_GROUPS.flatMap((group): string[] => [
+    group.title,
+    group.description,
+    ...group.items.flatMap(itemSearchTerms)
+  ])
+];
 
 /** An item's keys as the user has them bound; empty when they unbound it. */
 export function liveControlKeys(

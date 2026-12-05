@@ -81,15 +81,24 @@ import { MoreText } from './MoreText';
 import { AssistantConnectionSettings } from './AssistantConnectionSettings';
 import { currentAssistantStatus } from '../lib/assistantSettingsStatus';
 import { api } from '../lib/api';
+import { APP_BUILD, appBuildDetail, appBuildLabel } from '../lib/appBuild';
 import { APP_SETTINGS_NUMBER_BOUNDS } from '../lib/appSettings';
 import { isDesktopApp } from '../lib/desktopBridge';
 import { isIosShell, nativeSessionAvailable } from '../lib/nativeShell';
 import { privacyPolicyHref } from '../lib/privacyPolicy';
 import {
+  KERNEL_BUILD,
+  kernelBuildDetail,
+  kernelBuildLabel
+} from '../lib/kernelBuild';
+import {
   assistantEndpointShown,
   assistantPersonalRowsShown,
   compactSettingMatches,
+  settingsFoldForQuery,
+  settingsFoldOfSetting,
   visibleSettingsSections,
+  type SettingRowContext,
   type SettingsSectionId
 } from '../lib/settingsSections';
 import {
@@ -295,6 +304,38 @@ const SECTION_ICONS: Record<SectionId, ReactNode> = {
   activity: <ScrollText size={15} aria-hidden="true" />,
   advanced: <Cpu size={15} aria-hidden="true" />
 };
+
+/**
+ * Brings a found setting into view: opens the closed group (`MoreGroups`)
+ * named `fold`, and any group around the row, then scrolls to the row named
+ * `title`, or to the group when there is no row.
+ */
+function revealSetting(
+  content: HTMLElement | null,
+  fold: string | null,
+  title: string | null
+) {
+  if (!content) return;
+  const group = fold
+    ? [
+        ...content.querySelectorAll<HTMLDetailsElement>('details.settings-more')
+      ].find((element) => element.dataset.fold === fold)
+    : undefined;
+  if (group) group.open = true;
+  const row = title
+    ? [...content.querySelectorAll<HTMLElement>('.setting-title')]
+        .find((element) => element.textContent?.trim() === title)
+        ?.closest<HTMLElement>('.setting-row')
+    : undefined;
+  for (
+    let around = row?.parentElement?.closest('details');
+    around;
+    around = around.parentElement?.closest('details')
+  ) {
+    around.open = true;
+  }
+  (row ?? group)?.scrollIntoView?.({ block: 'center' });
+}
 
 /**
  * The keyboard reference without its remappable items, which the keymap
@@ -865,8 +906,12 @@ export function SettingsPage({
   compactPushedRef.current = compactPushed;
   // The step back from a pushed section, while there is one (Escape's).
   const compactBackRef = useRef<(() => void) | null>(null);
-  // The setting a search result was tapped for, scrolled to once drawn.
-  const compactFoundRef = useRef<string | null>(null);
+  // The setting a search result was tapped for, and the closed group it
+  // sits in, brought into view once drawn.
+  const compactFoundRef = useRef<{
+    title: string | null;
+    fold: string | null;
+  } | null>(null);
   const [token, setToken] = useState('');
   const [showToken, setShowToken] = useState(false);
   const [loginEmail, setLoginEmail] = useState('');
@@ -1252,13 +1297,14 @@ export function SettingsPage({
   };
   compactBackRef.current = compactMode === 'section' ? compactBack : null;
   // Only rows the open sections draw now, by the tests they draw them by.
+  const rowContext: SettingRowContext = {
+    signedIn: Boolean(session),
+    profileShown: Boolean(session) || restoringSignedIn,
+    assistant: settings.assistant
+  };
   const compactResults =
     compactMode === 'search'
-      ? compactSettingMatches(visibleSections, query, {
-          signedIn: Boolean(session),
-          profileShown: Boolean(session) || restoringSignedIn,
-          assistant: settings.assistant
-        })
+      ? compactSettingMatches(visibleSections, query, rowContext)
       : [];
   // A compact search whose only matches are rows not drawn now finds
   // nothing, and shows no section as if it had.
@@ -1266,7 +1312,16 @@ export function SettingsPage({
     visibleSections.length > 0 &&
     (compactMode !== 'search' || compactResults.length > 0);
   const openCompactSection = (id: SectionId, settingTitle?: string) => {
-    compactFoundRef.current = settingTitle ?? null;
+    // A result inside a closed group opens it: by the row's own group, or,
+    // for a section found by its words, where the search's words lead.
+    const meta = visibleSections.find((section) => section.id === id);
+    const fold = !meta
+      ? null
+      : settingTitle
+        ? settingsFoldOfSetting(meta, settingTitle)
+        : (settingsFoldForQuery(meta, query, rowContext)?.fold ?? null);
+    compactFoundRef.current =
+      settingTitle || fold ? { title: settingTitle ?? null, fold } : null;
     compactFocusRef.current = 'heading';
     setActive(id);
     setCompactPushed(true);
@@ -1284,25 +1339,26 @@ export function SettingsPage({
   const [layoutPreference, setLayoutPreference] = useLayoutPreference();
   // A search result tapped: its row brought into view in its section.
   useLayoutEffect(() => {
-    const title = compactFoundRef.current;
-    if (!title || compactMode !== 'section') return;
+    const found = compactFoundRef.current;
+    if (!found || compactMode !== 'section') return;
     compactFoundRef.current = null;
-    const row = [
-      ...(contentRef.current?.querySelectorAll<HTMLElement>('.setting-title') ??
-        [])
-    ]
-      .find((element) => element.textContent?.trim() === title)
-      ?.closest<HTMLElement>('.setting-row');
-    // A row folded under a section's "More" group opens with it.
-    for (
-      let fold = row?.parentElement?.closest('details');
-      fold;
-      fold = fold.parentElement?.closest('details')
-    ) {
-      fold.open = true;
-    }
-    row?.scrollIntoView?.({ block: 'center' });
+    revealSetting(contentRef.current, found.fold, found.title);
   }, [active, compactMode]);
+  // Desktop filters sections, not rows, so a match inside the open
+  // section's closed group would stay hidden: open the group and bring the
+  // match into view. A group the user then shuts stays shut until the
+  // search lands somewhere else.
+  const activeMeta = visibleSections.find((section) => section.id === active);
+  const desktopFound =
+    !compact && activeMeta
+      ? settingsFoldForQuery(activeMeta, query, rowContext)
+      : null;
+  const desktopFoundFold = desktopFound?.fold ?? null;
+  const desktopFoundTitle = desktopFound?.title ?? null;
+  useLayoutEffect(() => {
+    if (!desktopFoundFold) return;
+    revealSetting(contentRef.current, desktopFoundFold, desktopFoundTitle);
+  }, [active, desktopFoundFold, desktopFoundTitle]);
 
   useLayoutEffect(() => {
     const target = compactFocusRef.current;
@@ -2141,7 +2197,14 @@ export function SettingsPage({
           {active === 'saving' && anyMatch && (
             <Section title="Saving">
               <Group title="This device">
-                <SettingRow title="Local autosave">
+                <SettingRow
+                  title="Local autosave"
+                  hint={
+                    cloudFunctionsEnabled && !session && !cloudPending
+                      ? 'Saves stay on this device until sign-in.'
+                      : undefined
+                  }
+                >
                   <Status tone="good">Always on</Status>
                 </SettingRow>
               </Group>
@@ -2569,7 +2632,24 @@ export function SettingsPage({
               </Group>
               {cloudFunctionsEnabled ? (
                 <>
-                  <Group title="Profile">
+                  {/* Where preferences live, said beside the heading: the
+                      nav footer that also says it is hidden on a phone's
+                      pushed page, and a profile still waiting for its first
+                      save is not yet synced. */}
+                  <Group
+                    title="Profile"
+                    note={
+                      cloudPending
+                        ? undefined
+                        : session
+                          ? accountState
+                            ? accountState.synced
+                              ? 'Preferences synced'
+                              : 'Preferences ready to save'
+                            : undefined
+                          : 'Preferences stay on this device'
+                    }
+                  >
                     {session ? (
                       <>
                         <SettingRow
@@ -3371,10 +3451,12 @@ export function SettingsPage({
                   </button>
                 </SettingRow>
               </Group>
-              <Group title="About">
+              {/* The two versions a defect report needs; the rest of the
+                  build's details live in About OpenZCAD. */}
+              <Group title="About this build">
                 <SettingRow
                   title="About OpenZCAD"
-                  hint="Version, plans and source code."
+                  hint="Plans, source code, and what OpenZCAD is."
                 >
                   <button
                     className="secondary"
@@ -3385,6 +3467,16 @@ export function SettingsPage({
                     <Info size={14} aria-hidden="true" />
                     About
                   </button>
+                </SettingRow>
+                <SettingRow compact title="App version">
+                  <Status title={appBuildDetail(APP_BUILD)}>
+                    {appBuildLabel(APP_BUILD)}
+                  </Status>
+                </SettingRow>
+                <SettingRow compact title="Kernel version">
+                  <Status title={kernelBuildDetail(KERNEL_BUILD)}>
+                    {kernelBuildLabel(KERNEL_BUILD)}
+                  </Status>
                 </SettingRow>
               </Group>
               <Group title="Reset">

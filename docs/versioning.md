@@ -1,7 +1,7 @@
 # App versioning
 
-OpenZCAD has two version numbers. **About OpenZCAD** (Settings → Advanced →
-About) shows the app's; **Export diagnostics** records both:
+OpenZCAD has two version numbers. The Settings page shows both under
+**Advanced → About this build**, and **Export diagnostics** records both:
 
 |        | Example                         | Source                            | Advanced by                                        |
 | ------ | ------------------------------- | --------------------------------- | -------------------------------------------------- |

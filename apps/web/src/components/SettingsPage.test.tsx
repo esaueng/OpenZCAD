@@ -14,6 +14,12 @@ import {
   loadLocalAppSettings,
   saveLocalAppSettings
 } from '../lib/appSettings';
+import { APP_BUILD, appBuildDetail, appBuildLabel } from '../lib/appBuild';
+import {
+  KERNEL_BUILD,
+  kernelBuildDetail,
+  kernelBuildLabel
+} from '../lib/kernelBuild';
 import {
   BUILT_IN_ASSISTANT_CONSENT_VERSION,
   toUserId,
@@ -1690,23 +1696,47 @@ describe('settings assistant section', () => {
 });
 
 describe('settings advanced section', () => {
-  it('leaves the build details to About OpenZCAD', async () => {
+  it('reports the kernel build the app was compiled against', async () => {
     const user = userEvent.setup();
     renderSettings();
 
     await user.click(screen.getByRole('button', { name: 'Advanced' }));
 
-    // About carries the version; the read-only build rows are gone.
-    expect(screen.getByText('About OpenZCAD')).toBeInTheDocument();
+    expect(screen.getByText('Kernel version')).toBeInTheDocument();
+    const value = screen.getByTitle(kernelBuildDetail(KERNEL_BUILD));
+    expect(value).toHaveTextContent(kernelBuildLabel(KERNEL_BUILD));
+    // The abbreviated commit is what the row shows; the full one is the
+    // tooltip, so a defect report can carry an unambiguous sha.
+    expect(value.textContent).toMatch(/^Remus /);
+  });
+
+  it('reports the app version beside the kernel build', async () => {
+    const user = userEvent.setup();
+    renderSettings();
+
+    await user.click(screen.getByRole('button', { name: 'Advanced' }));
+
+    expect(screen.getByText('App version')).toBeInTheDocument();
+    const value = screen.getByTitle(appBuildDetail(APP_BUILD));
+    expect(value).toHaveTextContent(appBuildLabel(APP_BUILD));
+    expect(value.textContent).toMatch(/^OpenZCAD /);
+  });
+
+  it('keeps only the two versions and About OpenZCAD in About this build', async () => {
+    const user = userEvent.setup();
+    renderSettings();
+
+    await user.click(screen.getByRole('button', { name: 'Advanced' }));
+
+    expect(screen.getByText('About this build')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'About' })).toHaveAttribute(
       'aria-haspopup',
       'dialog'
     );
     for (const title of [
-      'App version',
       'Geometry kernel',
-      'Kernel version',
       'Document authority',
+      'Exports',
       'Settings schema',
       'Cloud project storage'
     ]) {
@@ -1872,20 +1902,19 @@ describe('settings advanced section', () => {
     await user.clear(field);
   });
 
-  it('finds About OpenZCAD by searching for the kernel', async () => {
+  it('finds it by searching for the kernel', async () => {
     const user = userEvent.setup();
     renderSettings();
 
-    // Searching jumps to the only matching section, so the version is
-    // reachable by the old row's words without knowing it lives under
-    // "Advanced", behind About OpenZCAD.
+    // Searching jumps to the only matching section, so the row is reachable
+    // without knowing it lives under "Advanced".
     await user.type(screen.getByLabelText('Find a setting'), 'kernel version');
 
     expect(screen.getByRole('button', { name: 'Advanced' })).toHaveAttribute(
       'aria-current',
       'page'
     );
-    expect(screen.getByText('About OpenZCAD')).toBeInTheDocument();
+    expect(screen.getByText('Kernel version')).toBeInTheDocument();
   });
 
   /**
@@ -3216,5 +3245,133 @@ describe('STEP protocol setting', () => {
     await user.selectOptions(protocol, 'ap242');
     expect(latest().files.stepProtocol).toBe('ap242');
     expect(protocol).toHaveValue('ap242');
+  });
+});
+
+describe('settings search inside a closed group', () => {
+  // Each search starts clear of the one the last test left behind.
+  beforeEach(() => updateSettingsViewState({ query: '' }));
+  const fold = (title: string) =>
+    document.querySelector<HTMLDetailsElement>(
+      `details.settings-more[data-fold="${title}"]`
+    );
+
+  it('opens the 3D mouse fold for a row inside it, and scrolls to the row', async () => {
+    const scrolled: Element[] = [];
+    vi.spyOn(HTMLElement.prototype, 'scrollIntoView').mockImplementation(
+      function (this: HTMLElement) {
+        scrolled.push(this);
+      }
+    );
+    const user = userEvent.setup();
+    renderSettings();
+
+    await user.type(screen.getByLabelText('Find a setting'), 'Dead zone');
+
+    expect(screen.getByRole('button', { name: 'Controls' })).toHaveAttribute(
+      'aria-current',
+      'page'
+    );
+    expect(fold('3D mouse and key reference')?.open).toBe(true);
+    const row = screen.getByText('Dead zone').closest('.setting-row');
+    expect(scrolled).toContain(row);
+  });
+
+  it('opens the fold for its own words, such as the 3D mouse’s maker', async () => {
+    const user = userEvent.setup();
+    renderSettings();
+
+    await user.type(screen.getByLabelText('Find a setting'), 'space mouse');
+
+    expect(fold('3D mouse and key reference')?.open).toBe(true);
+  });
+
+  it('leaves the fold shut when the match is in plain view', async () => {
+    const user = userEvent.setup();
+    renderSettings();
+
+    // A remappable command: the keymap editor above the fold lists it.
+    await user.type(screen.getByLabelText('Find a setting'), 'fillet');
+
+    expect(screen.getByRole('button', { name: 'Controls' })).toHaveAttribute(
+      'aria-current',
+      'page'
+    );
+    expect(fold('3D mouse and key reference')?.open).toBe(false);
+  });
+
+  it('opens the assistant’s Limits for a personal key’s output budget', async () => {
+    const settings = defaultAppSettings();
+    settings.assistant.credentialSource = 'personal';
+    const user = userEvent.setup();
+    renderSettings(null, { settings });
+
+    await user.type(screen.getByLabelText('Find a setting'), 'Output budget');
+
+    expect(
+      screen.getByRole('button', { name: 'AI Assistant' })
+    ).toHaveAttribute('aria-current', 'page');
+    expect(fold('Limits')?.open).toBe(true);
+  });
+});
+
+describe('settings saving and account status lines', () => {
+  const session = {
+    userId: toUserId('user_status_lines'),
+    displayName: 'person',
+    email: 'person@example.com',
+    mode: 'email-code' as const
+  };
+
+  it('says saves stay on this device until sign-in', () => {
+    const view = renderSettings(null, { initialSection: 'saving' });
+    expect(
+      screen.getByText('Saves stay on this device until sign-in.')
+    ).toBeVisible();
+    view.unmount();
+
+    // Signed in, or with cloud features off, there is nothing to wait for.
+    renderSettings(null, { initialSection: 'saving', session });
+    expect(
+      screen.queryByText('Saves stay on this device until sign-in.')
+    ).toBeNull();
+  });
+
+  it('says a profile that has not saved yet is ready to save', () => {
+    const accountState = (synced: boolean): AppSettingsResponse => ({
+      settings: defaultAppSettings(),
+      revision: 0,
+      synced,
+      credential: { stored: false, storageAvailable: true },
+      effectiveAssistant: {
+        configured: false,
+        source: 'deployment',
+        provider: 'openrouter',
+        model: '',
+        reasoningEffort: 'provider-default'
+      }
+    });
+    const view = renderSettings(null, {
+      initialSection: 'account',
+      authConfigStatus: 'ready',
+      session,
+      accountState: accountState(false)
+    });
+    expect(screen.getByText('Preferences ready to save')).toBeVisible();
+    view.unmount();
+
+    renderSettings(null, {
+      initialSection: 'account',
+      authConfigStatus: 'ready',
+      session,
+      accountState: accountState(true)
+    });
+    expect(screen.getByText('Preferences synced')).toBeVisible();
+    expect(screen.queryByText('Preferences ready to save')).toBeNull();
+  });
+
+  it('says preferences stay on this device while signed out', () => {
+    renderSettings(null, { initialSection: 'account' });
+    expect(screen.getByText('Preferences stay on this device')).toBeVisible();
   });
 });

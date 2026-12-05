@@ -25,7 +25,7 @@ Instead the app introduces itself:
   that already holds projects of its own, and E2E builds unless the page sets
   `window.__ozWelcome = true`.
 - **About OpenZCAD.** Opened from the Start screen column's foot and from
-  Settings › Advanced › About, so it is reachable inside a project
+  Settings › Advanced › About this build, so it is reachable inside a project
   too. Tabs: **Overview** (the welcome's content) and **Plans** (Free beside
   Premium). The footer carries the build, source code and privacy links, and
   on the Start screen **Show welcome again**.
