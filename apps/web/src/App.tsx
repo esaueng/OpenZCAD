@@ -104,7 +104,10 @@ import {
   referenceImagePlaneBasis
 } from './lib/referenceImageDisplay';
 import { hasDraftDisplay, referenceImagesWithHistory } from '@openzcad/shared';
-import type { SketchProjectionMode } from '@openzcad/shared';
+import type {
+  ExtrudeToFaceTarget,
+  SketchProjectionMode
+} from '@openzcad/shared';
 import type {
   ReferenceImage,
   ReferenceImageId,
@@ -1360,6 +1363,7 @@ import type { DrawnBounds } from './lib/drawnOffsetReport';
 import type {
   ExtrudeFaceTarget,
   ExtrudeFormValue,
+  ExtrudeStartPicking,
   ExtrudeToFacePicking
 } from './lib/extrudeDraft';
 import type {
@@ -1375,6 +1379,8 @@ import {
   extrudeToFaceRepair,
   extrudeHistoryDocument,
   extrudeToFaceTargetFromPick,
+  extrudeStartFaceFromPick,
+  extrudeStartPlaneInfo,
   toFaceReachEstimate,
   toFaceTargetLabel
 } from './lib/extrudeToFace';
@@ -4313,8 +4319,10 @@ export function App() {
    * click is that pick; Escape disarms it.
    */
   const [toFacePick, setToFacePick] = useState<
-    | { kind: 'create' }
-    | { kind: 'edit'; featureId: FeatureId }
+    // F01 (v171): `purpose: 'start'` picks the planar face the extrusion
+    // starts at instead of the face it reaches.
+    | { kind: 'create'; purpose?: 'start' }
+    | { kind: 'edit'; featureId: FeatureId; purpose?: 'start' }
     | { kind: 'repair'; featureId: FeatureId; featureName: string }
     | null
   >(null);
@@ -4336,6 +4344,13 @@ export function App() {
   const editToFaceSetter = useRef<((target: ExtrudeFaceTarget) => void) | null>(
     null
   );
+  /** F01 (v171): the open extrude bar's start-face receivers. */
+  const regionStartFaceSetter = useRef<
+    ((target: ExtrudeToFaceTarget) => void) | null
+  >(null);
+  const editStartFaceSetter = useRef<
+    ((target: ExtrudeToFaceTarget) => void) | null
+  >(null);
   /** The open Plane card's handler for a drag of its datum's handle. */
   const datumOffsetDragRef = useRef<((delta: number) => void) | null>(null);
   /** The open Plane card's draft Offset, drawn ahead of its Apply. */
@@ -28088,10 +28103,9 @@ export function App() {
       if (mode === 'unlinked') {
         if (requestCommand(commit.command)) {
           done();
-          setStatus(
-            `${projectionPickSummary(pick.objects, mode)}${left}`,
-            { tone: left === '' ? 'ready' : 'warning' }
-          );
+          setStatus(`${projectionPickSummary(pick.objects, mode)}${left}`, {
+            tone: left === '' ? 'ready' : 'warning'
+          });
         }
         return;
       }
@@ -35015,6 +35029,7 @@ export function App() {
       toSurface: regionExtrudeSettings.current?.toSurface,
       toFaceOffset: regionExtrudeSettings.current?.toFaceOffset,
       startOffset: regionExtrudeSettings.current?.startOffset,
+      startPlane: regionExtrudeSettings.current?.startPlane,
       draftAngleDeg: regionExtrudeSettings.current?.draftAngleDeg,
       backDraftAngleDeg: regionExtrudeSettings.current?.backDraftAngleDeg,
       profiles: profileReferencesForSelection(profiles, entityWideProfileSource)
@@ -39910,12 +39925,13 @@ export function App() {
     unresolved = false,
     featureId?: FeatureId
   ): ExtrudeToFacePicking {
+    const mine = (armed: typeof toFacePick) =>
+      armed?.kind === kind && !('purpose' in armed && armed.purpose);
     return {
-      armed: toFacePick?.kind === kind,
+      armed: mine(toFacePick),
       unresolved,
       setterRef: kind === 'create' ? regionToFaceSetter : editToFaceSetter,
-      cancel: () =>
-        setToFacePick((armed) => (armed?.kind === kind ? null : armed)),
+      cancel: () => setToFacePick((armed) => (mine(armed) ? null : armed)),
       describe: (target) => {
         const key =
           doc && featureId
@@ -39937,7 +39953,7 @@ export function App() {
         };
       },
       onPick: () => {
-        if (toFacePick?.kind === kind) {
+        if (mine(toFacePick)) {
           setToFacePick(null);
           setStatus('Face pick canceled.');
           return;
@@ -39951,6 +39967,68 @@ export function App() {
         );
         setStatus(
           'Click a planar or curved face facing the sketch for the extrusion to reach · Esc cancels.'
+        );
+      }
+    };
+  }
+
+  /**
+   * F01 (v171): the extrude bar's side of its start plane: the datum planes
+   * before it in history, a viewport pick for a planar face (sharing the
+   * to-face pick's one armed slot), and how a plane reads from the model as
+   * the extrude sees it.
+   */
+  function extrudeStartPicking(
+    kind: 'create' | 'edit',
+    sketchId: SketchId,
+    featureId?: FeatureId
+  ): ExtrudeStartPicking {
+    const mine = (armed: typeof toFacePick) =>
+      armed?.kind === kind && 'purpose' in armed && armed.purpose === 'start';
+    const features = doc ? listFeaturesInOrder(doc) : [];
+    const before =
+      kind === 'edit' && featureId
+        ? features.findIndex((feature) => feature.featureId === featureId)
+        : features.length;
+    return {
+      armed: mine(toFacePick),
+      setterRef:
+        kind === 'create' ? regionStartFaceSetter : editStartFaceSetter,
+      cancel: () => setToFacePick((armed) => (mine(armed) ? null : armed)),
+      datums: features
+        .slice(0, before < 0 ? features.length : before)
+        .filter((feature) => feature.data.featureKind === 'datum-plane')
+        .map((feature) => ({
+          datumFeatureId: feature.featureId,
+          name: feature.name
+        })),
+      describe: (plane) => {
+        const key =
+          doc && featureId
+            ? `${doc.projectId}:${doc.version}:${featureId}`
+            : null;
+        const history =
+          key && reachProjection?.key === key ? reachProjection : null;
+        const source = (kind === 'edit' ? history?.document : null) ?? doc;
+        return source
+          ? extrudeStartPlaneInfo(source, sketchId, plane)
+          : { label: 'plane', offset: null };
+      },
+      onPick: () => {
+        if (mine(toFacePick)) {
+          setToFacePick(null);
+          setStatus('Start face pick canceled.');
+          return;
+        }
+        setFaceRepair(null);
+        setDatumRepair(null);
+        setToFacePick(
+          kind === 'edit' && featureId
+            ? { kind, featureId, purpose: 'start' }
+            : { kind: 'create', purpose: 'start' }
+        );
+        setStatus(
+          'Click a planar face parallel to the sketch for the extrusion to start from · Esc cancels.'
         );
       }
     };
@@ -40013,6 +40091,30 @@ export function App() {
           // The refusal shows in the status bar and the pick stays armed.
           onFailure: () => {}
         });
+        return;
+      }
+      const editingFeature =
+        armed.kind === 'edit' ? findFeature(doc, armed.featureId) : undefined;
+      if (armed.purpose === 'start') {
+        const starter =
+          armed.kind === 'create' ? regionStartFaceSetter : editStartFaceSetter;
+        if (!starter.current) {
+          setToFacePick(null);
+          setStatus(
+            'The extrude card closed; the start face pick is canceled.'
+          );
+          return;
+        }
+        const start = extrudeStartFaceFromPick(
+          doc,
+          selection,
+          editingFeature ?? undefined
+        );
+        starter.current(start);
+        setToFacePick(null);
+        setStatus(
+          `The extrusion starts at ${toFaceTargetLabel(doc, start)} · ${armed.kind === 'create' ? 'Create' : 'Apply'} saves it.`
+        );
         return;
       }
       const setter =
@@ -47570,6 +47672,11 @@ export function App() {
                     ),
                     extrudeEditFeature.featureId
                   )}
+                  startPicking={extrudeStartPicking(
+                    'edit',
+                    extrudeEditInitialDraft.sketchId,
+                    extrudeEditFeature.featureId
+                  )}
                   onOpenValue={(valueId, at) =>
                     openRegionExtrudeKeypad(valueId, at)
                   }
@@ -47644,6 +47751,10 @@ export function App() {
                   distanceSetterRef={regionDistanceSetter}
                   commandRef={regionExtrudeCommandRef}
                   toFacePicking={extrudeToFacePicking(
+                    'create',
+                    interaction.target.sketchId as SketchId
+                  )}
+                  startPicking={extrudeStartPicking(
                     'create',
                     interaction.target.sketchId as SketchId
                   )}

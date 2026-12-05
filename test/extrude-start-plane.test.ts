@@ -172,7 +172,11 @@ describe('F01 start from a plane', { timeout: 60_000 }, () => {
       });
       expect(() => assertDocumentContentSchema(started.document)).not.toThrow();
       expect(() =>
-        assertDocumentContentSchema({ ...started.document, schemaVersion: 170 })
+        assertDocumentContentSchema({
+          ...started.document,
+          // One below the gate, as a literal: never the constant minus one.
+          schemaVersion: 170
+        } as unknown as ProjectDocument)
       ).toThrow(/Extrudes that start from a plane require project schema v171/);
     });
 

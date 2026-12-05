@@ -274,9 +274,12 @@ export function featureValueSummary(
               dimension: 'length'
             });
       const started = (extent: string) =>
-        start === null || start === 0
-          ? extent
-          : `${extent} · starts ${formatNumber(shown(start))} ${unit} off`;
+        // F01 (v171): a start plane reads as where it starts.
+        data.startPlane
+          ? `${extent} · starts at ${data.startPlane.type === 'datum' ? 'a datum plane' : (bodyName?.(data.startPlane.bodyId) ?? 'a face')}`
+          : start === null || start === 0
+            ? extent
+            : `${extent} · starts ${formatNumber(shown(start))} ${unit} off`;
       // F01 (v126): a symmetric or two-sided extrude's back draft follows.
       const backAngle =
         data.backDraftAngleDeg === undefined
