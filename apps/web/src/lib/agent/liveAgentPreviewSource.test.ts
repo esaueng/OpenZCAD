@@ -64,10 +64,21 @@ describe('the agent preview path in App.tsx', () => {
       /assistantPreviewRef\.current\.checking \+= 1;[\s\S]*?preflightCadPatch\([\s\S]*?\.finally\(\(\) => \{\s*assistantPreviewRef\.current\.checking -= 1;/
     );
     expect(handler).toMatch(
-      /assistantPreviewRef\.current\.shown = agentCheck\s*\?\s*null\s*:\s*preflight\.candidate;\s*setPreviewDoc\(preflight\.candidate\)/
+      /assistantPreviewRef\.current\.shown = agentCheck\s*\?\s*null\s*:\s*preflight\.candidate;[\s\S]{0,300}?setPreviewDoc\(preflight\.candidate\)/
     );
+    // Between the check and the render that draws its candidate, the
+    // render's `previewDoc` is still the last one: the handoff stays busy.
+    expect(handler).toMatch(
+      /assistantPreviewRef\.current\.unrendered = !agentCheck;\s*setPreviewDoc\(preflight\.candidate\)/
+    );
+    const render = blockFrom(
+      'const liveAgentHostRef = useRef<LiveAgentHost | null>(null);',
+      'liveAgentHostRef.current = {'
+    );
+    expect(render).toMatch(/assistantPreviewRef\.current\.unrendered = false;/);
     const busy = blockFrom('userBusy: () =>', 'editRefusal: () =>');
     expect(busy).toMatch(/assistantPreviewRef\.current\.checking > 0/);
+    expect(busy).toMatch(/assistantPreviewRef\.current\.unrendered/);
     expect(busy).toMatch(/previewDoc === assistantPreviewRef\.current\.shown/);
   });
 });

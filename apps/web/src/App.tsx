@@ -22309,7 +22309,9 @@ export function App() {
   const assistantPreviewRef = useRef<{
     checking: number;
     shown: ProjectDocument | null;
-  }>({ checking: 0, shown: null });
+    /** `shown` was set and no render has drawn it yet. */
+    unrendered: boolean;
+  }>({ checking: 0, shown: null, unrendered: false });
   /**
    * D06: the document an auto-dimension proposal was previewed on. The
    * generator plans again on Apply, so Apply refuses unless the document
@@ -22470,6 +22472,9 @@ export function App() {
       assistantPreviewRef.current.shown = agentCheck
         ? null
         : preflight.candidate;
+      // Until the render that draws it, `previewDoc` still reads the last
+      // one: the agent waits through that handoff too.
+      assistantPreviewRef.current.unrendered = !agentCheck;
       setPreviewDoc(preflight.candidate);
       // The proposal is reviewed on the model: keep it clear of the
       // assistant's stream and the panels (I6).
@@ -22659,6 +22664,9 @@ export function App() {
     agentProjectEpochRef.current += 1;
   }, [openProjectIdForAgent]);
   const liveAgentHostRef = useRef<LiveAgentHost | null>(null);
+  // This render holds every update queued with the assistant's preview, so
+  // from here `previewDoc` says whether it is still shown.
+  assistantPreviewRef.current.unrendered = false;
   liveAgentHostRef.current = {
     document: () => managerRef.current?.document ?? null,
     projectEpoch: () => agentProjectEpochRef.current,
@@ -22685,6 +22693,7 @@ export function App() {
           : savePreviewActiveRef.current
             ? 'The user is previewing a saved version.'
             : assistantPreviewRef.current.checking > 0 ||
+                assistantPreviewRef.current.unrendered ||
                 (previewDoc !== null &&
                   previewDoc === assistantPreviewRef.current.shown)
               ? 'The user is reviewing an assistant proposal.'
