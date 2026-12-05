@@ -31,6 +31,11 @@
  *   capture of the replay that followed, flagged `recaptured`. Only when
  *   that replacement fails to restore too does the worker reject the
  *   content and build; a replacement that restores drops the flag.
+ * - Other tabs share the store. Every write that follows from a load (the
+ *   touch of a restore, the rejection of a failed replacement, the
+ *   replacement of a failed session) names the row it loaded by its
+ *   {@link LoadedKernelSession.token} and does nothing once that row has
+ *   changed: another tab restored, replaced or rejected it meanwhile.
  *
  * Local project data is stored unencrypted on this device, and a session is
  * derived only from that same document, so it is stored the same way.
@@ -74,6 +79,8 @@ export interface KernelSessionIndexRecord {
    * content and build, failed to restore. Cleared once it restores.
    */
   recaptured?: true;
+  /** Unique per save, so a row saved again never matches an older token. */
+  saveId?: string;
 }
 
 /** A stored session as offered to a reopen. */
@@ -81,6 +88,36 @@ export interface LoadedKernelSession {
   session: PersistedHistorySession;
   /** See {@link KernelSessionIndexRecord.recaptured}. */
   recaptured: boolean;
+  /**
+   * Names the row as it was loaded: a save, a touch that trusts it again or
+   * a marker in its place changes it.
+   */
+  token: string;
+}
+
+/** The {@link LoadedKernelSession.token} of a session row. */
+function rowToken(row: KernelSessionIndexRecord): string {
+  return JSON.stringify([
+    row.contentKey,
+    row.identity,
+    row.savedAt,
+    row.saveId ?? null,
+    row.recaptured === true
+  ]);
+}
+
+/** Whether `row` is still the session row `token` was loaded from. */
+function holds(
+  row: KernelSessionIndexRecord | undefined,
+  token: string
+): row is KernelSessionIndexRecord {
+  return !!row && !row.marker && rowToken(row) === token;
+}
+
+function newSaveId(): string {
+  return Array.from(crypto.getRandomValues(new Uint32Array(2)), (word) =>
+    word.toString(36)
+  ).join('-');
 }
 
 interface KernelSessionRecord {
@@ -205,7 +242,8 @@ export function loadKernelSession(
       if (record?.session)
         loaded = {
           session: record.session,
-          recaptured: index.recaptured === true
+          recaptured: index.recaptured === true,
+          token: rowToken(index)
         };
     }
     await completed;
@@ -215,23 +253,31 @@ export function loadKernelSession(
 
 /**
  * Marks a session as just used (it restored), so eviction keeps it longest
- * and a replacement captured after a failed restore is trusted again.
+ * and a replacement captured after a failed restore is trusted again. With
+ * `expected`, only the row that token was loaded from: resolves false,
+ * writing nothing, once another tab has replaced or rejected it.
  */
 export function touchKernelSession(
   projectId: string,
+  expected?: string,
   now = Date.now()
-): Promise<void> {
+): Promise<boolean> {
   return withDatabase(async (database) => {
     const transaction = database.transaction(INDEX_STORE, 'readwrite');
     const completed = done(transaction);
     const store = transaction.objectStore(INDEX_STORE);
     const index = (await request(store.get(projectId))) as
       KernelSessionIndexRecord | undefined;
-    if (index && !index.marker) {
+    const touched =
+      !!index &&
+      !index.marker &&
+      (expected === undefined || holds(index, expected));
+    if (touched) {
       const { recaptured: _recaptured, ...row } = index;
       store.put({ ...row, usedAt: now } satisfies KernelSessionIndexRecord);
     }
     await completed;
+    return touched;
   });
 }
 
@@ -275,11 +321,18 @@ function pruneMarkers(
  * false, storing nothing, when the session alone exceeds its bound (any
  * older session of the project goes too), when the project was deleted
  * moments ago, or when this content and build were rejected before.
- * `recaptured` flags a replacement of a session that failed to restore.
+ *
+ * `replaces` names, by its token, a loaded session that failed to restore:
+ * this save replaces exactly that row, flagged `recaptured`, and resolves
+ * false, storing nothing, once that row has changed.
  */
 export function saveKernelSession(
-  entry: Omit<KernelSessionIndexRecord, 'savedAt' | 'usedAt' | 'marker'> & {
+  entry: Omit<
+    KernelSessionIndexRecord,
+    'savedAt' | 'usedAt' | 'marker' | 'recaptured' | 'saveId'
+  > & {
     session: PersistedHistorySession;
+    replaces?: string;
   },
   now = Date.now()
 ): Promise<boolean> {
@@ -295,7 +348,10 @@ export function saveKernelSession(
       indexStore.getAll()
     )) as KernelSessionIndexRecord[];
     const current = rows.find((row) => row.projectId === entry.projectId);
-    if (refuses(current, entry.contentKey, entry.identity, now)) {
+    if (
+      refuses(current, entry.contentKey, entry.identity, now) ||
+      (entry.replaces !== undefined && !holds(current, entry.replaces))
+    ) {
       await completed;
       return false;
     }
@@ -332,7 +388,8 @@ export function saveKernelSession(
       bytes: entry.bytes,
       savedAt: now,
       usedAt: now,
-      ...(entry.recaptured ? { recaptured: true as const } : {})
+      saveId: newSaveId(),
+      ...(entry.replaces !== undefined ? { recaptured: true as const } : {})
     };
     sessionStore.put({
       projectId: entry.projectId,
@@ -344,14 +401,19 @@ export function saveKernelSession(
   });
 }
 
-/** Writes a marker row in place of the project's session, if any. */
+/**
+ * Writes a marker row in place of the project's session, if any; with
+ * `expected`, only in place of the session row that token was loaded from
+ * (resolves false, writing nothing, otherwise).
+ */
 function markKernelSession(
   marker: NonNullable<KernelSessionIndexRecord['marker']>,
   projectId: string,
   contentKey: string,
   identity: string,
-  now: number
-): Promise<void> {
+  now: number,
+  expected?: string
+): Promise<boolean> {
   return withDatabase(async (database) => {
     const transaction = database.transaction(
       [INDEX_STORE, SESSION_STORE],
@@ -363,6 +425,10 @@ function markKernelSession(
       indexStore.getAll()
     )) as KernelSessionIndexRecord[];
     const current = rows.find((row) => row.projectId === projectId);
+    if (expected !== undefined && !holds(current, expected)) {
+      await completed;
+      return false;
+    }
     transaction.objectStore(SESSION_STORE).delete(projectId);
     // A rejection never shortens a deleted project's hold.
     const record: KernelSessionIndexRecord =
@@ -380,6 +446,7 @@ function markKernelSession(
     indexStore.put(record);
     pruneMarkers(indexStore, rows, record);
     await completed;
+    return true;
   });
 }
 
@@ -387,15 +454,25 @@ function markKernelSession(
  * A replacement session of this content and build failed to restore as its
  * predecessor did: drops it and keeps it from being stored again, so every
  * reopen does not pay a restore before its replay. Other content (any edit)
- * or another build stores normally, replacing the marker.
+ * or another build stores normally, replacing the marker. With `expected`,
+ * only in place of the row that token was loaded from: once another tab has
+ * restored, replaced or rejected it, resolves false and writes nothing.
  */
 export function rejectKernelSession(
   projectId: string,
   contentKey: string,
   identity: string,
+  expected?: string,
   now = Date.now()
-): Promise<void> {
-  return markKernelSession('rejected', projectId, contentKey, identity, now);
+): Promise<boolean> {
+  return markKernelSession(
+    'rejected',
+    projectId,
+    contentKey,
+    identity,
+    now,
+    expected
+  );
 }
 
 /**
@@ -403,11 +480,11 @@ export function rejectKernelSession(
  * and refuses any capture of it still in flight (see
  * {@link KERNEL_SESSION_RETIRED_HOLD_MS}).
  */
-export function retireKernelSession(
+export async function retireKernelSession(
   projectId: string,
   now = Date.now()
 ): Promise<void> {
-  return markKernelSession('retired', projectId, '', '', now);
+  await markKernelSession('retired', projectId, '', '', now);
 }
 
 /** Forgets a project's session and markers; the project is untouched. */

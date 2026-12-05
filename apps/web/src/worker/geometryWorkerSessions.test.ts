@@ -29,7 +29,7 @@ import {
 
 const SESSION = { stored: true } as unknown as PersistedHistorySession;
 /** The store's answer for a stored session of the reopened content. */
-const LOADED = { session: SESSION, recaptured: false };
+const LOADED = { session: SESSION, recaptured: false, token: 'row-1' };
 
 const store = vi.hoisted(() => ({
   load: vi.fn(
@@ -267,7 +267,8 @@ describe('geometry worker persisted sessions', { timeout: 15_000 }, () => {
         contentKey: store.load.mock.calls[0]?.[1],
         identity: 'identity',
         session: SESSION,
-        recaptured: true
+        // Exactly the row that failed, or nothing.
+        replaces: 'row-1'
       })
     );
     expect(store.reject).not.toHaveBeenCalled();
@@ -275,7 +276,11 @@ describe('geometry worker persisted sessions', { timeout: 15_000 }, () => {
   });
 
   it('rejects the content when its replacement fails to restore too', async () => {
-    store.load.mockResolvedValueOnce({ session: SESSION, recaptured: true });
+    store.load.mockResolvedValueOnce({
+      session: SESSION,
+      recaptured: true,
+      token: 'row-1'
+    });
     const { scope } = await failedRestore();
     post(scope, {
       type: 'sync',
@@ -290,9 +295,48 @@ describe('geometry worker persisted sessions', { timeout: 15_000 }, () => {
     expect(store.reject).toHaveBeenCalledWith(
       document.projectId,
       store.load.mock.calls[0]?.[1],
-      'identity'
+      'identity',
+      'row-1'
     );
     expect(store.save).not.toHaveBeenCalled();
+  });
+
+  it('never captures a project after another one went live', async () => {
+    // A's restore failed and replayed; its replacement waits for idle.
+    store.load.mockResolvedValueOnce(LOADED);
+    const { scope, adapter } = await failedRestore();
+    post(scope, {
+      type: 'sync',
+      document,
+      lineageDemand: [],
+      persistSession: true
+    });
+    await vi.waitFor(() =>
+      expect(published(scope, document.version)).toBe(true)
+    );
+    // Before it, the user opens another of their own projects, an empty
+    // one: nothing of it is built or captured.
+    const other = createProjectDocument('Empty', owner);
+    post(scope, {
+      type: 'sync',
+      document: other,
+      lineageDemand: [],
+      persistSession: true
+    });
+    await vi.waitFor(() =>
+      expect(
+        scope.postMessage.mock.calls.some(
+          ([message]) =>
+            (message as { version?: number; projectId?: string }).version ===
+              other.version && JSON.stringify(message).includes(other.projectId)
+        )
+      ).toBe(true)
+    );
+    await settle();
+    expect(adapter.captureHistorySession).not.toHaveBeenCalledWith(document);
+    expect(store.save).not.toHaveBeenCalledWith(
+      expect.objectContaining({ projectId: document.projectId })
+    );
   });
 
   it.each([

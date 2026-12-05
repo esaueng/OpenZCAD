@@ -3114,6 +3114,9 @@ self.onmessage = (event: MessageEvent<GeometryWorkerRequest>) => {
   // may write, and nothing of this one is captured.
   if (isBroadcast) {
     if (request.persistSession !== true) kernelSessions.forget();
+    // Another project's capture or warm-up still waiting for idle is
+    // dropped: it would otherwise run, and write, after the switch.
+    else kernelSessions.retain(request.document.projectId);
     // Its own result is what a later `session-policy` would capture.
     liveCapturable = null;
     liveSessionPolicy = {

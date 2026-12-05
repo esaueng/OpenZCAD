@@ -112,7 +112,11 @@ describe('kernel session store', () => {
   it('returns a session only for its exact content and build', async () => {
     expect(await save('proj-a')).toBe(true);
     const loaded = await loadKernelSession('proj-a', 'content-a', IDENTITY);
-    expect(loaded).toEqual({ session: session('proj-a'), recaptured: false });
+    expect(loaded).toEqual({
+      session: session('proj-a'),
+      recaptured: false,
+      token: expect.any(String) as unknown
+    });
     expect(loaded?.session.kernelBytes).toBeInstanceOf(Uint8Array);
     expect(await loadKernelSession('proj-a', 'content-b', IDENTITY)).toBeNull();
     expect(
@@ -145,7 +149,7 @@ describe('kernel session store', () => {
     for (let index = 0; index < MAX_KERNEL_SESSIONS; index += 1)
       await save(`proj-${index}`, 1024, 10 + index);
     // Used most recently, so it outlives a newer write.
-    await touchKernelSession('proj-0', 100);
+    await touchKernelSession('proj-0', undefined, 100);
     await save('proj-new', 1024, 200);
     const kept = (await listKernelSessions()).map((row) => row.projectId);
     expect(kept).toHaveLength(MAX_KERNEL_SESSIONS);
@@ -250,7 +254,7 @@ describe('kernel session store', () => {
 
   it('never stores a rejected content and build again', async () => {
     await save('proj-a', 1024, 1, 'content-a');
-    await rejectKernelSession('proj-a', 'content-a', IDENTITY, 2);
+    await rejectKernelSession('proj-a', 'content-a', IDENTITY, undefined, 2);
     expect(await loadKernelSession('proj-a', 'content-a', IDENTITY)).toBeNull();
     expect(await listKernelSessions()).toEqual([]);
     // The same state would be rejected on every reopen.
@@ -267,60 +271,139 @@ describe('kernel session store', () => {
         4
       )
     ).toBe(true);
-    await rejectKernelSession('proj-a', 'content-a', IDENTITY, 5);
+    await rejectKernelSession('proj-a', 'content-a', IDENTITY, undefined, 5);
     // An edit is other content: it is stored, replacing the marker.
     expect(await save('proj-a', 1024, 6, 'content-b')).toBe(true);
     expect(await save('proj-a', 1024, 7, 'content-a')).toBe(true);
     // A rejection never shortens a deleted project's hold.
     await retireKernelSession('proj-b', 8);
-    await rejectKernelSession('proj-b', 'content-a', IDENTITY, 9);
+    await rejectKernelSession('proj-b', 'content-a', IDENTITY, undefined, 9);
     expect(await save('proj-b', 1024, 10, 'content-c')).toBe(false);
   });
 
-  it('flags a replacement of a failed session until it restores', async () => {
-    await save('proj-a', 1024, 1);
-    // The worker replays after a failed restore and overwrites the record
-    // with that replay's capture of the same content and build.
-    expect(
-      await saveKernelSession(
-        {
-          projectId: 'proj-a',
-          contentKey: 'content-a',
-          identity: IDENTITY,
-          bytes: 1024,
-          session: session('proj-a', 8),
-          recaptured: true
-        },
-        2
-      )
-    ).toBe(true);
-    expect(await loadKernelSession('proj-a', 'content-a', IDENTITY)).toEqual({
-      session: session('proj-a', 8),
-      recaptured: true
-    });
-    // Restored: trusted again, so a later failure is a first failure.
-    await touchKernelSession('proj-a', 3);
-    expect(
-      (await loadKernelSession('proj-a', 'content-a', IDENTITY))?.recaptured
-    ).toBe(false);
-    const [row] = await listKernelSessions();
-    expect(row && 'recaptured' in row).toBe(false);
-    // A plain capture never carries the flag over.
-    await saveKernelSession(
+  /** What one tab's worker loaded for `proj-a` at `content-a`. */
+  async function loadA() {
+    return (await loadKernelSession('proj-a', 'content-a', IDENTITY))!;
+  }
+
+  /** The capture of a replay replacing the session `token` was loaded from. */
+  function replace(token: string, now: number, marker = 8) {
+    return saveKernelSession(
       {
         projectId: 'proj-a',
         contentKey: 'content-a',
         identity: IDENTITY,
         bytes: 1024,
-        session: session('proj-a'),
-        recaptured: true
+        session: session('proj-a', marker),
+        replaces: token
       },
-      4
+      now
     );
+  }
+
+  it('flags a replacement of a failed session until it restores', async () => {
+    await save('proj-a', 1024, 1);
+    // The worker replays after a failed restore and overwrites the record
+    // it loaded with that replay's capture of the same content and build.
+    const failed = await loadA();
+    expect(await replace(failed.token, 2)).toBe(true);
+    const replacement = await loadA();
+    expect(replacement).toMatchObject({
+      session: session('proj-a', 8),
+      recaptured: true
+    });
+    expect(replacement.token).not.toBe(failed.token);
+    // Restored: trusted again, so a later failure is a first failure.
+    expect(await touchKernelSession('proj-a', replacement.token, 3)).toBe(true);
+    expect((await loadA()).recaptured).toBe(false);
+    const [row] = await listKernelSessions();
+    expect(row && 'recaptured' in row).toBe(false);
+    // A plain capture never carries the flag over.
+    expect(await replace((await loadA()).token, 4)).toBe(true);
     await save('proj-a', 1024, 5, 'content-b');
     expect(
       (await loadKernelSession('proj-a', 'content-b', IDENTITY))?.recaptured
     ).toBe(false);
+  });
+
+  it('rejects a failed replacement only while another tab has not changed it', async () => {
+    await save('proj-a', 1024, 1);
+    expect(await replace((await loadA()).token, 2)).toBe(true);
+    // Tab A loads the flagged replacement; it fails there (transiently).
+    const tabA = await loadA();
+    expect(tabA.recaptured).toBe(true);
+    // Meanwhile tab B restores the same row, which trusts it again.
+    const tabB = await loadA();
+    expect(await touchKernelSession('proj-a', tabB.token, 3)).toBe(true);
+    // A's rejection on its stale flag is refused: B's valid session stays.
+    expect(
+      await rejectKernelSession('proj-a', 'content-a', IDENTITY, tabA.token, 4)
+    ).toBe(false);
+    expect(await loadA()).toMatchObject({
+      session: session('proj-a', 8),
+      recaptured: false
+    });
+    // So is it after B saved a newer revision.
+    const stale = await loadA();
+    await save('proj-a', 1024, 5, 'content-b');
+    expect(
+      await rejectKernelSession('proj-a', 'content-a', IDENTITY, stale.token, 6)
+    ).toBe(false);
+    expect(
+      await loadKernelSession('proj-a', 'content-b', IDENTITY)
+    ).not.toBeNull();
+    expect((await listKernelSessionRows()).filter((row) => row.marker)).toEqual(
+      []
+    );
+    // The row A loaded, unchanged, is rejected and never stored again.
+    const current = (await loadKernelSession('proj-a', 'content-b', IDENTITY))!;
+    expect(
+      await rejectKernelSession(
+        'proj-a',
+        'content-b',
+        IDENTITY,
+        current.token,
+        7
+      )
+    ).toBe(true);
+    expect(await save('proj-a', 1024, 8, 'content-b')).toBe(false);
+  });
+
+  it('never trusts another tab’s replacement on a restore of the row it replaced', async () => {
+    await save('proj-a', 1024, 1);
+    // Tab A loads the original session; tab B fails it and replaces it.
+    const tabA = await loadA();
+    const tabB = await loadA();
+    expect(await replace(tabB.token, 2)).toBe(true);
+    // A restored the original: its touch must not clear the flag on B's
+    // replacement, which has never restored.
+    expect(await touchKernelSession('proj-a', tabA.token, 3)).toBe(false);
+    expect(await loadA()).toMatchObject({
+      session: session('proj-a', 8),
+      recaptured: true
+    });
+    expect((await listKernelSessions())[0]?.usedAt).toBe(2);
+  });
+
+  it('refuses a replacement once another tab changed the failed row', async () => {
+    await save('proj-a', 1024, 1);
+    // Tab A's restore fails; before its replay's capture lands, tab B saves
+    // a newer revision.
+    const failed = await loadA();
+    await save('proj-a', 1024, 2, 'content-b');
+    expect(await replace(failed.token, 3)).toBe(false);
+    expect(
+      await loadKernelSession('proj-a', 'content-b', IDENTITY)
+    ).not.toBeNull();
+    // Or B replaced the same failed row first: its replacement stands.
+    await save('proj-a', 1024, 4);
+    const both = await loadA();
+    expect(await replace(both.token, 5, 9)).toBe(true);
+    expect(await replace(both.token, 6, 10)).toBe(false);
+    expect((await loadA()).session).toEqual(session('proj-a', 9));
+    // Or it was rejected, or the project deleted.
+    await rejectKernelSession('proj-a', 'content-a', IDENTITY, undefined, 7);
+    expect(await replace(both.token, 8)).toBe(false);
   });
 
   it('keeps markers out of the session bounds, and bounds them too', async () => {
@@ -328,7 +411,13 @@ describe('kernel session store', () => {
       await save(`proj-${index}`, 1024, 10 + index);
     for (let index = 0; index < MAX_KERNEL_SESSION_MARKERS + 3; index += 1)
       await retireKernelSession(`gone-${index}`, 100 + index);
-    await rejectKernelSession('proj-rejected', 'content-a', IDENTITY, 500);
+    await rejectKernelSession(
+      'proj-rejected',
+      'content-a',
+      IDENTITY,
+      undefined,
+      500
+    );
     expect(await listKernelSessions()).toHaveLength(MAX_KERNEL_SESSIONS);
     const markers = (await listKernelSessionRows()).filter((row) => row.marker);
     expect(markers).toHaveLength(MAX_KERNEL_SESSION_MARKERS);
