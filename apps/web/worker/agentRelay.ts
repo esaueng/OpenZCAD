@@ -624,15 +624,20 @@ export class AgentRelay extends DurableObject {
     const size = frame.byteLength;
     const charge = Math.max(size, AGENT_RELAY_MIN_FRAME_CHARGE_BYTES);
     let { session } = tab;
-    // A remainder charged to a month that has closed stays charged there (a
-    // closed month takes no refund) and funds nothing in the new one.
-    const period = utcPeriod(Date.now());
-    if (session.allowancePeriod !== period) {
-      session = { ...session, allowance: 0, allowancePeriod: period };
-    }
-    // Twice at most: the month can close while the first reservation runs.
-    for (let attempt = 0; session.allowance < charge && attempt < 2;) {
-      attempt += 1;
+    for (let reservations = 0; ; reservations += 1) {
+      // Checked again after every round trip: a remainder charged to a month
+      // that has closed stays charged there (a closed month takes no refund)
+      // and funds nothing in the new one.
+      const period = utcPeriod(Date.now());
+      if (session.allowancePeriod !== period) {
+        session = { ...session, allowance: 0, allowancePeriod: period };
+      }
+      if (session.allowance >= charge) break;
+      // A month can close while a reservation runs; beyond that, give up.
+      if (reservations >= 3) {
+        await this.end('budget-exhausted', AGENT_RELAY_CLOSE.budgetExhausted);
+        return;
+      }
       const need = charge - session.allowance;
       const grant = await this.accounts(session.accountId).reserve(
         session.accountId,
@@ -651,12 +656,10 @@ export class AgentRelay extends DurableObject {
         }
         return;
       }
-      if (grant.granted < need) {
-        if (grant.granted > 0) {
-          await this.accounts(session.accountId)
-            .refund(session.accountId, grant.period, grant.granted)
-            .catch(() => {});
-        }
+      if (grant.granted <= 0) {
+        // Refused for the month it was asked in. If that month has since
+        // closed, ask the new one; otherwise the budget is spent.
+        if (grant.period !== utcPeriod(Date.now())) continue;
         await this.end('budget-exhausted', AGENT_RELAY_CLOSE.budgetExhausted);
         return;
       }
@@ -667,10 +670,9 @@ export class AgentRelay extends DurableObject {
           grant.granted,
         allowancePeriod: grant.period
       };
-    }
-    if (session.allowance < charge) {
-      await this.end('budget-exhausted', AGENT_RELAY_CLOSE.budgetExhausted);
-      return;
+      // Held by the socket at once, so an end before this frame crosses
+      // returns the grant to its month.
+      relaySocket(after.socket).serializeAttachment(session);
     }
     const target = from === 'shim' ? this.socket('tab') : this.socket('shim');
     if (!target) {

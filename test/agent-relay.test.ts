@@ -679,3 +679,73 @@ function containsBinary(value: unknown): boolean {
   }
   return false;
 }
+describe('agent relay budgets across midnight', () => {
+  const MIB = 1024 * 1024;
+  const DECEMBER_END = Date.UTC(2026, 11, 31, 23, 59, 59);
+  const JANUARY = Date.UTC(2027, 0, 1, 0, 0, 1);
+
+  /** The month closes while the account answers a reservation. */
+  function closeMonthDuring(
+    relays: RelayNamespaces,
+    when: 'before' | 'after',
+    times = 1
+  ): void {
+    const account = relays.account('user_a');
+    const reserve = account.reserve.bind(account);
+    let remaining = times;
+    vi.spyOn(account, 'reserve').mockImplementation(async (...args) => {
+      const moves = remaining > 0;
+      remaining -= 1;
+      if (moves && when === 'before') vi.setSystemTime(JANUARY);
+      const grant = await reserve(...args);
+      if (moves && when === 'after') vi.setSystemTime(JANUARY);
+      return grant;
+    });
+  }
+
+  it('does not forward on a grant whose month closed during the round trip', async () => {
+    vi.setSystemTime(DECEMBER_END);
+    const relays = new RelayNamespaces();
+    const slot = slotId(60);
+    const { shim, tab } = await pair(relays, slot, 'user_a', PREMIUM);
+    await deliver(relays, slot, shim, frame(AGENT_RELAY_MAX_FRAME_BYTES));
+    closeMonthDuring(relays, 'after');
+    await deliver(relays, slot, shim, frame(AGENT_RELAY_MAX_FRAME_BYTES));
+    expect(tab.frames()).toHaveLength(2);
+    // January funded the second frame.
+    expect((await relays.account('user_a').usageNow()).bytes).toBe(
+      AGENT_RELAY_RESERVATION_BYTES
+    );
+  });
+
+  it('asks the new month when the closed month refused', async () => {
+    vi.setSystemTime(DECEMBER_END);
+    const relays = new RelayNamespaces();
+    const slot = slotId(61);
+    const limits = { sessions: 1, monthlyBytes: AGENT_RELAY_RESERVATION_BYTES };
+    const { shim, tab } = await pair(relays, slot, 'user_a', limits);
+    await deliver(relays, slot, shim, frame(AGENT_RELAY_MAX_FRAME_BYTES));
+    closeMonthDuring(relays, 'after');
+    await deliver(relays, slot, shim, frame(AGENT_RELAY_MAX_FRAME_BYTES));
+    expect(tab.frames()).toHaveLength(2);
+    expect(shim.closed).toBeNull();
+  });
+
+  it('returns a new-month grant when the frame still cannot be covered', async () => {
+    vi.setSystemTime(DECEMBER_END);
+    const relays = new RelayNamespaces();
+    const slot = slotId(62);
+    const limits = { sessions: 1, monthlyBytes: 3 * MIB };
+    const { shim, tab } = await pair(relays, slot, 'user_a', limits);
+    await deliver(relays, slot, shim, frame(MIB));
+    closeMonthDuring(relays, 'before');
+    // 2 MiB of December is left; January grants its 3 MiB, then nothing.
+    await deliver(relays, slot, shim, frame(4 * MIB));
+    expect(tab.frames()).toHaveLength(1);
+    expect(shim.closed?.code).toBe(AGENT_RELAY_CLOSE.budgetExhausted);
+    expect(await relays.account('user_a').usageNow()).toEqual({
+      sessions: 0,
+      bytes: 0
+    });
+  });
+});
