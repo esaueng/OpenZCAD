@@ -127,9 +127,9 @@ export const ADAPTER_REFUSALS = {
   },
   mirror_source_unavailable: { family: 'reference', category: 'invalid_input' },
   target_body_unavailable: { family: 'reference', category: 'invalid_input' },
-  split_tool_misses_body: { family: 'modeling', category: 'invalid_input' },
-  split_tool_refused: { family: 'modeling', category: 'invalid_input' },
-  split_pieces_changed: { family: 'modeling', category: 'invalid_input' }
+  split_tool_misses_body: { family: 'validation', category: 'invalid_input' },
+  split_tool_refused: { family: 'validation', category: 'invalid_input' },
+  split_pieces_changed: { family: 'validation', category: 'invalid_input' }
 } as const satisfies Record<string, AdapterRefusalSpec>;
 
 export type AdapterRefusalCode = keyof typeof ADAPTER_REFUSALS;

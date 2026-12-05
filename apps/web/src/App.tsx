@@ -31937,6 +31937,14 @@ export function App() {
             feature.data
           )
         } as typeof built.data;
+      } else if (
+        submission.operation === 'split' &&
+        !submission.input.tools &&
+        live?.data.featureKind === 'split' &&
+        live.data.tools
+      ) {
+        // Cut back to one plane: its further tools and pieces go.
+        built.clearData = [...(built.clearData ?? []), 'tools', 'pieces'];
       }
       const update = keepAbsentHoleSteps(
         built,

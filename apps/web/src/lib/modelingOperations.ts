@@ -716,13 +716,9 @@ export function modelingFeatureUpdate(
         pieceSides: _sides,
         ...parameters
       } = submission.input;
-      // M11 (v167): a Split cut back to one plane drops its further tools
-      // and pieces; with tools, the caller adds the pieces (their bodies
-      // are the feature's, which this patch cannot see).
-      const cleared = [
-        ...(keepOriginal === true ? [] : ['keepOriginal']),
-        ...(tools ? [] : ['tools', 'pieces'])
-      ];
+      // M11 (v167): with tools, the caller adds the pieces (their bodies
+      // are the feature's, which this patch cannot see), and clears both
+      // when a Split by several tools is cut back to one plane.
       return {
         featureId,
         name,
@@ -733,7 +729,7 @@ export function modelingFeatureUpdate(
           ...(tools ? { tools } : {})
         },
         // Consuming the original is the absent field, never `false`.
-        ...(cleared.length ? { clearData: cleared } : {})
+        ...(keepOriginal === true ? {} : { clearData: ['keepOriginal'] })
       };
     }
     case 'mirror':
