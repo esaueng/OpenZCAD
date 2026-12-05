@@ -781,8 +781,24 @@ describe('ModelViewer lifecycle', () => {
       selectionCallout: chip,
       pickLabel: false
     } as unknown as ModelViewerProps;
+    // Answers the newest posted chunk, as the preparation worker would.
+    const answer = () => {
+      const { id, chunk, bodies } = workers[0]!.postMessage.mock
+        .lastCall![0] as {
+        id: number;
+        chunk: number;
+        bodies: Parameters<typeof prepareBody>[0][];
+      };
+      act(() =>
+        workers[0]!.onmessage?.({
+          data: { id, chunk, prepared: bodies.map((body) => prepareBody(body)) }
+        } as MessageEvent)
+      );
+    };
     const view = render(createElement(ModelViewer, validating));
     try {
+      // The opening frame is prepared off the main thread too.
+      answer();
       expect(chipShown()).toBe(false);
       const committed = [dense()];
       view.rerender(
@@ -798,17 +814,8 @@ describe('ModelViewer lifecycle', () => {
       // Still on the validating frame: its chip stays unlit.
       expect(workers).toHaveLength(1);
       expect(chipShown()).toBe(false);
-      const { id } = workers[0]!.postMessage.mock.lastCall![0] as {
-        id: number;
-      };
-      act(() =>
-        workers[0]!.onmessage?.({
-          data: {
-            id,
-            prepared: committed.map((body) => prepareBody(body as never))
-          }
-        } as MessageEvent)
-      );
+      expect(workers[0]!.postMessage).toHaveBeenCalledTimes(2);
+      answer();
       expect(chipShown()).toBe(false);
       // The probe does see a chip the live frame asks for.
       view.rerender(

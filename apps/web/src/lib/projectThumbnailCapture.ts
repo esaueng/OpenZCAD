@@ -44,6 +44,12 @@ export interface ThumbnailCaptureHost {
     bodies: DerivedBodyRepresentation[],
     sketchDocument?: ProjectDocument
   ): string | null;
+  /**
+   * Optional work off the main thread before an idle capture draws, such as
+   * preparing dense meshes in a worker. A leave-time flush skips it and draws
+   * at once. Must not reject.
+   */
+  prepare?(bodies: DerivedBodyRepresentation[]): Promise<void>;
   load(projectId: string): Promise<ProjectThumbnailRecord | null>;
   save(
     projectId: string,
@@ -170,6 +176,10 @@ export function createThumbnailCapture(
         ...(matching.artifactId ? { artifactId: matching.artifactId } : {})
       });
       return;
+    }
+    if (!forceCapture && host.prepare) {
+      await host.prepare(entry.bodies).catch(() => undefined);
+      if (staged?.entry !== entry) return;
     }
     let source: string | null;
     try {

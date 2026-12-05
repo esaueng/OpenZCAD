@@ -5,7 +5,11 @@ import {
   uploadCloudThumbnail,
   type ThumbnailCloudTransport
 } from '../lib/cloudThumbnail';
-import { queuePartThumbnail, renderThumbnailFrame } from '../lib/partThumbnail';
+import {
+  prepareThumbnailBodies,
+  queuePartThumbnail,
+  renderThumbnailFrame
+} from '../lib/partThumbnail';
 import type { ThumbnailCapture } from '../lib/projectThumbnailCapture';
 import { sharedThumbnailCapture } from '../lib/sharedThumbnailCapture';
 import { trackThumbnailUpload } from '../lib/thumbnailUploads';
@@ -86,6 +90,7 @@ export function ProjectThumbnailSyncAgent({
       },
       {
         render: renderThumbnailFrame,
+        prepare: prepareThumbnailBodies,
         load: loadThumbnail,
         save: saveThumbnail,
         queue: queuePartThumbnail

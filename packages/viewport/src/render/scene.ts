@@ -27,6 +27,7 @@ const DOT_EPSILON = 1e-10;
 import {
   preparedBodies,
   releasePreparedBodyGeometry,
+  type BodyPreparationInput,
   type ExactSmoothingLayout,
   type PreparedBodyGeometry
 } from './preparedBody';
@@ -496,7 +497,7 @@ function geometryFromMesh(
 
 /** CPU-only preparation, safe to run in a dedicated viewport worker. */
 export function prepareBodyGeometry(
-  body: GeometryBodyRepresentation,
+  body: Pick<BodyPreparationInput, 'mesh' | 'topology'>,
   onTangentPairs?: (pairs: ReturnType<typeof tangentFacePairs>) => void
 ): PreparedBodyGeometry {
   const geometry = geometryFromMesh(body.mesh, body.topology, onTangentPairs);
@@ -1080,14 +1081,21 @@ export function createBodyMaterial(
  */
 export function createObjectForBody(
   body: GeometryBodyRepresentation,
-  resolution?: FatLineResolution
+  resolution?: FatLineResolution,
+  /**
+   * A caller that prepares its own copy (the project thumbnail) passes it
+   * here, possibly empty. The viewer's preparation cache is then neither read
+   * nor released, so a card drawn mid-open never takes the arrays the
+   * viewport is about to install.
+   */
+  own?: { prepared?: PreparedBodyGeometry }
 ): THREE.Object3D {
   // Large STL references have source facets and no CAD topology. Use their
   // existing buffers without building smoothing groups or an edge overlay.
   const largeReference =
     body.meshReference === true &&
     body.mesh.indices.length > MAX_MESH_SOLID_CONVERSION_TRIANGLES * 3;
-  const prepared = preparedBodies.get(body)?.geometry;
+  const prepared = own ? own.prepared : preparedBodies.get(body)?.geometry;
   const geometry = largeReference
     ? new THREE.BufferGeometry()
         .setAttribute(
@@ -1101,7 +1109,7 @@ export function createObjectForBody(
         geometryFromMesh(body.mesh, body.topology));
   // Positions/normals and coplanar depth are mutable per installed object.
   // Keep their copies isolated, but release the immutable staging arrays.
-  releasePreparedBodyGeometry(body);
+  if (!own) releasePreparedBodyGeometry(body);
   const material = createBodyMaterial(body);
   const mesh = new THREE.Mesh(geometry, material);
   if (largeReference) {
