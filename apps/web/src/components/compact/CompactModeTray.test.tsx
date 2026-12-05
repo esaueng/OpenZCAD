@@ -180,6 +180,36 @@ async function trayButton(tray: string, name: string) {
 }
 
 describe('the compact tray', () => {
+  it('shows a short word under each icon, its full name for assistive tech', async () => {
+    const { unmount } = render(
+      shell('view', <CompactModeTray mode="view" {...viewProps()} />)
+    );
+    const words = (tray: string) =>
+      screen.findByRole('toolbar', { name: tray }).then((toolbar) =>
+        within(toolbar)
+          .getAllByRole('button')
+          .map((button) => [
+            button.getAttribute('aria-label'),
+            button.querySelector('.compact-tray-caption[aria-hidden="true"]')
+              ?.textContent
+          ])
+      );
+    expect(await words('View tools')).toEqual([
+      ['Measure', 'Measure'],
+      ['Section view', 'Section'],
+      ['Display mode', 'Display'],
+      ['Standard views', 'Views'],
+      ['Parts', 'Parts']
+    ]);
+    unmount();
+    render(shell('tweak', <CompactModeTray mode="tweak" {...tweakProps()} />));
+    expect(await words('Tweak tools')).toEqual([
+      ['Parameters', 'Parameters'],
+      ['Configuration', 'Configs'],
+      ['Export', 'Export']
+    ]);
+  });
+
   it('rests at peek and opens each page over it, Back returning', async () => {
     render(shell('view', <CompactModeTray mode="view" {...viewProps()} />));
     const views = await trayButton('View tools', 'Standard views');

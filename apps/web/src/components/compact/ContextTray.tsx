@@ -1,9 +1,11 @@
 import { LayoutGrid } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { trayTools } from '../../lib/compactTray';
+import { compactToolLabel, trayTools } from '../../lib/compactTray';
 import { TOOL_META, toolDisabledReason, toolTitle } from '../../lib/tools';
 import { verbIcon } from '../SelectionRail';
 import type { CompactBuildProps } from './compactSlots';
+import { TrayCaption } from './CompactTray';
+import { trayVerbLabel } from './shortLabels';
 
 /** How long a disabled verb's reason stays after the tap that asked. */
 export const TRAY_REASON_MS = 4000;
@@ -38,9 +40,9 @@ export function useTrayReason(): [
 /**
  * Build's tray at rest (U12 slice 4): the sheet's peek row. With nothing
  * picked it holds the tools the document is ready for; with a pick, the
- * pick's own verbs, as the verb rail does. Each is a 44 px icon named for
- * assistive technology; the row's one word is All tools', which opens every
- * tool in the sheet.
+ * pick's own verbs, as the verb rail does. Each is a 44 px icon with its
+ * short word under it and its full name for assistive technology; All tools
+ * opens every tool in the sheet.
  */
 export function ContextTray({
   build,
@@ -97,6 +99,7 @@ export function ContextTray({
                     }}
                   >
                     {verbIcon(verb)}
+                    <TrayCaption label={trayVerbLabel(verb)} />
                   </button>
                 );
               })
@@ -118,6 +121,7 @@ export function ContextTray({
                     }}
                   >
                     {TOOL_META[tool].icon}
+                    <TrayCaption label={compactToolLabel(tool)} />
                   </button>
                 );
               })}

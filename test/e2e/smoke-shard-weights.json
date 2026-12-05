@@ -261,5 +261,6 @@
   "boolean-card-repick.spec.ts": 60,
   "live-agent-workspace.spec.ts": 50,
   "compact-about.spec.ts": 6,
-  "touch-tile-reorder.spec.ts": 4
+  "touch-tile-reorder.spec.ts": 4,
+  "compact-tray-labels.spec.ts": 8
 }

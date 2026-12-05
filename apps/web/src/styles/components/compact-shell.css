@@ -2212,6 +2212,51 @@
   outline-offset: 2px;
 }
 
+/* ── A word under each tray icon (owner decision, 5 Dec 2026) ──
+   Build's tools and a pick's verbs, and every mode's tray, carry one short
+   word under the icon (`trayLabel`), as the panel bar does; the button keeps
+   the full name for assistive tech. The word takes the button's colour, so
+   it follows its state: pressed, open, disabled, the accent ✓. The row
+   grows by the word's line; the 44px target is kept. Held landscape the
+   side sheet's tray stays icons alone, as the stage there is 360pt tall. */
+.compact-tray-caption {
+  display: none;
+}
+
+@media not all and (orientation: landscape) and (max-height: 500px) {
+  /* The tray's row at peek grows by the word's line: 12px over
+     SHEET_PEEK_PX, which the sheet's snap still takes for peek. */
+  .compact-sheet[data-detent='peek'].is-row:has(.compact-tray-caption) {
+    height: 76px;
+  }
+
+  .compact-tray .compact-tray-button:has(> .compact-tray-caption) {
+    flex: 0 1 auto;
+    width: auto;
+    min-width: var(--compact-target);
+    height: auto;
+    min-height: calc(var(--compact-target) + 8px);
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    padding: 4px 6px;
+    border-radius: 14px;
+  }
+
+  .compact-tray-caption {
+    display: block;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 11px;
+    font-weight: var(--fw-semibold);
+    line-height: 13px;
+  }
+}
+
 /* ── A tray's page ── */
 
 .compact-tray-page {

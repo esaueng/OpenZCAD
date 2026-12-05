@@ -7,8 +7,12 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import { useCompactTray, useCompactTrayHost } from './compactSlots';
+import { trayLabel } from './shortLabels';
 
-/** One verb in a mode's tray: a 44 px icon with its name for assistive tech. */
+/**
+ * One verb in a mode's tray: a 44 px icon, its short word under it, and its
+ * full name for assistive tech.
+ */
 export interface TrayItem {
   /** The page it opens, or its own id for a verb that opens none. */
   key: string;
@@ -23,8 +27,9 @@ export interface TrayItem {
 }
 
 /**
- * A mode's tray (U12 slice 7): the sheet's row at peek, icons only. Each
- * verb opens its page over the tray, where the sheet's Back returns.
+ * A mode's tray (U12 slice 7): the sheet's row at peek, each icon with a
+ * short word under it (`trayLabel`). Each verb opens its page over the
+ * tray, where the sheet's Back returns.
  */
 export function TrayRow({
   label,
@@ -52,9 +57,23 @@ export function TrayRow({
           onClick={item.onPress}
         >
           {item.icon}
+          <TrayCaption label={trayLabel(item.label)} />
         </button>
       ))}
     </div>
+  );
+}
+
+/**
+ * The short word under a tray icon. The button's accessible name is the
+ * full name, so the word is hidden from assistive tech rather than read
+ * twice; its colour is the button's, whatever its state.
+ */
+export function TrayCaption({ label }: { label: string }) {
+  return (
+    <span className="compact-tray-caption" aria-hidden="true">
+      {label}
+    </span>
   );
 }
 
