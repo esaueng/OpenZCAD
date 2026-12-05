@@ -140,7 +140,7 @@ export function featureHistory(document: ProjectDocument) {
         if (data.toFace) planeSource(data.toFace);
         // F01 (v131): so does a curved one.
         if (data.toSurface) body(data.toSurface.bodyId);
-        // F01 (v171): so does a start face (a start datum plane is read
+        // F01 (v172): so does a start face (a start datum plane is read
         // through `featureDatumPlaneRefs`).
         if (data.startPlane?.type === 'face') planeSource(data.startPlane);
         break;

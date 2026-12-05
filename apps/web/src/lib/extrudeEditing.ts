@@ -159,7 +159,7 @@ export function extrudeEditData(
             ? { endCondition: 'blind' as const }
             : {}),
     // A stored zero keeps its form unless the edit went through all or
-    // to a start plane (F01, v171), which never stands beside one.
+    // to a start plane (F01, v172), which never stands beside one.
     ...(value.startOffset !== undefined
       ? { startOffset: value.startOffset }
       : !throughAll && !value.startPlane && storedZero(stored.startOffset)

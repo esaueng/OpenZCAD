@@ -38,7 +38,7 @@ import { extrudeStartPlaneInfo } from '../apps/web/src/lib/extrudeToFace';
 import { featureValueSummary } from '../apps/web/src/lib/featureSummary';
 
 /**
- * F01 (schema v171): an extrude that starts at a picked datum plane or
+ * F01 (schema v172): an extrude that starts at a picked datum plane or
  * planar face parallel to its sketch, instead of at the sketch plane.
  *
  * `startPlane` is re-found at the extrude's history position on every
@@ -147,9 +147,9 @@ describe('F01 start from a plane', { timeout: 60_000 }, () => {
   }
 
   describe('document contract', () => {
-    it('stores the start plane at schema v171 and keeps an absent one byte for byte', () => {
-      expect(PROJECT_DOCUMENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(171);
-      expect(EXTRUDE_START_PLANE_SCHEMA_VERSION).toBe(171);
+    it('stores the start plane at schema v172 and keeps an absent one byte for byte', () => {
+      expect(PROJECT_DOCUMENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(172);
+      expect(EXTRUDE_START_PLANE_SCHEMA_VERSION).toBe(172);
       const planed = datum(project('Contract'), 5);
       const plane = {
         type: 'datum',
@@ -171,7 +171,7 @@ describe('F01 start from a plane', { timeout: 60_000 }, () => {
       );
     });
 
-    it('refuses a start plane in a document older than v171', () => {
+    it('refuses a start plane in a document older than v172', () => {
       const planed = datum(project('Gate'), 5);
       const started = riser(planed.document, {
         type: 'datum',
@@ -182,9 +182,9 @@ describe('F01 start from a plane', { timeout: 60_000 }, () => {
         assertDocumentContentSchema({
           ...started.document,
           // One below the gate, as a literal: never the constant minus one.
-          schemaVersion: 170
+          schemaVersion: 171
         } as unknown as ProjectDocument)
-      ).toThrow(/Extrudes that start from a plane require project schema v171/);
+      ).toThrow(/Extrudes that start from a plane require project schema v172/);
     });
 
     it('refuses a start plane beside a start offset, through all, or malformed', () => {

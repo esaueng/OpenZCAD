@@ -123,7 +123,7 @@ interface ExtrudeCommandProps {
   /** The edited feature's name as it is now (a rename since it opened). */
   name?: string;
   toFacePicking?: ExtrudeToFacePicking;
-  /** F01 (v171): absent, the bar offers no start plane. */
+  /** F01 (v172): absent, the bar offers no start plane. */
   startPicking?: ExtrudeStartPicking;
   /**
    * The open keypad's entry for one of these values does not evaluate
@@ -288,7 +288,7 @@ export function ExtrudeCommand({
       distance: evaluated(next.distance, 'length'),
       backDistance: evaluated(next.backDistance, 'length'),
       faceOffset: evaluated(next.faceOffset, 'length'),
-      // F01 (v171): a start plane stands for the offset it puts the start
+      // F01 (v172): a start plane stands for the offset it puts the start
       // at, so the handles stand on it.
       startOffset: extrudeDraftStart(next, ctx) ?? Number.NaN,
       draftAngle: evaluated(next.draftAngle, 'angle'),
@@ -378,7 +378,7 @@ export function ExtrudeCommand({
       updateFace.current(target);
     }
   }, [toFace, draft.toFace, faceReach]);
-  // F01 (v171): a picked planar face becomes the start plane, in place of
+  // F01 (v172): a picked planar face becomes the start plane, in place of
   // any start offset.
   const startSetterRef = startPicking?.setterRef;
   const cancelStartPick = useRef(() => {});
@@ -433,7 +433,7 @@ export function ExtrudeCommand({
     } else if (valueId === 'faceOffset') {
       change({ faceOffset: text });
     } else if (valueId === 'startOffset') {
-      // A typed start offset replaces a start plane (F01, v171).
+      // A typed start offset replaces a start plane (F01, v172).
       change({ startOffset: text, startPlane: undefined });
     } else if (valueId === 'backDraftAngle') {
       change({ backDraftAngle: text });
@@ -645,7 +645,7 @@ export function ExtrudeCommand({
       }
     }
   }
-  // F01 (v171): where the extrusion starts: the sketch plane, a datum
+  // F01 (v172): where the extrusion starts: the sketch plane, a datum
   // plane on offer, or a planar face picked in the model.
   if (startPicking && !throughAll) {
     const plane = draft.startPlane;
@@ -772,7 +772,7 @@ export function ExtrudeCommand({
     symmetric: draft.symmetric,
     backDistance: evaluated(draft.backDistance, 'length')
   })
-    // A start plane takes the start offset's place (F01, v171).
+    // A start plane takes the start offset's place (F01, v172).
     .filter((valueId) => !(valueId === 'startOffset' && draft.startPlane))
     .map((valueId) => {
       const text = draft[valueId];

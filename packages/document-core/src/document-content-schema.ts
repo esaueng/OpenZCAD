@@ -107,10 +107,10 @@ export function assertSplitToolsSchema(data: unknown, version: unknown): void {
 }
 
 /** F01: the schema that first holds an extrude's start plane. */
-export const EXTRUDE_START_PLANE_SCHEMA_VERSION = 171;
+export const EXTRUDE_START_PLANE_SCHEMA_VERSION = 172;
 
 /**
- * F01 extrude start plane (schema v171): an extrude, its command, or a patch
+ * F01 extrude start plane (schema v172): an extrude, its command, or a patch
  * of one that starts at a datum plane or planar face. An older reader would
  * start it at the sketch plane instead.
  */

@@ -2,7 +2,7 @@
 row: F01
 ---
 
-Start-plane and curved to-face slice. Schema v171 adds `startPlane` to an
+Start-plane and curved to-face slice. Schema v172 adds `startPlane` to an
 extrude: a datum plane by reference, or a planar face named by verified
 lineage (the to-face target's shape). The extrusion starts there instead of at
 the sketch plane, and every extent (blind, symmetric, two-sided, to-face,
@@ -14,7 +14,7 @@ refuses as "Start plane is unresolved:", and one that is not parallel to the
 sketch refuses as "Start plane is not parallel to the sketch:". A start plane
 beside a start offset, through all, or a malformed plane is refused at entry. A
 feature pattern refuses to repeat it by name. Absent starts on the sketch plane
-byte for byte, and `assertExtrudeStartPlaneSchema` refuses the field below v171.
+byte for byte, and `assertExtrudeStartPlaneSchema` refuses the field below v172.
 The Extrude bar offers a Start row (Sketch plane, each earlier datum plane, or
 Face… with a viewport pick), its handles stand on the start plane, a typed start
 offset replaces the plane, and the History row reads "10 mm · starts at a datum
@@ -29,8 +29,8 @@ cannot make (a cone's apex over the profile), refuse by name and never build
 partly. A B-spline (or any other) face reads as unresolved by type. Regression
 evidence: `test/extrude-start-plane.test.ts` (a datum start offsets the solid
 exactly, the start follows a moved datum and a lifted block face, a to-face span
-from the start plane, tilted and unresolved refusals, entry refusals, the v170
-gate, edit round trip and undo, `extrudeStartPlaneInfo` and the History row),
+from the start plane, tilted and unresolved refusals, entry refusals, a v171
+document refused by the gate, edit round trip and undo, `extrudeStartPlaneInfo` and the History row),
 `test/extrude-to-face-curved-surfaces.test.ts` (a 10 mm square up to a radius-10
 sphere against its closed-form volume, an exact closed-form surface area, an
 offset, from inside, a moved sphere followed, a 45° cone with an offset in closed

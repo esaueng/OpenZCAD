@@ -60,7 +60,7 @@ export interface ExtrudeFormValue {
    */
   startOffset?: ParamValue;
   /**
-   * F01 (v171): the datum plane or planar face the extrusion starts at, in
+   * F01 (v172): the datum plane or planar face the extrusion starts at, in
    * place of a start offset; absent through all and on the sketch plane.
    */
   startPlane?: ExtrudeStartPlane;
@@ -119,7 +119,7 @@ export interface ExtrudeStartPlaneInfo {
 }
 
 /**
- * F01 (v171): the host's side of the start plane: the datum planes on
+ * F01 (v172): the host's side of the start plane: the datum planes on
  * offer, a viewport pick for a planar face, and how a plane reads.
  */
 export interface ExtrudeStartPicking {
@@ -156,7 +156,7 @@ export interface ExtrudeDraft {
   faceOffset: string;
   /** F01 (v121): the start offset, as typed; read except through all. */
   startOffset: string;
-  /** F01 (v171): the plane it starts at instead; read except through all. */
+  /** F01 (v172): the plane it starts at instead; read except through all. */
   startPlane?: ExtrudeStartPlane;
   draftAngle: string;
   /** F01 (v126): the back side's draft, as typed. */
@@ -230,7 +230,7 @@ function angleOf(ctx: ExtrudeDraftContext) {
 }
 
 /**
- * F01 (v121, v171): where the draft starts along the sketch normal: its
+ * F01 (v121, v172): where the draft starts along the sketch normal: its
  * start plane's offset when it has one (null while that cannot be read
  * here), else its typed start offset.
  */

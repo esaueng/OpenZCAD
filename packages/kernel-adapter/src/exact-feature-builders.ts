@@ -1120,7 +1120,7 @@ function exactAddSpan(
 }
 
 /**
- * F01 (v171): the extrude a start plane stands for at this history
+ * F01 (v172): the extrude a start plane stands for at this history
  * position: the plane, re-found here (a datum plane as its own feature
  * resolved it, a face through its verified lineage), becomes the start
  * offset it puts the start at, and every extent after this is measured from
@@ -1189,7 +1189,7 @@ function buildExtrudeFeature(
   // resolve as at entry, so a draft whose parameter has since left 0 beside
   // a back distance refuses here by name.
   validateExtrudeExtent(storedData, extrudeParamResolver(document, scope));
-  // F01 (v171): from here a start plane is the start offset it resolves to.
+  // F01 (v172): from here a start plane is the start offset it resolves to.
   const { feature, data } = startPlaneFeature(ctx, stored, storedData);
   if (feature.bodyId) {
     // A through-all cut sweeps a derived blind span; everything after this
@@ -1297,7 +1297,7 @@ function buildExtrudeFeature(
     if (operation === 'new-body') {
       // Recorded so a later boolean can rebuild this exact tool with pierce
       // travel (`exact-pierce-tool.ts`) while these handles are still it.
-      // Not for a to-face extrude, or one that starts from a plane (v171):
+      // Not for a to-face extrude, or one that starts from a plane (v172):
       // that rebuild reads the stored feature,
       // whose distance is dormant, and the face it derives one from need not
       // be where it was by the boolean's position.

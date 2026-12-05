@@ -4319,7 +4319,7 @@ export function App() {
    * click is that pick; Escape disarms it.
    */
   const [toFacePick, setToFacePick] = useState<
-    // F01 (v171): `purpose: 'start'` picks the planar face the extrusion
+    // F01 (v172): `purpose: 'start'` picks the planar face the extrusion
     // starts at instead of the face it reaches.
     | { kind: 'create'; purpose?: 'start' }
     | { kind: 'edit'; featureId: FeatureId; purpose?: 'start' }
@@ -4344,7 +4344,7 @@ export function App() {
   const editToFaceSetter = useRef<((target: ExtrudeFaceTarget) => void) | null>(
     null
   );
-  /** F01 (v171): the open extrude bar's start-face receivers. */
+  /** F01 (v172): the open extrude bar's start-face receivers. */
   const regionStartFaceSetter = useRef<
     ((target: ExtrudeToFaceTarget) => void) | null
   >(null);
@@ -39973,7 +39973,7 @@ export function App() {
   }
 
   /**
-   * F01 (v171): the extrude bar's side of its start plane: the datum planes
+   * F01 (v172): the extrude bar's side of its start plane: the datum planes
    * before it in history, a viewport pick for a planar face (sharing the
    * to-face pick's one armed slot), and how a plane reads from the model as
    * the extrude sees it.

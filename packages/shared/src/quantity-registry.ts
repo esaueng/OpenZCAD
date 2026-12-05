@@ -631,7 +631,7 @@ export const FEATURE_QUANTITY_CASES: QuantityCases<FeatureData, 'featureKind'> =
       backDraftAngleDeg: 'angle',
       toFace: FACE_PLANE_SOURCE,
       toSurface: SURFACE_TARGET,
-      // F01 (v171): a datum plane by reference holds no quantity.
+      // F01 (v172): a datum plane by reference holds no quantity.
       startPlane: FACE_PLANE_SOURCE,
       profile: PROFILE,
       profiles: PROFILE

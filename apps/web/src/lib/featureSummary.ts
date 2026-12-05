@@ -274,7 +274,7 @@ export function featureValueSummary(
               dimension: 'length'
             });
       const started = (extent: string) =>
-        // F01 (v171): a start plane reads as where it starts.
+        // F01 (v172): a start plane reads as where it starts.
         data.startPlane
           ? `${extent} · starts at ${data.startPlane.type === 'datum' ? 'a datum plane' : (bodyName?.(data.startPlane.bodyId) ?? 'a face')}`
           : start === null || start === 0

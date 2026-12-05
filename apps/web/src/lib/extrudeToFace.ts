@@ -343,7 +343,7 @@ export function extrudeToFaceRepair(
 }
 
 /**
- * F01 (v171): the start-plane target a viewport pick gives an extrude: a
+ * F01 (v172): the start-plane target a viewport pick gives an extrude: a
  * planar face, qualified and re-found where the extrude reads it exactly as
  * a to-face target is. A curved face is refused by name.
  */
@@ -367,7 +367,7 @@ export function extrudeStartFaceFromPick(
 }
 
 /**
- * F01 (v171): how a start plane reads, and the start offset it stands for
+ * F01 (v172): how a start plane reads, and the start offset it stands for
  * from this document's projection, by the build's own rule
  * ({@link extrudeStartPlaneOffset}); null when it is not parallel. A plane
  * that cannot be placed here says why.

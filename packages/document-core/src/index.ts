@@ -555,7 +555,7 @@ export interface ExtrudeInput {
    */
   startOffset?: ParamValue;
   /**
-   * F01 (v171): the datum plane or planar face the extrusion starts at,
+   * F01 (v172): the datum plane or planar face the extrusion starts at,
    * parallel to the sketch; never beside a start offset or through all.
    */
   startPlane?: ExtrudeStartPlane;
@@ -3185,7 +3185,7 @@ function validateToFaceTarget(target: unknown): void {
 }
 
 /**
- * F01 (v171): a start plane is a datum plane by reference, or a planar face
+ * F01 (v172): a start plane is a datum plane by reference, or a planar face
  * in the to-face target's lineage-qualified shape. Whether it is parallel to
  * the sketch, and still resolves, is decided at each rebuild.
  */
@@ -3384,7 +3384,7 @@ export function validateExtrudeExtent(
     );
   }
   if (data.startPlane !== undefined) {
-    // F01 (v171): one start, never two; through all spans its target.
+    // F01 (v172): one start, never two; through all spans its target.
     validateExtrudeStartPlane(data.startPlane);
     if (condition === 'through-all') {
       throw new Error(
@@ -3672,7 +3672,7 @@ export function extrudeSketch(
       ...(isZeroParam(input.startOffset)
         ? {}
         : { startOffset: input.startOffset! }),
-      // F01 (v171): absent starts on the sketch plane, byte for byte.
+      // F01 (v172): absent starts on the sketch plane, byte for byte.
       ...(input.startPlane ? { startPlane: deepClone(input.startPlane) } : {}),
       // A literal zero is the absent default, so it is never written.
       ...(isZeroParam(input.draftAngleDeg)
@@ -8146,17 +8146,17 @@ export function updateFeature(
 export const EXTRUDE_TO_FACE_UNRESOLVED = 'Target face is unresolved:';
 
 /**
- * F01 (v171): the refusal for an extrude whose start plane (a datum plane
+ * F01 (v172): the refusal for an extrude whose start plane (a datum plane
  * or planar face) no longer resolves at the extrude's history position.
  */
 export const EXTRUDE_START_PLANE_UNRESOLVED = 'Start plane is unresolved:';
 
-/** F01 (v171): the refusal for a start plane that is not parallel. */
+/** F01 (v172): the refusal for a start plane that is not parallel. */
 export const EXTRUDE_START_PLANE_NOT_PARALLEL =
   'Start plane is not parallel to the sketch:';
 
 /**
- * F01 (v171): where a start plane puts the extrusion's start, as the signed
+ * F01 (v172): where a start plane puts the extrusion's start, as the signed
  * length along the sketch normal from the sketch plane (the start offset it
  * stands for), or null when the plane is not parallel to the sketch. The
  * exact build and the extrude card both decide with this.

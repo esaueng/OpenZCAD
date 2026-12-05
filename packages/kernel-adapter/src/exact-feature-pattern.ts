@@ -421,7 +421,7 @@ function sourceTools(
       sourceData,
       extrudeParamResolver(document, ctx.scope)
     );
-    // F01 (v171): a copy's start plane is the source's, re-found at the
+    // F01 (v172): a copy's start plane is the source's, re-found at the
     // source; repeating it is not qualified yet, so it is refused by name
     // rather than built from the sketch plane.
     if (sourceData.startPlane) {

@@ -662,13 +662,13 @@ export type SketchCompositeId = Brand<string, 'SketchCompositeId'>;
 // An older client would cut by the first plane only and lose the rest, so it
 // must refuse the document. Additive: earlier documents open unchanged.
 // Builds on v169 (#2732).
-// v171 adds the F01 extrude start plane (`startPlane` on an extrude): the
+// v172 adds the F01 extrude start plane (`startPlane` on an extrude): the
 // extrusion starts at a datum plane or planar face parallel to the sketch,
 // re-found at every rebuild, instead of at the sketch plane. An older client
 // would build it from the sketch plane, so it must refuse the document.
 // Additive: absent starts on the sketch plane, and earlier documents open
-// unchanged. Builds on v170.
-export const PROJECT_DOCUMENT_SCHEMA_VERSION = 171 as const;
+// unchanged. Builds on v170; v171 is claimed by #2751.
+export const PROJECT_DOCUMENT_SCHEMA_VERSION = 172 as const;
 /** M04 (v133): a section vertex a loft connection starts from. */
 export type LoftConnectionVertex =
   | {
@@ -1867,7 +1867,7 @@ export interface ExtrudeToSurfaceTarget {
 }
 
 /**
- * F01 (schema v171): the plane an extrude starts at instead of its sketch
+ * F01 (schema v172): the plane an extrude starts at instead of its sketch
  * plane: an R01 datum plane by reference, or a planar face named by verified
  * lineage (the to-face target's shape). It must be parallel to the sketch;
  * each rebuild re-finds it at the extrude's history position.
@@ -2311,7 +2311,7 @@ export function featureDatumPointRefs(data: FeatureData): FeatureId[] {
 
 /**
  * M10 (schema v168): the datum planes a Move's reference Align reads, and
- * (F01, schema v171) the datum plane an extrude starts at. Every other
+ * (F01, schema v172) the datum plane an extrude starts at. Every other
  * feature names its datum planes through its own plane sources, which the
  * callers walk kind by kind. Suppressed features count.
  */
@@ -3262,7 +3262,7 @@ export type FeatureData =
        */
       startOffset?: ParamValue;
       /**
-       * F01 (schema v171): the plane the extrusion starts at, in place of a
+       * F01 (schema v172): the plane the extrusion starts at, in place of a
        * start offset (never both): a datum plane or planar face parallel to
        * the sketch, re-found at the feature's history position on every
        * rebuild, so the start follows it when it moves. Every extent is

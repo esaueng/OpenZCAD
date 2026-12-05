@@ -1157,7 +1157,7 @@ function validateToFaceBody(
 }
 
 /**
- * F01 (v171): a start plane names an existing datum plane, or a face of an
+ * F01 (v172): a start plane names an existing datum plane, or a face of an
  * existing body other than the extrude's own result. Whether it is parallel
  * to the sketch, and resolves where the extrude reads it, is the build's.
  */

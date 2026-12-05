@@ -700,7 +700,7 @@ describe('in-place Extrude bar', () => {
     );
   });
 
-  describe('start plane (F01, v171)', () => {
+  describe('start plane (F01, v172)', () => {
     const datumId = toFeatureId('datum_start');
     function startPicking(
       offset: number | null = 5,

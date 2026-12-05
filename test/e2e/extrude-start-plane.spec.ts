@@ -21,7 +21,7 @@ import {
 
 /**
  * F01: an extrude that starts at a datum plane picked in the Extrude bar
- * (schema v171) and ends on a sphere face picked in the viewport (the exact
+ * (schema v172) and ends on a sphere face picked in the viewport (the exact
  * curved to-face path beyond cylinders). Every volume is a closed form; the
  * unit suites (`extrude-start-plane.test.ts`,
  * `extrude-to-face-curved-surfaces.test.ts`) hold the exact oracles.
