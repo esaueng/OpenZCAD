@@ -283,6 +283,86 @@ describe('geometry worker persisted sessions', { timeout: 15_000 }, () => {
     }
   });
 
+  it('caps the rounds presentation edits reopen for a failing analysis', async () => {
+    const exact = derived();
+    const body = Object.values(exact.bodyRepresentations)[0]!;
+    if (body.analysis === 'pending') throw new Error('Expected an exact body');
+    const { volume, ...geometry } = body;
+    const provisional: ProjectDocument['derived'] = {
+      ...exact,
+      bodyRepresentations: {
+        [body.bodyId]: {
+          ...geometry,
+          analysis: 'pending',
+          volumeEstimate: volume
+        }
+      }
+    };
+    let attempts = 0;
+    const { scope } = await installWorker(async (...args) => {
+      if (!(args[4] as { analysisBudgetMs?: number }).analysisBudgetMs)
+        return provisional;
+      attempts += 1;
+      throw new Error('Persistent analysis failure');
+    });
+    vi.useFakeTimers();
+    try {
+      post(scope, { type: 'sync', document });
+      await vi.waitFor(() =>
+        expect(published(scope, document.version)).toBe(true)
+      );
+      let version = document.version;
+      // A drawing or rename edit: the same geometry at a new version, and
+      // the Inspector asks for the body again.
+      const edit = async () => {
+        version += 1;
+        post(scope, {
+          type: 'live-content',
+          projectId: document.projectId,
+          contentKey: geometryContentKey(document),
+          version
+        });
+        post(scope, {
+          type: 'analysis-demand',
+          projectId: document.projectId,
+          version,
+          bodyIds: [body.bodyId]
+        });
+        await vi.advanceTimersByTimeAsync(1_000);
+      };
+      await edit();
+      expect(attempts).toBe(2);
+      // Two more rounds reopen on demand, then no edit runs it again.
+      await edit();
+      expect(attempts).toBe(4);
+      await edit();
+      expect(attempts).toBe(6);
+      for (let i = 0; i < 10; i += 1) await edit();
+      expect(attempts).toBe(6);
+      // New content starts again.
+      const edited = addPrimitiveFeature(document, {
+        name: 'Second plate',
+        primitiveKind: 'box',
+        dimensions: { width: 10, height: 10, depth: 10 }
+      });
+      post(scope, { type: 'sync', document: edited });
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(attempts).toBe(8);
+      // ...with its own rounds: a demand reopens its parked analysis.
+      post(scope, {
+        type: 'analysis-demand',
+        projectId: edited.projectId,
+        version: edited.version,
+        bodyIds: [body.bodyId]
+      });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(attempts).toBe(10);
+    } finally {
+      post(scope, { type: 'cancel' });
+      vi.useRealTimers();
+    }
+  });
+
   it('coalesces undemanded analysis publications when meshes exceed the stream budget', async () => {
     const exact = derived();
     const body = Object.values(exact.bodyRepresentations)[0]!;
