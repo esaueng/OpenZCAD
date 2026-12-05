@@ -779,7 +779,7 @@ export type GeometrySectionResult =
       type: 'section-boundary';
       ok: true;
       requestId: string;
-      boundaries: SectionBoundaryReport;
+      report: SectionBoundaryReport;
     }
   | { type: 'section-boundary'; ok: false; requestId: string; error: string };
 
@@ -2028,7 +2028,7 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
       if (request.type === 'section-boundary') {
         // Yields between probes, so a newer cut or an edit withdraws it
         // (`cancel`) without waiting for every curved edge to be checked.
-        const boundaries = await exact.checkSectionBoundary(
+        const report = await exact.checkSectionBoundary(
           document,
           request.token,
           {
@@ -2042,7 +2042,7 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
           type: 'section-boundary',
           ok: true,
           requestId: request.requestId,
-          boundaries
+          report
         });
         post(stateFor('ready', request, { stale: false }));
         return;

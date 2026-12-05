@@ -2684,7 +2684,7 @@ describe('geometry worker rebuild coordination', () => {
           type: 'section-boundary',
           ok: true,
           requestId: 'check-1',
-          boundaries: ['exact', 'approximate']
+          report: ['exact', 'approximate']
         })
       )
     );
