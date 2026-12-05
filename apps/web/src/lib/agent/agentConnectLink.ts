@@ -107,15 +107,22 @@ export function captureAgentConnectLink(
  * Startup: scrubs a link, then offers it to an open tab; when none takes
  * it, this tab keeps it for its card, shown once a project is open.
  */
-export function startAgentConnectLink(): void {
+export function startAgentConnectLink(
+  load: () => Promise<{
+    handOffAgentConnect(fragment: string): Promise<boolean>;
+  }> = () => import('./agentConnectHandoff')
+): void {
   const fragment = captureAgentConnectLink();
   if (!fragment) return;
   // The offer loads only for a link: it stays out of the entry chunk.
-  void import('./agentConnectHandoff')
+  void load()
     .then((module) => module.handOffAgentConnect(fragment))
     .catch(() => false)
     .then((taken) => {
       if (taken) update({ handedOff: true });
-      else requestAgentConnectLink(fragment);
+      // Never over a request that came meanwhile (a code being entered, a
+      // link another tab handed here): this link is dropped, and the agent
+      // asks again.
+      else if (state.request === null) requestAgentConnectLink(fragment);
     });
 }

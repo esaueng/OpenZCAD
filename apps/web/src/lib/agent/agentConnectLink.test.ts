@@ -2,7 +2,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   agentConnectState,
   captureAgentConnectLink,
-  clearAgentConnectRequest
+  clearAgentConnectRequest,
+  requestAgentConnectCode,
+  startAgentConnectLink
 } from './agentConnectLink';
 import {
   handOffAgentConnect,
@@ -129,5 +131,47 @@ describe('the BroadcastChannel handoff', () => {
     } finally {
       stop();
     }
+  });
+});
+
+describe('startAgentConnectLink', () => {
+  it('never replaces a request that came while the handoff loaded', async () => {
+    window.history.replaceState(null, '', `/agent-connect#${FRAGMENT}`);
+    let loaded!: () => void;
+    const loading = new Promise<void>((resolve) => {
+      loaded = resolve;
+    });
+    let offered = false;
+    startAgentConnectLink(async () => {
+      await loading;
+      return {
+        handOffAgentConnect: async () => {
+          offered = true;
+          return false;
+        }
+      };
+    });
+    // Scrubbed at once, before anything loads.
+    expect(window.location.pathname).toBe('/');
+    // The user enters a code while the handoff is still loading.
+    requestAgentConnectCode();
+    const code = agentConnectState().request;
+    loaded();
+    await vi.waitFor(() => expect(offered).toBe(true));
+    await Promise.resolve();
+    expect(agentConnectState().request).toBe(code);
+  });
+
+  it('keeps the link here when no tab takes it and nothing waits', async () => {
+    window.history.replaceState(null, '', `/agent-connect#${FRAGMENT}`);
+    startAgentConnectLink(async () => ({
+      handOffAgentConnect: async () => false
+    }));
+    await vi.waitFor(() =>
+      expect(agentConnectState().request).toMatchObject({
+        kind: 'link',
+        fragment: FRAGMENT
+      })
+    );
   });
 });
