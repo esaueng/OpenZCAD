@@ -1349,7 +1349,9 @@ describe('D01 multi-sheet PDF and view scale', () => {
     const scaled = manager.document;
     const front = (doc: ProjectDocument) => doc.drawings!.sheets[0]!.views[0]!;
     expect(
-      front(normalizeDocument(JSON.parse(JSON.stringify(scaled)))).scale
+      front(
+        normalizeDocument(JSON.parse(JSON.stringify(scaled)) as ProjectDocument)
+      ).scale
     ).toEqual(scale);
     expect(front(replayCommands(document, scaled.commandLog)).scale).toEqual(
       scale
