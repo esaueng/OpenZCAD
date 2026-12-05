@@ -786,7 +786,6 @@ import { countClosedProfileSketches } from './lib/sketch/profileAvailability';
 import { useDocumentFonts } from './lib/textFonts';
 import type { DirectEditFixtureOutcome } from './lib/directEditFixture';
 import type * as InteractionDiagnostics from './lib/interactionDiagnostics';
-import { APP_BUILD } from './lib/appBuild';
 import { KERNEL_BUILD, supportsBlendGroupEdits } from './lib/kernelBuild';
 import { sampledShoulderMove } from './lib/interaction/sampledShoulderMove';
 import {
@@ -25055,7 +25054,10 @@ export function App() {
       return;
     }
     try {
-      const { createProjectDiagnosticBundle } = await projectDiagnostics();
+      // The app build loads with the export, not at boot: imported here
+      // statically it pulled its own chunk into the entry (2.5 KB).
+      const [{ createProjectDiagnosticBundle }, { APP_BUILD }] =
+        await Promise.all([projectDiagnostics(), import('./lib/appBuild')]);
       const bundle = createProjectDiagnosticBundle(doc, {
         remusVersion: KERNEL_BUILD.packageVersion,
         remusCommit: KERNEL_BUILD.sourceCommit,
