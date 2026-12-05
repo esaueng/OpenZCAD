@@ -10,6 +10,13 @@
  * alone would allow long triangles.
  */
 export const DISPLAY_LINEAR_DEFLECTION_RATIO = 2e-4;
+/**
+ * The finest chord a body is meshed at, in MILLIMETRES (10 nm), whatever the
+ * document's units: only a body under 0.05 mm across reaches it, the same
+ * physical size in every unit system. It used to be 1e-5 document units, so
+ * it coarsened every body under 50 mm in a metre document (to a 10 µm chord)
+ * and every body under 1.27 mm in an inch document.
+ */
 export const DISPLAY_MIN_LINEAR_DEFLECTION = 1e-5;
 export const DISPLAY_ANGULAR_DEFLECTION = 0.06;
 
@@ -71,10 +78,15 @@ export function heldDisplayTessellation(
   return { ...nominal, linearDeflection: heldLinearDeflection };
 }
 
+/**
+ * @param millimetre One millimetre in document units (1 in a millimetre
+ *   document), which anchors {@link DISPLAY_MIN_LINEAR_DEFLECTION}.
+ */
 export function displayTessellationForExtents(
   x: number,
   y: number,
-  z: number
+  z: number,
+  millimetre = 1
 ): DisplayTessellation {
   const finiteExtents = [x, y, z]
     .filter(Number.isFinite)
@@ -82,7 +94,7 @@ export function displayTessellationForExtents(
   const scale = Math.max(...finiteExtents, 0);
   return {
     linearDeflection: Math.max(
-      DISPLAY_MIN_LINEAR_DEFLECTION,
+      DISPLAY_MIN_LINEAR_DEFLECTION * millimetre,
       scale * DISPLAY_LINEAR_DEFLECTION_RATIO
     ),
     angularDeflection: DISPLAY_ANGULAR_DEFLECTION

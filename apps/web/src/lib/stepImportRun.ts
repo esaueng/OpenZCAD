@@ -2,7 +2,6 @@ import {
   boundedName,
   importedStepSourceFormat,
   MAX_NODE_NAME_LENGTH,
-  STEP_STRUCTURE_REFUSAL_KEY,
   MAX_SOURCE_IMPORT_BYTES,
   assertStepImportBodyBudget
 } from '@openzcad/shared';
@@ -851,24 +850,27 @@ export async function runStepImport(
     }));
     bodyCount = payloads.length;
     const extras = layout?.extras?.(payloads.map((payload) => payload.ids));
+    // The preassigned first feature id identifies this run even after that
+    // feature is deleted. Repeated imports can share content and artifact ids.
+    const structureFallback =
+      structureRefusal === undefined
+        ? undefined
+        : {
+            importId: payloads[0]!.ids.featureNodeId,
+            reason: boundedName(structureRefusal)
+          };
     const makeImport = (artifactId: string): AnyCommand => {
       const commands = [
         ...payloads.map((payload) =>
-          commandFactory({ ...payload, artifactId })
+          commandFactory({
+            ...payload,
+            artifactId,
+            ...(structureFallback ? { structureFallback } : {})
+          })
         ),
         ...(extras ?? [])
       ];
-      if (structureRefusal !== undefined) {
-        commands.push(
-          commandFactories.setNodeMetadata({
-            nodeId: payloads[0]!.ids.featureNodeId,
-            metadata: {
-              [STEP_STRUCTURE_REFUSAL_KEY]: boundedName(structureRefusal)
-            }
-          })
-        );
-      }
-      return commands.length === 1
+      return commands.length === 1 && !structureFallback
         ? commands[0]!
         : composeCommands(
             layout?.label ??

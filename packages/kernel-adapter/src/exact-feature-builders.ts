@@ -1439,7 +1439,13 @@ function buildProfileBoolean(
               ...tool.solids.map(() => extrusionBody.name)
             ],
             undefined,
-            ctx.strictVerdicts !== undefined
+            ctx.strictVerdicts !== undefined,
+            // The result is published as the feature's body: mesh the gate at
+            // its held chord, so measurement reuses this mesh after an edit.
+            feature.bodyId === undefined
+              ? undefined
+              : ctx.heldDisplayDeflection?.(feature.bodyId),
+            1 / millimetresPerUnit(ctx.document.units)
           )
         : null;
     const solid = union
@@ -3735,7 +3741,8 @@ function combineBooleanOperands(
       ctx.strictVerdicts !== undefined,
       feature.bodyId === undefined
         ? undefined
-        : ctx.heldDisplayDeflection?.(feature.bodyId)
+        : ctx.heldDisplayDeflection?.(feature.bodyId),
+      1 / millimetresPerUnit(ctx.document.units)
     );
     solid = unified.solid;
     unionVerdict = unified.verdict;

@@ -10,6 +10,7 @@ import {
 } from 'vitest';
 import { CommandManager, commandFactories } from '@openzcad/command-system';
 import {
+  addPrimitiveFeature,
   createConfigurations,
   createProjectDocument,
   standardPartBody
@@ -20,6 +21,7 @@ import {
   type ExactKernelAdapter
 } from '@openzcad/kernel-adapter/exact';
 import {
+  millimetresPerUnit,
   toUserId,
   type BodyMassProperties,
   type BodyRepresentation,
@@ -127,14 +129,13 @@ describe('a modelled thread imported into non-millimetre documents', () => {
     expect(inch.volume / INCH ** 3).toBeCloseTo(mm.volume, 9);
   });
 
-  it('keeps a metre document within the millimetre triangle count', () => {
+  it('meshes a metre document exactly as a millimetre one', () => {
     const mm = imported.get('mm')!;
     const metre = imported.get('m')!;
-    // Before: 1,584,946 triangles against 112,098. The metre mesh is
-    // somewhat coarser, because the display chord floor is 1e-5 document
-    // units (10 µm here).
-    expect(triangles(metre)).toBeLessThanOrEqual(triangles(mm));
-    expect(triangles(metre)).toBeGreaterThan(triangles(mm) / 2);
+    // Before S1: 1,584,946 triangles against 112,098. Before the display
+    // chord floor was anchored to millimetres: 91,646, because the floor was
+    // 1e-5 document units (10 µm here).
+    expect(triangles(metre)).toBe(triangles(mm));
     expect(metre.topology!.faces).toHaveLength(mm.topology!.faces.length);
     expect(metre.volume / M ** 3).toBeCloseTo(mm.volume, 9);
     expect(metre.bbox.max.z - metre.bbox.min.z).toBeCloseTo(
@@ -525,4 +526,79 @@ describe('millimetre mass helpers', () => {
       kernel.free();
     }
   });
+});
+
+/**
+ * The display chord floor (`DISPLAY_MIN_LINEAR_DEFLECTION`) is 10 nm in
+ * every unit system. It was 1e-5 document units: 10 µm in a metre document,
+ * which coarsened every body under 50 mm, and 0.25 µm in an inch document,
+ * which coarsened every body under 1.27 mm.
+ */
+describe('display meshes of the same bodies in mm, inch and m documents', () => {
+  // Radii and heights in millimetres.
+  const BODIES = [
+    // Before: 22,350 triangles in a metre document.
+    ['sphere r5', 'sphere', { radius: 5 }],
+    // Before: 22,350 in metre and inch documents.
+    ['sphere r0.5', 'sphere', { radius: 0.5 }],
+    // Under 0.05 mm, the floor holds in every unit system alike: the angular
+    // limit, not the floor, bounds how fine a tiny body is meshed.
+    ['sphere r0.01', 'sphere', { radius: 0.01 }],
+    ['cylinder r5 h20', 'cylinder', { radius: 5, height: 20 }],
+    ['sphere r25', 'sphere', { radius: 25 }],
+    ['cylinder r100 h50', 'cylinder', { radius: 100, height: 50 }]
+  ] as const;
+  const meshed = new Map<UnitSystem, Map<string, BodyRepresentation>>();
+
+  beforeAll(async () => {
+    for (const units of ['mm', 'inch', 'm'] as const) {
+      const millimetre = 1 / millimetresPerUnit(units);
+      let document: ProjectDocument = {
+        ...createProjectDocument('Bodies', toUserId('user_mm_floor')),
+        units
+      };
+      for (const [name, primitiveKind, dimensions] of BODIES)
+        document = addPrimitiveFeature(document, {
+          name,
+          primitiveKind,
+          dimensions: Object.fromEntries(
+            Object.entries(dimensions).map(([key, value]) => [
+              key,
+              value * millimetre
+            ])
+          )
+        });
+      const adapter = await createExactKernelAdapter();
+      try {
+        const derived = await adapter.syncDocument(document);
+        expect(derived.warnings).toEqual([]);
+        meshed.set(
+          units,
+          new Map(
+            document.bodyOrder.map((bodyId, index) => [
+              BODIES[index]![0],
+              derived.bodyRepresentations[bodyId]!
+            ])
+          )
+        );
+      } finally {
+        adapter.dispose();
+      }
+    }
+  }, 300_000);
+
+  it.each(['inch', 'm'] as const)(
+    'meshes each body in a %s document as in millimetres',
+    (units) => {
+      const mm = meshed.get('mm')!;
+      const other = meshed.get(units)!;
+      for (const [name] of BODIES) {
+        const triangles = (body: BodyRepresentation) =>
+          body.mesh.indices.length / 3;
+        expect(triangles(other.get(name)!), name).toBe(
+          triangles(mm.get(name)!)
+        );
+      }
+    }
+  );
 });

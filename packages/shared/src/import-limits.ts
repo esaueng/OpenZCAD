@@ -10,6 +10,9 @@ export const MAX_STEP_IMPORT_BODIES = 10_000;
 /** Feature metadata explains why an ordinary STEP import fell back to flat solids. */
 export const STEP_STRUCTURE_REFUSAL_KEY = 'stepStructureRefusal';
 
+/** Feature metadata groups structure-refusal advisories from one import run. */
+export const STEP_STRUCTURE_IMPORT_ID_KEY = 'stepStructureImportId';
+
 export function assertStepImportBodyBudget(count: number): void {
   if (count > MAX_STEP_IMPORT_BODIES)
     throw new Error(
