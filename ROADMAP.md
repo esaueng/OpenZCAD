@@ -217,7 +217,7 @@ and D07 were Complete.
 L02 real-iPad acceptance; L11 outside review; L13's SpaceMouse Pro device
 run; the H01 live walkthrough; L01, L10 and A01 deployed migrations and live
 checks (including esaueng/glimpse#32 and Glimpse migration 0005); and the L14
-Phase 2 bridge decision. Live acceptance that needs credentials, devices or
+Phase 2 bridge decision ([proposal](docs/plans/l14-live-agent-bridge-plan.md)). Live acceptance that needs credentials, devices or
 source data stays pending without blocking independent work.
 
 When every active pick is blocked on owner or outside input, take Next items,
