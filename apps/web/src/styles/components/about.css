@@ -362,6 +362,12 @@
   width: 100%;
   max-height: none;
   height: 100%;
+  /* One scroller for the whole page: on a short screen (a phone on its
+     side) the links at the foot scroll into reach under the sticky head
+     instead of being squeezed out of a fixed footer. */
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: env(safe-area-inset-top) env(safe-area-inset-right)
     env(safe-area-inset-bottom) env(safe-area-inset-left);
   background: var(--color-bg);
@@ -371,8 +377,13 @@
 }
 
 :root[data-shell='compact'] .about-header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  flex: none;
   min-height: 52px;
   padding: 0 var(--sp-1) 0 var(--sp-3);
+  background: var(--color-bg);
 }
 
 :root[data-shell='compact'] .about-header h2 {
@@ -406,14 +417,14 @@
 
 :root[data-shell='compact'] .about-tabs button {
   flex: 1 1 0;
-  min-height: 40px;
+  min-height: var(--compact-target, 44px);
   border-radius: calc(var(--radius-md) - 2px);
 }
 
 :root[data-shell='compact'] .about-body {
-  flex: 1 1 auto;
+  flex: 1 0 auto;
   padding: var(--sp-4) var(--sp-3);
-  overscroll-behavior: contain;
+  overflow: visible;
 }
 
 :root[data-shell='compact'] .about-overview {
@@ -458,9 +469,23 @@
   margin: 0 var(--sp-3) var(--sp-3);
   padding: 0;
   background: var(--color-surface);
+  flex: none;
   border-top: 0;
   border-radius: var(--radius-lg);
-  overflow: hidden;
+}
+
+/* The group's rounded ends without clipping it, so a row's focus ring
+   (drawn outside the row) stays whole. */
+:root[data-shell='compact'] .about-link:first-child {
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+}
+
+:root[data-shell='compact'] .about-link:last-child {
+  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+}
+
+:root[data-shell='compact'] .about-link:only-child {
+  border-radius: var(--radius-lg);
 }
 
 :root[data-shell='compact'] .about-link {
