@@ -541,6 +541,51 @@ describe('ModelViewer clear-stage request', () => {
     }
   });
 
+  // Re-check of #2712: switching projection retires the controls holding the
+  // pointer's gesture, which never report its release, so the camera stayed
+  // held and the next clearance waited on a hand no longer there.
+  it('reframes after a projection switch retires the held pointer', () => {
+    const props = viewerProps();
+    const { view, ask, glides, rerender } = mount(props);
+    try {
+      const canvas = view.container.querySelector('canvas')!;
+      Object.assign(canvas, {
+        setPointerCapture: () => {},
+        releasePointerCapture: () => {},
+        hasPointerCapture: () => false
+      });
+      // A right-button drag on the canvas: the controls' own pan.
+      fireEvent.pointerDown(canvas, {
+        pointerId: 1,
+        pointerType: 'mouse',
+        button: 2,
+        buttons: 2,
+        clientX: 200,
+        clientY: 200
+      });
+      // Held still, it holds the camera: a clearance waits on it.
+      act(() => {
+        ask.current!({ since: clock });
+      });
+      settle();
+      expect(glides).not.toHaveBeenCalled();
+      clock += 5;
+      // The switch is the user's: that clearance goes. The next one runs
+      // with no hand left holding the camera.
+      rerender({ ...props, projection: 'orthographic' });
+      settle();
+      expect(glides).not.toHaveBeenCalled();
+      clock += 5;
+      act(() => {
+        ask.current!({ since: clock });
+      });
+      settle();
+      expect(glides).toHaveBeenCalledTimes(1);
+    } finally {
+      view.unmount();
+    }
+  });
+
   it('drops it for a projection switched while the sheet rose', () => {
     const props = viewerProps();
     const { view, ask, glides, rerender } = mount(props);

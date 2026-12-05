@@ -873,8 +873,14 @@ export class CameraController {
   private rebindControls(nextCamera: THREE.Camera) {
     const target = this.orbit.target.clone();
     // The retired controls' gesture ends with them: they never report its
-    // release.
+    // release. With no other input holding the camera it ends as a release
+    // would, minus the tail (the new controls carry no motion), so a move
+    // waiting on the hand runs (re-check of #2712).
     this.holds.delete('pointer');
+    if (this.holds.size === 0) {
+      this.gestureActive = false;
+      this.orbitGlide = null;
+    }
     this.disposeOrbit();
     this.orbit = this.createOrbit(nextCamera);
     this.orbit.target.copy(target);
@@ -2019,7 +2025,12 @@ export class CameraController {
       return;
     }
     this.cancelZoom();
+    // The view's settings changing (an account's adopted on sign-in) cut the
+    // glide, not the user: it still counts for `inputSerial`, but it is not
+    // a hand on the camera for `inputAt` (re-check of #2712).
+    const inputAt = this.lastInputAt;
     this.cancelTween();
+    this.lastInputAt = inputAt;
     this.followOrthographic();
     const ratio =
       Math.tan(THREE.MathUtils.degToRad(current / 2)) /

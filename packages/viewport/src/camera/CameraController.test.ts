@@ -779,6 +779,57 @@ describe('CameraController external orbit lifecycle', () => {
     }
   });
 
+  it('ends a held pointer gesture when the projection switch retires its controls', () => {
+    // Re-check of #2712: the retired controls never report the release, so
+    // the camera stayed held and a move waiting on the hand never ran.
+    const { controller, onViewSettled } = createController(false);
+    const orbit = controller.controls as unknown as THREE.EventDispatcher<{
+      start: object;
+      end: object;
+    }> & { state: number };
+    orbit.state = 2; // PAN
+    orbit.dispatchEvent({ type: 'start' });
+    expect(controller.gestureHeld).toBe(true);
+    controller.applyProjection('orthographic');
+    expect(controller.gestureHeld).toBe(false);
+    onViewSettled.mockClear();
+    vi.runOnlyPendingTimers();
+    expect(onViewSettled).toHaveBeenCalled();
+    // Another input still holding the camera keeps it held.
+    controller.beginOrbitDrag();
+    controller.applyProjection('perspective');
+    expect(controller.gestureHeld).toBe(true);
+    controller.endOrbitDrag();
+    expect(controller.gestureHeld).toBe(false);
+    controller.dispose();
+  });
+
+  it('counts a glide cut by a field-of-view change without timing it as input', () => {
+    // Re-check of #2712: adopting an account's settings changes the field of
+    // view on its own; cutting a glide that way is no hand on the camera.
+    const { controller } = createController(false);
+    const now = vi.spyOn(performance, 'now');
+    try {
+      now.mockReturnValue(1000);
+      controller.beginOrbitDrag();
+      controller.startTween({
+        position: new THREE.Vector3(60, -140, 90),
+        target: new THREE.Vector3(5, 0, 0),
+        near: 0.1,
+        far: 4000
+      });
+      const serial = controller.inputSerial;
+      now.mockReturnValue(1600);
+      controller.setFieldOfView(controller.perspective.fov + 10);
+      expect(controller.inputSerial).toBe(serial + 1);
+      expect(controller.inputAt).toBe(1000);
+      controller.endOrbitDrag();
+    } finally {
+      now.mockRestore();
+      controller.dispose();
+    }
+  });
+
   it('starts an orbit from a view straight down without snapping its roll', () => {
     const { controller } = createController(false);
     // Exactly on the pole, world Z is the view axis and fixes no roll, so
