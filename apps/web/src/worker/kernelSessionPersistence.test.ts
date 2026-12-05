@@ -233,8 +233,12 @@ describe('offer', () => {
   });
 
   it('captures again once a reopen finds the stored session gone', async () => {
+    let stored = false;
+    const save = vi.fn(async (_entry: unknown) => stored);
+    let loaded: Loaded = { session: SESSION, recaptured: false, token: ROW };
     const { persistence, adapter, deps } = harness({
-      save: vi.fn(async (_entry: unknown) => false)
+      load: async () => loaded,
+      save
     });
     await persistence.offer(adapter, document, 'key');
     persistence.noteOutcome(document.projectId, 'key', 'rejected');
@@ -242,8 +246,8 @@ describe('offer', () => {
     await vi.advanceTimersByTimeAsync(KERNEL_SESSION_IDLE_MS);
     // Refused: another tab evicted the failed row meanwhile. A later reopen
     // in this worker misses the store and replays; that replay is stored.
-    deps.load.mockResolvedValueOnce(null);
-    deps.save.mockResolvedValue(true);
+    loaded = null;
+    stored = true;
     expect(await persistence.offer(adapter, document, 'key')).toBeUndefined();
     persistence.schedule(adapter, document, 'key');
     await vi.advanceTimersByTimeAsync(KERNEL_SESSION_MIN_INTERVAL_MS * 2);
