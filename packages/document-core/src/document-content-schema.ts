@@ -381,6 +381,30 @@ export function assertDrawingExplodedViewSchema(version: unknown): void {
   );
 }
 
+/** D01 per-view scale: an earlier reader would print at the sheet scale. */
+export const DRAWING_VIEW_SCALE_SCHEMA_VERSION = 167;
+
+export function assertDrawingViewScaleSchema(version: unknown): void {
+  assertMinimumProjectSchema(
+    version,
+    DRAWING_VIEW_SCALE_SCHEMA_VERSION,
+    'Drawing view scale'
+  );
+}
+
+function hasDrawingViewScale(drawings: unknown): boolean {
+  return (
+    record(drawings) &&
+    Array.isArray(drawings.sheets) &&
+    drawings.sheets.some(
+      (sheet) =>
+        record(sheet) &&
+        Array.isArray(sheet.views) &&
+        sheet.views.some((view) => record(view) && view.scale !== undefined)
+    )
+  );
+}
+
 /** AS03: any view of a drawing section is drawn exploded. */
 function hasDrawingExplodedView(drawings: unknown): boolean {
   return (
@@ -1174,7 +1198,7 @@ export function assertSketchObjectContentSchema(
 ): void {
   if (data.projection !== undefined)
     assertMinimumProjectSchema(version, 33, 'Sketch projections');
-  if (hasProjectionV168Content(data))
+  if (hasProjectionV169Content(data))
     assertMinimumProjectSchema(
       version,
       PROJECTION_CURVES_SCHEMA_VERSION,
@@ -1189,14 +1213,14 @@ function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-const PROJECTION_CURVES_SCHEMA_VERSION = 168;
+const PROJECTION_CURVES_SCHEMA_VERSION = 169;
 
 /**
- * I01 (schema v168): a projected spline, an approximation label, or a face
+ * I01 (schema v169): a projected spline, an approximation label, or a face
  * outline source. An older client would refuse the spline and drop the label
  * or misread the face source as a missing edge.
  */
-function hasProjectionV168Content(data: SketchObjectData): boolean {
+function hasProjectionV169Content(data: SketchObjectData): boolean {
   const projection = (data as { projection?: unknown }).projection;
   if (!record(projection)) return false;
   return (
@@ -1380,6 +1404,17 @@ export function assertDocumentContentCommandSchema(
       command.payload.configurationId !== undefined
     )
       assertDrawingViewConfigurationSchema(document.schemaVersion);
+    if (
+      record(command.payload) &&
+      ((command.kind === 'drawing.view.update' &&
+        command.payload.scale !== undefined) ||
+        (command.kind === 'drawing.view.add' &&
+          record(command.payload.view) &&
+          command.payload.view.scale !== undefined) ||
+        (command.kind === 'drawing.sheet.add' &&
+          hasDrawingViewScale({ sheets: [command.payload.sheet] })))
+    )
+      assertDrawingViewScaleSchema(document.schemaVersion);
     if (
       (command.kind === 'drawing.view.update' &&
         record(command.payload) &&
@@ -1793,6 +1828,16 @@ export function assertDocumentContentSchema(document: ProjectDocument): void {
     assertConfigurationSchema(document.schemaVersion);
   if (hasDrawingViewConfiguration(document.drawings))
     assertDrawingViewConfigurationSchema(document.schemaVersion);
+  if (hasDrawingViewScale(document.drawings))
+    assertDrawingViewScaleSchema(document.schemaVersion);
+  for (const entry of document.editHistory?.entries ?? [])
+    for (const change of entry.changes)
+      if (
+        change.field === 'drawings' &&
+        (hasDrawingViewScale(change.before) ||
+          hasDrawingViewScale(change.after))
+      )
+        assertDrawingViewScaleSchema(document.schemaVersion);
   if (hasDrawingExplodedView(document.drawings))
     assertDrawingExplodedViewSchema(document.schemaVersion);
   for (const entry of document.editHistory?.entries ?? [])

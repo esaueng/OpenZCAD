@@ -90,6 +90,8 @@ export interface CompactViewTrayProps {
     onPick?(): void;
     /** A face pick is armed: the next tap on the model is the plane. */
     picking?: boolean;
+    /** The cut's face, datum or sketch no longer resolves: the note. */
+    sourceLost?: string | null;
   };
   display: {
     settings: ViewerSettings;
@@ -228,6 +230,7 @@ function SectionPage({ section }: Pick<CompactViewTrayProps, 'section'>) {
         {...(section.onPick
           ? { onPick: section.onPick, picking: section.picking === true }
           : {})}
+        sourceLost={section.sourceLost ?? null}
         onExport={section.onExport}
       />
       <div

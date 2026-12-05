@@ -156,6 +156,8 @@ interface ViewerToolbarProps {
   onSectionPick?(): void;
   /** A section face pick is armed. */
   sectionPicking?: boolean;
+  /** The cut's face, datum or sketch no longer resolves: the panel's note. */
+  sectionSourceLost?: string | null;
   /** Writes the exact section as a DXF drawing. */
   onExportSectionDxf(): void;
   /**
@@ -285,6 +287,7 @@ export function ViewerToolbar({
   onSectionFlip,
   onSectionPick,
   sectionPicking = false,
+  sectionSourceLost = null,
   onExportSectionDxf,
   sectionOutline,
   sectionOverlap,
@@ -850,6 +853,7 @@ export function ViewerToolbar({
               {...(onSectionPick
                 ? { onPick: onSectionPick, picking: sectionPicking }
                 : {})}
+              sourceLost={sectionSourceLost}
               onExport={onExportSectionDxf}
             />
           )}

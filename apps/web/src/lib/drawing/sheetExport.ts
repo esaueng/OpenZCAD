@@ -112,9 +112,7 @@ export function sheetPageToSvg(
     `<title>${escapeXml(sheetSafeText(title))}</title>`,
     // #2463: the views drawn using the active configuration, for a reader.
     ...(page.substitution?.length
-      ? [
-          `<desc>${escapeXml(xmlText(page.substitution.join('\n')))}</desc>`
-        ]
+      ? [`<desc>${escapeXml(xmlText(page.substitution.join('\n')))}</desc>`]
       : []),
     `<rect width="${num(page.widthMm)}" height="${num(h)}" fill="#ffffff"/>`
   ];
@@ -255,43 +253,30 @@ function pdfString(text: string): string {
   return `${out})`;
 }
 
-/**
- * A single-page vector PDF 1.4: the page's strokes as paths and its text in
- * the base-14 Helvetica faces with WinAnsi encoding (not embedded — every
- * reader supplies them). Coordinates convert from paper millimetres to points.
- */
-export function sheetPageToPdf(
-  page: SheetPage,
-  title: string,
-  /** D02 (v92): each page picture as baseline JPEG bytes, by checksum. */
-  pictures?: ReadonlyMap<string, Uint8Array>
-): Uint8Array {
-  const pt = (mm: number) => num(mm * PT_PER_MM);
+const pt = (mm: number) => num(mm * PT_PER_MM);
+
+function pdfPictureObject(bytes: Uint8Array): string {
+  const info = jpegInfo(bytes);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 0x8000)
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return `<< /Type /XObject /Subtype /Image /Width ${info.width} /Height ${info.height} /ColorSpace /${info.components === 1 ? 'DeviceGray' : info.components === 4 ? 'DeviceCMYK' : 'DeviceRGB'} /BitsPerComponent 8 /Filter /DCTDecode${info.components === 4 ? ' /Decode [1 0 1 0 1 0 1 0]' : ''} /Length ${bytes.length} >>\nstream\n${binary}\nendstream`;
+}
+
+function pdfPageStreams(page: SheetPage) {
   // Clipped to the page: the composed page already drops what lies past the
   // paper, and this keeps any glyph that runs over its edge on it too.
   const content: string[] = [
     `0 0 ${pt(page.widthMm)} ${pt(page.heightMm)} re W n`,
     '1 J 1 j 0 0 0 RG 0 0 0 rg'
   ];
-  // D02 (v92): pictures first, beneath the lines, each an image XObject
-  // drawn into its box (one object per distinct picture).
-  const xobjects: { name: string; object: string }[] = [];
+  // Pictures first, beneath the lines. Names are local to the page.
   const named = new Map<string, string>();
   for (const image of page.images ?? []) {
-    const bytes = pictures?.get(image.checksumSha256);
-    if (!bytes) throw new SheetPictureUnavailableError();
     let name = named.get(image.checksumSha256);
     if (!name) {
-      const info = jpegInfo(bytes);
       name = `Im${named.size + 1}`;
       named.set(image.checksumSha256, name);
-      let binary = '';
-      for (let i = 0; i < bytes.length; i += 0x8000)
-        binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-      xobjects.push({
-        name,
-        object: `<< /Type /XObject /Subtype /Image /Width ${info.width} /Height ${info.height} /ColorSpace /${info.components === 1 ? 'DeviceGray' : info.components === 4 ? 'DeviceCMYK' : 'DeviceRGB'} /BitsPerComponent 8 /Filter /DCTDecode${info.components === 4 ? ' /Decode [1 0 1 0 1 0 1 0]' : ''} /Length ${bytes.length} >>\nstream\n${binary}\nendstream`
-      });
     }
     content.push(
       `q ${pt(image.width)} 0 0 ${pt(image.height)} ${pt(image.x)} ${pt(image.y)} cm /${name} Do Q`
@@ -327,25 +312,66 @@ export function sheetPageToPdf(
     );
   }
   const stream = content.join('\n');
-  // Pictures follow the fonts (objects 7…); the info dictionary stays last.
-  const pictureRefs = xobjects
-    .map((entry, index) => `/${entry.name} ${7 + index} 0 R`)
-    .join(' ');
+  return { stream, named };
+}
+
+export function sheetPageToPdf(
+  page: SheetPage,
+  title: string,
+  pictures?: ReadonlyMap<string, Uint8Array>
+): Uint8Array {
+  return sheetPagesToPdf([page], title, pictures);
+}
+
+/** Vector PDF 1.4, with a separate paper box, clip and resources for each page. */
+export function sheetPagesToPdf(
+  pages: readonly SheetPage[],
+  title: string,
+  pictures?: ReadonlyMap<string, Uint8Array>
+): Uint8Array {
+  if (pages.length === 0)
+    throw new Error('A drawing PDF needs at least one sheet.');
   const objects = [
     '<< /Type /Catalog /Pages 2 0 R >>',
-    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
-    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pt(page.widthMm)} ${pt(page.heightMm)}] /Resources << /Font << /F1 5 0 R /F2 6 0 R >>${pictureRefs ? ` /XObject << ${pictureRefs} >>` : ''} >> /Contents 4 0 R >>`,
-    `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`,
+    '', // Pages dictionary, filled once the page object numbers are known.
+    '', // First page and its stream retain the single-sheet object numbers.
+    '',
     '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>',
-    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>',
-    ...xobjects.map((entry) => entry.object),
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>'
+  ];
+  const kids: string[] = [];
+  const imageObjects = new Map<string, number>();
+  for (const page of pages) {
+    const number = kids.length === 0 ? 3 : objects.length + 1;
+    if (number !== 3) objects.push('', '');
+    kids.push(`${number} 0 R`);
+    const { stream, named } = pdfPageStreams(page);
+    const pictureRefs = [...named]
+      .map(([checksum, name]) => {
+        let objectId = imageObjects.get(checksum);
+        if (!objectId) {
+          const bytes = pictures?.get(checksum);
+          if (!bytes) throw new SheetPictureUnavailableError();
+          objectId = objects.push(pdfPictureObject(bytes));
+          imageObjects.set(checksum, objectId);
+        }
+        return `/${name} ${objectId} 0 R`;
+      })
+      .join(' ');
+    objects[number - 1] =
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pt(page.widthMm)} ${pt(page.heightMm)}] /Resources << /Font << /F1 5 0 R /F2 6 0 R >>${pictureRefs ? ` /XObject << ${pictureRefs} >>` : ''} >> /Contents ${number + 1} 0 R >>`;
+    objects[number] =
+      `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`;
+  }
+  objects[1] = `<< /Type /Pages /Kids [${kids.join(' ')}] /Count ${pages.length} >>`;
+  const substitution = pages.flatMap((page) => page.substitution ?? []);
+  objects.push(
     `<< /Title ${pdfString(sheetSafeText(title))}${
-      // #2463: the views drawn using the active configuration.
-      page.substitution?.length
-        ? ` /Subject ${pdfTextString(page.substitution.join(' '))} /Keywords (configuration substitution)`
+      substitution.length
+        ? ` /Subject ${pdfTextString(substitution.join(' '))} /Keywords (configuration substitution)`
         : ''
     } /Producer (OpenZCAD) >>`
-  ];
+  );
   // Every character is one Latin-1 byte (strings escape the rest), so byte
   // offsets are string lengths.
   let body = '%PDF-1.4\n%âãÏÓ\n';

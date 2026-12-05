@@ -119,6 +119,7 @@ export interface CompactDrawSheet {
     /** The Update a changed model asks for, or null. */
     update: { disabledReason: string | null; onUpdate(): void } | null;
     onExport(format: CompactDrawExportFormat): void;
+    onExportAllPdf?: () => void;
     /** Annotations that lost what they measure. */
     broken: number;
     canDeleteBroken: boolean;
@@ -632,6 +633,20 @@ function ExportPage({ sheet }: { sheet: CompactDrawSheet }) {
             </button>
           </li>
         ))}
+        {exports.onExportAllPdf && (
+          <li>
+            <button
+              type="button"
+              className="compact-menu-row"
+              onClick={exports.onExportAllPdf}
+            >
+              <span className="compact-menu-icon" aria-hidden="true">
+                <FileDown size={18} />
+              </span>
+              <span className="compact-menu-label">Export all sheets PDF</span>
+            </button>
+          </li>
+        )}
         {exports.broken > 0 ? (
           <li>
             <button

@@ -101,7 +101,7 @@ export function projectionFromPick(input: {
 }
 
 /**
- * The status line for a committed pick: its edges, or (v168) the face
+ * The status line for a committed pick: its edges, or (v169) the face
  * outline it traced, linked or copied.
  */
 export function projectionPickSummary(

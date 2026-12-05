@@ -23,7 +23,7 @@ import {
 } from './projectionPickEdges';
 
 /**
- * I01 (schema v168): a picked cylinder, cone or sphere face projects its
+ * I01 (schema v169): a picked cylinder, cone or sphere face projects its
  * outline, through the same pick rule the hover reads. Synthetic topology of
  * a radius-3 post standing 10 tall on the origin.
  */

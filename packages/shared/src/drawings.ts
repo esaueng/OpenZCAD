@@ -349,6 +349,8 @@ export interface DrawingView {
   centerMm: { x: number; y: number };
   /** Draw occluded edges as dashed hidden lines. */
   hiddenLines: boolean;
+  /** Paper-to-model ratio. Absent inherits the sheet; details use their own scale. */
+  scale?: DrawingScale;
   /**
    * The base view this projected view is folded from. It stays aligned with
    * it: moving the base carries it along, and it moves only along the shared
@@ -826,6 +828,15 @@ function isScaleTerm(value: unknown): boolean {
   );
 }
 
+export function isDrawingScale(value: unknown): value is DrawingScale {
+  return (
+    isRecord(value) &&
+    Object.keys(value).length === 2 &&
+    isScaleTerm(value.numerator) &&
+    isScaleTerm(value.denominator)
+  );
+}
+
 function isCoordinate(value: unknown): boolean {
   return (
     typeof value === 'number' &&
@@ -865,6 +876,11 @@ function drawingViewError(view: unknown, where: string): string | null {
     return `${where} has an invalid placement.`;
   if (typeof view.hiddenLines !== 'boolean')
     return `${where} has an invalid hidden-line setting.`;
+  if (
+    view.scale !== undefined &&
+    (!isDrawingScale(view.scale) || view.detail !== undefined)
+  )
+    return `${where} has an invalid view scale.`;
   if (view.parentViewId !== undefined && typeof view.parentViewId !== 'string')
     return `${where} has an invalid base view.`;
   if (view.configurationId !== undefined) {
@@ -1012,10 +1028,7 @@ function drawingViewError(view: unknown, where: string): string | null {
       !Number.isFinite(detail.radius) ||
       detail.radius <= 0 ||
       detail.radius > MAX_DRAWING_SECTION_DEPTH ||
-      !isRecord(detail.scale) ||
-      !isScaleTerm(detail.scale.numerator) ||
-      !isScaleTerm(detail.scale.denominator) ||
-      Object.keys(detail.scale).length !== 2 ||
+      !isDrawingScale(detail.scale) ||
       Object.keys(detail).some(
         (key) =>
           !['sourceViewId', 'label', 'center', 'radius', 'scale'].includes(key)

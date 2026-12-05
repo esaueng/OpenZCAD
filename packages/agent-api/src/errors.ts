@@ -7,8 +7,17 @@ export type AgentToolErrorCode =
   | 'scope'
   /** A rate limit was reached; retry after `retryAfterMs`. */
   | 'rate_limited'
-  /** A kernel job is running and another is already waiting. */
+  /**
+   * A kernel job is running and another is already waiting, or (live
+   * workspace) the user is mid-gesture, editing or rebuilding; retry after
+   * `retryAfterMs`.
+   */
   | 'busy'
+  /**
+   * (Live workspace) the session's project is no longer the open one. The
+   * session stays paused; the user connects again from the project.
+   */
+  | 'paused'
   /** The exact derivation ran past its time budget. */
   | 'timeout'
   /** No granted project has that alias or id. */

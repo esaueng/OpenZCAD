@@ -209,5 +209,7 @@
   "offset-face-set.spec.ts": 205,
   "selected-face-hole.spec.ts": 15,
   "history-text-layout.spec.ts": 16,
-  "sketch-arc-tangency.spec.ts": 30
+  "sketch-arc-tangency.spec.ts": 30,
+  "live-agent-workspace.spec.ts": 30,
+  "touch-tile-reorder.spec.ts": 15
 }

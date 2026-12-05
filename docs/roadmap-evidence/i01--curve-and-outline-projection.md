@@ -3,7 +3,7 @@ row: I01
 ---
 
 Delivered: ellipse and B-spline edge projection and curved-face outline
-(silhouette) projection (schema v168; main was at v166 and #2725 claims v167). The topology publishes
+(silhouette) projection (schema v169; built on v167, with v168 claimed by #2728). The topology publishes
 an `ELLIPSE` edge's principal axes (proven against its own samples) and a
 `BSPLINE_CURVE` edge's exact NURBS and span (only for curves of at most 64
 control points, so large imports do not grow), and a sphere face's exact
@@ -42,7 +42,7 @@ with a `silhouettePart` (0 or 1 by a canonical side rule) and follow the
 existing linked contract: re-found by verified lineage only, re-traced each
 rebuild, moved and written back, broken by name with the last valid geometry
 kept. `projection` may now sit on `spline` objects; older clients refuse
-v168 content by name. Extrusions publish no lineage for ellipse or B-spline
+v169 content by name. Extrusions publish no lineage for ellipse or B-spline
 profile edges yet, so those edges project unlinked; Boolean edges (an
 ellipse where a tilted cut meets a cylinder) stay linked. Evidence:
 `test/sketch-projection-curves.test.ts` (45°-tilted circle and ellipse to
@@ -57,7 +57,7 @@ dome's half circle, refusals), `test/sketch-projection-curves-exact.test.ts`
 linked Boolean ellipse following r 3→4 and breaking when the cut is deleted,
 control and fit spline edges of extrusions, cylinder outline lines at ±r
 following r 3→4.5 and breaking on delete, cylinder along its axis as a
-circle, sphere circle of radius r from two sides, v168 round trip and older
+circle, sphere circle of radius r from two sides, v169 round trip and older
 version refusal), `apps/web/src/lib/sketch/projectionOutline.test.ts` (the pick, hover acceptance, identity wait and unlinked copy of an outline) and
 `test/e2e/sketch-outline-projection.spec.ts`. Remaining:
 torus and B-spline face outlines (a labelled spline approximation), lineage

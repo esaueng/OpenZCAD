@@ -13,7 +13,7 @@ import {
 } from './sketch-projection';
 
 /**
- * I01 (schema v168): the outline (silhouette) of a curved face seen along
+ * I01 (schema v169): the outline (silhouette) of a curved face seen along
  * the sketch normal, as sketch objects.
  *
  * Pure and kernel-free like edge projection, so the browser (from published

@@ -87,6 +87,82 @@ async function exportConstraints(
 const kinds = (constraints: SketchConstraintData[]) =>
   constraints.map((constraint) => constraint.constraintKind).sort();
 
+test('a new tool supersedes Finish while a drawn line settles', async ({
+  page
+}) => {
+  test.setTimeout(90_000);
+  const at = await startSketch(page, 'Finish during inference');
+  await setSnapping(page, { grid: false, autoConstrain: true });
+  const status = page.getByRole('contentinfo');
+  const rail = page.getByRole('toolbar', { name: 'Sketch tools' });
+  const start = at(0.3, 0.62);
+  const corner = at(0.55, 0.62);
+  const end = at(0.55, 0.38);
+  await page.mouse.click(start.x, start.y);
+  await page.mouse.move(corner.x, corner.y, { steps: 4 });
+  await page.mouse.click(corner.x, corner.y);
+  await expect(status).toContainText('Sketch 01 started · inferred horizontal');
+
+  await page.evaluate(() => {
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (this: Worker, ...args: unknown[]) {
+      const message = args[0] as {
+        type?: string;
+        sketchId?: string;
+        document?: ProjectDocument;
+      };
+      // Classification also solves the committed sketch. Hold only the
+      // inference probe whose candidate already contains the second line.
+      const isSecondLineProbe =
+        message.type === 'solve-sketch' &&
+        Object.values(message.document?.nodes ?? {}).some(
+          (node) =>
+            node.kind === 'sketch' &&
+            node.sketchId === message.sketchId &&
+            node.objectIds.length === 2
+        );
+      if (!isSecondLineProbe) {
+        Reflect.apply(post, this, args);
+        return;
+      }
+      Worker.prototype.postMessage = post;
+      document.body.dataset.heldSketchSolve = 'true';
+      window.addEventListener(
+        'release-sketch-solve',
+        () => {
+          Reflect.apply(post, this, args);
+        },
+        { once: true }
+      );
+    };
+  });
+  await page.mouse.move(end.x, end.y, { steps: 4 });
+  await page.mouse.click(end.x, end.y);
+  await expect(page.locator('body')).toHaveAttribute(
+    'data-held-sketch-solve',
+    'true'
+  );
+
+  await page.keyboard.press('Enter');
+  await expect(status).toContainText('Click to start a line');
+  await page
+    .getByRole('button', { name: 'Finish Sketch', exact: true })
+    .click();
+  await page.keyboard.press('c');
+  await expect(rail.getByRole('button', { name: /^Circle:/ })).toHaveAttribute(
+    'aria-pressed',
+    'true'
+  );
+  await page.evaluate(() =>
+    window.dispatchEvent(new Event('release-sketch-solve'))
+  );
+  await expect(status).toContainText(
+    'Added line · inferred coincident, vertical'
+  );
+  await expect(rail).toBeVisible();
+  expect((await exportConstraints(page)).objects).toBe(2);
+});
+
 test(
   'a drawn chain keeps the relations it lands on, each visible and deletable',
   { tag: '@ci-smoke' },

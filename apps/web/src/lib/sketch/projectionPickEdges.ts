@@ -105,7 +105,7 @@ export function projectionPickEdges(
 }
 
 /**
- * I01 (schema v168): the published face a pick names when it is a curved
+ * I01 (schema v169): the published face a pick names when it is a curved
  * face whose outline projects (cylinder, cone or sphere), or null for an
  * edge, a planar face or any other surface, which project their boundary.
  * A pick carrying a verified reference names its face by lineage, since two

@@ -46,7 +46,7 @@ import {
 import { projectionFromPick } from '../apps/web/src/lib/sketch/projection';
 
 /**
- * I01 (schema v168) against the exact kernel: an ellipse edge projects to
+ * I01 (schema v169) against the exact kernel: an ellipse edge projects to
  * the exact ellipse and a B-spline edge to its exact control spline (or a
  * labelled fit), a cylinder, cone or sphere face projects its outline, and
  * each follows its source through an upstream edit and breaks by name when
@@ -748,7 +748,7 @@ describe('linked ellipse, spline and outline projection in the exact build', () 
     }
   }, 180_000);
 
-  it('stores the v168 records, round-trips them and refuses them on an older version', async () => {
+  it('stores the v169 records, round-trips them and refuses them on an older version', async () => {
     const { document, bodyId } = extrudedProfile([
       {
         objectKind: 'spline',
@@ -783,9 +783,9 @@ describe('linked ellipse, spline and outline projection in the exact build', () 
     expect(() =>
       normalizeDocument({
         ...structuredClone(saved),
-        schemaVersion: 167 as Version
+        schemaVersion: 168 as Version
       })
-    ).toThrow(/require project schema v168/);
+    ).toThrow(/require project schema v169/);
     // A label outside its own tolerance is refused as written.
     const spline = projected.objects[0]!;
     expect(() =>
