@@ -81,6 +81,7 @@ import { MoreText } from './MoreText';
 import { AssistantConnectionSettings } from './AssistantConnectionSettings';
 import { currentAssistantStatus } from '../lib/assistantSettingsStatus';
 import { api } from '../lib/api';
+import type { CloudSettingsAutosaveStatus } from '../lib/cloudSettingsAutosave';
 import { APP_BUILD, appBuildDetail, appBuildLabel } from '../lib/appBuild';
 import { APP_SETTINGS_NUMBER_BOUNDS } from '../lib/appSettings';
 import { isDesktopApp } from '../lib/desktopBridge';
@@ -192,6 +193,11 @@ interface SettingsPageProps {
    * guessed while this is true, and no sign-in form is offered.
    */
   accountResolving?: boolean;
+  /**
+   * The account session's last preference autosave, as the Settings head's
+   * message reports it (`useAppSettingsSync`); null before its first save.
+   */
+  preferencesSave?: CloudSettingsAutosaveStatus['state'] | null;
   health: HealthResponse | null;
   session: AuthSession | null;
   busy: boolean;
@@ -306,6 +312,23 @@ const SECTION_ICONS: Record<SectionId, ReactNode> = {
 };
 
 /**
+ * Where a signed-in account's preferences stand, from the autosave status
+ * the Settings head reports. A server without settings storage answers
+ * `synced: false` and refuses every save, so it never reads as synced or
+ * as waiting to save.
+ */
+function preferencesNote(
+  account: AppSettingsResponse,
+  save: CloudSettingsAutosaveStatus['state'] | null
+): string {
+  if (save === 'error') return 'Preference sync failed';
+  if (!account.synced) return 'Preference sync unavailable';
+  if (save === 'pending') return 'Saving preferences…';
+  if (save === 'offline') return 'Preference sync paused';
+  return 'Preferences synced';
+}
+
+/**
  * Brings a found setting into view: opens the closed group (`MoreGroups`)
  * named `fold`, and any group around the row, then scrolls to the row named
  * `title`, or to the group when there is no row.
@@ -313,7 +336,8 @@ const SECTION_ICONS: Record<SectionId, ReactNode> = {
 function revealSetting(
   content: HTMLElement | null,
   fold: string | null,
-  title: string | null
+  title: string | null,
+  scroll = true
 ) {
   if (!content) return;
   const group = fold
@@ -334,7 +358,7 @@ function revealSetting(
   ) {
     around.open = true;
   }
-  (row ?? group)?.scrollIntoView?.({ block: 'center' });
+  if (scroll) (row ?? group)?.scrollIntoView?.({ block: 'center' });
 }
 
 /**
@@ -840,6 +864,7 @@ export function SettingsPage({
   authConfig,
   authConfigStatus,
   accountResolving = false,
+  preferencesSave = null,
   health,
   session,
   busy,
@@ -977,6 +1002,8 @@ export function SettingsPage({
   const signOutSessionRef = useRef(session);
   signOutSessionRef.current = session;
   const contentRef = useRef<HTMLElement>(null);
+  // The section switch's pending scroll restore, withdrawn by a reveal.
+  const scrollRestoreRef = useRef<object | null>(null);
   const pageRef = useRef<HTMLDivElement>(null);
   const brandRef = useRef<HTMLButtonElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
@@ -1182,8 +1209,14 @@ export function SettingsPage({
     restoreScroll();
     // Font metrics can change the scroll range after the first layout. Keep the
     // saved target intact and retry once that layout has settled instead of
-    // permanently accepting a temporarily clamped position.
-    void document.fonts?.ready.then(restoreScroll);
+    // permanently accepting a temporarily clamped position. A search's reveal
+    // of a setting in this section, which runs after this effect, withdraws
+    // the retry: it would scroll the found row away again.
+    const retry = {};
+    scrollRestoreRef.current = retry;
+    void document.fonts?.ready.then(() => {
+      if (scrollRestoreRef.current === retry) restoreScroll();
+    });
     scrollTopRef.current = scrollTop;
     updateSettingsViewState({
       open: true,
@@ -1208,6 +1241,19 @@ export function SettingsPage({
     };
   }, []);
 
+  // What decides the rows a section draws now, so search on either layout
+  // finds only rows (and closed groups) that are there to find.
+  const signedIn = Boolean(session);
+  const profileShown = signedIn || restoringSignedIn;
+  const { credentialSource, provider } = settings.assistant;
+  const rowContext = useMemo<SettingRowContext>(
+    () => ({
+      signedIn,
+      profileShown,
+      assistant: { credentialSource, provider }
+    }),
+    [credentialSource, profileShown, provider, signedIn]
+  );
   const visibleSections = useMemo(
     () =>
       visibleSettingsSections({
@@ -1222,7 +1268,8 @@ export function SettingsPage({
               accountHint.signedIn &&
               accountHint.encryption
             : encryptionAvailable && Boolean(session),
-        query
+        query,
+        rowContext
       }),
     [
       accountHint,
@@ -1230,6 +1277,7 @@ export function SettingsPage({
       cloudFunctionsEnabled,
       encryptionAvailable,
       query,
+      rowContext,
       session
     ]
   );
@@ -1297,11 +1345,6 @@ export function SettingsPage({
   };
   compactBackRef.current = compactMode === 'section' ? compactBack : null;
   // Only rows the open sections draw now, by the tests they draw them by.
-  const rowContext: SettingRowContext = {
-    signedIn: Boolean(session),
-    profileShown: Boolean(session) || restoringSignedIn,
-    assistant: settings.assistant
-  };
   const compactResults =
     compactMode === 'search'
       ? compactSettingMatches(visibleSections, query, rowContext)
@@ -1342,6 +1385,7 @@ export function SettingsPage({
     const found = compactFoundRef.current;
     if (!found || compactMode !== 'section') return;
     compactFoundRef.current = null;
+    scrollRestoreRef.current = null;
     revealSetting(contentRef.current, found.fold, found.title);
   }, [active, compactMode]);
   // Desktop filters sections, not rows, so a match inside the open
@@ -1355,10 +1399,29 @@ export function SettingsPage({
       : null;
   const desktopFoundFold = desktopFound?.fold ?? null;
   const desktopFoundTitle = desktopFound?.title ?? null;
+  // The view Settings opened on (a reload restoring a search) keeps the
+  // scroll it saved, so its group only opens again. Any change of section
+  // or search after that reveals as usual.
+  const openedViewRef = useRef<{ active: SectionId; query: string } | null>({
+    active,
+    query
+  });
+  const openedView = openedViewRef.current;
+  const restoring =
+    openedView !== null &&
+    openedView.active === active &&
+    openedView.query === query;
   useLayoutEffect(() => {
+    if (!restoring) openedViewRef.current = null;
     if (!desktopFoundFold) return;
-    revealSetting(contentRef.current, desktopFoundFold, desktopFoundTitle);
-  }, [active, desktopFoundFold, desktopFoundTitle]);
+    if (!restoring) scrollRestoreRef.current = null;
+    revealSetting(
+      contentRef.current,
+      desktopFoundFold,
+      desktopFoundTitle,
+      !restoring
+    );
+  }, [active, desktopFoundFold, desktopFoundTitle, restoring]);
 
   useLayoutEffect(() => {
     const target = compactFocusRef.current;
@@ -2643,9 +2706,7 @@ export function SettingsPage({
                         ? undefined
                         : session
                           ? accountState
-                            ? accountState.synced
-                              ? 'Preferences synced'
-                              : 'Preferences ready to save'
+                            ? preferencesNote(accountState, preferencesSave)
                             : undefined
                           : 'Preferences stay on this device'
                     }

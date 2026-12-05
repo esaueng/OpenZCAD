@@ -3696,6 +3696,7 @@ export function App() {
     appSettingsRef,
     syncedRevisionRef,
     cloudSettingsAutosaveRef,
+    preferencesSave,
     handleAppSettingsChange,
     commitPanelWidth,
     endCloudSettingsAutosave,
@@ -41270,6 +41271,7 @@ export function App() {
           authConfig={authConfig}
           authConfigStatus={authConfigStatus}
           accountResolving={accountResolving}
+          preferencesSave={preferencesSave}
           health={deploymentHealth}
           session={session}
           busy={settingsBusy}

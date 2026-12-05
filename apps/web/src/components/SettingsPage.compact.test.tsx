@@ -269,7 +269,7 @@ describe('compact Settings', () => {
     expect(screen.getByText('Preferences stay on this device')).toBeVisible();
   });
 
-  it('says on the pushed Account page that a new profile is ready to save', () => {
+  it('says on the pushed Account page that the last preference save failed', () => {
     renderCompact({
       authConfigStatus: 'ready',
       session: {
@@ -277,10 +277,11 @@ describe('compact Settings', () => {
         displayName: 'person',
         mode: 'email-code'
       },
+      preferencesSave: 'error',
       accountState: {
         settings: defaultAppSettings(),
-        revision: 0,
-        synced: false,
+        revision: 1,
+        synced: true,
         credential: { stored: false, storageAvailable: true },
         effectiveAssistant: {
           configured: false,
@@ -293,7 +294,8 @@ describe('compact Settings', () => {
     });
     fireEvent.click(screen.getByRole('button', { name: 'Account' }));
     expect(page()).toHaveClass('is-compact-section');
-    expect(screen.getByText('Preferences ready to save')).toBeVisible();
+    expect(screen.getByText('Preference sync failed')).toBeVisible();
+    expect(screen.queryByText('Preferences synced')).toBeNull();
   });
 
   // Account storage and Sign in to share on the project sheet, an
@@ -560,7 +562,7 @@ describe('compact Settings', () => {
     // Signed out, Account draws no Membership: no result, not even Account.
     const signedOut = renderCompact();
     expect(search('Membership')).toBeNull();
-    expect(screen.getByText(/No settings match/)).toBeInTheDocument();
+    expect(screen.getByText(/Clear the search to see all/)).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'Account' })).toBeNull();
     signedOut.unmount();
 

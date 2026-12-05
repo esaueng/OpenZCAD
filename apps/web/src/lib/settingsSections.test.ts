@@ -8,7 +8,8 @@ import {
 import {
   SETTINGS_SECTIONS,
   settingsFoldForQuery,
-  visibleSettingsSections
+  visibleSettingsSections,
+  type SettingRowContext
 } from './settingsSections';
 
 function matches(query: string): string[] {
@@ -131,7 +132,7 @@ describe('section ids', () => {
 describe('closed groups in the search index', () => {
   const section = (id: string) =>
     SETTINGS_SECTIONS.find((candidate) => candidate.id === id)!;
-  const context = {
+  const context: SettingRowContext = {
     signedIn: false,
     profileShown: false,
     assistant: {
@@ -157,6 +158,53 @@ describe('closed groups in the search index', () => {
         ...FIXED_REFERENCE_SEARCH_TERMS
       ])
     ).toEqual(new Set(CONTROL_REFERENCE_SEARCH_TERMS));
+  });
+
+  it('finds each drawn fold by its own title', () => {
+    const ids = (query: string, rowContext = context) =>
+      visibleSettingsSections({ query, rowContext }).map((meta) => meta.id);
+    expect(ids('3D mouse and key reference')).toEqual(['controls']);
+    expect(
+      settingsFoldForQuery(
+        section('controls'),
+        '3D mouse and key reference',
+        context
+      )
+    ).toEqual({ fold: '3D mouse and key reference', title: null });
+    const personal = {
+      ...context,
+      assistant: {
+        credentialSource: 'personal' as const,
+        provider: 'openrouter' as const
+      }
+    };
+    expect(ids('Limits', personal)).toContain('assistant');
+    expect(
+      settingsFoldForQuery(section('assistant'), 'Limits', personal)
+    ).toEqual({ fold: 'Limits', title: null });
+    // The built-in assistant draws no Limits, so neither its title nor its
+    // rows find the assistant.
+    expect(ids('Limits')).not.toContain('assistant');
+    expect(ids('Output budget')).toEqual([]);
+    expect(
+      settingsFoldForQuery(section('assistant'), 'Limits', context)
+    ).toBeNull();
+  });
+
+  it('matches only drawn rows when given the row context, as compact does', () => {
+    // Without a context every indexed row still matches.
+    expect(
+      visibleSettingsSections({ query: 'Output budget' }).map((meta) => meta.id)
+    ).toEqual(['assistant']);
+    expect(
+      visibleSettingsSections({ query: 'Membership', rowContext: context })
+    ).toEqual([]);
+    expect(
+      visibleSettingsSections({
+        query: 'Membership',
+        rowContext: { ...context, signedIn: true, profileShown: true }
+      }).map((meta) => meta.id)
+    ).toEqual(['account']);
   });
 
   it('lands inside a fold only when the first match is there', () => {

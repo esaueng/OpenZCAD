@@ -532,6 +532,12 @@ export interface SettingsSectionVisibility {
   encryptionAvailable?: boolean;
   /** Raw "Find a setting" query; blank matches everything. */
   query?: string;
+  /**
+   * What decides the conditional rows. Given, a search matches only rows
+   * (and closed groups) the page draws now, as compact results do; left
+   * out, every row in the index matches.
+   */
+  rowContext?: SettingRowContext;
 }
 
 /**
@@ -552,7 +558,8 @@ function offlineAccount(section: SettingsSectionMeta): SettingsSectionMeta {
 export function visibleSettingsSections({
   cloudFunctionsEnabled = true,
   encryptionAvailable = false,
-  query = ''
+  query = '',
+  rowContext
 }: SettingsSectionVisibility): SettingsSectionMeta[] {
   const available = (
     cloudFunctionsEnabled
@@ -568,19 +575,49 @@ export function visibleSettingsSections({
   );
   const normalized = query.trim().toLowerCase();
   return normalized
-    ? available.filter((section) =>
-        `${section.label} ${section.detail} ${section.settings.join(' ')} ${allSearchTerms(section).join(' ')}`
+    ? available.filter((section) => {
+        const titles = rowContext
+          ? shownSettingTitles(section, rowContext)
+          : section.settings;
+        return `${section.label} ${section.detail} ${titles.join(' ')} ${allSearchTerms(section, rowContext).join(' ')}`
           .toLowerCase()
-          .includes(normalized)
-      )
+          .includes(normalized);
+      })
     : available;
 }
 
-/** A section's own words and those of its closed groups. */
-function allSearchTerms(section: SettingsSectionMeta): string[] {
+/**
+ * The closed groups the page draws now: each that holds a row drawn in
+ * this context (AI Assistant's Limits only for a personal key), or that
+ * lists no rows of its own. Without a context, every group.
+ */
+function drawnFolds(
+  section: SettingsSectionMeta,
+  context?: SettingRowContext
+): readonly SettingsFoldMeta[] {
+  const folds = section.folds ?? [];
+  if (!context) return folds;
+  const shown = shownSettingTitles(section, context);
+  return folds.filter(
+    (fold) =>
+      fold.settings.length === 0 ||
+      fold.settings.some((title) => shown.includes(title))
+  );
+}
+
+/** The words a drawn closed group is found by: its title and its own. */
+function foldSearchTerms(fold: SettingsFoldMeta): string[] {
+  return [fold.title, ...(fold.searchTerms ?? [])];
+}
+
+/** A section's own words and those of its drawn closed groups. */
+function allSearchTerms(
+  section: SettingsSectionMeta,
+  context?: SettingRowContext
+): string[] {
   return [
     ...(section.searchTerms ?? []),
-    ...(section.folds ?? []).flatMap((fold) => fold.searchTerms ?? [])
+    ...drawnFolds(section, context).flatMap(foldSearchTerms)
   ];
 }
 
@@ -614,8 +651,8 @@ export function settingsFoldForQuery(
   if (first === undefined) {
     const own = [section.label, section.detail, ...(section.searchTerms ?? [])];
     if (own.some(has)) return null;
-    const fold = section.folds.find((candidate) =>
-      candidate.searchTerms?.some(has)
+    const fold = drawnFolds(section, context).find((candidate) =>
+      foldSearchTerms(candidate).some(has)
     );
     return fold ? { fold: fold.title, title: null } : null;
   }
@@ -667,7 +704,8 @@ export function compactSettingMatches(
       return titles.map((title) => ({ section, title }));
     }
     const own = `${section.label} ${section.detail} ${allSearchTerms(
-      section
+      section,
+      context
     ).join(' ')}`.toLowerCase();
     return own.includes(wanted) ? [{ section, title: null }] : [];
   });

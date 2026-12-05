@@ -3300,6 +3300,104 @@ describe('settings search inside a closed group', () => {
     expect(fold('3D mouse and key reference')?.open).toBe(false);
   });
 
+  it('finds a closed group by its own title, and opens it', async () => {
+    const user = userEvent.setup();
+    const view = renderSettings();
+    await user.type(
+      screen.getByLabelText('Find a setting'),
+      '3D mouse and key reference'
+    );
+    expect(screen.getByRole('button', { name: 'Controls' })).toHaveAttribute(
+      'aria-current',
+      'page'
+    );
+    expect(fold('3D mouse and key reference')?.open).toBe(true);
+    view.unmount();
+
+    updateSettingsViewState({ query: '' });
+    const settings = defaultAppSettings();
+    settings.assistant.credentialSource = 'personal';
+    renderSettings(null, { settings });
+    await user.type(screen.getByLabelText('Find a setting'), 'Limits');
+    // Controls comes first (a key's reference names a joint's limits); the
+    // assistant is found beside it, and opens on its Limits.
+    await user.click(screen.getByRole('button', { name: 'AI Assistant' }));
+    expect(
+      screen.getByRole('button', { name: 'AI Assistant' })
+    ).toHaveAttribute('aria-current', 'page');
+    expect(fold('Limits')?.open).toBe(true);
+  });
+
+  it('finds no section for a row the page does not draw now', async () => {
+    // The built-in assistant draws no Limits, so its rows find nothing.
+    const user = userEvent.setup();
+    renderSettings();
+    for (const query of ['Output budget', 'Limits']) {
+      await user.clear(screen.getByLabelText('Find a setting'));
+      await user.type(screen.getByLabelText('Find a setting'), query);
+      expect(screen.queryByRole('button', { name: 'AI Assistant' })).toBeNull();
+    }
+    await user.clear(screen.getByLabelText('Find a setting'));
+    await user.type(screen.getByLabelText('Find a setting'), 'Output budget');
+    expect(screen.getByText(/Clear the search to see all/)).toBeInTheDocument();
+  });
+
+  it('keeps the found row in view after the switch’s scroll restore', async () => {
+    // The switch to Controls restores its scroll again once fonts settle;
+    // that retry used to land after the reveal and scroll the row away.
+    let fontsReady!: () => void;
+    const ready = new Promise<void>((resolve) => (fontsReady = resolve));
+    Object.defineProperty(document, 'fonts', {
+      configurable: true,
+      value: { ready }
+    });
+    vi.spyOn(HTMLElement.prototype, 'scrollIntoView').mockImplementation(
+      function (this: HTMLElement) {
+        const content = this.closest<HTMLElement>('.settings-content');
+        if (content) content.scrollTop = 480;
+      }
+    );
+    try {
+      const user = userEvent.setup();
+      const { container } = renderSettings(null, { initialSection: 'general' });
+      await user.type(screen.getByLabelText('Find a setting'), 'Dead zone');
+      const content =
+        container.querySelector<HTMLElement>('.settings-content')!;
+      expect(fold('3D mouse and key reference')?.open).toBe(true);
+      expect(content.scrollTop).toBe(480);
+
+      await act(async () => {
+        fontsReady();
+        await ready;
+      });
+      expect(content.scrollTop).toBe(480);
+    } finally {
+      delete (document as { fonts?: unknown }).fonts;
+    }
+  });
+
+  it('reopens the group a restored search found, keeping the saved scroll', () => {
+    const scrolled = vi
+      .spyOn(HTMLElement.prototype, 'scrollIntoView')
+      .mockImplementation(() => {});
+    // What a reload brings back: the section, its search and its scroll.
+    updateSettingsViewState({
+      open: true,
+      activeSection: 'controls',
+      sectionRequested: false
+    });
+    updateSettingsViewState({ query: 'Dead zone', scrollTop: 240 });
+
+    renderSettings();
+
+    expect(screen.getByRole('button', { name: 'Controls' })).toHaveAttribute(
+      'aria-current',
+      'page'
+    );
+    expect(fold('3D mouse and key reference')?.open).toBe(true);
+    expect(scrolled).not.toHaveBeenCalled();
+  });
+
   it('opens the assistant’s Limits for a personal key’s output budget', async () => {
     const settings = defaultAppSettings();
     settings.assistant.credentialSource = 'personal';
@@ -3337,7 +3435,7 @@ describe('settings saving and account status lines', () => {
     ).toBeNull();
   });
 
-  it('says a profile that has not saved yet is ready to save', () => {
+  it('says where preferences stand from the last save, never synced after a failure', () => {
     const accountState = (synced: boolean): AppSettingsResponse => ({
       settings: defaultAppSettings(),
       revision: 0,
@@ -3351,23 +3449,34 @@ describe('settings saving and account status lines', () => {
         reasoningEffort: 'provider-default'
       }
     });
-    const view = renderSettings(null, {
-      initialSection: 'account',
-      authConfigStatus: 'ready',
-      session,
-      accountState: accountState(false)
-    });
-    expect(screen.getByText('Preferences ready to save')).toBeVisible();
-    view.unmount();
-
-    renderSettings(null, {
-      initialSection: 'account',
-      authConfigStatus: 'ready',
-      session,
-      accountState: accountState(true)
-    });
-    expect(screen.getByText('Preferences synced')).toBeVisible();
-    expect(screen.queryByText('Preferences ready to save')).toBeNull();
+    const note = (
+      synced: boolean,
+      preferencesSave: ComponentProps<typeof SettingsPage>['preferencesSave']
+    ) => {
+      const view = renderSettings(null, {
+        initialSection: 'account',
+        authConfigStatus: 'ready',
+        session,
+        accountState: accountState(synced),
+        preferencesSave
+      });
+      const text = view.container.querySelector(
+        '.settings-group-head span'
+      )?.textContent;
+      view.unmount();
+      return text;
+    };
+    expect(note(true, null)).toBe('Preferences synced');
+    expect(note(true, 'saved')).toBe('Preferences synced');
+    expect(note(true, 'pending')).toBe('Saving preferences…');
+    expect(note(true, 'offline')).toBe('Preference sync paused');
+    // The head says the save failed; Profile must not say synced beside it.
+    expect(note(true, 'error')).toBe('Preference sync failed');
+    // A server without settings storage answers synced: false and refuses
+    // every save: never "ready to save", nor synced after its answer.
+    expect(note(false, null)).toBe('Preference sync unavailable');
+    expect(note(false, 'saved')).toBe('Preference sync unavailable');
+    expect(note(false, 'error')).toBe('Preference sync failed');
   });
 
   it('says preferences stay on this device while signed out', () => {

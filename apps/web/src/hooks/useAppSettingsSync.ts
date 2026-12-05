@@ -13,7 +13,8 @@ import {
 } from '../lib/appSettings';
 import {
   CloudSettingsAutosave,
-  type CloudSettingsAutosaveOptions
+  type CloudSettingsAutosaveOptions,
+  type CloudSettingsAutosaveStatus
 } from '../lib/cloudSettingsAutosave';
 import { errorMessage } from '../lib/errors';
 import { subscribeAccountSettingsMerged } from '../lib/accountSettingsEvents';
@@ -97,6 +98,14 @@ export function useAppSettingsSync({
     bootSettingsRef.current?.syncedRevision ?? null
   );
   const cloudSettingsAutosaveRef = useRef<CloudSettingsAutosave | null>(null);
+  /**
+   * The account session's last autosave outcome, or null before its first
+   * save: what Settings' Profile says about the preferences, from the same
+   * status the Settings head's message is written from.
+   */
+  const [preferencesSave, setPreferencesSave] = useState<
+    CloudSettingsAutosaveStatus['state'] | null
+  >(null);
   const cloudSettingsSessionUserRef = useRef<string | null>(null);
   const callbacksRef = useRef({
     isCloudEnabled,
@@ -194,6 +203,7 @@ export function useAppSettingsSync({
         saveLocalAppSettings(settings, syncedRevision);
       },
       onStatus(status) {
+        setPreferencesSave(status.state);
         const { setSettingsMessage } = callbacksRef.current;
         switch (status.state) {
           case 'pending':
@@ -271,6 +281,7 @@ export function useAppSettingsSync({
       cloudSettingsAutosaveRef.current?.endSession();
       cloudSettingsSessionUserRef.current = null;
     }
+    setPreferencesSave(null);
   }, []);
 
   /**
@@ -292,6 +303,7 @@ export function useAppSettingsSync({
         if (cloudSettingsSessionUserRef.current !== null) {
           controller.endSession();
         }
+        setPreferencesSave(null);
         controller.connectSession(userId, accountSettings);
         cloudSettingsSessionUserRef.current = userId;
         return;
@@ -348,6 +360,7 @@ export function useAppSettingsSync({
     appSettingsRef,
     syncedRevisionRef,
     cloudSettingsAutosaveRef,
+    preferencesSave,
     handleAppSettingsChange,
     commitPanelWidth,
     endCloudSettingsAutosave,
