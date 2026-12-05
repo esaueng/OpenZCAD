@@ -777,6 +777,24 @@ describe('LiveAgentWorkspace live-only tools (L21 B6)', () => {
     expect(answer.result.structuredContent.bytes).toBe(png.length);
   });
 
+  it('sends no image once the session paused while it was encoded', async () => {
+    const { host, tab } = fakeTab();
+    const { viewport } = fakeViewport(800, 600);
+    const capture = viewport.capture.bind(viewport);
+    tab.viewport = {
+      ...viewport,
+      capture(request) {
+        // Another project opens while the picture is encoded.
+        tab.epoch += 1;
+        return capture(request);
+      }
+    };
+    const agent = await connect(host, 'read');
+    expect(
+      await call(agent, 'get_view_image', { project: LIVE_PROJECT_ALIAS })
+    ).toMatchObject({ ok: false, error: 'paused' });
+  });
+
   it('refuses a view image with no model or no viewport, drawing nothing', async () => {
     const empty = fakeTab(
       createProjectDocument('Empty', toUserId('user_live_agent'))
@@ -855,6 +873,66 @@ describe('LiveAgentWorkspace live-only tools (L21 B6)', () => {
       await call(agent, 'undo_agent_change', { project: LIVE_PROJECT_ALIAS })
     ).toMatchObject({ ok: true, undone: true });
     expect(width(tab.manager!.document)).toBe(40);
+  });
+
+  it('keeps a change the user took over out of reach after a later one of its own', async () => {
+    const { host, tab } = fakeTab();
+    const agent = await connect(host);
+    await applyWidth(agent, tab.manager!.document, 60);
+    // The user edits after it, then undoes their own edit.
+    const document = tab.manager!.document;
+    tab.manager!.runTransaction(
+      'Edit Block',
+      commandsForCadPatch(
+        document,
+        parseCadPatchProposal(widthProposal(document, 70))
+      )
+    );
+    tab.manager!.undo();
+    expect(
+      await call(agent, 'undo_agent_change', { project: LIVE_PROJECT_ALIAS })
+    ).toMatchObject({ ok: false, error: 'conflict' });
+    // The agent's next change is its own to undo; the first stays the user's.
+    await applyWidth(agent, tab.manager!.document, 80);
+    expect(
+      await call(agent, 'undo_agent_change', { project: LIVE_PROJECT_ALIAS })
+    ).toMatchObject({ ok: true, undone: true });
+    expect(width(tab.manager!.document)).toBe(60);
+    expect(
+      await call(agent, 'undo_agent_change', { project: LIVE_PROJECT_ALIAS })
+    ).toMatchObject({ ok: false, error: 'conflict' });
+    expect(width(tab.manager!.document)).toBe(60);
+    expect(tab.undos).toBe(1);
+  });
+
+  it('waits to change anything while the user is typing in a field', async () => {
+    const { host, tab } = fakeTab();
+    const agent = await connect(host);
+    await applyWidth(agent, tab.manager!.document, 60);
+    const applied = tab.manager!.document;
+    const field = document.createElement('input');
+    field.type = 'text';
+    document.body.append(field);
+    field.focus();
+    try {
+      expect(await applyWidth(agent, applied, 70)).toMatchObject({
+        ok: false,
+        error: 'busy'
+      });
+      expect(
+        await call(agent, 'undo_agent_change', { project: LIVE_PROJECT_ALIAS })
+      ).toMatchObject({ ok: false, error: 'busy' });
+      expect(tab.manager!.document).toBe(applied);
+      // Reading does not disturb a draft.
+      expect(
+        await call(agent, 'get_selection', { project: LIVE_PROJECT_ALIAS })
+      ).toMatchObject({ version: applied.version });
+    } finally {
+      field.remove();
+    }
+    expect(
+      await call(agent, 'undo_agent_change', { project: LIVE_PROJECT_ALIAS })
+    ).toMatchObject({ ok: true });
   });
 
   it('undoes two of its own changes newest first', async () => {

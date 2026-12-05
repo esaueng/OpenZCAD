@@ -122,4 +122,16 @@ describe('the agent preview path in App.tsx', () => {
     expect(guard).toBeGreaterThan(-1);
     expect(undo.indexOf('handleUndo()')).toBeGreaterThan(guard);
   });
+
+  it('draws a sheet preview only on the document version it was checked on', () => {
+    // It replaces the sheet's annotations: over a later edit it would hide it.
+    expect(app).toMatch(
+      /const shownDrawingPreview =\s*drawingPreview\?\.version === doc\?\.version \? drawingPreview : null;/
+    );
+    expect(app).toMatch(/previewAnnotations=\{shownDrawingPreview\}/);
+    expect(app).not.toMatch(/previewAnnotations=\{drawingPreview\}/);
+    expect(app).toMatch(
+      /setDrawingPreview\(\{\s*sheetId: sheet\.sheetId,\s*annotations: sheet\.annotations \?\? \[\],\s*version: current\.version\s*\}\)/
+    );
+  });
 });

@@ -330,6 +330,22 @@ export class LiveAgentWorkspace implements AgentWorkspace, AgentLiveWorkspace {
     return document;
   }
 
+  /**
+   * `live`, for a change: also waits while the user is typing in a field,
+   * whose uncommitted draft (a Draw note's text, a value) the change could
+   * unmount and lose.
+   */
+  private liveForEdit(): ProjectDocument {
+    const document = this.live();
+    if (textEntryFocused())
+      throw new AgentToolError(
+        'busy',
+        "The user is typing in a field. The user's work comes first; retry shortly.",
+        LIVE_AGENT_RETRY_AFTER_MS
+      );
+    return document;
+  }
+
   /** The bound project's open document, or why the agent must wait. */
   private live(): ProjectDocument {
     const document = this.bound();
@@ -407,7 +423,7 @@ export class LiveAgentWorkspace implements AgentWorkspace, AgentLiveWorkspace {
     revision: string,
     plan: AgentCommitPlan
   ): Promise<LoadedProject> {
-    const base = this.live();
+    const base = this.liveForEdit();
     this.resolve(project);
     if (
       this.revisionOf(base) !== revision ||
@@ -448,16 +464,20 @@ export class LiveAgentWorkspace implements AgentWorkspace, AgentLiveWorkspace {
         'refused',
         'OpenZCAD refused the change. Nothing was applied.'
       );
-    this.recordOwnStep(next, plan.label, drawing);
+    this.recordOwnStep(base, next, plan.label, drawing);
     return { document: next, revision: this.revisionOf(next) };
   }
 
   /** Remembers the entry this session's change just made, for its undo. */
   private recordOwnStep(
+    base: ProjectDocument,
     next: ProjectDocument,
     label: string,
     drawing: boolean
   ): void {
+    // Once the user moved the history past this session's earlier steps,
+    // those are theirs for good, even if this change lands on top of them.
+    if (!this.ownStepNewest(base)) this.ownSteps.length = 0;
     const entry = newestEntry(next);
     if (!entry || entry.label !== label) {
       // Not the step it just made: nothing of this session's can be undone
@@ -469,6 +489,20 @@ export class LiveAgentWorkspace implements AgentWorkspace, AgentLiveWorkspace {
     this.ownSteps.push({ entryId: entry.id, label, drawing });
     if (this.ownSteps.length > MAX_OWN_STEPS) this.ownSteps.shift();
     this.ownRevision = next.revisions.at(-1)?.revisionId ?? null;
+  }
+
+  /**
+   * Whether this session's newest step is still the newest in `document`'s
+   * history: an edit puts its own step at the cursor, and an undo or redo
+   * leaves its revision. Neither may have happened since.
+   */
+  private ownStepNewest(document: ProjectDocument): boolean {
+    const step = this.ownSteps.at(-1);
+    return (
+      step !== undefined &&
+      newestEntry(document)?.id === step.entryId &&
+      this.historyUnmoved(document)
+    );
   }
 
   /**
@@ -538,6 +572,8 @@ export class LiveAgentWorkspace implements AgentWorkspace, AgentLiveWorkspace {
       );
     }
     const png = await encodePng(pixels.rgba, pixels.width, pixels.height);
+    // A session paused or closed while encoding sends nothing of it.
+    this.bound();
     return {
       version: document.version,
       width: pixels.width,
@@ -552,7 +588,7 @@ export class LiveAgentWorkspace implements AgentWorkspace, AgentLiveWorkspace {
   }
 
   async undoAgentChange(project: string) {
-    const document = this.live();
+    const document = this.liveForEdit();
     this.resolve(project);
     const step = this.ownSteps.at(-1);
     if (!step)
@@ -560,12 +596,7 @@ export class LiveAgentWorkspace implements AgentWorkspace, AgentLiveWorkspace {
         'conflict',
         'This session has no applied change left to undo. Nothing was undone.'
       );
-    // An edit puts its own step at the cursor; an undo or redo leaves its
-    // revision. Neither may have happened since.
-    if (
-      newestEntry(document)?.id !== step.entryId ||
-      !this.historyUnmoved(document)
-    )
+    if (!this.ownStepNewest(document))
       throw new AgentToolError(
         'conflict',
         'The project changed after this session’s last change, so it is no longer the newest step in the history. Nothing was undone; the user can undo it from History.'
@@ -596,6 +627,21 @@ export class LiveAgentWorkspace implements AgentWorkspace, AgentLiveWorkspace {
       undoLabel: step.label
     };
   }
+}
+
+/** Whether focus is in a text field, where the user may hold a draft. */
+function textEntryFocused(): boolean {
+  const active =
+    typeof document === 'undefined' ? null : document.activeElement;
+  if (!active) return false;
+  if ((active as HTMLElement).isContentEditable) return true;
+  if (active.tagName === 'TEXTAREA') return true;
+  return (
+    active.tagName === 'INPUT' &&
+    !/^(button|checkbox|color|file|hidden|image|radio|range|reset|submit)$/i.test(
+      (active as HTMLInputElement).type
+    )
+  );
 }
 
 /** The history entry Undo would revert next, or undefined. */

@@ -4992,7 +4992,13 @@ export function App() {
   const [drawingPreview, setDrawingPreview] = useState<{
     sheetId: DrawingSheetId;
     annotations: DrawingAnnotation[];
+    /** The document version it was checked on; any later edit hides it. */
+    version: number;
   } | null>(null);
+  // It replaces the sheet's annotations, so drawn over a later edit it
+  // would hide that edit.
+  const shownDrawingPreview =
+    drawingPreview?.version === doc?.version ? drawingPreview : null;
   // The sheet on screen in Draw, as the assistant reads and checks it.
   const drawingAssistantRef = useRef<DrawingAssistantSource | null>(null);
   const handleDrawingAssistantSource = useCallback(
@@ -16018,7 +16024,9 @@ export function App() {
         repairPickOpen:
           faceRepair !== null || datumRepair !== null || toFacePick !== null,
         modelPreviewShown:
-          previewDoc !== null || savePreview !== null || drawingPreview !== null
+          previewDoc !== null ||
+          savePreview !== null ||
+          shownDrawingPreview !== null
       })
     ) {
       setStatus(
@@ -22553,7 +22561,8 @@ export function App() {
             : null;
         setDrawingPreview({
           sheetId: sheet.sheetId,
-          annotations: sheet.annotations ?? []
+          annotations: sheet.annotations ?? [],
+          version: current.version
         });
         // An auto-dimension request says what its scope leaves out.
         setStatus(
@@ -46806,7 +46815,7 @@ export function App() {
                 pointerNavigation={appSettings.viewport.pointerNavigation}
                 onAssistantSource={handleDrawingAssistantSource}
                 onActiveSheetChange={setDrawingActiveSheetId}
-                previewAnnotations={drawingPreview}
+                previewAnnotations={shownDrawingPreview}
                 onToolBridge={setDrawingTools}
               />
             </Suspense>
