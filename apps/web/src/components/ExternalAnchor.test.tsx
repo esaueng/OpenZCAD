@@ -69,7 +69,12 @@ function nativeAllowlist(path: string, name: string): string[] {
   // From the literal's opening `= [` (Rust `= &[`), past the type's brackets.
   const from = source.indexOf(name);
   const start = from + source.slice(from).search(/=\s*&?\[/);
-  const list = source.slice(start, source.indexOf(']', start));
+  const list = source
+    .slice(start, source.indexOf(']', start))
+    .split('\n')
+    // A commented-out entry is not on the list.
+    .filter((line) => !line.trim().startsWith('//'))
+    .join('\n');
   return [...list.matchAll(/"([^"]+)"/g)].map((match) => match[1] ?? '');
 }
 
