@@ -20398,6 +20398,10 @@ export function ModelViewer({
 
     if (
       bodies.length === 0 &&
+      // Solids still in the preparation worker own the opening fit: the
+      // bodies pass makes it, with stand-ins for those not drawn yet, once
+      // the first one is drawn.
+      waitingBodies.length === 0 &&
       !context.hasFitCamera &&
       context.sketchGroup.children.length > 0
     ) {
@@ -20413,7 +20417,7 @@ export function ModelViewer({
       onViewSettledRef.current(view);
     }
     context.requestRender();
-  }, [bodies.length, sketches, sketchViews]);
+  }, [bodies.length, waitingBodies.length, sketches, sketchViews]);
 
   useEffect(() => {
     const context = contextRef.current;

@@ -173,6 +173,8 @@ const THREE = await import('three');
 
 const { ModelViewer } = await import('./ModelViewer');
 const { prepareBody } = await import('./viewer/prepareBody');
+const { preparedBodies } =
+  await import('../../../../packages/viewport/src/render/preparedBody');
 const { BODY_PREPARATION_TRIANGLES } =
   await import('./viewer/bodyPreparationPolicy');
 
@@ -829,6 +831,113 @@ describe('ModelViewer lifecycle', () => {
     } finally {
       view.unmount();
     }
+  });
+
+  it('opens on the solids, not a sketch, while every solid is still in the preparation worker', () => {
+    // A dense solid away from the origin and a sketch outline at it, with
+    // no remembered view: the opening camera frames the solid, as it did
+    // when the solid was prepared on the main thread and drawn at once.
+    const dense = {
+      bodyId: 'far',
+      name: 'Far',
+      source: 'primitive',
+      color: '#334455',
+      faceCount: 1,
+      consumed: false,
+      exportableStep: true,
+      bbox: { min: { x: 200, y: 200, z: 0 }, max: { x: 260, y: 240, z: 30 } },
+      // A fan of distinct triangles over the box, one more than the
+      // preparation threshold.
+      mesh: {
+        kind: 'mesh',
+        vertices: Float32Array.from(
+          { length: (BODY_PREPARATION_TRIANGLES + 1) * 9 },
+          (_, index) => {
+            const triangle = Math.floor(index / 9);
+            const corner = Math.floor(index / 3) % 3;
+            const along = triangle / BODY_PREPARATION_TRIANGLES;
+            return [
+              [200, 260, 200 + 60 * along][corner]!,
+              [200, 200, 240][corner]!,
+              [0, 0, 30 * along][corner]!
+            ][index % 3]!;
+          }
+        ),
+        indices: Uint32Array.from(
+          { length: (BODY_PREPARATION_TRIANGLES + 1) * 3 },
+          (_, index) => index
+        )
+      }
+    };
+    const square = [
+      { x: 0, y: 0 },
+      { x: 10, y: 0 },
+      { x: 10, y: 10 },
+      { x: 0, y: 10 }
+    ];
+    const preparedAlready = { ...dense };
+    preparedBodies.set(
+      preparedAlready as never,
+      prepareBody(preparedAlready as never)
+    );
+    const props = (solid: typeof dense) =>
+      ({
+        ...idleProps(),
+        bodies: [solid],
+        sketches: [
+          {
+            sketchId: 'outline',
+            name: 'Outline',
+            selected: false,
+            profile: square,
+            normal: { x: 0, y: 0, z: 1 },
+            points: square.map(({ x, y }) => ({ x, y, z: 0 }))
+          }
+        ]
+      }) as unknown as ModelViewerProps;
+    const openingView = (solid: typeof dense, answer: () => void) => {
+      const opened = props(solid);
+      const view = render(createElement(ModelViewer, opened));
+      try {
+        answer();
+        const settled = vi.mocked(opened.onViewSettled);
+        expect(settled).toHaveBeenCalled();
+        return settled.mock.lastCall![0];
+      } finally {
+        view.unmount();
+      }
+    };
+    const workers: {
+      postMessage: ReturnType<typeof vi.fn>;
+      onmessage?: (event: MessageEvent) => void;
+    }[] = [];
+    vi.stubGlobal(
+      'Worker',
+      class {
+        postMessage = vi.fn();
+        terminate = vi.fn();
+        onmessage?: (event: MessageEvent) => void;
+        constructor() {
+          workers.push(this);
+        }
+      }
+    );
+    const drawnAtOnce = openingView(preparedAlready, () => undefined);
+    expect(workers).toHaveLength(0);
+    const prepared = openingView(dense, () => {
+      const { id, chunk, bodies } = workers[0]!.postMessage.mock
+        .lastCall![0] as {
+        id: number;
+        chunk: number;
+        bodies: Parameters<typeof prepareBody>[0][];
+      };
+      act(() =>
+        workers[0]!.onmessage?.({
+          data: { id, chunk, prepared: bodies.map((body) => prepareBody(body)) }
+        } as MessageEvent)
+      );
+    });
+    expect(prepared).toEqual(drawnAtOnce);
   });
 
   it('renders a high-DPI desktop without MSAA at a 2x backing store', () => {
