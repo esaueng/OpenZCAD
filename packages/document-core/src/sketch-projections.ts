@@ -1,6 +1,7 @@
 import {
   SKETCH_PROJECTION_OBJECT_KINDS,
   isCanonicalEdgeTopologyReference,
+  storedTopologyReferenceError,
   type SketchObjectData,
   type SketchProjectionSource
 } from '@openzcad/shared';
@@ -14,10 +15,30 @@ function nonEmptyString(value: unknown): boolean {
 }
 
 function isProjectionSource(value: unknown): value is SketchProjectionSource {
+  if (!isRecord(value) || !nonEmptyString(value.bodyId)) return false;
+  if (value.faceReference !== undefined) {
+    // I01 (v167): a face outline names its face and which outline piece.
+    return (
+      value.edgeReference === undefined &&
+      storedTopologyReferenceError(value.faceReference, 'face') === null &&
+      Number.isSafeInteger(value.silhouettePart) &&
+      (value.silhouettePart as number) >= 0 &&
+      (value.silhouettePart as number) <= 1
+    );
+  }
+  return isCanonicalEdgeTopologyReference(value.edgeReference);
+}
+
+function isApproximation(value: unknown): boolean {
   return (
     isRecord(value) &&
-    nonEmptyString(value.bodyId) &&
-    isCanonicalEdgeTopologyReference(value.edgeReference)
+    typeof value.tolerance === 'number' &&
+    Number.isFinite(value.tolerance) &&
+    value.tolerance > 0 &&
+    typeof value.maxDeviation === 'number' &&
+    Number.isFinite(value.maxDeviation) &&
+    value.maxDeviation >= 0 &&
+    value.maxDeviation <= value.tolerance
   );
 }
 
@@ -39,16 +60,24 @@ export function assertSketchObjectProjection(
     )
   ) {
     throw new Error(
-      `The ${name} carries a projection, but only lines, arcs, circles and ellipses can be projected.`
+      `The ${name} carries a projection, but only lines, arcs, circles, ellipses and splines can be projected.`
     );
   }
   if (!isRecord(projection)) {
     throw new Error(`The ${name} has a malformed projection record.`);
   }
+  if (
+    projection.approximation !== undefined &&
+    !isApproximation(projection.approximation)
+  ) {
+    throw new Error(
+      `The ${name} has a malformed projection approximation (a positive tolerance and a deviation within it).`
+    );
+  }
   if (projection.mode === 'linked') {
     if (!isProjectionSource(projection.source)) {
       throw new Error(
-        `The ${name} is a linked projection without a verified source edge.`
+        `The ${name} is a linked projection without a verified source edge or face.`
       );
     }
     return;

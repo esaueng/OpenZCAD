@@ -9,11 +9,16 @@ import {
   sketchDataFromSolvedObject
 } from './gcs-sketch-document';
 import {
+  bsplineFromPublished,
   orientLikeStored,
   projectEdgeToSketch,
+  projectFaceSilhouette,
   sameProjectedGeometry,
   type PlaneBasis,
   type ProjectableEdgeCurve,
+  type SilhouetteFace,
+  type SilhouetteSurface,
+  type SketchProjectionOutcome,
   type Vec3
 } from '@openzcad/geometry';
 import type {
@@ -25,14 +30,29 @@ import type {
   SketchProjectionState,
   SketchProjectionSource
 } from '@openzcad/shared';
+import {
+  isSilhouetteProjectionSource,
+  projectionSourceReference
+} from '@openzcad/shared';
 import type { ExactBuildResult, ExactShape } from './exact-types';
-import { brepEdgeCircle } from './exact-brep';
-import { edgeWitnessOf, MEASUREMENT_DEFLECTION } from './exact-witnesses';
+import {
+  brepEdgeBSpline,
+  brepEdgeCircle,
+  brepEdgeDisplayRole,
+  brepEdgeEllipse
+} from './exact-brep';
+import {
+  edgeWitnessOf,
+  faceWitnessOf,
+  MEASUREMENT_DEFLECTION
+} from './exact-witnesses';
+import { edgeToFaceMapOf } from './exact-sync-memo';
 import { isClosedEdge } from './topology-fingerprint';
 import {
   resolveTopologyReference,
   topologyHashOfWitness,
-  type EdgeTopologyResolutionCandidate
+  type EdgeTopologyResolutionCandidate,
+  type FaceTopologyResolutionCandidate
 } from './topology-lineage';
 import { raiseFeatureWarning } from './exact-feature-warnings';
 import { adapterRefusalRecord } from './adapter-refusal';
@@ -125,6 +145,10 @@ export function resolveSketchProjectionsAtHistory(
   result: ExactBuildResult
 ): void {
   const candidatesByBody = new Map<string, EdgeTopologyResolutionCandidate[]>();
+  const faceCandidatesByBody = new Map<
+    string,
+    FaceTopologyResolutionCandidate[]
+  >();
   const states = new Map<string, SketchProjectionState>();
   const overrides = new Map<string, SketchObjectData>();
   const linked = new Set<string>();
@@ -144,7 +168,8 @@ export function resolveSketchProjectionsAtHistory(
         projection.source,
         basis,
         result,
-        candidatesByBody
+        candidatesByBody,
+        faceCandidatesByBody
       );
       states.set(objectId, state);
       if (state.status === 'moved') {
@@ -235,13 +260,15 @@ function resolveOne(
   source: SketchProjectionSource,
   basis: PlaneBasis,
   result: ExactBuildResult,
-  candidatesByBody: Map<string, EdgeTopologyResolutionCandidate[]>
+  candidatesByBody: Map<string, EdgeTopologyResolutionCandidate[]>,
+  faceCandidatesByBody: Map<string, FaceTopologyResolutionCandidate[]>
 ): SketchProjectionState {
+  const reference = projectionSourceReference(source);
   const sourceFeatureName =
     listFeaturesInOrder(document).find(
-      (candidate) =>
-        candidate.featureId === source.edgeReference.producingFeatureId
-    )?.name ?? String(source.edgeReference.producingFeatureId);
+      (candidate) => candidate.featureId === reference.producingFeatureId
+    )?.name ?? String(reference.producingFeatureId);
+  const what = isSilhouetteProjectionSource(source) ? 'face' : 'edge';
   const broken = (reason: string): SketchProjectionState => ({
     status: 'broken',
     reason
@@ -252,7 +279,7 @@ function resolveOne(
   const shape = sourceBodyAtHistory(result, source.bodyId);
   if (shape === 'consumed') {
     return broken(
-      `its source body was consumed by a feature before the sketch (source feature "${sourceFeatureName}"); re-pick the edge on the body that replaced it.`
+      `its source body was consumed by a feature before the sketch (source feature "${sourceFeatureName}"); re-pick the ${what} on the body that replaced it.`
     );
   }
   if (shape === 'unavailable') {
@@ -260,59 +287,254 @@ function resolveOne(
       `its source body is unavailable at the sketch's place in the history (source feature "${sourceFeatureName}").`
     );
   }
-  let candidates = candidatesByBody.get(source.bodyId);
-  if (!candidates) {
-    candidates = edgeCandidatesForShape(kernel, shape);
-    candidatesByBody.set(source.bodyId, candidates);
-  }
-  const resolution = resolveTopologyReference(source.edgeReference, candidates);
-  if (resolution.status === 'failed') {
-    if (
-      resolution.reason === 'lineage-not-found' ||
-      resolution.reason === 'hash-not-found'
-    ) {
-      const missing = broken(
-        `its source edge from "${sourceFeatureName}" was deleted or no longer exists.`
-      );
-      MISSING_SOURCE.add(missing);
-      return missing;
+  let outcome: SketchProjectionOutcome;
+  if (isSilhouetteProjectionSource(source)) {
+    let candidates = faceCandidatesByBody.get(source.bodyId);
+    if (!candidates) {
+      candidates = faceCandidatesForShape(kernel, shape);
+      faceCandidatesByBody.set(source.bodyId, candidates);
     }
-    return broken(
-      `its source edge from "${sourceFeatureName}" cannot be re-found: ${resolution.message}`
+    const resolution = resolveTopologyReference(
+      source.faceReference,
+      candidates
     );
-  }
-  if (resolution.via !== 'lineage') {
-    return broken(
-      `its source edge from "${sourceFeatureName}" matched only by fingerprint; a linked projection follows verified lineage alone.`
+    const failure = resolutionFailure(resolution, sourceFeatureName, 'face');
+    if (failure) return failure;
+    const face = (resolution as { candidate: { value: unknown } }).candidate
+      .value as number;
+    const traced = projectFaceSilhouette(
+      silhouetteFaceOf(kernel, shape, face),
+      basis
     );
-  }
-  const edge = resolution.candidate.value as number;
-  const outcome = projectEdgeToSketch(
-    projectableEdgeCurve(kernel, edge),
-    basis
-  );
-  if (outcome.status === 'refused') {
-    return broken(
-      `its source edge from "${sourceFeatureName}": ${outcome.reason}`
+    if (traced.status === 'refused') {
+      return broken(
+        `its source face from "${sourceFeatureName}": ${traced.reason}`
+      );
+    }
+    const part = traced.parts.find(
+      (candidate) => candidate.part === source.silhouettePart
     );
+    if (!part) {
+      return broken(
+        `its source face from "${sourceFeatureName}" no longer has that outline piece from the sketch's direction.`
+      );
+    }
+    outcome = { status: 'projected', data: part.data };
+  } else {
+    let candidates = candidatesByBody.get(source.bodyId);
+    if (!candidates) {
+      candidates = edgeCandidatesForShape(kernel, shape);
+      candidatesByBody.set(source.bodyId, candidates);
+    }
+    const resolution = resolveTopologyReference(
+      source.edgeReference,
+      candidates
+    );
+    const failure = resolutionFailure(resolution, sourceFeatureName, 'edge');
+    if (failure) return failure;
+    const edge = (resolution as { candidate: { value: unknown } }).candidate
+      .value as number;
+    outcome = projectEdgeToSketch(projectableEdgeCurve(kernel, edge), basis);
+    if (outcome.status === 'refused') {
+      return broken(
+        `its source edge from "${sourceFeatureName}": ${outcome.reason}`
+      );
+    }
   }
   if (outcome.data.objectKind !== stored.objectKind) {
     return broken(
-      `its source edge from "${sourceFeatureName}" now projects to ${article(outcome.data.objectKind)}, not ${article(stored.objectKind)}.`
+      `its source ${what} from "${sourceFeatureName}" now projects to ${article(outcome.data.objectKind)}, not ${article(stored.objectKind)}.`
     );
   }
   const fresh = orientLikeStored(stored, outcome.data);
-  if (sameProjectedGeometry(stored, fresh)) {
+  const approximation = outcome.approximation;
+  if (
+    sameProjectedGeometry(stored, fresh) &&
+    sameApproximation(stored.projection?.approximation, approximation)
+  ) {
     return { status: 'current' };
   }
+  const projection = stored.projection
+    ? (() => {
+        const { approximation: _old, ...rest } = stored.projection;
+        return approximation ? { ...rest, approximation } : rest;
+      })()
+    : undefined;
   return {
     status: 'moved',
     data: {
       ...fresh,
       ...(stored.construction ? { construction: true } : {}),
-      ...(stored.projection ? { projection: stored.projection } : {})
-    }
+      ...(projection ? { projection } : {})
+    } as SketchObjectData
   };
+}
+
+/** Whether two approximation labels agree (both absent counts). */
+function sameApproximation(
+  a: { tolerance: number; maxDeviation: number } | undefined,
+  b: { tolerance: number; maxDeviation: number } | undefined
+): boolean {
+  if (!a || !b) return a === b;
+  return (
+    a.tolerance === b.tolerance &&
+    Math.abs(a.maxDeviation - b.maxDeviation) <= 1e-9
+  );
+}
+
+/** A failed or fingerprint-only resolution as a broken state, or null. */
+function resolutionFailure(
+  resolution: ReturnType<typeof resolveTopologyReference>,
+  sourceFeatureName: string,
+  what: 'edge' | 'face'
+): SketchProjectionState | null {
+  if (resolution.status === 'failed') {
+    if (
+      resolution.reason === 'lineage-not-found' ||
+      resolution.reason === 'hash-not-found'
+    ) {
+      const missing: SketchProjectionState = {
+        status: 'broken',
+        reason: `its source ${what} from "${sourceFeatureName}" was deleted or no longer exists.`
+      };
+      MISSING_SOURCE.add(missing);
+      return missing;
+    }
+    return {
+      status: 'broken',
+      reason: `its source ${what} from "${sourceFeatureName}" cannot be re-found: ${resolution.message}`
+    };
+  }
+  if (resolution.via !== 'lineage') {
+    return {
+      status: 'broken',
+      reason: `its source ${what} from "${sourceFeatureName}" matched only by fingerprint; a linked projection follows verified lineage alone.`
+    };
+  }
+  return null;
+}
+
+function faceCandidatesForShape(
+  kernel: RemusKernel,
+  shape: ExactShape
+): FaceTopologyResolutionCandidate[] {
+  return shape.solids.flatMap((solid) =>
+    Array.from(kernel.getSolidFaces(solid), (handle) => {
+      const witness = faceWitnessOf(kernel, handle);
+      const reference = shape.lineage?.faceReferences.get(handle);
+      return {
+        kind: 'face' as const,
+        currentHash: topologyHashOfWitness('face', witness),
+        witnessVersion: 1 as const,
+        witness,
+        value: handle,
+        ...(reference
+          ? {
+              lineage: {
+                source: 'derived' as const,
+                identity: {
+                  producingFeatureId: reference.producingFeatureId,
+                  lineageName: reference.lineageName
+                }
+              }
+            }
+          : {})
+      };
+    })
+  );
+}
+
+function finitePoint(value: unknown): Vec3 | null {
+  if (!Array.isArray(value) || value.length !== 3) return null;
+  const [x, y, z] = value as unknown[];
+  return typeof x === 'number' &&
+    typeof y === 'number' &&
+    typeof z === 'number' &&
+    [x, y, z].every(Number.isFinite)
+    ? { x, y, z }
+    : null;
+}
+
+/**
+ * I01 (schema v167): one kernel face as a silhouette input, read the way the
+ * browser reads the published face: its analytic surface, its boundary edges
+ * other than seams (the same seam rule the topology publishes), and, for a
+ * sphere, its tessellation's triangle centroids.
+ */
+export function silhouetteFaceOf(
+  kernel: RemusKernel,
+  shape: ExactShape,
+  face: number
+): SilhouetteFace {
+  const surfaceType = kernel.getSurfaceType(face);
+  let record: Record<string, unknown> = {};
+  try {
+    record = (JSON.parse(kernel.getAnalyticSurfaceParams(face)) ?? {}) as Record<
+      string,
+      unknown
+    >;
+  } catch {
+    record = {};
+  }
+  const number = (value: unknown) =>
+    typeof value === 'number' && Number.isFinite(value) ? value : null;
+  let surface: SilhouetteSurface = { kind: 'unsupported', surfaceType };
+  const origin = finitePoint(record.origin);
+  const axis = finitePoint(record.axis);
+  const apex = finitePoint(record.apex);
+  const center = finitePoint(record.center);
+  const radius = number(record.radius);
+  const halfAngle = number(
+    record.halfAngle ?? record.half_angle ?? record.semiAngle
+  );
+  if (surfaceType === 'cylinder' && origin && axis && radius !== null) {
+    surface = { kind: 'cylinder', origin, axis, radius };
+  } else if (surfaceType === 'cone' && apex && axis && halfAngle !== null) {
+    surface = { kind: 'cone', apex, axis, halfAngle };
+  } else if (surfaceType === 'sphere' && center && radius !== null) {
+    surface = { kind: 'sphere', center, radius };
+  } else if (
+    surfaceType === 'cylinder' ||
+    surfaceType === 'cone' ||
+    surfaceType === 'sphere'
+  ) {
+    surface = { kind: 'unsupported', surfaceType: `unmeasured ${surfaceType}` };
+  }
+  const solid = shape.solids.find((candidate) =>
+    Array.from(kernel.getSolidFaces(candidate)).includes(face)
+  );
+  const edgeToFaces = solid === undefined ? {} : edgeToFaceMapOf(kernel, solid);
+  const boundary = [...new Set(kernel.getFaceEdges(face))]
+    .filter(
+      (edge) => brepEdgeDisplayRole(kernel, edge, edgeToFaces) !== 'seam'
+    )
+    .map((edge) => projectableEdgeCurve(kernel, edge));
+  const interior: Vec3[] = [];
+  if (surface.kind === 'sphere') {
+    const mesh = kernel.tessellateFace(face, MEASUREMENT_DEFLECTION);
+    try {
+      const { positions, indices } = mesh;
+      for (let index = 0; index + 2 < indices.length; index += 3) {
+        const corner = (k: number) => indices[index + k]! * 3;
+        interior.push({
+          x: (positions[corner(0)]! + positions[corner(1)]! + positions[corner(2)]!) / 3,
+          y:
+            (positions[corner(0) + 1]! +
+              positions[corner(1) + 1]! +
+              positions[corner(2) + 1]!) /
+            3,
+          z:
+            (positions[corner(0) + 2]! +
+              positions[corner(1) + 2]! +
+              positions[corner(2) + 2]!) /
+            3
+        });
+      }
+    } finally {
+      mesh.free();
+    }
+  }
+  return { surface, boundary, interior };
 }
 
 function article(kind: string): string {
@@ -374,19 +596,42 @@ export function projectableEdgeCurve(
   if (curveType === 'LINE') {
     return { kind: 'line', start, end };
   }
-  if (curveType !== 'CIRCLE') {
+  if (curveType === 'BSPLINE_CURVE') {
+    const bspline = brepEdgeBSpline(kernel, edge);
+    return bspline
+      ? bsplineFromPublished(bspline, start, end)
+      : {
+          kind: 'unsupported',
+          curveType,
+          reason:
+            "the B-spline edge's exact curve could not be read, or it has too many control points to project."
+        };
+  }
+  if (curveType !== 'CIRCLE' && curveType !== 'ELLIPSE') {
     return { kind: 'unsupported', curveType };
   }
   const points = Array.from(kernel.sampleEdge(edge, MEASUREMENT_DEFLECTION));
-  const circle = brepEdgeCircle(kernel, edge, points);
-  if (!circle) {
-    return { kind: 'unsupported', curveType: 'unproven circle' };
+  const exact: Extract<ProjectableEdgeCurve, { kind: 'circle' | 'ellipse' }> | null =
+    curveType === 'CIRCLE'
+      ? (() => {
+          const circle = brepEdgeCircle(kernel, edge, points);
+          return circle ? { kind: 'circle' as const, ...circle } : null;
+        })()
+      : (() => {
+          const ellipse = brepEdgeEllipse(kernel, edge, points);
+          return ellipse ? { kind: 'ellipse' as const, ...ellipse } : null;
+        })();
+  if (!exact) {
+    return {
+      kind: 'unsupported',
+      curveType: curveType === 'CIRCLE' ? 'unproven circle' : 'unproven ellipse'
+    };
   }
   if (isClosedEdge(start, end)) {
-    return { kind: 'circle', ...circle };
+    return exact;
   }
   const span = Array.from(kernel.getEdgeParamSpan(edge));
   const middle = ((span[0] ?? 0) + (span[1] ?? 0)) / 2;
   const inside = vec3(kernel.evaluateEdgeCurve(edge, middle), 0);
-  return { kind: 'circle', ...circle, arc: { start, end, inside } };
+  return { ...exact, arc: { start, end, inside } };
 }

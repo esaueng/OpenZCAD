@@ -36,6 +36,7 @@ import {
   type SketchId,
   type SketchObjectData,
   type SketchPlaneRef,
+  type SketchEdgeProjectionSource,
   type SketchProjectionMode
 } from '@openzcad/shared';
 import { projectionFromPickWithLineage } from '../apps/web/src/lib/sketch/projection';
@@ -198,7 +199,7 @@ describe('sketch projection in the document (v33)', () => {
         centerY: 0,
         projection: { mode: 'unlinked' }
       })
-    ).toThrow(/only lines, arcs, circles and ellipses/);
+    ).toThrow(/only lines, arcs, circles, ellipses and splines/);
     const corrupt = structuredClone(saved);
     const lineId = findSketch(corrupt, sketched.sketchId)!.objectIds[0]!;
     const node = corrupt.nodes[lineId]!;
@@ -598,6 +599,7 @@ describe('sketch projection in the exact build', () => {
     }
     const projection = node.data.projection;
     if (projection.mode !== 'linked') throw new Error('expected linked');
+    const edgeSource = projection.source as SketchEdgeProjectionSource;
     const orphaned = updateSketchObject(outline.document, {
       sketchId: outline.sketchId,
       objectId: id,
@@ -606,10 +608,10 @@ describe('sketch projection in the exact build', () => {
         projection: {
           mode: 'linked',
           source: {
-            ...projection.source,
+            ...edgeSource,
             edgeReference: {
-              ...projection.source.edgeReference,
-              lineageName: `${projection.source.edgeReference.lineageName}.gone`
+              ...edgeSource.edgeReference,
+              lineageName: `${edgeSource.edgeReference.lineageName}.gone`
             }
           }
         }

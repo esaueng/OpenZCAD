@@ -8,9 +8,13 @@ import {
   listFeaturesInOrder
 } from '@openzcad/document-core';
 import { orientLikeStored, type PlaneBasis } from '@openzcad/geometry';
-import { ownEntry } from '@openzcad/shared';
 import {
-  documentPickEdges,
+  isSilhouetteProjectionSource,
+  ownEntry,
+  projectionSourceReference
+} from '@openzcad/shared';
+import {
+  pickMissingIdentity,
   projectionPickOutcome,
   sameProjectionSource
 } from './projectionPickEdges';
@@ -45,9 +49,6 @@ export interface ProjectionPick {
 
 const sameSource = sameProjectionSource;
 
-/** The published edges a pick names: one edge, or a face's boundary. */
-const pickedEdges = documentPickEdges;
-
 /**
  * Projects a picked edge, or each edge bounding a picked face, onto the
  * sketch plane. A linked projection needs the edge's verified schema-v5
@@ -66,21 +67,26 @@ export function projectionFromPick(input: {
 }): ProjectionPick {
   const { selection, mode, construction } = input;
   if (selection.kind === 'body') {
-    throw new Error('Pick a model edge, or a face for its whole boundary.');
+    throw new Error(
+      'Pick a model edge, a face for its whole boundary, or a curved face for its outline.'
+    );
   }
-  const { edges, added, skipped } = projectionPickOutcome(input);
-  if (edges.length === 0) {
+  const { edges, silhouette, added, skipped } = projectionPickOutcome(input);
+  if (!silhouette && edges.length === 0) {
     throw new Error(
       selection.kind === 'face'
         ? 'That face has no boundary edges to project.'
         : 'That edge is no longer part of the model.'
     );
   }
-  const objects: SketchObjectData[] = added.map(({ source, data }) => {
-    const projection: SketchProjection =
-      mode === 'linked'
-        ? { mode: 'linked', source: source! }
-        : { mode: 'unlinked', ...(source ? { source } : {}) };
+  const objects: SketchObjectData[] = added.map(
+    ({ source, data, approximation }) => {
+    const projection: SketchProjection = {
+      ...(mode === 'linked'
+        ? { mode: 'linked' as const, source: source! }
+        : { mode: 'unlinked' as const, ...(source ? { source } : {}) }),
+      ...(approximation ? { approximation } : {})
+    };
     return {
       ...data,
       ...(construction ? { construction: true } : {}),
@@ -103,11 +109,10 @@ export async function projectionFromPickWithLineage(
 ): Promise<ProjectionPick | null> {
   if (control.cancelled()) return null;
   let document = input.document;
-  const edges = pickedEdges(document, input.selection);
   if (
     input.mode === 'linked' &&
     input.selection.kind !== 'body' &&
-    (edges.length === 0 || edges.some((edge) => !edge.reference))
+    pickMissingIdentity(document, input.selection)
   ) {
     try {
       document = await control.rebuildWithLineage();
@@ -240,9 +245,10 @@ export function projectionSourceName(
   source: SketchProjectionSource | undefined
 ): string | null {
   if (!source) return null;
+  const reference = projectionSourceReference(source);
   return (
     listFeaturesInOrder(document).find(
-      (feature) => feature.featureId === source.edgeReference.producingFeatureId
+      (feature) => feature.featureId === reference.producingFeatureId
     )?.name ?? null
   );
 }
@@ -307,7 +313,11 @@ export function projectionAddCommand(input: {
   mode: SketchProjectionMode;
 }): { command: AnyCommand; objectIds: EntityId[]; sketchId: SketchId } {
   const count = input.objects.length;
-  const label = `Project ${count} ${count === 1 ? 'edge' : 'edges'}${input.mode === 'unlinked' ? ' (unlinked)' : ''}`;
+  const outline = input.objects.some((object) => {
+    const source = object.projection?.source;
+    return source !== undefined && isSilhouetteProjectionSource(source);
+  });
+  const label = `${outline ? 'Project face outline' : `Project ${count} ${count === 1 ? 'edge' : 'edges'}`}${input.mode === 'unlinked' ? ' (unlinked)' : ''}`;
   if (input.sketchId) {
     const objectIds = createSketchFeatureIds(count).objectNodeIds;
     return {

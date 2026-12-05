@@ -91,6 +91,7 @@ export {
 } from './sketch-curves';
 export {
   SKETCH_PROJECTION_TOLERANCE,
+  bsplineFromPublished,
   orientLikeStored,
   projectEdgeToSketch,
   projectPointToSketch,
@@ -100,6 +101,20 @@ export {
   type SketchProjectionGeometry,
   type SketchProjectionOutcome
 } from './sketch-projection';
+export {
+  SKETCH_PROJECTION_APPROXIMATION_TOLERANCE,
+  evaluateProjectedBSpline,
+  projectedBSplineToSketch
+} from './sketch-projection-curves';
+export {
+  isSilhouetteSurfaceType,
+  projectFaceSilhouette,
+  silhouetteFaceFromTopology,
+  type SilhouetteFace,
+  type SilhouetteOutcome,
+  type SilhouettePart,
+  type SilhouetteSurface
+} from './sketch-silhouette';
 export {
   DEFAULT_FONT_FAMILY_ID,
   DEFAULT_FONT_STYLE,

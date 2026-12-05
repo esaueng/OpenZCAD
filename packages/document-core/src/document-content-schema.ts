@@ -1174,6 +1174,12 @@ export function assertSketchObjectContentSchema(
 ): void {
   if (data.projection !== undefined)
     assertMinimumProjectSchema(version, 33, 'Sketch projections');
+  if (hasProjectionV167Content(data))
+    assertMinimumProjectSchema(
+      version,
+      PROJECTION_CURVES_SCHEMA_VERSION,
+      'Projected splines, approximated projections and face outline projections'
+    );
   if (data.objectKind === 'point')
     assertMinimumProjectSchema(version, 59, 'Sketch points');
   assertSketchObjectProjection(data, objectId);
@@ -1181,6 +1187,23 @@ export function assertSketchObjectContentSchema(
 
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+const PROJECTION_CURVES_SCHEMA_VERSION = 167;
+
+/**
+ * I01 (schema v167): a projected spline, an approximation label, or a face
+ * outline source. An older client would refuse the spline and drop the label
+ * or misread the face source as a missing edge.
+ */
+function hasProjectionV167Content(data: SketchObjectData): boolean {
+  const projection = (data as { projection?: unknown }).projection;
+  if (!record(projection)) return false;
+  return (
+    data.objectKind === 'spline' ||
+    projection.approximation !== undefined ||
+    (record(projection.source) && projection.source.faceReference !== undefined)
+  );
 }
 
 const PROFILE_OPERATION_SCHEMA_VERSION = 165;

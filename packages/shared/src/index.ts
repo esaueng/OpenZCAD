@@ -646,7 +646,7 @@ export type SketchCompositeId = Brand<string, 'SketchCompositeId'>;
 // v165 stores Add or Cut and its target on revolves, lofts and sweeps.
 // v166 allows independent assembly instances of the same source body.
 // Builds on v164 (#2670).
-export const PROJECT_DOCUMENT_SCHEMA_VERSION = 166 as const;
+export const PROJECT_DOCUMENT_SCHEMA_VERSION = 167 as const;
 /** M04 (v133): a section vertex a loft connection starts from. */
 export type LoftConnectionVertex =
   | {
@@ -2660,9 +2660,9 @@ export type SketchObjectData = (
    */
   construction?: boolean;
   /**
-   * I01 (schema v33): this object was projected from a model edge. Only
-   * lines, arcs, circles and ellipses carry it. Absent is ordinary drawn
-   * geometry.
+   * I01 (schema v33): this object was projected from a model edge (or, from
+   * v167, traced from a curved face's outline). Only lines, arcs, circles,
+   * ellipses and (v167) splines carry it. Absent is ordinary drawn geometry.
    */
   projection?: SketchProjection;
 };
@@ -2672,9 +2672,57 @@ export type SketchObjectData = (
  * body and one of its edges by schema-v5 lineage, re-found at the sketch's
  * history position. No edge is ever found by proximity.
  */
-export interface SketchProjectionSource {
+export interface SketchEdgeProjectionSource {
   bodyId: BodyId;
   edgeReference: EdgeTopologyReferenceV5;
+}
+
+/**
+ * I01 (schema v167): the curved face whose outline (silhouette along the
+ * sketch normal) a projected sketch object traces, by schema-v5 lineage.
+ * `silhouettePart` says which piece of that outline the object is: a
+ * cylinder or cone seen from the side has two outline lines (part 0 on the
+ * side the canonical in-plane normal points to, part 1 opposite); a sphere,
+ * or a cylinder seen along its axis, has one outline circle or arc (part 0),
+ * and a clipped sphere at most two arcs (parts 0 and 1, by start angle).
+ */
+export interface SketchSilhouetteProjectionSource {
+  bodyId: BodyId;
+  faceReference: FaceTopologyReferenceV5;
+  silhouettePart: number;
+}
+
+/** I01: an edge (v33) or a face outline (v167) a projection follows. */
+export type SketchProjectionSource =
+  | SketchEdgeProjectionSource
+  | SketchSilhouetteProjectionSource;
+
+/** Whether a projection source traces a face outline rather than an edge. */
+export function isSilhouetteProjectionSource(
+  source: SketchProjectionSource
+): source is SketchSilhouetteProjectionSource {
+  return 'faceReference' in source;
+}
+
+/** The schema-v5 reference a projection source follows: its edge or face. */
+export function projectionSourceReference(
+  source: SketchProjectionSource
+): EdgeTopologyReferenceV5 | FaceTopologyReferenceV5 {
+  return isSilhouetteProjectionSource(source)
+    ? source.faceReference
+    : source.edgeReference;
+}
+
+/**
+ * I01 (schema v167): a projection that is not exact. A B-spline edge whose
+ * knots the sketch spline cannot carry is stored as a fit spline through
+ * samples of its exact projection; `maxDeviation` is the largest distance
+ * between the two found by dense sampling (a sampled maximum, never more than
+ * `tolerance`), both in document units.
+ */
+export interface SketchProjectionApproximation {
+  tolerance: number;
+  maxDeviation: number;
 }
 
 /**
@@ -2690,9 +2738,13 @@ export interface SketchProjectionSource {
  *   geometry from then on. `source` stays as provenance only (absent when
  *   the edge had no verified identity); nothing reads it during a rebuild.
  */
-export type SketchProjection =
+export type SketchProjection = (
   | { mode: 'linked'; source: SketchProjectionSource }
-  | { mode: 'unlinked'; source?: SketchProjectionSource };
+  | { mode: 'unlinked'; source?: SketchProjectionSource }
+) & {
+  /** I01 (schema v167): present only when the geometry approximates. */
+  approximation?: SketchProjectionApproximation;
+};
 
 export type SketchProjectionMode = SketchProjection['mode'];
 
@@ -2701,7 +2753,9 @@ export const SKETCH_PROJECTION_OBJECT_KINDS = [
   'line',
   'arc',
   'circle',
-  'ellipse'
+  'ellipse',
+  // I01 (schema v167): a projected B-spline edge.
+  'spline'
 ] as const satisfies readonly SketchObjectKind[];
 
 /**
@@ -4347,6 +4401,8 @@ export interface FaceGeometry {
   /** Exact cone apex and half-angle. */
   apex?: Vector3;
   halfAngle?: number;
+  /** I01: exact sphere centre (with `radius`), distinct from `center`. */
+  sphereCenter?: Vector3;
   /** Semantic surface role proven by the kernel adapter. */
   featureType?: 'through-hole' | 'blend';
   /** Rolling-ball radius for a recognized blend surface. */
@@ -4547,7 +4603,42 @@ export interface EdgeCurve {
     axis: Vector3;
     radius: number;
   };
+  /**
+   * I01: the full ellipse an `ELLIPSE` edge lies on, by its principal axes:
+   * the point at eccentric angle t is
+   * `center + majorRadius·cos t·majorAxis + minorRadius·sin t·minorAxis`.
+   * Published only for `type === 'ELLIPSE'` and only when the edge's own
+   * samples lie on it; like `circle`, it is never a subtended arc.
+   */
+  ellipse?: {
+    center: Vector3;
+    /** Unit direction of the major axis; its sign carries no meaning. */
+    majorAxis: Vector3;
+    /** Unit direction of the minor axis, perpendicular to `majorAxis`. */
+    minorAxis: Vector3;
+    majorRadius: number;
+    minorRadius: number;
+  };
+  /**
+   * I01: the exact NURBS of a `BSPLINE_CURVE` edge, restricted to the span
+   * the edge covers. Published only for curves with at most
+   * {@link MAX_PUBLISHED_BSPLINE_CONTROL_POINTS} control points, so a large
+   * import's payload does not grow with free-form curves nobody projects.
+   */
+  bspline?: {
+    degree: number;
+    knots: number[];
+    /** Flat `[x, y, z, …]`, one triple per control point. */
+    controlPoints: number[];
+    /** Absent when every weight is 1 (a non-rational curve). */
+    weights?: number[];
+    /** The `[start, end]` parameters of the edge on the curve. */
+    span: [number, number];
+  };
 }
+
+/** I01: the largest B-spline edge whose exact curve a topology publishes. */
+export const MAX_PUBLISHED_BSPLINE_CONTROL_POINTS = 64;
 
 /**
  * Runtime-only identity qualified from native construction vertex subjects.
