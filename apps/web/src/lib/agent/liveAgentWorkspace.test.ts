@@ -336,6 +336,71 @@ describe('LiveAgentWorkspace', () => {
     expect(tab.manager!.document).toBe(before);
   });
 
+  it('never commits a call still in flight when the session closes', async () => {
+    const { host, tab } = fakeTab();
+    const agent = await connect(host);
+    const before = tab.manager!.document;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const preflight = host.preflight;
+    host.preflight = async (...args) => {
+      const result = await preflight(...args);
+      await held;
+      return result;
+    };
+    const pending = agent.request(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'late',
+        method: 'tools/call',
+        params: {
+          name: 'apply_patch',
+          arguments: {
+            project: LIVE_PROJECT_ALIAS,
+            expectedVersion: before.version,
+            proposal: widthProposal(before, 60)
+          }
+        }
+      })
+    );
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    agent.close();
+    release();
+    expect(await pending).toBeNull();
+    expect(tab.applies).toBe(0);
+    expect(tab.manager!.document).toBe(before);
+    expect(agent.session.workspace.isPaused).toBe(true);
+  });
+
+  it('answers paused before naming any project once paused', async () => {
+    const { host, tab } = fakeTab();
+    const agent = await connect(host);
+    tab.epoch += 1;
+    expect(
+      await call(agent, 'get_document', { project: 'some-other-project' })
+    ).toMatchObject({ ok: false, error: 'paused' });
+  });
+
+  it('refuses a preflight whose document was replaced at the same version', async () => {
+    const { host, tab } = fakeTab();
+    const agent = await connect(host);
+    const before = tab.manager!.document;
+    const preflight = host.preflight;
+    host.preflight = async (...args) => {
+      const result = await preflight(...args);
+      // An adopted copy: same project and version, another object.
+      tab.manager = new CommandManager({ ...before });
+      return result;
+    };
+    expect(
+      await call(agent, 'preflight_patch', {
+        project: LIVE_PROJECT_ALIAS,
+        expectedVersion: before.version,
+        proposal: widthProposal(before, 60)
+      })
+    ).toMatchObject({ ok: false, error: 'conflict' });
+  });
+
   it('reports a conflict when the document moved after it was loaded', async () => {
     const { host, tab } = fakeTab();
     const agent = await connect(host);

@@ -142,7 +142,7 @@ export class LiveAgentWorkspace implements AgentWorkspace {
   /** The exact preflight, shown as a preview of the open project. */
   readonly preflight: PatchPreflight = async (base, proposal, derive) => {
     const live = this.live();
-    if (live.version !== base.version)
+    if (live.projectId !== base.projectId || live.version !== base.version)
       throw new AgentToolError(
         'conflict',
         `The project moved to version ${live.version} while the call was planned. Read it again.`
@@ -162,12 +162,27 @@ export class LiveAgentWorkspace implements AgentWorkspace {
     if (!outcome.ok) throw new AgentToolError('refused', outcome.reason);
     if (!run.checked)
       throw new AgentToolError('refused', 'The preview did not run the check.');
+    // A copy adopted meanwhile can share the project and version and still
+    // hold another model: the check no longer describes what is open.
+    if (this.live() !== live)
+      throw new AgentToolError(
+        'conflict',
+        'The open project changed while the patch was checked. Read it again.'
+      );
     return run.checked;
   };
 
   /** Whether the session has stopped answering for its project. */
   get isPaused(): boolean {
     return this.paused || this.host.projectEpoch() !== this.epoch;
+  }
+
+  /**
+   * Ends the session: every later call, including one already past its
+   * checks and waiting to commit, answers `paused` and changes nothing.
+   */
+  close(): void {
+    this.paused = true;
   }
 
   /** The bound project's live document, or why the agent must wait. */
@@ -228,8 +243,9 @@ export class LiveAgentWorkspace implements AgentWorkspace {
   }
 
   async load(project: string): Promise<LoadedProject> {
-    this.resolve(project);
+    // Paused and busy come first: a closed session learns nothing more.
     const document = this.live();
+    this.resolve(project);
     // A revision names this very document object: a copy adopted with the
     // same project and version is another revision.
     return { document, revision: this.revisionOf(document) };
@@ -257,8 +273,8 @@ export class LiveAgentWorkspace implements AgentWorkspace {
     revision: string,
     plan: AgentCommitPlan
   ): Promise<LoadedProject> {
-    this.resolve(project);
     const base = this.live();
+    this.resolve(project);
     if (
       this.revisionOf(base) !== revision ||
       plan.base.projectId !== base.projectId ||

@@ -1,9 +1,18 @@
+import {
+  addPrimitiveFeature,
+  addSketchFeature,
+  createProjectDocument,
+  extrudeSketch
+} from '@openzcad/document-core';
+import { toUserId, type ProjectDocument } from '@openzcad/shared';
 import type { Page } from '@playwright/test';
 import {
   createPrimitiveInPlace,
   createProject,
+  editExtrudeFromHistory,
   expect,
   expectBodyCount,
+  revealModelPanel,
   stubApi,
   test
 } from './openzcad-fixtures';
@@ -191,6 +200,106 @@ test(
     expect(refused).toMatchObject({ ok: false, error: 'refused' });
     expect(refused.message).toContain('This shared project is read-only');
     await expectBodyCount(page, 0);
+    expect(
+      await callTool(page, 'get_digest', { project: 'open' })
+    ).toMatchObject({ version: digest.version });
+  }
+);
+
+/** A plate and a post extruded from a sketch beside it. */
+function postDocument(name: string): ProjectDocument {
+  let document = createProjectDocument(name, toUserId('user_e2e'));
+  document = addPrimitiveFeature(document, {
+    name: 'Plate',
+    primitiveKind: 'box',
+    dimensions: { width: 20, height: 20, depth: 4 }
+  });
+  const sketched = addSketchFeature(document, {
+    name: 'Post sketch',
+    plane: 'XY',
+    offset: 0,
+    objects: [
+      {
+        objectKind: 'rectangle',
+        width: 10,
+        height: 6,
+        centerX: 40,
+        centerY: 0
+      }
+    ]
+  });
+  return extrudeSketch(sketched.document, {
+    name: 'Post',
+    sketchId: sketched.sketchId,
+    distance: 10
+  }).document;
+}
+
+test(
+  'an agent waits while the user has an extrude open from History',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    test.setTimeout(120_000);
+    await stubApi(page);
+    const document = postDocument('Live agent extrude');
+    await page.route('**/api/projects/*/artifacts', (route) =>
+      route.fulfill({ json: { artifacts: [] } })
+    );
+    await page.route('**/api/projects/*/revisions/*', (route) =>
+      route.fulfill({ status: 404, json: { error: 'Revision not stored' } })
+    );
+    await page.route('**/api/projects', (route) =>
+      route.request().method() === 'POST'
+        ? route.fulfill({
+            status: 201,
+            json: {
+              project: {
+                projectId: document.projectId,
+                name: document.name,
+                revisionCount: 1,
+                updatedAt: new Date().toISOString()
+              },
+              document
+            }
+          })
+        : route.fulfill({ json: { projects: [] } })
+    );
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await page.goto('/');
+    await page.getByLabel('Project name').fill(document.name);
+    await page.getByRole('button', { name: 'New project' }).click();
+    await expect(page.locator('.viewer-host canvas')).toHaveAttribute(
+      'data-e2e-rendered-bodies',
+      '2',
+      { timeout: 30_000 }
+    );
+
+    await connectAgent(page, 'edit');
+    const digest = await callTool(page, 'get_digest', { project: 'open' });
+
+    // The pointer is up and no tool is armed, but the edit is still open.
+    await revealModelPanel(page, 'History');
+    const bar = await editExtrudeFromHistory(
+      page,
+      page.locator('.feature-row-main[title^="Post — "]'),
+      'Post'
+    );
+    const response = await rpc(page, 'tools/call', {
+      name: 'apply_patch',
+      arguments: {
+        project: 'open',
+        expectedVersion: digest.version,
+        proposal: CUBE_PROPOSAL
+      }
+    });
+    const refused = (response.result as { structuredContent: ToolResult })
+      .structuredContent;
+    expect(refused).toMatchObject({ ok: false, error: 'busy' });
+    expect(refused.retryAfterMs).toBeGreaterThan(0);
+    await expect(bar).toBeVisible();
+
+    await bar.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(bar).toHaveCount(0);
     expect(
       await callTool(page, 'get_digest', { project: 'open' })
     ).toMatchObject({ version: digest.version });

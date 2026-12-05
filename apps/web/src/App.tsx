@@ -22641,7 +22641,22 @@ export function App() {
     document: () => managerRef.current?.document ?? null,
     projectEpoch: () => agentProjectEpochRef.current,
     userBusy: () =>
-      interactionRef.current.mode !== 'idle'
+      interactionRef.current.mode !== 'idle' ||
+      // The same surfaces that keep a parked refusal from reopening: an
+      // edit bar re-armed from History, a keypad, a running command.
+      !workspaceAtRestForReopen(interactionRef.current, {
+        keypadOpen: keypadRef.current !== null,
+        exactEntryQueued: exactEntryQueue.queued,
+        commandRunning: inPlaceRef.current.active,
+        toolOpen: toolRef.current !== null,
+        featureEditOpen:
+          extrudeEditRef.current !== null || modelingEditFeature !== null,
+        moveOpen: movePreview !== null,
+        repairPickOpen:
+          faceRepair !== null || datumRepair !== null || toFacePick !== null,
+        // A preview is not the user's work: the agent's own shows there.
+        modelPreviewShown: false
+      })
         ? 'The user is editing in the viewport.'
         : toolRef.current !== null
           ? 'The user has a tool open.'

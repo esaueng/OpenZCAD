@@ -68,6 +68,8 @@ export function createLiveAgentSession(
     workspace,
     pipe,
     close() {
+      // The workspace first: a call in flight must not commit after close.
+      workspace.close();
       pipe.close();
       gestures?.dispose();
     }
