@@ -36,6 +36,8 @@ function unit(v: Vector3): Vector3 {
  */
 export function auxiliaryEdgeRefusal(hit: PickableEdge): string | null {
   const view = hit.view;
+  if (view.customFrame)
+    return 'A custom view looks along no model axis. Pick an edge in a front, top or side view.';
   if (
     view.orientation === 'iso' ||
     view.section ||

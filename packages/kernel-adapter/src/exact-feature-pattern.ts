@@ -422,6 +422,14 @@ function sourceTools(
       sourceData,
       extrudeParamResolver(document, ctx.scope)
     );
+    // F01 (v172): a copy's start plane is the source's, re-found at the
+    // source; repeating it is not qualified yet, so it is refused by name
+    // rather than built from the sketch plane.
+    if (sourceData.startPlane) {
+      throw new Error(
+        `${source.name} starts from a plane, which a feature pattern does not repeat yet; use a start offset instead.`
+      );
+    }
     operation = sourceData.operation === 'add' ? 'add' : 'cut';
     shaped = true;
     const sweepFeature =

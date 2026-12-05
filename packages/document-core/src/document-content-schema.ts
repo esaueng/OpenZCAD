@@ -106,6 +106,26 @@ export function assertSplitToolsSchema(data: unknown, version: unknown): void {
     assertMinimumProjectSchema(version, 170, 'Splits by several tools');
 }
 
+/** F01: the schema that first holds an extrude's start plane. */
+export const EXTRUDE_START_PLANE_SCHEMA_VERSION = 172;
+
+/**
+ * F01 extrude start plane (schema v172): an extrude, its command, or a patch
+ * of one that starts at a datum plane or planar face. An older reader would
+ * start it at the sketch plane instead.
+ */
+export function assertExtrudeStartPlaneSchema(
+  data: unknown,
+  version: unknown
+): void {
+  if (!record(data) || data.startPlane === undefined) return;
+  assertMinimumProjectSchema(
+    version,
+    EXTRUDE_START_PLANE_SCHEMA_VERSION,
+    'Extrudes that start from a plane'
+  );
+}
+
 /** M10: the schema that first holds a Move's reference Align. */
 export const REFERENCE_ALIGN_SCHEMA_VERSION = 168;
 
@@ -437,6 +457,35 @@ function hasDrawingViewScale(drawings: unknown): boolean {
         record(sheet) &&
         Array.isArray(sheet.views) &&
         sheet.views.some((view) => record(view) && view.scale !== undefined)
+    )
+  );
+}
+
+/**
+ * D01 custom drawing views: an earlier reader would draw a custom view as
+ * the isometric.
+ */
+export const DRAWING_CUSTOM_VIEW_SCHEMA_VERSION = 171;
+
+export function assertDrawingCustomViewSchema(version: unknown): void {
+  assertMinimumProjectSchema(
+    version,
+    DRAWING_CUSTOM_VIEW_SCHEMA_VERSION,
+    'Custom drawing views'
+  );
+}
+
+function hasDrawingCustomView(drawings: unknown): boolean {
+  return (
+    record(drawings) &&
+    Array.isArray(drawings.sheets) &&
+    drawings.sheets.some(
+      (sheet) =>
+        record(sheet) &&
+        Array.isArray(sheet.views) &&
+        sheet.views.some(
+          (view) => record(view) && view.customFrame !== undefined
+        )
     )
   );
 }
@@ -1452,6 +1501,17 @@ export function assertDocumentContentCommandSchema(
     )
       assertDrawingViewScaleSchema(document.schemaVersion);
     if (
+      record(command.payload) &&
+      ((command.kind === 'drawing.view.update' &&
+        command.payload.customFrame !== undefined) ||
+        (command.kind === 'drawing.view.add' &&
+          record(command.payload.view) &&
+          command.payload.view.customFrame !== undefined) ||
+        (command.kind === 'drawing.sheet.add' &&
+          hasDrawingCustomView({ sheets: [command.payload.sheet] })))
+    )
+      assertDrawingCustomViewSchema(document.schemaVersion);
+    if (
       (command.kind === 'drawing.view.update' &&
         record(command.payload) &&
         command.payload.exploded !== undefined) ||
@@ -1589,6 +1649,19 @@ export function assertDocumentContentCommandSchema(
     }
     if (command.kind === 'feature.split')
       assertSplitToolsSchema(command.payload, document.schemaVersion);
+    if (command.kind === 'feature.extrude')
+      assertExtrudeStartPlaneSchema(command.payload, document.schemaVersion);
+    // An extrude patch, however it names its kind: `startPlane` is the
+    // extrude's alone.
+    if (
+      record(command.payload.data) &&
+      (command.payload.data.featureKind === undefined ||
+        command.payload.data.featureKind === 'extrude')
+    )
+      assertExtrudeStartPlaneSchema(
+        command.payload.data,
+        document.schemaVersion
+      );
     // A Split patch, however it names its kind: `tools` and `pieces` are
     // the Split's alone.
     if (
@@ -1890,6 +1963,16 @@ export function assertDocumentContentSchema(document: ProjectDocument): void {
           hasDrawingViewScale(change.after))
       )
         assertDrawingViewScaleSchema(document.schemaVersion);
+  if (hasDrawingCustomView(document.drawings))
+    assertDrawingCustomViewSchema(document.schemaVersion);
+  for (const entry of document.editHistory?.entries ?? [])
+    for (const change of entry.changes)
+      if (
+        change.field === 'drawings' &&
+        (hasDrawingCustomView(change.before) ||
+          hasDrawingCustomView(change.after))
+      )
+        assertDrawingCustomViewSchema(document.schemaVersion);
   if (hasDrawingExplodedView(document.drawings))
     assertDrawingExplodedViewSchema(document.schemaVersion);
   for (const entry of document.editHistory?.entries ?? [])
@@ -2144,6 +2227,8 @@ export function assertDocumentContentSchema(document: ProjectDocument): void {
       assertTransformStampsSchema(node.data, document.schemaVersion);
       assertReferenceAlignSchema(node.data, document.schemaVersion);
     }
+    if (node.kind === 'feature' && node.data.featureKind === 'extrude')
+      assertExtrudeStartPlaneSchema(node.data, document.schemaVersion);
     if (node.kind === 'feature' && node.data.featureKind === 'split') {
       assertSplitToolsSchema(node.data, document.schemaVersion);
       // M11 (v170): the stored pieces name the feature's own two bodies

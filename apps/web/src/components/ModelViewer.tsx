@@ -485,6 +485,14 @@ import {
   type UnreferencedSnap
 } from '../lib/sketch/session';
 import {
+  nearestSketchCurveSnap,
+  SKETCH_DRAG_RELATION_NAMES,
+  sketchDragGrab,
+  sketchDragRelation,
+  type SketchDragGrab,
+  type SketchDragRelation
+} from '../lib/sketch/dragRelations';
+import {
   canPlaceTextDraft,
   textDraftPlaceable,
   textObjectFromPoint
@@ -543,7 +551,12 @@ type SketchMoveEvent = Extract<
   { type: 'sketch-move-start' | 'sketch-move-commit' | 'sketch-move-cancel' }
 >;
 import type { PlaneBasis } from '@openzcad/geometry';
-import type { PlaneId, SketchObjectData, Vector3 } from '@openzcad/shared';
+import type {
+  PlaneId,
+  SketchConstraintData,
+  SketchObjectData,
+  Vector3
+} from '@openzcad/shared';
 import {
   buildPlanePickerRig,
   ghostPlaneTakesPick,
@@ -873,6 +886,19 @@ interface SketchMoveDrag {
    * one object is dragged.
    */
   group: SketchMoveMember[];
+  /**
+   * S07: the entity's own point the press took (an end, a centre or a line's
+   * midpoint), which relates to what it is dropped on; null for a press
+   * between points, a rotation or a multi-selection.
+   */
+  grabRef: SketchDragGrab | null;
+  /** S07: the relation a release here would add, previewed at the snap. */
+  relation: SketchDragRelation | null;
+  /**
+   * S07: whether the curve snap is offered: false once the sketch is over
+   * its snap limits and only the origin snaps (`SketchSnapLimitError`).
+   */
+  curveSnap: boolean;
   /** False until the press travels past the click threshold. */
   active: boolean;
 }
@@ -2040,7 +2066,12 @@ export interface ModelViewerProps {
   onSketchMoveCommit?(
     objectId: string,
     data: SketchObjectData,
-    verb: 'Move' | 'Rotate'
+    verb: 'Move' | 'Rotate',
+    /**
+     * S07: the relation the drag was released onto (coincident, midpoint or
+     * point on curve), to add in the same edit; absent for a free drop.
+     */
+    relation?: SketchConstraintData
   ): Promise<boolean> | boolean;
   /**
    * S05: a multi-selection drag released: commit every member's moved data
@@ -6353,6 +6384,8 @@ export function ModelViewer({
           value: number;
           /** A linear arrow's way on screen, a unit step in page pixels. */
           axis?: { x: number; y: number };
+          /** What its chip reads. */
+          text?: string;
         }
       > = {};
       // Reads before the writes below, as `updateOffsetChip` does: the chips
@@ -6629,7 +6662,8 @@ export function ModelViewer({
             ...at,
             // Where the rig stands, which a refused value is not.
             value: entry.rig ? entry.rig.value() : value,
-            ...(axis ? { axis } : {})
+            ...(axis ? { axis } : {}),
+            text: entry.chip.textContent ?? ''
           };
         }
       }
@@ -10836,9 +10870,16 @@ export function ModelViewer({
     function positionSketchSnapMarker(
       event: PointerEvent,
       kind: SnapTargetKind,
-      label = SKETCH_SNAP_LABELS[kind]
+      label = SKETCH_SNAP_LABELS[kind],
+      /** S07: the relation a drag released here adds, marked on the glyph. */
+      relation?: string
     ) {
       sketchSnapMarker.dataset.kind = kind;
+      if (relation) {
+        sketchSnapMarker.dataset.relation = relation;
+      } else {
+        delete sketchSnapMarker.dataset.relation;
+      }
       // S08: the text hint naming the snap is optional; the glyph stays.
       if (kind === 'grid' || sketchModeRef.current?.snapHints === false) {
         delete sketchSnapMarker.dataset.label;
@@ -12133,6 +12174,7 @@ export function ModelViewer({
       let handle: SketchMoveHandle | null = null;
       let grab: SketchPoint | null = null;
       let anchored = false;
+      let grabRef: SketchDragGrab | null = null;
       if (grabPoint) {
         // Hit-test where the dot and ring are drawn, in screen pixels.
         const basis = mode.basis;
@@ -12160,6 +12202,16 @@ export function ModelViewer({
           handle = 'translate';
           grab = grabPoint;
           anchored = true;
+          // A circle, ellipse or point is held by its centre, which relates.
+          grabRef = sketchDragGrab(
+            data,
+            snapTargetsForObject(data, resolve, id).find(
+              (target) =>
+                target.pointRef === 'center' &&
+                target.x === grabPoint.x &&
+                target.y === grabPoint.y
+            )
+          );
         } else if (hit === 'rotate') {
           handle = 'rotate';
           grab = press;
@@ -12187,12 +12239,14 @@ export function ModelViewer({
           );
           handle = 'translate';
           grab = own ? { x: own.target.x, y: own.target.y } : press;
+          grabRef = sketchDragGrab(data, own?.target);
         }
       }
       if (!handle || !grab) {
         return false;
       }
       let targets: SnapTarget[];
+      let curveSnap = true;
       try {
         targets = collectSketchSnapTargets(
           mode.objects.filter((object) => object.id !== id),
@@ -12202,6 +12256,7 @@ export function ModelViewer({
         );
       } catch {
         targets = [{ id: 'sketch-origin', x: 0, y: 0, kind: 'origin' }];
+        curveSnap = false;
       }
       sketchMoveRef.current = {
         pointerId: event.pointerId,
@@ -12216,6 +12271,9 @@ export function ModelViewer({
         targets,
         preview: null,
         group: [],
+        grabRef,
+        relation: null,
+        curveSnap,
         active: false
       };
       gestures.capture(event, 'grabbing');
@@ -12345,6 +12403,10 @@ export function ModelViewer({
             original: member.data,
             preview: null
           })),
+        // A multi-selection relates nothing: its snap only places the move.
+        grabRef: null,
+        relation: null,
+        curveSnap: false,
         active: false
       };
       gestures.capture(event, 'grabbing');
@@ -12395,6 +12457,50 @@ export function ModelViewer({
         }
         let point = snapped;
         const raw = rawSketchPointAt(event);
+        // S07: a point the drag holds lands on a curve near it when no
+        // point snap took it, so it can be released onto the curve.
+        if (
+          drag.grabRef &&
+          drag.grabRef !== 'midpoint' &&
+          drag.curveSnap &&
+          !activeSketchSnap &&
+          mode.geometrySnapEnabled &&
+          !freeValue(event) &&
+          raw
+        ) {
+          const onCurve = nearestSketchCurveSnap(
+            raw,
+            mode.objects,
+            resolve,
+            mode.snapTolerancePx *
+              pointerSlack(event) *
+              sketchWorldPerPixel(mode.basis.origin),
+            new Set([drag.objectId])
+          );
+          if (onCurve) {
+            activeSketchSnap = onCurve;
+            point = { x: onCurve.x, y: onCurve.y };
+          }
+        }
+        // S07: what a release here relates, named beside the snap glyph.
+        drag.relation = sketchDragRelation(
+          drag.objectId,
+          drag.grabRef,
+          activeSketchSnap,
+          mode.objects
+        );
+        if (activeSketchSnap) {
+          const label =
+            activeSketchSnap.label ?? SKETCH_SNAP_LABELS[activeSketchSnap.kind];
+          positionSketchSnapMarker(
+            event,
+            activeSketchSnap.kind,
+            drag.relation
+              ? `${label} · ${SKETCH_DRAG_RELATION_NAMES[drag.relation.kind]}`
+              : label,
+            drag.relation?.kind
+          );
+        }
         if (
           !drag.anchored &&
           !activeSketchSnap &&
@@ -12573,7 +12679,8 @@ export function ModelViewer({
               : onSketchMoveCommitRef.current?.(
                   drag.objectId,
                   rebased,
-                  drag.handle === 'rotate' ? 'Rotate' : 'Move'
+                  drag.handle === 'rotate' ? 'Rotate' : 'Move',
+                  drag.relation?.data
                 );
         if (result instanceof Promise) {
           result.then(settle, () => settle(false));

@@ -20,6 +20,7 @@ import {
 } from './build/remusArtifactGate';
 import { remusTranslatorRetry } from './build/remusTranslatorRetry';
 import { lazyChunkPrefetch } from './build/lazyChunkPrefetch';
+import { expandIsSelectors } from './build/expandIsSelectors';
 import {
   FONT_ASSET_BASE,
   FONT_FAMILIES
@@ -380,6 +381,13 @@ export default defineConfig(async ({ command, isPreview, mode }) => {
     // URLs keep workers, WASM, fonts, and pdf.js data inside that bundle.
     base: isBundled ? './' : '/',
     plugins,
+    css: {
+      postcss: {
+        // Long `:is()` host lists become selectors the browser can index;
+        // matching and specificity stay as written (see the module).
+        plugins: [expandIsSelectors()]
+      }
+    },
     define: {
       'import.meta.env.VITE_E2E': JSON.stringify(process.env.VITE_E2E ?? ''),
       'import.meta.env.OZ_FONT_DIGESTS': JSON.stringify(fontDigests),

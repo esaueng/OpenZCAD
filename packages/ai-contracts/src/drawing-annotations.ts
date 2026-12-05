@@ -150,6 +150,11 @@ export interface CadDigestDrawingEdge {
 export interface CadDigestDrawingView {
   viewId: string;
   orientation: DrawingViewOrientation;
+  /**
+   * D01 (v171): a custom view, looking along a stored direction; its
+   * orientation reads `iso`, but it is not the isometric.
+   */
+  custom?: true;
   /** The base view this one is projected from, if any. */
   parentViewId: string | null;
   centerMm: { x: number; y: number };
@@ -582,6 +587,10 @@ export function validateDrawingOperation(
     for (const viewId of operation.viewIds ?? []) {
       const view = drawing.views.find((entry) => entry.viewId === viewId);
       if (!view) throw new Error(`View ${viewId} is not on the sheet.`);
+      if (view.custom)
+        throw new Error(
+          `View ${viewId} is a custom view; auto-dimensioning measures along model axes in principal views.`
+        );
       if (view.orientation === 'iso')
         throw new Error(
           `View ${viewId} is isometric; dimensions go in views that see them true size.`

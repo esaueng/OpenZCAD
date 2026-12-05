@@ -399,7 +399,9 @@ export function affectedFeatureTargets(
             (data.toFace !== undefined && planeAffected(data.toFace)) ||
             // F01 (v131): so does a curved face.
             (data.toSurface !== undefined &&
-              affectedBodies.has(data.toSurface.bodyId));
+              affectedBodies.has(data.toSurface.bodyId)) ||
+            // F01 (v172): so does its start plane, a datum or a face.
+            (data.startPlane !== undefined && planeAffected(data.startPlane));
           break;
         case 'revolve':
           affected =

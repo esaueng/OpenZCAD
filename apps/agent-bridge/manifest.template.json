@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "openzcad-mcp",
   "display_name": "OpenZCAD",
-  "description": "Read, preflight, or edit an OpenZCAD project backup through a local MCP server.",
+  "description": "Work on the project open in the OpenZCAD app (live mode), or read, preflight or edit an OpenZCAD project backup file, through a local MCP server.",
   "author": {
     "name": "OpenZCAD",
     "url": "https://github.com/esaueng/OpenZCAD"
@@ -15,6 +15,11 @@
       "command": "node",
       "args": [
         "${__dirname}/openzcad-mcp.mjs",
+        "--mcpb",
+        "--live",
+        "${user_config.live}",
+        "--origin",
+        "${user_config.origin}",
         "--project",
         "${user_config.project}",
         "--scope",
@@ -24,23 +29,37 @@
   },
   "tools_generated": true,
   "compatibility": {
-    "platforms": ["darwin", "linux"],
+    "platforms": ["darwin", "linux", "win32"],
     "runtimes": {
       "node": ">=22.12.0"
     }
   },
   "user_config": {
+    "live": {
+      "type": "boolean",
+      "title": "Live mode: the project open in OpenZCAD",
+      "description": "On: the agent connects to the project open in your browser, through the end-to-end encrypted relay, and you choose its access in the app. Off: it works on the project backup file below. File mode is not available on Windows.",
+      "required": false,
+      "default": false
+    },
+    "origin": {
+      "type": "string",
+      "title": "OpenZCAD address (live mode)",
+      "description": "The OpenZCAD deployment you use, such as https://zcad.app or your self-hosted address.",
+      "required": false,
+      "default": "https://beta.zcad.app"
+    },
     "project": {
       "type": "file",
-      "title": "OpenZCAD project backup",
-      "description": "Choose the .openzcad project file the agent may access.",
-      "required": true
+      "title": "OpenZCAD project backup (file mode)",
+      "description": "The .openzcad project file the agent may access when live mode is off.",
+      "required": false
     },
     "scope": {
       "type": "string",
-      "title": "Project access",
-      "description": "Use read to inspect, preflight to also check patches, or edit to allow writes.",
-      "required": true,
+      "title": "Project access (file mode)",
+      "description": "Use read to inspect, preflight to also check patches, or edit to allow writes. In live mode you choose this in the app.",
+      "required": false,
       "default": "preflight"
     }
   }

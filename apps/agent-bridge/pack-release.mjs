@@ -62,10 +62,22 @@ for (const [name, directory] of Object.entries(packageDirs)) {
     kernelFiles.push(relative);
   }
 }
+// The entry, the live chunk (all `--live` loads), the file-mode chunk
+// (the exact kernel's importer) and the small chunks for its lazy imports.
+const chunks = files.filter((file) => /^openzcad-mcp-[\w-]+\.mjs$/.test(file));
+for (const chunk of ['openzcad-mcp-live.mjs', 'openzcad-mcp-file-mode.mjs'])
+  assert.ok(chunks.includes(chunk), `Missing ${chunk}`);
+for (const chunk of [entry, 'openzcad-mcp-live.mjs'])
+  assert.doesNotMatch(
+    readFileSync(join(dist, chunk), 'utf8'),
+    /["']\.\/remus-wasm/,
+    `${chunk} must not import the exact kernel`
+  );
 assert.deepEqual(
   files,
   [
     entry,
+    ...chunks,
     'LICENSE',
     'NOTICE',
     'THIRD-PARTY-NOTICES.md',

@@ -7,6 +7,7 @@ import {
   AgentChannelError,
   acceptAgentChannelTab,
   acceptAgentChannelTabWith,
+  deriveAgentChannelFallbackPairing,
   formatAgentChannelFragment,
   generateAgentChannelPairing,
   isAgentChannelError,
@@ -714,5 +715,63 @@ describe('agent connect fragment', () => {
     expect(() => parseAgentChannelFragment(42 as unknown as string)).toThrow(
       E2eeError
     );
+  });
+});
+
+describe('agent channel fallback pairing', () => {
+  it('derives a fixed, nonzero secret from the slot alone', async () => {
+    const slot = PAIRING.slotId;
+    const first = await deriveAgentChannelFallbackPairing(slot);
+    const again = await deriveAgentChannelFallbackPairing(new Uint8Array(slot));
+    expect(first.slotId).toEqual(slot);
+    expect(first.slotId).not.toBe(slot);
+    expect(first.secret.byteLength).toBe(32);
+    expect(first.secret.some((byte) => byte !== 0)).toBe(true);
+    expect(again.secret).toEqual(first.secret);
+    // Re-derived from the protocol note: SHA-256(L(label) ‖ slot).
+    const expected = new Uint8Array(
+      await crypto.subtle.digest(
+        'SHA-256',
+        concatBytes(
+          utf8('OpenZCAD E2EE v1 agent channel fallback secret'),
+          slot
+        )
+      )
+    );
+    expect(first.secret).toEqual(expected);
+    const other = new Uint8Array(slot);
+    other[0]! ^= 1;
+    expect((await deriveAgentChannelFallbackPairing(other)).secret).not.toEqual(
+      first.secret
+    );
+    expect(first.secret).not.toEqual(PAIRING.secret);
+  });
+
+  it('pairs two ends that each derived it, and both show one code', async () => {
+    const shimPairing = await deriveAgentChannelFallbackPairing(PAIRING.slotId);
+    const tabPairing = await deriveAgentChannelFallbackPairing(PAIRING.slotId);
+    const { hello, handshake } = await startAgentChannelShim(shimPairing);
+    const tab = await acceptAgentChannelTab(tabPairing, hello);
+    const { finish, session: shim } = await handshake.finish(tab.reply);
+    const tabSession = await tab.handshake.confirm(finish);
+    expect(shim.comparisonCode).toBe(tabSession.comparisonCode);
+    // A connect link's handshake on the same slot does not verify.
+    const link = await startAgentChannelShim(PAIRING);
+    const fallbackTab = await acceptAgentChannelTab(tabPairing, link.hello);
+    await expect(link.handshake.finish(fallbackTab.reply)).rejects.toSatisfy(
+      (error) => isAgentChannelError(error, 'pairing-failed')
+    );
+  });
+
+  it('refuses a slot id of the wrong size', async () => {
+    await expect(
+      deriveAgentChannelFallbackPairing(new Uint8Array(15))
+    ).rejects.toThrow(E2eeError);
+    await expect(
+      deriveAgentChannelFallbackPairing(new Uint8Array(17))
+    ).rejects.toThrow(E2eeError);
+    await expect(
+      deriveAgentChannelFallbackPairing('slot' as unknown as Uint8Array)
+    ).rejects.toThrow(E2eeError);
   });
 });

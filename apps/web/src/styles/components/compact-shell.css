@@ -2212,6 +2212,208 @@
   outline-offset: 2px;
 }
 
+/* ── One row of chips at the foot (owner decisions, 5 Dec 2026) ──
+   Build's tools and a pick's verbs, and every mode's tray, carry one short
+   word under the icon (`trayLabel`); the button keeps the full name for
+   assistive tech. Every mode's verbs are Build's chips, left-aligned, and
+   outside Build the Comments chip ends the row, after a thin rule, where
+   the panel bar held Comments alone (CompactWorkspace's commentsInTray).
+   The word takes the button's colour, so it follows its state: pressed,
+   open, disabled, the accent ✓. Held landscape the side sheet's tray
+   stays icons alone, as the stage there is 360pt tall. */
+.compact-tray-caption,
+.compact-tray-divider {
+  display: none;
+}
+
+/* A mode's own verbs (TrayRow): laid out as the row's own items, except
+   upright with words, where they scroll (below). */
+.compact-tray-tools {
+  display: contents;
+}
+
+@media not all and (orientation: landscape) and (max-height: 500px) {
+  /* The tray's row at peek: the 12px grip, the 52px chips and the row's
+     8px foot (SHEET_PEEK_PX is 64; the sheet's snap still takes this for
+     peek). */
+  .compact-sheet[data-detent='peek'].is-row:has(.compact-tray-caption) {
+    height: 72px;
+  }
+
+  /* A chip is never squeezed under its word: where the words need more
+     room than the row has (a wider rendering of the font: Linux's glyph
+     advances ran Draw's six past 390pt), the verbs scroll instead, as
+     Build's do, and Comments stays at the end. */
+  .compact-tray .compact-tray-button:has(> .compact-tray-caption) {
+    flex: 0 0 auto;
+    width: auto;
+    min-width: var(--compact-target);
+    height: auto;
+    min-height: calc(var(--compact-target) + 8px);
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    padding: 4px;
+    border-radius: var(--radius-lg);
+    transition:
+      background-color var(--dur-fast) var(--ease-out),
+      transform var(--dur-fast) var(--ease-out);
+  }
+
+  /* A press sinks the chip a little, as a native button does: never
+     under reduced motion, the system's or the app's own setting. */
+  @media (prefers-reduced-motion: no-preference) {
+    :root:not([data-reduced-motion='true'])
+      .compact-tray
+      .compact-tray-button:has(> .compact-tray-caption):active:not(
+        [aria-disabled='true']
+      ) {
+      transform: scale(0.96);
+    }
+  }
+
+  /* The ring sits just inside a labelled chip, as an on chip's already
+     does (on-state.css): the verbs' scroller and the sheet's body both
+     clip what stands outside it (the row starts flush with the body's top
+     at peek). */
+  .compact-tray
+    .compact-tray-button:has(> .compact-tray-caption):focus-visible {
+    outline-offset: -2px;
+  }
+
+  .compact-tray-caption {
+    display: block;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 11px;
+    font-weight: var(--fw-semibold);
+    line-height: 13px;
+  }
+
+  /* At rest the word sits back behind its icon; on, open or disabled it
+     takes the button's colour with the icon. */
+  .compact-tray-button:not(
+      .active,
+      [aria-pressed='true'],
+      [aria-checked='true'],
+      [aria-expanded='true'],
+      [aria-disabled='true'],
+      .is-confirm
+    )
+    > .compact-tray-caption {
+    color: var(--color-text-muted);
+  }
+
+  /* Build's row: its chips set its height, as a mode's do. */
+  .compact-tray-row:has(.compact-tray-caption) {
+    min-height: 0;
+    padding: 0;
+  }
+
+  /* A mode's verbs as Build's: left-aligned chips on the surface, not
+     bare icons spread across the width. */
+  .compact-tray.is-mode:has(.compact-tray-caption) {
+    justify-content: flex-start;
+  }
+
+  /* The verbs share the row evenly (each still at least its word's width)
+     rather than each sizing to its word, so a row reads as a set and a
+     wider phone's spare room goes to the chips, not a gap before
+     Comments. Where the words need more than the row, they scroll. */
+  .compact-tray.is-mode:has(.compact-tray-caption) > .compact-tray-tools {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+  }
+
+  .compact-tray.is-mode
+    > .compact-tray-tools
+    > .compact-tray-button:has(> .compact-tray-caption) {
+    flex: 1 0 0;
+    min-width: max-content;
+  }
+
+  /* …and a short word still keeps the 44pt target (6px of padding at
+     the narrowest). */
+  .compact-tray.is-mode > .compact-tray-tools .compact-tray-caption {
+    min-width: calc(var(--compact-target) - 6px);
+    text-align: center;
+  }
+
+  .compact-tray-tools::-webkit-scrollbar {
+    display: none;
+  }
+
+  .compact-tray.is-mode
+    .compact-tray-button:has(> .compact-tray-caption):not(
+      .active,
+      [aria-pressed='true'],
+      [aria-checked='true'],
+      [aria-expanded='true'],
+      .is-confirm
+    ) {
+    background: var(--color-surface-2);
+  }
+  @media (hover: hover) {
+    .compact-tray.is-mode
+      .compact-tray-button:has(> .compact-tray-caption):hover:not(
+        .active,
+        [aria-pressed='true'],
+        [aria-checked='true'],
+        [aria-expanded='true'],
+        .is-confirm
+      ) {
+      background: var(--color-surface-hover);
+    }
+  }
+
+  /* Comments at the row's end, set apart by a rule. */
+  .compact-tray-divider {
+    display: block;
+    flex: 0 0 1px;
+    align-self: stretch;
+    margin: var(--sp-2) 0 var(--sp-2) auto;
+    background: var(--color-border);
+  }
+
+  /* Comments keeps its whole word: the mode's verbs give way first. */
+  .compact-tray .compact-tray-button.compact-tray-panel {
+    flex-shrink: 0;
+  }
+
+  /* Narrower than 390pt (a 375 or 360pt phone), five verbs and Comments
+     fit only closer together: the chips draw in, the gaps close to 3px
+     and the rule goes (Comments still ends the row). Narrower still, the
+     verbs scroll. */
+  @media (max-width: 389px) {
+    .compact-tray .compact-tray-button:has(> .compact-tray-caption) {
+      padding-inline: 3px;
+    }
+
+    .compact-tray.is-mode:has(.compact-tray-caption),
+    .compact-tray.is-mode:has(.compact-tray-caption) > .compact-tray-tools {
+      gap: 3px;
+    }
+
+    .compact-tray-divider {
+      display: none;
+    }
+
+    .compact-tray .compact-tray-button.compact-tray-panel {
+      margin-left: auto;
+    }
+  }
+}
+
 /* ── A tray's page ── */
 
 .compact-tray-page {
