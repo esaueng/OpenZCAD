@@ -100,6 +100,7 @@ export const AGENT_CHANNEL_MAX_FRAME_BYTES =
 const LABEL_TRANSCRIPT = label('v1 agent channel transcript');
 const LABEL_COMPARISON = label('v1 agent channel comparison');
 const LABEL_FRAME = label('v1 agent channel frame');
+const LABEL_FALLBACK_SECRET = label('v1 agent channel fallback secret');
 
 const MAX_SEQUENCE = Number.MAX_SAFE_INTEGER;
 
@@ -221,6 +222,36 @@ export function generateAgentChannelPairing(): AgentChannelPairing {
   return {
     slotId: systemRandom(AGENT_CHANNEL_SLOT_ID_BYTES),
     secret: systemRandom(AGENT_CHANNEL_SECRET_BYTES)
+  };
+}
+
+/**
+ * The pairing for the fallback connect-code path, derived from the slot id
+ * alone: `secret = SHA-256(L("v1 agent channel fallback secret") ‖ slot)`.
+ *
+ * On that path the user carries a short connect code (the slot id) from
+ * the agent's chat to the app, so the code passes through the agent's model
+ * provider anyway; a secret beside it would not stay secret. The derived
+ * secret is public, and key confirmation then proves nothing about who the
+ * peer is: **only the comparison code authenticates such a session**, and
+ * each end must hold all tool traffic until the user has confirmed the code
+ * on that end (protocol note, "Fallback pairing"). It differs from every
+ * random pairing's secret, so a fallback session never verifies against a
+ * connect link's handshake on the same slot.
+ */
+export async function deriveAgentChannelFallbackPairing(
+  slotId: Uint8Array
+): Promise<AgentChannelPairing> {
+  const slot = snapshotBytes(slotId, 'Slot id', AGENT_CHANNEL_SLOT_ID_BYTES);
+  if (slot.byteLength !== AGENT_CHANNEL_SLOT_ID_BYTES) {
+    throw new E2eeError(
+      'invalid-argument',
+      `A slot id is ${AGENT_CHANNEL_SLOT_ID_BYTES} bytes`
+    );
+  }
+  return {
+    slotId: slot,
+    secret: await sha256(concatBytes(LABEL_FALLBACK_SECRET, slot))
   };
 }
 

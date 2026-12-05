@@ -86,6 +86,9 @@ importers:
       '@openzcad/agent-api':
         specifier: workspace:*
         version: link:../../packages/agent-api
+      '@openzcad/crypto':
+        specifier: workspace:*
+        version: link:../../packages/crypto
       '@openzcad/document-core':
         specifier: workspace:*
         version: link:../../packages/document-core
