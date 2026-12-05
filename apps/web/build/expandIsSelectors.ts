@@ -259,6 +259,10 @@ export function selectorSpecificity(selector: string): Specificity | null {
  */
 function wellSupported(argument: string): boolean {
   if (/::|&|\||\\/.test(argument)) return false;
+  // The grammar below reads `\s`, which also matches characters CSS does not
+  // treat as whitespace (a no-break space, for one). A browser rejects such
+  // an argument, so it must stay where `:is()` forgives it.
+  if (/[^\S \t\n\r\f]/.test(argument)) return false;
   try {
     return validComplex(argument, false, true);
   } catch (error) {

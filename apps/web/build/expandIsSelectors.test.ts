@@ -97,6 +97,9 @@ describe('expandIsSelectorList', () => {
     expect(expandIsSelectorList(':is(.a, [data-x="x" i])')).toBe(
       '.a,\n[data-x="x" i]'
     );
+    // A no-break space is whitespace to `\s` but not to CSS.
+    expect(expandIsSelectorList(':is(.a, [data-x="x" I\u00A0])')).toBeNull();
+    expect(expandIsSelectorList(':is(.a,\t.b\n.c)')).not.toBeNull();
     // Well-formed functional arguments still expand.
     expect(
       expandIsSelectorList(
