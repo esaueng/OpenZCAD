@@ -33,14 +33,17 @@ export function startMesh(
   kernel: RemusKernel,
   solid: number,
   heldDeflection: number | undefined,
-  signal?: BuildCancellationSignal
+  signal?: BuildCancellationSignal,
+  /** One millimetre in document units; see display-tessellation.ts. */
+  millimetre = 1
 ) {
   const helper = helpers.get(kernel);
   if (!sinks.has(kernel) || !helper?.available || signal?.isCancelled()) return;
   try {
     const quality = solidDisplayTessellation(
       kernel.boundingBox(solid),
-      heldDeflection
+      heldDeflection,
+      millimetre
     );
     helper.start(
       solid,

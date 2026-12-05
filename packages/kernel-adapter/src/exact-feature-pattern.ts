@@ -16,6 +16,7 @@ import { startMesh, warmMesh } from './point-pattern-mesh';
  */
 import {
   isFeatureSuppressed,
+  millimetresPerUnit,
   patternSourceProblem,
   type BodyId,
   type EdgeWitnessV1,
@@ -744,7 +745,8 @@ export function buildFeaturePattern(
           kernel,
           solid,
           ctx.heldDisplayDeflection?.(feature.bodyId),
-          ctx.cancellation?.signal
+          ctx.cancellation?.signal,
+          1 / millimetresPerUnit(ctx.document.units)
         );
 
       // M01 (schema v66): the copies of a tapped hole are tapped as it is,

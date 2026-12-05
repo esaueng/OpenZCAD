@@ -7,6 +7,8 @@ import {
 import {
   MAX_STEP_IMPORT_BODIES,
   MAX_NODE_NAME_LENGTH,
+  STEP_STRUCTURE_IMPORT_ID_KEY,
+  STEP_STRUCTURE_REFUSAL_KEY,
   toUserId,
   type ProjectDocument
 } from '@openzcad/shared';
@@ -163,6 +165,13 @@ describe('runStepImport naming', () => {
     expect(result.outcome).toBe('committed');
     expect(names(manager.document, 'feature')).toEqual(expected);
     expect(names(manager.document, 'body')).toEqual(expected);
+    const features = listNodesByKind(manager.document, 'feature');
+    expect(features.map((feature) => feature.metadata)).toEqual(
+      expected.map(() => ({
+        [STEP_STRUCTURE_REFUSAL_KEY]: 'unsupported entity MAPPED_ITEM',
+        [STEP_STRUCTURE_IMPORT_ID_KEY]: features[0]!.id
+      }))
+    );
   });
 
   it('keeps the file product name for a single flat body without its own product', async () => {

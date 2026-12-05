@@ -657,7 +657,12 @@ export type SketchCompositeId = Brand<string, 'SketchCompositeId'>;
 // v169 projects ellipse and B-spline edges and curved-face outlines into
 // sketches (I01): projected splines, approximation labels and face outline
 // sources. Builds on v168 (#2728).
-export const PROJECT_DOCUMENT_SCHEMA_VERSION = 169 as const;
+// v170 adds M11 multi-tool Split (`tools` and `pieces` on a split): one Split
+// cuts by several planes in one step and keeps every piece as its own body.
+// An older client would cut by the first plane only and lose the rest, so it
+// must refuse the document. Additive: earlier documents open unchanged.
+// Builds on v169 (#2732).
+export const PROJECT_DOCUMENT_SCHEMA_VERSION = 170 as const;
 /** M04 (v133): a section vertex a loft connection starts from. */
 export type LoftConnectionVertex =
   | {
@@ -1236,6 +1241,116 @@ export interface DatumPlaneRef {
 
 /** A Split or Mirror plane: authored numbers, or a datum by reference. */
 export type ModelingPlaneReference = ParametricPlane | DatumPlaneRef;
+
+/**
+ * M11 (schema v170): one piece of a Split by several tools. `sides` holds one
+ * character per tool, `plane` first and then `tools` in order: `+` where the
+ * piece lies on the side the tool's normal points to, `-` on the other. A
+ * Split's pieces are the non-empty cells the tools cut the body into, sorted
+ * by `sides` (`+` before `-`), so with one tool the order is the positive
+ * half and then the negative one, as `bodyId` and `secondBodyId` always were.
+ */
+export interface SplitPiece {
+  sides: string;
+  bodyId: BodyId;
+}
+
+/** M11: most tools one Split may cut by in one step, `plane` included. */
+export const MAX_SPLIT_TOOLS = 6;
+
+/** M11 (schema v170): every tool a Split cuts by, `plane` first. */
+export function splitToolPlanes(data: FeatureData): ModelingPlaneReference[] {
+  return data.featureKind === 'split'
+    ? [data.plane, ...(data.tools ?? [])]
+    : [];
+}
+
+/**
+ * M11 (schema v170): the pieces a Split by several tools makes past its first
+ * two (`bodyId` and `secondBodyId`), in piece order. Empty for a one-plane
+ * Split and every other feature.
+ */
+export function splitMoreBodyIds(data: FeatureData): BodyId[] {
+  return data.featureKind === 'split' && data.pieces
+    ? data.pieces.slice(2).map((piece) => piece.bodyId)
+    : [];
+}
+
+/**
+ * Every body a Split makes past its own `bodyId`: the second half, then any
+ * further pieces. Empty for every other feature.
+ */
+export function splitOtherBodyIds(data: FeatureData): BodyId[] {
+  return data.featureKind === 'split'
+    ? [data.secondBodyId, ...splitMoreBodyIds(data)]
+    : [];
+}
+
+/**
+ * The body node id a Split piece past the first two is stored under, derived
+ * from its body id so an edit that adds a piece replays to the same node.
+ */
+export function splitPieceNodeId(bodyId: BodyId): EntityId {
+  return `ent_${bodyId}` as EntityId;
+}
+
+/**
+ * Every side pattern `toolCount` tools can cut, in piece order: the guess a
+ * Split makes before a build has said which cells the body fills.
+ */
+export function allSplitSides(toolCount: number): string[] {
+  let sides = [''];
+  for (let tool = 0; tool < toolCount; tool += 1) {
+    sides = sides.flatMap((prefix) => [`${prefix}+`, `${prefix}-`]);
+  }
+  return sides;
+}
+
+/** Why a Split's tools and pieces cannot be stored as they are, else null. */
+export function splitPiecesProblem(data: {
+  tools?: unknown;
+  pieces?: unknown;
+  secondBodyId?: unknown;
+}): string | null {
+  if (data.tools === undefined && data.pieces === undefined) return null;
+  if (!Array.isArray(data.tools) || data.tools.length === 0) {
+    return 'Split tools must list at least one tool after the plane.';
+  }
+  if (data.tools.length + 1 > MAX_SPLIT_TOOLS) {
+    return `Split takes at most ${MAX_SPLIT_TOOLS} tools.`;
+  }
+  if (!Array.isArray(data.pieces) || data.pieces.length < 2) {
+    return 'A Split by several tools must list at least two pieces.';
+  }
+  const width = data.tools.length + 1;
+  const bodies = new Set<unknown>();
+  let previous: string | null = null;
+  for (const piece of data.pieces as unknown[]) {
+    const entry = piece as { sides?: unknown; bodyId?: unknown } | null;
+    if (
+      !entry ||
+      typeof entry.sides !== 'string' ||
+      entry.sides.length !== width ||
+      !/^[+-]+$/.test(entry.sides) ||
+      typeof entry.bodyId !== 'string' ||
+      entry.bodyId.length === 0
+    ) {
+      return `Each Split piece needs a body and one side (+ or -) per tool.`;
+    }
+    if (previous !== null && !(entry.sides > previous)) {
+      return 'Split pieces must be listed once each, in side order.';
+    }
+    if (bodies.has(entry.bodyId)) {
+      return 'Each Split piece must be its own body.';
+    }
+    bodies.add(entry.bodyId);
+    previous = entry.sides;
+  }
+  if ((data.pieces[1] as { bodyId?: unknown }).bodyId !== data.secondBodyId) {
+    return "A Split's second piece must be its second body.";
+  }
+  return null;
+}
 
 export function isDatumPlaneRef(
   plane: ModelingPlaneReference | SketchPlaneRef
@@ -3792,6 +3907,20 @@ export type FeatureData =
        * stored, so a cleared choice is the absent field, never `false`.
        */
       keepOriginal?: true;
+      /**
+       * M11 (schema v170): further cutting tools after `plane`, in order,
+       * all applied in this one step. Absent (never empty) is the one-plane
+       * Split every older document holds.
+       */
+      tools?: ModelingPlaneReference[];
+      /**
+       * M11 (schema v170), present exactly when `tools` is: every piece the
+       * tools cut, in piece order (see {@link SplitPiece}). `pieces[0]` is
+       * the feature's own `bodyId` and `pieces[1]` is `secondBodyId`; the
+       * rest are bodies of their own, so each piece keeps its id and name
+       * through every rebuild.
+       */
+      pieces?: SplitPiece[];
     }
   | {
       featureKind: 'shell';
@@ -5557,6 +5686,12 @@ export interface FeatureWarning {
      * values between it and the refused one were not tried.
      */
     builds?: number;
+    /**
+     * M11 (schema v170): the pieces a Split by several tools found, by their
+     * sides, when they are not the ones it stores (`split_pieces_changed`),
+     * so the Split's edit can store them.
+     */
+    pieces?: string[];
   };
   /**
    * What the adapter's size ladder proved about a refused fillet or chamfer.

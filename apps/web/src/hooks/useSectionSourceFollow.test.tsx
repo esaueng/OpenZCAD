@@ -1,4 +1,4 @@
-import { renderHook, waitFor } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
 import { useEffect, useRef, useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import type { BodyId, GeometryBodyRepresentation } from '@openzcad/shared';
@@ -60,7 +60,7 @@ function renderFollow(
           setSection((current) => (current === kept ? next : current));
         }
       });
-      return { note, section };
+      return { note, section, setSection };
     },
     { initialProps: { model: initial } }
   );
@@ -102,6 +102,91 @@ describe('useSectionSourceFollow', () => {
       origin: [10, 10, 16],
       normal: [0, 0, 1]
     });
+  });
+
+  it.each(['source change', 'online'] as const)(
+    'retries a failed resolver load on %s',
+    async (trigger) => {
+      const fail = vi.fn(() => {
+        throw new TypeError('Failed to fetch dynamically imported module');
+      });
+      vi.doMock('../lib/sectionSourceFollow', fail);
+      const { result, rerender, move } = renderFollow(
+        { version: 1, bodies: [box(16)], settled: true },
+        demanded,
+        { lazy: true }
+      );
+      try {
+        await act(() => vi.dynamicImportSettled());
+        expect(fail).toHaveBeenCalledTimes(1);
+        expect(move).not.toHaveBeenCalled();
+        for (let frame = 1; frame <= 5; frame += 1) {
+          await act(async () => {
+            result.current.setSection({
+              ...result.current.section,
+              offset: -frame
+            });
+          });
+          await act(() => vi.dynamicImportSettled());
+        }
+        expect(fail).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.doUnmock('../lib/sectionSourceFollow');
+      }
+      // A render with a new geometry identity is not a retry trigger.
+      rerender({ model: { version: 2, bodies: [box(16)], settled: true } });
+      await act(() => vi.dynamicImportSettled());
+      expect(move).not.toHaveBeenCalled();
+
+      act(() => {
+        if (trigger === 'online') window.dispatchEvent(new Event('online'));
+        else {
+          const section = result.current.section;
+          const source = section.source;
+          if (source?.kind !== 'reference' || source.ref.type !== 'face') {
+            throw new Error('Expected a face pick.');
+          }
+          result.current.setSection({
+            ...section,
+            source: { ...source, ref: { ...source.ref, faceHash: 99 } }
+          });
+        }
+      });
+      await waitFor(() => expect(move).toHaveBeenCalledTimes(1));
+      expect(result.current.section.basis?.origin[2]).toBe(16);
+    }
+  );
+
+  it('defers the first import while offline, then tries once when online', async () => {
+    const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+    const load = vi.fn(() => ({ followSectionSource }));
+    vi.doMock('../lib/sectionSourceFollow', load);
+    try {
+      const { result, move } = renderFollow(
+        { version: 1, bodies: [box(16)], settled: true },
+        demanded,
+        { lazy: true }
+      );
+      for (let frame = 1; frame <= 5; frame += 1) {
+        act(() => {
+          result.current.setSection({
+            ...result.current.section,
+            offset: -frame
+          });
+        });
+      }
+      await act(() => vi.dynamicImportSettled());
+      expect(load).not.toHaveBeenCalled();
+      online.mockReturnValue(true);
+      act(() => {
+        window.dispatchEvent(new Event('online'));
+      });
+      await waitFor(() => expect(move).toHaveBeenCalledTimes(1));
+      expect(load).toHaveBeenCalledTimes(1);
+    } finally {
+      online.mockRestore();
+      vi.doUnmock('../lib/sectionSourceFollow');
+    }
   });
 
   it('waits for the settled model rather than chasing a preview', () => {

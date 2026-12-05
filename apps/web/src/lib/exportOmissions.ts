@@ -11,6 +11,7 @@ import {
   isFeatureRollbackSuppressed,
   isFeatureSuppressed,
   ownEntry,
+  splitOtherBodyIds,
   transformStampBodyIds
 } from '@openzcad/shared';
 import type {
@@ -46,7 +47,7 @@ function branchBodyIds(
 ): Set<BodyId> {
   const bodies = new Set<BodyId>([
     ...(source.bodyId ? [source.bodyId] : []),
-    ...(source.data.featureKind === 'split' ? [source.data.secondBodyId] : []),
+    ...splitOtherBodyIds(source.data),
     ...transformStampBodyIds(source.data),
     ...affectedFeatureTargets(document, source.featureId).map(
       (target) => target.resultBodyId
@@ -285,7 +286,7 @@ function readerResultBodyIds(feature: FeatureNode): BodyId[] {
       : undefined);
   return [
     ...(result ? [result] : []),
-    ...(data.featureKind === 'split' ? [data.secondBodyId] : []),
+    ...splitOtherBodyIds(data),
     ...transformStampBodyIds(data)
   ];
 }

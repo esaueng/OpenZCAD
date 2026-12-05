@@ -25,6 +25,7 @@
  */
 import { listFeaturesInOrder } from '@openzcad/document-core';
 import {
+  splitOtherBodyIds,
   transformStampBodyIds,
   type BodyId,
   type FeatureId,
@@ -98,7 +99,7 @@ export function descendsFromMultiToolSubtract(
     publish(
       feature.featureId,
       feature.bodyId,
-      data.featureKind === 'split' ? data.secondBodyId : undefined,
+      ...splitOtherBodyIds(data),
       ...transformStampBodyIds(data)
     );
     const all = new Set<string>();

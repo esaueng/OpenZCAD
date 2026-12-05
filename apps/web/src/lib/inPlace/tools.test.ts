@@ -16,6 +16,8 @@ import { TOOL_META } from '../tools';
 import { placementFrame } from './primitives';
 import {
   IN_PLACE_TOOL_SPECS,
+  holdSplitTool,
+  splitToolLabel,
   filletSelectionVertices,
   axisCandidatesFor,
   clampValue,
@@ -1369,6 +1371,92 @@ describe('body tools', () => {
       }
     });
     expect(spec.handles(slots, {}, CTX, {})).toEqual([]);
+  });
+
+  // M11 (schema v170): a Split holds its plane as a tool and takes another.
+  it('split: held tools come first, then the plane being picked', () => {
+    const spec = IN_PLACE_TOOL_SPECS.split;
+    const yz = {
+      kind: 'principal' as const,
+      plane: 'YZ',
+      origin: { x: 0, y: 0, z: 0 },
+      normal: { x: 1, y: 0, z: 0 }
+    };
+    const picked: InPlaceSlots = { ...EMPTY, bodies: [BODY], plane: yz };
+    const held = holdSplitTool(picked, { offset: 5 }, {}, { offset: 5 });
+    expect(held).toEqual({
+      fields: {
+        origin: { x: '5', y: '0', z: '0' },
+        normal: { x: '1', y: '0', z: '0' }
+      },
+      label: 'X = 5'
+    });
+    const one: InPlaceSlots = {
+      ...EMPTY,
+      bodies: [BODY],
+      plane: null,
+      splitTools: [held!]
+    };
+    // One held tool and no plane yet: the one-plane Split, already ready.
+    expect(spec.ready(one, {})).toBe(true);
+    expect(spec.hint(one, {})).toMatch(/1 tool · Pick another plane/);
+    const single = spec.request(one, {}, {}, CTX);
+    expect(single).toMatchObject({
+      state: { operation: 'split', value: { origin: { x: '5' } } }
+    });
+    expect(
+      (single as { state: { value: object } }).state.value
+    ).not.toHaveProperty('tools');
+    const xz = {
+      kind: 'principal' as const,
+      plane: 'XZ',
+      origin: { x: 0, y: 0, z: 0 },
+      normal: { x: 0, y: 1, z: 0 }
+    };
+    expect(
+      spec.request(
+        { ...one, plane: xz },
+        { offset: 5 },
+        { keepOriginal: 'yes' },
+        CTX
+      )
+    ).toMatchObject({
+      state: {
+        operation: 'split',
+        value: {
+          origin: { x: '5', y: '0', z: '0' },
+          keepOriginal: true,
+          tools: [
+            {
+              origin: { x: '0', y: '5', z: '0' },
+              normal: { x: '0', y: '1', z: '0' }
+            }
+          ]
+        }
+      }
+    });
+  });
+
+  it('split: a held tool is listed by the axis it crosses, or as a datum', () => {
+    expect(
+      splitToolLabel({
+        origin: { x: '0', y: '0', z: 'depth / 2' },
+        normal: { x: '0', y: '0', z: '1' }
+      })
+    ).toBe('Z = depth / 2');
+    expect(
+      splitToolLabel({
+        origin: { x: '0', y: '0', z: '0' },
+        normal: { x: '0', y: '0', z: '1' },
+        datumFeatureId: 'plane_1' as FeatureId
+      })
+    ).toBe('Datum plane');
+    expect(
+      splitToolLabel({
+        origin: { x: '0', y: '0', z: '0' },
+        normal: { x: '1', y: '1', z: '0' }
+      })
+    ).toBe('Plane');
   });
 
   // M11 (owner decision D5): which Split inputs a refusal names over the

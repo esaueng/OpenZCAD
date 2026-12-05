@@ -4,7 +4,10 @@ import {
   getParameterScope,
   listFeaturesInOrder
 } from '@openzcad/document-core';
+import type { PlaneBasis } from '@openzcad/geometry';
+import { datumPlaneSources } from '@openzcad/shared';
 import type {
+  DatumPlaneDefinition,
   FeatureId,
   ParamValue,
   PlaneId,
@@ -19,6 +22,7 @@ import {
 import type {
   SectionPlaneId,
   SectionPlaneSource,
+  SectionVector3,
   SectionViewSettings
 } from '@openzcad/viewport/types';
 import {
@@ -81,8 +85,43 @@ export function sectionCutOnDatum(
       label: feature.name
     },
     frame,
-    bodies
+    bodies,
+    datumFaceNormal(document, feature.data.definition, frame)
   );
+}
+
+/** The face direction a datum inherited, before its authored angle or Reverse. */
+export function datumFaceNormal(
+  document: ProjectDocument,
+  definition: DatumPlaneDefinition,
+  frame: PlaneBasis
+): SectionVector3 | undefined {
+  // A midplane takes its normal from source A. B only sets the separation.
+  const [source] = datumPlaneSources(definition);
+  if (source?.type !== 'face' || !source.faceReference) return undefined;
+  const { normal, v } = frame;
+  const sign = definition.reverseNormal ? -1 : 1;
+  if (definition.kind !== 'edge-angle') {
+    return [normal.x * sign, normal.y * sign, normal.z * sign];
+  }
+  try {
+    const angle =
+      typeof definition.angleDeg === 'number'
+        ? definition.angleDeg
+        : strictPlaneOffset(document)(definition.angleDeg);
+    const radians = (angle * Math.PI) / 180;
+    // Undo the turn about u. A right-handed frame has v = normal × u.
+    const cos = Math.cos(radians) * sign;
+    const sin = Math.sin(radians) * sign;
+    return [
+      normal.x * cos + v.x * sin,
+      normal.y * cos + v.y * sin,
+      normal.z * cos + v.z * sin
+    ];
+  } catch {
+    // If the angle is unavailable, the already-built frame still cuts.
+    return undefined;
+  }
 }
 
 /**
@@ -193,12 +232,14 @@ export function strictPlaneOffset(document: ProjectDocument) {
 function sectionCutOnPlane(
   source: Exclude<SectionPlaneSource, { kind: 'axis' }>,
   plane: { origin: Vector3; normal: Vector3 },
-  bodies: DisplayedBodies
+  bodies: DisplayedBodies,
+  datumFaceNormal?: SectionVector3
 ): SectionFacePick {
   const { origin, normal } = plane;
   const atPlane: SectionViewSettings = {
     plane: nearestSectionAxis([normal.x, normal.y, normal.z]),
     source,
+    ...(datumFaceNormal ? { datumFaceNormal } : {}),
     basis: {
       origin: [origin.x, origin.y, origin.z],
       normal: [normal.x, normal.y, normal.z]

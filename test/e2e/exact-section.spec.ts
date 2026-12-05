@@ -3,6 +3,7 @@ import {
   test,
   expect,
   stubApi,
+  expectBodyCount,
   finishInPlaceCommand,
   pickObjectsBody,
   openMoveOptions,
@@ -224,6 +225,50 @@ async function openExactSection(
   await expect
     .poll(async () => (await sectionState(page)).exactSections.length)
     .toBe(1);
+}
+
+for (const previewCut of ['move', 'turn off'] as const) {
+  test(`restores the live exact outline when a revision preview changes the cut (${previewCut})`, async ({
+    page
+  }) => {
+    await stubApi(page);
+    await createProject(page, 'Revision section');
+    await createBox(page, { width: '20', depth: '20', height: '20' }, 'Box');
+    await expectBodyCount(page, 1);
+    await page.keyboard.press('ControlOrMeta+s');
+    const saved = page.locator('.revision-row', {
+      has: page.locator('.revision-reason', { hasText: 'Manual save' })
+    });
+    await expect(saved).toBeVisible();
+    await createBox(page, { width: '5', depth: '5', height: '2' }, 'Low box');
+    await expectBodyCount(page, 2);
+    await openExactSection(page);
+    const liveOutline = (await sectionState(page)).exactSections;
+
+    await saved.hover();
+    await saved.getByRole('button', { name: 'Preview Manual save' }).click();
+    const notice = page.getByRole('region', { name: 'Save preview' });
+    await expect(notice).toBeVisible();
+    const sectionButton = page.getByRole('button', { name: /^Section view/ });
+    const slider = page.getByRole('slider', { name: 'Section plane offset' });
+    if (previewCut === 'move') {
+      await slider.press('ArrowLeft');
+      await expect
+        .poll(
+          async () => (await sectionState(page)).exactSections[0]?.bounds.min[2]
+        )
+        .toBeLessThan(liveOutline[0]!.bounds.min[2]!);
+    } else {
+      await page.getByRole('switch', { name: 'Section cut' }).click();
+      await expect(sectionButton).toHaveAttribute('aria-pressed', 'false');
+    }
+
+    await notice.getByRole('button', { name: 'Close preview' }).click();
+    await expect(sectionButton).toHaveAttribute('aria-pressed', 'true');
+    await expect
+      .poll(async () => (await sectionState(page)).exactSections)
+      .toEqual(liveOutline);
+  });
 }
 
 test('restores each duplicated project’s own exact section with shared body IDs and versions', async ({

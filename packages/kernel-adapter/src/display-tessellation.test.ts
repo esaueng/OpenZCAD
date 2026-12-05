@@ -22,6 +22,47 @@ describe('displayTessellationForExtents', () => {
   });
 });
 
+describe('the display chord floor', () => {
+  // One millimetre in metre and inch document units.
+  const M = 1e-3;
+  const INCH = 1 / 25.4;
+
+  it('is the same physical chord in every unit system', () => {
+    for (const millimetre of [1, M, INCH])
+      expect(
+        displayTessellationForExtents(0, 0, 0, millimetre).linearDeflection /
+          millimetre
+      ).toBeCloseTo(DISPLAY_MIN_LINEAR_DEFLECTION, 18);
+  });
+
+  it('leaves millimetre documents as they were', () => {
+    for (const extent of [0, 1e-3, 0.05, 1, 74])
+      expect(displayTessellationForExtents(extent, 0, 0, 1)).toEqual(
+        displayTessellationForExtents(extent, 0, 0)
+      );
+  });
+
+  it.each([
+    ['m', M],
+    ['inch', INCH]
+  ] as const)(
+    'gives a small %s-document body its millimetre chord',
+    (_units, millimetre) => {
+      // A 20 mm body was floored at 1e-5 m (10 µm) in a metre document,
+      // against 4 µm in millimetres; a 1 mm body at 1e-5 in (0.25 µm)
+      // against 0.2 µm.
+      for (const extentMm of [1, 20])
+        expect(
+          displayTessellationForExtents(extentMm * millimetre, 0, 0, millimetre)
+            .linearDeflection / millimetre
+        ).toBeCloseTo(
+          displayTessellationForExtents(extentMm, 0, 0).linearDeflection,
+          15
+        );
+    }
+  );
+});
+
 describe('heldDisplayTessellation', () => {
   const nominal = displayTessellationForExtents(74, 53, 58);
 

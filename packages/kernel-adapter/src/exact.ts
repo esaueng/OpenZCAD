@@ -36,6 +36,8 @@ import {
   buildRecordIsClean,
   modelPmiName,
   solveAssembly,
+  splitOtherBodyIds,
+  STEP_STRUCTURE_IMPORT_ID_KEY,
   STEP_STRUCTURE_REFUSAL_KEY,
   transformStampBodyIds,
   transformToMatrix4
@@ -519,6 +521,8 @@ import {
 } from './owned-mesh-output';
 import {
   documentDisplayMesh,
+  documentMassAndVolume,
+  documentMassProperties,
   millimetreVolume
 } from './millimetre-measurement';
 import { PrimitiveBuildCache } from './exact-primitive-cache';
@@ -605,7 +609,6 @@ export {
   normalizeBooleanLineageDemand,
   type BooleanLineageDemand
 } from './exact-boolean-evolution';
-import { readBodyMassProperties } from './body-properties';
 import {
   inspectDisplayMeshClosure,
   inspectTriangleMeshClosure,
@@ -2364,8 +2367,8 @@ function importedExactBodyIds(document: ProjectDocument): Set<BodyId> {
     if ((targetIsImported || booleanUsesImported) && feature.bodyId) {
       imported.add(feature.bodyId);
     }
-    if (targetIsImported && data.featureKind === 'split') {
-      imported.add(data.secondBodyId);
+    if (targetIsImported) {
+      for (const bodyId of splitOtherBodyIds(data)) imported.add(bodyId);
     }
     if (targetIsImported)
       for (const bodyId of transformStampBodyIds(data)) imported.add(bodyId);
@@ -4100,6 +4103,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     projectId: ProjectDocument['projectId'];
     version: number;
     epoch: number;
+    /** One millimetre in the document's units, for the millimetre copy. */
+    millimetre: number;
     bodies: Map<
       BodyId,
       { solid: number; properties?: BodyMassProperties | null }
@@ -4148,7 +4153,11 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       };
     }
     if (body.properties === undefined) {
-      body.properties = readBodyMassProperties(this.historyKernel, body.solid);
+      body.properties = documentMassProperties(
+        this.historyKernel,
+        body.solid,
+        snapshot.millimetre
+      );
     }
     return body.properties
       ? { status: 'ready', properties: body.properties, epoch: snapshot.epoch }
@@ -4173,7 +4182,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     kernel: RemusKernel,
     build: ExactBuildResult,
     hidden: ReadonlySet<BodyId>,
-    bodyId: BodyId
+    bodyId: BodyId,
+    millimetre: number
   ): DocumentMassRead {
     const shape = build.shapes.get(bodyId);
     if (
@@ -4188,14 +4198,13 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         status: 'unavailable',
         reason: 'Mass properties are unavailable for this body.'
       };
-    const solid = shape.solids[0]!;
-    const properties = readBodyMassProperties(kernel, solid);
-    return properties
-      ? {
-          status: 'ready',
-          properties,
-          volume: kernel.volume(solid, MEASUREMENT_DEFLECTION)
-        }
+    const measured = documentMassAndVolume(
+      kernel,
+      shape.solids[0]!,
+      millimetre
+    );
+    return measured
+      ? { status: 'ready', ...measured }
       : {
           status: 'unavailable',
           reason: 'The exact kernel could not integrate this body.'
@@ -4293,7 +4302,13 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     }
     const mass: Record<BodyId, DocumentMassRead> = {};
     for (const bodyId of request.bodyIds)
-      mass[bodyId] = this.bodyMass(kernel, build, hidden, bodyId);
+      mass[bodyId] = this.bodyMass(
+        kernel,
+        build,
+        hidden,
+        bodyId,
+        1 / millimetresPerUnit(row.units)
+      );
     return {
       tessellations,
       ...(tessellationError !== undefined ? { tessellationError } : {}),
@@ -4449,6 +4464,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         projectId: document.projectId,
         version: document.version,
         epoch: this.massPropertiesEpoch,
+        millimetre: 1 / millimetresPerUnit(document.units),
         bodies
       };
       return this.massPropertiesEpoch;
@@ -6321,7 +6337,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       // per-face meshes only at the same deflection).
       const displayTessellation = solidDisplayTessellation(
         bounds,
-        heldDisplayDeflections?.[displayLinearDeflections.length]
+        heldDisplayDeflections?.[displayLinearDeflections.length],
+        millimetre
       );
       // The held value stays the full display quality a draft refines to.
       displayLinearDeflections.push(displayTessellation.linearDeflection);
@@ -7491,22 +7508,46 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           restoredGeometry.admit(bodyId);
       };
 
+      const publishedStructureRefusals = new Set<string>();
       for (const bodyId of document.bodyOrder) {
         const pending = yieldControl?.();
         if (pending) await pending;
         throwIfBuildCancelled(cancellation);
         const body = bodies.find((candidate) => candidate.bodyId === bodyId);
-        const shape = build.shapes.get(bodyId);
-        if (!body || !shape) {
-          continue;
+        if (!body) continue;
+        const feature = features.get(body.featureId);
+        // A suppressed or rolled-back body is not in the model: it neither
+        // advises nor stands for its import in the diagnostics.
+        if (
+          feature?.data.featureKind === 'imported-step' &&
+          !isFeatureSuppressed(feature)
+        ) {
+          const reason = feature.metadata?.[STEP_STRUCTURE_REFUSAL_KEY];
+          if (typeof reason === 'string') {
+            const message =
+              `Feature "${feature.name}": The assembly structure could not be read. Imported flat solids. ${reason}`;
+            build.featureWarnings.push({
+              featureId: feature.featureId,
+              featureName: feature.name,
+              message,
+              kind: 'advisory'
+            });
+            const importId = feature.metadata?.[STEP_STRUCTURE_IMPORT_ID_KEY];
+            const key = typeof importId === 'string' ? importId : feature.id;
+            if (!publishedStructureRefusals.has(key)) {
+              publishedStructureRefusals.add(key);
+              build.warnings.push(message);
+            }
+          }
         }
+        const shape = build.shapes.get(bodyId);
+        if (!shape) continue;
         const measurementDone = report(
           'measurement',
           body.name,
           document.bodyOrder.indexOf(bodyId) + 1,
           document.bodyOrder.length
         );
-        const feature = features.get(body.featureId);
         const consumed = build.consumed.has(bodyId);
         if (shape.referenceMesh) {
           const display = projectReferenceMesh(shape.referenceMesh);
@@ -7540,21 +7581,6 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         // body's state after later features edited it.
         const imported = build.importedStepDiagnostics.get(bodyId);
         const publishImportDiagnostics = () => {
-          const structureRefusal =
-            feature?.data.featureKind === 'imported-step'
-              ? feature.metadata?.[STEP_STRUCTURE_REFUSAL_KEY]
-              : undefined;
-          if (feature && typeof structureRefusal === 'string') {
-            const message =
-              `Feature "${feature.name}": The assembly structure could not be read. Imported flat solids. ${structureRefusal}`;
-            build.warnings.push(message);
-            build.featureWarnings.push({
-              featureId: feature.featureId,
-              featureName: feature.name,
-              message,
-              kind: 'advisory'
-            });
-          }
           if (imported && imported.rejections.length > 0) {
             build.warnings.push(
               importedStepDroppedSolidWarning(
@@ -8528,6 +8554,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         projectId: document.projectId,
         version: document.version,
         epoch: this.massPropertiesEpoch,
+        millimetre: 1 / millimetresPerUnit(document.units),
         bodies: massBodies
       };
       const derived: DerivedState = {

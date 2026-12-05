@@ -1,4 +1,8 @@
-import { isTransformCopy, transformStampBodyIds } from '@openzcad/shared';
+import {
+  isTransformCopy,
+  splitOtherBodyIds,
+  transformStampBodyIds
+} from '@openzcad/shared';
 import type { BodyId, DerivedBodyRepresentation, FeatureNode } from '@openzcad/shared';
 
 /**
@@ -44,7 +48,7 @@ export function createdBodiesToFrame(
           : [];
     if (!inputs.some((bodyId) => existing.has(bodyId))) continue;
     if (feature.bodyId) existing.add(feature.bodyId);
-    if (data.featureKind === 'split') existing.add(data.secondBodyId);
+    for (const bodyId of splitOtherBodyIds(data)) existing.add(bodyId);
     for (const bodyId of transformStampBodyIds(data)) existing.add(bodyId);
   }
   return Object.values(after)
