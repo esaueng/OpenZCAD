@@ -166,7 +166,9 @@ describe('ellipse edge projection', () => {
     );
     expect(edgeOn).toEqual({
       status: 'refused',
-      reason: expect.stringMatching(/elliptical edge is seen edge-on/) as unknown
+      reason: expect.stringMatching(
+        /elliptical edge is seen edge-on/
+      ) as unknown
     });
   });
 
@@ -187,7 +189,11 @@ describe('ellipse edge projection', () => {
       const arc = ellipseOf(
         projected({
           ...curve,
-          arc: { start: point(start), end: point(end), inside: point(Math.PI / 2) }
+          arc: {
+            start: point(start),
+            end: point(end),
+            inside: point(Math.PI / 2)
+          }
         }).data
       );
       close(arc.startParamDeg, 0);
@@ -306,7 +312,9 @@ describe('B-spline edge projection', () => {
       cloud: { x: number; y: number }[]
     ) =>
       Math.min(
-        ...cloud.map((other) => Math.hypot(point.x - other.x, point.y - other.y))
+        ...cloud.map((other) =>
+          Math.hypot(point.x - other.x, point.y - other.y)
+        )
       );
     // The clouds' own spacing (< 0.05) bounds how much nearest-point
     // distance can overstate the true one.
@@ -343,7 +351,10 @@ describe('B-spline edge projection', () => {
     for (const point of spline.points as { x: number; y: number }[]) {
       close(Math.hypot(point.x, point.y), r, 9);
     }
-    for (const point of sampleSpline(resolveSplineGeometry(spline, Number), 64)) {
+    for (const point of sampleSpline(
+      resolveSplineGeometry(spline, Number),
+      64
+    )) {
       expect(Math.abs(Math.hypot(point.x, point.y) - r)).toBeLessThanOrEqual(
         SKETCH_PROJECTION_APPROXIMATION_TOLERANCE
       );
@@ -403,7 +414,12 @@ const rim = (z: number, radius: number) => ({
 describe('curved-face outlines', () => {
   const r = 3;
   const cylinder: SilhouetteFace = {
-    surface: { kind: 'cylinder', origin: v(0, 0, 0), axis: v(0, 0, 1), radius: r },
+    surface: {
+      kind: 'cylinder',
+      origin: v(0, 0, 0),
+      axis: v(0, 0, 1),
+      radius: r
+    },
     boundary: [rim(0, r), rim(10, r)],
     interior: []
   };
@@ -461,7 +477,12 @@ describe('curved-face outlines', () => {
     const parts = silhouette(face, xy);
     expect(parts).toHaveLength(2);
     for (const part of parts) {
-      const line = part.data as { x1: number; y1: number; x2: number; y2: number };
+      const line = part.data as {
+        x1: number;
+        y1: number;
+        x2: number;
+        y2: number;
+      };
       // Parallel to the axis's image (along x) at y = ±r.
       close(Math.abs(line.y1), r);
       close(line.y2, line.y1);
@@ -518,7 +539,12 @@ describe('curved-face outlines', () => {
     expect(parts).toHaveLength(2);
     const at = (x: number, z: number) => projectPointToSketch(xz, v(x, 0, z));
     const ends = parts.map((part) => {
-      const line = part.data as { x1: number; y1: number; x2: number; y2: number };
+      const line = part.data as {
+        x1: number;
+        y1: number;
+        x2: number;
+        y2: number;
+      };
       return [
         { x: line.x1, y: line.y1 },
         { x: line.x2, y: line.y2 }
@@ -572,8 +598,12 @@ describe('curved-face outlines', () => {
     close(arc.radius, 5);
     const mid = ((arc.startAngleDeg + arc.endAngleDeg) / 2) * DEG;
     const midpoint = {
-      x: arc.centerX + 5 * Math.cos(arc.endAngleDeg > arc.startAngleDeg ? mid : mid + Math.PI),
-      y: arc.centerY + 5 * Math.sin(arc.endAngleDeg > arc.startAngleDeg ? mid : mid + Math.PI)
+      x:
+        Number(arc.centerX) +
+        5 * Math.cos(arc.endAngleDeg > arc.startAngleDeg ? mid : mid + Math.PI),
+      y:
+        Number(arc.centerY) +
+        5 * Math.sin(arc.endAngleDeg > arc.startAngleDeg ? mid : mid + Math.PI)
     };
     close(Math.abs(arc.endAngleDeg - arc.startAngleDeg), 180, 9);
     // The arc's middle is the dome's top.
@@ -603,7 +633,9 @@ describe('curved-face outlines', () => {
       )
     ).toEqual({
       status: 'refused',
-      reason: expect.stringMatching(/more than its rims and straight sides/) as unknown
+      reason: expect.stringMatching(
+        /more than its rims and straight sides/
+      ) as unknown
     });
     expect(
       projectFaceSilhouette(
@@ -616,20 +648,21 @@ describe('curved-face outlines', () => {
       )
     ).toEqual({
       status: 'refused',
-      reason: expect.stringMatching(/torus face's outline cannot be traced yet/) as unknown
+      reason: expect.stringMatching(
+        /torus face's outline cannot be traced yet/
+      ) as unknown
     });
   });
 
   it('reads a published cylinder face, its non-seam rims and no seam', () => {
-    const circleEdge = (z: number): EdgeTopology =>
-      ({
-        topologyId: `rim${z}`,
-        hash: z + 1,
-        adjacentFaceHashes: [7],
-        curve: { type: 'CIRCLE', circle: rim(z, r) },
-        vertexIds: [z, z],
-        points: [r, 0, z, 0, r, z, -r, 0, z, r, 0, z]
-      }) as EdgeTopology;
+    const circleEdge = (z: number): EdgeTopology => ({
+      topologyId: `rim${z}`,
+      hash: z + 1,
+      adjacentFaceHashes: [7],
+      curve: { type: 'CIRCLE', circle: rim(z, r) },
+      vertexIds: [z, z],
+      points: [r, 0, z, 0, r, z, -r, 0, z, r, 0, z]
+    });
     const seam = {
       topologyId: 'seam',
       hash: 99,
@@ -661,7 +694,10 @@ describe('curved-face outlines', () => {
       axis: v(0, 0, 10),
       radius: r
     });
-    expect(read.boundary.map((curve) => curve.kind)).toEqual(['circle', 'circle']);
+    expect(read.boundary.map((curve) => curve.kind)).toEqual([
+      'circle',
+      'circle'
+    ]);
     expect(silhouette(read, xz)).toHaveLength(2);
   });
 });

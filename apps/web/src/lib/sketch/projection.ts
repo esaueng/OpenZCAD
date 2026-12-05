@@ -81,18 +81,19 @@ export function projectionFromPick(input: {
   }
   const objects: SketchObjectData[] = added.map(
     ({ source, data, approximation }) => {
-    const projection: SketchProjection = {
-      ...(mode === 'linked'
-        ? { mode: 'linked' as const, source: source! }
-        : { mode: 'unlinked' as const, ...(source ? { source } : {}) }),
-      ...(approximation ? { approximation } : {})
-    };
-    return {
-      ...data,
-      ...(construction ? { construction: true } : {}),
-      projection
-    };
-  });
+      const projection: SketchProjection = {
+        ...(mode === 'linked'
+          ? { mode: 'linked' as const, source: source! }
+          : { mode: 'unlinked' as const, ...(source ? { source } : {}) }),
+        ...(approximation ? { approximation } : {})
+      };
+      return {
+        ...data,
+        ...(construction ? { construction: true } : {}),
+        projection
+      };
+    }
+  );
   if (objects.length === 0) {
     throw new Error(`Nothing to project: ${skipped.join('; ')}.`);
   }

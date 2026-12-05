@@ -363,12 +363,12 @@ export function brepEdgeBSpline(
     return undefined;
   }
   const rational =
-    weights !== undefined && (weights as number[]).some((w) => w !== 1);
+    weights !== undefined && (weights).some((w) => w !== 1);
   return {
     degree: degree as number,
     knots,
     controlPoints,
-    ...(rational ? { weights: weights as number[] } : {}),
+    ...(rational ? { weights: weights } : {}),
     span: [span[0]!, span[1]!]
   };
 }

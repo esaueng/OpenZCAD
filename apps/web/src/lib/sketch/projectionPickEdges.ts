@@ -221,7 +221,10 @@ export function projectionPickOutcome(
   const face =
     selection.kind === 'body' ? null : silhouettePickFace(document, selection);
   if (face) {
-    const body = ownEntry(document.derived.bodyRepresentations, selection.bodyId);
+    const body = ownEntry(
+      document.derived.bodyRepresentations,
+      selection.bodyId
+    );
     const outline = projectFaceSilhouette(
       silhouetteFaceFromTopology(face, edges, body?.mesh),
       basis
@@ -256,7 +259,9 @@ export function projectionPickOutcome(
         mode === 'linked' &&
         existing.some((entry) => sameProjectionSource(entry, source))
       ) {
-        skipped.push('the outline is already projected linked into this sketch');
+        skipped.push(
+          'the outline is already projected linked into this sketch'
+        );
         continue;
       }
       added.push({ source, data });
@@ -292,9 +297,7 @@ export function projectionPickOutcome(
       edge,
       source,
       data: outcome.data,
-      ...(outcome.approximation
-        ? { approximation: outcome.approximation }
-        : {})
+      ...(outcome.approximation ? { approximation: outcome.approximation } : {})
     });
   }
   return {

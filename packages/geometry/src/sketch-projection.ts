@@ -164,7 +164,7 @@ export function projectEdgeToSketch(
   if (curve.kind === 'unsupported') {
     return refuse(
       curve.reason ??
-      `a ${curve.curveType.toLowerCase()} edge cannot be projected; only straight, circular, elliptical and B-spline edges project.`
+        `a ${curve.curveType.toLowerCase()} edge cannot be projected; only straight, circular, elliptical and B-spline edges project.`
     );
   }
   if (curve.kind === 'ellipse') {
@@ -666,7 +666,8 @@ export function bsplineFromPublished(
     })
   );
   const extent = controlPoints.reduce(
-    (largest, point) => Math.max(largest, length(sub(point, controlPoints[0]!))),
+    (largest, point) =>
+      Math.max(largest, length(sub(point, controlPoints[0]!))),
     0
   );
   return {

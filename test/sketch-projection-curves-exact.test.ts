@@ -58,7 +58,10 @@ import { projectionFromPick } from '../apps/web/src/lib/sketch/projection';
 const DEG = Math.PI / 180;
 
 function blank(): ProjectDocument {
-  return createProjectDocument('Projection curves', toUserId('user_proj_curves'));
+  return createProjectDocument(
+    'Projection curves',
+    toUserId('user_proj_curves')
+  );
 }
 
 function basisOf(planeRef: SketchPlaneRef): PlaneBasis {
@@ -135,7 +138,13 @@ describe('B-spline edges read the same in the browser and the exact build', () =
       const knots = [0, 0, 0, 0, 0.2, 1, 1, 1, 1];
       const controls = [0, 0, 0, 2, 4, 3, 6, 5, -1, 9, 1, 2, 12, 0, 0];
       const edge = kernel.makeNurbsEdge(
-        0, 0, 0, 12, 0, 0, 3,
+        0,
+        0,
+        0,
+        12,
+        0,
+        0,
+        3,
         new Float64Array(knots),
         new Float64Array(controls),
         new Float64Array([1, 1, 1, 1, 1])
@@ -149,7 +158,10 @@ describe('B-spline edges read the same in the browser and the exact build', () =
         projectableCurveFromTopology({ curve: curve!, points }),
         basis
       );
-      const build = projectEdgeToSketch(projectableEdgeCurve(kernel, edge), basis);
+      const build = projectEdgeToSketch(
+        projectableEdgeCurve(kernel, edge),
+        basis
+      );
       expect(build).toEqual(browser);
       if (browser.status !== 'projected') throw new Error(browser.reason);
       expect(browser.approximation?.maxDeviation).toBeLessThanOrEqual(
@@ -236,7 +248,9 @@ describe('linked ellipse, spline and outline projection in the exact build', () 
       planeRef,
       objects: pick.objects
     });
-    const objectIds = [...findSketch(sketched.document, sketched.sketchId)!.objectIds];
+    const objectIds = [
+      ...findSketch(sketched.document, sketched.sketchId)!.objectIds
+    ];
     const built = await adapter.syncDocument(sketched.document);
     return {
       document: sketched.document,
@@ -253,7 +267,9 @@ describe('linked ellipse, spline and outline projection in the exact build', () 
     derived: DerivedState
   ): ProjectDocument {
     let next = document;
-    for (const [objectId, state] of Object.entries(derived.sketchProjections ?? {})) {
+    for (const [objectId, state] of Object.entries(
+      derived.sketchProjections ?? {}
+    )) {
       if (state.status !== 'moved') continue;
       next = updateSketchObject(next, {
         sketchId,
@@ -309,7 +325,9 @@ describe('linked ellipse, spline and outline projection in the exact build', () 
   it('projects a Boolean ellipse edge exactly, follows a resize and breaks on delete', async () => {
     const { document, bodyId } = tiltedCut();
     const derived = await withLineage(document, bodyId);
-    const floor = (derived.bodyRepresentations[bodyId]?.topology?.edges ?? []).find(
+    const floor = (
+      derived.bodyRepresentations[bodyId]?.topology?.edges ?? []
+    ).find(
       (edge) =>
         edge.curve?.type === 'ELLIPSE' &&
         edge.reference?.lineageName.includes('box.face.z-min') === true
@@ -331,14 +349,20 @@ describe('linked ellipse, spline and outline projection in the exact build', () 
     expect(fromAbove.objects[0]).toMatchObject({ objectKind: 'arc' });
     close((fromAbove.objects[0] as { radius: number }).radius, 3);
     // From the side (along y) it stays an ellipse: r along x, r·tan 30° up.
-    const side: SketchPlaneRef = { type: 'canonical', plane: 'XZ', offset: -30 };
+    const side: SketchPlaneRef = {
+      type: 'canonical',
+      plane: 'XZ',
+      offset: -30
+    };
     const fromSide = await projectInto(document, derived, side, selection);
     const ellipse = fromSide.objects[0]!;
     if (ellipse.objectKind !== 'ellipse') throw new Error(ellipse.objectKind);
     close(ellipse.radiusX, 3);
     close(ellipse.radiusY, 3 * Math.tan(30 * DEG));
     expect(ellipse.startParamDeg).toBeDefined();
-    expect(Math.abs(Math.sin((ellipse.rotationDeg as number) * DEG))).toBeCloseTo(0, 9);
+    expect(
+      Math.abs(Math.sin((ellipse.rotationDeg as number) * DEG))
+    ).toBeCloseTo(0, 9);
     for (const built of [fromAbove, fromSide]) {
       // The browser's pick is what the build re-projects.
       expect(built.derived.sketchProjections?.[built.objectIds[0]!]).toEqual({
@@ -346,7 +370,10 @@ describe('linked ellipse, spline and outline projection in the exact build', () 
       });
     }
 
-    const resized = setParameter(fromSide.document, { name: 'r', expression: '4' });
+    const resized = setParameter(fromSide.document, {
+      name: 'r',
+      expression: '4'
+    });
     const rebuilt = await adapter.syncDocument(resized);
     const state = rebuilt.sketchProjections?.[fromSide.objectIds[0]!];
     expect(state?.status).toBe('moved');
@@ -361,7 +388,9 @@ describe('linked ellipse, spline and outline projection in the exact build', () 
       status: 'current'
     });
 
-    const cut = listFeaturesInOrder(resized).find((feature) => feature.name === 'Cut')!;
+    const cut = listFeaturesInOrder(resized).find(
+      (feature) => feature.name === 'Cut'
+    )!;
     const broken = await adapter.syncDocument(
       deleteFeature(resized, { featureId: cut.featureId })
     );
@@ -370,7 +399,9 @@ describe('linked ellipse, spline and outline projection in the exact build', () 
     });
     // The stored, last valid ellipse keeps standing in.
     const kept = findSketch(resized, fromSide.sketchId)!.objectIds[0]!;
-    expect((resized.nodes[kept] as { data: SketchObjectData }).data).toMatchObject({
+    expect(
+      (resized.nodes[kept] as { data: SketchObjectData }).data
+    ).toMatchObject({
       objectKind: 'ellipse'
     });
   }, 180_000);
@@ -448,9 +479,15 @@ describe('linked ellipse, spline and outline projection in the exact build', () 
     const bodyId = document.bodyOrder.at(-1)!;
     const derived = await adapter.syncDocument(document);
     const faces = derived.bodyRepresentations[bodyId]!.topology!.faces;
-    const wall = faces.find((face) => face.geometry?.surfaceType === 'cylinder');
+    const wall = faces.find(
+      (face) => face.geometry?.surfaceType === 'cylinder'
+    );
     expect(wall?.reference, 'a verified wall reference').toBeDefined();
-    const side: SketchPlaneRef = { type: 'canonical', plane: 'XZ', offset: -30 };
+    const side: SketchPlaneRef = {
+      type: 'canonical',
+      plane: 'XZ',
+      offset: -30
+    };
     const basis = basisOf(side);
     const projected = await projectInto(document, derived, side, {
       bodyId,
@@ -511,7 +548,10 @@ describe('linked ellipse, spline and outline projection in the exact build', () 
     close((along.objects[0] as { radius: number }).radius, 3);
 
     // r 3 → 4.5: both lines move out with it in the same rebuild.
-    const widened = setParameter(projected.document, { name: 'r', expression: '4.5' });
+    const widened = setParameter(projected.document, {
+      name: 'r',
+      expression: '4.5'
+    });
     const rebuilt = await adapter.syncDocument(widened);
     for (const objectId of projected.objectIds) {
       const state = rebuilt.sketchProjections?.[objectId];
@@ -566,9 +606,17 @@ describe('linked ellipse, spline and outline projection in the exact build', () 
 
   it('stores the v167 records, round-trips them and refuses them on an older version', async () => {
     const { document, bodyId } = extrudedProfile([
-      { objectKind: 'spline', method: 'fit', points: [
-        { x: 0, y: 0 }, { x: 5, y: 25 }, { x: 25, y: 30 }, { x: 40, y: 10 }, { x: 45, y: 0 }
-      ] },
+      {
+        objectKind: 'spline',
+        method: 'fit',
+        points: [
+          { x: 0, y: 0 },
+          { x: 5, y: 25 },
+          { x: 25, y: 30 },
+          { x: 40, y: 10 },
+          { x: 45, y: 0 }
+        ]
+      },
       { objectKind: 'line', x1: 45, y1: 0, x2: 0, y2: 0 }
     ]);
     const derived = await withLineage(document, bodyId);
@@ -582,12 +630,17 @@ describe('linked ellipse, spline and outline projection in the exact build', () 
       { bodyId, kind: 'edge', topologyId: top.topologyId, hash: top.hash },
       'unlinked'
     );
-    const saved = JSON.parse(JSON.stringify(projected.document)) as ProjectDocument;
+    const saved = JSON.parse(
+      JSON.stringify(projected.document)
+    ) as ProjectDocument;
     expect(saved.schemaVersion).toBe(PROJECT_DOCUMENT_SCHEMA_VERSION);
     expect(normalizeDocument(saved)).toEqual(projected.document);
     type Version = typeof PROJECT_DOCUMENT_SCHEMA_VERSION;
     expect(() =>
-      normalizeDocument({ ...structuredClone(saved), schemaVersion: 166 as Version })
+      normalizeDocument({
+        ...structuredClone(saved),
+        schemaVersion: 166 as Version
+      })
     ).toThrow(/require project schema v167/);
     // A label outside its own tolerance is refused as written.
     const spline = projected.objects[0]!;

@@ -78,14 +78,18 @@ function postDocument(withReference = true): ProjectDocument {
     }
   };
   const body = {
-    mesh: { kind: 'mesh', vertices: new Float32Array(), indices: new Uint32Array() },
+    mesh: {
+      kind: 'mesh',
+      vertices: new Float32Array(),
+      indices: new Uint32Array()
+    },
     topology: { faces: [wall], edges: [rim(0), rim(10)] }
   } as unknown as BodyRepresentation;
   return {
     ...document,
     derived: {
       ...document.derived,
-      bodyRepresentations: { [bodyId]: body } as never
+      bodyRepresentations: { [bodyId]: body }
     }
   };
 }

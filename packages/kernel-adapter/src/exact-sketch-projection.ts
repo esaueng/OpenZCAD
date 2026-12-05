@@ -467,12 +467,10 @@ export function silhouetteFaceOf(
   face: number
 ): SilhouetteFace {
   const surfaceType = kernel.getSurfaceType(face);
-  let record: Record<string, unknown> = {};
+  let record: Record<string, unknown>;
   try {
-    record = (JSON.parse(kernel.getAnalyticSurfaceParams(face)) ?? {}) as Record<
-      string,
-      unknown
-    >;
+    record = (JSON.parse(kernel.getAnalyticSurfaceParams(face)) ??
+      {}) as Record<string, unknown>;
   } catch {
     record = {};
   }
@@ -505,9 +503,7 @@ export function silhouetteFaceOf(
   );
   const edgeToFaces = solid === undefined ? {} : edgeToFaceMapOf(kernel, solid);
   const boundary = [...new Set(kernel.getFaceEdges(face))]
-    .filter(
-      (edge) => brepEdgeDisplayRole(kernel, edge, edgeToFaces) !== 'seam'
-    )
+    .filter((edge) => brepEdgeDisplayRole(kernel, edge, edgeToFaces) !== 'seam')
     .map((edge) => projectableEdgeCurve(kernel, edge));
   const interior: Vec3[] = [];
   if (surface.kind === 'sphere') {
@@ -517,7 +513,11 @@ export function silhouetteFaceOf(
       for (let index = 0; index + 2 < indices.length; index += 3) {
         const corner = (k: number) => indices[index + k]! * 3;
         interior.push({
-          x: (positions[corner(0)]! + positions[corner(1)]! + positions[corner(2)]!) / 3,
+          x:
+            (positions[corner(0)]! +
+              positions[corner(1)]! +
+              positions[corner(2)]!) /
+            3,
           y:
             (positions[corner(0) + 1]! +
               positions[corner(1) + 1]! +
@@ -611,7 +611,10 @@ export function projectableEdgeCurve(
     return { kind: 'unsupported', curveType };
   }
   const points = Array.from(kernel.sampleEdge(edge, MEASUREMENT_DEFLECTION));
-  const exact: Extract<ProjectableEdgeCurve, { kind: 'circle' | 'ellipse' }> | null =
+  const exact: Extract<
+    ProjectableEdgeCurve,
+    { kind: 'circle' | 'ellipse' }
+  > | null =
     curveType === 'CIRCLE'
       ? (() => {
           const circle = brepEdgeCircle(kernel, edge, points);

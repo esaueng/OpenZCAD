@@ -190,7 +190,8 @@ function intersect(a: Ranges, b: Ranges): Ranges {
 function contains(ranges: Ranges, angle: number): boolean {
   if (ranges === 'all') return true;
   return ranges.some(
-    ({ start, sweep }) => wrap(angle - start) <= sweep + ANGLE_TOLERANCE ||
+    ({ start, sweep }) =>
+      wrap(angle - start) <= sweep + ANGLE_TOLERANCE ||
       wrap(angle - start) >= TWO_PI - ANGLE_TOLERANCE
   );
 }
@@ -265,9 +266,7 @@ function revolutionExtent(
   radiusAt: (height: number) => number,
   size: number,
   name: string
-):
-  | { heights: [number, number]; coverage: Ranges }
-  | { reason: string } {
+): { heights: [number, number]; coverage: Ranges } | { reason: string } {
   const tolerance = size * ON_SURFACE_RELATIVE;
   const onSurface = (point: Vec3) =>
     Math.abs(
@@ -286,7 +285,8 @@ function revolutionExtent(
       // Along a generator: both ends at one angle (or one end on the apex).
       const a0 = angleOf(frame, curve.start);
       const a1 = angleOf(frame, curve.end);
-      const atApex = (point: Vec3) => length(radialOf(frame, point)) <= tolerance;
+      const atApex = (point: Vec3) =>
+        length(radialOf(frame, point)) <= tolerance;
       if (
         !atApex(curve.start) &&
         !atApex(curve.end) &&
@@ -341,7 +341,11 @@ function acrossDirection(axis: Vec3, basis: PlaneBasis): Vec3 {
   return u < 0 || (u === 0 && v < 0) ? scale(across, -1) : across;
 }
 
-function line(basis: PlaneBasis, from: Vec3, to: Vec3): SketchProjectionGeometry {
+function line(
+  basis: PlaneBasis,
+  from: Vec3,
+  to: Vec3
+): SketchProjectionGeometry {
   const start = projectPointToSketch(basis, from);
   const end = projectPointToSketch(basis, to);
   return { objectKind: 'line', x1: start.x, y1: start.y, x2: end.x, y2: end.y };
@@ -699,7 +703,9 @@ export function projectFaceSilhouette(
 }
 
 /** Whether a picked face is one whose outline (not boundary) projects. */
-export function isSilhouetteSurfaceType(surfaceType: string | undefined): boolean {
+export function isSilhouetteSurfaceType(
+  surfaceType: string | undefined
+): boolean {
   const type = surfaceType?.toLowerCase();
   return type === 'cylinder' || type === 'cone' || type === 'sphere';
 }
