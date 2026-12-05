@@ -9,23 +9,40 @@ import {
 describe('idleSketchStart', () => {
   it('starts on a picked planar face once the build is current', () => {
     expect(
-      idleSketchStart({ planarFace: true, datum: null, exactReady: true })
+      idleSketchStart({
+        commandRunning: false,
+        planarFace: true,
+        datum: null,
+        exactReady: true
+      })
     ).toEqual({ kind: 'face' });
     expect(
-      idleSketchStart({ planarFace: true, datum: null, exactReady: false })
+      idleSketchStart({
+        commandRunning: false,
+        planarFace: true,
+        datum: null,
+        exactReady: false
+      })
     ).toEqual({ kind: 'wait', reason: SKETCH_START_WAIT });
   });
 
   it('starts on a picked datum plane only when its frame is resolved', () => {
     const datum = { featureId: 'f-plane', name: 'Plane 1', resolved: true };
     expect(
-      idleSketchStart({ planarFace: false, datum, exactReady: true })
+      idleSketchStart({
+        commandRunning: false,
+        planarFace: false,
+        datum,
+        exactReady: true
+      })
     ).toEqual({ kind: 'datum', featureId: 'f-plane', name: 'Plane 1' });
     for (const pick of [
       { datum: { ...datum, resolved: false }, exactReady: true },
       { datum, exactReady: false }
     ]) {
-      expect(idleSketchStart({ planarFace: false, ...pick })).toEqual({
+      expect(
+        idleSketchStart({ commandRunning: false, planarFace: false, ...pick })
+      ).toEqual({
         kind: 'wait',
         reason: 'Waiting for exact geometry before sketching on Plane 1.'
       });
@@ -35,17 +52,44 @@ describe('idleSketchStart', () => {
   it('prefers the face and otherwise asks for a plane', () => {
     expect(
       idleSketchStart({
+        commandRunning: false,
         planarFace: true,
         datum: { featureId: 'f', name: 'Plane 1', resolved: true },
         exactReady: true
       })
     ).toEqual({ kind: 'face' });
     expect(
-      idleSketchStart({ planarFace: false, datum: null, exactReady: true })
+      idleSketchStart({
+        commandRunning: false,
+        planarFace: false,
+        datum: null,
+        exactReady: true
+      })
     ).toEqual({ kind: 'prompt' });
     expect(
-      idleSketchStart({ planarFace: false, datum: null, exactReady: false })
+      idleSketchStart({
+        commandRunning: false,
+        planarFace: false,
+        datum: null,
+        exactReady: false
+      })
     ).toEqual({ kind: 'prompt' });
+  });
+
+  it('asks for a plane over a running command instead of taking its pick', () => {
+    const datum = { featureId: 'f', name: 'Plane 1', resolved: true };
+    for (const planarFace of [true, false]) {
+      for (const exactReady of [true, false]) {
+        expect(
+          idleSketchStart({
+            commandRunning: true,
+            planarFace,
+            datum,
+            exactReady
+          })
+        ).toEqual({ kind: 'prompt' });
+      }
+    }
   });
 });
 

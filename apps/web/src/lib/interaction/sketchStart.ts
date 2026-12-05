@@ -17,6 +17,11 @@ export type IdleSketchStart =
   | { kind: 'prompt' };
 
 export interface IdleSketchPick {
+  /**
+   * A command card or in-place command is open: the Sketch tool replaces it
+   * and asks for a plane, as it always has, rather than taking its pick.
+   */
+  commandRunning: boolean;
   /** A planar face is picked (selected, or its drag handle armed). */
   planarFace: boolean;
   /** A datum plane is picked (its row or its quad), earlier than the tip. */
@@ -29,6 +34,7 @@ export const SKETCH_START_WAIT =
   'Edit not applied — the model is still preparing. Try again when it is ready.';
 
 export function idleSketchStart(pick: IdleSketchPick): IdleSketchStart {
+  if (pick.commandRunning) return { kind: 'prompt' };
   if (pick.planarFace) {
     // A face sketch is attached to the face's lineage, which the build on
     // screen must already hold; the prompt would only ask for it again.

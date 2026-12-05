@@ -202,6 +202,40 @@ test(
     await page.mouse.dblclick(boxAgain!.x, boxAgain!.y);
     await expect(rail).toHaveCount(0);
     await expect(canvas).toHaveAttribute('data-e2e-selected-bodies', /.+/);
+
+    // With the plane prompt open, a double-click on the sketch keeps the
+    // prompt and opens nothing.
+    await page.keyboard.press('Escape');
+    await blurFocus(page);
+    await page.keyboard.press('s');
+    const prompt = page.getByText('Pick a sketch plane', { exact: true });
+    await expect(prompt).toBeVisible();
+    await waitForStillViewport(page);
+    const [region] = await screenPoints(canvas, [[10, -10, 0]]);
+    await page.mouse.dblclick(region!.x, region!.y);
+    await page.waitForTimeout(500);
+    await expect(prompt).toBeVisible();
+    await expect(rail).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(prompt).toHaveCount(0);
+
+    // A pair whose first click answers an armed section pick cuts on the
+    // sketch's plane and stays out of the sketch: the double-click is judged
+    // by the state its first press found, not by the one that click left.
+    const sectionButton = page.getByRole('button', { name: /^Section view/ });
+    await sectionButton.click();
+    await page.getByRole('button', { name: 'Top (XY plane)' }).click();
+    const pick = page.getByRole('button', {
+      name: 'Pick a face or plane to cut on'
+    });
+    await pick.click();
+    await expect(pick).toHaveAttribute('aria-pressed', 'true');
+    await waitForStillViewport(page);
+    const [cutAt] = await screenPoints(canvas, [[10, -10, 0]]);
+    await page.mouse.dblclick(cutAt!.x, cutAt!.y);
+    await expect(status).toContainText('Section · Sketch 01');
+    await page.waitForTimeout(500);
+    await expect(rail).toHaveCount(0);
     expect(errors).toEqual([]);
   }
 );

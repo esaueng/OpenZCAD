@@ -13,7 +13,11 @@ prompt opens as before. A double-click on a finished sketch's curve or
 region re-opens that sketch in Select, through the same path as its History
 row's double-click; a touch double-tap takes the same route. Outside that,
 a double-click keeps its meaning (edge run, body, fit view), and inside a
-sketch it never re-enters another one. Body picks keep the quiet-stage
+sketch it never re-enters another one. The pair is judged by the state its
+first press found, so a double-click whose first click answers a section
+pick cuts on the sketch's plane without re-opening it. With a command card
+or in-place command open, the Sketch tool asks for a plane as before; only
+the selected datum's own edit card gives way to it. Body picks keep the quiet-stage
 boundary: while sketching, a click or double-click on a body neither selects
 it nor leaves the sketch, since leaving by acting elsewhere belongs to the
 sketch-overlay proposal (design review B1), which is still to be prototyped

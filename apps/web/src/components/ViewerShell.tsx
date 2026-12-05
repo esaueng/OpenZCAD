@@ -473,6 +473,7 @@ interface ViewerShellProps {
   onSelectSketchProfile(sketchId: string): void;
   /** S06: a double-clicked finished sketch; true when it was re-opened. */
   onEditSketch?(sketchId: string): boolean;
+  canEditSketch?(): boolean;
   onResizePrimitiveFace(commit: FaceResizeCommit): void;
   onMovePreviewChange(
     translation: MovePreview['translation'],
@@ -724,6 +725,7 @@ export function ViewerShell({
   facePickOverEdges = false,
   onSelectSketchProfile,
   onEditSketch,
+  canEditSketch,
   onResizePrimitiveFace,
   onMovePreviewChange,
   onContextMenu,
@@ -1307,6 +1309,7 @@ export function ViewerShell({
         facePickOverEdges={facePickOverEdges}
         onSelectSketchProfile={onSelectSketchProfile}
         onEditSketch={onEditSketch}
+        canEditSketch={canEditSketch}
         onResizePrimitiveFace={onResizePrimitiveFace}
         onMovePreviewChange={onMovePreviewChange}
         onContextMenu={onContextMenu}

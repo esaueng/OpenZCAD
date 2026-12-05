@@ -2093,6 +2093,12 @@ export interface ModelViewerProps {
    * the host re-opened the sketch; false keeps the double-click's meaning.
    */
   onEditSketch?(sketchId: string): boolean;
+  /**
+   * Whether a double-click may re-open a sketch now. Read at each press, so
+   * a pair whose first click ended a pick (a section plane, the plane
+   * prompt, a Move) is judged by the state it started in.
+   */
+  canEditSketch?(): boolean;
   onResizePrimitiveFace(commit: FaceResizeCommit): void;
   /**
    * Fired when a move-gizmo drag settles; values are already snapped. Not
@@ -3188,6 +3194,7 @@ export function ModelViewer({
   onSketchSelectObject,
   onSelectSketchProfile,
   onEditSketch,
+  canEditSketch,
   onResizePrimitiveFace,
   onMovePreviewChange,
   moveValuesSetterRef,
@@ -3357,6 +3364,8 @@ export function ModelViewer({
   onSelectSketchProfileRef.current = onSelectSketchProfile;
   const onEditSketchRef = useRef(onEditSketch);
   onEditSketchRef.current = onEditSketch;
+  const canEditSketchRef = useRef(canEditSketch);
+  canEditSketchRef.current = canEditSketch;
   const movePreviewRef = useRef(movePreview);
   movePreviewRef.current = movePreview;
   const moveCommitHoldRef = useRef(moveCommitHold);
@@ -8834,6 +8843,8 @@ export function ModelViewer({
 
     /** M10: when the last point pick landed, so its double click is ignored. */
     let lastPointPickAt: number | null = null;
+    /** S06: whether the last two presses could re-open a sketch. */
+    let sketchReentryPresses: [boolean, boolean] = [false, false];
 
     function selectAtPointer(event: PointerEvent) {
       // The release that got here was a click, not the end of a gesture.
@@ -13452,6 +13463,12 @@ export function ModelViewer({
     };
 
     const handlePointerDown = (event: PointerEvent) => {
+      sketchReentryPresses = [
+        sketchReentryPresses[1],
+        event.button === 0 &&
+          !sketchModeRef.current &&
+          (canEditSketchRef.current?.() ?? false)
+      ];
       if (
         sketchMovePointerGate.press(
           sketchMoveRef.current?.pointerId,
@@ -14930,7 +14947,13 @@ export function ModelViewer({
       // S06: a finished sketch's curve or region re-opens that sketch, as
       // its History row's double-click does.
       const reentry = sketchReentryId(picked, Boolean(sketchModeRef.current));
-      if (reentry && onEditSketchRef.current?.(reentry)) return;
+      if (
+        reentry &&
+        sketchReentryPresses[0] &&
+        sketchReentryPresses[1] &&
+        onEditSketchRef.current?.(reentry)
+      )
+        return;
       if (picked?.selection?.kind === 'edge' && picked.selection.topologyId) {
         const body = bodiesRef.current.find(
           (candidate) => candidate.bodyId === picked.selection?.bodyId

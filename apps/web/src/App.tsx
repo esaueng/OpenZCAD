@@ -4277,6 +4277,11 @@ export function App() {
     source: FeatureSelectionSource;
   } | null>(null);
   const requestedFeatureNodeId = selectedFeatureNode?.id ?? null;
+  /** S06: what launchTool read from the pick for the Sketch tool. */
+  const sketchStartRef = useRef<{
+    face: FaceTarget | null;
+    start: IdleSketchStart;
+  } | null>(null);
   const featureSelectionSource = selectedFeatureNode?.source ?? null;
   function selectFeatureNode(
     id: string | null,
@@ -14418,6 +14423,19 @@ export function App() {
       setStatus(holdReason, { unlogged: true });
       return;
     }
+    // S06: the Sketch tool follows the pick. Read here, before a running
+    // command is cancelled or an armed face handle dropped, and refused
+    // here, so a pick that is not ready yet leaves everything as it was.
+    sketchStartRef.current = null;
+    if (nextTool === 'sketch' && !modelingFeature) {
+      const face = selectedPlanarFaceTarget();
+      const start = idleSketchStartFor(face);
+      if (start.kind === 'wait') {
+        setStatus(start.reason, { refusal: true });
+        return;
+      }
+      sketchStartRef.current = { face, start };
+    }
     // Over a running boolean, another boolean switches its operation as the
     // Options menu does, keeping the bodies it holds (#1654).
     const operation = modelingFeature
@@ -15861,16 +15879,11 @@ export function App() {
     // pointer event that changed the selection and armed a handle — so the
     // captured `interaction` predates both. Reading it live is what lets the
     // disarm below actually fire for the handle the right-click just armed.
-    // S06: the Sketch tool follows the pick, read before the disarm below
-    // drops an armed face handle.
-    const sketchFace =
-      nextTool === 'sketch' ? selectedPlanarFaceTarget() : null;
-    const sketchStart =
-      nextTool === 'sketch' ? idleSketchStartFor(sketchFace) : null;
-    if (sketchStart?.kind === 'wait') {
-      setStatus(sketchStart.reason, { refusal: true });
-      return false;
-    }
+    // S06: the pick launchTool read for Sketch, before anything was reset.
+    const sketchPick = nextTool === 'sketch' ? sketchStartRef.current : null;
+    sketchStartRef.current = null;
+    const sketchFace = sketchPick?.face ?? null;
+    const sketchStart = sketchPick?.start ?? null;
     const liveInteraction = interactionRef.current;
     // A toolbar command owns the next gesture. Keep the body selection for
     // Move/boolean forms and release any armed handles or Extrude profile picks.
@@ -25791,6 +25804,7 @@ export function App() {
    * face, or a datum plane picked in the viewport or History, is the plane.
    */
   function idleSketchStartFor(face: FaceTarget | null): IdleSketchStart {
+    const command = inPlaceRef.current;
     const feature =
       featureSelectionSource === 'pinned' &&
       selectedFeature?.data.featureKind === 'datum-plane' &&
@@ -25800,7 +25814,15 @@ export function App() {
       )
         ? selectedFeature
         : null;
+    // A command card or an in-place command owns the pick; the selected
+    // datum's own edit card, which its row opens, does not.
+    const ownEdit = (featureId: string | undefined) =>
+      feature !== null && featureId === feature.featureId;
+    const commandRunning =
+      (tool !== null && !ownEdit(modelingEditFeature?.featureId)) ||
+      (command.active && !ownEdit(command.editing?.featureId));
     return idleSketchStart({
+      commandRunning,
       planarFace: face !== null,
       datum: feature
         ? {
@@ -25820,6 +25842,22 @@ export function App() {
    * it as its History row's double-click does. False keeps the double-click's
    * other meaning: with a command, a pick or Measure running, or read-only.
    */
+  function canEditSketchFromViewport(): boolean {
+    return !(
+      !managerRef.current?.document ||
+      editDisabledReason ||
+      tool !== null ||
+      inPlaceRef.current.active ||
+      interactionRef.current.mode === 'sketch' ||
+      measuring ||
+      sectionPick ||
+      faceRepair ||
+      datumRepair ||
+      toFacePick ||
+      movePreview
+    );
+  }
+
   function editSketchFromViewport(sketchId: string): boolean {
     const current = managerRef.current?.document;
     if (
@@ -25843,6 +25881,10 @@ export function App() {
         candidate.data.sketchId === sketchId
     );
     if (!feature) return false;
+    // The pair's first click selected the profile; History's re-entry
+    // starts with none, and so does this one.
+    setSelectedProfiles([]);
+    setSelectedSketchProfileId(null);
     editSketchFeatureInViewport(feature);
     return true;
   }
@@ -46533,6 +46575,7 @@ export function App() {
             tangentEdges={appSettings.viewport.tangentEdges}
             onSelectSketchProfile={handleSelectSketchProfile}
             onEditSketch={editSketchFromViewport}
+            canEditSketch={canEditSketchFromViewport}
             onResizePrimitiveFace={handleResizePrimitiveFace}
             onContextMenu={handleViewportContextMenu}
             onToggleGrid={() =>
