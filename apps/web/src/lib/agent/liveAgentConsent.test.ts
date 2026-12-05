@@ -431,6 +431,38 @@ describe('the live agent consent', () => {
     ).resolves.toMatchObject({ kind: 'ask', floor: 2 });
   });
 
+  it('a verification whose pin write failed still wins when its record lands between the reads', async () => {
+    const { deps, agentCtx } = account();
+    await allowLiveAgentConsent(USER, PROJECT, 0, deps);
+    // Storage is full: another verification's pin write (to 2) is lost,
+    // but its shorter revocation record is remembered, right after this
+    // check's first look at the remembered record in its final look.
+    const base = agentCtx.pins;
+    let remembered = false;
+    let injected = false;
+    const pins: consentModule.ConsentPinStore = {
+      read: (...args) => base.read(...args),
+      write: (...args) => base.write(...args),
+      seen: async (...args) => {
+        const result = await base.seen!(...args);
+        if (remembered && !injected) {
+          injected = true;
+          await base.remember!(USER, PROJECT, 2, 'revocation');
+        }
+        return result;
+      },
+      remember: async (...args) => {
+        await base.remember!(...args);
+        remembered = true;
+      }
+    };
+    await expect(
+      checkLiveAgentConsent(USER, PROJECT, {
+        context: () => ({ ...agentCtx, pins })
+      })
+    ).resolves.toMatchObject({ kind: 'ask', floor: 2 });
+  });
+
   it('keeps the first record remembered at a sequence', async () => {
     const pins = consentModule.memoryConsentPins('live-agent');
     await pins.remember!(USER, PROJECT, 2, 'revocation');

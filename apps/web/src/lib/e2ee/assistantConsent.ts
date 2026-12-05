@@ -483,21 +483,32 @@ async function verify(
    */
   const overtaken = async (): Promise<AssistantConsentState | null> => {
     if (!strict) return null;
-    // The remembered record first, then the pin: a verification writes the
-    // pin, then the record. Read in the other order, a pin still old means
-    // the record read before it was current too, and a newer verification
-    // between the two reads shows in the pin.
-    const seen = await ctx.pins.seen?.(ctx.userId, projectId);
+    // The remembered record, the pin, then the record again. A
+    // verification writes the pin, then the record: one landing between
+    // the reads shows in the pin, or, when its pin write failed (storage
+    // full), in the second record read.
+    const first = await ctx.pins.seen?.(ctx.userId, projectId);
     const now = await ctx.pins.read(ctx.userId, projectId);
+    const last = await ctx.pins.seen?.(ctx.userId, projectId);
+    const newer = (
+      seen: { sequence: number; record: string } | null | undefined
+    ) =>
+      !!seen &&
+      (seen.sequence > opened.sequence ||
+        (seen.sequence === opened.sequence && seen.record !== stored.record));
     return (now !== null && opened.sequence < now) ||
-      (seen &&
-        (seen.sequence > opened.sequence ||
-          (seen.sequence === opened.sequence && seen.record !== stored.record)))
+      newer(first) ||
+      newer(last)
       ? {
           kind: 'refused',
           reason: 'rollback',
           message: recordsOf(ctx).rollback,
-          floor: Math.max(floor, now ?? 0, seen?.sequence ?? 0)
+          floor: Math.max(
+            floor,
+            now ?? 0,
+            first?.sequence ?? 0,
+            last?.sequence ?? 0
+          )
         }
       : null;
   };
