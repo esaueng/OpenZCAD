@@ -157,11 +157,13 @@ export async function sketchEntitiesEditCommands(
   /** Relation changes that ride the same edit, applied before the solve. */
   relations: readonly AnyCommand[] = [],
   /**
-   * S05: every position field must land as asked, including the ones the
-   * edit left as they were. A rigid move of several entities is broken
-   * just as much by a member sliding along an axis the drag did not move.
+   * S05: the edited entities must land exactly where they were put, as one
+   * rigid move: every solved point of each, including the ones the edit
+   * left alone, is checked against the requested geometry. A member
+   * sliding along an axis the drag did not move breaks the move as much
+   * as one that stays behind.
    */
-  options: { everyField?: boolean } = {}
+  options: { rigid?: boolean } = {}
 ): Promise<AnyCommand[]> {
   const befores = updates.map(({ objectId }) => {
     const before = ownEntry(base.nodes, objectId);
@@ -187,14 +189,10 @@ export async function sketchEntitiesEditCommands(
     );
   }
   const solved = solvedSketchCommands(prospective, sketchId, outcome);
-  const everyField = options.everyField === true;
-  const firstMiss = unkeptRequest(
-    prospective,
-    solved,
-    updates,
-    befores,
-    everyField
-  );
+  const rigid = options.rigid === true;
+  const firstMiss =
+    unkeptRequest(prospective, solved, updates, befores) ??
+    (rigid ? rigidMoveMiss(prospective, updates, outcome) : undefined);
   if (!firstMiss) return [...commands, ...solved];
   // A free solve settled by moving what the user changed, say a pattern's
   // source back toward its instances. Hold the edited entities where they
@@ -205,13 +203,9 @@ export async function sketchEntitiesEditCommands(
   let miss = firstMiss;
   if (held.converged && !held.rolledBack) {
     const followed = solvedSketchCommands(prospective, sketchId, held);
-    const heldMiss = unkeptRequest(
-      prospective,
-      followed,
-      updates,
-      befores,
-      everyField
-    );
+    const heldMiss =
+      unkeptRequest(prospective, followed, updates, befores) ??
+      (rigid ? rigidMoveMiss(prospective, updates, held) : undefined);
     if (!heldMiss) return [...commands, ...followed];
     miss = heldMiss;
   }
@@ -262,7 +256,7 @@ export async function sketchSelectionMoveCommands(
         solve,
         label,
         [],
-        { everyField: true }
+        { rigid: true }
       )
     };
   } catch (error) {
@@ -317,8 +311,7 @@ function unkeptRequest(
   prospective: ProjectDocument,
   solved: AnyCommand[],
   updates: readonly { objectId: EntityId; data: SketchObjectData }[],
-  befores: readonly { data: SketchObjectData }[],
-  everyField = false
+  befores: readonly { data: SketchObjectData }[]
 ): UnkeptRequest | undefined {
   const after = apply(prospective, solved);
   const scope = getParameterScope(prospective).scope;
@@ -338,9 +331,7 @@ function unkeptRequest(
       ) {
         const miss = unkeptSplinePoint(
           data.points,
-          before.data.objectKind === 'spline' && !everyField
-            ? before.data.points
-            : [],
+          before.data.objectKind === 'spline' ? before.data.points : [],
           result.data.points,
           resolve
         );
@@ -348,7 +339,7 @@ function unkeptRequest(
         continue;
       }
       if (
-        (requested === previous && !everyField) ||
+        requested === previous ||
         requested === actual ||
         !(typeof requested === 'number' || typeof requested === 'string') ||
         !(typeof actual === 'number' || typeof actual === 'string')
@@ -358,23 +349,7 @@ function unkeptRequest(
       // resolve to the requested result remain valid driving inputs.
       const wanted = resolve(requested);
       const landed = resolve(actual);
-      if (requested !== previous) {
-        if (Math.abs(wanted - landed) > 1e-9) {
-          return { requested: wanted, actual: landed };
-        }
-        continue;
-      }
-      // A field the edit left alone, checked only for a rigid move, may
-      // carry solver roundoff (an arc's angles rebuilt from its points far
-      // from the origin). It is held to the model's length tolerance in
-      // model units: an angle by how far it moves the point it places, so a
-      // huge arc cannot swing its end off by a visible distance unnoticed.
-      const drift = key.endsWith('Deg')
-        ? Math.abs(wanted - landed) *
-          (Math.PI / 180) *
-          angleReach(result.data, resolve)
-        : Math.abs(wanted - landed);
-      if (!(drift <= MODEL_LENGTH_TOLERANCE)) {
+      if (Math.abs(wanted - landed) > 1e-9) {
         return { requested: wanted, actual: landed };
       }
     }
@@ -382,35 +357,166 @@ function unkeptRequest(
   return undefined;
 }
 
+/** Where a solve may leave a point and still count as not moved. */
+function pointTolerance(...values: number[]): number {
+  // The model's length tolerance, or the float resolution at this
+  // magnitude where that is coarser (an approximation: geometry ten
+  // billion units out cannot be told apart below about 1e-4).
+  return Math.max(
+    MODEL_LENGTH_TOLERANCE,
+    64 * Number.EPSILON * Math.max(1, ...values.map(Math.abs))
+  );
+}
+
 /**
- * How far from its centre an object's angle fields place a point, in model
- * units: the radius an arc's end angles turn, an ellipse's larger radius,
- * half a rectangle's diagonal, a text's run. One unit when none applies.
+ * Points, and sizes as lengths, that fix an object's solved geometry, from
+ * the solver's own read-back shape. Null for a kind the check cannot read.
  */
-function angleReach(
+function rigidSamples(
+  object:
+    | SketchSolveOutcome['objects'][number]
+    | {
+        kind: string;
+        [key: string]: unknown;
+      }
+): number[][] | null {
+  const n = (value: unknown) => Number(value);
+  const o = object as Record<string, unknown> & { kind: string };
+  const turn = (cx: number, cy: number, r: number, deg: number) => [
+    cx + r * Math.cos((deg * Math.PI) / 180),
+    cy + r * Math.sin((deg * Math.PI) / 180)
+  ];
+  switch (o.kind) {
+    case 'line':
+      return [
+        [n(o.x1), n(o.y1)],
+        [n(o.x2), n(o.y2)]
+      ];
+    case 'point':
+      return [[n(o.x), n(o.y)]];
+    case 'circle':
+      return [[n(o.centerX), n(o.centerY)], [n(o.radius)]];
+    case 'arc': {
+      const [cx, cy, r] = [n(o.centerX), n(o.centerY), n(o.radius)];
+      return [
+        [cx, cy],
+        turn(cx, cy, r, n(o.startAngleDeg)),
+        turn(cx, cy, r, n(o.endAngleDeg)),
+        [r]
+      ];
+    }
+    case 'ellipse': {
+      const [cx, cy, rx] = [n(o.centerX), n(o.centerY), n(o.radiusX)];
+      return [
+        [cx, cy],
+        turn(cx, cy, rx, n(o.rotationDeg)),
+        [rx],
+        [n(o.radiusY)]
+      ];
+    }
+    case 'spline':
+      return (o.points as { x: unknown; y: unknown }[]).map((p) => [
+        n(p.x),
+        n(p.y)
+      ]);
+    default:
+      return null;
+  }
+}
+
+/** The requested data in the solver's read-back shape, for `rigidSamples`. */
+function requestedShape(
   data: SketchObjectData,
   resolve: (value: ParamValue) => number
-): number {
-  const size = (() => {
-    switch (data.objectKind) {
-      case 'arc':
-      case 'circle':
-      case 'polygon':
-        return Math.abs(resolve(data.radius));
-      case 'ellipse':
-        return Math.max(
-          Math.abs(resolve(data.radiusX)),
-          Math.abs(resolve(data.radiusY))
-        );
-      case 'rectangle':
-        return Math.hypot(resolve(data.width), resolve(data.height)) / 2;
-      case 'text':
-        return Math.abs(resolve(data.size)) * Math.max(1, data.text.length);
-      default:
-        return 1;
+): { kind: string; [key: string]: unknown } | null {
+  switch (data.objectKind) {
+    case 'line':
+      return {
+        kind: 'line',
+        x1: resolve(data.x1),
+        y1: resolve(data.y1),
+        x2: resolve(data.x2),
+        y2: resolve(data.y2)
+      };
+    case 'point':
+      return { kind: 'point', x: resolve(data.x), y: resolve(data.y) };
+    case 'circle':
+      return {
+        kind: 'circle',
+        centerX: resolve(data.centerX),
+        centerY: resolve(data.centerY),
+        radius: resolve(data.radius)
+      };
+    case 'arc':
+      return {
+        kind: 'arc',
+        centerX: resolve(data.centerX),
+        centerY: resolve(data.centerY),
+        radius: resolve(data.radius),
+        startAngleDeg: resolve(data.startAngleDeg),
+        endAngleDeg: resolve(data.endAngleDeg)
+      };
+    case 'ellipse':
+      return {
+        kind: 'ellipse',
+        centerX: resolve(data.centerX),
+        centerY: resolve(data.centerY),
+        radiusX: resolve(data.radiusX),
+        radiusY: resolve(data.radiusY),
+        rotationDeg: resolve(data.rotationDeg)
+      };
+    case 'spline':
+      return {
+        kind: 'spline',
+        points: data.points.map((point) => ({
+          x: resolve(point.x),
+          y: resolve(point.y)
+        }))
+      };
+    default:
+      return null;
+  }
+}
+
+/**
+ * S05: the first edited entity whose solved geometry is not where the edit
+ * put it. Read from the solve itself, before the solve-to-command step
+ * drops changes under its own cutoffs: an arc's start angle corrected by
+ * under a nano-degree still moves a point a million units out by more than
+ * the model tolerance. Undefined when every point landed.
+ */
+function rigidMoveMiss(
+  prospective: ProjectDocument,
+  updates: readonly { objectId: EntityId; data: SketchObjectData }[],
+  outcome: SketchSolveOutcome
+): UnkeptRequest | undefined {
+  const scope = getParameterScope(prospective).scope;
+  const resolve = (value: ParamValue) =>
+    resolveParamValue(value, scope, undefined, prospective.units);
+  for (const { objectId, data } of updates) {
+    const solvedObject = outcome.objects.find(
+      (object) => object.objectId === objectId
+    );
+    const requested = requestedShape(data, resolve);
+    // Geometry the solve does not carry (text, legacy composites) is
+    // written as asked.
+    if (!solvedObject || !requested) continue;
+    const want = rigidSamples(requested);
+    const got = rigidSamples(solvedObject);
+    if (!want || !got || want.length !== got.length) {
+      return { requested: Number.NaN };
     }
-  })();
-  return Number.isFinite(size) && size > 1 ? size : 1;
+    for (const [index, sample] of want.entries()) {
+      const landed = got[index]!;
+      const gap = Math.hypot(
+        ...sample.map((value, axis) => value - (landed[axis] ?? Number.NaN))
+      );
+      if (!(gap <= pointTolerance(...sample, ...landed))) {
+        return { requested: sample[0]!, actual: landed[0] };
+      }
+    }
+  }
+  return undefined;
 }
 
 /**

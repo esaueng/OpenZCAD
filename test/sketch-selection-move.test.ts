@@ -552,6 +552,76 @@ describe('S05 multi-selection drag on the pinned kernel', () => {
     ).rejects.toBeInstanceOf(SketchEditUnkeptError);
   });
 
+  it('a lock missed by ten times the model tolerance is caught, though the angle that would miss it is under a nano-degree', async () => {
+    // As above with (0, 0.00001): the solve corrects the start angle by
+    // about 5.7e-10 degrees, under the solve-to-command cutoff, yet the
+    // start would sit 1e-5 off its lock. The solve itself is checked.
+    const fixture = looseSketch([
+      {
+        objectKind: 'arc',
+        centerX: 0,
+        centerY: 0,
+        radius: 1_000_000,
+        startAngleDeg: 0,
+        endAngleDeg: 10
+      },
+      { objectKind: 'line', x1: 10, y1: 10, x2: 20, y2: 10 }
+    ]);
+    const [arcId, lineId] = fixture.ids as [string, string];
+    fixture.constrain({
+      constraintKind: 'lock',
+      point: point(arcId, 'start'),
+      x: 1_000_000,
+      y: 0
+    });
+    await expect(
+      sketchSelectionMoveCommands(
+        fixture.manager.document,
+        fixture.sketchId,
+        fixture.moved([arcId, lineId], 0, 0.00001),
+        fixture.solve
+      )
+    ).rejects.toBeInstanceOf(SketchEditUnkeptError);
+  });
+
+  it('read-back roundoff ten billion units out does not refuse a free move', async () => {
+    const fixture = looseSketch([
+      {
+        objectKind: 'arc',
+        centerX: 9_999_999_999,
+        centerY: 10_000_000_000,
+        radius: 1_000,
+        startAngleDeg: 30.693,
+        endAngleDeg: 149.307
+      },
+      {
+        objectKind: 'line',
+        x1: 9_999_999_000,
+        y1: 10_000_000_000,
+        x2: 9_999_999_010,
+        y2: 10_000_000_000
+      },
+      { objectKind: 'line', x1: 0, y1: 0, x2: 5, y2: 0 }
+    ]);
+    const [arcId, lineId, lockedId] = fixture.ids as [string, string, string];
+    fixture.constrain({
+      constraintKind: 'lock',
+      point: point(lockedId, 'start'),
+      x: 0,
+      y: 0
+    });
+    const { label, commands } = await sketchSelectionMoveCommands(
+      fixture.manager.document,
+      fixture.sketchId,
+      fixture.moved([arcId, lineId], 1, 0),
+      fixture.solve
+    );
+    fixture.manager.execute(composeCommands(label, commands));
+    const arc = fixture.data(arcId) as unknown as Record<string, number>;
+    expect(arc.centerX).toBe(10_000_000_000);
+    expect(arc.centerY).toBe(10_000_000_000);
+  });
+
   it('a relation anchored on a spline end still lets that end move', async () => {
     // Relation apply holds its first pick by point. A spline start held
     // that way stays free, so Coincident onto a line whose far end is
