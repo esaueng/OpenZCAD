@@ -1,5 +1,5 @@
 import { rigidImportedSource } from '@openzcad/document-core';
-import { analysedTopology, ownEntry } from '@openzcad/shared';
+import { ownEntry } from '@openzcad/shared';
 import type {
   BodyId,
   ProjectDocument,
@@ -26,35 +26,28 @@ export function growingHolderProposalTarget(
   document: ProjectDocument,
   selection: Pick<CadSelectionContext, 'bodyIds'>
 ): GrowingHolderProposalTarget | null {
-  const eligible = document.bodyOrder.flatMap((bodyId) => {
+  if (selection.bodyIds.length > 1) return null;
+  const selected = selection.bodyIds[0];
+  let target: GrowingHolderProposalTarget | null = null;
+  for (const bodyId of document.bodyOrder) {
+    if (selected !== undefined && bodyId !== selected) continue;
     const body = ownEntry(document.derived.bodyRepresentations, bodyId);
-    // W01 S3: the opening is measured by the body's exact analysis.
-    const recognition = analysedTopology(body)?.recognizedOpening;
-    if (
-      !body ||
-      body.consumed ||
-      body.source !== 'imported-step' ||
-      !recognition ||
-      recognition.status !== 'recognized'
-    )
-      return [];
+    if (!body || body.consumed || body.source !== 'imported-step') continue;
     const imported = rigidImportedSource(document, bodyId);
     if (
       !imported ||
       imported.source.data.featureKind !== 'imported-step' ||
       imported.source.data.planarEmboss
     )
-      return [];
-    return [{ bodyId, name: body.name, opening: recognition.opening }];
-  });
-  if (selection.bodyIds.length === 1) {
-    return (
-      eligible.find((body) => body.bodyId === selection.bodyIds[0]) ?? null
-    );
+      continue;
+    // A pending eligible body could add an opening and change the choice.
+    if (body.analysis === 'pending') return null;
+    const recognition = body.topology?.recognizedOpening;
+    if (recognition?.status !== 'recognized') continue;
+    if (target) return null;
+    target = { bodyId, name: body.name, opening: recognition.opening };
   }
-  return selection.bodyIds.length === 0 && eligible.length === 1
-    ? eligible[0]!
-    : null;
+  return target;
 }
 
 const millimetres = (value: number, units: ProjectDocument['units']) =>

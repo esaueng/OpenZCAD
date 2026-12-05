@@ -100,6 +100,11 @@ export class ProjectionSender {
 
   constructor(private readonly session: string = crypto.randomUUID()) {}
 
+  /** The last frame exceeded the retained base's mesh budget. */
+  get requiresFullFrame(): boolean {
+    return this.unretained;
+  }
+
   encode(projectId: string, state: State, full = false): ProjectionPacket {
     const reset = full || this.unretained || projectId !== this.projectId;
     const previous = reset ? {} : this.bodies;

@@ -529,10 +529,10 @@ export type GeometryWorkerRequest =
     }
   | {
       /**
-       * The main thread adopted a checked result as the live state without
-       * a broadcast (`adoptValidatedResult`): only a draft display of this
-       * content may still be refined. Handled outside the queue, with no
-       * reply, and never cancels idle work of the same content.
+       * The main thread adopted a checked result or retained its ready
+       * geometry across a presentation edit without another broadcast.
+       * Handled outside the queue, with no reply. Idle work for this
+       * same content can continue.
        */
       type: 'live-content';
       /** Identifies a checked result the main thread actually committed. */
@@ -540,6 +540,8 @@ export type GeometryWorkerRequest =
       projectId: ProjectId;
       /** `geometryContentKey` of the adopted document. */
       contentKey: string;
+      /** A presentation edit retained the current broadcast at this version. */
+      version?: number;
     }
   | {
       /**
@@ -911,6 +913,7 @@ export type GeometryWorkerResult =
       projectId: ProjectId;
       version: number;
       transient?: boolean;
+      analysisCompletion?: true;
       packet: ProjectionPacket;
     }
   | {
@@ -3079,6 +3082,7 @@ async function refineCommittedDisplay(
  */
 interface PendingAnalysisCompletion {
   sync: Extract<GeometryWorkerRequest, { type: 'sync' }>;
+  liveVersion: number;
   broadcastToken: number | null;
   contentKey: string;
   /** Bodies something on screen asked for, analysed first. */
@@ -3109,6 +3113,7 @@ function notePendingAnalysis(
   const previous = pendingAnalysisCompletion;
   pendingAnalysisCompletion = {
     sync,
+    liveVersion: sync.document.version,
     broadcastToken,
     contentKey: geometryContentKey(sync.document),
     // A demand for this document that reached the worker first still holds.
@@ -3175,7 +3180,7 @@ function noteAnalysisDemand(
   if (
     !pending ||
     pending.sync.document.projectId !== demand.projectId ||
-    pending.sync.document.version !== demand.version
+    pending.liveVersion !== demand.version
   )
     return;
   const fresh = demand.bodyIds.filter(
@@ -3197,11 +3202,16 @@ async function completePendingAnalysis(
   request: Extract<GeometryWorkerRequest, { type: 'complete-analysis' }>
 ): Promise<boolean> {
   const pending = nextAnalysisCompletion();
-  if (!pending || pending.sync !== request.sync || request.serial !== workRequestSerial) return true;
+  if (
+    !pending ||
+    pending.sync !== request.sync ||
+    request.serial !== workRequestSerial
+  )
+    return true;
   const exact = exactKernelStatus === 'ready' ? await exactKernelPromise : null;
   if (!exact) return false;
   const { sync } = request;
-  const document = sync.document;
+  const input = { ...sync.document, version: pending.liveVersion };
   const serial = workRequestSerial;
   const demandSerial = analysisDemandSerial;
   const retired = () =>
@@ -3209,7 +3219,7 @@ async function completePendingAnalysis(
     !broadcastGate.isCurrent(pending.broadcastToken);
   try {
     const result = await exact.syncDocument(
-      document,
+      input,
       undefined,
       undefined,
       undefined,
@@ -3228,10 +3238,26 @@ async function completePendingAnalysis(
       }
     );
     if (retired()) return true;
+    const document =
+      input.version === pending.liveVersion
+        ? input
+        : { ...input, version: pending.liveVersion };
     const transient = exact.hasTransientFailures(result);
     if (transient) transientResults.add(result);
     lastExactSyncKey = pending.contentKey;
     lastExactSyncEpoch = exact.currentMassPropertiesEpoch();
+    const stillPending = hasPendingAnalysis(result);
+    const remainingDemands = pending.demanded.filter(
+      (bodyId) => result.bodyRepresentations[bodyId]?.analysis === 'pending'
+    );
+    // Large streams cannot send a delta without retaining another mesh base.
+    // Publish their final result, and immediately surface any demanded body.
+    if (
+      stillPending &&
+      projectionSender.requiresFullFrame &&
+      remainingDemands.length === pending.demanded.length
+    )
+      return true;
     const derived = rebindSketchGeometryForContent(
       document,
       result,
@@ -3252,15 +3278,14 @@ async function completePendingAnalysis(
         type: 'projection-delta',
         projectId: document.projectId,
         version: document.version,
+        analysisCompletion: true,
         ...(transient ? { transient: true } : {}),
         packet
       } satisfies GeometryWorkerResult,
       { transfer: projectionTransferables(packet) }
     );
-    if (hasPendingAnalysis(result)) {
-      pending.demanded = pending.demanded.filter(
-        (bodyId) => result.bodyRepresentations[bodyId]?.analysis === 'pending'
-      );
+    if (stillPending) {
+      pending.demanded = remainingDemands;
       return true;
     }
     pendingAnalysisCompletion = null;
@@ -3307,21 +3332,35 @@ self.onmessage = (event: MessageEvent<GeometryWorkerRequest>) => {
     void loadExactKernel();
     return;
   }
-  // Not input either: it only says which draft display is on screen.
+  // With no new geometry to build, let idle work follow the live revision.
   if (event.data.type === 'live-content') {
-    noteLiveContent(event.data);
+    const live = event.data;
+    noteLiveContent(live);
     // A checked result adopted without a broadcast: the broadcast's own
     // result is no longer what is live.
-    if (liveCapturable?.contentKey !== event.data.contentKey)
-      liveCapturable = null;
-    // Nor is the analysis of other content still worth running.
     if (
-      pendingAnalysisCompletion &&
-      (pendingAnalysisCompletion.sync.document.projectId !==
-        event.data.projectId ||
-        pendingAnalysisCompletion.contentKey !== event.data.contentKey)
+      liveCapturable?.contentKey !== live.contentKey ||
+      liveCapturable.document.projectId !== live.projectId
     )
-      pendingAnalysisCompletion = null;
+      liveCapturable = null;
+    else if (
+      live.version !== undefined &&
+      liveCapturable.document.version !== live.version
+    )
+      noteLiveCapturable({
+        ...liveCapturable,
+        document: { ...liveCapturable.document, version: live.version }
+      });
+    // Nor is the analysis of other content still worth running.
+    const pending = pendingAnalysisCompletion;
+    if (pending) {
+      if (
+        pending.sync.document.projectId !== live.projectId ||
+        pending.contentKey !== live.contentKey
+      )
+        pendingAnalysisCompletion = null;
+      else if (live.version !== undefined) pending.liveVersion = live.version;
+    }
     const checked = checkedCapturable;
     checkedCapturable = null;
     if (
