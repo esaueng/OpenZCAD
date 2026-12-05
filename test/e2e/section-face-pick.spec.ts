@@ -331,22 +331,16 @@ test('Assemble refuses a section pick and ends one armed in Build', async ({
   await expect(pick).toHaveAttribute('aria-pressed', 'true');
 
   // Assemble's viewport takes the primary click for its own picks: the
-  // pick ends there, and the palette's Pick is refused.
+  // pick ends there, and the palette's Pick is disabled, saying why.
   const assemble = page.getByRole('button', { name: 'Assemble', exact: true });
   await assemble.click();
   await expect(assemble).toHaveAttribute('aria-pressed', 'true');
   const field = page.getByRole('combobox', { name: 'Search commands' });
   const options = page.getByRole('listbox', { name: 'Commands' });
   await field.fill('/section pick');
-  await expect(options.getByRole('option').first()).toContainText(
-    'Section: pick a plane'
-  );
-  await page.keyboard.press('Enter');
-  await expect(page.getByRole('contentinfo')).toContainText(
-    'Pick a section plane in Build or View.'
-  );
-  await field.fill('/section pick');
-  await expect(options.getByRole('option').first()).toContainText(
-    'Section: pick a plane'
-  );
+  const row = options.getByRole('option', {
+    name: /^Section: pick a face or plane/
+  });
+  await expect(row).toHaveAttribute('aria-disabled', 'true');
+  await expect(row).toContainText('Pick a section plane in Build or View.');
 });

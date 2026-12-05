@@ -1405,7 +1405,11 @@ import {
   carrySectionOffset,
   sectionRangeForBodies
 } from './lib/sectionAxisRange';
-import { SECTION_PICK_PROMPT, sectionCutOnFace } from './lib/sectionFacePick';
+import {
+  SECTION_PICK_NOTHING,
+  SECTION_PICK_PROMPT,
+  sectionCutOnFace
+} from './lib/sectionFacePick';
 import {
   SECTION_ON_PLANE_LABEL,
   sectionAxisOfOriginPlane,
@@ -17240,29 +17244,17 @@ export function App() {
   }
 
   /**
-   * The section panel's Pick: arms a pick of a flat face to cut on, or,
-   * armed, cancels it. Refused while something else owns the model's
-   * clicks (a tool, a command, Measure, a sketch, a re-pick, a Move).
+   * Why Pick cannot arm now, or null: nothing to cut, or something else
+   * owns the model's clicks (Assemble, a tool, a command, Measure, a sketch,
+   * a re-pick, a Move). The palette's row gives the same reason.
    */
-  function toggleSectionPick() {
-    if (sectionPick) {
-      setSectionPick(false);
-      setStatus('Section pick canceled.', { immediate: true });
-      return;
-    }
+  function sectionPickRefusal(): string | null {
     if (!viewerBodies.some((body) => !body.consumed)) {
-      setStatus('Nothing to cut yet · add or show a body first.', {
-        immediate: true
-      });
-      return;
+      return SECTION_PICK_NOTHING;
     }
-    if (assembleMode) {
-      // Assemble's viewport takes every primary click for its own picks.
-      setStatus('Pick a section plane in Build or View.', { refusal: true });
-      return;
-    }
-    if (
-      measuring ||
+    // Assemble's viewport takes every primary click for its own picks.
+    if (assembleMode) return 'Pick a section plane in Build or View.';
+    return measuring ||
       tool !== null ||
       inPlaceRef.current.active ||
       interaction.mode === 'sketch' ||
@@ -17272,14 +17264,43 @@ export function App() {
       extrudeEditRef.current !== null ||
       movePreview !== null ||
       commentPlacingRef.current
-    ) {
-      setStatus('Finish or cancel what is open, then pick the section plane.', {
-        refusal: true
-      });
+      ? 'Finish or cancel what is open, then pick the section plane.'
+      : null;
+  }
+
+  /**
+   * The armed pick's prompt on the status line. Not in the compact View
+   * tray, which stands its own over the stage, with Cancel: the line is
+   * cleared there rather than say it twice.
+   */
+  function promptSectionPick(immediate = false) {
+    setStatus(compactShell && viewMode ? '' : SECTION_PICK_PROMPT, {
+      immediate
+    });
+  }
+
+  /**
+   * The section panel's Pick: arms a pick of a flat face to cut on, or,
+   * armed, cancels it. Refused while {@link sectionPickRefusal} says why.
+   */
+  function toggleSectionPick() {
+    if (sectionPick) {
+      setSectionPick(false);
+      setStatus('Section pick canceled.', { immediate: true });
+      return;
+    }
+    const refusal = sectionPickRefusal();
+    if (refusal) {
+      setStatus(
+        refusal,
+        refusal === SECTION_PICK_NOTHING
+          ? { immediate: true }
+          : { refusal: true }
+      );
       return;
     }
     setSectionPick(true);
-    setStatus(SECTION_PICK_PROMPT, { immediate: true });
+    promptSectionPick(true);
   }
 
   /**
@@ -17289,7 +17310,7 @@ export function App() {
    */
   function handleSectionPick(selection: TopologySelection | null) {
     if (!selection) {
-      setStatus(SECTION_PICK_PROMPT);
+      promptSectionPick();
       return;
     }
     if (sectionPickWhileUpdating()) return;
@@ -42364,12 +42385,13 @@ export function App() {
     {
       id: 'view-section-pick',
       label: sectionPick
-        ? 'Section: cancel the plane pick'
-        : 'Section: pick a plane',
+        ? 'Section: cancel the pick'
+        : 'Section: pick a face or plane',
       group: 'View',
       keywords: ['section', 'cut', 'clip', 'plane', 'face', 'pick'],
       icon: <SquareSplitVertical size={16} aria-hidden="true" />,
-      disabledReason: viewerBodies.length === 0 ? 'Create a body first' : null,
+      // Armed, it cancels, which is never refused.
+      disabledReason: sectionPick ? null : sectionPickRefusal(),
       run: toggleSectionPick
     },
     {

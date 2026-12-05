@@ -16,6 +16,10 @@ import { sectionSliderStep, snapSectionOffset } from './sectionAxisRange';
 export const SECTION_PICK_PROMPT =
   'Section: click a flat face or a plane · Esc cancels';
 
+/** Why a pick cannot arm with no body on screen to cut. */
+export const SECTION_PICK_NOTHING =
+  'Nothing to cut yet · add or show a body first.';
+
 /** The status line for a pick that has no plane to cut on. */
 export const SECTION_PICK_REFUSAL = 'Pick a flat face or a plane';
 

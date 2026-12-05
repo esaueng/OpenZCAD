@@ -634,7 +634,9 @@ export function SectionToolbox({
               </button>
             </Tooltip>
           ) : null}
-          {picking ? (
+          {/* The compact sheet's stage prompt says this, with Cancel: the
+              page, opened again while armed, does not say it twice. */}
+          {picking && !inline ? (
             <p className="rail-section-source is-picking" role="status">
               Click a face or a plane · Esc cancels
             </p>

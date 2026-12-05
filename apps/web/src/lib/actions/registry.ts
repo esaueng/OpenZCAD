@@ -129,6 +129,8 @@ export const COMPACT_ENTRIES: Readonly<
   // body's visibility, whose home is View's tray below.
   'feature-rename': 'action-sheet',
   'view-normal-to-face': 'action-sheet',
+  // A sketch's or a datum's row: its section, from the same sheet.
+  'view-section-on-plane': 'action-sheet',
   // The selection chip's sheet: the double-click picks and the filter.
   'selection-whole-body': 'selection-sheet',
   'selection-filter': 'selection-sheet',
@@ -180,6 +182,8 @@ export const COMPACT_ENTRIES: Readonly<
   // menu; its parameters and configurations are document rows, not actions.
   'view-measure': 'view-tray',
   'view-section': 'view-tray',
+  // The Section page's Pick, and its Re-pick once the cut's source is gone.
+  'view-section-pick': 'view-tray',
   'view-display': 'view-tray',
   'view-xray': 'view-tray',
   'view-grid': 'view-tray',
@@ -257,7 +261,7 @@ const COMMAND_BAR_ONLY: readonly (readonly [id: string, label: string])[] = [
   ['view-show-all', 'Show all bodies'],
   ['view-isolate-body', 'Isolate selected body'],
   ['view-section', 'Section view'],
-  ['view-section-pick', 'Section: pick a plane'],
+  ['view-section-pick', 'Section: pick a face or plane'],
   ['file-export-project', 'Export project'],
   ['file-import-project', 'Import project'],
   ['file-insert-project', 'Insert project'],
