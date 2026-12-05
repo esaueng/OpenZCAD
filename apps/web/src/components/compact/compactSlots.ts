@@ -439,6 +439,12 @@ export interface CompactTraySlot {
    * (the sketch's relations row), or null until the stage layer is up.
    */
   stageHost: HTMLElement | null;
+  /**
+   * What the tray's row ends with, after its own verbs: the Comments chip,
+   * where the panel bar would hold Comments alone (a phone held upright,
+   * outside Build), so the row is the one bar at the foot. Null otherwise.
+   */
+  trailing?: ReactNode;
 }
 
 export const CompactTrayContext = createContext<CompactTraySlot | null>(null);

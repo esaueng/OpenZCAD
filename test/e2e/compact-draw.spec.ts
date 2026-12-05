@@ -25,6 +25,7 @@ import {
 } from './openzcad-fixtures';
 import {
   STAGE_WORD_BUDGET,
+  TRAY_CAPTION,
   TRAY_WORD_BUDGET,
   chooseCompactMode,
   dropTapAfterFling,
@@ -533,14 +534,16 @@ test.describe('Draw in the compact sheet', () => {
         await expect(sheet(page)).toHaveAttribute('data-detent', 'peek');
         await expectTidy(page);
         // At rest the stage shows no sentences: the paper is the user's
-        // own drawing, and the rest is icons.
+        // own drawing, and the rest is icons and their one-word labels
+        // (the tray's words, which the budget leaves out: `stageWords`).
         const words = await visibleWords(
           page,
           '.app-shell[data-shell="compact"]',
           [
             '.compact-project-name',
             '.compact-selection-chip',
-            '.drawing-canvas'
+            '.drawing-canvas',
+            TRAY_CAPTION
           ]
         );
         expect(words.length, words.join(' ')).toBeLessThanOrEqual(
