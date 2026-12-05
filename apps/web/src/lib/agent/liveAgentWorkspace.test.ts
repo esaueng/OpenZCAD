@@ -372,6 +372,86 @@ describe('LiveAgentWorkspace', () => {
     expect(agent.session.workspace.isPaused).toBe(true);
   });
 
+  it('shows nothing for a check that finishes after the session closed', async () => {
+    const { host, tab } = fakeTab();
+    const agent = await connect(host);
+    const before = tab.manager!.document;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const preflight = host.preflight;
+    host.preflight = async (...args) => {
+      const result = await preflight(...args);
+      await held;
+      return result;
+    };
+    const pending = agent.request(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'closed-preview',
+        method: 'tools/call',
+        params: {
+          name: 'preflight_patch',
+          arguments: {
+            project: LIVE_PROJECT_ALIAS,
+            proposal: widthProposal(before, 60)
+          }
+        }
+      })
+    );
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    agent.close();
+    release();
+    expect(await pending).toBeNull();
+    expect(tab.previews).toHaveLength(0);
+  });
+
+  it('keeps a preflight across a rebuild that only attaches derived state', async () => {
+    const { host, tab } = fakeTab();
+    const agent = await connect(host);
+    const before = tab.manager!.document;
+    const preflight = host.preflight;
+    host.preflight = async (...args) => {
+      const result = await preflight(...args);
+      tab.manager!.commitDerivedState(emptyDerived());
+      return result;
+    };
+    expect(
+      await call(agent, 'preflight_patch', {
+        project: LIVE_PROJECT_ALIAS,
+        proposal: widthProposal(before, 60)
+      })
+    ).toMatchObject({ ok: true, applied: false });
+    expect(tab.manager!.document).not.toBe(before);
+    expect(tab.previews.map(width)).toEqual([60]);
+  });
+
+  it('refuses a preflight whose model was replaced while it was loading', async () => {
+    const { host, tab } = fakeTab();
+    const agent = await connect(host);
+    const before = tab.manager!.document;
+    const derive = host.derive;
+    let replaced = false;
+    host.derive = async (...args) => {
+      // The first derivation is the digest base; the copy lands meanwhile.
+      if (!replaced) {
+        replaced = true;
+        tab.manager = new CommandManager({
+          ...before,
+          nodes: { ...before.nodes }
+        });
+      }
+      return derive(...args);
+    };
+    expect(
+      await call(agent, 'preflight_patch', {
+        project: LIVE_PROJECT_ALIAS,
+        expectedVersion: before.version,
+        proposal: widthProposal(before, 60)
+      })
+    ).toMatchObject({ ok: false, error: 'conflict' });
+    expect(tab.previews).toHaveLength(0);
+  });
+
   it('answers paused before naming any project once paused', async () => {
     const { host, tab } = fakeTab();
     const agent = await connect(host);
@@ -388,8 +468,11 @@ describe('LiveAgentWorkspace', () => {
     const preflight = host.preflight;
     host.preflight = async (...args) => {
       const result = await preflight(...args);
-      // An adopted copy: same project and version, another object.
-      tab.manager = new CommandManager({ ...before });
+      // An adopted copy: same project and version, another model.
+      tab.manager = new CommandManager({
+        ...before,
+        nodes: { ...before.nodes }
+      });
       return result;
     };
     expect(

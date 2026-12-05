@@ -125,6 +125,7 @@ export class LiveAgentWorkspace implements AgentWorkspace {
   readonly projectId: string;
   private readonly epoch: number;
   private paused = false;
+  private closed = false;
   private readonly revisions = new WeakMap<ProjectDocument, string>();
   private nextRevision = 1;
 
@@ -141,17 +142,16 @@ export class LiveAgentWorkspace implements AgentWorkspace {
 
   /** The exact preflight, shown as a preview of the open project. */
   readonly preflight: PatchPreflight = async (base, proposal, derive) => {
-    const live = this.live();
-    if (live.projectId !== base.projectId || live.version !== base.version)
-      throw new AgentToolError(
-        'conflict',
-        `The project moved to version ${live.version} while the call was planned. Read it again.`
-      );
+    this.assertModel(this.live(), base);
     const run: { checked?: PatchPreflightResult; failure?: unknown } = {};
     const outcome = await this.host.preview(proposal, async () => {
       try {
-        run.checked = await this.host.preflight(base, proposal, derive);
-        return run.checked;
+        const checked = await this.host.preflight(base, proposal, derive);
+        // Nothing reaches the viewport for a session that closed or paused
+        // meanwhile, or for a model that is no longer the one open.
+        this.assertModel(this.bound(), base);
+        run.checked = checked;
+        return checked;
       } catch (error) {
         run.failure = error;
         throw error;
@@ -162,15 +162,28 @@ export class LiveAgentWorkspace implements AgentWorkspace {
     if (!outcome.ok) throw new AgentToolError('refused', outcome.reason);
     if (!run.checked)
       throw new AgentToolError('refused', 'The preview did not run the check.');
-    // A copy adopted meanwhile can share the project and version and still
-    // hold another model: the check no longer describes what is open.
-    if (this.live() !== live)
-      throw new AgentToolError(
-        'conflict',
-        'The open project changed while the patch was checked. Read it again.'
-      );
     return run.checked;
   };
+
+  /**
+   * Refuses unless `live` holds the model `base` was loaded from. A copy
+   * adopted meanwhile can share the project and version and still hold
+   * another model; a rebuild attaching derived state (`attachDerivedState`)
+   * keeps every model field and replaces only `derived`.
+   */
+  private assertModel(live: ProjectDocument, base: ProjectDocument): void {
+    const keys = new Set([...Object.keys(live), ...Object.keys(base)]);
+    keys.delete('derived');
+    for (const key of keys)
+      if (
+        live[key as keyof ProjectDocument] !==
+        base[key as keyof ProjectDocument]
+      )
+        throw new AgentToolError(
+          'conflict',
+          'The open project changed while the patch was checked. Read it again.'
+        );
+  }
 
   /** Whether the session has stopped answering for its project. */
   get isPaused(): boolean {
@@ -182,11 +195,17 @@ export class LiveAgentWorkspace implements AgentWorkspace {
    * checks and waiting to commit, answers `paused` and changes nothing.
    */
   close(): void {
+    this.closed = true;
     this.paused = true;
   }
 
-  /** The bound project's live document, or why the agent must wait. */
-  private live(): ProjectDocument {
+  /** The bound project's open document, or `paused`. */
+  private bound(): ProjectDocument {
+    if (this.closed)
+      throw new AgentToolError(
+        'paused',
+        'This agent session was closed. Nothing more is checked or applied.'
+      );
     const document = this.host.document();
     if (
       this.paused ||
@@ -199,6 +218,12 @@ export class LiveAgentWorkspace implements AgentWorkspace {
         'The project this session was connected to is no longer open. The session is paused; the user connects again from the project.'
       );
     }
+    return document;
+  }
+
+  /** The bound project's open document, or why the agent must wait. */
+  private live(): ProjectDocument {
+    const document = this.bound();
     const busy = this.gestureActive()
       ? 'The user is mid-gesture in the viewport.'
       : this.host.userBusy();
