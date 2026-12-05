@@ -149,9 +149,9 @@ export class LiveAgentWorkspace implements AgentWorkspace {
     const outcome = await this.host.preview(proposal, async () => {
       const settled = await this.host.preflight(base, proposal, derive).then(
         (checked) => ({ checked }),
-        (error: unknown) => ({
-          failure: error instanceof Error ? error : new Error(String(error))
-        })
+        // Kept as rejected, unconverted: the app's own fallback words a
+        // value that is not an Error, after the discard check below.
+        (error: unknown) => ({ failure: error })
       );
       // Neither a candidate nor a refusal reaches the viewport or the status
       // for a session that closed or paused meanwhile, a user who started
@@ -165,7 +165,7 @@ export class LiveAgentWorkspace implements AgentWorkspace {
       }
       if ('failure' in settled) {
         run.failure = settled.failure;
-        throw settled.failure;
+        throw settled.failure as Error;
       }
       run.checked = settled.checked;
       return settled.checked;

@@ -450,6 +450,28 @@ describe('LiveAgentWorkspace', () => {
     expect(tab.discarded).toBe(1);
   });
 
+  it('discards a late rejection that is not an Error, keeping paused', async () => {
+    const { host, tab } = fakeTab();
+    const agent = await connect(host);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    host.preflight = async () => {
+      await held;
+      // A value String() cannot even convert.
+      throw Object.create(null) as Error;
+    };
+    const pending = call(agent, 'preflight_patch', {
+      project: LIVE_PROJECT_ALIAS,
+      proposal: widthProposal(tab.manager!.document, 60)
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    tab.epoch += 1;
+    release();
+    expect(await pending).toMatchObject({ ok: false, error: 'paused' });
+    expect(tab.refusals).toEqual([]);
+    expect(tab.discarded).toBe(1);
+  });
+
   it('still shows a refusal for a live session', async () => {
     const { host, tab } = fakeTab();
     const agent = await connect(host);
