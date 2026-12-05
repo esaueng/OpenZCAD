@@ -482,6 +482,25 @@ describe('face tools build the card state', () => {
         .handles(slots, { depth: 10, tapLength: 10 }, unbounded, options)
         .find((handle) => handle.valueId === 'tapLength')!.reading
     ).toBe('whole bore');
+    // A blind bore deeper than the 20 mm plate breaks through: it threads
+    // the plate, not the depth typed.
+    expect(
+      spec.defaults!(
+        slots,
+        ctx,
+        { depth: 30 },
+        { ...options, depthMode: 'blind' }
+      ).tapLength
+    ).toBeCloseTo(20, 9);
+    // With no reach to read, the arrow still starts below a counterbore.
+    expect(
+      spec.defaults!(
+        slots,
+        unbounded,
+        { depth: 10, counterboreDepth: 3 },
+        { ...options, style: 'counterbore' }
+      ).tapLength
+    ).toBe(7);
     // Counterbored through the plate, the thread starts under the
     // counterbore's floor and runs the 17 mm left.
     const counterbored = { ...options, style: 'counterbore' };

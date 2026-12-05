@@ -281,6 +281,18 @@ test(
     const thread = (await commandHandle(canvas, 'tapLength'))!;
     expect(thread.value).toBeCloseTo(BLOCK.z, 6);
     expect(await commandHandle(canvas, 'depth')).toBeNull();
+    // Its keypad opens empty, so Enter cannot store the arrow's estimate;
+    // Escape leaves the thread untouched.
+    await page.getByTestId('command-handle-tapLength').click();
+    const keypad = page.locator('.numeric-keypad');
+    await expect(keypad).toBeVisible();
+    await expect(keypad.locator('input')).toHaveValue('');
+    await keypad.locator('input').press('Escape');
+    await expect(keypad).toHaveCount(0);
+    await expect(bar).toBeVisible();
+    await expect
+      .poll(async () => (await commandHandle(canvas, 'tapLength'))?.text)
+      .toBe('Thread whole bore');
 
     await expect(bar.getByRole('button', { name: /Done/ })).toBeEnabled({
       timeout: 60_000

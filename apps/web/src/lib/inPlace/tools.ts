@@ -4649,7 +4649,9 @@ export function holeBoreStart(
 /**
  * M01: the length an untouched tapped hole's thread runs, which is the
  * whole bore: a blind bore's depth below where it starts (the build's
- * thread length, exactly), and for a through bore the body's reach past
+ * thread length, exactly, while the bore ends inside the body; one deeper
+ * than the body stops at the body's reach), and for a through bore the
+ * body's reach past
  * the entry plane below that start. The through reach is the bounding box
  * the build drills to, an upper bound on the bore where the body's far
  * side is not one plane square to it, so it only places the arrow: the
@@ -4664,23 +4666,30 @@ function holeWholeThreadLength(
   const boreDiameter =
     holeStandardChosenDiameter(options, ctx.units) ?? numbers.diameter ?? 6;
   const start = holeBoreStart(options, numbers, boreDiameter);
-  if (options.depthMode === 'blind') {
-    return Math.max((numbers.depth ?? 10) - start, 0);
-  }
+  const depth = numbers.depth ?? 10;
   const face = slots.faces[0];
   const on = face?.point ?? face?.centroid ?? face?.center;
   const box = face ? ctx.bodyBounds?.(face.bodyId) : null;
-  if (!face?.normal || !on || !box) return numbers.depth ?? 10;
-  const n = unit(face.normal);
-  let reach = 0;
-  for (const x of [box.min.x, box.max.x])
-    for (const y of [box.min.y, box.max.y])
-      for (const z of [box.min.z, box.max.z])
-        reach = Math.max(
-          reach,
-          (on.x - x) * n.x + (on.y - y) * n.y + (on.z - z) * n.z
-        );
-  return reach > start ? reach - start : (numbers.depth ?? 10);
+  let reach: number | null = null;
+  if (face?.normal && on && box) {
+    const n = unit(face.normal);
+    reach = 0;
+    for (const x of [box.min.x, box.max.x])
+      for (const y of [box.min.y, box.max.y])
+        for (const z of [box.min.z, box.max.z])
+          reach = Math.max(
+            reach,
+            (on.x - x) * n.x + (on.y - y) * n.y + (on.z - z) * n.z
+          );
+  }
+  if (options.depthMode === 'blind') {
+    // A blind bore deeper than the body breaks through: its bore ends
+    // where the body does, never past it.
+    return Math.max(Math.min(depth, reach ?? depth) - start, 0);
+  }
+  // With no reach to read, the arrow still starts below the step.
+  const run = reach !== null && reach > start ? reach : depth;
+  return Math.max(run - start, 0);
 }
 
 /** M01: whether the Hole's options tap its tap drill. */

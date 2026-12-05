@@ -33297,8 +33297,15 @@ export function App() {
         inPlace.handles.find((handle) => handle.valueId === valueId)?.label ??
         valueSpec.label,
       // A parametric value opens as its expression, and comes back as one
-      // if entry is canceled.
-      initial: entry.typed ?? raw ?? keypadText(value),
+      // if entry is canceled. U01: a chip that reads text for a number Done
+      // does not commit (an untouched tapped through-hole's whole bore)
+      // opens empty, so Enter cannot store the arrow's estimate.
+      initial:
+        entry.typed ??
+        raw ??
+        (inPlace.handles.find((handle) => handle.valueId === valueId)?.reading
+          ? ''
+          : keypadText(value)),
       selectInitial: entry.typed === undefined,
       unitKind: valueSpec.unit,
       baseline: value,
