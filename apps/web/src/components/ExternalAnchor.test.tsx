@@ -71,6 +71,7 @@ function nativeAllowlist(path: string, name: string): string[] {
   const start = from + source.slice(from).search(/=\s*&?\[/);
   const list = source
     .slice(start, source.indexOf(']', start))
+    .replace(/\/\*[\s\S]*?\*\//g, '')
     .split('\n')
     // A commented-out entry is not on the list.
     .filter((line) => !line.trim().startsWith('//'))

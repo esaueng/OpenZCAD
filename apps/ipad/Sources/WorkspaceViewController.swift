@@ -227,11 +227,13 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
 
     /// Where an export's picker or failure shows: over the workspace, or
     /// over a policy page left open in Safari, so a finished export is
-    /// never thrown away for it. Nil while anything else is presented.
+    /// never thrown away for it. Nil while anything else is presented, or
+    /// while Safari is closing, which would take the picker with it.
     private var exportPresenter: UIViewController? {
         switch presentedViewController {
         case nil: return self
-        case let safari as SFSafariViewController where safari.presentedViewController == nil: return safari
+        case let safari as SFSafariViewController
+            where safari.presentedViewController == nil && !safari.isBeingDismissed: return safari
         default: return nil
         }
     }
