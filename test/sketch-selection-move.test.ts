@@ -476,6 +476,93 @@ describe('S05 multi-selection drag on the pinned kernel', () => {
     expect(Math.abs(moved.y! - 1)).toBeLessThan(EPS);
   });
 
+  it('solver roundoff on a field the drag left alone does not refuse the move', async () => {
+    // Far from the origin an arc's angles come back from its solved points
+    // with roundoff; an unrelated lock makes the edit solve at all.
+    const fixture = looseSketch([
+      {
+        objectKind: 'arc',
+        centerX: 999_999,
+        centerY: 1_000_000,
+        radius: 1,
+        startAngleDeg: 30,
+        endAngleDeg: 120
+      },
+      {
+        objectKind: 'line',
+        x1: 999_990,
+        y1: 999_990,
+        x2: 999_992,
+        y2: 999_990
+      },
+      { objectKind: 'line', x1: 0, y1: 0, x2: 5, y2: 0 }
+    ]);
+    const [arcId, lineId, lockedId] = fixture.ids as [string, string, string];
+    fixture.constrain({
+      constraintKind: 'lock',
+      point: point(lockedId, 'start'),
+      x: 0,
+      y: 0
+    });
+    const { label, commands } = await sketchSelectionMoveCommands(
+      fixture.manager.document,
+      fixture.sketchId,
+      fixture.moved([arcId, lineId], 1, 0),
+      fixture.solve
+    );
+    fixture.manager.execute(composeCommands(label, commands));
+    const arc = fixture.data(arcId) as unknown as Record<string, number>;
+    expect(arc.centerX).toBeCloseTo(1_000_000, 6);
+    expect(arc.centerY).toBeCloseTo(1_000_000, 6);
+    expect(arc.radius).toBeCloseTo(1, 6);
+    expect(arc.startAngleDeg).toBeCloseTo(30, 5);
+    expect(arc.endAngleDeg).toBeCloseTo(120, 5);
+  });
+
+  it('a relation anchored on a spline end still lets that end move', async () => {
+    // Relation apply holds its first pick by point. A spline start held
+    // that way stays free, so Coincident onto a line whose far end is
+    // locked moves the spline start rather than collapsing the line.
+    const fixture = looseSketch([
+      {
+        objectKind: 'spline',
+        method: 'fit',
+        points: [
+          { x: 10, y: 0 },
+          { x: 13, y: 4 },
+          { x: 16, y: 0 }
+        ],
+        closed: false
+      },
+      { objectKind: 'line', x1: 0, y1: 0, x2: 10, y2: 0 }
+    ]);
+    const [splineId, lineId] = fixture.ids as [string, string];
+    fixture.constrain({
+      constraintKind: 'lock',
+      point: point(lineId, 'end'),
+      x: 10,
+      y: 0
+    });
+    fixture.constrain({
+      constraintKind: 'coincident',
+      a: point(splineId, 'start'),
+      b: point(lineId, 'start')
+    });
+    const outcome = await fixture.solve(
+      fixture.manager.document,
+      fixture.sketchId,
+      { points: [point(splineId, 'start')] }
+    );
+    expect(outcome.converged).toBe(true);
+    expect(outcome.rolledBack).toBe(false);
+    const line = outcome.objects.find(
+      (o) => o.objectId === lineId
+    ) as unknown as Record<string, number>;
+    expect(
+      Math.hypot(line.x2! - line.x1!, line.y2! - line.y1!)
+    ).toBeGreaterThan(1);
+  });
+
   it('refuses geometry that is no longer in the sketch', async () => {
     const fixture = rectangleSketch();
     await expect(

@@ -326,18 +326,12 @@ export function solveSketchWithGcs(
         }
       });
     } else if (object.kind === 'spline') {
-      // A held spline holds every point; a held end, that end alone.
-      const last = object.points.length - 1;
-      const pointList = object.points.map((point, index) =>
-        kernel.gcsAddPoint(
-          sketch,
-          point.x,
-          point.y,
-          anchoredObjects.has(object.objectId) ||
-            (!object.closed &&
-              ((index === 0 && held(object.objectId, 'start')) ||
-                (index === last && held(object.objectId, 'end'))))
-        )
+      // A spline held as a whole object holds every point. A held end
+      // point ref (a relation's first pick) leaves it free, as before:
+      // holding it there could collapse the other pick's entity.
+      const whole = anchoredObjects.has(object.objectId);
+      const pointList = object.points.map((point) =>
+        kernel.gcsAddPoint(sketch, point.x, point.y, whole)
       );
       handles.set(object.objectId, {
         kind: 'spline',

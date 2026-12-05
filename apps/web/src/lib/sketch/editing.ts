@@ -355,10 +355,14 @@ function unkeptRequest(
       )
         continue;
       // Match the solve-to-command boundary's tolerance. Expressions which
-      // resolve to the requested result remain valid driving inputs.
+      // resolve to the requested result remain valid driving inputs. A field
+      // the edit left alone (checked only for a rigid move) may carry solver
+      // roundoff, such as an arc's angles rebuilt from its points far from
+      // the origin, so it is held to the model's length tolerance instead.
       const wanted = resolve(requested);
       const landed = resolve(actual);
-      if (Math.abs(wanted - landed) > 1e-9) {
+      const tolerance = requested === previous ? MODEL_LENGTH_TOLERANCE : 1e-9;
+      if (Math.abs(wanted - landed) > tolerance) {
         return { requested: wanted, actual: landed };
       }
     }
