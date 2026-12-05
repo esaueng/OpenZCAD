@@ -559,6 +559,7 @@ function liveHarness(
   options: {
     opens?: boolean;
     openUrl?: (url: string) => Promise<boolean>;
+    log?: (text: string) => void;
   } = {}
 ) {
   const relay = new MemoryRelay();
@@ -568,7 +569,7 @@ function liveHarness(
     origin: 'https://zcad.app',
     version: '2026.1.0',
     write: (message) => written.push(structuredClone(message)),
-    log: () => {},
+    log: options.log ?? (() => {}),
     openUrl: async (url) => {
       links.push(url);
       return options.openUrl ? options.openUrl(url) : (options.opens ?? true);
@@ -816,6 +817,22 @@ describe('live bridge', () => {
       digest.mockRestore();
     }
     await live.until(() => live.relay.shim!.readyState === 3, 'the close');
+    expect(await live.names()).toEqual([CONNECT_TOOL_NAME]);
+  });
+
+  it('answers connect_workspace and closes the slot when logging throws mid-connect', async () => {
+    // The first log line comes once the attempt is installed.
+    const live = liveHarness({
+      log: () => {
+        throw new Error('log failed');
+      }
+    });
+    await live.initialize();
+    const connect = await live.call(CONNECT_TOOL_NAME);
+    expect(connect.isError).toBe(true);
+    expect(connect.structuredContent.error?.code).toBe('connect_failed');
+    await live.until(() => live.relay.shim!.readyState === 3, 'the close');
+    await new Promise((resolve) => setTimeout(resolve, 20));
     expect(await live.names()).toEqual([CONNECT_TOOL_NAME]);
   });
 

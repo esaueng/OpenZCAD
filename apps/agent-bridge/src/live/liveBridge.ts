@@ -377,8 +377,9 @@ export class LiveBridge {
     } catch {
       // A step failed unexpectedly (key derivation, say): the call still
       // gets an answer, and nothing rejects behind the host's back.
+      // The slot closes and the call is answered first; ending an attempt
+      // already installed comes last, and nothing it throws escapes.
       pairing.secret.fill(0);
-      if (this.attempt?.link === link) this.end(this.attempt, 'protocol');
       link.close(1000);
       this.answerConnect(
         pending,
@@ -387,6 +388,14 @@ export class LiveBridge {
           'Could not prepare the connection. Call connect_workspace again.'
         )
       );
+      const attempt = this.attempt;
+      if (attempt?.link === link) {
+        try {
+          this.end(attempt, 'protocol');
+        } catch {
+          // The call is answered; the attempt is ended as far as it got.
+        }
+      }
     } finally {
       this.connecting.delete(link);
     }
