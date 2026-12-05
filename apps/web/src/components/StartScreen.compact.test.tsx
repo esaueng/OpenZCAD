@@ -270,25 +270,37 @@ describe('the compact library', () => {
     expect(container.querySelector('.start-filters')).toBeNull();
     // Nor the count the tab carried: the shelf's segment has it.
     expect(container.querySelector('.start-section-note')).toBeNull();
+    const pinnedBracket = {
+      ...bracket,
+      organization: { status: 'active' as const, pinned: true, sortOrder: 0 }
+    };
+    // 4 Dec 2026 review: a pin draws the Pinned group, not an All / Pinned
+    // row above it; that row said the same thing and took the space.
+    rerender(<StartScreen {...given} projects={[pinnedBracket, gear, old]} />);
+    expect(container.querySelector('.start-filters')).toBeNull();
+    expect(
+      [...container.querySelectorAll('.start-group-label')].map(
+        (label) => label.textContent
+      )
+    ).toEqual(['Pinned', 'Others']);
+    // A filter the groups do not show still earns the row.
     rerender(
       <StartScreen
         {...given}
         projects={[
-          {
-            ...bracket,
-            organization: { status: 'active', pinned: true, sortOrder: 0 }
-          },
-          gear,
+          pinnedBracket,
+          project('project_recovered', 'Gear (Recovery)'),
           old
         ]}
       />
     );
+    const filters = within(
+      container.querySelector<HTMLElement>('.start-filters')!
+    );
     expect(
-      within(container.querySelector<HTMLElement>('.start-filters')!).getByRole(
-        'button',
-        { name: /Pinned/ }
-      )
+      filters.getByRole('button', { name: /Needs attention/ })
     ).toBeVisible();
+    expect(filters.queryByRole('button', { name: /Pinned/ })).toBeNull();
   });
 
   // Review: with the pin hidden, Right Arrow from Open tried to focus it

@@ -1506,8 +1506,9 @@ export function StartScreen({
   // every project in it, so it repeated All, and the folder lists its
   // projects in its own order with no pinned group. The tab is not offered
   // there, and a Pinned filter chosen on the shelf waits until the folder
-  // closes.
-  const pinnedFilterShown = !openFolder;
+  // closes. A phone never offers it (4 Dec 2026 review): its Pinned group
+  // already heads the shelf, and the All / Pinned row only took space.
+  const pinnedFilterShown = !openFolder && !compact;
   const activeFilter: ShelfFilter =
     !filterable ||
     (filter === 'local' && !(signedIn && accountProjectListReached)) ||
