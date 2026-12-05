@@ -628,6 +628,125 @@ test('drains a pending account edit before opening an invitation', async ({
   expect(api.project?.name).toBe('Invitation edit retained');
 });
 
+test(
+  'Delete cloud projects drops a queued account edit while its module loads',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    // Review of #2678: the deletion lives in a lazy chunk. A queued account
+    // edit whose debounce fires while that chunk loads must not upload to
+    // the account the user has just confirmed erasing.
+    const api = new SharedCloudProjectApi();
+    await api.install(page);
+    await page.route('**/api/health', (route) =>
+      route.fulfill({
+        json: {
+          status: 'ok',
+          environment: 'beta',
+          time: new Date().toISOString(),
+          projectSharingEnabled: false,
+          projectEditLeasesEnforced: false,
+          projectPersonalSyncEnabled: false,
+          projectMeasurementStorageReady: true,
+          projectMeasurementSyncEnabled: true,
+          accountErasureReady: true,
+          projectErasureReady: true
+        }
+      })
+    );
+    await page.route('**/api/account/deletion-preview?*', (route) =>
+      route.fulfill({
+        json: {
+          confirmationKind: 'email',
+          confirmationText: 'erase@example.test',
+          projectCount: 1,
+          documentBytes: 0,
+          revisionBytes: 0,
+          revisionCount: 0,
+          collaboratorCount: 0
+        }
+      })
+    );
+    const deletions: unknown[] = [];
+    await page.route('**/api/account/delete-data', (route) => {
+      deletions.push(route.request().postDataJSON());
+      const deletedProjectIds = api.project ? [api.project.projectId] : [];
+      api.project = null;
+      return route.fulfill({
+        json: {
+          ok: true,
+          scope: 'projects',
+          deletedProjectIds,
+          signedOut: false
+        }
+      });
+    });
+    const uploads: string[] = [];
+    page.on('request', (request) => {
+      if (
+        request.method() !== 'GET' &&
+        /\/api\/projects\/[^/]+\/(document|revisions)$/.test(
+          new URL(request.url()).pathname
+        )
+      )
+        uploads.push(new URL(request.url()).pathname);
+    });
+    let releaseChunk!: () => void;
+    const chunkHeld = new Promise<void>((resolve) => {
+      releaseChunk = resolve;
+    });
+    let chunkRequested = false;
+    await page.route(/\/assets\/cloudDataDeletionRun-[^/]*\.js$/, async (route) => {
+      chunkRequested = true;
+      await chunkHeld;
+      await route.continue();
+    });
+
+    await page.goto('/');
+    await page.getByLabel('Project name').fill('Before erasure');
+    await page.getByRole('button', { name: 'New project' }).click();
+    await expect(
+      page.getByRole('status', { name: 'Saved', exact: true })
+    ).toBeVisible({ timeout: SYNC_BUDGET_MS });
+    await page.waitForTimeout(1500);
+    await page.clock.install({ time: 0 });
+    await page.clock.pauseAt(60_000);
+    await renameProject(page, 'Edited after erasure was confirmed');
+    const uploadsBefore = uploads.length;
+
+    await page.getByRole('button', { name: 'Open settings' }).click();
+    await page
+      .getByRole('button', { name: 'Privacy & data', exact: true })
+      .click();
+    await page.getByLabel('Projects', { exact: true }).check();
+    await page
+      .getByRole('button', { name: 'Delete projects', exact: true })
+      .click();
+    const dialog = page.getByRole('dialog', {
+      name: 'Delete all cloud projects?',
+      exact: true
+    });
+    await dialog.getByLabel('Deletion confirmation').fill('erase@example.test');
+    await dialog
+      .getByRole('button', { name: 'Delete cloud projects', exact: true })
+      .click();
+    await expect.poll(() => chunkRequested).toBe(true);
+    // The account edit's debounce (one second here) expires while the
+    // deletion module is still loading.
+    await page.clock.runFor(5_000);
+    await page.waitForTimeout(500);
+    expect(uploads.slice(uploadsBefore)).toEqual([]);
+    releaseChunk();
+    await page.clock.resume();
+    await expect.poll(() => deletions).toEqual([
+      { scope: 'projects', confirmation: 'erase@example.test' }
+    ]);
+    await page.clock.runFor(5_000);
+    await page.waitForTimeout(500);
+    expect(uploads.slice(uploadsBefore)).toEqual([]);
+    expect(api.project).toBeNull();
+  }
+);
+
 for (const action of ['edit', 'leave', 'switch', 'share'] as const) {
   test(`preserves the active workspace after a pending manual save and ${action}`, async ({
     page
