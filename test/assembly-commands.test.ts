@@ -325,7 +325,9 @@ describe('assembly commands (AS01/AS02, schema v54)', () => {
     expect(() =>
       normalizeDocument({
         ...after,
-        schemaVersion: PROJECT_DOCUMENT_SCHEMA_VERSION - 1
+        // The version before the v166 gate, not the one before the current
+        // schema: a later bump must not move it past the gate.
+        schemaVersion: 165
       } as unknown as ProjectDocument)
     ).toThrow(/Shared-source assembly instances/);
     manager.undo();
