@@ -11,6 +11,7 @@ import {
 } from '@openzcad/document-core';
 import {
   toBodyId,
+  toFeatureId,
   toSketchId,
   toUserId,
   type ExtrudeToFaceTarget,
@@ -27,6 +28,7 @@ import {
 import type {
   ExtrudeFaceTarget,
   ExtrudeFormValue,
+  ExtrudeStartPicking,
   ExtrudeToFacePicking
 } from '../lib/extrudeDraft';
 
@@ -696,6 +698,97 @@ describe('in-place Extrude bar', () => {
     expect(onSubmit).toHaveBeenCalledWith(
       expect.objectContaining({ toSurface: target, distance: -1 })
     );
+  });
+
+  describe('start plane (F01, v171)', () => {
+    const datumId = toFeatureId('datum_start');
+    function startPicking(
+      offset: number | null = 5,
+      overrides: Partial<ExtrudeStartPicking> = {}
+    ): ExtrudeStartPicking {
+      return {
+        armed: false,
+        onPick: vi.fn(),
+        cancel: vi.fn(),
+        datums: [{ datumFeatureId: datumId, name: 'Shelf plane' }],
+        describe: (plane) => ({
+          label: plane.type === 'datum' ? 'Shelf plane' : 'Block · face',
+          offset
+        }),
+        setterRef: createRef<
+          (target: ExtrudeToFaceTarget) => void
+        >() as unknown as MutableRefObject<
+          ((target: ExtrudeToFaceTarget) => void) | null
+        >,
+        ...overrides
+      };
+    }
+
+    it('starts at a datum plane in place of a start offset, standing the handles on it', async () => {
+      const user = userEvent.setup();
+      const { distanceSetterRef, onSubmit, onDraft } = setup({
+        startPicking: startPicking()
+      });
+      act(() => distanceSetterRef.current?.(10));
+      await openOptions(user);
+      expect(choice('Start', 'Sketch plane')).toBeChecked();
+      await user.click(choice('Start', 'Shelf plane'));
+      // The start offset's chip gives way to the plane, and the handles
+      // stand where the plane puts the start.
+      expect(screen.queryByRole('button', { name: 'Start offset' })).toBeNull();
+      const state = onDraft.mock.calls.at(-1)![0] as ExtrudeCommandState;
+      expect(state.startOffset).toBe(5);
+      expect(screen.getByText(/from Shelf plane/)).toBeVisible();
+      await user.click(screen.getByRole('button', { name: 'Done' }));
+      const value = onSubmit.mock.calls[0]![0] as ExtrudeFormValue;
+      expect(value.startPlane).toEqual({
+        type: 'datum',
+        datumFeatureId: datumId
+      });
+      expect(value).not.toHaveProperty('startOffset');
+    });
+
+    it('arms a face pick for a start face and creates from the picked face', async () => {
+      const user = userEvent.setup();
+      const picking = startPicking(8);
+      const target = { type: 'face', bodyId: plate } as ExtrudeToFaceTarget;
+      const { distanceSetterRef, onSubmit } = setup({ startPicking: picking });
+      act(() => distanceSetterRef.current?.(10));
+      await openOptions(user);
+      await user.click(choice('Start', 'Face…'));
+      expect(picking.onPick).toHaveBeenCalledOnce();
+      act(() => picking.setterRef.current?.(target));
+      expect(choice('Start', 'Block · face')).toBeChecked();
+      await user.click(screen.getByRole('button', { name: 'Done' }));
+      expect(onSubmit).toHaveBeenCalledWith(
+        expect.objectContaining({ startPlane: target })
+      );
+    });
+
+    it('refuses a start plane that is not parallel before Done', async () => {
+      const user = userEvent.setup();
+      const { distanceSetterRef, onSubmit } = setup({
+        startPicking: startPicking(null)
+      });
+      act(() => distanceSetterRef.current?.(10));
+      await openOptions(user);
+      await user.click(choice('Start', 'Shelf plane'));
+      expect(
+        screen.getByText(/The start plane is not parallel to the sketch/)
+      ).toBeVisible();
+      await user.click(screen.getByRole('button', { name: 'Done' }));
+      expect(onSubmit).not.toHaveBeenCalled();
+    });
+
+    it('offers no start plane through all', async () => {
+      const user = userEvent.setup();
+      const { distanceSetterRef } = setup({ startPicking: startPicking() });
+      act(() => distanceSetterRef.current?.(10));
+      await openOptions(user);
+      await user.click(choice('Operation', 'Cut'));
+      await user.click(choice('Extent', 'Through all'));
+      expect(screen.queryByRole('radiogroup', { name: 'Start' })).toBeNull();
+    });
   });
 
   it('locks the draft a Done is checking: nothing but Cancel changes it', async () => {

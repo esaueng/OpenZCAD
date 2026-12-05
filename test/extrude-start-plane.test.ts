@@ -28,7 +28,14 @@ import {
   type ProjectDocument,
   type SketchObjectData
 } from '@openzcad/shared';
+import { CommandManager } from '@openzcad/command-system';
 import { faceSketchAttachment } from '../apps/web/src/lib/faceSketchAttachment';
+import {
+  extrudeEditCommand,
+  extrudeEditInitial
+} from '../apps/web/src/lib/extrudeEditing';
+import { extrudeStartPlaneInfo } from '../apps/web/src/lib/extrudeToFace';
+import { featureValueSummary } from '../apps/web/src/lib/featureSummary';
 
 /**
  * F01 (schema v171): an extrude that starts at a picked datum plane or
@@ -400,6 +407,94 @@ describe('F01 start from a plane', { timeout: 60_000 }, () => {
       );
       expect(JSON.stringify(listFeaturesInOrder(cleared).at(-1)!.data)).toBe(
         JSON.stringify(feature.data)
+      );
+    });
+  });
+  describe('editor', () => {
+    it('round-trips a start plane through the edit command and undo', async () => {
+      const planed = datum(project('Editor'), 5);
+      const plane = {
+        type: 'datum',
+        datumFeatureId: planed.featureId
+      } as const;
+      const started = riser(planed.document, plane);
+      const feature = listFeaturesInOrder(started.document).at(-1)!;
+      expect(extrudeEditInitial(feature)).toMatchObject({ startPlane: plane });
+      const value = {
+        name: 'Riser',
+        sketchId: started.sketchId,
+        distance: 10,
+        symmetric: false,
+        backDistance: 0,
+        choice: { operation: 'new-body' as const }
+      };
+      const manager = new CommandManager(started.document);
+      // A typed start offset replaces the plane.
+      manager.execute(
+        extrudeEditCommand(feature, { ...value, startOffset: 2 })
+      );
+      const edited = listFeaturesInOrder(manager.document).at(-1)!.data;
+      expect(edited).toMatchObject({ startOffset: 2 });
+      expect(edited).not.toHaveProperty('startPlane');
+      expect(
+        (await derive(manager.document)).bodyRepresentations[started.bodyId]!
+          .bbox.min.z
+      ).toBeCloseTo(2, 12);
+      manager.undo();
+      expect(listFeaturesInOrder(manager.document).at(-1)!.data).toMatchObject({
+        startPlane: plane
+      });
+      // Unchanged, it writes the feature back as it was.
+      manager.execute(
+        extrudeEditCommand(feature, { ...value, startPlane: plane })
+      );
+      expect(
+        JSON.stringify(listFeaturesInOrder(manager.document).at(-1)!.data)
+      ).toBe(JSON.stringify(feature.data));
+    });
+
+    it('reads where a start plane puts the start from the projection', async () => {
+      const planed = datum(project('Info'), 5);
+      const tilted = addDatumPlane(planed.document, {
+        name: 'Side datum',
+        definition: { kind: 'offset', source: YZ, offset: 5 }
+      });
+      const drawn = sketched(tilted.document);
+      const built = attachDerivedState(
+        drawn.document,
+        await derive(drawn.document)
+      );
+      expect(
+        extrudeStartPlaneInfo(built, drawn.sketchId, {
+          type: 'datum',
+          datumFeatureId: planed.featureId
+        })
+      ).toEqual({ label: 'Start datum', offset: 5 });
+      expect(
+        extrudeStartPlaneInfo(built, drawn.sketchId, {
+          type: 'datum',
+          datumFeatureId: tilted.featureId
+        })
+      ).toEqual({ label: 'Side datum', offset: null });
+    });
+
+    it('reads the start plane in the History row', () => {
+      const row = (startPlane: unknown) =>
+        featureValueSummary(
+          {
+            featureId: 'feat_riser',
+            name: 'Riser',
+            data: { featureKind: 'extrude', distance: 10, startPlane }
+          } as never,
+          {},
+          'mm',
+          (bodyId) => (bodyId === 'body_block' ? 'Block' : undefined)
+        );
+      expect(row({ type: 'datum', datumFeatureId: 'feat_datum' })).toBe(
+        '10 mm · starts at a datum plane'
+      );
+      expect(row({ type: 'face', bodyId: 'body_block' })).toBe(
+        '10 mm · starts at Block'
       );
     });
   });

@@ -2310,11 +2310,17 @@ export function featureDatumPointRefs(data: FeatureData): FeatureId[] {
 }
 
 /**
- * M10 (schema v168): the datum planes a Move's reference Align reads. Every
- * other feature names its datum planes through its own plane sources, which
- * the callers walk kind by kind. Suppressed features count.
+ * M10 (schema v168): the datum planes a Move's reference Align reads, and
+ * (F01, schema v171) the datum plane an extrude starts at. Every other
+ * feature names its datum planes through its own plane sources, which the
+ * callers walk kind by kind. Suppressed features count.
  */
 export function featureDatumPlaneRefs(data: FeatureData): FeatureId[] {
+  if (data.featureKind === 'extrude') {
+    return data.startPlane?.type === 'datum'
+      ? [data.startPlane.datumFeatureId]
+      : [];
+  }
   return data.featureKind === 'transform' &&
     data.referenceAlign?.kind === 'plane'
     ? [
