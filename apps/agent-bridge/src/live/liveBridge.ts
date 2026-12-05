@@ -374,6 +374,19 @@ export class LiveBridge {
     this.connecting.set(link, pending);
     try {
       await this.prepare(pending, generation, pairing, link);
+    } catch {
+      // A step failed unexpectedly (key derivation, say): the call still
+      // gets an answer, and nothing rejects behind the host's back.
+      pairing.secret.fill(0);
+      if (this.attempt?.link === link) this.end(this.attempt, 'protocol');
+      link.close(1000);
+      this.answerConnect(
+        pending,
+        toolError(
+          'connect_failed',
+          'Could not prepare the connection. Call connect_workspace again.'
+        )
+      );
     } finally {
       this.connecting.delete(link);
     }

@@ -801,6 +801,24 @@ describe('live bridge', () => {
     await live.until(() => live.relay.shim!.readyState === 3, 'the close');
   });
 
+  it('answers connect_workspace when preparing the code path fails', async () => {
+    const live = liveHarness({ opens: false });
+    await live.initialize({ elicitation: {} });
+    // The fallback pairing's key derivation fails.
+    const digest = vi
+      .spyOn(globalThis.crypto.subtle, 'digest')
+      .mockRejectedValue(new Error('digest failed'));
+    try {
+      const connect = await live.call(CONNECT_TOOL_NAME);
+      expect(connect.isError).toBe(true);
+      expect(connect.structuredContent.error?.code).toBe('connect_failed');
+    } finally {
+      digest.mockRestore();
+    }
+    await live.until(() => live.relay.shim!.readyState === 3, 'the close');
+    expect(await live.names()).toEqual([CONNECT_TOOL_NAME]);
+  });
+
   it('holds tool traffic on the code path until both ends confirm', async () => {
     const live = liveHarness({ opens: false });
     await live.initialize({ elicitation: {} });
