@@ -476,16 +476,14 @@ describe('start screen keyboard focus', () => {
   });
 
   it('keeps that ring on a phone shelf segment a card is dragged over', () => {
-    // Archive and Trash light up under a dragged card with an outline; the
-    // one with the keyboard's focus keeps the focus ring instead.
-    const outlining = [...compact.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(
-      (m) => m[1]!.includes('.is-drop-target') && /outline/.test(m[2]!)
+    // Archive and Trash light up under a dragged card with an inset edge;
+    // an outline there took the place of the focused one's focus ring.
+    const lit = [...compact.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter((m) =>
+      m[1]!.includes('.is-drop-target')
     );
-    expect(outlining.length).toBeGreaterThan(0);
-    for (const m of outlining) {
-      expect(m[1]!.replace(/\s+/g, ''), m[1]!.trim()).toContain(
-        ':not(:focus-visible)'
-      );
+    expect(lit.length).toBeGreaterThan(0);
+    for (const m of lit) {
+      expect(m[2]!, m[1]!.trim()).not.toMatch(/outline/);
     }
   });
 

@@ -229,27 +229,18 @@
 
 /* A card dragged over Archive or Trash: the segment it would go to lights
    up, as the regular layout's shelf tab does (Trash in the danger tone).
-   The one with the keyboard's focus keeps its focus ring. */
+   An inset edge, not an outline: the segment's focus ring is the shared
+   primitive's, and stays on a focused one. */
 .compact-segmented > .compact-segment.is-drop-target {
   color: var(--color-text);
   background: var(--color-accent-dim);
-}
-
-.compact-segmented > .compact-segment.is-drop-target:not(:focus-visible) {
-  outline: 1px solid var(--color-accent);
-  outline-offset: -1px;
+  box-shadow: inset 0 0 0 1px var(--color-accent);
 }
 
 .compact-segmented
   > .compact-segment[data-drop-shelf='deleted'].is-drop-target {
   background: color-mix(in srgb, var(--color-error) 16%, transparent);
-}
-
-.compact-segmented
-  > .compact-segment[data-drop-shelf='deleted'].is-drop-target:not(
-    :focus-visible
-  ) {
-  outline-color: var(--color-error);
+  box-shadow: inset 0 0 0 1px var(--color-error);
 }
 
 .compact-library-clear:focus-visible,
