@@ -888,7 +888,7 @@ describe('the live agent consent', () => {
       expect(LIVE_AGENT_ROOM_PREFIX).not.toMatch(/stop/);
     });
 
-    it('a Revoke takes the room kept for it once storage is full', async () => {
+    it('a Revoke flags the room kept for it once storage is full', async () => {
       const { deps } = account();
       const locks = new FakeLockManager();
       await allowLiveAgentConsent(USER, PROJECT, 0, deps);
@@ -903,10 +903,16 @@ describe('the live agent consent', () => {
         dispatch: () => undefined
       });
       const revoked = b.revoke(USER, PROJECT, failing);
-      // At once, before the lock: every tab sees it.
-      expect(localStorage.getItem(pendingKey)).toMatch(/^[0-9a-f]{24}$/);
+      // At once, before the lock and in place of the token: every tab sees
+      // it, though no pending key fits.
+      expect(localStorage.getItem(roomKey)).toMatch(
+        new RegExp(`^revoking:[0-9a-f]{24}-{${LIVE_AGENT_ROOM_LENGTH - 33}}$`)
+      );
+      expect(
+        isLiveAgentStopFor(roomKey, localStorage.getItem(roomKey), PROJECT)
+      ).toBe(true);
       await expect(revoked).rejects.toThrow('offline');
-      // Its mark found room too; either way it stays stopped.
+      // Its mark found no room either; the flag holds it.
       expect(b.stopped(USER, PROJECT)).toBe(true);
       await expect(
         checkLiveAgentConsent(USER, PROJECT, { ...deps, stops: b })
@@ -959,22 +965,16 @@ describe('the live agent consent', () => {
       expect(later.stopped(USER, PROJECT)).toBe(true);
     });
 
-    it('a Revoke whose writes all failed still wins once it took the room (re-check 15)', async () => {
+    it('a Revoke lands however full storage is, and an Allow under way refuses (re-check 15)', async () => {
       const { deps } = account();
       // A room already kept; storage full to the last byte.
       await allowLiveAgentConsent(USER, PROJECT, 0, deps);
       await allowLiveAgentConsent(USER, PROJECT, 1, deps);
       const capacity = quota(0).used();
-      // Tab B: it frees the room, but every write it tries fails (another
-      // Allow reclaimed the space each time), and it closes before the lock.
+      // Tab B revokes while tab A stores its allowance, and closes before
+      // it takes the lock: no pending key or stop mark fits.
       const b = createLiveAgentConsentStops({
-        storage: () => ({
-          getItem: (key) => localStorage.getItem(key),
-          setItem: () => {
-            throw new DOMException('full', 'QuotaExceededError');
-          },
-          removeItem: (key) => localStorage.removeItem(key)
-        }),
+        storage: () => quota(capacity).storage,
         locks: () => new FakeLockManager(),
         dispatch: () => undefined
       });
@@ -990,13 +990,12 @@ describe('the live agent consent', () => {
           allow: (userId, projectId, store) =>
             a.allow(userId, projectId, async () => {
               const ok = await store();
-              await b.revoke(USER, PROJECT, failing).catch(() => undefined);
+              void b.revoke(USER, PROJECT, failing).catch(() => undefined);
               return ok;
             })
         }
       });
       await expect(allowed).resolves.toBe(false);
-      // Nothing of tab B's survives it, yet a tab opened later asks again.
       expect(localStorage.getItem(pendingKey)).toBeNull();
       const later = createLiveAgentConsentStops({
         storage: () => localStorage,
@@ -1009,14 +1008,110 @@ describe('the live agent consent', () => {
       ).resolves.toMatchObject({ kind: 'ask' });
     });
 
+    it('no tab’s making room takes a Revoke’s space, at any step of it (re-check 15, second round)', async () => {
+      const { deps } = account();
+      await allowLiveAgentConsent(USER, PROJECT, 0, deps);
+      const capacity = quota(0).used();
+      const a = createLiveAgentConsentStops({
+        storage: () => quota(capacity).storage,
+        locks: () => new FakeLockManager(),
+        dispatch: () => undefined
+      });
+      // Tab A keeps room after every single step of tab B's Revoke, which
+      // closes before it takes the lock.
+      const full = quota(capacity).storage;
+      const b = createLiveAgentConsentStops({
+        storage: () => ({
+          getItem: (key) => full.getItem(key),
+          setItem: (key, value) => {
+            try {
+              full.setItem(key, value);
+            } finally {
+              a.keep(USER, PROJECT);
+            }
+          },
+          removeItem: (key) => {
+            full.removeItem(key);
+            a.keep(USER, PROJECT);
+          }
+        }),
+        locks: () => new FakeLockManager(),
+        dispatch: () => undefined
+      });
+      void b.revoke(USER, PROJECT, failing).catch(() => undefined);
+      // Tab A's Allow then refuses, and so does a tab opened later.
+      await expect(
+        allowLiveAgentConsent(USER, PROJECT, 1, { ...deps, stops: a })
+      ).resolves.toBe(false);
+      const later = createLiveAgentConsentStops({
+        storage: () => localStorage,
+        locks: () => new FakeLockManager(),
+        dispatch: () => undefined
+      });
+      expect(later.stopped(USER, PROJECT)).toBe(true);
+      await expect(
+        checkLiveAgentConsent(USER, PROJECT, { ...deps, stops: later })
+      ).resolves.toMatchObject({ kind: 'ask' });
+    });
+
+    it('a Revoke right after an Allow’s last read still holds for every tab', async () => {
+      const { deps } = account();
+      await allowLiveAgentConsent(USER, PROJECT, 0, deps);
+      const capacity = quota(0).used();
+      const b = createLiveAgentConsentStops({
+        storage: () => quota(capacity).storage,
+        locks: () => new FakeLockManager(),
+        dispatch: () => undefined
+      });
+      // Tab B revokes the moment tab A clears its stop mark, the Allow's
+      // last write, and closes before it takes the lock.
+      const a = createLiveAgentConsentStops({
+        storage: () => {
+          const shared = quota(capacity).storage;
+          return {
+            ...shared,
+            removeItem: (key) => {
+              shared.removeItem(key);
+              void b.revoke(USER, PROJECT, failing).catch(() => undefined);
+            }
+          };
+        },
+        locks: () => new FakeLockManager(),
+        dispatch: () => undefined
+      });
+      await allowLiveAgentConsent(USER, PROJECT, 1, { ...deps, stops: a });
+      // Whatever the Allow answered, the Revoke is durable: every tab,
+      // tab A's sessions included, finds it.
+      for (const stops of [
+        a,
+        createLiveAgentConsentStops({
+          storage: () => localStorage,
+          locks: () => new FakeLockManager(),
+          dispatch: () => undefined
+        })
+      ]) {
+        expect(stops.stopped(USER, PROJECT)).toBe(true);
+        await expect(
+          checkLiveAgentConsent(USER, PROJECT, { ...deps, stops })
+        ).resolves.toMatchObject({ kind: 'ask' });
+      }
+    });
+
     it('a check refuses once a Revoke took the room while it read', async () => {
       const { deps, agent } = account();
       await allowLiveAgentConsent(USER, PROJECT, 0, deps);
       const load = agent.api.load;
       agent.api.load = async (projectId) => {
         const answer = await load(projectId);
-        // Another tab's Revoke frees the room; its pending write fails.
-        localStorage.removeItem(roomKey);
+        // Another tab's Revoke flags the room, with storage full, and that
+        // tab closes before it takes the lock.
+        void createLiveAgentConsentStops({
+          storage: () => quota(quota(0).used()).storage,
+          locks: () => new FakeLockManager(),
+          dispatch: () => undefined
+        })
+          .revoke(USER, PROJECT, failing)
+          .catch(() => undefined);
         return answer;
       };
       await expect(
@@ -1063,6 +1158,10 @@ describe('the live agent consent', () => {
       expect(isLiveAgentStopFor(pendingKey, 'a'.repeat(24), PROJECT)).toBe(
         true
       );
+      // A Revoke's flag in its place is one.
+      expect(
+        isLiveAgentStopFor(roomKey, `revoking:${'a'.repeat(24)}`, PROJECT)
+      ).toBe(true);
     });
 
     it('reseals the agent’s records after a key rotation under the consent lock', async () => {
