@@ -70,6 +70,7 @@ import type {
   ExportBodySummary,
   ExactExportPlan,
   ExactExportTarget,
+  SectionBoundaryReport,
   SectionOutlineReport,
   SheetMetalFlatPattern,
   SketchPlanarOperation,
@@ -513,14 +514,31 @@ export interface GeometryWorkerApi {
    * leaving it out sections bodies that are not on screen.
    *
    * `signal` withdraws the request: one still queued in the worker is
-   * skipped, one already running finishes unread, and the promise rejects.
+   * skipped, one already running stops at its next safe point (a source
+   * read or a feature of its build, or the next solid), and the promise
+   * rejects.
+   *
+   * `deferBoundaryCheck` answers before the boundary is checked: regions
+   * with curved faces come back `approximate` and `boundaryPending`, and
+   * {@link sectionBoundary} settles them with the report's token.
    */
   sectionOutline(
     document: ProjectDocument,
     plane: ExactSectionPlane,
     bodyIds: BodyId[],
-    options?: { signal?: AbortSignal }
+    options?: { signal?: AbortSignal; deferBoundaryCheck?: boolean }
   ): Promise<SectionOutlineReport>;
+  /**
+   * The boundary verdicts a `deferBoundaryCheck` section left pending, in
+   * its regions' order; `null` when they can no longer be settled (a newer
+   * section, a changed model). `signal` withdraws it as above; one already
+   * running stops between two of its probes.
+   */
+  sectionBoundary(
+    document: ProjectDocument,
+    token: string,
+    options?: { signal?: AbortSignal }
+  ): Promise<SectionBoundaryReport>;
   /**
    * Solves one sketch's persisted constraints via the kernel's GCS and
    * returns solved geometry plus classification and DOF diagnostics.
@@ -694,8 +712,12 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
   const surfaceAnalysisRequests = useRef(
     new Map<string, PendingRequest<SurfaceAnalysisReport>>()
   );
+  // Sections and their deferred boundary checks share one map and handler.
   const sectionRequests = useRef(
-    new Map<string, PendingRequest<SectionOutlineReport>>()
+    new Map<
+      string,
+      PendingRequest<SectionOutlineReport | SectionBoundaryReport>
+    >()
   );
   const sketchPlanarRequests = useRef(
     new Map<string, PendingRequest<SketchPlanarResult>>()
@@ -1460,7 +1482,7 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
           else pending.reject(new Error(message.error));
           return;
         }
-        if (message.type === 'section') {
+        if (message.type === 'section' || message.type === 'section-boundary') {
           const pending = sectionRequests.current.get(message.requestId);
           if (!pending) {
             return;
@@ -1784,6 +1806,26 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
     return posted.promise.finally(() => {
       signal.removeEventListener('abort', onAbort);
     });
+  };
+
+  /**
+   * A section or section-boundary request on the shared section map: skipped
+   * once `signal` has aborted, withdrawn with {@link dropOnAbort} after.
+   */
+  const sectionRequest = (
+    document: ProjectDocument,
+    message: Record<string, unknown>,
+    signal: AbortSignal | undefined,
+    cancelled: string
+  ): Promise<SectionOutlineReport | SectionBoundaryReport> => {
+    if (signal?.aborted) return Promise.reject(abortError(cancelled));
+    const posted = postRequest(sectionRequests.current, {
+      ...message,
+      document: documentForWorker(document)
+    });
+    return posted.ok
+      ? dropOnAbort(sectionRequests.current, posted, signal, cancelled)
+      : Promise.reject(new Error('Geometry worker is unavailable.'));
   };
 
   /** One drawing-tessellation request, cut by `section` when given (D03). */
@@ -2201,42 +2243,25 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
       return posted.promise;
     },
     sectionOutline(document, plane, bodyIds, options) {
-      const worker = workerRef.current;
-      if (!worker) {
-        return Promise.reject(new Error('Geometry worker is unavailable.'));
-      }
-      const signal = options?.signal;
-      if (signal?.aborted) {
-        return Promise.reject(abortError('Section cancelled.'));
-      }
-      const requestId = crypto.randomUUID();
-      return new Promise((resolve, reject) => {
-        const onAbort = () => {
-          if (!sectionRequests.current.delete(requestId)) return;
-          armedRef.current = true;
-          workerRef.current?.postMessage({ type: 'cancel', requestId });
-          reject(abortError('Section cancelled.'));
-        };
-        sectionRequests.current.set(requestId, {
-          resolve: (report) => {
-            signal?.removeEventListener('abort', onAbort);
-            resolve(report);
-          },
-          reject: (error) => {
-            signal?.removeEventListener('abort', onAbort);
-            reject(error);
-          }
-        });
-        signal?.addEventListener('abort', onAbort, { once: true });
-        watchRequest(requestId);
-        worker.postMessage({
+      return sectionRequest(
+        document,
+        {
           type: 'section',
-          requestId,
-          document: documentForWorker(document),
           plane,
-          bodyIds
-        });
-      });
+          bodyIds,
+          ...(options?.deferBoundaryCheck ? { deferBoundaryCheck: true } : {})
+        },
+        options?.signal,
+        'Section cancelled.'
+      ) as Promise<SectionOutlineReport>;
+    },
+    sectionBoundary(document, token, options) {
+      return sectionRequest(
+        document,
+        { type: 'section-boundary', token },
+        options?.signal,
+        'Section check cancelled.'
+      ) as Promise<SectionBoundaryReport>;
     },
     solveSketch(document, sketchId, options) {
       const signal = options?.signal;

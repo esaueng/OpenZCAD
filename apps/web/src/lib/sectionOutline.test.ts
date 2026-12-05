@@ -14,6 +14,8 @@ import {
   sectionOutlineFor,
   sectionOnPickedFace,
   sectionOutlineFromReport,
+  sectionOutlineWithBoundary,
+  resolveSectionBoundary,
   sectionRefusalDetail,
   sectionSourceOf,
   SECTION_ON_PICKED_FACE_DETAIL,
@@ -105,7 +107,7 @@ describe('the exact section asks about the bodies on screen', () => {
       document,
       { origin: [0, 0, 3], normal: [0, 0, 1] },
       visible,
-      { signal }
+      { signal, deferBoundaryCheck: true }
     );
   });
 
@@ -125,7 +127,8 @@ describe('the exact section asks about the bodies on screen', () => {
     expect(sectionOutline).toHaveBeenCalledWith(
       document,
       { origin: [0, 0, 3], normal: [0, 0, 1] },
-      visible
+      visible,
+      { deferBoundaryCheck: true }
     );
     expect(state.kind).toBe('exact');
     expect(state.kind === 'exact' && state.area).toBe(540);
@@ -151,10 +154,12 @@ describe('the exact section asks about the bodies on screen', () => {
     expect(sectionOutline).toHaveBeenCalledWith(
       previewDocument,
       { origin: [0, 0, 3], normal: [0, 0, 1] },
-      previewBodies
+      previewBodies,
+      { deferBoundaryCheck: true }
     );
     expect(sectionOutline).not.toHaveBeenCalledWith(
       document,
+      expect.anything(),
       expect.anything(),
       expect.anything()
     );
@@ -498,7 +503,8 @@ describe('a section is of the drawing, not of the document behind it', () => {
     expect(sectionOutline).toHaveBeenCalledWith(
       document,
       { origin: [0, 0, 3], normal: [0, 0, 1] },
-      bodies
+      bodies,
+      { deferBoundaryCheck: true }
     );
     expect(state.kind).toBe('exact');
   });
@@ -519,7 +525,8 @@ describe('a section is of the drawing, not of the document behind it', () => {
       expect(sectionOutline).toHaveBeenCalledWith(
         document,
         { origin: [0, 0, 3], normal: [0, 0, 1] },
-        bodies
+        bodies,
+        { deferBoundaryCheck: true }
       );
       expect(state.kind).toBe('exact');
     }
@@ -974,5 +981,119 @@ describe('a cut left on the face it was picked from', () => {
       kind: 'refused',
       detail: SECTION_ON_PICKED_FACE_DETAIL
     });
+  });
+});
+
+describe('a section whose curved edges are checked after it is drawn', () => {
+  const pending = (bodyId: string, area: number) => ({
+    ...region(bodyId, area),
+    boundary: 'approximate' as const,
+    boundaryPending: true as const
+  });
+  const deferredReport = (regions: ReturnType<typeof region>[]) =>
+    ({
+      ...report(regions),
+      boundaryCheck: { token: 'section-boundary:3' }
+    }) as Parameters<typeof sectionOutlineFromReport>[0];
+
+  it('reads "checking", never exact, until the check comes back', () => {
+    const state = sectionOutlineFromReport(
+      deferredReport([pending('body_a', 540), region('body_b', 60)])
+    );
+    expect(state).toMatchObject({
+      kind: 'exact',
+      boundary: 'checking',
+      boundaryToken: 'section-boundary:3',
+      area: 600
+    });
+    const status = describeSectionOutline(state, 'mm');
+    expect(status.kind).toBe('checking');
+    expect(status.detail).toBe(
+      'About 600 mm² summed over 2 solids (overlapping regions count more than once). Checking the curved edges…'
+    );
+    // The outline is the kernel's whole cut: the drawing can be written.
+    expect(sectionOutlineExportable(state)).toBe(true);
+  });
+
+  it('is approximate at once when a region is already settled approximate', () => {
+    const state = sectionOutlineFromReport(
+      deferredReport([pending('body_a', 540), chorded('body_b', 60)])
+    );
+    expect(state).toMatchObject({ boundary: 'approximate' });
+    expect(state).not.toHaveProperty('boundaryToken');
+  });
+
+  it('is exact only when every region checks exact', () => {
+    const state = sectionOutlineFromReport(
+      deferredReport([pending('body_a', 540), pending('body_b', 60)])
+    );
+    expect(sectionOutlineWithBoundary(state, ['exact', 'exact'])).toMatchObject(
+      { boundary: 'exact' }
+    );
+    expect(
+      sectionOutlineWithBoundary(state, ['exact', 'exact'])
+    ).not.toHaveProperty('boundaryToken');
+    for (const boundaries of [
+      ['exact', 'approximate'],
+      ['exact'],
+      [],
+      null
+    ] as const) {
+      const settled = sectionOutlineWithBoundary(state, boundaries);
+      expect(settled).toMatchObject({ boundary: 'approximate' });
+      expect(describeSectionOutline(settled, 'mm').kind).toBe('approximate');
+    }
+  });
+
+  it('asks the worker about the same document, and takes a failure for approximate', async () => {
+    const state = sectionOutlineFromReport(
+      deferredReport([pending('body_a', 540)])
+    );
+    const visible = [toBodyId('body_a')];
+    const signal = new AbortController().signal;
+    const sectionBoundary = vi.fn(async () => ['exact' as const]);
+    expect(
+      await resolveSectionBoundary(
+        { sectionBoundary },
+        onScreen(document, visible),
+        state,
+        signal
+      )
+    ).toMatchObject({ boundary: 'exact' });
+    expect(sectionBoundary).toHaveBeenCalledWith(
+      document,
+      'section-boundary:3',
+      { signal }
+    );
+    const failing = vi.fn(async () => {
+      throw new Error('Geometry worker is unavailable.');
+    });
+    expect(
+      await resolveSectionBoundary(
+        { sectionBoundary: failing },
+        onScreen(document, visible),
+        state
+      )
+    ).toMatchObject({ boundary: 'approximate' });
+    // A stand-in went up meanwhile: nothing is asked, nothing called exact.
+    const covered = vi.fn(async () => ['exact' as const]);
+    expect(
+      await resolveSectionBoundary(
+        { sectionBoundary: covered },
+        onScreen(document, visible, [{ replaces: visible }]),
+        state
+      )
+    ).toMatchObject({ boundary: 'approximate' });
+    expect(covered).not.toHaveBeenCalled();
+    // A settled section asks nothing.
+    const settled = sectionOutlineFromReport(report([region('body_a', 540)]));
+    expect(
+      await resolveSectionBoundary(
+        { sectionBoundary: covered },
+        onScreen(document, visible),
+        settled
+      )
+    ).toBe(settled);
+    expect(covered).not.toHaveBeenCalled();
   });
 });

@@ -194,22 +194,65 @@ export type {
   SketchDxfRefusalReason,
   SketchDxfSuccess
 } from './exact-sketch-dxf';
-import {
-  exactSolidSection,
-  sectionDxfEntities,
-  type ExactSectionPlane,
-  type SectionOutlineRefusal,
-  type SectionOutlineRegion,
-  type SectionOutlineReport
+// The exact section is loaded when a section is first asked for, outside
+// the adapter's own chunk (`loadSectionModule`): only its types are here.
+import type {
+  ExactSectionPlane,
+  SectionBoundaryFidelity,
+  SectionBoundaryProbes,
+  SectionBoundaryReport,
+  SectionOutlineRefusal,
+  SectionOutlineRegion,
+  SectionOutlineReport,
+  SectionWitnessMeshCache
 } from './exact-section';
+
+import type * as ExactSectionModule from './exact-section';
+
+type SectionModule = typeof ExactSectionModule;
+let sectionModule: Promise<SectionModule> | null = null;
+/** The exact section's code, loaded once on first use. */
+function loadSectionModule(): Promise<SectionModule> {
+  sectionModule ??= import('./exact-section').catch((error: unknown) => {
+    // A failed load is retried by the next section, not cached.
+    sectionModule = null;
+    throw error;
+  });
+  return sectionModule;
+}
 export type {
   ExactSectionLoop,
   ExactSectionPlane,
   ExactSectionRefusalReason,
+  SectionBoundaryFidelity,
+  SectionBoundaryReport,
   SectionOutlineRefusal,
   SectionOutlineRegion,
   SectionOutlineReport
 } from './exact-section';
+
+/** How `sectionOutline` runs; every field is optional. */
+export interface SectionOutlineOptions {
+  /**
+   * Stops the section at the next safe point — a source read or a feature
+   * boundary of its build, or between solids: it rejects typed as a
+   * cancelled build (`isBuildCancelled`), and reports nothing.
+   */
+  cancellation?: BuildCancellationSignal;
+  /**
+   * Called between features of the build and between solids, so a caller
+   * can read its messages — a newer section that supersedes this one —
+   * while a large model is built and cut.
+   */
+  yieldControl?: () => Promise<void> | void;
+  /**
+   * Report the outline before checking its boundary: regions whose solid
+   * has curved faces come back `approximate` with `boundaryPending`, and
+   * the report's `boundaryCheck` token settles them with
+   * `checkSectionBoundary`. Never reports an unchecked boundary as exact.
+   */
+  deferBoundaryCheck?: boolean;
+}
 import {
   BODY_OPACITY_METADATA_KEY,
   MAX_MESH_SOLID_CONVERSION_TRIANGLES,
@@ -496,6 +539,7 @@ import {
   type CheckpointMemoryStats,
   type RebuildCacheEvent
 } from './exact-history-cache';
+import { textObjectsAwaitingFonts } from './feature-profile-dependencies';
 // Types only: the module itself loads on demand (a restore or a capture).
 import type * as RestoreMatching from './exact-session-restore';
 import {
@@ -1429,8 +1473,29 @@ export interface ExactKernelAdapter {
   sectionOutline(
     document: ProjectDocument,
     plane: ExactSectionPlane,
-    bodyIds?: BodyId[]
+    bodyIds?: BodyId[],
+    options?: SectionOutlineOptions
   ): Promise<SectionOutlineReport>;
+  /**
+   * Settles the boundary check a `deferBoundaryCheck` section left pending,
+   * on `document`'s build: each region's verdict in the report's order, as
+   * the immediate check would have given it. `null` when the token is not
+   * the latest deferred section's, or the build no longer holds the solids
+   * it was cut from — the boundary then stays unverified, never exact.
+   *
+   * `cancellation` stops it at the next safe point — a source read or a
+   * feature boundary of its build, or between two probes — rejecting typed
+   * as a cancelled build; `yieldControl` is awaited at each of those, so a
+   * caller can read the message that withdraws it.
+   */
+  checkSectionBoundary(
+    document: ProjectDocument,
+    token: string,
+    options?: {
+      cancellation?: BuildCancellationSignal;
+      yieldControl?: () => Promise<void> | void;
+    }
+  ): Promise<SectionBoundaryReport>;
   /**
    * The same section written as a DXF R12 drawing in millimetres (or
    * `options.units`, which the header then declares). Edges are written as
@@ -2398,6 +2463,72 @@ function isCheckpointHandle(handle: number): boolean {
   return Number.isSafeInteger(handle) && handle >= 0 && handle <= 0xffff_ffff;
 }
 
+/**
+ * What a build read besides the document's content (`modelContentHash`):
+ * which import sources it went without, which text faces had not loaded,
+ * and what its features came to. The same document builds otherwise when a
+ * source arrives or goes, or a face loads, so a result of one build is a
+ * result of another only when both are the same.
+ */
+interface BuildEnvironment {
+  /** What the build started from: known before it runs a feature. */
+  inputs: string;
+  /** The inputs and what the build made of them. */
+  build: string;
+}
+
+/**
+ * The inputs of a build about to run: the import sources the prefetch could
+ * not obtain, for any reason, and the text objects still waiting on a face.
+ */
+function buildEnvironmentInputs(
+  missingSources: ReadonlySet<string>,
+  fontlessText: readonly string[]
+): string {
+  return JSON.stringify([[...missingSources].sort(), fontlessText]);
+}
+
+/**
+ * What `build` came to, from the inputs it started with: each failed or
+ * refused feature (a restored checkpoint's record included), the consumed
+ * bodies and each body's solid count. A build a solver fault decided is
+ * this moment's alone and matches no other.
+ */
+function buildEnvironmentOf(
+  inputs: string,
+  build: ExactBuildResult,
+  fault: string | null
+): BuildEnvironment {
+  if (fault !== null) return { inputs: fault, build: fault };
+  const failed = build.featureWarnings
+    .filter(
+      (warning) => warning.kind === 'build-failed' || warning.kind === 'refusal'
+    )
+    .map((warning) => `${warning.featureId}:${warning.kind}`)
+    .sort();
+  const bodies = [...build.shapes]
+    .map(([bodyId, shape]) => `${bodyId}:${shape.solids.length}`)
+    .sort();
+  return {
+    inputs,
+    build: JSON.stringify([inputs, failed, [...build.consumed].sort(), bodies])
+  };
+}
+
+/** Each region's settled boundary, or null while any is still to check. */
+function settledBoundaries(
+  regions: ReadonlyArray<{
+    boundary: SectionBoundaryProbes | SectionBoundaryFidelity;
+  }>
+): SectionBoundaryFidelity[] | null {
+  const settled: SectionBoundaryFidelity[] = [];
+  for (const { boundary } of regions) {
+    if (typeof boundary !== 'string') return null;
+    settled.push(boundary);
+  }
+  return settled;
+}
+
 function checkpointMemoryStats(
   kernel: RemusKernel
 ): CheckpointMemoryStats | undefined {
@@ -3311,6 +3442,16 @@ interface ExportBuildState {
 }
 
 /**
+ * How an export build runs for a request that can be withdrawn: the
+ * request's own cancellation, checked at each source read and feature
+ * boundary as a sync checks it, and a turn for the caller between features.
+ */
+interface ExportBuildRun {
+  cancellation?: BuildCancellationSignal;
+  yieldControl?: () => Promise<void> | void;
+}
+
+/**
  * AS04: what a report says of the builds it read, the model's
  * (`state`) and each pinned row's: `provisional` when any was not clean,
  * and `unbuilt` when none of them waited on a font or source, so only a
@@ -3931,6 +4072,18 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
    * device may recover from. Read by the build of the same history job.
    */
   private unresolvedSources = new Set<string>();
+  /**
+   * Every checksum the preceding prefetch did not obtain, a permanent miss
+   * included: part of what its build read (`BuildEnvironment`).
+   */
+  private missingSources = new Set<string>();
+  /**
+   * What the last build that completed read besides its document; null
+   * while a build is under way or after one failed.
+   */
+  private lastBuildEnvironment: BuildEnvironment | null = null;
+  /** Numbers the builds a solver fault decided, so no two match. */
+  private buildFaultSerial = 0;
   private readonly transientResults = new WeakSet<object>();
 
   hasTransientFailures(result: object): boolean {
@@ -4548,6 +4701,39 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
    * before use (see `exact-sync-memo.ts`).
    */
   private readonly topologyWitnessStore = new TopologyWitnessStore();
+  /**
+   * The exact section's witness tessellations, per solid handle in the
+   * history kernel and chord tolerance: a slider released again on an
+   * unchanged model does not mesh its solids again. Same lifetime and
+   * handle-identity argument as {@link measuredShapeCache}, and each hit is
+   * checked against the solid's live face handles.
+   */
+  private sectionWitnessMeshes: SectionWitnessMeshCache | null = null;
+  /**
+   * The latest `deferBoundaryCheck` section's pending boundary probes, by
+   * the solid each region was cut from. One slot: a newer deferred section
+   * replaces it, so a check that arrives late finds nothing to settle.
+   * A build that recycles the kernel measures the probes first
+   * (`settleSectionBoundaryBeforeRecycle`); the slot outlives its kernel
+   * only once every region is settled.
+   */
+  private pendingSectionBoundary: {
+    token: string;
+    kernel: RemusKernel;
+    /** The model it was cut from. */
+    document: ProjectDocument;
+    /** What the build it was cut from read besides the model. */
+    environment: BuildEnvironment;
+    regions: Array<{
+      bodyId: BodyId;
+      solid: number;
+      /** The solid's face handles when it was cut, as a recount witness. */
+      faces: string;
+      /** What is left to check, or the verdict settled when it was cut. */
+      boundary: SectionBoundaryProbes | SectionBoundaryFidelity;
+    }>;
+  } | null = null;
+  private sectionBoundarySerial = 0;
 
   private get maxHistoryCheckpoints(): number {
     return this.options.historyCheckpointLimit ?? MAX_HISTORY_CHECKPOINTS;
@@ -4605,6 +4791,13 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     this.previewDisplayCache.clear();
     this.previewDisplayCacheBytes = 0;
     this.topologyWitnessStore.clear();
+    this.sectionWitnessMeshes?.clear();
+    // Probes are points of this kernel's solids; settled verdicts are not.
+    if (
+      this.pendingSectionBoundary &&
+      !settledBoundaries(this.pendingSectionBoundary.regions)
+    )
+      this.pendingSectionBoundary = null;
     if (this.historyKernel) {
       releasePatternMesh(this.historyKernel);
       this.historyKernel.free();
@@ -4909,6 +5102,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     const offered = this.offeredSession;
     this.offeredSession = null;
     this.lastBuildRecord = null;
+    this.lastBuildEnvironment = null;
     if (this.unvalidatedSeed) this.invalidateHistoryCache();
     const features = listFeaturesInOrder(document);
     const terminal = features.at(-1);
@@ -4949,6 +5143,10 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     );
     // This build's own misses: a later prefetch starts another set.
     const unresolvedSources = this.unresolvedSources;
+    const environmentInputs = buildEnvironmentInputs(
+      this.missingSources,
+      hasText ? textObjectsAwaitingFonts(document) : []
+    );
     const awaitsEnvironment = (feature: (typeof features)[number]) =>
       !isFeatureSuppressed(feature) &&
       featureAwaitsEnvironment(document, feature, unresolvedSources, hasText);
@@ -4971,7 +5169,17 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           : this.historyArenaWear === 'exhausted'
             ? 'arena-retention'
             : undefined;
-    if (recycled) this.invalidateHistoryCache();
+    if (recycled) {
+      // A deferred section's check would find none of its solids in the
+      // fresh kernel: its probes are measured here, before they go.
+      await this.settleSectionBoundaryBeforeRecycle(
+        document,
+        environmentInputs,
+        cancellation,
+        yieldControl
+      );
+      this.invalidateHistoryCache();
+    }
     // An offset's checked source must survive Apply too. Replacing its sparse
     // checkpoint with the result makes the next preview replay unchanged
     // blends display-only, then replay them checked again on release.
@@ -6096,6 +6304,11 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
             build
           }
         : null;
+    this.lastBuildEnvironment = buildEnvironmentOf(
+      environmentInputs,
+      build,
+      solverFault ? `fault:${(this.buildFaultSerial += 1)}` : null
+    );
     // The cache event is emitted by syncDocument AFTER the measure pass, so
     // it can carry the measure-reuse counts alongside the replay counts.
     return {
@@ -6149,6 +6362,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     const pinned = new Set<string>();
     const meshPayloads = new Map<string, Uint8Array>();
     this.unresolvedSources = new Set();
+    this.missingSources = new Set();
     for (const feature of listFeaturesInOrder(document)) {
       // STEP sources and mesh payloads: both rebuild from bytes held by
       // checksum outside the document. An import that also embeds its data
@@ -6235,6 +6449,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       }
       const resolveSourceBytes = this.options.resolveSourceBytes;
       if (!resolveSourceBytes) {
+        this.missingSources.add(ref.checksumSha256);
         continue;
       }
       const { artifactId, sourceName } = data;
@@ -6250,6 +6465,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         if (mesh) meshPayloads.set(ref.checksumSha256, bytes);
       } catch (error) {
         if (isBuildCancelled(error)) throw error;
+        this.missingSources.add(ref.checksumSha256);
         // Each import case reports the miss with the feature's name.
         if (!(error as { permanent?: unknown } | null)?.permanent) {
           this.unresolvedSources.add(ref.checksumSha256);
@@ -8550,6 +8766,13 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
             }
           : {})
       });
+      // Section witness meshes of solids this rebuild replaced are of
+      // geometry that is gone: released now, not at the next section, which
+      // may never come (Section turned off).
+      this.sectionWitnessMeshes?.retain(
+        kernel,
+        new Set([...build.shapes.values()].flatMap((shape) => shape.solids))
+      );
       this.currentMassSnapshot = {
         projectId: document.projectId,
         version: document.version,
@@ -8681,10 +8904,11 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       build: ExactBuildResult,
       state: ExportBuildState
     ) => T,
-    lineageDemand?: readonly BodyId[]
+    lineageDemand?: readonly BodyId[],
+    run?: ExportBuildRun
   ): Promise<T> {
     return this.runHistoryJob(() =>
-      this.withOwnedExportBuild(document, operate, lineageDemand)
+      this.withOwnedExportBuild(document, operate, lineageDemand, run)
     );
   }
 
@@ -8695,19 +8919,32 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       build: ExactBuildResult,
       state: ExportBuildState
     ) => T,
-    lineageDemand?: readonly BodyId[]
+    lineageDemand?: readonly BodyId[],
+    run: ExportBuildRun = {}
   ): Promise<T> {
-    const { sources, pinned } = await this.prefetchImportSources(document);
+    // A withdrawn request stops at the next safe point of its build too —
+    // a source read, a feature boundary — exactly as a superseded sync
+    // does: the replay is transactional (no checkpoint of a partial build
+    // is kept), and nothing below has run, so there is no scratch to retire.
+    const cancellation = this.historySignal(run.cancellation);
+    const { sources, pinned } = await this.prefetchImportSources(
+      document,
+      cancellation
+    );
     const { kernel, build, transient } = await this.buildWithHistoryCache(
       document,
       sources,
       pinned,
       undefined,
       undefined,
-      lineageDemand
+      lineageDemand,
+      cancellation,
+      run.yieldControl
     );
     try {
-      return operate(kernel, build, {
+      // Awaited, so that an operation which yields between kernel calls (a
+      // large section) keeps its build until it is done with it.
+      return await operate(kernel, build, {
         clean: !transient && buildRecordIsClean(build.featureWarnings),
         waiting: transient
       });
@@ -10291,16 +10528,36 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
    * would change the geometry being measured, and the kernel refuses a
    * cross-section that falls into disjoint regions anyway.
    */
-  private sectionBuild(
+  private async sectionBuild(
+    section: SectionModule,
     kernel: RemusKernel,
     build: ExactBuildResult,
     document: ProjectDocument,
     plane: ExactSectionPlane,
-    bodyIds: BodyId[] | undefined
-  ): { regions: SectionOutlineRegion[]; refusals: SectionOutlineRefusal[] } {
+    bodyIds: BodyId[] | undefined,
+    options: SectionOutlineOptions = {}
+  ): Promise<{
+    regions: SectionOutlineRegion[];
+    refusals: SectionOutlineRefusal[];
+    pending: NonNullable<
+      RemusKernelAdapter['pendingSectionBoundary']
+    >['regions'];
+  }> {
     const hidden = getParameterHiddenBodyIds(document);
     const regions: SectionOutlineRegion[] = [];
     const refusals: SectionOutlineRefusal[] = [];
+    const pending: NonNullable<
+      RemusKernelAdapter['pendingSectionBoundary']
+    >['regions'] = [];
+    const cancellation = this.historySignal(options.cancellation);
+    // Tessellations of solids this build no longer holds are of geometry
+    // that is gone: a rebuilt body has new handles.
+    const witnessMeshes = (this.sectionWitnessMeshes ??=
+      new section.SectionWitnessMeshCache());
+    witnessMeshes.retain(
+      kernel,
+      new Set([...build.shapes.values()].flatMap((shape) => shape.solids))
+    );
     const requested = bodyIds ?? this.sectionableBodyIds(build, hidden);
     for (const bodyId of requested) {
       if (hidden.has(bodyId) || build.consumed.has(bodyId)) {
@@ -10321,7 +10578,15 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         continue;
       }
       for (const solid of shape.solids) {
-        const outcome = exactSolidSection(kernel, solid, plane);
+        // Between solids, never inside one: a superseded section stops
+        // here and reports nothing.
+        const yielded = options.yieldControl?.();
+        if (yielded) await yielded;
+        throwIfBuildCancelled(cancellation);
+        const outcome = section.exactSolidSection(kernel, solid, plane, {
+          witnessMeshes,
+          ...(options.deferBoundaryCheck ? { deferBoundaryCheck: true } : {})
+        });
         if (outcome.status === 'refused') {
           refusals.push({
             bodyId,
@@ -10330,34 +10595,271 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           });
           continue;
         }
+        const deferred = outcome.boundaryProbes !== undefined;
         regions.push({
           bodyId,
           area: outcome.area,
           boundary: outcome.boundary,
           loops: outcome.loops,
           positions: outcome.positions,
-          indices: outcome.indices
+          indices: outcome.indices,
+          ...(deferred ? { boundaryPending: true as const } : {})
+        });
+        pending.push({
+          bodyId,
+          solid,
+          faces: Array.from(kernel.getSolidFaces(solid)).join(','),
+          boundary: outcome.boundaryProbes ?? outcome.boundary
         });
       }
     }
-    return { regions, refusals };
+    throwIfBuildCancelled(cancellation);
+    return { regions, refusals, pending };
   }
 
   async sectionOutline(
     document: ProjectDocument,
     plane: ExactSectionPlane,
-    bodyIds?: BodyId[]
+    bodyIds?: BodyId[],
+    options: SectionOutlineOptions = {}
   ): Promise<SectionOutlineReport> {
-    return this.withExportBuild(document, (kernel, build) => {
-      const { regions, refusals } = this.sectionBuild(
+    throwIfBuildCancelled(options.cancellation);
+    const section = await loadSectionModule();
+    throwIfBuildCancelled(options.cancellation);
+    const run: ExportBuildRun = {
+      ...(options.cancellation ? { cancellation: options.cancellation } : {}),
+      ...(options.yieldControl ? { yieldControl: options.yieldControl } : {})
+    };
+    return this.withExportBuild(
+      document,
+      async (kernel, build) => {
+        const { regions, refusals, pending } = await this.sectionBuild(
+          section,
+          kernel,
+          build,
+          document,
+          plane,
+          bodyIds,
+          options
+        );
+        if (!options.deferBoundaryCheck) {
+          return { plane, regions, refusals };
+        }
+        // A newer deferred section replaces the older one's pending check.
+        this.pendingSectionBoundary = null;
+        // The check that follows runs on the NEXT build of this document,
+        // which holds only the solids the last retained checkpoint holds:
+        // the rest (past a source still to come, past the checkpoints) are
+        // retired with this job's scratch and rebuilt under new handles.
+        // Their probes are measured now, against the solid they were taken
+        // from, so the verdict is the immediate one whatever comes next.
+        const retained = this.checkpointedSolids();
+        const between = this.boundaryCheckpoint(
+          this.historySignal(options.cancellation),
+          options.yieldControl
+        );
+        for (const [index, entry] of pending.entries()) {
+          if (typeof entry.boundary === 'string') continue;
+          if (retained.has(entry.solid)) continue;
+          const verdict = await section.sectionBoundaryVerdictCooperatively(
+            kernel,
+            entry.solid,
+            entry.boundary,
+            between
+          );
+          entry.boundary = verdict;
+          const { boundaryPending: _settled, ...region } = regions[index]!;
+          regions[index] = { ...region, boundary: verdict };
+        }
+        if (!regions.some((region) => region.boundaryPending)) {
+          return { plane, regions, refusals };
+        }
+        this.sectionBoundarySerial += 1;
+        const token = `section-boundary:${this.sectionBoundarySerial}`;
+        this.pendingSectionBoundary = {
+          token,
+          kernel,
+          document,
+          // Set by this job's build, which has just completed.
+          environment: this.lastBuildEnvironment ?? {
+            inputs: token,
+            build: token
+          },
+          regions: pending
+        };
+        return { plane, regions, refusals, boundaryCheck: { token } };
+      },
+      undefined,
+      run
+    );
+  }
+
+  /**
+   * The solids the last retained checkpoint holds: those an operation's
+   * scratch retirement (`retireOperationScratch`) leaves alive, under the
+   * same handles, for the next build of an unchanged document.
+   */
+  private checkpointedSolids(): Set<number> {
+    const last = this.historyCheckpoints.at(-1);
+    return new Set(
+      last
+        ? [...last.snapshot.shapes.values()].flatMap((shape) => shape.solids)
+        : []
+    );
+  }
+
+  /**
+   * Before a build recycles the history kernel (its replay budget spent,
+   * its arena worn out), whichever job's build that is: the pending
+   * section's probes are measured on the solids they were taken from, which
+   * this kernel still holds under the same handles, so the slot carries
+   * every verdict past the recycle. Only for a build of the model the
+   * section was cut from: an edit's recycle does not measure a cut the edit
+   * made stale. A withdrawn build stops between probes, before anything is
+   * recycled, and keeps what it settled. Whatever is left unsettled goes
+   * with the kernel.
+   */
+  private async settleSectionBoundaryBeforeRecycle(
+    document: ProjectDocument,
+    environmentInputs: string,
+    cancellation: BuildCancellationSignal | undefined,
+    yieldControl: (() => Promise<void> | void) | undefined
+  ): Promise<void> {
+    const held = this.pendingSectionBoundary;
+    const kernel = this.historyKernel;
+    if (
+      !held ||
+      !kernel ||
+      held.kernel !== kernel ||
+      settledBoundaries(held.regions) ||
+      modelContentHash(held.document) !== modelContentHash(document) ||
+      // A source that arrived or went, or a face that loaded, since the
+      // cut: the model builds otherwise and the cut is stale.
+      held.environment.inputs !== environmentInputs
+    )
+      return;
+    const { sectionBoundaryVerdictCooperatively } = await loadSectionModule();
+    const between = this.boundaryCheckpoint(cancellation, yieldControl);
+    for (const region of held.regions) {
+      const probes = region.boundary;
+      if (typeof probes === 'string') continue;
+      // The probes are points of this very solid's section: never measured
+      // against another, or against one a restore retired.
+      try {
+        kernel.boundingBox(region.solid);
+        if (
+          Array.from(kernel.getSolidFaces(region.solid)).join(',') !==
+          region.faces
+        )
+          return;
+      } catch {
+        return;
+      }
+      region.boundary = await sectionBoundaryVerdictCooperatively(
         kernel,
-        build,
-        document,
-        plane,
-        bodyIds
+        region.solid,
+        probes,
+        between
       );
-      return { plane, regions, refusals };
-    });
+    }
+  }
+
+  /** Between two boundary probes: a turn for the caller, then its cancel. */
+  private boundaryCheckpoint(
+    cancellation: BuildCancellationSignal | undefined,
+    yieldControl: (() => Promise<void> | void) | undefined
+  ): () => Promise<void> | void {
+    return () => {
+      const yielded = yieldControl?.();
+      if (!yielded) return throwIfBuildCancelled(cancellation);
+      return yielded.then(() => throwIfBuildCancelled(cancellation));
+    };
+  }
+
+  async checkSectionBoundary(
+    document: ProjectDocument,
+    token: string,
+    options: {
+      cancellation?: BuildCancellationSignal;
+      yieldControl?: () => Promise<void> | void;
+    } = {}
+  ): Promise<SectionBoundaryReport> {
+    throwIfBuildCancelled(options.cancellation);
+    if (this.pendingSectionBoundary?.token !== token) return null;
+    const { sectionBoundaryVerdictCooperatively } = await loadSectionModule();
+    throwIfBuildCancelled(options.cancellation);
+    const run: ExportBuildRun = {
+      ...(options.cancellation ? { cancellation: options.cancellation } : {}),
+      ...(options.yieldControl ? { yieldControl: options.yieldControl } : {})
+    };
+    return this.withExportBuild(
+      document,
+      async (kernel, build) => {
+        const pending = this.pendingSectionBoundary;
+        if (pending?.token !== token) return null;
+        // A build that read anything else than the cut's did (a source that
+        // arrived or went, a face that loaded) is not the model it was cut
+        // from, even where it still holds the very solids.
+        if (pending.environment.build !== this.lastBuildEnvironment?.build) {
+          this.pendingSectionBoundary = null;
+          return null;
+        }
+        // The probes are points of THESE solids' sections: the verdict holds
+        // only while the build still holds the very same solids, in the same
+        // kernel, with the same faces. A region settled when it was cut
+        // measures nothing here, so its solid need not be held.
+        if (pending.kernel !== kernel) {
+          this.pendingSectionBoundary = null;
+          // Recycled since the cut, which measured every probe first: those
+          // verdicts stand while the model is the one it was cut from (its
+          // build environment is, above).
+          const settled = settledBoundaries(pending.regions);
+          return settled &&
+            modelContentHash(pending.document) === modelContentHash(document)
+            ? settled
+            : null;
+        }
+        for (const region of pending.regions) {
+          if (typeof region.boundary === 'string') continue;
+          const shape = build.shapes.get(region.bodyId);
+          if (
+            !shape?.solids.includes(region.solid) ||
+            Array.from(kernel.getSolidFaces(region.solid)).join(',') !==
+              region.faces
+          ) {
+            this.pendingSectionBoundary = null;
+            return null;
+          }
+        }
+        // Between probes the caller reads its messages — a newer cut, an
+        // edit — and a withdrawn check stops there. It stays pending until
+        // it is settled or superseded, so a check stopped only by this
+        // job's end (never by its own withdrawal) is not lost.
+        const between = this.boundaryCheckpoint(
+          this.historySignal(options.cancellation),
+          options.yieldControl
+        );
+        const boundaries: SectionBoundaryFidelity[] = [];
+        for (const region of pending.regions) {
+          boundaries.push(
+            typeof region.boundary === 'string'
+              ? region.boundary
+              : await sectionBoundaryVerdictCooperatively(
+                  kernel,
+                  region.solid,
+                  region.boundary,
+                  between
+                )
+          );
+        }
+        if (this.pendingSectionBoundary === pending) {
+          this.pendingSectionBoundary = null;
+        }
+        return boundaries;
+      },
+      undefined,
+      run
+    );
   }
 
   async exportSectionDxf(
@@ -10367,10 +10869,13 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     options: ExportUnitOptions = {}
   ): Promise<string> {
     const units = options.units ?? 'mm';
+    const section = await loadSectionModule();
     return this.withExportBuild(document, (kernel, build) => {
       const hidden = getParameterHiddenBodyIds(document);
       const requested = bodyIds ?? this.sectionableBodyIds(build, hidden);
       const faces: number[] = [];
+      const witnessMeshes = (this.sectionWitnessMeshes ??=
+        new section.SectionWitnessMeshCache());
       let cut = 0;
       for (const bodyId of requested) {
         if (hidden.has(bodyId) || build.consumed.has(bodyId)) {
@@ -10390,8 +10895,9 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         for (const solid of shape.solids) {
           // Only the faces are wanted: each edge is written as the kernel
           // holds it, whatever a check of the boundary would say.
-          const outcome = exactSolidSection(kernel, solid, plane, {
-            skipBoundaryCheck: true
+          const outcome = section.exactSolidSection(kernel, solid, plane, {
+            skipBoundaryCheck: true,
+            witnessMeshes
           });
           if (outcome.status === 'ok') {
             faces.push(...outcome.faces);
@@ -10411,7 +10917,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       // The section reads the UNSCALED build solids; uniform unit scaling
       // commutes with plane projection, so the 2D output is scaled instead.
       return writeDxf(
-        sectionDxfEntities(
+        section.sectionDxfEntities(
           kernel,
           faces,
           plane,
@@ -11433,6 +11939,9 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     // Export and solve methods own short-lived kernels, but the history
     // kernel and its checkpoints are adapter-scoped and must be released.
     this.invalidateHistoryCache();
+    // `invalidateHistoryCache` keeps a settled check; a disposed adapter
+    // keeps nothing, least of all a document and a freed kernel.
+    this.pendingSectionBoundary = null;
     this.sweepRows = null;
     this.importedSteps.clear();
     this.edgeSelections.clear();
