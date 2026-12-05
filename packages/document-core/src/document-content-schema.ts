@@ -8,6 +8,7 @@ import {
   patternOrientationProblem,
   patternSpacingModeProblem,
   patternThirdAxisProblem,
+  splitPiecesProblem,
   type AxisId,
   type FeatureData,
   type PatternKind,
@@ -2045,8 +2046,17 @@ export function assertDocumentContentSchema(document: ProjectDocument): void {
       assertPatternContentSchema(node.data, document.schemaVersion);
     if (node.kind === 'feature' && node.data.featureKind === 'transform')
       assertTransformStampsSchema(node.data, document.schemaVersion);
-    if (node.kind === 'feature' && node.data.featureKind === 'split')
+    if (node.kind === 'feature' && node.data.featureKind === 'split') {
       assertSplitToolsSchema(node.data, document.schemaVersion);
+      // M11 (v167): the stored pieces name the feature's own two bodies
+      // first, once each, in side order.
+      const problem =
+        splitPiecesProblem(node.data) ??
+        (node.data.pieces && node.data.pieces[0]?.bodyId !== node.bodyId
+          ? "A Split's first piece must be its own body."
+          : null);
+      if (problem) throw new Error(problem);
+    }
     if (node.kind === 'feature' && node.data.featureKind === 'hole')
       assertHoleContentSchema(node.data, document.schemaVersion);
     if (node.kind === 'feature' && node.data.featureKind === 'sheet-metal')

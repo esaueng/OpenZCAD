@@ -18,6 +18,11 @@ import {
 } from './exact-thread';
 import { drillFeatureBores } from './exact-point-hole-cuts';
 import { splitRefusalReason } from './exact-split-contact';
+import {
+  cutBySplitTools,
+  splitPiecesChanged,
+  type SplitToolPlane
+} from './exact-split-tools';
 import { requireValidSolid } from './kernel-validation';
 import { descendsFromMultiToolSubtract } from './exact-legacy-repair-guard';
 import {
@@ -105,6 +110,7 @@ import {
   millimetresPerUnit,
   isDatumPlaneRef,
   transformStampBodyIds,
+  splitPiecesProblem,
   filletVertexRadiiProblem,
   filletRadiusStationsProblem,
   type BodyId,
@@ -2787,6 +2793,10 @@ function buildSplitFeature(
   if (!target) {
     throw targetBodyUnavailable('Split target is unavailable.');
   }
+  if (data.tools !== undefined || data.pieces !== undefined) {
+    buildMultiToolSplit(ctx, feature, data, target);
+    return;
+  }
   const { planePoint, planeNormal } = resolveOperationPlane(
     ctx,
     data.plane,
@@ -2848,6 +2858,70 @@ function buildSplitFeature(
   if (data.keepOriginal !== true) result.consumed.add(data.targetBodyId);
   inheritMeshOrigin(result, data.targetBodyId, feature.bodyId);
   inheritMeshOrigin(result, data.targetBodyId, data.secondBodyId);
+}
+
+/**
+ * M11 (schema v167): a Split by several tools. Every tool cuts each piece
+ * the ones before it made (`exact-split-tools.ts`); the pieces found must be
+ * exactly the ones the feature stores, by their sides, or the Split is
+ * refused, so no piece appears or vanishes on a rebuild unseen.
+ */
+function buildMultiToolSplit(
+  ctx: FeatureBuildContext,
+  feature: FeatureNode,
+  data: FeatureDataOf<'split'>,
+  target: ExactShape
+): void {
+  const { kernel, result } = ctx;
+  const problem =
+    splitPiecesProblem(data) ??
+    (data.pieces?.[0]?.bodyId !== feature.bodyId
+      ? "A Split's first piece must be its own body."
+      : null);
+  if (problem || !data.pieces) {
+    throw new Error(problem ?? 'A Split by several tools lists its pieces.');
+  }
+  const planes = [data.plane, ...(data.tools ?? [])];
+  const tools: SplitToolPlane[] = planes.map((plane, index) => {
+    const datum = isDatumPlaneRef(plane)
+      ? listFeaturesInOrder(ctx.document).find(
+          (candidate) => candidate.featureId === plane.datumFeatureId
+        )
+      : undefined;
+    const label = datum
+      ? `Tool ${index + 1} (${datum.name})`
+      : `Tool ${index + 1}`;
+    const { planePoint, planeNormal } = resolveOperationPlane(
+      ctx,
+      plane,
+      'split'
+    );
+    if (!planeNormal) {
+      throw new Error(`${label}: its normal must be finite and non-zero.`);
+    }
+    return { point: planePoint, normal: planeNormal, label };
+  });
+  const found = cutBySplitTools(kernel, collapseShape(kernel, target), tools);
+  const stored = data.pieces.map((piece) => piece.sides);
+  if (
+    found.length !== stored.length ||
+    found.some((piece, index) => piece.sides !== stored[index])
+  ) {
+    throw splitPiecesChanged(
+      stored,
+      found.map((piece) => piece.sides)
+    );
+  }
+  const lineageNote =
+    'The kernel split does not report face ancestry across the cut.';
+  data.pieces.forEach((piece, index) => {
+    result.shapes.set(piece.bodyId, {
+      solids: [found[index]!.solid],
+      lineage: remusHashOnlyLineage('split', lineageNote)
+    });
+    inheritMeshOrigin(result, data.targetBodyId, piece.bodyId);
+  });
+  if (data.keepOriginal !== true) result.consumed.add(data.targetBodyId);
 }
 
 /** A lineage worth publishing: it names at least one face or edge. */

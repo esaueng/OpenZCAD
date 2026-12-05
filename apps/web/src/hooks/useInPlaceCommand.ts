@@ -85,7 +85,8 @@ export interface InPlaceBuiltCommand {
     command: AnyCommand;
     document: ProjectDocument;
     derived: ProjectDocument['derived'];
-    profileOperation: ProfileOperationData;
+    /** A revolve, sweep or loft's inferred Add or Cut; absent otherwise. */
+    profileOperation?: ProfileOperationData;
   }>;
   validate(document: ProjectDocument): void;
   apply(document: ProjectDocument): ProjectDocument;

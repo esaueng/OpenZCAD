@@ -418,7 +418,8 @@ function featureExpressions(feature: FeatureNode): string[] | null {
       values = data.transform;
       break;
     case 'split':
-      values = data.plane;
+      // M11 (v167): every tool's numbers, the plane's first.
+      values = data.tools ? [data.plane, ...data.tools] : data.plane;
       break;
     case 'boolean':
       values = data.activeWhen;

@@ -432,10 +432,17 @@ export function affectedFeatureTargets(
           break;
         case 'split':
         case 'mirror':
+          // M11 (v167): a Split's further tools as well as its plane.
           affected =
             affectedBodies.has(data.targetBodyId) ||
-            (isDatumPlaneRef(data.plane) &&
-              affectedDatums.has(data.plane.datumFeatureId));
+            [
+              data.plane,
+              ...(data.featureKind === 'split' ? (data.tools ?? []) : [])
+            ].some(
+              (plane) =>
+                isDatumPlaneRef(plane) &&
+                affectedDatums.has(plane.datumFeatureId)
+            );
           break;
         case 'rib':
           affected =

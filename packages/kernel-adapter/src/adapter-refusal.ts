@@ -76,6 +76,14 @@ interface AdapterRefusalSpec {
  *   through all or up to next, …): the body has no shape at the feature's
  *   place in the history. Mirror keeps its own code, whose sentence a
  *   Mirror of several bodies words after the refused body's name.
+ * - `split_tool_misses_body`: one tool of a Split by several tools cuts no
+ *   piece of the body (it misses it, or repeats another tool), named by its
+ *   number. M11 (schema v167).
+ * - `split_tool_refused`: the kernel refused one tool's cut of a piece for a
+ *   reason other than a miss or a touch, named by the tool's number.
+ * - `split_pieces_changed`: a Split by several tools now cuts the body into
+ *   other pieces than the ones it stores; the record's `pieces` holds the
+ *   ones found, so an edit can store them.
  */
 export const ADAPTER_REFUSALS = {
   union_not_solid: {
@@ -118,7 +126,10 @@ export const ADAPTER_REFUSALS = {
     category: 'invalid_input'
   },
   mirror_source_unavailable: { family: 'reference', category: 'invalid_input' },
-  target_body_unavailable: { family: 'reference', category: 'invalid_input' }
+  target_body_unavailable: { family: 'reference', category: 'invalid_input' },
+  split_tool_misses_body: { family: 'modeling', category: 'invalid_input' },
+  split_tool_refused: { family: 'modeling', category: 'invalid_input' },
+  split_pieces_changed: { family: 'modeling', category: 'invalid_input' }
 } as const satisfies Record<string, AdapterRefusalSpec>;
 
 export type AdapterRefusalCode = keyof typeof ADAPTER_REFUSALS;
@@ -140,7 +151,8 @@ export class AdapterRefusal extends KernelRefusal {
     code: AdapterRefusalCode,
     message: string,
     cause?: unknown,
-    causeCode?: string
+    causeCode?: string,
+    pieces?: readonly string[]
   ) {
     const spec: AdapterRefusalSpec = ADAPTER_REFUSALS[code];
     super({
@@ -151,6 +163,7 @@ export class AdapterRefusal extends KernelRefusal {
       reason: message,
       message,
       ...(causeCode === undefined ? {} : { kernelReason: causeCode }),
+      ...(pieces === undefined ? {} : { pieces }),
       ...(cause === undefined ? {} : { cause })
     });
     this.name = 'AdapterRefusal';

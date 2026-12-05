@@ -5512,6 +5512,12 @@ export interface FeatureWarning {
      * values between it and the refused one were not tried.
      */
     builds?: number;
+    /**
+     * M11 (schema v167): the pieces a Split by several tools found, by their
+     * sides, when they are not the ones it stores (`split_pieces_changed`),
+     * so the Split's edit can store them.
+     */
+    pieces?: string[];
   };
   /**
    * What the adapter's size ladder proved about a refused fillet or chamfer.

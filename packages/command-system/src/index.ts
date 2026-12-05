@@ -1324,26 +1324,36 @@ function validateSplitInput(
   input: SplitInput
 ): void {
   validateBodyTarget(document, input.targetBodyId);
-  if (isDatumPlaneRef(input.plane)) {
-    validateModelingPlane(document, input.plane, null);
-    return;
-  }
-  const { origin, normal } = input.plane;
-  for (const [label, value] of Object.entries({
-    'split origin X': origin.x,
-    'split origin Y': origin.y,
-    'split origin Z': origin.z
-  })) {
-    resolvedModelingValue(document, label, value);
-  }
-  const length = Math.hypot(
-    resolvedModelingValue(document, 'split normal X', normal.x),
-    resolvedModelingValue(document, 'split normal Y', normal.y),
-    resolvedModelingValue(document, 'split normal Z', normal.z)
-  );
-  if (!Number.isFinite(length) || length <= 1e-12) {
-    throw new Error('Split plane normal must be finite and non-zero.');
-  }
+  // M11 (v167): every tool of a Split by several tools, the plane first.
+  const tools = [input.plane, ...(input.tools ?? [])];
+  tools.forEach((plane, index) => {
+    const named = (what: string) =>
+      tools.length > 1 ? `split tool ${index + 1} ${what}` : `split ${what}`;
+    if (isDatumPlaneRef(plane)) {
+      validateModelingPlane(document, plane, null);
+      return;
+    }
+    const { origin, normal } = plane;
+    for (const [label, value] of Object.entries({
+      [named('origin X')]: origin.x,
+      [named('origin Y')]: origin.y,
+      [named('origin Z')]: origin.z
+    })) {
+      resolvedModelingValue(document, label, value);
+    }
+    const length = Math.hypot(
+      resolvedModelingValue(document, named('normal X'), normal.x),
+      resolvedModelingValue(document, named('normal Y'), normal.y),
+      resolvedModelingValue(document, named('normal Z'), normal.z)
+    );
+    if (!Number.isFinite(length) || length <= 1e-12) {
+      throw new Error(
+        tools.length > 1
+          ? `Split tool ${index + 1} normal must be finite and non-zero.`
+          : 'Split plane normal must be finite and non-zero.'
+      );
+    }
+  });
 }
 
 function validateHoleInput(
@@ -2609,7 +2619,8 @@ function validateModelingFeatureUpdate(
       validateSplitInput(preview, {
         name: feature.name,
         targetBodyId: feature.data.targetBodyId,
-        plane: feature.data.plane
+        plane: feature.data.plane,
+        ...(feature.data.tools ? { tools: feature.data.tools } : {})
       });
       break;
     case 'hole':
@@ -3210,7 +3221,10 @@ export const commandFactories = {
     );
   },
   splitBody(payload: SplitInput): CommandDefinition<SplitInput> {
-    const withIds = { ...payload, ids: payload.ids ?? createSplitFeatureIds() };
+    const withIds = {
+      ...payload,
+      ids: payload.ids ?? createSplitFeatureIds(payload.pieceSides?.length ?? 2)
+    };
     return makeCommand(
       'feature.split',
       'Split body',

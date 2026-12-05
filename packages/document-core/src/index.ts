@@ -4693,8 +4693,11 @@ export function datumPlaneDependents(
     } else if (data.featureKind === 'datum-csys') {
       // R01 (schema v99): a system on this plane's frame.
       uses = datumCsysPlaneSources(data.definition).some(usesDatum);
-    } else if (data.featureKind === 'mirror' || data.featureKind === 'split') {
+    } else if (data.featureKind === 'mirror') {
       uses = usesDatum(data.plane);
+    } else if (data.featureKind === 'split') {
+      // M11 (v167): any of a Split's tools.
+      uses = [data.plane, ...(data.tools ?? [])].some(usesDatum);
     } else if (data.featureKind === 'pattern' && data.mirrorPlane) {
       // M02 (schema v119): a mirror pattern's plane.
       uses = usesDatum(data.mirrorPlane);
@@ -7809,6 +7812,11 @@ export function updateFeature(
     feature.data.featureKind === 'split'
   ) {
     validateModelingPlane(next, feature.data.plane, feature.featureId);
+    if (feature.data.featureKind === 'split') {
+      for (const tool of feature.data.tools ?? []) {
+        validateModelingPlane(next, tool, feature.featureId);
+      }
+    }
   }
   validateFeatureDatumAxisRefs(next, feature.data, feature.featureId);
   if (feature.data.featureKind === 'pattern') {
