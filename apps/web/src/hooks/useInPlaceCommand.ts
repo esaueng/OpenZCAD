@@ -45,7 +45,8 @@ import {
   type ProfilePick,
   type RefPick,
   inPlaceBodyMode,
-  inPlaceFaceMode
+  inPlaceFaceMode,
+  inPlaceRefKinds
 } from '../lib/inPlace/tools';
 import { placeImage as placedImage } from '../lib/inPlace/image';
 import type { RevolveAxisCandidate } from '../lib/inPlace/revolve';
@@ -2497,7 +2498,7 @@ export function useInPlaceCommand(
     if (
       !current ||
       !toolSpec?.takeRef ||
-      !toolSpec.refKinds?.includes(ref.kind)
+      !inPlaceRefKinds(toolSpec, current.options)?.includes(ref.kind)
     )
       return false;
     setSession((latest) =>

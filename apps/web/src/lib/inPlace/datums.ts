@@ -7,6 +7,7 @@ import type {
   DatumCsysDefinition,
   DatumPointDefinition,
   DatumPointSource,
+  FeatureId,
   Vector3
 } from '@openzcad/shared';
 import type {
@@ -61,7 +62,18 @@ export type RefPick =
    * Schema v108: a face that is neither flat nor a cylinder or cone, clicked
    * at `at`: an Axis stands square to it there.
    */
-  | { kind: 'surface'; key: string; source: DatumAxisFaceSource; at: Vector3 };
+  | { kind: 'surface'; key: string; source: DatumAxisFaceSource; at: Vector3 }
+  /**
+   * M10 (schema v168): a datum axis already in History, as an Align's
+   * target, with the line it resolved to.
+   */
+  | {
+      kind: 'datum-axis';
+      key: string;
+      datumFeatureId: FeatureId;
+      origin: Vector3;
+      direction: Vector3;
+    };
 
 export type RefKind = RefPick['kind'];
 

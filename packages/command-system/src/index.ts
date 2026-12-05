@@ -145,6 +145,8 @@ import {
   addDatumPoint,
   validateDatumCsysDefinition,
   validateCsysAlign,
+  validateReferenceAlign,
+  assertReferenceAlignSchema,
   validateDatumPointDefinition,
   addDatumPlane,
   addSplitFeature,
@@ -3196,6 +3198,13 @@ export const commandFactories = {
         if (payload.axisRotation)
           validateDatumAxisRef(document, payload.axisRotation.axis, null);
         validateCsysAlign(document, payload.csysAlign, null);
+        assertReferenceAlignSchema(payload, document.schemaVersion);
+        validateReferenceAlign(
+          document,
+          payload.referenceAlign,
+          null,
+          payload.targetBodyId
+        );
       }
     );
   },

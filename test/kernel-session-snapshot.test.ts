@@ -6,6 +6,7 @@ import {
   addPrimitiveFeature,
   addSketchFeature,
   booleanBodies,
+  createFeatureOnlyIds,
   createProjectDocument,
   filletEdges,
   listFeaturesInOrder,
@@ -20,7 +21,8 @@ import {
   type RebuildCacheEvent
 } from '@openzcad/kernel-adapter/exact';
 import {
-  requireExactBody, toUserId,
+  requireExactBody,
+  toUserId,
   type BodyId,
   encodeImportedMeshPayload,
   type DerivedState,
@@ -44,6 +46,8 @@ import type { RebuildProgress } from '../packages/kernel-adapter/src/rebuild-pro
 import { RemusKernel } from '../packages/kernel-adapter/src/remus-runtime';
 import { MAX_HISTORY_REPLAY_WORK } from '../packages/kernel-adapter/src/exact-history-cache';
 import { coincidentBoxSoup } from './support/mesh-import-fixtures';
+import { extrudedBlock } from './support/m10-blocks';
+import { faceRef } from '../apps/web/src/lib/inPlace/datumPicks';
 
 /**
  * Persisted history sessions: a reopened project restores its whole kernel
@@ -1822,6 +1826,116 @@ describe.skipIf(!supported)('persisted history sessions', () => {
     expect(events[0]!.kind).toBe('full-rebuild');
     expect(events[0]!.sessionRestore).toBeUndefined();
     expect(derived.sketchProjectionBodies).toEqual(listed);
+  });
+
+  it('replays a session recorded before face datums kept their outward side (M10)', async () => {
+    // A block's top picked as a datum, then the block turned over upstream of
+    // it: the datum keeps the sense it was picked with (up) while its face
+    // now faces down. An Align by references reads the face's outward side,
+    // which the build records beside the datum; a record without it would
+    // put the cube inside the block, so it is refused and replays.
+    const manager = new CommandManager(
+      createProjectDocument('Session align', user)
+    );
+    const block = extrudedBlock(manager, 'Block', [0, 0, 4, 3], 2);
+    const cube = extrudedBlock(manager, 'Cube', [10, 0, 11, 1], 1);
+    const picked = await freshReplay(manager.document);
+    const face = (bodyId: BodyId, nz: number) => {
+      const hash = picked.bodyRepresentations[bodyId]!.topology!.faces.find(
+        (candidate) =>
+          candidate.geometry?.surfaceType.toLowerCase() === 'plane' &&
+          Math.abs((candidate.geometry.normal?.x ?? 0) - (nz === 0 ? 1 : 0)) <
+            1e-9 &&
+          Math.abs((candidate.geometry.normal?.z ?? 0) - nz) < 1e-9
+      )!.hash;
+      const ref = faceRef(
+        { ...manager.document, derived: picked },
+        { kind: 'face', bodyId, hash },
+        ['plane']
+      );
+      if ('reason' in ref || ref.kind !== 'plane') throw new Error('No face.');
+      return ref.source;
+    };
+    const from = createFeatureOnlyIds();
+    const to = createFeatureOnlyIds();
+    manager.execute(
+      commandFactories.addDatumPlane({
+        name: 'Align from 1',
+        definition: { kind: 'offset', source: face(cube.bodyId, 0), offset: 0 },
+        ids: from
+      })
+    );
+    manager.execute(
+      commandFactories.addDatumPlane({
+        name: 'Align to 1',
+        definition: {
+          kind: 'offset',
+          source: face(block.bodyId, 1),
+          offset: 0
+        },
+        ids: to
+      })
+    );
+    manager.execute(
+      commandFactories.transformBody({
+        name: 'Align',
+        targetBodyId: cube.bodyId,
+        translation: { x: 0, y: 0, z: 0 },
+        referenceAlign: {
+          kind: 'plane',
+          moving: { type: 'datum', datumFeatureId: from.featureId },
+          target: { type: 'datum', datumFeatureId: to.featureId }
+        }
+      })
+    );
+    manager.execute(
+      commandFactories.transformBody({
+        name: 'Flip the block',
+        targetBodyId: block.bodyId,
+        translation: { x: 0, y: 0, z: 0 },
+        rotationDeg: { x: 180, y: 0, z: 0 },
+        pivot: { x: 2, y: 1.5, z: 2 }
+      })
+    );
+    const flipId = listFeaturesInOrder(manager.document).at(-1)!.featureId;
+    manager.execute(
+      commandFactories.moveFeature({ featureId: flipId, toIndex: 2 })
+    );
+    const document = manager.document;
+    const cubeZ = (derived: DerivedState) => {
+      const points = derived.bodyRepresentations[
+        cube.bodyId
+      ]!.topology!.edges.flatMap((edge) => [
+        edge.points[2]!,
+        edge.points[edge.points.length - 1]!
+      ]);
+      return [Math.min(...points), Math.max(...points)].map(
+        (z) => Math.round(z * 1e6) / 1e6
+      );
+    };
+    const fresh = await freshReplay(document);
+    expect(fresh.warnings).toEqual([]);
+    // Under the turned-over block, not inside it.
+    expect(cubeZ(fresh)).toEqual([1, 2]);
+
+    const session = await capturedSession(document);
+    expect(session.format).toBe(4);
+    expect(session.build.datumFaceOutward?.get(to.featureId)).toBe(-1);
+    const restored = await reopen(document, session);
+    expect(restored.events[0]).toMatchObject({ sessionRestore: 'restored' });
+    expect(cubeZ(restored.derived)).toEqual([1, 2]);
+
+    const { datumFaceOutward: _absent, ...olderBuild } = session.build;
+    const older = {
+      ...session,
+      format: 3 as unknown as PersistedHistorySession['format'],
+      build: olderBuild
+    };
+    expect(isPersistedHistorySession(older)).toBe(false);
+    const { derived, events } = await reopen(document, older);
+    expect(events[0]!.kind).toBe('full-rebuild');
+    expect(events[0]!.sessionRestore).toBeUndefined();
+    expect(cubeZ(derived)).toEqual([1, 2]);
   });
 
   it('ignores a session for another project', async () => {

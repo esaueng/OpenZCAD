@@ -174,6 +174,15 @@ export function featureConsumedBodyIds(feature: FeatureNode): BodyId[] {
 }
 
 /**
+ * The bodies a feature node rewrites or takes out of the live set, as the
+ * build would at its history position (see {@link bodyUses}): what a later
+ * reader of one of those bodies sees changed by this feature.
+ */
+export function featureWrittenBodyIds(feature: FeatureNode): BodyId[] {
+  return bodyUses(feature).map((entry) => entry.bodyId);
+}
+
+/**
  * One piece of a body's material where the later history left it (see
  * {@link bodyPiecesAfter}).
  */

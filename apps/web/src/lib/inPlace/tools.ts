@@ -102,6 +102,7 @@ import {
 import { referenceImage, type ImageSlot } from './image';
 import type { PlaneEdgePick } from './splitEdgePlane';
 import { faceAlignSpec } from './faceAlign';
+import type { InPlaceReferenceAlign } from './referenceAlign';
 import { bendSpec, sheetMetalSpec, type SheetMetalRequest } from './sheetMetal';
 import { standardPartSpec, type StandardPartRequest } from './standardPart';
 
@@ -690,6 +691,11 @@ export type InPlaceRequest =
       scale?: ParamValue;
       pivot?: ParametricVector3;
       axisRotation?: { axis: InPlaceAxisRef; angleDeg: ParamValue };
+      /**
+       * M10 (schema v168): Align by references; App adds the datums its
+       * picks name first, in the same step.
+       */
+      referenceAlign?: InPlaceReferenceAlign;
       copy?: boolean;
     }
   | {
@@ -990,6 +996,17 @@ export interface InPlaceToolSpec {
   planeAtClick?: boolean;
   /** The datum sources its picks may be, and how a pick joins the others. */
   refKinds?: readonly RefKind[];
+  /**
+   * M10 (schema v168): while this option has this value, the command takes
+   * these datum sources (through `takeRef`) instead of its faces: Align by
+   * references.
+   */
+  refsWhen?: { optionId: string; value: string; kinds: readonly RefKind[] };
+  /**
+   * The kinds the next click may give, given the picks so far (an Align's
+   * target is the moving pick's kind); absent is every kind it takes.
+   */
+  narrowRefKinds?(refs: readonly RefPick[]): readonly RefKind[];
   takeRef?(refs: readonly RefPick[], ref: RefPick): RefPick[];
   /**
    * Nothing for the kernel to build (a reference image): the request is
@@ -6204,7 +6221,30 @@ export function inPlaceFaceMode(
 ): 'one' | 'many' | 'pair' | undefined {
   if (!spec) return undefined;
   if (takesFeatureFaces(spec, options)) return 'many';
+  if (takesRefsByOption(spec, options)) return undefined;
   return spec.faceMode;
+}
+
+function takesRefsByOption(
+  spec: InPlaceToolSpec,
+  options: Readonly<Record<string, string>> | undefined
+): boolean {
+  const rule = spec.refsWhen;
+  return rule !== undefined && options?.[rule.optionId] === rule.value;
+}
+
+/**
+ * The datum sources a command takes as its options now stand: its own list,
+ * or Align's while it aligns by references (M10). Undefined when it takes
+ * none.
+ */
+export function inPlaceRefKinds(
+  spec: InPlaceToolSpec | null | undefined,
+  options: Readonly<Record<string, string>> | undefined
+): readonly RefKind[] | undefined {
+  if (!spec) return undefined;
+  if (takesRefsByOption(spec, options)) return spec.refsWhen!.kinds;
+  return spec.refKinds;
 }
 
 const CYLINDER_SURFACES = ['cylinder'] as const;
@@ -6247,7 +6287,7 @@ export function inPlaceFacesOverEdges(
   if (!spec || !inPlaceFaceMode(spec, options)) return false;
   return (
     spec.edgeMode === undefined &&
-    spec.refKinds === undefined &&
+    inPlaceRefKinds(spec, options) === undefined &&
     !spec.axisPicks &&
     !spec.wantsAxis &&
     spec.takeDirection === undefined &&
