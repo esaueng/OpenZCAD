@@ -9,7 +9,7 @@ import { EventEmitter } from 'node:events';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Duplex } from 'node:stream';
-import { deflateRawSync } from 'node:zlib';
+import { constants, deflateRawSync } from 'node:zlib';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   AGENT_API_LIVE_INSTRUCTIONS,
@@ -345,15 +345,25 @@ describe('live network guard', () => {
   });
 
   it('leaves room for a largest frame that permessage-deflate made longer', () => {
-    // An encrypted frame does not compress: deflate only adds block headers.
+    // An encrypted frame does not compress: deflate only adds to it, the
+    // more so with a small memLevel or a fixed-Huffman strategy.
     const frame = randomBytes(AGENT_CHANNEL_MAX_FRAME_BYTES);
-    expect(deflateRawSync(frame).byteLength).toBeGreaterThan(frame.byteLength);
-    expect(deflateRawSync(frame).byteLength).toBeLessThanOrEqual(
-      RELAY_MAX_PAYLOAD_BYTES
-    );
-    expect(RELAY_MAX_PAYLOAD_BYTES).toBeLessThan(
-      AGENT_CHANNEL_MAX_FRAME_BYTES + 128 * 1024
-    );
+    for (const options of [
+      {},
+      { memLevel: 1 },
+      { memLevel: 2 },
+      { memLevel: 1, windowBits: 9, level: 1 },
+      { strategy: constants.Z_FIXED },
+      { strategy: constants.Z_HUFFMAN_ONLY, memLevel: 1 }
+    ]) {
+      const length = deflateRawSync(frame, options).byteLength;
+      expect(length, JSON.stringify(options)).toBeGreaterThan(frame.byteLength);
+      expect(length, JSON.stringify(options)).toBeLessThanOrEqual(
+        RELAY_MAX_PAYLOAD_BYTES
+      );
+    }
+    // Still a tight bound next to the runtime's 128 MiB default.
+    expect(RELAY_MAX_PAYLOAD_BYTES).toBeLessThan(5 * 1024 * 1024);
   });
 
   it('caps a proxy dispatcher that ignores the WebSocket option', () => {

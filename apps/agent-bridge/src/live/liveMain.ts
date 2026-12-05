@@ -18,20 +18,40 @@ const SHIM_PATH = new RegExp(
 const UNDICI_DISPATCHER = Symbol.for('undici.globalDispatcher.1');
 
 /**
+ * zlib's bound on deflated length for any compression parameters
+ * (`deflateBound` without the stored-block shortcut it takes only for the
+ * default memLevel and window), plus room for the sync-flush marker.
+ */
+function deflateBound(length: number): number {
+  return length + ((length + 7) >> 3) + ((length + 63) >> 6) + 1_024;
+}
+
+/**
  * The largest message the relay socket accepts, on the wire and inflated.
  * A frame is at most `AGENT_CHANNEL_MAX_FRAME_BYTES`, but with
  * permessage-deflate the cap applies to the compressed length too, and
- * deflate makes encrypted (incompressible) bytes slightly longer: about
- * 5 bytes per 16 KiB block, so 64 KiB is ample. The link refuses anything
- * over the exact frame size once assembled.
+ * deflate can make encrypted (incompressible) bytes longer: by a fraction
+ * of a percent at zlib's defaults, by up to about 14% with other settings a
+ * relay might choose. The cap allows the worst case (under 5 MiB, against
+ * the runtime's 128 MiB default); the link refuses anything over the exact
+ * frame size once assembled.
  */
-export const RELAY_MAX_PAYLOAD_BYTES = AGENT_CHANNEL_MAX_FRAME_BYTES + 65_536;
+export const RELAY_MAX_PAYLOAD_BYTES = deflateBound(
+  AGENT_CHANNEL_MAX_FRAME_BYTES
+);
 
 /**
  * How long the process may outlive its last stdout write, for the relay's
  * side of the close handshake.
  */
 const EXIT_GRACE_MS = 2_000;
+
+/**
+ * The latest the process exits after the host closes stdin, even if the
+ * host never reads the answers still queued for it: a host that waits for
+ * the exit before reading would otherwise wait forever.
+ */
+const EXIT_DEADLINE_MS = 10_000;
 
 /**
  * Node's WebSocket client (undici) assembles a whole message, by default up
@@ -145,6 +165,7 @@ export async function runLive(
   for await (const chunk of io.stdin as AsyncIterable<Uint8Array | string>)
     framer.push(chunk);
   framer.push('\n');
+  setTimeout(() => process.exit(0), EXIT_DEADLINE_MS).unref();
   await bridge.shutdown();
   // Every answer already written reaches the host first, however slowly it
   // reads. After that, a relay that never completes the close handshake

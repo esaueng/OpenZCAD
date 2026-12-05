@@ -517,5 +517,23 @@ printf '%s\\n' "$1" >> "$OPENZCAD_TEST_OPENED"
       expect(await client.exited, client.stderr).toBe(0);
       expect(client.answered - before).toBe(count);
     });
+
+    it('exits after a deadline when the host closes stdin and never reads', async () => {
+      const client = start();
+      await client.initialize();
+      // Enough answers to fill the pipe, which this host never drains
+      // before the process exits.
+      client.child.stdout.pause();
+      for (let index = 0; index < 8_000; index += 1)
+        client.send({ id: 20_000 + index, method: 'ping' });
+      const closed = Date.now();
+      client.child.stdin.end();
+      const code = await new Promise<number | null>((resolve) =>
+        client.child.once('exit', resolve)
+      );
+      expect(code).toBe(0);
+      expect(Date.now() - closed).toBeLessThan(15_000);
+      client.child.stdout.resume();
+    });
   }
 );
