@@ -82,6 +82,11 @@ async function openBlock(page: Page, { compact = false } = {}) {
   await expect(canvas).toHaveAttribute('data-e2e-camera-distance', /.+/, {
     timeout: 30_000
   });
+  // The camera reports before the startup splash leaves. Fingers that land
+  // on the splash pinch-zoom the page, not the view.
+  await expect(page.locator('.startup-screen')).toHaveCount(0, {
+    timeout: 30_000
+  });
   // Let the opening fit settle so every reading below starts still.
   await page.waitForTimeout(800);
   return canvas;
