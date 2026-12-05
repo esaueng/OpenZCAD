@@ -1359,13 +1359,15 @@ describe('D01 multi-sheet PDF and view scale', () => {
     expect(() =>
       normalizeDocument({
         ...scaled,
-        schemaVersion: PROJECT_DOCUMENT_SCHEMA_VERSION - 1
+        // One below the v167 view-scale gate, not the current version minus
+        // one, which stops refusing once a later bump lands.
+        schemaVersion: 166
       } as unknown as ProjectDocument)
     ).toThrow(/drawing view scale/i);
     expect(() =>
       normalizeDocument({
         ...scaled,
-        schemaVersion: PROJECT_DOCUMENT_SCHEMA_VERSION - 1,
+        schemaVersion: 166,
         drawings: manager.document.drawings && {
           sheets: [sheet(document.bodyOrder)]
         },
