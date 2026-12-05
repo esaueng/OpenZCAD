@@ -20,7 +20,7 @@ import {
   type RebuildCacheEvent
 } from '@openzcad/kernel-adapter/exact';
 import {
-  toUserId,
+  requireExactBody, toUserId,
   type BodyId,
   encodeImportedMeshPayload,
   type DerivedState,
@@ -353,7 +353,7 @@ describe.skipIf(!supported)('persisted history sessions', () => {
       expect(restored.topology?.edges.map((edge) => edge.hash)).toEqual(
         body.topology?.edges.map((edge) => edge.hash)
       );
-      expect(restored.volume).toBe(body.volume);
+      expect(restored.volume).toBe(requireExactBody(body).volume);
     }
     expect(derived.warnings).toEqual(fresh.warnings);
     expect(derived.featureWarnings).toEqual(fresh.featureWarnings);
@@ -1393,8 +1393,8 @@ describe.skipIf(!supported)('persisted history sessions', () => {
     const { derived, events, progress } = await reopen(document, session);
     expect(events[0]!.storedMeasurements ?? 0).toBe(0);
     expect(analysedBodies(progress)).toBe(1);
-    expect(derived.bodyRepresentations[bodyId]!.volume).toBe(
-      fresh.bodyRepresentations[bodyId]!.volume
+    expect(requireExactBody(derived.bodyRepresentations[bodyId]!).volume).toBe(
+      requireExactBody(fresh.bodyRepresentations[bodyId]!).volume
     );
   });
 

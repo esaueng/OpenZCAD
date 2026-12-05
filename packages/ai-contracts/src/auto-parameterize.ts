@@ -1,5 +1,6 @@
 import {
   transformStampBodyIds,
+  analysedTopology,
   ownEntry,
   isFeatureManuallySuppressed,
   isFeatureRollbackSuppressed,
@@ -723,7 +724,9 @@ function importedThroughHoleCandidates(
 
   for (const bodyId of targetBodyIds) {
     const body = ownEntry(document.derived.bodyRepresentations, bodyId);
-    if (!body?.topology || body.consumed) {
+    // W01 S3: a body shown before its analysis has no recognized features
+    // to offer yet; the exact body brings them.
+    if (!body?.topology || body.consumed || body.analysis === 'pending') {
       continue;
     }
     const scope = featureScopeForBodies(document, [bodyId]);
@@ -996,7 +999,9 @@ function importedBlendCandidates(
 
   for (const bodyId of targetBodyIds) {
     const body = ownEntry(document.derived.bodyRepresentations, bodyId);
-    if (!body?.topology || body.consumed) {
+    // W01 S3: a body shown before its analysis has no recognized features
+    // to offer yet; the exact body brings them.
+    if (!body?.topology || body.consumed || body.analysis === 'pending') {
       continue;
     }
     const scope = featureScopeForBodies(document, [bodyId]);
@@ -1170,7 +1175,8 @@ function importedFaceDistanceCandidates(
 
   for (const bodyId of targetBodyIds) {
     const body = ownEntry(document.derived.bodyRepresentations, bodyId);
-    const topology = body?.topology;
+    // W01 S3: planar distance proofs arrive with the body's exact analysis.
+    const topology = analysedTopology(body);
     if (!body || !topology || body.consumed) {
       continue;
     }

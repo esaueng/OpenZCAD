@@ -18,7 +18,7 @@ import {
   type ExactKernelAdapter
 } from '@openzcad/kernel-adapter/exact';
 import {
-  toUserId,
+  requireExactBody, toUserId,
   type BodyId,
   type DatumPlaneDefinition,
   type EdgeVertexPointSource,
@@ -224,7 +224,7 @@ function expectPad(
   top: number
 ) {
   const body = derived.bodyRepresentations[bodyId]!;
-  expect(body.volume).toBeCloseTo(120, 8);
+  expect(requireExactBody(body).volume).toBeCloseTo(120, 8);
   expectBounds(body.bbox, {
     min: { x: 28, y: -3, z: top - 5 },
     max: { x: 32, y: 3, z: top }

@@ -13,7 +13,7 @@ import {
 } from '@openzcad/kernel-adapter/exact';
 import { compileHistoryEdit, printHistory } from '@openzcad/scripting';
 import {
-  toUserId,
+  requireExactBody, toUserId,
   type BodyId,
   type BodyRepresentation,
   type DerivedState,
@@ -338,14 +338,14 @@ async function expectPad(
   centres: { x: number; y: number }[]
 ) {
   const body = document.derived.bodyRepresentations[bodyId]!;
-  expect(body.volume / volume - 1, 'volume').toBeCloseTo(0, 4);
+  expect(requireExactBody(body).volume / volume - 1, 'volume').toBeCloseTo(0, 4);
   const again = await roundTrip(document, bodyId);
   expect({ solids: again.solids, withVoids: again.withVoids }).toEqual({
     solids: 1,
     withVoids: 0
   });
-  expect(again.body.volume / volume - 1, 'round-trip volume').toBeCloseTo(0, 4);
-  expectBores(boresOf(again.body), centres);
+  expect(requireExactBody(again.body).volume / volume - 1, 'round-trip volume').toBeCloseTo(0, 4);
+  expectBores(boresOf(requireExactBody(again.body)), centres);
 }
 
 const BOTH = [LEFT, RIGHT];
@@ -381,7 +381,7 @@ describe('#2372: enclosed bores in a periodic spline pad cut to three controls',
       const fourControls = padVolume(FOUR_CONTROLS, 3, 2);
       const threeControls = padVolume(FOUR_CONTROLS.slice(0, 3), requested, 2);
       // The edit moves the body measurably, so keeping the old solid fails.
-      expect(before.derived.bodyRepresentations[cutId]!.volume).toBeCloseTo(
+      expect(requireExactBody(before.derived.bodyRepresentations[cutId]!).volume).toBeCloseTo(
         fourControls,
         0
       );

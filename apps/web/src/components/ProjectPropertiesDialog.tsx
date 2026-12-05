@@ -15,6 +15,7 @@ import {
   projectOrganization,
   type ProjectSummary
 } from '@openzcad/shared';
+import { api } from '../lib/api';
 import { AssistantConsentSummary } from './assistant/AssistantConsentSummary';
 import {
   formatProjectBytes,
@@ -62,6 +63,97 @@ function dateLabel(value: string | undefined): string {
     hour: 'numeric',
     minute: '2-digit'
   })}`;
+}
+
+function EncryptedUploadCleanup({ projectId }: { projectId: string }) {
+  const titleId = useId();
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [removed, setRemoved] = useState<{
+    blobs: number;
+    bytes: number;
+  } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    if (confirming) cancelRef.current?.focus();
+  }, [confirming]);
+
+  async function cleanUp() {
+    setBusy(true);
+    setRemoved(null);
+    setError(null);
+    let blobs = 0;
+    let bytes = 0;
+    try {
+      let more: boolean;
+      do {
+        const batch = await api.cleanupUnusedEncryptedBlobs(projectId);
+        blobs += batch.deletedBlobs;
+        bytes += batch.deletedBytes;
+        more = batch.more;
+        setRemoved({ blobs, bytes });
+      } while (more);
+      setConfirming(false);
+    } catch (caught) {
+      setError(
+        caught instanceof Error
+          ? caught.message
+          : 'Cleanup could not finish. Try again.'
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="project-properties-section" aria-labelledby={titleId}>
+      <h3 id={titleId}>Cloud uploads</h3>
+      {confirming ? (
+        <>
+          <p>
+            Save any current edits first. Files that have yet to be included in
+            a save may need to be uploaded again.
+          </p>
+          <div className="project-properties-cleanup-actions">
+            <button
+              ref={cancelRef}
+              type="button"
+              className="secondary"
+              disabled={busy}
+              onClick={() => setConfirming(false)}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="secondary danger"
+              disabled={busy}
+              onClick={() => void cleanUp()}
+            >
+              {busy ? 'Removing…' : 'Remove files'}
+            </button>
+          </div>
+        </>
+      ) : (
+        <button
+          type="button"
+          className="secondary"
+          onClick={() => setConfirming(true)}
+        >
+          Remove unused encrypted files
+        </button>
+      )}
+      {removed && (
+        <p role="status">
+          {removed.blobs === 0
+            ? 'No unused encrypted files found.'
+            : `Removed ${removed.blobs} unused encrypted ${removed.blobs === 1 ? 'file' : 'files'}, freeing ${formatProjectBytes(removed.bytes)}.`}
+        </p>
+      )}
+      {error && <p role="alert">{error}</p>}
+    </section>
+  );
 }
 
 export function ProjectPropertiesDialog({
@@ -449,6 +541,15 @@ export function ProjectPropertiesDialog({
               <PropertySection title="Storage" rows={storage} />
             )}
             <PropertySection title="Technical" rows={technical} />
+            {encryptionFacts?.inAccount &&
+            encryptionFacts.storageFormat === PROJECT_STORAGE_FORMAT_E2EE_V1 &&
+            (project.sharing?.role ?? 'owner') === 'owner' &&
+            organization.status !== 'deleted' ? (
+              <EncryptedUploadCleanup
+                key={project.projectId}
+                projectId={project.projectId}
+              />
+            ) : null}
           </div>
         </div>
         <footer className="project-properties-actions">

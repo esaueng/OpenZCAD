@@ -143,6 +143,19 @@ function projectedProfile(
   };
 }
 
+it('can target the named assembly occurrence when its geometry overlaps another', () => {
+  const { service, bodyGroup } = makeService();
+  bodyGroup.add(
+    planeAt(2, { bodyId: 'original' }),
+    planeAt(1, { bodyId: 'occurrence' })
+  );
+  expect(service.pick(centreEvent())?.selection?.bodyId).toBe('original');
+  expect(service.pick(centreEvent(), 'occurrence')?.selection?.bodyId).toBe(
+    'occurrence'
+  );
+  expect(service.pick(centreEvent(), 'missing')).toBeNull();
+});
+
 describe('region picking respects occlusion', () => {
   it('selects a detected region when nothing covers it', () => {
     const regionGroup = new THREE.Group();

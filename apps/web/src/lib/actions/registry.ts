@@ -257,6 +257,7 @@ const COMMAND_BAR_ONLY: readonly (readonly [id: string, label: string])[] = [
   ['view-show-all', 'Show all bodies'],
   ['view-isolate-body', 'Isolate selected body'],
   ['view-section', 'Section view'],
+  ['view-section-pick', 'Section: pick a plane'],
   ['file-export-project', 'Export project'],
   ['file-import-project', 'Import project'],
   ['file-insert-project', 'Insert project'],
@@ -379,6 +380,13 @@ const MENU_ITEMS: readonly (readonly [
     'sketch-export-dxf',
     'sketch-export-dxf',
     'Export sketch DXF'
+  ],
+  // A sketch's or a datum plane's row: cut the section on its plane.
+  [
+    'history-row',
+    'section-on-plane',
+    'view-section-on-plane',
+    'Section on this plane'
   ],
   ['history-row', 'suppression', 'feature-suppress', 'Suppress or resume'],
   [

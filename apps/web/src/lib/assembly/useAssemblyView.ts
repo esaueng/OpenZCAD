@@ -1,7 +1,11 @@
 import { useMemo } from 'react';
 import type { BodyId, ProjectDocument } from '@openzcad/shared';
 import { useAssemblyRuntime } from './assemblyRuntime';
-import { buildAssemblyView, type AssemblyViewModel } from './assemblyView';
+import {
+  assemblyViewParts,
+  buildAssemblyView,
+  type AssemblyViewModel
+} from './assemblyView';
 
 /**
  * The assembly view the viewport draws (AS02): null unless the Assemble
@@ -21,7 +25,7 @@ export function useAssemblyView(
   const motionSetup = useAssemblyRuntime((s) => s.motionSetup);
   const exploded = useAssemblyRuntime((s) => s.exploded);
   const explodeOverrides = useAssemblyRuntime((s) => s.explodeOverrides);
-  return useMemo(() => {
+  const parts = useMemo(() => {
     if (!active || !document) return null;
     const representations = document.derived.bodyRepresentations;
     // Live: the body is built and no later boolean consumed it.
@@ -29,6 +33,10 @@ export function useAssemblyView(
       const representation = representations[bodyId];
       return !!representation && !representation.consumed;
     };
+    return assemblyViewParts(document, isLive);
+  }, [active, document]);
+  return useMemo(() => {
+    if (!document || !parts) return null;
     return buildAssemblyView(
       document,
       {
@@ -41,10 +49,11 @@ export function useAssemblyView(
         exploded,
         explodeOverrides
       },
-      isLive
+      undefined,
+      parts
     );
   }, [
-    active,
+    parts,
     document,
     overrides,
     drivers,

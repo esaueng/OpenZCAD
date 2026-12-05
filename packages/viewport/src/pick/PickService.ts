@@ -628,10 +628,22 @@ export class PickService {
    * those layers are drawn on top of the model and are what the user is aiming
    * at when they are visible.
    */
-  pick(event: PointerEvent | MouseEvent): PickCandidate | null {
+  pick(
+    event: PointerEvent | MouseEvent,
+    onlyBodyId?: string
+  ): PickCandidate | null {
     this.setRayFromEvent(event);
     let bodyHits: THREE.Intersection<THREE.Object3D>[] | undefined;
-    const bodyIntersections = () => (bodyHits ??= this.bodyIntersections());
+    const bodyIntersections = () => {
+      if (bodyHits) return bodyHits;
+      const hits = this.bodyIntersections();
+      bodyHits = onlyBodyId
+        ? hits.filter(({ object }) => findBodyId(object) === onlyBodyId)
+        : hits;
+      return bodyHits;
+    };
+    if (onlyBodyId)
+      return this.topologyCandidates(bodyIntersections)[0] ?? null;
     return (
       this.regionCandidates(bodyIntersections)[0] ??
       this.sketchCandidate() ??

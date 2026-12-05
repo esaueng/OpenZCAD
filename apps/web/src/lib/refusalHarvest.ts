@@ -1,6 +1,6 @@
 import { toBodyId } from '@openzcad/shared';
 import type {
-  BodyRepresentation,
+  DerivedBodyRepresentation,
   DerivedState,
   FeatureNode,
   FeatureWarning,
@@ -91,7 +91,7 @@ function topologyBody(
   bodyId: string | undefined,
   sources: readonly (Pick<DerivedState, 'bodyRepresentations'> | undefined)[],
   hashes: readonly number[]
-): BodyRepresentation | undefined {
+): DerivedBodyRepresentation | undefined {
   if (!bodyId || hashes.length === 0) return undefined;
   for (const source of sources) {
     const body = source?.bodyRepresentations[toBodyId(bodyId)];

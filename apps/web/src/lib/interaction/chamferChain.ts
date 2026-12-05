@@ -1,11 +1,11 @@
 import { edgeRunSelections } from '@openzcad/viewport/edge-chain';
 import type {
-  BodyRepresentation,
+  DerivedBodyRepresentation,
   EdgeTopology,
   TopologySelection
 } from '@openzcad/shared';
 
-type TopologyBody = Pick<BodyRepresentation, 'topology'> | undefined;
+type TopologyBody = Pick<DerivedBodyRepresentation, 'topology'> | undefined;
 
 /**
  * Whether an edge is one a fillet or chamfer can take: a drawn feature edge

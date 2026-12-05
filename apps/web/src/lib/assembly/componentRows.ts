@@ -3,7 +3,7 @@ import {
   assemblyRowDrawnParts,
   type AssemblyRowDraw
 } from '@openzcad/document-core';
-import type { BodyRepresentation, ProjectDocument } from '@openzcad/shared';
+import type { DerivedBodyRepresentation, ProjectDocument } from '@openzcad/shared';
 import type { ConfigurationRowFailure } from '../configurationRowHealth';
 import { NO_ROW_DRAW } from '../modelExportScope';
 
@@ -30,8 +30,8 @@ export interface AssemblyUnavailablePart {
  * failure, for the part's own status (`assemblyComponentRows`).
  */
 export interface AssemblyComponentRows {
-  swaps: Map<string, BodyRepresentation | null>;
-  added: BodyRepresentation[];
+  swaps: Map<string, DerivedBodyRepresentation | null>;
+  added: DerivedBodyRepresentation[];
   draw: AssemblyRowDraw;
   unavailable: Map<string, AssemblyUnavailablePart>;
   /** Parts left out while their row is still being built, by part id. */

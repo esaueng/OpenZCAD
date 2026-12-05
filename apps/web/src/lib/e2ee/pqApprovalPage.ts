@@ -15,6 +15,7 @@ import {
   toBase64Url,
   toHex,
   type Bytes,
+  type DeviceListPin,
   type SignedDeviceListEntry,
   type UnlockTarget
 } from '@openzcad/crypto';
@@ -49,7 +50,13 @@ const b64 = toBase64Url;
 export function pagePqApprovalAccess(ctx: E2eeContext): PqApprovalAccess {
   return {
     verifiedList: async (options) =>
-      (await currentList(ctx, options?.withoutPin === true)).list,
+      (
+        await currentList(
+          ctx,
+          options?.withoutPin === true,
+          options?.withoutPin === true ? options.markedIdentityPin : undefined
+        )
+      ).list,
     publicKey: async (algorithm, keyHash) => {
       // `keyHash` comes from a list the caller verified (with or without
       // the pin), and the record must hash to it: no second list check,
@@ -69,15 +76,25 @@ export function pagePqApprovalAccess(ctx: E2eeContext): PqApprovalAccess {
         keyHash
       });
     },
-    openHybridIdentity: async (account, authorization) => {
-      const opened = await openCredentialPq(ctx, account, authorization, {
-        historicalFallback: false
-      });
+    openHybridIdentity: async (account, authorization, assertActive) => {
+      // The caller's guard joins the page's own: checked before each key
+      // the credential opens, and by every signature with the pair.
+      const guard = () => {
+        ctx.assertActive?.();
+        assertActive?.();
+      };
+      const opened = await openCredentialPq(
+        { ...ctx, assertActive: guard },
+        account,
+        authorization,
+        { historicalFallback: false }
+      );
       opened.identityPkcs8.fill(0);
       return {
         identity: {
           ecdsaPrivateKey: opened.identityPrivateKey,
-          mlDsaSeed: opened.identityMlDsaSeed
+          mlDsaSeed: opened.identityMlDsaSeed,
+          assertActive: guard
         },
         accountKey: opened.accountKey
       };
@@ -111,16 +128,16 @@ async function serverRecord(ctx: E2eeContext) {
 /** The account's device list as the server holds it, verified from the pin. */
 async function currentList(
   ctx: E2eeContext,
-  withoutPin = false
+  withoutPin = false,
+  markedIdentityPin?: DeviceListPin
 ): Promise<{ list: VerifiedPqDeviceList }> {
   const current = await serverRecord(ctx);
   const pin = withoutPin ? null : await ctx.store.loadPin(ctx.userId);
   ctx.assertActive?.();
-  const list = await verifyAccountDeviceListPq(
-    ctx.userId,
-    current,
-    pin ? { pin } : {}
-  );
+  const list = await verifyAccountDeviceListPq(ctx.userId, current, {
+    ...(pin ? { pin } : {}),
+    ...(markedIdentityPin ? { markedIdentityPin } : {})
+  });
   return { list };
 }
 

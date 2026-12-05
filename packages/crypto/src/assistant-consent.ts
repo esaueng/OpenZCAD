@@ -1,4 +1,4 @@
-import { asBytes, equalBytes, utf8, type Bytes } from './bytes';
+import { asBytes, copyBytes, equalBytes, utf8, type Bytes } from './bytes';
 import { E2eeError } from './errors';
 import { hkdfBaseKey, subtle } from './primitives';
 
@@ -182,8 +182,22 @@ export async function macAssistantConsent(
 ): Promise<Bytes> {
   const bytes = asBytes(record);
   decodeAssistantConsent(bytes);
-  const key = await assistantConsentMacKey(accountKey);
-  return new Uint8Array(await subtle().sign('HMAC', key, bytes));
+  // Copied before the first await: a page zeroes its cached account key in
+  // place on a lock or a rotation, and a MAC derived from it afterwards
+  // would be one under zeros that any server could forge (#2618).
+  const owned = copyBytes(accountKey);
+  try {
+    if (owned.byteLength === 0 || owned.every((byte) => byte === 0)) {
+      throw new E2eeError(
+        'invalid-argument',
+        'An assistant consent needs an account key'
+      );
+    }
+    const key = await assistantConsentMacKey(owned);
+    return new Uint8Array(await subtle().sign('HMAC', key, bytes));
+  } finally {
+    owned.fill(0);
+  }
 }
 
 /**

@@ -16,9 +16,12 @@ import { HASH_BYTES, isEnvelopeId } from './header';
 import { P256_PUBLIC_KEY_BYTES } from './keys';
 import {
   KEY_BYTES,
+  isOperationStop,
+  primitivesFor,
   sha256,
   subtle,
   systemRandom,
+  type GuardOptions,
   type RandomSource
 } from './primitives';
 
@@ -91,9 +94,12 @@ export async function assetDedupeHash(
  */
 async function validPublicKey(
   raw: Uint8Array,
-  what = 'Public key'
+  what = 'Public key',
+  options?: GuardOptions
 ): Promise<Bytes> {
+  const p = primitivesFor(options);
   const refuse = (cause?: unknown): never => {
+    if (isOperationStop(cause)) throw cause;
     throw new E2eeError(
       'invalid-argument',
       `${what} must be a 65-byte uncompressed P-256 point`,
@@ -109,7 +115,7 @@ async function validPublicKey(
   }
   const bytes = copyBytes(raw);
   try {
-    await subtle().importKey(
+    await p.subtle.importKey(
       'raw',
       bytes,
       { name: 'ECDH', namedCurve: 'P-256' },
@@ -130,8 +136,10 @@ async function validPublicKey(
  * shortened: a truncated hash of a key the server can see invites grinding.
  */
 export async function publicKeyHash(
-  publicKeys: Uint8Array | readonly Uint8Array[]
+  publicKeys: Uint8Array | readonly Uint8Array[],
+  options?: GuardOptions
 ): Promise<Bytes> {
+  const p = primitivesFor(options);
   const keys =
     publicKeys instanceof Uint8Array ? [publicKeys] : [...publicKeys];
   if (keys.length === 0 || keys.length > 255) {
@@ -145,10 +153,12 @@ export async function publicKeyHash(
     .u8(keys.length);
   // Start every validation now: each copies its key before its first
   // await, so no key can be swapped while an earlier one is checked.
-  for (const key of await Promise.all(keys.map((key) => validPublicKey(key)))) {
+  for (const key of await Promise.all(
+    keys.map((key) => validPublicKey(key, undefined, p))
+  )) {
     writer.bytes(key);
   }
-  return sha256(writer.finish());
+  return sha256(writer.finish(), p);
 }
 
 /**
@@ -365,9 +375,10 @@ async function approvalKeyBytes(
  */
 export async function deviceKeysHash(
   signingPublicKey: Uint8Array,
-  unlockPublicKey: Uint8Array
+  unlockPublicKey: Uint8Array,
+  options?: GuardOptions
 ): Promise<Bytes> {
-  return publicKeyHash([signingPublicKey, unlockPublicKey]);
+  return publicKeyHash([signingPublicKey, unlockPublicKey], options);
 }
 
 /**

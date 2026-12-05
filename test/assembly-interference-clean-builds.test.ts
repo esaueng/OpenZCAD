@@ -28,7 +28,7 @@ import {
   type ExactKernelAdapter
 } from '@openzcad/kernel-adapter/exact';
 import {
-  buildRecordIsClean,
+  requireExactBody, buildRecordIsClean,
   IDENTITY_PLACEMENT,
   toUserId,
   type AssemblyFrame,
@@ -233,7 +233,7 @@ describe('AS04: a failed feature passed through is not the part', () => {
       ])
     ).toEqual([['Boss', 'build-failed']]);
     const part = live.assembly!.components.find((c) => c.id === 'c_part')!;
-    expect(live.derived.bodyRepresentations[part.bodyId]?.volume).toBeCloseTo(
+    expect(requireExactBody(live.derived.bodyRepresentations[part.bodyId])?.volume).toBeCloseTo(
       20 * 20 * 5,
       6
     );

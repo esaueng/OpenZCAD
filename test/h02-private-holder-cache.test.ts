@@ -14,7 +14,7 @@ import {
   createExactKernelAdapter,
   type RebuildCacheEvent
 } from '@openzcad/kernel-adapter/exact';
-import { toUserId, type DerivedState } from '@openzcad/shared';
+import { requireExactBody, toUserId, type DerivedState } from '@openzcad/shared';
 import { preflightCadPatch } from '../apps/web/src/lib/aiPatchPreflight';
 import {
   captureExactArenas,
@@ -50,7 +50,7 @@ function differingPaths(
 function exactPublication({ updatedAt: _time, ...derived }: DerivedState) {
   const result = structuredClone(derived);
   for (const body of Object.values(result.bodyRepresentations)) {
-    const opening = body.topology?.recognizedOpening;
+    const opening = requireExactBody(body).topology?.recognizedOpening;
     if (opening?.status === 'recognized') {
       // The two diagnostic indices address different arenas, as in the
       // public holder equivalence test. All exact witnesses stay compared.

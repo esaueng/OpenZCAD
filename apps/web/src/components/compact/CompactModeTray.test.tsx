@@ -344,6 +344,50 @@ describe('the compact tray', () => {
     expect(screen.queryByRole('switch', { name: 'Section cut' })).toBeNull();
   });
 
+  it('lowers the Section page to a one-line prompt while a face pick is armed', async () => {
+    function Picking() {
+      const [picking, setPicking] = useState(false);
+      return shell(
+        'view',
+        <CompactModeTray
+          mode="view"
+          {...viewProps({
+            section: {
+              ...viewProps().section,
+              current: { plane: 'XZ', offset: 50 },
+              picking,
+              onPick: () => setPicking((armed) => !armed)
+            }
+          })}
+        />
+      );
+    }
+    render(<Picking />);
+    fireEvent.click(await trayButton('View tools', 'Section view'));
+    fireEvent.click(
+      await screen.findByRole('button', {
+        name: 'Pick a face or plane to cut on'
+      })
+    );
+    // The stage is the control now: the page goes, the prompt stays.
+    await waitFor(() =>
+      expect(screen.queryByRole('heading', { name: 'Section' })).toBeNull()
+    );
+    const prompt = await screen.findByText('Tap a face or a plane to cut on');
+    expect(prompt).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByText('Tap a face or a plane to cut on')).toBeNull();
+    // Cancelled (or picked), the page comes back to the cut.
+    expect(
+      await screen.findByRole('heading', { name: 'Section' })
+    ).toBeVisible();
+    expect(
+      screen
+        .getByRole('button', { name: 'Pick a face or plane to cut on' })
+        .getAttribute('aria-pressed')
+    ).toBe('false');
+  });
+
   it('keeps an analysis left on in reach, with Off, away from Display', async () => {
     try {
       const { rerender } = render(

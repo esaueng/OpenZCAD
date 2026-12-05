@@ -42,7 +42,7 @@ import {
   createId,
   DEFAULT_BODY_COLOR,
   type BodyId,
-  type BodyRepresentation,
+  type DerivedBodyRepresentation,
   type FeatureNode,
   type ObjectFolder,
   type ProjectDocument
@@ -172,7 +172,7 @@ const ISOLATE_ICON = <Scan size={12} aria-hidden="true" />;
 const SHOWN_ICON = <Eye size={12} aria-hidden="true" />;
 const HIDDEN_ICON = <EyeOff size={12} aria-hidden="true" />;
 
-function bodyIcon(body: BodyRepresentation) {
+function bodyIcon(body: DerivedBodyRepresentation) {
   return (
     BODY_SOURCE_ICONS[body.source as keyof typeof BODY_SOURCE_ICONS] ??
     OTHER_BODY_ICON
@@ -186,9 +186,9 @@ const ARRIVAL_MS = 900;
 export function modelBodies({
   features,
   representations
-}: Pick<ObjectsSource, 'features' | 'representations'>): BodyRepresentation[] {
+}: Pick<ObjectsSource, 'features' | 'representations'>): DerivedBodyRepresentation[] {
   // Bodies in feature-history order so the tree matches the timeline below.
-  const bodies: BodyRepresentation[] = [];
+  const bodies: DerivedBodyRepresentation[] = [];
   const seen = new Set<string>();
   for (const feature of features) {
     if (feature.bodyId && !seen.has(feature.bodyId)) {
@@ -413,7 +413,7 @@ export function ObjectsPanel({
     siblings.push(folder);
     foldersIn.set(folder.parentId, siblings);
   }
-  const bodiesIn = new Map<string | null, BodyRepresentation[]>();
+  const bodiesIn = new Map<string | null, DerivedBodyRepresentation[]>();
   for (const body of liveBodies) {
     const folderId = folderOf(body.bodyId);
     const members = bodiesIn.get(folderId) ?? [];
@@ -665,7 +665,7 @@ export function ObjectsPanel({
       : [row];
   }
 
-  function renderBodyRow(body: BodyRepresentation, depth = 0) {
+  function renderBodyRow(body: DerivedBodyRepresentation, depth = 0) {
     const hidden = hiddenBodyIds.has(body.bodyId);
     const selected = selectedBodyIds.includes(body.bodyId);
     const isolated = isolatedBodyId === body.bodyId;

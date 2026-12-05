@@ -19,7 +19,7 @@ import {
 } from '@openzcad/document-core';
 import { RemusKernelAdapter } from '@openzcad/kernel-adapter/exact';
 import {
-  toUserId,
+  requireExactBody, toUserId,
   type BodyId,
   type BodyRepresentation,
   type DerivedState,
@@ -45,7 +45,7 @@ const USER = toUserId('user_direct_edit_parity');
 function bodyOf(derived: DerivedState, bodyId: BodyId): BodyRepresentation {
   const body = derived.bodyRepresentations[bodyId];
   expect(body).toBeDefined();
-  return body!;
+  return requireExactBody(body!);
 }
 
 function surfaceTypes(body: BodyRepresentation): string[] {

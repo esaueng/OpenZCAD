@@ -17,7 +17,7 @@ import {
 } from '@openzcad/kernel-adapter/exact';
 import { RemusKernel } from '../packages/kernel-adapter/src/remus-runtime';
 import {
-  toUserId,
+  requireExactBody, toUserId,
   type DerivedState,
   type FeatureWarning,
   type MeshGeometry,
@@ -199,8 +199,8 @@ describe('#1244 on the issue’s STEP operands', () => {
         expect(body!.consumed, route).toBeFalsy();
         const expected = shifted ? SHIFTED_VOLUME : INTERSECTION_VOLUME;
         expect(
-          Math.abs(body!.volume - expected) / expected,
-          `${route}: volume ${body!.volume}`
+          Math.abs(requireExactBody(body!).volume - expected) / expected,
+          `${route}: volume ${requireExactBody(body!).volume}`
         ).toBeLessThan(VOLUME_TOLERANCE);
         const hole = { ...HOLE_WITNESS, x: HOLE_WITNESS.x + shifted };
         expect(Math.abs(windingNumber(body!.mesh, hole)), route).toBeLessThan(
@@ -395,7 +395,7 @@ describe('a wrong intersection the kernel reports as built', () => {
     // The unforged kernel builds it: the check accepts a correct body.
     const honest = await coldSync(common.document);
     expect(blocking(honest)).toEqual([]);
-    expect(honest.bodyRepresentations[common.bodyId]!.volume).toBeCloseTo(
+    expect(requireExactBody(honest.bodyRepresentations[common.bodyId]!).volume).toBeCloseTo(
       Math.PI * 36 * 20,
       0
     );
@@ -443,7 +443,7 @@ describe('a wrong intersection the kernel reports as built', () => {
     });
     const honest = await coldSync(column.document);
     expect(blocking(honest)).toEqual([]);
-    expect(honest.bodyRepresentations[column.bodyId]!.volume).toBeCloseTo(
+    expect(requireExactBody(honest.bodyRepresentations[column.bodyId]!).volume).toBeCloseTo(
       10 * 10 * 10,
       6
     );

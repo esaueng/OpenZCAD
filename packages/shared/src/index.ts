@@ -644,8 +644,9 @@ export type SketchCompositeId = Brand<string, 'SketchCompositeId'>;
 // document. Additive: earlier documents open unchanged. Builds on v163
 // (#2669).
 // v165 stores Add or Cut and its target on revolves, lofts and sweeps.
+// v166 allows independent assembly instances of the same source body.
 // Builds on v164 (#2670).
-export const PROJECT_DOCUMENT_SCHEMA_VERSION = 165 as const;
+export const PROJECT_DOCUMENT_SCHEMA_VERSION = 166 as const;
 /** M04 (v133): a section vertex a loft connection starts from. */
 export type LoftConnectionVertex =
   | {
@@ -4759,7 +4760,10 @@ export interface BodyRepresentation {
    * the inspector can offer per-solid selection. Absent on other sources.
    */
   importedStepDeclaredSolidCount?: number;
+  /** Exact: see {@link PendingAnalysisBodyRepresentation} for the estimate. */
   volume: number;
+  /** Absent: this body's analysis is complete and every quantity is exact. */
+  analysis?: undefined;
   /** Display-only source facets. `volume` is a compatibility placeholder. */
   meshReference?: true;
   bbox: BoundingBox;
@@ -4802,11 +4806,119 @@ export function hasDraftDisplay(
   return Object.values(bodies).some((body) => body?.displayQuality === 'draft');
 }
 
-/** Validated display geometry; quantities and optional analysis are absent. */
+/**
+ * Validated display geometry; quantities and optional analysis are absent.
+ * Its topology is the picking topology every body has before its analysis
+ * ran: an exact body's full topology is one too.
+ */
 export type GeometryBodyRepresentation = Omit<
   BodyRepresentation,
-  'volume' | 'massProperties'
+  'volume' | 'massProperties' | 'analysis' | 'topology'
+> & {
+  topology?: PendingAnalysisTopology;
+};
+
+/**
+ * The parts of a body's topology its exact analysis adds: imported-feature
+ * recognition, the opening and the planar distance proofs. A body whose
+ * analysis is pending has none of them, which is not the same as none
+ * recognized.
+ */
+export type BodyAnalysisTopologyKey =
+  | 'recognizedPlanarEmboss'
+  | 'recognizedImportedFeatures'
+  | 'opposingPlanarFacePairs'
+  | 'recognizedOpening';
+
+/** A body's topology before its analysis ran: picking identities only. */
+export type PendingAnalysisTopology = Omit<
+  BodyTopology,
+  BodyAnalysisTopologyKey
 >;
+
+/**
+ * W01 S3: a body of a complete rebuild whose exact analysis (volume,
+ * imported-feature recognition, the opening, planar distance proofs) has not
+ * run yet. Its display geometry, picking topology, bounds and validation are
+ * final; the analysis follows in the background or on demand, and the same
+ * revision is then re-published with an exact {@link BodyRepresentation}.
+ *
+ * It deliberately has no `volume`: reading one off a
+ * {@link DerivedBodyRepresentation} does not compile until the reader has
+ * decided what an estimate means to it. Anything committed, exported or
+ * proved must wait for the exact body instead.
+ */
+export type PendingAnalysisBodyRepresentation = GeometryBodyRepresentation & {
+  analysis: 'pending';
+  /**
+   * The enclosed volume of the display mesh, in cubic document units: an
+   * estimate for a provisional readout, never an exact quantity.
+   */
+  volumeEstimate: number;
+};
+
+/** A body of a rebuild: exact, or with its analysis still to come (S3). */
+export type DerivedBodyRepresentation =
+  BodyRepresentation | PendingAnalysisBodyRepresentation;
+
+/** Whether `body` is exact: its analysis ran and every quantity is final. */
+export function isExactBody(
+  body: DerivedBodyRepresentation
+): body is BodyRepresentation {
+  return body.analysis === undefined;
+}
+
+/**
+ * The topology carrying `body`'s analysis results (imported-feature
+ * recognition, planar distance proofs, the opening), or undefined while that
+ * analysis is pending (W01 S3) or the body has no topology. Undefined is
+ * "not known yet" for a pending body, never "none recognized".
+ */
+export function analysedTopology(
+  body: DerivedBodyRepresentation | undefined
+): BodyTopology | undefined;
+/**
+ * A display body (a viewer or drawing source) carries what analysis ran:
+ * none while pending, and possibly none for geometry published before it.
+ */
+export function analysedTopology(
+  body: (GeometryBodyRepresentation & { analysis?: 'pending' }) | undefined
+): (PendingAnalysisTopology & Partial<BodyTopology>) | undefined;
+export function analysedTopology(
+  body: (GeometryBodyRepresentation & { analysis?: 'pending' }) | undefined
+): (PendingAnalysisTopology & Partial<BodyTopology>) | undefined {
+  return body && body.analysis !== 'pending' ? body.topology : undefined;
+}
+
+/**
+ * `body` as exact, for a consumer that already awaited the exact result
+ * (a checked sync, a preflight, a test reading a rebuild). Throws on a body
+ * whose analysis is pending (W01 S3) instead of reading an estimate.
+ */
+export function requireExactBody(
+  body: DerivedBodyRepresentation
+): BodyRepresentation;
+export function requireExactBody(
+  body: DerivedBodyRepresentation | undefined
+): BodyRepresentation | undefined;
+export function requireExactBody(
+  body: DerivedBodyRepresentation | undefined
+): BodyRepresentation | undefined {
+  if (body?.analysis === 'pending')
+    throw new Error(
+      `Body ${body.name} is still being analysed; its exact result is not available yet.`
+    );
+  return body;
+}
+
+/** Whether any body of `bodies` still awaits its analysis (W01 S3). */
+export function hasPendingAnalysis(
+  bodies: Readonly<
+    Record<string, Pick<DerivedBodyRepresentation, 'analysis'> | undefined>
+  >
+): boolean {
+  return Object.values(bodies).some((body) => body?.analysis === 'pending');
+}
 
 /**
  * Disposable current-revision geometry, never a completed derived document.
@@ -5392,7 +5504,11 @@ export interface DatumCsysFrame {
 
 export interface DerivedState {
   editAnalysis?: EditAnalysisRequest;
-  bodyRepresentations: Record<BodyId, BodyRepresentation>;
+  /**
+   * W01 S3: a live rebuild may publish a body before its analysis ran
+   * ({@link PendingAnalysisBodyRepresentation}); see {@link ExactDerivedState}.
+   */
+  bodyRepresentations: Record<BodyId, DerivedBodyRepresentation>;
   /**
    * R01: each datum plane's frame as the exact build resolved it at its own
    * history position, so the browser places datum-attached sketches exactly
@@ -5460,6 +5576,34 @@ export interface DerivedState {
    * stripped like the repairs. Older adapter results may omit it.
    */
   featureWarnings?: FeatureWarning[];
+}
+
+/**
+ * A {@link DerivedState} whose every body is exact: what a commit, an
+ * export, a proof or anything else that reads a volume or a recognition
+ * result is built from. `syncDocument` returns one unless its caller asked
+ * for deferred analysis.
+ */
+export type ExactDerivedState = Omit<DerivedState, 'bodyRepresentations'> & {
+  bodyRepresentations: Record<BodyId, BodyRepresentation>;
+};
+
+/** Whether every body of `derived` is exact (W01 S3). */
+export function isExactDerivedState(
+  derived: DerivedState
+): derived is DerivedState & ExactDerivedState {
+  return !hasPendingAnalysis(derived.bodyRepresentations);
+}
+
+/** `derived` as exact; throws while any body's analysis is pending. */
+export function requireExactDerivedState<T extends DerivedState>(
+  derived: T
+): T & ExactDerivedState {
+  if (!isExactDerivedState(derived))
+    throw new Error(
+      'The model is still being analysed; its exact result is not available yet.'
+    );
+  return derived;
 }
 
 export interface ProjectDocument {
@@ -6452,6 +6596,14 @@ export interface E2eeProjectPreferenceResponse {
 export interface E2eeSaveProjectPreferenceRequest {
   record: string;
   recordMac: string;
+  /**
+   * An account record write ("OZU", `record` project-preferences) over
+   * `record` and `recordMac`, signed by a device the account's newest
+   * device list certifies (hybrid after its post-quantum floor). Required:
+   * a write without it is refused with
+   * `ACCOUNT_RECORD_SIGNATURE_REQUIRED_CODE` (#2667 question 4).
+   */
+  recordSignature?: E2eeSignedStatementRecord;
 }
 
 export interface E2eeAccountResponse {
@@ -7346,7 +7498,31 @@ export interface UpdateAppSettingsRequest {
    * as a device whose keys are locked does.
    */
   sealedSettings?: string;
+  /**
+   * With `sealedSettings`: an account record write ("OZU", `record`
+   * settings) over that record and `expectedRevision`, signed by a device
+   * the account's newest device list certifies (hybrid after its
+   * post-quantum floor), for the account key the newest list names. A
+   * sealed record without it is refused with
+   * `ACCOUNT_RECORD_SIGNATURE_REQUIRED_CODE` and nothing of the request is
+   * stored (#2667 question 4).
+   */
+  recordSignature?: E2eeSignedStatementRecord;
 }
+
+/**
+ * A sealed settings or project preference write without the signature of
+ * a certified device (#2667 question 4): the browser predates signed writes
+ * and must reload or update. Nothing of the request is stored.
+ */
+export const ACCOUNT_RECORD_SIGNATURE_REQUIRED_CODE =
+  'E2EE_RECORD_SIGNATURE_REQUIRED';
+
+/**
+ * A signed sealed settings write for an account key a rotation has since
+ * retired: the page reloads its keys and seals again.
+ */
+export const ACCOUNT_RECORD_KEY_STALE_CODE = 'E2EE_RECORD_KEY_STALE';
 
 /** Characters of a base64url sealed settings record the Worker stores. */
 export const MAX_SEALED_SETTINGS_CHARS = 64 * 1024;

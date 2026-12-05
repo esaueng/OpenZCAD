@@ -333,6 +333,10 @@ export default defineConfig(async ({ command, isPreview, mode }) => {
   const isDesktop = mode === 'desktop';
   const isIPad = mode === 'ipad';
   const isBundled = isDesktop || isIPad;
+  const requireE2eeConfig =
+    command === 'build' &&
+    process.env.VITE_E2E !== '1' &&
+    (isBundled || process.env.OZ_REQUIRE_E2EE_CONFIG === '1');
   const plugins = [];
   const react = (await import('@vitejs/plugin-react')).default;
   plugins.push(
@@ -379,6 +383,9 @@ export default defineConfig(async ({ command, isPreview, mode }) => {
       'import.meta.env.VITE_E2E': JSON.stringify(process.env.VITE_E2E ?? ''),
       'import.meta.env.OZ_FONT_DIGESTS': JSON.stringify(fontDigests),
       'import.meta.env.OZ_DESKTOP': JSON.stringify(isDesktop),
+      'import.meta.env.OZ_REQUIRE_E2EE_CONFIG': JSON.stringify(
+        requireE2eeConfig ? '1' : ''
+      ),
       'import.meta.env.OZ_PERF': JSON.stringify(process.env.OZ_PERF ?? ''),
       'import.meta.env.OZ_APP_VERSION': JSON.stringify(appVersion),
       'import.meta.env.OZ_BUILD_COMMIT': JSON.stringify(commit),

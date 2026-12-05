@@ -69,6 +69,7 @@ import {
   type ReferencePart
 } from './reference-parts';
 import { faceSelector, resolveFixtureFace } from './resolve';
+import { requireExactBody } from '@openzcad/shared';
 
 export type ChainPartName = 'A' | 'B' | 'C' | 'D';
 
@@ -1346,7 +1347,7 @@ export async function runChainDetailed(
     if (!initialBody) {
       throw new Error(`Reference part ${cell.part} failed initial sync.`);
     }
-    currentBody = initialBody;
+    currentBody = requireExactBody(initialBody);
   } catch (error) {
     summary.elapsedMs = Date.now() - startMs;
     const isTimeout =
@@ -1437,7 +1438,7 @@ export async function runChainDetailed(
           );
         }
         const reopenedBody = cold.bodyRepresentations[bodyId];
-        if (!reopenedBody || !sameExactSnapshot(reopenedBody, currentBody)) {
+        if (!reopenedBody || !sameExactSnapshot(requireExactBody(reopenedBody), currentBody)) {
           summary.elapsedMs = Date.now() - startMs;
           return makeFailureResult(
             {
@@ -1445,7 +1446,7 @@ export async function runChainDetailed(
               oracle: 'reopen-exact',
               wrongCheck: 'reopen-snapshot-mismatch'
             },
-            `step ${stepIndex} reopen mismatch: ${reopenedBody?.volume} ${reopenedBody ? census(reopenedBody) : 'missing'} vs ${currentBody.volume} ${census(currentBody)}`,
+            `step ${stepIndex} reopen mismatch: ${requireExactBody(reopenedBody)?.volume} ${reopenedBody ? census(requireExactBody(reopenedBody)) : 'missing'} vs ${currentBody.volume} ${census(currentBody)}`,
             stepIndex,
             recordedSteps,
             executed,
@@ -1459,7 +1460,7 @@ export async function runChainDetailed(
         // the reopen and must still restore each earlier body exactly.
         manager = new CommandManager(reopened);
         currentDerived = await sync(session, manager.document, bodyId);
-        currentBody = currentDerived.bodyRepresentations[bodyId]!;
+        currentBody = requireExactBody(currentDerived.bodyRepresentations[bodyId]!);
         justUndid = false;
         const entry: ExecutedStep = {
           index: stepIndex,
@@ -1559,7 +1560,7 @@ export async function runChainDetailed(
         if (
           !undoneBody ||
           undoneLengths.features !== expectedPrior.lengths.features ||
-          !sameExactSnapshot(undoneBody, expectedPrior.body)
+          !sameExactSnapshot(requireExactBody(undoneBody), expectedPrior.body)
         ) {
           summary.elapsedMs = Date.now() - startMs;
           return makeFailureResult(
@@ -1568,7 +1569,7 @@ export async function runChainDetailed(
               oracle: 'undo-exact',
               wrongCheck: 'undo-snapshot-mismatch'
             },
-            `step ${stepIndex} undo did not restore exact prior state: vol ${undoneBody?.volume} vs ${expectedPrior.body.volume}, features ${undoneLengths.features} vs ${expectedPrior.lengths.features}`,
+            `step ${stepIndex} undo did not restore exact prior state: vol ${requireExactBody(undoneBody)?.volume} vs ${expectedPrior.body.volume}, features ${undoneLengths.features} vs ${expectedPrior.lengths.features}`,
             stepIndex,
             recordedSteps,
             executed,
@@ -1606,7 +1607,7 @@ export async function runChainDetailed(
           if (
             !redoneBody ||
             redoneLengths.features !== preUndoSnapshot.lengths.features ||
-            !sameExactSnapshot(redoneBody, preUndoSnapshot.body)
+            !sameExactSnapshot(requireExactBody(redoneBody), preUndoSnapshot.body)
           ) {
             summary.elapsedMs = Date.now() - startMs;
             return makeFailureResult(
@@ -1615,7 +1616,7 @@ export async function runChainDetailed(
                 oracle: 'redo-exact',
                 wrongCheck: 'redo-snapshot-mismatch'
               },
-              `step ${stepIndex} redo did not reproduce exact state: vol ${redoneBody?.volume} vs ${preUndoSnapshot.body.volume}`,
+              `step ${stepIndex} redo did not reproduce exact state: vol ${requireExactBody(redoneBody)?.volume} vs ${preUndoSnapshot.body.volume}`,
               stepIndex,
               recordedSteps,
               executed,
@@ -1625,7 +1626,7 @@ export async function runChainDetailed(
           }
           undoStack.push(expectedPrior);
           currentDerived = redoneDerived;
-          currentBody = redoneBody;
+          currentBody = requireExactBody(redoneBody);
           justUndid = false;
           const entry: ExecutedStep = {
             index: stepIndex,
@@ -1661,7 +1662,7 @@ export async function runChainDetailed(
         }
 
         currentDerived = undoneDerived;
-        currentBody = undoneBody;
+        currentBody = requireExactBody(undoneBody);
         justUndid = true;
         const entry: ExecutedStep = {
           index: stepIndex,
@@ -1815,7 +1816,7 @@ export async function runChainDetailed(
         if (
           recheckRefused ||
           !recheckBody ||
-          !sameExactSnapshot(recheckBody, currentBody)
+          !sameExactSnapshot(requireExactBody(recheckBody), currentBody)
         ) {
           summary.elapsedMs = Date.now() - startMs;
           return makeFailureResult(
@@ -1824,7 +1825,7 @@ export async function runChainDetailed(
               oracle: 'refusal-unchanged',
               wrongCheck: 'refusal-mutated-geometry'
             },
-            `step ${stepIndex} (${step.kind}) refusal changed live geometry: ${recheckRefused?.evidence ?? `${recheckBody?.volume} vs ${currentBody.volume}`}`,
+            `step ${stepIndex} (${step.kind}) refusal changed live geometry: ${recheckRefused?.evidence ?? `${requireExactBody(recheckBody)?.volume} vs ${currentBody.volume}`}`,
             stepIndex,
             recordedSteps,
             executed,
@@ -1907,7 +1908,7 @@ export async function runChainDetailed(
 
       // ---- step built: verify oracles before committing ----
       const afterBody = draftDerived.bodyRepresentations[bodyId];
-      const geoIssue = checkBuildGeometry(afterBody);
+      const geoIssue = checkBuildGeometry(requireExactBody(afterBody));
       if (geoIssue) {
         summary.elapsedMs = Date.now() - startMs;
         return makeFailureResult(
@@ -1951,7 +1952,7 @@ export async function runChainDetailed(
       const resizeIssue = checkResizeOracle(
         step,
         currentBody,
-        afterBody!,
+        requireExactBody(afterBody!),
         builtCommand.pickedFace,
         step.kind === 'edit-earlier' &&
           supersededLater(
@@ -1967,7 +1968,7 @@ export async function runChainDetailed(
           stepIndex,
           recordedSteps,
           executed,
-          afterBody!,
+          requireExactBody(afterBody!),
           summary
         );
       }
@@ -1976,7 +1977,7 @@ export async function runChainDetailed(
         const shapeIssue = checkOffsetShapeOracle(
           cell.part,
           currentBody,
-          afterBody!,
+          requireExactBody(afterBody!),
           builtCommand.pickedFace,
           step.offset
         );
@@ -1988,7 +1989,7 @@ export async function runChainDetailed(
             stepIndex,
             recordedSteps,
             executed,
-            afterBody!,
+            requireExactBody(afterBody!),
             summary
           );
         }
@@ -2028,7 +2029,7 @@ export async function runChainDetailed(
         session,
         commit.manager.document,
         draftDerived,
-        afterBody!,
+        requireExactBody(afterBody!),
         false
       );
       if (strictIssue) {
@@ -2039,7 +2040,7 @@ export async function runChainDetailed(
           stepIndex,
           recordedSteps,
           executed,
-          afterBody!,
+          requireExactBody(afterBody!),
           summary
         );
       }
@@ -2075,7 +2076,7 @@ export async function runChainDetailed(
       });
       manager = commit.manager;
       currentDerived = draftDerived;
-      currentBody = afterBody!;
+      currentBody = requireExactBody(afterBody!);
       summary.built += 1;
 
       if (step.kind !== 'edit-earlier') {
@@ -2148,7 +2149,7 @@ export async function runChainDetailed(
       );
     }
     const coldBody = cold.bodyRepresentations[bodyId];
-    if (!coldBody || !sameExactSnapshot(coldBody, currentBody)) {
+    if (!coldBody || !sameExactSnapshot(requireExactBody(coldBody), currentBody)) {
       summary.elapsedMs = Date.now() - startMs;
       return makeFailureResult(
         {
@@ -2156,7 +2157,7 @@ export async function runChainDetailed(
           oracle: 'cold-replay',
           wrongCheck: 'cold-replay-mismatch'
         },
-        `cold replay mismatch: ${coldBody?.volume} ${coldBody ? census(coldBody) : 'missing'} vs ${currentBody.volume} ${census(currentBody)}`,
+        `cold replay mismatch: ${requireExactBody(coldBody)?.volume} ${coldBody ? census(requireExactBody(coldBody)) : 'missing'} vs ${currentBody.volume} ${census(currentBody)}`,
         undefined,
         recordedSteps,
         executed,

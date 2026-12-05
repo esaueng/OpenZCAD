@@ -715,3 +715,36 @@
     max-width: 96px;
   }
 }
+
+.motion-export-dialog {
+  margin: auto;
+  max-block-size: 90dvh;
+  overflow: auto;
+}
+
+.motion-export-dialog::backdrop {
+  background: rgb(0 0 0 / 55%);
+}
+
+.motion-export-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+
+.motion-export-options label,
+.motion-export-progress {
+  display: grid;
+  gap: 4px;
+}
+
+.motion-export-progress progress {
+  inline-size: 100%;
+}
+
+.motion-export-dialog:not([open]) {
+  display: none;
+}

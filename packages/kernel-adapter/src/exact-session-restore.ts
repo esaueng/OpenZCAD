@@ -6,6 +6,7 @@
  * chunk.
  */
 import {
+  isExactBody,
   nowIso,
   type BodyId,
   type BodyTopology,
@@ -330,7 +331,9 @@ export function sessionMeasurements(
   const measurements: PersistedBodyMeasurement[] = [];
   for (const [bodyId, inputKey] of inputKeys) {
     const body = derived.bodyRepresentations[bodyId];
-    if (!body || typeof body.volume !== 'number') continue;
+    // A captured projection is exact; a pending body has no measurement.
+    if (!body || !isExactBody(body) || typeof body.volume !== 'number')
+      continue;
     measurements.push({
       bodyId,
       inputKey,

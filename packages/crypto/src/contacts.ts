@@ -23,9 +23,12 @@ import {
   GCM_IV_BYTES,
   GCM_TAG_BYTES,
   hkdfBaseKey,
+  primitivesFor,
   sha256,
   subtle,
   systemRandom,
+  type GuardOptions,
+  type Primitives,
   type RandomSource
 } from './primitives';
 import type { SigningPrivateKey } from './external-keys';
@@ -885,20 +888,27 @@ export function readSealedContactsHeader(
 
 /** What the next sealed record and the Worker's stored head name. */
 export async function sealedContactsRecordHash(
-  record: Uint8Array
+  record: Uint8Array,
+  options?: GuardOptions
 ): Promise<Bytes> {
-  return sha256(concatBytes(label('v1 sealed contacts record hash'), record));
+  return sha256(
+    concatBytes(label('v1 sealed contacts record hash'), record),
+    options
+  );
 }
 
-async function contactsListKey(accountKey: Uint8Array): Promise<CryptoKey> {
-  return subtle().deriveKey(
+async function contactsListKey(
+  accountKey: Uint8Array,
+  p: Primitives = primitivesFor()
+): Promise<CryptoKey> {
+  return p.subtle.deriveKey(
     {
       name: 'HKDF',
       hash: 'SHA-256',
       salt: new Uint8Array(),
       info: utf8(CONTACTS_LIST_KEY_INFO)
     },
-    await hkdfBaseKey(accountKey, 'An account key'),
+    await hkdfBaseKey(accountKey, 'An account key', p),
     { name: 'AES-GCM', length: 256 },
     false,
     ['encrypt', 'decrypt']
@@ -921,6 +931,12 @@ export interface SealContactsEntryInput {
   /** The record this one follows; null for the list's first. */
   readonly previous: SealedContactsHead | null;
   readonly entry: ContactsEntry;
+  /**
+   * The caller's operation guard: throws to stop. Checked around every
+   * primitive the seal runs (`GuardOptions`), so nothing is derived or
+   * encrypted once the operation ended.
+   */
+  readonly assertActive?: () => void;
 }
 
 /** `sealContactsEntry` with an injected random source, for fixed vectors. */
@@ -929,7 +945,11 @@ export async function sealContactsEntryWith(
   accountKey: Uint8Array,
   input: SealContactsEntryInput
 ): Promise<Bytes> {
-  const { userId, accountKeySequence, previous, entry } = input;
+  const { userId, accountKeySequence, previous, entry, assertActive } = input;
+  if (assertActive !== undefined && typeof assertActive !== 'function') {
+    throw new E2eeError('invalid-argument', 'A sealing guard is a function');
+  }
+  const p = primitivesFor({ assertActive });
   const inner = encodeContactsEntry(entry);
   if (entry.userId !== userId) {
     throw new E2eeError(
@@ -967,14 +987,15 @@ export async function sealContactsEntryWith(
   const plaintext = new Uint8Array(SEALED_CONTACTS_PLAINTEXT_BYTES);
   new DataView(plaintext.buffer).setUint16(0, inner.byteLength);
   plaintext.set(inner, 2);
+  const listKey = await contactsListKey(accountKey, p);
   const ciphertext = new Uint8Array(
-    await subtle().encrypt(
+    await p.subtle.encrypt(
       {
         name: 'AES-GCM',
         iv: asBytes(iv),
         additionalData: sealedAdditionalData(userId, headerBytes)
       },
-      await contactsListKey(accountKey),
+      listKey,
       plaintext
     )
   );
@@ -1088,6 +1109,12 @@ export interface SealContactsEntriesInput {
   readonly accountKeySequence: number;
   readonly previous: SealedContactsHead | null;
   readonly entries: readonly ContactsEntry[];
+  /**
+   * The caller's operation guard: throws to stop. Checked before each
+   * record is sealed and again after, before it is signed, so an
+   * operation that ends during the encryption signs nothing more.
+   */
+  readonly assertActive?: () => void;
 }
 
 /** @internal `sealContactsEntries` with any record signature. */
@@ -1098,17 +1125,26 @@ export async function sealContactsEntriesUnder(
 ): Promise<SignedContactsEntry[]> {
   const signed: SignedContactsEntry[] = [];
   let previous = input.previous;
+  const assertActive = input.assertActive;
+  if (assertActive !== undefined && typeof assertActive !== 'function') {
+    throw new E2eeError('invalid-argument', 'A sealing guard is a function');
+  }
+  const p = primitivesFor({ assertActive });
   for (const entry of input.entries) {
+    p.check();
     const record = await sealContactsEntry(accountKey, {
       userId: input.userId,
       accountKeySequence: input.accountKeySequence,
       previous,
-      entry
+      entry,
+      ...(assertActive === undefined ? {} : { assertActive })
     });
+    // After the encryption's await, before the signer starts.
+    p.check();
     signed.push(await sign(record));
     previous = {
       sequence: entry.sequence,
-      recordHash: await sealedContactsRecordHash(record),
+      recordHash: await sealedContactsRecordHash(record, p),
       accountKeySequence: input.accountKeySequence
     };
   }

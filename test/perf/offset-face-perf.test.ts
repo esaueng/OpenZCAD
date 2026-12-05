@@ -90,7 +90,7 @@ import {
 } from '@openzcad/document-core';
 import { sanitizeStepHeaderPrivacy } from '@openzcad/io-step';
 import {
-  toUserId,
+  requireExactBody, toUserId,
   type BodyId,
   type DerivedState,
   type FaceTopology,
@@ -707,9 +707,9 @@ it.skipIf(!stepPath && !projectPath)(
       const bspline = faces.filter(
         (face) => face.geometry?.surfaceType === 'bspline'
       ).length;
-      const pairs = body0.topology?.opposingPlanarFacePairs?.length ?? 0;
+      const pairs = requireExactBody(body0).topology?.opposingPlanarFacePairs?.length ?? 0;
       console.log(
-        `body volume ${body0.volume} faces ${faces.length} (bspline ${bspline}), proven planar face pairs ${pairs}`
+        `body volume ${requireExactBody(body0).volume} faces ${faces.length} (bspline ${bspline}), proven planar face pairs ${pairs}`
       );
 
       const face = pickFace(faces);
@@ -797,7 +797,7 @@ it.skipIf(!stepPath && !projectPath)(
       let lastDocument = edited;
       let lastDerived = derived1;
       console.log(
-        `body volume ${body1.volume} (delta ${body1.volume - body0.volume}) faces ${body1.topology?.faces.length}`
+        `body volume ${requireExactBody(body1).volume} (delta ${requireExactBody(body1).volume - requireExactBody(body0).volume}) faces ${body1.topology?.faces.length}`
       );
 
       if (fullRun) {
@@ -835,7 +835,7 @@ it.skipIf(!stepPath && !projectPath)(
         expect(actual.topology?.faces.length).toBe(
           body1.topology?.faces.length
         );
-        expect(actual.volume).toBeGreaterThan(0);
+        expect(requireExactBody(actual).volume).toBeGreaterThan(0);
         lastDocument = document;
         lastDerived = result;
       }
@@ -854,7 +854,7 @@ it.skipIf(!stepPath && !projectPath)(
               JSON.stringify({ actual, expected })
             );
           }
-          expect(actual.volume).toBeCloseTo(expected.volume, 6);
+          expect(requireExactBody(actual).volume).toBeCloseTo(expected.volume, 6);
           expect(actual.bbox).toEqual(expected.bbox);
           // Display tessellation holds the previous body's deflection during
           // small edits. A fresh adapter selects it from the new bounds, so

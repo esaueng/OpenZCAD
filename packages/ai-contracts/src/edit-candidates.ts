@@ -4,7 +4,7 @@ import {
   listFeaturesInOrder,
   listParameters
 } from '@openzcad/document-core';
-import { ownEntry } from '@openzcad/shared';
+import { analysedTopology, ownEntry } from '@openzcad/shared';
 import type {
   BodyId,
   EditAnalysisRequest,
@@ -141,10 +141,12 @@ function recipesForBody(
   const opening = createGrowingHolderProposal(document, selection);
   const source = unmodifiedImportedSource(document, bodyId);
   if (opening) proposals.unshift(opening);
-  const emboss = ownEntry(
-    document.derived.bodyRepresentations,
-    bodyId as keyof typeof document.derived.bodyRepresentations
-  )?.topology?.recognizedPlanarEmboss;
+  const emboss = analysedTopology(
+    ownEntry(
+      document.derived.bodyRepresentations,
+      bodyId as keyof typeof document.derived.bodyRepresentations
+    )
+  )?.recognizedPlanarEmboss;
   const existingNames = new Set(
     listParameters(document).map((parameter) => parameter.name)
   );
@@ -245,7 +247,7 @@ export function createEditCandidateCatalog(
   const measuredOnly: MeasuredEditValue[] = boundedBodies
     .flatMap((bodyId) =>
       (
-        ownEntry(document.derived.bodyRepresentations, bodyId)?.topology
+        analysedTopology(ownEntry(document.derived.bodyRepresentations, bodyId))
           ?.recognizedImportedFeatures ?? []
       ).flatMap((feature) => {
         const base = { bodyId: String(bodyId), unit: document.units };

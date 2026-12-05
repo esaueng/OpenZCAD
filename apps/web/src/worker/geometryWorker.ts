@@ -177,6 +177,18 @@ export type GeometryWorkerRequest =
       sync: Extract<GeometryWorkerRequest, { type: 'sync' }>;
     }
   | {
+      /**
+       * Worker-internal (W01 S3): runs the analysis a live broadcast
+       * published its imported bodies without, a budget at a time (see
+       * `completePendingAnalysis`). Never posted by the main thread.
+       */
+      type: 'complete-analysis';
+      serial: number;
+      document: ProjectDocument;
+      requestId: string;
+      sync: Extract<GeometryWorkerRequest, { type: 'sync' }>;
+    }
+  | {
       type: 'refine-edit-preview';
       document: ProjectDocument;
       requestId: string;
@@ -512,10 +524,22 @@ export type GeometryWorkerRequest =
     }
   | {
       /**
-       * The main thread adopted a checked result as the live state without
-       * a broadcast (`adoptValidatedResult`): only a draft display of this
-       * content may still be refined. Handled outside the queue, with no
-       * reply, and never cancels idle work of the same content.
+       * W01 S3: something on screen (the Inspector's volume and mass) asks
+       * for these bodies' exact analysis, which the live model published
+       * pending: the idle analysis runs them next. Handled outside the
+       * queue, with no reply; the result arrives as a live projection.
+       */
+      type: 'analysis-demand';
+      projectId: ProjectId;
+      version: number;
+      bodyIds: BodyId[];
+    }
+  | {
+      /**
+       * The main thread adopted a checked result or retained its ready
+       * geometry across a presentation edit without another broadcast.
+       * Handled outside the queue, with no reply. Idle work for this
+       * same content can continue.
        */
       type: 'live-content';
       /** Identifies a checked result the main thread actually committed. */
@@ -523,6 +547,8 @@ export type GeometryWorkerRequest =
       projectId: ProjectId;
       /** `geometryContentKey` of the adopted document. */
       contentKey: string;
+      /** A presentation edit retained the current broadcast at this version. */
+      version?: number;
     }
   | {
       /**
@@ -900,6 +926,7 @@ export type GeometryWorkerResult =
        * a remembered camera (see `useGeometryWorker`).
        */
       restore?: true;
+      analysisCompletion?: true;
       packet: ProjectionPacket;
     }
   | {
@@ -1095,9 +1122,12 @@ const rebuildCache = new ExactRebuildCache<ProjectDocument['derived']>({
   maxInFlight: 4,
   clone: cloneDerivedSharingBodyGeometry,
   sizeOf: derivedSizeOfSharingBodyGeometry(),
-  // A draft display is published once and refined, never served again.
+  // A draft display is published once and refined, never served again;
+  // likewise a provisional result whose analysis is still to come.
   cacheable: (derived) =>
-    !transientResults.has(derived) && !hasDraftDisplay(derived)
+    !transientResults.has(derived) &&
+    !hasDraftDisplay(derived) &&
+    !hasPendingAnalysis(derived)
 });
 const broadcastGate = new LatestBroadcastGate();
 const projectionSender = new ProjectionSender();
@@ -1197,6 +1227,7 @@ type GeometryWorkerWorkRequest = Exclude<
   | { type: 'cancel' }
   | { type: 'prepare-kernel' }
   | { type: 'live-content' }
+  | { type: 'analysis-demand' }
   | { type: 'session-policy' }
 >;
 
@@ -1268,7 +1299,9 @@ interface GeometryWorkerJob {
 const cancelledRequests = new Set<string>();
 
 /**
- * The rebuild-cache key a request's exact result is stored under. Two
+ * The rebuild-cache key a request's exact result is stored under. The queue
+ * serializes builds and the cache drops pending results, so a live rebuild
+ * can reuse a checked result but cannot pass an estimate to a checked build. Two
  * requests with the same key receive the same derived state: the demand part
  * is the adapter's own boolean-probe decisions once the kernel module has
  * loaded (and the stricter raw demand before), so a demand that cannot
@@ -1288,6 +1321,16 @@ function rebuildResultKey(
       booleanProbeNeeded
     )
   }${sync?.proposeCarry ? ':carry-proposal' : ''}`;
+}
+
+/**
+ * W01 S3: the live broadcast resolves once display geometry is final and
+ * publishes its imported bodies' analysis as pending; the idle analysis
+ * completion runs it. Every checked request (an edit's validation, a copy,
+ * an export's build) stays exact.
+ */
+function defersAnalysis(request: GeometryWorkerWorkRequest): boolean {
+  return request.type === 'sync' && !request.requestId && !request.analysis;
 }
 
 /**
@@ -1379,6 +1422,10 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
   const request = job.request;
   if (request.type === 'refine-committed-display') {
     if (await refineCommittedDisplay(request)) armDisplayRefinement();
+    return;
+  }
+  if (request.type === 'complete-analysis') {
+    if (await completePendingAnalysis(request)) armDisplayRefinement();
     return;
   }
   if (request.type === 'refine-edit-preview') {
@@ -2381,7 +2428,8 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
                   ? { proposeCarry: true }
                   : {}),
                 ...(persistedSession ? { persistedSession } : {}),
-                ...(progressiveRestore ? { progressiveRestore: true } : {})
+                ...(progressiveRestore ? { progressiveRestore: true } : {}),
+                ...(defersAnalysis(request) ? { deferAnalysis: true } : {})
               }
             );
             if (persistedSession)
@@ -2487,6 +2535,9 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
     post(stateFor('ready', request, { stale: transient }));
     if (request.type === 'sync')
       noteDisplayRefinement(request, derived, job.broadcastToken);
+    if (request.type === 'sync' && !request.requestId)
+      notePendingAnalysis(request, derived, job.broadcastToken);
+    else if (request.type === 'sync') holdAnalysisCompletion(document);
     // The live model at rest: persist its kernel session once idle, and
     // warm a restored kernel with this document, if the live policy allows
     // (`persistsLiveSession`; it may also allow it later). A draft waits for its
@@ -2497,7 +2548,9 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
         !transient &&
         contentKey !== null &&
         exactForSync &&
-        !hasDraftDisplay(cachedDerived)
+        !hasDraftDisplay(cachedDerived) &&
+        // A provisional result is captured once its analysis completed.
+        !hasPendingAnalysis(cachedDerived)
       ) {
         const target = {
           exact: exactForSync,
@@ -2716,6 +2769,12 @@ function hasDraftDisplay(derived: ProjectDocument['derived']): boolean {
   );
 }
 
+function hasPendingAnalysis(derived: ProjectDocument['derived']): boolean {
+  return Object.values(derived.bodyRepresentations).some(
+    (body) => body.analysis === 'pending'
+  );
+}
+
 /**
  * A result that drew a released edit's body with its draft display mesh
  * (see `exact-display-refinement.ts`), still waiting for its full-quality
@@ -2841,11 +2900,12 @@ function nextDisplayRefinement(): PendingDisplayRefinement | undefined {
 
 function armDisplayRefinement(): void {
   const pending = nextDisplayRefinement();
-  if (!pending || displayRefinementTimer !== undefined) return;
+  const analysis = pending ? null : nextAnalysisCompletion();
+  if ((!pending && !analysis) || displayRefinementTimer !== undefined) return;
   const now = performance.now();
   const delay = Math.max(
     DISPLAY_REFINEMENT_IDLE_MS,
-    pending.heldUntilMs - now,
+    (pending?.heldUntilMs ?? analysis?.heldUntilMs ?? 0) - now,
     previewGestureFrameAtMs === null
       ? 0
       : previewGestureFrameAtMs + DISPLAY_REFINEMENT_GESTURE_HOLD_MS - now
@@ -2856,7 +2916,23 @@ function armDisplayRefinement(): void {
     // Overtaken: the job that just arrived re-arms when it finishes.
     if (serial !== workRequestSerial) return;
     const next = nextDisplayRefinement();
-    if (!next) return;
+    // A draft display is refined first: its refinement is a complete sync,
+    // which completes any pending analysis on the way.
+    if (!next) {
+      const analysis = nextAnalysisCompletion();
+      if (!analysis) return;
+      const at = performance.now();
+      if (
+        analysis.heldUntilMs > at ||
+        (previewGestureFrameAtMs !== null &&
+          previewGestureFrameAtMs + DISPLAY_REFINEMENT_GESTURE_HOLD_MS > at)
+      ) {
+        armDisplayRefinement();
+        return;
+      }
+      enqueueAnalysisCompletion();
+      return;
+    }
     if (!broadcastGate.isCurrent(next.broadcastToken)) {
       pendingDisplayRefinements = pendingDisplayRefinements.filter(
         (entry) => entry !== next
@@ -3015,6 +3091,261 @@ async function refineCommittedDisplay(
   }
 }
 
+/**
+ * W01 S3: the live broadcast published imported bodies before their
+ * analysis (exact volume, imported-feature recognition, the opening and
+ * planar distance proofs); this runs it as idle work, like a draft's
+ * refinement. Each run is a sync of the same live document with
+ * {@link ANALYSIS_COMPLETION_BUDGET_MS} of analysis, demanded bodies first;
+ * its result is published as the next live projection (only the analysed
+ * bodies' metadata and topology change, never their meshes), and the next
+ * idle moment continues until nothing is pending. Any new request cancels a
+ * run between analysis jobs; the adapter keeps every finished job, so the
+ * next run, or the request itself if it needs the analysis, resumes there.
+ * A new broadcast, a closed project or another project retires it.
+ */
+interface PendingAnalysisCompletion {
+  sync: Extract<GeometryWorkerRequest, { type: 'sync' }>;
+  liveVersion: number;
+  broadcastToken: number | null;
+  contentKey: string;
+  /** Bodies something on screen asked for, analysed first. */
+  demanded: BodyId[];
+  /**
+   * Not before then: a checked result of other content may be adopted
+   * next, and a run now would rewind the history kernel away from it.
+   */
+  heldUntilMs: number;
+  /** Non-cancellation failures since the current round of attempts began. */
+  failures: number;
+}
+let pendingAnalysisCompletion: PendingAnalysisCompletion | null = null;
+/** Analysis per idle run before its progress is published. */
+const ANALYSIS_COMPLETION_BUDGET_MS = 1_500;
+const MAX_IDLE_ANALYSIS_FAILURES = 2;
+/** Counts demands, so a run without the newest demand stops for it. */
+let analysisDemandSerial = 0;
+
+function notePendingAnalysis(
+  sync: Extract<GeometryWorkerRequest, { type: 'sync' }>,
+  derived: ProjectDocument['derived'],
+  broadcastToken: number | null
+): void {
+  if (!hasPendingAnalysis(derived)) {
+    pendingAnalysisCompletion = null;
+    return;
+  }
+  const previous = pendingAnalysisCompletion;
+  pendingAnalysisCompletion = {
+    sync,
+    liveVersion: sync.document.version,
+    broadcastToken,
+    contentKey: geometryContentKey(sync.document),
+    // A demand for this document that reached the worker first still holds.
+    demanded:
+      previous?.sync.document.projectId === sync.document.projectId
+        ? previous.demanded.filter(
+            (bodyId) => derived.bodyRepresentations[bodyId] !== undefined
+          )
+        : [],
+    heldUntilMs: 0,
+    failures: 0
+  };
+}
+
+/**
+ * A checked sync completed: other content may be adopted next (or be
+ * adopted already, `live-content`), so the analysis of this content waits
+ * as a draft's refinement does. The same content just had its analysis
+ * completed by that sync, which is what the next run then publishes.
+ */
+function holdAnalysisCompletion(document: ProjectDocument): void {
+  const pending = pendingAnalysisCompletion;
+  if (
+    pending &&
+    (pending.sync.document.projectId !== document.projectId ||
+      pending.contentKey !== geometryContentKey(document))
+  )
+    pending.heldUntilMs =
+      performance.now() + DISPLAY_REFINEMENT_ADOPTION_HOLD_MS;
+}
+
+function analysisForLiveBroadcast(): PendingAnalysisCompletion | null {
+  const pending = pendingAnalysisCompletion;
+  if (pending && !broadcastGate.isCurrent(pending.broadcastToken)) {
+    pendingAnalysisCompletion = null;
+    return null;
+  }
+  return pending;
+}
+
+function nextAnalysisCompletion(): PendingAnalysisCompletion | null {
+  const pending = analysisForLiveBroadcast();
+  return pending && pending.failures < MAX_IDLE_ANALYSIS_FAILURES
+    ? pending
+    : null;
+}
+
+function enqueueAnalysisCompletion(): void {
+  const pending = nextAnalysisCompletion();
+  if (!pending) return;
+  const requestId = `complete-analysis:${crypto.randomUUID()}`;
+  queue.enqueue({
+    request: {
+      type: 'complete-analysis',
+      serial: workRequestSerial,
+      document: pending.sync.document,
+      requestId,
+      sync: pending.sync
+    },
+    requestId,
+    queuedAtMs: performance.now(),
+    broadcastToken: null,
+    background: true
+  });
+}
+
+function noteAnalysisDemand(
+  demand: Extract<GeometryWorkerRequest, { type: 'analysis-demand' }>
+): void {
+  const pending = analysisForLiveBroadcast();
+  if (
+    !pending ||
+    pending.sync.document.projectId !== demand.projectId ||
+    pending.liveVersion !== demand.version
+  )
+    return;
+  const retry = pending.failures >= MAX_IDLE_ANALYSIS_FAILURES;
+  const prioritized = retry
+    ? demand.bodyIds
+    : demand.bodyIds.filter((bodyId) => !pending.demanded.includes(bodyId));
+  if (prioritized.length === 0) return;
+  pending.demanded = [...new Set([...prioritized, ...pending.demanded])];
+  if (retry) pending.failures = 0;
+  // A run under way stops at its next analysis job and the next one starts
+  // with these bodies.
+  analysisDemandSerial += 1;
+  armDisplayRefinement();
+}
+
+/**
+ * Runs one budget of pending analysis. Resolves whether to arm the next
+ * idle moment.
+ */
+async function completePendingAnalysis(
+  request: Extract<GeometryWorkerRequest, { type: 'complete-analysis' }>
+): Promise<boolean> {
+  const pending = nextAnalysisCompletion();
+  if (
+    !pending ||
+    pending.sync !== request.sync ||
+    request.serial !== workRequestSerial
+  )
+    return true;
+  const exact = exactKernelStatus === 'ready' ? await exactKernelPromise : null;
+  if (!exact) return false;
+  const { sync } = request;
+  const input = { ...sync.document, version: pending.liveVersion };
+  const serial = workRequestSerial;
+  const demandSerial = analysisDemandSerial;
+  const retired = () =>
+    pendingAnalysisCompletion !== pending ||
+    !broadcastGate.isCurrent(pending.broadcastToken);
+  try {
+    const result = await exact.syncDocument(
+      input,
+      undefined,
+      undefined,
+      undefined,
+      {
+        cancellation: {
+          isCancelled: () =>
+            serial !== workRequestSerial ||
+            demandSerial !== analysisDemandSerial ||
+            retired()
+        },
+        yieldControl: geometryYield(),
+        deferAnalysis: true,
+        analyzeFirst: pending.demanded,
+        analysisBudgetMs: ANALYSIS_COMPLETION_BUDGET_MS,
+        ...(sync.lineageDemand ? { lineageDemand: sync.lineageDemand } : {})
+      }
+    );
+    if (retired()) return true;
+    const document =
+      input.version === pending.liveVersion
+        ? input
+        : { ...input, version: pending.liveVersion };
+    const transient = exact.hasTransientFailures(result);
+    if (transient) transientResults.add(result);
+    lastExactSyncKey = pending.contentKey;
+    lastExactSyncEpoch = exact.currentMassPropertiesEpoch();
+    const stillPending = hasPendingAnalysis(result);
+    const remainingDemands = pending.demanded.filter(
+      (bodyId) => result.bodyRepresentations[bodyId]?.analysis === 'pending'
+    );
+    // Large streams cannot send a delta without retaining another mesh base.
+    // Publish their final result, and immediately surface any demanded body.
+    if (
+      stillPending &&
+      projectionSender.requiresFullFrame &&
+      remainingDemands.length === pending.demanded.length
+    )
+      return true;
+    const derived = rebindSketchGeometryForContent(
+      document,
+      result,
+      pending.contentKey
+    );
+    // The live projection's next publication: the receiver keeps every
+    // unchanged mesh it already holds.
+    const encodingStartedMs = performance.now();
+    const packet = projectionSender.encode(document.projectId, derived);
+    packet.metrics = {
+      queueMs: 0,
+      resultCacheHit: 0,
+      encodingMs: performance.now() - encodingStartedMs,
+      workerMs: 0
+    };
+    self.postMessage(
+      {
+        type: 'projection-delta',
+        projectId: document.projectId,
+        version: document.version,
+        analysisCompletion: true,
+        ...(transient ? { transient: true } : {}),
+        packet
+      } satisfies GeometryWorkerResult,
+      { transfer: projectionTransferables(packet) }
+    );
+    if (stillPending) {
+      pending.demanded = remainingDemands;
+      return true;
+    }
+    pendingAnalysisCompletion = null;
+    // Complete now: the live model may be captured and warmed, as after
+    // any complete broadcast.
+    if (!transient && !sync.proposeCarry)
+      noteLiveCapturable({
+        exact,
+        document,
+        contentKey: pending.contentKey,
+        lineageDemand: sync.lineageDemand
+      });
+    return true;
+  } catch (error) {
+    if ((error as { category?: unknown } | null)?.category === 'cancelled')
+      // Overtaken or re-ordered: resumed at the next idle moment.
+      return (
+        serial !== workRequestSerial || demandSerial !== analysisDemandSerial
+      );
+    // A failure here is outside edit validation. Allow one automatic retry,
+    // then park this broadcast's analysis until another explicit demand.
+    pending.failures += 1;
+    return pending.failures < MAX_IDLE_ANALYSIS_FAILURES;
+  }
+}
+
 const queue = new GeometryWorkerQueue<GeometryWorkerJob>(execute);
 let refinementGeneration = 0;
 let refinementTimer: ReturnType<typeof setTimeout> | undefined;
@@ -3032,23 +3363,52 @@ self.onmessage = (event: MessageEvent<GeometryWorkerRequest>) => {
     void loadExactKernel();
     return;
   }
-  // Not input either: it only says which draft display is on screen.
+  // With no new geometry to build, let idle work follow the live revision.
   if (event.data.type === 'live-content') {
-    noteLiveContent(event.data);
+    const live = event.data;
+    noteLiveContent(live);
     // A checked result adopted without a broadcast: the broadcast's own
     // result is no longer what is live.
-    if (liveCapturable?.contentKey !== event.data.contentKey)
-      liveCapturable = null;
-    const checked = checkedCapturable;
-    checkedCapturable = null;
     if (
-      checked &&
-      checked.requestId === event.data.requestId &&
-      checked.target.document.projectId === event.data.projectId &&
-      checked.target.contentKey === event.data.contentKey
+      liveCapturable?.contentKey !== live.contentKey ||
+      liveCapturable.document.projectId !== live.projectId
     )
-      noteLiveCapturable(checked.target);
+      liveCapturable = null;
+    else if (
+      live.version !== undefined &&
+      liveCapturable.document.version !== live.version
+    )
+      noteLiveCapturable({
+        ...liveCapturable,
+        document: { ...liveCapturable.document, version: live.version }
+      });
+    // Nor is the analysis of other content still worth running.
+    const pending = pendingAnalysisCompletion;
+    if (pending) {
+      if (
+        pending.sync.document.projectId !== live.projectId ||
+        pending.contentKey !== live.contentKey
+      )
+        pendingAnalysisCompletion = null;
+      else if (live.version !== undefined) pending.liveVersion = live.version;
+    }
+    if (live.requestId !== undefined) {
+      const checked = checkedCapturable;
+      checkedCapturable = null;
+      if (
+        checked &&
+        checked.requestId === live.requestId &&
+        checked.target.document.projectId === live.projectId &&
+        checked.target.contentKey === live.contentKey
+      )
+        noteLiveCapturable(checked.target);
+    }
     armDisplayRefinement();
+    return;
+  }
+  // Nor a demand for analysis already scheduled as idle work.
+  if (event.data.type === 'analysis-demand') {
+    noteAnalysisDemand(event.data);
     return;
   }
   // Nor is a change of the persistence policy alone: it rebuilds nothing.
@@ -3091,8 +3451,9 @@ self.onmessage = (event: MessageEvent<GeometryWorkerRequest>) => {
       latestBroadcast = null;
       broadcastAwaitsEnvironment = environmentRecovered = false;
       broadcastGate.issue(true);
-      // Nothing is live: no draft is left to refine.
+      // Nothing is live: no draft is left to refine, no analysis to run.
       noteLiveContent(null);
+      pendingAnalysisCompletion = null;
       // The project closed: nothing of it is captured or warmed any more,
       // so deleting it right after cannot be undone by a late write.
       liveSessionPolicy = null;

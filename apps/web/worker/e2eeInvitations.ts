@@ -1806,6 +1806,25 @@ export async function handleE2eeInvitationRequest(
   }
 ): Promise<Response> {
   try {
+    if (
+      request.method === 'GET' &&
+      new URL(request.url).pathname === E2EE_INVITATION_TOMBSTONES_ROUTE
+    ) {
+      // The account's own cancelled invitations are readable whatever its
+      // rollout flags (#2618): a device about to replace the account key
+      // must accept the record under the key it replaces, or a cancellation
+      // another device made reads as superseded once the flags come back.
+      // Only writes need encrypted projects and sharing open. An account
+      // that never had a record reads revision 0 and no record.
+      const snapshot = await handleInvitationTombstones(
+        db,
+        userId,
+        'GET',
+        authorization,
+        readBody
+      );
+      return json(snapshot);
+    }
     if (!projectsEnabled) {
       refuse(
         501,

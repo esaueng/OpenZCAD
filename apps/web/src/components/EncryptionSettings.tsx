@@ -19,16 +19,21 @@ import {
 import {
   addPasskey,
   advanceApprovalAsNewDevice,
+  awaitingApprovalGrant,
   cancelApprovalRequest,
   confirmApprovalCode,
   defaultDeviceLabel,
   enrollWithPasskey,
   enrollWithRecoveryKey,
   EncryptionFlowError,
+  earlierAccountTrustOffer,
+  forgetEarlierAccountTrust,
   forgetThisDevice,
   isPqPendingDevice,
   loadEncryption,
+  checkPqDeviceKeys,
   needsPqCredentialUnlock,
+  replaceThisDevice,
   unlockedByCredentialOnly,
   removeDevice,
   removeDevices,
@@ -37,6 +42,7 @@ import {
   revokeReadOnlyDevices,
   type AccountView,
   type E2eeContext,
+  type EarlierAccountTrust,
   type EncryptionState,
   type NewDeviceApprovalStep
 } from '../lib/e2ee/accountKeys';
@@ -331,6 +337,7 @@ function AccountEncryptionSettings({ userId }: { userId: string }) {
             If this keeps happening, compare your fingerprint (under Advanced
             encryption settings) on another device before trusting this one.
           </Notice>
+          <ForgetEarlierKeys {...shared} state={state} />
         </Group>
       ) : state.kind === 'not-set-up' ? (
         <>
@@ -353,6 +360,7 @@ function AccountEncryptionSettings({ userId }: { userId: string }) {
             >
               Turn it on so only your devices can read your cloud projects.
             </Summary>
+            <ForgetEarlierKeys {...shared} state={state} />
             <PendingLinkNotice />
           </Group>
           <EncryptedInvitations ready={false} />
@@ -425,6 +433,98 @@ function AccountEncryptionSettings({ userId }: { userId: string }) {
   );
 }
 
+/**
+ * The user's explicit reset of the encryption keys this browser remembers
+ * from an earlier version of the account (ADR-024, Anti-downgrade): offered
+ * only while that trust cannot be satisfied, run only by a click here and a
+ * confirmation. Nothing a server answers forgets them. The offer holds the
+ * trust it was shown for, read from storage for this `state`; the reset
+ * forgets exactly that, or refuses if another tab has changed it since.
+ */
+function ForgetEarlierKeys({
+  ctx,
+  busy,
+  run,
+  state
+}: Shared & { state: EncryptionState }) {
+  const [offer, setOffer] = useState<EarlierAccountTrust | null>(null);
+  const [confirming, setConfirming] = useState(false);
+  useEffect(() => {
+    let live = true;
+    setOffer(null);
+    setConfirming(false);
+    earlierAccountTrustOffer(ctx, state).then(
+      (next) => {
+        if (live) setOffer(next);
+      },
+      () => {
+        // Unreadable trust offers nothing.
+      }
+    );
+    return () => {
+      live = false;
+    };
+  }, [ctx, state]);
+  if (!offer) return null;
+  if (!confirming) {
+    return (
+      <Notice
+        tone="info"
+        action={
+          <button
+            className="secondary"
+            type="button"
+            disabled={busy}
+            onClick={() => setConfirming(true)}
+          >
+            Forget on this browser…
+          </button>
+        }
+      >
+        This browser remembers encryption keys that your account no longer
+        shows. If you erased this account and are setting it up again, forget
+        them on this browser. If you didn’t, stop and check: compare your
+        fingerprint on another device first.
+      </Notice>
+    );
+  }
+  return (
+    <Notice
+      tone="warning"
+      role="alert"
+      action={
+        <div className="settings-button-row">
+          <button
+            className="secondary"
+            type="button"
+            disabled={busy}
+            onClick={() => setConfirming(false)}
+          >
+            Cancel
+          </button>
+          <button
+            className="secondary danger"
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              setConfirming(false);
+              void run(() => forgetEarlierAccountTrust(ctx, offer));
+            }}
+          >
+            Forget keys on this browser
+          </button>
+        </div>
+      }
+    >
+      This browser will stop checking your account against the keys it
+      remembers, and will trust whatever keys the server shows next, as a new
+      browser does. Its own device keys for this account are deleted too. Do
+      this only if you erased this account and set it up again, or are about to.
+      Your other devices are not changed.
+    </Notice>
+  );
+}
+
 function RetryButton({ onClick }: { onClick(): void }) {
   return (
     <button className="secondary" type="button" onClick={onClick}>
@@ -466,6 +566,14 @@ export const CREDENTIAL_EACH_TIME_TEXT =
 
 export const PQ_PENDING_DEVICE_TEXT =
   'This device was away when your account switched to post-quantum protection. Unlock it with your recovery key or a passkey added since to upgrade it here.';
+
+/** Listed by an approval whose grant never reached this device (#2618). */
+export const AWAITING_GRANT_TEXT =
+  'Another device added this one, but the approval didn’t finish here, so it stays locked until it does. Resume the approval, or ask again.';
+
+/** Certified with post-quantum keys this browser no longer holds (#2618). */
+export const PQ_KEYS_LOST_TEXT =
+  'This browser lost this device’s post-quantum keys, so it can’t unlock by itself or be approved under its old name. Replace it: this browser gets new keys and joins as a new device. Then remove the old entry from Devices.';
 
 export function statusLine(
   account: AccountView,
@@ -529,10 +637,12 @@ export function statusLine(
         'This device can open encrypted projects but can’t save them yet. Confirm with a passkey or your recovery key, or ask another device to approve it again.'
       );
     case 'pending':
-      return warning(
-        'Waiting for approval',
-        'Approve this device from one that is already unlocked.'
-      );
+      return awaitingApprovalGrant(account)
+        ? warning('Finish approving this device', AWAITING_GRANT_TEXT)
+        : warning(
+            'Waiting for approval',
+            'Approve this device from one that is already unlocked.'
+          );
     case 'removed':
       return warning(
         'Removed from your account',
@@ -614,6 +724,66 @@ function AccountPanel({
   // Mac without the post-quantum host commands): its credential still
   // unlocks it.
   const pqCredential = needsPqCredentialUnlock(account);
+  // Certified with post-quantum keys this browser lost (#2618): offered a
+  // replacement device instead of an approval under its old id.
+  const mayHaveLostPqKeys =
+    !identityChanged &&
+    (awaitingApprovalGrant(account) ||
+      (account.deviceStatus === 'certified' &&
+        (!account.unlocked || unlockedByCredentialOnly(account))));
+  const [lostPqKeys, setLostPqKeys] = useState<{
+    readonly account: AccountView;
+    readonly lost: boolean;
+  } | null>(null);
+  useEffect(() => {
+    if (!mayHaveLostPqKeys) return;
+    let stopped = false;
+    void checkPqDeviceKeys(ctx, account).then(
+      (keys) => {
+        if (stopped) return;
+        setLostPqKeys({ account, lost: keys === 'lost' });
+        // A desktop cache rebuilt from the Keychain: the reload opens K₂
+        // by device, with no replacement.
+        if (keys === 'restored') void onReload();
+      },
+      () => {
+        if (!stopped) setLostPqKeys({ account, lost: false });
+      }
+    );
+    return () => {
+      stopped = true;
+    };
+  }, [ctx, account, mayHaveLostPqKeys, onReload]);
+  const pqKeysLost =
+    mayHaveLostPqKeys && lostPqKeys?.account === account && lostPqKeys.lost;
+  const replaceDevice = () =>
+    void run(async () => {
+      setRequest(null);
+      return replaceThisDevice(ctx, account, label);
+    });
+  const removeOne = (device: { deviceId: string; label: string }) =>
+    authorize({
+      title: `Remove ${device.label}`,
+      body: 'It won’t open anything new. Your keys are replaced; your other devices keep working, and devices that aren’t finished setting up must be approved again.',
+      actionLabel: 'Remove device',
+      danger: true,
+      passkey: canUsePasskey,
+      work: (authorization) =>
+        removeDevice(
+          ctx,
+          account,
+          device.deviceId,
+          authorization,
+          projectStep()
+        )
+    });
+  // The entry this device replaced, while it is still listed.
+  const replacedEntry =
+    certified && thisDevice?.replacesDeviceId
+      ? account.list.devices.find(
+          (d) => d.deviceId === thisDevice.replacesDeviceId
+        )
+      : undefined;
   const showUnlock =
     identityChanged ||
     pqCredential ||
@@ -660,6 +830,30 @@ function AccountPanel({
         {certified ? null : <PendingLinkNotice />}
       </Group>
 
+      {pqKeysLost && account.unlocked ? (
+        <Group title="Replace this device">
+          <Notice tone="warning">{PQ_KEYS_LOST_TEXT}</Notice>
+          <ReplaceDeviceRow busy={busy} onReplace={replaceDevice} />
+        </Group>
+      ) : null}
+      {replacedEntry ? (
+        <Group title="Remove the device this one replaced">
+          <SettingRow
+            title={replacedEntry.label}
+            hint="This browser’s previous device, which lost its keys. It opens nothing new, but stays in your device list until you remove it."
+          >
+            <button
+              className="secondary"
+              type="button"
+              disabled={busy}
+              onClick={() => removeOne(replacedEntry)}
+            >
+              Remove old entry
+            </button>
+          </SettingRow>
+        </Group>
+      ) : null}
+
       {showUnlock ? (
         <EnrollPanel
           {...shared}
@@ -667,6 +861,8 @@ function AccountPanel({
           identityChanged={identityChanged}
           pqPending={pqPending}
           pqCredential={pqCredential}
+          pqKeysLost={pqKeysLost}
+          onReplace={replaceDevice}
           step={request}
           setStep={setRequest}
           passkey={canUsePasskey}
@@ -814,23 +1010,7 @@ function AccountPanel({
         certified={certified}
         busy={busy}
         onAddDevice={() => openDialog({ kind: 'add-device' })}
-        onRemove={(device) =>
-          authorize({
-            title: `Remove ${device.label}`,
-            body: 'It won’t open anything new. Your keys are replaced; your other devices keep working, and devices that aren’t finished setting up must be approved again.',
-            actionLabel: 'Remove device',
-            danger: true,
-            passkey: canUsePasskey,
-            work: (authorization) =>
-              removeDevice(
-                ctx,
-                account,
-                device.deviceId,
-                authorization,
-                projectStep()
-              )
-          })
-        }
+        onRemove={removeOne}
         onRemoveStale={(devices) =>
           authorize({
             title: `Remove ${devices.length} unused ${devices.length === 1 ? 'device' : 'devices'}`,
@@ -987,6 +1167,8 @@ function EnrollPanel({
   identityChanged = false,
   pqPending = false,
   pqCredential = pqPending,
+  pqKeysLost = false,
+  onReplace,
   step,
   setStep,
   passkey,
@@ -999,6 +1181,10 @@ function EnrollPanel({
   pqPending?: boolean;
   /** Unlocks only by credential after the switch (`needsPqCredentialUnlock`). */
   pqCredential?: boolean;
+  /** Certified with PQ keys this browser lost (`pqDeviceKeysLost`). */
+  pqKeysLost?: boolean;
+  /** Replaces this device with a new one (`replaceThisDevice`). */
+  onReplace?(): void;
   step: NewDeviceApprovalStep | null;
   setStep(step: NewDeviceApprovalStep | null): void;
   /** The account has a passkey this browser can use. */
@@ -1009,6 +1195,7 @@ function EnrollPanel({
   const label =
     account.device?.label ?? defaultDeviceLabel(navigator.userAgent);
   const finishing = account.deviceStatus === 'approved';
+  const awaiting = awaitingApprovalGrant(account);
 
   // Poll the approval request while this device waits.
   useEffect(() => {
@@ -1136,11 +1323,14 @@ function EnrollPanel({
       title={
         finishing
           ? 'Finish setting up this device'
-          : pqPending
-            ? 'Upgrade this device'
-            : 'Unlock this device'
+          : awaiting
+            ? 'Finish approving this device'
+            : pqPending
+              ? 'Upgrade this device'
+              : 'Unlock this device'
       }
     >
+      {pqKeysLost ? <Notice tone="warning">{PQ_KEYS_LOST_TEXT}</Notice> : null}
       {step?.step === 'expired' ? (
         <Notice tone="warning" role="status">
           That approval request expired. Ask again.
@@ -1187,20 +1377,24 @@ function EnrollPanel({
           </button>
         </SettingRow>
       ) : null}
-      <SettingRow
-        title="Approve from another device"
-        hint={`${passkey ? '' : 'Recommended. '}Scan a QR code or compare six digits.`}
-      >
-        <button
-          className={passkey ? 'secondary' : 'primary'}
-          type="button"
-          disabled={busy}
-          onClick={ask}
+      {pqKeysLost && onReplace ? (
+        <ReplaceDeviceRow busy={busy} onReplace={onReplace} />
+      ) : (
+        <SettingRow
+          title="Approve from another device"
+          hint={`${passkey ? '' : 'Recommended. '}Scan a QR code or compare six digits.`}
         >
-          <QrCode size={14} aria-hidden="true" />
-          Ask for approval
-        </button>
-      </SettingRow>
+          <button
+            className={passkey ? 'secondary' : 'primary'}
+            type="button"
+            disabled={busy}
+            onClick={ask}
+          >
+            <QrCode size={14} aria-hidden="true" />
+            Ask for approval
+          </button>
+        </SettingRow>
+      )}
       <SettingRow
         title="Use your recovery key"
         hint="For when no other device is at hand."
@@ -1221,6 +1415,35 @@ function EnrollPanel({
 }
 
 export { EnrollPanel };
+
+/**
+ * Replaces a device that lost its post-quantum keys with a new one, which
+ * then joins by approval, recovery key or passkey (#2618).
+ */
+function ReplaceDeviceRow({
+  busy,
+  onReplace
+}: {
+  busy: boolean;
+  onReplace(): void;
+}) {
+  return (
+    <SettingRow
+      title="Replace this device"
+      hint="New keys and a new name in your device list. Your other devices keep working."
+    >
+      <button
+        className="primary"
+        type="button"
+        disabled={busy}
+        onClick={onReplace}
+      >
+        <RefreshCcw size={14} aria-hidden="true" />
+        Replace this device
+      </button>
+    </SettingRow>
+  );
+}
 
 function PreviousKeySets({ previous }: { previous: AccountView['previous'] }) {
   if (previous.length === 0) return null;

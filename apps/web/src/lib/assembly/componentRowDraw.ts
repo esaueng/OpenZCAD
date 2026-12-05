@@ -2,7 +2,7 @@ import {
   assemblyRowDraw,
   assemblyRowDrawnParts
 } from '@openzcad/document-core';
-import type { BodyRepresentation, ProjectDocument } from '@openzcad/shared';
+import type { DerivedBodyRepresentation, ProjectDocument } from '@openzcad/shared';
 import type { ConfigurationRowGeometry } from '../configurationRowGeometry';
 import type { ConfigurationRowHealth } from '../configurationRowHealth';
 import {
@@ -36,8 +36,8 @@ export function assemblyComponentRows(
   /** Each row's health for the model as it stands (the table's answer). */
   health?: ReadonlyMap<string, ConfigurationRowHealth>
 ): AssemblyComponentRows {
-  const swaps = new Map<string, BodyRepresentation | null>();
-  const added: BodyRepresentation[] = [];
+  const swaps = new Map<string, DerivedBodyRepresentation | null>();
+  const added: DerivedBodyRepresentation[] = [];
   const unavailable = new Map<string, AssemblyUnavailablePart>();
   const checking = new Set<string>();
   // Only a build of the model as it stands is drawn: one kept from before

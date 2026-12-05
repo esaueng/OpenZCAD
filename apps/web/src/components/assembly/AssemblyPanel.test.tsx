@@ -74,6 +74,40 @@ describe('AssemblyPanel (one left sidebar)', () => {
     ).toBeInTheDocument();
   });
 
+  it('keeps both named instances and their joint visible when the source is deleted', () => {
+    const fixture = scissorsManager({ joint: true });
+    const { rerender } = renderPanel(fixture);
+    const parts = within(screen.getByRole('region', { name: 'Parts' }));
+    fireEvent.click(parts.getByRole('button', { name: 'Activate Blade A' }));
+    fireEvent.click(
+      parts.getByRole('button', { name: 'Add another instance' })
+    );
+    rerender();
+    expect(
+      parts.getByRole('button', { name: 'Activate Blade A 2' })
+    ).toHaveAttribute('aria-pressed', 'true');
+
+    const source = Object.values(fixture.manager.document.nodes).find(
+      (node) => node.kind === 'feature' && node.name === 'Blade A'
+    );
+    if (source?.kind !== 'feature') throw new Error('Missing test source');
+    fixture.manager.execute(
+      commandFactories.deleteFeature({ featureId: source.featureId })
+    );
+    rerender();
+
+    for (const name of ['Blade A', 'Blade A 2']) {
+      const row = parts.getByText(name, { exact: true }).closest('li')!;
+      expect(within(row).getByText('Stale source')).toBeVisible();
+      expect(
+        within(row).getByRole('button', { name: `Activate ${name}` })
+      ).toBeDisabled();
+    }
+    const joints = within(screen.getByRole('region', { name: 'Joints' }));
+    expect(joints.getByText('Pivot', { exact: true })).toBeVisible();
+    expect(joints.getByText('Stale source')).toBeVisible();
+  });
+
   it('lists the bill of materials and downloads it as CSV (AS03)', () => {
     const fixture = scissorsManager({ joint: true, screw: true });
     const saveBomCsv = vi.fn();

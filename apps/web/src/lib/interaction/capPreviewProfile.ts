@@ -1,5 +1,5 @@
 import type {
-  BodyRepresentation,
+  DerivedBodyRepresentation,
   FaceTopology,
   Vector3
 } from '@openzcad/shared';
@@ -22,7 +22,7 @@ const length = (v: Vector3) => Math.hypot(v.x, v.y, v.z);
  * This is display recognition, never authorization for an exact edit.
  */
 export function capPreviewProfile(
-  body: BodyRepresentation | undefined,
+  body: DerivedBodyRepresentation | undefined,
   cap: FaceTopology | undefined
 ): LinearPreviewProfile | null {
   const faces = body?.topology?.faces;

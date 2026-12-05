@@ -48,6 +48,8 @@ import {
   sealedSettingsHeader,
   sealedSuccessorAllowed
 } from './sealedRecordSequence';
+import { admitAccountRecordWrite } from './accountRecordWrites';
+import { fromBase64Url } from '@openzcad/crypto';
 import {
   sessionEnded,
   sessionStillLive,
@@ -1239,6 +1241,12 @@ export async function updateAppSettings(
     libraryEncrypted?: boolean;
     /** The admitting session; see `sessionGuard`. */
     liveSession?: SessionLiveCondition | null;
+    /**
+     * The request's `recordSignature`, unchecked: a sealed record without
+     * a certified device's signature is refused, and nothing of the
+     * request is stored (`admitAccountRecordWrite`, #2667 question 4).
+     */
+    recordSignature?: unknown;
   } = {}
 ): Promise<AppSettingsUpdate> {
   if (!env.DB) {
@@ -1296,14 +1304,38 @@ export async function updateAppSettings(
   };
   if (request.sealedSettings !== undefined) {
     const next = sealedSettingsHeader(request.sealedSettings);
+    if (next === null) {
+      throw new HttpError(
+        409,
+        'Settings changed elsewhere. Reload and try again.'
+      );
+    }
+    // Only a device the account's newest list certifies may store a
+    // sealed record (#2667 question 4): its signature binds the record
+    // and the revision it replaces, and its device list is fenced into the
+    // write with the key below.
+    const signed = await admitAccountRecordWrite(
+      env.DB,
+      userId,
+      options.recordSignature,
+      {
+        record: 'settings',
+        content: fromBase64Url(request.sealedSettings),
+        expectedRevision: request.expectedRevision
+      }
+    );
+    if ('refusal' in signed) {
+      const { status, code, message } = signed.refusal;
+      throw new SharingRequestError(status, code, message);
+    }
     const stored =
       current.sealed === null ? null : sealedSettingsHeader(current.sealed);
     const key = await currentAccountKey(env.DB, userId);
-    keyFence = key.fence;
-    if (
-      next === null ||
-      !sealedSuccessorAllowed(stored, next, key.commitment)
-    ) {
+    keyFence = {
+      sql: `(${key.fence.sql}) AND (${signed.fence.sql})`,
+      binds: [...key.fence.binds, ...signed.fence.binds]
+    };
+    if (!sealedSuccessorAllowed(stored, next, key.commitment)) {
       throw new HttpError(
         409,
         'Settings changed elsewhere. Reload and try again.'

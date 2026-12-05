@@ -87,6 +87,7 @@ import {
   assertWrapSchema,
   assertStandardPartSchema,
   assertPatternContentSchema,
+  assertProfileOperationContentSchema,
   assertTransformStampsSchema,
   assertHoleContentSchema,
   assertSketchObjectContentSchema,
@@ -120,6 +121,7 @@ export * from './sketch-read-provenance';
 export * from './reference-images';
 export * from './model-pmi';
 export * from './body-consumption';
+export * from './boolean-repick-references';
 export {
   constantRigidTransform,
   rigidImportedSource
@@ -1257,6 +1259,24 @@ export function mergeCollaborationDocuments(
     withoutVolatileState(incoming)
   );
   if (!merged) return null;
+  // Concurrent first adds of a source are still a conflict. Only deliberate
+  // additions to an existing source can merge as distinct instances.
+  const baseSources = new Set(
+    base.assembly?.components.map((part) => part.bodyId)
+  );
+  const firstAdds = (document: ProjectDocument) => {
+    const sources = new Map<BodyId, string>();
+    for (const part of document.assembly?.components ?? []) {
+      if (!baseSources.has(part.bodyId) && !sources.has(part.bodyId))
+        sources.set(part.bodyId, part.id);
+    }
+    return sources;
+  };
+  const latestAdds = firstAdds(latest);
+  for (const [bodyId, instanceId] of firstAdds(incoming)) {
+    const other = latestAdds.get(bodyId);
+    if (other !== undefined && other !== instanceId) return null;
+  }
   // Each side is valid on its own, but a field-by-field merge can still
   // compose an invalid document: one fork deletes an Objects folder while
   // the other files a body in it. That is a conflict the submitter resolves,
@@ -3625,6 +3645,7 @@ export function revolveSketch(
   document: ProjectDocument,
   input: RevolveInput
 ): { document: ProjectDocument; bodyId: BodyId } {
+  assertProfileOperationContentSchema('revolve', input, document.schemaVersion);
   validateProfileOperation(document, input);
   assertFeatureProfileProvenance(input, document);
   const next = cloneDocument(document);
@@ -3744,6 +3765,7 @@ export function loftSections(
   document: ProjectDocument,
   input: LoftInput
 ): { document: ProjectDocument; bodyId: BodyId } {
+  assertProfileOperationContentSchema('loft', input, document.schemaVersion);
   validateProfileOperation(document, input);
   assertFeatureProfileProvenance(input, document);
   validateLoftOptions(input);
@@ -3916,6 +3938,7 @@ export function sweepProfile(
   document: ProjectDocument,
   input: SweepInput
 ): { document: ProjectDocument; bodyId: BodyId } {
+  assertProfileOperationContentSchema('sweep', input, document.schemaVersion);
   validateProfileOperation(document, input);
   assertFeatureProfileProvenance(input, document);
   validateSweepOptions(input);
@@ -7369,6 +7392,11 @@ export function updateFeature(
     feature.name = input.name.trim();
   }
   if (input.data) {
+    assertProfileOperationContentSchema(
+      feature.featureKind,
+      input.data,
+      document.schemaVersion
+    );
     assertFeatureProfileProvenance(input.data, document);
     if (feature.featureKind === 'thread') {
       assertThreadContentSchema(input.data, document.schemaVersion);

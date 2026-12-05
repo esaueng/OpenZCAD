@@ -10,7 +10,7 @@ import {
 } from '@openzcad/document-core';
 import type { ExactKernelAdapter } from '@openzcad/kernel-adapter/exact';
 import {
-  toUserId,
+  requireExactBody, toUserId,
   type BodyId,
   type BodyRepresentation,
   type DerivedState,
@@ -163,7 +163,7 @@ export function expectRimBlend(
   expect(derived.warnings, step).toEqual([]);
   const gear = derived.bodyRepresentations[ids.gear]!;
   const modified = derived.bodyRepresentations[ids.modified]!;
-  expect(gear.volume - modified.volume, step).toBeCloseTo(
+  expect(requireExactBody(gear).volume - requireExactBody(modified).volume, step).toBeCloseTo(
     rimCut(blend.kind, blend.radius, blend.size, blend.side),
     3
   );

@@ -40,6 +40,8 @@ export {
   SEAL_VERSION_2,
   openSealedKeyV2,
   sealKeyV2,
+  type OpenSealV2Options,
+  type SealV2Options,
   type SealV2PublicKeys,
   type SealV2Recipient
 } from './seal-v2';
@@ -100,6 +102,10 @@ export {
   type VerifiedPqDeviceList,
   type VerifyPqDeviceListOptions
 } from './devices-pq';
+export {
+  signHybridAccountRecordWrite,
+  verifyHybridAccountRecordWrite
+} from './account-record-writes-hybrid';
 export {
   identityFingerprintV2,
   identityFingerprintV2FromHashes

@@ -168,10 +168,8 @@ describe('blend drag frames', () => {
       complete.bodyRepresentations[resultBodyId]?.topology
         ?.opposingPlanarFacePairs?.length
     ).toBeGreaterThan(0);
-    expect(
-      frame.bodyRepresentations[resultBodyId]?.topology
-        ?.opposingPlanarFacePairs
-    ).toBeUndefined();
+    expect(frame.bodyRepresentations[resultBodyId]?.topology)
+      .not.toHaveProperty('opposingPlanarFacePairs');
   }, 120_000);
 
   it('refuse an oversize radius in the same words as a complete rebuild', async () => {

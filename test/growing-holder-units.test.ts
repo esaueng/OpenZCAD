@@ -13,7 +13,7 @@ import {
   type ExactKernelAdapter
 } from '@openzcad/kernel-adapter/exact';
 import {
-  toUserId,
+  requireExactBody, toUserId,
   type ProjectDocument,
   type UnitSystem
 } from '@openzcad/shared';
@@ -148,12 +148,12 @@ describe(
 
     it('measures the opening in inches exactly as the millimetre document does', async () => {
       const inch = await imported('inch');
-      const opening = holderOf(inch).topology?.recognizedOpening;
+      const opening = requireExactBody(holderOf(inch)).topology?.recognizedOpening;
       expect(opening?.status).toBe('recognized');
       if (opening?.status !== 'recognized') return;
       // Every published length is the millimetre document's figure over 25.4,
       // to the recognizer's own rounding of a millionth of a millimetre.
-      const mmOpening = holderOf(await imported('mm')).topology
+      const mmOpening = requireExactBody(holderOf(await imported('mm'))).topology
         ?.recognizedOpening;
       expect(mmOpening?.status).toBe('recognized');
       if (mmOpening?.status !== 'recognized') return;
@@ -269,7 +269,7 @@ describe(
       const mmHolder = holderOf(reimported);
       expect(mmHolder.bbox.min.x).toBeCloseTo(-3.4, 4);
       expect(mmHolder.bbox.max.x).toBeCloseTo(63.4, 4);
-      const reopening = mmHolder.topology?.recognizedOpening;
+      const reopening = requireExactBody(mmHolder).topology?.recognizedOpening;
       expect(reopening?.status).toBe('recognized');
       if (reopening?.status === 'recognized')
         expect(reopening.opening.sourceOpening).toBeCloseTo(50.8, 4);
@@ -327,8 +327,8 @@ describe(
       }
       const inch = await imported('inch', openText);
       const mm = await imported('mm', openText);
-      const inchOpening = holderOf(inch).topology?.recognizedOpening;
-      const mmOpening = holderOf(mm).topology?.recognizedOpening;
+      const inchOpening = requireExactBody(holderOf(inch)).topology?.recognizedOpening;
+      const mmOpening = requireExactBody(holderOf(mm)).topology?.recognizedOpening;
       expect(mmOpening?.status).toBe('recognized');
       expect(inchOpening?.status).toBe('recognized');
       if (

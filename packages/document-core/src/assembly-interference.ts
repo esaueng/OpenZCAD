@@ -67,8 +67,8 @@ export function assemblyInterferenceOperands(
 ): { operands: AssemblyInterferenceOperand[]; missing: string[] } {
   const set = document.assembly;
   if (!set) return { operands: [], missing: [] };
-  const solution = solveAssembly(set);
   const { components, missing } = assemblyCheckComponents(document, isLive);
+  const solution = solveAssembly(set, undefined, undefined, new Set(missing));
   const operands: AssemblyInterferenceOperand[] = [];
   for (const { componentId, bodyId } of components) {
     const pose = solution.poses.get(componentId);

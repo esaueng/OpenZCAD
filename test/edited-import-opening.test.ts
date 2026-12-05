@@ -11,7 +11,7 @@ import {
   type RebuildProgress
 } from '@openzcad/kernel-adapter/exact';
 import {
-  toUserId,
+  requireExactBody, toUserId,
   type DerivedState,
   type ProjectDocument,
   type Vector3
@@ -167,7 +167,7 @@ describe(
       const bodyId = holder.bodyOrder[0]!;
       expect(stagesOf(holderImportStages)).toContain('Opening recognition');
       expect(
-        holder.derived.bodyRepresentations[bodyId]!.topology!.recognizedOpening
+        requireExactBody(holder.derived.bodyRepresentations[bodyId]!).topology!.recognizedOpening
           ?.status
       ).toBe('recognized');
       expect(growingHolderProposalTarget(holder, selection)).not.toBeNull();
@@ -195,7 +195,7 @@ describe(
         expect(opening.reason).toMatch(/fixed moves or rotations/);
       }
       expect(
-        (await coldSync(edited)).bodyRepresentations[bodyId]!.topology!
+        requireExactBody((await coldSync(edited)).bodyRepresentations[bodyId]!).topology!
           .recognizedOpening
       ).toEqual(opening);
 
@@ -217,7 +217,7 @@ describe(
       expect(
         derived.bodyRepresentations[bodyId]!.topology!.recognizedOpening
       ).toEqual(
-        holder.derived.bodyRepresentations[bodyId]!.topology!.recognizedOpening
+        requireExactBody(holder.derived.bodyRepresentations[bodyId]!).topology!.recognizedOpening
       );
     });
 
@@ -244,7 +244,7 @@ describe(
     it('still proves imported features fresh on the edited body', async () => {
       const bodyId = plate.bodyOrder[0]!;
       const before =
-        plate.derived.bodyRepresentations[bodyId]!.topology!
+        requireExactBody(plate.derived.bodyRepresentations[bodyId]!).topology!
           .recognizedImportedFeatures ?? [];
       expect(before.map((feature) => feature.kind)).toEqual([
         'blind-cylindrical-hole'
@@ -263,7 +263,7 @@ describe(
         derived.bodyRepresentations[bodyId]!.topology!
           .recognizedImportedFeatures;
       expect(after).toEqual(
-        (await coldSync(edited)).bodyRepresentations[bodyId]!.topology!
+        requireExactBody((await coldSync(edited)).bodyRepresentations[bodyId]!).topology!
           .recognizedImportedFeatures
       );
       expect(after).toMatchObject([

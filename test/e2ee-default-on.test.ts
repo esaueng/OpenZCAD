@@ -28,6 +28,10 @@ import {
   toUserId
 } from '@openzcad/shared';
 import { migratedDatabase, sqliteD1 } from './support/sqlite-d1';
+import {
+  seedRecordSigner,
+  signedPreference
+} from './support/account-record-writes';
 
 /** The Worker's development identity, and another account. */
 const OWNER = toUserId('user_beta_dev');
@@ -288,10 +292,18 @@ describe('plaintext creation under default-on', () => {
 describe('"Encrypt new projects" under default-on', () => {
   it('refuses turning it off and still stores turning it on', async () => {
     const srv = await seed(DEFAULT_ON);
+    const signer = await seedRecordSigner(srv.db, OWNER);
+    const signed = async (sequence: number, encryptNewProjects: boolean) =>
+      signedPreference(
+        srv.db,
+        OWNER,
+        signer,
+        await preferenceRecord(sequence, encryptNewProjects)
+      );
     const off = await srv.call(
       'PUT',
       '/api/e2ee/project-preferences',
-      await preferenceRecord(1, false)
+      await signed(1, false)
     );
     expect(off.status).toBe(409);
     expect(await codeOf(off)).toBe(E2EE_DEFAULT_ON_CODE);
@@ -299,7 +311,7 @@ describe('"Encrypt new projects" under default-on', () => {
     const on = await srv.call(
       'PUT',
       '/api/e2ee/project-preferences',
-      await preferenceRecord(1, true)
+      await signed(1, true)
     );
     expect(on.status).toBe(200);
     expect(
@@ -309,7 +321,7 @@ describe('"Encrypt new projects" under default-on', () => {
     const laterOff = await srv.call(
       'PUT',
       '/api/e2ee/project-preferences',
-      await preferenceRecord(2, false)
+      await signed(2, false)
     );
     expect(laterOff.status).toBe(409);
     expect(await codeOf(laterOff)).toBe(E2EE_DEFAULT_ON_CODE);
@@ -320,10 +332,18 @@ describe('"Encrypt new projects" under default-on', () => {
 
   it('stores turning it off as before with the flag off', async () => {
     const srv = await seed(MIGRATION_OPEN);
+    const signer = await seedRecordSigner(srv.db, OWNER);
+    const signed = async (sequence: number, encryptNewProjects: boolean) =>
+      signedPreference(
+        srv.db,
+        OWNER,
+        signer,
+        await preferenceRecord(sequence, encryptNewProjects)
+      );
     const off = await srv.call(
       'PUT',
       '/api/e2ee/project-preferences',
-      await preferenceRecord(1, false)
+      await signed(1, false)
     );
     expect(off.status).toBe(200);
   });

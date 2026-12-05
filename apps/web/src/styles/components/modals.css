@@ -261,6 +261,12 @@
   min-height: 0;
 }
 
+.project-properties-cleanup-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .project-properties-actions {
   display: flex;
   align-items: center;

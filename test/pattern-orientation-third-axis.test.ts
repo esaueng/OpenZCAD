@@ -19,7 +19,7 @@ import {
   uniformPatternArm
 } from '../packages/kernel-adapter/src/exact-feature-builders';
 import {
-  PROJECT_DOCUMENT_SCHEMA_VERSION,
+  requireExactBody, PROJECT_DOCUMENT_SCHEMA_VERSION,
   isPatternCopyLabel,
   patternInstanceLabel,
   toUserId,
@@ -429,7 +429,7 @@ describe('M02 orientation and third direction: exact build', () => {
     const a = bodyOf(await adapter.syncDocument(turned), turned);
     const b = bodyOf(await adapter.syncDocument(uniform), uniform);
     const c = bodyOf(await adapter.syncDocument(rotated), rotated);
-    for (const body of [a, b, c]) expect(body.volume).toBeCloseTo(4 * 60, 6);
+    for (const body of [a, b, c]) expect(requireExactBody(body).volume).toBeCloseTo(4 * 60, 6);
     expect(a.bbox.min.x).toBeCloseTo(-25, 6);
     expect(a.bbox.max.y).toBeCloseTo(25, 6);
     expect(a.bbox.min.y).toBeCloseTo(-25, 6);
@@ -455,7 +455,7 @@ describe('M02 orientation and third direction: exact build', () => {
     });
     const after = await adapter.syncDocument(skipped);
     const body = bodyOf(after, skipped);
-    expect(body.volume).toBeCloseTo(3 * 60, 6);
+    expect(requireExactBody(body).volume).toBeCloseTo(3 * 60, 6);
     // Copy 2 stood at −X, so the body now reaches only copy 1's and 3's
     // −5; copies 1 and 3 keep their names.
     expect(body.bbox.min.x).toBeCloseTo(-5, 6);
@@ -510,7 +510,7 @@ describe('M02 orientation and third direction: exact build', () => {
     const turned = ring(pocketed, { sourceFeatureIds: [pocket] });
     const t = await adapter.syncDocument(turned);
     expect(t.warnings).toEqual([]);
-    expect(bodyOf(t, turned).volume).toBeCloseTo(expected, 6);
+    expect(requireExactBody(bodyOf(t, turned)).volume).toBeCloseTo(expected, 6);
     expect(longWalls(t, turned)).toEqual({ facingY: 4, facingX: 4 });
     const uniform = ring(pocketed, {
       sourceFeatureIds: [pocket],
@@ -518,7 +518,7 @@ describe('M02 orientation and third direction: exact build', () => {
     });
     const u = await adapter.syncDocument(uniform);
     expect(u.warnings).toEqual([]);
-    expect(bodyOf(u, uniform).volume).toBeCloseTo(expected, 6);
+    expect(requireExactBody(bodyOf(u, uniform)).volume).toBeCloseTo(expected, 6);
     expect(longWalls(u, uniform)).toEqual({ facingY: 8, facingX: 0 });
     // Each uniform pocket's floor stands where the ring carries the
     // original's centre: (30, 0), (0, 30), (−30, 0), (0, −30), 6 up.
@@ -557,7 +557,7 @@ describe('M02 orientation and third direction: exact build', () => {
     expect(derived.warnings).toEqual([]);
     const body = bodyOf(derived, layered);
     // 2 × 2 × 2 cubes of 10, 20 apart.
-    expect(body.volume).toBeCloseTo(8 * 1000, 6);
+    expect(requireExactBody(body).volume).toBeCloseTo(8 * 1000, 6);
     expect(body.bbox.max.x - body.bbox.min.x).toBeCloseTo(30, 6);
     expect(body.bbox.max.y - body.bbox.min.y).toBeCloseTo(30, 6);
     expect(body.bbox.min.z).toBeCloseTo(0, 6);
@@ -578,7 +578,7 @@ describe('M02 orientation and third direction: exact build', () => {
     expect(derived.warnings).toEqual([]);
     const body = bodyOf(derived, layered);
     // Three layers 20 apart: the last starts 40 up.
-    expect(body.volume).toBeCloseTo(12 * 1000, 6);
+    expect(requireExactBody(body).volume).toBeCloseTo(12 * 1000, 6);
     expect(body.bbox.max.z).toBeCloseTo(50, 6);
   }, 120_000);
 
@@ -597,7 +597,7 @@ describe('M02 orientation and third direction: exact build', () => {
       skippedInstances: ['1-1']
     }).document;
     const flatBody = bodyOf(await adapter.syncDocument(flat), flat);
-    expect(flatBody.volume).toBeCloseTo(3000, 6);
+    expect(requireExactBody(flatBody).volume).toBeCloseTo(3000, 6);
     // Adding the layers: "1-1" still names the copy at (20, 20, 0), and
     // "1-1-1" its twin a layer up.
     const layered = updateFeature(flat, {
@@ -613,7 +613,7 @@ describe('M02 orientation and third direction: exact build', () => {
     const derived = await adapter.syncDocument(layered);
     expect(derived.warnings).toEqual([]);
     const body = bodyOf(derived, layered);
-    expect(body.volume).toBeCloseTo(6000, 6);
+    expect(requireExactBody(body).volume).toBeCloseTo(6000, 6);
     const names = instanceLabels(derived, last(layered));
     expect(names).toContain('0-1-1');
     expect(names).not.toContain('1-1');
@@ -625,7 +625,7 @@ describe('M02 orientation and third direction: exact build', () => {
       clearData: ['axis3', 'count3', 'spacing3']
     });
     const backDerived = await adapter.syncDocument(back);
-    expect(bodyOf(backDerived, back).volume).toBeCloseTo(3000, 6);
+    expect(requireExactBody(bodyOf(backDerived, back)).volume).toBeCloseTo(3000, 6);
     expect(backDerived.warnings).toEqual([
       'Feature "Grid": Skipped copy 1-1-1 is not in this pattern any more, so it was ignored.'
     ]);

@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -46,6 +47,10 @@ class HistoryTests(unittest.TestCase):
 
     def oid(self, ref="HEAD"):
         return self.run_git("rev-parse", ref).decode().strip()
+
+    def pr(self, head, repo_id=1):
+        return {"state": "open", "head": {"sha": head, "ref": "topic", "repo": {"id": repo_id}},
+                "base": {"ref": "main", "sha": self.base}}
 
     def commit(self, name, contents, message, env=None):
         (self.repo / name).write_bytes(contents)
@@ -210,8 +215,10 @@ class HistoryTests(unittest.TestCase):
 
     def test_trusted_events_select_exact_head(self):
         head = "b" * 40
-        event = {"pull_request": {"head": {"sha": head, "ref": "topic"}}}
-        self.assertEqual(guard.select_event("pull_request_target", event, self.base), ([head], ["topic"], head))
+        event = {"pull_request": self.pr(head)}
+        with patch.dict(os.environ, GITHUB_REPOSITORY_ID="1"):
+            self.assertEqual(guard.select_event("pull_request_target", event, self.base),
+                             ([head], ["topic"], head))
         self.assertEqual(guard.select_event("workflow_dispatch", {"inputs": {"audit_head": head}}, self.base),
                          ([head], [], head))
         self.assertEqual(guard.select_event("schedule", {}, self.base), ([self.base], [], self.base))
@@ -233,6 +240,95 @@ class HistoryTests(unittest.TestCase):
                 guard.select_event(name, {}, self.base)
         with self.assertRaises(guard.PrivacyError):
             guard.select_event("workflow_dispatch", {"inputs": {"audit_head": "untrusted argument"}}, self.base)
+
+    def test_external_heads_get_no_public_verdict_until_approved(self):
+        event_path = self.root / "event.json"
+        env = dict(GITHUB_EVENT_PATH=str(event_path), GITHUB_EVENT_NAME="pull_request_target",
+                   GITHUB_REPOSITORY_ID="1", GITHUB_SHA=self.base)
+        for contents in (b"clean fixture", REMOVED):
+            self.commit("fixture.txt", contents, "external fixture")
+            event_path.write_text(json.dumps({"pull_request": self.pr(self.oid(), repo_id=2)}))
+            with patch.dict(os.environ, env), patch.object(guard, "api") as api, \
+                    patch.object(guard, "prepare_repo") as prepare:
+                for run in (guard.admit_pr, guard.ci):
+                    with self.assertRaises(guard.PrivacyError):
+                        run(self.policy_path)
+                api.assert_not_called()
+                prepare.assert_not_called()
+
+    def test_approval_rejects_stale_heads_and_protects_exact_approved_head(self):
+        self.commit("fixture.txt", REMOVED, "external fixture")
+        head = self.oid()
+        event = {"inputs": {"audit_pr": "41", "audit_head": head}}
+        with patch.object(guard, "api", return_value=self.pr(self.base, repo_id=2)):
+            with self.assertRaisesRegex(guard.PrivacyError, "stale"):
+                guard.select_event("workflow_dispatch", event, self.base)
+        event_path = self.root / "event.json"
+        event_path.write_text(json.dumps(event))
+        env = dict(GITHUB_EVENT_PATH=str(event_path), GITHUB_EVENT_NAME="workflow_dispatch",
+                   GITHUB_SHA=self.base, GITHUB_REPOSITORY="example/repository",
+                   HISTORY_PRIVACY_HMAC_KEY=KEY)
+        real_scan = guard.scan
+
+        def verify_existing_repo(_directory, policy, heads, excludes, refs):
+            return real_scan(self.repo, policy, heads, excludes, refs)
+
+        with patch.dict(os.environ, env), patch.object(guard, "prepare_repo"), \
+                patch.object(guard, "fetch_pr"), patch.object(guard, "scan", side_effect=verify_existing_repo), \
+                patch.object(guard, "api", side_effect=[self.pr(head, repo_id=2), {"id": 123}, {}]) as api:
+            with self.assertRaises(guard.PrivacyError):
+                guard.ci(self.policy_path)
+        self.assertEqual(api.call_args_list[0].args, ("GET", "/pulls/41"))
+        self.assertEqual(api.call_args_list[1].args[2]["head_sha"], head)
+        result = api.call_args_list[2].args[2]
+        self.assertEqual(result["conclusion"], "failure")
+        self.assertNotIn(REMOVED.decode(), json.dumps(result))
+
+    def test_admission_checks_commit_object_and_inflated_byte_budgets(self):
+        self.commit("fixture.txt", b"x" * 512, "normal fixture")
+        head = self.oid()
+        guard.check_pr_budget(self.repo, self.base, self.base, head)
+        for limit, value, message in (
+                ("PR_MAX_COMMITS", 0, "commit count"),
+                ("PR_MAX_OBJECTS", 1, "object count"),
+                ("PR_MAX_OBJECT_BYTES", 500, "inflated object bytes"),
+                ("PR_MAX_INFLATED_BYTES", 600, "inflated object bytes")):
+            with self.subTest(limit=limit), patch.object(guard, limit, value):
+                with self.assertRaisesRegex(guard.PrivacyError, message):
+                    guard.check_pr_budget(self.repo, self.base, self.base, head)
+
+    def test_incoming_pack_file_size_is_limited_during_fetch(self):
+        run = subprocess.run
+
+        def simulate_pack_write(args, **kwargs):
+            self.assertIn("fetch.unpackLimit=1", args)
+            return run([sys.executable, "-c",
+                        "from pathlib import Path; Path('incoming.pack').write_bytes(b'x' * 2048)"],
+                       cwd=self.root, **kwargs)
+
+        with patch.object(guard, "PR_MAX_PACK_BYTES", 1024), \
+                patch.object(guard.subprocess, "run", side_effect=simulate_pack_write):
+            with self.assertRaisesRegex(guard.PrivacyError, "pack limit"):
+                guard.fetch_oid(self.repo, self.base, bounded=True)
+        self.assertEqual((self.root / "incoming.pack").stat().st_size, 1024)
+
+    def test_pr_budget_excludes_objects_reachable_from_the_base(self):
+        for index in range(8):
+            self.commit(f"upstream-{index}.txt", bytes([index]) * 1024, "upstream fixture")
+        base = self.oid()
+        self.commit("small-pr.txt", b"small PR", "small PR fixture")
+        small_head = self.oid()
+        self.commit("large-pr.txt", b"x" * 2048, "large PR fixture")
+        large_head = self.oid()
+
+        for limit, value, message in (
+                ("PR_MAX_OBJECTS", 3, "object count"),
+                ("PR_MAX_OBJECT_BYTES", 512, "inflated object bytes"),
+                ("PR_MAX_INFLATED_BYTES", 768, "inflated object bytes")):
+            with self.subTest(limit=limit), patch.object(guard, limit, value):
+                guard.check_pr_budget(self.repo, self.base, base, small_head)
+                with self.assertRaisesRegex(guard.PrivacyError, message):
+                    guard.check_pr_budget(self.repo, self.base, base, large_head)
 
     def test_push_request_catches_annotated_tag_metadata_on_a_clean_commit(self):
         head = self.oid()
@@ -273,9 +369,9 @@ class HistoryTests(unittest.TestCase):
     def test_ci_failure_is_published_on_exact_pr_head(self):
         event = self.root / "event.json"
         head = "b" * 40
-        event.write_text(json.dumps({"pull_request": {"head": {"sha": head, "ref": "topic"}}}))
+        event.write_text(json.dumps({"pull_request": self.pr(head)}))
         env = dict(GITHUB_EVENT_PATH=str(event), GITHUB_EVENT_NAME="pull_request_target",
-                   GITHUB_SHA=self.base, GITHUB_REPOSITORY="example/repository",
+                   GITHUB_SHA=self.base, GITHUB_REPOSITORY="example/repository", GITHUB_REPOSITORY_ID="1",
                    HISTORY_PRIVACY_HMAC_KEY="")
         with patch.dict(os.environ, env), patch.object(guard, "api", return_value={"id": 123}) as api:
             with self.assertRaises(guard.PrivacyError):
@@ -284,7 +380,8 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(api.call_args_list[-1].args[2]["conclusion"], "failure")
 
     def test_git_subprocesses_do_not_inherit_key_or_token(self):
-        with patch.dict(os.environ, HISTORY_PRIVACY_HMAC_KEY=KEY, GH_TOKEN="synthetic-api-token"):
+        with patch.dict(os.environ, HISTORY_PRIVACY_HMAC_KEY=KEY, GH_TOKEN="synthetic-api-token",
+                        GH_READ_TOKEN="synthetic-read-token"):
             with patch.object(guard.subprocess, "run") as run:
                 run.return_value.returncode = 0
                 run.return_value.stdout = b"ok"
@@ -292,6 +389,7 @@ class HistoryTests(unittest.TestCase):
         passed_env = run.call_args.kwargs["env"]
         self.assertNotIn("HISTORY_PRIVACY_HMAC_KEY", passed_env)
         self.assertNotIn("GH_TOKEN", passed_env)
+        self.assertNotIn("GH_READ_TOKEN", passed_env)
 
 
 if __name__ == "__main__":

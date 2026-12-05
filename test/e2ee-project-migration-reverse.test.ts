@@ -68,6 +68,10 @@ import {
 } from '../apps/web/src/lib/e2ee/projectDecryptionEngine';
 import { ProjectCollaborationRoom } from '../apps/web/worker/e2eeRoom';
 import worker from '../apps/web/worker/index';
+import {
+  signedPreference,
+  type RecordSigner
+} from './support/account-record-writes';
 import { createRoomContext } from './collaboration-room-harness';
 import {
   OTHER,
@@ -2639,6 +2643,8 @@ describe('who may turn encryption off', () => {
 });
 
 describe('reverse migration after the post-quantum floor (#2618)', () => {
+  let preferenceSigner: RecordSigner | null = null;
+
   async function prepareSwitch(srv: Server) {
     const head = owner.list.head;
     const identityMlDsa = await generateMlDsa65KeyPair();
@@ -2674,6 +2680,9 @@ describe('reverse migration after the post-quantum floor (#2618)', () => {
       chain: [await signDeviceListEntry(owner.identityPrivateKey, head)],
       entries: [head]
     };
+    // The device that signs the account's preference writes (#2667
+    // question 4), with its post-quantum keys once the floor lands.
+    preferenceSigner = devices[0]![1];
     await announceAll(srv, pq);
     const floor = await nextPqEntry(pq, {
       floor: await floorFor(contactsChain())
@@ -2692,8 +2701,15 @@ describe('reverse migration after the post-quantum floor (#2618)', () => {
     });
 
   async function turnOff(srv: Server, postFloor: boolean) {
+    const head = owner.list.head.devices[0]!;
+    const signer: RecordSigner = postFloor
+      ? preferenceSigner!
+      : {
+          signing: owner.signingPairs.get(head.deviceId)!,
+          signingRaw: head.signingKey
+        };
     const response = await srv.call('PUT', '/api/e2ee/project-preferences', {
-      body: {
+      body: await signedPreference(srv.db, OWNER, signer, {
         record: toBase64Url(
           encodeProjectPreferences({
             userId: OWNER,
@@ -2705,7 +2721,7 @@ describe('reverse migration after the post-quantum floor (#2618)', () => {
           })
         ),
         recordMac: 'A'.repeat(43)
-      }
+      })
     });
     expect(response.status, await response.text()).toBe(200);
   }

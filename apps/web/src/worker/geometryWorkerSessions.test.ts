@@ -13,7 +13,10 @@ import {
   type ProjectDocument
 } from '@openzcad/shared';
 import { geometryContentKey } from './exactRebuildCache';
-import type { GeometryWorkerRequest } from './geometryWorker';
+import type {
+  GeometryWorkerRequest,
+  GeometryWorkerResult
+} from './geometryWorker';
 import {
   KERNEL_SESSION_IDLE_MS,
   KERNEL_SESSION_WARMUP_IDLE_MS
@@ -129,6 +132,12 @@ function post(scope: FakeWorkerScope, request: GeometryWorkerRequest): void {
   scope.onmessage?.({ data: request } as MessageEvent<GeometryWorkerRequest>);
 }
 
+function messages(scope: FakeWorkerScope): GeometryWorkerResult[] {
+  return scope.postMessage.mock.calls.map(
+    ([message]) => message as GeometryWorkerResult
+  );
+}
+
 function published(scope: FakeWorkerScope, version: number): boolean {
   return scope.postMessage.mock.calls.some(
     ([message]) =>
@@ -168,6 +177,268 @@ afterEach(() => {
 });
 
 describe('geometry worker persisted sessions', { timeout: 15_000 }, () => {
+  it('honours a demand after drawing metadata retains the pending geometry', async () => {
+    const exact = derived();
+    const body = Object.values(exact.bodyRepresentations)[0]!;
+    if (body.analysis === 'pending') throw new Error('Expected an exact body');
+    const { volume, ...geometry } = body;
+    const provisional: ProjectDocument['derived'] = {
+      ...exact,
+      bodyRepresentations: {
+        [body.bodyId]: {
+          ...geometry,
+          analysis: 'pending',
+          volumeEstimate: volume
+        }
+      }
+    };
+    const { scope, adapter } = await installWorker(async (...args) =>
+      (args[4] as { analysisBudgetMs?: number }).analysisBudgetMs
+        ? exact
+        : provisional
+    );
+    post(scope, { type: 'sync', document, persistSession: true });
+    await vi.waitFor(() =>
+      expect(published(scope, document.version)).toBe(true)
+    );
+    const retained = {
+      type: 'live-content' as const,
+      projectId: document.projectId,
+      contentKey: geometryContentKey(document),
+      version: document.version + 1
+    };
+    post(scope, retained);
+    post(scope, {
+      type: 'analysis-demand',
+      projectId: document.projectId,
+      version: retained.version,
+      bodyIds: [body.bodyId]
+    });
+    await vi.waitFor(() =>
+      expect(adapter.syncDocument).toHaveBeenCalledTimes(2)
+    );
+    expect(adapter.syncDocument.mock.calls[1]?.[4]).toMatchObject({
+      analyzeFirst: [body.bodyId]
+    });
+    expect(published(scope, retained.version)).toBe(true);
+    await vi.waitFor(
+      () =>
+        expect(adapter.captureHistorySession).toHaveBeenCalledWith(
+          expect.objectContaining({ version: retained.version })
+        ),
+      { timeout: KERNEL_SESSION_IDLE_MS + 2_000 }
+    );
+  });
+
+  it('reopens a parked analysis on a renewed demand for the same body', async () => {
+    const exact = derived();
+    const body = Object.values(exact.bodyRepresentations)[0]!;
+    if (body.analysis === 'pending') throw new Error('Expected an exact body');
+    const { volume, ...geometry } = body;
+    const provisional: ProjectDocument['derived'] = {
+      ...exact,
+      bodyRepresentations: {
+        [body.bodyId]: {
+          ...geometry,
+          analysis: 'pending',
+          volumeEstimate: volume
+        }
+      }
+    };
+    let attempts = 0;
+    const { scope, adapter } = await installWorker(async (...args) => {
+      if (!(args[4] as { analysisBudgetMs?: number }).analysisBudgetMs)
+        return provisional;
+      if (++attempts <= 2) throw new Error('Temporary analysis failure');
+      return exact;
+    });
+    vi.useFakeTimers();
+    try {
+      const demand = {
+        type: 'analysis-demand' as const,
+        projectId: document.projectId,
+        version: document.version,
+        bodyIds: [body.bodyId]
+      };
+      post(scope, { type: 'sync', document });
+      await vi.waitFor(() =>
+        expect(published(scope, document.version)).toBe(true)
+      );
+      post(scope, demand);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(attempts).toBe(2);
+      post(scope, demand);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(attempts).toBe(3);
+      expect(adapter.syncDocument.mock.calls.at(-1)?.[4]).toMatchObject({
+        analyzeFirst: [body.bodyId]
+      });
+      expect(messages(scope).at(-1)).toMatchObject({
+        type: 'projection-delta',
+        analysisCompletion: true
+      });
+    } finally {
+      post(scope, { type: 'cancel' });
+      vi.useRealTimers();
+    }
+  });
+
+  it('coalesces undemanded analysis publications when meshes exceed the stream budget', async () => {
+    const exact = derived();
+    const body = Object.values(exact.bodyRepresentations)[0]!;
+    if (body.analysis === 'pending') throw new Error('Expected an exact body');
+    body.mesh.vertices = new Float32Array(8 * 1024 * 1024 + 1);
+    const { volume, ...geometry } = body;
+    const provisional: ProjectDocument['derived'] = {
+      ...exact,
+      bodyRepresentations: {
+        [body.bodyId]: {
+          ...geometry,
+          analysis: 'pending',
+          volumeEstimate: volume
+        }
+      }
+    };
+    let finish!: (value: ProjectDocument['derived']) => void;
+    const stopped = new Promise<ProjectDocument['derived']>((resolve) => {
+      finish = resolve;
+    });
+    let runs = 0;
+    const { scope, adapter } = await installWorker(async () =>
+      ++runs === 3 ? stopped : provisional
+    );
+    const publications = () =>
+      messages(scope).filter((message) => message.type === 'projection-delta');
+    post(scope, { type: 'sync', document });
+    try {
+      await vi.waitFor(() =>
+        expect(adapter.syncDocument).toHaveBeenCalledTimes(3)
+      );
+      expect(publications()).toHaveLength(1);
+    } finally {
+      finish(exact);
+    }
+    await vi.waitFor(() => expect(publications()).toHaveLength(2));
+  });
+
+  it('waits for exact analysis when an edit checks a provisional model', async () => {
+    const exact = derived();
+    const body = Object.values(exact.bodyRepresentations)[0]!;
+    if (body.analysis === 'pending') throw new Error('Expected an exact body');
+    const { volume, ...geometry } = body;
+    const provisional: ProjectDocument['derived'] = {
+      ...exact,
+      bodyRepresentations: {
+        [body.bodyId]: {
+          ...geometry,
+          analysis: 'pending',
+          volumeEstimate: volume / 2
+        }
+      }
+    };
+    let complete!: (value: ProjectDocument['derived']) => void;
+    const checked = new Promise<ProjectDocument['derived']>((resolve) => {
+      complete = resolve;
+    });
+    const { scope, adapter } = await installWorker(async (...args) => {
+      const options = args[4] as { deferAnalysis?: boolean };
+      return options.deferAnalysis ? provisional : checked;
+    });
+    post(scope, { type: 'sync', document });
+    await vi.waitFor(() =>
+      expect(published(scope, document.version)).toBe(true)
+    );
+    post(scope, { type: 'sync', document, requestId: 'checked-edit' });
+    const editReply = () => {
+      const reply = messages(scope).find(
+        (message) =>
+          message.type === 'sync' && message.requestId === 'checked-edit'
+      );
+      return reply?.type === 'sync' && reply.ok ? reply : undefined;
+    };
+    try {
+      await vi.waitFor(() =>
+        expect(adapter.syncDocument).toHaveBeenCalledTimes(2)
+      );
+      expect(editReply()).toBeUndefined();
+    } finally {
+      complete(exact);
+    }
+    await vi.waitFor(() =>
+      expect(editReply()?.derived.bodyRepresentations[body.bodyId]).toEqual(
+        body
+      )
+    );
+    post(scope, { type: 'cancel' });
+  });
+
+  it('cancels idle analysis when a different project takes over', async () => {
+    const exact = derived();
+    const body = Object.values(exact.bodyRepresentations)[0]!;
+    if (body.analysis === 'pending') throw new Error('Expected an exact body');
+    const { volume, ...geometry } = body;
+    const provisional: ProjectDocument['derived'] = {
+      ...exact,
+      bodyRepresentations: {
+        [body.bodyId]: {
+          ...geometry,
+          analysis: 'pending',
+          volumeEstimate: volume
+        }
+      }
+    };
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let cancelled = false;
+    const next = createProjectDocument('Next project', owner);
+    const { scope, adapter } = await installWorker(async (...args) => {
+      const [input, , , , options] = args as [
+        ProjectDocument,
+        unknown,
+        unknown,
+        unknown,
+        { analysisBudgetMs?: number; cancellation: { isCancelled(): boolean } }
+      ];
+      if (input.projectId !== document.projectId) return exact;
+      if (!options.analysisBudgetMs) return provisional;
+      await blocked;
+      cancelled = options.cancellation.isCancelled();
+      if (cancelled)
+        throw Object.assign(new Error('Cancelled'), { category: 'cancelled' });
+      return exact;
+    });
+    post(scope, { type: 'sync', document });
+    try {
+      await vi.waitFor(
+        () => expect(adapter.syncDocument).toHaveBeenCalledTimes(2),
+        {
+          timeout: 5_000
+        }
+      );
+      post(scope, { type: 'sync', document: next });
+    } finally {
+      release();
+    }
+    await vi.waitFor(() =>
+      expect(
+        messages(scope).some(
+          (message) =>
+            message.type === 'projection-delta' &&
+            message.projectId === next.projectId
+        )
+      ).toBe(true)
+    );
+    const oldProjections = messages(scope).filter(
+      (message) =>
+        message.type === 'projection-delta' &&
+        message.projectId === document.projectId
+    );
+    expect(oldProjections).toHaveLength(1);
+    expect(cancelled).toBe(true);
+  });
+
   it('offers and captures the own local project', async () => {
     // Stored for the reopened content only.
     store.load.mockResolvedValueOnce(SESSION);
@@ -441,12 +712,19 @@ describe('geometry worker persisted sessions', { timeout: 15_000 }, () => {
 
   it.each([
     { policy: true, requestId: 'checked', correctKey: true, saved: true },
+    {
+      policy: true,
+      requestId: 'checked',
+      correctKey: true,
+      saved: true,
+      retain: true
+    },
     { policy: false, requestId: 'checked', correctKey: true, saved: false },
     { policy: true, requestId: 'another', correctKey: true, saved: false },
     { policy: true, requestId: 'checked', correctKey: false, saved: false }
   ])(
-    'captures an adopted check under its live policy ($policy, $requestId, $correctKey)',
-    async ({ policy, requestId, correctKey, saved }) => {
+    'captures an adopted check under its live policy ($policy, $requestId, $correctKey, retain=$retain)',
+    async ({ policy, requestId, correctKey, saved, retain }) => {
       const { scope, adapter } = await installWorker();
       adapter.needsHistoryWarmup.mockReturnValue(false);
       post(scope, {
@@ -469,6 +747,14 @@ describe('geometry worker persisted sessions', { timeout: 15_000 }, () => {
           })
         )
       );
+      if (retain) {
+        post(scope, {
+          type: 'live-content',
+          projectId: document.projectId,
+          version: document.version + 1,
+          contentKey: geometryContentKey(document)
+        });
+      }
       post(scope, {
         type: 'live-content',
         projectId: document.projectId,

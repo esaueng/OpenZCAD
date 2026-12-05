@@ -21,7 +21,7 @@ import {
   updateFeature
 } from '@openzcad/document-core';
 import type { ExactKernelAdapter } from '@openzcad/kernel-adapter/exact';
-import { toUserId } from '@openzcad/shared';
+import { requireExactBody, toUserId } from '@openzcad/shared';
 import type {
   BodyId,
   BodyRepresentation,
@@ -81,7 +81,7 @@ function requireBody(
         `Warnings: ${JSON.stringify(derived.warnings)}`
     );
   }
-  return body;
+  return requireExactBody(body);
 }
 
 /** The planar face whose outward normal is +z and whose centre sits highest. */

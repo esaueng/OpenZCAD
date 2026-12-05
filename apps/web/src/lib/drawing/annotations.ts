@@ -28,7 +28,7 @@ import {
   type DrawingAnnotationId,
   type DrawingViewId,
   type DrawingSheet,
-  type BodyRepresentation,
+  type DerivedBodyRepresentation,
   type DrawingAnnotation,
   type DrawingEdgeRef,
   type DrawingExtremeSide,
@@ -136,7 +136,7 @@ import {
  * is ever measured from a substitute.
  */
 
-type SourceBody = BodyRepresentation | GeometryBodyRepresentation;
+type SourceBody = DerivedBodyRepresentation | GeometryBodyRepresentation;
 export type AnnotationBodies = Readonly<Record<string, SourceBody | undefined>>;
 
 /** AS03 (v114): the key an exploded view's placed copy of a body is under. */

@@ -17,7 +17,7 @@ import {
   type ExactKernelAdapter
 } from '@openzcad/kernel-adapter/exact';
 import {
-  toUserId,
+  requireExactBody, toUserId,
   FEATURE_SUPPRESSED_METADATA_KEY,
   type BodyId,
   type EdgeTopology,
@@ -219,7 +219,7 @@ describe('a primitive-built bracket follows its width parameter', () => {
       edges: body
         .topology!.edges.map((edge) => edge.hash)
         .sort((a, b) => a - b),
-      volume: body.volume
+      volume: requireExactBody(body).volume
     });
     const filleted = geometrySignature(wide);
     run('Suppress Fillet', [

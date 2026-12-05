@@ -16,7 +16,7 @@ import {
 } from '@openzcad/kernel-adapter/exact';
 import { expectPassedThrough } from './support/failed-pass-through';
 import {
-  FEATURE_ROLLBACK_SUPPRESSED_METADATA_KEY,
+  requireExactBody, FEATURE_ROLLBACK_SUPPRESSED_METADATA_KEY,
   FEATURE_SUPPRESSED_METADATA_KEY,
   toUserId,
   type BodyId,
@@ -230,7 +230,7 @@ describe('a suppressed feature passes its input body through', () => {
     const last = await drillBothHoles(manager, target);
     let document = await synced(manager.document);
     expect(document.derived.warnings).toEqual([]);
-    const filleted = signature(document.derived.bodyRepresentations[last]!);
+    const filleted = signature(requireExactBody(document.derived.bodyRepresentations[last]!));
 
     suppress(manager, modifierIds!.featureId, true);
     document = await synced(manager.document);
@@ -250,7 +250,7 @@ describe('a suppressed feature passes its input body through', () => {
       )
     ).toHaveLength(2);
     // 80×40×5 + 80×5×40 − the 80×5×5 overlap, less two Ø6 × 5 bores.
-    expect(plain.volume).toBeCloseTo(30_000 - 2 * Math.PI * 9 * 5, 3);
+    expect(requireExactBody(plain).volume).toBeCloseTo(30_000 - 2 * Math.PI * 9 * 5, 3);
     // Exactly one body is on screen: the chain's result, not the union too.
     expect(
       Object.values(document.derived.bodyRepresentations)
@@ -267,26 +267,26 @@ describe('a suppressed feature passes its input body through', () => {
     );
     const referenceDocument = await synced(reference.manager.document);
     expect(referenceDocument.derived.warnings).toEqual([]);
-    expect(signature(plain)).toEqual(
-      signature(referenceDocument.derived.bodyRepresentations[referenceLast]!)
+    expect(signature(requireExactBody(plain))).toEqual(
+      signature(requireExactBody(referenceDocument.derived.bodyRepresentations[referenceLast]!))
     );
 
     suppress(manager, modifierIds!.featureId, false);
     document = await synced(manager.document);
     expect(document.derived.warnings).toEqual([]);
-    expect(signature(document.derived.bodyRepresentations[last]!)).toEqual(
+    expect(signature(requireExactBody(document.derived.bodyRepresentations[last]!))).toEqual(
       filleted
     );
 
     // Undo of the resume is the suppression again, and redo the fillet.
     manager.undo();
     document = await synced(manager.document);
-    expect(signature(document.derived.bodyRepresentations[last]!)).toEqual(
-      signature(plain)
+    expect(signature(requireExactBody(document.derived.bodyRepresentations[last]!))).toEqual(
+      signature(requireExactBody(plain))
     );
     manager.redo();
     document = await synced(manager.document);
-    expect(signature(document.derived.bodyRepresentations[last]!)).toEqual(
+    expect(signature(requireExactBody(document.derived.bodyRepresentations[last]!))).toEqual(
       filleted
     );
   }, 300_000);
@@ -318,7 +318,7 @@ describe('a suppressed feature passes its input body through', () => {
     ]);
     document = await synced(manager.document);
     expect(document.derived.warnings).toEqual([]);
-    const thick = signature(document.derived.bodyRepresentations[slab.bodyId]!);
+    const thick = signature(requireExactBody(document.derived.bodyRepresentations[slab.bodyId]!));
 
     suppress(manager, modifierIds!.featureId, true);
     document = await synced(manager.document);
@@ -355,7 +355,7 @@ describe('a suppressed feature passes its input body through', () => {
     document = await synced(manager.document);
     expect(document.derived.warnings).toEqual([]);
     expect(
-      signature(document.derived.bodyRepresentations[slab.bodyId]!)
+      signature(requireExactBody(document.derived.bodyRepresentations[slab.bodyId]!))
     ).toEqual(thick);
   }, 300_000);
 
@@ -384,7 +384,7 @@ describe('a suppressed feature passes its input body through', () => {
     );
     let document = await synced(manager.document);
     expect(document.derived.warnings).toEqual([]);
-    const beveled = signature(document.derived.bodyRepresentations[onBevel]!);
+    const beveled = signature(requireExactBody(document.derived.bodyRepresentations[onBevel]!));
 
     suppress(manager, modifierIds!.featureId, true);
     document = await synced(manager.document);
@@ -422,7 +422,7 @@ describe('a suppressed feature passes its input body through', () => {
     suppress(manager, modifierIds!.featureId, false);
     document = await synced(manager.document);
     expect(document.derived.warnings).toEqual([]);
-    expect(signature(document.derived.bodyRepresentations[onBevel]!)).toEqual(
+    expect(signature(requireExactBody(document.derived.bodyRepresentations[onBevel]!))).toEqual(
       beveled
     );
   }, 300_000);
@@ -461,7 +461,7 @@ describe('a suppressed feature passes its input body through', () => {
     ]);
     let document = await synced(manager.document);
     expect(document.derived.warnings).toEqual([]);
-    const lifted = signature(document.derived.bodyRepresentations[cut.bodyId]!);
+    const lifted = signature(requireExactBody(document.derived.bodyRepresentations[cut.bodyId]!));
 
     suppress(manager, cut.featureId, true);
     document = await synced(manager.document);
@@ -470,7 +470,7 @@ describe('a suppressed feature passes its input body through', () => {
     ]);
     const passed = document.derived.bodyRepresentations[cut.bodyId]!;
     // The lift moved the uncut block: 20 × 20 × 10, raised by 50.
-    expect(passed.volume).toBeCloseTo(4000, 6);
+    expect(requireExactBody(passed).volume).toBeCloseTo(4000, 6);
     expect(passed.bbox.min.z).toBeCloseTo(50, 6);
     expect(passed.bbox.max.z).toBeCloseTo(60, 6);
     // The block itself is spent on the pass-through; the tool is not, so it
@@ -481,14 +481,14 @@ describe('a suppressed feature passes its input body through', () => {
       .sort();
     expect(live).toEqual([cut.bodyId, tool.bodyId].sort());
     expect(
-      document.derived.bodyRepresentations[tool.bodyId]!.volume
+      requireExactBody(document.derived.bodyRepresentations[tool.bodyId]!).volume
     ).toBeCloseTo(750, 6);
 
     suppress(manager, cut.featureId, false);
     document = await synced(manager.document);
     expect(document.derived.warnings).toEqual([]);
     expect(
-      signature(document.derived.bodyRepresentations[cut.bodyId]!)
+      signature(requireExactBody(document.derived.bodyRepresentations[cut.bodyId]!))
     ).toEqual(lifted);
   }, 300_000);
 
@@ -542,7 +542,7 @@ describe('a suppressed feature passes its input body through', () => {
       { featureName: 'Bridge', kind: 'suppressed' }
     ]);
     const passed = document.derived.bodyRepresentations[union.bodyId]!;
-    expect(passed.volume).toBeCloseTo(2000, 6);
+    expect(requireExactBody(passed).volume).toBeCloseTo(2000, 6);
     expect(document.derived.bodyRepresentations[bar.bodyId]!.consumed).toBe(
       false
     );
@@ -613,7 +613,7 @@ describe('a suppressed feature passes its input body through', () => {
     let document = await synced(manager.document);
     expect(document.derived.warnings).toEqual([]);
     const chamfered = signature(
-      document.derived.bodyRepresentations[chamfer.bodyId!]!
+      requireExactBody(document.derived.bodyRepresentations[chamfer.bodyId!]!)
     );
 
     suppress(manager, featureNamed('Drill bolt circle').featureId, true);
@@ -634,7 +634,7 @@ describe('a suppressed feature passes its input body through', () => {
     document = await synced(manager.document);
     expect(document.derived.warnings).toEqual([]);
     expect(
-      signature(document.derived.bodyRepresentations[chamfer.bodyId!]!)
+      signature(requireExactBody(document.derived.bodyRepresentations[chamfer.bodyId!]!))
     ).toEqual(chamfered);
   }, 300_000);
 

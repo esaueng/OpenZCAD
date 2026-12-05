@@ -11,7 +11,7 @@ import {
   type ExactKernelAdapter
 } from '@openzcad/kernel-adapter/exact';
 import {
-  toUserId,
+  requireExactBody, toUserId,
   type BodyRepresentation,
   type FaceTopology
 } from '@openzcad/shared';
@@ -62,7 +62,7 @@ describe('standalone gear height dragging', { timeout: 60_000 }, () => {
       document.derived = await adapter.syncDocument(document);
       expect(document.derived.warnings).toEqual([]);
       const before = document.derived.bodyRepresentations[made.bodyId]!;
-      const top = cap(before, 'end');
+      const top = cap(requireExactBody(before), 'end');
       expect(faceOffsetBaseline(document, made.bodyId, top, top.hash)).toEqual({
         total: 40,
         sense: 1
@@ -83,7 +83,7 @@ describe('standalone gear height dragging', { timeout: 60_000 }, () => {
       const after = changed.bodyRepresentations[made.bodyId]!;
       expect(after.bbox.min.z).toBeCloseTo(7, 6);
       expect(after.bbox.max.z).toBeCloseTo(32, 6);
-      expect(after.volume).toBeCloseTo((before.volume * 25) / 40, 3);
+      expect(after.volume).toBeCloseTo((requireExactBody(before).volume * 25) / 40, 3);
       expect(after.faceCount).toBe(before.faceCount);
       expect(manager.document.featureOrder).toHaveLength(
         document.featureOrder.length
@@ -147,7 +147,7 @@ describe('standalone gear height dragging', { timeout: 60_000 }, () => {
     document.derived = await adapter.syncDocument(document);
     expect(document.derived.warnings).toEqual([]);
     const before = document.derived.bodyRepresentations[made.bodyId]!;
-    const start = cap(before, 'start');
+    const start = cap(requireExactBody(before), 'start');
     expect(
       faceOffsetBaseline(document, made.bodyId, start, start.hash)
     ).toEqual({ total: 40, sense: 1 });
@@ -165,6 +165,6 @@ describe('standalone gear height dragging', { timeout: 60_000 }, () => {
     expect(after.bbox.max.x).toBeCloseTo(before.bbox.max.x, 6);
     expect(after.bbox.min.x).toBeCloseTo(before.bbox.min.x + 15, 6);
     expect(after.bbox.max.y).toBeCloseTo(before.bbox.max.y, 6);
-    expect(after.volume).toBeCloseTo((before.volume * 25) / 40, 3);
+    expect(after.volume).toBeCloseTo((requireExactBody(before).volume * 25) / 40, 3);
   });
 });

@@ -7,6 +7,7 @@ import {
   type ProjectDocument
 } from '@openzcad/shared';
 import {
+  sectionBasisGeometry,
   sectionCutPoint,
   sectionPlaneGeometry,
   type SectionPlaneGeometry
@@ -318,6 +319,37 @@ export function sectionPlaneSpecFor(
   };
 }
 
+/** What the panel says of a cut left lying on the face it was picked from. */
+export const SECTION_ON_PICKED_FACE_DETAIL =
+  'The cut lies on the picked face · move it into the body.';
+
+/** What a refusal is about, beyond the kernel's report. */
+export interface SectionRefusalContext {
+  /**
+   * The cut sits on the face it was picked from (offset 0): the plane only
+   * touches the body there, so the kernel finds nothing to section.
+   */
+  onPickedFace?: boolean;
+}
+
+/**
+ * Whether `section` is a cut on a picked face, left at the face itself: its
+ * offset is zero, to the roundoff of the face's own coordinates.
+ */
+export function sectionOnPickedFace(section: SectionViewSettings): boolean {
+  const { source } = section;
+  if (
+    source?.kind !== 'reference' ||
+    (source.ref.type !== 'face' && source.ref.type !== 'frame')
+  ) {
+    return false;
+  }
+  const geometry = sectionBasisGeometry(section);
+  if (!geometry || !Number.isFinite(section.offset)) return false;
+  const scale = Math.max(1, ...geometry.origin.map((value) => Math.abs(value)));
+  return Math.abs(section.offset) <= 1e-9 * scale;
+}
+
 /**
  * The section panel's sentence for a cut with no exact section.
  *
@@ -338,8 +370,19 @@ export function sectionRefusalDetail(
   refusal:
     | (Pick<SectionOutlineReport['refusals'][number], 'reason'> &
         Partial<Pick<SectionOutlineReport['refusals'][number], 'message'>>)
-    | undefined
+    | undefined,
+  context: SectionRefusalContext = {}
 ): string {
+  // A cut left on the face it was picked from only grazes the body: say
+  // which way to move it rather than that it misses.
+  if (
+    context.onPickedFace &&
+    (refusal === undefined ||
+      refusal.reason === 'plane-misses-body' ||
+      refusal.reason === 'empty-section')
+  ) {
+    return SECTION_ON_PICKED_FACE_DETAIL;
+  }
   switch (refusal?.reason) {
     case undefined:
       return 'The section plane does not cut any body.';
@@ -388,12 +431,13 @@ function leadingRefusal(
 
 /** What the viewport should show for one kernel section report. */
 export function sectionOutlineFromReport(
-  report: SectionOutlineReport
+  report: SectionOutlineReport,
+  context: SectionRefusalContext = {}
 ): SectionOutlineState {
   if (report.regions.length === 0) {
     return {
       kind: 'refused',
-      detail: sectionRefusalDetail(leadingRefusal(report.refusals))
+      detail: sectionRefusalDetail(leadingRefusal(report.refusals), context)
     };
   }
   // A plane that simply misses a body is an ordinary section; a body it cuts
@@ -557,7 +601,8 @@ export async function resolveSectionOutline(
         sectionPlaneSpec(section),
         [...source.bodyIds],
         ...(signal ? ([{ signal }] as const) : ([] as const))
-      )
+      ),
+      { onPickedFace: sectionOnPickedFace(section) }
     );
   } catch (error) {
     return {

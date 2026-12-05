@@ -8,7 +8,7 @@ import {
 } from '@openzcad/command-system';
 import { createProjectDocument, setParameter } from '@openzcad/document-core';
 import {
-  toUserId,
+  requireExactBody, toUserId,
   type BodyId,
   type BodyRepresentation,
   type ProjectDocument
@@ -133,7 +133,7 @@ describe('disposable growing holder preview', () => {
     expect(preview).toHaveLength(1);
     expect(preview![0]!.bodyId).toBe(compiled.bodyId);
     // Ends translate by ∓2; the bridge stretches from 30 to 34 about x = -6.
-    expect(axisValues(preview![0]!, 0)).toEqual([
+    expect(axisValues(requireExactBody(preview![0]!), 0)).toEqual([
       -28, -6, -28, -6, 28, -6, 28, 50, 28
     ]);
     expect(Array.from(preview![0]!.mesh.indices)).toEqual([
@@ -145,7 +145,7 @@ describe('disposable growing holder preview', () => {
     });
     expect(preview![0]!.exportableStep).toBe(false);
     expect(preview![0]!.topology).toBeUndefined();
-    expect(preview![0]!.massProperties).toBeUndefined();
+    expect(requireExactBody(preview![0]!).massProperties).toBeUndefined();
     expect(doc).toEqual(original);
     expect(next.derived.bodyRepresentations).toEqual(
       original.derived.bodyRepresentations
@@ -221,8 +221,8 @@ describe('disposable growing holder preview', () => {
       expression: '46'
     });
     const preview = growingHolderPreview(doc, taller)![0]!;
-    const zs = axisValues(preview, 2);
-    const xs = axisValues(preview, 0);
+    const zs = axisValues(requireExactBody(preview), 2);
+    const xs = axisValues(requireExactBody(preview), 0);
     // Lower pieces and the width bridge stay; upper pieces rise by 6; arm
     // bridges stretch from 2 to 8 about z = 20 (their third vertex at z + 1
     // lands at 20 + 4); nothing moves in x at the source opening.
@@ -247,16 +247,16 @@ describe('disposable growing holder preview', () => {
     });
     const combined = growingHolderPreview(doc, both)![0]!;
     expect(
-      axisValues(combined, 0)
+      axisValues(requireExactBody(combined), 0)
         .slice(0, 9)
         .every((x) => x === -22)
     ).toBe(true);
     expect(
-      axisValues(combined, 0)
+      axisValues(requireExactBody(combined), 0)
         .slice(12)
         .every((x) => x === 42)
     ).toBe(true);
-    expect(axisValues(combined, 2).slice(6, 9)).toEqual([36, 36, 37]);
+    expect(axisValues(requireExactBody(combined), 2).slice(6, 9)).toEqual([36, 36, 37]);
     expect(
       growingHolderPreview(
         doc,
@@ -268,7 +268,7 @@ describe('disposable growing holder preview', () => {
   it('follows the recipe axis instead of assuming x', () => {
     const { doc } = fixture('z');
     const preview = growingHolderPreview(doc, changeWidth(doc, 50))![0]!;
-    expect(axisValues(preview, 2)).toEqual([
+    expect(axisValues(requireExactBody(preview), 2)).toEqual([
       -28, -6, -28, -6, 28, -6, 28, 50, 28
     ]);
     expect(preview.bbox.min.z).toBe(-28);

@@ -1,4 +1,4 @@
-import { PROJECT_DOCUMENT_SCHEMA_VERSION } from '@openzcad/shared';
+import { requireExactBody, PROJECT_DOCUMENT_SCHEMA_VERSION } from '@openzcad/shared';
 import { beforeAll, describe, expect, it } from 'vitest';
 import {
   addPrimitiveFeature,
@@ -783,7 +783,7 @@ describe('F01 to-face and draft', { timeout: 60_000 }, () => {
           )
         ).toBeCloseTo(25, 9);
         expect(
-          built.derived.bodyRepresentations[result.bodyId]!.volume
+          requireExactBody(built.derived.bodyRepresentations[result.bodyId]!).volume
         ).toBeCloseTo(4 * 4 * 25, 6);
         expect(built).toEqual(before);
       }

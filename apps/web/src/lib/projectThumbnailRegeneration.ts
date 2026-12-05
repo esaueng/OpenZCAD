@@ -1,6 +1,6 @@
 import { listFeaturesInOrder } from '@openzcad/document-core';
 import type {
-  BodyRepresentation,
+  DerivedBodyRepresentation,
   ProjectDocument,
   ProjectSummary
 } from '@openzcad/shared';
@@ -22,7 +22,7 @@ export interface ThumbnailRegenerationHost {
     document: ProjectDocument
   ): Promise<ProjectDocument['derived'] | null>;
   render(
-    bodies: BodyRepresentation[],
+    bodies: DerivedBodyRepresentation[],
     sketchDocument?: ProjectDocument
   ): Promise<string | null>;
   /** Writes this device's card record; never the account's. */
@@ -173,7 +173,7 @@ async function redraw(
 }
 
 function liveBodies(
-  representations: Record<string, BodyRepresentation>
-): BodyRepresentation[] {
+  representations: Record<string, DerivedBodyRepresentation>
+): DerivedBodyRepresentation[] {
   return Object.values(representations).filter((body) => !body.consumed);
 }

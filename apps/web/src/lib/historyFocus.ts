@@ -1,7 +1,7 @@
 import { ownEntry, transformStampBodyIds } from '@openzcad/shared';
 import type {
   BodyId,
-  BodyRepresentation,
+  DerivedBodyRepresentation,
   FaceTopologyReferenceV5,
   FeatureId,
   FeatureNode,
@@ -140,7 +140,7 @@ function blendFacesOf(
 export function ghostBodiesFor(
   document: ProjectDocument,
   focus: HistoryFeatureFocus | null
-): BodyRepresentation[] {
+): DerivedBodyRepresentation[] {
   if (!focus || focus.kind !== 'focus') {
     return [];
   }

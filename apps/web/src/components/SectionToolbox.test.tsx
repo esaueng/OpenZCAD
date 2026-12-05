@@ -1,5 +1,7 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
+import type { ComponentProps } from 'react';
 import { describe, expect, it, vi } from 'vitest';
+import type { SectionViewSettings } from '@openzcad/viewport';
 import {
   SECTION_COMPUTING_LABEL_DELAY_MS,
   SectionToolbox,
@@ -486,5 +488,134 @@ describe('the state label during a quick exact section', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('a cut on a picked face', () => {
+  const onFace: SectionViewSettings = {
+    plane: 'XY',
+    source: {
+      kind: 'reference',
+      ref: {
+        type: 'frame',
+        frame: {
+          origin: { x: 10, y: 10, z: 10 },
+          xAxis: { x: 1, y: 0, z: 0 },
+          yAxis: { x: 0, y: 1, z: 0 },
+          zAxis: { x: 0, y: 0, z: 1 }
+        }
+      },
+      label: 'Face 12 · Body 1'
+    },
+    basis: { origin: [10, 10, 10], normal: [0, 0, 1] },
+    offset: -0.05
+  };
+
+  function panel(
+    section: SectionViewSettings,
+    extra: Partial<ComponentProps<typeof SectionToolbox>> = {}
+  ) {
+    const onPlane = vi.fn();
+    const onPick = vi.fn();
+    const onSwitch = vi.fn();
+    const view = render(
+      <SectionToolbox
+        section={section}
+        range={{ min: -10, max: 0 }}
+        outline={{ kind: 'clipping' }}
+        units="mm"
+        onSwitch={onSwitch}
+        onPlane={onPlane}
+        onOffset={vi.fn()}
+        onCommit={vi.fn()}
+        onExport={vi.fn()}
+        onPick={onPick}
+        {...extra}
+      />
+    );
+    return { onPlane, onPick, onSwitch, ...view };
+  }
+
+  it('offers Pick after the planes, pressed while armed', () => {
+    const { onPick, rerender } = panel({ plane: 'XZ', offset: 0 });
+    const planes = screen.getByRole('group', { name: 'Section plane' });
+    const pick = screen.getByRole('button', {
+      name: 'Pick a face or plane to cut on'
+    });
+    expect(pick.textContent).toBe('Pick');
+    // After Side, outside the plane choice.
+    expect(planes.contains(pick)).toBe(false);
+    expect(
+      planes.compareDocumentPosition(pick) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+    expect(pick.getAttribute('aria-pressed')).toBe('false');
+    fireEvent.click(pick);
+    expect(onPick).toHaveBeenCalledOnce();
+
+    rerender(
+      <SectionToolbox
+        section={{ plane: 'XZ', offset: 0 }}
+        range={{ min: -10, max: 0 }}
+        outline={{ kind: 'clipping' }}
+        units="mm"
+        onSwitch={vi.fn()}
+        onPlane={vi.fn()}
+        onOffset={vi.fn()}
+        onCommit={vi.fn()}
+        onExport={vi.fn()}
+        onPick={onPick}
+        picking
+      />
+    );
+    expect(
+      screen
+        .getByRole('button', { name: 'Pick a face or plane to cut on' })
+        .getAttribute('aria-pressed')
+    ).toBe('true');
+    expect(
+      screen.getByText('Click a face or a plane · Esc cancels')
+    ).toBeTruthy();
+  });
+
+  it('offers no Pick without a handler', () => {
+    setup();
+    expect(
+      screen.queryByRole('button', { name: 'Pick a face or plane to cut on' })
+    ).toBeNull();
+  });
+
+  it('names the face it cuts on and presses no axis', () => {
+    panel(onFace);
+    expect(screen.getByText('Face 12 · Body 1')).toBeTruthy();
+    for (const name of [
+      'Top (XY plane)',
+      'Front (XZ plane)',
+      'Side (YZ plane)'
+    ]) {
+      expect(
+        screen.getByRole('button', { name }).getAttribute('aria-pressed')
+      ).toBe('false');
+    }
+  });
+
+  it('shows an axis cut pressed, with no face row', () => {
+    panel({ plane: 'XY', offset: 3 });
+    expect(
+      screen
+        .getByRole('button', { name: 'Top (XY plane)' })
+        .getAttribute('aria-pressed')
+    ).toBe('true');
+    expect(screen.queryByText('Cut on')).toBeNull();
+  });
+
+  it('replaces the face with any axis, the nearest one too', () => {
+    const { onPlane, onSwitch } = panel(onFace);
+    // XY is the axis stored beside the face: before, it was shown pressed
+    // and clicking it did nothing.
+    fireEvent.click(screen.getByRole('button', { name: 'Top (XY plane)' }));
+    expect(onPlane).toHaveBeenLastCalledWith('XY');
+    fireEvent.click(screen.getByRole('button', { name: 'Side (YZ plane)' }));
+    expect(onPlane).toHaveBeenLastCalledWith('YZ');
+    expect(onSwitch).not.toHaveBeenCalled();
   });
 });

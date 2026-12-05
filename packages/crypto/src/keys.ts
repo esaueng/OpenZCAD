@@ -1,6 +1,13 @@
 import { asBytes, snapshotBytes, type Bytes } from './bytes';
 import { E2eeError } from './errors';
-import { KEY_BYTES, subtle, systemRandom } from './primitives';
+import {
+  isOperationStop,
+  KEY_BYTES,
+  primitivesFor,
+  subtle,
+  systemRandom,
+  type GuardOptions
+} from './primitives';
 
 /** Uncompressed SEC1 P-256 point: 0x04, X, Y. */
 export const P256_PUBLIC_KEY_BYTES = 65;
@@ -14,9 +21,13 @@ const ECDSA = { name: 'ECDSA', namedCurve: 'P-256' } as const;
  * device-approval pair that never needs to be wrapped.
  */
 export async function generateEncryptionKeyPair(
-  extractable = true
+  extractable = true,
+  /** The caller's operation guard: nothing is generated once it fails. */
+  options?: GuardOptions
 ): Promise<CryptoKeyPair> {
-  return subtle().generateKey(ECDH, extractable, ['deriveBits']);
+  return primitivesFor(options).subtle.generateKey(ECDH, extractable, [
+    'deriveBits'
+  ]);
 }
 
 /**
@@ -25,9 +36,14 @@ export async function generateEncryptionKeyPair(
  * never leaves its device.
  */
 export async function generateSigningKeyPair(
-  extractable = true
+  extractable = true,
+  /** The caller's operation guard: nothing is generated once it fails. */
+  options?: GuardOptions
 ): Promise<CryptoKeyPair> {
-  return subtle().generateKey(ECDSA, extractable, ['sign', 'verify']);
+  return primitivesFor(options).subtle.generateKey(ECDSA, extractable, [
+    'sign',
+    'verify'
+  ]);
 }
 
 /**
@@ -49,7 +65,10 @@ export function isP256Key(
 }
 
 /** The raw 65-byte public key, as published and fingerprinted. */
-export async function exportPublicKey(key: CryptoKey): Promise<Bytes> {
+export async function exportPublicKey(
+  key: CryptoKey,
+  options?: GuardOptions
+): Promise<Bytes> {
   // Only P-256: the import helpers accept nothing else, so another curve
   // would publish a key this package can never read back.
   if (
@@ -61,14 +80,18 @@ export async function exportPublicKey(key: CryptoKey): Promise<Bytes> {
       'Expected an extractable P-256 ECDH or ECDSA public key'
     );
   }
-  return new Uint8Array(await subtle().exportKey('raw', key));
+  return new Uint8Array(
+    await primitivesFor(options).subtle.exportKey('raw', key)
+  );
 }
 
 async function importPublic(
   raw: Uint8Array,
   algorithm: typeof ECDH | typeof ECDSA,
-  usages: KeyUsage[]
+  usages: KeyUsage[],
+  options?: GuardOptions
 ): Promise<CryptoKey> {
+  const p = primitivesFor(options);
   if (raw.byteLength !== P256_PUBLIC_KEY_BYTES || raw[0] !== 0x04) {
     throw new E2eeError(
       'malformed',
@@ -76,7 +99,7 @@ async function importPublic(
     );
   }
   try {
-    return await subtle().importKey(
+    return await p.subtle.importKey(
       'raw',
       asBytes(raw),
       algorithm,
@@ -84,6 +107,7 @@ async function importPublic(
       usages
     );
   } catch (cause) {
+    if (isOperationStop(cause)) throw cause;
     throw new E2eeError('malformed', 'Public key is not a P-256 point', {
       cause
     });
@@ -91,19 +115,24 @@ async function importPublic(
 }
 
 export async function importEncryptionPublicKey(
-  raw: Uint8Array
+  raw: Uint8Array,
+  options?: GuardOptions
 ): Promise<CryptoKey> {
-  return importPublic(raw, ECDH, []);
+  return importPublic(raw, ECDH, [], options);
 }
 
 export async function importSigningPublicKey(
-  raw: Uint8Array
+  raw: Uint8Array,
+  options?: GuardOptions
 ): Promise<CryptoKey> {
-  return importPublic(raw, ECDSA, ['verify']);
+  return importPublic(raw, ECDSA, ['verify'], options);
 }
 
 /** PKCS #8 bytes of a private key, for wrapping under the account key. */
-export async function exportPrivateKey(key: CryptoKey): Promise<Bytes> {
+export async function exportPrivateKey(
+  key: CryptoKey,
+  options?: GuardOptions
+): Promise<Bytes> {
   // Only P-256 keys export: the import helpers accept nothing else, so any
   // other key would wrap and persist but never come back.
   if (
@@ -117,17 +146,21 @@ export async function exportPrivateKey(key: CryptoKey): Promise<Bytes> {
       'Expected an extractable P-256 ECDH or ECDSA private key'
     );
   }
-  return new Uint8Array(await subtle().exportKey('pkcs8', key));
+  return new Uint8Array(
+    await primitivesFor(options).subtle.exportKey('pkcs8', key)
+  );
 }
 
 async function importPrivate(
   pkcs8: Uint8Array,
   algorithm: typeof ECDH | typeof ECDSA,
   usages: KeyUsage[],
-  extractable: boolean
+  extractable: boolean,
+  options?: GuardOptions
 ): Promise<CryptoKey> {
+  const p = primitivesFor(options);
   try {
-    return await subtle().importKey(
+    return await p.subtle.importKey(
       'pkcs8',
       asBytes(pkcs8),
       algorithm,
@@ -135,6 +168,7 @@ async function importPrivate(
       usages
     );
   } catch (cause) {
+    if (isOperationStop(cause)) throw cause;
     throw new E2eeError('malformed', 'Private key is not P-256 PKCS #8', {
       cause
     });
@@ -143,20 +177,23 @@ async function importPrivate(
 
 export async function importEncryptionPrivateKey(
   pkcs8: Uint8Array,
-  extractable = false
+  extractable = false,
+  options?: GuardOptions
 ): Promise<CryptoKey> {
-  return importPrivate(pkcs8, ECDH, ['deriveBits'], extractable);
+  return importPrivate(pkcs8, ECDH, ['deriveBits'], extractable, options);
 }
 
 export async function importSigningPrivateKey(
   pkcs8: Uint8Array,
-  extractable = false
+  extractable = false,
+  options?: GuardOptions
 ): Promise<CryptoKey> {
-  return importPrivate(pkcs8, ECDSA, ['sign'], extractable);
+  return importPrivate(pkcs8, ECDSA, ['sign'], extractable, options);
 }
 
 export async function toEncryptionPublicKey(
-  key: Uint8Array | CryptoKey
+  key: Uint8Array | CryptoKey,
+  options?: GuardOptions
 ): Promise<{
   key: CryptoKey;
   raw: Bytes;
@@ -169,12 +206,12 @@ export async function toEncryptionPublicKey(
       P256_PUBLIC_KEY_BYTES,
       'malformed'
     );
-    return { key: await importEncryptionPublicKey(raw), raw };
+    return { key: await importEncryptionPublicKey(raw, options), raw };
   }
   if (!isP256Key(key, 'ECDH', 'public')) {
     throw new E2eeError('invalid-argument', 'Expected a P-256 ECDH public key');
   }
-  return { key, raw: await exportPublicKey(key) };
+  return { key, raw: await exportPublicKey(key, options) };
 }
 
 /**

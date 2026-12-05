@@ -138,7 +138,7 @@ export function adoptionField(value: unknown): E2eeAdoption {
  * duplicates; the copy is the caller's own), a branch's revision
  * is one of its named saves, and every listed id is a committed blob of
  * it, named by the new version (`versionBlobIds`) or the new project info
- * (`infoBlobIds`, thumbnails and exports only).
+ * (thumbnails and exports only).
  */
 export async function prepareCopy(
   db: D1Database,

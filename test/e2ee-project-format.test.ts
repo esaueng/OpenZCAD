@@ -42,6 +42,11 @@ import {
 } from '@openzcad/shared';
 import { projectRouteFormatRule } from '../apps/web/worker/projectFormatGate';
 import { migratedDatabase, sqliteD1 } from './support/sqlite-d1';
+import {
+  seedRecordSigner,
+  signedPreference,
+  type RecordSigner
+} from './support/account-record-writes';
 
 /** The Worker's development identity, and a member of the seeded project. */
 const OWNER = toUserId('user_beta_dev');
@@ -927,8 +932,21 @@ describe('the "encrypt new projects" record routes', () => {
     });
   });
 
+  type RecordArgs = Parameters<typeof record>;
+
+  /** `record`, signed by a certified device of OWNER (#2667 question 4). */
+  async function signedRecord(
+    db: Seeded['db'],
+    signer: RecordSigner,
+    ...args: RecordArgs
+  ) {
+    return signedPreference(db, OWNER, signer, await record(...args));
+  }
+
   it('stores a forward-moving record for this account only', async () => {
-    const { call } = await seed(projectsOn);
+    const { call, db } = await seed(projectsOn);
+    const signer = await seedRecordSigner(db, OWNER);
+    const record = (...args: RecordArgs) => signedRecord(db, signer, ...args);
     expect(
       await (await call('GET', '/api/e2ee/project-preferences')).json()
     ).toEqual({ preference: null, libraryEncrypted: true });
@@ -975,10 +993,11 @@ describe('the "encrypt new projects" record routes', () => {
 
   it('fences writes during erasure and erases the record with the profile', async () => {
     const { call, db } = await seed(projectsOn);
+    const signer = await seedRecordSigner(db, OWNER);
     expect(
       (
         await call('PUT', '/api/e2ee/project-preferences', {
-          body: await record(1)
+          body: await signedRecord(db, signer, 1)
         })
       ).status
     ).toBe(200);

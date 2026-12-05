@@ -2,7 +2,7 @@ import { listFeaturesInOrder } from '@openzcad/document-core';
 import {
   isFeatureSuppressed,
   type BodyId,
-  type BodyRepresentation,
+  type DerivedBodyRepresentation,
   type FeatureNode,
   type ProjectDocument,
   type TopologySelection,
@@ -38,7 +38,7 @@ export function bodyFeature(
 }
 
 export function resolveSelectionTopology(
-  body: BodyRepresentation | undefined,
+  body: DerivedBodyRepresentation | undefined,
   selection: TopologySelection
 ): TopologySelection | null {
   if (!body || body.bodyId !== selection.bodyId) return null;
@@ -84,8 +84,8 @@ export function resolveSelectionTopology(
 /** Only construction roles, never a body's last publisher, prove a detail. */
 function nativeDetailFeature(
   document: ProjectDocument,
-  face: NonNullable<BodyRepresentation['topology']>['faces'][number],
-  faces: NonNullable<BodyRepresentation['topology']>['faces']
+  face: NonNullable<DerivedBodyRepresentation['topology']>['faces'][number],
+  faces: NonNullable<DerivedBodyRepresentation['topology']>['faces']
 ): FeatureNode | null {
   if (face.geometry?.featureType === 'blend') {
     return editableFilletFeature(document, face, faces);
@@ -125,7 +125,7 @@ export function isRemovableDetail(feature: FeatureNode): boolean {
 /** Every surviving face of the operation, including a multi-edge modifier. */
 export function selectedFeatureFaces(
   document: ProjectDocument,
-  bodies: Record<string, BodyRepresentation>,
+  bodies: Record<string, DerivedBodyRepresentation>,
   feature: FeatureNode
 ): TopologySelection[] {
   if (!isRemovableDetail(feature)) return [];
@@ -153,7 +153,7 @@ export function selectedFeatureFaces(
 /** A viewport identity may name its publisher without proving edit ownership. */
 export function selectionFeature(
   document: ProjectDocument,
-  body: BodyRepresentation | undefined,
+  body: DerivedBodyRepresentation | undefined,
   selection: TopologySelection
 ): FeatureNode | null {
   const resolved = resolveSelectionTopology(body, selection);
@@ -270,7 +270,7 @@ export function selectionFeature(
 
 export function selectionSetFeature(
   document: ProjectDocument,
-  bodies: Record<string, BodyRepresentation>,
+  bodies: Record<string, DerivedBodyRepresentation>,
   selections: readonly TopologySelection[]
 ): FeatureNode | null {
   if (

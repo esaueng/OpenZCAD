@@ -98,7 +98,7 @@ import { ViewportFrameStats } from './ViewportFrameStats';
 import type { FrameStatsSink } from '../lib/frameStats';
 import type {
   ArtifactId,
-  BodyRepresentation,
+  DerivedBodyRepresentation,
   PlaneId,
   SketchObjectData,
   TopologySelection
@@ -179,6 +179,8 @@ interface ViewerShellProps {
   selectedBodyIds: string[];
   /** U11: each picked body's role in the running command (Base, Tool). */
   bodyPickRoles?: Readonly<Record<string, ViewerBodyPickRole>> | null;
+  /** M11: the picked bodies' own labels are hidden (the command's switch). */
+  bodyPickLabelsHidden?: boolean;
   selectedTopology: TopologySelection | null;
   previewFaceHighlights: TopologySelection[];
   selectedEdges: TopologySelection[];
@@ -243,7 +245,7 @@ interface ViewerShellProps {
   /** Whether the pick wears a label in the viewport (ModelViewer). */
   pickLabel?: boolean;
   /** Consumed bodies a History row brings into focus, drawn as ghosts. */
-  focusGhostBodies?: readonly BodyRepresentation[];
+  focusGhostBodies?: readonly DerivedBodyRepresentation[];
   /** The surviving faces a History row brings into focus, lit as selected. */
   focusFaces?: readonly TopologySelection[];
   /** M13: a hovered measurement's edges and faces (see `ModelViewer`). */
@@ -451,6 +453,8 @@ interface ViewerShellProps {
   modelPanelsHidden?: boolean;
   /** F01: a click picks only a body face (see `ModelViewer`). */
   facePickOnly?: boolean;
+  /** A click names the plane a section cuts on (see `ModelViewer`). */
+  sectionPlanePick?: boolean;
   /** The surfaces a running command takes, picked through others (see `ModelViewer`). */
   facePickSurfaces?: readonly string[] | null;
   /** Shift adds faces of this body to a held face set (see `ModelViewer`). */
@@ -513,6 +517,10 @@ interface ViewerShellProps {
   onSectionOffset(offset: number): void;
   onSectionCommit(offset?: number): void;
   onSectionFlip?(): void;
+  /** Arms or cancels the section panel's face pick. */
+  onSectionPick?(): void;
+  /** A section face pick is armed. */
+  sectionPicking?: boolean;
   onExportSectionDxf(): void;
   /**
    * What the section view is showing. The viewport's kernel geometry is
@@ -545,6 +553,7 @@ export function ViewerShell({
   projectThumbnailSync,
   selectedBodyIds,
   bodyPickRoles = null,
+  bodyPickLabelsHidden = false,
   selectedTopology,
   previewFaceHighlights,
   selectedEdges,
@@ -694,6 +703,7 @@ export function ViewerShell({
   regionHandle,
   modelPanelsHidden,
   facePickOnly,
+  sectionPlanePick,
   facePickSurfaces,
   faceSetPickBodyId = null,
   facePickOverEdges = false,
@@ -725,6 +735,8 @@ export function ViewerShell({
   onSectionOffset,
   onSectionCommit,
   onSectionFlip,
+  onSectionPick,
+  sectionPicking = false,
   onExportSectionDxf,
   sectionOutline,
   runSurfaceAnalysis
@@ -990,6 +1002,8 @@ export function ViewerShell({
       onSectionOffset={onSectionOffset}
       onSectionCommit={onSectionCommit}
       onSectionFlip={onSectionFlip}
+      {...(onSectionPick ? { onSectionPick } : {})}
+      sectionPicking={sectionPicking}
       onExportSectionDxf={onExportSectionDxf}
       sectionOutline={drawnSection}
       sectionOverlap={sectionOverlap}
@@ -1038,6 +1052,7 @@ export function ViewerShell({
         pmiLabels={pmiLabels}
         selectedBodyIds={selectedBodyIds}
         bodyPickRoles={bodyPickRoles}
+        bodyPickLabelsHidden={bodyPickLabelsHidden}
         selectedTopology={selectedTopology}
         previewFaceHighlights={previewFaceHighlights}
         selectionCallout={selectionCallout}
@@ -1082,7 +1097,9 @@ export function ViewerShell({
         frameStatsRef={frameStatsRef}
         onSelectTopology={(selection, additive, detail) => {
           // D07: a new PMI entry's leader lands where its face was clicked.
+          // A section pick names a plane to cut on, never a selection.
           if (
+            !sectionPicking &&
             selection?.kind === 'face' &&
             selection.hash !== undefined &&
             detail?.point
@@ -1260,6 +1277,7 @@ export function ViewerShell({
         regionHandle={regionHandle}
         modelPanelsHidden={modelPanelsHidden}
         {...(facePickOnly ? { facePickOnly } : {})}
+        {...(sectionPlanePick ? { sectionPlanePick } : {})}
         {...(facePickSurfaces ? { facePickSurfaces } : {})}
         faceSetPickBodyId={faceSetPickBodyId}
         facePickOverEdges={facePickOverEdges}

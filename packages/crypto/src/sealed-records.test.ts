@@ -41,11 +41,62 @@ const code = async (promise: Promise<unknown>) => {
 };
 
 describe('sealed account settings (ADR-024 amendment 2026-11-14)', () => {
+  it('seals from its own copy: a key zeroed in place mid-seal is not read (#2618)', async () => {
+    // A lock or a rotation zeroes the page's cached key in place while a
+    // seal awaits; the record must still be sealed under the key its
+    // header names, never under zeros.
+    const cached = ACCOUNT_KEY.slice();
+    const pending = sealRecord(
+      ACCOUNT_SETTINGS_RECORD,
+      cached,
+      'user_alice',
+      3,
+      SETTINGS
+    );
+    cached.fill(0);
+    const sealed = await pending;
+    const opened = await openRecord(
+      ACCOUNT_SETTINGS_RECORD,
+      ACCOUNT_KEY,
+      'user_alice',
+      sealed
+    );
+    expect(opened.sequence).toBe(3);
+    expect(opened.plaintext).toEqual(SETTINGS);
+    expect(
+      await code(
+        openRecord(
+          ACCOUNT_SETTINGS_RECORD,
+          new Uint8Array(32),
+          'user_alice',
+          sealed
+        )
+      )
+    ).toBe('context-mismatch');
+  });
+
+  it('refuses to seal under an all-zero key', async () => {
+    expect(
+      await code(
+        sealRecord(
+          ACCOUNT_SETTINGS_RECORD,
+          new Uint8Array(32),
+          'user_alice',
+          1,
+          SETTINGS
+        )
+      )
+    ).toBe('invalid-argument');
+  });
+
   it('matches the fixed vector and opens it', async () => {
     expect(ACCOUNT_SETTINGS_RECORD.keyInfo).toBe(
       'OpenZCAD E2EE v1 account settings key'
     );
-    for (const other of [LIBRARY_FOLDERS_KEY_INFO, PROJECT_PREFERENCES_MAC_INFO])
+    for (const other of [
+      LIBRARY_FOLDERS_KEY_INFO,
+      PROJECT_PREFERENCES_MAC_INFO
+    ])
       expect(ACCOUNT_SETTINGS_RECORD.keyInfo).not.toBe(other);
     const sealed = await sealRecordWith(
       ACCOUNT_SETTINGS_RECORD,

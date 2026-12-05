@@ -16,7 +16,12 @@ import type {
   SurfaceAnalysisReport,
   SurfaceAnalysisRequest
 } from '@openzcad/shared';
-import { hasDraftDisplay as hasDraftBodies } from '@openzcad/shared';
+import {
+  hasDraftDisplay as hasDraftBodies,
+  hasPendingAnalysis,
+  isExactDerivedState,
+  type ExactDerivedState
+} from '@openzcad/shared';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { documentForWorker, documentForRebuild } from '../lib/meshTransport';
 import { unpackReplyTopologies } from '../lib/topologyTransport';
@@ -337,7 +342,7 @@ export interface GeometryWorkerApi {
       signal?: AbortSignal;
       prepareBodyId?: BodyId;
     }
-  ): Promise<DerivedState>;
+  ): Promise<ExactDerivedState>;
   /** Exact display/validation only; cannot be used as an authoritative commit. */
   previewGeometry(
     document: ProjectDocument,
@@ -457,6 +462,13 @@ export interface GeometryWorkerApi {
     plane: DrawingSectionPlane,
     options?: { signal?: AbortSignal }
   ): Promise<Record<BodyId, DrawingSectionBody>>;
+  /**
+   * W01 S3: something on screen wants the exact analysis (volume,
+   * recognition) of these bodies of the live document, which shows them
+   * pending: the worker's idle analysis runs them next. The exact bodies
+   * arrive as the live projection's next publication, like any other.
+   */
+  demandAnalysis?(document: ProjectDocument, bodyIds: readonly BodyId[]): void;
   /** Queries live geometry; a stale derived-cache hit restores exact history first. */
   massProperties(
     document: ProjectDocument,
@@ -710,6 +722,10 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
   const broadcastDocument = useRef<ProjectDocument | null>(null);
   const readyDocument = useRef<ProjectDocument | null>(null);
   const readyDerived = useRef<DerivedState | null>(null);
+  const retainedAnalysis = useRef<{
+    fromVersion: number;
+    document: ProjectDocument;
+  } | null>(null);
   const lastDemandRef = useRef<readonly BodyId[] | null>(null);
   // The `persistSession` the app last gave `sync`, by project: what the
   // worker was told (with a broadcast or a `session-policy` message), and
@@ -916,6 +932,7 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
       readyDocument.current = null;
       readyDerived.current = null;
       broadcastDocument.current = null;
+      retainedAnalysis.current = null;
       failed?.terminate();
       workerRef.current = null;
       if (!disposed && !reloadRequired && navigator.onLine === false) {
@@ -1044,6 +1061,34 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
           if (body && prepared) preparedBodies.set(body, prepared.data);
         }
         if (message.type === 'projection-delta') {
+          // Even a result we will not show can be the next packet's base.
+          const projection = projectionReceiver.apply(message.packet);
+          let retainedDocument: ProjectDocument | null = null;
+          if (message.analysisCompletion) {
+            const current = hostRef.current.manager()?.document;
+            if (
+              current?.projectId !== message.projectId ||
+              current.version !== message.version
+            ) {
+              // An idle completion may already be on the wire when a
+              // presentation edit retains the same live geometry.
+              const retained = retainedAnalysis.current;
+              if (
+                !current ||
+                !retained ||
+                retained.document !== readyDocument.current ||
+                retained.document !== broadcastDocument.current ||
+                retained.document.projectId !== message.projectId ||
+                current.projectId !== message.projectId ||
+                current.version !== retained.document.version ||
+                message.version < retained.fromVersion ||
+                message.version >= current.version
+              )
+                return;
+              retainedDocument = retained.document;
+              message = { ...message, version: retainedDocument.version };
+            }
+          }
           recordEditPhase(message, 'received', {
             ...message.packet.metrics,
             publication: message.packet.publication,
@@ -1052,7 +1097,6 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
               message.packet
             ).reduce((sum, buffer) => sum + buffer.byteLength, 0)
           });
-          const projection = projectionReceiver.apply(message.packet);
           if (!projection) {
             // The rebuild asked for below replaces this one; a restore it
             // was showing body by body is abandoned with it.
@@ -1069,6 +1113,7 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
               };
               readyDocument.current = null;
               readyDerived.current = null;
+              retainedAnalysis.current = null;
               broadcastDocument.current = document;
               armedRef.current = true;
               livePhase = 'starting';
@@ -1115,7 +1160,13 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
                   projectId: message.projectId,
                   version: message.version,
                   ...(message.transient ? { transient: true } : {}),
-                  derived: projection
+                  derived: retainedDocument
+                    ? rebindSketchGeometryForContent(
+                        retainedDocument,
+                        projection,
+                        geometryContentKey(retainedDocument)
+                      )
+                    : projection
                 };
         }
         // A broadcast's result replaces whatever a restore showed of it.
@@ -1124,7 +1175,7 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
         lastWorkerMessageAt = Date.now();
         if (message.type === 'display-refined') {
           // The full-quality display of a draft result (see
-          // `BodyRepresentation.displayQuality`). It replaces only what is on
+          // `DerivedBodyRepresentation.displayQuality`). It replaces only what is on
           // screen and still a draft of the same content; otherwise it waits
           // for the adoption that makes that draft live.
           const document = hostRef.current.manager()?.document;
@@ -1578,6 +1629,12 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
             ? submitted
             : null;
         readyDerived.current = readyDocument.current ? result.derived : null;
+        if (
+          retainedAnalysis.current &&
+          (!readyDerived.current ||
+            !hasPendingAnalysis(readyDerived.current.bodyRepresentations))
+        )
+          retainedAnalysis.current = null;
         hostRef.current.onDerived(result.derived);
       };
 
@@ -1795,6 +1852,7 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
         return;
       }
       if (!document) {
+        retainedAnalysis.current = null;
         if (broadcastDocument.current) {
           worker.postMessage({ type: 'cancel' });
           // Cancel recovery work without retiring a completed geometry witness.
@@ -1819,6 +1877,7 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
         persist: persistSession
       };
       if (lastSyncedKey.current !== broadcastSyncKey(document, demand)) {
+        retainedAnalysis.current = null;
         broadcastDocument.current = document;
         readyDocument.current = null;
         readyDerived.current = null;
@@ -1886,6 +1945,11 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
       return posted.promise
         .finally(() => signal?.removeEventListener('abort', onAbort))
         .then((derived) => {
+          // A checked rebuild is exact (only the live broadcast defers
+          // analysis, W01 S3); never hand a caller a provisional result as
+          // one.
+          if (!isExactDerivedState(derived))
+            throw new Error('A checked rebuild left body analysis pending.');
           syncOrigins.current.set(derived, {
             requestId: posted.requestId,
             document,
@@ -2095,6 +2159,16 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
         ? posted.promise
         : Promise.reject(new Error('Geometry worker is unavailable.'));
     },
+    demandAnalysis(document, bodyIds) {
+      const worker = workerRef.current;
+      if (!worker || bodyIds.length === 0) return;
+      worker.postMessage({
+        type: 'analysis-demand',
+        projectId: document.projectId,
+        version: document.version,
+        bodyIds: [...bodyIds]
+      } satisfies GeometryWorkerRequest);
+    },
     massProperties(document, bodyId, options) {
       if (options?.signal?.aborted) {
         return Promise.reject(abortError('Mass measurement cancelled.'));
@@ -2276,6 +2350,7 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
       });
     },
     invalidate() {
+      retainedAnalysis.current = null;
       lastSyncedKey.current = null;
       readyDocument.current = null;
       readyDerived.current = null;
@@ -2294,11 +2369,12 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
         state.stale ||
         state.projectId !== completed.projectId ||
         state.version !== completed.version ||
-        completed.projectId !== document.projectId ||
-        geometryContentKey(completed) !== geometryContentKey(document)
+        completed.projectId !== document.projectId
       ) {
         return false;
       }
+      const contentKey = geometryContentKey(completed);
+      if (contentKey !== geometryContentKey(document)) return false;
       // Retarget the live result, not a stored mesh. Invalidation, crashes and
       // a new sync retire this witness; different projects/content still rebuild.
       const live = readyDerived.current;
@@ -2309,7 +2385,7 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
         const rebound = rebindSketchGeometryForContent(
           document,
           live,
-          geometryContentKey(completed)
+          contentKey
         );
         // Replace the target's container, not the derived object shared with
         // its previous revision. Only this proven live result changes clocks.
@@ -2318,6 +2394,26 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
           sketchGeometry: rebound.sketchGeometry
         }).derived;
         readyDerived.current = rebound;
+      }
+      if (
+        completed.version !== document.version &&
+        live &&
+        hasPendingAnalysis(live.bodyRepresentations)
+      ) {
+        const previous = retainedAnalysis.current;
+        retainedAnalysis.current = {
+          fromVersion:
+            previous?.document === completed
+              ? previous.fromVersion
+              : completed.version,
+          document
+        };
+        workerRef.current?.postMessage({
+          type: 'live-content',
+          projectId: document.projectId,
+          contentKey,
+          version: document.version
+        } satisfies GeometryWorkerRequest);
       }
       readyDocument.current = document;
       broadcastDocument.current = document;
@@ -2433,6 +2529,7 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
       broadcastDocument.current = document;
       readyDocument.current = document;
       readyDerived.current = adopted;
+      retainedAnalysis.current = null;
       lastSyncedKey.current = broadcastSyncKey(document, demand);
       // No broadcast follows: tell the worker what is live, so it refines
       // only a draft of this content and drops an older one.
