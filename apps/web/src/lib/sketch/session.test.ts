@@ -808,6 +808,22 @@ describe('sketch object drag-move helpers', () => {
     });
   });
 
+  it('S05: a zero offset writes nothing, so a drag brought back records no change', () => {
+    const spline: SketchObjectData = {
+      objectKind: 'spline',
+      method: 'fit',
+      points: [
+        { x: '1', y: '2' },
+        { x: '3.5', y: '4' },
+        { x: '6', y: '0' }
+      ]
+    };
+    const moved = translateSketchObject(spline, 0, 0, resolve);
+    expect(moved).toBe(spline);
+    expect(sketchMoveChanged(spline, moved, resolve)).toBe(false);
+    expect(translateSketchObject(line, 0, 0, resolve)).toBe(line);
+  });
+
   it('translates every position field and nothing else', () => {
     expect(translateSketchObject(line, 2, -3, resolve)).toEqual({
       objectKind: 'line',

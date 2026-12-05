@@ -210,6 +210,7 @@ const CALLBACKS = [
   'onSketchDrawingChange',
   'onSketchMoveChange',
   'onSketchMoveCommit',
+  'onSketchSelectionMoveCommit',
   'onSketchSelectObject',
   'onSelectSketchProfile',
   'onResizePrimitiveFace',

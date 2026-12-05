@@ -316,13 +316,16 @@
   flex: 0 0 auto;
 }
 
-.compact-mode-item:hover {
+.compact-mode-item:hover:not(.active) {
   background: var(--color-surface-hover);
 }
 
+/* The current mode is the solid accent, as every chosen control is (U13
+   owner decisions 5 and 6); on-state.css repaints it last. The pill that
+   opens this menu keeps its tint: it is a menu trigger, not a choice. */
 .compact-mode-item.active {
-  background: var(--color-accent-dim);
-  color: var(--color-accent);
+  background: var(--color-accent);
+  color: var(--color-on-accent);
 }
 
 .compact-mode-item:disabled {
@@ -1030,7 +1033,7 @@
   cursor: pointer;
 }
 
-.compact-menu-row:hover {
+.compact-menu-row:hover:not([aria-pressed='true']) {
   background: var(--color-surface-hover);
 }
 
@@ -1161,13 +1164,30 @@
   height: 22px;
 }
 
-.compact-tray-button:hover {
+.compact-tray-button:hover:not(
+    .active,
+    [aria-pressed='true'],
+    [aria-checked='true']
+  ) {
   background: var(--color-surface-hover);
 }
 
+/* A button that is on (an armed tool or verb, a pressed toggle, the
+   chosen radio) is the solid accent with the on-accent icon (U13 owner
+   decisions 5 and 6); on-state.css repaints it last. One that holds its
+   page or menu open is a trigger, not a choice, and keeps the tint. */
 .compact-tray-button.active,
 .compact-tray-button[aria-pressed='true'],
-.compact-tray-button[aria-expanded='true'] {
+.compact-tray-button[aria-checked='true'] {
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+}
+
+.compact-tray-button[aria-expanded='true']:not(
+    .active,
+    [aria-pressed='true'],
+    [aria-checked='true']
+  ) {
   background: var(--color-accent-dim);
   color: var(--color-accent);
 }
@@ -1886,17 +1906,21 @@
   cursor: pointer;
 }
 
-.compact-tool-tile:hover {
+.compact-tool-tile:hover:not(.active) {
   background: var(--color-surface-hover);
 }
 
 .compact-tool-tile.active {
-  color: var(--color-accent);
-  background: var(--color-accent-dim);
+  color: var(--color-on-accent);
+  background: var(--color-accent);
 }
 
-.compact-tool-tile[aria-disabled='true'] {
+.compact-tool-tile:is(:disabled, [aria-disabled='true']) {
   color: var(--color-text-dim);
+}
+
+.compact-tool-tile:disabled {
+  cursor: not-allowed;
 }
 
 .compact-tool-icon {
@@ -1904,12 +1928,19 @@
   place-items: center;
 }
 
+/* Up to two lines, centred: a sketch tool's name ("Circular pattern")
+   is two words where All tools' are one. A whole-pixel line keeps the
+   tile, and the page below it, on whole pixels: at 15.6px a row scrolled
+   into view stopped a fraction short of the sheet's edge. */
 .compact-tool-label {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
   max-width: 100%;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   font-size: 13px;
+  line-height: 16px;
+  text-align: center;
 }
 
 .compact-all-tools-empty {
@@ -2039,15 +2070,37 @@
   display: inline-grid;
   place-items: center;
   padding: 0;
+}
+
+/* Bare only while off: at this weight an on button's fill would go. The
+   ✓ is always the accent, hovered or not. */
+.compact-tray.is-mode
+  .compact-tray-button:not(
+    .active,
+    [aria-pressed='true'],
+    [aria-checked='true'],
+    .is-confirm
+  ) {
   background: transparent;
 }
 
-.compact-tray.is-mode .compact-tray-button:hover {
+.compact-tray.is-mode
+  .compact-tray-button:hover:not(
+    .active,
+    [aria-pressed='true'],
+    [aria-checked='true'],
+    .is-confirm
+  ) {
   background: var(--color-surface-hover);
 }
 
-.compact-tray.is-mode .compact-tray-button[aria-pressed='true'],
-.compact-tray.is-mode .compact-tray-button[aria-expanded='true'] {
+.compact-tray.is-mode
+  .compact-tray-button[aria-expanded='true']:not(
+    .active,
+    [aria-pressed='true'],
+    [aria-checked='true'],
+    .is-confirm
+  ) {
   background: var(--color-accent-dim);
 }
 
@@ -2125,9 +2178,10 @@
 }
 
 .compact-choice[aria-pressed='true'],
+.compact-choice[aria-checked='true'],
 .compact-menu-row[aria-pressed='true'] {
-  background: var(--color-accent-dim);
-  color: var(--color-accent);
+  background: var(--color-accent);
+  color: var(--color-on-accent);
 }
 
 .compact-menu-check {
@@ -2493,11 +2547,6 @@
   flex: 0 0 auto;
 }
 
-.compact-tray.is-mode .compact-tray-button[aria-checked='true'] {
-  background: var(--color-accent-dim);
-  color: var(--color-accent);
-}
-
 /* A tool with types: a small corner mark says a hold opens them. */
 .compact-tray-button.has-types::before {
   content: '';
@@ -2627,8 +2676,8 @@
 }
 
 .compact-relation-chip[aria-pressed='true'] {
-  background: var(--color-accent-dim);
-  color: var(--color-accent);
+  background: var(--color-accent);
+  color: var(--color-on-accent);
 }
 
 /* A sketch's notices ("Sketching on the XY plane") stand at the stage's
@@ -2659,11 +2708,6 @@
   font-size: 15px;
   font-weight: var(--fw-semibold);
   color: var(--color-text-muted);
-}
-
-.compact-choice[aria-checked='true'] {
-  background: var(--color-accent-dim);
-  color: var(--color-accent);
 }
 
 .compact-choice:disabled {
@@ -2760,7 +2804,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .compact-relation-chip,
   .compact-finish-button {
     transition: none;
   }
@@ -2795,7 +2838,6 @@
 .compact-row-main:focus-visible,
 .compact-row-action:focus-visible,
 .compact-verb:focus-visible,
-.compact-filter-option:focus-visible,
 .compact-action-sheet-item:focus-visible {
   outline: 2px solid var(--color-accent);
   outline-offset: 2px;
@@ -3441,13 +3483,13 @@
   cursor: pointer;
 }
 
-.compact-verb:hover {
+.compact-verb:hover:not([aria-pressed='true']) {
   background: var(--color-surface-hover);
 }
 
 .compact-verb[aria-pressed='true'] {
-  background: var(--color-accent-dim);
-  color: var(--color-accent);
+  background: var(--color-accent);
+  color: var(--color-on-accent);
 }
 
 .compact-verb:disabled {
@@ -3468,12 +3510,12 @@
   overflow-wrap: anywhere;
 }
 
+/* The pick filter: the shared segmented control (primitives.css), its
+   chosen kind the solid accent (U13 owner decision 5); this only sizes it.
+   It stands on the sheet's surface, which the recessed track would melt
+   into. */
 .compact-filter {
-  display: flex;
-  gap: var(--sp-1);
-  padding: var(--sp-1);
-  border-radius: 999px;
-  background: var(--color-surface-raised);
+  --oz-segmented-track: var(--color-surface-raised);
 }
 
 .compact-filter-option {
@@ -3481,18 +3523,8 @@
   min-width: 0;
   min-height: var(--compact-target);
   padding: 0 var(--sp-1);
-  border: 0;
-  border-radius: 999px;
-  background: transparent;
-  color: var(--color-text-muted);
   font-size: 15px;
   cursor: pointer;
-}
-
-.compact-filter-option[aria-checked='true'] {
-  background: var(--color-accent-dim);
-  color: var(--color-accent);
-  font-weight: var(--fw-semibold);
 }
 
 /* ── Action sheets (slice 5) ──

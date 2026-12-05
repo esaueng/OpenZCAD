@@ -101,7 +101,7 @@ export function CompactSelectionPage({
       />
       {filter ? (
         <div
-          className="compact-filter"
+          className="compact-filter oz-segmented"
           role="radiogroup"
           aria-label="Selection filter"
         >
@@ -110,7 +110,7 @@ export function CompactSelectionPage({
               key={option.id}
               type="button"
               role="radio"
-              className="compact-filter-option"
+              className="compact-filter-option oz-segment"
               aria-checked={option.id === filter.current}
               onClick={() => filter.onChange(option.id)}
             >

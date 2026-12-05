@@ -9,8 +9,6 @@ import { preflightCadPatch } from '../../web/src/lib/aiPatchPreflight';
 import { USAGE, parseBridgeArguments } from './args';
 import { FileWorkspace, openGrants } from './fileWorkspace';
 
-export const BRIDGE_VERSION = '0.1.0';
-
 export interface BridgeIo {
   stdin: NodeJS.ReadableStream & { isTTY?: boolean };
   stdout: NodeJS.WritableStream;
@@ -55,6 +53,7 @@ function routeConsoleToStderr(stderr: NodeJS.WritableStream): void {
 
 export async function main(
   argv: readonly string[],
+  version: string,
   io: BridgeIo = process
 ): Promise<number> {
   let args;
@@ -66,6 +65,10 @@ export async function main(
   }
   if (args.help) {
     io.stdout.write(USAGE);
+    return 0;
+  }
+  if (args.version) {
+    io.stdout.write(`${version}\n`);
     return 0;
   }
   if (io.stdin.isTTY) {
@@ -94,7 +97,7 @@ export async function main(
   });
   const session = new McpSession({
     api,
-    serverInfo: { name: 'openzcad', version: BRIDGE_VERSION },
+    serverInfo: { name: 'openzcad', version },
     instructions: AGENT_API_INSTRUCTIONS,
     log: (message) => io.stderr.write(`openzcad-mcp: ${message}\n`)
   });

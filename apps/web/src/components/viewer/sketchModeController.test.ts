@@ -356,6 +356,49 @@ describe('sketch move preview', () => {
     }
   });
 
+  it('S05: previews several objects at once and restores each one', () => {
+    const rig = buildSketchModeRig(basis, resolution);
+    try {
+      rig.setObjects(objects, ['ent_a', 'ent_c'], resolve);
+      const committed = committedGroupOf(rig);
+      const shown = (id: string) =>
+        committed.children.filter(
+          (child) =>
+            child.userData.sketchObjectId === id &&
+            child.userData.pickProxy !== true
+        );
+      for (let frame = 1; frame <= 3; frame += 1) {
+        rig.setPreviewObjects([
+          { id: 'ent_a', data: line({ y1: frame, y2: frame }) },
+          { id: 'ent_c', data: circle(20 + frame) }
+        ]);
+      }
+      // Both stored members are hidden; the unselected line draws as before.
+      expect(shown('ent_a').every((child) => !child.visible)).toBe(true);
+      expect(shown('ent_c').every((child) => !child.visible)).toBe(true);
+      expect(shown('ent_b').every((child) => child.visible)).toBe(true);
+      const preview = previewGroupOf(rig);
+      const drawn = new Set(
+        preview.children
+          .filter((child) => child.name !== 'sketch-preview-points')
+          .map((child) => child.userData.sketchObjectId as string)
+      );
+      expect(drawn).toEqual(new Set(['ent_a', 'ent_c']));
+
+      // Narrowing to one member brings the other back.
+      rig.setPreviewObjects([{ id: 'ent_c', data: circle(40) }]);
+      expect(shown('ent_a').every((child) => child.visible)).toBe(true);
+      expect(shown('ent_c').every((child) => !child.visible)).toBe(true);
+
+      // An empty list ends the preview.
+      rig.setPreviewObjects([]);
+      expect(preview.children).toHaveLength(0);
+      expect(shown('ent_c').every((child) => child.visible)).toBe(true);
+    } finally {
+      rig.dispose();
+    }
+  });
+
   it('a full redraw clears any preview', () => {
     const rig = buildSketchModeRig(basis, resolution);
     try {

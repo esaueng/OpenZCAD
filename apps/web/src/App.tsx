@@ -27991,6 +27991,71 @@ export function App() {
     }
   }
 
+  /**
+   * S05: a multi-selection dragged together, written as one edit and one
+   * undo step through the same solver path a single drag takes. The drag
+   * names every member it moved, so selecting something else before the
+   * edit answers does not drop the move.
+   */
+  async function handleMoveSketchSelection(
+    updates: { objectId: string; data: SketchObjectData }[]
+  ): Promise<boolean> {
+    const base = managerRef.current?.document;
+    const target = sketchEntityEditTarget(
+      interactionRef.current,
+      updates[0]?.objectId
+    );
+    if (!base || !target || !updates.length || sketchSolving || geometryBusy)
+      return false;
+    const sketchId = target.sketchId as SketchId;
+    if (!requireCurrentSketchGeometry(sketchId)) return false;
+    // Construction geometry stays construction, as for a single drag.
+    const moved = updates.map(({ objectId, data }) => {
+      const stored = ownEntry(base.nodes, objectId);
+      return {
+        objectId: objectId as EntityId,
+        data:
+          stored?.kind === 'sketch-object' && stored.data.construction
+            ? { ...data, construction: true }
+            : data
+      };
+    });
+    setSketchSolving(true);
+    setSketchEditError(null);
+    setSketchDiagnosticPoints([]);
+    try {
+      const { sketchSelectionMoveCommands } =
+        await import('./lib/sketch/editing');
+      const { label, commands } = await sketchSelectionMoveCommands(
+        base,
+        sketchId,
+        moved,
+        (document, id, anchor) =>
+          geometry.solveSketch(document, id, anchor ? { anchor } : undefined)
+      );
+      // A move that changed nothing records nothing.
+      if (!commands.length) return true;
+      if (await commitSketchEdit(base, sketchId, commands, label)) {
+        setStatus(`Moved ${updates.length} entities.`);
+        setSketchSolveStatus(null);
+        return true;
+      }
+      return false;
+    } catch (error) {
+      if (error instanceof FeatureBuildError) recordHistoryFailure(error, base);
+      const message = errorMessage(error, 'The selection could not be moved.');
+      if (
+        interactionRef.current.mode === 'sketch' &&
+        interactionRef.current.session.sketchId === sketchId
+      )
+        setSketchEditError(message);
+      setStatus(message);
+      return false;
+    } finally {
+      setSketchSolving(false);
+    }
+  }
+
   async function handleConvertLegacySketchObject() {
     const base = managerRef.current?.document;
     const target = sketchEntityEditTarget(interactionRef.current);
@@ -44865,6 +44930,7 @@ export function App() {
             onSketchMoveCommit={(objectId, data, verb) =>
               handleUpdateSketchEntity(data, verb, objectId)
             }
+            onSketchSelectionMoveCommit={handleMoveSketchSelection}
             onSketchSelectObject={(
               objectId,
               snapPoint,

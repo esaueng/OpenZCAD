@@ -540,6 +540,22 @@ describe('settings number fields', () => {
   });
 });
 
+describe('settings layout choice', () => {
+  it('names the phone layout plainly, as the iOS app ships it', () => {
+    // "Phone (preview)" and "Phone is an early preview." outlived the
+    // preview (N13); the choice is still this device's alone.
+    renderSettings(null, { initialSection: 'appearance' });
+    const layout = screen.getByRole('radiogroup', { name: 'Layout' });
+    expect(
+      within(layout)
+        .getAllByRole('radio')
+        .map((radio) => radio.closest('label')?.textContent)
+    ).toEqual(['Automatic', 'Phone', 'Full']);
+    expect(screen.getByText('This device only.')).toBeInTheDocument();
+    expect(screen.queryByText(/preview/i)).toBeNull();
+  });
+});
+
 describe('settings navigation', () => {
   it('lets Appearance break only at its syllable in the phone rail', async () => {
     renderSettings();
