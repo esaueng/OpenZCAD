@@ -28,8 +28,9 @@ export const TRAY_TOOL_LIMIT = 4;
 const ONE_WORD: Partial<Record<ToolId, string>> = {
   'datum-csys': 'Coordinate',
   'gear-teeth': 'Teeth',
-  // `short` is "Points", which "Point pattern" does not contain.
-  'point-pattern': 'Point'
+  // `short` is "Points", which "Point pattern" does not contain; "Point"
+  // is the datum Point's word already.
+  'point-pattern': 'Pattern'
 };
 
 export function compactToolLabel(tool: ToolId): string {

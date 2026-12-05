@@ -67,7 +67,7 @@ describe('the All tools sheet', () => {
     const csys = screen.getByRole('button', { name: 'Coordinate system' });
     expect(csys).toHaveTextContent(/^Coordinate$/);
     const points = screen.getByRole('button', { name: 'Point pattern' });
-    expect(points).toHaveTextContent(/^Point$/);
+    expect(points).toHaveTextContent(/^Pattern$/);
   });
 
   it('leads with the recent row, and searches', () => {

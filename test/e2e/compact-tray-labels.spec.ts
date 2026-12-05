@@ -423,28 +423,58 @@ test('keeps a chip’s focus ring whole and its press still under reduced motion
   await expect(measure).toBeVisible({ timeout: 60_000 });
   await waitForSheetToSettle(page);
 
-  // The verbs' scroller clips what overflows it: a chip's 2px ring at its
-  // 2px offset must fall inside, on every side of every chip that is in
-  // view (review of #2737: the ring of the first chip was cut on three
-  // sides).
-  const cut = await root.evaluate((element) => {
-    const scroller = element.querySelector('.compact-tray-tools')!;
-    const box = scroller.getBoundingClientRect();
-    return [...scroller.querySelectorAll('.compact-tray-button')].flatMap(
-      (chip) => {
-        const own = chip.getBoundingClientRect();
-        const ring = 4;
-        const name = chip.getAttribute('aria-label');
-        return [
-          own.left - ring < box.left - 0.5 ? `${name}: leading` : null,
-          own.right + ring > box.right + 0.5 ? `${name}: trailing` : null,
-          own.top - ring < box.top - 0.5 ? `${name}: top` : null,
-          own.bottom + ring > box.bottom + 0.5 ? `${name}: bottom` : null
-        ].filter((side): side is string => side !== null);
-      }
+  // Every container that clips (the verbs' scroller, the sheet's body,
+  // the sheet) must hold each chip's whole focus ring, as the keyboard
+  // draws it (review of #2737: the scroller cut it on three sides, then
+  // the body, flush with the row at peek, cut its top).
+  await page.keyboard.press('Shift');
+  const chips = root.locator('.compact-tray-button');
+  const cut: string[] = [];
+  for (let i = 0; i < (await chips.count()); i += 1) {
+    const chip = chips.nth(i);
+    await chip.focus();
+    cut.push(
+      ...(await chip.evaluate((element) => {
+        if (!element.matches(':focus-visible')) return ['no :focus-visible'];
+        const style = getComputedStyle(element);
+        const reach = Math.max(
+          0,
+          parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset)
+        );
+        const own = element.getBoundingClientRect();
+        const ring = {
+          left: own.left - reach,
+          right: own.right + reach,
+          top: own.top - reach,
+          bottom: own.bottom + reach
+        };
+        const name = element.getAttribute('aria-label');
+        const sides: string[] = [];
+        for (
+          let parent = element.parentElement;
+          parent && parent !== document.body;
+          parent = parent.parentElement
+        ) {
+          const clip = getComputedStyle(parent);
+          const box = parent.getBoundingClientRect();
+          const where = parent.className || parent.tagName;
+          if (clip.overflowX !== 'visible') {
+            if (ring.left < box.left - 0.5)
+              sides.push(`${name}: leading, ${where}`);
+            if (ring.right > box.right + 0.5)
+              sides.push(`${name}: trailing, ${where}`);
+          }
+          if (clip.overflowY !== 'visible') {
+            if (ring.top < box.top - 0.5) sides.push(`${name}: top, ${where}`);
+            if (ring.bottom > box.bottom + 0.5)
+              sides.push(`${name}: bottom, ${where}`);
+          }
+        }
+        return sides;
+      }))
     );
-  });
-  expect(cut, 'focus ring sides the scroller cuts').toEqual([]);
+  }
+  expect(cut, 'focus ring sides a container cuts').toEqual([]);
 
   // A held press sinks the chip, except under reduced motion: the
   // system's preference or the app's own setting. Transitions off, so the

@@ -2274,6 +2274,15 @@
     }
   }
 
+  /* The ring sits just inside a labelled chip, as an on chip's already
+     does (on-state.css): the verbs' scroller and the sheet's body both
+     clip what stands outside it (the row starts flush with the body's top
+     at peek). */
+  .compact-tray
+    .compact-tray-button:has(> .compact-tray-caption):focus-visible {
+    outline-offset: -2px;
+  }
+
   .compact-tray-caption {
     display: block;
     max-width: 100%;
@@ -2321,11 +2330,6 @@
     display: flex;
     align-items: center;
     gap: var(--sp-1);
-    /* Room inside the scroller for a chip's 2px focus ring at its 2px
-       offset, which the scroller would otherwise clip; the margins give
-       the room back, so the chips stay where they were. */
-    padding: 4px;
-    margin: -4px;
     overflow-x: auto;
     overscroll-behavior-x: contain;
     scrollbar-width: none;
