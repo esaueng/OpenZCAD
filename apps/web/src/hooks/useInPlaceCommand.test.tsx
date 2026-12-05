@@ -2688,6 +2688,71 @@ describe('useInPlaceCommand: editing a stored feature', () => {
     expect(hook.result.current.slots.splitTools).toBeUndefined();
   });
 
+  // Re-check finding: two held tools with the same label ("Plane") are told
+  // apart by their planes, both for a collaborator's move and the user's own.
+  it("tells a Split's held tools apart by their planes, not their labels", () => {
+    const slanted = (at: string) => ({
+      fields: {
+        origin: { x: at, y: '0', z: '0' },
+        normal: { x: '1', y: '1', z: '0' }
+      },
+      label: 'Plane'
+    });
+    let held = [slanted('8')];
+    const options: UseInPlaceCommandOptions = {
+      ...setupOptions([], vi.fn()),
+      baseVersion: 1,
+      reseed: (edit) => ({
+        tool: 'split',
+        seed: { ...edit, slots: { ...edit.slots, splitTools: held } }
+      })
+    };
+    const hook = renderHook(
+      (props: UseInPlaceCommandOptions) => useInPlaceCommand(props),
+      { initialProps: options }
+    );
+    act(() =>
+      hook.result.current.edit('split', {
+        ...SEED,
+        values: {},
+        options: { planeMode: 'typed', keepOriginal: 'no' },
+        slots: { ...SEED.slots, splitTools: [slanted('8')] }
+      })
+    );
+    const origin = () =>
+      hook.result.current.slots.splitTools?.map((t) => t.fields.origin.x);
+    // A collaborator moves the untouched plane: the edit follows it.
+    held = [slanted('12')];
+    hook.rerender({ ...options, baseVersion: 2 });
+    expect(origin()).toEqual(['12']);
+    // The user's own replacement, also labelled "Plane", is theirs: a later
+    // change by someone else does not take it back.
+    act(() => {
+      hook.result.current.removeSplitTool(0);
+    });
+    act(() => {
+      hook.result.current.pickPlane({
+        kind: 'saved',
+        origin: { x: 10, y: 0, z: 0 },
+        normal: { x: 1, y: 1, z: 0 },
+        fields: {
+          origin: { x: '10', y: '0', z: '0' },
+          normal: { x: '1', y: '1', z: '0' }
+        }
+      });
+    });
+    act(() => {
+      hook.result.current.setOption('planeMode', 'picked');
+    });
+    act(() => {
+      hook.result.current.holdSplitTool();
+    });
+    expect(origin()).toEqual(['10']);
+    held = [slanted('4')];
+    hook.rerender({ ...options, baseVersion: 3 });
+    expect(origin()).toEqual(['10']);
+  });
+
   it('takes picks re-pointed by someone else unless the user repicked them', () => {
     const body = (bodyId: string, size = 1) => ({
       bodyId: bodyId as BodyId,

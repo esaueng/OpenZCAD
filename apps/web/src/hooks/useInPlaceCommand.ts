@@ -1838,11 +1838,15 @@ export function useInPlaceCommand(
         // M11 (v167): so do a Split's held tools, while the user has not
         // changed them: a collaborator's tool replaced since is not written
         // back over by an edit that never touched it.
-        const heldNow = slotIdentity(splitTools ?? []);
-        if (heldNow === slotIdentity(baseline.slots.splitTools ?? [])) {
+        // Compared whole: a held tool's `fields` are its plane, which
+        // `slotIdentity` would drop as placement.
+        const heldIdentity = (held: readonly SplitToolHold[] | undefined) =>
+          JSON.stringify(held ?? []);
+        const heldNow = heldIdentity(splitTools);
+        if (heldNow === heldIdentity(baseline.slots.splitTools)) {
           const liveHeld = live.slots.splitTools ?? [];
           nextBaseline.slots = { ...nextBaseline.slots, splitTools: liveHeld };
-          if (slotIdentity(liveHeld) !== heldNow) {
+          if (heldIdentity(liveHeld) !== heldNow) {
             splitTools = liveHeld.length ? [...liveHeld] : undefined;
             changed = true;
           }
