@@ -512,8 +512,7 @@
 }
 
 .start-screen[data-shell='compact']
-  .start-tile.start-tile-project:is(:hover, :active):not(
-    .is-dragging,
+  .start-tile.start-tile-project:is(:hover, :active):not(.is-dragging):not(
     :has(.start-tile-open:focus-visible)
   ) {
   box-shadow: none;
