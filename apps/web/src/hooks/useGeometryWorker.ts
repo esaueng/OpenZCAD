@@ -514,7 +514,8 @@ export interface GeometryWorkerApi {
    * leaving it out sections bodies that are not on screen.
    *
    * `signal` withdraws the request: one still queued in the worker is
-   * skipped, one already running stops at its next solid, and the promise
+   * skipped, one already running stops at its next safe point (a source
+   * read or a feature of its build, or the next solid), and the promise
    * rejects.
    *
    * `deferBoundaryCheck` answers before the boundary is checked: regions
@@ -530,7 +531,8 @@ export interface GeometryWorkerApi {
   /**
    * The boundary verdicts a `deferBoundaryCheck` section left pending, in
    * its regions' order; `null` when they can no longer be settled (a newer
-   * section, a changed model). `signal` withdraws it as above.
+   * section, a changed model). `signal` withdraws it as above; one already
+   * running stops between two of its probes.
    */
   sectionBoundary(
     document: ProjectDocument,

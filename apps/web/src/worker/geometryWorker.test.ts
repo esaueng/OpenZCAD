@@ -2692,11 +2692,17 @@ describe('geometry worker rebuild coordination', () => {
       .calls[0] as unknown as [
       ProjectDocument,
       string,
-      { cancellation: { isCancelled(): boolean } }
+      {
+        cancellation: { isCancelled(): boolean };
+        yieldControl?: () => Promise<void> | void;
+      }
     ];
     expect(checked).toEqual(document);
     expect(token).toBe('section-boundary:7');
     expect(options.cancellation.isCancelled()).toBe(false);
+    // It yields as it goes, so the message that withdraws it is read while
+    // it runs, not after every curved edge has been checked.
+    expect(options.yieldControl).toBeTypeOf('function');
   });
 
   it('reports a refused section as a failure the caller can show', async () => {

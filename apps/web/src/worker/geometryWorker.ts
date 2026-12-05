@@ -2026,13 +2026,16 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
         return;
       }
       if (request.type === 'section-boundary') {
+        // Yields between probes, so a newer cut or an edit withdraws it
+        // (`cancel`) without waiting for every curved edge to be checked.
         const boundaries = await exact.checkSectionBoundary(
           document,
           request.token,
           {
             cancellation: {
               isCancelled: () => cancelledRequests.has(request.requestId)
-            }
+            },
+            yieldControl: geometryYield()
           }
         );
         post({

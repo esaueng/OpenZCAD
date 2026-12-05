@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import {
   addPrimitiveFeature,
@@ -7,7 +8,12 @@ import {
   transformBody
 } from '@openzcad/document-core';
 import { toBodyId, toUserId } from '@openzcad/shared';
-import type { BodyId, ProjectDocument, UnitSystem } from '@openzcad/shared';
+import type {
+  BodyId,
+  ImportedSourceReference,
+  ProjectDocument,
+  UnitSystem
+} from '@openzcad/shared';
 import {
   createExactKernelAdapter,
   type ExactKernelAdapter
@@ -676,5 +682,303 @@ describe('sectionOutline on release', () => {
     expect(after.regions.map((region) => region.area)).toEqual(
       before.regions.map((region) => region.area)
     );
+  }, 180_000);
+
+  /** A referenced import of a 10-cube's STEP text, which `resolve` serves. */
+  async function referencedCube(): Promise<{
+    ref: ImportedSourceReference;
+    bytes: Uint8Array;
+  }> {
+    const exact = await kernel();
+    const cube = addPrimitiveFeature(
+      createProjectDocument('Cube', toUserId('user_section')),
+      {
+        name: 'cube',
+        primitiveKind: 'box',
+        dimensions: { width: 10, height: 10, depth: 10 }
+      }
+    );
+    const bytes = new TextEncoder().encode(
+      await exact.exportStep(cube, cube.bodyOrder)
+    );
+    return {
+      bytes,
+      ref: {
+        marker: 'openzcad-source-ref',
+        version: 1,
+        hashAlgorithm: 'sha256',
+        checksumSha256: createHash('sha256').update(bytes).digest('hex'),
+        logicalBytes: bytes.byteLength
+      }
+    };
+  }
+
+  /** `cylinders` upright r = 2 cylinders in a row, then (optionally) an import. */
+  function withCylinders(
+    doc: ProjectDocument,
+    xs: readonly number[]
+  ): ProjectDocument {
+    for (const x of xs) {
+      doc = addPrimitiveFeature(doc, {
+        name: `pin ${x}`,
+        primitiveKind: 'cylinder',
+        dimensions: { radius: 2, height: 10 }
+      });
+      doc = transformBody(doc, {
+        name: `Place pin ${x}`,
+        targetBodyId: doc.bodyOrder.at(-1)!,
+        translation: { x, y: 0, z: 0 }
+      }).document;
+    }
+    return doc;
+  }
+
+  function importing(
+    doc: ProjectDocument,
+    ref: ImportedSourceReference
+  ): ProjectDocument {
+    return importStepBody(doc, {
+      name: 'Imported',
+      artifactId: 'artifact_release_cube',
+      sourceName: 'cube.step',
+      stepSourceRef: ref
+    }).document;
+  }
+
+  /** Rejects when `promise` has not settled within `ms`. */
+  function within<T>(promise: Promise<T>, ms: number): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    return Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error(`still blocked after ${ms} ms`)),
+          ms
+        );
+      })
+    ]).finally(() => clearTimeout(timer));
+  }
+
+  const cancelled = (error: unknown) =>
+    kernelRefusalCategoryOf(error) === 'cancelled';
+
+  it('stops a withdrawn section at a stalled source read, and the queued sync runs', async () => {
+    const { ref, bytes } = await referencedCube();
+    const document = withCylinders(
+      importing(createProjectDocument('Stall', toUserId('user_section')), ref),
+      [30]
+    );
+    let stalling = true;
+    let release: (() => void) | undefined;
+    let reads = 0;
+    const exact = await createExactKernelAdapter({
+      resolveSourceBytes: async () => {
+        reads += 1;
+        if (stalling) {
+          await new Promise<void>((resolve) => {
+            release = resolve;
+          });
+        }
+        return bytes;
+      }
+    });
+    try {
+      let withdrawn = false;
+      const section = exact.sectionOutline(document, at(3), undefined, {
+        cancellation: { isCancelled: () => withdrawn }
+      });
+      await vi.waitFor(() => expect(reads).toBe(1));
+      // Withdrawn while its source read is stalled; an edit queues behind.
+      withdrawn = true;
+      stalling = false;
+      const synced = exact.syncDocument(document);
+      await expect(within(section, 10_000)).rejects.toSatisfy(cancelled);
+      const derived = await within(synced, 60_000);
+      expect(Object.keys(derived.bodyRepresentations)).toHaveLength(2);
+      // The history is whole: the same cut as an adapter that never stalled.
+      const after = await exact.sectionOutline(document, at(3));
+      const fresh = await createExactKernelAdapter({
+        resolveSourceBytes: async () => bytes
+      });
+      try {
+        const expected = await fresh.sectionOutline(document, at(3));
+        expect(after.regions.map((region) => region.area)).toEqual(
+          expected.regions.map((region) => region.area)
+        );
+        expect(after.regions).toHaveLength(2);
+      } finally {
+        fresh.dispose();
+      }
+    } finally {
+      release?.();
+      exact.dispose();
+    }
+  }, 180_000);
+
+  it('stops a withdrawn section between features of its replay', async () => {
+    const exact = await createExactKernelAdapter();
+    try {
+      const { document } = twoBars();
+      let withdrawn = false;
+      let turns = 0;
+      // The cut itself: never reached when the replay before it stops.
+      const section = vi.spyOn(
+        exact as unknown as { sectionBuild: () => unknown },
+        'sectionBuild'
+      );
+      try {
+        // Nothing is cached yet: the whole history replays first.
+        await expect(
+          exact.sectionOutline(document, XY_AT_3, undefined, {
+            cancellation: { isCancelled: () => withdrawn },
+            yieldControl: () => {
+              turns += 1;
+              withdrawn = true;
+            }
+          })
+        ).rejects.toSatisfy(cancelled);
+        expect(turns).toBeGreaterThan(0);
+        expect(section).not.toHaveBeenCalled();
+      } finally {
+        section.mockRestore();
+      }
+      const derived = await exact.syncDocument(document);
+      expect(Object.keys(derived.bodyRepresentations)).toHaveLength(2);
+      const after = await exact.sectionOutline(document, XY_AT_3);
+      const expected = await (await kernel()).sectionOutline(document, XY_AT_3);
+      expect(after.regions.map((region) => region.area)).toEqual(
+        expected.regions.map((region) => region.area)
+      );
+    } finally {
+      exact.dispose();
+    }
+  }, 180_000);
+
+  /** The verdicts a deferred section settles to, as the app reads them. */
+  async function settledBoundaries(
+    exact: ExactKernelAdapter,
+    document: ProjectDocument,
+    plane: ReturnType<typeof at>
+  ): Promise<ReadonlyArray<'exact' | 'approximate'> | null> {
+    const deferred = await exact.sectionOutline(document, plane, undefined, {
+      deferBoundaryCheck: true
+    });
+    if (!deferred.boundaryCheck) {
+      return deferred.regions.map((region) => region.boundary);
+    }
+    return exact.checkSectionBoundary(document, deferred.boundaryCheck.token);
+  }
+
+  it('settles to the immediate verdict past a source that is not available yet', async () => {
+    const { ref } = await referencedCube();
+    const exact = await createExactKernelAdapter({
+      resolveSourceBytes: async () => {
+        throw new Error('The source could not be fetched.');
+      }
+    });
+    try {
+      // A cylinder the import does not touch, after it and before it.
+      for (const document of [
+        withCylinders(
+          importing(
+            createProjectDocument('After', toUserId('user_section')),
+            ref
+          ),
+          [30]
+        ),
+        withCylinders(
+          importing(
+            withCylinders(
+              createProjectDocument('Around', toUserId('user_section')),
+              [30]
+            ),
+            ref
+          ),
+          [40]
+        )
+      ]) {
+        await exact.syncDocument(document);
+        const immediate = await exact.sectionOutline(document, at(3));
+        expect(immediate.regions.length).toBeGreaterThan(0);
+        expect(immediate.regions.map((region) => region.boundary)).toEqual(
+          immediate.regions.map(() => 'exact')
+        );
+        expect(await settledBoundaries(exact, document, at(3))).toEqual(
+          immediate.regions.map((region) => region.boundary)
+        );
+      }
+    } finally {
+      exact.dispose();
+    }
+  }, 180_000);
+
+  it('gives a turn between probes, and a withdrawn check stops there', async () => {
+    const exact = await createExactKernelAdapter();
+    try {
+      const document = withCylinders(
+        createProjectDocument('Pins', toUserId('user_section')),
+        [0, 10, 20, 30]
+      );
+      await exact.syncDocument(document);
+      const immediate = await exact.sectionOutline(document, at(3));
+      const deferred = await exact.sectionOutline(document, at(3), undefined, {
+        deferBoundaryCheck: true
+      });
+      const token = deferred.boundaryCheck!.token;
+      let withdrawn = false;
+      const distance = vi.spyOn(RemusKernel.prototype, 'pointToSolidDistance');
+      try {
+        await expect(
+          exact.checkSectionBoundary(document, token, {
+            cancellation: { isCancelled: () => withdrawn },
+            yieldControl: () => {
+              // The message that withdraws it is read during the first turn
+              // after a probe.
+              if (distance.mock.calls.length > 0) withdrawn = true;
+            }
+          })
+        ).rejects.toSatisfy(cancelled);
+        expect(distance).toHaveBeenCalledTimes(1);
+      } finally {
+        distance.mockRestore();
+      }
+      // Stopped, not settled: asked again, it reaches the immediate verdict.
+      expect(await exact.checkSectionBoundary(document, token)).toEqual(
+        immediate.regions.map((region) => region.boundary)
+      );
+    } finally {
+      exact.dispose();
+    }
+  }, 180_000);
+
+  it('releases the witness meshes of replaced solids when the model rebuilds', async () => {
+    const exact = await createExactKernelAdapter();
+    const witnesses = () =>
+      (
+        exact as unknown as {
+          sectionWitnessMeshes: { size: number } | null;
+        }
+      ).sectionWitnessMeshes?.size ?? 0;
+    try {
+      const document = barBoredAt(10);
+      await exact.syncDocument(document);
+      const { regions } = await exact.sectionOutline(document, at(3));
+      expect(witnesses()).toBe(1);
+      // An unchanged rebuild keeps it; Section off, the bar moves in the
+      // same project: no section is asked for again, and the old bar's
+      // mesh is let go.
+      await exact.syncDocument(document);
+      expect(witnesses()).toBe(1);
+      const moved = transformBody(document, {
+        name: 'Shift bar',
+        targetBodyId: toBodyId(regions[0]!.bodyId),
+        translation: { x: 1, y: 0, z: 0 }
+      }).document;
+      expect(moved.projectId).toBe(document.projectId);
+      await exact.syncDocument(moved);
+      expect(witnesses()).toBe(0);
+    } finally {
+      exact.dispose();
+    }
   }, 180_000);
 });

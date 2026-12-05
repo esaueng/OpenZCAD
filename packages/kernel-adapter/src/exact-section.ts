@@ -594,6 +594,39 @@ export function sectionBoundaryVerdict(
   solid: number,
   probes: SectionBoundaryProbes
 ): SectionBoundaryFidelity {
+  const steps = boundaryVerdictSteps(kernel, solid, probes);
+  for (;;) {
+    const step = steps.next();
+    if (step.done) return step.value;
+  }
+}
+
+/**
+ * {@link sectionBoundaryVerdict}, awaiting `between` before each probe, so
+ * that a check of many curved edges can let a caller read its messages
+ * and stop it — `between` throws to stop it. The verdict is the same.
+ */
+export async function sectionBoundaryVerdictCooperatively(
+  kernel: Pick<ExactSectionKernel, 'pointToSolidDistance'>,
+  solid: number,
+  probes: SectionBoundaryProbes,
+  between: () => Promise<void> | void
+): Promise<SectionBoundaryFidelity> {
+  const steps = boundaryVerdictSteps(kernel, solid, probes);
+  for (;;) {
+    const paused = between();
+    if (paused) await paused;
+    const step = steps.next();
+    if (step.done) return step.value;
+  }
+}
+
+/** The verdict, one probe per step. */
+function* boundaryVerdictSteps(
+  kernel: Pick<ExactSectionKernel, 'pointToSolidDistance'>,
+  solid: number,
+  probes: SectionBoundaryProbes
+): Generator<void, SectionBoundaryFidelity, void> {
   if (probes.kind === 'planar') {
     return 'exact';
   }
@@ -602,6 +635,7 @@ export function sectionBoundaryVerdict(
   }
   const { points, tolerance } = probes;
   for (let i = 0; i + 2 < points.length; i += 3) {
+    if (i > 0) yield;
     let distance: number;
     try {
       distance = kernel.pointToSolidDistance(

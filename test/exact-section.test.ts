@@ -3,6 +3,7 @@ import { writeDxf } from '@openzcad/io-dxf';
 import {
   exactSolidSection,
   sectionBoundaryVerdict,
+  sectionBoundaryVerdictCooperatively,
   sectionDxfEntities,
   sectionPlaneFrame,
   SectionWitnessMeshCache,
@@ -959,6 +960,42 @@ describe('the deferred boundary check', () => {
     expect(sectionBoundaryVerdict(kernel, bar, deferred.boundaryProbes!)).toBe(
       'approximate'
     );
+  });
+
+  it('gives a turn between probes, reaches the same verdict, and stops when told', async () => {
+    const bar = boredBar();
+    const deferred = expectOk(
+      exactSolidSection(kernel, bar, cut, { deferBoundaryCheck: true })
+    );
+    const probes = deferred.boundaryProbes!;
+    expect(probes.kind).toBe('probes');
+    const count = probes.kind === 'probes' ? probes.points.length / 3 : 0;
+    expect(count).toBeGreaterThan(1);
+    const distance = vi.spyOn(kernel, 'pointToSolidDistance');
+    try {
+      const turns: number[] = [];
+      const verdict = await sectionBoundaryVerdictCooperatively(
+        kernel,
+        bar,
+        probes,
+        () => {
+          turns.push(distance.mock.calls.length);
+        }
+      );
+      expect(verdict).toBe(sectionBoundaryVerdict(kernel, bar, probes));
+      // One turn before each probe.
+      expect(turns).toEqual(Array.from({ length: count }, (_, i) => i));
+      distance.mockClear();
+      const stop = new Error('superseded');
+      await expect(
+        sectionBoundaryVerdictCooperatively(kernel, bar, probes, async () => {
+          if (distance.mock.calls.length > 0) throw stop;
+        })
+      ).rejects.toBe(stop);
+      expect(distance).toHaveBeenCalledTimes(1);
+    } finally {
+      distance.mockRestore();
+    }
   });
 
   it('settles a solid with no curved face at once', () => {

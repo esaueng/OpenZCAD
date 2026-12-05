@@ -232,13 +232,15 @@ export type {
 /** How `sectionOutline` runs; every field is optional. */
 export interface SectionOutlineOptions {
   /**
-   * Stops the section between solids: it rejects typed as a cancelled
-   * build (`isBuildCancelled`), and reports nothing.
+   * Stops the section at the next safe point — a source read or a feature
+   * boundary of its build, or between solids: it rejects typed as a
+   * cancelled build (`isBuildCancelled`), and reports nothing.
    */
   cancellation?: BuildCancellationSignal;
   /**
-   * Called between solids, so a caller can read its messages — a newer
-   * section that supersedes this one — while a large model is cut.
+   * Called between features of the build and between solids, so a caller
+   * can read its messages — a newer section that supersedes this one —
+   * while a large model is built and cut.
    */
   yieldControl?: () => Promise<void> | void;
   /**
@@ -1476,11 +1478,19 @@ export interface ExactKernelAdapter {
    * the immediate check would have given it. `null` when the token is not
    * the latest deferred section's, or the build no longer holds the solids
    * it was cut from — the boundary then stays unverified, never exact.
+   *
+   * `cancellation` stops it at the next safe point — a source read or a
+   * feature boundary of its build, or between two probes — rejecting typed
+   * as a cancelled build; `yieldControl` is awaited at each of those, so a
+   * caller can read the message that withdraws it.
    */
   checkSectionBoundary(
     document: ProjectDocument,
     token: string,
-    options?: { cancellation?: BuildCancellationSignal }
+    options?: {
+      cancellation?: BuildCancellationSignal;
+      yieldControl?: () => Promise<void> | void;
+    }
   ): Promise<SectionBoundaryReport>;
   /**
    * The same section written as a DXF R12 drawing in millimetres (or
@@ -3359,6 +3369,16 @@ interface ExportBuildState {
    * document can build clean once it arrives, with nothing changed.
    */
   waiting: boolean;
+}
+
+/**
+ * How an export build runs for a request that can be withdrawn: the
+ * request's own cancellation, checked at each source read and feature
+ * boundary as a sync checks it, and a turn for the caller between features.
+ */
+interface ExportBuildRun {
+  cancellation?: BuildCancellationSignal;
+  yieldControl?: () => Promise<void> | void;
 }
 
 /**
@@ -8606,6 +8626,13 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
             }
           : {})
       });
+      // Section witness meshes of solids this rebuild replaced are of
+      // geometry that is gone: released now, not at the next section, which
+      // may never come (Section turned off).
+      this.sectionWitnessMeshes?.retain(
+        kernel,
+        new Set([...build.shapes.values()].flatMap((shape) => shape.solids))
+      );
       this.currentMassSnapshot = {
         projectId: document.projectId,
         version: document.version,
@@ -8736,10 +8763,11 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       build: ExactBuildResult,
       state: ExportBuildState
     ) => T,
-    lineageDemand?: readonly BodyId[]
+    lineageDemand?: readonly BodyId[],
+    run?: ExportBuildRun
   ): Promise<T> {
     return this.runHistoryJob(() =>
-      this.withOwnedExportBuild(document, operate, lineageDemand)
+      this.withOwnedExportBuild(document, operate, lineageDemand, run)
     );
   }
 
@@ -8750,16 +8778,27 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       build: ExactBuildResult,
       state: ExportBuildState
     ) => T,
-    lineageDemand?: readonly BodyId[]
+    lineageDemand?: readonly BodyId[],
+    run: ExportBuildRun = {}
   ): Promise<T> {
-    const { sources, pinned } = await this.prefetchImportSources(document);
+    // A withdrawn request stops at the next safe point of its build too —
+    // a source read, a feature boundary — exactly as a superseded sync
+    // does: the replay is transactional (no checkpoint of a partial build
+    // is kept), and nothing below has run, so there is no scratch to retire.
+    const cancellation = this.historySignal(run.cancellation);
+    const { sources, pinned } = await this.prefetchImportSources(
+      document,
+      cancellation
+    );
     const { kernel, build, transient } = await this.buildWithHistoryCache(
       document,
       sources,
       pinned,
       undefined,
       undefined,
-      lineageDemand
+      lineageDemand,
+      cancellation,
+      run.yieldControl
     );
     try {
       // Awaited, so that an operation which yields between kernel calls (a
@@ -10446,68 +10485,160 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     throwIfBuildCancelled(options.cancellation);
     const section = await loadSectionModule();
     throwIfBuildCancelled(options.cancellation);
-    return this.withExportBuild(document, async (kernel, build) => {
-      const { regions, refusals, pending } = await this.sectionBuild(
-        section,
-        kernel,
-        build,
-        document,
-        plane,
-        bodyIds,
-        options
-      );
-      if (!options.deferBoundaryCheck) {
-        return { plane, regions, refusals };
-      }
-      // A newer deferred section replaces the older one's pending check.
-      this.pendingSectionBoundary = null;
-      if (!regions.some((region) => region.boundaryPending)) {
-        return { plane, regions, refusals };
-      }
-      this.sectionBoundarySerial += 1;
-      const token = `section-boundary:${this.sectionBoundarySerial}`;
-      this.pendingSectionBoundary = { token, kernel, regions: pending };
-      return { plane, regions, refusals, boundaryCheck: { token } };
-    });
+    const run: ExportBuildRun = {
+      ...(options.cancellation ? { cancellation: options.cancellation } : {}),
+      ...(options.yieldControl ? { yieldControl: options.yieldControl } : {})
+    };
+    return this.withExportBuild(
+      document,
+      async (kernel, build) => {
+        const { regions, refusals, pending } = await this.sectionBuild(
+          section,
+          kernel,
+          build,
+          document,
+          plane,
+          bodyIds,
+          options
+        );
+        if (!options.deferBoundaryCheck) {
+          return { plane, regions, refusals };
+        }
+        // A newer deferred section replaces the older one's pending check.
+        this.pendingSectionBoundary = null;
+        // The check that follows runs on the NEXT build of this document,
+        // which holds only the solids the last retained checkpoint holds:
+        // the rest (past a source still to come, past the checkpoints) are
+        // retired with this job's scratch and rebuilt under new handles.
+        // Their probes are measured now, against the solid they were taken
+        // from, so the verdict is the immediate one whatever comes next.
+        const retained = this.checkpointedSolids();
+        const between = this.boundaryCheckpoint(
+          this.historySignal(options.cancellation),
+          options.yieldControl
+        );
+        for (const [index, entry] of pending.entries()) {
+          if (typeof entry.boundary === 'string') continue;
+          if (retained.has(entry.solid)) continue;
+          const verdict = await section.sectionBoundaryVerdictCooperatively(
+            kernel,
+            entry.solid,
+            entry.boundary,
+            between
+          );
+          entry.boundary = verdict;
+          const { boundaryPending: _settled, ...region } = regions[index]!;
+          regions[index] = { ...region, boundary: verdict };
+        }
+        if (!regions.some((region) => region.boundaryPending)) {
+          return { plane, regions, refusals };
+        }
+        this.sectionBoundarySerial += 1;
+        const token = `section-boundary:${this.sectionBoundarySerial}`;
+        this.pendingSectionBoundary = { token, kernel, regions: pending };
+        return { plane, regions, refusals, boundaryCheck: { token } };
+      },
+      undefined,
+      run
+    );
+  }
+
+  /**
+   * The solids the last retained checkpoint holds: those an operation's
+   * scratch retirement (`retireOperationScratch`) leaves alive, under the
+   * same handles, for the next build of an unchanged document.
+   */
+  private checkpointedSolids(): Set<number> {
+    const last = this.historyCheckpoints.at(-1);
+    return new Set(
+      last
+        ? [...last.snapshot.shapes.values()].flatMap((shape) => shape.solids)
+        : []
+    );
+  }
+
+  /** Between two boundary probes: a turn for the caller, then its cancel. */
+  private boundaryCheckpoint(
+    cancellation: BuildCancellationSignal | undefined,
+    yieldControl: (() => Promise<void> | void) | undefined
+  ): () => Promise<void> | void {
+    return () => {
+      const yielded = yieldControl?.();
+      if (!yielded) return throwIfBuildCancelled(cancellation);
+      return yielded.then(() => throwIfBuildCancelled(cancellation));
+    };
   }
 
   async checkSectionBoundary(
     document: ProjectDocument,
     token: string,
-    options: { cancellation?: BuildCancellationSignal } = {}
+    options: {
+      cancellation?: BuildCancellationSignal;
+      yieldControl?: () => Promise<void> | void;
+    } = {}
   ): Promise<SectionBoundaryReport> {
     throwIfBuildCancelled(options.cancellation);
     if (this.pendingSectionBoundary?.token !== token) return null;
-    const { sectionBoundaryVerdict } = await loadSectionModule();
-    return this.withExportBuild(document, (kernel, build) => {
-      const pending = this.pendingSectionBoundary;
-      if (pending?.token !== token) return null;
-      this.pendingSectionBoundary = null;
-      // The probes are points of THESE solids' sections: the verdict holds
-      // only while the build still holds the very same solids, in the same
-      // kernel, with the same faces.
-      if (pending.kernel !== kernel) return null;
-      for (const region of pending.regions) {
-        const shape = build.shapes.get(region.bodyId);
-        if (
-          !shape?.solids.includes(region.solid) ||
-          Array.from(kernel.getSolidFaces(region.solid)).join(',') !==
-            region.faces
-        )
+    const { sectionBoundaryVerdictCooperatively } = await loadSectionModule();
+    throwIfBuildCancelled(options.cancellation);
+    const run: ExportBuildRun = {
+      ...(options.cancellation ? { cancellation: options.cancellation } : {}),
+      ...(options.yieldControl ? { yieldControl: options.yieldControl } : {})
+    };
+    return this.withExportBuild(
+      document,
+      async (kernel, build) => {
+        const pending = this.pendingSectionBoundary;
+        if (pending?.token !== token) return null;
+        // The probes are points of THESE solids' sections: the verdict holds
+        // only while the build still holds the very same solids, in the same
+        // kernel, with the same faces. A region settled when it was cut
+        // measures nothing here, so its solid need not be held.
+        if (pending.kernel !== kernel) {
+          this.pendingSectionBoundary = null;
           return null;
-      }
-      const cancellation = this.historySignal(options.cancellation);
-      const boundaries: SectionBoundaryFidelity[] = [];
-      for (const region of pending.regions) {
-        throwIfBuildCancelled(cancellation);
-        boundaries.push(
-          typeof region.boundary === 'string'
-            ? region.boundary
-            : sectionBoundaryVerdict(kernel, region.solid, region.boundary)
+        }
+        for (const region of pending.regions) {
+          if (typeof region.boundary === 'string') continue;
+          const shape = build.shapes.get(region.bodyId);
+          if (
+            !shape?.solids.includes(region.solid) ||
+            Array.from(kernel.getSolidFaces(region.solid)).join(',') !==
+              region.faces
+          ) {
+            this.pendingSectionBoundary = null;
+            return null;
+          }
+        }
+        // Between probes the caller reads its messages — a newer cut, an
+        // edit — and a withdrawn check stops there. It stays pending until
+        // it is settled or superseded, so a check stopped only by this
+        // job's end (never by its own withdrawal) is not lost.
+        const between = this.boundaryCheckpoint(
+          this.historySignal(options.cancellation),
+          options.yieldControl
         );
-      }
-      return boundaries;
-    });
+        const boundaries: SectionBoundaryFidelity[] = [];
+        for (const region of pending.regions) {
+          boundaries.push(
+            typeof region.boundary === 'string'
+              ? region.boundary
+              : await sectionBoundaryVerdictCooperatively(
+                  kernel,
+                  region.solid,
+                  region.boundary,
+                  between
+                )
+          );
+        }
+        if (this.pendingSectionBoundary === pending) {
+          this.pendingSectionBoundary = null;
+        }
+        return boundaries;
+      },
+      undefined,
+      run
+    );
   }
 
   async exportSectionDxf(
