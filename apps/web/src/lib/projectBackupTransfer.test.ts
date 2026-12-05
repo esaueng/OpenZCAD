@@ -257,6 +257,58 @@ it('fits a gzip STEP source into a smaller bulk-export budget and still enforces
   ).rejects.toThrow('Invalid source blob.');
 });
 
+it('stores the sources a restore already decoded without decoding them on the page again', async () => {
+  const bytes = new TextEncoder().encode(
+    `ISO-10303-21;\n/* ${'decoded once '.repeat(512)} */\nEND-ISO-10303-21;`
+  );
+  const ref = await putSourceBlob(bytes);
+  const document = importStepBody(
+    createProjectDocument('Decoded once', toUserId('owner')),
+    {
+      name: 'STEP source',
+      sourceName: 'part.step',
+      artifactId: 'decoded_source',
+      stepSourceRef: ref
+    }
+  ).document;
+  const text = await createProjectBackup(document, false, undefined, {
+    localOnly: true
+  });
+  // Validation hands over each source's verified bytes.
+  const decodedSources = new Map<string, Uint8Array<ArrayBuffer>>();
+  const backup = await parseProjectBackup(text, { decodedSources });
+  expect([...decodedSources.keys()]).toEqual([ref.checksumSha256]);
+  expect(decodedSources.get(ref.checksumSha256)).toEqual(bytes);
+
+  // Base64 that cannot even be decoded: only the handed-over bytes can be
+  // what gets stored.
+  const copy = importProjectCopy(backup, toUserId('new-owner'));
+  copy.sources = copy.sources!.map((source) => ({ ...source, base64: '!' }));
+  globalThis.indexedDB = new IDBFactory();
+  await saveImportedProject(
+    copy,
+    new Map([
+      [ref.checksumSha256, new Blob([decodedSources.get(ref.checksumSha256)!])]
+    ])
+  );
+  expect(await loadSourceBlob(ref.checksumSha256)).toEqual(bytes);
+
+  // Bytes of another length are not taken: the page decodes the backup's own.
+  globalThis.indexedDB = new IDBFactory();
+  await expect(
+    saveImportedProject(
+      copy,
+      new Map([[ref.checksumSha256, new Blob([bytes.subarray(1)])]])
+    )
+  ).rejects.toThrow('invalid base64');
+  globalThis.indexedDB = new IDBFactory();
+  await saveImportedProject(
+    importProjectCopy(backup, toUserId('new-owner')),
+    new Map([[ref.checksumSha256, new Blob([bytes.subarray(1)])]])
+  );
+  expect(await loadSourceBlob(ref.checksumSha256)).toEqual(bytes);
+});
+
 it.each([undefined, 12000])(
   'bounds archived file reads with an optional declared size of %s',
   async (size) => {

@@ -2632,17 +2632,27 @@ export function loadProjectBackupFiles(
   ).then((files) => files ?? []);
 }
 
-/** All companion data commits with the new document so a failed import has no partial project. */
+/**
+ * All companion data commits with the new document so a failed import has no
+ * partial project. `decodedSources` holds source bytes the restore worker
+ * already decoded and verified, by checksum: those are stored as they are,
+ * and only a source missing there (or of another length) is decoded here.
+ */
 export async function saveImportedProject(
-  backup: ProjectBackup
+  backup: ProjectBackup,
+  decodedSources: ReadonlyMap<string, Blob> = new Map()
 ): Promise<void> {
   const { backupSourceBytes } = await import('./projectBackup');
   const sources: SourceBlobRecord[] = [];
   for (const source of backup.sources ?? []) {
+    const decoded = decodedSources.get(source.sha256);
     sources.push({
       checksumSha256: source.sha256,
       logicalBytes: source.logicalBytes,
-      body: new Blob([await backupSourceBytes(source)]),
+      body:
+        decoded && decoded.size === source.logicalBytes
+          ? decoded
+          : new Blob([await backupSourceBytes(source)]),
       createdAt: new Date().toISOString()
     });
   }
