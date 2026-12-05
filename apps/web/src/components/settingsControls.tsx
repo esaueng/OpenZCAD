@@ -2,18 +2,16 @@ import { useId, useState, type ReactNode } from 'react';
 
 /**
  * The building blocks every Settings page is made of, so each page reads the
- * same way: a short header, then titled groups of rows, each row a name, at
+ * same way: a title, then titled groups of rows, each row a name, at
  * most one line of hint, and one control on the right.
  */
 
 export function Section({
   title,
-  intro,
   wide = false,
   children
 }: {
   title: string;
-  intro: string;
   /** A page that is one wide table (the activity log) runs the frame. */
   wide?: boolean;
   children: ReactNode;
@@ -24,7 +22,6 @@ export function Section({
     >
       <header>
         <h2>{title}</h2>
-        <p>{intro}</p>
       </header>
       {children}
     </section>
@@ -378,7 +375,7 @@ export function MoreGroups({
   children: ReactNode;
 }) {
   return (
-    <details className="settings-more">
+    <details className="settings-more" data-fold={title}>
       <summary>{title}</summary>
       <div className="settings-more-body">{children}</div>
     </details>

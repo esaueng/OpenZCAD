@@ -3085,6 +3085,10 @@ test('models a parametric part and exports a true STEP file', { tag: '@ci-smoke'
       packageVersion: string;
       sourceCommit: string;
     };
+    app?: {
+      version: string;
+      sourceCommit: string;
+    };
     document: {
       projectId: string;
       ownerUserId: string;
@@ -3112,6 +3116,9 @@ test('models a parametric part and exports a true STEP file', { tag: '@ci-smoke'
   });
   expect(diagnostic.kernel.packageVersion).toMatch(/^\d+\.\d+\.\d+$/);
   expect(diagnostic.kernel.sourceCommit).toMatch(/^[0-9a-f]{40}$/);
+  // The app build beside the kernel: Settings no longer has to be read off.
+  expect(diagnostic.app?.version).toMatch(/^\d{4}\.\d+\.\d+/);
+  expect(diagnostic.app?.sourceCommit).toEqual(expect.any(String));
   expect(diagnosticText).not.toContain('user_e2e');
 
   // Parametric regen: change w and confirm the box volume follows (60->80 => 80*18*24).

@@ -15,6 +15,32 @@ const BUILD = {
 const CAPTURED_AT = '2026-07-30T12:00:00.000Z';
 
 describe('project diagnostic export', () => {
+  it('records the app build beside the kernel when given one', () => {
+    const manager = new CommandManager(
+      createProjectDocument('Private project', toUserId('user_private'))
+    );
+    manager.execute(
+      commandFactories.addPrimitive({
+        name: 'Cylinder',
+        primitiveKind: 'cylinder',
+        dimensions: { radius: 20, height: 40 }
+      })
+    );
+    const app = { version: '2026.1.453', sourceCommit: 'f'.repeat(40) };
+
+    const bundle = createProjectDiagnosticBundle(
+      manager.document,
+      { ...BUILD, app },
+      CAPTURED_AT
+    );
+
+    expect(bundle.app).toEqual(app);
+    // Callers that pass only the kernel keep the bundle as it was.
+    expect(
+      createProjectDiagnosticBundle(manager.document, BUILD, CAPTURED_AT)
+    ).not.toHaveProperty('app');
+  });
+
   it('keeps native feature geometry while removing account and cloud metadata', () => {
     const manager = new CommandManager(
       createProjectDocument('Private project', toUserId('user_private'))

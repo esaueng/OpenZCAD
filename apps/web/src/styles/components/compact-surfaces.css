@@ -1259,8 +1259,9 @@
   display: none;
 }
 
-/* A section's own heading repeats the pushed page's title. */
-.settings-page.is-compact-section .settings-section > header h2 {
+/* A section's own heading repeats the pushed page's title, and is all its
+   header holds, so the header goes and the first group starts the page. */
+.settings-page.is-compact-section .settings-section > header {
   display: none;
 }
 
