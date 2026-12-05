@@ -122,10 +122,14 @@ test('dragging a circle by its centre snaps it onto another centre', { tag: '@ci
   );
   const marker = page.locator('.sketch-snap-marker');
   await expect(marker).toBeVisible();
-  await expect(marker).toHaveAttribute('data-label', 'Center');
+  // S07: released there, the centres are joined; the hint says so first.
+  await expect(marker).toHaveAttribute('data-label', 'Center · coincident');
+  await expect(marker).toHaveAttribute('data-relation', 'coincident');
   await page.mouse.up();
 
-  await expect(page.getByRole('contentinfo')).toContainText('Moved circle.');
+  await expect(page.getByRole('contentinfo')).toContainText(
+    'Moved circle. Added coincident'
+  );
   // The editor re-keys on the document version, so its fields are the
   // stored centre, and the selection survived the drag.
   await expect(moved.editor.getByLabel('Center X')).toHaveValue(target.x);
