@@ -1407,8 +1407,9 @@ import {
 } from './lib/sectionAxisRange';
 import {
   SECTION_PICK_NOTHING,
-  SECTION_PICK_PROMPT,
-  sectionCutOnFace
+  sectionCutOnFace,
+  sectionPickRefusal as sectionPickRefusalFor,
+  sectionPickStatus
 } from './lib/sectionFacePick';
 import {
   SECTION_ON_PLANE_LABEL,
@@ -17244,39 +17245,36 @@ export function App() {
   }
 
   /**
-   * Why Pick cannot arm now, or null: nothing to cut, or something else
-   * owns the model's clicks (Assemble, a tool, a command, Measure, a sketch,
-   * a re-pick, a Move). The palette's row gives the same reason.
+   * Why Pick cannot arm now, or null (see {@link sectionPickRefusalFor}).
+   * The palette's row gives the same reason.
    */
   function sectionPickRefusal(): string | null {
-    if (!viewerBodies.some((body) => !body.consumed)) {
-      return SECTION_PICK_NOTHING;
-    }
-    // Assemble's viewport takes every primary click for its own picks.
-    if (assembleMode) return 'Pick a section plane in Build or View.';
-    return measuring ||
-      tool !== null ||
-      inPlaceRef.current.active ||
-      interaction.mode === 'sketch' ||
-      faceRepair !== null ||
-      datumRepair !== null ||
-      toFacePick !== null ||
-      extrudeEditRef.current !== null ||
-      movePreview !== null ||
-      commentPlacingRef.current
-      ? 'Finish or cancel what is open, then pick the section plane.'
-      : null;
+    return sectionPickRefusalFor({
+      cuttable: viewerBodies.some((body) => !body.consumed),
+      assemble: assembleMode,
+      dragging:
+        isOperationState(interaction) && interaction.phase === 'dragging',
+      busy:
+        measuring ||
+        tool !== null ||
+        inPlaceRef.current.active ||
+        interaction.mode === 'sketch' ||
+        faceRepair !== null ||
+        datumRepair !== null ||
+        toFacePick !== null ||
+        extrudeEditRef.current !== null ||
+        movePreview !== null ||
+        commentPlacingRef.current
+    });
   }
 
   /**
-   * The armed pick's prompt on the status line. Not in the compact View
-   * tray, which stands its own over the stage, with Cancel: the line is
-   * cleared there rather than say it twice.
+   * The armed pick's prompt on the status line (see
+   * {@link sectionPickStatus}). `miss`: a click on nothing.
    */
-  function promptSectionPick(immediate = false) {
-    setStatus(compactShell && viewMode ? '' : SECTION_PICK_PROMPT, {
-      immediate
-    });
+  function promptSectionPick({ immediate = false, miss = false } = {}) {
+    const text = sectionPickStatus(compactShell && viewMode, miss);
+    if (text !== null) setStatus(text, { immediate });
   }
 
   /**
@@ -17300,7 +17298,7 @@ export function App() {
       return;
     }
     setSectionPick(true);
-    promptSectionPick(true);
+    promptSectionPick({ immediate: true });
   }
 
   /**
@@ -17310,7 +17308,7 @@ export function App() {
    */
   function handleSectionPick(selection: TopologySelection | null) {
     if (!selection) {
-      promptSectionPick();
+      promptSectionPick({ miss: true });
       return;
     }
     if (sectionPickWhileUpdating()) return;

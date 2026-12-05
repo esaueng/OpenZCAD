@@ -23,6 +23,57 @@ export const SECTION_PICK_NOTHING =
 /** The status line for a pick that has no plane to cut on. */
 export const SECTION_PICK_REFUSAL = 'Pick a flat face or a plane';
 
+/** Why a pick cannot arm while the hand holds a handle mid-drag. */
+export const SECTION_PICK_DRAGGING =
+  'Let go of the handle, then pick the section plane.';
+
+/** What decides whether Pick can arm, as App reads it. */
+export interface SectionPickState {
+  /** A body on screen to cut. */
+  cuttable: boolean;
+  /** Assemble's viewport, which takes every primary click for its picks. */
+  assemble: boolean;
+  /** A handle's drag under way (the interaction's `dragging` phase). */
+  dragging: boolean;
+  /**
+   * Something else owns the model's clicks: a tool, a command, Measure, a
+   * sketch, a re-pick, a Move or a comment being placed.
+   */
+  busy: boolean;
+}
+
+/**
+ * Why Pick cannot arm now, or null. The panel's Pick, the compact tray's and
+ * the palette's row all give this reason.
+ */
+export function sectionPickRefusal(state: SectionPickState): string | null {
+  if (!state.cuttable) return SECTION_PICK_NOTHING;
+  if (state.assemble) return 'Pick a section plane in Build or View.';
+  // Arming stands the extrude's arrow and the face, edge and radius handles
+  // down, but not one the hand holds: its drag kept the pointer, changed
+  // the preview under the pick and wrote a value on release.
+  if (state.dragging) return SECTION_PICK_DRAGGING;
+  return state.busy
+    ? 'Finish or cancel what is open, then pick the section plane.'
+    : null;
+}
+
+/**
+ * The status line's text for an armed pick, or null to leave the line as
+ * it is. `miss`: a click that hit nothing, which keeps the pick armed.
+ * In the compact View tray the stage stands its own prompt, with Cancel,
+ * so arming clears the line rather than say it twice, and a miss leaves
+ * the line alone: a tap on nothing took the last tap's refusal down
+ * before its dwell.
+ */
+export function sectionPickStatus(
+  compactStage: boolean,
+  miss: boolean
+): string | null {
+  if (!compactStage) return SECTION_PICK_PROMPT;
+  return miss ? null : '';
+}
+
 type PickedBody = Pick<
   GeometryBodyRepresentation,
   'bodyId' | 'name' | 'topology'
