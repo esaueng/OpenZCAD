@@ -129,7 +129,9 @@ test('a new tool supersedes Finish while a drawn line settles', async ({
       document.body.dataset.heldSketchSolve = 'true';
       window.addEventListener(
         'release-sketch-solve',
-        () => Reflect.apply(post, this, args),
+        () => {
+          Reflect.apply(post, this, args);
+        },
         { once: true }
       );
     };
