@@ -2346,6 +2346,77 @@ describe('useGeometryWorker', () => {
       ).rejects.toMatchObject({ name: 'AbortError' });
     });
 
+    it('settles and withdraws a boundary check beside the sections', async () => {
+      installWorker();
+      const document = createProjectDocument('Curved cut', toUserId('user'));
+      const { result } = renderHook(() =>
+        useGeometryWorker({
+          manager: () => null,
+          onDerived: vi.fn(),
+          onError: vi.fn()
+        })
+      );
+      const worker = FakeWorker.instances[0]!;
+      const lastPosted = () =>
+        worker.postMessage.mock.calls.at(-1)![0] as {
+          type: string;
+          requestId: string;
+          token?: string;
+        };
+      const settled = result.current.sectionBoundary(document, 'cut-1');
+      const checkId = lastPosted().requestId;
+      expect(lastPosted()).toMatchObject({
+        type: 'section-boundary',
+        token: 'cut-1'
+      });
+      // A section reply for another request does not answer the check.
+      const section = result.current.sectionOutline(
+        document,
+        { origin: [0, 0, 0], normal: [0, 0, 1] },
+        []
+      );
+      const sectionId = lastPosted().requestId;
+      act(() => {
+        worker.emit({
+          type: 'section-boundary',
+          ok: true,
+          requestId: checkId,
+          report: ['exact', 'approximate']
+        });
+        worker.emit({
+          type: 'section',
+          ok: false,
+          requestId: sectionId,
+          error: 'No cut.'
+        });
+      });
+      await expect(settled).resolves.toEqual(['exact', 'approximate']);
+      await expect(section).rejects.toThrow('No cut.');
+
+      const controller = new AbortController();
+      const withdrawn = result.current.sectionBoundary(document, 'cut-2', {
+        signal: controller.signal
+      });
+      const withdrawnId = lastPosted().requestId;
+      controller.abort();
+      await expect(withdrawn).rejects.toMatchObject({ name: 'AbortError' });
+      expect(lastPosted()).toEqual({ type: 'cancel', requestId: withdrawnId });
+      // A late verdict finds nothing waiting for it.
+      act(() => {
+        worker.emit({
+          type: 'section-boundary',
+          ok: true,
+          requestId: withdrawnId,
+          report: ['exact']
+        });
+      });
+      await expect(
+        result.current.sectionBoundary(document, 'cut-3', {
+          signal: controller.signal
+        })
+      ).rejects.toMatchObject({ name: 'AbortError' });
+    });
+
     it('leaves an idle worker alone after a cancelled preview ends without a terminal state', () => {
       vi.useFakeTimers();
       installWorker();

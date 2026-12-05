@@ -42,6 +42,9 @@ const STATUS_LABELS = {
   // The kernel's section with chords where curves belong: not the display
   // preview, and not exact.
   approximate: 'Approximate',
+  // The kernel's section on screen, its curved edges still being checked:
+  // not yet exact, and never labelled so.
+  checking: 'Checking…',
   refused: 'Preview'
 } as const;
 
