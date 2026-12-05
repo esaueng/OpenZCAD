@@ -2246,7 +2246,7 @@
     justify-content: center;
     gap: 2px;
     padding: 4px 6px;
-    border-radius: 14px;
+    border-radius: var(--radius-md);
   }
 
   .compact-tray-caption {
