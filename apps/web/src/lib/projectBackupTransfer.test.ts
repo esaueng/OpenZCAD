@@ -59,6 +59,7 @@ import {
   saveProjectMeasurements
 } from './localProjectStore';
 import * as localProjectStore from './localProjectStore';
+import { readSourceBodies } from './projectBackupWorkerClient';
 
 beforeEach(() => {
   globalThis.indexedDB = new IDBFactory();
@@ -284,14 +285,36 @@ it('stores the sources a restore already decoded without decoding them on the pa
   // what gets stored.
   const copy = importProjectCopy(backup, toUserId('new-owner'));
   copy.sources = copy.sources!.map((source) => ({ ...source, base64: '!' }));
+  // As the worker client hands them over: recorded as verified.
+  const handedOver = readSourceBodies([
+    {
+      sha256: ref.checksumSha256,
+      body: new Blob([decodedSources.get(ref.checksumSha256)!])
+    }
+  ]);
   globalThis.indexedDB = new IDBFactory();
-  await saveImportedProject(
-    copy,
-    new Map([
-      [ref.checksumSha256, new Blob([decodedSources.get(ref.checksumSha256)!])]
-    ])
-  );
+  await saveImportedProject(copy, handedOver);
   expect(await loadSourceBlob(ref.checksumSha256)).toEqual(bytes);
+
+  // Bytes of the right length the worker never verified, or verified under
+  // another checksum, are not taken either: they would overwrite the shared
+  // source record with the wrong content.
+  const forged = new Uint8Array(bytes.length).fill(7);
+  const otherChecksum = readSourceBodies([
+    { sha256: 'f'.repeat(64), body: new Blob([forged]) }
+  ]).get('f'.repeat(64))!;
+  for (const body of [new Blob([forged]), otherChecksum]) {
+    globalThis.indexedDB = new IDBFactory();
+    await expect(
+      saveImportedProject(copy, new Map([[ref.checksumSha256, body]]))
+    ).rejects.toThrow('invalid base64');
+    globalThis.indexedDB = new IDBFactory();
+    await saveImportedProject(
+      importProjectCopy(backup, toUserId('new-owner')),
+      new Map([[ref.checksumSha256, body]])
+    );
+    expect(await loadSourceBlob(ref.checksumSha256)).toEqual(bytes);
+  }
 
   // Bytes of another length are not taken: the page decodes the backup's own.
   globalThis.indexedDB = new IDBFactory();

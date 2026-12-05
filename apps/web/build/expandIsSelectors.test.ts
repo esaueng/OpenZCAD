@@ -83,6 +83,29 @@ describe('expandIsSelectorList', () => {
     expect(expandIsSelectorList(':is(.a, ::before)')).toBeNull();
     expect(expandIsSelectorList(':is(.\\31 a, .b) .c')).toBeNull();
     expect(expandIsSelectorList(':is(.a, svg|b) .c')).toBeNull();
+    // Malformed arguments `:is()` drops but a plain list would not survive:
+    // a class starting with a digit, `:has()` inside `:has()`, a bad nth.
+    expect(expandIsSelectorList(':is(.a, .1) .c')).toBeNull();
+    expect(expandIsSelectorList(':is(.a, #2b) .c')).toBeNull();
+    expect(expandIsSelectorList(':is(.a, .b:has(:has(.c)))')).toBeNull();
+    expect(expandIsSelectorList(':is(.a, .b:nth-child(x)) .c')).toBeNull();
+    expect(expandIsSelectorList(':is(.a, .b >) .c')).toBeNull();
+    expect(expandIsSelectorList(':is(.a, > .b) .c')).toBeNull();
+    expect(expandIsSelectorList(':is(.a, .b[=x]) .c')).toBeNull();
+    // Well-formed functional arguments still expand.
+    expect(
+      expandIsSelectorList(
+        ':is(.a:not(.b), .c:has(> .d), .e:nth-child(2n + 1)) .f'
+      )
+    ).not.toBeNull();
+  });
+
+  it('never flattens a combined host in a later list', () => {
+    // `.a > .x > .b` matches `:is(.x, .w) :is(.a .b, .c)` through `.x` and
+    // `.a .b`, but not `.x .a .b`: the later list keeps that argument whole.
+    const expanded = expandIsSelectorList(':is(.x, .w) :is(.a .b, .c)')!;
+    expect(expanded.split(',\n')).not.toContain('.x .a .b');
+    expect(expanded).toContain(':is(.a .b');
   });
 
   it('still expands what follows a list it keeps', () => {

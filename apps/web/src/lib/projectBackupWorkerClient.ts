@@ -3,6 +3,7 @@ import type { UserId } from '@openzcad/shared';
 import { MAX_PROJECT_BACKUP_BYTES, type ProjectBackup } from './projectBackup';
 import type { ProjectBackupWorkerResult } from '../worker/projectBackupWorker';
 import { carryEncryptionRequirement } from './api';
+import { recordVerifiedSourceBody } from './verifiedSourceBodies';
 export interface RestoredProjectBackup {
   backup: ProjectBackup;
   /**
@@ -24,6 +25,7 @@ export function readSourceBodies(value: unknown): Map<string, Blob> {
       (entry as { body?: unknown }).body instanceof Blob
     ) {
       const { sha256, body } = entry as { sha256: string; body: Blob };
+      recordVerifiedSourceBody(sha256, body);
       bodies.set(sha256, body);
     }
   }

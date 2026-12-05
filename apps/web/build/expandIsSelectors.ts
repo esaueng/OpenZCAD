@@ -258,17 +258,114 @@ export function selectorSpecificity(selector: string): Specificity | null {
  * that taking it out of a forgiving `:is()` cannot invalidate its rule.
  */
 function wellSupported(argument: string): boolean {
-  if (/::|&|\||\\/.test(argument) || /^\s*[>+~]/.test(argument)) return false;
-  for (const match of argument.matchAll(/:([A-Za-z-]+)(\()?/g)) {
-    const name = match[1]!.toLowerCase();
-    if (
-      match[2]
-        ? !SAFE_FUNCTIONAL_PSEUDO_CLASSES.has(name)
-        : !SAFE_PSEUDO_CLASSES.has(name)
-    )
-      return false;
+  if (/::|&|\||\\/.test(argument)) return false;
+  try {
+    return validComplex(argument, false, true);
+  } catch (error) {
+    if (error instanceof Unsupported) return false;
+    throw error;
   }
-  return true;
+}
+
+/** A CSS identifier: not starting with a digit, nor `-` and a digit. */
+const IDENT = /^(?:--|-?[A-Za-z_\u0080-\uffff])[\w\u0080-\uffff-]*$/;
+const NTH = /^\s*(?:odd|even|[+-]?\d*n(?:\s*[+-]\s*\d+)?|[+-]?\d+)\s*$/i;
+const ATTRIBUTE =
+  /^\[\s*-?[A-Za-z_][\w-]*\s*(?:[~^$*]?=\s*(?:"[^"]*"|'[^']*'|-?[A-Za-z_][\w-]*)\s*(?:[is]\s*)?)?\]$/;
+
+/**
+ * Whether `selector` is one complex selector every supported browser
+ * accepts, checked to the grammar rather than by shape: a plain selector
+ * list drops its whole rule for one invalid item, where `:is()` only drops
+ * that argument, so an argument is expanded only when it is certainly
+ * valid. `relative` admits a leading combinator (inside `:has()`); `has`
+ * whether a `:has()` may appear (never inside another).
+ */
+function validComplex(
+  selector: string,
+  relative: boolean,
+  has: boolean
+): boolean {
+  const text = selector.trim();
+  let index = 0;
+  const skipSpace = () => {
+    while (index < text.length && /\s/.test(text[index]!)) index += 1;
+  };
+  if (relative && /^[>+~]/.test(text)) {
+    index = 1;
+    skipSpace();
+  }
+  for (;;) {
+    const end = compoundEnd(text, index);
+    if (end === index || !validCompound(text.slice(index, end), has))
+      return false;
+    index = end;
+    skipSpace();
+    if (index === text.length) return true;
+    if (/[>+~]/.test(text[index]!)) {
+      index += 1;
+      skipSpace();
+    }
+  }
+}
+
+/** Index just past the compound selector starting at `start`. */
+function compoundEnd(text: string, start: number): number {
+  let index = start;
+  while (index < text.length && !/\s|[>+~]/.test(text[index]!)) {
+    const char = text[index]!;
+    if (char === '(' || char === '[') index = closeGroup(text, index);
+    else if (char === '"' || char === "'") throw new Unsupported('string');
+    else index += 1;
+  }
+  return index;
+}
+
+/** Whether `compound` is a valid compound selector of supported parts. */
+function validCompound(compound: string, has: boolean): boolean {
+  let index = 0;
+  if (compound[0] === '*') index = 1;
+  else if (/[A-Za-z_-]/.test(compound[0] ?? '')) {
+    const end = readIdent(compound, 0);
+    if (!IDENT.test(compound.slice(0, end))) return false;
+    index = end;
+  }
+  while (index < compound.length) {
+    const char = compound[index]!;
+    if (char === '.' || char === '#') {
+      const end = readIdent(compound, index + 1);
+      if (!IDENT.test(compound.slice(index + 1, end))) return false;
+      index = end;
+    } else if (char === '[') {
+      const end = closeGroup(compound, index);
+      if (!ATTRIBUTE.test(compound.slice(index, end))) return false;
+      index = end;
+    } else if (char === ':') {
+      const end = readIdent(compound, index + 1);
+      const name = compound.slice(index + 1, end).toLowerCase();
+      if (compound[end] !== '(') {
+        if (!SAFE_PSEUDO_CLASSES.has(name)) return false;
+        index = end;
+        continue;
+      }
+      if (!SAFE_FUNCTIONAL_PSEUDO_CLASSES.has(name)) return false;
+      const close = closeGroup(compound, end);
+      const inner = compound.slice(end + 1, close - 1);
+      const valid = name.startsWith('nth-')
+        ? NTH.test(inner)
+        : name === 'has'
+          ? has &&
+            splitTopLevel(inner).every((part) =>
+              validComplex(part, true, false)
+            )
+          : splitTopLevel(inner).every((part) =>
+              validComplex(part, false, has)
+            );
+      if (!valid) return false;
+      index = close;
+    } else return false;
+  }
+  return index > 0;
 }
 
 /** Whether a selector combines compounds (descendant, `>`, `+` or `~`). */
@@ -379,7 +476,11 @@ export function expandComplexSelector(selector: string): string[] | null {
   }
 }
 
-function expandComplex(selector: string): string[] {
+/**
+ * `leading` when `selector` starts the written complex selector: an
+ * argument with its own combinator flattens only there.
+ */
+function expandComplex(selector: string, leading = true): string[] {
   const found = leadingIs(selector);
   if (!found) return [selector];
   const prefix = selector.slice(0, found.start);
@@ -390,7 +491,7 @@ function expandComplex(selector: string): string[] {
     // An argument this cannot vouch for keeps the whole `:is()` as written;
     // what follows it may still expand.
     const head = selector.slice(0, found.end);
-    return expandComplex(suffix).map((tail) => head + tail);
+    return expandComplex(suffix, false).map((tail) => head + tail);
   }
   const weights = args.map((argument) => complexSpecificity(argument));
   const heaviest = maxSpecificity(weights);
@@ -401,7 +502,7 @@ function expandComplex(selector: string): string[] {
     // `:is(.b .c)` after another compound is not `.b .c` there: in
     // `.a :is(.b .c)` the `.a` need not sit between `.b` and the subject.
     // An argument with its own combinator flattens only at the start.
-    if (prefix.trim() !== '' && hasTopLevelCombinator(argument)) {
+    if ((!leading || prefix.trim() !== '') && hasTopLevelCombinator(argument)) {
       residual.push(argument);
       return;
     }
@@ -421,7 +522,7 @@ function expandComplex(selector: string): string[] {
     heads.push(
       `${prefix}:is(${[...new Set([...residual, heaviestArgument])].join(', ')})${rest}`
     );
-  const tails = expandComplex(suffix);
+  const tails = expandComplex(suffix, false);
   return heads.flatMap((head) => tails.map((tail) => head + tail));
 }
 
