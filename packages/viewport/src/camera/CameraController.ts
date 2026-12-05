@@ -325,7 +325,7 @@ export class CameraController {
   /** See `inputSerial` and `inputAt`. */
   private inputTally = 0;
   private lastInputAt = -Infinity;
-  /** What holds the camera now; see `gestureHeld`. */
+  /** What holds the camera now: the gesture lasts while any does. */
   private readonly holds = new Set<CameraHold>();
   /** Where the latest press on the canvas landed, for the pointer's slop. */
   private pointerPress: { x: number; y: number } | null = null;
@@ -617,12 +617,10 @@ export class CameraController {
 
   /**
    * Whether a hand holds the camera: an orbit, pan or zoom gesture from its
-   * start until its release, by any input still holding it (letting go of
-   * the View Cube leaves a 3D mouse motion held). A camera move asked for
-   * meanwhile waits.
+   * start until its release. A camera move asked for meanwhile waits.
    */
   get gestureHeld(): boolean {
-    return this.holds.size > 0;
+    return this.gestureActive;
   }
 
   /**
@@ -770,6 +768,10 @@ export class CameraController {
    * kick here is enough to play the whole glide out.
    */
   private settleDamping = () => {
+    // Another input still holds the camera (a 3D mouse panning as the View
+    // Cube lets go): the gesture ends, and its tail plays, with the last
+    // one (re-check of #2712).
+    if (this.holds.size > 0) return;
     this.gestureActive = false;
     if (this.options.reducedMotion()) {
       this.orbitGlide = null;
