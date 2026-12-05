@@ -208,17 +208,6 @@ export function followSectionSource(
   };
 }
 
-/**
- * Which source, in which project, a lost note was written about: a note
- * stays with its source, so a cut picked elsewhere since never shows it.
- */
-export function sectionSourceKey(
-  projectId: string,
-  source: SectionPlaneSource
-): string {
-  return `${projectId}:${JSON.stringify(source)}`;
-}
-
 /** The section panel's line for a cut whose source no longer resolves. */
 export function sectionSourceLostNote(
   label: string,

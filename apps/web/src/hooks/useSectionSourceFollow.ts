@@ -1,10 +1,37 @@
 import { useEffect, useRef, useState } from 'react';
 import type { BodyId } from '@openzcad/shared';
-import type { SectionViewSettings } from '@openzcad/viewport/types';
-import {
-  sectionSourceKey,
-  type SectionSourceFollow
+import type {
+  SectionPlaneSource,
+  SectionViewSettings
+} from '@openzcad/viewport/types';
+import type {
+  followSectionSource,
+  SectionSourceFollow
 } from '../lib/sectionSourceFollow';
+
+/** The resolver a follow reads the settled model with. */
+export type SectionSourceFollower = typeof followSectionSource;
+
+/**
+ * The resolver loads with the first cut that has a source to follow: an
+ * axis cut, which most sessions keep, never needs it (and the entry chunk
+ * stays under its budget without it).
+ */
+let loadedFollower: SectionSourceFollower | null = null;
+const loadFollower = (): Promise<SectionSourceFollower> =>
+  import('../lib/sectionSourceFollow').then((module) => {
+    loadedFollower = module.followSectionSource;
+    return loadedFollower;
+  });
+
+/**
+ * The resolver if a cut with a source has loaded it already, for a caller
+ * that follows a cut there and then (a saved view being applied); null
+ * before, when the hook follows the cut once it has loaded.
+ */
+export function loadedSectionFollower(): SectionSourceFollower | null {
+  return loadedFollower;
+}
 
 interface SectionSourceFollowInput {
   projectId: string | null;
@@ -17,10 +44,16 @@ interface SectionSourceFollowInput {
    */
   geometry: unknown;
   /**
-   * What the settled model does to `kept` (see `followSectionSource`), or
-   * null while there is no settled model to read it from.
+   * What the settled model does to `kept`, read with `follower` (see
+   * `followSectionSource`), or null while there is no settled model to
+   * read it from.
    */
-  follow(kept: SectionViewSettings): SectionSourceFollow | null;
+  follow(
+    kept: SectionViewSettings,
+    follower: SectionSourceFollower
+  ): SectionSourceFollow | null;
+  /** The resolver at hand already (a test's); otherwise it is loaded. */
+  follower?: SectionSourceFollower;
   /** Bodies whose boolean lineage the next rebuild already probes. */
   lineageDemand: readonly BodyId[];
   demandLineage(bodyIds: BodyId[]): void;
@@ -42,14 +75,35 @@ export function useSectionSourceFollow(
   input: SectionSourceFollowInput
 ): string | null {
   const [lost, setLost] = useState<{ key: string; note: string } | null>(null);
+  const [loaded, setLoaded] = useState<SectionSourceFollower | null>(null);
   const latest = useRef(input);
   latest.current = input;
   const { projectId, section, geometry, lineageDemand } = input;
+  const follower = input.follower ?? loaded;
+  const wantsFollower =
+    follower === null &&
+    section?.source !== undefined &&
+    section.source.kind !== 'axis';
+  useEffect(() => {
+    if (!wantsFollower) return;
+    let current = true;
+    void loadFollower().then(
+      (loadedFollower) => {
+        if (current) setLoaded(() => loadedFollower);
+      },
+      // A chunk that failed to load leaves the cut where it was, as before
+      // following existed; the next cut with a source tries again.
+      () => undefined
+    );
+    return () => {
+      current = false;
+    };
+  }, [wantsFollower]);
   useEffect(() => {
     const { follow, demandLineage, move } = latest.current;
     const kept = section;
-    if (!projectId || !kept?.source) return;
-    const result = follow(kept);
+    if (!projectId || !kept?.source || !follower) return;
+    const result = follow(kept, follower);
     if (!result) return;
     if (result.kind === 'lost') {
       // A boolean's faces are named only once something asks: ask, and
@@ -68,11 +122,22 @@ export function useSectionSourceFollow(
     }
     setLost(null);
     if (result.kind === 'moved') move(kept, result.section);
-  }, [projectId, section, geometry, lineageDemand]);
+  }, [projectId, section, geometry, lineageDemand, follower]);
   return projectId &&
     lost &&
     section?.source &&
     lost.key === sectionSourceKey(projectId, section.source)
     ? lost.note
     : null;
+}
+
+/**
+ * Which source, in which project, a lost note was written about: a note
+ * stays with its source, so a cut picked elsewhere since never shows it.
+ */
+function sectionSourceKey(
+  projectId: string,
+  source: SectionPlaneSource
+): string {
+  return `${projectId}:${JSON.stringify(source)}`;
 }

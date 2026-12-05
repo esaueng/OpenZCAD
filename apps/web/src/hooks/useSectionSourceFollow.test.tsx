@@ -1,4 +1,4 @@
-import { renderHook } from '@testing-library/react';
+import { renderHook, waitFor } from '@testing-library/react';
 import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import type { BodyId, GeometryBodyRepresentation } from '@openzcad/shared';
@@ -25,7 +25,11 @@ interface Model {
  * The hook as the workspace wires it: the cut in state, moved by `move`,
  * which also stands for the one exact section asked for there.
  */
-function renderFollow(initial: Model, lineageDemand: readonly BodyId[] = []) {
+function renderFollow(
+  initial: Model,
+  lineageDemand: readonly BodyId[] = [],
+  { lazy = false }: { lazy?: boolean } = {}
+) {
   const move = vi.fn();
   const demandLineage = vi.fn();
   const view = renderHook(
@@ -40,14 +44,11 @@ function renderFollow(initial: Model, lineageDemand: readonly BodyId[] = []) {
         projectId: 'project_follow',
         section,
         geometry,
-        follow: (kept) =>
+        follow: (kept, follower) =>
           model.settled
-            ? followSectionSource(
-                kept,
-                onFaces(built(model.bodies)),
-                model.bodies
-              )
+            ? follower(kept, onFaces(built(model.bodies)), model.bodies)
             : null,
+        ...(lazy ? {} : { follower: followSectionSource }),
         lineageDemand,
         demandLineage,
         move(kept, next) {
@@ -83,6 +84,20 @@ describe('useSectionSourceFollow', () => {
     });
     expect(result.current.section.offset).toBe(-0.05);
     expect(result.current.note).toBeNull();
+  });
+
+  it('loads its resolver with the first cut that has a source, then follows', async () => {
+    const { result, rerender, move } = renderFollow(
+      { version: 1, bodies: [box(10)], settled: true },
+      demanded,
+      { lazy: true }
+    );
+    rerender({ model: { version: 2, bodies: [box(16)], settled: true } });
+    await waitFor(() => expect(move).toHaveBeenCalledTimes(1));
+    expect(result.current.section.basis).toEqual({
+      origin: [10, 10, 16],
+      normal: [0, 0, 1]
+    });
   });
 
   it('waits for the settled model rather than chasing a preview', () => {

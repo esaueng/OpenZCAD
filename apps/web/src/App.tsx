@@ -1412,11 +1412,12 @@ import {
   sectionOnPlaneItemState,
   type SectionPlaneTarget
 } from './lib/sectionPlanePick';
+import type { SectionSourceFollow } from './lib/sectionSourceFollow';
 import {
-  followSectionSource,
-  type SectionSourceFollow
-} from './lib/sectionSourceFollow';
-import { useSectionSourceFollow } from './hooks/useSectionSourceFollow';
+  loadedSectionFollower,
+  useSectionSourceFollow,
+  type SectionSourceFollower
+} from './hooks/useSectionSourceFollow';
 
 /**
  * Space activates focused buttons and belongs in free-text fields. Numeric and
@@ -16609,9 +16610,11 @@ export function App() {
           // The view keeps the plane its cut was on when it was saved: a
           // face, datum or sketch it was cut on is looked up again now, as a
           // rebuild would, and the saved view itself is left as it was.
-          const followed = view.sectionView
-            ? settledSectionFollow(view.sectionView)
-            : null;
+          const follower = loadedSectionFollower();
+          const followed =
+            view.sectionView && follower
+              ? settledSectionFollow(view.sectionView, follower)
+              : null;
           const sectionView =
             followed?.kind === 'moved'
               ? sectionToProject(followed.section)
@@ -16970,7 +16973,8 @@ export function App() {
    * geometry that is about to change, nor a move of the cut in flight.
    */
   function settledSectionFollow(
-    kept: SectionViewSettings
+    kept: SectionViewSettings,
+    followSectionSource: SectionSourceFollower
   ): SectionSourceFollow | null {
     if (
       !doc ||
