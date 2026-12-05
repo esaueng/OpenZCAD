@@ -416,6 +416,34 @@ describe('B-spline edge projection', () => {
     }
   });
 
+  it('refuses a fit it cannot vouch for: widely spread weights hide a spike', () => {
+    // Re-check regression: weights 1, 1e9, 1e18 put a 0.5 spike inside one
+    // knot span that any fixed sampling missed.
+    const controls = [
+      v(0, 0, 0),
+      v(1, 0, 0),
+      v(1.5, 0.5, 0),
+      v(2, 0, 0),
+      v(3, 0, 0)
+    ];
+    const outcome = projectEdgeToSketch(
+      {
+        kind: 'bspline',
+        degree: 2,
+        knots: [0, 0, 0, 0.4, 0.6, 1, 1, 1],
+        controlPoints: controls,
+        weights: [1, 1e9, 1e18, 1e9, 1],
+        span: [0, 1],
+        closed: false
+      },
+      xy
+    );
+    expect(outcome).toEqual({
+      status: 'refused',
+      reason: expect.stringMatching(/weights spread/) as unknown
+    });
+  });
+
   it('refuses a planar B-spline seen edge-on, and compares stored splines point by point', () => {
     expect(
       projectEdgeToSketch(
@@ -717,8 +745,153 @@ describe('curved-face outlines', () => {
     };
     expect(projectFaceSilhouette(notched, xy)).toEqual({
       status: 'refused',
-      reason: expect.stringMatching(/reaches around/) as unknown
+      reason: expect.stringMatching(/a cap or a zone/) as unknown
     });
+  });
+
+  it('reads split straight sides, a cone to its apex, zones and caps, and refuses what it cannot decide', () => {
+    // Re-check regressions. A quarter wall whose one straight side is split
+    // at z = 1 still has its one outline line.
+    const quarter = (z: number) => ({
+      ...rim(z, r),
+      arc: {
+        start: v(r, 0, z),
+        end: v(0, r, z),
+        inside: v(r * Math.SQRT1_2, r * Math.SQRT1_2, z)
+      }
+    });
+    const split = silhouette(
+      {
+        ...cylinder,
+        boundary: [
+          quarter(0),
+          quarter(2),
+          { kind: 'line', start: v(r, 0, 0), end: v(r, 0, 1) },
+          { kind: 'line', start: v(r, 0, 1), end: v(r, 0, 2) },
+          { kind: 'line', start: v(0, r, 0), end: v(0, r, 2) }
+        ]
+      },
+      xz
+    );
+    expect(split).toHaveLength(1);
+    const splitLine = split[0]!.data as { y1: number; y2: number };
+    close(Math.abs(splitLine.y2 - splitLine.y1), 2);
+    // A gap in that side is refused.
+    expect(
+      projectFaceSilhouette(
+        {
+          ...cylinder,
+          boundary: [
+            quarter(0),
+            quarter(2),
+            { kind: 'line', start: v(r, 0, 0), end: v(r, 0, 0.5) },
+            { kind: 'line', start: v(r, 0, 1), end: v(r, 0, 2) },
+            { kind: 'line', start: v(0, r, 0), end: v(0, r, 2) }
+          ]
+        },
+        xz
+      )
+    ).toMatchObject({ status: 'refused' });
+
+    // A full cone closing at its apex: one rim, its rim-to-apex seam left
+    // out. Apex at z = 8, rim r 4 at z = 0: lines from (±4, 0) to the apex.
+    const apexCone = silhouette(
+      {
+        surface: {
+          kind: 'cone',
+          apex: v(0, 0, 8),
+          axis: v(0, 0, -1),
+          halfAngle: Math.atan(0.5)
+        },
+        boundary: [rim(0, 4)],
+        interior: []
+      },
+      xz
+    );
+    expect(apexCone).toHaveLength(2);
+    const apex = projectPointToSketch(xz, v(0, 0, 8));
+    for (const part of apexCone) {
+      const line = part.data as {
+        x1: number;
+        y1: number;
+        x2: number;
+        y2: number;
+      };
+      const ends = [
+        { x: line.x1, y: line.y1 },
+        { x: line.x2, y: line.y2 }
+      ];
+      expect(
+        ends.some((end) => Math.hypot(end.x - apex.x, end.y - apex.y) < 1e-9)
+      ).toBe(true);
+    }
+
+    // A zone between parallel full circles at z = ±3 on a radius-5 sphere,
+    // seen from the side: two arcs, each 2·asin(3/5) wide, no sampled point
+    // needed to say where the face is.
+    const zone = silhouette(
+      {
+        surface: { kind: 'sphere', center: v(0, 0, 0), radius: 5 },
+        boundary: [
+          { kind: 'circle', center: v(0, 0, -3), axis: v(0, 0, 1), radius: 4 },
+          { kind: 'circle', center: v(0, 0, 3), axis: v(0, 0, 1), radius: 4 }
+        ],
+        interior: []
+      },
+      xz
+    );
+    expect(zone).toHaveLength(2);
+    for (const part of zone) {
+      const arc = part.data as { startAngleDeg: number; endAngleDeg: number };
+      const sweep = (((arc.endAngleDeg - arc.startAngleDeg) % 360) + 360) % 360;
+      close(sweep, (2 * Math.asin(3 / 5)) / DEG, 9);
+    }
+
+    // A dome far from the origin, whose display mesh puts one centroid a
+    // little under its rim (Float32 rounding): the cap still reads as the
+    // upper one, as the exact build's own tessellation does.
+    const far = 100000003;
+    const dome = silhouette(
+      {
+        surface: { kind: 'sphere', center: v(0, 0, far), radius: 20 },
+        boundary: [
+          { kind: 'circle', center: v(0, 0, far), axis: v(0, 0, 1), radius: 20 }
+        ],
+        interior: [v(0, 0, far + 19), v(5, 5, far + 10), v(19, 0, far - 0.333)]
+      },
+      xz
+    );
+    expect(dome).toHaveLength(1);
+    const half = dome[0]!.data as {
+      startAngleDeg: number;
+      endAngleDeg: number;
+    };
+    close(
+      (((half.endAngleDeg - half.startAngleDeg) % 360) + 360) % 360,
+      180,
+      9
+    );
+
+    // A cap that reaches a hair past a second, non-parallel circle is not a
+    // cap or a zone: refused rather than clipped by sampled points.
+    expect(
+      projectFaceSilhouette(
+        {
+          surface: { kind: 'sphere', center: v(0, 0, 0), radius: 1 },
+          boundary: [
+            { kind: 'circle', center: v(0, 0, 0), axis: v(0, 0, 1), radius: 1 },
+            {
+              kind: 'circle',
+              center: v(0, 0, 0),
+              axis: v(-0.00005, 0, 1),
+              radius: 1
+            }
+          ],
+          interior: [v(0, 1, 0.1)]
+        },
+        xy
+      )
+    ).toMatchObject({ status: 'refused' });
   });
 
   it('refuses faces whose outline it cannot clip exactly, by name', () => {

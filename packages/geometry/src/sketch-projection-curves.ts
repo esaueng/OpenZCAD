@@ -40,6 +40,10 @@ const FIT_POINT_COUNTS = [8, 16, 32, MAX_SKETCH_SPLINE_POINTS] as const;
 const SAMPLES_PER_SPAN = 16;
 /** Polyline segments per fit span a sample is measured against. */
 const SEGMENTS_PER_SPAN = 32;
+/** Highest source degree whose fit deviation sampling vouches for. */
+const MAX_APPROXIMATED_DEGREE = 5;
+/** Largest ratio between a curve's weights whose fit is vouched for. */
+const MAX_APPROXIMATED_WEIGHT_SPREAD = 100;
 /** Relative knot agreement for "uniform". */
 const KNOT_RELATIVE = 1e-12;
 
@@ -354,6 +358,20 @@ export function projectedBSplineToSketch(
           y: clean(point.y)
         }))
       }
+    };
+  }
+  // The deviation is sampled piece by piece. On a polynomial piece of low
+  // degree a fixed number of samples bounds what lies between them, but a
+  // high degree or widely spread weights can hide a spike between any fixed
+  // samples, so such a curve is refused rather than labelled wrongly.
+  const weightSpread = Math.max(...curve.weights) / Math.min(...curve.weights);
+  if (
+    curve.degree > MAX_APPROXIMATED_DEGREE ||
+    weightSpread > MAX_APPROXIMATED_WEIGHT_SPREAD
+  ) {
+    return {
+      status: 'refused',
+      reason: `the B-spline edge (degree ${curve.degree}, weights spread ${Number(weightSpread.toPrecision(3))}×) cannot be approximated with a deviation that sampling can vouch for; only degree ${MAX_APPROXIMATED_DEGREE} or lower with weights within ${MAX_APPROXIMATED_WEIGHT_SPREAD}× of each other are fitted.`
     };
   }
   const low = Math.min(curve.span[0], curve.span[1]);

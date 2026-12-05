@@ -282,7 +282,9 @@ function revolutionExtent(
   boundary: readonly ProjectableEdgeCurve[],
   radiusAt: (height: number) => number,
   size: number,
-  name: string
+  name: string,
+  /** A cone's apex height on the frame's axis; absent for a cylinder. */
+  apexHeight?: number
 ): { heights: [number, number]; coverage: Ranges } | { reason: string } {
   const tolerance = size * ON_SURFACE_RELATIVE;
   const onSurface = (point: Vec3) =>
@@ -295,7 +297,7 @@ function revolutionExtent(
   let low = Infinity;
   let high = -Infinity;
   const levels: { height: number; coverage: Ranges }[] = [];
-  const sides: [number, number][] = [];
+  const sides: { angle: number; from: number; to: number }[] = [];
   for (const curve of boundary) {
     if (curve.kind === 'line') {
       if (!onSurface(curve.start) || !onSurface(curve.end)) return refuse;
@@ -315,7 +317,11 @@ function revolutionExtent(
         heightOf(frame, curve.start),
         heightOf(frame, curve.end)
       ];
-      sides.push([Math.min(...heights), Math.max(...heights)]);
+      sides.push({
+        angle: atApex(curve.start) ? a1 : a0,
+        from: Math.min(...heights),
+        to: Math.max(...heights)
+      });
       low = Math.min(low, ...heights);
       high = Math.max(high, ...heights);
       continue;
@@ -348,19 +354,40 @@ function revolutionExtent(
     if (level) level.coverage = union(level.coverage, covered);
     else levels.push({ height, coverage: covered });
   }
+  // A cone closing at its apex has one rim; the apex is its other end (the
+  // rim-to-apex line is a seam, already left out).
+  if (levels.length === 1 && apexHeight !== undefined) {
+    low = Math.min(low, apexHeight);
+    high = Math.max(high, apexHeight);
+  }
   if (levels.length === 0 || levels.length > 2 || !(high - low > tolerance)) {
     return refuse;
   }
   const atExtreme = (height: number) =>
     Math.abs(height - low) <= tolerance || Math.abs(height - high) <= tolerance;
-  if (
-    !levels.every((level) => atExtreme(level.height)) ||
-    !sides.every(
-      ([from, to]) =>
-        Math.abs(from - low) <= tolerance && Math.abs(to - high) <= tolerance
-    )
-  ) {
-    return refuse;
+  if (!levels.every((level) => atExtreme(level.height))) return refuse;
+  // Straight sides along one generator, however they are split, must
+  // together run the whole height.
+  const generators: { angle: number; spans: [number, number][] }[] = [];
+  for (const side of sides) {
+    const generator = generators.find(
+      (candidate) =>
+        Math.min(
+          wrap(candidate.angle - side.angle),
+          wrap(side.angle - candidate.angle)
+        ) <= 1e-7
+    );
+    if (generator) generator.spans.push([side.from, side.to]);
+    else generators.push({ angle: side.angle, spans: [[side.from, side.to]] });
+  }
+  for (const { spans } of generators) {
+    spans.sort((a, b) => a[0] - b[0]);
+    let reached = low;
+    for (const [from, to] of spans) {
+      if (from > reached + tolerance) return refuse;
+      reached = Math.max(reached, to);
+    }
+    if (reached < high - tolerance) return refuse;
   }
   if (levels.length === 2) {
     if (!sameRanges(levels[0]!.coverage, levels[1]!.coverage, 1e-7)) {
@@ -548,7 +575,8 @@ function coneOutline(
     boundary,
     (height) => Math.abs(height) * slope,
     size,
-    'cone'
+    'cone',
+    0
   );
   if ('reason' in extent) return { status: 'refused', reason: extent.reason };
   const [low, high] = extent.heights;
@@ -618,9 +646,24 @@ function sphereOutline(
     };
   }
   const tolerance = radius * ON_SURFACE_RELATIVE;
-  // Each boundary circle on the sphere is where a plane cuts it; the face
-  // keeps one side of every such plane. Distinct planes only.
-  const planes: { point: Vec3; normal: Vec3 }[] = [];
+  // Each boundary circle on the sphere is where a plane cuts it. Only faces
+  // whose region those planes decide exactly are read: a whole sphere (no
+  // boundary), a cap (one full circle) or a zone between two parallel full
+  // circles. A connected face bounded by one full circle is one of its two
+  // caps, and by two disjoint parallel circles is the zone between them, so
+  // no sampled point decides where the face is — only, for a cap, which of
+  // the two caps it is, which every point of the face agrees on.
+  const refuseShape: SilhouetteOutcome = {
+    status: 'refused',
+    reason:
+      'only a whole sphere, a cap or a zone between two parallel circles traces its outline; this sphere face is bounded otherwise.'
+  };
+  const planes: {
+    point: Vec3;
+    normal: Vec3;
+    frame: AxisFrame;
+    covered: Ranges;
+  }[] = [];
   for (const curve of face.boundary) {
     const axis = curve.kind === 'circle' ? unit(curve.axis) : null;
     if (
@@ -636,24 +679,53 @@ function sphereOutline(
           'the sphere face is bounded by more than circles on the sphere, so its outline is not traced.'
       };
     }
-    if (
-      !planes.some(
-        (plane) =>
-          Math.abs(dot(plane.normal, axis)) >= 1 - 1e-9 &&
-          Math.abs(dot(sub(curve.center, plane.point), plane.normal)) <=
-            tolerance
-      )
-    ) {
-      planes.push({ point: curve.center, normal: axis });
+    let plane = planes.find(
+      (candidate) =>
+        Math.abs(dot(candidate.normal, axis)) >= 1 - 1e-9 &&
+        Math.abs(dot(sub(curve.center, candidate.point), candidate.normal)) <=
+          tolerance
+    );
+    if (!plane) {
+      plane = {
+        point: curve.center,
+        normal: axis,
+        frame: axisFrame(curve.center, axis),
+        covered: []
+      };
+      planes.push(plane);
     }
+    plane.covered = union(
+      plane.covered,
+      curve.arc
+        ? [
+            rangeThrough(
+              angleOf(plane.frame, curve.arc.start),
+              angleOf(plane.frame, curve.arc.end),
+              angleOf(plane.frame, curve.arc.inside)
+            )
+          ]
+        : 'all'
+    );
+  }
+  if (
+    planes.length > 2 ||
+    planes.some((plane) => plane.covered !== 'all') ||
+    (planes.length === 2 &&
+      Math.abs(dot(planes[0]!.normal, planes[1]!.normal)) < 1 - 1e-9)
+  ) {
+    return refuseShape;
   }
   let coverage: Ranges = 'all';
   const sketchCenter = projectPointToSketch(basis, center);
   for (const plane of planes) {
-    const side = face.interior.reduce(
-      (sum, point) => sum + dot(sub(point, plane.point), plane.normal),
-      0
-    );
+    const other = planes.find((candidate) => candidate !== plane);
+    // A zone lies toward the other circle; a cap on the side its points are.
+    const side = other
+      ? dot(sub(other.point, plane.point), plane.normal)
+      : face.interior.reduce(
+          (sum, point) => sum + dot(sub(point, plane.point), plane.normal),
+          0
+        );
     if (!(Math.abs(side) > 0)) {
       return {
         status: 'refused',
@@ -662,22 +734,6 @@ function sphereOutline(
       };
     }
     const normal = side > 0 ? plane.normal : scale(plane.normal, -1);
-    // The clip below keeps the outline inside every boundary plane's face
-    // side, which is the face only when the face lies wholly on that side
-    // (a cap, a zone, a corner patch). A face reaching around a plane — a
-    // sphere with a quadrant cut away — has interior points on both sides;
-    // its outline is refused rather than clipped to too little.
-    if (
-      face.interior.some(
-        (point) => dot(sub(point, plane.point), normal) < -tolerance
-      )
-    ) {
-      return {
-        status: 'refused',
-        reason:
-          'the sphere face reaches around one of its boundary circles, so its outline is not traced.'
-      };
-    }
     // On the outline p(θ) = C + R(cos θ u + sin θ v), the face side is
     // k + m cos(θ − β) ≥ 0.
     const k = dot(sub(center, plane.point), normal);
