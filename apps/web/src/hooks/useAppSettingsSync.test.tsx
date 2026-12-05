@@ -665,6 +665,32 @@ describe('controller status messages', () => {
     );
   });
 
+  it('exposes the last save’s outcome until the session ends', () => {
+    const { result } = render();
+    const controller = latestController();
+    expect(result.current.preferencesSave).toBeNull();
+
+    act(() =>
+      result.current.syncCloudSettingsSession('u1', accountResponse(1))
+    );
+    reportStatus(controller, { state: 'pending' });
+    expect(result.current.preferencesSave).toBe('pending');
+    reportStatus(controller, { state: 'error', error: new Error('boom') });
+    expect(result.current.preferencesSave).toBe('error');
+    reportStatus(controller, { state: 'saved', revision: 2 });
+    expect(result.current.preferencesSave).toBe('saved');
+
+    // A failure left by one account says nothing about the next.
+    reportStatus(controller, { state: 'error', error: new Error('boom') });
+    act(() =>
+      result.current.syncCloudSettingsSession('u2', accountResponse(1))
+    );
+    expect(result.current.preferencesSave).toBeNull();
+    reportStatus(controller, { state: 'error', error: new Error('boom') });
+    act(() => result.current.syncCloudSettingsSession(null, null));
+    expect(result.current.preferencesSave).toBeNull();
+  });
+
   it('reports the failure text from an autosave error', () => {
     const { setSettingsMessage } = render();
 

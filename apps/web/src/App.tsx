@@ -3697,6 +3697,7 @@ export function App() {
     appSettingsRef,
     syncedRevisionRef,
     cloudSettingsAutosaveRef,
+    preferencesSave,
     handleAppSettingsChange,
     commitPanelWidth,
     endCloudSettingsAutosave,
@@ -25067,10 +25068,14 @@ export function App() {
       return;
     }
     try {
-      const { createProjectDiagnosticBundle } = await projectDiagnostics();
+      // The app build loads with the export, not at boot: imported here
+      // statically it pulled its own chunk into the entry (2.5 KB).
+      const [{ createProjectDiagnosticBundle }, { APP_BUILD }] =
+        await Promise.all([projectDiagnostics(), import('./lib/appBuild')]);
       const bundle = createProjectDiagnosticBundle(doc, {
         remusVersion: KERNEL_BUILD.packageVersion,
-        remusCommit: KERNEL_BUILD.sourceCommit
+        remusCommit: KERNEL_BUILD.sourceCommit,
+        app: APP_BUILD
       });
       const fileName = `${exportFileStem(doc.name)}.openzcad-diagnostic.json`;
       downloadText(
@@ -41386,6 +41391,7 @@ export function App() {
           authConfig={authConfig}
           authConfigStatus={authConfigStatus}
           accountResolving={accountResolving}
+          preferencesSave={preferencesSave}
           health={deploymentHealth}
           session={session}
           busy={settingsBusy}

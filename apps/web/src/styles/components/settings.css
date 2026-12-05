@@ -269,11 +269,6 @@
   font-weight: var(--fw-medium);
 }
 
-.settings-section > header p {
-  margin: 0;
-  color: var(--color-text-muted);
-}
-
 /* ── Groups and rows ──
    Every page is a run of these: an optional caption above a card, the card
    a stack of rows. One shape everywhere is the point of the page. */
