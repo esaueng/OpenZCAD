@@ -371,7 +371,7 @@ describe('DrawingWorkspace', () => {
     const { onStatus } = setup({ sheet, additionalSheets: [later] });
     await waitFor(() =>
       expect(
-        screen.getByRole('button', { name: 'Export PDF', exact: true })
+        screen.getByRole('button', { name: 'Export PDF' })
       ).toBeEnabled()
     );
     savePdf.mockClear();
