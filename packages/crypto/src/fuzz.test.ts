@@ -7,7 +7,8 @@
  * post-quantum key records, PQ key announcements, version 2 identity
  * transitions and version 3 approval grants, revocation cutoffs, contacts entries,
  * share delegations, share-authority statements, link grants and
- * tombstones, and the document (versions 1 and 2),
+ * tombstones, the live agent channel's handshake messages and frames, and
+ * the document (versions 1 and 2),
  * project-info and key-archive bodies. Whatever
  * the input, each call either succeeds or throws an `E2eeError`; never a
  * TypeError, RangeError or a DOMException leaking out of WebCrypto.
@@ -66,7 +67,14 @@ import {
   generateSigningKeyPair
 } from './keys';
 import { signProjectEnvelope, verifyProjectEnvelopeSignature } from './signing';
-import { patternBytes, seededRandom } from './test-support';
+import {
+  TEST_EPHEMERAL_JWK,
+  TEST_RECIPIENT_JWK,
+  importFixedPair,
+  patternBytes,
+  queuedRandom,
+  seededRandom
+} from './test-support';
 import {
   decodeEncryptedDocumentBody,
   decodeKeyArchiveBody,
@@ -109,6 +117,13 @@ import {
 } from './devices-pq';
 import { generateMlDsa65KeyPair } from './ml-dsa';
 import { generateMlKem768KeyPair } from './ml-kem';
+import {
+  AgentChannelError,
+  acceptAgentChannelTabWith,
+  parseAgentChannelFragment,
+  startAgentChannelShimWith,
+  type AgentChannelPairing
+} from './agent-channel';
 import { openSealedKeyV2, sealKeyV2 } from './seal-v2';
 import {
   openSealedKey,
@@ -1237,4 +1252,102 @@ describe('post-quantum account record fuzzing', () => {
       }
     }
   });
+});
+
+describe('agent channel fuzzing', () => {
+  it('handshake messages, frames and fragments only refuse with AgentChannelError', async () => {
+    // Fixed ephemerals and randomness: every run of the handshake yields
+    // the same messages and keys, so one recorded transcript is valid
+    // against each fresh (never refused) session below.
+    const pairing: AgentChannelPairing = {
+      slotId: patternBytes(16, 7),
+      secret: patternBytes(32, 9)
+    };
+    const shimPair = await importFixedPair(TEST_EPHEMERAL_JWK, 'ECDH');
+    const tabPair = await importFixedPair(TEST_RECIPIENT_JWK, 'ECDH');
+    const startShim = () =>
+      startAgentChannelShimWith(
+        pairing,
+        shimPair,
+        queuedRandom(patternBytes(64, 1))
+      );
+    const acceptTab = (hello: Uint8Array) =>
+      acceptAgentChannelTabWith(
+        pairing,
+        hello,
+        tabPair,
+        queuedRandom(patternBytes(32, 2))
+      );
+    const { hello } = await startShim();
+    const { reply } = await acceptTab(hello);
+    const { finish, session: shim } = await (
+      await startShim()
+    ).handshake.finish(reply);
+    const frame = await shim.seal(patternBytes(200, 3));
+    const close = await shim.close();
+    const freshTab = async () =>
+      (await acceptTab(hello)).handshake.confirm(finish);
+
+    const outcomes = new Map<string, number>();
+    const channelOnly = async (
+      original: Uint8Array,
+      input: Bytes,
+      task: () => Promise<unknown>
+    ) => {
+      let outcome = 'ok';
+      try {
+        await task();
+      } catch (error) {
+        if (!(error instanceof AgentChannelError)) {
+          throw new Error(`Untyped error escaped: ${String(error)}`, {
+            cause: error
+          });
+        }
+        outcome = error.refusal;
+      }
+      // Only the unaltered bytes may pass (a mutated hello can carry
+      // another valid key, which only changes the transcript).
+      if (outcome === 'ok' && original !== hello) {
+        expect(equalBytes(input, original)).toBe(true);
+      }
+      outcomes.set(outcome, (outcomes.get(outcome) ?? 0) + 1);
+    };
+    for (let seed = 1; seed <= 120; seed += 1) {
+      const badHello = mutate(seed, hello);
+      await channelOnly(hello, badHello, () => acceptTab(badHello));
+      const badReply = mutate(seed + 1000, reply);
+      await channelOnly(reply, badReply, async () =>
+        (await startShim()).handshake.finish(badReply)
+      );
+      const badFinish = mutate(seed + 2000, finish);
+      await channelOnly(finish, badFinish, async () =>
+        (await acceptTab(hello)).handshake.confirm(badFinish)
+      );
+      const original = seed % 2 === 0 ? frame : close;
+      const badFrame = mutate(seed + 3000, original);
+      const tab = await freshTab();
+      await channelOnly(original, badFrame, () =>
+        seed % 2 === 0
+          ? tab.open(badFrame)
+          : tab.open(frame).then(() => tab.open(badFrame))
+      );
+      const text = new TextDecoder().decode(
+        mutate(
+          seed + 4000,
+          new TextEncoder().encode(
+            'AAAAAAAAAAAAAAAAAAAAAA.QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE'
+          )
+        )
+      );
+      try {
+        parseAgentChannelFragment(text);
+      } catch (error) {
+        expect(error).toBeInstanceOf(AgentChannelError);
+      }
+    }
+    // The run reached the deep checks, not only the length test.
+    expect(outcomes.get('pairing-failed') ?? 0).toBeGreaterThan(0);
+    expect(outcomes.get('tampered') ?? 0).toBeGreaterThan(0);
+    expect(outcomes.get('malformed') ?? 0).toBeGreaterThan(0);
+  }, 60_000);
 });

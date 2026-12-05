@@ -19,6 +19,11 @@ export const PROJECT_DIAGNOSTIC_FORMAT_VERSION = 2 as const;
 export interface ProjectDiagnosticBuild {
   remusVersion: string;
   remusCommit: string;
+  /**
+   * The app build (`APP_BUILD`), which Settings' export records. Optional:
+   * the refusal and interaction captures carry only the kernel.
+   */
+  app?: { version: string; sourceCommit: string };
 }
 
 export interface ProjectDiagnosticBundle {
@@ -30,6 +35,8 @@ export interface ProjectDiagnosticBundle {
     packageVersion: string;
     sourceCommit: string;
   };
+  /** The OpenZCAD build that captured it, where the caller gave one. */
+  app?: { version: string; sourceCommit: string };
   /**
    * Rebuildable source document. It deliberately carries no account identity,
    * cloud project identity, revisions, checkpoints, assets, metadata, or
@@ -219,6 +226,14 @@ export function createProjectDiagnosticBundle(
       packageVersion: build.remusVersion,
       sourceCommit: build.remusCommit
     },
+    ...(build.app
+      ? {
+          app: {
+            version: build.app.version,
+            sourceCommit: build.app.sourceCommit
+          }
+        }
+      : {}),
     document: diagnosticDocument,
     observedResult: {
       warnings: document.derived.warnings.slice(),

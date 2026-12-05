@@ -1,5 +1,6 @@
 import type { FaceGeometry } from '@openzcad/shared';
 import type { MeasuredBodyCacheEntry } from './exact-history-cache';
+import type { PersistedBodyMeasurement } from './exact-session-snapshot';
 import { withFaceGeometryMemo } from './exact-measure';
 import { withSyncReadMemo, type SyncReadMemo } from './exact-sync-memo';
 import type { MeasuredShape, PreparedShapeMeasurement } from './exact-types';
@@ -123,6 +124,20 @@ export class DeferredBodyAnalysis {
       this.stages.attach(undefined);
     }
     this.completed = this.prepared.complete();
+    return this.completed;
+  }
+
+  /**
+   * Completes with the measurement a restored session was captured with
+   * instead of running the jobs: its analysis written where the jobs would
+   * have written it. The caller has matched it to these inputs and to the
+   * captured projection.
+   */
+  serve(stored: PersistedBodyMeasurement): MeasuredShape {
+    if (this.completed) return this.completed;
+    const geometry = this.prepared.geometry;
+    Object.assign(geometry.topology, structuredClone(stored.topology));
+    this.completed = { ...geometry, volume: stored.volume };
     return this.completed;
   }
 }

@@ -81,6 +81,7 @@ import { MoreText } from './MoreText';
 import { AssistantConnectionSettings } from './AssistantConnectionSettings';
 import { currentAssistantStatus } from '../lib/assistantSettingsStatus';
 import { api } from '../lib/api';
+import type { CloudSettingsAutosaveStatus } from '../lib/cloudSettingsAutosave';
 import { APP_BUILD, appBuildDetail, appBuildLabel } from '../lib/appBuild';
 import { useCompactDocument } from '../lib/compactDocument';
 import { APP_SETTINGS_NUMBER_BOUNDS } from '../lib/appSettings';
@@ -96,7 +97,10 @@ import {
   assistantEndpointShown,
   assistantPersonalRowsShown,
   compactSettingMatches,
+  settingsFoldForQuery,
+  settingsFoldOfSetting,
   visibleSettingsSections,
+  type SettingRowContext,
   type SettingsSectionId
 } from '../lib/settingsSections';
 import {
@@ -115,6 +119,7 @@ import { platformShortcutLabel } from '../lib/platformShortcut';
 import {
   Group,
   Meter,
+  MoreGroups,
   Notice,
   NumberSetting,
   Section,
@@ -189,6 +194,11 @@ interface SettingsPageProps {
    * guessed while this is true, and no sign-in form is offered.
    */
   accountResolving?: boolean;
+  /**
+   * The account session's last preference autosave, as the Settings head's
+   * message reports it (`useAppSettingsSync`); null before its first save.
+   */
+  preferencesSave?: CloudSettingsAutosaveStatus['state'] | null;
   health: HealthResponse | null;
   session: AuthSession | null;
   busy: boolean;
@@ -301,6 +311,56 @@ const SECTION_ICONS: Record<SectionId, ReactNode> = {
   activity: <ScrollText size={15} aria-hidden="true" />,
   advanced: <Cpu size={15} aria-hidden="true" />
 };
+
+/**
+ * Where a signed-in account's preferences stand, from the autosave status
+ * the Settings head reports. A server without settings storage answers
+ * `synced: false` and refuses every save, so it never reads as synced or
+ * as waiting to save.
+ */
+function preferencesNote(
+  account: AppSettingsResponse,
+  save: CloudSettingsAutosaveStatus['state'] | null
+): string {
+  if (save === 'error') return 'Preference sync failed';
+  if (!account.synced) return 'Preference sync unavailable';
+  if (save === 'pending') return 'Saving preferences…';
+  if (save === 'offline') return 'Preference sync paused';
+  return 'Preferences synced';
+}
+
+/**
+ * Brings a found setting into view: opens the closed group (`MoreGroups`)
+ * named `fold`, and any group around the row, then scrolls to the row named
+ * `title`, or to the group when there is no row.
+ */
+function revealSetting(
+  content: HTMLElement | null,
+  fold: string | null,
+  title: string | null,
+  scroll = true
+) {
+  if (!content) return;
+  const group = fold
+    ? [
+        ...content.querySelectorAll<HTMLDetailsElement>('details.settings-more')
+      ].find((element) => element.dataset.fold === fold)
+    : undefined;
+  if (group) group.open = true;
+  const row = title
+    ? [...content.querySelectorAll<HTMLElement>('.setting-title')]
+        .find((element) => element.textContent?.trim() === title)
+        ?.closest<HTMLElement>('.setting-row')
+    : undefined;
+  for (
+    let around = row?.parentElement?.closest('details');
+    around;
+    around = around.parentElement?.closest('details')
+  ) {
+    around.open = true;
+  }
+  if (scroll) (row ?? group)?.scrollIntoView?.({ block: 'center' });
+}
 
 /**
  * The keyboard reference without its remappable items, which the keymap
@@ -805,6 +865,7 @@ export function SettingsPage({
   authConfig,
   authConfigStatus,
   accountResolving = false,
+  preferencesSave = null,
   health,
   session,
   busy,
@@ -875,8 +936,12 @@ export function SettingsPage({
   compactPushedRef.current = compactPushed;
   // The step back from a pushed section, while there is one (Escape's).
   const compactBackRef = useRef<(() => void) | null>(null);
-  // The setting a search result was tapped for, scrolled to once drawn.
-  const compactFoundRef = useRef<string | null>(null);
+  // The setting a search result was tapped for, and the closed group it
+  // sits in, brought into view once drawn.
+  const compactFoundRef = useRef<{
+    title: string | null;
+    fold: string | null;
+  } | null>(null);
   const [token, setToken] = useState('');
   const [showToken, setShowToken] = useState(false);
   const [loginEmail, setLoginEmail] = useState('');
@@ -942,6 +1007,8 @@ export function SettingsPage({
   const signOutSessionRef = useRef(session);
   signOutSessionRef.current = session;
   const contentRef = useRef<HTMLElement>(null);
+  // The section switch's pending scroll restore, withdrawn by a reveal.
+  const scrollRestoreRef = useRef<object | null>(null);
   const pageRef = useRef<HTMLDivElement>(null);
   const brandRef = useRef<HTMLButtonElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
@@ -1147,8 +1214,14 @@ export function SettingsPage({
     restoreScroll();
     // Font metrics can change the scroll range after the first layout. Keep the
     // saved target intact and retry once that layout has settled instead of
-    // permanently accepting a temporarily clamped position.
-    void document.fonts?.ready.then(restoreScroll);
+    // permanently accepting a temporarily clamped position. A search's reveal
+    // of a setting in this section, which runs after this effect, withdraws
+    // the retry: it would scroll the found row away again.
+    const retry = {};
+    scrollRestoreRef.current = retry;
+    void document.fonts?.ready.then(() => {
+      if (scrollRestoreRef.current === retry) restoreScroll();
+    });
     scrollTopRef.current = scrollTop;
     updateSettingsViewState({
       open: true,
@@ -1173,6 +1246,20 @@ export function SettingsPage({
     };
   }, []);
 
+  // What decides the rows a section draws now, so search on either layout
+  // finds only rows (and closed groups) that are there to find.
+  const signedIn = Boolean(session);
+  const profileShown = signedIn || restoringSignedIn;
+  const { credentialSource, provider } = settings.assistant;
+  const rowContext = useMemo<SettingRowContext>(
+    () => ({
+      signedIn,
+      nativeApp: desktopApp,
+      profileShown,
+      assistant: { credentialSource, provider }
+    }),
+    [credentialSource, desktopApp, profileShown, provider, signedIn]
+  );
   const visibleSections = useMemo(
     () =>
       visibleSettingsSections({
@@ -1187,7 +1274,8 @@ export function SettingsPage({
               accountHint.signedIn &&
               accountHint.encryption
             : encryptionAvailable && Boolean(session),
-        query
+        query,
+        rowContext
       }),
     [
       accountHint,
@@ -1195,6 +1283,7 @@ export function SettingsPage({
       cloudFunctionsEnabled,
       encryptionAvailable,
       query,
+      rowContext,
       session
     ]
   );
@@ -1264,11 +1353,7 @@ export function SettingsPage({
   // Only rows the open sections draw now, by the tests they draw them by.
   const compactResults =
     compactMode === 'search'
-      ? compactSettingMatches(visibleSections, query, {
-          signedIn: Boolean(session),
-          profileShown: Boolean(session) || restoringSignedIn,
-          assistant: settings.assistant
-        })
+      ? compactSettingMatches(visibleSections, query, rowContext)
       : [];
   // A compact search whose only matches are rows not drawn now finds
   // nothing, and shows no section as if it had.
@@ -1276,7 +1361,16 @@ export function SettingsPage({
     visibleSections.length > 0 &&
     (compactMode !== 'search' || compactResults.length > 0);
   const openCompactSection = (id: SectionId, settingTitle?: string) => {
-    compactFoundRef.current = settingTitle ?? null;
+    // A result inside a closed group opens it: by the row's own group, or,
+    // for a section found by its words, where the search's words lead.
+    const meta = visibleSections.find((section) => section.id === id);
+    const fold = !meta
+      ? null
+      : settingTitle
+        ? settingsFoldOfSetting(meta, settingTitle)
+        : (settingsFoldForQuery(meta, query, rowContext)?.fold ?? null);
+    compactFoundRef.current =
+      settingTitle || fold ? { title: settingTitle ?? null, fold } : null;
     compactFocusRef.current = 'heading';
     setActive(id);
     setCompactPushed(true);
@@ -1294,17 +1388,46 @@ export function SettingsPage({
   const [layoutPreference, setLayoutPreference] = useLayoutPreference();
   // A search result tapped: its row brought into view in its section.
   useLayoutEffect(() => {
-    const title = compactFoundRef.current;
-    if (!title || compactMode !== 'section') return;
+    const found = compactFoundRef.current;
+    if (!found || compactMode !== 'section') return;
     compactFoundRef.current = null;
-    const row = [
-      ...(contentRef.current?.querySelectorAll<HTMLElement>('.setting-title') ??
-        [])
-    ]
-      .find((element) => element.textContent?.trim() === title)
-      ?.closest<HTMLElement>('.setting-row');
-    row?.scrollIntoView?.({ block: 'center' });
+    scrollRestoreRef.current = null;
+    revealSetting(contentRef.current, found.fold, found.title);
   }, [active, compactMode]);
+  // Desktop filters sections, not rows, so a match inside the open
+  // section's closed group would stay hidden: open the group and bring the
+  // match into view. A group the user then shuts stays shut until the
+  // search lands somewhere else.
+  const activeMeta = visibleSections.find((section) => section.id === active);
+  const desktopFound =
+    !compact && activeMeta
+      ? settingsFoldForQuery(activeMeta, query, rowContext)
+      : null;
+  const desktopFoundFold = desktopFound?.fold ?? null;
+  const desktopFoundTitle = desktopFound?.title ?? null;
+  // The view Settings opened on (a reload restoring a search) keeps the
+  // scroll it saved, so its group only opens again. Any change of section
+  // or search after that reveals as usual.
+  const openedViewRef = useRef<{ active: SectionId; query: string } | null>({
+    active,
+    query
+  });
+  const openedView = openedViewRef.current;
+  const restoring =
+    openedView !== null &&
+    openedView.active === active &&
+    openedView.query === query;
+  useLayoutEffect(() => {
+    if (!restoring) openedViewRef.current = null;
+    if (!desktopFoundFold) return;
+    if (!restoring) scrollRestoreRef.current = null;
+    revealSetting(
+      contentRef.current,
+      desktopFoundFold,
+      desktopFoundTitle,
+      !restoring
+    );
+  }, [active, desktopFoundFold, desktopFoundTitle, restoring]);
 
   useLayoutEffect(() => {
     const target = compactFocusRef.current;
@@ -1536,12 +1659,9 @@ export function SettingsPage({
             </p>
           )}
           {active === 'general' && anyMatch && (
-            <Section title="General" intro="Startup and new-project defaults.">
+            <Section title="General">
               <Group>
-                <SettingRow
-                  title="Default units"
-                  hint="For new projects. Existing ones keep theirs."
-                >
+                <SettingRow title="Default units" hint="For new projects.">
                   <Segmented
                     label="Default units"
                     value={settings.general.defaultUnits}
@@ -1580,7 +1700,7 @@ export function SettingsPage({
                 </SettingRow>
                 <SettingRow
                   title="Export units"
-                  hint="STEP, mesh and DXF files. GLB is always meters."
+                  hint="STEP, mesh and DXF. GLB is always meters."
                 >
                   <select
                     value={settings.files.exportUnits}
@@ -1602,33 +1722,7 @@ export function SettingsPage({
                     <option value="inch">Inches</option>
                   </select>
                 </SettingRow>
-                <SettingRow
-                  title="STEP protocol"
-                  hint="File › STEP. Both keep exact geometry, body names and colors."
-                >
-                  <select
-                    value={settings.files.stepProtocol}
-                    aria-label="STEP protocol"
-                    onChange={(event) =>
-                      patch({
-                        files: {
-                          ...settings.files,
-                          stepProtocol: event.target
-                            .value as AppSettings['files']['stepProtocol']
-                        }
-                      })
-                    }
-                  >
-                    <option value="ap214">AP214 (automotive design)</option>
-                    <option value="ap242">
-                      AP242 (model-based 3D engineering)
-                    </option>
-                  </select>
-                </SettingRow>
-                <SettingRow
-                  title="Reopen the last project"
-                  hint="Pick up where you left off on launch."
-                >
+                <SettingRow title="Reopen the last project">
                   <Toggle
                     checked={settings.general.reopenLastProject}
                     label="Reopen the last project"
@@ -1641,7 +1735,7 @@ export function SettingsPage({
                 </SettingRow>
                 <SettingRow
                   title="Confirm destructive actions"
-                  hint="Ask before emptying the trash, resetting, or removing data."
+                  hint="Ask before emptying trash, resetting or removing data."
                 >
                   <Toggle
                     checked={settings.general.confirmDestructiveActions}
@@ -1661,7 +1755,7 @@ export function SettingsPage({
           )}
 
           {active === 'appearance' && anyMatch && (
-            <Section title="Appearance" intro="How the interface looks.">
+            <Section title="Appearance">
               <Group>
                 <SettingRow title="Theme" hint="System follows your OS.">
                   <Segmented
@@ -1696,10 +1790,7 @@ export function SettingsPage({
                     onChange={setLayoutPreference}
                   />
                 </SettingRow>
-                <SettingRow
-                  title="Library card size"
-                  hint="How large projects show in the library's grid."
-                >
+                <SettingRow title="Library card size">
                   <Segmented
                     label="Library card size"
                     value={settings.appearance.libraryCardSize}
@@ -1711,10 +1802,7 @@ export function SettingsPage({
                     }
                   />
                 </SettingRow>
-                <SettingRow
-                  title="Reduce motion"
-                  hint="Turn off non-essential animation."
-                >
+                <SettingRow title="Reduce motion">
                   <Toggle
                     checked={settings.appearance.reducedMotion}
                     label="Reduce motion"
@@ -1730,7 +1818,7 @@ export function SettingsPage({
           )}
 
           {active === 'viewport' && anyMatch && (
-            <Section title="Viewport" intro="How new views look.">
+            <Section title="Viewport">
               <Group>
                 <SettingRow title="Projection">
                   <Segmented
@@ -1775,10 +1863,7 @@ export function SettingsPage({
                     }
                   />
                 </SettingRow>
-                <SettingRow
-                  title="Show construction grid"
-                  hint="A view aid; never part of the model."
-                >
+                <SettingRow title="Show construction grid">
                   <Toggle
                     checked={settings.viewport.showGrid}
                     label="Show construction grid"
@@ -1791,7 +1876,11 @@ export function SettingsPage({
                 </SettingRow>
                 <SettingRow
                   title="Field of view"
-                  hint="Perspective only. The part keeps its size on screen."
+                  hint="Perspective only."
+                  details={{
+                    summary: 'More',
+                    body: 'The part keeps its size on screen.'
+                  }}
                 >
                   <NumberSetting
                     min={VIEWPORT_FIELD_OF_VIEW_BOUNDS.min}
@@ -1807,10 +1896,7 @@ export function SettingsPage({
                     }
                   />
                 </SettingRow>
-                <SettingRow
-                  title="X-ray opacity"
-                  hint="How solid faces stay in X-ray."
-                >
+                <SettingRow title="X-ray opacity">
                   <NumberSetting
                     min={XRAY_OPACITY_BOUNDS.min}
                     max={XRAY_OPACITY_BOUNDS.max}
@@ -1833,7 +1919,7 @@ export function SettingsPage({
                   hint={
                     workspaceOpen
                       ? 'Apply these defaults to the open project.'
-                      : 'Open a project to apply these defaults to its view.'
+                      : 'Open a project to apply them.'
                   }
                 >
                   <button
@@ -1852,7 +1938,7 @@ export function SettingsPage({
           )}
 
           {active === 'controls' && anyMatch && (
-            <Section title="Controls" intro="Mouse, trackpad, and keyboard.">
+            <Section title="Controls">
               <Group title="Navigation">
                 <SettingRow
                   title="Scroll wheel"
@@ -1950,30 +2036,11 @@ export function SettingsPage({
                   />
                 </SettingRow>
               </Group>
-              {/* A 3D mouse is navigation too, so its settings sit right
-                  under it rather than past the keyboard reference. */}
-              <Group title="3D mouse" note="Chrome and Edge">
-                <SpaceMouseSettings />
-                <SpaceMousePreferenceRows
-                  value={settings.viewport.spaceMouse}
-                  onChange={(spaceMouse) =>
-                    patch({
-                      viewport: { ...settings.viewport, spaceMouse }
-                    })
-                  }
-                />
-              </Group>
-              <Group title="SpaceMouse keys">
-                <ControlReferenceGroups groups={[SPACE_MOUSE_KEY_REFERENCE]} />
-              </Group>
               {/* Every remappable command with its live keys. A key can mean
                   one thing per context (C is Cylinder in the workspace and
                   Circle in a sketch); the editor's groups are those contexts.
                   The overrides follow the account, never a project. */}
-              <Group
-                title="Keyboard"
-                note="Workspace shortcuts pause while you type in a field"
-              >
+              <Group title="Keyboard" note="Pause while you type">
                 <KeymapEditor
                   overrides={settings.keymap.overrides}
                   onChange={(overrides) =>
@@ -1981,17 +2048,37 @@ export function SettingsPage({
                   }
                 />
               </Group>
-              <Group title="Fixed keys" note="Can’t be reassigned">
-                <ControlReferenceGroups groups={FIXED_KEYBOARD_GROUPS} />
-              </Group>
-              <Group title="Mouse & pointer">
-                <ControlReferenceGroups groups={POINTER_CONTROL_GROUPS} />
-              </Group>
+              {/* A 3D mouse and the fixed-key reference are for few
+                  people, so they fold under one line at the foot. */}
+              <MoreGroups title="3D mouse and key reference">
+                <Group title="3D mouse" note="Chrome and Edge">
+                  <SpaceMouseSettings />
+                  <SpaceMousePreferenceRows
+                    value={settings.viewport.spaceMouse}
+                    onChange={(spaceMouse) =>
+                      patch({
+                        viewport: { ...settings.viewport, spaceMouse }
+                      })
+                    }
+                  />
+                </Group>
+                <Group title="SpaceMouse keys">
+                  <ControlReferenceGroups
+                    groups={[SPACE_MOUSE_KEY_REFERENCE]}
+                  />
+                </Group>
+                <Group title="Fixed keys" note="Can’t be reassigned">
+                  <ControlReferenceGroups groups={FIXED_KEYBOARD_GROUPS} />
+                </Group>
+                <Group title="Mouse & pointer">
+                  <ControlReferenceGroups groups={POINTER_CONTROL_GROUPS} />
+                </Group>
+              </MoreGroups>
             </Section>
           )}
 
           {active === 'sketching' && anyMatch && (
-            <Section title="Sketching" intro="Grid, snapping, and inferencing.">
+            <Section title="Sketching">
               <Group title="Grid">
                 <SettingRow title="Show sketch grid">
                   <Toggle
@@ -2158,10 +2245,7 @@ export function SettingsPage({
                     }
                   />
                 </SettingRow>
-                <SettingRow
-                  title="Glyph kinds"
-                  hint="Which relations draw a glyph."
-                >
+                <SettingRow title="Glyph kinds">
                   <RelationGlyphFilter
                     hidden={settings.sketching.hiddenRelationGlyphs}
                     disabled={settings.sketching.relationGlyphs === 'hidden'}
@@ -2180,11 +2264,15 @@ export function SettingsPage({
           )}
 
           {active === 'saving' && anyMatch && (
-            <Section title="Saving" intro="Local saves are automatic.">
+            <Section title="Saving">
               <Group title="This device">
                 <SettingRow
                   title="Local autosave"
-                  hint="Every edit is saved in this browser."
+                  hint={
+                    cloudFunctionsEnabled && !session && !cloudPending
+                      ? 'Saves stay on this device until sign-in.'
+                      : undefined
+                  }
                 >
                   <Status tone="good">Always on</Status>
                 </SettingRow>
@@ -2200,7 +2288,7 @@ export function SettingsPage({
                   cloudPending
                     ? 'Checking account…'
                     : cloudFunctionsEnabled && !session
-                      ? 'Applies after sign-in. Until then, saves stay on this device.'
+                      ? 'Applies after sign-in'
                       : undefined
                 }
               >
@@ -2244,27 +2332,12 @@ export function SettingsPage({
                     }
                   />
                 </SettingRow>
-                <SettingRow
-                  title="Cloud revisions"
-                  hint={`Saving a revision${saveKeyCopy} adds a checkpoint.`}
-                >
-                  <Status>
-                    {!cloudFunctionsEnabled
-                      ? 'Disabled'
-                      : cloudPending
-                        ? '—'
-                        : 'Manual'}
-                  </Status>
-                </SettingRow>
               </Group>
             </Section>
           )}
 
           {active === 'assistant' && cloudFunctionsEnabled && anyMatch && (
-            <Section
-              title="AI Assistant"
-              intro="Every proposal is previewed before it changes your model."
-            >
+            <Section title="AI Assistant">
               <AssistantConnectionSettings
                 assistant={settings.assistant}
                 accountState={accountState}
@@ -2519,36 +2592,6 @@ export function SettingsPage({
                     </SettingRow>
                   </Group>
 
-                  <Group title="Limits">
-                    <SettingRow
-                      title="Output budget"
-                      hint="Shared by reasoning and the proposal."
-                    >
-                      <NumberSetting
-                        {...APP_SETTINGS_NUMBER_BOUNDS.maxOutputTokens}
-                        step={1000}
-                        integer
-                        value={settings.assistant.maxOutputTokens}
-                        label="Output budget (tokens)"
-                        onCommit={(maxOutputTokens) =>
-                          patchAssistant({ maxOutputTokens })
-                        }
-                      />
-                    </SettingRow>
-                    <SettingRow title="Request timeout">
-                      <NumberSetting
-                        min={APP_SETTINGS_NUMBER_BOUNDS.timeoutMs.min / 1000}
-                        max={APP_SETTINGS_NUMBER_BOUNDS.timeoutMs.max / 1000}
-                        unit="s"
-                        value={settings.assistant.timeoutMs / 1000}
-                        label="Request timeout (seconds)"
-                        onCommit={(seconds) =>
-                          patchAssistant({ timeoutMs: seconds * 1000 })
-                        }
-                      />
-                    </SettingRow>
-                  </Group>
-
                   <Group title="Instructions">
                     <label className="settings-long-field">
                       <strong>CAD assistant preferences</strong>
@@ -2568,6 +2611,37 @@ export function SettingsPage({
                       />
                     </label>
                   </Group>
+                  <MoreGroups title="Limits">
+                    <Group>
+                      <SettingRow
+                        title="Output budget"
+                        hint="Shared by reasoning and the proposal."
+                      >
+                        <NumberSetting
+                          {...APP_SETTINGS_NUMBER_BOUNDS.maxOutputTokens}
+                          step={1000}
+                          integer
+                          value={settings.assistant.maxOutputTokens}
+                          label="Output budget (tokens)"
+                          onCommit={(maxOutputTokens) =>
+                            patchAssistant({ maxOutputTokens })
+                          }
+                        />
+                      </SettingRow>
+                      <SettingRow title="Request timeout">
+                        <NumberSetting
+                          min={APP_SETTINGS_NUMBER_BOUNDS.timeoutMs.min / 1000}
+                          max={APP_SETTINGS_NUMBER_BOUNDS.timeoutMs.max / 1000}
+                          unit="s"
+                          value={settings.assistant.timeoutMs / 1000}
+                          label="Request timeout (seconds)"
+                          onCommit={(seconds) =>
+                            patchAssistant({ timeoutMs: seconds * 1000 })
+                          }
+                        />
+                      </SettingRow>
+                    </Group>
+                  </MoreGroups>
                 </>
               ) : null}
 
@@ -2585,10 +2659,7 @@ export function SettingsPage({
           )}
 
           {active === 'account' && anyMatch && (
-            <Section
-              title="Account"
-              intro="Optional. Everything works offline without one."
-            >
+            <Section title="Account">
               {cloudFunctionsEnabled && projectInvitationPending ? (
                 <Group>
                   <Notice
@@ -2615,10 +2686,7 @@ export function SettingsPage({
               ) : null}
               <Group>
                 {cloudFunctionsEnabled ? null : (
-                  <Notice>
-                    Cloud features are off on this device. Turn them on to sign
-                    in, share, or see your storage.
-                  </Notice>
+                  <Notice>Cloud features are off on this device.</Notice>
                 )}
                 <SettingRow
                   title="Cloud features"
@@ -2633,7 +2701,22 @@ export function SettingsPage({
               </Group>
               {cloudFunctionsEnabled ? (
                 <>
-                  <Group title="Profile">
+                  {/* Where preferences live, said beside the heading: the
+                      nav footer that also says it is hidden on a phone's
+                      pushed page, and a profile still waiting for its first
+                      save is not yet synced. */}
+                  <Group
+                    title="Profile"
+                    note={
+                      cloudPending
+                        ? undefined
+                        : session
+                          ? accountState
+                            ? preferencesNote(accountState, preferencesSave)
+                            : undefined
+                          : 'Preferences stay on this device'
+                    }
+                  >
                     {session ? (
                       <>
                         <SettingRow
@@ -3128,28 +3211,6 @@ export function SettingsPage({
                         Email sign-in isn’t available on this server yet.
                       </Notice>
                     )}
-                    <SettingRow
-                      title="Preference synchronization"
-                      hint={
-                        session
-                          ? 'Preferences follow your account.'
-                          : 'On this device until you sign in.'
-                      }
-                    >
-                      {cloudPending ? (
-                        <Status>Checking…</Status>
-                      ) : (
-                        <Status
-                          tone={session && accountState ? 'good' : 'warning'}
-                        >
-                          {session && accountState?.synced
-                            ? 'Available'
-                            : session
-                              ? 'Ready to save'
-                              : 'Device only'}
-                        </Status>
-                      )}
-                    </SettingRow>
                   </Group>
                   <Group title="Sharing">
                     <SettingRow
@@ -3216,10 +3277,7 @@ export function SettingsPage({
             anyMatch &&
             encryptionAvailable === null &&
             (Boolean(session) || awaitingSession) && (
-              <Section
-                title="Encryption"
-                intro="Beta. Encrypted cloud projects can be read only on your devices."
-              >
+              <Section title="Encryption">
                 <p className="encryption-loading" role="status">
                   Loading encryption keys…
                 </p>
@@ -3229,10 +3287,7 @@ export function SettingsPage({
             anyMatch &&
             session &&
             encryptionAvailable && (
-              <Section
-                title="Encryption"
-                intro="Beta. Encrypted cloud projects can be read only on your devices."
-              >
+              <Section title="Encryption">
                 <ErrorBoundary label="Encryption settings">
                   <Suspense
                     fallback={
@@ -3244,14 +3299,18 @@ export function SettingsPage({
                     <EncryptionSettings userId={session.userId} />
                   </Suspense>
                 </ErrorBoundary>
+                <div className="settings-footnote">
+                  <ShieldCheck size={14} aria-hidden="true" />
+                  <span>
+                    Beta. Encrypted cloud projects can be read only on your
+                    devices.
+                  </span>
+                </div>
               </Section>
             )}
 
           {active === 'privacy' && anyMatch && (
-            <Section
-              title="Privacy & data"
-              intro="What leaves this device, and how to take it back."
-            >
+            <Section title="Privacy & data">
               <Group title="Analytics">
                 <AnalyticsConsent />
                 {session && !desktopApp ? (
@@ -3283,10 +3342,14 @@ export function SettingsPage({
                 />
                 <SettingRow
                   title="Local project data"
-                  hint={
+                  hint="Stays in this browser until you empty Trash."
+                  details={
                     session
-                      ? 'Stays in this browser until you empty Trash. Cloud deletion never touches it.'
-                      : 'Stays in this browser until you empty Trash.'
+                      ? {
+                          summary: 'More',
+                          body: 'Cloud deletion never touches it.'
+                        }
+                      : undefined
                   }
                 >
                   <Status>This device</Status>
@@ -3315,10 +3378,7 @@ export function SettingsPage({
           )}
 
           {active === 'advanced' && anyMatch && (
-            <Section
-              title="Advanced"
-              intro="Experiments, diagnostics, build details, and reset."
-            >
+            <Section title="Advanced">
               <Group title="Editing">
                 <SettingRow
                   title="Direct manipulation"
@@ -3342,6 +3402,31 @@ export function SettingsPage({
                   />
                 </SettingRow>
               </Group>
+              <Group title="Files">
+                <SettingRow
+                  title="STEP protocol"
+                  hint="Both keep exact geometry, names and colors."
+                >
+                  <select
+                    value={settings.files.stepProtocol}
+                    aria-label="STEP protocol"
+                    onChange={(event) =>
+                      patch({
+                        files: {
+                          ...settings.files,
+                          stepProtocol: event.target
+                            .value as AppSettings['files']['stepProtocol']
+                        }
+                      })
+                    }
+                  >
+                    <option value="ap214">AP214 (automotive design)</option>
+                    <option value="ap242">
+                      AP242 (model-based 3D engineering)
+                    </option>
+                  </select>
+                </SettingRow>
+              </Group>
               {onRegenerateThumbnails && (
                 <Group title="Library">
                   <SettingRow
@@ -3352,11 +3437,15 @@ export function SettingsPage({
                         {thumbnailRegeneration
                           ? `Redrawing ${thumbnailRegeneration.done} of ${thumbnailRegeneration.total}…`
                           : workspaceOpen
-                            ? 'Go back to your projects to redraw every project card.'
+                            ? 'Go back to your projects to run it.'
                             : thumbnailRegenerationNote ||
-                              'Redraws every project card from its model, one at a time. Large projects can take a while.'}
+                              'Redraws every project card from its model.'}
                       </span>
                     }
+                    details={{
+                      summary: 'More',
+                      body: 'One project at a time; large projects can take a while.'
+                    }}
                   >
                     <button
                       className="secondary"
@@ -3429,6 +3518,8 @@ export function SettingsPage({
                   </button>
                 </SettingRow>
               </Group>
+              {/* The two versions a defect report needs; the rest of the
+                  build's details live in About OpenZCAD. */}
               <Group title="About this build">
                 <SettingRow
                   title="About OpenZCAD"
@@ -3449,38 +3540,9 @@ export function SettingsPage({
                     {appBuildLabel(APP_BUILD)}
                   </Status>
                 </SettingRow>
-                <SettingRow compact title="Geometry kernel">
-                  <Status tone="good">Exact</Status>
-                </SettingRow>
                 <SettingRow compact title="Kernel version">
                   <Status title={kernelBuildDetail(KERNEL_BUILD)}>
                     {kernelBuildLabel(KERNEL_BUILD)}
-                  </Status>
-                </SettingRow>
-                <SettingRow compact title="Document authority">
-                  <Status tone="good">History</Status>
-                </SettingRow>
-                <SettingRow compact title="Exports">
-                  <Status tone="good">Exact</Status>
-                </SettingRow>
-                <SettingRow compact title="Settings schema">
-                  <Status>v{settings.schemaVersion}</Status>
-                </SettingRow>
-                <SettingRow compact title="Cloud project storage">
-                  <Status
-                    tone={
-                      health?.documentStorageAccountingReady === true &&
-                      health.projectObjectStorageReady === true
-                        ? 'good'
-                        : 'warning'
-                    }
-                  >
-                    {health === null
-                      ? 'Unavailable'
-                      : health.documentStorageAccountingReady === true &&
-                          health.projectObjectStorageReady === true
-                        ? 'Ready'
-                        : 'Not ready'}
                   </Status>
                 </SettingRow>
               </Group>

@@ -233,6 +233,13 @@ export interface MeasuredShape {
    * quality the refinement meshes at. Everything else is complete.
    */
   draftDisplay?: true;
+  /**
+   * Per solid, the display mesh volume its exact volume was screened
+   * against (`reconcileVolume`), or null where none was (no toroidal face).
+   * The volume can depend on it, so a stored volume is only served to a
+   * measurement that screens with the same value.
+   */
+  volumeScreens?: readonly (number | null)[];
 }
 
 /** Geometry gates complete before optional recognition or quantities run. */

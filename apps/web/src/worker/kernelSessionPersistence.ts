@@ -13,9 +13,19 @@
  * - **Offer**: the first sync of a project this worker's history kernel does
  *   not hold reads the stored session for that exact content and build, and
  *   hands it to the adapter, which restores it only if it matches and
- *   publishes it only once its projection does. A refused session is
- *   replaced by a rejection marker for that content and build, so the same
- *   state is neither offered nor written again.
+ *   publishes it only once its projection does. A cancelled restore (the
+ *   project switched, the job was superseded) leaves the record as it is.
+ * - **Replacement**: a restore that failed for any other reason (damage,
+ *   memory, the kernel, its code failing to load) replayed the history, and
+ *   its record is not trusted as stored again: the replay's capture is an
+ *   ordinary save that overwrites it, though that content is stored. The
+ *   store counts the failures of the row's content and build
+ *   (`noteRestoreFailure`): a second failure without a restore between them,
+ *   whichever tab saved the row in between, replaces it with a rejection
+ *   marker, so the same state is neither offered nor written again. A
+ *   restore resets the count (`touch`).
+ * - **Other tabs** share the store with one row per project: the last
+ *   write stands, as for any capture.
  * - **Capture**: off the critical path. After a live, complete result
  *   (never a draft display or a transient one) the worker waits until it
  *   has been idle for {@link KERNEL_SESSION_IDLE_MS}, at most once per
@@ -72,15 +82,26 @@ export interface KernelSessionPersistenceDeps {
     bytes: number;
     session: PersistedHistorySession;
   }): Promise<boolean>;
-  /** That content and build failed to restore: never store it again. */
-  reject(
+  /**
+   * The stored session of that content and build failed to restore: counts
+   * it, and rejects that content and build (never stored again) at the
+   * second failure without a restore between them.
+   */
+  noteRestoreFailure(
     projectId: string,
     contentKey: string,
     identity: string
-  ): Promise<void>;
-  touch(projectId: string): Promise<void>;
+  ): Promise<'rejected' | 'retry'>;
+  /** The stored session of that content and build restored. */
+  touch(projectId: string, contentKey: string, identity: string): Promise<void>;
   isSession(value: unknown): value is PersistedHistorySession;
   estimateBytes(session: PersistedHistorySession): number;
+  /**
+   * The store's bound on one session. A session its stored measurements
+   * would push past it is saved without them: a restore then measures,
+   * which beats replaying.
+   */
+  maxBytes?: number;
   /** Counts work requests; idle work stops when it changes. */
   workSerial(): number;
   /** Lets the worker receive messages between a warm-up's features. */
@@ -105,6 +126,13 @@ interface PendingCapture {
 export class KernelSessionPersistence {
   /** Content this worker knows the store holds, per project. */
   private readonly stored = new Map<string, string>();
+  /**
+   * Content the store rejected, per project: a capture of it refused after
+   * the verdict still leaves it marked stored, so it is not taken again.
+   */
+  private readonly rejected = new Map<string, string>();
+  /** The content whose session was offered to a project's sync. */
+  private readonly offered = new Map<string, string>();
   private readonly lastWriteAt = new Map<string, number>();
   private pending: PendingCapture | null = null;
   /**
@@ -154,6 +182,9 @@ export class KernelSessionPersistence {
       ]);
       if (!session || !this.deps.isSession(session)) return undefined;
       this.stored.set(document.projectId, contentKey);
+      // A stored session, not a rejection marker, is the project's row.
+      this.rejected.delete(document.projectId);
+      this.offered.set(document.projectId, contentKey);
       return session;
     } catch {
       return undefined;
@@ -162,25 +193,48 @@ export class KernelSessionPersistence {
     }
   }
 
-  /** What the adapter made of the session offered for `contentKey`. */
+  /**
+   * What the adapter made of the session offered for `contentKey`: a
+   * restore refreshes it; a failure (the history replayed) has the replay
+   * captured over it, until the store rejects that content and build at its
+   * second failure. A cancelled restore reports no outcome and leaves the
+   * record as it is.
+   */
   noteOutcome(
     projectId: string,
     contentKey: string,
     outcome: 'restored' | 'rejected' | undefined
   ): void {
+    const offered = this.offered.get(projectId);
+    this.offered.delete(projectId);
+    // Only the session offered for this content has an outcome.
+    if (offered !== contentKey || !outcome) return;
+    const identity = this.deps.identity();
+    if (identity === null) return;
     if (outcome === 'restored') {
-      void this.deps.touch(projectId).catch(() => undefined);
-    } else if (outcome === 'rejected') {
-      // The same content would be captured, stored and rejected again on
-      // every reopen: mark it instead, here and in the store.
-      this.stored.set(projectId, contentKey);
-      if (this.pending?.document.projectId === projectId) this.cancel();
-      const identity = this.deps.identity();
-      if (identity !== null)
-        void this.deps
-          .reject(projectId, contentKey, identity)
-          .catch(() => undefined);
+      void this.deps
+        .touch(projectId, contentKey, identity)
+        .catch(() => undefined);
+      return;
     }
+    // Not trusted as stored: the replay's capture overwrites it.
+    this.stored.delete(projectId);
+    void this.deps
+      .noteRestoreFailure(projectId, contentKey, identity)
+      .then((verdict) => {
+        if (verdict !== 'rejected') return;
+        this.rejected.set(projectId, contentKey);
+        // The same content would be captured, stored and fail again on
+        // every reopen: the store marked it, and refuses any save of it
+        // already in flight. Nothing of it is scheduled here either.
+        this.stored.set(projectId, contentKey);
+        if (
+          this.pending?.document.projectId === projectId &&
+          this.pending.contentKey === contentKey
+        )
+          this.cancel();
+      })
+      .catch(() => undefined);
   }
 
   /**
@@ -193,6 +247,21 @@ export class KernelSessionPersistence {
     this.lastRequested = null;
     this.cancel();
     this.dropWarmup();
+  }
+
+  /**
+   * `projectId` is the live project now (a broadcast of it): a capture or
+   * warm-up still scheduled for another project is dropped, so it neither
+   * runs after the switch nor writes that project's session later. A
+   * capture already running finishes; it holds that project's own state.
+   */
+  retain(projectId: string): void {
+    if (this.pending && this.pending.document.projectId !== projectId)
+      this.cancel();
+    if (this.lastRequested?.document.projectId !== projectId)
+      this.lastRequested = null;
+    if (this.warmup && this.warmup.document.projectId !== projectId)
+      this.dropWarmup();
   }
 
   /** A live, complete result of this content: capture it once idle. */
@@ -346,13 +415,26 @@ export class KernelSessionPersistence {
     const generation = this.generation;
     this.capturing = true;
     try {
-      const session = await adapter.captureHistorySession!(document);
+      let session = await adapter.captureHistorySession!(document);
       // Not the kernel's current state any more, or not snapshotable: the
       // next complete result schedules again. Forgotten meanwhile (closed,
       // or no longer a document to persist): nothing is stored.
       if (!session || generation !== this.generation) return;
       this.lastWriteAt.set(document.projectId, this.deps.now());
-      const bytes = this.deps.estimateBytes(session);
+      let bytes = this.deps.estimateBytes(session);
+      if (
+        this.deps.maxBytes !== undefined &&
+        bytes > this.deps.maxBytes &&
+        session.measurements
+      ) {
+        const {
+          measurements: _measurements,
+          measurementsDigest: _digest,
+          ...rest
+        } = session;
+        session = rest;
+        bytes = this.deps.estimateBytes(session);
+      }
       const started = this.deps.now();
       const saved = await this.deps.save({
         projectId: document.projectId,
@@ -367,8 +449,13 @@ export class KernelSessionPersistence {
         bytes,
         ms: Math.round(this.deps.now() - started)
       });
-      if (saved) this.stored.set(document.projectId, contentKey);
-      else this.stored.delete(document.projectId);
+      if (saved) {
+        this.stored.set(document.projectId, contentKey);
+        // The saved row replaced any rejection marker: content rejected
+        // before is an ordinary capture again.
+        this.rejected.delete(document.projectId);
+      } else if (this.rejected.get(document.projectId) !== contentKey)
+        this.stored.delete(document.projectId);
     } catch {
       // Storage is best effort; a reopen without a session replays.
     } finally {

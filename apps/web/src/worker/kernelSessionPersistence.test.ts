@@ -12,15 +12,29 @@ import {
 } from './kernelSessionPersistence';
 
 const SESSION = { format: 1 } as unknown as PersistedHistorySession;
-
 function harness(overrides: Partial<KernelSessionPersistenceDeps> = {}) {
   let serial = 0;
   const deps = {
     identity: vi.fn(() => 'identity'),
-    load: vi.fn(async () => SESSION),
-    save: vi.fn(async () => true),
-    reject: vi.fn(async () => undefined),
-    touch: vi.fn(async () => undefined),
+    load: vi.fn(
+      async (
+        _projectId: string,
+        _contentKey: string,
+        _identity: string
+      ): Promise<PersistedHistorySession | null> => SESSION
+    ),
+    save: vi.fn(async (_entry: unknown) => true),
+    noteRestoreFailure: vi.fn(
+      async (
+        _projectId: string,
+        _contentKey: string,
+        _identity: string
+      ): Promise<'rejected' | 'retry'> => 'retry'
+    ),
+    touch: vi.fn(
+      async (_projectId: string, _contentKey: string, _identity: string) =>
+        undefined
+    ),
     isSession: (value: unknown): value is PersistedHistorySession =>
       value === SESSION,
     estimateBytes: () => 10,
@@ -107,23 +121,64 @@ describe('offer', () => {
     expect(await offered).toBeUndefined();
   });
 
-  it('refreshes a restored session and marks a rejected one', async () => {
-    const { persistence, deps } = harness();
+  it('refreshes a restored session of exactly that content and build', async () => {
+    const { persistence, adapter, deps } = harness();
+    await persistence.offer(adapter, document, 'key');
     persistence.noteOutcome(document.projectId, 'key', 'restored');
-    expect(deps.touch).toHaveBeenCalledWith(document.projectId);
-    persistence.noteOutcome(document.projectId, 'key', 'rejected');
-    expect(deps.reject).toHaveBeenCalledWith(
+    expect(deps.touch).toHaveBeenCalledWith(
       document.projectId,
       'key',
       'identity'
     );
+    expect(deps.noteRestoreFailure).not.toHaveBeenCalled();
   });
 
-  it('never captures again the content whose session was rejected', async () => {
+  it('writes nothing for an outcome of a session it did not offer', async () => {
     const { persistence, adapter, deps } = harness();
-    // The rejected restore's sync replays and publishes the same content:
-    // its live result schedules a capture of the identical state.
+    persistence.noteOutcome(document.projectId, 'key', 'restored');
     persistence.noteOutcome(document.projectId, 'key', 'rejected');
+    await persistence.offer(adapter, document, 'key');
+    persistence.noteOutcome(document.projectId, 'other', 'rejected');
+    expect(deps.touch).not.toHaveBeenCalled();
+    expect(deps.noteRestoreFailure).not.toHaveBeenCalled();
+  });
+
+  it('captures the replay over a session that failed once', async () => {
+    const { persistence, adapter, deps } = harness();
+    expect(await persistence.offer(adapter, document, 'key')).toBe(SESSION);
+    // Any failure but cancellation: the sync replayed and publishes the
+    // same content, whose live result schedules a capture. The store holds
+    // that content, but the record is not trusted as stored.
+    persistence.noteOutcome(document.projectId, 'key', 'rejected');
+    expect(deps.noteRestoreFailure).toHaveBeenCalledWith(
+      document.projectId,
+      'key',
+      'identity'
+    );
+    persistence.schedule(adapter, document, 'key');
+    await vi.advanceTimersByTimeAsync(KERNEL_SESSION_IDLE_MS);
+    // An ordinary save: the store keeps the count with the content.
+    expect(deps.save).toHaveBeenCalledWith({
+      projectId: document.projectId,
+      contentKey: 'key',
+      identity: 'identity',
+      bytes: 10,
+      session: SESSION
+    });
+    persistence.schedule(adapter, document, 'key');
+    await vi.advanceTimersByTimeAsync(KERNEL_SESSION_MIN_INTERVAL_MS * 2);
+    expect(deps.save).toHaveBeenCalledOnce();
+  });
+
+  it('never captures again the content the store rejected', async () => {
+    const { persistence, adapter, deps } = harness({
+      noteRestoreFailure: vi.fn(
+        async (): Promise<'rejected' | 'retry'> => 'rejected'
+      )
+    });
+    await persistence.offer(adapter, document, 'key');
+    persistence.noteOutcome(document.projectId, 'key', 'rejected');
+    await vi.advanceTimersByTimeAsync(0);
     persistence.schedule(adapter, document, 'key');
     await vi.advanceTimersByTimeAsync(KERNEL_SESSION_MIN_INTERVAL_MS * 2);
     expect(adapter.captureHistorySession).not.toHaveBeenCalled();
@@ -133,9 +188,165 @@ describe('offer', () => {
     await vi.advanceTimersByTimeAsync(KERNEL_SESSION_IDLE_MS);
     expect(deps.save).toHaveBeenCalledOnce();
   });
+
+  it('drops a capture of rejected content scheduled before the verdict', async () => {
+    let verdict!: (value: 'rejected' | 'retry') => void;
+    const { persistence, adapter, deps } = harness({
+      noteRestoreFailure: vi.fn(
+        () =>
+          new Promise<'rejected' | 'retry'>((resolve) => {
+            verdict = resolve;
+          })
+      )
+    });
+    await persistence.offer(adapter, document, 'key');
+    persistence.noteOutcome(document.projectId, 'key', 'rejected');
+    persistence.schedule(adapter, document, 'key');
+    verdict('rejected');
+    await vi.advanceTimersByTimeAsync(KERNEL_SESSION_MIN_INTERVAL_MS * 2);
+    expect(adapter.captureHistorySession).not.toHaveBeenCalled();
+    expect(deps.save).not.toHaveBeenCalled();
+  });
+
+  it('keeps rejected content marked when a capture in flight is refused', async () => {
+    let verdict!: (value: 'rejected' | 'retry') => void;
+    let refuse!: (saved: boolean) => void;
+    const { persistence, adapter, deps } = harness({
+      noteRestoreFailure: vi.fn(
+        () =>
+          new Promise<'rejected' | 'retry'>((resolve) => {
+            verdict = resolve;
+          })
+      ),
+      save: vi.fn(
+        (_entry: unknown) =>
+          new Promise<boolean>((resolve) => {
+            refuse = resolve;
+          })
+      )
+    });
+    await persistence.offer(adapter, document, 'key');
+    persistence.noteOutcome(document.projectId, 'key', 'rejected');
+    persistence.schedule(adapter, document, 'key');
+    // The replay's capture is saving when the store's verdict arrives.
+    await vi.advanceTimersByTimeAsync(KERNEL_SESSION_IDLE_MS);
+    expect(deps.save).toHaveBeenCalledOnce();
+    verdict('rejected');
+    await vi.advanceTimersByTimeAsync(0);
+    refuse(false);
+    await vi.advanceTimersByTimeAsync(0);
+    // A later complete result of the same content takes no snapshot.
+    persistence.schedule(adapter, document, 'key');
+    await vi.advanceTimersByTimeAsync(KERNEL_SESSION_MIN_INTERVAL_MS * 2);
+    expect(adapter.captureHistorySession).toHaveBeenCalledOnce();
+    expect(deps.save).toHaveBeenCalledOnce();
+  });
+
+  it('captures content again after an edit was stored in between', async () => {
+    const { persistence, adapter, deps } = harness();
+    await persistence.offer(adapter, document, 'key');
+    persistence.noteOutcome(document.projectId, 'key', 'rejected');
+    // An edit supersedes the replay's capture and is stored; returning to
+    // the first content captures it again, as an ordinary save.
+    persistence.schedule(adapter, document, 'edited');
+    await vi.advanceTimersByTimeAsync(KERNEL_SESSION_IDLE_MS);
+    persistence.schedule(adapter, document, 'key');
+    await vi.advanceTimersByTimeAsync(KERNEL_SESSION_MIN_INTERVAL_MS * 2);
+    expect(deps.save).toHaveBeenCalledTimes(2);
+    expect(deps.save).toHaveBeenLastCalledWith(
+      expect.objectContaining({ contentKey: 'key' })
+    );
+  });
+
+  it('forgets a rejection once another revision is stored over it', async () => {
+    const { persistence, adapter, deps } = harness({
+      noteRestoreFailure: vi.fn(async () => 'rejected' as const),
+      // The first content's capture is too large to store; the store then
+      // deletes the edit's older row.
+      save: vi.fn(
+        async (entry: unknown) =>
+          (entry as { contentKey: string }).contentKey !== 'key'
+      )
+    });
+    await persistence.offer(adapter, document, 'key');
+    persistence.noteOutcome(document.projectId, 'key', 'rejected');
+    await vi.advanceTimersByTimeAsync(0);
+    // An edit is stored over the rejection marker; undoing it captures the
+    // first content again, which the store refuses.
+    persistence.schedule(adapter, document, 'edited');
+    await vi.advanceTimersByTimeAsync(KERNEL_SESSION_MIN_INTERVAL_MS * 2);
+    persistence.schedule(adapter, document, 'key');
+    await vi.advanceTimersByTimeAsync(KERNEL_SESSION_MIN_INTERVAL_MS * 2);
+    expect(deps.save).toHaveBeenCalledTimes(2);
+    // Redoing the edit stores it again: its row is gone.
+    persistence.schedule(adapter, document, 'edited');
+    await vi.advanceTimersByTimeAsync(KERNEL_SESSION_MIN_INTERVAL_MS * 2);
+    expect(deps.save).toHaveBeenCalledTimes(3);
+    expect(deps.save).toHaveBeenLastCalledWith(
+      expect.objectContaining({ contentKey: 'edited' })
+    );
+  });
+
+  it('forgets a rejection once another revision’s session is loaded', async () => {
+    const { persistence, adapter, deps } = harness({
+      noteRestoreFailure: vi.fn(async () => 'rejected' as const),
+      save: vi.fn(
+        async (entry: unknown) =>
+          (entry as { contentKey: string }).contentKey !== 'key'
+      )
+    });
+    await persistence.offer(adapter, document, 'key');
+    persistence.noteOutcome(document.projectId, 'key', 'rejected');
+    await vi.advanceTimersByTimeAsync(0);
+    // Another tab stored an edit over the marker, and this worker reopens it.
+    await persistence.offer(adapter, document, 'edited');
+    persistence.schedule(adapter, document, 'key');
+    await vi.advanceTimersByTimeAsync(KERNEL_SESSION_MIN_INTERVAL_MS * 2);
+    expect(deps.save).toHaveBeenCalledOnce();
+    // The refused capture deleted the edit's row: it is stored again.
+    persistence.schedule(adapter, document, 'edited');
+    await vi.advanceTimersByTimeAsync(KERNEL_SESSION_MIN_INTERVAL_MS * 2);
+    expect(deps.save).toHaveBeenCalledTimes(2);
+    expect(deps.save).toHaveBeenLastCalledWith(
+      expect.objectContaining({ contentKey: 'edited' })
+    );
+  });
+
+  it('leaves the record of a cancelled restore as it is', async () => {
+    const { persistence, adapter, deps } = harness();
+    await persistence.offer(adapter, document, 'key');
+    // A superseded or switched-away job reports no outcome.
+    persistence.noteOutcome(document.projectId, 'key', undefined);
+    persistence.schedule(adapter, document, 'key');
+    await vi.advanceTimersByTimeAsync(KERNEL_SESSION_MIN_INTERVAL_MS * 2);
+    expect(deps.noteRestoreFailure).not.toHaveBeenCalled();
+    expect(deps.touch).not.toHaveBeenCalled();
+    expect(deps.save).not.toHaveBeenCalled();
+  });
 });
 
 describe('capture', () => {
+  it('drops another project’s capture and warm-up when a project goes live', async () => {
+    const { persistence, adapter, deps } = harness();
+    const other = createProjectDocument('Other', toUserId('user-1'));
+    // A's replay finished; before its idle capture runs, B goes live.
+    persistence.schedule(adapter, document, 'key');
+    persistence.scheduleWarmup(adapter, document, undefined);
+    persistence.retain(other.projectId);
+    await vi.advanceTimersByTimeAsync(
+      KERNEL_SESSION_MIN_INTERVAL_MS + KERNEL_SESSION_WARMUP_IDLE_MS
+    );
+    expect(adapter.captureHistorySession).not.toHaveBeenCalled();
+    expect(adapter.warmHistory).not.toHaveBeenCalled();
+    expect(deps.save).not.toHaveBeenCalled();
+    // The live project's own capture is kept.
+    persistence.schedule(adapter, other, 'other-key');
+    persistence.retain(other.projectId);
+    await vi.advanceTimersByTimeAsync(KERNEL_SESSION_IDLE_MS);
+    expect(adapter.captureHistorySession).toHaveBeenCalledWith(other);
+    expect(deps.save).toHaveBeenCalledOnce();
+  });
+
   it('waits for idle, then stores the captured session once', async () => {
     const { persistence, adapter, deps } = harness();
     persistence.schedule(adapter, document, 'key');
@@ -154,6 +365,38 @@ describe('capture', () => {
     persistence.schedule(adapter, document, 'key');
     await vi.advanceTimersByTimeAsync(KERNEL_SESSION_MIN_INTERVAL_MS * 2);
     expect(deps.save).toHaveBeenCalledTimes(1);
+  });
+
+  it('stores a session without its measurements when they would exceed the bound', async () => {
+    const measured = {
+      ...SESSION,
+      measurements: [],
+      measurementsDigest: 'digest'
+    } as unknown as PersistedHistorySession;
+    const estimate = (session: PersistedHistorySession) =>
+      session.measurements ? 120 : 90;
+    const over = harness({ estimateBytes: estimate, maxBytes: 100 });
+    over.adapter.captureHistorySession.mockResolvedValue(measured);
+    over.persistence.schedule(over.adapter, document, 'key');
+    await vi.advanceTimersByTimeAsync(KERNEL_SESSION_IDLE_MS);
+    expect(over.deps.save).toHaveBeenCalledWith(
+      expect.objectContaining({ bytes: 90, session: SESSION })
+    );
+    // Within the bound, or the session alone over it: stored as captured,
+    // and the store refuses the latter.
+    const within = harness({ estimateBytes: estimate, maxBytes: 120 });
+    within.adapter.captureHistorySession.mockResolvedValue(measured);
+    within.persistence.schedule(within.adapter, document, 'key');
+    await vi.advanceTimersByTimeAsync(KERNEL_SESSION_IDLE_MS);
+    expect(within.deps.save).toHaveBeenCalledWith(
+      expect.objectContaining({ bytes: 120, session: measured })
+    );
+    const alone = harness({ estimateBytes: () => 200, maxBytes: 100 });
+    alone.persistence.schedule(alone.adapter, document, 'key');
+    await vi.advanceTimersByTimeAsync(KERNEL_SESSION_IDLE_MS);
+    expect(alone.deps.save).toHaveBeenCalledWith(
+      expect.objectContaining({ bytes: 200, session: SESSION })
+    );
   });
 
   it('yields to new work and throttles writes per project', async () => {

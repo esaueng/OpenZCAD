@@ -84,7 +84,7 @@ _The compact phone workspace (preview), with Mounting Bracket open._
 | Stable  | [zcad.app](https://zcad.app/)           | the `stable` branch, when promoted |
 | Beta    | [beta.zcad.app](https://beta.zcad.app/) | `main`, on every merge             |
 
-The channels share code but not accounts, projects, or sessions; the word beside the wordmark names the one you are on. See [Release channels](docs/release-channels.md). The app version (`YYYY.RELEASE.PATCH`) and the pinned kernel version are shown under **Settings → Advanced → About this build** ([App versioning](docs/versioning.md)).
+The channels share code but not accounts, projects, or sessions; the word beside the wordmark names the one you are on. See [Release channels](docs/release-channels.md). The app version (`YYYY.RELEASE.PATCH`) and the pinned kernel version are shown under **Settings → Advanced → About this build**, and Export diagnostics records both ([App versioning](docs/versioning.md)).
 
 ## Quick start
 

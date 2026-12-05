@@ -618,4 +618,51 @@ describe('a cut on a picked face', () => {
     expect(onPlane).toHaveBeenLastCalledWith('YZ');
     expect(onSwitch).not.toHaveBeenCalled();
   });
+
+  it('says a lost face keeps its cut, and Re-pick arms Pick', () => {
+    const note = 'Face 12 · Body 1 is gone · the cut stays where it was.';
+    const { onPick, rerender } = panel(onFace, { sourceLost: note });
+    // In the state line's place, which the state's status describes.
+    const line = screen.getByText(note);
+    expect(line.id).toBe(
+      screen.getByRole('status').getAttribute('aria-describedby')
+    );
+    expect(screen.getByText('Face 12 · Body 1')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Re-pick' }));
+    expect(onPick).toHaveBeenCalledOnce();
+
+    // Armed, Pick itself is pressed and Re-pick steps aside.
+    const props = {
+      section: onFace,
+      range: { min: -10, max: 0 },
+      outline: { kind: 'clipping' } as const,
+      units: 'mm',
+      onSwitch: vi.fn(),
+      onPlane: vi.fn(),
+      onOffset: vi.fn(),
+      onCommit: vi.fn(),
+      onExport: vi.fn(),
+      onPick,
+      sourceLost: note
+    };
+    rerender(<SectionToolbox {...props} picking />);
+    expect(screen.queryByRole('button', { name: 'Re-pick' })).toBeNull();
+    expect(screen.getByText(note)).toBeTruthy();
+
+    // Resolved again: the state's own line is back.
+    rerender(<SectionToolbox {...props} sourceLost={null} />);
+    expect(screen.queryByText(note)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Re-pick' })).toBeNull();
+  });
+
+  it('shows no lost note while the cut is off', () => {
+    panel(onFace, {
+      sourceLost: 'Face 12 · Body 1 is gone · the cut stays where it was.',
+      active: false
+    });
+    expect(
+      screen.getByText('The cut is off. Switch it on or pick a plane.')
+    ).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Re-pick' })).toBeNull();
+  });
 });

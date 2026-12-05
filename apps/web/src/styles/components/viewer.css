@@ -833,6 +833,41 @@
   overflow-wrap: anywhere;
 }
 
+/* A cut whose face, datum or sketch is gone: the note in the state line's
+   place, and Re-pick under it, square-cornered like Pick. */
+.rail-section-lost {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+}
+
+.rail-section-lost .rail-section-state-detail {
+  flex: none;
+  align-self: stretch;
+  min-height: 0;
+  color: var(--color-text);
+}
+
+.rail-section-repick {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 26px;
+  padding: 0 10px;
+  color: var(--color-text);
+  background: var(--color-bg);
+  border: var(--border-thin);
+  border-radius: var(--radius-md);
+  font-size: var(--fs-sm);
+}
+
+.rail-section-repick:hover {
+  background: var(--color-surface-hover);
+}
+
 /* M09: bodies overlapping inside the cut. The swatch is the overlay's red
    (SECTION_OVERLAP_COLOR in the viewport), so the words name what is drawn. */
 .rail-section-overlap {
