@@ -57,7 +57,8 @@ const WORKSPACE_PACKAGES = [
   'persistence',
   'crypto',
   'mls',
-  'scripting'
+  'scripting',
+  'agent-api'
 ] as const;
 
 const workspaceAliases = {

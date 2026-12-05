@@ -16,7 +16,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { CommandManager, commandFactories } from '@openzcad/command-system';
+import { commandFactories } from '@openzcad/command-system';
 import {
   addPrimitiveFeature,
   createProjectDocument,
@@ -24,6 +24,8 @@ import {
   withoutDerivedProjection
 } from '@openzcad/document-core';
 import { toUserId, type ProjectDocument } from '@openzcad/shared';
+import type { CadPatchProposal } from '@openzcad/ai-contracts';
+import type { AgentCommitPlan } from '@openzcad/agent-api';
 import { parseBridgeArguments } from '../apps/agent-bridge/src/args';
 import {
   FileWorkspace,
@@ -372,21 +374,39 @@ describe.runIf(posix)('openzcad-mcp file grants', () => {
     const workspace = new FileWorkspace(await openGrants([path]), noKernel);
     const loaded = await workspace.load('block');
     const featureNode = listFeaturesInOrder(loaded.document)[0]!;
-    const renamed = new CommandManager(loaded.document).runTransaction(
-      'Apply agent patch',
-      [
+    const renamed: AgentCommitPlan = {
+      base: loaded.document,
+      proposal: {
+        proposalId: 'rename',
+        summary: 'Rename the block',
+        assumptions: [],
+        operations: [
+          {
+            kind: 'rename_feature',
+            featureId: featureNode.featureId,
+            name: 'Renamed block'
+          }
+        ]
+      } as unknown as CadPatchProposal,
+      commands: [
         commandFactories.renameNode({
           nodeId: featureNode.id,
           name: 'Renamed block'
         })
-      ]
-    );
+      ],
+      label: 'Apply agent patch',
+      derived: loaded.document.derived
+    };
     const committed = await workspace.commit('block', loaded.revision, renamed);
     expect(committed.revision).not.toBe(loaded.revision);
     const written = JSON.parse(await readFile(path, 'utf8')) as {
       document: ProjectDocument;
     };
     expect(written.document.nodes[featureNode.id]?.name).toBe('Renamed block');
+    // The file workspace ran the plan as the one transaction it describes.
+    expect(written.document.editHistory?.entries.at(-1)?.label).toBe(
+      'Apply agent patch'
+    );
     expect((await stat(path)).mode & 0o777).toBe(0o640);
     expect(
       (await readdir(directory)).filter((name) => name.endsWith('.tmp'))

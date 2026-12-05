@@ -306,6 +306,7 @@ import {
 } from './lib/shareOwnProject';
 import type { AutoDimensionPreview } from './lib/drawing/assistantPreflight';
 import type { PatchSource } from './components/modelPanels/modelPanelProps';
+import type { LiveAgentHost } from './lib/agent/liveAgentWorkspace';
 import {
   appendRevision,
   createCheckpoint,
@@ -22364,7 +22365,12 @@ export function App() {
   }
 
   async function handlePreviewPatch(
-    proposal: CadPatchProposal | null
+    proposal: CadPatchProposal | null,
+    /**
+     * L21: a connected agent's exact check, run in place of the assistant's
+     * own (it checks the document the agent loaded, on its deadline).
+     */
+    agentCheck?: () => Promise<{ candidate: ProjectDocument }>
   ): Promise<AssistantPreviewOutcome> {
     const epoch = ++aiPreviewEpochRef.current;
     if (!proposal) {
@@ -22422,12 +22428,13 @@ export function App() {
       };
     try {
       setStatus('Checking the AI preview against exact geometry…');
-      const preflight = await preflightCadPatch(
-        current,
-        proposal,
-        (candidate, analysis) => geometry.syncOnce(candidate, analysis),
-        (document, sketchId) => geometry.solveSketch(document, sketchId)
-      );
+      const preflight = await (agentCheck?.() ??
+        preflightCadPatch(
+          current,
+          proposal,
+          (candidate, analysis) => geometry.syncOnce(candidate, analysis),
+          (document, sketchId) => geometry.solveSketch(document, sketchId)
+        ));
       const live = managerRef.current?.document;
       if (
         epoch !== aiPreviewEpochRef.current ||
@@ -22518,7 +22525,12 @@ export function App() {
   async function applyPatch(
     proposal: CadPatchProposal,
     /** L15 history text: its wording, label and version fence. */
-    source?: PatchSource
+    source?: PatchSource,
+    /**
+     * L21: commands a connected agent already checked exactly against this
+     * very document (`base`), committed in place of a second check.
+     */
+    agentChecked?: { base: ProjectDocument; commands: AnyCommand[] }
   ): Promise<boolean> {
     if (isDrawingProposal(proposal)) return applyDrawingPatch(proposal);
     if (!ensureCanEdit(source?.action ?? 'apply this AI proposal')) {
@@ -22566,7 +22578,15 @@ export function App() {
         moved:
           source?.moved ??
           'The document changed during exact AI preflight. Review the refreshed proposal before applying it.',
-        check: async (base) => {
+        check: async (base): Promise<{ commands: AnyCommand[] }> => {
+          if (agentChecked) {
+            if (agentChecked.base !== base)
+              throw new Error(
+                source?.moved ??
+                  'The document changed while the change was checked.'
+              );
+            return agentChecked;
+          }
           const pending = preflightCadPatch(
             base,
             proposal,
@@ -22607,6 +22627,77 @@ export function App() {
       if (report().clearBusy) setBusy(false);
     }
   }
+
+  // L21 live agent bridge: the open workspace as a connected agent reaches
+  // it. Rebuilt each render, and read through the ref at call time, so the
+  // agent always acts through this render's guards.
+  const openProjectIdForAgent = doc?.projectId ?? null;
+  const agentProjectEpochRef = useRef(0);
+  useEffect(() => {
+    agentProjectEpochRef.current += 1;
+  }, [openProjectIdForAgent]);
+  const liveAgentHostRef = useRef<LiveAgentHost | null>(null);
+  liveAgentHostRef.current = {
+    document: () => managerRef.current?.document ?? null,
+    projectEpoch: () => agentProjectEpochRef.current,
+    userBusy: () =>
+      interactionRef.current.mode !== 'idle'
+        ? 'The user is editing in the viewport.'
+        : toolRef.current !== null
+          ? 'The user has a tool open.'
+          : busy
+            ? 'OpenZCAD is finishing the last action.'
+            : geometryBusy ||
+                (doc !== null &&
+                  geometry.state.phase !== 'ready' &&
+                  geometry.state.phase !== 'failed')
+              ? 'The model is rebuilding.'
+              : null,
+    editRefusal: () =>
+      projectYieldingRef.current
+        ? PROJECT_OPEN_ELSEWHERE_NOTICE
+        : editDisabledReasonRef.current,
+    derive: (document, analysis, signal) =>
+      geometry.syncOnce(document, analysis, undefined, { signal }),
+    preflight: (base, proposal, derive) =>
+      preflightCadPatch(base, proposal, derive, (document, sketchId) =>
+        geometry.solveSketch(document, sketchId)
+      ),
+    preview: async (proposal, check) => {
+      const outcome = await handlePreviewPatch(proposal, check);
+      return outcome.ok ? { ok: true } : { ok: false, reason: outcome.reason };
+    },
+    apply: ({ base, proposal, commands, label }) =>
+      applyPatch(
+        proposal,
+        {
+          label,
+          action: 'apply the agent’s change',
+          checking: 'Applying the agent’s checked change…',
+          moved:
+            'The project changed while the agent’s change was checked. Nothing was applied.',
+          baseVersion: base.version
+        },
+        { base, commands }
+      )
+  };
+  useEffect(() => {
+    // The in-process test pipe exists only in `VITE_E2E=1` builds; the
+    // constant drops this import from every other bundle.
+    if (!E2E_BUILD) return;
+    let uninstall: (() => void) | null = null;
+    let disposed = false;
+    void import('./lib/agent/e2eAgentPipe').then(
+      ({ installE2EAgentBridge }) => {
+        if (!disposed)
+          uninstall = installE2EAgentBridge(() => liveAgentHostRef.current);
+      }
+    );
+    return () => {
+      disposed = true;
+      uninstall?.();
+    };
+  }, []);
 
   async function archiveArtifact(input: ArchiveArtifactInput): Promise<string> {
     if (!doc) {
