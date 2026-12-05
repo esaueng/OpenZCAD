@@ -40,6 +40,15 @@ function expectTrayWord(word: string, from: string) {
   expect(word.split(/\s+/).length, `${from} → ${word}`).toBeLessThanOrEqual(2);
 }
 
+/**
+ * The word is part of the button's accessible name (WCAG 2.5.3 Label in
+ * Name), so a speech-input user can say what they see: "Click Config"
+ * finds Configuration; "Configs" would not have.
+ */
+function expectWordInName(word: string, name: string) {
+  expect(name.toLowerCase(), `${name} → ${word}`).toContain(word.toLowerCase());
+}
+
 describe('the word under a tray icon', () => {
   it('names every mode tray’s verbs in a short word', () => {
     const trays: Record<string, Record<string, string>> = {
@@ -52,7 +61,7 @@ describe('the word under a tray icon', () => {
       },
       Tweak: {
         Parameters: 'Parameters',
-        Configuration: 'Configs',
+        Configuration: 'Config',
         Export: 'Export'
       },
       Assemble: {
@@ -74,6 +83,7 @@ describe('the word under a tray icon', () => {
       for (const [label, word] of Object.entries(verbs)) {
         expect(trayLabel(label), `${mode}: ${label}`).toBe(word);
         expectTrayWord(trayLabel(label), `${mode}: ${label}`);
+        expectWordInName(trayLabel(label), label);
       }
     }
   });
@@ -81,6 +91,7 @@ describe('the word under a tray icon', () => {
   it('gives every Build tool a short word, as All tools does', () => {
     for (const tool of Object.keys(TOOL_META) as ToolId[]) {
       expectTrayWord(compactToolLabel(tool), tool);
+      expectWordInName(compactToolLabel(tool), TOOL_META[tool].label);
       // A pick offering the tool under its palette name shows the same.
       expect(
         trayVerbLabel({ id: `tool:${tool}`, label: TOOL_META[tool].label })

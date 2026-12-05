@@ -2262,11 +2262,16 @@
       transform var(--dur-fast) var(--ease-out);
   }
 
-  /* A press sinks the chip a little, as a native button does. */
-  .compact-tray .compact-tray-button:has(> .compact-tray-caption):active:not(
-      [aria-disabled='true']
-    ) {
-    transform: scale(0.96);
+  /* A press sinks the chip a little, as a native button does: never
+     under reduced motion, the system's or the app's own setting. */
+  @media (prefers-reduced-motion: no-preference) {
+    :root:not([data-reduced-motion='true'])
+      .compact-tray
+      .compact-tray-button:has(> .compact-tray-caption):active:not(
+        [aria-disabled='true']
+      ) {
+      transform: scale(0.96);
+    }
   }
 
   .compact-tray-caption {
@@ -2316,6 +2321,11 @@
     display: flex;
     align-items: center;
     gap: var(--sp-1);
+    /* Room inside the scroller for a chip's 2px focus ring at its 2px
+       offset, which the scroller would otherwise clip; the margins give
+       the room back, so the chips stay where they were. */
+    padding: 4px;
+    margin: -4px;
     overflow-x: auto;
     overscroll-behavior-x: contain;
     scrollbar-width: none;
@@ -2337,12 +2347,6 @@
 
   .compact-tray-tools::-webkit-scrollbar {
     display: none;
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .compact-tray .compact-tray-button:has(> .compact-tray-caption):active {
-      transform: none;
-    }
   }
 
   .compact-tray.is-mode

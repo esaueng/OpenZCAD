@@ -19,14 +19,17 @@ import {
 export const TRAY_TOOL_LIMIT = 4;
 
 /**
- * The one word a tool carries under its icon in the All tools grid. Most
- * tools already have one (`short`, else a one-word label); the two whose
- * names are two words get a word of their own here, so the regular tiles
- * keep theirs.
+ * The one word a tool carries under its icon in the All tools grid and
+ * Build's tray. Most tools already have one (`short`, else a one-word
+ * label); the rest get a word of their own here, so the regular tiles keep
+ * theirs. The word is always part of the tool's name, its accessible name
+ * (WCAG 2.5.3 Label in Name): a speech-input user says what they see.
  */
 const ONE_WORD: Partial<Record<ToolId, string>> = {
-  'datum-csys': 'Frame',
-  'gear-teeth': 'Teeth'
+  'datum-csys': 'Coordinate',
+  'gear-teeth': 'Teeth',
+  // `short` is "Points", which "Point pattern" does not contain.
+  'point-pattern': 'Point'
 };
 
 export function compactToolLabel(tool: ToolId): string {

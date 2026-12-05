@@ -205,7 +205,7 @@ describe('the compact tray', () => {
     render(shell('tweak', <CompactModeTray mode="tweak" {...tweakProps()} />));
     expect(await words('Tweak tools')).toEqual([
       ['Parameters', 'Parameters'],
-      ['Configuration', 'Configs'],
+      ['Configuration', 'Config'],
       ['Export', 'Export']
     ]);
   });

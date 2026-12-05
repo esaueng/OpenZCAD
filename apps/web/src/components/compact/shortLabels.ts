@@ -40,7 +40,7 @@ const TRAY_WORDS: Readonly<Record<string, string>> = {
   'Display mode': 'Display',
   'Standard views': 'Views',
   'Exploded view': 'Explode',
-  Configuration: 'Configs',
+  Configuration: 'Config',
   // A pick's own edits in Build (`capabilities.ts`, `selectionCallout.ts`):
   // the pick says what is edited, the icon which edit.
   'Edit Fillet': 'Edit',

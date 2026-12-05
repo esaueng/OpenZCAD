@@ -63,8 +63,11 @@ describe('the All tools sheet', () => {
         group.tools.length
       );
     }
+    // The word is part of the name, so speech input finds what it shows.
     const csys = screen.getByRole('button', { name: 'Coordinate system' });
-    expect(csys).toHaveTextContent(/^Frame$/);
+    expect(csys).toHaveTextContent(/^Coordinate$/);
+    const points = screen.getByRole('button', { name: 'Point pattern' });
+    expect(points).toHaveTextContent(/^Point$/);
   });
 
   it('leads with the recent row, and searches', () => {

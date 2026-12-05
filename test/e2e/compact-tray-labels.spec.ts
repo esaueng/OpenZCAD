@@ -32,7 +32,7 @@ const MODES = [
   {
     mode: 'Tweak',
     tray: 'Tweak tools',
-    // Configs shows only for a document with configurations.
+    // Config shows only for a document with configurations.
     words: ['Parameters', 'Export', 'Comments']
   },
   {
@@ -404,4 +404,74 @@ test('keeps every word whole where the words need more room than the row has', a
   await expect(
     root.getByRole('button', { name: 'Comments', exact: true })
   ).toBeInViewport({ ratio: 1 });
+});
+
+test('keeps a chip’s focus ring whole and its press still under reduced motion', async ({
+  page
+}) => {
+  await stubApi(page);
+  await preferCompact(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/');
+  await page.getByRole('button', { name: /^Open demo: Scissors/ }).tap();
+  await expect(page.locator('.app-shell[data-shell="compact"]')).toBeVisible({
+    timeout: 60_000
+  });
+  await chooseCompactMode(page, 'View', { tap: true });
+  const root = tray(page, 'View tools');
+  const measure = root.getByRole('button', { name: 'Measure', exact: true });
+  await expect(measure).toBeVisible({ timeout: 60_000 });
+  await waitForSheetToSettle(page);
+
+  // The verbs' scroller clips what overflows it: a chip's 2px ring at its
+  // 2px offset must fall inside, on every side of every chip that is in
+  // view (review of #2737: the ring of the first chip was cut on three
+  // sides).
+  const cut = await root.evaluate((element) => {
+    const scroller = element.querySelector('.compact-tray-tools')!;
+    const box = scroller.getBoundingClientRect();
+    return [...scroller.querySelectorAll('.compact-tray-button')].flatMap(
+      (chip) => {
+        const own = chip.getBoundingClientRect();
+        const ring = 4;
+        const name = chip.getAttribute('aria-label');
+        return [
+          own.left - ring < box.left - 0.5 ? `${name}: leading` : null,
+          own.right + ring > box.right + 0.5 ? `${name}: trailing` : null,
+          own.top - ring < box.top - 0.5 ? `${name}: top` : null,
+          own.bottom + ring > box.bottom + 0.5 ? `${name}: bottom` : null
+        ].filter((side): side is string => side !== null);
+      }
+    );
+  });
+  expect(cut, 'focus ring sides the scroller cuts').toEqual([]);
+
+  // A held press sinks the chip, except under reduced motion: the
+  // system's preference or the app's own setting. Transitions off, so the
+  // pressed value reads at once rather than partway.
+  await page.addStyleTag({
+    content: '.compact-tray-button { transition: none !important; }'
+  });
+  const held = async () => {
+    const box = (await measure.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    const transform = await measure.evaluate(
+      (chip) => getComputedStyle(chip).transform
+    );
+    await page.mouse.up();
+    // The press opened Measure's page; shut it for the next press.
+    await page.keyboard.press('Escape');
+    await expect(measure).toBeVisible();
+    return transform;
+  };
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  expect(await held(), 'a press, motion allowed').toMatch(/^matrix\(0\.96/);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  expect(await held(), 'a press, system reduced motion').toBe('none');
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.evaluate(() => {
+    document.documentElement.dataset.reducedMotion = 'true';
+  });
+  expect(await held(), 'a press, the app’s reduced motion').toBe('none');
 });
