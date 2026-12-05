@@ -550,6 +550,108 @@ describe('dense body preparation', () => {
     );
     expect(recent.size).toBe(1);
   });
+  it('falls back from a stalled worker during a drag, posting nothing it will never reach', () => {
+    vi.useFakeTimers();
+    const { view, worker } = start();
+    worker.complete();
+    const fallback = vi.spyOn(performance, 'mark');
+    const deadline = preparationProgressDeadline([body()]);
+    // The worker stops answering while a fillet drag keeps sending previews,
+    // each with a new body id, faster than any deadline.
+    for (let step = 0; step < 12; step += 1) {
+      view.rerender({ source: [body(`stalled-${step}`)] });
+      act(() => {
+        vi.advanceTimersByTime(deadline / 2);
+      });
+    }
+    // The first superseded preview's chunk never came back, so no later one
+    // was sent, and the deadline it allowed ran out mid-drag.
+    expect(fallback).toHaveBeenCalledWith('oz:viewer.preparation-fallback', {
+      detail: { reason: 'timeout' }
+    });
+    expect(worker.terminate).toHaveBeenCalledOnce();
+    // The first open, its replacement and two previews.
+    expect(worker.postMessage).toHaveBeenCalledTimes(4);
+    expect(view.result.current.preparing).toBe(false);
+  });
+  it('shows each step of a drag that rebuilds several dense bodies', () => {
+    vi.stubGlobal('Worker', FakeWorker);
+    const projection = (prefix: string) => [
+      body(`${prefix}A`, 60_000),
+      body(`${prefix}B`, 60_000)
+    ];
+    const view = renderHook(({ source }) => usePreparedBodies(source), {
+      initialProps: { source: projection('') }
+    });
+    const worker = FakeWorker.instances[0]!;
+    worker.complete();
+    worker.complete();
+    const answer = (index: number) => {
+      const { id, chunk, bodies } = worker.postMessage.mock.calls[index]![0];
+      act(() =>
+        worker.reply({ id, chunk, prepared: bodies.map(() => preparation) })
+      );
+    };
+    // The same bodies, rebuilt by each preview: every request finishes.
+    const first = projection('');
+    view.rerender({ source: first });
+    answer(2);
+    const second = projection('');
+    view.rerender({ source: second });
+    expect(worker.postMessage).toHaveBeenCalledTimes(4);
+    answer(3);
+    expect(view.result.current.bodies).toBe(first);
+    expect(worker.posted().slice(4)).toEqual([
+      firstVertex([second[0]!]),
+      firstVertex([second[1]!])
+    ]);
+    answer(4);
+    answer(5);
+    expect(view.result.current.bodies).toBe(second);
+    // New body ids with every preview, two chunks each. The first gives way
+    // before its first chunk returns; the worker drops its second chunk.
+    const fresh = [1, 2, 3].map((step) => projection(`fresh-${step}-`));
+    view.rerender({ source: fresh[0]! });
+    view.rerender({ source: fresh[1]! });
+    expect(worker.posted().slice(6)).toEqual([
+      firstVertex([fresh[0]![0]!]),
+      firstVertex([fresh[0]![1]!]),
+      firstVertex([fresh[1]![0]!]),
+      firstVertex([fresh[1]![1]!])
+    ]);
+    answer(6);
+    // A third preview waits for the second, which has begun to return.
+    view.rerender({ source: fresh[2]! });
+    answer(8);
+    expect(worker.postMessage).toHaveBeenCalledTimes(10);
+    answer(9);
+    expect(view.result.current.bodies).toBe(fresh[1]);
+    expect(worker.posted().at(-2)).toEqual(firstVertex([fresh[2]![0]!]));
+    expect(worker.terminate).not.toHaveBeenCalled();
+  });
+  it('keeps the opening view on the latest source when an earlier one completes late', () => {
+    vi.stubGlobal('Worker', FakeWorker);
+    const small = body('small', 10);
+    const view = renderHook(({ source }) => usePreparedBodies(source), {
+      initialProps: { source: [body('opened')] }
+    });
+    const worker = FakeWorker.instances[0]!;
+    const replacement = [small, body('replacement')];
+    view.rerender({ source: replacement });
+    expect(worker.postMessage).toHaveBeenCalledTimes(2);
+    // The replaced source's only chunk returns: it must not take the screen.
+    worker.complete();
+    const ids = (bodies: readonly GeometryBodyRepresentation[]) =>
+      bodies.map((shown) => shown.bodyId);
+    expect(ids(view.result.current.bodies)).toEqual(['small']);
+    expect(ids(view.result.current.waiting)).toEqual(['replacement']);
+    expect(view.result.current.preparing).toBe(true);
+    worker.complete();
+    expect(view.result.current).toMatchObject({
+      bodies: replacement,
+      preparing: false
+    });
+  });
   it('shares a preparation in flight with a newer projection of the same mesh', () => {
     vi.stubGlobal('Worker', FakeWorker);
     const first = body();

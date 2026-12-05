@@ -54,15 +54,18 @@ export class RecentPreparations {
 
 /**
  * Whether `request` should give way to a newer source at once rather than
- * finish first: it is still preparing a body the source no longer has, or
- * the source waits for a body it is not preparing. Otherwise (a drag of the
- * same bodies) it finishes, so a fast drag still shows its steps.
+ * finish first: none of its chunks has returned yet, and it prepares a body
+ * the source no longer has or the source waits for a body it does not
+ * prepare. A request with a chunk back finishes, so every drag, whether its
+ * previews keep their body ids or bring new ones, still shows its steps;
+ * a drag of the same bodies always finishes each request.
  */
 function supersedes(
   request: Request<unknown>,
   source: Bodies,
   waiting: Body[]
 ) {
+  if (request.pending.size < request.bodies.length) return false;
   const ids = new Set(source.map((body) => body.bodyId));
   return (
     [...request.pending].some((id) => !ids.has(id)) ||
@@ -205,8 +208,17 @@ export function usePreparedBodies<T = undefined>(
     // One request in flight, then the latest source. This bounds memory, avoids
     // copying an unchanged dense body again, and lets fast drags make progress.
     // A request for other bodies gives way at once (see `supersedes`); the
-    // chunk the worker is preparing for it still lands and is shown.
-    if (active.current && !supersedes(active.current, source, bodies)) return;
+    // chunk the worker is preparing for it still lands and is shown. Only
+    // once that chunk is back may the next request give way in turn: the
+    // channel then holds at most one superseded request, copies no meshes
+    // for previews a stalled worker will never reach, and a stall still meets
+    // its deadline, which only progress extends.
+    if (
+      active.current &&
+      (channelRef.current?.settling ||
+        !supersedes(active.current, source, bodies))
+    )
+      return;
     const fail = (reason: PreparationFailure | 'construction') => {
       active.current = null;
       channelRef.current?.terminate();
@@ -275,8 +287,13 @@ export function usePreparedBodies<T = undefined>(
         });
         // Newer than what is shown, it is shown, even when a newer source
         // has superseded it: a step of a drag, with the props it had then.
+        // Until a complete frame is shown, though, the latest source appears
+        // body by body and frames the opening view; a superseded request
+        // must not replace it.
+        const superseded = latestSource.current !== request.source;
         setReady((previous) =>
-          request.id > previous.id
+          request.id > previous.id &&
+          !(superseded && previous.source.length === 0)
             ? {
                 id: request.id,
                 source: request.source,

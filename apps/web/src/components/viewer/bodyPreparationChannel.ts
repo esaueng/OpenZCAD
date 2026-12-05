@@ -186,6 +186,15 @@ export class BodyPreparationChannel {
   }
 
   /**
+   * A superseded request may still return a chunk. A caller that starts a
+   * request only while this is false keeps at most one superseded request,
+   * and its deadline extends only after the worker has made progress.
+   */
+  get settling() {
+    return this.superseded.length > 0;
+  }
+
+  /**
    * Starts preparing `bodies`, superseding any request still running; `id`
    * must be greater than every earlier request's. False when the channel has
    * already failed.
