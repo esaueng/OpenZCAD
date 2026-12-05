@@ -104,7 +104,7 @@ async function storedSplit(
     (candidate) =>
       candidate.kind === 'feature' && candidate.data?.featureKind === 'split'
   );
-  return node?.data ? (node.data as StoredSplit) : null;
+  return node?.data ?? null;
 }
 
 const done = (bar: Locator) => bar.getByRole('button', { name: /Done/ });

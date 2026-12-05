@@ -62,7 +62,11 @@ import {
   trackKernelRefusal
 } from './lib/analytics';
 import type { RefusalCapture } from './lib/refusalHarvest';
-import { rememberSplitSides, splitPiecesFound } from './lib/splitPieces';
+import {
+  rememberSplitSides,
+  splitCommandWithSides,
+  splitPiecesFound
+} from './lib/splitPieces';
 import type * as FaceSetOffsetChain from './lib/faceSetOffsetChain';
 import { useRefusalHarvest } from './hooks/useRefusalHarvest';
 import {
@@ -31748,7 +31752,8 @@ export function App() {
     tools: NonNullable<ReturnType<typeof inPlaceSplitTools>>;
     featureId: FeatureId | null;
     command: AnyCommand;
-    rebuild: () => AnyCommand;
+    /** The command again, storing `found`; a new Split keeps its ids. */
+    rebuild: (found: string[]) => AnyCommand;
     apply: (command: AnyCommand, document: ProjectDocument) => ProjectDocument;
     signal?: AbortSignal;
   }): Promise<{
@@ -31771,7 +31776,7 @@ export function App() {
         input.tools.tools,
         found
       );
-      command = input.rebuild();
+      command = input.rebuild(found);
       command.validate(input.base);
       document = input.apply(command, input.base);
       derived = await derive(document);
@@ -31956,7 +31961,7 @@ export function App() {
             feature.bodyId,
             feature.data
           )
-        } as typeof built.data;
+        };
       } else if (
         submission.operation === 'split' &&
         !submission.input.tools &&
@@ -32241,7 +32246,7 @@ export function App() {
                   tools: splitNew,
                   featureId: featureId ?? null,
                   command,
-                  rebuild: () => inPlaceCommandFor(request, name),
+                  rebuild: (found) => splitCommandWithSides(command, found),
                   apply: (built, document) => built.apply(document),
                   signal
                 });

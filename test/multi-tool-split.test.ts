@@ -28,7 +28,6 @@ import {
   splitPiecesProblem,
   toUserId,
   type BodyId,
-  type FeatureId,
   type ModelingPlaneReference,
   type ProjectDocument
 } from '@openzcad/shared';
@@ -277,6 +276,77 @@ describe('Split by several tools: document contract', () => {
     ).toThrow(/second piece must be its second body/);
   });
 
+  // Review finding: a patch may not hand a new piece another body's id.
+  it('refuses a new piece that takes a body the document already has', () => {
+    const { document, cubeId } = cube();
+    const other = addPrimitiveFeature(document, {
+      name: 'Other',
+      primitiveKind: 'box',
+      dimensions: { width: 1, height: 1, depth: 1 }
+    });
+    const otherId = other.bodyOrder.at(-1)!;
+    const split = addSplitFeature(other, {
+      name: 'Split',
+      targetBodyId: cubeId,
+      plane: plane('x', 5)
+    });
+    const { feature, data } = splitData(split.document);
+    expect(() =>
+      updateFeature(split.document, {
+        featureId: feature.featureId,
+        data: {
+          featureKind: 'split',
+          tools: [plane('y', 5)],
+          pieces: [
+            { sides: '++', bodyId: feature.bodyId! },
+            { sides: '+-', bodyId: data.secondBodyId },
+            { sides: '-+', bodyId: otherId }
+          ]
+        }
+      })
+    ).toThrow(/cannot take body .* which already exists/);
+  });
+
+  // Review finding: a patch that does not name its kind is gated too.
+  it('refuses to replay tools onto a v166 document, however the patch is named', () => {
+    const { document, cubeId } = cube();
+    const old = {
+      ...document,
+      schemaVersion: 166
+    } as unknown as ProjectDocument;
+    const manager = new CommandManager(old);
+    manager.execute(
+      commandFactories.splitBody({
+        name: 'Split',
+        targetBodyId: cubeId,
+        plane: plane('x', 5)
+      })
+    );
+    const { feature, data } = splitData(manager.document);
+    const patch = {
+      featureId: feature.featureId,
+      data: {
+        tools: [plane('y', 5)],
+        pieces: splitPiecesFor(allSplitSides(2), feature.bodyId!, data)
+      }
+    };
+    expect(() => updateFeature(manager.document, patch as never)).toThrow(
+      'Splits by several tools require project schema v167 or newer.'
+    );
+    const log = [
+      ...manager.document.commandLog,
+      {
+        ...manager.document.commandLog.at(-1)!,
+        id: 'cmd_untagged_tools',
+        kind: 'feature.update',
+        payload: patch
+      }
+    ];
+    expect(() => replayCommands(old, log as never)).toThrow(
+      /Splits by several tools require project schema v167/
+    );
+  });
+
   it('names a Split among the users of a datum it cuts by', () => {
     const { document, cubeId } = cube();
     const datum = addDatumPlane(document, {
@@ -396,14 +466,14 @@ describe('Split by several tools: exact build', () => {
     expect(warning?.kernelRefusal?.pieces).toEqual(['++', '+-', '--']);
     const exact = splitBy(
       [plane('x', 3), plane('x', 7)],
-      warning!.kernelRefusal!.pieces!
+      warning!.kernelRefusal!.pieces
     );
     const derived = await adapter.syncDocument(exact.document);
     expect(derived.warnings).toEqual([]);
     const volumes = pieceVolumes(exact.document, derived);
-    near(volumes[0]!, 300);
-    near(volumes[1]!, 400);
-    near(volumes[2]!, 300);
+    near(volumes[0], 300);
+    near(volumes[1], 400);
+    near(volumes[2], 300);
   });
 
   it('refuses a tool that misses the body by its number, and builds nothing', async () => {
@@ -445,7 +515,7 @@ describe('Split by several tools: exact build', () => {
     }
     const manager = new CommandManager(split.document);
     const datumNode = listFeaturesInOrder(split.document).find(
-      (feature) => feature.featureId === (datum.featureId as FeatureId)
+      (feature) => feature.featureId === datum.featureId
     )!;
     manager.execute(
       commandFactories.setNodeMetadata({

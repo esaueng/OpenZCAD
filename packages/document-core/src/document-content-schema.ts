@@ -1509,10 +1509,12 @@ export function assertDocumentContentCommandSchema(
       assertTransformStampsSchema(command.payload, document.schemaVersion);
     if (command.kind === 'feature.split')
       assertSplitToolsSchema(command.payload, document.schemaVersion);
-    // A Split patch names its kind (the in-place edit sends the whole data).
+    // A Split patch, however it names its kind: `tools` and `pieces` are
+    // the Split's alone.
     if (
       record(command.payload.data) &&
-      command.payload.data.featureKind === 'split'
+      (command.payload.data.featureKind === undefined ||
+        command.payload.data.featureKind === 'split')
     )
       assertSplitToolsSchema(command.payload.data, document.schemaVersion);
     if (command.kind === 'feature.hole')

@@ -1,5 +1,9 @@
+import { commandFactories, type AnyCommand } from '@openzcad/command-system';
+import type { SplitInput } from '@openzcad/document-core';
 import {
   allSplitSides,
+  toBodyId,
+  createId,
   type BodyId,
   type FeatureId,
   type ModelingPlaneReference,
@@ -72,6 +76,33 @@ export function splitPiecesFound(
   return warning?.kernelRefusal?.pieces
     ? [...warning.kernelRefusal.pieces]
     : null;
+}
+
+/**
+ * A new Split's command again, storing `sides` instead of the cells it
+ * guessed. Its feature, its first two bodies and as many further pieces as
+ * still exist keep their ids, so the frame built from it is judged against
+ * the same result body the first build named (and Done commits that frame).
+ */
+export function splitCommandWithSides(
+  command: AnyCommand,
+  sides: readonly string[]
+): AnyCommand {
+  const payload = command.payload as SplitInput;
+  if (command.kind !== 'feature.split' || !payload.ids) {
+    throw new Error('Only a new Split stores its pieces again.');
+  }
+  const had = payload.ids.moreBodyIds ?? [];
+  const more = Array.from(
+    { length: Math.max(sides.length - 2, 0) },
+    (_, index) => had[index] ?? toBodyId(createId('body'))
+  );
+  const { moreBodyIds: _more, ...ids } = payload.ids;
+  return commandFactories.splitBody({
+    ...payload,
+    pieceSides: [...sides],
+    ids: { ...ids, ...(more.length ? { moreBodyIds: more } : {}) }
+  });
 }
 
 /** Forgets every remembered build (tests). */

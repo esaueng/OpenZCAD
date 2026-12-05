@@ -2642,6 +2642,52 @@ describe('useInPlaceCommand: editing a stored feature', () => {
     });
   });
 
+  // M11 (schema v167): a Split's held tools follow the feature too, so an
+  // edit that never touched them does not write a replaced tool back.
+  it("takes a Split's held tools changed by someone else unless the user changed them", () => {
+    const tool = (x: string) => ({
+      fields: {
+        origin: { x, y: '0', z: '0' },
+        normal: { x: '1', y: '0', z: '0' }
+      },
+      label: `X = ${x}`
+    });
+    let held = [tool('5')];
+    const options: UseInPlaceCommandOptions = {
+      ...setupOptions([], vi.fn()),
+      baseVersion: 1,
+      reseed: (edit) => ({
+        tool: 'split',
+        seed: { ...edit, slots: { ...edit.slots, splitTools: held } }
+      })
+    };
+    const hook = renderHook(
+      (props: UseInPlaceCommandOptions) => useInPlaceCommand(props),
+      { initialProps: options }
+    );
+    act(() =>
+      hook.result.current.edit('split', {
+        ...SEED,
+        values: {},
+        options: { planeMode: 'typed', keepOriginal: 'no' },
+        slots: { ...SEED.slots, splitTools: [tool('5')] }
+      })
+    );
+    // A collaborator moves the held tool to x = 7: the untouched edit follows.
+    held = [tool('7')];
+    hook.rerender({ ...options, baseVersion: 2 });
+    expect(hook.result.current.slots.splitTools?.map((t) => t.label)).toEqual([
+      'X = 7'
+    ]);
+    // Once the user lets it go, a later change does not bring it back.
+    act(() => {
+      hook.result.current.removeSplitTool(0);
+    });
+    held = [tool('8')];
+    hook.rerender({ ...options, baseVersion: 3 });
+    expect(hook.result.current.slots.splitTools).toBeUndefined();
+  });
+
   it('takes picks re-pointed by someone else unless the user repicked them', () => {
     const body = (bodyId: string, size = 1) => ({
       bodyId: bodyId as BodyId,

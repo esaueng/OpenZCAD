@@ -89,6 +89,7 @@ import {
   assertPatternContentSchema,
   assertProfileOperationContentSchema,
   assertTransformStampsSchema,
+  assertSplitToolsSchema,
   assertHoleContentSchema,
   assertSketchObjectContentSchema,
   assertThreadContentSchema,
@@ -7517,6 +7518,22 @@ function reconcileSplitPieces(
     throw new Error("A Split's first piece must be its own body.");
   }
   const after = splitMoreBodyIdsOf(feature);
+  // A piece the patch adds is a body of its own: never one the document
+  // already has (another feature's, or one of this Split's own).
+  const had0 = new Set(before.more);
+  const taken = new Set<string>([
+    ...document.bodyOrder,
+    ...Object.values(document.nodes).flatMap((node) =>
+      node.kind === 'body' ? [node.bodyId] : []
+    )
+  ]);
+  for (const bodyId of after) {
+    if (!had0.has(bodyId) && taken.has(bodyId)) {
+      throw new Error(
+        `A new Split piece cannot take body ${String(bodyId)}, which already exists.`
+      );
+    }
+  }
   const kept = new Set(after);
   const dropped = before.more.filter((bodyId) => !kept.has(bodyId));
   const had = new Set(before.more);
@@ -7585,7 +7602,7 @@ function reconcileSplitPieces(
     };
     const parent = getNode(
       document,
-      (secondNode?.parentId ?? document.activePartId) as EntityId
+      secondNode?.parentId ?? document.activePartId
     );
     if (parent && (parent.kind === 'part' || parent.kind === 'assembly')) {
       const at = secondNode ? parent.childIds.indexOf(secondNode.id) : -1;
@@ -7758,6 +7775,9 @@ export function updateFeature(
   ) {
     validateKeepOriginals(feature.data);
     if (feature.data.featureKind === 'split' && splitBodiesBefore) {
+      // M11 (v167): judged on the merged data, so a patch that does not
+      // name its kind cannot add tools to an older document.
+      assertSplitToolsSchema(feature.data, document.schemaVersion);
       reconcileSplitPieces(next, feature, splitBodiesBefore);
     }
     separateKeptResultName(next, feature);

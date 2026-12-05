@@ -1649,6 +1649,8 @@ export function useInPlaceCommand(
       // numbers a slide starts from are its fields read again.
       const plane = current.slots.plane;
       let slots = current.slots;
+      // M11 (v167): a Split's held tools, followed like any slot below.
+      let splitTools = current.splitTools;
       if (plane?.kind === 'saved') {
         // Its fields as the feature stores them now: a collaborator may
         // have retyped the plane itself.
@@ -1833,6 +1835,18 @@ export function useInPlaceCommand(
           changed = true;
         };
         for (const key of SLOT_KEYS) takeSlot(key);
+        // M11 (v167): so do a Split's held tools, while the user has not
+        // changed them: a collaborator's tool replaced since is not written
+        // back over by an edit that never touched it.
+        const heldNow = slotIdentity(splitTools ?? []);
+        if (heldNow === slotIdentity(baseline.slots.splitTools ?? [])) {
+          const liveHeld = live.slots.splitTools ?? [];
+          nextBaseline.slots = { ...nextBaseline.slots, splitTools: liveHeld };
+          if (slotIdentity(liveHeld) !== heldNow) {
+            splitTools = liveHeld.length ? [...liveHeld] : undefined;
+            changed = true;
+          }
+        }
         // Whether a later edit reshapes the body is the feature's now too.
         const reshaped = live.reshapedLater === true;
         if (
@@ -1879,21 +1893,23 @@ export function useInPlaceCommand(
           changed = true;
         }
       }
-      return changed
-        ? {
-            ...current,
-            tool,
-            options: chosen,
-            slots,
-            values,
-            raws,
-            touched,
-            ...(reshapedLater !== undefined ? { reshapedLater } : {}),
-            ...(targetMissing !== undefined ? { targetMissing } : {}),
-            ...(missingOperands !== undefined ? { missingOperands } : {}),
-            ...(operandsNotice !== undefined ? { operandsNotice } : {})
-          }
-        : current;
+      if (!changed) return current;
+      const next: Session = {
+        ...current,
+        tool,
+        options: chosen,
+        slots,
+        values,
+        raws,
+        touched,
+        ...(reshapedLater !== undefined ? { reshapedLater } : {}),
+        ...(targetMissing !== undefined ? { targetMissing } : {}),
+        ...(missingOperands !== undefined ? { missingOperands } : {}),
+        ...(operandsNotice !== undefined ? { operandsNotice } : {})
+      };
+      if (splitTools?.length) next.splitTools = splitTools;
+      else delete next.splitTools;
+      return next;
     });
   }, [modelKey, committing]);
 
