@@ -43,24 +43,26 @@ export function TrayRow({
   const trailing = useCompactTray()?.trailing ?? null;
   return (
     <div className="compact-tray is-mode" role="toolbar" aria-label={label}>
-      {items.map((item) => (
-        <button
-          key={item.key}
-          type="button"
-          className={`compact-tray-button${item.on ? ' is-on' : ''}`}
-          aria-label={item.label}
-          title={item.disabledReason ?? item.label}
-          disabled={Boolean(item.disabledReason)}
-          {...(item.pressed === undefined
-            ? { 'aria-expanded': page === item.key }
-            : { 'aria-pressed': item.pressed })}
-          data-tray-item={item.key}
-          onClick={item.onPress}
-        >
-          {item.icon}
-          <TrayCaption label={trayLabel(item.label)} />
-        </button>
-      ))}
+      <div className="compact-tray-tools">
+        {items.map((item) => (
+          <button
+            key={item.key}
+            type="button"
+            className={`compact-tray-button${item.on ? ' is-on' : ''}`}
+            aria-label={item.label}
+            title={item.disabledReason ?? item.label}
+            disabled={Boolean(item.disabledReason)}
+            {...(item.pressed === undefined
+              ? { 'aria-expanded': page === item.key }
+              : { 'aria-pressed': item.pressed })}
+            data-tray-item={item.key}
+            onClick={item.onPress}
+          >
+            {item.icon}
+            <TrayCaption label={trayLabel(item.label)} />
+          </button>
+        ))}
+      </div>
       <TrayTrailing>{trailing}</TrayTrailing>
     </div>
   );

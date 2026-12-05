@@ -75,8 +75,13 @@ interface CaptionReport {
   }[];
   /** Pairs of words whose boxes overlap. */
   overlaps: string[];
-  /** Words cut off by their box, the sheet or the screen's edge. */
+  /**
+   * Words cut off, each with the edge that cut it and by how much: an
+   * ellipsis in its own box, its chip, the sheet or the screen.
+   */
   clipped: string[];
+  /** How far the row's verbs run past their room (they scroll if so). */
+  rowOverflow: number;
   /** Words read out on their own (not hidden from assistive tech). */
   announced: string[];
   /** The widest gap between neighbouring chips, the rule left out. */
@@ -123,6 +128,7 @@ function captions(root: Locator): Promise<CaptionReport> {
       buttons: CaptionReport['buttons'];
       overlaps: string[];
       clipped: string[];
+      rowOverflow: number;
       announced: string[];
       widestGap: number;
       lead: number;
@@ -132,6 +138,14 @@ function captions(root: Locator): Promise<CaptionReport> {
       buttons: [],
       overlaps: [],
       clipped: [],
+      rowOverflow: Math.max(
+        0,
+        ...[
+          ...element.querySelectorAll<HTMLElement>(
+            '.compact-tray-tools, .compact-tray-verbs'
+          )
+        ].map((row) => row.scrollWidth - row.clientWidth)
+      ),
       announced: [],
       widestGap: Math.max(
         0,
@@ -153,31 +167,54 @@ function captions(root: Locator): Promise<CaptionReport> {
         height: Math.round(box.height)
       });
     }
-    const boxes = words.filter(shown).map((word) => ({
-      text: (word.textContent ?? '').trim(),
-      box: word.getBoundingClientRect(),
-      word
-    }));
+    // What of each word is in view: a word in a scrolling row shows only
+    // as far as the row's own edges.
+    const boxes = words.filter(shown).map((word) => {
+      const box = word.getBoundingClientRect();
+      const row = word
+        .closest('.compact-tray-tools, .compact-tray-verbs')
+        ?.getBoundingClientRect();
+      const left = row ? Math.max(box.left, row.left) : box.left;
+      const right = row ? Math.min(box.right, row.right) : box.right;
+      return {
+        text: (word.textContent ?? '').trim(),
+        box,
+        seen: {
+          left,
+          right: Math.max(left, right),
+          top: box.top,
+          bottom: box.bottom
+        },
+        word
+      };
+    });
     for (let i = 0; i < boxes.length; i += 1) {
-      const { text, box, word } = boxes[i]!;
-      if (
-        word.scrollWidth > word.clientWidth ||
-        box.left < 0 ||
-        box.right > window.innerWidth ||
-        // Cut off by the sheet's foot at peek.
-        box.bottom > sheet.bottom ||
-        box.top < sheet.top
-      ) {
-        report.clipped.push(text);
-      }
+      const { text, box, seen, word } = boxes[i]!;
+      // Half a pixel of slack on box edges, so a font's sub-pixel metrics
+      // never decide it; an ellipsis is the box's own scroll width.
+      const chip = word.closest('button')!.getBoundingClientRect();
+      const past = (amount: number, edge: string) => {
+        if (amount > 0.5) {
+          report.clipped.push(`${text}: ${edge} by ${amount.toFixed(1)}px`);
+        }
+      };
+      past(word.scrollWidth - word.clientWidth, 'its own box (ellipsis)');
+      past(chip.left - box.left, "its chip's leading edge");
+      past(box.right - chip.right, "its chip's trailing edge");
+      past(sheet.top - box.top, "the sheet's top");
+      past(box.bottom - sheet.bottom, "the sheet's foot");
+      past(-box.left, "the screen's leading edge");
+      past(box.right - window.innerWidth, "the screen's trailing edge");
+      past(seen.left - box.left, "the scrolling row's leading edge");
+      past(box.right - seen.right, "the scrolling row's trailing edge");
       if (!word.closest('[aria-hidden="true"]')) report.announced.push(text);
       for (let j = i + 1; j < boxes.length; j += 1) {
         const other = boxes[j]!;
         const apart =
-          box.right <= other.box.left ||
-          other.box.right <= box.left ||
-          box.bottom <= other.box.top ||
-          other.box.bottom <= box.top;
+          seen.right <= other.seen.left ||
+          other.seen.right <= seen.left ||
+          seen.bottom <= other.seen.top ||
+          other.seen.bottom <= seen.top;
         if (!apart) report.overlaps.push(`${text} × ${other.text}`);
       }
     }
@@ -242,6 +279,9 @@ for (const size of SIZES) {
         else expect(shown.length).toBeGreaterThan(1);
         expect(report.overlaps, `${mode}: words that overlap`).toEqual([]);
         expect(report.clipped, `${mode}: words cut off`).toEqual([]);
+        // The verbs fit without scrolling, with room to spare for a wider
+        // rendering of the font (CI's Linux Chromium runs wider than macOS).
+        expect(report.rowOverflow, `${mode}: the verbs overflow`).toBe(0);
         // The full name is the button's; the word is not read twice.
         expect(report.announced, `${mode}: words read out`).toEqual([]);
         // Chips, left-aligned with Build's gap, not spread over the width.
@@ -318,3 +358,50 @@ for (const size of SIZES) {
     }
   );
 }
+
+test('keeps every word whole where the words need more room than the row has', async ({
+  page
+}) => {
+  // Draw's six words, the longest row, at 360pt with every word drawn 1px
+  // wider a letter: far wider than any font's own metrics run. The verbs
+  // scroll rather than shrinking a chip under its word, and Comments keeps
+  // its place, whole, at the row's end.
+  await stubApi(page);
+  await preferCompact(page);
+  await page.setViewportSize({ width: 360, height: 640 });
+  await page.addInitScript(() => {
+    addEventListener('DOMContentLoaded', () => {
+      const style = document.createElement('style');
+      style.textContent = '.compact-tray-caption { letter-spacing: 1px; }';
+      document.head.append(style);
+    });
+  });
+  await page.goto('/');
+  await page.getByRole('button', { name: /^Open demo: Scissors/ }).tap();
+  await expect(page.locator('.app-shell[data-shell="compact"]')).toBeVisible({
+    timeout: 60_000
+  });
+  await chooseCompactMode(page, 'Draw', { tap: true });
+  const root = tray(page, 'Draw tools');
+  const newSheet = root.getByRole('button', { name: 'New sheet' });
+  const annotate = root.getByRole('button', { name: 'Annotate', exact: true });
+  // The demo has no sheet yet: the tray offers New sheet alone.
+  await expect(newSheet.or(annotate)).toBeVisible({ timeout: 60_000 });
+  if (await newSheet.isVisible()) await newSheet.tap();
+  await expect(annotate).toBeVisible();
+  await waitForSheetToSettle(page);
+  const report = await captions(root);
+  expect(report.rowOverflow, 'the verbs scroll').toBeGreaterThan(0);
+  // A word scrolled out of view stands past the screen's edge; none is
+  // squeezed under its word or out of its chip.
+  expect(
+    report.clipped.filter(
+      (line) => !/the screen's|the scrolling row's/.test(line)
+    ),
+    'words cut off'
+  ).toEqual([]);
+  expect(report.overlaps).toEqual([]);
+  await expect(
+    root.getByRole('button', { name: 'Comments', exact: true })
+  ).toBeInViewport({ ratio: 1 });
+});
