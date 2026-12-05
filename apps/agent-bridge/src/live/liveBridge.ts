@@ -85,6 +85,13 @@ interface Forwarded {
 }
 
 /** One pairing attempt and, once paired, its session. */
+/** A connect_workspace call that has not been answered yet. */
+interface PendingConnect {
+  readonly id: JsonRpcId;
+  readonly link: RelayLink;
+  answered: boolean;
+}
+
 interface Attempt {
   readonly generation: number;
   readonly link: RelayLink;
@@ -151,8 +158,11 @@ export class LiveBridge {
   private generation = 0;
   /** Set once the host closed stdin: no new or pending pairing goes on. */
   private stopped = false;
-  /** Slots a connect_workspace call opened and has not yet paired from. */
-  private readonly connecting = new Set<RelayLink>();
+  /**
+   * connect_workspace calls still opening their slot or the browser, by
+   * their slot's link. Each is answered exactly once (`answerConnect`).
+   */
+  private readonly connecting = new Map<RelayLink, PendingConnect>();
   private lastEnd: RelayEndReason | null = null;
   private initializeParams: Message | null = null;
   private readonly hostWaiting = new Map<
@@ -190,7 +200,12 @@ export class LiveBridge {
     // newer generation and gives up; its slot closes now, not when the
     // opener returns.
     this.generation += 1;
-    for (const link of this.connecting) link.close(1000);
+    // Their answers go out now, before the process's output is flushed for
+    // exit, not when their opener returns.
+    for (const [link, pending] of this.connecting) {
+      link.close(1000);
+      this.answerConnect(pending, this.superseded());
+    }
     this.connecting.clear();
     const attempt = this.attempt;
     if (!attempt) return;
@@ -355,17 +370,29 @@ export class LiveBridge {
       );
       return;
     }
-    this.connecting.add(link);
+    const pending: PendingConnect = { id, link, answered: false };
+    this.connecting.set(link, pending);
     try {
-      await this.prepare(id, generation, pairing, link);
+      await this.prepare(pending, generation, pairing, link);
     } finally {
       this.connecting.delete(link);
     }
   }
 
+  /** Answers a connect_workspace call, once. */
+  private answerConnect(
+    pending: PendingConnect,
+    result: ReturnType<typeof toolError>
+  ): void {
+    if (pending.answered) return;
+    pending.answered = true;
+    this.connecting.delete(pending.link);
+    this.answerTool(pending.id, result);
+  }
+
   /** The rest of `connect`, from an opening slot to a waiting attempt. */
   private async prepare(
-    id: JsonRpcId,
+    pending: PendingConnect,
     generation: number,
     initialPairing: AgentChannelPairing,
     link: RelayLink
@@ -383,8 +410,8 @@ export class LiveBridge {
     if (opened !== 'open' || generation !== this.generation) {
       link.close(1000);
       pairing.secret.fill(0);
-      this.answerTool(
-        id,
+      this.answerConnect(
+        pending,
         generation !== this.generation
           ? this.superseded()
           : toolError(
@@ -405,7 +432,7 @@ export class LiveBridge {
     if (generation !== this.generation) {
       link.close(1000);
       pairing.secret.fill(0);
-      this.answerTool(id, this.superseded());
+      this.answerConnect(pending, this.superseded());
       return;
     }
     let mode: Attempt['mode'] = 'link';
@@ -413,8 +440,8 @@ export class LiveBridge {
       pairing.secret.fill(0);
       if (!this.hostElicits()) {
         link.close(1000);
-        this.answerTool(
-          id,
+        this.answerConnect(
+          pending,
           toolError(
             'browser_unavailable',
             'Could not open a browser on this machine, and this agent host cannot show the confirmation prompt (MCP elicitation) that connecting with a code needs. Run the agent on a computer where it can open a browser, or use an agent host that supports elicitation.'
@@ -426,7 +453,7 @@ export class LiveBridge {
       mode = 'code';
       if (generation !== this.generation) {
         link.close(1000);
-        this.answerTool(id, this.superseded());
+        this.answerConnect(pending, this.superseded());
         return;
       }
     }
@@ -452,8 +479,8 @@ export class LiveBridge {
       this.options.log(
         'Opened OpenZCAD in the browser. Waiting for the user to approve the connection there.'
       );
-      this.answerTool(
-        id,
+      this.answerConnect(
+        pending,
         toolResult(
           {
             status: 'waiting_for_approval',
@@ -468,8 +495,8 @@ export class LiveBridge {
     this.options.log(
       `Could not open a browser. Connect code: ${slotId}. Enter it in OpenZCAD under Agent › Connect with a code.`
     );
-    this.answerTool(
-      id,
+    this.answerConnect(
+      pending,
       toolResult(
         {
           status: 'waiting_for_code',

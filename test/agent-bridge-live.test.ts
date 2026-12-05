@@ -903,18 +903,31 @@ describe('live bridge', () => {
       openUrl: () => new Promise((resolve) => (release = resolve))
     });
     await live.initialize();
-    const pending = live.call(CONNECT_TOOL_NAME);
+    const pending = live.request('tools/call', {
+      name: CONNECT_TOOL_NAME,
+      arguments: {}
+    });
     await live.until(() => live.links.length === 1, 'the opener');
     await live.bridge.shutdown();
-    // The slot closes at once, while the opener still runs.
+    // The call is answered and its slot closes at once, while the opener
+    // still runs: the process may exit before the opener returns.
+    const response = await pending;
+    const answer = response.result as {
+      isError: boolean;
+      structuredContent: { error?: { message: string } };
+    };
+    expect(answer.isError).toBe(true);
+    expect(answer.structuredContent.error?.message).toMatch(/shutting down/);
     await live.until(
       () => live.relay.shim!.readyState === 3,
       'the slot to close'
     );
     release(true);
-    const answer = await pending;
-    expect(answer.isError).toBe(true);
-    expect(answer.structuredContent.error?.message).toMatch(/shutting down/);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    // Answered once only.
+    expect(
+      live.written.filter((message) => message.id === response.id)
+    ).toHaveLength(1);
     const again = await live.call(CONNECT_TOOL_NAME);
     expect(again.structuredContent.error?.message).toMatch(/shutting down/);
     expect(live.links).toHaveLength(1);

@@ -505,8 +505,9 @@ printf '%s\\n' "$1" >> "$OPENZCAD_TEST_OPENED"
       // The shim's stdout is a socket pair, as when a Node host spawns it
       // (writes then complete asynchronously, unlike into a Linux pipe).
       // Its other end is a reader that takes 48 bytes every 400 ms for
-      // about 11.6 s, far slower than the shim writes, then reads the rest
-      // at full speed. Every answer must arrive whole, and the shim must
+      // about 14.6 s from its start (past the 10 s a stall exit would allow
+      // after stdin closes, however long the shim takes to start), far
+      // slower than the shim writes, then reads the rest at full speed. Every answer must arrive whole, and the shim must
       // still exit on its own once they are out.
       const count = 30_000;
       const reader = spawn(
@@ -515,7 +516,7 @@ printf '%s\\n' "$1" >> "$OPENZCAD_TEST_OPENED"
           '-c',
           `sleep 2.6
 i=0
-while [ $i -lt 23 ]; do
+while [ $i -lt 30 ]; do
   dd bs=48 count=1 2>/dev/null
   sleep 0.4
   i=$((i + 1))
