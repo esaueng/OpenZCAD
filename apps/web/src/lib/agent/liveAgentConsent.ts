@@ -5,15 +5,16 @@
  * same way (`e2ee/assistantConsent.ts`, `liveAgentConsentContext`). The
  * connect UI asks it before the session exists, so no tool runs and
  * nothing is sent to the agent until a record this account key verifies
- * permits it. A Revoke on this device holds here until an Allow replaces
- * it (`liveAgentConsentStops.ts`).
+ * permits it. Checks and writes run under a Web Lock shared by this
+ * browser's tabs, and a Revoke on this device holds here until an Allow
+ * replaces it (`liveAgentConsentStops.ts`).
  */
 import { LIVE_AGENT_CONSENT_ROUTE } from '@openzcad/shared';
 import type * as ConsentModule from '../e2ee/assistantConsent';
 import {
-  clearLiveAgentConsentStop,
-  liveAgentConsentStopped,
-  liveAgentStopToken
+  LiveAgentLocksUnavailableError,
+  liveAgentConsentStops,
+  type LiveAgentConsentStops
 } from './liveAgentConsentStops';
 
 type Module = typeof ConsentModule;
@@ -30,6 +31,8 @@ export interface LiveAgentConsentDeps {
     module: Module,
     userId: string
   ) => ConsentModule.AssistantConsentContext | null;
+  /** This tab's stops and lock; the page's unless set. */
+  stops?: LiveAgentConsentStops;
 }
 
 const LOCKED =
@@ -59,36 +62,47 @@ async function context(
   return ctx ? { module, ctx } : null;
 }
 
-/** Reads and verifies this account's record for the project. */
+/** Reads and verifies this account's record for the project, under the lock. */
 export async function checkLiveAgentConsent(
   userId: string,
   projectId: string,
   deps: LiveAgentConsentDeps = {}
 ): Promise<LiveAgentConsentCheck> {
+  const stops = deps.stops ?? liveAgentConsentStops();
   try {
     const opened = await context(userId, deps);
     if (!opened) return { kind: 'unavailable', reason: LOCKED };
-    const state = await opened.module.loadAssistantConsent(
-      opened.ctx,
-      projectId
-    );
-    // Revoked on this device: asked again whatever the account says, until
-    // an Allow here replaces it (the Revoke's write may not have landed).
-    return opened.module.liveAgentConsentPermits(state) &&
-      !liveAgentConsentStopped(userId, projectId)
-      ? { kind: 'allowed' }
-      : { kind: 'ask', floor: opened.module.consentFloor(state) };
+    return await stops.check(userId, projectId, async () => {
+      const state = await opened.module.loadAssistantConsent(
+        opened.ctx,
+        projectId
+      );
+      // Revoked or revoking on this device: asked again whatever the
+      // account says, until an Allow here replaces it (the Revoke's write
+      // may not have landed).
+      return opened.module.liveAgentConsentPermits(state) &&
+        !stops.stopped(userId, projectId)
+        ? { kind: 'allowed' }
+        : { kind: 'ask', floor: opened.module.consentFloor(state) };
+    });
   } catch (caught) {
     return {
       kind: 'unavailable',
-      reason: serverCannotConsent(caught) ? SERVER_OFF : FAILED
+      reason:
+        caught instanceof LiveAgentLocksUnavailableError
+          ? caught.message
+          : serverCannotConsent(caught)
+            ? SERVER_OFF
+            : FAILED
     };
   }
 }
 
 /**
- * Writes the agent's consent for the project. Resolves true only when the
- * record the account stored verifies and permits the agent.
+ * Writes the agent's consent for the project, under the lock. Resolves true
+ * only when the record the account stored verifies and permits the agent,
+ * and no Revoke came, in any tab, since this call. Throws without Web
+ * Locks, saying why.
  */
 export async function allowLiveAgentConsent(
   userId: string,
@@ -96,18 +110,17 @@ export async function allowLiveAgentConsent(
   floor: number,
   deps: LiveAgentConsentDeps = {}
 ): Promise<boolean> {
-  // Taken before anything is awaited: a Revoke from here on wins.
-  const token = liveAgentStopToken(userId, projectId);
-  const opened = await context(userId, deps);
-  if (!opened) throw new Error(LOCKED);
-  const state = await opened.module.saveAssistantConsent(
-    opened.ctx,
-    projectId,
-    { allowed: true, route: LIVE_AGENT_CONSENT_ROUTE },
-    floor
-  );
-  return (
-    opened.module.liveAgentConsentPermits(state) &&
-    clearLiveAgentConsentStop(userId, projectId, token)
-  );
+  const stops = deps.stops ?? liveAgentConsentStops();
+  // `allow` takes the stop state before anything is awaited.
+  return stops.allow(userId, projectId, async () => {
+    const opened = await context(userId, deps);
+    if (!opened) throw new Error(LOCKED);
+    const state = await opened.module.saveAssistantConsent(
+      opened.ctx,
+      projectId,
+      { allowed: true, route: LIVE_AGENT_CONSENT_ROUTE },
+      floor
+    );
+    return opened.module.liveAgentConsentPermits(state);
+  });
 }

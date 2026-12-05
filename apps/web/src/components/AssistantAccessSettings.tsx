@@ -7,7 +7,7 @@ import {
   LIVE_AGENT_CONSENT_FINALITY,
   LIVE_AGENT_CONSENT_TRANSIT
 } from '../lib/agent/liveAgentConsentCopy';
-import { stopLiveAgentConsent } from '../lib/agent/liveAgentConsentStops';
+import { liveAgentConsentStops } from '../lib/agent/liveAgentConsentStops';
 import {
   assistantConsentContext,
   consentFloor,
@@ -51,8 +51,12 @@ const KINDS = {
     api: () => createAssistantConsentApi(),
     pins: () => localStorageConsentPins(),
     context: assistantConsentContext,
-    // This device stops sending first, a panel's Allow in flight included.
-    stop: stopAssistantGrant,
+    // This device stops sending first, a panel's Allow in flight included,
+    // then the revocation is sent.
+    revoke: <T,>(userId: string, projectId: string, send: () => Promise<T>) => {
+      stopAssistantGrant(userId, projectId);
+      return send();
+    },
     staleCode: 'E2EE_ASSISTANT_CONSENT_STALE',
     group: 'Assistant access',
     title: 'Encrypted projects the assistant may read',
@@ -69,8 +73,10 @@ const KINDS = {
     pins: () => localStorageConsentPins(undefined, 'live-agent'),
     context: liveAgentConsentContext,
     // Ends this device's agent sessions on the project at once, in every
-    // tab, and asks again here until an Allow replaces it.
-    stop: stopLiveAgentConsent,
+    // tab, then sends the revocation under the consent lock; it asks again
+    // here until an Allow replaces it.
+    revoke: <T,>(userId: string, projectId: string, send: () => Promise<T>) =>
+      liveAgentConsentStops().revoke(userId, projectId, send),
     staleCode: 'E2EE_LIVE_AGENT_CONSENT_STALE',
     group: 'Local agent access',
     title: 'Encrypted projects a local agent may read',
@@ -196,12 +202,6 @@ export function AssistantAccessSettings({
   const revoke = async (entry: Listed) => {
     const ctx = context();
     if (!ctx) return;
-    // This device stops sending first, before anything is awaited, and
-    // stays stopped whatever the account answers (a panel's Allow still in
-    // flight included).
-    copy.stop(ctx.userId, entry.projectId);
-    setBusy(entry.projectId);
-    setError(null);
     const saveRevocation = (floor: number) =>
       saveAssistantConsent(
         ctx,
@@ -209,10 +209,9 @@ export function AssistantAccessSettings({
         { allowed: false, route: '' },
         floor
       );
-    try {
-      let state: AssistantConsentState;
+    const send = async (): Promise<AssistantConsentState> => {
       try {
-        state = await saveRevocation(consentFloor(entry.state));
+        return await saveRevocation(consentFloor(entry.state));
       } catch (caught) {
         if (
           !(caught instanceof E2eeApiError) ||
@@ -221,10 +220,19 @@ export function AssistantAccessSettings({
           throw caught;
         }
         const latest = await loadAssistantConsent(ctx, entry.projectId);
-        state = await saveRevocation(
+        return saveRevocation(
           Math.max(consentFloor(entry.state), consentFloor(latest))
         );
       }
+    };
+    // This device stops first, before anything is awaited, and stays
+    // stopped whatever the account answers (an Allow still in flight
+    // included); then the revocation is sent.
+    const revoking = copy.revoke(ctx.userId, entry.projectId, send);
+    setBusy(entry.projectId);
+    setError(null);
+    try {
+      const state = await revoking;
       setListed((entries) =>
         entries.map((candidate) =>
           candidate.projectId === entry.projectId

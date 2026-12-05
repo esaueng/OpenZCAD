@@ -25,7 +25,7 @@ import {
 import { E2eeApiError } from '../lib/e2ee/e2eeApi';
 import {
   LIVE_AGENT_CONSENT_STOPPED_EVENT,
-  liveAgentConsentStopped,
+  liveAgentConsentStops,
   resetLiveAgentConsentStopsForTests
 } from '../lib/agent/liveAgentConsentStops';
 import { lockAccount, rememberUnlockedAccount } from '../lib/e2ee/unlockedKeys';
@@ -449,7 +449,7 @@ describe('Settings › Encryption › Local agent access (L21 B5)', () => {
       // This device's sessions end, and it asks again until an Allow here;
       // the assistant's Stop generation is never touched.
       expect(stopped).toHaveBeenCalledTimes(1);
-      expect(liveAgentConsentStopped(USER, 'proj_a')).toBe(true);
+      expect(liveAgentConsentStops().stopped(USER, 'proj_a')).toBe(true);
       expect(
         Object.keys(localStorage).filter((key) =>
           key.startsWith('openzcad:e2ee-assistant-')

@@ -4,34 +4,53 @@
  * two consents are separate records, so neither one's Revoke touches the
  * other's sessions.
  *
- * A Revoke marks the project here before its revocation is sent. The mark
- * ends this tab's sessions on the project at once (an event), ends other
- * tabs' through the `storage` event its write raises, and makes the
- * consent check ask again until an Allow on this device clears it, even if
- * the revocation never reached the account. Small and import-free: the
- * Settings page and the connect UI both load it.
+ * Every check and write of the agent's consent runs under one Web Lock per
+ * account and project, shared by this browser's tabs (owner decision on
+ * PR #2740's re-check, finding A):
+ *
+ * - A Revoke first, synchronously, marks the project *revoking* (a pending
+ *   key) and says so to this tab's sessions (an event) and other tabs' (the
+ *   `storage` event its write raises). Under the lock it then writes the
+ *   stop mark, the gate the consent check reads, sends the revocation, and
+ *   only once the account answered clears its pending key. The mark stays
+ *   whether or not the revocation reached the account.
+ * - An Allow takes the stop state when it starts. Under the lock it refuses
+ *   while any tab's Revoke is still pending (turning it into a stop mark),
+ *   stores the allowance only while that state is unchanged, and clears the
+ *   mark only if it is still unchanged once the allowance is stored. A
+ *   Revoke pending, made or failed in any tab before the Allow finishes
+ *   therefore wins, and since the mark is written only under the lock, no
+ *   Allow erases one written after its own check. An Allow asked for after
+ *   a Revoke settled is a new choice and replaces it.
+ * - The consent check runs under the lock and reads both keys.
+ *
+ * Without Web Locks nothing is allowed (fail closed); a Revoke still runs.
+ * Small and import-free: the Settings page and the connect UI both load it.
  */
 
 export const LIVE_AGENT_STOP_PREFIX = 'openzcad:e2ee-live-agent-stop:v1:';
+/** A Revoke under way: written at once, before it waits for the lock. */
+const PENDING_PREFIX = `${LIVE_AGENT_STOP_PREFIX}revoking:`;
 /** Dispatched on `window` with `{userId, projectId}`. */
 export const LIVE_AGENT_CONSENT_STOPPED_EVENT =
   'openzcad:live-agent-consent-stopped';
+/** Why nothing can be allowed in a browser without Web Locks. */
+export const LIVE_AGENT_LOCKS_UNAVAILABLE =
+  'This browser can’t coordinate your choice between its tabs, so a local agent can’t be allowed on an encrypted project here. Use a current browser.';
 
 type StopStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+type Locks = Pick<LockManager, 'request'>;
 
-const scope = (userId: string, projectId: string) => `${userId}:${projectId}`;
-/** Marks this page holds even where storage refuses a write. */
-const stoppedHere = new Set<string>();
-/** Revokes made in this page, per project: part of the stop token. */
-const generations = new Map<string, number>();
-
-function defaultStorage(): StopStorage | null {
-  try {
-    return typeof window === 'undefined' ? null : window.localStorage;
-  } catch {
-    return null;
+export class LiveAgentLocksUnavailableError extends Error {
+  constructor() {
+    super(LIVE_AGENT_LOCKS_UNAVAILABLE);
+    this.name = 'LiveAgentLocksUnavailableError';
   }
 }
+
+const scope = (userId: string, projectId: string) => `${userId}:${projectId}`;
+const lockName = (userId: string, projectId: string) =>
+  `openzcad:live-agent-consent:v1:${scope(userId, projectId)}`;
 
 function newMark(): string {
   const bytes = new Uint8Array(12);
@@ -41,94 +60,201 @@ function newMark(): string {
   );
 }
 
-/** Marks the project revoked here, then says so to this tab's sessions. */
-export function stopLiveAgentConsent(
-  userId: string,
-  projectId: string,
-  storage: StopStorage | null = defaultStorage()
-): void {
-  const key = scope(userId, projectId);
-  stoppedHere.add(key);
-  generations.set(key, (generations.get(key) ?? 0) + 1);
-  try {
-    // A new value every time: other tabs see a change, not a repeat.
-    storage?.setItem(
-      LIVE_AGENT_STOP_PREFIX + scope(userId, projectId),
-      newMark()
-    );
-  } catch {
-    // This page still holds it.
-  }
-  if (typeof window !== 'undefined')
-    window.dispatchEvent(
-      new CustomEvent(LIVE_AGENT_CONSENT_STOPPED_EVENT, {
-        detail: { userId, projectId }
-      })
-    );
-}
-
-/** Revoked on this device and not allowed here since. */
-export function liveAgentConsentStopped(
-  userId: string,
-  projectId: string,
-  storage: StopStorage | null = defaultStorage()
-): boolean {
-  if (stoppedHere.has(scope(userId, projectId))) return true;
-  try {
-    return (
-      storage?.getItem(LIVE_AGENT_STOP_PREFIX + scope(userId, projectId)) !=
-      null
-    );
-  } catch {
-    return false;
-  }
+export interface LiveAgentConsentStops {
+  /** Revoked or revoking on this device, and not allowed here since. */
+  stopped(userId: string, projectId: string): boolean;
+  /**
+   * A Revoke: marks the project revoking and ends its sessions at once,
+   * then under the lock writes the stop mark and runs `send` (the
+   * revocation). The mark stays when `send` fails.
+   */
+  revoke<T>(
+    userId: string,
+    projectId: string,
+    send: () => Promise<T>
+  ): Promise<T>;
+  /**
+   * An Allow: `store` writes and verifies the allowance; true only when it
+   * did and no Revoke came since this call. Throws without Web Locks.
+   */
+  allow(
+    userId: string,
+    projectId: string,
+    store: () => Promise<boolean>
+  ): Promise<boolean>;
+  /** Runs a consent check under the lock. Throws without Web Locks. */
+  check<T>(
+    userId: string,
+    projectId: string,
+    read: () => Promise<T>
+  ): Promise<T>;
 }
 
 /**
- * Which Revoke, if any, is in force for the project now: this page's count
- * and the shared mark. An Allow takes it before it starts and clears the
- * stop only while it is unchanged, so a Revoke made meanwhile, here or in
- * another tab, is never undone by an Allow that was already in flight.
+ * One tab's view of the stops: its own memory, the shared storage and
+ * locks. The page uses the default instance; tests make one per tab.
  */
-export function liveAgentStopToken(
-  userId: string,
-  projectId: string,
-  storage: StopStorage | null = defaultStorage()
-): string {
-  const key = scope(userId, projectId);
-  let mark: string | null;
-  try {
-    mark = storage?.getItem(LIVE_AGENT_STOP_PREFIX + key) ?? null;
-  } catch {
-    mark = null;
-  }
-  return JSON.stringify([generations.get(key) ?? 0, mark]);
+export function createLiveAgentConsentStops(
+  options: {
+    storage?: () => StopStorage | null;
+    locks?: () => Locks | null;
+    dispatch?: (userId: string, projectId: string) => void;
+  } = {}
+): LiveAgentConsentStops {
+  const storage =
+    options.storage ??
+    (() => {
+      try {
+        return typeof window === 'undefined' ? null : window.localStorage;
+      } catch {
+        return null;
+      }
+    });
+  const locks =
+    options.locks ??
+    (() =>
+      (globalThis.navigator as { locks?: Locks } | undefined)?.locks ?? null);
+  const dispatch =
+    options.dispatch ??
+    ((userId: string, projectId: string) => {
+      if (typeof window !== 'undefined')
+        window.dispatchEvent(
+          new CustomEvent(LIVE_AGENT_CONSENT_STOPPED_EVENT, {
+            detail: { userId, projectId }
+          })
+        );
+    });
+  /** Revokes this tab holds where storage refused a write. */
+  const stoppedHere = new Set<string>();
+  /** Revokes started in this tab, per project: part of the stop state. */
+  const generations = new Map<string, number>();
+
+  const read = (key: string): string | null => {
+    try {
+      return storage()?.getItem(key) ?? null;
+    } catch {
+      return null;
+    }
+  };
+  const writable = (): StopStorage => {
+    const store = storage();
+    if (!store) throw new Error('No storage on this page.');
+    return store;
+  };
+  /** The stop state an Allow must find unchanged. */
+  const state = (userId: string, projectId: string) => {
+    const key = scope(userId, projectId);
+    return JSON.stringify([
+      generations.get(key) ?? 0,
+      read(LIVE_AGENT_STOP_PREFIX + key),
+      read(PENDING_PREFIX + key)
+    ]);
+  };
+  const locked = <T>(
+    userId: string,
+    projectId: string,
+    work: () => Promise<T>
+  ): Promise<T> => {
+    const manager = locks();
+    if (!manager) return Promise.reject(new LiveAgentLocksUnavailableError());
+    return manager.request(lockName(userId, projectId), work);
+  };
+
+  return {
+    stopped(userId, projectId) {
+      const key = scope(userId, projectId);
+      return (
+        stoppedHere.has(key) ||
+        read(LIVE_AGENT_STOP_PREFIX + key) !== null ||
+        read(PENDING_PREFIX + key) !== null
+      );
+    },
+
+    async revoke(userId, projectId, send) {
+      const key = scope(userId, projectId);
+      const pending = newMark();
+      generations.set(key, (generations.get(key) ?? 0) + 1);
+      try {
+        writable().setItem(PENDING_PREFIX + key, pending);
+      } catch {
+        stoppedHere.add(key);
+      }
+      dispatch(userId, projectId);
+      const markAndSend = async () => {
+        try {
+          // A new value every time: other tabs see a change.
+          writable().setItem(LIVE_AGENT_STOP_PREFIX + key, newMark());
+        } catch {
+          // Storage refused the mark: this tab holds it instead.
+          stoppedHere.add(key);
+        }
+        try {
+          return await send();
+        } finally {
+          // Revoking until the account answered, so an Allow begun meanwhile
+          // in any tab finds the stop state changed and is refused.
+          try {
+            if (read(PENDING_PREFIX + key) === pending)
+              storage()?.removeItem(PENDING_PREFIX + key);
+          } catch {
+            // The stop mark holds it either way.
+          }
+        }
+      };
+      // A Revoke never waits on locks it cannot have: it only stops more.
+      return locks() ? locked(userId, projectId, markAndSend) : markAndSend();
+    },
+
+    allow(userId, projectId, store) {
+      // Taken before anything is awaited: a Revoke from here on wins.
+      const before = state(userId, projectId);
+      return locked(userId, projectId, async () => {
+        const key = scope(userId, projectId);
+        if (read(PENDING_PREFIX + key) !== null) {
+          // A Revoke still waiting for the lock (or one whose tab closed
+          // before it took it) wins: it becomes a stop mark, so an Allow
+          // asked for after this one is a choice made after that Revoke.
+          try {
+            storage()?.setItem(LIVE_AGENT_STOP_PREFIX + key, newMark());
+            storage()?.removeItem(PENDING_PREFIX + key);
+          } catch {
+            // The pending key still holds it.
+          }
+          return false;
+        }
+        if (state(userId, projectId) !== before) return false;
+        if (!(await store())) return false;
+        // A Revoke started while the allowance was stored (its pending key
+        // is written outside the lock) wins too.
+        if (state(userId, projectId) !== before) return false;
+        stoppedHere.delete(key);
+        try {
+          storage()?.removeItem(LIVE_AGENT_STOP_PREFIX + key);
+          storage()?.removeItem(PENDING_PREFIX + key);
+        } catch {
+          // A mark left behind only asks again.
+        }
+        return true;
+      });
+    },
+
+    check(userId, projectId, work) {
+      return locked(userId, projectId, work);
+    }
+  };
+}
+
+let page = createLiveAgentConsentStops();
+
+/** This page's stops. */
+export function liveAgentConsentStops(): LiveAgentConsentStops {
+  return page;
 }
 
 /**
- * An Allow on this device that the account stored and verified, begun
- * under `token`. False, clearing nothing, when a Revoke came since: the
- * Allow then does not count.
- */
-export function clearLiveAgentConsentStop(
-  userId: string,
-  projectId: string,
-  token: string,
-  storage: StopStorage | null = defaultStorage()
-): boolean {
-  if (liveAgentStopToken(userId, projectId, storage) !== token) return false;
-  stoppedHere.delete(scope(userId, projectId));
-  try {
-    storage?.removeItem(LIVE_AGENT_STOP_PREFIX + scope(userId, projectId));
-  } catch {
-    // A mark left behind only asks again.
-  }
-  return true;
-}
-
-/**
- * Whether a `storage` event is another tab's Revoke of `projectId`: a mark
- * written there (an Allow's removal has no new value and is not one).
+ * Whether a `storage` event is another tab's Revoke of `projectId`: a
+ * revoking or stop mark written there (an Allow's removal has no new value
+ * and is not one).
  */
 export function isLiveAgentStopFor(
   key: string | null,
@@ -144,6 +270,5 @@ export function isLiveAgentStopFor(
 }
 
 export function resetLiveAgentConsentStopsForTests(): void {
-  stoppedHere.clear();
-  generations.clear();
+  page = createLiveAgentConsentStops();
 }

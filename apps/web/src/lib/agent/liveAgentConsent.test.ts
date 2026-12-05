@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createAgentApi } from '@openzcad/agent-api';
 import {
   decodeAssistantConsent,
@@ -27,9 +27,13 @@ import {
   LIVE_AGENT_CONSENT_TOOLS_BY_COPY_VERSION
 } from './liveAgentConsentCopy';
 import {
-  resetLiveAgentConsentStopsForTests,
-  stopLiveAgentConsent
+  LIVE_AGENT_LOCKS_UNAVAILABLE,
+  LiveAgentLocksUnavailableError,
+  createLiveAgentConsentStops,
+  liveAgentConsentStops,
+  resetLiveAgentConsentStopsForTests
 } from './liveAgentConsentStops';
+import { FakeLockManager, withLockManager } from '../../test/fakeLockManager';
 
 const USER = 'user-1';
 const PROJECT = 'project-1';
@@ -94,8 +98,23 @@ function account() {
   return { assistant, agent, assistantCtx, agentCtx, deps, assistantPermits };
 }
 
+/** A Revoke on this page whose write to the account fails. */
+async function failedRevoke(): Promise<void> {
+  await expect(
+    liveAgentConsentStops().revoke(USER, PROJECT, () =>
+      Promise.reject(new Error('offline'))
+    )
+  ).rejects.toThrow('offline');
+}
+
+beforeEach(() => {
+  withLockManager();
+  resetLiveAgentConsentStopsForTests();
+});
+
 afterEach(() => {
   localStorage.clear();
+  vi.unstubAllGlobals();
   resetLiveAgentConsentStopsForTests();
 });
 
@@ -276,7 +295,7 @@ describe('the live agent consent', () => {
     const { deps } = account();
     await allowLiveAgentConsent(USER, PROJECT, 0, deps);
     // The revocation's write never landed: the account still allows.
-    stopLiveAgentConsent(USER, PROJECT);
+    await failedRevoke();
     await expect(
       checkLiveAgentConsent(USER, PROJECT, deps)
     ).resolves.toMatchObject({ kind: 'ask', floor: 1 });
@@ -303,9 +322,10 @@ describe('the live agent consent', () => {
     const allowing = allowLiveAgentConsent(USER, PROJECT, 0, deps);
     await Promise.resolve();
     // The account already stores the Allow; the Revoke's write fails.
-    stopLiveAgentConsent(USER, PROJECT);
+    const revoking = failedRevoke();
     land();
     await expect(allowing).resolves.toBe(false);
+    await revoking;
     await expect(
       checkLiveAgentConsent(USER, PROJECT, deps)
     ).resolves.toMatchObject({ kind: 'ask' });
@@ -526,6 +546,144 @@ describe('the live agent consent', () => {
     await expect(
       consentModule.loadAssistantConsent(ctx, PROJECT)
     ).resolves.toMatchObject({ kind: 'refused', reason: 'rollback' });
+  });
+
+  describe('across two tabs sharing storage and locks (finding A)', () => {
+    /** Two tabs of one browser: their own memory, one storage, one lock manager. */
+    function twoTabs() {
+      const locks = new FakeLockManager();
+      const tab = () =>
+        createLiveAgentConsentStops({
+          storage: () => localStorage,
+          locks: () => locks,
+          dispatch: () => undefined
+        });
+      return { a: tab(), b: tab() };
+    }
+    const failing = () => Promise.reject(new Error('offline'));
+
+    it('an Allow in tab A in flight never overwrites tab B’s failed Revoke', async () => {
+      const { deps, agent } = account();
+      const { a, b } = twoTabs();
+      let land!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        land = resolve;
+      });
+      const save = agent.api.save;
+      agent.api.save = async (projectId, request) => {
+        const answer = await save(projectId, request);
+        await gate;
+        return answer;
+      };
+      // Tab A: the account stores the allowance, then its answer waits.
+      const allowing = allowLiveAgentConsent(USER, PROJECT, 0, {
+        ...deps,
+        stops: a
+      });
+      await Promise.resolve();
+      // Tab B revokes meanwhile, and its write to the account fails.
+      const revoking = expect(b.revoke(USER, PROJECT, failing)).rejects.toThrow(
+        'offline'
+      );
+      land();
+      await expect(allowing).resolves.toBe(false);
+      await revoking;
+      agent.api.save = save;
+      // Both tabs ask again, though the account still holds the allowance.
+      for (const stops of [a, b]) {
+        expect(stops.stopped(USER, PROJECT)).toBe(true);
+        await expect(
+          checkLiveAgentConsent(USER, PROJECT, { ...deps, stops })
+        ).resolves.toMatchObject({ kind: 'ask' });
+      }
+    });
+
+    it('an Allow begun before tab B’s Revoke failed is refused once it gets the lock', async () => {
+      const { deps } = account();
+      const { a, b } = twoTabs();
+      await allowLiveAgentConsent(USER, PROJECT, 0, { ...deps, stops: a });
+      // Tab B holds the lock while its revocation fails.
+      let fail!: () => void;
+      const sending = new Promise<never>((_, reject) => {
+        fail = () => reject(new Error('offline'));
+      });
+      const revoking = expect(
+        b.revoke(USER, PROJECT, () => sending)
+      ).rejects.toThrow('offline');
+      // Tab A's Allow begins before the Revoke settles and waits for the lock.
+      const allowing = allowLiveAgentConsent(USER, PROJECT, 1, {
+        ...deps,
+        stops: a
+      });
+      fail();
+      await revoking;
+      await expect(allowing).resolves.toBe(false);
+      await expect(
+        checkLiveAgentConsent(USER, PROJECT, { ...deps, stops: a })
+      ).resolves.toMatchObject({ kind: 'ask' });
+      // An Allow asked for after the Revoke settled is a new choice.
+      await expect(
+        allowLiveAgentConsent(USER, PROJECT, 1, { ...deps, stops: a })
+      ).resolves.toBe(true);
+      await expect(
+        checkLiveAgentConsent(USER, PROJECT, { ...deps, stops: b })
+      ).resolves.toEqual({ kind: 'allowed' });
+    });
+
+    it('a Revoke still pending in another tab wins over an Allow that saw it', async () => {
+      const { deps, agent } = account();
+      const { a, b } = twoTabs();
+      // Tab B's Revoke is pending (its tab closed before it took the lock).
+      localStorage.setItem(
+        `openzcad:e2ee-live-agent-stop:v1:revoking:${USER}:${PROJECT}`,
+        'pending'
+      );
+      await expect(
+        allowLiveAgentConsent(USER, PROJECT, 0, { ...deps, stops: a })
+      ).resolves.toBe(false);
+      expect(agent.rows.size).toBe(0);
+      expect(b.stopped(USER, PROJECT)).toBe(true);
+      // It became a stop mark; the next Allow is a choice made after it.
+      await expect(
+        allowLiveAgentConsent(USER, PROJECT, 0, { ...deps, stops: a })
+      ).resolves.toBe(true);
+    });
+
+    it('fails closed without Web Locks: nothing is allowed, and it says why', async () => {
+      const { deps, agent } = account();
+      const stops = createLiveAgentConsentStops({
+        storage: () => localStorage,
+        locks: () => null,
+        dispatch: () => undefined
+      });
+      await expect(
+        allowLiveAgentConsent(USER, PROJECT, 0, { ...deps, stops })
+      ).rejects.toBeInstanceOf(LiveAgentLocksUnavailableError);
+      expect(agent.rows.size).toBe(0);
+      await expect(
+        checkLiveAgentConsent(USER, PROJECT, { ...deps, stops })
+      ).resolves.toEqual({
+        kind: 'unavailable',
+        reason: LIVE_AGENT_LOCKS_UNAVAILABLE
+      });
+      // A Revoke still runs, and still stops this device.
+      await expect(
+        stops.revoke(USER, PROJECT, async () => 'sent')
+      ).resolves.toBe('sent');
+      expect(stops.stopped(USER, PROJECT)).toBe(true);
+    });
+
+    it('the page’s stops fail closed when the browser has no lock manager', async () => {
+      const { deps } = account();
+      vi.stubGlobal('navigator', {});
+      resetLiveAgentConsentStopsForTests();
+      await expect(
+        checkLiveAgentConsent(USER, PROJECT, deps)
+      ).resolves.toMatchObject({ kind: 'unavailable' });
+      await expect(
+        allowLiveAgentConsent(USER, PROJECT, 0, deps)
+      ).rejects.toThrow(LIVE_AGENT_LOCKS_UNAVAILABLE);
+    });
   });
 
   it('cannot connect while encryption is locked on this device', async () => {
