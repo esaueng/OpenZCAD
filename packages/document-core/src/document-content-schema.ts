@@ -106,6 +106,26 @@ export function assertSplitToolsSchema(data: unknown, version: unknown): void {
     assertMinimumProjectSchema(version, 170, 'Splits by several tools');
 }
 
+/** F01: the schema that first holds an extrude's start plane. */
+export const EXTRUDE_START_PLANE_SCHEMA_VERSION = 172;
+
+/**
+ * F01 extrude start plane (schema v172): an extrude, its command, or a patch
+ * of one that starts at a datum plane or planar face. An older reader would
+ * start it at the sketch plane instead.
+ */
+export function assertExtrudeStartPlaneSchema(
+  data: unknown,
+  version: unknown
+): void {
+  if (!record(data) || data.startPlane === undefined) return;
+  assertMinimumProjectSchema(
+    version,
+    EXTRUDE_START_PLANE_SCHEMA_VERSION,
+    'Extrudes that start from a plane'
+  );
+}
+
 /** M10: the schema that first holds a Move's reference Align. */
 export const REFERENCE_ALIGN_SCHEMA_VERSION = 168;
 
@@ -1629,6 +1649,19 @@ export function assertDocumentContentCommandSchema(
     }
     if (command.kind === 'feature.split')
       assertSplitToolsSchema(command.payload, document.schemaVersion);
+    if (command.kind === 'feature.extrude')
+      assertExtrudeStartPlaneSchema(command.payload, document.schemaVersion);
+    // An extrude patch, however it names its kind: `startPlane` is the
+    // extrude's alone.
+    if (
+      record(command.payload.data) &&
+      (command.payload.data.featureKind === undefined ||
+        command.payload.data.featureKind === 'extrude')
+    )
+      assertExtrudeStartPlaneSchema(
+        command.payload.data,
+        document.schemaVersion
+      );
     // A Split patch, however it names its kind: `tools` and `pieces` are
     // the Split's alone.
     if (
@@ -2194,6 +2227,8 @@ export function assertDocumentContentSchema(document: ProjectDocument): void {
       assertTransformStampsSchema(node.data, document.schemaVersion);
       assertReferenceAlignSchema(node.data, document.schemaVersion);
     }
+    if (node.kind === 'feature' && node.data.featureKind === 'extrude')
+      assertExtrudeStartPlaneSchema(node.data, document.schemaVersion);
     if (node.kind === 'feature' && node.data.featureKind === 'split') {
       assertSplitToolsSchema(node.data, document.schemaVersion);
       // M11 (v170): the stored pieces name the feature's own two bodies

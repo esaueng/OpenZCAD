@@ -352,6 +352,7 @@ export function resolvePlaneRefAtHistory(
       | 'Datum point'
       | 'Coordinate system'
       | 'Mirror'
+      | 'Extrude'
       | 'Split';
     name: string;
   },
@@ -394,7 +395,7 @@ export function resolvePlaneRefAtHistory(
   const sourceShape = result.shapes.get(planeRef.bodyId);
   if (!sourceShape) {
     throw new Error(
-      `${owner} cannot attach because source body ${planeRef.bodyId} is unavailable at the ${ownerRef.kind === 'Sketch' ? "sketch's" : "datum's"} history position.`
+      `${owner} cannot attach because source body ${planeRef.bodyId} is unavailable at the ${ownerRef.kind === 'Sketch' ? "sketch's" : ownerRef.kind === 'Extrude' ? "extrude's" : "datum's"} history position.`
     );
   }
   const sourceFeature = listFeaturesInOrder(document).find(
@@ -415,7 +416,9 @@ export function resolvePlaneRefAtHistory(
     },
     sketchName: ownerRef.name,
     ownerKind:
-      ownerRef.kind === 'Sketch' || ownerRef.kind === 'Datum axis'
+      ownerRef.kind === 'Sketch' ||
+      ownerRef.kind === 'Datum axis' ||
+      ownerRef.kind === 'Extrude'
         ? ownerRef.kind
         : 'Datum plane',
     sourceFeatureName:

@@ -252,6 +252,7 @@ import {
   type ThroughAllSide,
   type ExtrudeToFaceTarget,
   type ExtrudeToSurfaceTarget,
+  type ExtrudeStartPlane,
   type FeatureWarning,
   type FeatureId,
   type FeatureKind,
@@ -555,6 +556,11 @@ export interface ExtrudeInput {
    * sketch plane; blind or to-face only. Absent or zero starts on the plane.
    */
   startOffset?: ParamValue;
+  /**
+   * F01 (v172): the datum plane or planar face the extrusion starts at,
+   * parallel to the sketch; never beside a start offset or through all.
+   */
+  startPlane?: ExtrudeStartPlane;
   /** F01 (v29): wall draft in degrees; absent or zero is straight walls. */
   draftAngleDeg?: ParamValue;
   /**
@@ -3183,6 +3189,28 @@ function validateToFaceTarget(target: unknown): void {
 }
 
 /**
+ * F01 (v172): a start plane is a datum plane by reference, or a planar face
+ * in the to-face target's lineage-qualified shape. Whether it is parallel to
+ * the sketch, and still resolves, is decided at each rebuild.
+ */
+function validateExtrudeStartPlane(plane: unknown): void {
+  const value = plane as Partial<ExtrudeStartPlane> | undefined;
+  if (value?.type === 'datum') {
+    if (typeof value.datumFeatureId !== 'string' || !value.datumFeatureId) {
+      throw new Error('A start plane names the datum plane it starts at.');
+    }
+    return;
+  }
+  try {
+    validateToFaceTarget(value);
+  } catch {
+    throw new Error(
+      'A start plane is a datum plane or a planar face with a qualified lineage reference; pick an exact planar face.'
+    );
+  }
+}
+
+/**
  * F01 (v131): a curved to-face target names its body and a lineage face
  * reference; the build re-finds the face and checks its kind there.
  */
@@ -3316,6 +3344,7 @@ export function validateExtrudeExtent(
     toSurface?: unknown;
     toFaceOffset?: unknown;
     startOffset?: unknown;
+    startPlane?: unknown;
     draftAngleDeg?: unknown;
     backDraftAngleDeg?: unknown;
     operation?: unknown;
@@ -3357,6 +3386,20 @@ export function validateExtrudeExtent(
     throw new Error(
       'A through-all extrude runs through the whole target, so it has no start offset.'
     );
+  }
+  if (data.startPlane !== undefined) {
+    // F01 (v172): one start, never two; through all spans its target.
+    validateExtrudeStartPlane(data.startPlane);
+    if (condition === 'through-all') {
+      throw new Error(
+        'A through-all extrude runs through the whole target, so it has no start plane.'
+      );
+    }
+    if (!resolvedZero(resolve)(data.startOffset)) {
+      throw new Error(
+        'An extrude starts at a start plane or at a start offset, not both; clear one.'
+      );
+    }
   }
   if (condition === 'blind') {
     if (data.throughAllSide !== undefined) {
@@ -3633,6 +3676,8 @@ export function extrudeSketch(
       ...(isZeroParam(input.startOffset)
         ? {}
         : { startOffset: input.startOffset! }),
+      // F01 (v172): absent starts on the sketch plane, byte for byte.
+      ...(input.startPlane ? { startPlane: deepClone(input.startPlane) } : {}),
       // A literal zero is the absent default, so it is never written.
       ...(isZeroParam(input.draftAngleDeg)
         ? {}
@@ -7239,6 +7284,7 @@ const FEATURE_DATA_KEYS: Record<FeatureKind, readonly string[]> = {
     'toSurface',
     'toFaceOffset',
     'startOffset',
+    'startPlane',
     'draftAngleDeg',
     'backDraftAngleDeg'
   ],
@@ -7520,6 +7566,7 @@ const FEATURE_DATA_CLEARABLE_KEYS: Partial<
     'toSurface',
     'toFaceOffset',
     'startOffset',
+    'startPlane',
     'draftAngleDeg',
     'backDraftAngleDeg'
   ],
@@ -8109,6 +8156,32 @@ export function updateFeature(
  * and all of them read as one explicit state: the extent is unresolved.
  */
 export const EXTRUDE_TO_FACE_UNRESOLVED = 'Target face is unresolved:';
+
+/**
+ * F01 (v172): the refusal for an extrude whose start plane (a datum plane
+ * or planar face) no longer resolves at the extrude's history position.
+ */
+export const EXTRUDE_START_PLANE_UNRESOLVED = 'Start plane is unresolved:';
+
+/** F01 (v172): the refusal for a start plane that is not parallel. */
+export const EXTRUDE_START_PLANE_NOT_PARALLEL =
+  'Start plane is not parallel to the sketch:';
+
+/**
+ * F01 (v172): where a start plane puts the extrusion's start, as the signed
+ * length along the sketch normal from the sketch plane (the start offset it
+ * stands for), or null when the plane is not parallel to the sketch. The
+ * exact build and the extrude card both decide with this.
+ */
+export function extrudeStartPlaneOffset(
+  sketch: { origin: ToFacePoint; normal: ToFacePoint },
+  plane: { origin: ToFacePoint; normal: ToFacePoint }
+): number | null {
+  return toFaceParallelHeight(sketch, {
+    point: plane.origin,
+    normal: plane.normal
+  });
+}
 
 /**
  * How far from parallel a to-face target may lean, as the sine of the angle

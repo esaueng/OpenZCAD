@@ -359,6 +359,10 @@ function featureScopeForBodies(
         if (data.toFace) {
           neededBodies.add(data.toFace.bodyId);
         }
+        // F01 (v172): so does a start face, which sets where it starts.
+        if (data.startPlane?.type === 'face') {
+          neededBodies.add(data.startPlane.bodyId);
+        }
         break;
       case 'revolve':
         neededSketches.add(data.sketchId);

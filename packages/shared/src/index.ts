@@ -666,7 +666,13 @@ export type SketchCompositeId = Brand<string, 'SketchCompositeId'>;
 // view looking along any stored direction, made from the 3D camera or typed
 // angles. An older client would draw it as the isometric, so it must refuse
 // the document. Additive: earlier documents open unchanged. Builds on v170.
-export const PROJECT_DOCUMENT_SCHEMA_VERSION = 171 as const;
+// v172 adds the F01 extrude start plane (`startPlane` on an extrude): the
+// extrusion starts at a datum plane or planar face parallel to the sketch,
+// re-found at every rebuild, instead of at the sketch plane. An older client
+// would build it from the sketch plane, so it must refuse the document.
+// Additive: absent starts on the sketch plane, and earlier documents open
+// unchanged. Builds on v171 (#2751).
+export const PROJECT_DOCUMENT_SCHEMA_VERSION = 172 as const;
 /** M04 (v133): a section vertex a loft connection starts from. */
 export type LoftConnectionVertex =
   | {
@@ -1852,8 +1858,8 @@ export type ExtrudeToFaceTarget = FacePlaneSource;
 
 /**
  * F01 (schema v131): a curved face an extrude reaches, named by verified
- * lineage like a wrap's face. Today a cylindrical face: the extrusion ends
- * on its cylinder, from outside or from inside, re-found at the feature's
+ * lineage like a wrap's face: a cylinder, cone, sphere or torus face. The
+ * extrusion ends on its surface, from outside or from inside, re-found at the feature's
  * history position on every rebuild. `sourceCentroid` is the pick-time
  * snapshot the editor reads before a build; the build never uses it.
  */
@@ -1863,6 +1869,14 @@ export interface ExtrudeToSurfaceTarget {
   faceReference: FaceTopologyReferenceV5;
   sourceCentroid: Vector3;
 }
+
+/**
+ * F01 (schema v172): the plane an extrude starts at instead of its sketch
+ * plane: an R01 datum plane by reference, or a planar face named by verified
+ * lineage (the to-face target's shape). It must be parallel to the sketch;
+ * each rebuild re-finds it at the extrude's history position.
+ */
+export type ExtrudeStartPlane = DatumPlaneRef | ExtrudeToFaceTarget;
 
 /**
  * Schema v99: a principal plane of a coordinate system, as a datum source.
@@ -2300,11 +2314,17 @@ export function featureDatumPointRefs(data: FeatureData): FeatureId[] {
 }
 
 /**
- * M10 (schema v168): the datum planes a Move's reference Align reads. Every
- * other feature names its datum planes through its own plane sources, which
- * the callers walk kind by kind. Suppressed features count.
+ * M10 (schema v168): the datum planes a Move's reference Align reads, and
+ * (F01, schema v172) the datum plane an extrude starts at. Every other
+ * feature names its datum planes through its own plane sources, which the
+ * callers walk kind by kind. Suppressed features count.
  */
 export function featureDatumPlaneRefs(data: FeatureData): FeatureId[] {
+  if (data.featureKind === 'extrude') {
+    return data.startPlane?.type === 'datum'
+      ? [data.startPlane.datumFeatureId]
+      : [];
+  }
   return data.featureKind === 'transform' &&
     data.referenceAlign?.kind === 'plane'
     ? [
@@ -2887,8 +2907,7 @@ export interface SketchSilhouetteProjectionSource {
 
 /** I01: an edge (v33) or a face outline (v169) a projection follows. */
 export type SketchProjectionSource =
-  | SketchEdgeProjectionSource
-  | SketchSilhouetteProjectionSource;
+  SketchEdgeProjectionSource | SketchSilhouetteProjectionSource;
 
 /** Whether a projection source traces a face outline rather than an edge. */
 export function isSilhouetteProjectionSource(
@@ -3218,10 +3237,11 @@ export type FeatureData =
       toFace?: ExtrudeToFaceTarget;
       /**
        * F01 (schema v131): with `to-face`, the curved face it reaches instead
-       * of a planar `toFace` (exactly one of the two). A cylindrical face:
-       * each rebuild re-finds it by lineage and the extrusion stops on its
-       * cylinder; a deleted, ambiguous or non-cylindrical face refuses as
-       * unresolved, as a planar target does.
+       * of a planar `toFace` (exactly one of the two). A cylindrical face
+       * (and, with no schema change, a cone, sphere or torus face): each
+       * rebuild re-finds it by lineage and the extrusion stops on its exact
+       * surface; a deleted or ambiguous face, or any other surface type (a
+       * B-spline among them), refuses as unresolved, as a planar target does.
        */
       toSurface?: ExtrudeToSurfaceTarget;
       /**
@@ -3245,6 +3265,16 @@ export type FeatureData =
        * the sketch plane.
        */
       startOffset?: ParamValue;
+      /**
+       * F01 (schema v172): the plane the extrusion starts at, in place of a
+       * start offset (never both): a datum plane or planar face parallel to
+       * the sketch, re-found at the feature's history position on every
+       * rebuild, so the start follows it when it moves. Every extent is
+       * measured from it as from a start offset; through all refuses it. A
+       * plane that no longer resolves, or is no longer parallel to the
+       * sketch, refuses by name. Absent starts on the sketch plane.
+       */
+      startPlane?: ExtrudeStartPlane;
       /**
        * F01 (schema v29): wall draft in degrees, measured from the sketch
        * normal. Positive tapers the walls inward as the extrusion leaves the

@@ -62,6 +62,7 @@ export function extrudeEditInitial(feature: FeatureNode): ExtrudeDraftInitial {
     ...(data.startOffset !== undefined
       ? { startOffset: data.startOffset }
       : {}),
+    ...(data.startPlane ? { startPlane: data.startPlane } : {}),
     ...(data.draftAngleDeg !== undefined
       ? { draftAngleDeg: data.draftAngleDeg }
       : {}),
@@ -100,6 +101,7 @@ export function extrudeEditData(
     toSurface: _toSurface,
     toFaceOffset: _toFaceOffset,
     startOffset: _startOffset,
+    startPlane: _startPlane,
     draftAngleDeg: _draftAngleDeg,
     backDraftAngleDeg: _backDraftAngleDeg,
     ...kept
@@ -156,12 +158,14 @@ export function extrudeEditData(
           : stored.endCondition === 'blind'
             ? { endCondition: 'blind' as const }
             : {}),
-    // A stored zero keeps its form unless the edit went through all.
+    // A stored zero keeps its form unless the edit went through all or
+    // to a start plane (F01, v172), which never stands beside one.
     ...(value.startOffset !== undefined
       ? { startOffset: value.startOffset }
-      : !throughAll && storedZero(stored.startOffset)
+      : !throughAll && !value.startPlane && storedZero(stored.startOffset)
         ? { startOffset: stored.startOffset! }
         : {}),
+    ...(value.startPlane ? { startPlane: value.startPlane } : {}),
     ...(value.draftAngleDeg !== undefined
       ? { draftAngleDeg: value.draftAngleDeg }
       : storedZero(stored.draftAngleDeg)
@@ -213,6 +217,7 @@ export function extrudeEditCommand(
       'toSurface',
       'toFaceOffset',
       'startOffset',
+      'startPlane',
       'draftAngleDeg',
       'backDraftAngleDeg'
     ] as const
