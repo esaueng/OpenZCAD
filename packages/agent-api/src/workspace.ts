@@ -64,14 +64,32 @@ export interface AgentWorkspace {
     cancelled: () => boolean
   ): Promise<ExactDerivedState>;
   /**
-   * Stores `next` if and only if the project still holds `revision`;
-   * otherwise throws `AgentToolError('conflict')` and stores nothing.
+   * Commits a checked plan as one undoable transaction if and only if the
+   * project still holds `revision`; otherwise throws
+   * `AgentToolError('conflict')` and stores nothing. A file runs the
+   * transaction itself (`runCommitPlan`); the live workspace hands the
+   * plan to the app's own apply path.
    */
   commit(
     project: string,
     revision: string,
-    next: ProjectDocument
+    plan: AgentCommitPlan
   ): Promise<LoadedProject>;
+}
+
+/**
+ * A proposal that passed exact preflight against a loaded project: what a
+ * workspace commits. The commands were built against `base`.
+ */
+export interface AgentCommitPlan {
+  /** The loaded document with the exact derivation preflight ran on. */
+  base: ProjectDocument;
+  proposal: CadPatchProposal;
+  commands: AnyCommand[];
+  /** The undo label the transaction carries. */
+  label: string;
+  /** The checked candidate's exact derivation. */
+  derived: ProjectDocument['derived'];
 }
 
 /** The assistant's exact preflight (`preflightCadPatch`), injected. */

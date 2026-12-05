@@ -164,6 +164,11 @@ interface SectionToolboxProps {
   /** A face pick is armed: the next click on the model is the plane. */
   picking?: boolean;
   /**
+   * The face, datum or sketch the cut was on no longer resolves: the
+   * sentence saying so, shown in place of the state's own, with Re-pick.
+   */
+  sourceLost?: string | null;
+  /**
    * Laid out in its container's flow (the compact sheet's Section page)
    * rather than placed beside its rail button over the stage.
    */
@@ -238,6 +243,7 @@ export function SectionToolbox({
   onExport,
   onPick,
   picking = false,
+  sourceLost = null,
   inline = false
 }: SectionToolboxProps) {
   // A cut on a picked face is named by its label, not an axis: the axis
@@ -740,9 +746,29 @@ export function SectionToolbox({
         </p>
       ) : null}
       <div className="rail-section-footer">
-        <p id={detailId} className="rail-section-state-detail">
-          {active ? detail : 'The cut is off. Switch it on or pick a plane.'}
-        </p>
+        {active && sourceLost ? (
+          // The cut stays on its last plane; Re-pick arms the pick that
+          // puts it on a face or plane that is there.
+          <div className="rail-section-lost">
+            <p id={detailId} className="rail-section-state-detail">
+              {sourceLost}
+            </p>
+            {onPick && !picking ? (
+              <button
+                type="button"
+                className="rail-section-repick"
+                onClick={onPick}
+              >
+                <MousePointerClick size={14} aria-hidden="true" />
+                Re-pick
+              </button>
+            ) : null}
+          </div>
+        ) : (
+          <p id={detailId} className="rail-section-state-detail">
+            {active ? detail : 'The cut is off. Switch it on or pick a plane.'}
+          </p>
+        )}
         <Tooltip
           label="Export section"
           description={

@@ -100,13 +100,7 @@ export function sectionCutOnSketch(
   if (!sketch) {
     return { ok: false, reason: 'That sketch is no longer in History.' };
   }
-  // The History row's name: renaming the step renames the feature.
-  const name =
-    listFeaturesInOrder(document).find(
-      (feature) =>
-        feature.data.featureKind === 'sketch' &&
-        feature.data.sketchId === sketchId
-    )?.name ?? sketch.name;
+  const name = sketchHistoryName(document, sketchId, sketch.name);
   let basis: { origin: Vector3; normal: Vector3 };
   try {
     basis = resolvedSketchPlaneBasis(
@@ -155,12 +149,27 @@ export function sectionCutOnPlaneTarget(
     : sectionCutOnSketch(document, target.sketchId, bodies);
 }
 
+/** A sketch's name as its History row shows it: renaming the step renames the feature. */
+export function sketchHistoryName(
+  document: ProjectDocument,
+  sketchId: SketchId,
+  fallback: string
+): string {
+  return (
+    listFeaturesInOrder(document).find(
+      (feature) =>
+        feature.data.featureKind === 'sketch' &&
+        feature.data.sketchId === sketchId
+    )?.name ?? fallback
+  );
+}
+
 /**
  * A sketch plane's offset, refused rather than read as 0 when its expression
  * does not evaluate (a parameter it names is gone): the sketch would be cut
  * on a plane it does not stand on.
  */
-function strictPlaneOffset(document: ProjectDocument) {
+export function strictPlaneOffset(document: ProjectDocument) {
   const resolve = requiredValueResolver(
     getParameterScope(document).scope,
     document.units
@@ -204,13 +213,7 @@ function sectionCutOnPlane(
   }
   const span = sectionRangeForBodies(atPlane, bodies);
   if (!span) return { ok: false, reason: SECTION_NOTHING_TO_CUT };
-  // Each body on its own: the span of them all runs across any gap.
-  const ranges = bodies.flatMap((body) => {
-    const own = sectionRangeForBodies(atPlane, [body]);
-    return own ? [own] : [];
-  });
-  // Bodies flat along the normal (an imported sheet seen edge on) span the
-  // model between them, yet none has a thickness a cut could pass through.
+  const ranges = sectionBodyRanges(atPlane, bodies);
   if (ranges.length === 0) return { ok: false, reason: SECTION_NOTHING_TO_CUT };
   const cuts = (offset: number) =>
     ranges.some((own) => own.min < offset && offset < own.max);
@@ -218,6 +221,22 @@ function sectionCutOnPlane(
     ok: true,
     section: { ...atPlane, offset: firstCut(ranges, span, cuts) }
   };
+}
+
+/**
+ * Each body's own range along a cut's normal: the span of them all runs
+ * across any gap between them. Bodies flat along the normal (an imported
+ * sheet seen edge on) span the model between them, yet none has a
+ * thickness a cut could pass through, and none has a range here.
+ */
+export function sectionBodyRanges(
+  section: SectionViewSettings,
+  bodies: DisplayedBodies
+): { min: number; max: number }[] {
+  return bodies.flatMap((body) => {
+    const own = sectionRangeForBodies(section, [body]);
+    return own ? [own] : [];
+  });
 }
 
 /** Where {@link sectionCutOnPlane} starts: see there. */

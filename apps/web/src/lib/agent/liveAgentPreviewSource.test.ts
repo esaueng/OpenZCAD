@@ -1,0 +1,91 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { describe, expect, it } from 'vitest';
+
+/**
+ * L21: the agent's preview runs through `handlePreviewPatch` in `App.tsx`,
+ * which shares its epoch, preview document and status with the in-app
+ * assistant. A check the agent's session discarded (it resolves null) must
+ * leave all three alone: review of #2714 found an older, discarded agent
+ * check cancelling a newer assistant preview by bumping the shared epoch,
+ * and a late refusal clearing a saved-version preview. The handler lives in
+ * the App component, so its contract is held on the source, as
+ * `statusRefusalSources.test.ts` holds the refusal sources.
+ */
+const app = readFileSync(resolve(__dirname, '../../App.tsx'), 'utf8');
+
+/** The source of the function or member that starts at `start`. */
+function blockFrom(start: string, end: string): string {
+  const at = app.indexOf(start);
+  expect(at, start).toBeGreaterThan(-1);
+  const stop = app.indexOf(end, at + start.length);
+  expect(stop, end).toBeGreaterThan(at);
+  return app.slice(at, stop);
+}
+
+describe('the agent preview path in App.tsx', () => {
+  it('returns on a discarded agent check before changing what is shown', () => {
+    const handler = blockFrom(
+      'async function handlePreviewPatch(',
+      'function handleApplyPatch('
+    );
+    const checked = handler.indexOf('const preflight = await pending;');
+    expect(checked).toBeGreaterThan(-1);
+    const after = handler.slice(checked);
+    const discarded = after.search(/if \(!preflight\)\s*return/);
+    expect(discarded).toBeGreaterThan(-1);
+    // Nothing between the awaited check and its discard return touches the
+    // shared epoch, preview document or status.
+    const between = after.slice(0, discarded);
+    expect(between).not.toMatch(
+      /aiPreviewEpochRef\.current\s*(\+\+|\+=|=)|setPreviewDoc|setStatus|setDrawingPreview|setClearStageRequest/
+    );
+  });
+
+  it('hands the agent check to the preview path without touching the epoch', () => {
+    const host = blockFrom(
+      'liveAgentHostRef.current = {',
+      'apply: ({ base, proposal, commands, label })'
+    );
+    const preview = host.slice(host.indexOf('preview:'));
+    expect(preview).toMatch(/handlePreviewPatch\(proposal, check\)/);
+    expect(preview).not.toMatch(/aiPreviewEpochRef/);
+  });
+
+  it('makes the agent wait while the assistant checks or shows a preview', () => {
+    // An agent preview starting would take the shared epoch from the
+    // assistant's check under way, or replace the proposal it shows.
+    const handler = blockFrom(
+      'async function handlePreviewPatch(',
+      'function handleApplyPatch('
+    );
+    const assistantBranch = handler.slice(handler.indexOf('} else {'));
+    expect(assistantBranch).toMatch(
+      /assistantPreviewRef\.current\.checking \+= 1;[\s\S]*?preflightCadPatch\([\s\S]*?\.finally\(\(\) => \{\s*assistantPreviewRef\.current\.checking -= 1;/
+    );
+    expect(handler).toMatch(
+      /assistantPreviewRef\.current\.shown = agentCheck\s*\?\s*null\s*:\s*preflight\.candidate;[\s\S]{0,700}?setPreviewDoc\(preflight\.candidate\)/
+    );
+    // Between the check and a render that processes its candidate, the
+    // render's `previewDoc` is still the last one: the handoff stays busy.
+    // The token is queued in the same batch as the preview, so only a render
+    // that processed the preview clears it; another render (a transition
+    // resumed first) does not.
+    // Each preview takes a fresh token: a reused one would let a render still
+    // holding the previous preview clear the next one's handoff.
+    expect(handler).toMatch(
+      /const token = \+\+assistantPreviewRef\.current\.tokens;\s*assistantPreviewRef\.current\.unrendered = token;\s*setAssistantPreviewToken\(token\);\s*\}\s*setPreviewDoc\(preflight\.candidate\)/
+    );
+    const render = blockFrom(
+      'const liveAgentHostRef = useRef<LiveAgentHost | null>(null);',
+      'liveAgentHostRef.current = {'
+    );
+    expect(render).toMatch(
+      /if \(assistantPreviewRef\.current\.unrendered === assistantPreviewToken\)\s*assistantPreviewRef\.current\.unrendered = 0;/
+    );
+    const busy = blockFrom('userBusy: () =>', 'editRefusal: () =>');
+    expect(busy).toMatch(/assistantPreviewRef\.current\.checking > 0/);
+    expect(busy).toMatch(/assistantPreviewRef\.current\.unrendered !== 0/);
+    expect(busy).toMatch(/previewDoc === assistantPreviewRef\.current\.shown/);
+  });
+});

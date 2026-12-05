@@ -646,11 +646,14 @@ export type SketchCompositeId = Brand<string, 'SketchCompositeId'>;
 // v165 stores Add or Cut and its target on revolves, lofts and sweeps.
 // v166 allows independent assembly instances of the same source body.
 // Builds on v164 (#2670).
+// v167 adds an optional D01 scale override to drawing views. An earlier
+// client would print those views at the sheet scale, so it must refuse.
+// Absent overrides inherit the sheet scale. Builds on v166.
 // v168 adds M10 reference Align: a Move's `referenceAlign` places the body
 // so a datum plane, axis or point read from it coincides with another,
 // re-solved at every rebuild. An older client would build the Move without
 // it, leaving the body where it was, so it must refuse the document.
-// Additive: earlier documents open unchanged.
+// Additive: earlier documents open unchanged. Builds on v167 (#2725).
 export const PROJECT_DOCUMENT_SCHEMA_VERSION = 168 as const;
 /** M04 (v133): a section vertex a loft connection starts from. */
 export type LoftConnectionVertex =

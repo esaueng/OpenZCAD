@@ -25,7 +25,7 @@ async function newSketch(page: Page) {
 }
 
 /** Draws a rectangle away from the rail's cards; returns its top edge. */
-async function drawRectangle(page: Page) {
+async function placeRectangle(page: Page) {
   const canvas = page.locator('.viewer-host canvas');
   const bounds = (await canvas.boundingBox())!;
   const a = {
@@ -39,12 +39,17 @@ async function drawRectangle(page: Page) {
   await page.keyboard.press('r');
   await page.mouse.click(a.x, a.y);
   await page.mouse.click(b.x, b.y);
-  await expect(page.getByRole('contentinfo')).toContainText(/Sketch 01/);
-  await page.keyboard.press('v');
   return {
     top: { x: (a.x + b.x) / 2, y: a.y },
     bottom: { x: (a.x + b.x) / 2, y: b.y }
   };
+}
+
+async function drawRectangle(page: Page) {
+  const edges = await placeRectangle(page);
+  await expect(page.getByRole('contentinfo')).toContainText(/Sketch 01/);
+  await page.keyboard.press('v');
+  return edges;
 }
 
 async function dimensionSelectedLine(page: Page, value: string) {
@@ -91,33 +96,72 @@ test(
   }
 );
 
-test('a sketch re-opened from History starts in Select', async ({ page }) => {
-  test.setTimeout(90_000);
-  await newSketch(page);
-  await drawRectangle(page);
-  await page
-    .getByRole('button', { name: 'Finish Sketch', exact: true })
-    .click();
-  await expect(page.getByRole('toolbar', { name: 'Sketch tools' })).toHaveCount(
-    0
-  );
-  await revealModelPanel(page, 'History');
-  await page
-    .getByRole('region', { name: 'History', exact: true })
-    .locator('.feature-row-main')
-    .filter({ hasText: 'Sketch 01' })
-    .dblclick();
-  const rail = page.getByRole('toolbar', { name: 'Sketch tools' });
-  await expect(rail).toBeVisible();
-  await expect(rail.getByRole('button', { name: 'Select' })).toHaveAttribute(
-    'aria-pressed',
-    'true'
-  );
-  await expect(rail.getByRole('button', { name: 'Line' })).toHaveAttribute(
-    'aria-pressed',
-    'false'
-  );
-});
+test(
+  'Enter finishes a drawn sketch and History reopens it in Select',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    test.setTimeout(90_000);
+    await newSketch(page);
+    const rail = page.getByRole('toolbar', { name: 'Sketch tools' });
+    const status = page.getByRole('contentinfo');
+    await expect(rail.getByRole('button', { name: 'Line' })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+    await placeRectangle(page);
+    // Do not wait for the drawing command between the final click and Enter.
+    await page.keyboard.press('Enter');
+    await expect(rail).toHaveCount(0);
+    await expect(status).toContainText('Sketch 01 finished.');
+
+    await revealModelPanel(page, 'History');
+    const history = page
+      .getByRole('region', { name: 'History', exact: true })
+      .locator('.feature-row-main');
+    const row = history.filter({ hasText: 'Sketch 01' });
+    await expect(row).toHaveCount(1);
+    await row.dblclick();
+    await expect(rail).toBeVisible();
+    await expect(rail.getByRole('button', { name: 'Select' })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+    await expect(rail.getByRole('button', { name: 'Line' })).toHaveAttribute(
+      'aria-pressed',
+      'false'
+    );
+    // Its rectangle and internal relations are still present.
+    await expect(
+      page.getByRole('button', { name: /^Sketch state:/ })
+    ).toHaveText('4 DOF');
+    await page.keyboard.press('l');
+    await expect(rail.getByRole('button', { name: 'Line' })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+    await page.keyboard.press('Escape');
+    await expect(rail.getByRole('button', { name: 'Select' })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+    await page.keyboard.press('Escape');
+    await expect(status).toContainText('Press Esc again to leave the sketch');
+    await expect(rail).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(rail).toHaveCount(0);
+    await expect(row).toHaveCount(1);
+
+    await page.getByRole('button', { name: /^Sketch \(S\)/ }).click();
+    await page.getByRole('button', { name: 'Top (XY)' }).click();
+    await page
+      .getByRole('button', { name: 'Finish Sketch', exact: true })
+      .click();
+    await expect(rail).toHaveCount(0);
+    await expect(status).toContainText('Sketch closed.');
+    await revealModelPanel(page, 'History');
+    await expect(history).toHaveCount(1);
+  }
+);
 
 test('a value prompt in a sketch says Esc cancels it, and its Escape stays in the sketch (I43)', async ({
   page

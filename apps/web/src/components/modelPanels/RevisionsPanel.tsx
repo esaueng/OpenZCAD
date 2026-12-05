@@ -173,6 +173,23 @@ export function revisionSync(onDevice: boolean, inAccount: boolean): string {
   return 'Not stored';
 }
 
+/**
+ * Where every save point in the list is stored, said once (`syncOnce`);
+ * null where the rows say it better themselves (none of them stored).
+ */
+export function revisionSyncNote(sync: string): string | null {
+  switch (sync) {
+    case 'This device':
+      return 'All stored on this device';
+    case 'Account':
+      return 'All stored in your account';
+    case 'Device and account':
+      return 'All stored on this device and in your account';
+    default:
+      return null;
+  }
+}
+
 export type RevisionsPanelProps = Pick<
   ModelPanelSource,
   | 'documentVersion'
@@ -185,7 +202,16 @@ export type RevisionsPanelProps = Pick<
   | 'onPreviewCheckpoint'
   | 'onCompareCheckpoint'
   | 'previewingCheckpointId'
-> & { revisions: RevisionCheckpoints };
+> & {
+  revisions: RevisionCheckpoints;
+  /**
+   * Where every save point is stored, said once above the list when all of
+   * them are stored alike, instead of on each row (the compact sheet's
+   * timeline: "This device" on every row, owner design review N9). A row
+   * stored elsewhere still says so on its own row.
+   */
+  syncOnce?: boolean;
+};
 
 /** Names a save point in place of its row's name; Escape leaves it as it was. */
 function RevisionRenameForm({
@@ -245,7 +271,8 @@ export function RevisionsPanel({
   onPreviewCheckpoint,
   onCompareCheckpoint,
   previewingCheckpointId,
-  revisions
+  revisions,
+  syncOnce = false
 }: RevisionsPanelProps) {
   const {
     visible: visibleCheckpoints,
@@ -263,7 +290,18 @@ export function RevisionsPanel({
       </p>
     );
   }
-  return (
+  const syncOf = (checkpoint: ProjectCheckpoint) =>
+    revisionSync(
+      localCheckpoints.some(
+        (point) => point.checkpointId === checkpoint.checkpointId
+      ),
+      accountCheckpointIds?.has(checkpoint.checkpointId) ?? false
+    );
+  const syncs = new Set(visibleCheckpoints.map(syncOf));
+  // Said once above the list only where it is the same for every row.
+  const sharedSync = syncOnce && syncs.size === 1 ? [...syncs][0]! : null;
+  const syncNote = sharedSync === null ? null : revisionSyncNote(sharedSync);
+  const list = (
     <div className="revision-list">
       {[...visibleCheckpoints].reverse().map((checkpoint, index) => {
         // The save point the open document is currently sitting on.
@@ -289,6 +327,18 @@ export function RevisionsPanel({
         const label = checkpointLabel(checkpoint);
         const previewing = previewingCheckpointId === checkpoint.checkpointId;
         const editor = revisionEditor(checkpoint, currentUserId);
+        const device = checkpoint.author?.device;
+        // Each part carries the separator after it, but the last.
+        const meta = [
+          editor ? { className: 'revision-editor', text: editor } : null,
+          device ? { className: 'revision-device', text: device } : null,
+          syncNote === null
+            ? {
+                className: 'revision-sync',
+                text: revisionSync(onDevice, inAccount)
+              }
+            : null
+        ].filter((part) => part !== null);
         return (
           <div
             key={checkpoint.checkpointId}
@@ -362,23 +412,21 @@ export function RevisionsPanel({
               <span className="revision-unavailable">history only</span>
             )}
             {/* L03 columns: who saved, on which device, and where the
-                save's model is stored now. */}
-            <span className="revision-meta">
-              {/* A save from before save points recorded who made them
-                  shows only where it is stored. Separators are text, so a
-                  screen reader hears three values rather than one word. */}
-              {editor ? (
-                <span className="revision-editor">{editor} · </span>
-              ) : null}
-              {checkpoint.author?.device ? (
-                <span className="revision-device">
-                  {checkpoint.author.device} ·{' '}
-                </span>
-              ) : null}
-              <span className="revision-sync">
-                {revisionSync(onDevice, inAccount)}
+                save's model is stored now (unless said once above). */}
+            {meta.length > 0 ? (
+              <span className="revision-meta">
+                {/* A save from before save points recorded who made them
+                    shows only where it is stored. Separators are text, so
+                    a screen reader hears three values rather than one
+                    word. */}
+                {meta.map((part, at) => (
+                  <span key={part.className} className={part.className}>
+                    {part.text}
+                    {at < meta.length - 1 ? ' · ' : null}
+                  </span>
+                ))}
               </span>
-            </span>
+            ) : null}
             {open ? (
               <div id={detailsId} className="revision-details">
                 {thumbnail ? (
@@ -429,5 +477,16 @@ export function RevisionsPanel({
         );
       })}
     </div>
+  );
+  // One shape whether or not the note shows: a sync state that comes or
+  // goes as the account answers must not remount the rows, or a name being
+  // typed into one is lost (review of #2712).
+  return (
+    <>
+      {syncNote === null ? null : (
+        <p className="revision-sync-note">{syncNote}</p>
+      )}
+      {list}
+    </>
   );
 }

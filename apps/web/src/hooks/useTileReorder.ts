@@ -9,6 +9,19 @@ import {
 
 /** Travel, in CSS pixels, before a press on a tile becomes a drag. */
 const DRAG_THRESHOLD_PX = 6;
+/**
+ * How long a finger rests on a tile before it lifts for a drag, as a phone's
+ * home screen and Files lift an icon. The compact library's hold that picks
+ * a row takes the same time, so the two answer one hold together.
+ */
+export const TOUCH_HOLD_MS = 500;
+/**
+ * A finger's travel that makes a press before its hold a scroll or a swipe
+ * (it never becomes a drag), and after the hold the move that starts one.
+ */
+const TOUCH_SLOP_PX = 10;
+/** How long the click a lifted touch may still make is swallowed. */
+const TOUCH_CLICK_MS = 600;
 /** Band at a scroller's top and bottom edge that scrolls while dragging. */
 const AUTO_SCROLL_EDGE_PX = 56;
 const AUTO_SCROLL_MAX_STEP_PX = 18;
@@ -21,6 +34,8 @@ const SETTLE_TIMEOUT_MS = 2000;
 const NO_DRAG_SELECTOR =
   'button:not([data-tile-drag]), a, input, select, textarea, [role="menu"]';
 const DRAGGING_ROOT_CLASS = 'is-tile-dragging';
+/** Set while the tile being dragged was lifted by a held finger. */
+const LIFTED_ROOT_CLASS = 'is-tile-lifted';
 /** Set while a grid tile's pointer has left its shelf for the column. */
 const DRAGGING_OUT_ROOT_CLASS = 'is-tile-dragging-out';
 /** Where the dragged tile is held, for its transform-origin. */
@@ -59,6 +74,10 @@ interface DragSession {
   frame: number;
   /** What the tile would be dropped into, and whether its hold has armed. */
   into: { target: string; armed: boolean; timer: number | null } | null;
+  /** A finger's press: it lifts after a hold rather than on travel. */
+  touch: boolean;
+  /** A lifted finger has moved off its spot: the drag proper has begun. */
+  travelled: boolean;
 }
 
 /**
@@ -116,6 +135,11 @@ export interface TileReorderOptions {
   /** Saves a drop into a target `dropInto` named. */
   onDropInto?(draggedId: string, target: string): void | Promise<unknown>;
   /**
+   * A tile lifted by a held finger has moved off its spot, so the hold is a
+   * drag after all: whatever else the hold did (the phone's pick) gives way.
+   */
+  onTouchDrag?(id: string): void;
+  /**
    * The direction tiles run in: across a grid (`x`, the default) a tile lands
    * before or after the one under the pointer by its left and right halves;
    * down a single-column list (`y`), by its top and bottom halves.
@@ -132,9 +156,14 @@ export interface TileReorderOptions {
  * drop into, each easing from where it was; nothing is saved until the
  * pointer lets go, and Escape puts everything back. A press that never
  * travels past the threshold is an ordinary click, and the click that ends a
- * drag is swallowed so the part does not open. Touch keeps its scroll: it
- * never starts a drag. A tile taken into another group (onto a pinned part,
- * say) is reported with the order, as one change.
+ * drag is swallowed so the part does not open. A tile taken into another
+ * group (onto a pinned part, say) is reported with the order, as one change.
+ *
+ * A finger keeps its scroll and its swipes: a touch that moves before
+ * {@link TOUCH_HOLD_MS} never drags. Held still that long, the tile lifts
+ * under it, and from then on the finger drags it as a mouse would, the page
+ * held still under it. A second finger, the system taking the touch
+ * (pointercancel) or the app leaving the screen puts everything back.
  */
 export function useTileReorder({
   ids,
@@ -145,6 +174,7 @@ export function useTileReorder({
   dropInto,
   canPlaceBeside,
   onDropInto,
+  onTouchDrag,
   axis = 'x'
 }: TileReorderOptions) {
   const [order, setOrder] = useState<string[] | null>(null);
@@ -169,6 +199,7 @@ export function useTileReorder({
     dropInto,
     canPlaceBeside,
     onDropInto,
+    onTouchDrag,
     axis,
     order,
     moved
@@ -181,11 +212,20 @@ export function useTileReorder({
     dropInto,
     canPlaceBeside,
     onDropInto,
+    onTouchDrag,
     axis,
     order,
     moved
   };
   const stop = useRef<(() => void) | null>(null);
+  /** Puts the drag under way back, saving nothing. */
+  const putBack = useRef<(() => void) | null>(null);
+  // A shelf that stops taking a drag while one is under way (a search typed
+  // on a keyboard, the finger still down) puts it back: its target may no
+  // longer be one.
+  useEffect(() => {
+    if (!enabled) putBack.current?.();
+  }, [enabled]);
 
   const idsKey = ids.join('\n');
   const movedLanded = [...moved].every(([id, group]) => groupOf(id) === group);
@@ -211,6 +251,18 @@ export function useTileReorder({
     },
     []
   );
+
+  // A lifted tile holds the page still under the finger. The browser takes
+  // a touch's scroll on its first move unless a listener that may cancel it
+  // was already there when the touch began, so each tile carries one from
+  // the start; it cancels nothing until a tile is lifted. On the tiles, not
+  // the window: a listener there would make every scroll of the page wait
+  // on the main thread. The same listener added again is not added twice.
+  useLayoutEffect(() => {
+    for (const element of tileRefs.current.values()) {
+      element.addEventListener('touchmove', holdPageStill, { passive: false });
+    }
+  });
 
   useLayoutEffect(() => {
     const current = session.current;
@@ -427,6 +479,12 @@ export function useTileReorder({
 
   function autoScroll(current: DragSession) {
     current.frame = window.requestAnimationFrame(() => autoScroll(current));
+    // A finger held on a tile by the edge only lifts it: the shelf scrolls
+    // once it is dragged.
+    if (current.touch && !current.travelled) {
+      follow(current);
+      return;
+    }
     const scroller = current.scroller;
     const top = scroller ? scroller.getBoundingClientRect().top : 0;
     const bottom = scroller
@@ -452,21 +510,29 @@ export function useTileReorder({
     follow(current);
   }
 
-  function onPointerDown(id: string, event: ReactPointerEvent<HTMLElement>) {
+  /** Whether the press is taken, as the start of a drag (or its hold). */
+  function onPointerDown(
+    id: string,
+    event: ReactPointerEvent<HTMLElement>
+  ): boolean {
     if (
       !latest.current.enabled ||
       session.current ||
       event.button !== 0 ||
-      event.pointerType === 'touch' ||
+      // A finger that comes down beside another is a pinch or a system
+      // gesture: it cancels a drag (below) and never starts one, until
+      // every finger of that gesture is up.
+      (event.pointerType === 'touch' && !event.isPrimary) ||
       !(event.target instanceof Element) ||
       event.target.closest(NO_DRAG_SELECTOR)
     ) {
-      return;
+      return false;
     }
     const tile = tileRefs.current.get(id);
     if (!tile) {
-      return;
+      return false;
     }
+    const touched = event.target;
     const box = tile.getBoundingClientRect();
     const pending = latest.current.moved;
     const shownGroup = (tileId: string) =>
@@ -495,7 +561,9 @@ export function useTileReorder({
       scroller: scrollParent(tile),
       clip: clipParent(tile),
       frame: 0,
-      into: null
+      into: null,
+      touch: event.pointerType === 'touch',
+      travelled: false
     };
     session.current = current;
 
@@ -520,16 +588,28 @@ export function useTileReorder({
         }
       }
       // The click that ends a drag lands on whatever is under the pointer;
-      // it must not open a part.
+      // it must not open a part. After a finger's drag, a key's click (Enter
+      // on a control, `detail` 0) is the user's own.
+      // It passes, and leaves the swallow for the finger's click after it.
       const swallow = (click: MouseEvent) => {
-        click.preventDefault();
-        click.stopPropagation();
+        if (click.detail || !current.touch) {
+          click.preventDefault();
+          click.stopPropagation();
+          unswallow();
+        }
       };
-      window.addEventListener('click', swallow, { capture: true, once: true });
-      window.setTimeout(
-        () => window.removeEventListener('click', swallow, { capture: true }),
-        0
-      );
+      window.addEventListener('click', swallow, { capture: true });
+      const unswallow = () =>
+        window.removeEventListener('click', swallow, { capture: true });
+      // A finger's click can come a task or more after its lift; the next
+      // press is a new tap, whose click is its own.
+      if (current.touch) {
+        window.addEventListener('pointerdown', unswallow, {
+          capture: true,
+          once: true
+        });
+      }
+      window.setTimeout(unswallow, current.touch ? TOUCH_CLICK_MS : 0);
       setDraggingId(null);
       const into = current.into;
       if (into?.timer != null) {
@@ -589,40 +669,68 @@ export function useTileReorder({
       }
       current.x = pointer.clientX;
       current.y = pointer.clientY;
-      if (!current.active) {
-        if (
-          Math.hypot(current.x - current.startX, current.y - current.startY) <
-          DRAG_THRESHOLD_PX
-        ) {
+      const travel = Math.hypot(
+        current.x - current.startX,
+        current.y - current.startY
+      );
+      if (current.touch) {
+        if (!current.active) {
+          // Moved before the hold: a scroll or a swipe, never a drag.
+          if (travel >= TOUCH_SLOP_PX) {
+            finish(false);
+          }
           return;
         }
-        current.active = true;
-        // A drop still waiting on its save must not let go of this drag's
-        // preview when its fallback fires.
-        clearTimer(settleTimer);
-        // Captured at the root, so a release outside the window (over the
-        // browser's chrome, or another app) still ends the drag. The root,
-        // not the tile: the tile ignores the pointer and moves in the DOM.
-        try {
-          document.documentElement.setPointerCapture(current.pointerId);
-        } catch {
-          // A pointer already gone ends the drag through pointercancel.
+        if (!current.travelled) {
+          // A lifted tile follows a wobbling finger, but aims at nothing
+          // until the drag is a drag: a row's edge may lie a pixel away.
+          if (travel < TOUCH_SLOP_PX) {
+            follow(current);
+            return;
+          }
+          current.travelled = true;
+          latest.current.onTouchDrag?.(current.id);
         }
-        document.getSelection()?.removeAllRanges();
-        document.documentElement.classList.add(DRAGGING_ROOT_CLASS);
-        // Shrinking over a drop target, the tile closes in on the pointer.
-        // Set on the root, not the tile: moved into another group, the tile
-        // is a new element.
-        document.documentElement.style.setProperty(
-          DRAG_ORIGIN_PROPERTY,
-          `${current.grabX}px ${current.grabY}px`
-        );
-        setDraggingId(current.id);
-        setOrder(current.order);
-        autoScroll(current);
+      } else if (!current.active) {
+        if (travel < DRAG_THRESHOLD_PX) {
+          return;
+        }
+        activate();
       }
       follow(current);
       retarget(current);
+    };
+    /** The tile leaves its slot and follows the pointer. */
+    const activate = () => {
+      current.active = true;
+      // A drop still waiting on its save must not let go of this drag's
+      // preview when its fallback fires.
+      clearTimer(settleTimer);
+      // Captured at the root, so a release outside the window (over the
+      // browser's chrome, or another app) still ends the drag. The root,
+      // not the tile: the tile ignores the pointer and moves in the DOM.
+      try {
+        document.documentElement.setPointerCapture(current.pointerId);
+      } catch {
+        // A pointer already gone ends the drag through pointercancel.
+      }
+      document.getSelection()?.removeAllRanges();
+      document.documentElement.classList.add(DRAGGING_ROOT_CLASS);
+      // Shrinking over a drop target, the tile closes in on the pointer.
+      // Set on the root, not the tile: moved into another group, the tile
+      // is a new element.
+      document.documentElement.style.setProperty(
+        DRAG_ORIGIN_PROPERTY,
+        `${current.grabX}px ${current.grabY}px`
+      );
+      setDraggingId(current.id);
+      setOrder(current.order);
+      autoScroll(current);
+    };
+    /** A finger held still: the tile lifts under it, ready to drag. */
+    const lift = () => {
+      document.documentElement.classList.add(LIFTED_ROOT_CLASS);
+      activate();
     };
     const up = (pointer: PointerEvent) => {
       if (pointer.pointerId === current.pointerId) {
@@ -630,6 +738,10 @@ export function useTileReorder({
       }
     };
     const cancel = () => finish(false);
+    putBack.current = cancel;
+    // Every listener only a finger's press has, taken off at once.
+    const touchOff = new AbortController();
+    let hold = 0;
     const key = (keyboard: KeyboardEvent) => {
       if (keyboard.key === 'Escape' && current.active) {
         keyboard.preventDefault();
@@ -644,26 +756,74 @@ export function useTileReorder({
       window.removeEventListener('pointercancel', cancel);
       window.removeEventListener('keydown', key, { capture: true });
       window.removeEventListener('blur', cancel);
+      touchOff.abort();
+      window.clearTimeout(hold);
       window.cancelAnimationFrame(current.frame);
       if (document.documentElement.hasPointerCapture?.(current.pointerId)) {
         document.documentElement.releasePointerCapture(current.pointerId);
       }
       document.documentElement.classList.remove(
         DRAGGING_ROOT_CLASS,
-        DRAGGING_OUT_ROOT_CLASS
+        DRAGGING_OUT_ROOT_CLASS,
+        LIFTED_ROOT_CLASS
       );
       document.documentElement.style.removeProperty(DRAG_ORIGIN_PROPERTY);
       session.current = null;
       stop.current = null;
+      putBack.current = null;
     };
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
     window.addEventListener('pointercancel', cancel);
     window.addEventListener('keydown', key, { capture: true });
     window.addEventListener('blur', cancel);
+    if (current.touch) {
+      const { signal } = touchOff;
+      const on = { capture: true, signal };
+      // A second finger is a pinch or a system gesture, not part of the drag.
+      window.addEventListener(
+        'pointerdown',
+        (pointer) => pointer.pointerId !== current.pointerId && finish(false),
+        on
+      );
+      // A held finger is the drag's, not the browser's menu for the picture.
+      window.addEventListener(
+        'contextmenu',
+        (menu) => menu.preventDefault(),
+        on
+      );
+      document.addEventListener(
+        'visibilitychange',
+        () => document.hidden && finish(false),
+        on
+      );
+      // A finger's moves all go to the node it first touched, even once that
+      // node has left the page: a picture that loaded under the finger
+      // during the hold, or the tile itself, taken into another group as a
+      // new element. Neither the tile's listener nor the window's sees a
+      // move there, so the node carries its own.
+      for (const target of [touched, window]) {
+        target.addEventListener('touchmove', holdPageStill, {
+          passive: false,
+          signal
+        });
+      }
+      hold = window.setTimeout(lift, TOUCH_HOLD_MS);
+    }
+    return true;
   }
 
   return { order, moved, draggingId, dropTarget, onPointerDown };
+}
+
+/** Cancels a finger's scroll while a tile it lifted is being dragged. */
+function holdPageStill(event: Event) {
+  if (
+    event.cancelable &&
+    document.documentElement.classList.contains(LIFTED_ROOT_CLASS)
+  ) {
+    event.preventDefault();
+  }
 }
 
 /**

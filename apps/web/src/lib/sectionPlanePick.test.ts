@@ -387,8 +387,9 @@ describe('a cut whose datum or sketch stops resolving', () => {
     const { featureId, resolved } = withDatum(10);
     const pick = sectionCutOnDatum(resolved(lidFrame), featureId, cube);
     if (!pick.ok) throw new Error(pick.reason);
-    // The datum later fails to resolve: nothing re-reads it, so the stored
-    // snapshot is the plane cut on, never the source's fallback axis.
+    // The datum later fails to resolve: a new pick is refused, and the cut
+    // already made keeps its stored snapshot (the follow after a rebuild
+    // leaves a lost source's cut there), never the source's fallback axis.
     expect(sectionCutOnDatum(resolved(null), featureId, cube).ok).toBe(false);
     expect(sectionPlaneGeometry(pick.section)).toEqual({
       origin: [0, 0, 10],

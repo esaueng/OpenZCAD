@@ -7,9 +7,19 @@ import {
   SlidersHorizontal,
   type LucideIcon
 } from 'lucide-react';
-import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
+import {
+  useEffect,
+  useRef,
+  type KeyboardEvent as ReactKeyboardEvent
+} from 'react';
+import { useMediaQuery } from '../../hooks/useMediaQuery';
 import type { CompactPanels } from './compactSlots';
-import { COMPACT_PANEL_TITLES, type CompactPanelId } from './panelSheet';
+import { whenSheetSettles } from './CompactTray';
+import {
+  COMPACT_PANEL_TITLES,
+  COMPACT_SIDE_SHEET_MEDIA,
+  type CompactPanelId
+} from './panelSheet';
 
 /** The regular panels' rail glyphs, and Comments' own. */
 export const PANEL_ICONS: Readonly<Record<CompactPanelId, LucideIcon>> = {
@@ -39,6 +49,31 @@ export function CompactPanelSheet({
   segments?: boolean;
 }) {
   const { open, available, content, onOpen } = panels;
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const coveredRef = useRef(panels.onStageCovered);
+  coveredRef.current = panels.onStageCovered;
+  // Held landscape the sheet rises at the stage's side, over the right of
+  // a model framed on the whole stage, and the view cube steps left beside
+  // it onto the model (owner design review N11). Once it has risen, ask
+  // for the model to be kept clear of it: the viewer slides it into the
+  // stage left of the sheet, and only if part of it is covered. Across the
+  // foot (upright) the panels leave the camera alone, as they always have.
+  // The request belongs to the side sheet standing there: turned upright or
+  // closed before the viewer acts on it, it is taken back; turned to
+  // landscape with the sheet open, it is asked for then (review of #2712).
+  const standing = useMediaQuery(COMPACT_SIDE_SHEET_MEDIA) && open !== null;
+  useEffect(() => {
+    if (!standing) return;
+    const since = performance.now();
+    let withdraw: (() => void) | undefined;
+    const stop = whenSheetSettles(rootRef.current, () => {
+      withdraw = coveredRef.current?.({ since });
+    });
+    return () => {
+      stop();
+      withdraw?.();
+    };
+  }, [standing]);
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     const step =
       event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
@@ -54,7 +89,7 @@ export function CompactPanelSheet({
     );
   };
   return (
-    <div className="compact-panel-sheet">
+    <div ref={rootRef} className="compact-panel-sheet">
       {/* Opaque from edge to edge, so the rows scrolled under the tabs do
           not show around them. */}
       {segments ? (

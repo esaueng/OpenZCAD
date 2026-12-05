@@ -25,7 +25,8 @@ describe('startRequestedView', () => {
       startCameraTween: vi.fn(),
       restoreView: vi.fn(),
       cancelCameraTween: vi.fn(),
-      requestRender: vi.fn()
+      requestRender: vi.fn(),
+      cameraRequestedAt: -Infinity
     };
   }
 
@@ -57,5 +58,17 @@ describe('startRequestedView', () => {
     expect(scene.startCameraTween).toHaveBeenCalledTimes(1);
     expect(scene.restoreView).not.toHaveBeenCalled();
     expect(scene.cancelCameraTween).not.toHaveBeenCalled();
+  });
+
+  // Review of #2712: a clearance asked for before a view the user picked
+  // (the side sheet still rising) must not replace that view's glide.
+  it('marks the view as asked for, so earlier clearances yield', () => {
+    const scene = context();
+    const before = performance.now();
+    startRequestedView(scene as never, { view: 'front', nonce: 1 } as never, {
+      current: null
+    });
+    expect(scene.startCameraTween).toHaveBeenCalledTimes(1);
+    expect(scene.cameraRequestedAt).toBeGreaterThanOrEqual(before);
   });
 });
