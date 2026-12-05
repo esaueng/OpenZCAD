@@ -137,6 +137,8 @@ export {
 } from './document-history';
 import {
   configurationHiddenBodyIds,
+  STEP_STRUCTURE_IMPORT_ID_KEY,
+  STEP_STRUCTURE_REFUSAL_KEY,
   isDocumentHistory,
   isReservedRecordKey,
   ownEntry,
@@ -1023,6 +1025,8 @@ export interface ImportedStepInput {
   solidIndices?: number[];
   /** I02: number `solidIndices` by the product-structure reader. */
   stepReader?: 'structure';
+  /** The reason and shared import id for a flat fallback after a structure read. */
+  structureFallback?: { importId: string; reason: string };
   planarEmboss?: Extract<
     FeatureData,
     { featureKind: 'imported-step' }
@@ -6354,6 +6358,14 @@ export function importStepBody(
     featureId,
     bodyId,
     featureKind: 'imported-step',
+    ...(input.structureFallback
+      ? {
+          metadata: {
+            [STEP_STRUCTURE_REFUSAL_KEY]: input.structureFallback.reason,
+            [STEP_STRUCTURE_IMPORT_ID_KEY]: input.structureFallback.importId
+          }
+        }
+      : {}),
     data: {
       featureKind: 'imported-step',
       artifactId: toArtifactId(input.artifactId),

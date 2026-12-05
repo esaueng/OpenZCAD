@@ -36,6 +36,7 @@ import {
   buildRecordIsClean,
   modelPmiName,
   solveAssembly,
+  STEP_STRUCTURE_IMPORT_ID_KEY,
   STEP_STRUCTURE_REFUSAL_KEY,
   transformStampBodyIds,
   transformToMatrix4
@@ -7491,22 +7492,41 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           restoredGeometry.admit(bodyId);
       };
 
+      const publishedStructureRefusals = new Set<string>();
       for (const bodyId of document.bodyOrder) {
         const pending = yieldControl?.();
         if (pending) await pending;
         throwIfBuildCancelled(cancellation);
         const body = bodies.find((candidate) => candidate.bodyId === bodyId);
-        const shape = build.shapes.get(bodyId);
-        if (!body || !shape) {
-          continue;
+        if (!body) continue;
+        const feature = features.get(body.featureId);
+        if (feature?.data.featureKind === 'imported-step') {
+          const reason = feature.metadata?.[STEP_STRUCTURE_REFUSAL_KEY];
+          if (typeof reason === 'string') {
+            const message =
+              `Feature "${feature.name}": The assembly structure could not be read. Imported flat solids. ${reason}`;
+            build.featureWarnings.push({
+              featureId: feature.featureId,
+              featureName: feature.name,
+              message,
+              kind: 'advisory'
+            });
+            const importId = feature.metadata?.[STEP_STRUCTURE_IMPORT_ID_KEY];
+            const key = typeof importId === 'string' ? importId : feature.id;
+            if (!publishedStructureRefusals.has(key)) {
+              publishedStructureRefusals.add(key);
+              build.warnings.push(message);
+            }
+          }
         }
+        const shape = build.shapes.get(bodyId);
+        if (!shape) continue;
         const measurementDone = report(
           'measurement',
           body.name,
           document.bodyOrder.indexOf(bodyId) + 1,
           document.bodyOrder.length
         );
-        const feature = features.get(body.featureId);
         const consumed = build.consumed.has(bodyId);
         if (shape.referenceMesh) {
           const display = projectReferenceMesh(shape.referenceMesh);
@@ -7540,21 +7560,6 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         // body's state after later features edited it.
         const imported = build.importedStepDiagnostics.get(bodyId);
         const publishImportDiagnostics = () => {
-          const structureRefusal =
-            feature?.data.featureKind === 'imported-step'
-              ? feature.metadata?.[STEP_STRUCTURE_REFUSAL_KEY]
-              : undefined;
-          if (feature && typeof structureRefusal === 'string') {
-            const message =
-              `Feature "${feature.name}": The assembly structure could not be read. Imported flat solids. ${structureRefusal}`;
-            build.warnings.push(message);
-            build.featureWarnings.push({
-              featureId: feature.featureId,
-              featureName: feature.name,
-              message,
-              kind: 'advisory'
-            });
-          }
           if (imported && imported.rejections.length > 0) {
             build.warnings.push(
               importedStepDroppedSolidWarning(
