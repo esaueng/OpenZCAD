@@ -115,6 +115,9 @@ importers:
       '@fontsource/geist-sans':
         specifier: ^5.3.0
         version: 5.3.0
+      '@openzcad/agent-api':
+        specifier: workspace:*
+        version: link:../../packages/agent-api
       '@openzcad/ai-contracts':
         specifier: workspace:*
         version: link:../../packages/ai-contracts

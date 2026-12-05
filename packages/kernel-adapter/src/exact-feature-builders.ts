@@ -2861,7 +2861,7 @@ function buildSplitFeature(
 }
 
 /**
- * M11 (schema v167): a Split by several tools. Every tool cuts each piece
+ * M11 (schema v168): a Split by several tools. Every tool cuts each piece
  * the ones before it made (`exact-split-tools.ts`); the pieces found must be
  * exactly the ones the feature stores, by their sides, or the Split is
  * refused, so no piece appears or vanishes on a rebuild unseen.

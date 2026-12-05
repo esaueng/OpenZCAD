@@ -11,7 +11,7 @@ import {
 } from '@openzcad/shared';
 
 /**
- * M11 (schema v167): which pieces a Split by several tools cuts a body into
+ * M11 (schema v168): which pieces a Split by several tools cuts a body into
  * is known only once the kernel has cut it, but the Split stores its pieces
  * (one body each) when it is made. So a Split request first stores every
  * cell its tools could cut (or the cells a build of the same tools last

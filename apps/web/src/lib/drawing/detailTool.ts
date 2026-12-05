@@ -1,13 +1,17 @@
 import {
   DRAWING_SCALE_PRESETS,
-  drawingPaperPerModelUnit,
   nextDrawingSectionLabel,
   type DrawingScale,
   type DrawingSheet,
   type DrawingView,
   type UnitSystem
 } from '@openzcad/shared';
-import { viewPageBox, type ComposedView } from './sheetPage';
+import {
+  effectiveViewScale,
+  viewPageBox,
+  viewPaperPerModelUnit,
+  type ComposedView
+} from './sheetPage';
 
 /**
  * D03 detail view tool (schema v78): a circle dragged on a view (pressed at
@@ -67,7 +71,7 @@ export function detailRegionFromDrag(
   if (!bounds) return null;
   const dragged = Math.hypot(end[0] - start[0], end[1] - start[1]);
   if (dragged < MIN_DETAIL_RADIUS_MM) return null;
-  const k = drawingPaperPerModelUnit(sheet.scale, units);
+  const k = viewPaperPerModelUnit(source.view, sheet, units);
   const cu = (bounds.minU + bounds.maxU) / 2;
   const cv = (bounds.minV + bounds.maxV) / 2;
   const round = (value: number) => Math.round(value * 1e6) / 1e6;
@@ -87,7 +91,7 @@ function ratio(scale: DrawingScale): number {
 
 /**
  * The detail's default scale: the smallest preset at least twice the
- * sheet's, so the region is enlarged; the largest preset when none is.
+ * source view's, so the region is enlarged; the largest preset when none is.
  */
 export function defaultDetailScale(sheetScale: DrawingScale): DrawingScale {
   const wanted = 2 * ratio(sheetScale);
@@ -115,7 +119,7 @@ export function detailDraft(
       label: nextDrawingSectionLabel(sheet),
       center: { ...region.center },
       radius: region.radius,
-      scale: defaultDetailScale(sheet.scale)
+      scale: defaultDetailScale(effectiveViewScale(source, sheet))
     }
   };
 }

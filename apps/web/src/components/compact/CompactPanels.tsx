@@ -102,7 +102,7 @@ function CompactRevisions(props: CompactPanelBodyProps) {
   const revisions = useRevisionCheckpoints(props);
   return (
     <div className="compact-panel-list is-revisions">
-      <RevisionsPanel {...props} revisions={revisions} />
+      <RevisionsPanel {...props} revisions={revisions} syncOnce />
     </div>
   );
 }

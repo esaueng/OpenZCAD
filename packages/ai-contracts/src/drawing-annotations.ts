@@ -153,6 +153,8 @@ export interface CadDigestDrawingView {
   /** The base view this one is projected from, if any. */
   parentViewId: string | null;
   centerMm: { x: number; y: number };
+  /** Paper-to-model ratio when this view differs from the sheet. */
+  scale?: string;
   /** The view's drawn footprint, paper mm. */
   widthMm: number;
   heightMm: number;

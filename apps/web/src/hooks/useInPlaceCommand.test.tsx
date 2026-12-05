@@ -2642,7 +2642,7 @@ describe('useInPlaceCommand: editing a stored feature', () => {
     });
   });
 
-  // M11 (schema v167): a Split's held tools follow the feature too, so an
+  // M11 (schema v168): a Split's held tools follow the feature too, so an
   // edit that never touched them does not write a replaced tool back.
   it("takes a Split's held tools changed by someone else unless the user changed them", () => {
     const tool = (x: string) => ({
@@ -5294,7 +5294,7 @@ describe('useInPlaceCommand: M11 Mirror of several bodies', () => {
 });
 
 /**
- * M11 (schema v167): the Split command holds its plane, slid as it stands,
+ * M11 (schema v168): the Split command holds its plane, slid as it stands,
  * as a tool and takes another; each held tool can be let go of again.
  */
 describe('useInPlaceCommand: a Split by several tools', () => {

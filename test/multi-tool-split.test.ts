@@ -33,7 +33,7 @@ import {
 } from '@openzcad/shared';
 
 /**
- * M11 (schema v167): a Split by several tools in one step. Every expected
+ * M11 (schema v168): a Split by several tools in one step. Every expected
  * volume is an independent closed form, never a recorded kernel value.
  *
  * A 10 mm cube [0,10]³ cut by x = 5 and y = 5 is four 5 × 5 × 10 columns of
@@ -85,7 +85,7 @@ function splitData(document: ProjectDocument) {
 
 describe('Split by several tools: document contract', () => {
   it('claims the current schema', () => {
-    expect(PROJECT_DOCUMENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(167);
+    expect(PROJECT_DOCUMENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(168);
   });
 
   it('stores a one-plane Split exactly as before, and replays it byte for byte', () => {
@@ -170,7 +170,7 @@ describe('Split by several tools: document contract', () => {
     );
   });
 
-  it('refuses a v166 document that cuts by several tools', () => {
+  it('refuses a v167 document that cuts by several tools', () => {
     const { document, cubeId } = cube();
     const split = addSplitFeature(document, {
       name: 'Split',
@@ -182,9 +182,9 @@ describe('Split by several tools: document contract', () => {
     expect(() =>
       normalizeDocument({
         ...split,
-        schemaVersion: 166
+        schemaVersion: 167
       } as unknown as ProjectDocument)
-    ).toThrow('Splits by several tools require project schema v167 or newer.');
+    ).toThrow('Splits by several tools require project schema v168 or newer.');
     expect(() => normalizeDocument(split)).not.toThrow();
   });
 
@@ -308,11 +308,11 @@ describe('Split by several tools: document contract', () => {
   });
 
   // Review finding: a patch that does not name its kind is gated too.
-  it('refuses to replay tools onto a v166 document, however the patch is named', () => {
+  it('refuses to replay tools onto a v167 document, however the patch is named', () => {
     const { document, cubeId } = cube();
     const old = {
       ...document,
-      schemaVersion: 166
+      schemaVersion: 167
     } as unknown as ProjectDocument;
     const manager = new CommandManager(old);
     manager.execute(
@@ -331,7 +331,7 @@ describe('Split by several tools: document contract', () => {
       }
     };
     expect(() => updateFeature(manager.document, patch as never)).toThrow(
-      'Splits by several tools require project schema v167 or newer.'
+      'Splits by several tools require project schema v168 or newer.'
     );
     const log = [
       ...manager.document.commandLog,
@@ -343,7 +343,7 @@ describe('Split by several tools: document contract', () => {
       }
     ];
     expect(() => replayCommands(old, log as never)).toThrow(
-      /Splits by several tools require project schema v167/
+      /Splits by several tools require project schema v168/
     );
   });
 

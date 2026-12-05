@@ -92,7 +92,7 @@ export function assertTransformStampsSchema(
 }
 
 /**
- * M11 multi-tool Split (schema v167): a split, its command, or a patch of one
+ * M11 multi-tool Split (schema v168): a split, its command, or a patch of one
  * that cuts by further tools or lists its pieces. An older reader would cut
  * by the first plane only and lose every other piece.
  */
@@ -103,7 +103,7 @@ export function assertSplitToolsSchema(data: unknown, version: unknown): void {
     data.pieces !== undefined ||
     data.pieceSides !== undefined
   )
-    assertMinimumProjectSchema(version, 167, 'Splits by several tools');
+    assertMinimumProjectSchema(version, 168, 'Splits by several tools');
 }
 
 /** M06 ribs (schema v106). */
@@ -394,6 +394,30 @@ export function assertDrawingExplodedViewSchema(version: unknown): void {
     version,
     DRAWING_EXPLODED_VIEW_SCHEMA_VERSION,
     'Exploded drawing views'
+  );
+}
+
+/** D01 per-view scale: an earlier reader would print at the sheet scale. */
+export const DRAWING_VIEW_SCALE_SCHEMA_VERSION = 167;
+
+export function assertDrawingViewScaleSchema(version: unknown): void {
+  assertMinimumProjectSchema(
+    version,
+    DRAWING_VIEW_SCALE_SCHEMA_VERSION,
+    'Drawing view scale'
+  );
+}
+
+function hasDrawingViewScale(drawings: unknown): boolean {
+  return (
+    record(drawings) &&
+    Array.isArray(drawings.sheets) &&
+    drawings.sheets.some(
+      (sheet) =>
+        record(sheet) &&
+        Array.isArray(sheet.views) &&
+        sheet.views.some((view) => record(view) && view.scale !== undefined)
+    )
   );
 }
 
@@ -1374,6 +1398,17 @@ export function assertDocumentContentCommandSchema(
     )
       assertDrawingViewConfigurationSchema(document.schemaVersion);
     if (
+      record(command.payload) &&
+      ((command.kind === 'drawing.view.update' &&
+        command.payload.scale !== undefined) ||
+        (command.kind === 'drawing.view.add' &&
+          record(command.payload.view) &&
+          command.payload.view.scale !== undefined) ||
+        (command.kind === 'drawing.sheet.add' &&
+          hasDrawingViewScale({ sheets: [command.payload.sheet] })))
+    )
+      assertDrawingViewScaleSchema(document.schemaVersion);
+    if (
       (command.kind === 'drawing.view.update' &&
         record(command.payload) &&
         command.payload.exploded !== undefined) ||
@@ -1796,6 +1831,16 @@ export function assertDocumentContentSchema(document: ProjectDocument): void {
     assertConfigurationSchema(document.schemaVersion);
   if (hasDrawingViewConfiguration(document.drawings))
     assertDrawingViewConfigurationSchema(document.schemaVersion);
+  if (hasDrawingViewScale(document.drawings))
+    assertDrawingViewScaleSchema(document.schemaVersion);
+  for (const entry of document.editHistory?.entries ?? [])
+    for (const change of entry.changes)
+      if (
+        change.field === 'drawings' &&
+        (hasDrawingViewScale(change.before) ||
+          hasDrawingViewScale(change.after))
+      )
+        assertDrawingViewScaleSchema(document.schemaVersion);
   if (hasDrawingExplodedView(document.drawings))
     assertDrawingExplodedViewSchema(document.schemaVersion);
   for (const entry of document.editHistory?.entries ?? [])
@@ -2050,7 +2095,7 @@ export function assertDocumentContentSchema(document: ProjectDocument): void {
       assertTransformStampsSchema(node.data, document.schemaVersion);
     if (node.kind === 'feature' && node.data.featureKind === 'split') {
       assertSplitToolsSchema(node.data, document.schemaVersion);
-      // M11 (v167): the stored pieces name the feature's own two bodies
+      // M11 (v168): the stored pieces name the feature's own two bodies
       // first, once each, in side order.
       const problem =
         splitPiecesProblem(node.data) ??

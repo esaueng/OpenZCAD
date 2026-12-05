@@ -41,6 +41,7 @@ import {
   swipeRest,
   type SwipeSide
 } from './rowGestures';
+import { SheetHeadAction } from './sheetHeadAction';
 import { SwipeActionTaps } from './swipeActionTap';
 
 export type CompactHistoryListProps = Pick<
@@ -215,7 +216,9 @@ export function CompactHistoryList({
   return (
     <div className="compact-panel-list">
       {historyText ? (
-        <div className="compact-panel-tools">
+        // In the sheet's head beside Close: a row of its own above the
+        // list held one 44px button (owner design review N10).
+        <SheetHeadAction>
           <button
             type="button"
             className="compact-icon-button"
@@ -227,7 +230,7 @@ export function CompactHistoryList({
           >
             <FileCode2 size={20} aria-hidden="true" />
           </button>
-        </div>
+        </SheetHeadAction>
       ) : null}
       <ol
         ref={listRef}

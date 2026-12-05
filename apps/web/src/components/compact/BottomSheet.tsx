@@ -25,6 +25,7 @@ import {
 } from './sheetState';
 import { OWN_ENTER_ATTRIBUTE } from '../../lib/exactEntryShortcut';
 import { SHEET_INERT_ATTRIBUTE, SHEET_OVERLAY_ATTRIBUTE } from './compactSlots';
+import { SheetHeadActionHost } from './sheetHeadAction';
 
 /** What a press on the sheet's surface leaves to itself, not to a drag. */
 const SURFACE_DRAG_EXCLUDED =
@@ -284,6 +285,10 @@ export function BottomSheet({
   const { detent, stack } = state;
   const page = stack.length > 0 ? stack[stack.length - 1]! : null;
   const drawn = page ? renderPage(page.key) : null;
+  // The open page's slot beside Close (SheetHeadAction).
+  const [headActionHost, setHeadActionHost] = useState<HTMLElement | null>(
+    null
+  );
   const backgroundRef = useRef(background);
   backgroundRef.current = background;
   const companionsRef = useRef(companions);
@@ -969,6 +974,12 @@ export function BottomSheet({
               <h2 className="compact-sheet-title">{drawn?.title ?? ''}</h2>
             ) : null}
           </div>
+          {page ? (
+            <span
+              ref={setHeadActionHost}
+              className="compact-sheet-head-actions"
+            />
+          ) : null}
           {asRow ? null : (
             <button
               type="button"
@@ -1011,7 +1022,9 @@ export function BottomSheet({
             onPointerCancel={onPagePointerCancel}
             {...{ [OWN_ENTER_ATTRIBUTE]: '' }}
           >
-            {drawn?.content}
+            <SheetHeadActionHost.Provider value={headActionHost}>
+              {drawn?.content}
+            </SheetHeadActionHost.Provider>
           </div>
         ) : null}
         {/* The page the row opens when let go, drawn as it will stand

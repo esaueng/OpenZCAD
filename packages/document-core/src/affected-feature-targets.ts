@@ -432,7 +432,7 @@ export function affectedFeatureTargets(
           break;
         case 'split':
         case 'mirror':
-          // M11 (v167): a Split's further tools as well as its plane.
+          // M11 (v168): a Split's further tools as well as its plane.
           affected =
             affectedBodies.has(data.targetBodyId) ||
             [
@@ -551,7 +551,7 @@ export function affectedFeatureTargets(
     });
     // A split's second half is a result body too; downstream features
     // targeting it are just as affected as those on the primary half.
-    // M11 (v167): and so is every further piece of a Split by several tools.
+    // M11 (v168): and so is every further piece of a Split by several tools.
     for (const pieceBodyId of splitOtherBodyIds(data)) {
       affectedBodies.add(pieceBodyId);
       targets.push({

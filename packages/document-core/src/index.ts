@@ -343,7 +343,7 @@ export interface SplitFeatureIds extends BodyFeatureIds {
   secondBodyId: BodyId;
   secondBodyNodeId: EntityId;
   /**
-   * M11 (schema v167): the bodies of a Split's pieces past its first two, in
+   * M11 (schema v168): the bodies of a Split's pieces past its first two, in
    * piece order. Each body node's id is {@link splitPieceNodeId} of it.
    */
   moreBodyIds?: BodyId[];
@@ -363,7 +363,7 @@ export function createSplitFeatureIds(pieceCount = 2): SplitFeatureIds {
 }
 
 /**
- * M11 (schema v167): the stored pieces for `sides`, reusing a Split's piece
+ * M11 (schema v168): the stored pieces for `sides`, reusing a Split's piece
  * bodies by position (so the pieces an edit keeps keep their ids and names)
  * and taking a fresh id from `fresh` for each piece past the ones it had.
  * `bodyId` and `secondBodyId` are always the first two.
@@ -854,12 +854,12 @@ export interface SplitInput {
   /** M11: leave the input body live beside the two halves. */
   keepOriginal?: true;
   /**
-   * M11 (schema v167): further cutting tools after `plane`, in order. With
+   * M11 (schema v168): further cutting tools after `plane`, in order. With
    * them, `pieceSides` names every piece the tools cut the body into.
    */
   tools?: ModelingPlaneReference[];
   /**
-   * M11 (schema v167), with `tools`: each piece's sides, in piece order (see
+   * M11 (schema v168), with `tools`: each piece's sides, in piece order (see
    * {@link SplitPiece}). The first two are `bodyId` and `secondBodyId`; one
    * more body is made for each further entry.
    */
@@ -4697,7 +4697,7 @@ export function datumPlaneDependents(
     } else if (data.featureKind === 'mirror') {
       uses = usesDatum(data.plane);
     } else if (data.featureKind === 'split') {
-      // M11 (v167): any of a Split's tools.
+      // M11 (v168): any of a Split's tools.
       uses = [data.plane, ...(data.tools ?? [])].some(usesDatum);
     } else if (data.featureKind === 'pattern' && data.mirrorPlane) {
       // M02 (schema v119): a mirror pattern's plane.
@@ -5395,7 +5395,7 @@ export function addSplitFeature(
     suppliedIds(input.ids) ??
     createSplitFeatureIds(input.pieceSides?.length ?? 2);
   const { featureId, featureNodeId, bodyId, bodyNodeId } = ids;
-  // M11 (schema v167): a Split by several tools lists every piece it cuts.
+  // M11 (schema v168): a Split by several tools lists every piece it cuts.
   const several = input.tools !== undefined || input.pieceSides !== undefined;
   const pieceBodies = [bodyId, ids.secondBodyId, ...(ids.moreBodyIds ?? [])];
   const pieces: SplitPiece[] | undefined = several
@@ -5454,7 +5454,7 @@ export function addSplitFeature(
   });
   const sourceName = derivedBodyName(document, input.targetBodyId, input.name);
   if (several) {
-    // M11 (schema v167): every piece is numbered in piece order, a name it
+    // M11 (schema v168): every piece is numbered in piece order, a name it
     // keeps through each rebuild.
     const nodeIds = [
       bodyNodeId,
@@ -5493,7 +5493,7 @@ export function addSplitFeature(
   return { document: next, bodyId, secondBodyId: ids.secondBodyId };
 }
 
-/** M11 (schema v167): the name of a Split's piece `index` (from 0). */
+/** M11 (schema v168): the name of a Split's piece `index` (from 0). */
 export function splitPieceName(sourceName: string, index: number): string {
   return `${sourceName} (piece ${index + 1})`;
 }
@@ -7339,7 +7339,7 @@ const FEATURE_DATA_CLEARABLE_KEYS: Partial<
     'fixedPoint'
   ],
   boolean: ['keepOriginals'],
-  // M11 (v167): a Split cut back to one plane drops its further tools.
+  // M11 (v168): a Split cut back to one plane drops its further tools.
   split: ['keepOriginal', 'tools', 'pieces'],
   // M04 (v133): a cleared connection list or guide keeps section starts.
   loft: ['endPoint', 'connections', 'guides'],
@@ -7489,7 +7489,7 @@ function splitMoreBodyIdsOf(feature: FeatureNode): BodyId[] {
 }
 
 /**
- * M11 (v167): after a patch of a Split's tools, its body nodes match its
+ * M11 (v168): after a patch of a Split's tools, its body nodes match its
  * pieces again. A piece the patch keeps keeps its node, id and name; one it
  * adds gets a node of its own (id from {@link splitPieceNodeId}, so replay
  * makes the same one) named by its position; one it drops loses its node.
@@ -7638,7 +7638,7 @@ export function updateFeature(
   if (input.name !== undefined && input.name.trim().length > 0) {
     feature.name = input.name.trim();
   }
-  // M11 (v167): the piece bodies a Split had before this patch.
+  // M11 (v168): the piece bodies a Split had before this patch.
   const splitBodiesBefore =
     feature.data.featureKind === 'split'
       ? { second: feature.data.secondBodyId, more: splitMoreBodyIdsOf(feature) }
@@ -7775,7 +7775,7 @@ export function updateFeature(
   ) {
     validateKeepOriginals(feature.data);
     if (feature.data.featureKind === 'split' && splitBodiesBefore) {
-      // M11 (v167): judged on the merged data, so a patch that does not
+      // M11 (v168): judged on the merged data, so a patch that does not
       // name its kind cannot add tools to an older document.
       assertSplitToolsSchema(feature.data, document.schemaVersion);
       reconcileSplitPieces(next, feature, splitBodiesBefore);

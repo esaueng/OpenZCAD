@@ -1324,7 +1324,7 @@ function validateSplitInput(
   input: SplitInput
 ): void {
   validateBodyTarget(document, input.targetBodyId);
-  // M11 (v167): every tool of a Split by several tools, the plane first.
+  // M11 (v168): every tool of a Split by several tools, the plane first.
   const tools = [input.plane, ...(input.tools ?? [])];
   tools.forEach((plane, index) => {
     const named = (what: string) =>
