@@ -597,6 +597,61 @@
   color: var(--color-text-muted);
 }
 
+/* Pick: a flat face of the model becomes the plane. A plain square-cornered
+   button in the plane segments' height; pressed while the pick is armed. */
+.rail-section-source-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.rail-section-pick {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  flex-shrink: 0;
+  min-height: 28px;
+  padding: 0 10px;
+  color: var(--color-text-muted);
+  background: var(--color-bg);
+  border: var(--border-thin);
+  border-radius: var(--radius-md);
+  font-size: var(--fs-sm);
+}
+
+.rail-section-pick[aria-pressed='true'] {
+  color: var(--color-text);
+  background: var(--color-surface-raised);
+  border-color: var(--color-accent);
+}
+
+/* What a picked cut lies on, or the armed pick's prompt: neutral text, no
+   axis swatch, since the plane follows no axis. */
+.rail-section-source {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--fs-sm);
+}
+
+.rail-section-source strong {
+  overflow: hidden;
+  min-width: 0;
+  color: var(--color-text);
+  font-weight: var(--fw-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rail-section-source.is-picking {
+  color: var(--color-text);
+}
+
 .rail-section-flip {
   display: grid;
   place-items: center;
@@ -829,6 +884,7 @@
 
 .rail-section-icon:hover,
 .rail-section-flip:hover:not(:disabled):not([aria-pressed='true']),
+.rail-section-pick:hover:not([aria-pressed='true']),
 .rail-section-export:hover:not(:disabled),
 .rail-section-plane:hover:not([aria-pressed='true']) {
   color: var(--color-text);

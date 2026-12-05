@@ -1404,6 +1404,7 @@ import {
   carrySectionOffset,
   sectionRangeForBodies
 } from './lib/sectionAxisRange';
+import { SECTION_PICK_PROMPT, sectionCutOnFace } from './lib/sectionFacePick';
 
 /**
  * Space activates focused buttons and belongs in free-text fields. Numeric and
@@ -4283,6 +4284,13 @@ export function App() {
   const regionToFaceSetter = useRef<
     ((target: ExtrudeFaceTarget) => void) | null
   >(null);
+  /**
+   * An armed section plane pick (the section panel's Pick): the next click
+   * on a flat face of the model is the plane the section cuts on. It only
+   * changes what is drawn, so it is open in every workspace mode; Escape,
+   * Pick again or switching the cut off disarms it.
+   */
+  const [sectionPick, setSectionPick] = useState(false);
   const editToFaceSetter = useRef<((target: ExtrudeFaceTarget) => void) | null>(
     null
   );
@@ -4454,8 +4462,9 @@ export function App() {
   // left over from a fillet silently swallowed every face click while the
   // prompt still said "click a planar face". The manual choice survives and
   // takes over again once the sketch has a plane.
-  const selectionFilter =
-    datumRepair?.vertices || datumRepair?.edge
+  const selectionFilter = sectionPick
+    ? 'face'
+    : datumRepair?.vertices || datumRepair?.edge
       ? 'edge'
       : tool === 'sketch' || (inPlaceFeaturePick && !manualSelectionFilter)
         ? 'face'
@@ -12699,11 +12708,15 @@ export function App() {
       !displayedGeometryComplete ||
       movePreview ||
       tool ||
+      // An armed section pick only reads a face: a drag on one must not
+      // start the face's resize under it.
+      sectionPick ||
       currentGeometrySnapshot !== null
         ? EMPTY_BODY_IDS
         : directEditableBodyIds,
     [
       modelingLocked,
+      sectionPick,
       displayedGeometryComplete,
       movePreview,
       tool,
@@ -16580,8 +16593,10 @@ export function App() {
               viewport: { ...current.viewport, fieldOfView: view.fieldOfView }
             });
           }
-          // The exact section on screen belongs to the cut being replaced.
+          // The exact section on screen belongs to the cut being replaced,
+          // and a pick armed over it with it.
           clearSectionOutline();
+          setSectionPick(false);
           setViewerSettings((current) => {
             const { sectionView: _previous, ...rest } = current;
             return {
@@ -16960,6 +16975,8 @@ export function App() {
 
   function turnSectionViewOff() {
     if (!viewerSettingsRef.current.sectionView) return;
+    // A pick armed over the cut ends with it.
+    setSectionPick(false);
     pendingSectionRestoreRef.current = null;
     setViewerSettings(({ sectionView: _cleared, ...rest }) => rest);
     persistSectionView(undefined);
@@ -17091,6 +17108,100 @@ export function App() {
       sectionView: next
     }));
     persistSectionView(next);
+  }
+
+  /**
+   * The section panel's Pick: arms a pick of a flat face to cut on, or,
+   * armed, cancels it. Refused while something else owns the model's
+   * clicks (a tool, a command, Measure, a sketch, a re-pick, a Move).
+   */
+  function toggleSectionPick() {
+    if (sectionPick) {
+      setSectionPick(false);
+      setStatus('Section pick canceled.', { immediate: true });
+      return;
+    }
+    if (!viewerBodies.some((body) => !body.consumed)) {
+      setStatus('Nothing to cut yet · add or show a body first.', {
+        immediate: true
+      });
+      return;
+    }
+    if (assembleMode) {
+      // Assemble's viewport takes every primary click for its own picks.
+      setStatus('Pick a section plane in Build or View.', { refusal: true });
+      return;
+    }
+    if (
+      measuring ||
+      tool !== null ||
+      inPlaceRef.current.active ||
+      interaction.mode === 'sketch' ||
+      faceRepair !== null ||
+      datumRepair !== null ||
+      toFacePick !== null ||
+      extrudeEditRef.current !== null ||
+      movePreview !== null ||
+      commentPlacingRef.current
+    ) {
+      setStatus('Finish or cancel what is open, then pick the section plane.', {
+        refusal: true
+      });
+      return;
+    }
+    setSectionPick(true);
+    setStatus(SECTION_PICK_PROMPT, { immediate: true });
+  }
+
+  /**
+   * Consumes a viewport pick while a section pick is armed: a flat face
+   * becomes the plane, cut one slider step inside it; anything else keeps
+   * the pick armed and says what it wants.
+   */
+  function handleSectionPick(selection: TopologySelection | null) {
+    if (!selection) {
+      setStatus(SECTION_PICK_PROMPT);
+      return;
+    }
+    if (currentGeometrySnapshot !== null) {
+      setStatus(
+        'The model is still updating. Pick the face again when it finishes.'
+      );
+      return;
+    }
+    // The face as drawn: its topology and lengths are the geometry on
+    // screen's, and the cut goes back to the project's unit below.
+    const pick = sectionCutOnFace(
+      selection,
+      viewerBodies.find((body) => body.bodyId === selection.bodyId),
+      sectionRange
+    );
+    if (!pick.ok) {
+      setStatus(pick.reason, { refusal: true });
+      return;
+    }
+    setSectionPick(false);
+    pendingSectionRestoreRef.current = null;
+    const section = sectionToProject(pick.section);
+    // Whatever was cut before, its exact section is of another plane.
+    clearSectionOutline();
+    setSectionMoving(false);
+    setPanelState((current) =>
+      current.sectionPanelOpen
+        ? current
+        : { ...current, sectionPanelOpen: true }
+    );
+    viewerSettingsRef.current = {
+      ...viewerSettingsRef.current,
+      sectionView: section
+    };
+    setViewerSettings((current) => ({ ...current, sectionView: section }));
+    persistSectionView(section);
+    setStatus(
+      `Section view on: ${sectionLabel(section)} · the model is untouched.`,
+      { immediate: true }
+    );
+    void requestExactSection(section);
   }
 
   /** Write the exact section — never the display caps — as a DXF drawing. */
@@ -25559,6 +25670,12 @@ export function App() {
       }
       return true;
     }
+    // An armed section pick owns the click: it names the plane to cut on,
+    // never a selection.
+    if (sectionPick && !contextMenu) {
+      handleSectionPick(selection);
+      return true;
+    }
     if (inPlaceRef.current.active) {
       // The command owns the model's clicks: profiles, axis lines, curves,
       // and the faces a face tool takes. A stray pick must not open a card
@@ -26567,7 +26684,8 @@ export function App() {
   const emptyBoxSelectExplainedRef = useRef(false);
 
   function handleBoxSelectFromViewer(bodyIds: string[]) {
-    if (extrudeEditRef.current) return;
+    // An armed section pick takes one face click; a sweep selects nothing.
+    if (extrudeEditRef.current || sectionPick) return;
     if (
       bodyIds.length > 0 &&
       deferMoveSelection({ kind: 'box', bodyIds: [...bodyIds] as BodyId[] })
@@ -26645,7 +26763,7 @@ export function App() {
     selections: TopologySelection[],
     kind: 'face' | 'edge'
   ) {
-    if (extrudeEditRef.current) return;
+    if (extrudeEditRef.current || sectionPick) return;
     if (selections.length === 0) {
       // A sweep during an in-place Fillet or Chamfer only adds edges, so
       // one that caught none leaves its edges, and their highlight, as
@@ -39207,6 +39325,38 @@ export function App() {
       setToFacePick(null);
     }
   }, [measuring, modelingLocked, interaction.mode, toFacePick?.kind, tool]);
+  // A section pick yields to anything that takes the model's clicks over
+  // after it was armed, and ends with the project it was armed on.
+  useEffect(() => {
+    if (
+      assembleMode ||
+      measuring ||
+      tool !== null ||
+      inPlace.active ||
+      interaction.mode === 'sketch' ||
+      commentPlacing ||
+      movePreview !== null ||
+      faceRepair !== null ||
+      datumRepair !== null ||
+      toFacePick !== null
+    ) {
+      setSectionPick(false);
+    }
+  }, [
+    assembleMode,
+    measuring,
+    tool,
+    inPlace.active,
+    interaction.mode,
+    commentPlacing,
+    movePreview,
+    faceRepair,
+    datumRepair,
+    toFacePick
+  ]);
+  useEffect(() => {
+    setSectionPick(false);
+  }, [doc?.projectId]);
 
   /**
    * Consumes a viewport pick while a face re-pick is armed. A pick that
@@ -40441,6 +40591,12 @@ export function App() {
         selectedProfiles.length === 0;
       switch (meta || event.altKey ? null : event.key) {
         case 'Escape':
+          if (sectionPick) {
+            event.preventDefault();
+            setSectionPick(false);
+            setStatus('Section pick canceled.');
+            return;
+          }
           if (cancelPendingRegionExtrusion()) {
             event.preventDefault();
             return;
@@ -41691,6 +41847,17 @@ export function App() {
       icon: <SquareSplitVertical size={16} aria-hidden="true" />,
       disabledReason: viewerBodies.length === 0 ? 'Create a body first' : null,
       run: toggleSectionView
+    },
+    {
+      id: 'view-section-pick',
+      label: sectionPick
+        ? 'Section: cancel the plane pick'
+        : 'Section: pick a plane',
+      group: 'View',
+      keywords: ['section', 'cut', 'clip', 'plane', 'face', 'pick'],
+      icon: <SquareSplitVertical size={16} aria-hidden="true" />,
+      disabledReason: viewerBodies.length === 0 ? 'Create a body first' : null,
+      run: toggleSectionPick
     },
     {
       id: 'edit-undo',
@@ -43604,7 +43771,9 @@ export function App() {
               onOffset: setSectionOffset,
               onCommit: commitSectionCut,
               onFlip: flipSectionDirection,
-              onExport: () => void handleExportSectionDxf()
+              onExport: () => void handleExportSectionDxf(),
+              onPick: toggleSectionPick,
+              picking: sectionPick
             }}
             display={{
               settings: viewerSettings,
@@ -44434,8 +44603,10 @@ export function App() {
             onMovePreviewChange={handleMovePreviewChange}
             moveValuesSetterRef={moveValuesSetterRef}
             viewportImageRef={viewportImageRef}
+            // An armed section pick reads one face click: a selected face's,
+            // edge's or radius's handle must not take a drag meanwhile.
             offsetHandle={
-              modelingLocked || !displayedGeometryComplete
+              modelingLocked || !displayedGeometryComplete || sectionPick
                 ? null
                 : offsetHandleTarget
             }
@@ -44484,7 +44655,7 @@ export function App() {
             keypadAnchorRef={keypadAnchorRef}
             offsetSetterRef={offsetSetterRef}
             cylinderRadiusHandle={
-              modelingLocked || !displayedGeometryComplete
+              modelingLocked || !displayedGeometryComplete || sectionPick
                 ? null
                 : cylinderRadiusHandleTarget
             }
@@ -44498,7 +44669,7 @@ export function App() {
             cancelDirectManipulationRef={cancelDirectManipulationRef}
             openExactEntryRef={openExactEntryRef}
             edgeHandle={
-              modelingLocked || !displayedGeometryComplete
+              modelingLocked || !displayedGeometryComplete || sectionPick
                 ? null
                 : edgeHandleTarget
             }
@@ -44907,9 +45078,9 @@ export function App() {
                           : { command: keypad.commandValueId }
                 }
               : {})}
-            facePickOnly={toFacePick !== null}
+            facePickOnly={toFacePick !== null || sectionPick}
             facePickSurfaces={
-              inPlace.active
+              inPlace.active && !sectionPick
                 ? inPlaceFacePickSurfaces(inPlaceSpec, inPlace.options)
                 : null
             }
@@ -45401,6 +45572,8 @@ export function App() {
             onSectionPlane={setSectionPlane}
             onSectionOffset={setSectionOffset}
             onSectionFlip={flipSectionDirection}
+            onSectionPick={toggleSectionPick}
+            sectionPicking={sectionPick}
             onSectionCommit={commitSectionCut}
             onExportSectionDxf={() => void handleExportSectionDxf()}
             sectionOutline={sectionOutline}

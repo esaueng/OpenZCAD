@@ -28,7 +28,11 @@ import type {
 import { AxisTriadIcon } from './ViewerRailIcons';
 import { DisplayModeMenu, isWorkspaceShortcutKey } from './DisplayModeMenu';
 import type { SectionOutlineState } from '../lib/sectionOutline';
-import { SectionToolbox, type SectionOverlapNote } from './SectionToolbox';
+import {
+  SectionToolbox,
+  sectionCutKey,
+  type SectionOverlapNote
+} from './SectionToolbox';
 import {
   SECTION_PLANE_LABELS,
   sectionLabel as sectionCutLabel
@@ -145,6 +149,13 @@ interface ViewerToolbarProps {
   /** The section plane came to rest; the exact section can be computed. */
   onSectionCommit(offset?: number): void;
   onSectionFlip?(): void;
+  /**
+   * Arms or cancels a pick of a flat face to cut on (the panel's Pick);
+   * absent, the panel offers none.
+   */
+  onSectionPick?(): void;
+  /** A section face pick is armed. */
+  sectionPicking?: boolean;
   /** Writes the exact section as a DXF drawing. */
   onExportSectionDxf(): void;
   /**
@@ -272,6 +283,8 @@ export function ViewerToolbar({
   onSectionOffset,
   onSectionCommit,
   onSectionFlip,
+  onSectionPick,
+  sectionPicking = false,
   onExportSectionDxf,
   sectionOutline,
   sectionOverlap,
@@ -510,13 +523,24 @@ export function ViewerToolbar({
       }
       event.stopPropagation();
       event.preventDefault();
+      // An armed face pick is what Escape ends first: the panel stays.
+      if (sectionPicking && onSectionPick) {
+        onSectionPick();
+        return;
+      }
       if (sectionOn) setSectionPanelOpen(false);
       setHeldOff(false);
       sectionTriggerRef.current?.focus();
     }
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [sectionControlsShown, sectionOn, setSectionPanelOpen]);
+  }, [
+    sectionControlsShown,
+    sectionOn,
+    setSectionPanelOpen,
+    sectionPicking,
+    onSectionPick
+  ]);
 
   function selectView(view: StandardView) {
     onView(view);
@@ -808,7 +832,7 @@ export function ViewerToolbar({
           </Tooltip>
           {sectionPanelShown && shownCut && (
             <SectionToolbox
-              key={shownCut.section.plane}
+              key={sectionCutKey(shownCut.section)}
               section={shownCut.section}
               range={shownCut.range}
               active={sectionOn}
@@ -823,6 +847,9 @@ export function ViewerToolbar({
               onOffset={onSectionOffset}
               onCommit={onSectionCommit}
               onFlip={onSectionFlip}
+              {...(onSectionPick
+                ? { onPick: onSectionPick, picking: sectionPicking }
+                : {})}
               onExport={onExportSectionDxf}
             />
           )}

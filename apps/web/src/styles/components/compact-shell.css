@@ -2555,6 +2555,43 @@
   display: none;
 }
 
+/* An armed section pick: one line over the stage's foot, with its way
+   out. Square-cornered, as the section panel's own controls are. */
+.compact-section-pick {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  box-sizing: border-box;
+  max-width: 100%;
+  padding: var(--sp-1) var(--sp-1) var(--sp-1) var(--sp-3);
+  color: var(--color-text);
+  background: var(--color-surface);
+  border: var(--border-thin);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-2);
+  font-size: 15px;
+  pointer-events: auto;
+}
+
+.compact-section-pick > span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.compact-section-pick > button {
+  flex-shrink: 0;
+  min-width: var(--compact-target);
+  min-height: var(--compact-target);
+  padding: 0 var(--sp-3);
+  color: var(--color-text);
+  background: var(--color-bg);
+  border: var(--border-thin);
+  border-radius: var(--radius-sm);
+}
+
 .compact-relations {
   display: flex;
   gap: var(--sp-2);
