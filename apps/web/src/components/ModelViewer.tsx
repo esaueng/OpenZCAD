@@ -1739,8 +1739,16 @@ export interface ModelViewerProps {
   onOpenEdgeKeypad(currentSize: number): boolean;
   /** The edge tag tapped: switch the armed edges between fillet and chamfer. */
   onToggleEdgeOp?(): void;
-  /** Semantic lifecycle signal for direct-manipulation drags. */
-  onDirectManipulationChange(dragging: boolean, source?: 'move'): void;
+  /**
+   * Semantic lifecycle signal for direct-manipulation drags: every handle
+   * drag that holds the pointer reports its start and end here. `source`:
+   * the Move gizmo, a primitive face's resize (which no operation owns), or
+   * `teardown`, the scene going away under a drag still held.
+   */
+  onDirectManipulationChange(
+    dragging: boolean,
+    source?: 'move' | 'face' | 'teardown'
+  ): void;
   /** Region-detected sketch rendering (curves + orange hover fills). */
   sketchViews: SketchViewData[];
   /** Stable ids of persistently selected bounded cells. */
@@ -13890,6 +13898,7 @@ export function ModelViewer({
         initialScale: object.scale.clone()
       };
       gestures.capture(event, null);
+      onDirectManipulationChangeRef.current(true, 'face');
       positionDragHud(event, initialValue, direction.axis);
       event.preventDefault();
     };
@@ -14642,6 +14651,7 @@ export function ModelViewer({
         );
         restoreFaceDrag();
         faceDrag = null;
+        onDirectManipulationChangeRef.current(false, 'face');
         if (moved < 4) {
           selectAtPointer(event);
           return;
@@ -14787,6 +14797,7 @@ export function ModelViewer({
       if (faceDrag && event.pointerId === faceDrag.pointerId) {
         restoreFaceDrag();
         faceDrag = null;
+        onDirectManipulationChangeRef.current(false, 'face');
       }
       rightClickGesture.cancel(event.pointerId);
       rightPanStartTarget = null;
@@ -15080,6 +15091,16 @@ export function ModelViewer({
         lastTouchEndAt = performance.now();
       }
     };
+    // A face resize that loses its capture with no pointerup or cancel
+    // (the canvas left the page, say) ends where a cancel would: put back.
+    // After an ordinary release this follows the pointerup and finds no drag.
+    const handleLostPointerCapture = (event: PointerEvent) => {
+      if (!faceDrag || event.pointerId !== faceDrag.pointerId) return;
+      restoreFaceDrag();
+      faceDrag = null;
+      onDirectManipulationChangeRef.current(false, 'face');
+      requestRender();
+    };
     const routePointerCancel = (event: PointerEvent) => {
       if (releaseRejected(event)) return;
       if (!touchNavigation.cancel(event)) {
@@ -15124,6 +15145,10 @@ export function ModelViewer({
       'pointercancel',
       routePointerCancel,
       true
+    );
+    renderer.domElement.addEventListener(
+      'lostpointercapture',
+      handleLostPointerCapture
     );
     document.addEventListener(
       'pointerup',
@@ -15931,6 +15956,19 @@ export function ModelViewer({
       observer.disconnect();
       panelObserver.disconnect();
       activityObserver.disconnect();
+      // A drag still held goes with this scene: let go of it, or App would
+      // keep refusing what waits for the hand (Section Pick) until a reload.
+      if (
+        faceDrag ||
+        moveDrag ||
+        offsetDrag ||
+        edgeDrag ||
+        cylinderRadiusDrag ||
+        commandDragRef.current
+      ) {
+        faceDrag = null;
+        onDirectManipulationChangeRef.current(false, 'teardown');
+      }
       retireCommandDragRef.current = null;
       areaObserver.disconnect();
       stopWatchingTheme();
@@ -15972,6 +16010,10 @@ export function ModelViewer({
         'pointercancel',
         routePointerCancel,
         true
+      );
+      renderer.domElement.removeEventListener(
+        'lostpointercapture',
+        handleLostPointerCapture
       );
       document.removeEventListener(
         'pointerup',

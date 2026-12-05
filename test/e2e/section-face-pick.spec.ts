@@ -344,3 +344,78 @@ test('Assemble refuses a section pick and ends one armed in Build', async ({
   await expect(row).toHaveAttribute('aria-disabled', 'true');
   await expect(row).toContainText('Pick a section plane in Build or View.');
 });
+
+test('a held face resize refuses a section pick from the palette', async ({
+  page
+}) => {
+  test.setTimeout(120_000);
+  await stubApi(page);
+  await page.goto('/');
+  await page.getByLabel('Project name').fill('Held Resize Section');
+  await page.getByRole('button', { name: 'New project' }).click();
+  const canvas = page.locator('.viewer-host canvas');
+  await expect(canvas).toBeVisible();
+  await createPrimitiveInPlace(page, 'box', {
+    sizes: { width: '40', depth: '30', height: '20' },
+    name: 'Plate'
+  });
+  await expect(
+    page.locator('.feature-row-main', { hasText: 'Plate' })
+  ).toBeVisible();
+  await waitForStillViewport(page);
+  const before = await selectTopFace(page);
+  expect(before).not.toBeNull();
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  await waitForStillViewport(page);
+  const [start] = await canvas.evaluate(
+    (element, points) =>
+      new Promise<{ x: number; y: number }[]>((resolve) => {
+        element.dispatchEvent(
+          new CustomEvent('openzcad:e2e-project-points', {
+            detail: {
+              points,
+              resolve: (state: { points: { x: number; y: number }[] }) =>
+                resolve(state.points)
+            }
+          })
+        );
+      }),
+    [[before!.center.x, before!.center.y - 7.5, before!.center.z]]
+  );
+
+  // The unselected top face's resize, held mid-drag: the palette's Pick
+  // is disabled, saying why, since the release writes the new height.
+  await page.mouse.move(start!.x, start!.y);
+  await page.mouse.down();
+  await page.mouse.move(start!.x, start!.y - 40, { steps: 6 });
+  const field = page.getByRole('combobox', { name: 'Search commands' });
+  const options = page.getByRole('listbox', { name: 'Commands' });
+  await field.fill('/section pick');
+  const row = options.getByRole('option', {
+    name: /^Section: pick a face or plane/
+  });
+  await expect(row).toHaveAttribute('aria-disabled', 'true');
+  await expect(row).toContainText(
+    'Let go of the handle, then pick the section plane.'
+  );
+  await field.press('Enter');
+  await page.mouse.up();
+
+  // The release resized the box and picked no section plane.
+  const sectionButton = page.getByRole('button', { name: /^Section view/ });
+  await expect(sectionButton).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.locator('.rail-section-source strong')).toHaveCount(0);
+
+  // Let go, Pick arms again.
+  await field.fill('/section pick');
+  await expect(row).not.toHaveAttribute('aria-disabled', 'true');
+  await page.keyboard.press('Escape');
+
+  // The drag was the face's resize: its release raised the top.
+  await expect
+    .poll(async () => (await selectTopFace(page))?.center.z ?? 0, {
+      timeout: 30_000
+    })
+    .toBeGreaterThan(before!.center.z + 1);
+});

@@ -4312,6 +4312,11 @@ export function App() {
    * Pick again or switching the cut off disarms it.
    */
   const [sectionPick, setSectionPick] = useState(false);
+  /**
+   * Whether a viewport handle's drag holds the pointer, as the viewer reports
+   * it: also a primitive face's resize, which no operation's phase shows.
+   */
+  const [viewportDragHeld, setViewportDragHeld] = useState(false);
   const editToFaceSetter = useRef<((target: ExtrudeFaceTarget) => void) | null>(
     null
   );
@@ -17253,7 +17258,8 @@ export function App() {
       cuttable: viewerBodies.some((body) => !body.consumed),
       assemble: assembleMode,
       dragging:
-        isOperationState(interaction) && interaction.phase === 'dragging',
+        viewportDragHeld ||
+        (isOperationState(interaction) && interaction.phase === 'dragging'),
       busy:
         measuring ||
         tool !== null ||
@@ -45229,7 +45235,13 @@ export function App() {
               }
             }}
             onDirectManipulationChange={(dragging, source) => {
-              if (source === 'move') {
+              setViewportDragHeld(dragging);
+              // A face's resize and a torn-down scene own no operation.
+              if (
+                source === 'move' ||
+                source === 'face' ||
+                source === 'teardown'
+              ) {
                 return;
               }
               if (interactionRef.current.mode === 'region') {
