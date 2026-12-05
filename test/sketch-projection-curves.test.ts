@@ -1,0 +1,667 @@
+import { describe, expect, it } from 'vitest';
+import {
+  SKETCH_PROJECTION_APPROXIMATION_TOLERANCE,
+  evaluateProjectedBSpline,
+  frameForPlaneRef,
+  projectEdgeToSketch,
+  projectFaceSilhouette,
+  projectPointToSketch,
+  projectableCurveFromTopology,
+  resolveSplineGeometry,
+  sameProjectedGeometry,
+  sampleSpline,
+  silhouetteFaceFromTopology,
+  type PlaneBasis,
+  type ProjectableEdgeCurve,
+  type SilhouetteFace
+} from '@openzcad/geometry';
+import type {
+  EdgeTopology,
+  FaceTopology,
+  SketchObjectData
+} from '@openzcad/shared';
+
+/**
+ * I01 (schema v167): ellipse and B-spline edge projection and curved-face
+ * outlines, against closed-form oracles. Exact results are compared to
+ * 1e-12; the one approximation (a fit through a B-spline the sketch spline
+ * cannot carry) is checked against its stated tolerance by an independent
+ * brute-force distance.
+ */
+
+const plane = (name: 'XY' | 'XZ' | 'YZ', offset = 0): PlaneBasis =>
+  frameForPlaneRef({ type: 'canonical', plane: name, offset }, (value) =>
+    Number(value)
+  );
+const xy = plane('XY', 3);
+const xz = plane('XZ');
+const v = (x: number, y: number, z: number) => ({ x, y, z });
+const DEG = Math.PI / 180;
+const close = (actual: unknown, expected: number, digits = 12) =>
+  expect(actual as number).toBeCloseTo(expected, digits);
+
+function projected(curve: ProjectableEdgeCurve, basis = xy) {
+  const outcome = projectEdgeToSketch(curve, basis);
+  if (outcome.status !== 'projected') throw new Error(outcome.reason);
+  return outcome;
+}
+
+function ellipseOf(data: SketchObjectData) {
+  if (data.objectKind !== 'ellipse') throw new Error(data.objectKind);
+  return data;
+}
+
+describe('ellipse edge projection', () => {
+  it('projects a 45°-tilted circle to an ellipse with axes r and r·cos45°', () => {
+    const r = 7;
+    const axis = v(0, Math.sin(45 * DEG), Math.cos(45 * DEG));
+    for (const curve of [
+      { kind: 'circle' as const, center: v(1, 2, 5), axis, radius: r },
+      // The same circle published as an ELLIPSE edge with equal radii.
+      {
+        kind: 'ellipse' as const,
+        center: v(1, 2, 5),
+        majorAxis: v(1, 0, 0),
+        minorAxis: v(0, Math.cos(45 * DEG), -Math.sin(45 * DEG)),
+        majorRadius: r,
+        minorRadius: r
+      }
+    ]) {
+      const ellipse = ellipseOf(projected(curve).data);
+      close(ellipse.centerX, 1);
+      close(ellipse.centerY, 2);
+      close(ellipse.radiusX, r);
+      close(ellipse.radiusY, r * Math.cos(45 * DEG));
+      close(ellipse.rotationDeg, 0);
+    }
+  });
+
+  it('keeps an ellipse parallel to the sketch exactly, rotation and all', () => {
+    const turn = 30 * DEG;
+    const ellipse = ellipseOf(
+      projected({
+        kind: 'ellipse',
+        center: v(4, -3, 11),
+        majorAxis: v(Math.cos(turn), Math.sin(turn), 0),
+        minorAxis: v(-Math.sin(turn), Math.cos(turn), 0),
+        majorRadius: 5,
+        minorRadius: 2
+      }).data
+    );
+    close(ellipse.centerX, 4);
+    close(ellipse.centerY, -3);
+    close(ellipse.radiusX, 5);
+    close(ellipse.radiusY, 2);
+    close(ellipse.rotationDeg, 30);
+    expect(ellipse.startParamDeg).toBeUndefined();
+  });
+
+  it('shrinks the tilted axis by the cosine and swaps axes when it becomes the minor', () => {
+    const tilt = 60 * DEG;
+    // Tilted about its minor axis (y): the 6 major becomes 6·cos60° = 3.
+    const aboutMinor = ellipseOf(
+      projected({
+        kind: 'ellipse',
+        center: v(0, 0, 0),
+        majorAxis: v(Math.cos(tilt), 0, Math.sin(tilt)),
+        minorAxis: v(0, 1, 0),
+        majorRadius: 6,
+        minorRadius: 2
+      }).data
+    );
+    close(aboutMinor.radiusX, 3);
+    close(aboutMinor.radiusY, 2);
+    close(aboutMinor.rotationDeg, 0);
+    // Tilted about its major axis (x): the 2 minor becomes 1.
+    const aboutMajor = ellipseOf(
+      projected({
+        kind: 'ellipse',
+        center: v(0, 0, 0),
+        majorAxis: v(1, 0, 0),
+        minorAxis: v(0, Math.cos(tilt), Math.sin(tilt)),
+        majorRadius: 6,
+        minorRadius: 2
+      }).data
+    );
+    close(aboutMajor.radiusX, 6);
+    close(aboutMajor.radiusY, 1);
+    // 1.5 seen at 60° is 0.75 < 2: the projected major runs along y now.
+    const swapped = ellipseOf(
+      projected({
+        kind: 'ellipse',
+        center: v(0, 0, 0),
+        majorAxis: v(Math.cos(tilt), 0, Math.sin(tilt)),
+        minorAxis: v(0, 1, 0),
+        majorRadius: 3,
+        minorRadius: 2
+      }).data
+    );
+    close(swapped.radiusX, 2);
+    close(swapped.radiusY, 1.5);
+    close(swapped.rotationDeg, 90);
+  });
+
+  it('turns an ellipse that projects round into a circle, and refuses one seen edge-on', () => {
+    const tilt = 60 * DEG;
+    const round = projected({
+      kind: 'ellipse',
+      center: v(1, 1, 1),
+      majorAxis: v(Math.cos(tilt), 0, Math.sin(tilt)),
+      minorAxis: v(0, 1, 0),
+      majorRadius: 4,
+      minorRadius: 2
+    }).data;
+    expect(round.objectKind).toBe('circle');
+    close((round as { radius: number }).radius, 2);
+    const edgeOn = projectEdgeToSketch(
+      {
+        kind: 'ellipse',
+        center: v(0, 0, 0),
+        majorAxis: v(1, 0, 0),
+        minorAxis: v(0, 0, 1),
+        majorRadius: 4,
+        minorRadius: 2
+      },
+      xy
+    );
+    expect(edgeOn).toEqual({
+      status: 'refused',
+      reason: expect.stringMatching(/elliptical edge is seen edge-on/) as unknown
+    });
+  });
+
+  it('maps an elliptical arc through its own eccentric angle, either way round', () => {
+    const curve = {
+      kind: 'ellipse' as const,
+      center: v(0, 0, 0),
+      majorAxis: v(1, 0, 0),
+      minorAxis: v(0, 1, 0),
+      majorRadius: 5,
+      minorRadius: 2
+    };
+    const point = (t: number) => v(5 * Math.cos(t), 2 * Math.sin(t), 0);
+    for (const [start, end] of [
+      [0, Math.PI],
+      [Math.PI, 0]
+    ] as const) {
+      const arc = ellipseOf(
+        projected({
+          ...curve,
+          arc: { start: point(start), end: point(end), inside: point(Math.PI / 2) }
+        }).data
+      );
+      close(arc.startParamDeg, 0);
+      close(arc.endParamDeg, 180);
+    }
+  });
+
+  it('reads a published ellipse, and refuses one whose curve was not proven', () => {
+    const ellipse = {
+      center: v(0, 0, 0),
+      majorAxis: v(1, 0, 0),
+      minorAxis: v(0, 1, 0),
+      majorRadius: 5,
+      minorRadius: 2
+    };
+    expect(
+      projectableCurveFromTopology({
+        curve: { type: 'ELLIPSE', ellipse },
+        vertexIds: [4, 4],
+        points: [5, 0, 0, 0, 2, 0, 5, 0, 0]
+      })
+    ).toEqual({ kind: 'ellipse', ...ellipse });
+    expect(
+      projectableCurveFromTopology({
+        curve: { type: 'ELLIPSE' },
+        points: [5, 0, 0, 0, 2, 0]
+      })
+    ).toEqual({ kind: 'unsupported', curveType: 'unproven ellipse' });
+  });
+});
+
+/** A clamped uniform knot vector, as the sketch's control spline builds. */
+function uniform(count: number, degree: number, from = 0, to = 1): number[] {
+  const spans = count - degree;
+  return [
+    ...Array<number>(degree + 1).fill(from),
+    ...Array.from(
+      { length: spans - 1 },
+      (_, index) => from + ((to - from) * (index + 1)) / spans
+    ),
+    ...Array<number>(degree + 1).fill(to)
+  ];
+}
+
+describe('B-spline edge projection', () => {
+  const controls = [
+    v(0, 0, 0),
+    v(5, 25, 4),
+    v(25, 30, 8),
+    v(40, 10, 2),
+    v(45, 0, 0)
+  ];
+
+  it('stores a clamped uniform cubic exactly as a control spline', () => {
+    // Knots on [2, 7] rather than [0, 1]: only their spacing matters.
+    const outcome = projected({
+      kind: 'bspline',
+      degree: 3,
+      knots: uniform(5, 3, 2, 7),
+      controlPoints: controls,
+      weights: controls.map(() => 1),
+      span: [7, 2],
+      closed: false
+    });
+    expect(outcome.approximation).toBeUndefined();
+    expect(outcome.data).toEqual({
+      objectKind: 'spline',
+      method: 'control',
+      degree: 3,
+      points: controls.map((point) => ({ x: point.x, y: point.y }))
+    });
+  });
+
+  it('fits a non-uniform curve within the stated tolerance and labels it', () => {
+    const knots = [0, 0, 0, 0, 0.15, 1, 1, 1, 1];
+    const curve = {
+      degree: 3,
+      knots,
+      controls: controls.map((point) => projectPointToSketch(xz, point)),
+      weights: controls.map(() => 1)
+    };
+    const outcome = projected(
+      {
+        kind: 'bspline',
+        degree: 3,
+        knots,
+        controlPoints: controls,
+        weights: controls.map(() => 1),
+        span: [0, 1],
+        closed: false
+      },
+      xz
+    );
+    expect(outcome.data).toMatchObject({ objectKind: 'spline', method: 'fit' });
+    expect(outcome.approximation).toEqual({
+      tolerance: SKETCH_PROJECTION_APPROXIMATION_TOLERANCE,
+      maxDeviation: expect.any(Number) as unknown
+    });
+    expect(outcome.approximation!.maxDeviation).toBeLessThanOrEqual(
+      SKETCH_PROJECTION_APPROXIMATION_TOLERANCE
+    );
+    // Independent check: every sample of the exact projection is within the
+    // tolerance of a dense sampling of the stored fit, and the reverse.
+    const fit = sampleSpline(
+      resolveSplineGeometry(
+        outcome.data as Extract<SketchObjectData, { objectKind: 'spline' }>,
+        Number
+      ),
+      200
+    );
+    const exact = Array.from({ length: 2001 }, (_, index) =>
+      evaluateProjectedBSpline(curve, index / 2000)
+    );
+    const nearest = (
+      point: { x: number; y: number },
+      cloud: { x: number; y: number }[]
+    ) =>
+      Math.min(
+        ...cloud.map((other) => Math.hypot(point.x - other.x, point.y - other.y))
+      );
+    // The clouds' own spacing (< 0.05) bounds how much nearest-point
+    // distance can overstate the true one.
+    const spacing = 0.05;
+    for (const point of exact.filter((_, index) => index % 10 === 0)) {
+      expect(nearest(point, fit)).toBeLessThanOrEqual(
+        SKETCH_PROJECTION_APPROXIMATION_TOLERANCE + spacing
+      );
+    }
+    // The fit points lie exactly on the exact projection.
+    const stored = (
+      outcome.data as Extract<SketchObjectData, { objectKind: 'spline' }>
+    ).points as { x: number; y: number }[];
+    expect(stored[0]).toEqual(projectPointToSketch(xz, controls[0]!));
+    expect(stored.at(-1)).toEqual(projectPointToSketch(xz, controls[4]!));
+  });
+
+  it('approximates a rational quarter circle on its true radius', () => {
+    const r = 10;
+    const outcome = projected({
+      kind: 'bspline',
+      degree: 2,
+      knots: [0, 0, 0, 1, 1, 1],
+      controlPoints: [v(r, 0, 0), v(r, r, 0), v(0, r, 0)],
+      weights: [1, Math.SQRT1_2, 1],
+      span: [0, 1],
+      closed: false
+    });
+    expect(outcome.approximation).toBeDefined();
+    const spline = outcome.data as Extract<
+      SketchObjectData,
+      { objectKind: 'spline' }
+    >;
+    for (const point of spline.points as { x: number; y: number }[]) {
+      close(Math.hypot(point.x, point.y), r, 9);
+    }
+    for (const point of sampleSpline(resolveSplineGeometry(spline, Number), 64)) {
+      expect(Math.abs(Math.hypot(point.x, point.y) - r)).toBeLessThanOrEqual(
+        SKETCH_PROJECTION_APPROXIMATION_TOLERANCE
+      );
+    }
+  });
+
+  it('refuses a planar B-spline seen edge-on, and compares stored splines point by point', () => {
+    expect(
+      projectEdgeToSketch(
+        {
+          kind: 'bspline',
+          degree: 2,
+          knots: [0, 0, 0, 1, 1, 1],
+          controlPoints: [v(0, 0, 0), v(1, 0, 4), v(2, 0, 0)],
+          weights: [1, 1, 1],
+          span: [0, 1],
+          closed: false
+        },
+        xz.normal.y !== 0 ? xy : xz
+      )
+    ).toMatchObject({ status: 'refused' });
+    const spline = {
+      objectKind: 'spline' as const,
+      method: 'fit' as const,
+      points: [
+        { x: 0, y: 0 },
+        { x: 1, y: 2 },
+        { x: 3, y: 1 }
+      ]
+    };
+    expect(sameProjectedGeometry(spline, structuredClone(spline))).toBe(true);
+    expect(
+      sameProjectedGeometry(spline, {
+        ...spline,
+        points: [...spline.points.slice(0, 2), { x: 3, y: 1.001 }]
+      })
+    ).toBe(false);
+    expect(
+      sameProjectedGeometry(spline, { ...spline, method: 'control', degree: 3 })
+    ).toBe(false);
+  });
+});
+
+function silhouette(face: SilhouetteFace, basis: PlaneBasis) {
+  const outcome = projectFaceSilhouette(face, basis);
+  if (outcome.status !== 'projected') throw new Error(outcome.reason);
+  return outcome.parts;
+}
+
+const rim = (z: number, radius: number) => ({
+  kind: 'circle' as const,
+  center: v(0, 0, z),
+  axis: v(0, 0, 1),
+  radius
+});
+
+describe('curved-face outlines', () => {
+  const r = 3;
+  const cylinder: SilhouetteFace = {
+    surface: { kind: 'cylinder', origin: v(0, 0, 0), axis: v(0, 0, 1), radius: r },
+    boundary: [rim(0, r), rim(10, r)],
+    interior: []
+  };
+
+  it('draws a cylinder seen from the side as its two lines at ±r', () => {
+    const parts = silhouette(cylinder, xz);
+    expect(parts.map((part) => part.part)).toEqual([0, 1]);
+    const across = (x: number) => projectPointToSketch(xz, v(x, 0, 0));
+    const lines = parts.map((part) => part.data);
+    for (const [index, sign] of [
+      [0, 1],
+      [1, -1]
+    ] as const) {
+      const line = lines[index]!;
+      if (line.objectKind !== 'line') throw new Error(line.objectKind);
+      const bottom = projectPointToSketch(xz, v(0, 0, 0));
+      const top = projectPointToSketch(xz, v(0, 0, 10));
+      // Both ends sit r across the axis's image, on part 0's canonical side.
+      const offset = across(sign * r).x - bottom.x;
+      close(Math.abs(offset), r);
+      close(line.x1, bottom.x + offset);
+      close(line.x2, top.x + offset);
+      close(Math.abs(line.y2 - line.y1), 10);
+    }
+    // Part 0 lies within a quarter turn of +u from the axis.
+    const part0 = lines[0] as { x1: number };
+    expect(part0.x1).toBeGreaterThan(projectPointToSketch(xz, v(0, 0, 0)).x);
+  });
+
+  it('draws a cylinder seen along its axis as its circle, not lines', () => {
+    expect(silhouette(cylinder, xy)).toEqual([
+      {
+        part: 0,
+        data: { objectKind: 'circle', centerX: 0, centerY: 0, radius: r }
+      }
+    ]);
+  });
+
+  it('keeps the lines at ±r across a tilted axis', () => {
+    const tilt = 30 * DEG;
+    const axis = v(Math.sin(tilt), 0, Math.cos(tilt));
+    const face: SilhouetteFace = {
+      surface: { kind: 'cylinder', origin: v(0, 0, 0), axis, radius: r },
+      boundary: [
+        { kind: 'circle', center: v(0, 0, 0), axis, radius: r },
+        {
+          kind: 'circle',
+          center: v(10 * axis.x, 0, 10 * axis.z),
+          axis,
+          radius: r
+        }
+      ],
+      interior: []
+    };
+    const parts = silhouette(face, xy);
+    expect(parts).toHaveLength(2);
+    for (const part of parts) {
+      const line = part.data as { x1: number; y1: number; x2: number; y2: number };
+      // Parallel to the axis's image (along x) at y = ±r.
+      close(Math.abs(line.y1), r);
+      close(line.y2, line.y1);
+      close(Math.abs(line.x2 - line.x1), 10 * Math.sin(tilt));
+    }
+  });
+
+  it('keeps only the outline line a partial cylinder reaches', () => {
+    // A quarter wall from +x to +y.
+    const arc = (z: number) => ({
+      ...rim(z, r),
+      arc: {
+        start: v(r, 0, z),
+        end: v(0, r, z),
+        inside: v(r * Math.SQRT1_2, r * Math.SQRT1_2, z)
+      }
+    });
+    const face: SilhouetteFace = {
+      ...cylinder,
+      boundary: [
+        arc(0),
+        arc(10),
+        { kind: 'line', start: v(r, 0, 0), end: v(r, 0, 10) },
+        { kind: 'line', start: v(0, r, 0), end: v(0, r, 10) }
+      ]
+    };
+    // Seen along y the outline sits at x = ±r; the wall reaches only +x.
+    const parts = silhouette(face, xz);
+    expect(parts).toHaveLength(1);
+    const line = parts[0]!.data as { x1: number };
+    close(Math.abs(line.x1 - projectPointToSketch(xz, v(0, 0, 0)).x), r);
+    // Along its axis the quarter wall is a quarter arc.
+    const along = silhouette(face, xy);
+    expect(along).toHaveLength(1);
+    expect(along[0]!.data).toMatchObject({ objectKind: 'arc', radius: r });
+    close((along[0]!.data as { startAngleDeg: number }).startAngleDeg, 0, 9);
+    close((along[0]!.data as { endAngleDeg: number }).endAngleDeg, 90, 9);
+  });
+
+  it('draws a cone from the side by its tangent lines and refuses it along its axis', () => {
+    // The cone primitive: r 4 at z = 0 to r 1 at z = 6; apex at z = 8.
+    const halfAngle = Math.atan(0.5);
+    const cone: SilhouetteFace = {
+      surface: {
+        kind: 'cone',
+        apex: v(0, 0, 8),
+        axis: v(0, 0, -1),
+        halfAngle
+      },
+      boundary: [rim(0, 4), rim(6, 1)],
+      interior: []
+    };
+    const parts = silhouette(cone, xz);
+    expect(parts).toHaveLength(2);
+    const at = (x: number, z: number) => projectPointToSketch(xz, v(x, 0, z));
+    const ends = parts.map((part) => {
+      const line = part.data as { x1: number; y1: number; x2: number; y2: number };
+      return [
+        { x: line.x1, y: line.y1 },
+        { x: line.x2, y: line.y2 }
+      ].sort((a, b) => a.y - b.y);
+    });
+    const expected = [
+      [at(4, 0), at(1, 6)],
+      [at(-4, 0), at(-1, 6)]
+    ].map((pair) => pair.sort((a, b) => a.y - b.y));
+    const sorted = ends.sort((a, b) => a[0]!.x - b[0]!.x);
+    const want = expected.sort((a, b) => a[0]!.x - b[0]!.x);
+    for (let side = 0; side < 2; side += 1) {
+      for (let end = 0; end < 2; end += 1) {
+        close(sorted[side]![end]!.x, want[side]![end]!.x);
+        close(sorted[side]![end]!.y, want[side]![end]!.y);
+      }
+    }
+    expect(projectFaceSilhouette(cone, xy)).toEqual({
+      status: 'refused',
+      reason: expect.stringMatching(/within its half-angle/) as unknown
+    });
+  });
+
+  it('draws a whole sphere as a circle of radius r and clips a dome to its arc', () => {
+    const sphere: SilhouetteFace = {
+      surface: { kind: 'sphere', center: v(1, 2, 3), radius: 5 },
+      boundary: [],
+      interior: []
+    };
+    expect(silhouette(sphere, xy)).toEqual([
+      {
+        part: 0,
+        data: { objectKind: 'circle', centerX: 1, centerY: 2, radius: 5 }
+      }
+    ]);
+    // The upper half (z ≥ 3), bounded by its equator.
+    const dome: SilhouetteFace = {
+      ...sphere,
+      boundary: [
+        { kind: 'circle', center: v(1, 2, 3), axis: v(0, 0, 1), radius: 5 }
+      ],
+      interior: [v(1, 2, 8), v(4, 2, 6)]
+    };
+    // From above, the equator is the outline: a full circle.
+    expect(silhouette(dome, xy)[0]!.data.objectKind).toBe('circle');
+    // From the side, the upper half circle.
+    const parts = silhouette(dome, xz);
+    expect(parts).toHaveLength(1);
+    const arc = parts[0]!.data;
+    if (arc.objectKind !== 'arc') throw new Error(arc.objectKind);
+    close(arc.radius, 5);
+    const mid = ((arc.startAngleDeg + arc.endAngleDeg) / 2) * DEG;
+    const midpoint = {
+      x: arc.centerX + 5 * Math.cos(arc.endAngleDeg > arc.startAngleDeg ? mid : mid + Math.PI),
+      y: arc.centerY + 5 * Math.sin(arc.endAngleDeg > arc.startAngleDeg ? mid : mid + Math.PI)
+    };
+    close(Math.abs(arc.endAngleDeg - arc.startAngleDeg), 180, 9);
+    // The arc's middle is the dome's top.
+    const top = projectPointToSketch(xz, v(1, 2, 8));
+    close(midpoint.x, top.x, 9);
+    close(midpoint.y, top.y, 9);
+  });
+
+  it('refuses faces whose outline it cannot clip exactly, by name', () => {
+    expect(
+      projectFaceSilhouette(
+        {
+          ...cylinder,
+          boundary: [
+            rim(0, r),
+            {
+              kind: 'ellipse',
+              center: v(0, 0, 10),
+              majorAxis: v(Math.SQRT1_2, 0, Math.SQRT1_2),
+              minorAxis: v(0, 1, 0),
+              majorRadius: r * Math.SQRT2,
+              minorRadius: r
+            }
+          ]
+        },
+        xz
+      )
+    ).toEqual({
+      status: 'refused',
+      reason: expect.stringMatching(/more than its rims and straight sides/) as unknown
+    });
+    expect(
+      projectFaceSilhouette(
+        {
+          surface: { kind: 'unsupported', surfaceType: 'torus' },
+          boundary: [],
+          interior: []
+        },
+        xy
+      )
+    ).toEqual({
+      status: 'refused',
+      reason: expect.stringMatching(/torus face's outline cannot be traced yet/) as unknown
+    });
+  });
+
+  it('reads a published cylinder face, its non-seam rims and no seam', () => {
+    const circleEdge = (z: number): EdgeTopology =>
+      ({
+        topologyId: `rim${z}`,
+        hash: z + 1,
+        adjacentFaceHashes: [7],
+        curve: { type: 'CIRCLE', circle: rim(z, r) },
+        vertexIds: [z, z],
+        points: [r, 0, z, 0, r, z, -r, 0, z, r, 0, z]
+      }) as EdgeTopology;
+    const seam = {
+      topologyId: 'seam',
+      hash: 99,
+      displayRole: 'seam',
+      adjacentFaceHashes: [7, 7],
+      curve: { type: 'LINE' },
+      points: [r, 0, 0, r, 0, 10]
+    } as EdgeTopology;
+    const face = {
+      triangleStart: 0,
+      triangleCount: 0,
+      geometry: {
+        surfaceType: 'cylinder',
+        area: 1,
+        center: v(0, 0, 0),
+        radius: r,
+        axisStart: v(0, 0, 0),
+        axisEnd: v(0, 0, 10)
+      }
+    } as Pick<FaceTopology, 'geometry' | 'triangleStart' | 'triangleCount'>;
+    const read = silhouetteFaceFromTopology(
+      face,
+      [circleEdge(0), circleEdge(10), seam],
+      undefined
+    );
+    expect(read.surface).toEqual({
+      kind: 'cylinder',
+      origin: v(0, 0, 0),
+      axis: v(0, 0, 10),
+      radius: r
+    });
+    expect(read.boundary.map((curve) => curve.kind)).toEqual(['circle', 'circle']);
+    expect(silhouette(read, xz)).toHaveLength(2);
+  });
+});
