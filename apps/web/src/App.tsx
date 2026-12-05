@@ -22309,9 +22309,16 @@ export function App() {
   const assistantPreviewRef = useRef<{
     checking: number;
     shown: ProjectDocument | null;
-    /** `shown` was set and no render has drawn it yet. */
-    unrendered: boolean;
-  }>({ checking: 0, shown: null, unrendered: false });
+    /**
+     * The token queued with `shown`'s `setPreviewDoc` while no render has
+     * processed it yet (0 once one has).
+     */
+    unrendered: number;
+    tokens: number;
+  }>({ checking: 0, shown: null, unrendered: 0, tokens: 0 });
+  // Queued in the same batch as the assistant's `setPreviewDoc`: a render
+  // that holds this token holds that preview update too.
+  const [assistantPreviewToken, setAssistantPreviewToken] = useState(0);
   /**
    * D06: the document an auto-dimension proposal was previewed on. The
    * generator plans again on Apply, so Apply refuses unless the document
@@ -22472,9 +22479,14 @@ export function App() {
       assistantPreviewRef.current.shown = agentCheck
         ? null
         : preflight.candidate;
-      // Until the render that draws it, `previewDoc` still reads the last
-      // one: the agent waits through that handoff too.
-      assistantPreviewRef.current.unrendered = !agentCheck;
+      // Until a render processes it, `previewDoc` still reads the last one:
+      // the agent waits through that handoff too. Any other render (a
+      // transition resumed first) lacks the token and keeps it waiting.
+      if (!agentCheck) {
+        const token = ++assistantPreviewRef.current.tokens;
+        assistantPreviewRef.current.unrendered = token;
+        setAssistantPreviewToken(token);
+      }
       setPreviewDoc(preflight.candidate);
       // The proposal is reviewed on the model: keep it clear of the
       // assistant's stream and the panels (I6).
@@ -22664,9 +22676,10 @@ export function App() {
     agentProjectEpochRef.current += 1;
   }, [openProjectIdForAgent]);
   const liveAgentHostRef = useRef<LiveAgentHost | null>(null);
-  // This render holds every update queued with the assistant's preview, so
-  // from here `previewDoc` says whether it is still shown.
-  assistantPreviewRef.current.unrendered = false;
+  // A render holding the assistant preview's token holds its `previewDoc`
+  // update too: from here `previewDoc` says whether it is still shown.
+  if (assistantPreviewRef.current.unrendered === assistantPreviewToken)
+    assistantPreviewRef.current.unrendered = 0;
   liveAgentHostRef.current = {
     document: () => managerRef.current?.document ?? null,
     projectEpoch: () => agentProjectEpochRef.current,
@@ -22693,7 +22706,7 @@ export function App() {
           : savePreviewActiveRef.current
             ? 'The user is previewing a saved version.'
             : assistantPreviewRef.current.checking > 0 ||
-                assistantPreviewRef.current.unrendered ||
+                assistantPreviewRef.current.unrendered !== 0 ||
                 (previewDoc !== null &&
                   previewDoc === assistantPreviewRef.current.shown)
               ? 'The user is reviewing an assistant proposal.'

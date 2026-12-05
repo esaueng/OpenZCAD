@@ -64,21 +64,26 @@ describe('the agent preview path in App.tsx', () => {
       /assistantPreviewRef\.current\.checking \+= 1;[\s\S]*?preflightCadPatch\([\s\S]*?\.finally\(\(\) => \{\s*assistantPreviewRef\.current\.checking -= 1;/
     );
     expect(handler).toMatch(
-      /assistantPreviewRef\.current\.shown = agentCheck\s*\?\s*null\s*:\s*preflight\.candidate;[\s\S]{0,300}?setPreviewDoc\(preflight\.candidate\)/
+      /assistantPreviewRef\.current\.shown = agentCheck\s*\?\s*null\s*:\s*preflight\.candidate;[\s\S]{0,700}?setPreviewDoc\(preflight\.candidate\)/
     );
-    // Between the check and the render that draws its candidate, the
+    // Between the check and a render that processes its candidate, the
     // render's `previewDoc` is still the last one: the handoff stays busy.
+    // The token is queued in the same batch as the preview, so only a render
+    // that processed the preview clears it; another render (a transition
+    // resumed first) does not.
     expect(handler).toMatch(
-      /assistantPreviewRef\.current\.unrendered = !agentCheck;\s*setPreviewDoc\(preflight\.candidate\)/
+      /assistantPreviewRef\.current\.unrendered = token;\s*setAssistantPreviewToken\(token\);\s*\}\s*setPreviewDoc\(preflight\.candidate\)/
     );
     const render = blockFrom(
       'const liveAgentHostRef = useRef<LiveAgentHost | null>(null);',
       'liveAgentHostRef.current = {'
     );
-    expect(render).toMatch(/assistantPreviewRef\.current\.unrendered = false;/);
+    expect(render).toMatch(
+      /if \(assistantPreviewRef\.current\.unrendered === assistantPreviewToken\)\s*assistantPreviewRef\.current\.unrendered = 0;/
+    );
     const busy = blockFrom('userBusy: () =>', 'editRefusal: () =>');
     expect(busy).toMatch(/assistantPreviewRef\.current\.checking > 0/);
-    expect(busy).toMatch(/assistantPreviewRef\.current\.unrendered/);
+    expect(busy).toMatch(/assistantPreviewRef\.current\.unrendered !== 0/);
     expect(busy).toMatch(/previewDoc === assistantPreviewRef\.current\.shown/);
   });
 });
