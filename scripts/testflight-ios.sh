@@ -24,8 +24,11 @@
 #   UPLOAD=0                       export an .ipa instead of uploading it
 #   WORK_DIR                       where the archive and logs go; it must be
 #                                  new, empty, or an earlier run's directory
-#   REQUIRE_MAIN_TIP=1             refuse to export unless HEAD is still
-#                                  origin's main tip (the workflow sets it)
+#   REQUIRE_STABLE_TIP=1           refuse to export unless HEAD is still
+#                                  origin's stable tip and the commit zcad.app
+#                                  serves (the workflow sets it)
+#   PRODUCTION_BUILD_META_URL      where that served commit is read; defaults
+#                                  to https://zcad.app/build-meta.json
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
@@ -120,10 +123,33 @@ plist() { /usr/libexec/PlistBuddy -c "Print :$1" "$app/Info.plist"; }
 [ "$(plist CFBundleVersion)" = "$BUILD_NUMBER" ] \
   || { echo "Archived build number is $(plist CFBundleVersion)" >&2; exit 1; }
 
-if [ "${REQUIRE_MAIN_TIP:-0}" = 1 ]; then
-  tip="$(git ls-remote origin refs/heads/main | cut -f1)"
-  if [ -z "$tip" ] || [ "$(git rev-parse HEAD)" != "$tip" ]; then
-    echo "main moved to ${tip:-an unknown commit} during the build; run the workflow again from main" >&2
+if [ "${REQUIRE_STABLE_TIP:-0}" = 1 ]; then
+  head="$(git rev-parse HEAD)"
+  # TestFlight builds sign in to zcad.app. Promoting stable starts its deploy,
+  # which can still be running or have failed, so ship only once production
+  # serves this commit; otherwise the app could need APIs or migrations
+  # production does not have yet. The commit is compared JSON-encoded, since
+  # command substitution would drop a trailing newline inside it.
+  served="$(curl -fsSL --max-time 30 "${PRODUCTION_BUILD_META_URL:-https://zcad.app/build-meta.json}" \
+    | node -e '
+      let text = "";
+      process.stdin.on("data", (chunk) => (text += chunk));
+      process.stdin.on("end", () => {
+        try {
+          const commit = JSON.parse(text).commit;
+          if (typeof commit === "string") process.stdout.write(JSON.stringify(commit));
+        } catch {}
+      });
+    ')" || served=""
+  if [ "$served" != "\"$head\"" ]; then
+    echo "zcad.app serves ${served:-an unknown commit}, not $head; wait for the stable deploy to finish, then run the workflow again" >&2
+    exit 1
+  fi
+  # Checked last, after the production lookup, so a promotion during it
+  # cannot slip through.
+  tip="$(git ls-remote origin refs/heads/stable | awk '$2 == "refs/heads/stable" { print $1 }')"
+  if [ -z "$tip" ] || [ "$head" != "$tip" ]; then
+    echo "stable moved to ${tip:-an unknown commit} during the build; run the workflow again on stable" >&2
     exit 1
   fi
 fi
