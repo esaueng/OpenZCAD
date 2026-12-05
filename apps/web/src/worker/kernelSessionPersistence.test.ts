@@ -258,6 +258,60 @@ describe('offer', () => {
     );
   });
 
+  it('forgets a rejection once another revision is stored over it', async () => {
+    const { persistence, adapter, deps } = harness({
+      noteRestoreFailure: vi.fn(async () => 'rejected' as const),
+      // The first content's capture is too large to store; the store then
+      // deletes the edit's older row.
+      save: vi.fn(
+        async (entry: unknown) =>
+          (entry as { contentKey: string }).contentKey !== 'key'
+      )
+    });
+    await persistence.offer(adapter, document, 'key');
+    persistence.noteOutcome(document.projectId, 'key', 'rejected');
+    await vi.advanceTimersByTimeAsync(0);
+    // An edit is stored over the rejection marker; undoing it captures the
+    // first content again, which the store refuses.
+    persistence.schedule(adapter, document, 'edited');
+    await vi.advanceTimersByTimeAsync(KERNEL_SESSION_MIN_INTERVAL_MS * 2);
+    persistence.schedule(adapter, document, 'key');
+    await vi.advanceTimersByTimeAsync(KERNEL_SESSION_MIN_INTERVAL_MS * 2);
+    expect(deps.save).toHaveBeenCalledTimes(2);
+    // Redoing the edit stores it again: its row is gone.
+    persistence.schedule(adapter, document, 'edited');
+    await vi.advanceTimersByTimeAsync(KERNEL_SESSION_MIN_INTERVAL_MS * 2);
+    expect(deps.save).toHaveBeenCalledTimes(3);
+    expect(deps.save).toHaveBeenLastCalledWith(
+      expect.objectContaining({ contentKey: 'edited' })
+    );
+  });
+
+  it('forgets a rejection once another revision’s session is loaded', async () => {
+    const { persistence, adapter, deps } = harness({
+      noteRestoreFailure: vi.fn(async () => 'rejected' as const),
+      save: vi.fn(
+        async (entry: unknown) =>
+          (entry as { contentKey: string }).contentKey !== 'key'
+      )
+    });
+    await persistence.offer(adapter, document, 'key');
+    persistence.noteOutcome(document.projectId, 'key', 'rejected');
+    await vi.advanceTimersByTimeAsync(0);
+    // Another tab stored an edit over the marker, and this worker reopens it.
+    await persistence.offer(adapter, document, 'edited');
+    persistence.schedule(adapter, document, 'key');
+    await vi.advanceTimersByTimeAsync(KERNEL_SESSION_MIN_INTERVAL_MS * 2);
+    expect(deps.save).toHaveBeenCalledOnce();
+    // The refused capture deleted the edit's row: it is stored again.
+    persistence.schedule(adapter, document, 'edited');
+    await vi.advanceTimersByTimeAsync(KERNEL_SESSION_MIN_INTERVAL_MS * 2);
+    expect(deps.save).toHaveBeenCalledTimes(2);
+    expect(deps.save).toHaveBeenLastCalledWith(
+      expect.objectContaining({ contentKey: 'edited' })
+    );
+  });
+
   it('leaves the record of a cancelled restore as it is', async () => {
     const { persistence, adapter, deps } = harness();
     await persistence.offer(adapter, document, 'key');

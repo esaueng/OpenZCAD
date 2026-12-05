@@ -182,6 +182,8 @@ export class KernelSessionPersistence {
       ]);
       if (!session || !this.deps.isSession(session)) return undefined;
       this.stored.set(document.projectId, contentKey);
+      // A stored session, not a rejection marker, is the project's row.
+      this.rejected.delete(document.projectId);
       this.offered.set(document.projectId, contentKey);
       return session;
     } catch {
@@ -447,8 +449,12 @@ export class KernelSessionPersistence {
         bytes,
         ms: Math.round(this.deps.now() - started)
       });
-      if (saved) this.stored.set(document.projectId, contentKey);
-      else if (this.rejected.get(document.projectId) !== contentKey)
+      if (saved) {
+        this.stored.set(document.projectId, contentKey);
+        // The saved row replaced any rejection marker: content rejected
+        // before is an ordinary capture again.
+        this.rejected.delete(document.projectId);
+      } else if (this.rejected.get(document.projectId) !== contentKey)
         this.stored.delete(document.projectId);
     } catch {
       // Storage is best effort; a reopen without a session replays.
