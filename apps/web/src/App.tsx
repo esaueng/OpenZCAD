@@ -27818,6 +27818,8 @@ export function App() {
         (document, id, anchor) =>
           geometry.solveSketch(document, id, anchor ? { anchor } : undefined)
       );
+      // A move that changed nothing records nothing.
+      if (!commands.length) return true;
       if (await commitSketchEdit(base, sketchId, commands, label)) {
         setStatus(`Moved ${updates.length} entities.`);
         setSketchSolveStatus(null);

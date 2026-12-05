@@ -249,6 +249,18 @@ export async function sketchSelectionMoveCommands(
       throw new Error('The selected geometry is no longer available.');
   }
   const label = `Move ${updates.length} entities`;
+  // A move that changes nothing (a drag brought back to its start) records
+  // nothing at all.
+  if (
+    updates.every(({ objectId, data }) => {
+      const node = ownEntry(base.nodes, objectId);
+      return (
+        node?.kind === 'sketch-object' &&
+        JSON.stringify(node.data) === JSON.stringify(data)
+      );
+    })
+  )
+    return { label, commands: [] };
   const commands = updates.map(({ objectId, data }) =>
     commandFactories.updateSketchObject({ sketchId, objectId, data }, label)
   );
@@ -274,39 +286,53 @@ export async function sketchSelectionMoveCommands(
     return { label, commands: [...commands, ...followers(held)] };
   // The free solve may settle a relation to outside geometry by moving a
   // member within the rigid tolerance (a 1e-7 tilt that keeps a point
-  // 10,000 out on a line). That correction is written, members included,
-  // as main's edit path writes it, so the saved sketch satisfies what the
-  // solve satisfied; only the held solve writes members exactly as moved.
+  // 10,000 out on a line). Every such member correction is written,
+  // however small: under the usual 1e-9 write-back cutoff a 5e-10 tilt
+  // still swings a point 10,000 out by 5e-6. Geometry outside the
+  // selection keeps the usual cutoff, so solver noise on what the move did
+  // not touch records nothing. Only the held solve writes members exactly
+  // as moved.
   const free = await solve(prospective, sketchId);
-  if (keeps(free))
+  if (keeps(free)) {
+    const corrected = solvedSketchUpdates(prospective, sketchId, free, 0)
+      .filter((payload) => members.has(payload.objectId))
+      .map((payload) =>
+        commandFactories.updateSketchObject(payload, 'Solve sketch')
+      );
     return {
       label,
-      commands: [
-        ...commands,
-        ...solvedSketchCommands(prospective, sketchId, free)
-      ]
+      commands: [...commands, ...corrected, ...followers(free)]
     };
+  }
   throw new SketchEditUnkeptError(
     'A constraint holds part of the selection where it is (a lock, or a dimension to geometry that cannot follow). Remove or edit it to move the selection; nothing was moved.'
   );
 }
 
 /**
- * How far a solve may leave a point from where the move asked and still
+ * How far a solve may leave a sample from where the move asked and still
  * count as not moved: the model's length tolerance, or, where coarser, the
- * float resolution at that magnitude (64 ulps). That is an approximation by
- * design: around 1e10 units from the origin a double cannot resolve 1e-6,
- * so geometry that far out is checked to about 1e-4 instead.
+ * float resolution (64 ulps) of the values the sample is computed from. A
+ * point placed on an arc is `centre + radius·(cos, sin)(angle)`, so its
+ * resolution follows the centre, the radius and the angle, not the point
+ * itself. That is an approximation by design: around 1e10 units a double
+ * cannot resolve 1e-6, so geometry that far out is checked to about 1e-4.
  */
-function pointTolerance(values: readonly number[]): number {
+function pointTolerance(scale: number): number {
   return Math.max(
     MODEL_LENGTH_TOLERANCE,
-    64 * Number.EPSILON * Math.max(1, ...values.map(Math.abs))
+    64 * Number.EPSILON * Math.max(1, scale)
   );
 }
 
 /** A sketch object in the solver's read-back shape, numbers resolved. */
 type RigidShape = { kind: string } & Record<string, unknown>;
+
+/** One sample: a point (or a size as one value) and the magnitude behind it. */
+interface RigidSample {
+  at: number[];
+  scale: number;
+}
 
 /**
  * The points that fix an object's geometry, with sizes as one-value
@@ -316,35 +342,50 @@ type RigidShape = { kind: string } & Record<string, unknown>;
  * tips (a turn shows on whichever axis is long) and radii; every spline
  * point. Null for a kind the solver does not carry.
  */
-function rigidSamples(shape: RigidShape): number[][] | null {
+function rigidSamples(shape: RigidShape): RigidSample[] | null {
   const n = (value: unknown) => Number(value);
-  const along = (cx: number, cy: number, r: number, radians: number) => [
-    cx + r * Math.cos(radians),
-    cy + r * Math.sin(radians)
-  ];
+  const plain = (...at: number[]): RigidSample => ({
+    at,
+    scale: Math.max(...at.map(Math.abs))
+  });
+  const along = (
+    cx: number,
+    cy: number,
+    r: number,
+    radians: number
+  ): RigidSample => ({
+    at: [cx + r * Math.cos(radians), cy + r * Math.sin(radians)],
+    scale:
+      Math.max(Math.abs(cx), Math.abs(cy)) +
+      Math.abs(r) * Math.max(1, Math.abs(radians))
+  });
   const rad = (deg: number) => (deg * Math.PI) / 180;
   switch (shape.kind) {
     case 'line':
-      return [
-        [n(shape.x1), n(shape.y1)],
-        [n(shape.x2), n(shape.y2)]
-      ];
+      return [plain(n(shape.x1), n(shape.y1)), plain(n(shape.x2), n(shape.y2))];
     case 'point':
-      return [[n(shape.x), n(shape.y)]];
+      return [plain(n(shape.x), n(shape.y))];
     case 'circle':
-      return [[n(shape.centerX), n(shape.centerY)], [n(shape.radius)]];
+      return [
+        plain(n(shape.centerX), n(shape.centerY)),
+        plain(n(shape.radius))
+      ];
     case 'arc': {
       const [cx, cy, r] = [n(shape.centerX), n(shape.centerY), n(shape.radius)];
       const start = n(shape.startAngleDeg);
       // The sweep in (0, 360]: an arc whose ends round together reads back
-      // as a full turn, not as no sweep at all.
-      const sweep = (((n(shape.endAngleDeg) - start) % 360) + 360) % 360 || 360;
+      // as a full turn, not as no sweep at all. Normalised without adding
+      // 360 to a positive sweep, which would round a femto-degree arc's
+      // sweep away and read it as a full turn.
+      let sweep = (n(shape.endAngleDeg) - start) % 360;
+      if (sweep < 0) sweep += 360;
+      if (sweep === 0) sweep = 360;
       return [
-        [cx, cy],
+        plain(cx, cy),
         along(cx, cy, r, rad(start)),
         along(cx, cy, r, rad(start + sweep)),
         along(cx, cy, r, rad(start + sweep / 2)),
-        [r]
+        plain(r)
       ];
     }
     case 'ellipse': {
@@ -352,18 +393,17 @@ function rigidSamples(shape: RigidShape): number[][] | null {
       const [rx, ry] = [n(shape.radiusX), n(shape.radiusY)];
       const turn = rad(n(shape.rotationDeg));
       return [
-        [cx, cy],
+        plain(cx, cy),
         along(cx, cy, rx, turn),
         along(cx, cy, ry, turn + Math.PI / 2),
-        [rx],
-        [ry]
+        plain(rx),
+        plain(ry)
       ];
     }
     case 'spline':
-      return (shape.points as { x: unknown; y: unknown }[]).map((p) => [
-        n(p.x),
-        n(p.y)
-      ]);
+      return (shape.points as { x: unknown; y: unknown }[]).map((p) =>
+        plain(n(p.x), n(p.y))
+      );
     default:
       return null;
   }
@@ -452,9 +492,11 @@ function rigidMoveMiss(
     for (const [index, sample] of want.entries()) {
       const landed = got[index]!;
       const gap = Math.hypot(
-        ...sample.map((value, axis) => value - (landed[axis] ?? Number.NaN))
+        ...sample.at.map(
+          (value, axis) => value - (landed.at[axis] ?? Number.NaN)
+        )
       );
-      if (!(gap <= pointTolerance([...sample, ...landed]))) {
+      if (!(gap <= pointTolerance(Math.max(sample.scale, landed.scale)))) {
         return { objectId };
       }
     }

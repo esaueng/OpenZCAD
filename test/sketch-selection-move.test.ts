@@ -162,6 +162,33 @@ function rectangleSketch() {
 
 const EPS = 1e-6;
 
+/**
+ * Every numeric field within the rigid move's tolerance of the requested
+ * value: the model tolerance, or 64 ulps of the magnitude where coarser
+ * (the documented approximation in `sketchSelectionMoveCommands`).
+ */
+function expectMovedWithin(
+  actual: SketchObjectData,
+  requested: SketchObjectData
+) {
+  expect(actual.objectKind).toBe(requested.objectKind);
+  const got = actual as unknown as Record<string, unknown>;
+  for (const [key, value] of Object.entries(
+    requested as unknown as Record<string, unknown>
+  )) {
+    if (typeof value !== 'number') {
+      expect(got[key]).toEqual(value);
+      continue;
+    }
+    const landed = Number(got[key]);
+    const tolerance = Math.max(
+      EPS,
+      64 * Number.EPSILON * Math.max(1, Math.abs(value), Math.abs(landed))
+    );
+    expect(Math.abs(landed - value), key).toBeLessThanOrEqual(tolerance);
+  }
+}
+
 describe('S05 multi-selection drag on the pinned kernel', () => {
   it('a selected rectangle translated by (dx, dy) stays the same rectangle, one undo step', async () => {
     const fixture = rectangleSketch();
@@ -712,8 +739,10 @@ describe('S05 multi-selection drag on the pinned kernel', () => {
       fixture.solve
     );
     fixture.manager.execute(composeCommands(label, commands));
-    expect(fixture.data(arcId)).toEqual(updates[0]!.data);
-    expect(fixture.data(lineId)).toEqual(updates[1]!.data);
+    // Through the free fallback, members take the solve's values: within
+    // the rigid tolerance of the move (64 ulps at this magnitude).
+    expectMovedWithin(fixture.data(arcId), updates[0]!.data);
+    expectMovedWithin(fixture.data(lineId), updates[1]!.data);
   });
 
   it('an elliptical arc in the selection is written as moved, never turned', async () => {
@@ -780,7 +809,12 @@ describe('S05 multi-selection drag on the pinned kernel', () => {
       fixture.solve
     );
     fixture.manager.execute(composeCommands(label, commands));
-    expect(fixture.data(lineId)).toEqual(updates[0]!.data);
+    // The fallback writes the solve's 5e-10 correction: the line is now
+    // exactly horizontal, and every coordinate is where the move put it
+    // within the rigid tolerance.
+    const line = fixture.data(lineId) as unknown as Record<string, number>;
+    expect(line.y2).toBe(line.y1);
+    expectMovedWithin(fixture.data(lineId), updates[0]!.data);
     expect(fixture.data(pointId)).toEqual(updates[1]!.data);
   });
 
@@ -814,7 +848,7 @@ describe('S05 multi-selection drag on the pinned kernel', () => {
       fixture.solve
     );
     fixture.manager.execute(composeCommands(label, commands));
-    expect(fixture.data(arcId)).toEqual(updates[0]!.data);
+    expectMovedWithin(fixture.data(arcId), updates[0]!.data);
   });
 
   for (const long of ['x', 'y'] as const) {
@@ -932,6 +966,86 @@ describe('S05 multi-selection drag on the pinned kernel', () => {
     );
     fixture.manager.execute(composeCommands(label, commands));
     expect(fixture.data(arcId)).toEqual(updates[0]!.data);
+  });
+
+  it('the free fallback keeps a member correction under the write-back cutoff', async () => {
+    // As above, dragged by only 5e-6: the free solve lowers the line's far
+    // end by about 5e-10, under the 1e-9 write-back cutoff. A member's
+    // correction is written whatever its size, so the pin stays on the line.
+    const fixture = looseSketch([
+      { objectKind: 'line', x1: 0, y1: 0, x2: 1, y2: 0 },
+      { objectKind: 'point', x: 5, y: 5 },
+      { objectKind: 'point', x: 10_000, y: 0 }
+    ]);
+    const [lineId, freeId, pin] = fixture.ids as [string, string, string];
+    fixture.constrain({
+      constraintKind: 'lock',
+      point: point(pin, 'center'),
+      x: 10_000,
+      y: 0
+    });
+    fixture.constrain({
+      constraintKind: 'point-on-object',
+      point: point(pin, 'center'),
+      objectId: lineId as EntityId
+    });
+    const { label, commands } = await sketchSelectionMoveCommands(
+      fixture.manager.document,
+      fixture.sketchId,
+      fixture.moved([lineId, freeId], 0, 5e-6),
+      fixture.solve
+    );
+    fixture.manager.execute(composeCommands(label, commands));
+    const line = fixture.data(lineId) as unknown as Record<string, number>;
+    const cross =
+      (line.x2! - line.x1!) * (0 - line.y1!) -
+      (line.y2! - line.y1!) * (10_000 - line.x1!);
+    const length = Math.hypot(line.x2! - line.x1!, line.y2! - line.y1!);
+    expect(Math.abs(cross / length)).toBeLessThan(1e-7);
+  });
+
+  it('a degenerate arc a few femto-degrees long moves', async () => {
+    const fixture = looseSketch([
+      {
+        objectKind: 'arc',
+        centerX: 0,
+        centerY: 0,
+        radius: 10,
+        startAngleDeg: 0,
+        endAngleDeg: 2.5e-14
+      },
+      { objectKind: 'point', x: 5, y: 5 },
+      { objectKind: 'point', x: -50, y: -50 }
+    ]);
+    const [arcId, freeId, pin] = fixture.ids as [string, string, string];
+    fixture.constrain({
+      constraintKind: 'lock',
+      point: point(pin, 'center'),
+      x: -50,
+      y: -50
+    });
+    const updates = fixture.moved([arcId, freeId], 0, 32);
+    const { label, commands } = await sketchSelectionMoveCommands(
+      fixture.manager.document,
+      fixture.sketchId,
+      updates,
+      fixture.solve
+    );
+    fixture.manager.execute(composeCommands(label, commands));
+    const arc = fixture.data(arcId) as unknown as Record<string, number>;
+    expect(arc.centerY).toBeCloseTo(32, 9);
+  });
+
+  it('a move that changes nothing records no command', async () => {
+    const fixture = rectangleSketch();
+    const { bottom, right, top, left } = fixture.ids;
+    const { commands } = await sketchSelectionMoveCommands(
+      fixture.manager.document,
+      fixture.sketchId,
+      fixture.moved([bottom, right, top, left], 0, 0),
+      fixture.solve
+    );
+    expect(commands).toEqual([]);
   });
 
   it('a relation anchored on a spline end still lets that end move', async () => {
