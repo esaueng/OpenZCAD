@@ -728,6 +728,8 @@ export type SnapTargetKind =
   | 'perpendicular'
   | 'tangent'
   | 'extension'
+  /** S07: anywhere along a curve, offered only while a point is dragged. */
+  | 'on-curve'
   | 'grid';
 
 export interface SnapTarget extends SketchPoint {
@@ -778,6 +780,7 @@ export const SKETCH_SNAP_PRIORITY: Record<SnapTargetKind, number> = {
   perpendicular: 6,
   tangent: 6,
   extension: 6,
+  'on-curve': 6,
   grid: 7
 };
 
@@ -793,6 +796,7 @@ export const SKETCH_SNAP_LABELS: Record<SnapTargetKind, string> = {
   perpendicular: 'Perpendicular',
   tangent: 'Tangent',
   extension: 'Extension',
+  'on-curve': 'On curve',
   grid: 'Grid'
 };
 
@@ -808,6 +812,7 @@ export const SKETCH_SNAP_GLYPHS: Record<SnapTargetKind, string> = {
   perpendicular: '⊥',
   tangent: '○',
   extension: '+',
+  'on-curve': '◌',
   grid: '•'
 };
 

@@ -28313,7 +28313,9 @@ export function App() {
   async function handleUpdateSketchEntity(
     data: SketchObjectData,
     verb: 'Edit' | 'Move' | 'Rotate' = 'Edit',
-    capturedObjectId?: string
+    capturedObjectId?: string,
+    /** S07: the relation a viewport drag was released onto. */
+    relation?: SketchConstraintData
   ): Promise<boolean> {
     const base = managerRef.current?.document;
     // A viewport drag names the object it captured at release; an editor
@@ -28336,15 +28338,17 @@ export function App() {
     setSketchEditError(null);
     setSketchDiagnosticPoints([]);
     try {
-      const { sketchEntityEditCommands } = await import('./lib/sketch/editing');
-      const commands = await sketchEntityEditCommands(
+      const { sketchDragMoveCommands } = await import('./lib/sketch/editing');
+      const dragged = await sketchDragMoveCommands(
         base,
         sketchId,
         objectId,
         nextData,
+        relation,
         (document, id, anchor) =>
           geometry.solveSketch(document, id, anchor ? { anchor } : undefined)
       );
+      const { commands } = dragged;
       if (
         await commitSketchEdit(
           base,
@@ -28354,10 +28358,13 @@ export function App() {
           target.raceObjectId
         )
       ) {
+        if (dragged.constraintIds.length)
+          setRecentInferredConstraintIds(dragged.constraintIds);
         setStatus(
-          verb === 'Edit'
-            ? `Updated ${data.objectKind} geometry.`
-            : `${verb === 'Move' ? 'Moved' : 'Rotated'} ${data.objectKind}.`
+          dragged.status ??
+            (verb === 'Edit'
+              ? `Updated ${data.objectKind} geometry.`
+              : `${verb === 'Move' ? 'Moved' : 'Rotated'} ${data.objectKind}.`)
         );
         setSketchSolveStatus(null);
         return true;
@@ -45597,8 +45604,8 @@ export function App() {
               !geometryBusy
             }
             onSketchMoveChange={dispatchInteraction}
-            onSketchMoveCommit={(objectId, data, verb) =>
-              handleUpdateSketchEntity(data, verb, objectId)
+            onSketchMoveCommit={(objectId, data, verb, relation) =>
+              handleUpdateSketchEntity(data, verb, objectId, relation)
             }
             onSketchSelectionMoveCommit={handleMoveSketchSelection}
             onSketchSelectObject={(

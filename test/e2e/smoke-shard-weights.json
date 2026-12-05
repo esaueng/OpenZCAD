@@ -185,6 +185,7 @@
   "sketch-guides.spec.ts": 14,
   "sketch-inference.spec.ts": 18,
   "sketch-modify-tools.spec.ts": 12,
+  "sketch-drag-relations.spec.ts": 14,
   "sketch-move.spec.ts": 14,
   "sketch-selection-move.spec.ts": 14,
   "sketch-point-slot.spec.ts": 12,
