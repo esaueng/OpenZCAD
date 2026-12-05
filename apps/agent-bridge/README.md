@@ -11,15 +11,18 @@ contacts OpenZCAD, and holds no account credentials or keys. It works on
 
 ## Install
 
-On macOS or Linux, use Node.js 22.12 or later. Extract the release tarball
-and keep the files together. Run `node /path/to/openzcad-mcp/openzcad-mcp.mjs
---version` and compare the version with OpenZCAD's **About** panel. The server
-writes its own document schema version, so use the same version as the app.
+On macOS or Linux, use Node.js 22.12 or later. To build the standalone
+server, run `pnpm install --frozen-lockfile` and
+`pnpm --filter @openzcad/agent-bridge build` from a checkout. You can move
+the resulting `apps/agent-bridge/dist` directory anywhere and run it with
+Node.js. Keep the files together.
 
-From a checkout, run `pnpm install --frozen-lockfile` and
-`pnpm --filter @openzcad/agent-bridge build` to create the same standalone
-files in `apps/agent-bridge/dist`. For source development, point your host
-at `apps/agent-bridge/bin/openzcad-mcp.mjs` instead.
+Run `node /path/to/openzcad-mcp/openzcad-mcp.mjs --version` and compare the
+version with OpenZCAD's **About** panel. The server writes its own document
+schema version, so use the same version as the app.
+
+For source development, point your host at
+`apps/agent-bridge/bin/openzcad-mcp.mjs` instead.
 
 ## Use
 
@@ -32,8 +35,8 @@ at `apps/agent-bridge/bin/openzcad-mcp.mjs` instead.
    or that another account owns.
    It checks again on every read and write, and refuses a file that was moved
    or replaced by a link after it started.
-3. Add the server to your MCP host's configuration using the path where you
-   extracted or built it:
+3. Add the server to your MCP host's configuration using the path to your
+   standalone build:
 
    ```json
    {
