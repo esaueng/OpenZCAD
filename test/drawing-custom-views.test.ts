@@ -573,19 +573,24 @@ describe('D01 custom view angles (schema v171)', () => {
     );
     const dimension = (
       annotationId: string,
-      edge: EdgeTopology
+      edge: EdgeTopology,
+      direction: 'aligned' | 'horizontal' | 'vertical' = 'aligned'
     ): DrawingAnnotation => ({
       annotationId: annotationId as DrawingAnnotationId,
       kind: 'linear',
       viewId: customId,
-      direction: 'aligned',
+      direction,
       from: { edge: { bodyId, hash: edge.hash }, anchor: 'first' },
       to: { edge: { bodyId, hash: edge.hash }, anchor: 'second' },
       placementMm: { x: 0, y: 15 }
     });
     const annotations = [
       dimension('dann_along', along),
-      dimension('dann_up', upright)
+      dimension('dann_up', upright),
+      // Page axes are no model axes in a custom view: a horizontal or
+      // vertical span is held to the same rule.
+      dimension('dann_along_h', along, 'horizontal'),
+      dimension('dann_up_v', upright, 'vertical')
     ];
     const resolve = (frame: DrawingCustomFrame) =>
       resolveSheetAnnotations(
@@ -600,14 +605,21 @@ describe('D01 custom view angles (schema v171)', () => {
     );
     const ok = tilted.get('dann_along' as DrawingAnnotationId)!;
     expect(ok.ok && ok.resolved.label).toBe('20');
-    const refused = tilted.get('dann_up' as DrawingAnnotationId)!;
-    expect(!refused.ok && refused.reason).toBe('foreshortened');
+    const okH = tilted.get('dann_along_h' as DrawingAnnotationId)!;
+    expect(okH.ok && okH.resolved.label).toBe('20');
+    for (const id of ['dann_up', 'dann_up_v']) {
+      const refused = tilted.get(id as DrawingAnnotationId)!;
+      expect(!refused.ok && refused.reason, id).toBe('foreshortened');
+    }
     // Turned about Z as well, the X edge slopes into the view too.
     const turned = resolve(
       drawingCustomFrameFromAngles({ azimuth: 30, elevation: 30 })
     );
-    const lost = turned.get('dann_along' as DrawingAnnotationId)!;
-    expect(!lost.ok && lost.reason).toBe('foreshortened');
+    // A horizontal span there would read 20 cos 30° = 17.32: refused.
+    for (const id of ['dann_along', 'dann_along_h']) {
+      const lost = turned.get(id as DrawingAnnotationId)!;
+      expect(!lost.ok && lost.reason, id).toBe('foreshortened');
+    }
     // Level again, rolled: both are square to the sight and read true.
     const level = resolve(
       drawingCustomFrameFromAngles({ azimuth: 0, elevation: 0, roll: 20 })

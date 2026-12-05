@@ -2769,6 +2769,19 @@ export function resolveDrawingAnnotation(
       // a principal view, true whatever the depths. An aligned span is the
       // points' true distance only when they lie in one plane parallel to
       // the view.
+      // A custom view's (v171) page axes are no model axes: there a
+      // horizontal or vertical span is true only between points in one
+      // plane parallel to the view, as an aligned one is.
+      if (
+        view.customFrame &&
+        annotation.direction !== 'aligned' &&
+        !parallelToView(
+          from.point,
+          to.point,
+          Math.max(Math.abs(du), Math.abs(dv))
+        )
+      )
+        return failure('foreshortened');
       if (annotation.direction === 'horizontal') axis = [1, 0];
       else if (annotation.direction === 'vertical') axis = [0, 1];
       else {

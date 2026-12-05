@@ -6910,7 +6910,8 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       orientation: addOrientation,
       bodyIds: viewBodies,
       centerMm,
-      hiddenLines: addOrientation !== 'iso',
+      // A custom view draws its hidden edges, as the principal views do.
+      hiddenLines: customFrame !== undefined || addOrientation !== 'iso',
       ...(base ? { parentViewId: base.viewId } : {}),
       ...(customFrame ? { customFrame } : {})
     };

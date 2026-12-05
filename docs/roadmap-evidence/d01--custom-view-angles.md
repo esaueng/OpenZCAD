@@ -14,7 +14,7 @@ azimuth, elevation and roll or match the 3D view again, one undo step each.
 Azimuth 0/90 and elevation 0/±90 reproduce the named frames. The editor labels
 it Custom. It projects through the same worker path as auxiliary views, with
 visible and hidden edges. Dimensions follow the D02 per-reference rules that
-auxiliary views use: true size where parallel to the view, otherwise refused
+auxiliary views use: true size where parallel to the view, otherwise refused (horizontal and vertical spans too, since its page axes are no model axes)
 as foreshortened. Turning the view re-judges them, and auto-dimensioning and
 the audit pass over it as an own-frame view. Older schemas refuse it in the
 document, edit history and commands. Evidence:
