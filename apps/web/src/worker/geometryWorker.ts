@@ -3118,23 +3118,21 @@ interface PendingAnalysisCompletion {
   heldUntilMs: number;
   /** Non-cancellation failures since the current round of attempts began. */
   failures: number;
-  /** Rounds parked so far: each doubles the wait before a demand retries. */
+  /** Rounds parked so far; a demand reopens at most `MAX_ANALYSIS_ROUNDS`. */
   parkedRounds: number;
-  /** A parked round is retried by a demand only from then on. */
-  retryAfterMs: number;
 }
 let pendingAnalysisCompletion: PendingAnalysisCompletion | null = null;
 /** Analysis per idle run before its progress is published. */
 const ANALYSIS_COMPLETION_BUDGET_MS = 1_500;
 const MAX_IDLE_ANALYSIS_FAILURES = 2;
 /**
- * A parked analysis waits this long before a demand retries it, doubling
- * per parked round up to the cap. An Inspector demands again after every
- * presentation edit (each is a new version), and a failing analysis would
- * otherwise rerun twice per edit.
+ * Rounds of attempts one content's analysis gets in all. An Inspector
+ * demands again after every presentation edit (each is a new version of
+ * the same content), and a demand reopens a parked round: without a cap a
+ * persistently failing analysis reran twice per drawing or rename edit.
+ * New content starts again.
  */
-const ANALYSIS_RETRY_BACKOFF_MS = 30_000;
-const MAX_ANALYSIS_RETRY_BACKOFF_MS = 10 * 60_000;
+const MAX_ANALYSIS_ROUNDS = 3;
 /** Counts demands, so a run without the newest demand stops for it. */
 let analysisDemandSerial = 0;
 
@@ -3143,7 +3141,6 @@ function notePendingAnalysis(
   derived: ProjectDocument['derived'],
   broadcastToken: number | null
 ): void {
-  clearParkedRetry();
   if (!hasPendingAnalysis(derived)) {
     pendingAnalysisCompletion = null;
     return;
@@ -3163,8 +3160,7 @@ function notePendingAnalysis(
         : [],
     heldUntilMs: 0,
     failures: 0,
-    parkedRounds: 0,
-    retryAfterMs: 0
+    parkedRounds: 0
   };
 }
 
@@ -3189,7 +3185,6 @@ function analysisForLiveBroadcast(): PendingAnalysisCompletion | null {
   const pending = pendingAnalysisCompletion;
   if (pending && !broadcastGate.isCurrent(pending.broadcastToken)) {
     pendingAnalysisCompletion = null;
-    clearParkedRetry();
     return null;
   }
   return pending;
@@ -3221,42 +3216,6 @@ function enqueueAnalysisCompletion(): void {
   });
 }
 
-let parkedRetryTimer: ReturnType<typeof setTimeout> | undefined;
-
-/** Its analysis is gone: the timer must not keep that document alive. */
-function clearParkedRetry(): void {
-  if (parkedRetryTimer !== undefined) clearTimeout(parkedRetryTimer);
-  parkedRetryTimer = undefined;
-}
-
-/**
- * A demand inside a parked round's back-off retries it once the back-off
- * ends: an Inspector asks once per selection, and a body still selected
- * then must not stay pending for want of another demand.
- */
-function scheduleParkedRetry(pending: PendingAnalysisCompletion): void {
-  clearParkedRetry();
-  const round = pending.parkedRounds;
-  parkedRetryTimer = setTimeout(
-    () => {
-      parkedRetryTimer = undefined;
-      if (
-        analysisForLiveBroadcast() !== pending ||
-        pending.parkedRounds !== round ||
-        pending.failures < MAX_IDLE_ANALYSIS_FAILURES
-      )
-        return;
-      pending.failures = 0;
-      analysisDemandSerial += 1;
-      // Never during a drag (a frame since the last sync or release): main
-      // starts no idle work behind a gesture, held still or not. Runnable
-      // again, the round starts when the next request arms idle work.
-      if (previewGestureFrameAtMs === null) armDisplayRefinement();
-    },
-    Math.max(0, pending.retryAfterMs - performance.now())
-  );
-}
-
 function noteAnalysisDemand(
   demand: Extract<GeometryWorkerRequest, { type: 'analysis-demand' }>
 ): void {
@@ -3268,23 +3227,15 @@ function noteAnalysisDemand(
   )
     return;
   const parked = pending.failures >= MAX_IDLE_ANALYSIS_FAILURES;
-  // Within its back-off a parked round stays parked; the demand still
-  // leads the next round.
-  const retry = parked && performance.now() >= pending.retryAfterMs;
-  if (parked && !retry) {
-    pending.demanded = [...new Set([...demand.bodyIds, ...pending.demanded])];
-    scheduleParkedRetry(pending);
-    return;
-  }
+  // Its last round is spent: this content's analysis is not run again.
+  if (parked && pending.parkedRounds >= MAX_ANALYSIS_ROUNDS) return;
+  const retry = parked;
   const prioritized = retry
     ? demand.bodyIds
     : demand.bodyIds.filter((bodyId) => !pending.demanded.includes(bodyId));
   if (prioritized.length === 0) return;
   pending.demanded = [...new Set([...prioritized, ...pending.demanded])];
-  if (retry) {
-    pending.failures = 0;
-    clearParkedRetry();
-  }
+  if (retry) pending.failures = 0;
   // A run under way stops at its next analysis job and the next one starts
   // with these bodies.
   analysisDemandSerial += 1;
@@ -3386,7 +3337,6 @@ async function completePendingAnalysis(
       return true;
     }
     pendingAnalysisCompletion = null;
-    clearParkedRetry();
     // Complete now: the live model may be captured and warmed, as after
     // any complete broadcast.
     if (!transient && !sync.proposeCarry)
@@ -3408,12 +3358,6 @@ async function completePendingAnalysis(
     pending.failures += 1;
     if (pending.failures < MAX_IDLE_ANALYSIS_FAILURES) return true;
     pending.parkedRounds += 1;
-    pending.retryAfterMs =
-      performance.now() +
-      Math.min(
-        ANALYSIS_RETRY_BACKOFF_MS * 2 ** (pending.parkedRounds - 1),
-        MAX_ANALYSIS_RETRY_BACKOFF_MS
-      );
     return false;
   }
 }
@@ -3460,10 +3404,9 @@ self.onmessage = (event: MessageEvent<GeometryWorkerRequest>) => {
       if (
         pending.sync.document.projectId !== live.projectId ||
         pending.contentKey !== live.contentKey
-      ) {
+      )
         pendingAnalysisCompletion = null;
-        clearParkedRetry();
-      } else if (live.version !== undefined) pending.liveVersion = live.version;
+      else if (live.version !== undefined) pending.liveVersion = live.version;
     }
     if (live.requestId !== undefined) {
       const checked = checkedCapturable;
@@ -3527,7 +3470,6 @@ self.onmessage = (event: MessageEvent<GeometryWorkerRequest>) => {
       // Nothing is live: no draft is left to refine, no analysis to run.
       noteLiveContent(null);
       pendingAnalysisCompletion = null;
-      clearParkedRetry();
       // The project closed: nothing of it is captured or warmed any more,
       // so deleting it right after cannot be undone by a late write.
       liveSessionPolicy = null;

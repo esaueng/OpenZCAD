@@ -112,14 +112,6 @@ async function installWorker(
     captureHistorySession: vi.fn(async () => SESSION),
     needsHistoryWarmup: vi.fn(() => true),
     warmHistory: vi.fn(async () => true),
-    previewGeometry: vi.fn(async () => ({
-      bodyRepresentations: {},
-      warnings: [],
-      updatedAt: document.derived.updatedAt,
-      analysis: 'pending' as const
-    })),
-    refineEditPreview: vi.fn(async () => true),
-    releaseEditPreview: vi.fn(),
     dispose: vi.fn()
   };
   vi.stubGlobal('self', scope);
@@ -275,12 +267,8 @@ describe('geometry worker persisted sessions', { timeout: 15_000 }, () => {
       post(scope, demand);
       await vi.advanceTimersByTimeAsync(1_000);
       expect(attempts).toBe(2);
-      // Parked: a demand within the 30 s back-off does not run it at once,
-      // but retries it when the back-off ends, with no further demand.
       post(scope, demand);
       await vi.advanceTimersByTimeAsync(1_000);
-      expect(attempts).toBe(2);
-      await vi.advanceTimersByTimeAsync(30_000);
       expect(attempts).toBe(3);
       expect(adapter.syncDocument.mock.calls.at(-1)?.[4]).toMatchObject({
         analyzeFirst: [body.bodyId]
@@ -295,7 +283,7 @@ describe('geometry worker persisted sessions', { timeout: 15_000 }, () => {
     }
   });
 
-  it('backs off a parked analysis that presentation edits keep demanding', async () => {
+  it('caps the rounds presentation edits reopen for a failing analysis', async () => {
     const exact = derived();
     const body = Object.values(exact.bodyRepresentations)[0]!;
     if (body.analysis === 'pending') throw new Error('Expected an exact body');
@@ -344,99 +332,22 @@ describe('geometry worker persisted sessions', { timeout: 15_000 }, () => {
       };
       await edit();
       expect(attempts).toBe(2);
-      // Ten edits inside the first back-off run nothing at once; their
-      // demands retry the round once it ends, which parks again for twice
-      // as long.
+      // Two more rounds reopen on demand, then no edit runs it again.
+      await edit();
+      expect(attempts).toBe(4);
+      await edit();
+      expect(attempts).toBe(6);
       for (let i = 0; i < 10; i += 1) await edit();
-      expect(attempts).toBe(2);
-      await vi.advanceTimersByTimeAsync(25_000);
-      expect(attempts).toBe(4);
-      // The second back-off is 60 s: an edit's demand 40 s in still waits.
-      await edit();
-      await vi.advanceTimersByTimeAsync(40_000);
-      expect(attempts).toBe(4);
-      await vi.advanceTimersByTimeAsync(20_000);
       expect(attempts).toBe(6);
-      // With nothing asking, a parked round stays parked; a demand after
-      // its back-off retries at once.
-      await vi.advanceTimersByTimeAsync(300_000);
-      expect(attempts).toBe(6);
-      await edit();
-      expect(attempts).toBe(8);
-    } finally {
-      post(scope, { type: 'cancel' });
-      vi.useRealTimers();
-    }
-  });
-
-  it('holds a parked retry back during a drag and runs it once the drag ends', async () => {
-    const exact = derived();
-    const body = Object.values(exact.bodyRepresentations)[0]!;
-    if (body.analysis === 'pending') throw new Error('Expected an exact body');
-    const { volume, ...geometry } = body;
-    const provisional: ProjectDocument['derived'] = {
-      ...exact,
-      bodyRepresentations: {
-        [body.bodyId]: {
-          ...geometry,
-          analysis: 'pending',
-          volumeEstimate: volume
-        }
-      }
-    };
-    let attempts = 0;
-    let parkedAt = 0;
-    const { scope } = await installWorker(async (...args) => {
-      if (!(args[4] as { analysisBudgetMs?: number }).analysisBudgetMs)
-        return provisional;
-      if (++attempts <= 2) {
-        parkedAt = performance.now();
-        throw new Error('Temporary analysis failure');
-      }
-      return exact;
-    });
-    vi.useFakeTimers();
-    try {
-      const demand = {
-        type: 'analysis-demand' as const,
-        projectId: document.projectId,
-        version: document.version,
-        bodyIds: [body.bodyId]
-      };
-      post(scope, { type: 'sync', document });
-      await vi.waitFor(() =>
-        expect(published(scope, document.version)).toBe(true)
-      );
-      post(scope, demand);
-      await vi.advanceTimersByTimeAsync(1_000);
-      expect(attempts).toBe(2);
-      // Demanded inside the back-off; a drag's frames arrive every 200 ms
-      // from just before the back-off ends until 2 s after it.
-      post(scope, demand);
-      await vi.advanceTimersByTimeAsync(
-        parkedAt + 30_000 - 500 - performance.now()
-      );
-      for (let frame = 0; frame < 13; frame += 1) {
-        post(scope, {
-          type: 'preview-geometry',
-          requestId: `drag-frame-${frame}`,
-          document,
-          deferTopology: true
-        });
-        await vi.advanceTimersByTimeAsync(200);
-        expect(attempts).toBe(2);
-      }
-      // The pointer is held still: nothing starts behind the gesture.
-      await vi.advanceTimersByTimeAsync(5_000);
-      expect(attempts).toBe(2);
-      // Ending the drag (a cancel releases its preview) runs the retry.
-      post(scope, {
-        type: 'release-edit-preview',
-        requestId: 'drag-end',
-        document
+      // New content starts again.
+      const edited = addPrimitiveFeature(document, {
+        name: 'Second plate',
+        primitiveKind: 'box',
+        dimensions: { width: 10, height: 10, depth: 10 }
       });
-      await vi.advanceTimersByTimeAsync(1_500);
-      expect(attempts).toBe(3);
+      post(scope, { type: 'sync', document: edited });
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(attempts).toBe(8);
     } finally {
       post(scope, { type: 'cancel' });
       vi.useRealTimers();
