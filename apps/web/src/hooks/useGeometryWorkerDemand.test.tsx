@@ -165,6 +165,33 @@ describe('useGeometryWorker persisted kernel sessions', () => {
     expect(persistOf(worker)).toBeUndefined();
   });
 
+  it('lets a broadcast show a restore body by body only when the app says so', () => {
+    installWorker();
+    const document = createProjectDocument('Own project', toUserId('user'));
+    const host = { manager: () => null, onDerived: vi.fn(), onError: vi.fn() };
+    const { result } = renderHook(() => useGeometryWorker(host));
+    const worker = FakeWorker.instances[0]!;
+    const progressiveOf = () =>
+      (
+        worker.postMessage.mock.calls.at(-1)![0] as {
+          progressiveRestore?: unknown;
+        }
+      ).progressiveRestore;
+
+    result.current.sync(document, [], { persistSession: true });
+    expect(progressiveOf()).toBeUndefined();
+    const edited = { ...document, version: document.version + 1 };
+    result.current.sync(edited, [], {
+      persistSession: true,
+      progressiveRestore: true
+    });
+    expect(progressiveOf()).toBe(true);
+    // Only a session the worker may offer: never without persistence.
+    const again = { ...edited, version: edited.version + 1 };
+    result.current.sync(again, [], { progressiveRestore: true });
+    expect(progressiveOf()).toBeUndefined();
+  });
+
   it('posts no broadcast for a save echo it retains', () => {
     // Regression: the retained echo's sync key lacked the persisted flag,
     // so the app's next sync of the same geometry re-posted a full rebuild.

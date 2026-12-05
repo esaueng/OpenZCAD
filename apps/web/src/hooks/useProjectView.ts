@@ -143,6 +143,15 @@ export interface ProjectView {
   } | null;
   /** Closing a project: drop the remembered pose so the next one refits. */
   forget(): void;
+  /**
+   * Whether the last `restore` of `projectId` gave the viewer a camera to
+   * open on. A viewer opening on one never moves it as bodies arrive, so
+   * only then may a restored kernel session show the model body by body
+   * (`progressiveRestore`); a viewer with none frames the first bodies it
+   * sees and would remember that partial fit. Read at sync time, so it
+   * answers for the restore already made, not the next render.
+   */
+  restoredCamera(projectId: string): boolean;
 }
 
 const NO_SKETCH_VISIBILITY: Readonly<Record<string, boolean>> = {};
@@ -236,6 +245,8 @@ export function useProjectView(
   const unitsRef = useRef<UnitSystem | null>(null);
   /** The project the last restore was for. */
   const restoredProjectRef = useRef<string | null>(null);
+  /** Whether that restore gave the viewer a camera (`restoredCamera`). */
+  const restoredCameraRef = useRef(false);
   // A reload can interrupt the controller's damping/settle timer. Keep its
   // latest pose on pagehide too; idle frames still never write storage.
   const flushView = useRef<() => void>(() => {});
@@ -386,6 +397,7 @@ export function useProjectView(
           : null;
       const projection = saved?.projection ?? defaults.projection;
       cameraRef.current = refreshed ?? camera;
+      restoredCameraRef.current = (refreshed ?? camera) !== null;
       setInitialView(refreshed ?? camera);
       setProjection(projection);
       setSettings({
@@ -524,9 +536,13 @@ export function useProjectView(
         });
       }
     },
+    restoredCamera(id) {
+      return restoredProjectRef.current === id && restoredCameraRef.current;
+    },
     forget() {
       heldRef.current = null;
       restoredProjectRef.current = null;
+      restoredCameraRef.current = false;
       cameraRef.current = null;
       setInitialView(null);
     },

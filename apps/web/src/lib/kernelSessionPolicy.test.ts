@@ -57,12 +57,18 @@ describe('the workspace applies it to its broadcast', () => {
 
   it('passes the decision on its only broadcast sync', () => {
     expect(app.match(/geometry\.sync\(/g)).toHaveLength(1);
-    expect(app).toContain(
-      'geometry.sync(doc, lineageDemand, { persistSession });'
+    const call = 'geometry.sync(doc, lineageDemand, {\n      persistSession,';
+    expect(app).toContain(call);
+    // The same options object goes on to say whether a restore may be shown
+    // body by body; nothing overrides the persist decision after it.
+    const options = app.slice(
+      app.indexOf(call),
+      app.indexOf('});', app.indexOf(call))
     );
+    expect(options).not.toMatch(/persistSession\s*:/);
     const decision = app.slice(
       app.indexOf('const persistSession = persistsKernelSession({'),
-      app.indexOf('geometry.sync(doc, lineageDemand, { persistSession });')
+      app.indexOf(call)
     );
     expect(decision).toContain(
       'shareSession: Boolean(shareSession || shareSessionRef.current)'

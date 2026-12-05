@@ -86,6 +86,30 @@ describe('an in-place command drawn as the compact tray (U12 slice 4)', () => {
     expect(screen.getAllByLabelText('Box options')).toHaveLength(1);
   });
 
+  it('says its operation once: Options keeps it and the chip gives the step', () => {
+    // The iPhone review: Extrude's row read "Auto · Auto" (its hint leads
+    // with the operation, which Options already says).
+    const { container } = render(
+      inTray(
+        <InPlaceCommandBar
+          title="Extrude"
+          icon={<Box size={16} aria-hidden="true" />}
+          hint="Auto · Drag the arrows, or tap a value"
+          operationLabel="Auto"
+          canFinish
+          options={[OPTION]}
+          onDone={vi.fn()}
+          onCancel={vi.fn()}
+        />
+      )
+    );
+    const row = container.querySelector<HTMLElement>('.compact-tray-row')!;
+    expect(visibleWords(row)).toEqual(['Arrows', 'Auto', 'Done']);
+    expect(
+      within(row).getByRole('button', { name: 'Extrude options, Auto' })
+    ).toBeInTheDocument();
+  });
+
   it('opens its Options in the flow under the row and asks the sheet for room', () => {
     render(
       inTray(

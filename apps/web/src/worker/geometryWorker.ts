@@ -97,8 +97,9 @@ import { solvedConfigurationRow } from '../lib/sketch/parameterResolve';
 import { exportFailureReader, rowExportScope } from '../lib/rowExportScope';
 import {
   kernelSessionIdentity,
-  rejectKernelSession,
   loadKernelSession,
+  MAX_KERNEL_SESSION_BYTES,
+  noteKernelSessionRestoreFailure,
   saveKernelSession,
   touchKernelSession
 } from '../lib/kernelSessionStore';
@@ -244,6 +245,12 @@ export type GeometryWorkerRequest =
        * neither, and a broadcast without it drops any scheduled capture.
        */
       persistSession?: boolean;
+      /**
+       * The session offered to this broadcast may be shown body by body
+       * (`progressiveRestore` on the adapter): its viewer opens on a
+       * remembered camera. Unset shows only the complete model.
+       */
+      progressiveRestore?: boolean;
     }
   | {
       type: 'export';
@@ -913,6 +920,12 @@ export type GeometryWorkerResult =
       projectId: ProjectId;
       version: number;
       transient?: boolean;
+      /**
+       * Display geometry of a stored session restored body by body
+       * (`progressiveRestore`): shown only while the project still opens on
+       * a remembered camera (see `useGeometryWorker`).
+       */
+      restore?: true;
       analysisCompletion?: true;
       packet: ProjectionPacket;
     }
@@ -920,6 +933,8 @@ export type GeometryWorkerResult =
       type: 'geometry-ready';
       projectId: string;
       version: number;
+      /** See the `projection-delta` field. */
+      restore?: true;
       geometry: GeometryReadyState;
     }
   | {
@@ -1138,12 +1153,13 @@ const kernelSessions = new KernelSessionPersistence({
         }),
   load: loadKernelSession,
   save: saveKernelSession,
-  reject: rejectKernelSession,
+  noteRestoreFailure: noteKernelSessionRestoreFailure,
   touch: touchKernelSession,
   isSession: (value): value is PersistedHistorySession =>
     sessionModule?.isPersistedHistorySession(value) ?? false,
   estimateBytes: (session) =>
     sessionModule?.estimateStructuredBytes(session) ?? Number.POSITIVE_INFINITY,
+  maxBytes: MAX_KERNEL_SESSION_BYTES,
   workSerial: () => workRequestSerial,
   yieldControl: () => geometryYield(),
   now: () => performance.now(),
@@ -2317,6 +2333,12 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
               !request.proposeCarry
                 ? await kernelSessions.offer(exact, document, contentKey!)
                 : undefined;
+            // Shown body by body only when the app asked; its packets are
+            // tagged so the app can still hold them (`restore`).
+            const progressiveRestore =
+              persistedSession !== undefined &&
+              request.type === 'sync' &&
+              request.progressiveRestore === true;
             lastSessionRestore = undefined;
             post(stateFor('rebuilding', request, { stale: true }));
             // A superseded rebuild stops at the next feature boundary (a
@@ -2390,6 +2412,7 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
                             type: 'projection-delta',
                             projectId: document.projectId,
                             version: document.version,
+                            ...(progressiveRestore ? { restore: true } : {}),
                             packet
                           },
                           projectionTransferables(packet)
@@ -2405,6 +2428,7 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
                   ? { proposeCarry: true }
                   : {}),
                 ...(persistedSession ? { persistedSession } : {}),
+                ...(progressiveRestore ? { progressiveRestore: true } : {}),
                 ...(defersAnalysis(request) ? { deferAnalysis: true } : {})
               }
             );
@@ -3451,6 +3475,9 @@ self.onmessage = (event: MessageEvent<GeometryWorkerRequest>) => {
   // may write, and nothing of this one is captured.
   if (isBroadcast) {
     if (request.persistSession !== true) kernelSessions.forget();
+    // Another project's capture or warm-up still waiting for idle is
+    // dropped: it would otherwise run, and write, after the switch.
+    else kernelSessions.retain(request.document.projectId);
     // Its own result is what a later `session-policy` would capture.
     liveCapturable = null;
     liveSessionPolicy = {

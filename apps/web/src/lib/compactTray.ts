@@ -154,7 +154,20 @@ export function trayState(state: {
  * after its leading verb, up to its next clause, without articles. The
  * full hint stays the bar's status for assistive technology.
  */
-export function trayStep(hint: string): string {
+export function trayStep(hint: string, said?: string): string {
+  // A hint led by what the row already says (Extrude's "Auto · Drag the
+  // arrows…" beside its Options button, "Auto") gives its step from after
+  // that lead: the row read "Auto · Auto" (the iPhone review).
+  if (said) {
+    const segments = hint.split(' · ');
+    while (
+      segments.length > 1 &&
+      trayStep(segments[0]!).toLowerCase() === said.trim().toLowerCase()
+    ) {
+      segments.shift();
+    }
+    hint = segments.join(' · ');
+  }
   const text = hint.replace(/\s+/g, ' ').trim();
   if (text === '') return 'Pick';
   const words = text.split(' ');

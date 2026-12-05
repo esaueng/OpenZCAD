@@ -175,7 +175,6 @@ describe('Settings while a saved session is restoring', () => {
     expect(screen.getByRole('button', { name: 'Sign out' })).toBeEnabled();
     expect(screen.getByRole('heading', { name: 'Storage' })).toBeVisible();
     expect(screen.getByText('Cloud profile connected')).toBeVisible();
-    expect(screen.getByText('Available')).toBeVisible();
     expect(
       await screen.findByRole('meter', { name: 'Storage used' })
     ).toBeVisible();
@@ -221,7 +220,8 @@ describe('Settings while a saved session is restoring', () => {
       settingsElement({ initialSection: 'account', accountResolving: false })
     );
     expect(screen.getByLabelText('Email address')).toBeVisible();
-    expect(screen.getAllByText('Device only')).toHaveLength(2);
+    // The footer's status; Account no longer repeats it in a row.
+    expect(screen.getAllByText('Device only')).toHaveLength(1);
     // Storage is a signed-in group; signed out there is nothing to measure.
     expect(screen.queryByRole('heading', { name: 'Storage' })).toBeNull();
   });
@@ -263,7 +263,11 @@ describe('Settings while a saved session is restoring', () => {
     expect(
       screen.getByRole('checkbox', { name: 'Cloud autosave' })
     ).toBeEnabled();
-    expect(screen.getByText('Manual')).toBeVisible();
+    expect(
+      screen.getByRole('spinbutton', {
+        name: 'Cloud autosave delay in seconds'
+      })
+    ).toBeEnabled();
   });
 });
 

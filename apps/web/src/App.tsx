@@ -3696,6 +3696,7 @@ export function App() {
     appSettingsRef,
     syncedRevisionRef,
     cloudSettingsAutosaveRef,
+    preferencesSave,
     handleAppSettingsChange,
     commitPanelWidth,
     endCloudSettingsAutosave,
@@ -4896,6 +4897,7 @@ export function App() {
     hiddenReferenceImageIds,
     setHiddenReferenceImageIds,
     restore: restoreProjectView,
+    restoredCamera: restoredProjectCamera,
     apply: applyProjectView,
     snapshot: projectViewSnapshot,
     onCameraChange: updateCameraPose,
@@ -5142,6 +5144,10 @@ export function App() {
       setResumeViewGeneration((value) => value + 1);
     },
     resetView() {
+      // A restore shown body by body is taken back first: the viewer then
+      // opens without a camera on an empty model and frames the complete
+      // one once, not the part shown so far.
+      geometry.withholdRestoreDisplay();
       forgetProjectView();
       setHiddenBodyIds(new Set());
       setSelectedBodyIds([]);
@@ -5965,6 +5971,7 @@ export function App() {
     mode: DimensionMode;
   } | null>(null);
   const geometry = useGeometryWorker({
+    showRestoreProgressively: restoredProjectCamera,
     onGeometryReady: (geometry, projectId, version) => {
       const committed = committedDerivedRef.current;
       setGeometrySnapshot({
@@ -10984,7 +10991,12 @@ export function App() {
     accountUserId: session?.userId
   });
   function syncWorkspaceGeometry() {
-    geometry.sync(doc, lineageDemand, { persistSession });
+    geometry.sync(doc, lineageDemand, {
+      persistSession,
+      // A restored session shows body by body only under a remembered
+      // camera, which the arriving bodies never move (`restoredCamera`).
+      progressiveRestore: doc ? restoredProjectCamera(doc.projectId) : false
+    });
   }
 
   // Submit an opened model before the viewer's passive WebGL setup. Both can
@@ -25054,10 +25066,14 @@ export function App() {
       return;
     }
     try {
-      const { createProjectDiagnosticBundle } = await projectDiagnostics();
+      // The app build loads with the export, not at boot: imported here
+      // statically it pulled its own chunk into the entry (2.5 KB).
+      const [{ createProjectDiagnosticBundle }, { APP_BUILD }] =
+        await Promise.all([projectDiagnostics(), import('./lib/appBuild')]);
       const bundle = createProjectDiagnosticBundle(doc, {
         remusVersion: KERNEL_BUILD.packageVersion,
-        remusCommit: KERNEL_BUILD.sourceCommit
+        remusCommit: KERNEL_BUILD.sourceCommit,
+        app: APP_BUILD
       });
       const fileName = `${exportFileStem(doc.name)}.openzcad-diagnostic.json`;
       downloadText(
@@ -41339,6 +41355,7 @@ export function App() {
           authConfig={authConfig}
           authConfigStatus={authConfigStatus}
           accountResolving={accountResolving}
+          preferencesSave={preferencesSave}
           health={deploymentHealth}
           session={session}
           busy={settingsBusy}
