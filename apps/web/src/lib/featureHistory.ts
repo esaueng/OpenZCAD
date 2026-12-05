@@ -1,5 +1,6 @@
 import { findSketch, listFeaturesInOrder } from '@openzcad/document-core';
 import {
+  splitOtherBodyIds,
   transformStampBodyIds,
   datumAxisPlaneSources,
   datumAxisPointSources,
@@ -36,7 +37,7 @@ export function featureResultBodyIds(feature: FeatureNode): BodyId[] {
   return [
     ...new Set([
       ...(primary ? [primary] : []),
-      ...(data.featureKind === 'split' ? [data.secondBodyId] : []),
+      ...splitOtherBodyIds(data),
       ...transformStampBodyIds(data)
     ])
   ];
@@ -236,8 +237,8 @@ export function featureHistory(document: ProjectDocument) {
     // own body, recorded above, and leaves the source with its producer.
     if (isInPlaceTransform(data) || data.featureKind === 'direct-edit')
       bodyOwners.set(data.targetBodyId, feature.featureId);
-    if (data.featureKind === 'split')
-      bodyOwners.set(data.secondBodyId, feature.featureId);
+    for (const bodyId of splitOtherBodyIds(data))
+      bodyOwners.set(bodyId, feature.featureId);
     for (const bodyId of transformStampBodyIds(data))
       bodyOwners.set(bodyId, feature.featureId);
   }

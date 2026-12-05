@@ -1,4 +1,5 @@
 import {
+  splitOtherBodyIds,
   transformStampBodyIds,
   isFeatureManuallySuppressed,
   isFeatureRollbackSuppressed,
@@ -363,13 +364,15 @@ export function bodyPiecesAfter(
         give(feature.bodyId, pieces);
       } else if (data.featureKind === 'split' && feature.bodyId) {
         give(feature.bodyId, pieces);
-        give(
-          data.secondBodyId,
-          pieces.map((piece) => ({
-            ...piece,
-            transforms: [...piece.transforms]
-          }))
-        );
+        for (const pieceBodyId of splitOtherBodyIds(data)) {
+          give(
+            pieceBodyId,
+            pieces.map((piece) => ({
+              ...piece,
+              transforms: [...piece.transforms]
+            }))
+          );
+        }
       } else if (
         data.featureKind === 'boolean' &&
         data.operation !== 'subtract' &&
@@ -528,7 +531,7 @@ function resultBodies(feature: FeatureNode): BodyId[] {
     feature.data.featureKind === 'split' &&
     !isFeatureManuallySuppressed(feature)
   )
-    results.push(feature.data.secondBodyId);
+    results.push(...splitOtherBodyIds(feature.data));
   // M10: a linked copy's further stamps are its results too.
   if (!isFeatureManuallySuppressed(feature))
     results.push(...transformStampBodyIds(feature.data));

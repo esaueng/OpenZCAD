@@ -4,6 +4,7 @@ import {
   type FeatureUpdateInput
 } from '@openzcad/document-core';
 import {
+  splitOtherBodyIds,
   transformStampBodyIds,
   FEATURE_ROLLBACK_SUPPRESSED_METADATA_KEY,
   FEATURE_SUPPRESSED_METADATA_KEY,
@@ -413,7 +414,7 @@ export function inPlaceEditSeed(
       ('targetBodyId' in data ? data.targetBodyId : undefined),
     ownBodyIds: [
       ...(feature.bodyId ? [feature.bodyId] : []),
-      ...(data.featureKind === 'split' ? [data.secondBodyId] : []),
+      ...splitOtherBodyIds(data),
       ...transformStampBodyIds(data)
     ],
     slots: {

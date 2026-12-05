@@ -90,6 +90,21 @@ export function assertTransformStampsSchema(
     assertMinimumProjectSchema(version, 137, 'Repeated copy stamps');
 }
 
+/**
+ * M11 multi-tool Split (schema v167): a split, its command, or a patch of one
+ * that cuts by further tools or lists its pieces. An older reader would cut
+ * by the first plane only and lose every other piece.
+ */
+export function assertSplitToolsSchema(data: unknown, version: unknown): void {
+  if (!record(data)) return;
+  if (
+    data.tools !== undefined ||
+    data.pieces !== undefined ||
+    data.pieceSides !== undefined
+  )
+    assertMinimumProjectSchema(version, 167, 'Splits by several tools');
+}
+
 /** M06 ribs (schema v106). */
 export function assertRibSchema(version: unknown): void {
   assertMinimumProjectSchema(version, 101, 'Ribs');
@@ -1491,6 +1506,14 @@ export function assertDocumentContentCommandSchema(
       assertPatternContentSchema(command.payload, document.schemaVersion);
     if (command.kind === 'feature.transform')
       assertTransformStampsSchema(command.payload, document.schemaVersion);
+    if (command.kind === 'feature.split')
+      assertSplitToolsSchema(command.payload, document.schemaVersion);
+    // A Split patch names its kind (the in-place edit sends the whole data).
+    if (
+      record(command.payload.data) &&
+      command.payload.data.featureKind === 'split'
+    )
+      assertSplitToolsSchema(command.payload.data, document.schemaVersion);
     if (command.kind === 'feature.hole')
       assertHoleContentSchema(command.payload, document.schemaVersion);
     if (
@@ -2022,6 +2045,8 @@ export function assertDocumentContentSchema(document: ProjectDocument): void {
       assertPatternContentSchema(node.data, document.schemaVersion);
     if (node.kind === 'feature' && node.data.featureKind === 'transform')
       assertTransformStampsSchema(node.data, document.schemaVersion);
+    if (node.kind === 'feature' && node.data.featureKind === 'split')
+      assertSplitToolsSchema(node.data, document.schemaVersion);
     if (node.kind === 'feature' && node.data.featureKind === 'hole')
       assertHoleContentSchema(node.data, document.schemaVersion);
     if (node.kind === 'feature' && node.data.featureKind === 'sheet-metal')

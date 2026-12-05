@@ -36,6 +36,7 @@ import {
   buildRecordIsClean,
   modelPmiName,
   solveAssembly,
+  splitOtherBodyIds,
   transformStampBodyIds,
   transformToMatrix4
 } from '@openzcad/shared';
@@ -2309,8 +2310,8 @@ function importedExactBodyIds(document: ProjectDocument): Set<BodyId> {
     if ((targetIsImported || booleanUsesImported) && feature.bodyId) {
       imported.add(feature.bodyId);
     }
-    if (targetIsImported && data.featureKind === 'split') {
-      imported.add(data.secondBodyId);
+    if (targetIsImported) {
+      for (const bodyId of splitOtherBodyIds(data)) imported.add(bodyId);
     }
     if (targetIsImported)
       for (const bodyId of transformStampBodyIds(data)) imported.add(bodyId);

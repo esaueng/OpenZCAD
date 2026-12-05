@@ -2,6 +2,7 @@ import { featureReplacedInputBody } from './body-consumption';
 import { listFeaturesInOrder } from './feature-order';
 import { findBodyNode, listNodesByKind } from './node-queries';
 import {
+  splitOtherBodyIds,
   transformStampBodyIds,
   datumAxisPlaneSources,
   datumAxisPointSources,
@@ -543,12 +544,13 @@ export function affectedFeatureTargets(
     });
     // A split's second half is a result body too; downstream features
     // targeting it are just as affected as those on the primary half.
-    if (data.featureKind === 'split') {
-      affectedBodies.add(data.secondBodyId);
+    // M11 (v167): and so is every further piece of a Split by several tools.
+    for (const pieceBodyId of splitOtherBodyIds(data)) {
+      affectedBodies.add(pieceBodyId);
       targets.push({
         featureName: feature.name,
         featureId: feature.featureId,
-        resultBodyId: data.secondBodyId,
+        resultBodyId: pieceBodyId,
         dependent: true
       });
     }

@@ -1,4 +1,5 @@
 import {
+  splitOtherBodyIds,
   transformStampBodyIds,
   analysedTopology,
   ownEntry,
@@ -299,8 +300,7 @@ function featureScopeForBodies(
   const producerIndices = new Map<BodyId, number>();
   features.forEach((feature, index) => {
     const produced = [feature.bodyId];
-    if (feature.data.featureKind === 'split')
-      produced.push(feature.data.secondBodyId);
+    produced.push(...splitOtherBodyIds(feature.data));
     produced.push(...transformStampBodyIds(feature.data));
     for (const bodyId of produced) {
       if (bodyId !== undefined && !producerIndices.has(bodyId))
@@ -333,7 +333,7 @@ function featureScopeForBodies(
       (feature.bodyId !== undefined && neededBodies.has(feature.bodyId)) ||
       ((isInPlaceTransform(data) || data.featureKind === 'direct-edit') &&
         neededBodies.has(data.targetBodyId)) ||
-      (data.featureKind === 'split' && neededBodies.has(data.secondBodyId)) ||
+      splitOtherBodyIds(data).some((bodyId) => neededBodies.has(bodyId)) ||
       transformStampBodyIds(data).some((bodyId) => neededBodies.has(bodyId));
     const includedBySketch =
       data.featureKind === 'sketch' && neededSketches.has(data.sketchId);
