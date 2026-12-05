@@ -14427,7 +14427,11 @@ export function App() {
     // command is cancelled or an armed face handle dropped, and refused
     // here, so a pick that is not ready yet leaves everything as it was.
     sketchStartRef.current = null;
-    if (nextTool === 'sketch' && !modelingFeature) {
+    if (
+      nextTool === 'sketch' &&
+      !modelingFeature &&
+      !toolDisabledReason('sketch', availability)
+    ) {
       const face = selectedPlanarFaceTarget();
       const start = idleSketchStartFor(face);
       if (start.kind === 'wait') {
@@ -25849,6 +25853,11 @@ export function App() {
       tool !== null ||
       inPlaceRef.current.active ||
       interactionRef.current.mode === 'sketch' ||
+      // Extrude's profile pick takes a double-click's regions.
+      Boolean(
+        interactionRef.current.mode === 'idle' &&
+        interactionRef.current.boxSelectProfiles
+      ) ||
       measuring ||
       sectionPick ||
       faceRepair ||
