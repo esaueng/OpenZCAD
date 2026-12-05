@@ -1,11 +1,10 @@
 # Agent API next steps: packaging, the live bridge and a hosted connector
 
-**Status:** proposal, waiting on owner decisions ([below](#owner-decisions)).
-Nothing here is selected work until the owner answers them. It builds on the
-[L14 agent API design](l14-agent-api-design.md), whose Phase 1 shipped as
-`openzcad-mcp` ([apps/agent-bridge](../../apps/agent-bridge/README.md)) and
-whose Phase 2 transport is listed under "Waiting on the owner" in
-[ROADMAP.md](../../ROADMAP.md).
+**Status:** accepted 2026-12-04. The owner approved the recommended default
+for each [decision](#owner-decisions) (D1–D5). Track A lands under
+[L14](../../ROADMAP.md#l14); Track B is [L21](../../ROADMAP.md#l21). It builds
+on the [L14 agent API design](l14-agent-api-design.md), whose Phase 1 shipped
+as `openzcad-mcp` ([apps/agent-bridge](../../apps/agent-bridge/README.md)).
 
 ## Summary
 
@@ -264,7 +263,7 @@ and relay are the parts C would reuse.
 
 ## Owner decisions
 
-The default applies if the owner approves the plan without naming an option.
+Answered 2026-12-04: the owner approved every recommendation below.
 
 | ID  | Decision                                         | Recommendation (default)                                                                                                                          |
 | --- | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -274,10 +273,9 @@ The default applies if the owner approves the plan without naming an option.
 | D4  | Hosted connector                                 | Deferred until B ships.                                                                                                                           |
 | D5  | Plan limits for live sessions                    | Available on Free and Premium, as file mode is. One concurrent session on Free, three on Premium, plus a relay byte budget per account under L10. |
 
-When D2 is answered, add a roadmap row for the live bridge (the next free
-`L` ID) citing this note, and move "the L14 Phase 2 bridge decision" out of
-the owner's waiting list. Track A can land under L14 as an evidence fragment
-without a new row.
+With D2 answered, the live bridge is roadmap row [L21](../../ROADMAP.md#l21),
+and the Phase 2 decision has left the owner's waiting list. Track A lands
+under L14 as evidence fragments, without a new row.
 
 ## Open questions for the spike
 
