@@ -2459,6 +2459,20 @@ function isCheckpointHandle(handle: number): boolean {
   return Number.isSafeInteger(handle) && handle >= 0 && handle <= 0xffff_ffff;
 }
 
+/** Each region's settled boundary, or null while any is still to check. */
+function settledBoundaries(
+  regions: ReadonlyArray<{
+    boundary: SectionBoundaryProbes | SectionBoundaryFidelity;
+  }>
+): SectionBoundaryFidelity[] | null {
+  const settled: SectionBoundaryFidelity[] = [];
+  for (const { boundary } of regions) {
+    if (typeof boundary !== 'string') return null;
+    settled.push(boundary);
+  }
+  return settled;
+}
+
 function checkpointMemoryStats(
   kernel: RemusKernel
 ): CheckpointMemoryStats | undefined {
@@ -4618,10 +4632,15 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
    * The latest `deferBoundaryCheck` section's pending boundary probes, by
    * the solid each region was cut from. One slot: a newer deferred section
    * replaces it, so a check that arrives late finds nothing to settle.
+   * A build that recycles the kernel measures the probes first
+   * (`settleSectionBoundaryBeforeRecycle`); the slot outlives its kernel
+   * only once every region is settled.
    */
   private pendingSectionBoundary: {
     token: string;
     kernel: RemusKernel;
+    /** The model it was cut from. */
+    document: ProjectDocument;
     regions: Array<{
       bodyId: BodyId;
       solid: number;
@@ -4690,7 +4709,12 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     this.previewDisplayCacheBytes = 0;
     this.topologyWitnessStore.clear();
     this.sectionWitnessMeshes?.clear();
-    this.pendingSectionBoundary = null;
+    // Probes are points of this kernel's solids; settled verdicts are not.
+    if (
+      this.pendingSectionBoundary &&
+      !settledBoundaries(this.pendingSectionBoundary.regions)
+    )
+      this.pendingSectionBoundary = null;
     if (this.historyKernel) {
       releasePatternMesh(this.historyKernel);
       this.historyKernel.free();
@@ -5057,7 +5081,16 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           : this.historyArenaWear === 'exhausted'
             ? 'arena-retention'
             : undefined;
-    if (recycled) this.invalidateHistoryCache();
+    if (recycled) {
+      // A deferred section's check would find none of its solids in the
+      // fresh kernel: its probes are measured here, before they go.
+      await this.settleSectionBoundaryBeforeRecycle(
+        document,
+        cancellation,
+        yieldControl
+      );
+      this.invalidateHistoryCache();
+    }
     // An offset's checked source must survive Apply too. Replacing its sparse
     // checkpoint with the result makes the next preview replay unchanged
     // blends display-only, then replay them checked again on release.
@@ -10535,7 +10568,12 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         }
         this.sectionBoundarySerial += 1;
         const token = `section-boundary:${this.sectionBoundarySerial}`;
-        this.pendingSectionBoundary = { token, kernel, regions: pending };
+        this.pendingSectionBoundary = {
+          token,
+          kernel,
+          document,
+          regions: pending
+        };
         return { plane, regions, refusals, boundaryCheck: { token } };
       },
       undefined,
@@ -10555,6 +10593,58 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         ? [...last.snapshot.shapes.values()].flatMap((shape) => shape.solids)
         : []
     );
+  }
+
+  /**
+   * Before a build recycles the history kernel (its replay budget spent,
+   * its arena worn out), whichever job's build that is: the pending
+   * section's probes are measured on the solids they were taken from, which
+   * this kernel still holds under the same handles, so the slot carries
+   * every verdict past the recycle. Only for a build of the model the
+   * section was cut from: an edit's recycle does not measure a cut the edit
+   * made stale. A withdrawn build stops between probes, before anything is
+   * recycled, and keeps what it settled. Whatever is left unsettled goes
+   * with the kernel.
+   */
+  private async settleSectionBoundaryBeforeRecycle(
+    document: ProjectDocument,
+    cancellation: BuildCancellationSignal | undefined,
+    yieldControl: (() => Promise<void> | void) | undefined
+  ): Promise<void> {
+    const held = this.pendingSectionBoundary;
+    const kernel = this.historyKernel;
+    if (
+      !held ||
+      !kernel ||
+      held.kernel !== kernel ||
+      settledBoundaries(held.regions) ||
+      modelContentHash(held.document) !== modelContentHash(document)
+    )
+      return;
+    const { sectionBoundaryVerdictCooperatively } = await loadSectionModule();
+    const between = this.boundaryCheckpoint(cancellation, yieldControl);
+    for (const region of held.regions) {
+      const probes = region.boundary;
+      if (typeof probes === 'string') continue;
+      // The probes are points of this very solid's section: never measured
+      // against another, or against one a restore retired.
+      try {
+        kernel.boundingBox(region.solid);
+        if (
+          Array.from(kernel.getSolidFaces(region.solid)).join(',') !==
+          region.faces
+        )
+          return;
+      } catch {
+        return;
+      }
+      region.boundary = await sectionBoundaryVerdictCooperatively(
+        kernel,
+        region.solid,
+        probes,
+        between
+      );
+    }
   }
 
   /** Between two boundary probes: a turn for the caller, then its cancel. */
@@ -10596,7 +10686,13 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         // measures nothing here, so its solid need not be held.
         if (pending.kernel !== kernel) {
           this.pendingSectionBoundary = null;
-          return null;
+          // Recycled since the cut, which measured every probe first: those
+          // verdicts stand while the model is the one it was cut from.
+          const settled = settledBoundaries(pending.regions);
+          return settled &&
+            modelContentHash(pending.document) === modelContentHash(document)
+            ? settled
+            : null;
         }
         for (const region of pending.regions) {
           if (typeof region.boundary === 'string') continue;

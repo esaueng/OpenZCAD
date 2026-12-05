@@ -25,6 +25,10 @@ import {
   sectionPlaneSpec,
   sectionPlaneSpecFor
 } from '../apps/web/src/lib/sectionOutline';
+import {
+  HISTORY_ARENA_RECYCLE_RETIRED_SLOTS,
+  MAX_HISTORY_REPLAY_WORK
+} from '../packages/kernel-adapter/src/exact-history-cache';
 import { sectionPlaneFrame } from '../packages/kernel-adapter/src/exact-section';
 import { kernelRefusalCategoryOf } from '../packages/kernel-adapter/src/kernel-refusal';
 import { RemusKernel } from '../packages/kernel-adapter/src/remus-runtime';
@@ -908,6 +912,222 @@ describe('sectionOutline on release', () => {
         );
       }
     } finally {
+      exact.dispose();
+    }
+  }, 180_000);
+
+  /** The adapter's private kernel-lifetime state, for the recycle cases. */
+  const lifetime = (exact: ExactKernelAdapter) =>
+    exact as unknown as {
+      historyReplayWork: number;
+      historyArenaWear: 'fresh' | 'worn' | 'exhausted';
+    };
+
+  /** An adapter whose import source never arrives. */
+  const withoutSources = () =>
+    createExactKernelAdapter({
+      resolveSourceBytes: async () => {
+        throw new Error('The source could not be fetched.');
+      }
+    });
+
+  /** Checkpointed cylinders at `xs`, then an import every build replays. */
+  const pinsBeforeImport = (
+    xs: readonly number[],
+    ref: ImportedSourceReference
+  ) =>
+    importing(
+      withCylinders(
+        createProjectDocument('Budget', toUserId('user_section')),
+        xs
+      ),
+      ref
+    );
+
+  it('settles to the immediate verdict when its build spends the replay budget', async () => {
+    const { ref } = await referencedCube();
+    const exact = await withoutSources();
+    try {
+      const document = pinsBeforeImport([30], ref);
+      await exact.syncDocument(document);
+      const immediate = await exact.sectionOutline(document, at(3));
+      expect(immediate.regions.map((region) => region.boundary)).toEqual([
+        'exact'
+      ]);
+      // One replay short of the budget: the outline's own replay of the
+      // import spends it, so the check's build recycles the kernel.
+      lifetime(exact).historyReplayWork = MAX_HISTORY_REPLAY_WORK - 1;
+      const deferred = await exact.sectionOutline(document, at(3), undefined, {
+        deferBoundaryCheck: true
+      });
+      expect(lifetime(exact).historyReplayWork).toBeGreaterThanOrEqual(
+        MAX_HISTORY_REPLAY_WORK
+      );
+      expect(
+        await exact.checkSectionBoundary(
+          document,
+          deferred.boundaryCheck!.token
+        )
+      ).toEqual(immediate.regions.map((region) => region.boundary));
+      // The check's build did start a fresh kernel.
+      expect(lifetime(exact).historyReplayWork).toBeLessThan(
+        MAX_HISTORY_REPLAY_WORK
+      );
+    } finally {
+      exact.dispose();
+    }
+  }, 180_000);
+
+  it('settles to the immediate verdict when another job spends the budget first', async () => {
+    const { ref } = await referencedCube();
+    const exact = await withoutSources();
+    try {
+      const document = pinsBeforeImport([30], ref);
+      await exact.syncDocument(document);
+      const immediate = await exact.sectionOutline(document, at(3));
+      lifetime(exact).historyReplayWork = MAX_HISTORY_REPLAY_WORK - 2;
+      const deferred = await exact.sectionOutline(document, at(3), undefined, {
+        deferBoundaryCheck: true
+      });
+      // Not spent by the outline: a sync of the same model, between the
+      // outline and its check, spends it.
+      expect(lifetime(exact).historyReplayWork).toBe(
+        MAX_HISTORY_REPLAY_WORK - 1
+      );
+      await exact.syncDocument(document);
+      expect(lifetime(exact).historyReplayWork).toBeGreaterThanOrEqual(
+        MAX_HISTORY_REPLAY_WORK
+      );
+      expect(
+        await exact.checkSectionBoundary(
+          document,
+          deferred.boundaryCheck!.token
+        )
+      ).toEqual(immediate.regions.map((region) => region.boundary));
+    } finally {
+      exact.dispose();
+    }
+  }, 180_000);
+
+  it('stops a withdrawn check between the probes a recycle measures', async () => {
+    const { ref } = await referencedCube();
+    const exact = await withoutSources();
+    try {
+      const document = pinsBeforeImport([30, 40], ref);
+      await exact.syncDocument(document);
+      const immediate = await exact.sectionOutline(document, at(3));
+      expect(immediate.regions.map((region) => region.boundary)).toEqual([
+        'exact',
+        'exact'
+      ]);
+      lifetime(exact).historyReplayWork = MAX_HISTORY_REPLAY_WORK - 1;
+      const deferred = await exact.sectionOutline(document, at(3), undefined, {
+        deferBoundaryCheck: true
+      });
+      const token = deferred.boundaryCheck!.token;
+      let withdrawn = false;
+      const distance = vi.spyOn(RemusKernel.prototype, 'pointToSolidDistance');
+      try {
+        await expect(
+          exact.checkSectionBoundary(document, token, {
+            cancellation: { isCancelled: () => withdrawn },
+            yieldControl: () => {
+              if (distance.mock.calls.length > 0) withdrawn = true;
+            }
+          })
+        ).rejects.toSatisfy(cancelled);
+        expect(distance).toHaveBeenCalledTimes(1);
+        // Stopped before the recycle: the kernel and the check are kept.
+        expect(lifetime(exact).historyReplayWork).toBeGreaterThanOrEqual(
+          MAX_HISTORY_REPLAY_WORK
+        );
+        expect(await exact.checkSectionBoundary(document, token)).toEqual(
+          immediate.regions.map((region) => region.boundary)
+        );
+        // The probe measured before the withdrawal is not measured again.
+        expect(distance).toHaveBeenCalledTimes(2);
+      } finally {
+        distance.mockRestore();
+      }
+    } finally {
+      exact.dispose();
+    }
+  }, 180_000);
+
+  it('measures nothing for an edit that recycles the kernel under a pending check', async () => {
+    const { ref } = await referencedCube();
+    const exact = await withoutSources();
+    try {
+      const document = pinsBeforeImport([30], ref);
+      await exact.syncDocument(document);
+      const deferred = await exact.sectionOutline(document, at(3), undefined, {
+        deferBoundaryCheck: true
+      });
+      lifetime(exact).historyReplayWork = MAX_HISTORY_REPLAY_WORK;
+      const edited = withCylinders(document, [50]);
+      const distance = vi.spyOn(RemusKernel.prototype, 'pointToSolidDistance');
+      try {
+        await exact.syncDocument(edited);
+        expect(distance).not.toHaveBeenCalled();
+      } finally {
+        distance.mockRestore();
+      }
+      expect(
+        await exact.checkSectionBoundary(
+          document,
+          deferred.boundaryCheck!.token
+        )
+      ).toBeNull();
+    } finally {
+      exact.dispose();
+    }
+  }, 180_000);
+
+  it('settles to the immediate verdict when its job wears the arena out', async () => {
+    const exact = await createExactKernelAdapter();
+    const native = RemusKernel.prototype.checkpointMemoryStats;
+    let worn = false;
+    const stats = vi
+      .spyOn(RemusKernel.prototype, 'checkpointMemoryStats')
+      .mockImplementation(function (this: RemusKernel) {
+        const real = JSON.parse(native.call(this)) as Record<string, number>;
+        // Past the recycle threshold from the moment the cut starts: the
+        // read when the job retires its scratch finds the arena exhausted.
+        return JSON.stringify(
+          worn
+            ? {
+                ...real,
+                allocatedSlots: HISTORY_ARENA_RECYCLE_RETIRED_SLOTS + 1,
+                retiredSlots: HISTORY_ARENA_RECYCLE_RETIRED_SLOTS
+              }
+            : real
+        );
+      });
+    try {
+      const document = withCylinders(
+        createProjectDocument('Worn', toUserId('user_section')),
+        [0, 10]
+      );
+      await exact.syncDocument(document);
+      const immediate = await exact.sectionOutline(document, at(3));
+      expect(lifetime(exact).historyArenaWear).toBe('fresh');
+      const deferred = await exact.sectionOutline(document, at(3), undefined, {
+        deferBoundaryCheck: true,
+        yieldControl: () => {
+          worn = true;
+        }
+      });
+      expect(lifetime(exact).historyArenaWear).toBe('exhausted');
+      worn = false;
+      expect(
+        await exact.checkSectionBoundary(
+          document,
+          deferred.boundaryCheck!.token
+        )
+      ).toEqual(immediate.regions.map((region) => region.boundary));
+      expect(lifetime(exact).historyArenaWear).toBe('fresh');
+    } finally {
+      stats.mockRestore();
       exact.dispose();
     }
   }, 180_000);
