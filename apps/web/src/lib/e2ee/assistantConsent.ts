@@ -69,6 +69,7 @@ const RECORDS = {
     copyVersion: ASSISTANT_CONSENT_COPY_VERSION,
     pin: 'openzcad:e2ee-assistant-consent-pin:v1:',
     seen: 'openzcad:e2ee-assistant-consent-seen:v1:',
+    strictPins: false,
     unverified:
       'The account’s copy of your assistant choice for this project did not verify with your keys, so it is not trusted and nothing is sent.',
     rollback:
@@ -81,6 +82,13 @@ const RECORDS = {
     copyVersion: LIVE_AGENT_CONSENT_COPY_VERSION,
     pin: 'openzcad:e2ee-live-agent-consent-pin:v1:',
     seen: 'openzcad:e2ee-live-agent-consent-seen:v1:',
+    /**
+     * The pin as it stands once the record verified, not as the read began
+     * (another tab may have pinned a newer one meanwhile), and at the
+     * pinned sequence only the record this device verified: two devices
+     * can sign opposite choices from one floor, and the server holds both.
+     */
+    strictPins: true,
     unverified:
       'The account’s copy of your local agent choice for this project did not verify with your keys, so it is not trusted and nothing is sent.',
     rollback:
@@ -451,6 +459,21 @@ async function verify(
       message: recordsOf(ctx).rollback,
       floor
     };
+  }
+  if (recordsOf(ctx).strictPins) {
+    const now = await ctx.pins.read(ctx.userId, projectId);
+    const seen = await ctx.pins.seen?.(ctx.userId, projectId);
+    if (
+      (now !== null && opened.sequence < now) ||
+      (seen?.sequence === opened.sequence && seen.record !== stored.record)
+    ) {
+      return {
+        kind: 'refused',
+        reason: 'rollback',
+        message: recordsOf(ctx).rollback,
+        floor: Math.max(floor, now ?? 0)
+      };
+    }
   }
   await ctx.pins.write(ctx.userId, projectId, opened.sequence);
   const verified: AssistantConsentState = {

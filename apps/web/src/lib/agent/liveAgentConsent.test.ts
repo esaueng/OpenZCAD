@@ -288,6 +288,94 @@ describe('the live agent consent', () => {
     });
   });
 
+  it('an Allow in flight never undoes a Revoke made meanwhile (another tab’s included)', async () => {
+    const { deps, agent } = account();
+    let land!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      land = resolve;
+    });
+    const save = agent.api.save;
+    agent.api.save = async (projectId, request) => {
+      const answer = await save(projectId, request);
+      await gate;
+      return answer;
+    };
+    const allowing = allowLiveAgentConsent(USER, PROJECT, 0, deps);
+    await Promise.resolve();
+    // The account already stores the Allow; the Revoke's write fails.
+    stopLiveAgentConsent(USER, PROJECT);
+    land();
+    await expect(allowing).resolves.toBe(false);
+    await expect(
+      checkLiveAgentConsent(USER, PROJECT, deps)
+    ).resolves.toMatchObject({ kind: 'ask' });
+  });
+
+  it('refuses a read that a newer pin overtook while it was in flight', async () => {
+    const { deps, agent, agentCtx } = account();
+    await allowLiveAgentConsent(USER, PROJECT, 0, deps);
+    const allowance = agent.rows.get(PROJECT)!;
+    let land!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      land = resolve;
+    });
+    const read = agentCtx.pins.read.bind(agentCtx.pins);
+    let pinRead!: () => void;
+    const pinWasRead = new Promise<void>((resolve) => {
+      pinRead = resolve;
+    });
+    agentCtx.pins.read = async (...args) => {
+      const pin = await read(...args);
+      pinRead();
+      return pin;
+    };
+    agent.api.load = async () => {
+      await gate;
+      return { consent: allowance };
+    };
+    const checking = checkLiveAgentConsent(USER, PROJECT, deps);
+    // The read has its pin (1) and waits for the account's answer.
+    await pinWasRead;
+    // Another tab read a revocation at sequence 2 and pinned it.
+    await agentCtx.pins.write(USER, PROJECT, 2);
+    land();
+    await expect(checking).resolves.toMatchObject({ kind: 'ask', floor: 2 });
+  });
+
+  it('refuses another record at the sequence this device verified', async () => {
+    const { deps, agent, agentCtx } = account();
+    await allowLiveAgentConsent(USER, PROJECT, 0, deps);
+    // This device revokes at sequence 2 and verifies it.
+    const revoked = await consentModule.saveAssistantConsent(
+      agentCtx,
+      PROJECT,
+      { allowed: false, route: '' },
+      1
+    );
+    expect(revoked).toMatchObject({ kind: 'verified', sequence: 2 });
+    // Another device signed an Allow from the same floor; the server serves
+    // that losing record at the same sequence.
+    const rival = encodeLiveAgentConsent({
+      userId: USER,
+      projectId: PROJECT,
+      allowed: true,
+      copyVersion: LIVE_AGENT_CONSENT_COPY_VERSION,
+      route: LIVE_AGENT_CONSENT_ROUTE,
+      sequence: 2
+    });
+    agent.rows.set(PROJECT, {
+      ...agent.rows.get(PROJECT)!,
+      record: toBase64Url(rival),
+      recordMac: toBase64Url(await macLiveAgentConsent(ACCOUNT_KEY, rival)),
+      allowed: true,
+      route: LIVE_AGENT_CONSENT_ROUTE,
+      revokedAt: null
+    });
+    await expect(
+      checkLiveAgentConsent(USER, PROJECT, deps)
+    ).resolves.toMatchObject({ kind: 'ask' });
+  });
+
   it('cannot connect while encryption is locked on this device', async () => {
     await expect(
       checkLiveAgentConsent(USER, PROJECT, { context: () => null })

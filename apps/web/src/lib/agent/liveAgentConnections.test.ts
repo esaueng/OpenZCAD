@@ -402,6 +402,37 @@ describe('an encrypted project’s consent while connected', () => {
     expect(made[0]?.closed).toBe(true);
   });
 
+  it('a Revoke while the consent dialog is open ends the card, here or in another tab', async () => {
+    for (const revoke of [
+      (manager: LiveAgentConnections) => manager.consentStopped('p1'),
+      (manager: LiveAgentConnections) =>
+        manager.consentStopped(null, {
+          key: `${LIVE_AGENT_STOP_PREFIX}user-1:p1`,
+          newValue: 'm1'
+        })
+    ]) {
+      const relay = fakeRelayModule();
+      const { createSession } = sessions();
+      const manager = new LiveAgentConnections({
+        loadRelay: async () => relay,
+        createSession,
+        report: () => undefined
+      });
+      const id = await manager.open({
+        path: 'link',
+        slotId: SLOT,
+        secret: pairingSecret()
+      });
+      manager.approve(id, 'read', { id: 'p1', name: 'P', consent: true });
+      expect(manager.list()[0]?.phase).toBe('consenting');
+      revoke(manager);
+      expect(manager.list()[0]?.phase).toBe('ended');
+      // An Allow that lands afterwards starts nothing.
+      await manager.release(id, host(), { check: async () => true });
+      expect(createSession).not.toHaveBeenCalled();
+    }
+  });
+
   it('verifies again when another tab changes a consent', async () => {
     const { manager } = await consentSession(async () => false);
     manager.consentStopped(null);

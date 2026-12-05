@@ -496,19 +496,31 @@ export class LiveAgentConnections {
     projectId: string | null,
     change?: { key: string | null; newValue: string | null }
   ): void {
+    // The project a connection holds consent for, or is asking it for: a
+    // Revoke while the dialog is open ends that card too, before an Allow
+    // in flight can start the session.
+    const held = (connection: Connection) =>
+      connection.consent?.projectId ??
+      (connection.view.phase === 'consenting'
+        ? (connection.view.projectId ?? null)
+        : null);
     // Another tab's Revoke names the project in its mark: it holds even if
     // that tab's revocation never reached the account.
     if (projectId === null && change) {
       for (const connection of this.connections.values()) {
-        const consent = connection.consent;
+        const project = held(connection);
         if (
-          consent &&
-          isLiveAgentStopFor(change.key, change.newValue, consent.projectId)
+          project !== null &&
+          isLiveAgentStopFor(change.key, change.newValue, project)
         )
           this.finish(connection, CONSENT_WITHDRAWN);
       }
     }
     for (const connection of this.connections.values()) {
+      if (projectId !== null && held(connection) === projectId) {
+        this.finish(connection, CONSENT_WITHDRAWN);
+        continue;
+      }
       const consent = connection.consent;
       if (!consent || connection.view.phase === 'ended') continue;
       if (projectId === consent.projectId) {

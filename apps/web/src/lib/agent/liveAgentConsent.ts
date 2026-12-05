@@ -12,7 +12,8 @@ import { LIVE_AGENT_CONSENT_ROUTE } from '@openzcad/shared';
 import type * as ConsentModule from '../e2ee/assistantConsent';
 import {
   clearLiveAgentConsentStop,
-  liveAgentConsentStopped
+  liveAgentConsentStopped,
+  liveAgentStopToken
 } from './liveAgentConsentStops';
 
 type Module = typeof ConsentModule;
@@ -95,6 +96,8 @@ export async function allowLiveAgentConsent(
   floor: number,
   deps: LiveAgentConsentDeps = {}
 ): Promise<boolean> {
+  // Taken before anything is awaited: a Revoke from here on wins.
+  const token = liveAgentStopToken(userId, projectId);
   const opened = await context(userId, deps);
   if (!opened) throw new Error(LOCKED);
   const state = await opened.module.saveAssistantConsent(
@@ -103,7 +106,8 @@ export async function allowLiveAgentConsent(
     { allowed: true, route: LIVE_AGENT_CONSENT_ROUTE },
     floor
   );
-  const permits = opened.module.liveAgentConsentPermits(state);
-  if (permits) clearLiveAgentConsentStop(userId, projectId);
-  return permits;
+  return (
+    opened.module.liveAgentConsentPermits(state) &&
+    clearLiveAgentConsentStop(userId, projectId, token)
+  );
 }

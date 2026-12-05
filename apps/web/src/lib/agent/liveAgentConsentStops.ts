@@ -22,6 +22,8 @@ type StopStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 const scope = (userId: string, projectId: string) => `${userId}:${projectId}`;
 /** Marks this page holds even where storage refuses a write. */
 const stoppedHere = new Set<string>();
+/** Revokes made in this page, per project: part of the stop token. */
+const generations = new Map<string, number>();
 
 function defaultStorage(): StopStorage | null {
   try {
@@ -45,7 +47,9 @@ export function stopLiveAgentConsent(
   projectId: string,
   storage: StopStorage | null = defaultStorage()
 ): void {
-  stoppedHere.add(scope(userId, projectId));
+  const key = scope(userId, projectId);
+  stoppedHere.add(key);
+  generations.set(key, (generations.get(key) ?? 0) + 1);
   try {
     // A new value every time: other tabs see a change, not a repeat.
     storage?.setItem(
@@ -80,18 +84,46 @@ export function liveAgentConsentStopped(
   }
 }
 
-/** An Allow on this device that the account stored and verified. */
-export function clearLiveAgentConsentStop(
+/**
+ * Which Revoke, if any, is in force for the project now: this page's count
+ * and the shared mark. An Allow takes it before it starts and clears the
+ * stop only while it is unchanged, so a Revoke made meanwhile, here or in
+ * another tab, is never undone by an Allow that was already in flight.
+ */
+export function liveAgentStopToken(
   userId: string,
   projectId: string,
   storage: StopStorage | null = defaultStorage()
-): void {
+): string {
+  const key = scope(userId, projectId);
+  let mark: string | null;
+  try {
+    mark = storage?.getItem(LIVE_AGENT_STOP_PREFIX + key) ?? null;
+  } catch {
+    mark = null;
+  }
+  return JSON.stringify([generations.get(key) ?? 0, mark]);
+}
+
+/**
+ * An Allow on this device that the account stored and verified, begun
+ * under `token`. False, clearing nothing, when a Revoke came since: the
+ * Allow then does not count.
+ */
+export function clearLiveAgentConsentStop(
+  userId: string,
+  projectId: string,
+  token: string,
+  storage: StopStorage | null = defaultStorage()
+): boolean {
+  if (liveAgentStopToken(userId, projectId, storage) !== token) return false;
   stoppedHere.delete(scope(userId, projectId));
   try {
     storage?.removeItem(LIVE_AGENT_STOP_PREFIX + scope(userId, projectId));
   } catch {
     // A mark left behind only asks again.
   }
+  return true;
 }
 
 /**
@@ -113,4 +145,5 @@ export function isLiveAgentStopFor(
 
 export function resetLiveAgentConsentStopsForTests(): void {
   stoppedHere.clear();
+  generations.clear();
 }
