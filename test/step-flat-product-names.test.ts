@@ -107,6 +107,20 @@ ${product(100, 'Assembly', 210)}
     expect(flatStepProductNames(subtyped, 1, [0])).toEqual([null]);
   });
 
+  it('keeps a resolved name beside other definitions of the same representation', () => {
+    const aspect = step(`
+${product(110, 'Bolt', 211)}
+#120=SHAPE_ASPECT('thread','',#113,.F.);
+#121=PROPERTY_DEFINITION('','',#120);
+#122=SHAPE_DEFINITION_REPRESENTATION(#121,#211);
+#130=PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS('','',#111,#1,());
+#131=PRODUCT_DEFINITION_SHAPE('','',#130);
+#132=SHAPE_DEFINITION_REPRESENTATION(#131,#211);
+#211=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#301),#1);
+#301=MANIFOLD_SOLID_BREP('',#1);`);
+    expect(flatStepProductNames(aspect, 1, [0])).toEqual(['Bolt']);
+  });
+
   it('does not align by position when the declared root count disagrees', () => {
     expect(flatStepProductNames(assembly, 6, [0, 1])).toBeUndefined();
     expect(flatStepProductNames(assembly, 4, [0, 1])).toBeUndefined();

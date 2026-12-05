@@ -282,16 +282,16 @@ export function flatStepProductNames(
       seen.product = null;
     }
   };
-  // A representation some definition owns, whose product this reader cannot
-  // resolve (a complex or subtyped definition, say), is owned by an unknown
-  // product: it must not inherit a placing assembly's name instead.
+  // A representation a product definition's shape owns, whose product this
+  // reader cannot resolve (a complex or subtyped definition, say), is owned
+  // by an unknown product: it must not inherit a placing assembly's name
+  // instead. A resolved owner of the same representation still names it,
+  // and other definitions (a shape aspect's property) own nothing here.
   const unresolved: number[] = [];
   for (const [shape, representation] of owners) {
     const shapeLink = definitions.get(shape);
-    const definition =
-      shapeLink?.kind === 'PRODUCT_DEFINITION_SHAPE'
-        ? definitions.get(shapeLink.target)
-        : undefined;
+    if (shapeLink?.kind !== 'PRODUCT_DEFINITION_SHAPE') continue;
+    const definition = definitions.get(shapeLink.target);
     const formation =
       definition?.kind === 'PRODUCT_DEFINITION'
         ? definitions.get(definition.target)
@@ -306,7 +306,8 @@ export function flatStepProductNames(
       unresolved.push(representation);
     }
   }
-  for (const representation of unresolved) discover(representation, 0, null);
+  for (const representation of unresolved)
+    if (!nearest.has(representation)) discover(representation, 0, null);
   for (const entity of queue) {
     const { distance, product } = nearest.get(entity)!;
     for (const child of descendants.get(entity) ?? []) {
