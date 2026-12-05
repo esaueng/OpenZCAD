@@ -1217,6 +1217,34 @@ describe('agent API live-only tools (L21)', () => {
     expect(answer?.error?.code).toBe(JSON_RPC_INVALID_PARAMS);
   });
 
+  it('answers a live session’s out-of-scope history-text tool with a scope refusal', async () => {
+    const { api: read } = api({ scope: 'read', live: new FakeLive() });
+    expect(read.knows('apply_history_text')).toBe(true);
+    const session = new McpSession({
+      api: read,
+      serverInfo: { name: 'test', version: '0' }
+    });
+    await session.handle({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: { protocolVersion: '2025-06-18' }
+    });
+    const answer = await session.handle({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: {
+        name: 'apply_history_text',
+        arguments: { project: 'block', expectedVersion: 1, text: 'x' }
+      }
+    });
+    expect(answer?.error).toBeUndefined();
+    expect((answer?.result as AgentToolResult).structuredContent).toMatchObject(
+      { ok: false, error: 'scope' }
+    );
+  });
+
   it('lists them by scope, with their annotations', () => {
     const live = new FakeLive();
     const listed = (scope: 'read' | 'preflight' | 'edit') =>

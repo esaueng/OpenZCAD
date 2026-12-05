@@ -124,14 +124,15 @@ describe('the agent preview path in App.tsx', () => {
   });
 
   it('draws a sheet preview only on the document version it was checked on', () => {
-    // It replaces the sheet's annotations: over a later edit it would hide it.
+    // It replaces the sheet's annotations: over a later edit, or a copy
+    // adopted at the same version (Use the cloud version), it would hide it.
     expect(app).toMatch(
-      /const shownDrawingPreview =\s*drawingPreview\?\.version === doc\?\.version \? drawingPreview : null;/
+      /const shownDrawingPreview =\s*drawingPreview\?\.version === doc\?\.version &&\s*drawingPreview\?\.drawings === doc\?\.drawings\s*\?\s*drawingPreview\s*:\s*null;/
     );
     expect(app).toMatch(/previewAnnotations=\{shownDrawingPreview\}/);
     expect(app).not.toMatch(/previewAnnotations=\{drawingPreview\}/);
     expect(app).toMatch(
-      /setDrawingPreview\(\{\s*sheetId: sheet\.sheetId,\s*annotations: sheet\.annotations \?\? \[\],\s*version: current\.version\s*\}\)/
+      /setDrawingPreview\(\{\s*sheetId: sheet\.sheetId,\s*annotations: sheet\.annotations \?\? \[\],\s*version: current\.version,\s*drawings: current\.drawings\s*\}\)/
     );
   });
 });

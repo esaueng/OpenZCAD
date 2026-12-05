@@ -979,13 +979,13 @@ export function createAgentApi(options: AgentApiOptions): AgentApi {
   return {
     scope,
     tools: () => allTools.filter((tool) => scopeAllows(scope, tool.scope)),
-    // The file server's out-of-scope history-text tools keep answering as
+    // A live session answers every tool it serves with a scope refusal; the
+    // file server's out-of-scope history-text tools keep answering as
     // unknown, as they always have.
     knows: (name) =>
-      (live
-        ? [...AGENT_TOOL_DEFINITIONS, ...LIVE_AGENT_TOOL_DEFINITIONS]
-        : AGENT_TOOL_DEFINITIONS
-      ).some((tool) => tool.name === name),
+      (live ? allTools : AGENT_TOOL_DEFINITIONS).some(
+        (tool) => tool.name === name
+      ),
     async call(name, rawArgs) {
       const definition = allTools.find((tool) => tool.name === name);
       if (!definition) throw new Error(`Unknown tool "${name}".`);
