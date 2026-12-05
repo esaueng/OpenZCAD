@@ -94,18 +94,28 @@ export function useSectionSourceFollow(
   useEffect(() => {
     if (!wantsFollower) return;
     let current = true;
-    void loadFollower().then(
-      (loadedFollower) => {
-        if (current) setLoaded(() => loadedFollower);
-      },
-      // A chunk that failed to load leaves the cut where it was, as before
-      // following existed; the next cut with a source tries again.
-      () => undefined
-    );
+    let loading = false;
+    const load = () => {
+      if (loading) return;
+      loading = true;
+      void loadFollower().then(
+        (loadedFollower) => {
+          if (current) setLoaded(() => loadedFollower);
+        },
+        () => {
+          // Vite reports the failure globally. Wait for a new cut or a
+          // connection event before trying the import again.
+          loading = false;
+        }
+      );
+    };
+    window.addEventListener('online', load);
+    load();
     return () => {
       current = false;
+      window.removeEventListener('online', load);
     };
-  }, [wantsFollower]);
+  }, [section, wantsFollower]);
   useEffect(() => {
     const { follow, demandLineage, move, shown } = latest.current;
     const kept = section;

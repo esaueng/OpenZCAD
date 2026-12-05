@@ -1,4 +1,4 @@
-import { renderHook, waitFor } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
 import { useEffect, useRef, useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import type { BodyId, GeometryBodyRepresentation } from '@openzcad/shared';
@@ -60,7 +60,7 @@ function renderFollow(
           setSection((current) => (current === kept ? next : current));
         }
       });
-      return { note, section };
+      return { note, section, setSection };
     },
     { initialProps: { model: initial } }
   );
@@ -103,6 +103,40 @@ describe('useSectionSourceFollow', () => {
       normal: [0, 0, 1]
     });
   });
+
+  it.each(['cut change', 'online'] as const)(
+    'retries a failed resolver load on %s',
+    async (trigger) => {
+      const fail = vi.fn(() => {
+        throw new TypeError('Failed to fetch dynamically imported module');
+      });
+      vi.doMock('../lib/sectionSourceFollow', fail);
+      const { result, rerender, move } = renderFollow(
+        { version: 1, bodies: [box(16)], settled: true },
+        demanded,
+        { lazy: true }
+      );
+      try {
+        await act(() => vi.dynamicImportSettled());
+        expect(fail).toHaveBeenCalledTimes(1);
+        expect(move).not.toHaveBeenCalled();
+      } finally {
+        vi.doUnmock('../lib/sectionSourceFollow');
+      }
+      // A render with a new geometry identity is not a retry trigger.
+      rerender({ model: { version: 2, bodies: [box(16)], settled: true } });
+      await act(() => vi.dynamicImportSettled());
+      expect(move).not.toHaveBeenCalled();
+
+      act(() => {
+        if (trigger === 'online') window.dispatchEvent(new Event('online'));
+        else
+          result.current.setSection({ ...result.current.section, offset: -1 });
+      });
+      await waitFor(() => expect(move).toHaveBeenCalledTimes(1));
+      expect(result.current.section.basis?.origin[2]).toBe(16);
+    }
+  );
 
   it('waits for the settled model rather than chasing a preview', () => {
     const { rerender, move } = renderFollow(

@@ -53,7 +53,7 @@ export type SectionSourcePlane =
       status: 'resolved';
       basis: SectionPlaneBasis;
       /**
-       * Found again on a face, whose normal's sign the resolver guesses
+       * Found again from a face, whose normal's sign the resolver guesses
        * from the frame it was first attached with: a cut on it is turned
        * to face the way it did (see `facing`).
        */
@@ -100,7 +100,14 @@ export function resolveSectionSource(
       return lost('gone');
     }
     const frame = document.derived.datumFrames?.[ref.datumFeatureId];
-    return frame ? resolved(frame) : lost('unresolved');
+    if (!frame) return lost('unresolved');
+    const { definition } = feature.data;
+    return resolved(
+      frame,
+      definition.kind === 'offset' &&
+        definition.source.type === 'face' &&
+        definition.source.faceReference !== undefined
+    );
   }
   const document = ref.type === 'face' ? documents.faces : documents.datums;
   if (!document) return lost('gone');
@@ -205,10 +212,10 @@ export function followSectionSource(
       ...(bodyId ? { bodyId } : {})
     };
   }
-  // Only a face's normal is found again with a guessed sign (its first
-  // attachment is the seed), whether the cut is on the face or on a sketch
-  // drawn on it; a datum's, or a sketch's on a datum or an origin plane,
-  // is authored, and one turned past square carries its cut over with it.
+  // A face resolver can change the sign when the normal crosses the seed's
+  // hemisphere. A cut inherits that ambiguity from a picked face, a sketch
+  // on it, or a datum offset from it. Keep the cut's side and use the
+  // rebuilt plane's origin. Authored frames carry the cut as they turn.
   const basis = plane.onFace
     ? facing(plane.basis, section.basis?.normal)
     : plane.basis;

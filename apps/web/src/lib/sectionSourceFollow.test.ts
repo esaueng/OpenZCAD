@@ -8,6 +8,7 @@ import {
   findFeature,
   listFeaturesInOrder
 } from '@openzcad/document-core';
+import { offsetDatumPlane } from '@openzcad/geometry';
 import type {
   FaceTopology,
   GeometryBodyRepresentation,
@@ -26,7 +27,12 @@ import {
   pickedTop,
   topFace
 } from '../test/sectionSourceFixture';
-import { sectionCutOnDatum, sectionCutOnSketch } from './sectionPlanePick';
+import {
+  sectionCutOnDatum,
+  sectionCutOnSketch,
+  strictPlaneOffset
+} from './sectionPlanePick';
+import { resolvedSketchPlaneBasis } from './sketch/planeBasis';
 import { scaledSectionView } from './storedUnitView';
 import {
   followSectionSource,
@@ -341,6 +347,71 @@ function turnedTop(degrees: number): GeometryBodyRepresentation {
 }
 
 describe('followSectionSource keeps the side it cuts away', () => {
+  it.each([false, true])(
+    'when a datum is offset from a face turning past square (reversed: %s)',
+    (reverseNormal) => {
+      const { ref } = faceSource(pickedTop(10));
+      const { faceReference, sourceCentroid } = ref;
+      if (!faceReference || !sourceCentroid) {
+        throw new Error('The datum needs a qualified face.');
+      }
+      const { document, featureId } = addDatumPlane(
+        { ...built([]), bodyOrder: [bodyId] },
+        {
+          name: 'Offset from top',
+          definition: {
+            kind: 'offset',
+            source: { ...ref, faceReference, sourceCentroid },
+            offset: 2,
+            reverseNormal
+          }
+        }
+      );
+      // Resolve and offset the attachment as the exact datum builder does.
+      const at = (degrees: number) => {
+        const body = turnedTop(degrees);
+        const model = {
+          ...document,
+          derived: {
+            ...document.derived,
+            bodyRepresentations: built([body]).derived.bodyRepresentations
+          }
+        };
+        const frame = offsetDatumPlane(
+          resolvedSketchPlaneBasis(model, ref, strictPlaneOffset(model), 'Top'),
+          2,
+          reverseNormal
+        );
+        model.derived.datumFrames = { [featureId]: frame };
+        return { model, frame, body };
+      };
+      const before = at(89);
+      const after = at(91);
+      expect(before.frame.normal.x * after.frame.normal.x).toBeLessThan(-0.99);
+      const pick = sectionCutOnDatum(before.model, featureId, [before.body]);
+      if (!pick.ok) throw new Error(pick.reason);
+      const kept = { ...pick.section, offset: -1, flipped: true };
+      const follow = followSectionSource(kept, onFaces(after.model), [
+        after.body
+      ]);
+      expect(follow).toMatchObject({
+        kind: 'moved',
+        section: {
+          basis: {
+            origin: [
+              after.frame.origin.x,
+              after.frame.origin.y,
+              after.frame.origin.z
+            ],
+            normal: [-after.frame.normal.x, 0, -after.frame.normal.z]
+          },
+          offset: kept.offset,
+          flipped: kept.flipped
+        }
+      });
+    }
+  );
+
   it('when the face turns past square to where it was picked', () => {
     const picked = pickedTop(10);
     const at89 = turnedTop(89);
