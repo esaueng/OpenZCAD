@@ -35,6 +35,8 @@ class BridgedSocket extends RelayTestSocket {
   }
 
   private write(frame: Buffer): void {
+    // After this end's close nothing more reaches it, as in Workers.
+    if (this.tcp?.writableEnded) return;
     if (this.tcp) this.tcp.write(frame);
     else this.pending.push(frame);
   }

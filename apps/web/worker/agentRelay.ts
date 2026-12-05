@@ -56,6 +56,11 @@ export const AGENT_RELAY_UNPAIRED_MS = 5 * 60_000;
 /** A paired session ends after this long without a frame either way. */
 export const AGENT_RELAY_IDLE_MS = 30 * 60_000;
 /**
+ * How long a closed end's last frames may take to cross before the alarm
+ * ends the session anyway (only a stalled reservation takes this long).
+ */
+export const AGENT_RELAY_CLOSE_DRAIN_MS = 30_000;
+/**
  * How often a paired session re-checks that the claiming session is still
  * signed in (and the account not being erased). Sign-out ends the relay
  * session within this interval.
@@ -346,6 +351,8 @@ export class AgentRelay extends DurableObject {
    * (`webSocketClose`). They may be gone from the live socket list already.
    */
   private readonly closing = new Set<WebSocket>();
+  /** When the first of `closing` closed. */
+  private closingSince = 0;
   /** The account whose claim is between admission and pairing. */
   private claiming: string | null = null;
 
@@ -674,6 +681,17 @@ export class AgentRelay extends DurableObject {
         }
         return;
       }
+      if (!this.socket(to) && this.closingEnd(to)) {
+        // The receiver closed while the reservation ran: this frame goes
+        // nowhere, so it needs no budget (and must not end the session
+        // before what the closing end sent has crossed).
+        if (grant.granted > 0) {
+          await this.accounts(session.accountId)
+            .refund(session.accountId, grant.period, grant.granted)
+            .catch(() => {});
+        }
+        return;
+      }
       if (grant.granted <= 0) {
         // Refused for the month it was asked in. If that month has since
         // closed, ask the new one; otherwise the budget is spent.
@@ -715,6 +733,7 @@ export class AgentRelay extends DurableObject {
     // the session ends: its last frame is usually the channel's
     // authenticated close, which tells the other end the session ended on
     // purpose rather than being cut. Forwarding never rejects.
+    if (this.closing.size === 0) this.closingSince = Date.now();
     this.closing.add(socket);
     await this.forwarding;
     await this.end('peer-closed', AGENT_RELAY_CLOSE.peerClosed, socket);
@@ -746,8 +765,18 @@ export class AgentRelay extends DurableObject {
       }
       return;
     }
-    // A close is draining what its end sent; that close ends the session.
-    if (this.closing.size > 0) return;
+    // A close is draining what its end sent; that close ends the session,
+    // unless the drain stalls (a reservation that never settles): then the
+    // alarm ends it after AGENT_RELAY_CLOSE_DRAIN_MS.
+    if (
+      this.closing.size > 0 &&
+      now - this.closingSince < AGENT_RELAY_CLOSE_DRAIN_MS
+    ) {
+      await this.relayContext.storage.setAlarm(
+        this.closingSince + AGENT_RELAY_CLOSE_DRAIN_MS
+      );
+      return;
+    }
     const tab = this.tabSession();
     if (!tab || !this.socket('shim')) {
       await this.end('peer-gone', AGENT_RELAY_CLOSE.peerClosed);
