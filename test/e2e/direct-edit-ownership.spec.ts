@@ -563,7 +563,7 @@ test('the compact workspace reopens a set-aside refusal from History and its hea
   await settings.getByLabel('Find a setting').fill('Layout');
   await settings
     .getByRole('radiogroup', { name: 'Layout' })
-    .getByRole('radio', { name: 'Phone (preview)' })
+    .getByRole('radio', { name: 'Phone', exact: true })
     .check();
   await settings
     .getByRole('button', { name: /^Close settings and go back/ })

@@ -8370,20 +8370,24 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
           <p>
             Front, top, side and isometric views, ready for PDF or SVG.
           </p>
-          <button
-            type="button"
-            className="primary"
-            onClick={createSheet}
-            disabled={!editable || geometryPending}
-            title={
-              editDisabledReason ??
-              (geometryPending
-                ? 'Waiting for the model to finish updating.'
-                : undefined)
-            }
-          >
-            <Plus size={14} aria-hidden="true" /> New drawing sheet
-          </button>
+          {/* On the phone the tray's New sheet, in thumb reach, is the one
+              way to start: a second button here asked the same twice. */}
+          {compact ? null : (
+            <button
+              type="button"
+              className="primary"
+              onClick={createSheet}
+              disabled={!editable || geometryPending}
+              title={
+                editDisabledReason ??
+                (geometryPending
+                  ? 'Waiting for the model to finish updating.'
+                  : undefined)
+              }
+            >
+              <Plus size={14} aria-hidden="true" /> New drawing sheet
+            </button>
+          )}
         </div>
       </section>
     );

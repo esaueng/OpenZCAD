@@ -348,6 +348,15 @@
   margin: 0 4px 4px 0;
 }
 
+/* The card's name and date keep clear of that 44px ⋯ and its 4px margin:
+   the regular card's 40px edge let a long name ("Pipe Flange (copy)") run
+   under it. */
+.start-screen[data-shell='compact']
+  .start-tile-grid:not(.is-list)
+  .start-tile-body {
+  padding-right: calc(var(--compact-target) + 4px + var(--sp-1));
+}
+
 .start-screen[data-shell='compact'] .start-tile-pin {
   margin: 4px 4px 0 0;
 }
@@ -1282,6 +1291,21 @@
 .settings-page[data-shell='compact'] .settings-segmented span {
   min-width: var(--compact-target);
   min-height: var(--compact-target);
+}
+
+/* Every segmented choice spans its row, as Library card size does: Theme,
+   Interface density and Layout hugged their names, so three controls on
+   one page stood at three widths. Options share the row, each at least
+   its longest word. Under 360px a choice of long names still wraps
+   (settings.css). */
+@media (min-width: 360px) {
+  .settings-page[data-shell='compact'] .settings-segmented {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(min-content, 1fr);
+    width: 100%;
+    box-sizing: border-box;
+  }
 }
 
 .settings-page[data-shell='compact']

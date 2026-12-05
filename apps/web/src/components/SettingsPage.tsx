@@ -413,7 +413,7 @@ const DENSITY_OPTIONS: readonly SegmentOption<
 // the regular workspace until the compact one reaches every action.
 const LAYOUT_OPTIONS: readonly SegmentOption<LayoutPreference>[] = [
   { value: 'automatic', label: 'Automatic' },
-  { value: 'compact', label: 'Phone (preview)' },
+  { value: 'compact', label: 'Phone' },
   { value: 'full', label: 'Full' }
 ];
 
@@ -1683,10 +1683,7 @@ export function SettingsPage({
                     }
                   />
                 </SettingRow>
-                <SettingRow
-                  title="Layout"
-                  hint="This device only. Phone is an early preview."
-                >
+                <SettingRow title="Layout" hint="This device only.">
                   <Segmented
                     label="Layout"
                     value={layoutPreference}
