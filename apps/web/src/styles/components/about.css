@@ -45,8 +45,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  width: 32px;
+  height: 32px;
   padding: 0;
   color: var(--color-text-muted);
   border-radius: var(--radius-md);
@@ -84,14 +84,69 @@
 
 .about-highlights li {
   display: grid;
-  grid-template-columns: 16px minmax(0, 1fr);
+  grid-template-columns: 28px minmax(0, 1fr);
   gap: var(--sp-3);
   align-items: start;
 }
 
-.about-highlights li > svg {
-  margin-top: 2px;
+/* Each point's icon on a small accent-dim tile, so the list scans by its
+   icons and the bold titles beside them. */
+.about-highlight-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
   color: var(--color-accent);
+  background: var(--color-accent-dim);
+  border-radius: var(--radius-md);
+}
+
+/* ── Identity: the mark, what this is, and the exact build ── */
+.about-identity {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr);
+  gap: var(--sp-3);
+  align-items: center;
+  padding: var(--sp-3) var(--sp-4) 0;
+}
+
+.about-identity-mark {
+  display: inline-flex;
+  width: 44px;
+  height: 44px;
+}
+
+.about-identity-mark svg {
+  width: 100%;
+  height: 100%;
+}
+
+.about-identity-text {
+  display: grid;
+  gap: 2px;
+}
+
+.about-identity-lead {
+  margin: 0;
+  color: var(--color-text);
+  font-size: var(--fs-md);
+  line-height: 1.4;
+}
+
+.about-identity-build {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  margin: 0;
+  color: var(--color-text-subtle);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+  user-select: text;
+}
+
+.about-identity-commit {
+  font-family: var(--font-mono);
 }
 
 .about-highlights li > div {
@@ -103,7 +158,8 @@
   font-size: var(--fs-base);
 }
 
-.about-highlights span {
+/* The point's body; the icon tile beside it is a span too. */
+.about-highlights li > div > span {
   color: var(--color-text-muted);
   font-size: var(--fs-sm);
   line-height: 1.45;
@@ -126,32 +182,56 @@
   border-top: var(--border-thin);
 }
 
-.about-hint,
-.about-build {
+.about-hint {
   margin-right: auto;
   color: var(--color-text-subtle);
   font-size: var(--fs-xs);
 }
 
-.about-links a {
-  color: var(--color-text-muted);
-  font-size: var(--fs-sm);
+.about-links {
+  justify-content: flex-start;
+  gap: var(--sp-1) var(--sp-3);
 }
 
-.about-links a:hover {
-  color: var(--color-text);
+/* Source code, Privacy policy and Show welcome again: one kind of link,
+   an icon, a word and, for pages that leave the app, an out arrow. */
+.about-link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-height: 32px;
+  padding: 0 var(--sp-2);
+  color: var(--color-text-muted);
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-md);
+  font-size: var(--fs-sm);
+  text-decoration: none;
+}
+
+.about-link > svg {
+  flex: none;
+}
+
+.about-link-out {
+  color: var(--color-text-subtle);
+}
+
+@media (hover: hover) {
+  .about-link:hover {
+    color: var(--color-text);
+    background: var(--color-surface-hover);
+  }
 }
 
 .about-welcome-again {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
+  margin-left: auto;
 }
 
 .about-tabs {
   display: flex;
   gap: 2px;
-  padding: var(--sp-2) var(--sp-4) 0;
+  padding: var(--sp-3) var(--sp-4) 0;
 }
 
 .about-tabs button {
@@ -265,4 +345,213 @@
   .about-hint {
     flex-basis: 100%;
   }
+}
+
+/* ── Phone: a full-screen page, not a card ──────────────────
+   The compact shell marks <html> (lib/compactDocument.ts). A floating card
+   ran under the status bar and the island and cut its own foot off; the
+   page takes the whole screen inside the safe areas, with the compact
+   type, 44px targets and its links as rows. */
+:root[data-shell='compact'] .modal-backdrop.about-backdrop {
+  padding: 0;
+  align-items: stretch;
+  backdrop-filter: none;
+}
+
+:root[data-shell='compact'] .about-dialog {
+  width: 100%;
+  max-height: none;
+  height: 100%;
+  /* One scroller for the whole page: on a short screen (a phone on its
+     side) the links at the foot scroll into reach under the sticky head
+     instead of being squeezed out of a fixed footer. */
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  /* What the browser scrolls a focused control clear of: the sticky head
+     above, its 52px past the island's inset. */
+  scroll-padding-top: calc(env(safe-area-inset-top) + 52px + var(--sp-2));
+  scroll-padding-bottom: calc(env(safe-area-inset-bottom) + var(--sp-2));
+  padding: env(safe-area-inset-top) env(safe-area-inset-right)
+    env(safe-area-inset-bottom) env(safe-area-inset-left);
+  background: var(--color-bg);
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+:root[data-shell='compact'] .about-header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  flex: none;
+  min-height: 52px;
+  padding: 0 var(--sp-1) 0 var(--sp-3);
+  background: var(--color-bg);
+}
+
+:root[data-shell='compact'] .about-header h2 {
+  font-size: 22px;
+  font-weight: var(--fw-semibold);
+}
+
+:root[data-shell='compact'] .about-close {
+  width: 44px;
+  height: 44px;
+  border-radius: 999px;
+}
+
+:root[data-shell='compact'] .about-identity {
+  grid-template-columns: 56px minmax(0, 1fr);
+  padding: var(--sp-2) var(--sp-3) var(--sp-1);
+}
+
+:root[data-shell='compact'] .about-identity-mark {
+  width: 56px;
+  height: 56px;
+}
+
+:root[data-shell='compact'] .about-tabs {
+  gap: 2px;
+  margin: var(--sp-3) var(--sp-3) 0;
+  padding: 2px;
+  background: var(--color-surface-2);
+  border-radius: var(--radius-md);
+}
+
+:root[data-shell='compact'] .about-tabs button {
+  flex: 1 1 0;
+  min-height: var(--compact-target, 44px);
+  border-radius: calc(var(--radius-md) - 2px);
+}
+
+:root[data-shell='compact'] .about-body {
+  flex: 1 0 auto;
+  padding: var(--sp-4) var(--sp-3);
+  overflow: visible;
+}
+
+:root[data-shell='compact'] .about-overview {
+  gap: var(--sp-4);
+}
+
+:root[data-shell='compact'] .about-highlights {
+  gap: var(--sp-4);
+}
+
+:root[data-shell='compact'] .about-highlights li {
+  grid-template-columns: 36px minmax(0, 1fr);
+}
+
+:root[data-shell='compact'] .about-highlight-icon {
+  width: 36px;
+  height: 36px;
+}
+
+:root[data-shell='compact'] .about-highlight-icon svg {
+  width: 20px;
+  height: 20px;
+}
+
+:root[data-shell='compact'] .about-highlights li > div {
+  gap: 4px;
+  padding-top: 6px;
+}
+
+:root[data-shell='compact'] .about-note {
+  padding: var(--sp-3);
+  color: var(--color-text-muted);
+  background: var(--color-surface);
+  border-radius: var(--radius-md);
+}
+
+/* The links as one grouped list at the foot, each a full-width row. */
+:root[data-shell='compact'] .about-links {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  margin: 0 var(--sp-3) var(--sp-3);
+  padding: 0;
+  background: var(--color-surface);
+  flex: none;
+  border-top: 0;
+  border-radius: var(--radius-lg);
+}
+
+/* The group's rounded ends without clipping it, so a row's focus ring
+   (drawn outside the row) stays whole. */
+:root[data-shell='compact'] .about-link:first-child {
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+}
+
+:root[data-shell='compact'] .about-link:last-child {
+  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+}
+
+:root[data-shell='compact'] .about-link:only-child {
+  border-radius: var(--radius-lg);
+}
+
+:root[data-shell='compact'] .about-link {
+  min-height: var(--compact-target, 44px);
+  padding: var(--sp-2) var(--sp-3);
+  gap: var(--sp-3);
+  color: var(--color-text);
+  border-radius: 0;
+  font-size: var(--fs-base);
+}
+
+:root[data-shell='compact'] .about-link + .about-link {
+  border-top: var(--border-thin);
+}
+
+:root[data-shell='compact'] .about-link > svg:first-child {
+  width: 20px;
+  height: 20px;
+  color: var(--color-accent);
+}
+
+:root[data-shell='compact'] .about-link-out {
+  margin-left: auto;
+}
+
+:root[data-shell='compact'] .about-welcome-again {
+  margin-left: 0;
+}
+
+/* The welcome on a phone: its answers side by side, held at the foot
+   while the page scrolls. Focus starts on Get started, and a held foot is
+   already in view, so the page opens at its top instead of scrolling past
+   the welcome's words to reach the button. */
+:root[data-shell='compact'] .welcome-dialog .about-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  flex: none;
+  padding: var(--sp-3);
+  background: var(--color-bg);
+}
+
+:root[data-shell='compact'] .welcome-dialog .about-actions > button {
+  flex: 1 1 0;
+  min-height: var(--compact-target, 44px);
+}
+
+/* Plans on a phone: the note and the button span the page like the rows
+   above them, and the table keeps room between its columns. */
+:root[data-shell='compact'] .about-plans {
+  justify-items: stretch;
+}
+
+:root[data-shell='compact'] .about-plans-table {
+  font-size: var(--fs-sm);
+}
+
+:root[data-shell='compact'] .about-plans-table th,
+:root[data-shell='compact'] .about-plans-table td {
+  padding: 10px var(--sp-1);
+}
+
+:root[data-shell='compact'] .about-upgrade {
+  min-height: var(--compact-target, 44px);
 }

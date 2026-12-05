@@ -2,7 +2,9 @@
    Loaded after every layout's own rules, so no host rule of equal weight
    repaints an on button: a rail button that is on, and the flyout items
    and tiles that arm a tool, are the solid accent, and what they hold
-   takes the on-accent colour with them. Two parts keep their own ground
+   takes the on-accent colour with them. The phone's are too: a tray
+   button, tool tile, selection verb, choice, relation chip or menu row
+   that is on, and the current mode in the mode menu. Two parts keep their own ground
    and are painted where they live: the view rail's count badge
    (inverted) and a sketch relation's name, which hangs outside its
    button. styles/primitivesContracts.test.ts holds the list and its
@@ -22,6 +24,16 @@ button.command-rail.selection-rail-verb[aria-pressed='true'],
 .sketch-modify-item.active,
 .sketch-modify-flyout .sketch-modify-item.active,
 .sketch-type-tile.active,
+.compact-tray-button.active,
+.compact-tray-button[aria-pressed='true'],
+.compact-tray-button[aria-checked='true'],
+.compact-tool-tile.active,
+.compact-verb[aria-pressed='true'],
+.compact-mode-item.active,
+.compact-choice[aria-pressed='true'],
+.compact-choice[aria-checked='true'],
+.compact-relation-chip[aria-pressed='true'],
+.compact-menu-row[aria-pressed='true'],
 .command-tile.active {
   color: var(--color-on-accent);
   background: var(--color-accent);
@@ -41,6 +53,16 @@ button.command-rail.selection-rail-verb[aria-pressed='true'],
     .sketch-point-relation.active,
     .sketch-modify-item.active,
     .sketch-type-tile.active,
+    .compact-tray-button.active,
+    .compact-tray-button[aria-pressed='true'],
+    .compact-tray-button[aria-checked='true'],
+    .compact-tool-tile.active,
+    .compact-verb[aria-pressed='true'],
+    .compact-mode-item.active,
+    .compact-choice[aria-pressed='true'],
+    .compact-choice[aria-checked='true'],
+    .compact-relation-chip[aria-pressed='true'],
+    .compact-menu-row[aria-pressed='true'],
     .command-tile.active
   )
   :not(.rail-count, .sketch-relation-name, .sketch-relation-name *) {
@@ -58,6 +80,16 @@ button.command-rail.selection-rail-verb[aria-pressed='true'],
   kbd {
   background: transparent;
   border-color: currentColor;
+}
+
+/* A phone tray button whose subject is on (a cut, hidden parts) marks it
+   with an accent dot, which an on button's fill would swallow. */
+.compact-tray-button.is-on:is(
+    .active,
+    [aria-pressed='true'],
+    [aria-checked='true']
+  )::after {
+  background: var(--color-on-accent);
 }
 
 /* ── Selected list rows (U13 owner decision 6) ────────────────
@@ -883,6 +915,16 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
     .sketch-modify-item.active,
     .sketch-modify-flyout .sketch-modify-item.active,
     .sketch-type-tile.active,
+    .compact-tray-button.active,
+    .compact-tray-button[aria-pressed='true'],
+    .compact-tray-button[aria-checked='true'],
+    .compact-tool-tile.active,
+    .compact-verb[aria-pressed='true'],
+    .compact-mode-item.active,
+    .compact-choice[aria-pressed='true'],
+    .compact-choice[aria-checked='true'],
+    .compact-relation-chip[aria-pressed='true'],
+    .compact-menu-row[aria-pressed='true'],
     .command-tile.active,
     .oz-segment:is(
       [aria-pressed='true'],
@@ -967,6 +1009,16 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
       .sketch-modify-item.active,
       .sketch-modify-flyout .sketch-modify-item.active,
       .sketch-type-tile.active,
+      .compact-tray-button.active,
+      .compact-tray-button[aria-pressed='true'],
+      .compact-tray-button[aria-checked='true'],
+      .compact-tool-tile.active,
+      .compact-verb[aria-pressed='true'],
+      .compact-mode-item.active,
+      .compact-choice[aria-pressed='true'],
+      .compact-choice[aria-checked='true'],
+      .compact-relation-chip[aria-pressed='true'],
+      .compact-menu-row[aria-pressed='true'],
       .command-tile.active,
       .oz-segment:is(
         [aria-pressed='true'],
@@ -1036,6 +1088,16 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
       .sketch-modify-item.active,
       .sketch-modify-flyout .sketch-modify-item.active,
       .sketch-type-tile.active,
+      .compact-tray-button.active,
+      .compact-tray-button[aria-pressed='true'],
+      .compact-tray-button[aria-checked='true'],
+      .compact-tool-tile.active,
+      .compact-verb[aria-pressed='true'],
+      .compact-mode-item.active,
+      .compact-choice[aria-pressed='true'],
+      .compact-choice[aria-checked='true'],
+      .compact-relation-chip[aria-pressed='true'],
+      .compact-menu-row[aria-pressed='true'],
       .command-tile.active,
       .oz-segment:is(
         [aria-pressed='true'],
@@ -1105,6 +1167,16 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
       .sketch-modify-item.active,
       .sketch-modify-flyout .sketch-modify-item.active,
       .sketch-type-tile.active,
+      .compact-tray-button.active,
+      .compact-tray-button[aria-pressed='true'],
+      .compact-tray-button[aria-checked='true'],
+      .compact-tool-tile.active,
+      .compact-verb[aria-pressed='true'],
+      .compact-mode-item.active,
+      .compact-choice[aria-pressed='true'],
+      .compact-choice[aria-checked='true'],
+      .compact-relation-chip[aria-pressed='true'],
+      .compact-menu-row[aria-pressed='true'],
       .command-tile.active,
       .oz-segment:is(
         [aria-pressed='true'],
@@ -1174,6 +1246,16 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
     .sketch-modify-item.active,
     .sketch-modify-flyout .sketch-modify-item.active,
     .sketch-type-tile.active,
+    .compact-tray-button.active,
+    .compact-tray-button[aria-pressed='true'],
+    .compact-tray-button[aria-checked='true'],
+    .compact-tool-tile.active,
+    .compact-verb[aria-pressed='true'],
+    .compact-mode-item.active,
+    .compact-choice[aria-pressed='true'],
+    .compact-choice[aria-checked='true'],
+    .compact-relation-chip[aria-pressed='true'],
+    .compact-menu-row[aria-pressed='true'],
     .command-tile.active,
     .oz-segment:is(
       [aria-pressed='true'],
@@ -1242,6 +1324,16 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
     .sketch-modify-item.active,
     .sketch-modify-flyout .sketch-modify-item.active,
     .sketch-type-tile.active,
+    .compact-tray-button.active,
+    .compact-tray-button[aria-pressed='true'],
+    .compact-tray-button[aria-checked='true'],
+    .compact-tool-tile.active,
+    .compact-verb[aria-pressed='true'],
+    .compact-mode-item.active,
+    .compact-choice[aria-pressed='true'],
+    .compact-choice[aria-checked='true'],
+    .compact-relation-chip[aria-pressed='true'],
+    .compact-menu-row[aria-pressed='true'],
     .command-tile.active,
     .oz-segment:is(
       [aria-pressed='true'],
@@ -1327,6 +1419,16 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
       .sketch-modify-item.active,
       .sketch-modify-flyout .sketch-modify-item.active,
       .sketch-type-tile.active,
+      .compact-tray-button.active,
+      .compact-tray-button[aria-pressed='true'],
+      .compact-tray-button[aria-checked='true'],
+      .compact-tool-tile.active,
+      .compact-verb[aria-pressed='true'],
+      .compact-mode-item.active,
+      .compact-choice[aria-pressed='true'],
+      .compact-choice[aria-checked='true'],
+      .compact-relation-chip[aria-pressed='true'],
+      .compact-menu-row[aria-pressed='true'],
       .command-tile.active,
       .oz-segment:is(
         [aria-pressed='true'],
@@ -1437,6 +1539,16 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
       .sketch-modify-item.active,
       .sketch-modify-flyout .sketch-modify-item.active,
       .sketch-type-tile.active,
+      .compact-tray-button.active,
+      .compact-tray-button[aria-pressed='true'],
+      .compact-tray-button[aria-checked='true'],
+      .compact-tool-tile.active,
+      .compact-verb[aria-pressed='true'],
+      .compact-mode-item.active,
+      .compact-choice[aria-pressed='true'],
+      .compact-choice[aria-checked='true'],
+      .compact-relation-chip[aria-pressed='true'],
+      .compact-menu-row[aria-pressed='true'],
       .command-tile.active,
       .oz-segment:is(
         [aria-pressed='true'],
@@ -1511,6 +1623,16 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
     .sketch-modify-item.active,
     .sketch-modify-flyout .sketch-modify-item.active,
     .sketch-type-tile.active,
+    .compact-tray-button.active,
+    .compact-tray-button[aria-pressed='true'],
+    .compact-tray-button[aria-checked='true'],
+    .compact-tool-tile.active,
+    .compact-verb[aria-pressed='true'],
+    .compact-mode-item.active,
+    .compact-choice[aria-pressed='true'],
+    .compact-choice[aria-checked='true'],
+    .compact-relation-chip[aria-pressed='true'],
+    .compact-menu-row[aria-pressed='true'],
     .command-tile.active,
     .oz-segment:is(
       [aria-pressed='true'],
@@ -1585,6 +1707,16 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
       .sketch-modify-item.active,
       .sketch-modify-flyout .sketch-modify-item.active,
       .sketch-type-tile.active,
+      .compact-tray-button.active,
+      .compact-tray-button[aria-pressed='true'],
+      .compact-tray-button[aria-checked='true'],
+      .compact-tool-tile.active,
+      .compact-verb[aria-pressed='true'],
+      .compact-mode-item.active,
+      .compact-choice[aria-pressed='true'],
+      .compact-choice[aria-checked='true'],
+      .compact-relation-chip[aria-pressed='true'],
+      .compact-menu-row[aria-pressed='true'],
       .command-tile.active,
       .oz-segment:is(
         [aria-pressed='true'],
@@ -1750,6 +1882,16 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
       .sketch-modify-item.active,
       .sketch-modify-flyout .sketch-modify-item.active,
       .sketch-type-tile.active,
+      .compact-tray-button.active,
+      .compact-tray-button[aria-pressed='true'],
+      .compact-tray-button[aria-checked='true'],
+      .compact-tool-tile.active,
+      .compact-verb[aria-pressed='true'],
+      .compact-mode-item.active,
+      .compact-choice[aria-pressed='true'],
+      .compact-choice[aria-checked='true'],
+      .compact-relation-chip[aria-pressed='true'],
+      .compact-menu-row[aria-pressed='true'],
       .command-tile.active,
       .oz-segment:is(
         [aria-pressed='true'],
@@ -1831,6 +1973,16 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
       .sketch-modify-item.active,
       .sketch-modify-flyout .sketch-modify-item.active,
       .sketch-type-tile.active,
+      .compact-tray-button.active,
+      .compact-tray-button[aria-pressed='true'],
+      .compact-tray-button[aria-checked='true'],
+      .compact-tool-tile.active,
+      .compact-verb[aria-pressed='true'],
+      .compact-mode-item.active,
+      .compact-choice[aria-pressed='true'],
+      .compact-choice[aria-checked='true'],
+      .compact-relation-chip[aria-pressed='true'],
+      .compact-menu-row[aria-pressed='true'],
       .command-tile.active,
       .oz-segment:is(
         [aria-pressed='true'],
@@ -1964,6 +2116,16 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
       .sketch-modify-item.active,
       .sketch-modify-flyout .sketch-modify-item.active,
       .sketch-type-tile.active,
+      .compact-tray-button.active,
+      .compact-tray-button[aria-pressed='true'],
+      .compact-tray-button[aria-checked='true'],
+      .compact-tool-tile.active,
+      .compact-verb[aria-pressed='true'],
+      .compact-mode-item.active,
+      .compact-choice[aria-pressed='true'],
+      .compact-choice[aria-checked='true'],
+      .compact-relation-chip[aria-pressed='true'],
+      .compact-menu-row[aria-pressed='true'],
       .command-tile.active,
       .oz-segment:is(
         [aria-pressed='true'],

@@ -370,6 +370,7 @@ interface ViewerShellProps {
   sketchMoveEnabled?: ModelViewerProps['sketchMoveEnabled'];
   onSketchMoveChange?: ModelViewerProps['onSketchMoveChange'];
   onSketchMoveCommit?: ModelViewerProps['onSketchMoveCommit'];
+  onSketchSelectionMoveCommit?: ModelViewerProps['onSketchSelectionMoveCommit'];
   onSketchSelectObject: ModelViewerProps['onSketchSelectObject'];
   onSketchBoxSelect?: ModelViewerProps['onSketchBoxSelect'];
   sketchViews: SketchViewData[];
@@ -659,6 +660,7 @@ export function ViewerShell({
   sketchMoveEnabled,
   onSketchMoveChange,
   onSketchMoveCommit,
+  onSketchSelectionMoveCommit,
   onSketchSelectObject,
   onSketchBoxSelect,
   sketchViews,
@@ -1203,6 +1205,7 @@ export function ViewerShell({
         sketchMoveEnabled={sketchMoveEnabled}
         onSketchMoveChange={onSketchMoveChange}
         onSketchMoveCommit={onSketchMoveCommit}
+        onSketchSelectionMoveCommit={onSketchSelectionMoveCommit}
         onSketchSelectObject={onSketchSelectObject}
         onSketchBoxSelect={onSketchBoxSelect}
         sketchViews={sketchViews}

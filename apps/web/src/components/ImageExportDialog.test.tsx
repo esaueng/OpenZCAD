@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
@@ -40,6 +42,29 @@ describe('ImageExportDialog', () => {
       showGrid: true
     });
     expect(props.onClose).toHaveBeenCalled();
+  });
+
+  /**
+   * The scope line is the only place the dialog says a selected body is
+   * rendered alone, so the phone keeps it too (#2719 review).
+   */
+  it('names the selected body it renders, on every shell', () => {
+    renderDialog({ viewScopeLabel: 'Bracket' });
+    expect(
+      screen.getByText(
+        'Renders Bracket from the current camera, without gizmos or selection highlights.'
+      )
+    ).toBeTruthy();
+    const css = readFileSync(
+      resolve(__dirname, '../styles/components/compact-shell.css'),
+      'utf8'
+    ).replace(/\/\*[\s\S]*?\*\//g, '');
+    const hidden = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+      .filter((match) => /display:\s*none/.test(match[2]!))
+      .map((match) => match[1]!);
+    expect(
+      hidden.filter((selector) => /export-dialog-scope/.test(selector))
+    ).toEqual([]);
   });
 
   it('takes a preset or typed size and a transparent background', async () => {

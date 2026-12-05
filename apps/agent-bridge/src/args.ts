@@ -9,12 +9,14 @@ export interface BridgeArguments {
   scope: AgentScope;
   limits: Partial<AgentRateLimits>;
   help: boolean;
+  version: boolean;
 }
 
 export const USAGE = `openzcad-mcp — the OpenZCAD agent API (MCP) over stdio
 
 Usage:
   openzcad-mcp --project <file.openzcad> [--project <file>...] [--scope read|preflight|edit]
+  openzcad-mcp --version
 
 Options:
   --project <path>        A project backup (.openzcad) the agent may use. Repeat
@@ -25,6 +27,7 @@ Options:
   --reads-per-minute <n>  Lower the read limit (default and maximum 120).
   --kernel-per-minute <n> Lower the exact-kernel limit (default and maximum 12).
   --help                  Show this text.
+  --version               Print the OpenZCAD app version.
 
 The server speaks MCP on stdin and stdout and is started by your agent host.
 It opens no network connection and never contacts OpenZCAD. Whatever a tool
@@ -45,7 +48,8 @@ export function parseBridgeArguments(argv: readonly string[]): BridgeArguments {
     projects: [],
     scope: 'preflight',
     limits: {},
-    help: false
+    help: false,
+    version: false
   };
   let scopeSeen = false;
   for (let index = 0; index < argv.length; index += 1) {
@@ -61,6 +65,9 @@ export function parseBridgeArguments(argv: readonly string[]): BridgeArguments {
       case '--help':
       case '-h':
         result.help = true;
+        break;
+      case '--version':
+        result.version = true;
         break;
       case '--project':
         result.projects.push(value());
@@ -86,7 +93,7 @@ export function parseBridgeArguments(argv: readonly string[]): BridgeArguments {
         throw new Error(`Unknown option ${flag}. See --help.`);
     }
   }
-  if (!result.help && result.projects.length === 0)
+  if (!result.help && !result.version && result.projects.length === 0)
     throw new Error('Grant at least one project with --project <file>.');
   return result;
 }

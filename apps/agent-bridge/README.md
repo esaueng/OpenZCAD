@@ -9,6 +9,21 @@ It runs on your machine over stdio. It opens no network connection, never
 contacts OpenZCAD, and holds no account credentials or keys. It works on
 `.openzcad` project files you grant it.
 
+## Install
+
+On macOS or Linux, use Node.js 22.12 or later. To build the standalone
+server, run `pnpm install --frozen-lockfile` and
+`pnpm --filter @openzcad/agent-bridge build` from a checkout. You can move
+the resulting `apps/agent-bridge/dist` directory anywhere and run it with
+Node.js. Keep the files together.
+
+Run `node /path/to/openzcad-mcp/openzcad-mcp.mjs --version` and compare the
+version with OpenZCAD's **About** panel. The server writes its own document
+schema version, so use the same version as the app.
+
+For source development, point your host at
+`apps/agent-bridge/bin/openzcad-mcp.mjs` instead.
+
 ## Use
 
 1. In OpenZCAD, export the project: **File → Export project**. An encrypted
@@ -20,8 +35,8 @@ contacts OpenZCAD, and holds no account credentials or keys. It works on
    or that another account owns.
    It checks again on every read and write, and refuses a file that was moved
    or replaced by a link after it started.
-3. Add the server to your MCP host's configuration. From a checkout of this
-   repository (after `pnpm install`):
+3. Add the server to your MCP host's configuration using the path to your
+   standalone build:
 
    ```json
    {
@@ -29,7 +44,7 @@ contacts OpenZCAD, and holds no account credentials or keys. It works on
        "openzcad": {
          "command": "node",
          "args": [
-           "/path/to/OpenZCAD/apps/agent-bridge/bin/openzcad-mcp.mjs",
+           "/path/to/openzcad-mcp/openzcad-mcp.mjs",
            "--project",
            "/path/to/Block.openzcad",
            "--scope",
@@ -43,9 +58,6 @@ contacts OpenZCAD, and holds no account credentials or keys. It works on
 4. Ask your agent for the change. When it is done, import the file into
    OpenZCAD with **Import project** on the projects screen (or File → Import project…). The agent's change is one undo step, labelled
    **Apply agent patch**.
-
-Keep the server and the app on the same release: the server writes its own
-document schema version.
 
 ## Scope
 

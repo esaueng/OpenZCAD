@@ -182,6 +182,7 @@
   "sketch-inference.spec.ts": 18,
   "sketch-modify-tools.spec.ts": 12,
   "sketch-move.spec.ts": 14,
+  "sketch-selection-move.spec.ts": 14,
   "sketch-point-slot.spec.ts": 12,
   "sketch-reference-display-units.spec.ts": 16,
   "sketch-reference-eligibility.spec.ts": 40,
@@ -254,5 +255,6 @@
   "refusal-toast.spec.ts": 45,
   "sketch-arc-tangency.spec.ts": 30,
   "boolean-card-repick.spec.ts": 60,
-  "live-agent-workspace.spec.ts": 30
+  "live-agent-workspace.spec.ts": 30,
+  "compact-about.spec.ts": 6
 }
