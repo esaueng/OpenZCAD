@@ -485,6 +485,9 @@ export class CameraController {
       event.preventDefault();
       event.stopImmediatePropagation();
       if (!this.orbit.enablePan) return;
+      // A packet that moves nothing (a trackpad's zero-delta start or end)
+      // neither takes the camera nor cuts a glide short.
+      if (event.deltaX === 0 && event.deltaY === 0) return;
       // A pan is the user taking over from any queued zoom or command glide.
       this.inputCount += 1;
       this.cancelZoom();
@@ -841,11 +844,20 @@ export class CameraController {
     orthographic.updateProjectionMatrix();
   }
 
-  /** Switches projection, rebinding controls and syncing camera poses. */
-  applyProjection(mode: ProjectionMode) {
+  /**
+   * Switches projection, rebinding controls and syncing camera poses. A
+   * switch the user asked for (`userInput`) counts in `inputSerial`, as the
+   * user choosing the view; one made in code, such as sketch entry's, does
+   * not.
+   */
+  applyProjection(
+    mode: ProjectionMode,
+    { userInput = false }: { userInput?: boolean } = {}
+  ) {
     if (this.mode === mode) {
       return;
     }
+    if (userInput) this.inputCount += 1;
     // The rebind below constructs fresh OrbitControls, which snapshot the
     // camera's `up` once (see the constructor). Mid-glide that up is the
     // slerped tween frame, not world up; cancel first so the snapshot — and

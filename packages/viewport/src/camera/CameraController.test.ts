@@ -509,6 +509,22 @@ describe('CameraController external orbit lifecycle', () => {
     wheel({ ctrlKey: true, deltaY: -10 });
     expect(controller.inputSerial).toBeGreaterThan(serial);
     serial = controller.inputSerial;
+    // A packet that moves nothing takes nothing (re-check on #2710: a
+    // trackpad's zero-delta packet kept a handle under the sheet).
+    controller.startTween(pose(40));
+    wheel({ deltaX: 0, deltaY: 0 });
+    expect(controller.hasActiveTween).toBe(true);
+    expect(controller.inputSerial).toBe(serial);
+    controller.stepTween(performance.now() + 60_000);
+    // The user's projection toggle counts, glide or not; a switch made in
+    // code (sketch entry's orthographic) does not.
+    controller.applyProjection('orthographic', { userInput: true });
+    expect(controller.inputSerial).toBeGreaterThan(serial);
+    serial = controller.inputSerial;
+    controller.applyProjection('orthographic', { userInput: true });
+    expect(controller.inputSerial).toBe(serial);
+    controller.applyProjection('perspective');
+    expect(controller.inputSerial).toBe(serial);
     // A held orbit counts from its start.
     const orbit = controller.controls as unknown as THREE.EventDispatcher<{
       start: object;

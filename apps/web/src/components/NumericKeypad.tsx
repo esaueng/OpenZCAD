@@ -1481,13 +1481,16 @@ function NumericKeypadControl({
             // modifier keeps it.
             if (!replacePendingRef.current) return;
             const { nativeEvent } = event;
+            // A deletion with a modifier (Option+Backspace's word, Cmd's
+            // line, Ctrl's word on Windows) deletes the selection too.
+            const deletion =
+              event.key === 'Backspace' || event.key === 'Delete';
             if (
-              (event.key.length === 1 ||
-                event.key === 'Backspace' ||
-                event.key === 'Delete') &&
-              !event.ctrlKey &&
-              !event.metaKey &&
-              !event.altKey &&
+              (deletion ||
+                (event.key.length === 1 &&
+                  !event.ctrlKey &&
+                  !event.metaKey &&
+                  !event.altKey)) &&
               !nativeEvent.isComposing
             ) {
               // A typed key or a deletion: the value is selected for the

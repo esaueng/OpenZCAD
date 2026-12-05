@@ -2049,8 +2049,14 @@ export interface SceneContext {
   readonly activeCamera: THREE.Camera;
   readonly projection: ProjectionMode;
   readonly controls: OrbitControls<THREE.Camera>;
-  /** Switches projection, rebinding controls and syncing camera poses. */
-  applyProjection(mode: ProjectionMode): void;
+  /**
+   * Switches projection, rebinding controls and syncing camera poses. A
+   * switch the user asked for counts as the user choosing the view.
+   */
+  applyProjection(
+    mode: ProjectionMode,
+    options?: { userInput?: boolean }
+  ): void;
   /** Widens or narrows the perspective view, keeping the framing. */
   setFieldOfView(degrees: number): void;
   /** Mirrors the perspective pose onto the ortho camera and its frustum. */
@@ -4429,7 +4435,8 @@ export function ModelViewer({
       get controls() {
         return cameraRig.controls;
       },
-      applyProjection: (mode) => cameraRig.applyProjection(mode),
+      applyProjection: (mode, options) =>
+        cameraRig.applyProjection(mode, options),
       setFieldOfView: (degrees) => cameraRig.setFieldOfView(degrees),
       syncOrthographic: (resetZoom) => cameraRig.syncOrthographic(resetZoom),
       refreshNavigation: () => cameraRig.refreshNavigationPreferences(),
@@ -17324,7 +17331,9 @@ export function ModelViewer({
   }, [movePreview, moveCommitHold, bodies, sketchViews]);
 
   useEffect(() => {
-    contextRef.current?.applyProjection(projection);
+    // The toolbar's projection toggle: the user choosing the view, so a
+    // lift waiting on the rising sheet stands down (re-check on #2710).
+    contextRef.current?.applyProjection(projection, { userInput: true });
   }, [projection]);
 
   useEffect(() => {

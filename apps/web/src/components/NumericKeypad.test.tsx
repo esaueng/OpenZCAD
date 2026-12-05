@@ -1731,12 +1731,17 @@ describe('the keypad on a touch screen', () => {
   });
 
   it.each([
-    ['a typed digit', '7'],
-    ['Backspace', 'Backspace'],
-    ['Delete', 'Delete']
+    ['a typed digit', '7', {}],
+    ['Backspace', 'Backspace', {}],
+    ['Delete', 'Delete', {}],
+    // Re-check on #2710: a word or line deletion passed the key branch by,
+    // and `beforeinput` cleared the field through React, with no undo.
+    ['Option+Backspace', 'Backspace', { altKey: true }],
+    ['Cmd+Backspace', 'Backspace', { metaKey: true }],
+    ['Ctrl+Delete', 'Delete', { ctrlKey: true }]
   ])(
     'leaves %s on a hardware keyboard to the field, the held value selected',
-    (_name, key) => {
+    (_name, key, modifiers) => {
       // Review on #2710: a key the handler wrote through React state left
       // the browser no undo step, so Cmd/Ctrl+Z could not bring 45 back.
       // Selected as the key goes down, the field's own edit replaces it.
@@ -1745,6 +1750,7 @@ describe('the keypad on a touch screen', () => {
         const { input } = setup('45', undefined, compactHost());
         const down = new KeyboardEvent('keydown', {
           key,
+          ...modifiers,
           bubbles: true,
           cancelable: true
         });
