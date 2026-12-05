@@ -8,11 +8,13 @@
  * account and project, shared by this browser's tabs (owner decision on
  * PR #2740's re-check, finding A):
  *
- * - A Revoke first, synchronously, marks the project *revoking* (a pending
- *   key) and says so to this tab's sessions (an event) and other tabs' (the
- *   `storage` event its write raises). Under the lock it then writes the
- *   stop mark, the gate the consent check reads, sends the revocation, and
- *   only once the account answered clears its pending key. The mark stays
+ * - A Revoke first, synchronously, marks the project *revoking* (its flag
+ *   in the room key, or a pending key where no room was kept yet) and says
+ *   so to this tab's sessions (an event) and other tabs' (the `storage`
+ *   event its write raises). Under the lock it then writes the stop mark,
+ *   the gate the consent check reads, sends the revocation, and only once
+ *   the account answered records the Revokes that mark covers as settled.
+ *   No tab ever overwrites or removes a Revoke's own writes. The mark stays
  *   whether or not the revocation reached the account.
  * - An Allow takes the stop state when it starts. Under the lock it refuses
  *   while any tab's Revoke is still pending (turning it into a stop mark),
@@ -36,7 +38,7 @@
  */
 
 export const LIVE_AGENT_STOP_PREFIX = 'openzcad:e2ee-live-agent-stop:v1:';
-/** A Revoke under way: written at once, before it waits for the lock. */
+/** A Revoke under way where no room was kept: written before the lock. */
 const PENDING_PREFIX = `${LIVE_AGENT_STOP_PREFIX}revoking:`;
 /**
  * Room for a Revoke, kept by the Allow or check that admits anything,
@@ -59,6 +61,16 @@ export const LIVE_AGENT_ROOM_LENGTH =
   PENDING_PREFIX.length + 24 - LIVE_AGENT_ROOM_PREFIX.length + 8;
 /** Starts a room value a Revoke wrote: its flag. */
 const REVOKING_ROOM = 'revoking:';
+/**
+ * The Revokes dealt with: the pending mark and room flag mark a stop mark
+ * already covers, as read before that mark was written. Written only under
+ * the lock, and only ever replaced (kept with the room, at a fixed length),
+ * so nothing ever overwrites or removes a Revoke's own writes: a Revoke
+ * whose marks differ from these is still under way (re-check 15's third
+ * round).
+ */
+const SETTLED_PREFIX = 'openzcad:e2ee-live-agent-settled:v1:';
+const SETTLED_LENGTH = 24 * 2 + 1;
 const roomValue = (prefix: string) =>
   (prefix + newMark()).padEnd(LIVE_AGENT_ROOM_LENGTH, '-');
 /** Dispatched on `window` with `{userId, projectId}`. */
@@ -189,22 +201,34 @@ export function createLiveAgentConsentStops(
   /** The room's value: a token, or a Revoke's flag. */
   const room = (key: string): string | null =>
     read(LIVE_AGENT_ROOM_PREFIX + key);
-  /** A Revoke under way, from any tab: its pending key or flag, or null. */
-  const revoking = (key: string): string | null => {
-    const pending = read(PENDING_PREFIX + key);
-    if (pending !== null) return pending;
+  /** The Revoke marks storage holds now: its pending key's and flag's. */
+  const seen = (key: string): [string, string] => {
     const flag = room(key);
-    return flag?.startsWith(REVOKING_ROOM) ? flag : null;
+    return [
+      read(PENDING_PREFIX + key) ?? '',
+      flag?.startsWith(REVOKING_ROOM)
+        ? flag.slice(REVOKING_ROOM.length).replace(/-+$/, '')
+        : ''
+    ];
   };
-  /** Back to a token once a Revoke settled; a flag left only stops more. */
-  const settleRoom = (key: string, flag: string | null) => {
-    const value = room(key);
-    if (
-      value !== null &&
-      value === (flag ?? value) &&
-      value.startsWith(REVOKING_ROOM)
-    )
-      writable().setItem(LIVE_AGENT_ROOM_PREFIX + key, roomValue(''));
+  const settledValue = ([pending, flag]: [string, string]) =>
+    `${pending}.${flag}`.padEnd(SETTLED_LENGTH, '-');
+  /** A Revoke under way, from any tab: its mark, or null. */
+  const revoking = (key: string): string | null => {
+    const [pending, flag] = seen(key);
+    const [donePending = '', doneFlag = ''] = (read(SETTLED_PREFIX + key) ?? '')
+      .replace(/-+$/, '')
+      .split('.');
+    if (pending !== '' && pending !== donePending) return pending;
+    if (flag !== '' && flag !== doneFlag) return flag;
+    return null;
+  };
+  /**
+   * Marks the Revokes `before` saw dealt with, once a stop mark written
+   * after that read covers them; a Revoke written since stays under way.
+   */
+  const settle = (key: string, before: [string, string]) => {
+    writable().setItem(SETTLED_PREFIX + key, settledValue(before));
   };
   /**
    * Keeps room for a Revoke from any tab and answers its token; '' while a
@@ -214,8 +238,11 @@ export function createLiveAgentConsentStops(
    */
   const keep = (key: string): string | null => {
     try {
+      // Room to settle a Revoke, too, so that never needs new space.
+      if (read(SETTLED_PREFIX + key) === null)
+        writable().setItem(SETTLED_PREFIX + key, settledValue(['', '']));
       const kept = room(key);
-      if (kept !== null) return kept.startsWith(REVOKING_ROOM) ? '' : kept;
+      if (kept !== null) return revoking(key) !== null ? '' : kept;
       if (revoking(key) !== null) return '';
       const made = roomValue('');
       writable().setItem(LIVE_AGENT_ROOM_PREFIX + key, made);
@@ -274,11 +301,14 @@ export function createLiveAgentConsentStops(
     async revoke(userId, projectId, send) {
       const key = scope(userId, projectId);
       const pending = newMark();
-      const flag = roomValue(REVOKING_ROOM);
+      const flag = (REVOKING_ROOM + pending).padEnd(
+        LIVE_AGENT_ROOM_LENGTH,
+        '-'
+      );
       generations.set(key, (generations.get(key) ?? 0) + 1);
-      // First the flag, in place of the room's token: one write that needs
-      // no new space, so it lands however full storage is and no tab sees
-      // this Revoke half done. Then the pending key, where it fits.
+      // The flag, in place of the room's value: one write that needs no new
+      // space, so it lands however full storage is and no tab sees this
+      // Revoke half done. The pending key only where no room was kept yet.
       const flagRoom = (): boolean => {
         try {
           if (room(key) === null) return false;
@@ -289,18 +319,22 @@ export function createLiveAgentConsentStops(
         }
       };
       let held = flagRoom();
-      try {
-        writable().setItem(PENDING_PREFIX + key, pending);
-        held = true;
-      } catch {
-        // No space for it: an Allow may have made the room meanwhile, and
-        // the flag fits in that.
-        held ||= flagRoom();
+      if (!held) {
+        try {
+          writable().setItem(PENDING_PREFIX + key, pending);
+          held = true;
+        } catch {
+          // No space for it: an Allow may have made the room meanwhile, and
+          // the flag fits in that.
+          held = flagRoom();
+        }
       }
       if (!held) stoppedHere.add(key);
       dispatch(userId, projectId);
       const markAndSend = async () => {
         let marked = false;
+        // Read before the mark: only Revokes it covers are settled.
+        const before = seen(key);
         try {
           // A new value every time: other tabs see a change.
           writable().setItem(LIVE_AGENT_STOP_PREFIX + key, newMark());
@@ -316,13 +350,9 @@ export function createLiveAgentConsentStops(
           // in any tab finds the stop state changed and is refused; never
           // cleared without the mark.
           try {
-            if (marked) {
-              if (read(PENDING_PREFIX + key) === pending)
-                storage()?.removeItem(PENDING_PREFIX + key);
-              settleRoom(key, flag);
-            }
+            if (marked) settle(key, before);
           } catch {
-            // The stop mark holds it either way.
+            // Still under way: it only stops more.
           }
         }
       };
@@ -339,10 +369,10 @@ export function createLiveAgentConsentStops(
           // A Revoke still waiting for the lock (or one whose tab closed
           // before it took it) wins: it becomes a stop mark, so an Allow
           // asked for after this one is a choice made after that Revoke.
+          const seenNow = seen(key);
           try {
             writable().setItem(LIVE_AGENT_STOP_PREFIX + key, newMark());
-            storage()?.removeItem(PENDING_PREFIX + key);
-            settleRoom(key, null);
+            settle(key, seenNow);
           } catch {
             // The pending key or flag still holds it.
           }

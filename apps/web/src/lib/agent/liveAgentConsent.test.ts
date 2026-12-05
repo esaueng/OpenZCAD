@@ -1079,9 +1079,11 @@ describe('the live agent consent', () => {
         locks: () => new FakeLockManager(),
         dispatch: () => undefined
       });
-      await allowLiveAgentConsent(USER, PROJECT, 1, { ...deps, stops: a });
-      // Whatever the Allow answered, the Revoke is durable: every tab,
-      // tab A's sessions included, finds it.
+      // Landed before the Allow's last read: it refuses.
+      await expect(
+        allowLiveAgentConsent(USER, PROJECT, 1, { ...deps, stops: a })
+      ).resolves.toBe(false);
+      // And the Revoke is durable: every tab finds it.
       for (const stops of [
         a,
         createLiveAgentConsentStops({
@@ -1095,6 +1097,77 @@ describe('the live agent consent', () => {
           checkLiveAgentConsent(USER, PROJECT, { ...deps, stops })
         ).resolves.toMatchObject({ kind: 'ask' });
       }
+    });
+
+    it('settling a Revoke never erases a newer one (re-check 15, third round)', async () => {
+      const { deps } = account();
+      await allowLiveAgentConsent(USER, PROJECT, 0, deps);
+      const stopKey = `openzcad:e2ee-live-agent-stop:v1:${USER}:${PROJECT}`;
+      // Room for tab A's stop mark, and not a byte more.
+      const capacity = quota(0).used() + stopKey.length + 24;
+      const b = createLiveAgentConsentStops({
+        storage: () => quota(capacity).storage,
+        // Closes before it takes the lock: never granted.
+        locks: () => ({ request: () => new Promise<never>(() => undefined) }),
+        dispatch: () => undefined
+      });
+      // Tab A's Revoke reaches the account. Right before each write it makes
+      // after its stop mark, tab B revokes too, and B closes before it
+      // takes the lock.
+      let marked = false;
+      let fired = false;
+      const a = createLiveAgentConsentStops({
+        storage: () => {
+          const full = quota(capacity).storage;
+          return {
+            ...full,
+            setItem: (key, value) => {
+              if (marked && !fired) {
+                fired = true;
+                void b.revoke(USER, PROJECT, failing).catch(() => undefined);
+              }
+              full.setItem(key, value);
+              if (key === stopKey) marked = true;
+            }
+          };
+        },
+        locks: () => new FakeLockManager(),
+        dispatch: () => undefined
+      });
+      await a.revoke(USER, PROJECT, () => Promise.resolve());
+      expect(fired).toBe(true);
+      // Tab B's Revoke still wins over a later Allow in any tab.
+      const later = createLiveAgentConsentStops({
+        storage: () => localStorage,
+        locks: () => new FakeLockManager(),
+        dispatch: () => undefined
+      });
+      expect(later.stopped(USER, PROJECT)).toBe(true);
+      await expect(
+        allowLiveAgentConsent(USER, PROJECT, 1, { ...deps, stops: later })
+      ).resolves.toBe(false);
+      // That refusal settles it: an Allow asked for after it is a new choice.
+      await expect(
+        allowLiveAgentConsent(USER, PROJECT, 2, { ...deps, stops: later })
+      ).resolves.toBe(true);
+    });
+
+    it('a Revoke that flagged the room leaves its space to the stop mark', async () => {
+      const { deps } = account();
+      await allowLiveAgentConsent(USER, PROJECT, 0, deps);
+      // Free space for one pending key and its mark, no more.
+      const capacity = quota(0).used() + pendingKey.length + 24;
+      const tab = createLiveAgentConsentStops({
+        storage: () => quota(capacity).storage,
+        locks: () => new FakeLockManager(),
+        dispatch: () => undefined
+      });
+      await tab.revoke(USER, PROJECT, () => Promise.resolve());
+      // The revocation reached the account: Allow works again here.
+      await expect(
+        allowLiveAgentConsent(USER, PROJECT, 1, { ...deps, stops: tab })
+      ).resolves.toBe(true);
+      expect(tab.stopped(USER, PROJECT)).toBe(false);
     });
 
     it('a check refuses once a Revoke took the room while it read', async () => {
