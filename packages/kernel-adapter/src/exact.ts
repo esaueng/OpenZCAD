@@ -7500,7 +7500,12 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         const body = bodies.find((candidate) => candidate.bodyId === bodyId);
         if (!body) continue;
         const feature = features.get(body.featureId);
-        if (feature?.data.featureKind === 'imported-step') {
+        // A suppressed or rolled-back body is not in the model: it neither
+        // advises nor stands for its import in the diagnostics.
+        if (
+          feature?.data.featureKind === 'imported-step' &&
+          !isFeatureSuppressed(feature)
+        ) {
           const reason = feature.metadata?.[STEP_STRUCTURE_REFUSAL_KEY];
           if (typeof reason === 'string') {
             const message =

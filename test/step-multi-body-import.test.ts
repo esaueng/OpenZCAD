@@ -14,7 +14,12 @@ import {
   createExactKernelAdapter,
   discoverStepLayout
 } from '@openzcad/kernel-adapter/exact';
-import { STEP_STRUCTURE_REFUSAL_KEY, toUserId } from '@openzcad/shared';
+import {
+  FEATURE_SUPPRESSED_METADATA_KEY,
+  STEP_STRUCTURE_REFUSAL_KEY,
+  isFeatureSuppressed,
+  toUserId
+} from '@openzcad/shared';
 import {
   RemusKernel,
   loadRemusTranslators
@@ -280,12 +285,19 @@ it('advises each fallback body and keeps one diagnostic per import after deletin
     expect((await importFlat()).outcome).toBe('committed');
     const verify = async (representatives: string[]) => {
       const replayed = replayCommands(initial, manager.document.commandLog);
-      const features = listFeaturesInOrder(replayed);
+      const features = listFeaturesInOrder(replayed).filter(
+        (feature) => !isFeatureSuppressed(feature)
+      );
       const derived = await adapter.syncDocument(replayed);
-      expect(derived.warnings).toEqual(
+      // A suppressed body keeps only its own "Suppressed" warning.
+      const structural = (message: string) =>
+        message.includes('The assembly structure could not be read.');
+      expect(derived.warnings.filter(structural)).toEqual(
         representatives.map(structureRefusalMessage)
       );
-      expect(derived.featureWarnings).toEqual(
+      expect(
+        derived.featureWarnings.filter(({ message }) => structural(message))
+      ).toEqual(
         features.map(({ featureId, name }) => ({
           featureId,
           featureName: name,
@@ -296,6 +308,18 @@ it('advises each fallback body and keeps one diagnostic per import after deletin
     };
     await verify(['Box A', 'Box A (2)']);
     const [first, second] = listFeaturesInOrder(manager.document);
+    // A suppressed first body neither advises nor stands for its import.
+    const suppress = (value: boolean) =>
+      manager.execute(
+        commandFactories.setNodeMetadata({
+          nodeId: first!.id,
+          metadata: { [FEATURE_SUPPRESSED_METADATA_KEY]: value }
+        })
+      );
+    suppress(true);
+    await verify(['Box B', 'Box A (2)']);
+    suppress(false);
+    await verify(['Box A', 'Box A (2)']);
     manager.execute(
       commandFactories.deleteFeature({ featureId: first!.featureId })
     );
