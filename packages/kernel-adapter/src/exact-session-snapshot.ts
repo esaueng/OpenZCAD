@@ -54,8 +54,12 @@ export {
  * projections can follow (`sketchProjectionBodies`); an older record has no
  * list, and restored as complete it would publish none, so its session
  * replays the sketches instead.
+ * 4: the build result records, per datum plane on a face, which way the face's
+ * outward side lay where the datum resolved (`datumFaceOutward`, M10); an
+ * older record has none, and an Align by references built on it would read
+ * the datum's own sense, so its session replays instead.
  */
-export const PERSISTED_HISTORY_SESSION_FORMAT = 3;
+export const PERSISTED_HISTORY_SESSION_FORMAT = 4;
 
 export interface PersistedHistorySession {
   format: typeof PERSISTED_HISTORY_SESSION_FORMAT;
@@ -305,6 +309,8 @@ export function isPersistedHistorySession(
     build.sketchBases instanceof Map &&
     build.datumFrames instanceof Map &&
     build.datumAxes instanceof Map &&
+    (build.datumFaceOutward === undefined ||
+      build.datumFaceOutward instanceof Map) &&
     build.consumed instanceof Set &&
     build.importedStepDiagnostics instanceof Map &&
     build.meshBodies instanceof Set &&

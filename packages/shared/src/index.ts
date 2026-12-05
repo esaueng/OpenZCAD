@@ -649,11 +649,16 @@ export type SketchCompositeId = Brand<string, 'SketchCompositeId'>;
 // v167 adds an optional D01 scale override to drawing views. An earlier
 // client would print those views at the sheet scale, so it must refuse.
 // Absent overrides inherit the sheet scale. Builds on v166.
+// v168 adds M10 reference Align: a Move's `referenceAlign` places the body
+// so a datum plane, axis or point read from it coincides with another,
+// re-solved at every rebuild. An older client would build the Move without
+// it, leaving the body where it was, so it must refuse the document.
+// Additive: earlier documents open unchanged. Builds on v167 (#2725).
 // v169 adds M11 multi-tool Split (`tools` and `pieces` on a split): one Split
 // cuts by several planes in one step and keeps every piece as its own body.
 // An older client would cut by the first plane only and lose the rest, so it
 // must refuse the document. Additive: earlier documents open unchanged.
-// Builds on v167 on main (v168 is claimed by #2728).
+// Builds on v168 (#2728).
 export const PROJECT_DOCUMENT_SCHEMA_VERSION = 169 as const;
 /** M04 (v133): a section vertex a loft connection starts from. */
 export type LoftConnectionVertex =
@@ -1360,6 +1365,42 @@ export interface DatumAxisRef {
   type: 'datum-axis';
   datumFeatureId: FeatureId;
 }
+
+/**
+ * M10 (schema v168): a Move's reference Align, the minimal rigid placement
+ * that makes `moving` (a datum built on the body being moved, resolved where
+ * the body stands before this Move) coincide with `target` (a datum on
+ * another body or a free datum). Both are re-read at every rebuild, so an
+ * upstream edit that moves either moves the placement; a datum that cannot
+ * resolve refuses the Move by name and nothing stands in for it.
+ *
+ * - `plane`: the smallest turn taking the moving plane's normal against the
+ *   target's (onto it with `flip`), about the moving plane's origin, then a
+ *   move along the target normal that lands the planes together plus
+ *   `offset` (a gap out of the target along its normal). In-plane position
+ *   is kept. Exactly opposite normals turn half a turn about
+ *   `unit(n × X)`, or `unit(n × Y)` when |n·X| ≥ 0.9.
+ * - `axis`: the smallest turn taking the moving axis's direction onto the
+ *   target's (against it with `flip`), about the moving axis origin, then the
+ *   move square to the target that makes the lines collinear.
+ * - `point`: the move carrying the moving point onto the target.
+ */
+export type TransformReferenceAlign =
+  | {
+      kind: 'plane';
+      moving: DatumPlaneRef;
+      target: DatumPlaneRef;
+      flip?: true;
+      /** Gap out of the target plane along its normal; absent is flush. */
+      offset?: ParamValue;
+    }
+  | {
+      kind: 'axis';
+      moving: DatumAxisRef;
+      target: DatumAxisRef;
+      flip?: true;
+    }
+  | { kind: 'point'; moving: DatumPointRef; target: DatumPointRef };
 
 /**
  * Schema v99: a reference to an R01 datum point by the feature that defines
@@ -2236,6 +2277,13 @@ export function featureDatumPointRefs(data: FeatureData): FeatureId[] {
     case 'datum-csys':
       points = datumCsysPointSources(data.definition);
       break;
+    case 'transform':
+      // M10 (schema v168): a reference Align between two datum points.
+      points =
+        data.referenceAlign?.kind === 'point'
+          ? [data.referenceAlign.moving, data.referenceAlign.target]
+          : [];
+      break;
     default:
       points = [];
   }
@@ -2244,13 +2292,33 @@ export function featureDatumPointRefs(data: FeatureData): FeatureId[] {
   );
 }
 
+/**
+ * M10 (schema v168): the datum planes a Move's reference Align reads. Every
+ * other feature names its datum planes through its own plane sources, which
+ * the callers walk kind by kind. Suppressed features count.
+ */
+export function featureDatumPlaneRefs(data: FeatureData): FeatureId[] {
+  return data.featureKind === 'transform' &&
+    data.referenceAlign?.kind === 'plane'
+    ? [
+        data.referenceAlign.moving.datumFeatureId,
+        data.referenceAlign.target.datumFeatureId
+      ]
+    : [];
+}
+
 export function featureDatumAxisRefs(data: FeatureData): DatumAxisRef[] {
   switch (data.featureKind) {
     case 'revolve':
     case 'pattern':
       return data.axisRef ? [data.axisRef] : [];
-    case 'transform':
-      return data.axisRotation ? [data.axisRotation.axis] : [];
+    case 'transform': {
+      const refs = data.axisRotation ? [data.axisRotation.axis] : [];
+      // M10 (schema v168): a reference Align between two datum axes.
+      if (data.referenceAlign?.kind === 'axis')
+        refs.push(data.referenceAlign.moving, data.referenceAlign.target);
+      return refs;
+    }
     case 'datum-point':
       return data.definition.kind === 'axis-plane'
         ? [data.definition.axis]
@@ -3364,6 +3432,13 @@ export type FeatureData =
        * in `to`. Absent is the Move every older document holds.
        */
       csysAlign?: { from?: DatumCsysRef; to: DatumCsysRef };
+      /**
+       * M10 (schema v168): place the body so a datum read from it (`moving`)
+       * coincides with another (`target`), re-solved from both at every
+       * rebuild; applied before `csysAlign`, `axisRotation` and `transform`.
+       * Absent is the Move every older document holds.
+       */
+      referenceAlign?: TransformReferenceAlign;
     }
   | {
       featureKind: 'mirror';

@@ -14,6 +14,7 @@ import {
   datumPointDefinitionPointSources,
   featureDatumCsysRefs,
   featureDatumPointRefs,
+  featureDatumPlaneRefs,
   type DatumPointSource,
   type FeatureData,
   featureDatumAxisRefs,
@@ -250,9 +251,12 @@ export function affectedFeatureTargets(
   // R01 (schema v99): whatever a feature reads by datum-point or
   // coordinate-system reference moves when that datum does.
   const datumRefsAffected = (data: FeatureData) =>
-    [...featureDatumPointRefs(data), ...featureDatumCsysRefs(data)].some((id) =>
-      affectedDatums.has(id)
-    );
+    [
+      ...featureDatumPointRefs(data),
+      ...featureDatumCsysRefs(data),
+      // M10 (schema v168): a Move aligned by datum planes.
+      ...featureDatumPlaneRefs(data)
+    ].some((id) => affectedDatums.has(id));
   const pointAffected = (point: DatumPointSource) =>
     (point.type === 'edge-vertex' && affectedBodies.has(point.bodyId)) ||
     (point.type === 'datum-point' && affectedDatums.has(point.datumFeatureId));

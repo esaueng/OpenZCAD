@@ -346,6 +346,7 @@ export function upstreamSnapshot(
     | 'datumAxes'
     | 'datumPoints'
     | 'datumCsys'
+    | 'datumFaceOutward'
     | 'sketchObjectOverrides'
     | 'sketchProjections'
   >
@@ -426,6 +427,7 @@ export function upstreamSnapshot(
           datumAxes: resolved.datumAxes,
           datumPoints: resolved.datumPoints ?? new Map(),
           datumCsys: resolved.datumCsys ?? new Map(),
+          datumFaceOutward: resolved.datumFaceOutward ?? new Map(),
           projected: resolved.sketchObjectOverrides ?? new Map(),
           projections: resolved.sketchProjections ?? new Map()
         })
@@ -538,7 +540,8 @@ function plainMoveMatrix(
     FeatureNode['data'],
     { featureKind: 'transform' }
   >;
-  if (move.copy || move.axisRotation || move.csysAlign) return null;
+  if (move.copy || move.axisRotation || move.csysAlign || move.referenceAlign)
+    return null;
   const { translation, rotationDeg, scale, pivot } = move.transform;
   const value = (parameter: ParamValue) =>
     resolveParamValue(

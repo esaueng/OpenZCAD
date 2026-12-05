@@ -21,6 +21,7 @@ import {
   featureDatumAxisRefs,
   featureDatumCsysRefs,
   featureDatumPointRefs,
+  featureDatumPlaneRefs,
   isFeatureSuppressed,
   type BodyId,
   type DatumAxisEdgeSource,
@@ -974,6 +975,7 @@ export function downstreamDatumIds(
     const refs = [
       ...featureDatumPointRefs(data),
       ...featureDatumCsysRefs(data),
+      ...featureDatumPlaneRefs(data),
       ...featureDatumAxisRefs(data).map((ref) => ref.datumFeatureId)
     ];
     if (

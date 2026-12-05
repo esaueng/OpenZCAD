@@ -293,6 +293,8 @@ export function inPlaceToolForFeature(data: FeatureData): InPlaceToolId | null {
       // Only a pure scale or a pure turn about a datum axis is that tool's
       // feature; anything that also moves the body is a Move.
       if (!zeroVector(translation) || !zeroVector(rotationDeg)) return null;
+      // M10 (schema v168): an Align by references reopens as a Move.
+      if (data.referenceAlign) return null;
       if (data.axisRotation && scale === undefined) return 'axis-rotate';
       if (scale !== undefined && !data.axisRotation) return 'scale';
       return null;
@@ -2074,7 +2076,9 @@ function isIdentityTransform(data: FeatureData): boolean {
     still(translation) &&
     still(rotationDeg) &&
     (scale === undefined || scale === 1 || scale === '1') &&
-    (!data.axisRotation || zero(data.axisRotation.angleDeg))
+    (!data.axisRotation || zero(data.axisRotation.angleDeg)) &&
+    // M10 (schema v168): an Align by references moves the body by datums.
+    !data.referenceAlign
   );
 }
 
@@ -2358,6 +2362,9 @@ function undoTransformPoints(
   ctx: Pick<InPlaceEditContext, 'evaluate' | 'datumAxis'>
 ): Vector3[] | null {
   if (step.featureKind !== 'transform' || step.copy) return null;
+  // M10 (schema v168): where an Align by references puts the body is the
+  // build's to say, from its datums.
+  if (step.referenceAlign) return null;
   const turn = evaluated(step.transform.rotationDeg, ctx as InPlaceEditContext);
   const move = evaluated(step.transform.translation, ctx as InPlaceEditContext);
   const factor =

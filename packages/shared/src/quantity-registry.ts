@@ -655,7 +655,10 @@ export const FEATURE_QUANTITY_CASES: QuantityCases<FeatureData, 'featureKind'> =
         rotationDeg: vector('angle'),
         pivot: POSITION
       },
-      axisRotation: { angleDeg: 'angle' }
+      axisRotation: { angleDeg: 'angle' },
+      // M10 (schema v168): the gap a plane Align leaves; the datums it reads
+      // carry no numbers of their own.
+      referenceAlign: { offset: 'length' }
     },
     // A datum reference carries no numbers of its own; the datum's feature is
     // classified where it stands in history.

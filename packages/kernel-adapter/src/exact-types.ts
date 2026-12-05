@@ -98,6 +98,13 @@ export interface ExactBuildResult {
    */
   datumPoints?: Map<FeatureId, Vec3>;
   datumCsys?: Map<FeatureId, DatumCsys>;
+  /**
+   * M10 (schema v168): per datum plane offset from a face, −1 where the
+   * face's outward side (its inward one for a reversed datum) lies against
+   * the datum's normal at the datum's history position, else 1. An Align by
+   * references reads it; absent on builds resumed from before it existed.
+   */
+  datumFaceOutward?: Map<FeatureId, 1 | -1>;
   consumed: Set<BodyId>;
   /**
    * Per-body import validation, recorded where the import happens rather than
