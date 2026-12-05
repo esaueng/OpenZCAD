@@ -120,6 +120,7 @@ import type { ProjectThumbnailRecord } from '../lib/localProjectStore';
 import type { ThumbnailCloudTransport } from '../lib/cloudThumbnail';
 import type { DimensionMode } from '../lib/keypad';
 import { createLazyPanel } from './LazyPanel';
+import { extrudeHandlesWhilePicking } from './viewer/sectionPickTarget';
 import type { AnalysisPanel as AnalysisPanelComponent } from './AnalysisPanel';
 import {
   analysisRuntime,
@@ -752,6 +753,10 @@ export function ViewerShell({
     [comments, activeCommentId]
   );
   const { bodies, standIns: parameterVisualPreview } = view;
+  const extrudeHandles = extrudeHandlesWhilePicking(
+    { region: regionHandle, command: commandHandles },
+    sectionPlanePick === true
+  );
   // M09 analysis overlays: the analysis the Display menu switched on, run on
   // the bodies drawn as built. A stand-in or a body drawn somewhere else
   // than the build put it withholds the overlay rather than paint the
@@ -1222,7 +1227,7 @@ export function ViewerShell({
         planePickerOffset={planePickerOffset}
         axisPicker={axisPicker}
         onPickAxis={onPickAxis}
-        commandHandles={commandHandles}
+        commandHandles={extrudeHandles.command}
         curvePicker={curvePicker}
         onPickCurve={onPickCurve}
         onCommandHandlePreview={onCommandHandlePreview}
@@ -1281,7 +1286,7 @@ export function ViewerShell({
         onMeasurePreview={onMeasurePreview}
         measureSnapKinds={measureSnapKinds}
         onPointPick={onPointPick}
-        regionHandle={regionHandle}
+        regionHandle={extrudeHandles.region}
         modelPanelsHidden={modelPanelsHidden}
         {...(facePickOnly ? { facePickOnly } : {})}
         {...(sectionPlanePick ? { sectionPlanePick } : {})}
