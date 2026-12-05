@@ -14,12 +14,6 @@ import {
   loadLocalAppSettings,
   saveLocalAppSettings
 } from '../lib/appSettings';
-import { APP_BUILD, appBuildDetail, appBuildLabel } from '../lib/appBuild';
-import {
-  KERNEL_BUILD,
-  kernelBuildDetail,
-  kernelBuildLabel
-} from '../lib/kernelBuild';
 import {
   BUILT_IN_ASSISTANT_CONSENT_VERSION,
   toUserId,
@@ -1443,7 +1437,11 @@ describe('settings offline mode', () => {
     expect(
       screen.getByRole('checkbox', { name: 'Cloud autosave' })
     ).toBeDisabled();
-    expect(screen.getByText('Disabled')).toBeInTheDocument();
+    expect(
+      screen.getByRole('spinbutton', {
+        name: 'Cloud autosave delay in seconds'
+      })
+    ).toBeDisabled();
 
     // Account stays reachable offline, holding only the way back: the cloud
     // switch, never the sign-in, sharing, or storage it would block.
@@ -1484,23 +1482,27 @@ describe('settings controls section', () => {
       null
     );
     const headers = container.querySelectorAll('.settings-group-head');
-    // The remappable keys under one header, then the keys that keep one
-    // meaning everywhere, then the pointer.
+    // The remappable keys under one header; the 3D mouse, the keys that
+    // keep one meaning everywhere and the pointer fold under one line.
     expect([...headers].map((header) => header.textContent)).toEqual([
       'Navigation',
+      expect.stringContaining('Keyboard'),
       expect.stringContaining('3D mouse'),
       'SpaceMouse keys',
-      expect.stringContaining('Keyboard'),
       expect.stringContaining('Fixed keys'),
       'Mouse & pointer'
     ]);
+    const fold = screen
+      .getByText('3D mouse and key reference')
+      .closest('details');
+    expect(fold).not.toHaveAttribute('open');
+    expect(fold).toContainElement(headers[2] as HTMLElement);
+    expect(fold).toContainElement(headers[5] as HTMLElement);
     expect(
       screen.getByRole('button', { name: 'Reset all shortcuts' })
     ).toBeDisabled();
     // The banner's guidance lives on beside the one header.
-    expect(headers[3]).toHaveTextContent(
-      'Workspace shortcuts pause while you type in a field'
-    );
+    expect(headers[1]).toHaveTextContent('Pause while you type');
   });
 });
 
@@ -1508,6 +1510,8 @@ describe('settings control reference details', () => {
   it('shows each binding’s explanation from a button, not only a tooltip', async () => {
     const user = userEvent.setup();
     renderSettings(null, { initialSection: 'controls' });
+    // The reference sits under the section's fold.
+    await user.click(screen.getByText('3D mouse and key reference'));
 
     const pointer = POINTER_CONTROL_GROUPS[0];
     const sample = pointer.items[0];
@@ -1686,30 +1690,28 @@ describe('settings assistant section', () => {
 });
 
 describe('settings advanced section', () => {
-  it('reports the kernel build the app was compiled against', async () => {
+  it('leaves the build details to About OpenZCAD', async () => {
     const user = userEvent.setup();
     renderSettings();
 
     await user.click(screen.getByRole('button', { name: 'Advanced' }));
 
-    expect(screen.getByText('Kernel version')).toBeInTheDocument();
-    const value = screen.getByTitle(kernelBuildDetail(KERNEL_BUILD));
-    expect(value).toHaveTextContent(kernelBuildLabel(KERNEL_BUILD));
-    // The abbreviated commit is what the row shows; the full one is the
-    // tooltip, so a defect report can carry an unambiguous sha.
-    expect(value.textContent).toMatch(/^Remus /);
-  });
-
-  it('reports the app version beside the kernel build', async () => {
-    const user = userEvent.setup();
-    renderSettings();
-
-    await user.click(screen.getByRole('button', { name: 'Advanced' }));
-
-    expect(screen.getByText('App version')).toBeInTheDocument();
-    const value = screen.getByTitle(appBuildDetail(APP_BUILD));
-    expect(value).toHaveTextContent(appBuildLabel(APP_BUILD));
-    expect(value.textContent).toMatch(/^OpenZCAD /);
+    // About carries the version; the read-only build rows are gone.
+    expect(screen.getByText('About OpenZCAD')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'About' })).toHaveAttribute(
+      'aria-haspopup',
+      'dialog'
+    );
+    for (const title of [
+      'App version',
+      'Geometry kernel',
+      'Kernel version',
+      'Document authority',
+      'Settings schema',
+      'Cloud project storage'
+    ]) {
+      expect(screen.queryByText(title)).toBeNull();
+    }
   });
 
   it('regenerates project thumbnails from the library, with progress', async () => {
@@ -1756,7 +1758,7 @@ describe('settings advanced section', () => {
     await user.click(screen.getByRole('button', { name: 'Advanced' }));
     expect(screen.getByRole('button', { name: 'Regenerate' })).toBeDisabled();
     expect(
-      screen.getByText('Go back to your projects to redraw every project card.')
+      screen.getByText('Go back to your projects to run it.')
     ).toBeInTheDocument();
   });
 
@@ -1870,19 +1872,20 @@ describe('settings advanced section', () => {
     await user.clear(field);
   });
 
-  it('finds it by searching for the kernel', async () => {
+  it('finds About OpenZCAD by searching for the kernel', async () => {
     const user = userEvent.setup();
     renderSettings();
 
-    // Searching jumps to the only matching section, so the row is reachable
-    // without knowing it lives under "Advanced".
+    // Searching jumps to the only matching section, so the version is
+    // reachable by the old row's words without knowing it lives under
+    // "Advanced", behind About OpenZCAD.
     await user.type(screen.getByLabelText('Find a setting'), 'kernel version');
 
     expect(screen.getByRole('button', { name: 'Advanced' })).toHaveAttribute(
       'aria-current',
       'page'
     );
-    expect(screen.getByText('Kernel version')).toBeInTheDocument();
+    expect(screen.getByText('About OpenZCAD')).toBeInTheDocument();
   });
 
   /**
@@ -1913,24 +1916,6 @@ describe('settings advanced section', () => {
 
     await user.clear(field);
     expect(within(rail).getAllByRole('button')).toHaveLength(sectionsBefore);
-  });
-
-  it('reports cloud project storage as not ready when health fails closed', async () => {
-    const user = userEvent.setup();
-    renderSettings({
-      status: 'ok',
-      environment: 'beta',
-      time: '2026-08-03T12:00:00.000Z',
-      documentStorageAccountingReady: false
-    });
-
-    await user.click(screen.getByRole('button', { name: 'Advanced' }));
-
-    expect(screen.getByText('Cloud project storage')).toBeInTheDocument();
-    expect(screen.getByText('Not ready')).toHaveClass(
-      'settings-state',
-      'warning'
-    );
   });
 });
 
@@ -2632,6 +2617,11 @@ describe('settings privacy and data section', () => {
     expect(
       screen.queryByRole('button', { name: 'Delete projects' })
     ).not.toBeInTheDocument();
+    // Local data's note is one tap away, under its row's More.
+    const localRow = screen
+      .getByText('Local project data')
+      .closest('.setting-row') as HTMLElement;
+    await user.click(within(localRow).getByText('More'));
     expect(screen.getByText(/Cloud deletion never touches it/)).toBeVisible();
   });
 
@@ -3220,7 +3210,7 @@ describe('settings page pattern', () => {
 describe('STEP protocol setting', () => {
   it('saves the protocol File › STEP writes, AP214 until changed', async () => {
     const user = userEvent.setup();
-    const { latest } = renderStatefulSettings({ initialSection: 'general' });
+    const { latest } = renderStatefulSettings({ initialSection: 'advanced' });
     const protocol = screen.getByLabelText('STEP protocol');
     expect(protocol).toHaveValue('ap214');
     await user.selectOptions(protocol, 'ap242');

@@ -1006,7 +1006,8 @@ for (const colorScheme of ['light', 'dark'] as const) {
         .getByRole('button', { name: 'Close', exact: true })
         .click();
       await page.getByRole('button', { name: 'Open settings' }).click();
-      await page.getByRole('button', { name: 'Advanced', exact: true }).click();
+      // A row with a read-only value: its label and the value never overlap.
+      await page.getByRole('button', { name: 'Saving', exact: true }).click();
       for (const width of [320, 390, 1440]) {
         await page.setViewportSize({
           width,
@@ -1014,7 +1015,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
         });
         const row = page
           .locator('.setting-row')
-          .filter({ has: page.getByText('Kernel version', { exact: true }) });
+          .filter({ has: page.getByText('Local autosave', { exact: true }) });
         await expect
           .poll(() =>
             row.evaluate((element) => {
@@ -1034,10 +1035,10 @@ for (const colorScheme of ['light', 'dark'] as const) {
             })
           )
           .toBe(true);
-        await capture(page, testInfo, `build-version-${width}px`);
+        await capture(page, testInfo, `status-row-${width}px`);
       }
       await page.setViewportSize({ width: 320, height: 568 });
-      await capture(page, testInfo, '320px-build-version');
+      await capture(page, testInfo, '320px-status-row');
     });
 
     test('phone history names and inspector titles keep room for their text', async ({

@@ -90,20 +90,10 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
       'Default units',
       'Unitless imports',
       'Export units',
-      'STEP protocol',
       'Reopen the last project',
       'Confirm destructive actions'
     ],
-    searchTerms: [
-      'import',
-      'export',
-      'stl',
-      'inches',
-      'millimeters',
-      'step',
-      'ap214',
-      'ap242'
-    ]
+    searchTerms: ['import', 'export', 'stl', 'inches', 'millimeters', 'step']
   },
   {
     id: 'appearance',
@@ -228,26 +218,23 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
     label: 'Saving',
     detail: 'Autosave and revisions',
     group: 'Cloud and data',
-    settings: [
-      'Local autosave',
-      'Cloud autosave',
-      'Cloud autosave delay',
-      'Cloud revisions'
-    ],
-    searchTerms: ['files', 'autosave', 'save', 'recovery', 'checkpoint']
+    settings: ['Local autosave', 'Cloud autosave', 'Cloud autosave delay'],
+    // Cloud revisions was a read-only row; its words still find Saving.
+    searchTerms: [
+      'files',
+      'autosave',
+      'save',
+      'recovery',
+      'checkpoint',
+      'cloud revisions'
+    ]
   },
   {
     id: 'account',
     label: 'Account',
     detail: 'Cloud, profile, sharing, and storage',
     group: 'Cloud and data',
-    settings: [
-      'Cloud features',
-      'Membership',
-      'Preference synchronization',
-      'Project sharing',
-      'Storage'
-    ],
+    settings: ['Cloud features', 'Membership', 'Project sharing', 'Storage'],
     // Membership and the storage meter belong to a signed-in profile.
     shownWhen: {
       Membership: ({ profileShown }) => profileShown,
@@ -265,6 +252,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
       'login',
       'password',
       'sync preferences',
+      'preference synchronization',
       'collaboration',
       'storage usage',
       'storage used',
@@ -428,24 +416,28 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
   {
     id: 'advanced',
     label: 'Advanced',
-    detail: 'Editing mode, diagnostics, and reset',
+    detail: 'Editing, files, diagnostics, and reset',
     settings: [
       'Direct manipulation',
+      'STEP protocol',
       'Regenerate project thumbnails',
       'Frame rate overlay',
       'Export diagnostics',
       'Export interaction log',
       'About OpenZCAD',
-      'App version',
-      'Geometry kernel',
-      'Kernel version',
-      'Document authority',
-      'Exports',
-      'Settings schema',
-      'Cloud project storage',
       'Reset application settings'
     ],
     searchTerms: [
+      'ap214',
+      'ap242',
+      // The build rows About OpenZCAD replaced; their words still find it.
+      'app version',
+      'geometry kernel',
+      'kernel version',
+      'document authority',
+      'settings schema',
+      'cloud project storage',
+      'exports',
       'thumbnails',
       'previews',
       'project cards',
