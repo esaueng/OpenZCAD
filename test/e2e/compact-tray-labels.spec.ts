@@ -7,11 +7,14 @@ import {
 import { expect, stubApi, test } from './openzcad-fixtures';
 
 /**
- * A short word under every tray icon (owner decision, 5 Dec 2026): in
- * Build, View, Draw, Tweak and Assemble, each tray button shows its word,
- * no two words run into each other and none is cut off, on a 390pt and a
- * 360pt-wide phone. The words are the ones the owner chose for View after
- * "Display mode" and "Standard views" ran together at 390pt.
+ * One row of chips at the foot (owner decisions, 5 Dec 2026): in Build,
+ * View, Draw, Tweak and Assemble, each tray button is a chip with a short
+ * word under its icon, left-aligned as Build's are; no two words run into
+ * each other and none is cut off, on a 390pt and a 360pt-wide phone.
+ * Outside Build the panel bar held Comments alone: Comments ends the
+ * tray's row instead, opening and shutting its panel, and the bar goes, so
+ * the foot is one row. The words are the ones the owner chose for View
+ * after "Display mode" and "Standard views" ran together at 390pt.
  */
 const SIZES = [
   { width: 390, height: 844 },
@@ -24,25 +27,33 @@ const MODES = [
   {
     mode: 'View',
     tray: 'View tools',
-    words: ['Measure', 'Section', 'Display', 'Views', 'Parts']
+    words: ['Measure', 'Section', 'Display', 'Views', 'Parts', 'Comments']
   },
   {
     mode: 'Tweak',
     tray: 'Tweak tools',
     // Configs shows only for a document with configurations.
-    words: ['Parameters', 'Export']
+    words: ['Parameters', 'Export', 'Comments']
   },
   {
     mode: 'Assemble',
     tray: 'Assemble tools',
-    words: ['Joints', 'Motion', 'Explode', 'Parts', 'Player']
+    words: ['Joints', 'Motion', 'Explode', 'Parts', 'Player', 'Comments']
   },
   {
     mode: 'Draw',
     tray: 'Draw tools',
-    words: ['Annotate', 'Views', 'Sheets', 'Properties', 'Export']
+    words: ['Annotate', 'Views', 'Sheets', 'Properties', 'Export', 'Comments']
   }
 ] as const;
+
+/**
+ * The most the foot may take from the screen, from the sheet's top at
+ * peek to the screen's foot (no home indicator here): the 12px grip, a
+ * 52px row of chips and its 8px foot. Build keeps its panel bar under it.
+ */
+const FOOT_MAX = 72;
+const PANEL_BAR = 58;
 
 test.use({ hasTouch: true, isMobile: true });
 
@@ -68,6 +79,14 @@ interface CaptionReport {
   clipped: string[];
   /** Words read out on their own (not hidden from assistive tech). */
   announced: string[];
+  /** The widest gap between neighbouring chips, the rule left out. */
+  widestGap: number;
+  /** How far the first chip stands from the sheet's leading edge. */
+  lead: number;
+  /** From the sheet's top to the screen's foot. */
+  foot: number;
+  /** A panel bar is drawn under the sheet. */
+  bar: boolean;
 }
 
 function captions(root: Locator): Promise<CaptionReport> {
@@ -81,6 +100,17 @@ function captions(root: Locator): Promise<CaptionReport> {
       )
     ];
     const sheet = element.closest('.compact-sheet')!.getBoundingClientRect();
+    const chips = buttons
+      .map((button) => button.getBoundingClientRect())
+      .sort((a, b) => a.left - b.left);
+    // The mode's own chips, side by side; All tools and Comments stand at
+    // the row's end.
+    const own = buttons
+      .filter(
+        (button) => !button.matches('.compact-tray-all, .compact-tray-panel')
+      )
+      .map((button) => button.getBoundingClientRect())
+      .sort((a, b) => a.left - b.left);
     const shown = (word: HTMLElement) => {
       const box = word.getBoundingClientRect();
       return (
@@ -94,7 +124,23 @@ function captions(root: Locator): Promise<CaptionReport> {
       overlaps: string[];
       clipped: string[];
       announced: string[];
-    } = { buttons: [], overlaps: [], clipped: [], announced: [] };
+      widestGap: number;
+      lead: number;
+      foot: number;
+      bar: boolean;
+    } = {
+      buttons: [],
+      overlaps: [],
+      clipped: [],
+      announced: [],
+      widestGap: Math.max(
+        0,
+        ...own.slice(1).map((box, i) => box.left - own[i]!.right)
+      ),
+      lead: Math.round((chips[0]?.left ?? 0) - sheet.left),
+      foot: Math.round(window.innerHeight - sheet.top),
+      bar: document.querySelector('nav.compact-tabs') !== null
+    };
     for (const button of buttons) {
       const word = button.querySelector<HTMLElement>(
         '.compact-tray-caption, .compact-tray-label'
@@ -141,7 +187,7 @@ function captions(root: Locator): Promise<CaptionReport> {
 
 for (const size of SIZES) {
   test(
-    `shows a short word under every tray icon at ${size.width}×${size.height}`,
+    `shows one row of labelled chips in every mode at ${size.width}×${size.height}`,
     size.width === 390 ? { tag: '@ci-smoke' } : {},
     async ({ page }) => {
       await stubApi(page);
@@ -153,6 +199,7 @@ for (const size of SIZES) {
         page.locator('.app-shell[data-shell="compact"]')
       ).toBeVisible({ timeout: 60_000 });
       const shots = process.env.TRAY_LABEL_SHOTS;
+      const metrics: string[] = [];
       for (const { mode, tray: name, words } of MODES) {
         // The demo opens in Assemble; each mode is chosen from the menu.
         await chooseCompactMode(page, mode, { tap: true });
@@ -197,7 +244,77 @@ for (const size of SIZES) {
         expect(report.clipped, `${mode}: words cut off`).toEqual([]);
         // The full name is the button's; the word is not read twice.
         expect(report.announced, `${mode}: words read out`).toEqual([]);
+        // Chips, left-aligned with Build's gap, not spread over the width.
+        expect(report.widestGap, `${mode}: gap between chips`).toBeLessThan(8);
+        expect(report.lead, `${mode}: first chip's inset`).toBeLessThanOrEqual(
+          16
+        );
+        metrics.push(`${mode} ${size.width}: foot ${report.foot}px`);
+        if (mode === 'Build') {
+          // Build keeps its panel bar, under the same row of chips.
+          expect(report.bar).toBe(true);
+          expect(report.foot).toBeLessThanOrEqual(FOOT_MAX + PANEL_BAR);
+          continue;
+        }
+        // One row: no bar holding Comments alone under it.
+        expect(report.bar, `${mode}: a panel bar under the tray`).toBe(false);
+        expect(report.foot, `${mode}: the foot's height`).toBeLessThanOrEqual(
+          FOOT_MAX
+        );
+        // Comments ends the row, and opens and shuts its panel.
+        const comments = root.getByRole('button', {
+          name: 'Comments',
+          exact: true
+        });
+        await expect(comments).toHaveAttribute('aria-pressed', 'false');
+        await comments.tap();
+        const sheet = page.locator('.compact-sheet');
+        await expect(
+          sheet.getByRole('heading', { name: 'Comments', exact: true })
+        ).toBeVisible();
+        const shut = sheet
+          .locator('.compact-sheet-head')
+          .getByRole('button', { name: 'Comments', exact: true });
+        await expect(shut).toHaveAttribute('aria-pressed', 'true');
+        if (shots && mode === 'View') {
+          await waitForSheetToSettle(page);
+          await page.screenshot({
+            path: `${shots}/view-comments-${size.width}.png`
+          });
+        }
+        if (mode === 'View') {
+          // Raised to full over an inert stage, the head's twin is live and
+          // still shuts Comments (#2524: the panel control stays live).
+          const grabber = sheet.getByRole('slider', { name: 'Sheet height' });
+          await grabber.focus();
+          await grabber.press('End');
+          await expect(sheet).toHaveAttribute('data-detent', 'full');
+        }
+        await shut.tap();
+        await expect(sheet).toHaveAttribute('data-detent', 'peek');
+        await expect(comments).toBeVisible();
+        await expect(comments).toHaveAttribute('aria-pressed', 'false');
+        if (mode === 'View') {
+          // Escape and Back put Comments away too, back to the row.
+          for (const leave of ['Escape', 'Back'] as const) {
+            await comments.tap();
+            await expect(shut).toBeVisible();
+            if (leave === 'Escape') await page.keyboard.press('Escape');
+            else {
+              await sheet
+                .getByRole('button', { name: 'Back', exact: true })
+                .tap();
+            }
+            await expect(sheet).toHaveAttribute('data-detent', 'peek');
+            await expect(comments).toHaveAttribute('aria-pressed', 'false');
+          }
+        }
       }
+      test.info().annotations.push({
+        type: 'foot',
+        description: metrics.join('; ')
+      });
+      if (process.env.TRAY_LABEL_METRICS) console.log(metrics.join('\n'));
     }
   );
 }

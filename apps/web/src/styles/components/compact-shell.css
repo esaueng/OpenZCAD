@@ -2212,22 +2212,26 @@
   outline-offset: 2px;
 }
 
-/* ── A word under each tray icon (owner decision, 5 Dec 2026) ──
+/* ── One row of chips at the foot (owner decisions, 5 Dec 2026) ──
    Build's tools and a pick's verbs, and every mode's tray, carry one short
-   word under the icon (`trayLabel`), as the panel bar does; the button keeps
-   the full name for assistive tech. The word takes the button's colour, so
-   it follows its state: pressed, open, disabled, the accent ✓. The row
-   grows by the word's line; the 44px target is kept. Held landscape the
-   side sheet's tray stays icons alone, as the stage there is 360pt tall. */
-.compact-tray-caption {
+   word under the icon (`trayLabel`); the button keeps the full name for
+   assistive tech. Every mode's verbs are Build's chips, left-aligned, and
+   outside Build the Comments chip ends the row, after a thin rule, where
+   the panel bar held Comments alone (CompactWorkspace's commentsInTray).
+   The word takes the button's colour, so it follows its state: pressed,
+   open, disabled, the accent ✓. Held landscape the side sheet's tray
+   stays icons alone, as the stage there is 360pt tall. */
+.compact-tray-caption,
+.compact-tray-divider {
   display: none;
 }
 
 @media not all and (orientation: landscape) and (max-height: 500px) {
-  /* The tray's row at peek grows by the word's line: 12px over
-     SHEET_PEEK_PX, which the sheet's snap still takes for peek. */
+  /* The tray's row at peek: the 12px grip, the 52px chips and the row's
+     8px foot (SHEET_PEEK_PX is 64; the sheet's snap still takes this for
+     peek). */
   .compact-sheet[data-detent='peek'].is-row:has(.compact-tray-caption) {
-    height: 76px;
+    height: 72px;
   }
 
   .compact-tray .compact-tray-button:has(> .compact-tray-caption) {
@@ -2254,6 +2258,78 @@
     font-size: 11px;
     font-weight: var(--fw-semibold);
     line-height: 13px;
+  }
+
+  /* Build's row: its chips set its height, as a mode's do. */
+  .compact-tray-row:has(.compact-tray-caption) {
+    min-height: 0;
+    padding: 0;
+  }
+
+  /* A mode's verbs as Build's: left-aligned chips on the surface, not
+     bare icons spread across the width. */
+  .compact-tray.is-mode:has(.compact-tray-caption) {
+    justify-content: flex-start;
+  }
+
+  .compact-tray.is-mode
+    .compact-tray-button:has(> .compact-tray-caption):not(
+      .active,
+      [aria-pressed='true'],
+      [aria-checked='true'],
+      [aria-expanded='true'],
+      .is-confirm
+    ) {
+    background: var(--color-surface-2);
+  }
+  @media (hover: hover) {
+    .compact-tray.is-mode
+      .compact-tray-button:has(> .compact-tray-caption):hover:not(
+        .active,
+        [aria-pressed='true'],
+        [aria-checked='true'],
+        [aria-expanded='true'],
+        .is-confirm
+      ) {
+      background: var(--color-surface-hover);
+    }
+  }
+
+  /* Comments at the row's end, set apart by a rule. */
+  .compact-tray-divider {
+    display: block;
+    flex: 0 0 1px;
+    align-self: stretch;
+    margin: var(--sp-2) 0 var(--sp-2) auto;
+    background: var(--color-border);
+  }
+
+  /* Comments keeps its whole word: the mode's verbs give way first. */
+  .compact-tray .compact-tray-button.compact-tray-panel {
+    flex-shrink: 0;
+  }
+
+  /* Narrower than 390pt (a 375 or 360pt phone), five verbs and Comments
+     fit only closer together: Draw's six words need 382px at the full
+     spacing. The chips draw in, the gaps close to 3px and the rule goes
+     (Comments still ends the row). Narrower still, the verbs' words would
+     shorten with an ellipsis before Comments did. */
+  @media (max-width: 389px) {
+    .compact-tray .compact-tray-button:has(> .compact-tray-caption) {
+      padding-inline: 4px;
+    }
+
+    .compact-tray.is-mode:has(.compact-tray-caption) {
+      gap: 3px;
+    }
+
+    .compact-tray-divider {
+      display: none;
+    }
+
+    .compact-tray .compact-tray-button.compact-tray-panel {
+      margin-left: auto;
+    }
   }
 }
 

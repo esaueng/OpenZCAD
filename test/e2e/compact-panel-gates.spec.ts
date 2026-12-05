@@ -569,15 +569,23 @@ test.describe('the compact workspace keeps the regular gates', () => {
       });
       await expect(panelsRow).toBeEnabled();
       await panelsRow.tap();
-      // The bottom panel bar holds the one panel, open.
-      const bar = page.getByRole('group', { name: 'Panels' });
-      await expect(bar.getByRole('button')).toHaveCount(1);
-      await expect(panelButton(page, 'Comments')).toHaveAttribute(
-        'aria-pressed',
-        'true'
-      );
+      // No panel bar for the one panel: Comments ends View's tray, and
+      // while it is open its pressed twin in the sheet's head shuts it.
+      await expect(page.getByRole('group', { name: 'Panels' })).toHaveCount(0);
+      const open = sheet(page)
+        .locator('.compact-sheet-head')
+        .getByRole('button', { name: 'Comments', exact: true });
+      await expect(open).toHaveAttribute('aria-pressed', 'true');
       const comments = sheet(page).getByRole('tabpanel', { name: 'Comments' });
       await expect(comments).toContainText('Type your name to comment.');
+      await open.tap();
+      const chip = sheet(page)
+        .getByRole('toolbar', { name: 'View tools' })
+        .getByRole('button', { name: 'Comments', exact: true });
+      await expect(chip).toHaveAttribute('aria-pressed', 'false');
+      // The chip opens it again, one tap away.
+      await chip.tap();
+      await expect(comments).toBeVisible();
       await closeSheet(page);
 
       // Its command-bar row, as the regular workspace lists it.

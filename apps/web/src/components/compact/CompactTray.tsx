@@ -40,6 +40,7 @@ export function TrayRow({
   items: readonly TrayItem[];
   page: string | null;
 }) {
+  const trailing = useCompactTray()?.trailing ?? null;
   return (
     <div className="compact-tray is-mode" role="toolbar" aria-label={label}>
       {items.map((item) => (
@@ -60,6 +61,7 @@ export function TrayRow({
           <TrayCaption label={trayLabel(item.label)} />
         </button>
       ))}
+      <TrayTrailing>{trailing}</TrayTrailing>
     </div>
   );
 }
@@ -74,6 +76,23 @@ export function TrayCaption({ label }: { label: string }) {
     <span className="compact-tray-caption" aria-hidden="true">
       {label}
     </span>
+  );
+}
+
+/**
+ * What a tray's row ends with (the Comments chip, `CompactTraySlot`'s
+ * `trailing`): pushed to the row's trailing end, where Build has All
+ * tools, after a thin rule that sets it apart from the mode's own verbs.
+ */
+export function TrayTrailing({ children }: { children: ReactNode }) {
+  if (children === null || children === undefined || children === false) {
+    return null;
+  }
+  return (
+    <>
+      <span className="compact-tray-divider" aria-hidden="true" />
+      {children}
+    </>
   );
 }
 
