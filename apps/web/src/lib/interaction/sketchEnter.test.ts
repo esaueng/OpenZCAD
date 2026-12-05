@@ -59,7 +59,34 @@ describe('sketch Enter', () => {
         false
       )
     ).toBeNull();
+    const ownEnter = document.createElement('div');
+    ownEnter.setAttribute('data-own-enter', '');
+    expect(sketchEnterAction(entered, enterOn(ownEnter), false)).toBeNull();
     expect(sketchEnterAction(entered, enterOn(document.body), true)).toBeNull();
+  });
+
+  it('keeps an unfinished shape or active pick sequence in the sketch', () => {
+    const rectangle = interactionReducer(entered, {
+      type: 'sketch-tool',
+      tool: 'rectangle'
+    });
+    const drawing = interactionReducer(rectangle, {
+      type: 'sketch-drawing',
+      drawing: true
+    });
+    const fillet = interactionReducer(entered, {
+      type: 'sketch-edit-tool',
+      kind: 'fillet'
+    });
+    const dimension = interactionReducer(entered, {
+      type: 'sketch-constraint-tool',
+      kind: 'distance'
+    });
+    for (const state of [drawing, fillet, dimension]) {
+      expect(
+        sketchEnterAction(state, enterOn(document.body), false)
+      ).toBeNull();
+    }
   });
 
   it('ignores a consumed Enter, key repeat and modifiers', () => {

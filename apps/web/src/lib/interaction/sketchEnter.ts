@@ -1,5 +1,9 @@
 import { controlOwnsEnter, isTypingTarget } from '../exactEntryShortcut';
-import { sketchToolKeysSuspended, type InteractionState } from './machine';
+import {
+  sketchPickArmed,
+  sketchToolKeysSuspended,
+  type InteractionState
+} from './machine';
 
 export function sketchEnterAction(
   state: InteractionState,
@@ -17,6 +21,7 @@ export function sketchEnterAction(
     event.metaKey ||
     event.shiftKey ||
     valueEntryOpen ||
+    sketchPickArmed(state) ||
     sketchToolKeysSuspended(state) ||
     controlOwnsEnter(event.target) ||
     (event.target instanceof HTMLElement &&
@@ -27,10 +32,10 @@ export function sketchEnterAction(
   ) {
     return null;
   }
-  // The viewer handles spline and exact-placement Enter first. A line or
-  // arc still drawing ends its chain, keeping the tool ready for a new one.
-  return state.session.drawing &&
-    (state.session.tool === 'line' || state.session.tool === 'arc')
+  if (!state.session.drawing) return 'finish';
+  // The viewer handles spline and exact-placement Enter first. End a line
+  // or arc chain, and leave other shapes waiting for their remaining picks.
+  return state.session.tool === 'line' || state.session.tool === 'arc'
     ? 'end-chain'
-    : 'finish';
+    : null;
 }

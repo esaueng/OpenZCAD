@@ -29286,19 +29286,24 @@ export function App() {
     if (starting.mode !== 'sketch') return;
     const generation = sketchSessionGenerationRef.current;
     const manager = managerRef.current;
+    const valueEntry = keypadRef.current;
     // A placed entity may still be settling its inferred relations. Leave
     // the sketch open until that work lands so an immediate Finish keeps it.
-    let queued: Promise<void>;
-    do {
-      queued = sketchDrawQueueRef.current;
-      await queued;
-    } while (queued !== sketchDrawQueueRef.current);
+    const queued = sketchDrawQueueRef.current;
+    await queued;
     const current = interactionRef.current;
     if (
       current.mode !== 'sketch' ||
       current.session.plane !== starting.session.plane ||
       sketchSessionGenerationRef.current !== generation ||
-      managerRef.current !== manager
+      managerRef.current !== manager ||
+      // New work supersedes the pending exit.
+      sketchDrawQueueRef.current !== queued ||
+      current.session.tool !== starting.session.tool ||
+      current.session.drawing !== starting.session.drawing ||
+      current.session.pendingConstraint !== starting.session.pendingConstraint ||
+      current.session.pendingEdit !== starting.session.pendingEdit ||
+      keypadRef.current !== valueEntry
     ) {
       return;
     }

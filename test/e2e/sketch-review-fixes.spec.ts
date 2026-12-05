@@ -157,6 +157,7 @@ test(
       .getByRole('button', { name: 'Finish Sketch', exact: true })
       .click();
     await expect(rail).toHaveCount(0);
+    await expect(status).toContainText('Sketch closed.');
     await revealModelPanel(page, 'History');
     await expect(history).toHaveCount(1);
   }
