@@ -43722,6 +43722,10 @@ export function App() {
           // U12 slice 8: Assemble's sidebar, its timeline and the player as
           // the tray's pages, in place of the sidebar and the View bar.
           <LazyCompactAssembleTray
+            animationExport={{
+              projectName: doc.name,
+              source: viewportImageRef
+            }}
             measure={{
               on: measuring,
               toggle: toggleMeasure,
@@ -45127,6 +45131,10 @@ export function App() {
                   )}
                   {assembleMode && !compactModeTray && (
                     <MotionStudyTimelineSlot
+                      animationExport={{
+                        projectName: doc.name,
+                        source: viewportImageRef
+                      }}
                       resetKey={doc.projectId}
                       floating
                       assembly={doc.assembly}

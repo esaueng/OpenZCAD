@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import {
   addAssemblyComponents,
   addAssemblyJoint,
@@ -547,6 +548,141 @@ test.describe('Assemble in the compact sheet', () => {
       }
     );
   }
+
+  test(
+    'downloads GIF and WebM from a short two-body animation',
+    { tag: '@ci-smoke' },
+    async ({ page }) => {
+      test.setTimeout(120_000);
+      await page.setViewportSize({ width: 390, height: 844 });
+      const project = joinedPair('Animation export');
+      const study = project.assembly!.studies[0]!;
+      await openCompactDocument(
+        page,
+        setAssemblyStudy(project, {
+          study: {
+            ...study,
+            durationS: 0.4,
+            tracks: study.tracks.map((track) => ({
+              ...track,
+              keys: track.keys.map((key) => ({ ...key, t: key.t / 5 }))
+            }))
+          }
+        })
+      );
+      await tapAssemble(page);
+      await openPage(page, 'Motion', 'Motion');
+      await tapInSheet(sheet(page).getByRole('button', { name: /^Swing/ }));
+      const timeline = sheet(page).getByRole('region', {
+        name: 'Animation Swing'
+      });
+      const playhead = timeline.getByLabel('Playhead', { exact: true });
+      const time = await playhead.textContent();
+      await tapInSheet(
+        timeline.getByRole('button', { name: 'Export animation' })
+      );
+      const dialog = page.getByRole('dialog', { name: 'Export Swing' });
+      await dialog.getByLabel('Format').selectOption('gif');
+      await dialog.getByLabel('Frame rate').selectOption('10');
+      const downloaded = page.waitForEvent('download');
+      await dialog.getByRole('button', { name: 'Download' }).click();
+      const download = await downloaded;
+      expect(download.suggestedFilename()).toBe('Animation export - Swing.gif');
+      const bytes = await readFile(await download.path());
+      expect(bytes.length).toBeGreaterThan(0);
+      expect(bytes.subarray(0, 6).toString()).toBe('GIF89a');
+      const frames = await page.evaluate(async (base64) => {
+        const data = Uint8Array.from(atob(base64), (char) =>
+          char.charCodeAt(0)
+        );
+        const decoder = new ImageDecoder({ type: 'image/gif', data });
+        try {
+          await decoder.tracks.ready;
+          const count = decoder.tracks.selectedTrack!.frameCount;
+          const first = (await decoder.decode({ frameIndex: 0 })).image;
+          const last = (await decoder.decode({ frameIndex: count - 1 })).image;
+          const canvas = new OffscreenCanvas(
+            first.displayWidth,
+            first.displayHeight
+          );
+          const ctx = canvas.getContext('2d')!;
+          ctx.drawImage(first, 0, 0);
+          const start = ctx.getImageData(
+            0,
+            0,
+            canvas.width,
+            canvas.height
+          ).data;
+          ctx.drawImage(last, 0, 0);
+          const end = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+          const result = {
+            count,
+            width: first.displayWidth,
+            height: first.displayHeight,
+            lastTimestamp: last.timestamp,
+            moving: start.some((pixel, index) => pixel !== end[index])
+          };
+          first.close();
+          last.close();
+          return result;
+        } finally {
+          decoder.close();
+        }
+      }, bytes.toString('base64'));
+      expect(frames).toEqual({
+        count: 4,
+        width: 1280,
+        height: 720,
+        moving: true,
+        lastTimestamp: 300_000
+      });
+      await expect(playhead).toHaveText(time!);
+
+      await tapInSheet(
+        timeline.getByRole('button', { name: 'Export animation' })
+      );
+      await dialog.getByLabel('Format').selectOption('webm');
+      await dialog.getByLabel('Frame rate').selectOption('10');
+      const recording = page.waitForEvent('download');
+      await dialog.getByRole('button', { name: 'Download' }).click();
+      const video = await recording;
+      expect(video.suggestedFilename()).toBe('Animation export - Swing.webm');
+      const webm = await readFile(await video.path());
+      expect([...webm.subarray(0, 4)]).toEqual([0x1a, 0x45, 0xdf, 0xa3]);
+      const videoInfo = await page.evaluate(async (base64) => {
+        const data = Uint8Array.from(atob(base64), (char) =>
+          char.charCodeAt(0)
+        );
+        const url = URL.createObjectURL(
+          new Blob([data], { type: 'video/webm' })
+        );
+        const player = document.createElement('video');
+        player.muted = true;
+        player.src = url;
+        document.body.append(player);
+        try {
+          const ended = new Promise<void>((resolve) => {
+            player.onended = () => resolve();
+          });
+          await player.play();
+          await ended;
+          return {
+            width: player.videoWidth,
+            height: player.videoHeight,
+            frames: player.getVideoPlaybackQuality().totalVideoFrames
+          };
+        } finally {
+          player.remove();
+          player.removeAttribute('src');
+          player.load();
+          URL.revokeObjectURL(url);
+        }
+      }, webm.toString('base64'));
+      expect(videoInfo).toMatchObject({ width: 1280, height: 720 });
+      expect(videoInfo.frames).toBeGreaterThan(1);
+      await expect(playhead).toHaveText(time!);
+    }
+  );
 
   test(
     'opens every action it marks for Assemble’s sheet by taps alone',
