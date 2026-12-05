@@ -1,3 +1,9 @@
+import {
+  addPrimitiveFeature,
+  addSketchFeature,
+  createProjectDocument
+} from '@openzcad/document-core';
+import { toUserId, type ProjectDocument } from '@openzcad/shared';
 import type { Locator, Page } from '@playwright/test';
 import {
   expectCompactWorkspace,
@@ -5,18 +11,54 @@ import {
   preferCompact,
   waitForSheetToSettle
 } from './compactHelpers';
-import { expect, MODEL_ONLY, stubApi, test } from './openzcad-fixtures';
+import {
+  expect,
+  MODEL_ONLY,
+  stubApi,
+  test,
+  waitForStillViewport
+} from './openzcad-fixtures';
 
 const PHONE = { width: 440, height: 956 };
 
-async function openCompact(page: Page, scheme: 'light' | 'dark') {
+async function openCompact(
+  page: Page,
+  scheme: 'light' | 'dark',
+  document: ProjectDocument | null = null
+) {
   await stubApi(page, { panelLayout: MODEL_ONLY });
+  if (document) {
+    // A stubbed create opens this document.
+    await page.route('**/api/projects', (route) =>
+      route.request().method() === 'POST'
+        ? route.fulfill({
+            status: 201,
+            json: {
+              project: {
+                projectId: document.projectId,
+                name: document.name,
+                revisionCount: 1,
+                updatedAt: new Date().toISOString()
+              },
+              document
+            }
+          })
+        : route.fallback()
+    );
+  }
   await preferCompact(page);
   await page.emulateMedia({ colorScheme: scheme });
   await page.setViewportSize(PHONE);
   await page.goto('/');
   await newCompactProject(page);
   await expectCompactWorkspace(page);
+  if (document) {
+    await expect(page.locator('.viewer-host canvas')).toHaveAttribute(
+      'data-e2e-rendered-bodies',
+      String(document.bodyOrder.length),
+      { timeout: 60_000 }
+    );
+  }
 }
 
 function sheet(page: Page) {
@@ -143,6 +185,188 @@ async function ridingTop(page: Page) {
   );
 }
 
+/** The camera's pose: where it stands and what it looks at. */
+async function cameraPose(page: Page) {
+  return page.locator('.viewer-host canvas').evaluate(
+    (element) =>
+      new Promise<{ position: number[]; target: number[] }>((resolve) => {
+        element.dispatchEvent(
+          new CustomEvent('openzcad:e2e-input-state', {
+            detail: {
+              resolve: (state: {
+                camera: { position: number[]; target: number[] };
+              }) => resolve(state.camera)
+            }
+          })
+        );
+      })
+  );
+}
+
+/**
+ * A mouse button held on the camera, routed through its orbit controls: an
+ * orbit held still. Says whether the controls took it.
+ */
+async function holdCamera(
+  page: Page,
+  type: 'pointerdown' | 'pointerup',
+  at: { x: number; y: number }
+) {
+  return page.locator('.viewer-host canvas').evaluate(
+    (element, { type, at }) =>
+      new Promise<number | null>((resolve) => {
+        element.dispatchEvent(
+          new CustomEvent('openzcad:e2e-control-pointer', {
+            detail: {
+              type,
+              init: {
+                button: 0,
+                buttons: type === 'pointerdown' ? 1 : 0,
+                clientX: at.x,
+                clientY: at.y,
+                pointerId: 1
+              },
+              resolve: (state: { controlState: number | null }) =>
+                resolve(state.controlState)
+            }
+          })
+        );
+      }),
+    { type, at }
+  );
+}
+
+/**
+ * A pan of the view by `by` pixels, routed through the orbit controls on
+ * whichever mouse button pans: content follows the pointer.
+ */
+async function panView(page: Page, by: { x: number; y: number }) {
+  await page.locator('.viewer-host canvas').evaluate(
+    (element, by) =>
+      new Promise<void>((resolve) => {
+        const send = (
+          type: 'pointerdown' | 'pointermove' | 'pointerup',
+          init: PointerEventInit
+        ) =>
+          new Promise<{ mouseButtons: Record<string, number> }>((done) =>
+            element.dispatchEvent(
+              new CustomEvent('openzcad:e2e-control-pointer', {
+                detail: { type, init: { pointerId: 1, ...init }, resolve: done }
+              })
+            )
+          );
+        void (async () => {
+          const bounds = element.getBoundingClientRect();
+          const from = {
+            x: bounds.left + bounds.width / 2,
+            y: bounds.top + bounds.height / 3
+          };
+          // Read which button pans (THREE.MOUSE.PAN is 2).
+          const { mouseButtons } = await send('pointermove', {
+            clientX: from.x,
+            clientY: from.y
+          });
+          const button = (['LEFT', 'MIDDLE', 'RIGHT'] as const).findIndex(
+            (name) => mouseButtons[name] === 2
+          );
+          const buttons = [1, 4, 2][button]!;
+          await send('pointerdown', {
+            button,
+            buttons,
+            clientX: from.x,
+            clientY: from.y
+          });
+          for (let index = 1; index <= 8; index++) {
+            await send('pointermove', {
+              button: -1,
+              buttons,
+              clientX: from.x + (by.x * index) / 8,
+              clientY: from.y + (by.y * index) / 8
+            });
+          }
+          await send('pointerup', {
+            button,
+            buttons: 0,
+            clientX: from.x + by.x,
+            clientY: from.y + by.y
+          });
+          resolve();
+        })();
+      }),
+    by
+  );
+}
+
+/** Pans the view until the armed handle's grab point stands at `y`. */
+async function panHandleTo(
+  page: Page,
+  grab: () => Promise<{ x: number; y: number } | null>,
+  y: number
+) {
+  await expect
+    .poll(
+      async () => {
+        const from = await grab();
+        if (from === null) return Infinity;
+        const off = y - from.y;
+        if (Math.abs(off) >= 12) {
+          await panView(page, { x: 0, y: off });
+          await waitForStillViewport(page);
+        }
+        return Math.abs(off);
+      },
+      { timeout: 20_000 }
+    )
+    .toBeLessThan(12);
+}
+
+/** The region arrow's grab point, in client pixels. */
+async function regionGrab(page: Page) {
+  return (await handleAndChip(page)).grab;
+}
+
+/** The top of the compact sheet, in client pixels. */
+function sheetTop(page: Page) {
+  return sheet(page).evaluate((element) => element.getBoundingClientRect().top);
+}
+
+/** A 30 × 20 rectangle on Top about the origin: one region to extrude. */
+function rectangleDocument(): ProjectDocument {
+  const document = createProjectDocument('Compact lift', toUserId('user_e2e'));
+  return addSketchFeature(document, {
+    name: 'Plate sketch',
+    plane: 'XY',
+    offset: 0,
+    objects: [
+      {
+        objectKind: 'rectangle',
+        width: 30,
+        height: 20,
+        centerX: 0,
+        centerY: 0
+      }
+    ]
+  }).document;
+}
+
+/**
+ * Extrude running on the rectangle, its tray row alone at peek, the view
+ * panned until the arrow stands just above the controls riding the sheet:
+ * clear now, under the sheet once its options raise it to half.
+ */
+async function armedExtrudeAboveSheet(page: Page) {
+  await openCompact(page, 'dark', rectangleDocument());
+  const bar = await startExtrude(page);
+  await waitForSheetToSettle(page);
+  await waitForStillViewport(page);
+  await panHandleTo(page, () => regionGrab(page), (await ridingTop(page)) - 40);
+  await waitForSheetToSettle(page);
+  const options = sheet(page)
+    .locator('.compact-command-row .compact-tray-row')
+    .getByRole('button', { name: /^Extrude options, / });
+  return { bar, options };
+}
+
 test.describe('the compact stage over a running Extrude (iPhone review)', () => {
   test.use({ hasTouch: true, isMobile: false });
 
@@ -204,6 +428,13 @@ test.describe('the compact stage over a running Extrude (iPhone review)', () => 
               input.selectionEnd! - input.selectionStart!
           )
         ).toBe(0);
+        // Text the field itself writes (Playwright's insertText, as an
+        // emoji keyboard, a paste or an IME commit does) replaces it too.
+        await page.keyboard.insertText('7');
+        await expect(field).toHaveValue('7');
+        await expect(field).not.toHaveAttribute('data-replace');
+        await keypad.getByRole('button', { name: 'Backspace' }).tap();
+        await expect(field).toHaveValue('');
         for (const digit of '12') {
           await keypad
             .locator('.keypad-key')
@@ -259,4 +490,217 @@ test.describe('the compact stage over a running Extrude (iPhone review)', () => 
         .toBe(rest);
     }
   );
+  test('lifts nothing under a camera held while the sheet rises', async ({
+    page
+  }) => {
+    // Review on #2710: an orbit started before the sheet settled had the
+    // lift start under it, and its frames overwrite what the hand did.
+    test.setTimeout(240_000);
+    const { options } = await armedExtrudeAboveSheet(page);
+    const before = (await regionGrab(page))!;
+    expect(
+      await holdCamera(page, 'pointerdown', { x: PHONE.width / 2, y: 260 })
+    ).not.toBe(-1);
+    await options.tap();
+    await expect(sheet(page)).toHaveAttribute('data-detent', 'half');
+    await waitForSheetToSettle(page);
+    await page.waitForTimeout(1_200);
+    // The arrow is under the risen sheet, where a lift would have moved
+    // it: held, the camera stays where the hand has it.
+    const held = (await regionGrab(page))!;
+    expect(held.y).toBeGreaterThan(await ridingTop(page));
+    expect(Math.abs(held.y - before.y)).toBeLessThan(2);
+    // Let go, the view the hand left is the one it chose.
+    await holdCamera(page, 'pointerup', { x: PHONE.width / 2, y: 260 });
+    await page.waitForTimeout(1_200);
+    expect(Math.abs((await regionGrab(page))!.y - before.y)).toBeLessThan(2);
+  });
+
+  test('lets a View Cube glide reach its view before the lift', async ({
+    page
+  }) => {
+    // Review on #2710: the lift replaced a glide in flight, which ended
+    // short of the view asked for.
+    test.setTimeout(240_000);
+    await armedExtrudeAboveSheet(page);
+    // The sheet raised and a view asked for together: the glide (the
+    // longest, to the view opposite) is still running when the sheet
+    // settles over the arrow.
+    await page.evaluate(() => {
+      document
+        .querySelector<HTMLButtonElement>(
+          '.compact-command-row .compact-tray-row button[aria-label^="Extrude options, "]'
+        )!
+        .click();
+      document
+        .querySelector('.orientation-cube [aria-label="Bottom view"]')!
+        .dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    await expect(sheet(page)).toHaveAttribute('data-detent', 'half');
+    await waitForSheetToSettle(page);
+    await page.waitForTimeout(1_500);
+    await waitForStillViewport(page);
+    const { position, target } = await cameraPose(page);
+    const view = position.map((value, axis) => value - target[axis]!);
+    const length = Math.hypot(...view);
+    // Bottom looks up the world's Z: the camera stands straight below.
+    expect(view[0]! / length).toBeCloseTo(0, 3);
+    expect(view[1]! / length).toBeCloseTo(0, 3);
+    expect(view[2]! / length).toBeCloseTo(-1, 3);
+  });
+
+  test('lifts nothing for a sheet held above the arrow mid-drag', async ({
+    page
+  }) => {
+    // Review on #2710: a pause mid-drag read as a settled sheet and lifted
+    // the view, which stayed raised after the drag came back down.
+    test.setTimeout(240_000);
+    const { options } = await armedExtrudeAboveSheet(page);
+    // From half, the arrow just above it (lifted there, if it was under).
+    await options.tap();
+    await waitForSheetToSettle(page);
+    await waitForStillViewport(page);
+    await panHandleTo(
+      page,
+      () => regionGrab(page),
+      (await ridingTop(page)) - 40
+    );
+    await waitForSheetToSettle(page);
+    const detent = await sheet(page).getAttribute('data-detent');
+    const before = (await regionGrab(page))!;
+    const grabber = await sheet(page)
+      .getByRole('slider', { name: 'Sheet height' })
+      .boundingBox();
+    const start = {
+      x: grabber!.x + grabber!.width / 2,
+      y: grabber!.y + grabber!.height / 2
+    };
+    const top = start.y - (start.y - before.y + 160);
+    const cdp = await page.context().newCDPSession(page);
+    const move = async (y: number) =>
+      cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchMove',
+        touchPoints: [{ x: start.x, y }]
+      });
+    await cdp.send('Input.dispatchTouchEvent', {
+      type: 'touchStart',
+      touchPoints: [start]
+    });
+    for (let index = 1; index <= 10; index++) {
+      await move(start.y + ((top - start.y) * index) / 10);
+    }
+    // Held still over the arrow for a while.
+    await page.waitForTimeout(800);
+    expect(await sheetTop(page)).toBeLessThan(before.y);
+    for (let index = 9; index >= 0; index--) {
+      await move(start.y + ((top - start.y) * index) / 10);
+    }
+    await cdp.send('Input.dispatchTouchEvent', {
+      type: 'touchEnd',
+      touchPoints: []
+    });
+    await cdp.detach();
+    await expect(sheet(page)).toHaveAttribute('data-detent', detent!);
+    await waitForSheetToSettle(page);
+    await page.waitForTimeout(1_200);
+    expect(Math.abs((await regionGrab(page))!.y - before.y)).toBeLessThan(2);
+  });
+
+  test('lifts a face re-armed by its commit when its value reopens', async ({
+    page
+  }) => {
+    // Review on #2710: the face a commit re-arms carries `movedFrom`, and
+    // the sheet raised again for its value covered its arrow.
+    test.setTimeout(240_000);
+    let document = createProjectDocument(
+      'Compact re-arm',
+      toUserId('user_e2e')
+    );
+    document = addPrimitiveFeature(document, {
+      name: 'Block',
+      primitiveKind: 'box',
+      dimensions: { width: 20, height: 20, depth: 20 }
+    });
+    const bodyId = document.bodyOrder[0]!;
+    await openCompact(page, 'dark', document);
+    const canvas = page.locator('.viewer-host canvas');
+    const selectTop = () =>
+      canvas.evaluate(
+        (element, bodyId) =>
+          new Promise<{ lineageName?: string } | null>((resolve) => {
+            element.dispatchEvent(
+              new CustomEvent('openzcad:e2e-select-planar-face', {
+                detail: {
+                  bodyId,
+                  normal: { x: 0, y: 0, z: 1 },
+                  select: true,
+                  resolve
+                }
+              })
+            );
+          }),
+        bodyId
+      );
+    await expect
+      .poll(selectTop, { timeout: 60_000 })
+      .toMatchObject({ lineageName: 'primitive.box.face.z-max' });
+    const faceGrab = () =>
+      canvas.evaluate((element) => {
+        const data = (element as HTMLElement).dataset;
+        if (data.e2eHandleY === undefined) return null;
+        const bounds = element.getBoundingClientRect();
+        return {
+          x: bounds.left + Number(data.e2eHandleX),
+          y: bounds.top + Number(data.e2eHandleY)
+        };
+      });
+    const chip = page.getByTestId('direct-manipulation-value').first();
+    const keypad = sheet(page).getByRole('dialog');
+    const apply = async (digits: string) => {
+      await chip.tap();
+      await expect(keypad).toBeVisible();
+      for (const digit of digits) {
+        await keypad
+          .locator('.keypad-key')
+          .filter({ hasText: new RegExp(`^${digit}$`) })
+          .tap();
+      }
+      await keypad.getByRole('button', { name: /^Apply/ }).tap();
+      await expect(keypad).toHaveCount(0);
+    };
+    await expect.poll(faceGrab, { timeout: 30_000 }).not.toBeNull();
+    const picked = (await faceGrab())!;
+    await apply('30');
+    // Re-armed on the moved face: its arrow is drawn where the face went.
+    await expect
+      .poll(
+        async () => Math.abs(((await faceGrab())?.y ?? picked.y) - picked.y),
+        {
+          timeout: 30_000
+        }
+      )
+      .toBeGreaterThan(5);
+    await waitForSheetToSettle(page);
+    await waitForStillViewport(page);
+    // Low on the stage, clear of the lowered sheet.
+    await panHandleTo(page, faceGrab, (await sheetTop(page)) - 60);
+    await chip.tap();
+    await expect(keypad).toBeVisible();
+    await waitForSheetToSettle(page);
+    await expect
+      .poll(
+        async () => {
+          const floor = await ridingTop(page);
+          const grab = await faceGrab();
+          const value = await chip.boundingBox();
+          return (
+            grab !== null &&
+            grab.y < floor &&
+            (value === null || value.y + value.height <= floor)
+          );
+        },
+        { timeout: 10_000 }
+      )
+      .toBe(true);
+  });
 });

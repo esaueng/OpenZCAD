@@ -2117,6 +2117,8 @@ export interface SceneContext {
   hasFitCamera: boolean;
   /** Whether an orbit, pan or zoom is held on the camera. */
   cameraGestureHeld(): boolean;
+  /** Whether a camera glide (a view, Fit, a clearance pan) is running. */
+  cameraTweenActive(): boolean;
   /** Viewport size in CSS pixels, the unit fat-line widths are given in. */
   fatLineResolution(): FatLineResolution;
   dimensionLabels: Set<DimensionLabelBinding>;
@@ -4456,6 +4458,7 @@ export function ModelViewer({
       renderedBodies: null,
       hasFitCamera: false,
       cameraGestureHeld: () => cameraRig.gestureHeld,
+      cameraTweenActive: () => cameraRig.hasActiveTween,
       get hoveredBodyId() {
         return selection.hoveredBodyId;
       },
@@ -18384,7 +18387,26 @@ export function ModelViewer({
   // up (no orbit, no zoom) just far enough to stand the arrow and its value
   // clear above those controls. A handle already clear, a lowered sheet and
   // every other layout leave the view alone.
-  const footClearanceKey = regionClearanceKey ?? offsetClearanceKey;
+  //
+  // Only a settled sheet counts: not one a finger is still dragging (a pause
+  // mid-drag reads as settled, and the drag may come back down), nor one
+  // still gliding to its detent. The camera is the user's first: a rise
+  // during which they held an orbit, pan or zoom lifts nothing, even after
+  // they let go, since the view they left is the one they chose; and a glide
+  // already running (a View Cube face, Fit, a clearance pan) runs to its end
+  // before the handle is measured again from where it left the view, so the
+  // lift composes after it instead of cutting it short.
+  //
+  // A face re-armed by a commit (`movedFrom`) is watched too, so reopening
+  // its value lifts it, but the sheet it is re-armed under only sets where
+  // the sheet stood: the view is not moved off where a drag left its arrow.
+  const footClearanceKey =
+    regionClearanceKey ??
+    (offsetHandle
+      ? `${offsetHandle.movedFrom ? 'rearmed' : 'picked'}|${
+          offsetHandle.bodyId
+        }|${offsetHandle.topologyId}`
+      : null);
   useEffect(() => {
     const context = contextRef.current;
     if (!context || !footClearanceKey) return;
@@ -18395,18 +18417,28 @@ export function ModelViewer({
     let frame = 0;
     let lastTop = Infinity;
     let stable = '';
+    // The first settled sheet a re-armed face sees is only where it stands.
+    let baselineOnly = footClearanceKey.startsWith('rearmed|');
+    // Whether a hand held the camera (or a handle) since the sheet was last
+    // measured settled.
+    let tookCamera = false;
     const settle = () => {
       cancelAnimationFrame(frame);
       stable = '';
       frame = requestAnimationFrame(check);
     };
     function check() {
+      if (context!.cameraGestureHeld() || offsetDragActiveRef.current) {
+        tookCamera = true;
+      }
       const rect = sheet!.getBoundingClientRect();
-      const moving = sheet!
-        .getAnimations()
-        .some((animation) => animation.playState === 'running');
+      const moving =
+        sheet!.classList.contains('is-dragging') ||
+        sheet!
+          .getAnimations()
+          .some((animation) => animation.playState === 'running');
       const read = `${rect.top.toFixed(1)},${rect.height.toFixed(1)}`;
-      if (moving || read !== stable) {
+      if (moving || read !== stable || context!.cameraTweenActive()) {
         stable = moving ? '' : read;
         frame = requestAnimationFrame(check);
         return;
@@ -18414,11 +18446,18 @@ export function ModelViewer({
       lift(rect);
     }
     function lift(sheetRect: DOMRect) {
-      if (!context || offsetDragActiveRef.current) return;
-      // Only a sheet newly risen above where it last stood for this handle.
-      const risen = sheetRect.top < lastTop - 0.5;
+      // Only a sheet newly risen above where it last stood for this handle,
+      // with the camera left to it while it rose.
+      const risen = !baselineOnly && sheetRect.top < lastTop - 0.5;
+      const handsOff =
+        !tookCamera &&
+        !context!.cameraGestureHeld() &&
+        !offsetDragActiveRef.current;
       lastTop = sheetRect.top;
-      if (!risen || sheet!.hidden || sheet!.dataset.detent === 'full') return;
+      baselineOnly = false;
+      tookCamera = false;
+      if (!context || !risen || !handsOff) return;
+      if (sheet!.hidden || sheet!.dataset.detent === 'full') return;
       // Held landscape the sheet stands beside the stage instead.
       if (compactSideSheetRect(canvas)) return;
       const rigs = [

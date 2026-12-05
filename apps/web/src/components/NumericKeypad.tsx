@@ -1038,12 +1038,14 @@ function NumericKeypadControl({
   };
 
   // A value opened to be replaced is selected, so the first key replaces
-  // it. On a touch screen that selection is held here instead of in the
-  // field: a programmatic selection there draws the system's drag handles
-  // around the value (WebKit on a phone), which the pad's keys never use.
-  // The field marks it (`data-replace`) and the caret waits at the end.
+  // it. In the compact workspace's sheet on a touch screen that selection
+  // is held here instead of in the field: a programmatic selection there
+  // draws the system's drag handles around the value (WebKit on a phone),
+  // which the pad's keys never use. The field marks it (`data-replace`) and
+  // the caret waits at the end. The stage's keypad (the regular layout,
+  // touch included) keeps the field's own selection.
   const [replacePending, setReplacePending] = useState(
-    () => selectInitial.current && coarsePointer
+    () => selectInitial.current && coarsePointer && overlayHost !== null
   );
   const replacePendingRef = useRef(replacePending);
   replacePendingRef.current = replacePending;
@@ -1162,6 +1164,58 @@ function NumericKeypadControl({
     // keys out from under the finger.
     inputRef.current?.focus({ preventScroll: asSheetRef.current });
   };
+
+  // Whatever the field itself would write over a held value (a typed key,
+  // a paste, a drop, an autocorrection, a deletion) replaces it, as it
+  // would a selected one: a held value has no selection in the field, so
+  // the browser's own edit would land at the caret (45, then a pasted 7,
+  // read 457). The edit is taken here instead; an IME's composition, which
+  // cannot be cancelled, starts over the field selected.
+  const previewIfValidRef = useRef(previewIfValid);
+  previewIfValidRef.current = previewIfValid;
+  useEffect(() => {
+    const input = inputRef.current;
+    if (!input) return;
+    const release = () => {
+      replacePendingRef.current = false;
+      setReplacePending(false);
+    };
+    const onBeforeInput = (event: InputEvent) => {
+      if (!replacePendingRef.current) return;
+      const { inputType } = event;
+      const inserts = inputType.startsWith('insert');
+      if (!inserts && !inputType.startsWith('delete')) return;
+      if (inputType === 'insertLineBreak' || inputType === 'insertParagraph') {
+        return;
+      }
+      release();
+      const text = inserts
+        ? (event.data ?? event.dataTransfer?.getData('text/plain') ?? null)
+        : '';
+      if (
+        !event.cancelable ||
+        event.isComposing ||
+        inputType === 'insertCompositionText' ||
+        text === null
+      ) {
+        input.select();
+        return;
+      }
+      event.preventDefault();
+      previewIfValidRef.current(text.replace(/[\r\n]+/g, ''));
+    };
+    const onCompositionStart = () => {
+      if (!replacePendingRef.current) return;
+      release();
+      input.select();
+    };
+    input.addEventListener('beforeinput', onBeforeInput);
+    input.addEventListener('compositionstart', onCompositionStart);
+    return () => {
+      input.removeEventListener('beforeinput', onBeforeInput);
+      input.removeEventListener('compositionstart', onCompositionStart);
+    };
+  }, []);
 
   // The missing name defined (here or anywhere else), the entry evaluates
   // against the new scope: it previews then, so Apply and Enter take it
@@ -1421,20 +1475,17 @@ function NumericKeypadControl({
           }
           data-replace={replacePending || undefined}
           onKeyDown={(event) => {
-            // A key typed on a keyboard replaces the held value as it
-            // would a selected one: the field is selected just before the
-            // key lands. Any other key (an arrow, a modifier) keeps it.
+            // A key that moves the caret lets go of a held value: the
+            // caret goes where it says. A key that edits replaces it (the
+            // field's `beforeinput` above); a modifier keeps it.
             if (!replacePendingRef.current) return;
             if (
-              (event.key.length === 1 ||
-                event.key === 'Backspace' ||
-                event.key === 'Delete') &&
-              !event.ctrlKey &&
-              !event.metaKey
+              event.key.startsWith('Arrow') ||
+              event.key === 'Home' ||
+              event.key === 'End' ||
+              event.key === 'PageUp' ||
+              event.key === 'PageDown'
             ) {
-              event.currentTarget.select();
-              endReplace();
-            } else if (event.key.startsWith('Arrow')) {
               endReplace();
             }
           }}

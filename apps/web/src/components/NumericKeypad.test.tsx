@@ -7,7 +7,7 @@ import {
   waitFor,
   within
 } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { useLayoutEffect, useState } from 'react';
 import {
   ParameterDefinitionProvider,
@@ -46,7 +46,12 @@ function stubPointer(fine: boolean) {
 // opens with; the fine-pointer fold has its own suite below.
 beforeEach(() => stubPointer(false));
 
-function setup(initial: string, selectInitial?: boolean) {
+function setup(
+  initial: string,
+  selectInitial?: boolean,
+  /** The compact workspace's sheet the keypad is drawn in, if any. */
+  host?: HTMLElement
+) {
   const onPreview = vi.fn();
   const onCommit = vi.fn();
   const request: KeypadRequest = {
@@ -56,7 +61,7 @@ function setup(initial: string, selectInitial?: boolean) {
     unitKind: 'length',
     selectInitial
   };
-  render(
+  const keypad = (
     <NumericKeypad
       request={request}
       units="mm"
@@ -66,6 +71,15 @@ function setup(initial: string, selectInitial?: boolean) {
       onCommit={onCommit}
       onCancel={() => undefined}
     />
+  );
+  render(
+    host ? (
+      <CompactOverlayHostContext.Provider value={host}>
+        {keypad}
+      </CompactOverlayHostContext.Provider>
+    ) : (
+      keypad
+    )
   );
   return {
     input: screen.getByRole<HTMLInputElement>('textbox', { name: 'Height' }),
@@ -1624,11 +1638,42 @@ describe('the keypad on a touch screen', () => {
     }
   });
 
+  /** The compact workspace's sheet, which draws the keypad on a phone. */
+  function compactHost() {
+    const host = document.createElement('div');
+    document.body.append(host);
+    onTestFinished(() => {
+      cleanup();
+      host.remove();
+    });
+    return host;
+  }
+
+  /** What the field itself would write: a key, a paste, a drop. */
+  function fieldEdit(
+    input: HTMLInputElement,
+    inputType: string,
+    data: string | null = null,
+    init: InputEventInit = {}
+  ) {
+    const event = new InputEvent('beforeinput', {
+      inputType,
+      data,
+      bubbles: true,
+      cancelable: true,
+      ...init
+    });
+    act(() => {
+      input.dispatchEvent(event);
+    });
+    return event;
+  }
+
   it('replaces the selected value with the first key, as typing does', () => {
     // The phone review: a tap on 5 over a visibly selected 45 read 455.
     matchPointer(true);
     try {
-      const { input, onPreview } = setup('45');
+      const { input, onPreview } = setup('45', undefined, compactHost());
       // Held, not selected in the field: a phone draws its selection drag
       // handles around a programmatically selected value (the iPhone
       // review). The caret waits at the end and the field is marked.
@@ -1647,16 +1692,86 @@ describe('the keypad on a touch screen', () => {
     }
   });
 
+  it('keeps the field selected on the stage, touch or not', () => {
+    // The held replacement is the compact sheet's (the iPhone review); the
+    // regular layout's keypad keeps the field's own selection on a touch
+    // screen too (review on #2710).
+    matchPointer(true);
+    try {
+      const { input, onPreview } = setup('45');
+      expect(input.selectionStart).toBe(0);
+      expect(input.selectionEnd).toBe(2);
+      expect(input).not.toHaveAttribute('data-replace');
+      fireEvent.click(screen.getByRole('button', { name: '5' }));
+      expect(input).toHaveValue('5');
+      expect(onPreview).toHaveBeenLastCalledWith(5);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('replaces the held value with a keyboard key, not a modifier', () => {
     matchPointer(true);
     try {
-      const { input } = setup('45');
+      const { input, onPreview } = setup('45', undefined, compactHost());
       // A modifier alone keeps the value held.
       fireEvent.keyDown(input, { key: 'Shift' });
       expect(input).toHaveAttribute('data-replace');
-      // A typed key lands on the selected value, as it did when the field
-      // opened selected.
-      fireEvent.keyDown(input, { key: '7' });
+      // The key's text lands over the value, as it did on a selected one.
+      const typed = fieldEdit(input, 'insertText', '7');
+      expect(typed.defaultPrevented).toBe(true);
+      expect(input).toHaveValue('7');
+      expect(input).not.toHaveAttribute('data-replace');
+      expect(onPreview).toHaveBeenLastCalledWith(7);
+      // Spent: the field's next edit is its own.
+      expect(fieldEdit(input, 'insertText', '2').defaultPrevented).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each([
+    ['a paste (Cmd/Ctrl+V)', 'insertFromPaste'],
+    ['a drop', 'insertFromDrop'],
+    ['an autocorrection', 'insertReplacementText']
+  ])('replaces the held value with %s', (_name, inputType) => {
+    // Review on #2710: a held 45 and a pasted 7 read 457, where the
+    // field's own selection made it 7.
+    matchPointer(true);
+    try {
+      const { input, onPreview } = setup('45', undefined, compactHost());
+      fireEvent.keyDown(input, { key: 'v', metaKey: true });
+      expect(input).toHaveAttribute('data-replace');
+      const pasted = fieldEdit(input, inputType, '7');
+      expect(pasted.defaultPrevented).toBe(true);
+      expect(input).toHaveValue('7');
+      expect(input).not.toHaveAttribute('data-replace');
+      expect(onPreview).toHaveBeenLastCalledWith(7);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('clears the held value with Backspace, as a selected one', () => {
+    matchPointer(true);
+    try {
+      const { input } = setup('45', undefined, compactHost());
+      expect(fieldEdit(input, 'deleteContentBackward').defaultPrevented).toBe(
+        true
+      );
+      expect(input).toHaveValue('');
+      expect(input).not.toHaveAttribute('data-replace');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('starts a composition over the held value selected', () => {
+    // An IME's text cannot be cancelled: it lands on the selection.
+    matchPointer(true);
+    try {
+      const { input } = setup('45', undefined, compactHost());
+      fireEvent.compositionStart(input);
       expect(input.selectionStart).toBe(0);
       expect(input.selectionEnd).toBe(2);
       expect(input).not.toHaveAttribute('data-replace');
@@ -1665,10 +1780,22 @@ describe('the keypad on a touch screen', () => {
     }
   });
 
+  it('lets an arrow key place the caret in the held value', () => {
+    matchPointer(true);
+    try {
+      const { input } = setup('45', undefined, compactHost());
+      fireEvent.keyDown(input, { key: 'ArrowLeft' });
+      expect(input).not.toHaveAttribute('data-replace');
+      expect(fieldEdit(input, 'insertText', '7').defaultPrevented).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('lets a touch on the held field place its own caret', () => {
     matchPointer(true);
     try {
-      const { input } = setup('45');
+      const { input } = setup('45', undefined, compactHost());
       fireEvent.pointerDown(input, { pointerType: 'touch' });
       expect(input).not.toHaveAttribute('data-replace');
     } finally {
