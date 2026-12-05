@@ -777,10 +777,11 @@ export interface AgentChannelSession {
   /** Authenticates and decrypts the next frame from the peer. */
   open(frame: Uint8Array): Promise<AgentChannelMessage>;
   /**
-   * Call when the transport closes. Refused as `truncated` (and the
-   * session ends) unless the peer's close frame arrived first.
+   * Call when the transport closes. It runs after every `open` already
+   * called, and is refused as `truncated` (ending the session) unless one
+   * of them was the peer's authenticated close.
    */
-  transportEnded(): void;
+  transportEnded(): Promise<void>;
 }
 
 function frameIv(base: Bytes, sequence: number): Bytes {
@@ -867,18 +868,22 @@ class Session implements AgentChannelSession {
     return this.#queueReceive(() => this.#openFrame(own, length));
   }
 
-  transportEnded(): void {
-    if (this.#failure) return;
-    if (!this.#receiveClosed) {
-      const error = new AgentChannelError(
-        'truncated',
-        'The transport ended before the peer closed the channel'
-      );
-      this.#fail(error);
-      throw error;
-    }
-    this.#sendClosed = true;
-    this.#dropKeysWhenEnded();
+  transportEnded(): Promise<void> {
+    // Queued behind the frames already handed to `open`: a close frame
+    // still being authenticated when the socket closes is not a cut.
+    return this.#queueReceive(async () => {
+      if (this.#failure) return;
+      if (!this.#receiveClosed) {
+        const error = new AgentChannelError(
+          'truncated',
+          'The transport ended before the peer closed the channel'
+        );
+        this.#fail(error);
+        throw error;
+      }
+      this.#sendClosed = true;
+      this.#dropKeysWhenEnded();
+    });
   }
 
   #queueSend<T>(task: () => Promise<T>): Promise<T> {
@@ -923,6 +928,11 @@ class Session implements AgentChannelSession {
         concatBytes(LABEL_FRAME, header),
         plaintext
       );
+      // A refusal while this encrypted ends the session: its frame must
+      // not reach the caller to be sent.
+      if (this.#failure) {
+        refuse('closed', 'The channel ended after a refusal', this.#failure);
+      }
       return concatBytes(header, sealed);
     } finally {
       plaintext.fill(0);
@@ -933,6 +943,16 @@ class Session implements AgentChannelSession {
     frame: Bytes | null,
     length: number
   ): Promise<AgentChannelMessage> {
+    if (!this.#failure && this.#receiveClosed) {
+      // Anything after the peer's close is a refusal like any other, so
+      // it ends the session in both directions.
+      const error = new AgentChannelError(
+        'closed',
+        'A frame arrived after the peer closed the channel'
+      );
+      this.#fail(error);
+      throw error;
+    }
     this.#checkOpen('receive');
     try {
       if (frame === null) {

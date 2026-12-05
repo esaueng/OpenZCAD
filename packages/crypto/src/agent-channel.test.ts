@@ -111,7 +111,7 @@ describe('agent channel handshake', () => {
     expect(shim.ended).toBe(true);
     expect(tab.ended).toBe(true);
     // An orderly end is not a truncation.
-    expect(() => shim.transportEnded()).not.toThrow();
+    await expect(shim.transportEnded()).resolves.toBeUndefined();
     await refusedWith(shim.seal(text('more')), 'closed');
   });
 
@@ -459,6 +459,36 @@ describe('agent channel frames', () => {
     const d = await pair();
     await d.shim.close();
     await refusedWith(() => d.shim.transportEnded(), 'truncated');
+  });
+
+  it('waits for a close frame still being opened before judging truncation', async () => {
+    const { shim, tab } = await pair();
+    const closeFrame = await shim.close();
+    // The socket's close event arrives while the close frame decrypts.
+    const opening = tab.open(closeFrame);
+    const ended = tab.transportEnded();
+    await expect(opening).resolves.toEqual({ kind: 'close' });
+    await expect(ended).resolves.toBeUndefined();
+  });
+
+  it('never releases a frame sealed while a refusal ended the session', async () => {
+    const { shim } = await pair();
+    const own = await shim.seal(text('reflected'));
+    // The seal starts encrypting, then a reflected frame is refused.
+    const sealing = shim.seal(text('in flight'));
+    const refusing = shim.open(own);
+    await refusedWith(refusing, 'wrong-role');
+    await refusedWith(sealing, 'closed');
+  });
+
+  it('ends both directions on a frame after the peer closed', async () => {
+    const { shim, tab } = await pair();
+    const closeFrame = await shim.close();
+    await tab.open(closeFrame);
+    expect(tab.ended).toBe(false);
+    await refusedWith(tab.open(closeFrame), 'closed');
+    expect(tab.ended).toBe(true);
+    await refusedWith(tab.seal(text('after')), 'closed');
   });
 
   it('refuses a frame reflected back to its sender or relabelled', async () => {

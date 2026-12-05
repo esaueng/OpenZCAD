@@ -177,15 +177,21 @@ frame  = header ‖ AES-256-GCM(K_dir, IV, AAD, payload)
   overhead.
 - **Close.** A close frame (type `0x11`) authenticates an empty plaintext
   and ends the sender's direction. After sending one, a side seals nothing
-  more. After receiving one, a side accepts no more frames. The session has
-  ended once both directions have closed.
+  more. After receiving one, a side accepts no more frames: a frame after
+  the peer's close is refused as `closed` and, like any refusal of a
+  received message, ends both directions. The session has ended once both
+  directions have closed.
 - **Truncation.** When the transport ends, the endpoint calls
-  `transportEnded()`. Unless the peer's close frame arrived first, that is
-  refused as `truncated`. An attacker who cuts the stream can therefore stop
-  the session but cannot make a cut look like an orderly end.
+  `transportEnded()`. It is queued behind every `open` already called, so a
+  close frame still being authenticated when the socket closes counts.
+  Unless one of those frames was the peer's close, it is refused as
+  `truncated`. An attacker who cuts the stream can therefore stop the
+  session but cannot make a cut look like an orderly end.
 - **Order.** `seal`/`close` assign sequence numbers in call order and
   `open` processes frames in call order, even when calls overlap, so
-  concurrent use cannot reorder frames by itself.
+  concurrent use cannot reorder frames by itself. A `seal` whose encryption
+  was in flight when a refusal ended the session is refused as `closed`:
+  no frame produced after the end reaches the caller.
 
 ### Processing order
 
@@ -270,9 +276,17 @@ the middle:
   attacker has to hit a fixed 133-bit value (a second preimage), not find a
   collision. That is why the code needs no commit-and-reveal step, unlike
   the 6-digit device approval code.
-- The comparison only helps if the shim's copy of the code reaches the user
-  by a path the model does not control (stderr, the host's UI). That is an
-  open requirement for B4/B5, not something this module can enforce.
+- On the fallback path the attacker may impersonate either end, and key
+  confirmation succeeds against it because it knows `secret`. **Both ends
+  therefore hold all tool traffic until the user has confirmed the code on
+  that end.** The tab lists no tools and acts on no frame. The shim sends no
+  MCP request, forwards no result and answers the agent host only with a
+  "waiting for confirmation" state. Confirming on one end does not release
+  the other.
+- The shim's copy of the code must reach the user by a path the model does
+  not control (stderr, the host's UI). Otherwise the attacker controls both
+  what the user is shown and the shim's gate. B4/B5 implement these gates;
+  this module provides the code but cannot enforce where it is displayed.
 
 On the primary path (the OS opener, the fragment never leaves the user's
 machine), only the two ends know `secret`. Key confirmation alone then
@@ -334,6 +348,9 @@ internal (`@internal`) and not exported from any entry, and
   - every header bit and one bit per ciphertext byte;
   - the 4 MiB cap at both ends;
   - order under concurrent calls;
+  - shutdown and refusal races: a close frame still opening when the
+    transport ends, a seal in flight during a refusal, and a frame after
+    the peer's close;
   - no key material in serialized sessions;
   - fragment canonicality.
 - `fuzz.test.ts`, "agent channel fuzzing": seeded mutations of all three
@@ -351,7 +368,8 @@ internal (`@internal`) and not exported from any entry, and
   handshake messages of 1252, 1188 and 35 bytes. Never store frames. The
   relay sees the slot id and must not be given the fragment.
 - **B4 (shim):** keep the pairing in memory only. Call `transportEnded()`
-  when the relay socket closes. Show the comparison code on a channel the
-  model does not relay.
+  when the relay socket closes. On the fallback path, show the comparison
+  code on a channel the model does not relay, and send or accept no tool
+  traffic until the user confirms it there.
 - **B5 (tab):** list tools only after `confirm` resolves and, on the
   fallback path, only after the user confirms the comparison code.
