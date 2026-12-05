@@ -86,7 +86,7 @@ export interface CompactViewTrayProps {
     onCommit(offset?: number): void;
     onFlip(): void;
     onExport(): void;
-    /** Arms or cancels a pick of a flat face to cut on. */
+    /** Arms or cancels a pick of a face or plane to cut on. */
     onPick?(): void;
     /** A face pick is armed: the next tap on the model is the plane. */
     picking?: boolean;
@@ -287,7 +287,7 @@ function useSectionPickSheet(
   if (!picking || !tray?.stageHost || !section.onPick) return null;
   return createPortal(
     <div className="compact-section-pick" role="status">
-      <span>Tap a flat face to cut on</span>
+      <span>Tap a face or a plane to cut on</span>
       <button type="button" onClick={section.onPick}>
         Cancel
       </button>

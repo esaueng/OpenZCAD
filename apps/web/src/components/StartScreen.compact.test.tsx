@@ -606,6 +606,29 @@ describe('the compact library', () => {
     expect(screen.getByText('No projects yet')).toBeVisible();
   });
 
+  it('keeps each empty shelf to its title, with Trash still saying when it deletes', async () => {
+    await renderCompact({ projects: [] });
+    expect(screen.getByText('No projects yet')).toBeVisible();
+    expect(screen.queryByText(/Start fresh/)).toBeNull();
+    // The way in stays.
+    expect(
+      screen.getByRole('button', { name: 'Create a project' })
+    ).toBeEnabled();
+    const shelves = within(screen.getByRole('group', { name: 'Shelves' }));
+    fireEvent.click(shelves.getByRole('button', { name: 'Shared' }));
+    expect(screen.queryByText(/show up here/)).toBeNull();
+    fireEvent.click(shelves.getByRole('button', { name: 'Archive' }));
+    expect(screen.getByText('Nothing archived.')).toBeVisible();
+    expect(screen.queryByText(/out of the grid/)).toBeNull();
+    fireEvent.click(shelves.getByRole('button', { name: 'Trash' }));
+    expect(screen.getByText('Nothing in the trash.')).toBeVisible();
+    expect(
+      screen.getByText(
+        'Deleted projects are kept at least 30 days, then destroyed.'
+      )
+    ).toBeVisible();
+  });
+
   it('says what Shared holds when every project is archived', async () => {
     await renderCompact({ projects: [old] });
     const shelves = within(screen.getByRole('group', { name: 'Shelves' }));

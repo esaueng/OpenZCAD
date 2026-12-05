@@ -377,6 +377,7 @@ interface ViewerShellProps {
   sketchMoveEnabled?: ModelViewerProps['sketchMoveEnabled'];
   onSketchMoveChange?: ModelViewerProps['onSketchMoveChange'];
   onSketchMoveCommit?: ModelViewerProps['onSketchMoveCommit'];
+  onSketchSelectionMoveCommit?: ModelViewerProps['onSketchSelectionMoveCommit'];
   onSketchSelectObject: ModelViewerProps['onSketchSelectObject'];
   onSketchBoxSelect?: ModelViewerProps['onSketchBoxSelect'];
   sketchViews: SketchViewData[];
@@ -460,6 +461,8 @@ interface ViewerShellProps {
   modelPanelsHidden?: boolean;
   /** F01: a click picks only a body face (see `ModelViewer`). */
   facePickOnly?: boolean;
+  /** A click names the plane a section cuts on (see `ModelViewer`). */
+  sectionPlanePick?: boolean;
   /** The surfaces a running command takes, picked through others (see `ModelViewer`). */
   facePickSurfaces?: readonly string[] | null;
   /** Shift adds faces of this body to a held face set (see `ModelViewer`). */
@@ -665,6 +668,7 @@ export function ViewerShell({
   sketchMoveEnabled,
   onSketchMoveChange,
   onSketchMoveCommit,
+  onSketchSelectionMoveCommit,
   onSketchSelectObject,
   onSketchBoxSelect,
   sketchViews,
@@ -709,6 +713,7 @@ export function ViewerShell({
   regionHandle,
   modelPanelsHidden,
   facePickOnly,
+  sectionPlanePick,
   facePickSurfaces,
   faceSetPickBodyId = null,
   facePickOverEdges = false,
@@ -1209,6 +1214,7 @@ export function ViewerShell({
         sketchMoveEnabled={sketchMoveEnabled}
         onSketchMoveChange={onSketchMoveChange}
         onSketchMoveCommit={onSketchMoveCommit}
+        onSketchSelectionMoveCommit={onSketchSelectionMoveCommit}
         onSketchSelectObject={onSketchSelectObject}
         onSketchBoxSelect={onSketchBoxSelect}
         sketchViews={sketchViews}
@@ -1283,6 +1289,7 @@ export function ViewerShell({
         regionHandle={regionHandle}
         modelPanelsHidden={modelPanelsHidden}
         {...(facePickOnly ? { facePickOnly } : {})}
+        {...(sectionPlanePick ? { sectionPlanePick } : {})}
         {...(facePickSurfaces ? { facePickSurfaces } : {})}
         faceSetPickBodyId={faceSetPickBodyId}
         facePickOverEdges={facePickOverEdges}

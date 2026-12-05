@@ -545,31 +545,20 @@
   text-transform: var(--tt-eyebrow);
 }
 
-/* I03: the File menu's Units switch, four compact radio chips. */
-.topbar-units {
+/* I03: the File menu's Units switch, four units side by side. The shared
+   segmented control (primitives.css) paints it, the chosen unit the solid
+   accent (U13 owner decision 5); this only lays it out and sizes it. The
+   primitive loads after this file, so the grid names both classes. */
+.topbar-units.oz-segmented {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 2px;
-  padding: 0 4px;
+  margin: 0 4px;
 }
 
 .topbar-units button {
   padding: 4px 0;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: inherit;
   font-family: var(--font-mono);
   font-size: var(--fs-sm);
-}
-
-.topbar-units button:hover:not(:disabled) {
-  background: var(--color-surface-hover);
-}
-
-.topbar-units button.active {
-  border-color: var(--color-accent);
-  color: var(--color-accent);
 }
 
 .topbar-units-note {

@@ -374,6 +374,7 @@ import {
 import {
   cornersClearOfStage,
   cornersWithinFrame,
+  liftAboveFoot,
   measureClearStage,
   measureClearStageRequestFrame,
   measureCreationFrame,
@@ -546,6 +547,7 @@ import {
   ghostPlaneTakesPick,
   preferredGhostHit
 } from './viewer/planePickerRig';
+import { sectionPickTarget } from './viewer/sectionPickTarget';
 import {
   buildAxisPickerRig,
   type AxisPickerCandidate
@@ -863,8 +865,72 @@ interface SketchMoveDrag {
   targets: SnapTarget[];
   /** The latest moved data, drawn in place of the stored object. */
   preview: SketchObjectData | null;
+  /**
+   * S05: the rest of a multi-selection, moved with `objectId` (the primary)
+   * by the same rigid offset and committed with it as one edit. Empty when
+   * one object is dragged.
+   */
+  group: SketchMoveMember[];
   /** False until the press travels past the click threshold. */
   active: boolean;
+}
+
+/** One other member of a multi-selection drag (see `SketchMoveDrag.group`). */
+interface SketchMoveMember {
+  objectId: string;
+  original: SketchObjectData;
+  preview: SketchObjectData | null;
+}
+
+/** A released drag's moved data, drawn until the edit it became answers. */
+interface SketchMovePending {
+  objectId: string;
+  data: SketchObjectData;
+  /** The stored data the drag started from; a change means it landed. */
+  original: SketchObjectData;
+  /** S05: the other members of a multi-selection drag. */
+  group: {
+    objectId: string;
+    data: SketchObjectData;
+    original: SketchObjectData;
+  }[];
+}
+
+/** True while a multi-selection drag's members are still what is selected. */
+function sameSketchMoveSelection(
+  move: SketchMoveDrag,
+  selected: readonly string[] | undefined
+): boolean {
+  const members = new Set([
+    move.objectId,
+    ...move.group.map((member) => member.objectId)
+  ]);
+  return (
+    selected?.length === members.size && selected.every((id) => members.has(id))
+  );
+}
+
+/** Every object a held or released drag draws somewhere else. */
+function sketchMoveOverrides(
+  move: SketchMoveDrag | null,
+  pending: SketchMovePending | null
+): { objectId: string; data: SketchObjectData }[] {
+  if (move?.preview) {
+    return [
+      { objectId: move.objectId, data: move.preview },
+      ...move.group.flatMap((member) =>
+        member.preview
+          ? [{ objectId: member.objectId, data: member.preview }]
+          : []
+      )
+    ];
+  }
+  return pending
+    ? [
+        { objectId: pending.objectId, data: pending.data },
+        ...pending.group.map(({ objectId, data }) => ({ objectId, data }))
+      ]
+    : [];
 }
 
 /** Evaluates a sketch value in the session's parameter scope. */
@@ -880,7 +946,7 @@ function sketchModeResolver(mode: SketchModeState) {
 function drawSketchModeObjects(
   rig: SketchModeRig,
   mode: SketchModeState,
-  override: { objectId: string; data: SketchObjectData } | null
+  overrides: readonly { objectId: string; data: SketchObjectData }[] = []
 ) {
   rig.setObjects(
     mode.objects,
@@ -892,8 +958,10 @@ function drawSketchModeObjects(
     mode.definedObjectIds,
     mode.textOutlineBudgetError
   );
-  if (override) {
-    rig.setPreviewObject(override.objectId, override.data);
+  if (overrides.length) {
+    rig.setPreviewObjects(
+      overrides.map(({ objectId, data }) => ({ id: objectId, data }))
+    );
   }
 }
 
@@ -1870,6 +1938,15 @@ export interface ModelViewerProps {
    */
   facePickOnly?: boolean;
   /**
+   * An armed section pick: a click names the plane to cut on, never a
+   * selection. It takes the nearest of a face, a sketch's profile (on a face
+   * it lies on, too), a datum plane in front of the model, or a ghost plane
+   * where its click would win (see sectionPickTarget), and reports it
+   * through the usual callback for each. Read alongside `facePickOnly`, which
+   * keeps the topology stack to faces.
+   */
+  sectionPlanePick?: boolean;
+  /**
    * The surfaces (`plane`, `cylinder`, ...) a running command takes when it
    * takes only some: hover and click go to the nearest such face under the
    * pointer, through anything in front of it, so a bore's wall is reached
@@ -1954,6 +2031,14 @@ export interface ModelViewerProps {
     objectId: string,
     data: SketchObjectData,
     verb: 'Move' | 'Rotate'
+  ): Promise<boolean> | boolean;
+  /**
+   * S05: a multi-selection drag released: commit every member's moved data
+   * as one edit, solved together. Resolves false when the edit was refused,
+   * so the preview can let go and every member is drawn where it was.
+   */
+  onSketchSelectionMoveCommit?(
+    updates: { objectId: string; data: SketchObjectData }[]
   ): Promise<boolean> | boolean;
   /**
    * Selects a committed entity for exact-value editing. Returns true when an
@@ -2680,6 +2765,12 @@ function compactSideSheetRect(canvas: HTMLElement): DOMRect | null {
 /** Air kept between a push/pull's arrow or value and the side sheet. */
 const SIDE_SHEET_HANDLE_MARGIN_PX = 16;
 
+/** Air kept between a handle and the controls riding a phone's sheet. */
+const FOOT_SHEET_HANDLE_MARGIN_PX = 12;
+
+/** The stage's top band a lifted handle stays under: the status line. */
+const FOOT_SHEET_STATUS_CLEAR_PX = 56;
+
 /**
  * What a handle's value chip and its tag come out from under, besides the
  * right lane: the model panels, the tool column's rail at the stage's left
@@ -3058,6 +3149,7 @@ export function ModelViewer({
   regionHandle,
   modelPanelsHidden = false,
   facePickOnly = false,
+  sectionPlanePick = false,
   facePickSurfaces = null,
   faceSetPickBodyId = null,
   facePickOverEdges = false,
@@ -3077,6 +3169,7 @@ export function ModelViewer({
   sketchMoveEnabled = false,
   onSketchMoveChange,
   onSketchMoveCommit,
+  onSketchSelectionMoveCommit,
   onSketchSelectObject,
   onSelectSketchProfile,
   onResizePrimitiveFace,
@@ -3182,6 +3275,8 @@ export function ModelViewer({
   onSelectTopologyRef.current = onSelectTopology;
   const facePickOnlyRef = useRef(facePickOnly);
   facePickOnlyRef.current = facePickOnly;
+  const sectionPlanePickRef = useRef(sectionPlanePick);
+  sectionPlanePickRef.current = sectionPlanePick;
   const facePickSurfacesRef = useRef(facePickSurfaces);
   facePickSurfacesRef.current = facePickSurfaces;
   const faceSetPickBodyIdRef = useRef(faceSetPickBodyId);
@@ -3748,6 +3843,8 @@ export function ModelViewer({
   onSketchMoveChangeRef.current = onSketchMoveChange;
   const onSketchMoveCommitRef = useRef(onSketchMoveCommit);
   onSketchMoveCommitRef.current = onSketchMoveCommit;
+  const onSketchSelectionMoveCommitRef = useRef(onSketchSelectionMoveCommit);
+  onSketchSelectionMoveCommitRef.current = onSketchSelectionMoveCommit;
   /**
    * The selected object's drag-move while the pointer holds it, and the
    * moved data a released drag is waiting to see committed. Both live at
@@ -3756,12 +3853,7 @@ export function ModelViewer({
    * stored position mid-gesture.
    */
   const sketchMoveRef = useRef<SketchMoveDrag | null>(null);
-  const sketchMoveCommitPendingRef = useRef<{
-    objectId: string;
-    data: SketchObjectData;
-    /** The stored data the drag started from; a change means it landed. */
-    original: SketchObjectData;
-  } | null>(null);
+  const sketchMoveCommitPendingRef = useRef<SketchMovePending | null>(null);
   /** Drops a held sketch move, restoring the stored geometry. */
   const cancelSketchMoveRef = useRef<(() => boolean) | null>(null);
   /** Live sketch rig + local gesture state (imperative, no re-renders). */
@@ -4255,6 +4347,8 @@ export function ModelViewer({
       requestRender();
     };
 
+    /** Set only for the length of one sketch probe (see sketchUnder). */
+    let probingSketches = false;
     const picker = new PickService({
       domElement: renderer.domElement,
       camera: () => cameraRig.activeCamera,
@@ -4264,7 +4358,11 @@ export function ModelViewer({
       // M10: a point pick reads faces and edges whatever the filter, so its
       // snaps can scope to the edge or face under the pointer.
       filter: () =>
-        onPointPickRef.current ? 'any' : selectionFilterRef.current,
+        probingSketches
+          ? 'sketch'
+          : onPointPickRef.current
+            ? 'any'
+            : selectionFilterRef.current,
       selectThrough: () => xrayRef.current,
       clippingPlane: () =>
         sectionViewRef.current
@@ -8163,6 +8261,7 @@ export function ModelViewer({
             controlsEnabled: boolean;
             controlState: number | null;
             mouseButtons: OrbitControls<THREE.Camera>['mouseButtons'];
+            tweenActive: boolean;
           }) => void;
         }>
       ).detail;
@@ -8176,7 +8275,8 @@ export function ModelViewer({
         camera: cameraRig.capture(),
         controlsEnabled: controls.enabled,
         controlState: controls.state ?? null,
-        mouseButtons: { ...controls.mouseButtons }
+        mouseButtons: { ...controls.mouseButtons },
+        tweenActive: cameraRig.hasActiveTween
       });
     };
     /** Force a high-DPI backing store when a hosted Mac exposes a 1x display. */
@@ -8758,6 +8858,10 @@ export function ModelViewer({
         });
         return;
       }
+      if (sectionPlanePickRef.current) {
+        pickSectionPlane(event, result);
+        return;
+      }
       // A ghost plane starts the sketch instead, even through a face in
       // front of it: it is armed precisely to be clicked, and it sits where
       // a part at the origin usually is (see ghostPlaneTakesPick).
@@ -8881,6 +8985,77 @@ export function ModelViewer({
         addsToSelection(event),
         detail
       );
+    }
+
+    /**
+     * The sketch profile or outline under the pointer, nearest first, read
+     * past the selection filter: a section pick keeps hover on faces, yet a
+     * sketch's plane is one of the planes it can cut on.
+     */
+    function sketchUnder(event: PointerEvent): PickCandidate | null {
+      probingSketches = true;
+      try {
+        return (
+          picker
+            .pickAll(event)
+            .find(
+              (candidate) =>
+                candidate.kind === 'region' || candidate.kind === 'sketch'
+            ) ?? null
+        );
+      } finally {
+        probingSketches = false;
+      }
+    }
+
+    /**
+     * An armed section pick's click (see `sectionPlanePick`): the plane
+     * nearest the pointer, reported to the callback that names its kind.
+     * `face` is the nearest face, from the faces-only stack.
+     */
+    function pickSectionPlane(event: PointerEvent, face: PickCandidate | null) {
+      const ghost = pickGhostPlane(event);
+      const sketch = sketchUnder(event);
+      let datum: { featureId: string; hit: THREE.Intersection } | null = null;
+      const datumRig = datumPlaneRigRef.current;
+      if (datumRig && onPickDatumRef.current) {
+        picker.setRayFromEvent(event);
+        const hit = picker.intersect(datumRig.targets(), false)[0];
+        const featureId = hit?.object.userData.datumFeatureId as
+          string | undefined;
+        if (hit && featureId) datum = { featureId, hit };
+      }
+      const target = sectionPickTarget({
+        ghost: ghost?.distance ?? null,
+        face,
+        sketch: sketch?.distance ?? null,
+        datum: datum?.hit.distance ?? null
+      });
+      if (target === 'ghost' && ghost) {
+        if (planePickerRigRef.current?.setHover(null)) requestRender();
+        onPickPlaneRef.current(ghost.plane, ghost.point);
+        return;
+      }
+      if (target === 'datum' && datum) {
+        onPickDatumRef.current?.(datum.featureId, {
+          x: datum.hit.point.x,
+          y: datum.hit.point.y,
+          z: datum.hit.point.z
+        });
+        return;
+      }
+      if (target === 'sketch' && sketch) {
+        if (sketch.region) {
+          onSelectRegionRef.current(sketch.region, {
+            additive: false,
+            toggle: false
+          });
+        } else if (sketch.sketchId) {
+          onSelectSketchProfileRef.current(sketch.sketchId);
+        }
+        return;
+      }
+      onSelectTopologyRef.current(face?.selection ?? null, false);
     }
 
     /** Six screen pixels at the orbit target, in world units. */
@@ -11901,6 +12076,12 @@ export function ModelViewer({
       if (sketchMoveRef.current) {
         return false;
       }
+      const several = sketchModeRef.current?.selectedObjectIds;
+      if (several && several.length > 1) {
+        // S05: with several entities selected a press on any of them moves
+        // them all; the primary alone is never torn away from the rest.
+        return beginSketchGroupMove(event, several);
+      }
       const selection = movableSketchSelection();
       const press = rawSketchPointAt(event);
       if (!selection || !press) {
@@ -11995,6 +12176,136 @@ export function ModelViewer({
           data.objectKind === 'text' ? resolve(data.rotation ?? 0) : 0,
         targets,
         preview: null,
+        group: [],
+        active: false
+      };
+      gestures.capture(event, 'grabbing');
+      event.preventDefault();
+      return true;
+    }
+
+    /**
+     * S05: a press on any member of a multi-selection (along its curve, or
+     * on a centre or point it is dragged by) arms one rigid drag of every
+     * member. Each must be movable as a single drag would be; when one is
+     * not (a linked projection, a position written as an expression), no
+     * drag is offered and the press keeps meaning what it meant before.
+     */
+    function beginSketchGroupMove(
+      event: PointerEvent,
+      selectedIds: readonly string[]
+    ): boolean {
+      const mode = sketchModeRef.current;
+      if (
+        !mode ||
+        !sketchMoveEnabledRef.current ||
+        mode.tool !== 'select' ||
+        mode.drawing ||
+        !mode.selectedObjectId
+      ) {
+        return false;
+      }
+      const press = rawSketchPointAt(event);
+      if (!press) {
+        return false;
+      }
+      const members = selectedIds.map((id) =>
+        mode.objects.find((object) => object.id === id)
+      );
+      if (
+        members.some((member) => !member || !sketchObjectMovable(member.data))
+      ) {
+        return false;
+      }
+      const selected = members as { id: string; data: SketchObjectData }[];
+      const primary = selected.find(
+        (member) => member.id === mode.selectedObjectId
+      );
+      if (!primary) {
+        return false;
+      }
+      const resolve = sketchModeResolver(mode);
+      const basis = mode.basis;
+      const pointer = hud.toLocal(event.clientX, event.clientY);
+      // A centre or lone point is pressed on its grab dot, in screen pixels.
+      let pressed = pointer
+        ? selected.find((member) => {
+            const grab = sketchObjectGrabPoint(member.data, resolve);
+            if (!grab) return false;
+            const screen = projectToScreen(
+              new THREE.Vector3(
+                basis.origin.x + basis.u.x * grab.x + basis.v.x * grab.y,
+                basis.origin.y + basis.u.y * grab.x + basis.v.y * grab.y,
+                basis.origin.z + basis.u.z * grab.x + basis.v.z * grab.y
+              ),
+              context.activeCamera,
+              canvasWidth(),
+              canvasHeight()
+            );
+            return (
+              screen !== null &&
+              sketchHandleAtScreen(
+                pointer,
+                screen,
+                false,
+                pointerSlack(event)
+              ) === 'translate'
+            );
+          })
+        : undefined;
+      if (!pressed) {
+        setRayFromEvent(event);
+        const hitId = sketchRigRef.current?.pickObject(
+          context.raycaster,
+          worldPerPixelAt(
+            new THREE.Vector3(basis.origin.x, basis.origin.y, basis.origin.z)
+          ) * 8
+        );
+        pressed = selected.find((member) => member.id === hitId);
+      }
+      if (!pressed) {
+        return false;
+      }
+      // A press near one of the pressed member's own points takes that
+      // point exactly, so it lands on a snap rather than a few pixels off.
+      const own = resolveSketchSnap(
+        press,
+        snapTargetsForObject(pressed.data, resolve, pressed.id),
+        mode.snapTolerancePx *
+          pointerSlack(event) *
+          sketchWorldPerPixel(basis.origin)
+      );
+      const grab = own ? { x: own.target.x, y: own.target.y } : press;
+      const memberIds = new Set(selected.map((member) => member.id));
+      let targets: SnapTarget[];
+      try {
+        targets = collectSketchSnapTargets(
+          mode.objects.filter((object) => !memberIds.has(object.id)),
+          resolve,
+          mode.composites,
+          requiredValueResolver(mode.parameterScope, mode.units ?? 'mm')
+        );
+      } catch {
+        targets = [{ id: 'sketch-origin', x: 0, y: 0, kind: 'origin' }];
+      }
+      sketchMoveRef.current = {
+        pointerId: event.pointerId,
+        objectId: primary.id,
+        handle: 'translate',
+        original: primary.data,
+        grab,
+        anchored: false,
+        origin: grab,
+        startRotation: 0,
+        targets,
+        preview: null,
+        group: selected
+          .filter((member) => member !== primary)
+          .map((member) => ({
+            objectId: member.id,
+            original: member.data,
+            preview: null
+          })),
         active: false
       };
       gestures.capture(event, 'grabbing');
@@ -12075,14 +12386,16 @@ export function ModelViewer({
           }
           showSketchCenterInference(point, drag.targets);
         }
+        const dx = point.x - drag.grab.x;
+        const dy = point.y - drag.grab.y;
+        const translated = (data: SketchObjectData) =>
+          translateSketchObject(data, dx, dy, resolve);
         drag.preview = drag.anchored
           ? placeSketchObjectGrabPoint(drag.original, point)
-          : translateSketchObject(
-              drag.original,
-              point.x - drag.grab.x,
-              point.y - drag.grab.y,
-              resolve
-            );
+          : translated(drag.original);
+        for (const member of drag.group) {
+          member.preview = translated(member.original);
+        }
         const readout = drag.anchored
           ? `X ${formatNumber(point.x)} · Y ${formatNumber(point.y)}`
           : `ΔX ${formatNumber(point.x - drag.grab.x)} · ΔY ${formatNumber(point.y - drag.grab.y)}`;
@@ -12092,9 +12405,14 @@ export function ModelViewer({
           false
         );
       }
-      // Only the dragged object is rebuilt; everything else keeps its lines.
+      // Only the dragged objects are rebuilt; everything else keeps its lines.
       if (drag.preview) {
-        rig.setPreviewObject(drag.objectId, drag.preview);
+        rig.setPreviewObjects(
+          sketchMoveOverrides(drag, null).map(({ objectId, data }) => ({
+            id: objectId,
+            data
+          }))
+        );
       }
       requestRender();
     }
@@ -12118,7 +12436,16 @@ export function ModelViewer({
       const changed =
         preview !== null &&
         mode !== null &&
-        sketchMoveChanged(drag.original, preview, sketchModeResolver(mode));
+        (sketchMoveChanged(drag.original, preview, sketchModeResolver(mode)) ||
+          drag.group.some(
+            (member) =>
+              member.preview !== null &&
+              sketchMoveChanged(
+                member.original,
+                member.preview,
+                sketchModeResolver(mode)
+              )
+          ));
       if (drag.active) {
         onSketchMoveChangeRef.current?.({
           type: commit && changed ? 'sketch-move-commit' : 'sketch-move-cancel'
@@ -12128,7 +12455,7 @@ export function ModelViewer({
         const mode = sketchModeRef.current;
         const rig = sketchRigRef.current;
         if (mode && rig) {
-          drawSketchModeObjects(rig, mode, null);
+          drawSketchModeObjects(rig, mode);
           rig.setProfiles(mode.profiles, true);
         }
         requestRender();
@@ -12139,28 +12466,43 @@ export function ModelViewer({
       }
       // Another tab or a collaborator may have edited the object while it
       // was held: replay the drag onto the object as it is now, so the move
-      // lands without discarding their change.
-      const current = sketchModeRef.current?.objects.find(
-        (object) => object.id === drag.objectId
-      )?.data;
-      const rebased =
-        current && mode
-          ? rebaseSketchMove(
-              drag.original,
-              preview,
-              current,
-              sketchModeResolver(mode)
-            )
+      // lands without discarding their change. A multi-selection replays
+      // every member, or none: one member that cannot take the move drops
+      // the whole drag rather than tearing the selection apart.
+      const rebaseMember = (
+        objectId: string,
+        original: SketchObjectData,
+        moved: SketchObjectData | null
+      ) => {
+        const current = sketchModeRef.current?.objects.find(
+          (object) => object.id === objectId
+        )?.data;
+        const rebased =
+          current && moved && mode
+            ? rebaseSketchMove(
+                original,
+                moved,
+                current,
+                sketchModeResolver(mode)
+              )
+            : null;
+        return current && rebased
+          ? { objectId, data: rebased, original: current }
           : null;
-      if (!rebased || !current) {
+      };
+      const primary = rebaseMember(drag.objectId, drag.original, preview);
+      const group = drag.group.map((member) =>
+        rebaseMember(member.objectId, member.original, member.preview)
+      );
+      if (!primary || group.some((member) => member === null)) {
         redraw();
         return;
       }
-      const pending = {
-        objectId: drag.objectId,
-        data: rebased,
-        original: current
+      const pending: SketchMovePending = {
+        ...primary,
+        group: group as SketchMovePending['group']
       };
+      const rebased = primary.data;
       sketchMoveCommitPendingRef.current = pending;
       const settle = (accepted: boolean) => {
         if (sketchMoveCommitPendingRef.current !== pending) {
@@ -12177,14 +12519,23 @@ export function ModelViewer({
       try {
         // The edit path writes the selected object; one that changed under
         // the drag is refused here rather than written to the wrong entity.
+        // A multi-selection names every member it moves.
         const result =
-          sketchModeRef.current?.selectedObjectId === drag.objectId
-            ? onSketchMoveCommitRef.current?.(
-                drag.objectId,
-                rebased,
-                drag.handle === 'rotate' ? 'Rotate' : 'Move'
-              )
-            : false;
+          sketchModeRef.current?.selectedObjectId !== drag.objectId
+            ? false
+            : pending.group.length
+              ? (onSketchSelectionMoveCommitRef.current?.([
+                  { objectId: pending.objectId, data: pending.data },
+                  ...pending.group.map(({ objectId, data }) => ({
+                    objectId,
+                    data
+                  }))
+                ]) ?? false)
+              : onSketchMoveCommitRef.current?.(
+                  drag.objectId,
+                  rebased,
+                  drag.handle === 'rotate' ? 'Rotate' : 'Move'
+                );
         if (result instanceof Promise) {
           result.then(settle, () => settle(false));
         } else {
@@ -12267,8 +12618,13 @@ export function ModelViewer({
       sketchHandleSpot.shown = true;
       sketchHandleSpot.x = screen.x;
       sketchHandleSpot.y = screen.y;
-      sketchHandleSpot.ring = sketchObjectRotatable(selection.data);
-      if (sketchObjectRotatable(selection.data)) {
+      // S05: a multi-selection only translates; turning one text of it
+      // would tear it from the rest, so its ring is not offered.
+      const ring =
+        sketchObjectRotatable(selection.data) &&
+        !((selection.mode.selectedObjectIds?.length ?? 0) > 1);
+      sketchHandleSpot.ring = ring;
+      if (ring) {
         sketchRotateRing.dataset.active = String(
           drag?.active === true && drag.handle === 'rotate'
         );
@@ -13838,14 +14194,20 @@ export function ModelViewer({
             finishSketchMove(sketchMove, true);
             return;
           }
-          // The press never travelled: a click on the selected object's own
-          // handle. The selection path below raycasts only drawn curves, and
-          // a centre or text origin is not on one, so it would read as empty
-          // canvas and deselect; the object stays selected instead.
           sketchMoveRef.current = null;
-          gestures.release(event, null);
-          requestRender();
-          return;
+          // S05: a press on a member of a multi-selection that never
+          // travelled is the click it was before the drag existed, and
+          // falls through to the click selection below.
+          if (sketchMove.group.length === 0) {
+            // The press never travelled: a click on the selected object's
+            // own handle. The selection path below raycasts only drawn
+            // curves, and a centre or text origin is not on one, so it
+            // would read as empty canvas and deselect; the object stays
+            // selected instead.
+            gestures.release(event, null);
+            requestRender();
+            return;
+          }
         }
         const mode = sketchModeRef.current;
         const rig = sketchRigRef.current;
@@ -18455,6 +18817,192 @@ export function ModelViewer({
     return () => cancelAnimationFrame(frame);
   }, [regionClearanceKey, modelPanelsHidden]);
 
+  // Upright, the compact workspace's sheet stands along the stage's foot
+  // and rises over it: a value's keypad brings it to half, which put a
+  // region's extrude arrow and a face's push/pull arrow under it and their
+  // value under the undo pair riding its edge (the iPhone review). Once the
+  // sheet settles higher than it last stood for this handle, glide the view
+  // up (no orbit, no zoom) just far enough to stand the arrow and its value
+  // clear above those controls. A handle already clear, a lowered sheet and
+  // every other layout leave the view alone.
+  //
+  // Only a settled sheet counts: not one a finger is still dragging (a pause
+  // mid-drag reads as settled, and the drag may come back down), nor one
+  // still gliding to its detent. The camera is the user's first: a rise
+  // during which they took it (held an orbit, pan or zoom, or swiped a
+  // trackpad or turned a wheel, which hold nothing) lifts nothing, even
+  // after they let go, since the view they left is the one they chose; and
+  // a glide already running (a View Cube face, Fit, a clearance pan) runs to
+  // its end before the handle is measured again from where it left the
+  // view, so the lift composes after it instead of cutting it short. The
+  // user cutting that glide short is the user taking the camera.
+  //
+  // A face re-armed by a commit (`movedFrom`) is watched too, so reopening
+  // its value lifts it, but the sheet it is re-armed under only sets where
+  // the sheet stood: the view is not moved off where a drag left its arrow.
+  const footClearanceKey =
+    regionClearanceKey ??
+    (offsetHandle
+      ? `${offsetHandle.movedFrom ? 'rearmed' : 'picked'}|${
+          offsetHandle.bodyId
+        }|${offsetHandle.topologyId}`
+      : null);
+  useEffect(() => {
+    const context = contextRef.current;
+    if (!context || !footClearanceKey) return;
+    const canvas = context.renderer.domElement;
+    const shell = canvas.closest('.app-shell[data-shell="compact"]');
+    const sheet = shell?.querySelector<HTMLElement>('.compact-sheet');
+    if (!shell || !sheet) return;
+    let frame = 0;
+    let lastTop = Infinity;
+    let stable = '';
+    // The first settled sheet a re-armed face sees is only where it stands.
+    let baselineOnly = footClearanceKey.startsWith('rearmed|');
+    // Whether a hand took the camera (or held a handle) while the sheet
+    // moved and settled: the camera's input count moved from where it stood
+    // when the sheet started to (whatever the input was), or a handle drag
+    // was seen. What the hand did while the sheet stood still came before.
+    let tookCamera = false;
+    let watching = true;
+    let inputSerial = context.cameraInputSerial();
+    const settle = () => {
+      if (!watching) {
+        watching = true;
+        inputSerial = context.cameraInputSerial();
+      }
+      cancelAnimationFrame(frame);
+      stable = '';
+      frame = requestAnimationFrame(check);
+    };
+    function check() {
+      if (
+        context!.cameraGestureHeld() ||
+        context!.cameraInputSerial() !== inputSerial ||
+        offsetDragActiveRef.current
+      ) {
+        tookCamera = true;
+      }
+      const rect = sheet!.getBoundingClientRect();
+      const moving =
+        sheet!.classList.contains('is-dragging') ||
+        sheet!
+          .getAnimations()
+          .some((animation) => animation.playState === 'running');
+      const read = `${rect.top.toFixed(1)},${rect.height.toFixed(1)}`;
+      if (moving || read !== stable || context!.cameraTweenActive()) {
+        stable = moving ? '' : read;
+        frame = requestAnimationFrame(check);
+        return;
+      }
+      lift(rect);
+    }
+    function lift(sheetRect: DOMRect) {
+      // Only a sheet newly risen above where it last stood for this handle,
+      // with the camera left to it while it rose.
+      const risen = !baselineOnly && sheetRect.top < lastTop - 0.5;
+      const handsOff =
+        !tookCamera &&
+        !context!.cameraGestureHeld() &&
+        !offsetDragActiveRef.current;
+      lastTop = sheetRect.top;
+      baselineOnly = false;
+      tookCamera = false;
+      watching = false;
+      if (!context || !risen || !handsOff) return;
+      if (sheet!.hidden || sheet!.dataset.detent === 'full') return;
+      // Held landscape the sheet stands beside the stage instead.
+      if (compactSideSheetRect(canvas)) return;
+      const rigs = [
+        regionRigRef.current,
+        ...regionFollowerRigsRef.current,
+        offsetRigRef.current?.kind === 'offset-face'
+          ? offsetRigRef.current
+          : null
+      ].filter((rig): rig is DragRig => rig !== null);
+      const handle = new THREE.Box3();
+      for (const rig of rigs) handle.expandByObject(rig.group);
+      if (handle.isEmpty()) return;
+      const bounds = canvas.getBoundingClientRect();
+      if (!(bounds.height > 0)) return;
+      const camera = context.activeCamera;
+      const reach = { top: Infinity, bottom: -Infinity };
+      const corner = new THREE.Vector3();
+      for (let index = 0; index < 8; index += 1) {
+        corner
+          .set(
+            index & 1 ? handle.max.x : handle.min.x,
+            index & 2 ? handle.max.y : handle.min.y,
+            index & 4 ? handle.max.z : handle.min.z
+          )
+          .project(camera);
+        const y = bounds.top + ((1 - corner.y) / 2) * bounds.height;
+        reach.top = Math.min(reach.top, y);
+        reach.bottom = Math.max(reach.bottom, y);
+      }
+      const chip = offsetChipRef.current;
+      const chipRect =
+        chip && !chip.hidden ? chip.getBoundingClientRect() : null;
+      if (chipRect && chipRect.height > 0) {
+        reach.top = Math.min(reach.top, chipRect.top);
+        reach.bottom = Math.max(reach.bottom, chipRect.bottom);
+      }
+      // The floor: the controls riding the sheet's edge (the undo pair,
+      // the pick's chip), or the sheet itself.
+      const riding = [
+        ...shell!.querySelectorAll<HTMLElement>('.compact-stage-controls > *')
+      ]
+        .map((element) => element.getBoundingClientRect())
+        .filter((rect) => rect.width > 0 && rect.height > 0)
+        .map((rect) => rect.top);
+      const floor =
+        Math.min(sheetRect.top, ...riding) - FOOT_SHEET_HANDLE_MARGIN_PX;
+      const header = shell!
+        .querySelector('.compact-header')
+        ?.getBoundingClientRect();
+      const ceiling =
+        Math.max(bounds.top, header?.bottom ?? bounds.top) +
+        FOOT_SHEET_STATUS_CLEAR_PX;
+      const shift = liftAboveFoot(reach, floor, ceiling);
+      if (shift > -1) return;
+      const anchor = handle.getCenter(new THREE.Vector3());
+      const moved = anchor.clone().project(camera);
+      moved.y -= (shift / bounds.height) * 2;
+      moved.unproject(camera);
+      const travel = anchor.sub(moved);
+      const perspective = context.camera;
+      const heldUp = perspective.up.clone();
+      context.startCameraTween(
+        {
+          position: perspective.position.clone().add(travel),
+          target: context.controls.target.clone().add(travel),
+          near: perspective.near,
+          far: perspective.far,
+          // A held roll (a face view) stays as it is.
+          ...(heldUp.z === 1 ? {} : { up: heldUp })
+        },
+        () => {
+          if (context.projection === 'orthographic') {
+            context.syncOrthographic(false);
+          }
+        },
+        { ease: viewJumpEase }
+      );
+    }
+    // Two frames first: the rig is scaled to the screen and the sheet laid
+    // out. The sheet standing where it is counts as its first height.
+    frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(check);
+    });
+    const observer =
+      typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(settle);
+    observer?.observe(sheet);
+    return () => {
+      cancelAnimationFrame(frame);
+      observer?.disconnect();
+    };
+  }, [footClearanceKey]);
+
   // Ghost planes while the Sketch tool waits for one. Installed and torn
   // down with the armed state; the render loop keeps their screen size.
   useEffect(() => {
@@ -19617,7 +20165,9 @@ export function ModelViewer({
       heldMove &&
       (!sketchMode ||
         sketchMode.tool !== 'select' ||
-        sketchMode.selectedObjectId !== heldMove.objectId)
+        sketchMode.selectedObjectId !== heldMove.objectId ||
+        (heldMove.group.length > 0 &&
+          !sameSketchMoveSelection(heldMove, sketchMode.selectedObjectIds)))
     ) {
       cancelSketchMoveRef.current?.();
     }
@@ -19634,8 +20184,11 @@ export function ModelViewer({
     let pendingMove = sketchMoveCommitPendingRef.current;
     if (
       pendingMove &&
-      sketchMode.objects.find((object) => object.id === pendingMove?.objectId)
-        ?.data !== pendingMove.original
+      [pendingMove, ...pendingMove.group].some(
+        (entry) =>
+          sketchMode.objects.find((object) => object.id === entry.objectId)
+            ?.data !== entry.original
+      )
     ) {
       // The edit has landed (or the object is gone): the document is the
       // truth again, solver adjustments and all.
@@ -19645,9 +20198,7 @@ export function ModelViewer({
     drawSketchModeObjects(
       rig,
       sketchMode,
-      move?.preview
-        ? { objectId: move.objectId, data: move.preview }
-        : pendingMove
+      sketchMoveOverrides(move, pendingMove)
     );
     // The region fills are the stored profiles; while an object is dragged
     // (or its move is still being committed) they would mark where it was,

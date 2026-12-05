@@ -47,6 +47,7 @@ import {
 } from './DrawingWorkspace';
 import { AppShell } from './AppShell';
 import CompactModeTray from './compact/CompactModeTray';
+import { CompactTrayHostContext } from './compact/compactSlots';
 import { ANNOTATION_TOOLS } from '../lib/drawing/toolKeys';
 import {
   DRAWING_NO_SHEET_REASON,
@@ -232,6 +233,8 @@ function setup(
       typeof DrawingWorkspace
     >[0]['previewAnnotations'];
     onToolBridge?: Parameters<typeof DrawingWorkspace>[0]['onToolBridge'];
+    /** Inside the compact workspace, whose tray holds Draw's actions. */
+    compact?: boolean;
   } = {}
 ) {
   const base = createProjectDocument('Bracket', toUserId('test'));
@@ -247,7 +250,7 @@ function setup(
   const onCommand = vi.fn((_command: AnyCommand) => true);
   const onStatus = vi.fn();
   const onAnnounceUndoable = vi.fn();
-  render(
+  const workspace = (
     <DrawingWorkspace
       document={document}
       bodies={bodies}
@@ -261,6 +264,15 @@ function setup(
       onAnnounceUndoable={onAnnounceUndoable}
       onToolBridge={options.onToolBridge}
     />
+  );
+  render(
+    options.compact ? (
+      <CompactTrayHostContext.Provider value={{ host: null, setHost() {} }}>
+        {workspace}
+      </CompactTrayHostContext.Provider>
+    ) : (
+      workspace
+    )
   );
   return { onCommand, onStatus, onAnnounceUndoable };
 }
@@ -335,6 +347,24 @@ function rowBuildOf(
 }
 
 describe('DrawingWorkspace', () => {
+  it('offers a new sheet on the stage only outside the phone', () => {
+    // On the phone the tray's New sheet is the one way to start: the
+    // stage's own button asked for the same thing twice (N12).
+    setup({ compact: true });
+    const empty = screen.getByRole('region', { name: 'Drawings' });
+    expect(
+      within(empty).getByRole('heading', { name: 'Drawings' })
+    ).toBeInTheDocument();
+    expect(
+      within(empty).queryByRole('button', { name: 'New drawing sheet' })
+    ).toBeNull();
+    cleanup();
+    setup();
+    expect(
+      screen.getByRole('button', { name: 'New drawing sheet' })
+    ).toBeInTheDocument();
+  });
+
   it('waits for ready geometry before offering a new sheet', async () => {
     const { onCommand } = setup({ geometryPending: true });
     const create = screen.getByRole('button', { name: 'New drawing sheet' });

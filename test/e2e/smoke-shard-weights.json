@@ -32,6 +32,7 @@
   "compact-panels.spec.ts": 30,
   "compact-shell.spec.ts": 12,
   "compact-sketch.spec.ts": 49,
+  "compact-stage-overlaps.spec.ts": 20,
   "compact-view-tweak.spec.ts": 24,
   "configuration-export.spec.ts": 14,
   "configuration-instances.spec.ts": 12,
@@ -183,6 +184,7 @@
   "sketch-inference.spec.ts": 18,
   "sketch-modify-tools.spec.ts": 12,
   "sketch-move.spec.ts": 14,
+  "sketch-selection-move.spec.ts": 14,
   "sketch-point-slot.spec.ts": 12,
   "sketch-reference-display-units.spec.ts": 16,
   "sketch-reference-eligibility.spec.ts": 40,
@@ -254,5 +256,6 @@
   "phone-panel-conflicts.spec.ts": 12,
   "refusal-toast.spec.ts": 45,
   "sketch-arc-tangency.spec.ts": 30,
-  "boolean-card-repick.spec.ts": 60
+  "boolean-card-repick.spec.ts": 60,
+  "compact-about.spec.ts": 6
 }

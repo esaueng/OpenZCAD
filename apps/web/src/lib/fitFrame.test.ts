@@ -11,6 +11,7 @@ import {
   measurePickFrame,
   openingCoverHides,
   sameOpeningFrame,
+  liftAboveFoot,
   shiftIntoFrame
 } from './fitFrame';
 
@@ -952,5 +953,23 @@ describe('the opening fit under the workspace cover', () => {
     expect(sameOpeningFrame(frame, { ...frame, maxX: 0.82 })).toBe(false);
     expect(sameOpeningFrame(undefined, undefined)).toBe(true);
     expect(sameOpeningFrame(frame, undefined)).toBe(false);
+  });
+});
+
+describe('liftAboveFoot', () => {
+  it('leaves a handle clear of the foot where it is', () => {
+    expect(liftAboveFoot({ top: 300, bottom: 400 }, 450, 60)).toBe(0);
+  });
+
+  it('lifts a handle under the sheet just clear of it', () => {
+    // The iPhone review: the keypad raised the sheet over the extrude
+    // arrow and its value.
+    expect(liftAboveFoot({ top: 420, bottom: 520 }, 450, 60)).toBe(-70);
+  });
+
+  it('keeps the top of a handle taller than the band in it', () => {
+    expect(liftAboveFoot({ top: 100, bottom: 600 }, 450, 60)).toBe(-40);
+    // Never down, even when the top is already above the ceiling.
+    expect(liftAboveFoot({ top: 40, bottom: 600 }, 450, 60)).toBe(0);
   });
 });

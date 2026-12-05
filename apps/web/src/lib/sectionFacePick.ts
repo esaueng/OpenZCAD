@@ -13,7 +13,8 @@ import { faceSketchAttachment } from './faceSketchAttachment';
 import { sectionSliderStep, snapSectionOffset } from './sectionAxisRange';
 
 /** The status line while a section pick is armed. */
-export const SECTION_PICK_PROMPT = 'Section: click a flat face · Esc cancels';
+export const SECTION_PICK_PROMPT =
+  'Section: click a flat face or a plane · Esc cancels';
 
 /** The status line for a pick that has no plane to cut on. */
 export const SECTION_PICK_REFUSAL = 'Pick a flat face or a plane';

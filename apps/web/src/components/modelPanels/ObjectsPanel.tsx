@@ -60,6 +60,7 @@ import {
 import type { ModelPanelSource } from './modelPanelProps';
 import type { ObjectsView } from './panelViews';
 import { ObjectRenameField } from './ObjectRenameField';
+import { useInCompactShell } from '../compact/compactSlots';
 import { BodyAppearanceEditor } from './BodyAppearanceEditor';
 import { lazyWithStaleChunkNotice } from '../../lib/staleChunk';
 // D07: the PMI rows and their modules load on first use, off every
@@ -304,6 +305,12 @@ export function objectCount(source: ObjectsSource): number {
   );
 }
 
+/** "No planes yet. Use Plane to…" → "No planes yet." */
+function firstSentence(text: string): string {
+  const end = text.indexOf('. ');
+  return end === -1 ? text : text.slice(0, end + 1);
+}
+
 export function ObjectsPanel({
   features,
   representations,
@@ -337,6 +344,9 @@ export function ObjectsPanel({
   pickOnlyBodyIds,
   view
 }: ObjectsPanelProps) {
+  // The phone keeps an empty filter to its first sentence: the how-to after
+  // it names a tool All tools already shows (4 Dec 2026 review).
+  const compactShell = useInCompactShell();
   const foldersEditable = objectFolderActions?.editable ?? false;
   // Enter on a row reached by keyboard picks it, as Space does.
   const rowEnter = useKeyboardRowEnter();
@@ -353,6 +363,10 @@ export function ObjectsPanel({
     setShowConsumed
   } = view;
   const objectNeedle = objectQuery.trim().toLowerCase();
+  const emptyHint = (text: string) =>
+    compactShell && !objectNeedle && text.startsWith('No ')
+      ? firstSentence(text)
+      : text;
   // Name search narrows the rows only: identities, selection and visibility
   // are untouched, and clearing the field brings back exactly the same list.
   const matchesObject = (name: string) =>
@@ -909,24 +923,26 @@ export function ObjectsPanel({
       >
         {filteredCount === 0 && !geometryPending && (
           <p className="muted sidebar-hint" role="listitem">
-            {objectNeedle
-              ? `No objects match “${objectQuery.trim()}”.`
-              : // A file on its way in brings bodies, never planes, axes,
-                // images or sketches of its own.
-                incoming &&
-                  (objectFilter === 'all' || objectFilter === 'bodies')
-                ? `${incoming.verb} ${incoming.fileName}. Its objects appear here once it’s built.`
-                : objectFilter === 'all'
-                  ? 'No objects yet. Create a body or sketch to get started.'
-                  : objectFilter === 'bodies'
-                    ? 'No bodies yet. Create a primitive or extrude a sketch.'
-                    : objectFilter === 'planes'
-                      ? 'No planes yet. Use Plane to offset one from a plane or face.'
-                      : objectFilter === 'axes'
-                        ? 'No axes yet. Use Axis to run one through points, an edge or a cylinder.'
-                        : objectFilter === 'images'
-                          ? 'No images yet. Use Image to place a picture on a plane or face.'
-                          : 'No sketches yet. Start a sketch on a plane or face.'}
+            {emptyHint(
+                objectNeedle
+                ? `No objects match “${objectQuery.trim()}”.`
+                : // A file on its way in brings bodies, never planes, axes,
+                  // images or sketches of its own.
+                  incoming &&
+                    (objectFilter === 'all' || objectFilter === 'bodies')
+                  ? `${incoming.verb} ${incoming.fileName}. Its objects appear here once it’s built.`
+                  : objectFilter === 'all'
+                    ? 'No objects yet. Create a body or sketch to get started.'
+                    : objectFilter === 'bodies'
+                      ? 'No bodies yet. Create a primitive or extrude a sketch.'
+                      : objectFilter === 'planes'
+                        ? 'No planes yet. Use Plane to offset one from a plane or face.'
+                        : objectFilter === 'axes'
+                          ? 'No axes yet. Use Axis to run one through points, an edge or a cylinder.'
+                          : objectFilter === 'images'
+                            ? 'No images yet. Use Image to place a picture on a plane or face.'
+                            : 'No sketches yet. Start a sketch on a plane or face.'
+            )}
           </p>
         )}
         {showBodies &&

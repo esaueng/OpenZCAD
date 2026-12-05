@@ -1513,6 +1513,12 @@ export function translateSketchObject(
   dy: number,
   resolve: (value: unknown) => number
 ): SketchObjectData {
+  // No offset writes nothing: resolving would still rewrite a literal
+  // string as a number, which reads as a change and would record an empty
+  // undo step for a drag brought back to where it began.
+  if (dx === 0 && dy === 0) {
+    return data;
+  }
   if (data.objectKind === 'spline') {
     return {
       ...data,
