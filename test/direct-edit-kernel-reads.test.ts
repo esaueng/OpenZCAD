@@ -7,7 +7,7 @@ import {
   type ExactKernelAdapter
 } from '@openzcad/kernel-adapter/exact';
 import {
-  toUserId,
+  requireExactBody, toUserId,
   type DerivedState,
   type ProjectDocument
 } from '@openzcad/shared';
@@ -60,9 +60,9 @@ function publishedTopology(derived: DerivedState) {
     warnings: derived.warnings,
     featureWarnings: derived.featureWarnings,
     bodies: Object.values(derived.bodyRepresentations).map((body) => {
-      const opening = body.topology?.recognizedOpening;
+      const opening = requireExactBody(body).topology?.recognizedOpening;
       return {
-        volume: body.volume,
+        volume: requireExactBody(body).volume,
         faceCount: body.faceCount,
         topology: {
           ...body.topology,

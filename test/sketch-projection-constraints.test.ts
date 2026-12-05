@@ -29,7 +29,7 @@ import {
   type ExactKernelAdapter
 } from '@openzcad/kernel-adapter/exact';
 import {
-  toUserId,
+  requireExactBody, toUserId,
   toProjectId,
   toSketchId,
   toEntityId,
@@ -74,7 +74,7 @@ const line = (
   y2: ParamValue
 ): SketchObjectData => ({ objectKind: 'line', x1, y1, x2, y2 });
 const volume = (derived: DerivedState, bodyId: BodyId) =>
-  derived.bodyRepresentations[bodyId]!.volume;
+  requireExactBody(derived.bodyRepresentations[bodyId]!).volume;
 
 function expectLineAtX(data: SketchObjectData | undefined, x: number) {
   expect(data?.objectKind).toBe('line');

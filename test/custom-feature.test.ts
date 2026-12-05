@@ -19,7 +19,7 @@ import {
 } from '@openzcad/scripting';
 import { preflightCadPatch } from '../apps/web/src/lib/aiPatchPreflight';
 import {
-  PROJECT_DOCUMENT_SCHEMA_VERSION,
+  requireExactBody, PROJECT_DOCUMENT_SCHEMA_VERSION,
   toUserId,
   type BodyId,
   type CustomFeatureScript,
@@ -96,7 +96,7 @@ describe(
 
     function volumeOf(document: ProjectDocument): number {
       const feature = listFeaturesInOrder(document).at(-1)!;
-      return document.derived.bodyRepresentations[feature.bodyId!]!.volume;
+      return requireExactBody(document.derived.bodyRepresentations[feature.bodyId!]!).volume;
     }
 
     it('runs the script in the build and matches the closed form', async () => {

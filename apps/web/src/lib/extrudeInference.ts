@@ -17,6 +17,7 @@ import type {
   BodyId,
   BodyRepresentation,
   BoundingBox,
+  ExactDerivedState,
   FeatureId,
   ProjectDocument,
   SketchProfileReference
@@ -30,7 +31,11 @@ import type {
   InPlaceSlots
 } from './inPlace/tools';
 
-type DerivedState = ProjectDocument['derived'];
+/**
+ * Every rebuild here is a checked one: inference compares exact volumes, so
+ * it never reads a provisional projection (W01 S3).
+ */
+type DerivedState = ExactDerivedState;
 type ExtrudeCommand = ReturnType<typeof commandFactories.extrudeSketch>;
 
 export interface ResolvedExtrude {

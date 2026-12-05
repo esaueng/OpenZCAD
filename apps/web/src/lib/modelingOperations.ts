@@ -17,7 +17,7 @@ import {
   isDatumPlaneRef,
   type ModelingPlaneReference,
   type BodyId,
-  type BodyRepresentation,
+  type DerivedBodyRepresentation,
   type BodyTopology,
   type FaceTopologyReferenceV5,
   type FeatureId,
@@ -790,7 +790,7 @@ function compareFacePlaces(
  */
 export function modelingFaceOptions(
   topology: BodyTopology | undefined,
-  body?: BodyRepresentation,
+  body?: DerivedBodyRepresentation,
   nameFaces?: FaceNamer
 ): ModelingFaceOption[] {
   const topologyFaces = topology?.faces ?? [];

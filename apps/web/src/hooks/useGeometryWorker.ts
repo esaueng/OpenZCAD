@@ -16,7 +16,11 @@ import type {
   SurfaceAnalysisReport,
   SurfaceAnalysisRequest
 } from '@openzcad/shared';
-import { hasDraftDisplay as hasDraftBodies } from '@openzcad/shared';
+import {
+  hasDraftDisplay as hasDraftBodies,
+  isExactDerivedState,
+  type ExactDerivedState
+} from '@openzcad/shared';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { documentForWorker, documentForRebuild } from '../lib/meshTransport';
 import { unpackReplyTopologies } from '../lib/topologyTransport';
@@ -312,7 +316,7 @@ export interface GeometryWorkerApi {
       signal?: AbortSignal;
       prepareBodyId?: BodyId;
     }
-  ): Promise<DerivedState>;
+  ): Promise<ExactDerivedState>;
   /** Exact display/validation only; cannot be used as an authoritative commit. */
   previewGeometry(
     document: ProjectDocument,
@@ -432,6 +436,13 @@ export interface GeometryWorkerApi {
     plane: DrawingSectionPlane,
     options?: { signal?: AbortSignal }
   ): Promise<Record<BodyId, DrawingSectionBody>>;
+  /**
+   * W01 S3: something on screen wants the exact analysis (volume,
+   * recognition) of these bodies of the live document, which shows them
+   * pending: the worker's idle analysis runs them next. The exact bodies
+   * arrive as the live projection's next publication, like any other.
+   */
+  demandAnalysis?(document: ProjectDocument, bodyIds: readonly BodyId[]): void;
   /** Queries live geometry; a stale derived-cache hit restores exact history first. */
   massProperties(
     document: ProjectDocument,
@@ -1060,7 +1071,7 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
         lastWorkerMessageAt = Date.now();
         if (message.type === 'display-refined') {
           // The full-quality display of a draft result (see
-          // `BodyRepresentation.displayQuality`). It replaces only what is on
+          // `DerivedBodyRepresentation.displayQuality`). It replaces only what is on
           // screen and still a draft of the same content; otherwise it waits
           // for the adoption that makes that draft live.
           const document = hostRef.current.manager()?.document;
@@ -1803,6 +1814,11 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
       return posted.promise
         .finally(() => signal?.removeEventListener('abort', onAbort))
         .then((derived) => {
+          // A checked rebuild is exact (only the live broadcast defers
+          // analysis, W01 S3); never hand a caller a provisional result as
+          // one.
+          if (!isExactDerivedState(derived))
+            throw new Error('A checked rebuild left body analysis pending.');
           syncOrigins.current.set(derived, {
             requestId: posted.requestId,
             document,
@@ -2011,6 +2027,16 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
       return posted.ok
         ? posted.promise
         : Promise.reject(new Error('Geometry worker is unavailable.'));
+    },
+    demandAnalysis(document, bodyIds) {
+      const worker = workerRef.current;
+      if (!worker || bodyIds.length === 0) return;
+      worker.postMessage({
+        type: 'analysis-demand',
+        projectId: document.projectId,
+        version: document.version,
+        bodyIds: [...bodyIds]
+      } satisfies GeometryWorkerRequest);
     },
     massProperties(document, bodyId, options) {
       if (options?.signal?.aborted) {

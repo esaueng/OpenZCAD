@@ -62,7 +62,7 @@ import {
   ownEntry
 } from '@openzcad/shared';
 import type {
-  BodyRepresentation,
+  DerivedBodyRepresentation,
   FeatureId,
   FeatureNode,
   UnitSystem
@@ -239,7 +239,7 @@ export function findRollbackMarkerIndex(
 export interface HistoryTimelineProps {
   features: FeatureNode[];
   localAppend?: LocalHistoryAppend | null;
-  representations: Record<string, BodyRepresentation>;
+  representations: Record<string, DerivedBodyRepresentation>;
   /** Features the current rebuild reported as failed or refused. */
   failedFeatureIds?: ReadonlySet<FeatureId>;
   /**

@@ -15,7 +15,7 @@ import {
 } from '@openzcad/kernel-adapter/exact';
 import { CURRENT_CANONICAL_BASIS_REVISION } from '@openzcad/geometry';
 import {
-  toUserId,
+  requireExactBody, toUserId,
   type BodyId,
   type DatumAxisDefinition,
   type DerivedState,
@@ -134,7 +134,7 @@ describe('datum axes with the Remus kernel', () => {
     });
     await checkDocument(revolved.document, (derived) => {
       const ring = derived.bodyRepresentations[revolved.bodyId]!;
-      expect(ring.volume).toBeCloseTo(Math.PI * (14 ** 2 - 10 ** 2) * 6, 2);
+      expect(requireExactBody(ring).volume).toBeCloseTo(Math.PI * (14 ** 2 - 10 ** 2) * 6, 2);
       expect(ring.bbox.min.x).toBeCloseTo(-14, 5);
       expect(ring.bbox.max.y).toBeCloseTo(14, 5);
       expect(ring.bbox.max.z).toBeCloseTo(6, 5);
@@ -155,7 +155,7 @@ describe('datum axes with the Remus kernel', () => {
     });
     await checkDocument(revolved.document, (derived) => {
       const ring = derived.bodyRepresentations[revolved.bodyId]!;
-      expect(ring.volume).toBeCloseTo(Math.PI * (10 ** 2 - 6 ** 2) * 6, 2);
+      expect(requireExactBody(ring).volume).toBeCloseTo(Math.PI * (10 ** 2 - 6 ** 2) * 6, 2);
       expect(ring.bbox.min.x).toBeCloseTo(10, 5);
       expect(ring.bbox.max.x).toBeCloseTo(30, 5);
     });
@@ -190,7 +190,7 @@ describe('datum axes with the Remus kernel', () => {
     });
     await checkDocument(ringed.document, (built) => {
       const ring = built.bodyRepresentations[ringed.bodyId]!;
-      expect(ring.volume).toBeCloseTo(4 * 8, 5);
+      expect(requireExactBody(ring).volume).toBeCloseTo(4 * 8, 5);
       expect(ring.bbox.min.x).toBeCloseTo(0, 5);
       expect(ring.bbox.max.x).toBeCloseTo(20, 5);
       expect(ring.bbox.min.y).toBeCloseTo(-10, 5);

@@ -10,7 +10,7 @@ import {
   transformBody
 } from '@openzcad/document-core';
 import {
-  toUserId,
+  requireExactBody, toUserId,
   type BodyId,
   type DerivedState,
   type FeatureWarning,
@@ -278,11 +278,11 @@ describe('#2333: Subtract of a torus wholly inside another', () => {
     );
     expect(message).not.toMatch(/reposition/i);
     // The refused operation leaves its operands as they were.
-    expect(derived.bodyRepresentations[outer.bodyId]!.volume).toBeCloseTo(
+    expect(requireExactBody(derived.bodyRepresentations[outer.bodyId]!).volume).toBeCloseTo(
       TORUS(3),
       3
     );
-    expect(derived.bodyRepresentations[inner.bodyId]!.volume).toBeCloseTo(
+    expect(requireExactBody(derived.bodyRepresentations[inner.bodyId]!).volume).toBeCloseTo(
       TORUS(1.8),
       3
     );
@@ -365,7 +365,7 @@ describe('#2161: a bore cut on the semicircular cap of a capsule', () => {
     expect(message).toContain(
       'a cylindrical face of one lies exactly on a cylindrical face of the other'
     );
-    expect(derived.bodyRepresentations[padId]!.volume).toBeCloseTo(
+    expect(requireExactBody(derived.bodyRepresentations[padId]!).volume).toBeCloseTo(
       (60 * 8 + Math.PI * 16) * 8,
       3
     );
@@ -586,7 +586,7 @@ describe('#2175: two bores cut in a plate with a spline wall', () => {
     // What the issue was told: a measurement failure that named no boolean.
     expect(message).not.toMatch(/measure extrusion overlap/i);
     // The edit is refused whole: the plate is as it was before the cut.
-    expect(derived.bodyRepresentations[padId]!.volume).toBeCloseTo(
+    expect(requireExactBody(derived.bodyRepresentations[padId]!).volume).toBeCloseTo(
       plateArea(24) * 8,
       2
     );
@@ -678,7 +678,7 @@ describe('#2075: a side-opening groove across a blind bore', () => {
       EXACT_ONLY(),
       NO_CAUSE
     );
-    expect(derived.bodyRepresentations[boredId]!.volume).toBeCloseTo(
+    expect(requireExactBody(derived.bodyRepresentations[boredId]!).volume).toBeCloseTo(
       STOCK - BORE,
       3
     );
@@ -697,7 +697,7 @@ describe('#2075: a side-opening groove across a blind bore', () => {
       EXACT_ONLY(),
       NO_CAUSE
     );
-    expect(derived.bodyRepresentations[boredId]!.volume).toBeCloseTo(
+    expect(requireExactBody(derived.bodyRepresentations[boredId]!).volume).toBeCloseTo(
       STOCK - BORE,
       3
     );
@@ -714,7 +714,7 @@ describe('#2075: a side-opening groove across a blind bore', () => {
       EXACT_ONLY(),
       NO_CAUSE
     );
-    expect(derived.bodyRepresentations[boredId]!.volume).toBeCloseTo(
+    expect(requireExactBody(derived.bodyRepresentations[boredId]!).volume).toBeCloseTo(
       96 * 2_100 * 56 - BORE,
       3
     );
@@ -923,7 +923,7 @@ describe('#2075: a side-opening groove across a blind bore', () => {
     expect(warnings[0]!.message).toContain(
       'lies inside the result and outside the target'
     );
-    expect(derived.bodyRepresentations[pocketed.bodyId]!.volume).toBeCloseTo(
+    expect(requireExactBody(derived.bodyRepresentations[pocketed.bodyId]!).volume).toBeCloseTo(
       20 ** 3 - 2,
       3
     );
@@ -969,7 +969,7 @@ describe('#2075: a side-opening groove across a blind bore', () => {
     expect(warnings[0]!.message).toMatch(
       /0\.03\d* outside the target's bounding box/
     );
-    expect(derived.bodyRepresentations[stock.bodyId]!.volume).toBeCloseTo(
+    expect(requireExactBody(derived.bodyRepresentations[stock.bodyId]!).volume).toBeCloseTo(
       Math.PI * 100 * 20,
       3
     );
@@ -1061,7 +1061,7 @@ describe('#2075: a side-opening groove across a blind bore', () => {
     expect(warnings[0]!.message).toContain(
       'lies inside the result and outside the target'
     );
-    expect(derived.bodyRepresentations[notched.bodyId]!.volume).toBeCloseTo(
+    expect(requireExactBody(derived.bodyRepresentations[notched.bodyId]!).volume).toBeCloseTo(
       20 * 20 * 8 - 6,
       3
     );

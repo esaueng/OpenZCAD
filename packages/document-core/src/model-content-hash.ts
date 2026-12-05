@@ -76,7 +76,10 @@ export function modelBuildFingerprint(document: ProjectDocument): string {
         return [
           bodyId,
           body.faceCount,
-          body.volume,
+          // W01 S3: a body shown before its analysis has no exact volume
+          // yet; its completion counts as another build, like a text face
+          // arriving, since the estimate is not what the solids decide.
+          body.analysis === 'pending' ? 'pending' : body.volume,
           body.consumed,
           body.meshReference === true,
           body.solidBounds ?? null

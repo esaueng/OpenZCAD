@@ -8,7 +8,10 @@ import {
 import type { PersistedHistorySession } from '@openzcad/kernel-adapter/exact';
 import { toBodyId, toUserId, type ProjectDocument } from '@openzcad/shared';
 import { geometryContentKey } from './exactRebuildCache';
-import type { GeometryWorkerRequest } from './geometryWorker';
+import type {
+  GeometryWorkerRequest,
+  GeometryWorkerResult
+} from './geometryWorker';
 import {
   KERNEL_SESSION_IDLE_MS,
   KERNEL_SESSION_WARMUP_IDLE_MS
@@ -109,6 +112,12 @@ function post(scope: FakeWorkerScope, request: GeometryWorkerRequest): void {
   scope.onmessage?.({ data: request } as MessageEvent<GeometryWorkerRequest>);
 }
 
+function messages(scope: FakeWorkerScope): GeometryWorkerResult[] {
+  return scope.postMessage.mock.calls.map(
+    ([message]) => message as GeometryWorkerResult
+  );
+}
+
 function published(scope: FakeWorkerScope, version: number): boolean {
   return scope.postMessage.mock.calls.some(
     ([message]) =>
@@ -148,6 +157,124 @@ afterEach(() => {
 });
 
 describe('geometry worker persisted sessions', { timeout: 15_000 }, () => {
+  it('waits for exact analysis when an edit checks a provisional model', async () => {
+    const exact = derived();
+    const body = Object.values(exact.bodyRepresentations)[0]!;
+    if (body.analysis === 'pending') throw new Error('Expected an exact body');
+    const { volume, ...geometry } = body;
+    const provisional: ProjectDocument['derived'] = {
+      ...exact,
+      bodyRepresentations: {
+        [body.bodyId]: {
+          ...geometry,
+          analysis: 'pending',
+          volumeEstimate: volume / 2
+        }
+      }
+    };
+    let complete!: (value: ProjectDocument['derived']) => void;
+    const checked = new Promise<ProjectDocument['derived']>((resolve) => {
+      complete = resolve;
+    });
+    const { scope, adapter } = await installWorker(async (...args) => {
+      const options = args[4] as { deferAnalysis?: boolean };
+      return options.deferAnalysis ? provisional : checked;
+    });
+    post(scope, { type: 'sync', document });
+    await vi.waitFor(() =>
+      expect(published(scope, document.version)).toBe(true)
+    );
+    post(scope, { type: 'sync', document, requestId: 'checked-edit' });
+    const editReply = () =>
+      messages(scope).find(
+        (message) =>
+          message.type === 'sync' &&
+          message.ok &&
+          message.requestId === 'checked-edit'
+      );
+    try {
+      await vi.waitFor(() =>
+        expect(adapter.syncDocument).toHaveBeenCalledTimes(2)
+      );
+      expect(editReply()).toBeUndefined();
+    } finally {
+      complete(exact);
+    }
+    await vi.waitFor(() =>
+      expect(editReply()?.derived.bodyRepresentations[body.bodyId]).toEqual(
+        body
+      )
+    );
+    post(scope, { type: 'cancel' });
+  });
+
+  it('cancels idle analysis when a different project takes over', async () => {
+    const exact = derived();
+    const body = Object.values(exact.bodyRepresentations)[0]!;
+    if (body.analysis === 'pending') throw new Error('Expected an exact body');
+    const { volume, ...geometry } = body;
+    const provisional: ProjectDocument['derived'] = {
+      ...exact,
+      bodyRepresentations: {
+        [body.bodyId]: {
+          ...geometry,
+          analysis: 'pending',
+          volumeEstimate: volume
+        }
+      }
+    };
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let cancelled = false;
+    const next = createProjectDocument('Next project', owner);
+    const { scope, adapter } = await installWorker(async (...args) => {
+      const [input, , , , options] = args as [
+        ProjectDocument,
+        unknown,
+        unknown,
+        unknown,
+        { analysisBudgetMs?: number; cancellation: { isCancelled(): boolean } }
+      ];
+      if (input.projectId !== document.projectId) return exact;
+      if (!options.analysisBudgetMs) return provisional;
+      await blocked;
+      cancelled = options.cancellation.isCancelled();
+      if (cancelled)
+        throw Object.assign(new Error('Cancelled'), { category: 'cancelled' });
+      return exact;
+    });
+    post(scope, { type: 'sync', document });
+    try {
+      await vi.waitFor(
+        () => expect(adapter.syncDocument).toHaveBeenCalledTimes(2),
+        {
+          timeout: 5_000
+        }
+      );
+      post(scope, { type: 'sync', document: next });
+    } finally {
+      release();
+    }
+    await vi.waitFor(() =>
+      expect(
+        messages(scope).some(
+          (message) =>
+            message.type === 'projection-delta' &&
+            message.projectId === next.projectId
+        )
+      ).toBe(true)
+    );
+    const oldProjections = messages(scope).filter(
+      (message) =>
+        message.type === 'projection-delta' &&
+        message.projectId === document.projectId
+    );
+    expect(oldProjections).toHaveLength(1);
+    expect(cancelled).toBe(true);
+  });
+
   it('offers and captures the own local project', async () => {
     // Stored for the reopened content only.
     store.load.mockResolvedValueOnce(SESSION);

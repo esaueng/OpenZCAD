@@ -18,7 +18,7 @@ import {
   type ExactKernelAdapter
 } from '@openzcad/kernel-adapter/exact';
 import {
-  toUserId,
+  requireExactBody, toUserId,
   type BodyId,
   type BodyRepresentation,
   type ProjectDocument
@@ -155,7 +155,7 @@ describe('cylinder cap height drag', { timeout: 60_000 }, () => {
   it('resolves the blended top cap back to the cylinder it belongs to', async () => {
     const model = await roundedCylinder(20);
     const cap = topCapFace(
-      model.derived.bodyRepresentations[model.filletBodyId]
+      requireExactBody(model.derived.bodyRepresentations[model.filletBodyId])
     );
 
     // The blended cap is a *smaller* disc than the cylinder — this is exactly
@@ -190,7 +190,7 @@ describe('cylinder cap height drag', { timeout: 60_000 }, () => {
     // Indistinguishable from building the taller rounded cylinder outright.
     const rebuilt = await roundedCylinder(28);
     expect(body!.volume).toBeCloseTo(
-      rebuilt.derived.bodyRepresentations[rebuilt.filletBodyId]!.volume,
+      requireExactBody(rebuilt.derived.bodyRepresentations[rebuilt.filletBodyId]!).volume,
       6
     );
     // Still rounded, and still one blended cap rather than a new step.
@@ -205,7 +205,7 @@ describe('cylinder cap height drag', { timeout: 60_000 }, () => {
   it('rebuilds the rounded rim when offsetting the blended cap directly', async () => {
     const model = await roundedCylinder(20);
     const cap = topCapFace(
-      model.derived.bodyRepresentations[model.filletBodyId]
+      requireExactBody(model.derived.bodyRepresentations[model.filletBodyId])
     );
     const offset = await adapter.syncDocument(
       directEditBody(model.document, {
@@ -229,12 +229,12 @@ describe('cylinder cap height drag', { timeout: 60_000 }, () => {
     // height route: it removes and rebuilds the incident torus instead of
     // extruding only the flat remainder into a narrow boss.
     const before =
-      model.derived.bodyRepresentations[model.filletBodyId]!.volume;
+      requireExactBody(model.derived.bodyRepresentations[model.filletBodyId]!).volume;
     const rebuilt = await roundedCylinder(28);
     const offsetBody = offset.bodyRepresentations[model.filletBodyId]!;
     const rebuiltBody =
       rebuilt.derived.bodyRepresentations[rebuilt.filletBodyId]!;
-    expect(offsetBody.volume).toBeCloseTo(rebuiltBody.volume, 6);
+    expect(offsetBody.volume).toBeCloseTo(requireExactBody(rebuiltBody).volume, 6);
     expect(offsetBody.volume).toBeCloseTo(
       before + Math.PI * RADIUS ** 2 * 8,
       3
@@ -277,7 +277,7 @@ describe('cylinder cap height drag', { timeout: 60_000 }, () => {
         )!.geometry!.center.z;
       expect(capZ(body, 'start')).toBeCloseTo(-8, 8);
       expect(capZ(body, 'end')).toBeCloseTo(20, 8);
-      expect(body.volume - before.volume).toBeCloseTo(
+      expect(body.volume - requireExactBody(before).volume).toBeCloseTo(
         Math.PI * RADIUS ** 2 * 8,
         3
       );
@@ -307,7 +307,7 @@ describe('cylinder cap height drag', { timeout: 60_000 }, () => {
         (await adapter.syncDocument(manager.document)).bodyRepresentations[
           model.filletBodyId
         ]!.volume
-      ).toBeCloseTo(before.volume, 6);
+      ).toBeCloseTo(requireExactBody(before).volume, 6);
       manager.redo();
       for (const [side, offset] of [
         ['start', 2],
@@ -429,7 +429,7 @@ describe('cylinder cap height drag', { timeout: 60_000 }, () => {
     );
     expect(rebuilt.warnings).toEqual([]);
     const after = rebuilt.bodyRepresentations[model.filletBodyId]!;
-    expect(after.volume - before.volume).toBeCloseTo(
+    expect(after.volume - requireExactBody(before).volume).toBeCloseTo(
       Math.PI * RADIUS ** 2 * 8,
       3
     );

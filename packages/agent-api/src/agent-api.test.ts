@@ -6,7 +6,7 @@ import {
   listFeaturesInOrder
 } from '@openzcad/document-core';
 import { parseCadPatchProposal } from '@openzcad/ai-contracts';
-import { toUserId, type ProjectDocument } from '@openzcad/shared';
+import { type ExactDerivedState, toUserId, type ProjectDocument } from '@openzcad/shared';
 import {
   AGENT_HISTORY_TEXT_UNDO_LABEL,
   AGENT_PATCH_UNDO_LABEL,
@@ -40,7 +40,7 @@ function boxDocument(): ProjectDocument {
   );
 }
 
-const emptyDerived = (): ProjectDocument['derived'] => ({
+const emptyDerived = (): ExactDerivedState => ({
   bodyRepresentations: {},
   exportableBodyIds: [],
   warnings: [],

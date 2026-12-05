@@ -1,5 +1,6 @@
 import { expect } from 'vitest';
 import type { BodyId, DerivedState } from '@openzcad/shared';
+import { requireExactBody } from '@openzcad/shared';
 
 /**
  * ADR-017 (November 2026): a feature that fails hands the body it would have
@@ -19,5 +20,5 @@ export function expectPassedThrough(
   expect(input!.consumed, 'the failed feature consumes its input').toBe(true);
   expect(result, 'the failed feature passes its input through').toBeDefined();
   expect(result!.faceCount).toBe(input!.faceCount);
-  expect(result!.volume).toBeCloseTo(input!.volume, 6);
+  expect(requireExactBody(result!).volume).toBeCloseTo(requireExactBody(input!).volume, 6);
 }

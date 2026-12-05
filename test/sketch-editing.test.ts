@@ -9,7 +9,7 @@ import {
   createExactKernelAdapter,
   type ExactKernelAdapter
 } from '@openzcad/kernel-adapter/exact';
-import { toUserId } from '@openzcad/shared';
+import { requireExactBody, toUserId } from '@openzcad/shared';
 import {
   checkSketchEdit,
   sketchEntityEditCommands
@@ -65,7 +65,7 @@ describe('predictable sketch edits', () => {
     );
     expect(derived?.warnings).toEqual([]);
     const body = derived!.bodyRepresentations[base.bodyOrder[0]!]!;
-    expect(body.volume).toBeCloseTo(Math.PI * 49 * 4, 5);
+    expect(requireExactBody(body).volume).toBeCloseTo(Math.PI * 49 * 4, 5);
     manager.runTransaction('Resize profile', commands);
     manager.undo();
     expect(manager.document.nodes[objectId]).toEqual(base.nodes[objectId]);

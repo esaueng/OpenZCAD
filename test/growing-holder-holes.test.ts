@@ -19,7 +19,7 @@ import {
   createExactKernelAdapter,
   type ExactKernelAdapter
 } from '@openzcad/kernel-adapter/exact';
-import { toBodyId, toUserId, type ProjectDocument } from '@openzcad/shared';
+import { requireExactBody, toBodyId, toUserId, type ProjectDocument } from '@openzcad/shared';
 import { describeOperation } from '../apps/web/src/lib/assistant/describe';
 import { preflightCadPatch } from '../apps/web/src/lib/aiPatchPreflight';
 import {
@@ -206,7 +206,7 @@ describe('growing-holder mounting-hole control', { timeout: 300_000 }, () => {
     const oneHoleAdded =
       Math.PI * (2.5 ** 2 - 2 ** 2) * 18 -
       (Math.PI * (2.5 - 2) ** 2 * (2.5 + 2 * 2)) / 3;
-    expect(after.volume - before.volume).toBeCloseTo(2 * oneHoleAdded, 6);
+    expect(after.volume - requireExactBody(before).volume).toBeCloseTo(2 * oneHoleAdded, 6);
     expect(after.faceCount).toBe(before.faceCount);
     expect(
       holeDiameters(

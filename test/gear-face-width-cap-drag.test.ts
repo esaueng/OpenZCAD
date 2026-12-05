@@ -13,7 +13,7 @@ import {
   type ExactKernelAdapter
 } from '@openzcad/kernel-adapter/exact';
 import {
-  toUserId,
+  requireExactBody, toUserId,
   type BodyId,
   type BodyRepresentation,
   type FaceTopology,
@@ -103,7 +103,7 @@ describe(
       offset: number,
       exact?: ParamValue
     ) {
-      const face = cap(document.derived.bodyRepresentations[gearId]!, side);
+      const face = cap(requireExactBody(document.derived.bodyRepresentations[gearId]!), side);
       return planFaceOffset({
         document,
         bodyId: gearId,
@@ -119,7 +119,7 @@ describe(
       const manager = new CommandManager(await derive(start));
       const before = manager.document.derived;
       const gear = before.bodyRepresentations[gearId]!;
-      const top = cap(gear, 'end');
+      const top = cap(requireExactBody(gear), 'end');
       expect(top.geometry!.area).toBeCloseTo(196.91996, 4);
       expect(
         faceOffsetBaseline(manager.document, gearId, top, top.hash)
@@ -145,21 +145,21 @@ describe(
         expect(body.bbox.min.z).toBeCloseTo(28, 6);
         expect(body.bbox.max.z).toBeCloseTo(28 + width, 6);
         // A prism: the cross-section, and so every tooth, is unchanged.
-        expect(body.volume).toBeCloseTo((gear.volume / 10) * width, 3);
-        expect(cap(body, 'end').geometry!.area).toBeCloseTo(
+        expect(requireExactBody(body).volume).toBeCloseTo((requireExactBody(gear).volume / 10) * width, 3);
+        expect(cap(requireExactBody(body), 'end').geometry!.area).toBeCloseTo(
           top.geometry!.area,
           6
         );
-        expect(cap(body, 'start').geometry!.center.z).toBeCloseTo(28, 6);
-        expect(flanks(body)).toBe(flanks(gear));
+        expect(cap(requireExactBody(body), 'start').geometry!.center.z).toBeCloseTo(28, 6);
+        expect(flanks(requireExactBody(body))).toBe(flanks(requireExactBody(gear)));
         for (const other of manager.document.bodyOrder.slice(0, 2)) {
           expect(body.bodyId).not.toBe(other);
           const unchanged = current.derived.bodyRepresentations[other]!;
           expect(unchanged.bbox).toEqual(
             before.bodyRepresentations[other]!.bbox
           );
-          expect(unchanged.volume).toBeCloseTo(
-            before.bodyRepresentations[other]!.volume,
+          expect(requireExactBody(unchanged).volume).toBeCloseTo(
+            requireExactBody(before.bodyRepresentations[other]!).volume,
             9
           );
         }
@@ -199,7 +199,7 @@ describe(
       const body = after.derived.bodyRepresentations[gearId]!;
       expect(body.bbox.min.z).toBeCloseTo(26, 6);
       expect(body.bbox.max.z).toBeCloseTo(38, 6);
-      expect(body.volume).toBeCloseTo((gear.volume / 10) * 12, 3);
+      expect(requireExactBody(body).volume).toBeCloseTo((requireExactBody(gear).volume / 10) * 12, 3);
       // The far cap is the same face in the same place, teeth included.
       expect(body.bbox.min.x).toBeCloseTo(gear.bbox.min.x, 9);
       expect(body.bbox.max.y).toBeCloseTo(gear.bbox.max.y, 9);
@@ -232,7 +232,7 @@ describe(
         '(10) + (extra)'
       );
       const body = (await derive(applied)).derived.bodyRepresentations[gearId]!;
-      expect(body.volume).toBeCloseTo((gear.volume / 10) * 13, 3);
+      expect(requireExactBody(body).volume).toBeCloseTo((requireExactBody(gear).volume / 10) * 13, 3);
     });
 
     it('previews a standalone spur gear across its full axial span', async () => {
@@ -242,7 +242,7 @@ describe(
       const profile = gearHeightPreviewProfile(
         document,
         body,
-        cap(body, 'end')
+        cap(requireExactBody(body), 'end')
       );
       expect(profile?.axisStart.z).toBeCloseTo(28, 6);
       expect(profile?.axisEnd.z).toBeCloseTo(38, 6);
@@ -267,7 +267,7 @@ describe(
         gearHeightPreviewProfile(
           document,
           document.derived.bodyRepresentations[gearId],
-          cap(document.derived.bodyRepresentations[gearId]!, 'end')
+          cap(requireExactBody(document.derived.bodyRepresentations[gearId]!), 'end')
         )
       ).toBeNull();
       // The end cap is still a plain width edit: the start face stays.
@@ -284,7 +284,7 @@ describe(
     it('does not guess for a stale face, a local offset or a gear cut by a later feature', async () => {
       const { document: start, gearId } = scene();
       const document = await derive(start);
-      const top = cap(document.derived.bodyRepresentations[gearId]!, 'end');
+      const top = cap(requireExactBody(document.derived.bodyRepresentations[gearId]!), 'end');
       expect(
         planFaceOffset({
           document,
@@ -332,8 +332,8 @@ describe(
           candidate.geometry?.surfaceType === 'plane' &&
           candidate.geometry.normal!.z > 0.99
       )!;
-      expect(body.volume).toBeLessThan(
-        document.derived.bodyRepresentations[gearId]!.volume
+      expect(requireExactBody(body).volume).toBeLessThan(
+        requireExactBody(document.derived.bodyRepresentations[gearId]!).volume
       );
       expect(
         planFaceOffset({

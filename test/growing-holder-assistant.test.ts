@@ -23,7 +23,7 @@ import {
   createExactKernelAdapter,
   type ExactKernelAdapter
 } from '@openzcad/kernel-adapter/exact';
-import { toUserId, type ProjectDocument } from '@openzcad/shared';
+import { requireExactBody, toUserId, type ProjectDocument } from '@openzcad/shared';
 import { assistantSuggestions } from '../apps/web/src/lib/assistant/suggestions';
 import { describeOperation } from '../apps/web/src/lib/assistant/describe';
 import { preflightCadPatch } from '../apps/web/src/lib/aiPatchPreflight';
@@ -78,7 +78,7 @@ describe('growing-holder assistant proposal', { timeout: 300_000 }, () => {
   it('publishes the measured opening with the imported body and in the digest', () => {
     const bodyId = imported.bodyOrder[0]!;
     const recognition =
-      imported.derived.bodyRepresentations[bodyId]!.topology!.recognizedOpening;
+      requireExactBody(imported.derived.bodyRepresentations[bodyId]!).topology!.recognizedOpening;
     expect(recognition).toMatchObject({
       status: 'recognized',
       opening: { axis: 'x', cuts: [8.9, 51.5], center: 30, sourceOpening: 44 }

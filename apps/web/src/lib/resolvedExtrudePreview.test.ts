@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { commandFactories } from '@openzcad/command-system';
 import { createProjectDocument } from '@openzcad/document-core';
-import { toBodyId, toSketchId, toUserId } from '@openzcad/shared';
+import { requireExactDerivedState, toBodyId, toSketchId, toUserId } from '@openzcad/shared';
 import type {
   ResolveExtrudeOptions,
   ResolvedExtrude
@@ -28,7 +28,7 @@ const command = commandFactories.extrudeSketch(options.input);
 const resolved: ResolvedExtrude = {
   command,
   document: base,
-  derived: base.derived,
+  derived: requireExactDerivedState(base.derived),
   inference: { operation: 'new-body', reason: 'explicit', tolerance: 1e-7 },
   baseVersion: base.version
 };

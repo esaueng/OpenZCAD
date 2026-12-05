@@ -17,7 +17,7 @@ import {
   type RebuildCacheEvent
 } from '@openzcad/kernel-adapter/exact';
 import {
-  toUserId,
+  requireExactBody, toUserId,
   type BodyId,
   type DerivedState,
   type ProjectDocument
@@ -265,7 +265,7 @@ describe.skipIf(!supported)('persisted history sessions', () => {
       expect(restored.topology?.edges.map((edge) => edge.hash)).toEqual(
         body.topology?.edges.map((edge) => edge.hash)
       );
-      expect(restored.volume).toBe(body.volume);
+      expect(restored.volume).toBe(requireExactBody(body).volume);
     }
     expect(derived.warnings).toEqual(fresh.warnings);
     expect(derived.featureWarnings).toEqual(fresh.featureWarnings);

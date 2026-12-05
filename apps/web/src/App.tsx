@@ -379,7 +379,7 @@ import type {
   ArtifactRecord,
   BodyId,
   BodyTopology,
-  BodyRepresentation,
+  DerivedBodyRepresentation,
   EntityId,
   FeatureId,
   FeatureNode,
@@ -1429,7 +1429,7 @@ function faceOffsetTargetFields(
 
 /** `localBlendGroupBoss` for the kernel this bundle carries. */
 function localBlendGroupBoss(
-  body: BodyRepresentation | undefined,
+  body: DerivedBodyRepresentation | undefined,
   concavity: 'hole' | 'boss' | undefined
 ): boolean {
   return sharedLocalBlendGroupBoss(
@@ -3346,7 +3346,7 @@ class ParameterCheckStale extends Error {
  */
 function refreshedEdgePicks(
   picks: readonly EdgePick[],
-  representations: Readonly<Record<string, BodyRepresentation>>,
+  representations: Readonly<Record<string, DerivedBodyRepresentation>>,
   edgePick: (
     bodyId: string,
     topologyId: string | undefined,
@@ -11409,7 +11409,7 @@ export function App() {
    * Which document that is gets decided HERE and nowhere else: `previewDoc`
    * replaces the live one wholesale, so these are then ITS bodies.
    */
-  const partBodies = useMemo<BodyRepresentation[]>(
+  const partBodies = useMemo<DerivedBodyRepresentation[]>(
     () =>
       Object.values(
         previewDoc
@@ -11501,7 +11501,7 @@ export function App() {
    */
   // Its own memo, so the array the viewer uploads meshes from keeps its
   // identity while a preview comes and goes over the top of it.
-  const completedViewerBodies = useMemo<BodyRepresentation[]>(
+  const completedViewerBodies = useMemo<DerivedBodyRepresentation[]>(
     () => [
       ...partBodies
         .filter((body) => !drawnHiddenBodyIds.has(body.bodyId))
@@ -12011,7 +12011,7 @@ export function App() {
       : undefined
   );
 
-  const edgeModifierBody = useMemo<BodyRepresentation | null>(() => {
+  const edgeModifierBody = useMemo<DerivedBodyRepresentation | null>(() => {
     const candidateId =
       selectedEdges[0]?.bodyId ??
       selectedTopology?.bodyId ??
@@ -12527,6 +12527,7 @@ export function App() {
     representations,
     renderedRepresentations,
     viewerBodies: completedViewerBodies,
+    demandAnalysis: geometry.demandAnalysis,
     setStatus
   });
   // #2422: where a save preview still building was asked from. Leaving it
@@ -26421,7 +26422,7 @@ export function App() {
     }
   }
 
-  function handleSelectAllEdges(body: BodyRepresentation) {
+  function handleSelectAllEdges(body: DerivedBodyRepresentation) {
     const edges = (body.topology?.edges ?? [])
       .filter(
         (edge) =>
@@ -46008,6 +46009,7 @@ export function App() {
                     : null
                 }
                 defaultBodyIds={drawingDefaultBodyIds}
+                demandAnalysis={geometry.demandAnalysis}
                 requestTessellation={(source, bodyIds, signal) =>
                   geometry.drawingTessellation(source, bodyIds, { signal })
                 }

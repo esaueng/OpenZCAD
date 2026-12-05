@@ -1,5 +1,5 @@
 import type {
-  BodyRepresentation,
+  DerivedBodyRepresentation,
   BoundingBox,
   Vector3
 } from '@openzcad/shared';
@@ -21,7 +21,7 @@ export const FACE_OFFSET_SECTION_NOTE = 'Section view hides part of this face';
  * null when the body has no such face or its mesh does not cover it.
  */
 export function faceMeshBounds(
-  body: Pick<BodyRepresentation, 'mesh' | 'topology'>,
+  body: Pick<DerivedBodyRepresentation, 'mesh' | 'topology'>,
   topologyId: string
 ): BoundingBox | null {
   const face = body.topology?.faces.find(
@@ -156,7 +156,7 @@ export function sectionHidesFaceOffset(
  * a set face with no plane normal keeps its place unshifted.
  */
 export function offsetFaceExtents(
-  body: Pick<BodyRepresentation, 'mesh' | 'topology'>,
+  body: Pick<DerivedBodyRepresentation, 'mesh' | 'topology'>,
   target: {
     topologyId: string;
     normal: readonly [number, number, number];

@@ -1,4 +1,5 @@
 import {
+  analysedTopology,
   drawingViewFrame,
   isDrawingDimension,
   type BodyId,
@@ -1344,8 +1345,10 @@ export function readDimensionState(
       bodyId,
       bodyRequirements(body.topology.faces, body.topology.edges, units, {
         imported: body.source === 'imported-step',
+        // A body still awaiting its analysis (W01 S3) has no recognized
+        // features yet; the audit is re-read when the exact body arrives.
         recognized: new Set(
-          (body.topology.recognizedImportedFeatures ?? []).flatMap(
+          (analysedTopology(body)?.recognizedImportedFeatures ?? []).flatMap(
             (feature) => feature.participatingFaceHashes
           )
         ),

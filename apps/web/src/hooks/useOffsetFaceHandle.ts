@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 import type {
   BodyId,
-  BodyRepresentation,
+  DerivedBodyRepresentation,
   ProjectDocument
 } from '@openzcad/shared';
 import { boxPreviewProfile } from '../lib/interaction/boxPreviewProfile';
@@ -31,7 +31,7 @@ export function useOffsetFaceHandle(
     interaction.target.surfaceType === 'planar'
       ? interaction.target
       : null;
-  const body: BodyRepresentation | undefined = target
+  const body: DerivedBodyRepresentation | undefined = target
     ? representations[target.bodyId as BodyId]
     : undefined;
   const profile = useMemo(() => {

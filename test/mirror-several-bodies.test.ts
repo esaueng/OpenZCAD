@@ -9,7 +9,7 @@ import {
 } from '@openzcad/document-core';
 import { CommandManager, commandFactories } from '@openzcad/command-system';
 import {
-  FEATURE_SUPPRESSED_METADATA_KEY,
+  requireExactBody, FEATURE_SUPPRESSED_METADATA_KEY,
   toUserId,
   type BodyId,
   type BodyRepresentation,
@@ -112,7 +112,7 @@ function solid(
     ),
     `${label}: closed`
   ).toBe(true);
-  return body!;
+  return requireExactBody(body!);
 }
 
 const CONTEXT: InPlaceContext = {

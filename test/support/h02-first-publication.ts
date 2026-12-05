@@ -9,6 +9,7 @@ import {
   captureExactArenas,
   compareExactArenas
 } from './exact-arena-equivalence';
+import { requireExactBody } from '@openzcad/shared';
 
 type SyncArgs = Parameters<ExactKernelAdapter['syncDocument']>;
 type CapturedFirst = {
@@ -33,7 +34,7 @@ export async function captureFirstPublication(
 export function h02Publication({ updatedAt: _time, ...derived }: DerivedState) {
   const result = structuredClone(derived);
   for (const body of Object.values(result.bodyRepresentations)) {
-    const opening = body.topology?.recognizedOpening;
+    const opening = requireExactBody(body).topology?.recognizedOpening;
     if (opening?.status === 'recognized') {
       for (const key of ['faceA', 'faceB'] as const) {
         const value = opening.evidence.candidate[key];

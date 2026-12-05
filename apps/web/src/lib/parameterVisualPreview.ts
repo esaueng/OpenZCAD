@@ -9,7 +9,7 @@ import {
   ownEntry,
   isFeatureSuppressed,
   type BodyId,
-  type BodyRepresentation,
+  type DerivedBodyRepresentation,
   type ParamValue,
   type ProjectDocument,
   type UnitSystem,
@@ -22,7 +22,7 @@ export interface ParameterPreviewBody {
   replaces: BodyId[];
   color: string;
   opacity?: number;
-  parts: { key: string; mesh: BodyRepresentation['mesh']; matrix: number[] }[];
+  parts: { key: string; mesh: DerivedBodyRepresentation['mesh']; matrix: number[] }[];
 }
 export type ParameterVisualPreview = ParameterPreviewBody[];
 const axes = ['x', 'y', 'z'] as const;

@@ -12,7 +12,7 @@ import {
   createExactKernelAdapter,
   type ExactKernelAdapter
 } from '@openzcad/kernel-adapter/exact';
-import { toUserId, type ProjectDocument } from '@openzcad/shared';
+import { requireExactBody, toUserId, type ProjectDocument } from '@openzcad/shared';
 import { assistantSuggestions } from '../apps/web/src/lib/assistant/suggestions';
 import {
   RemusKernel,
@@ -93,7 +93,7 @@ describe(
     it('publishes the ambiguity with its candidates instead of choosing an opening', () => {
       const bodyId = ambiguous.bodyOrder[0]!;
       const recognition =
-        ambiguous.derived.bodyRepresentations[bodyId]!.topology
+        requireExactBody(ambiguous.derived.bodyRepresentations[bodyId]!).topology
           ?.recognizedOpening;
       expect(recognition?.status).toBe('ambiguous');
       if (recognition?.status !== 'ambiguous') return;

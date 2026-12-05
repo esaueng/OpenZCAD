@@ -3,7 +3,7 @@ import { geometryTolerance } from '@openzcad/geometry';
 import { supportsBlendGroupEdits } from '../kernelBuild';
 import { ownEntry } from '@openzcad/shared';
 import type {
-  BodyRepresentation,
+  DerivedBodyRepresentation,
   BodyId,
   DirectEditOperation,
   FaceGeometry,
@@ -149,7 +149,7 @@ export function editableFilletFeature(
  * blend leaves the kernel's currently supported all-planar face set.
  */
 export function canRemoveImportedBlendFace(
-  body: BodyRepresentation,
+  body: DerivedBodyRepresentation,
   face: FaceTopology
 ): boolean {
   return (
@@ -232,7 +232,7 @@ export function importedBlendSnapshot(
  * their existing exact direct-edit path and its fail-closed validation.
  */
 export function directBlendSnapshot(
-  body: Pick<BodyRepresentation, 'source'>,
+  body: Pick<DerivedBodyRepresentation, 'source'>,
   face: FaceTopology,
   kernelVersion: string
 ): ImportedBlendSnapshot | null {
@@ -333,7 +333,7 @@ export function resolveImportedBlendFace(
 
 /** Actionable copy for an imported blend without inventing feature history. */
 export function importedBlendEditNotice(
-  body: BodyRepresentation,
+  body: DerivedBodyRepresentation,
   face: FaceTopology
 ): string | null {
   if (

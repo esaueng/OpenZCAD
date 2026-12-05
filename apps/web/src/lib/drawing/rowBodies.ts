@@ -1,4 +1,4 @@
-import type { BodyRepresentation } from '@openzcad/shared';
+import type { DerivedBodyRepresentation } from '@openzcad/shared';
 
 /**
  * F06: the bodies of a configuration row other than the active one, which
@@ -7,7 +7,7 @@ import type { BodyRepresentation } from '@openzcad/shared';
  * draw, and bounds what it keeps for sheets not on screen.
  */
 export type RowBodies = Readonly<
-  Record<string, BodyRepresentation | undefined>
+  Record<string, DerivedBodyRepresentation | undefined>
 >;
 
 /** The body ids a scope names, as one comparable string. */
@@ -27,7 +27,7 @@ export function rowBodiesCover(scope: string, needed: string): boolean {
  * meshes and topology are not the drawing's to keep alive.
  */
 export function scopedRowBodies(bodies: RowBodies, scope: string): RowBodies {
-  const scoped: Record<string, BodyRepresentation | undefined> = {};
+  const scoped: Record<string, DerivedBodyRepresentation | undefined> = {};
   if (scope !== '')
     for (const bodyId of scope.split('\n'))
       if (bodies[bodyId]) scoped[bodyId] = bodies[bodyId];

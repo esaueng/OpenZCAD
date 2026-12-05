@@ -10,7 +10,7 @@ import { X } from 'lucide-react';
 import {
   BODY_COLOR_PRESETS,
   DEFAULT_BODY_COLOR,
-  type BodyRepresentation
+  type DerivedBodyRepresentation
 } from '@openzcad/shared';
 import { ColorPicker } from '../ColorPicker';
 import type { BodyAppearancePreview } from '../ModelViewer';
@@ -28,7 +28,7 @@ export function BodyAppearanceEditor({
   onCommit,
   onDismiss
 }: {
-  body: BodyRepresentation;
+  body: DerivedBodyRepresentation;
   anchorRef: RefObject<HTMLButtonElement | null>;
   onPreview(preview: BodyAppearancePreview | null): void;
   onCommit(patch: BodyAppearancePatch): void;

@@ -124,7 +124,7 @@ import {
   projectedViewSide,
   MAX_DRAWING_TEXT_LENGTH,
   type BodyId,
-  type BodyRepresentation,
+  type DerivedBodyRepresentation,
   type DrawingPaperSize,
   type DrawingSheet,
   type DrawingSheetId,
@@ -431,7 +431,7 @@ export interface DrawingWorkspaceProps {
    */
   loadReferenceImage?: (checksumSha256: string) => Promise<Blob | null>;
   /** The last completed projection of the model; it may lag `document`. */
-  bodies: Readonly<Record<string, BodyRepresentation | undefined>>;
+  bodies: Readonly<Record<string, DerivedBodyRepresentation | undefined>>;
   /**
    * True while `bodies` is not the projection of `document` (a rebuild is in
    * flight). A sheet is never ready, drawn or exported then: old geometry
@@ -462,6 +462,11 @@ export interface DrawingWorkspaceProps {
    * selection and the export scope. Empty refuses the new sheet.
    */
   defaultBodyIds: BodyId[];
+  /** Prioritises recognition used to classify the sheet's dimensions. */
+  demandAnalysis?: (
+    document: ProjectDocument,
+    bodyIds: readonly BodyId[]
+  ) => void;
   /**
    * Each body's canonical drawing tessellation, from the geometry worker.
    * Views project from it, never from `bodies`' display meshes: the display
@@ -4476,7 +4481,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   const documentRef = useRef(document);
   documentRef.current = document;
   const shownUnits = useDisplayUnits(document.units);
-  // A released edit's draft display (`BodyRepresentation.displayQuality`) is
+  // A released edit's draft display (`DerivedBodyRepresentation.displayQuality`) is
   // geometry still on its way: its box and mesh are refined a moment later,
   // and a sheet's fingerprint and layout must never read them.
   const geometryPending = props.geometryPending || hasDraftDisplay(bodies);
@@ -5679,7 +5684,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     );
     if (sections.length === 0 && exploded.length === 0 && rowViews.size === 0)
       return modelBodies;
-    const merged: Record<string, BodyRepresentation | undefined> = {
+    const merged: Record<string, DerivedBodyRepresentation | undefined> = {
       ...modelBodies
     };
     // F06: a view on another configuration row measures that row's bodies
@@ -5862,12 +5867,31 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   const sheetReady = status?.kind === 'ready' || keptDrawing !== null;
   // The assistant reads the sheet's own annotations, never a preview's, and
   // only once every view is drawn: a partial sheet lists partial edges.
-  const { onAssistantSource } = props;
+  const { demandAnalysis, onAssistantSource } = props;
+  const pendingAnalysisBodyIds = useMemo(
+    () =>
+      [...new Set(drawnViews.flatMap(({ view }) => view.bodyIds))].filter(
+        (bodyId) => modelBodies[bodyId]?.analysis === 'pending'
+      ),
+    [drawnViews, modelBodies]
+  );
+  const analysisPending = pendingAnalysisBodyIds.length > 0;
+  useEffect(() => {
+    if (sheetReady && analysisPending)
+      demandAnalysis?.(document, pendingAnalysisBodyIds);
+  }, [
+    analysisPending,
+    demandAnalysis,
+    document,
+    pendingAnalysisBodyIds,
+    sheetReady
+  ]);
   const assistantReady =
     sheetReady &&
     sheet !== null &&
     drawnViews.length === sheet.views.length &&
-    !geometryPending;
+    !geometryPending &&
+    !analysisPending;
   useEffect(() => {
     if (!onAssistantSource) return;
     if (!sheet) {
@@ -6146,7 +6170,9 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       ? 'Update the sheet to dimension it.'
       : drawnViews.length < (sheet?.views.length ?? 0)
         ? 'Wait for every view to be drawn.'
-        : null;
+        : analysisPending
+          ? 'Waiting for exact body analysis.'
+          : null;
   const startAutoDimension = () => {
     if (!sheet || !shownSheet || autoDisabledReason) return;
     setTool(null);

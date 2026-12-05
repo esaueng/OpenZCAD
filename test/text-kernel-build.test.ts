@@ -44,7 +44,7 @@ import {
   type ExactKernelAdapter
 } from '@openzcad/kernel-adapter/exact';
 import {
-  buildRecordIsClean,
+  requireExactBody, buildRecordIsClean,
   toUserId,
   type BodyRepresentation,
   type DerivedState,
@@ -116,7 +116,7 @@ function bodyOf(derived: DerivedState): BodyRepresentation {
   if (bodies.length !== 1) {
     throw new Error(`expected one body, saw ${bodies.length}`);
   }
-  return bodies[0]!;
+  return requireExactBody(bodies[0]!);
 }
 
 /** Exact 2D area of the text, straight from the glyph pipeline. */
@@ -446,7 +446,7 @@ describe('text built by the exact kernel', { timeout: 120_000 }, () => {
     );
     const live = (derived: DerivedState) =>
       Object.values(derived.bodyRepresentations).filter(
-        (body) => !body.consumed && body.volume > 0
+        (body) => !body.consumed && requireExactBody(body).volume > 0
       ).length;
     try {
       const { document } = textScene('HI');
@@ -484,7 +484,7 @@ describe('text built by the exact kernel', { timeout: 120_000 }, () => {
     );
     const live = (derived: DerivedState) =>
       Object.values(derived.bodyRepresentations).filter(
-        (body) => !body.consumed && body.volume > 0
+        (body) => !body.consumed && requireExactBody(body).volume > 0
       ).length;
     try {
       const document = addPrimitiveFeature(textScene('HI').document, {

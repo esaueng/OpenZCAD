@@ -494,7 +494,7 @@ describe(
     }
 
     function turned(
-      part: Awaited<ReturnType<typeof symmetricPart>>,
+      part: Omit<Awaited<ReturnType<typeof symmetricPart>>, 'document'> & { document: ProjectDocument },
       degrees: number
     ) {
       const data = findFeature(part.document, part.moveId)!.data as Extract<

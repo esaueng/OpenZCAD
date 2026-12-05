@@ -27,6 +27,7 @@ import {
   createHolderOpeningTool,
   type HolderStage
 } from './fixtures/hammer-holder/native-document';
+import { requireExactBody } from '@openzcad/shared';
 
 interface ValidationReport {
   errorCount: number;
@@ -108,7 +109,7 @@ function inspect(
 function bodyOf(derived: DerivedState, stage: HolderStage): BodyRepresentation {
   const body = derived.bodyRepresentations[stage.bodyId];
   expect(body).toBeDefined();
-  return body!;
+  return requireExactBody(body!);
 }
 
 function edgeAt(

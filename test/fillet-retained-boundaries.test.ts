@@ -7,6 +7,7 @@ import {
 } from '@openzcad/document-core';
 import { createExactKernelAdapter } from '@openzcad/kernel-adapter/exact';
 import type { ProjectDocument } from '@openzcad/shared';
+import { requireExactBody } from '@openzcad/shared';
 
 /**
  * Complete saved-history acceptance, with private fixtures kept outside Git.
@@ -56,7 +57,7 @@ it.skipIf(!projectPath)(
       expect(derived.exportableBodyIds).toContain(rounded.bodyId);
       const after = derived.bodyRepresentations[rounded.bodyId]!;
       expect(after.volume).toBeGreaterThan(0);
-      expect(after.volume).toBeLessThan(before.volume);
+      expect(after.volume).toBeLessThan(requireExactBody(before).volume);
       expect(
         after.topology!.faces.some(
           (face) =>
@@ -76,7 +77,7 @@ it.skipIf(!projectPath)(
       );
       const undone = await adapter.syncDocument(document);
       expect(undone.bodyRepresentations[bodyId]!.volume).toBeCloseTo(
-        before.volume,
+        requireExactBody(before).volume,
         6
       );
       const redone = await adapter.syncDocument(rounded.document);

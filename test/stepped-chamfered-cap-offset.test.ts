@@ -3,7 +3,7 @@ import { CommandManager } from '@openzcad/command-system';
 import { createProjectDocument, importStepBody } from '@openzcad/document-core';
 import { createExactKernelAdapter } from '@openzcad/kernel-adapter/exact';
 import {
-  toUserId,
+  requireExactBody, toUserId,
   type BodyRepresentation,
   type ProjectDocument
 } from '@openzcad/shared';
@@ -318,7 +318,7 @@ describe('local chamfered end offsets on stepped imported bodies', () => {
     const manager = new CommandManager(document);
     for (const offset of [20, 5]) {
       const face = cap(
-        manager.document.derived.bodyRepresentations[imported.bodyId]!
+        requireExactBody(manager.document.derived.bodyRepresentations[imported.bodyId]!)
       );
       manager.execute(
         planFaceOffset({

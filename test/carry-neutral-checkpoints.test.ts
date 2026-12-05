@@ -11,7 +11,7 @@ import {
   type RebuildCacheEvent
 } from '@openzcad/kernel-adapter/exact';
 import {
-  toUserId,
+  requireExactBody, toUserId,
   type BodyId,
   type BodyRepresentation,
   type EdgeTopology,
@@ -116,7 +116,7 @@ function outcome(derived: ProjectDocument['derived'], bodyId: BodyId) {
     warnings: derived.warnings,
     featureWarnings: derived.featureWarnings ?? [],
     edgeHashRepairs: derived.edgeHashRepairs ?? [],
-    volume: Math.round(body.volume * 1e6) / 1e6,
+    volume: Math.round(requireExactBody(body).volume * 1e6) / 1e6,
     bbox: body.bbox,
     faces: body.topology!.faces.map((face) => face.hash),
     edges: body.topology!.edges.map((edge) => edge.hash)

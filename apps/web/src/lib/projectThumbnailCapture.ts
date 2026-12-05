@@ -1,6 +1,6 @@
 import type {
   ArtifactId,
-  BodyRepresentation,
+  DerivedBodyRepresentation,
   ProjectDocument,
   ProjectId
 } from '@openzcad/shared';
@@ -20,7 +20,7 @@ export interface StagedThumbnail {
   version: number;
   updatedAt: string;
   /** The bodies geometry reported ready for `version`, unconsumed only. */
-  bodies: BodyRepresentation[];
+  bodies: DerivedBodyRepresentation[];
   sketchDocument?: ProjectDocument;
 }
 
@@ -41,7 +41,7 @@ export interface ThumbnailCaptureHost {
    * record exists" or the card is a placeholder until the next visit.
    */
   render(
-    bodies: BodyRepresentation[],
+    bodies: DerivedBodyRepresentation[],
     sketchDocument?: ProjectDocument
   ): string | null;
   load(projectId: string): Promise<ProjectThumbnailRecord | null>;
