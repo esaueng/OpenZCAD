@@ -444,8 +444,11 @@ async function verify(
   pinned: number | null,
   /** Throw when a record under a replaced key could not be MAC'd again. */
   requireCurrentKey = false,
-  /** MAC a record under a replaced key again (a write); false only reads. */
-  remac = true
+  /**
+   * False only reads: no pin, no remembered record and no re-MAC of a
+   * record under a replaced key are written.
+   */
+  writes = true
 ): Promise<AssistantConsentState> {
   const floor = Math.max(
     pinned ?? 0,
@@ -529,7 +532,7 @@ async function verify(
   };
   const before = await overtaken();
   if (before) return before;
-  await ctx.pins.write(ctx.userId, projectId, opened.sequence);
+  if (writes) await ctx.pins.write(ctx.userId, projectId, opened.sequence);
   const verified: AssistantConsentState = {
     kind: 'verified',
     allowed: opened.allowed,
@@ -538,6 +541,7 @@ async function verify(
     sequence: opened.sequence,
     updatedAt: stored.updatedAt
   };
+  if (!writes) return (await overtaken()) ?? verified;
   if (!underOlderKey) {
     await ctx.pins.remember?.(
       ctx.userId,
@@ -547,7 +551,6 @@ async function verify(
     );
     return (await overtaken()) ?? verified;
   }
-  if (!remac) return (await overtaken()) ?? verified;
   // Verified under a replaced key: MAC the same choice under the current
   // one now. A write that fails (offline, the project gone) keeps the
   // verified answer, and the next load tries again.
@@ -638,11 +641,12 @@ export async function verifyListedConsent(
   ctx: AssistantConsentContext,
   stored: E2eeAssistantConsentRecord,
   /**
-   * False: never write, not even the re-MAC of a record under a replaced
-   * key. The live agent's list reads only, so it never waits on, or races,
-   * the consent lock its writes take.
+   * False: write nothing, not the pin, the remembered record or the re-MAC
+   * of a record under a replaced key. The live agent's list only reads, so
+   * it never waits on the consent lock its writes take, nor writes outside
+   * it.
    */
-  remac = true
+  writes = true
 ): Promise<AssistantConsentState> {
   return withOwnedKey(ctx, async (ctx) =>
     verify(
@@ -651,7 +655,7 @@ export async function verifyListedConsent(
       stored,
       await ctx.pins.read(ctx.userId, stored.projectId),
       false,
-      remac
+      writes
     )
   );
 }

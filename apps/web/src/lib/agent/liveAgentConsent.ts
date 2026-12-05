@@ -85,6 +85,13 @@ export async function checkLiveAgentConsent(
         opened.ctx,
         projectId
       );
+      // Again once the account answered: storage may have filled while
+      // this read waited, and a Revoke with it.
+      if (!stops.shared(userId, projectId))
+        return {
+          kind: 'unavailable',
+          reason: LIVE_AGENT_STORAGE_UNAVAILABLE
+        } as const;
       // Revoked or revoking on this device: asked again whatever the
       // account says, until an Allow here replaces it (the Revoke's write
       // may not have landed).

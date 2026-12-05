@@ -33,7 +33,7 @@ export const LIVE_AGENT_STOP_PREFIX = 'openzcad:e2ee-live-agent-stop:v1:';
 /** A Revoke under way: written at once, before it waits for the lock. */
 const PENDING_PREFIX = `${LIVE_AGENT_STOP_PREFIX}revoking:`;
 /** An Allow's write test; not a stop key. */
-const PROBE_PREFIX = 'openzcad:e2ee-live-agent-allow-probe:v1:';
+const PROBE_PREFIX = 'openzcad:e2ee-live-agent-allow-probe:v1:padding:';
 /** Dispatched on `window` with `{userId, projectId}`. */
 export const LIVE_AGENT_CONSENT_STOPPED_EVENT =
   'openzcad:live-agent-consent-stopped';
@@ -157,7 +157,9 @@ export function createLiveAgentConsentStops(
   const shares = (key: string): boolean => {
     try {
       const shared = writable();
-      shared.setItem(PROBE_PREFIX + key, newMark());
+      // No smaller than a Revoke's pending key and mark together, so a
+      // probe that fits leaves room for either.
+      shared.setItem(PROBE_PREFIX + key, newMark().repeat(4));
       shared.removeItem(PROBE_PREFIX + key);
       return true;
     } catch {

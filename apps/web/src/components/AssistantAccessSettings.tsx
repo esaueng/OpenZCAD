@@ -57,8 +57,9 @@ const KINDS = {
       stopAssistantGrant(userId, projectId);
       return send();
     },
-    // A record under a replaced key is MAC'd again here, as always.
-    remac: true,
+    // Verifying pins the record, and MACs one under a replaced key again,
+    // as always.
+    writes: true,
     staleCode: 'E2EE_ASSISTANT_CONSENT_STALE',
     group: 'Assistant access',
     title: 'Encrypted projects the assistant may read',
@@ -79,11 +80,11 @@ const KINDS = {
     // here until an Allow replaces it.
     revoke: <T,>(userId: string, projectId: string, send: () => Promise<T>) =>
       liveAgentConsentStops().revoke(userId, projectId, send),
-    // The list only reads: a record under a replaced key is MAC'd again
-    // by the consent check and the key rotation, under the consent lock, so
-    // a list never waits on that lock (an Allow in flight) nor writes
-    // outside it.
-    remac: false,
+    // The list only reads (no pin, remembered record or re-MAC): the
+    // consent check and the key rotation write those under the consent
+    // lock, so a list never waits on that lock (an Allow in flight) nor
+    // writes outside it.
+    writes: false,
     staleCode: 'E2EE_LIVE_AGENT_CONSENT_STALE',
     group: 'Local agent access',
     title: 'Encrypted projects a local agent may read',
@@ -167,7 +168,7 @@ export function AssistantAccessSettings({
         consents.map(async (stored) => ({
           projectId: stored.projectId,
           route: stored.route,
-          state: await verifyListedConsent(ctx, stored, KINDS[kind].remac)
+          state: await verifyListedConsent(ctx, stored, KINDS[kind].writes)
         }))
       );
       setListed(entries);

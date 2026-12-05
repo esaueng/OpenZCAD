@@ -593,6 +593,22 @@ describe('the live agent consent', () => {
     expect(save).toHaveBeenCalledTimes(1);
   });
 
+  it('a read-only verification writes no pin and remembers no record', async () => {
+    const { deps, agent, agentCtx } = account();
+    await allowLiveAgentConsent(USER, PROJECT, 0, deps);
+    const stored = agent.rows.get(PROJECT)!;
+    const fresh = consentModule.memoryConsentPins('live-agent');
+    const ctx = { ...agentCtx, pins: fresh };
+    await expect(
+      consentModule.verifyListedConsent(ctx, stored, false)
+    ).resolves.toMatchObject({ kind: 'verified', allowed: true, sequence: 1 });
+    await expect(fresh.read(USER, PROJECT)).resolves.toBeNull();
+    await expect(fresh.seen!(USER, PROJECT)).resolves.toBeNull();
+    // The default pins it and remembers it, as the assistant's list does.
+    await consentModule.verifyListedConsent(ctx, stored);
+    await expect(fresh.read(USER, PROJECT)).resolves.toBe(1);
+  });
+
   describe('across two tabs sharing storage and locks (finding A)', () => {
     /** Two tabs of one browser: their own memory, one storage, one lock manager. */
     function twoTabs() {
@@ -815,6 +831,62 @@ describe('the live agent consent', () => {
           }
         })
       ).rejects.toThrow(LIVE_AGENT_STORAGE_UNAVAILABLE);
+    });
+
+    it('admits no connection when storage fills while the account is read', async () => {
+      const { deps, agent } = account();
+      await allowLiveAgentConsent(USER, PROJECT, 0, deps);
+      let full = false;
+      const stops = createLiveAgentConsentStops({
+        storage: () => ({
+          getItem: (key) => localStorage.getItem(key),
+          setItem: (key, value) => {
+            if (full) throw new DOMException('full', 'QuotaExceededError');
+            localStorage.setItem(key, value);
+          },
+          removeItem: (key) => localStorage.removeItem(key)
+        }),
+        locks: () => new FakeLockManager(),
+        dispatch: () => undefined
+      });
+      const load = agent.api.load;
+      agent.api.load = async (projectId) => {
+        const answer = await load(projectId);
+        // Storage fills meanwhile; a Revoke in another tab can write nothing.
+        full = true;
+        return answer;
+      };
+      await expect(
+        checkLiveAgentConsent(USER, PROJECT, { ...deps, stops })
+      ).resolves.toEqual({
+        kind: 'unavailable',
+        reason: LIVE_AGENT_STORAGE_UNAVAILABLE
+      });
+    });
+
+    it('probes storage with no less than a Revoke’s pending key and mark need', async () => {
+      const { deps, agent } = account();
+      const room =
+        `openzcad:e2ee-live-agent-stop:v1:revoking:${USER}:${PROJECT}`.length +
+        24;
+      // Room for a Revoke's pending key, and not a byte more per item.
+      const stops = createLiveAgentConsentStops({
+        storage: () => ({
+          getItem: (key) => localStorage.getItem(key),
+          setItem: (key, value) => {
+            if (key.length + value.length > room)
+              throw new DOMException('full', 'QuotaExceededError');
+            localStorage.setItem(key, value);
+          },
+          removeItem: (key) => localStorage.removeItem(key)
+        }),
+        locks: () => new FakeLockManager(),
+        dispatch: () => undefined
+      });
+      await expect(
+        allowLiveAgentConsent(USER, PROJECT, 0, { ...deps, stops })
+      ).rejects.toThrow(LIVE_AGENT_STORAGE_UNAVAILABLE);
+      expect(agent.rows.size).toBe(0);
     });
 
     it('admits no connection on an existing allowance while storage refuses writes', async () => {
