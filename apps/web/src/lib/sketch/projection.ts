@@ -99,6 +99,30 @@ export function projectionFromPick(input: {
   return { objects, skipped };
 }
 
+/**
+ * The status line for a committed pick: its edges, or (v167) the face
+ * outline it traced, linked or copied.
+ */
+export function projectionPickSummary(
+  objects: readonly SketchObjectData[],
+  mode: SketchProjectionMode
+): string {
+  const count = objects.length;
+  const outline = objects.some((object) => {
+    const source = object.projection?.source;
+    return source !== undefined && isSilhouetteProjectionSource(source);
+  });
+  if (outline) {
+    const pieces = `${count} ${mode === 'linked' ? 'linked ' : ''}${count === 1 ? 'piece' : 'pieces'}`;
+    return mode === 'linked'
+      ? `Projected the face outline (${pieces}).`
+      : `Copied the face outline (${pieces}) into the sketch.`;
+  }
+  return mode === 'linked'
+    ? `Projected ${count} linked ${count === 1 ? 'edge' : 'edges'}.`
+    : `Copied ${count} projected ${count === 1 ? 'edge' : 'edges'} into the sketch.`;
+}
+
 /** Acquire idle-skipped lineage once before accepting or refusing a linked pick. */
 export async function projectionFromPickWithLineage(
   input: Parameters<typeof projectionFromPick>[0],

@@ -27598,6 +27598,7 @@ export function App() {
         assertProjectionsResolve,
         projectionAddCommand,
         projectionFromPickWithLineage,
+        projectionPickSummary,
         repickedProjectionData
       } = await import('./lib/sketch/projection');
       const pick = await projectionFromPickWithLineage(
@@ -27700,7 +27701,7 @@ export function App() {
         if (requestCommand(commit.command)) {
           done();
           setStatus(
-            `Copied ${pick.objects.length} projected ${pick.objects.length === 1 ? 'edge' : 'edges'} into the sketch.${left}`,
+            `${projectionPickSummary(pick.objects, mode)}${left}`,
             { tone: left === '' ? 'ready' : 'warning' }
           );
         }
@@ -27711,7 +27712,7 @@ export function App() {
         targets,
         validateDerived: (derived) =>
           assertProjectionsResolve(derived, commit.objectIds),
-        successMessage: `Projected ${pick.objects.length} linked ${pick.objects.length === 1 ? 'edge' : 'edges'}.${left}`,
+        successMessage: `${projectionPickSummary(pick.objects, mode)}${left}`,
         successTone: left === '' ? 'ready' : 'warning',
         onSuccess: done,
         // The run has said its refusal, marked (re-check of #2546).

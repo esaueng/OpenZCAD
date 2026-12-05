@@ -187,6 +187,7 @@
   "sketch-reference-display-units.spec.ts": 16,
   "sketch-reference-eligibility.spec.ts": 40,
   "sketch-reference-hover.spec.ts": 80,
+  "sketch-outline-projection.spec.ts": 60,
   "sketch-review-fixes.spec.ts": 20,
   "sketch-shape-reference-targets.spec.ts": 16,
   "sketch-transition-continuity.spec.ts": 26,
