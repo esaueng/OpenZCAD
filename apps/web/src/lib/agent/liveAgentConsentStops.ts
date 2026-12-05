@@ -41,9 +41,9 @@ export const LIVE_AGENT_CONSENT_STOPPED_EVENT =
 export const LIVE_AGENT_LOCKS_UNAVAILABLE =
   'This browser can’t coordinate your choice between its tabs, so a local agent can’t be allowed on an encrypted project here. Use a current browser.';
 
-/** Why nothing can be allowed while this page's storage refuses writes. */
+/** Why nothing is allowed while this page's storage refuses writes. */
 export const LIVE_AGENT_STORAGE_UNAVAILABLE =
-  'This browser can’t save your choice where its other tabs can see it (its storage is full or blocked), so a local agent can’t be allowed here. Free some space and try again.';
+  'This browser can’t share your choice with its other tabs (its storage is full or blocked), so a local agent can’t connect to an encrypted project here. Free some space and try again.';
 
 type StopStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 type Locks = Pick<LockManager, 'request'>;
@@ -89,6 +89,11 @@ export interface LiveAgentConsentStops {
     projectId: string,
     store: () => Promise<boolean>
   ): Promise<boolean>;
+  /**
+   * Whether this page's storage takes writes: while it refuses them, a
+   * Revoke in another tab may be held only there, so nothing is allowed.
+   */
+  shared(userId: string, projectId: string): boolean;
   /** Runs a consent check under the lock. Throws without Web Locks. */
   check<T>(
     userId: string,
@@ -147,6 +152,17 @@ export function createLiveAgentConsentStops(
     const store = storage();
     if (!store) throw new Error('No storage on this page.');
     return store;
+  };
+  /** Whether storage takes a write, so every tab sees this tab's marks. */
+  const shares = (key: string): boolean => {
+    try {
+      const shared = writable();
+      shared.setItem(PROBE_PREFIX + key, newMark());
+      shared.removeItem(PROBE_PREFIX + key);
+      return true;
+    } catch {
+      return false;
+    }
   };
   /** The stop state an Allow must find unchanged. */
   const state = (userId: string, projectId: string) => {
@@ -232,15 +248,11 @@ export function createLiveAgentConsentStops(
         if (state(userId, projectId) !== before) return false;
         // A Revoke whose marks storage refused (full, or blocked) lives only
         // in its own tab. The quota is the origin's, so an Allow that cannot
-        // write here either refuses rather than miss it.
-        try {
-          const shared = writable();
-          shared.setItem(PROBE_PREFIX + key, newMark());
-          shared.removeItem(PROBE_PREFIX + key);
-        } catch {
-          throw new Error(LIVE_AGENT_STORAGE_UNAVAILABLE);
-        }
+        // write here either refuses rather than miss it: before it stores,
+        // and again after, in case storage filled meanwhile.
+        if (!shares(key)) throw new Error(LIVE_AGENT_STORAGE_UNAVAILABLE);
         if (!(await store())) return false;
+        if (!shares(key)) throw new Error(LIVE_AGENT_STORAGE_UNAVAILABLE);
         // A Revoke started while the allowance was stored (its pending key
         // is written outside the lock) wins too.
         if (state(userId, projectId) !== before) return false;
@@ -252,8 +264,14 @@ export function createLiveAgentConsentStops(
         } catch {
           // A mark left behind only asks again.
         }
-        return true;
+        // A Revoke whose pending key landed since the read above wins here
+        // too, before this tab starts anything.
+        return read(PENDING_PREFIX + key) === null;
       });
+    },
+
+    shared(userId, projectId) {
+      return shares(scope(userId, projectId));
     },
 
     check(userId, projectId, work) {

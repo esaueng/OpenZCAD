@@ -55,6 +55,10 @@ import {
 } from './assistantConsentGrants';
 import { E2eeApiError } from './e2eeApi';
 import { unlockedAccount } from './unlockedKeys';
+import {
+  LiveAgentLocksUnavailableError,
+  liveAgentConsentStops
+} from '../agent/liveAgentConsentStops';
 
 type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -331,6 +335,15 @@ export interface AssistantConsentContext {
    */
   readonly currentKey?: () => Uint8Array | null;
   /**
+   * Runs one project's write outside a load or save (the reseal after a key
+   * rotation) the way this kind's writes run: the live agent's under its
+   * consent lock. Without it, as it is.
+   */
+  readonly serialize?: <T>(
+    projectId: string,
+    work: () => Promise<T>
+  ) => Promise<T>;
+  /**
    * This account's replaced keys, newest first (`olderAccountKeys`); the
    * caller zeroes each. Tried only for the record this device last
    * verified, which is then MAC'd again under `accountKey`.
@@ -430,7 +443,9 @@ async function verify(
   stored: E2eeAssistantConsentRecord,
   pinned: number | null,
   /** Throw when a record under a replaced key could not be MAC'd again. */
-  requireCurrentKey = false
+  requireCurrentKey = false,
+  /** MAC a record under a replaced key again (a write); false only reads. */
+  remac = true
 ): Promise<AssistantConsentState> {
   const floor = Math.max(
     pinned ?? 0,
@@ -532,6 +547,7 @@ async function verify(
     );
     return (await overtaken()) ?? verified;
   }
+  if (!remac) return (await overtaken()) ?? verified;
   // Verified under a replaced key: MAC the same choice under the current
   // one now. A write that fails (offline, the project gone) keeps the
   // verified answer, and the next load tries again.
@@ -620,14 +636,22 @@ export async function loadAssistantConsent(
  */
 export async function verifyListedConsent(
   ctx: AssistantConsentContext,
-  stored: E2eeAssistantConsentRecord
+  stored: E2eeAssistantConsentRecord,
+  /**
+   * False: never write, not even the re-MAC of a record under a replaced
+   * key. The live agent's list reads only, so it never waits on, or races,
+   * the consent lock its writes take.
+   */
+  remac = true
 ): Promise<AssistantConsentState> {
   return withOwnedKey(ctx, async (ctx) =>
     verify(
       ctx,
       stored.projectId,
       stored,
-      await ctx.pins.read(ctx.userId, stored.projectId)
+      await ctx.pins.read(ctx.userId, stored.projectId),
+      false,
+      remac
     )
   );
 }
@@ -727,17 +751,19 @@ export async function resealConsentsAfterRotation(
   let complete = true;
   for (const stored of consents) {
     try {
-      await withOwnedKey(
-        previousKey ? { ...ctx, previousKey } : ctx,
-        async (owned) =>
-          verify(
-            owned,
-            stored.projectId,
-            stored,
-            await owned.pins.read(owned.userId, stored.projectId),
-            true
-          )
-      );
+      const work = () =>
+        withOwnedKey(
+          previousKey ? { ...ctx, previousKey } : ctx,
+          async (owned) =>
+            verify(
+              owned,
+              stored.projectId,
+              stored,
+              await owned.pins.read(owned.userId, stored.projectId),
+              true
+            )
+        );
+      await (ctx.serialize ? ctx.serialize(stored.projectId, work) : work());
     } catch {
       complete = false;
     }
@@ -808,7 +834,22 @@ export function liveAgentConsentContext(
   pins: ConsentPinStore = localStorageConsentPins(undefined, 'live-agent')
 ): AssistantConsentContext | null {
   const ctx = assistantConsentContext(userId, api, pins);
-  return ctx ? { ...ctx, kind: 'live-agent' } : null;
+  return ctx
+    ? {
+        ...ctx,
+        kind: 'live-agent',
+        // Under the consent lock; without Web Locks no Allow can run, so
+        // the reseal runs as it is.
+        serialize: (projectId, work) =>
+          liveAgentConsentStops()
+            .check(userId, projectId, work)
+            .catch((caught: unknown) =>
+              caught instanceof LiveAgentLocksUnavailableError
+                ? work()
+                : Promise.reject(caught as Error)
+            )
+      }
+    : null;
 }
 
 /** This page's consent context for an account, when its keys are unlocked here. */

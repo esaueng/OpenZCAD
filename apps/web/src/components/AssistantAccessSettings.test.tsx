@@ -462,7 +462,8 @@ describe('Settings › Encryption › Local agent access (L21 B5)', () => {
       resetLiveAgentConsentStopsForTests();
     }
   });
-  it('verifies (and may MAC again) the agent’s records under the consent lock', async () => {
+
+  it('lists the agent’s records without waiting on, or writing outside, the consent lock', async () => {
     unlock();
     const locks = withLockManager();
     resetLiveAgentConsentStopsForTests();
@@ -487,18 +488,21 @@ describe('Settings › Encryption › Local agent access (L21 B5)', () => {
           loadProjectName={loadProjectName}
         />
       );
-      await waitFor(() =>
-        expect(
-          locks.pendingCount(`openzcad:live-agent-consent:v1:${USER}:proj_a`)
-        ).toBe(1)
-      );
-      expect(
-        screen.queryByText('Allowed for a local agent you connect.')
-      ).toBeNull();
-      release();
+      // The list shows (Revoke included) while the Allow holds the lock,
+      // and writes nothing: no re-MAC outside the lock.
       expect(
         await screen.findByText('Allowed for a local agent you connect.')
       ).toBeTruthy();
+      expect(
+        screen.getByRole('button', {
+          name: 'Revoke local agent access to Secret bracket'
+        })
+      ).toBeTruthy();
+      expect(agent.api.save).not.toHaveBeenCalled();
+      expect(
+        locks.pendingCount(`openzcad:live-agent-consent:v1:${USER}:proj_a`)
+      ).toBe(0);
+      release();
     } finally {
       vi.unstubAllGlobals();
       resetLiveAgentConsentStopsForTests();

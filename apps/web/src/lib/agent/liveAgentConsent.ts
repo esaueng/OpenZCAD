@@ -12,6 +12,7 @@
 import { LIVE_AGENT_CONSENT_ROUTE } from '@openzcad/shared';
 import type * as ConsentModule from '../e2ee/assistantConsent';
 import {
+  LIVE_AGENT_STORAGE_UNAVAILABLE,
   LiveAgentLocksUnavailableError,
   liveAgentConsentStops,
   type LiveAgentConsentStops
@@ -73,6 +74,13 @@ export async function checkLiveAgentConsent(
     const opened = await context(userId, deps);
     if (!opened) return { kind: 'unavailable', reason: LOCKED };
     return await stops.check(userId, projectId, async () => {
+      // Another tab's Revoke may be held only there while storage refuses
+      // writes: nothing is allowed meanwhile.
+      if (!stops.shared(userId, projectId))
+        return {
+          kind: 'unavailable',
+          reason: LIVE_AGENT_STORAGE_UNAVAILABLE
+        } as const;
       const state = await opened.module.loadAssistantConsent(
         opened.ctx,
         projectId

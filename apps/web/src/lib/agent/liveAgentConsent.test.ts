@@ -17,6 +17,7 @@ import {
   type E2eeAssistantConsentRecord
 } from '@openzcad/shared';
 import * as consentModule from '../e2ee/assistantConsent';
+import { lockAccount, rememberUnlockedAccount } from '../e2ee/unlockedKeys';
 import {
   allowLiveAgentConsent,
   checkLiveAgentConsent,
@@ -549,6 +550,49 @@ describe('the live agent consent', () => {
     ).resolves.toMatchObject({ kind: 'refused', reason: 'rollback' });
   });
 
+  it('a read-only verification never MACs a record under a replaced key again', async () => {
+    const { agent, agentCtx } = account();
+    const oldKey = new Uint8Array(32).fill(4);
+    const record = encodeLiveAgentConsent({
+      userId: USER,
+      projectId: PROJECT,
+      allowed: true,
+      copyVersion: LIVE_AGENT_CONSENT_COPY_VERSION,
+      route: LIVE_AGENT_CONSENT_ROUTE,
+      sequence: 1
+    });
+    const stored: E2eeAssistantConsentRecord = {
+      projectId: PROJECT,
+      record: toBase64Url(record),
+      recordMac: toBase64Url(await macLiveAgentConsent(oldKey, record)),
+      allowed: true,
+      copyVersion: LIVE_AGENT_CONSENT_COPY_VERSION,
+      route: LIVE_AGENT_CONSENT_ROUTE,
+      sequence: 1,
+      updatedAt: 'x',
+      revokedAt: null
+    };
+    agent.rows.set(PROJECT, stored);
+    // This device verified it before the rotation.
+    await agentCtx.pins.write(USER, PROJECT, 1);
+    await agentCtx.pins.remember?.(USER, PROJECT, 1, stored.record);
+    const save = vi.fn(agent.api.save);
+    const ctx = {
+      ...agentCtx,
+      previousKey: oldKey,
+      api: { ...agent.api, save }
+    };
+    await expect(
+      consentModule.verifyListedConsent(ctx, stored, false)
+    ).resolves.toMatchObject({ kind: 'verified', allowed: true, sequence: 1 });
+    expect(save).not.toHaveBeenCalled();
+    // The default still MACs it again, as the assistant's list does.
+    await expect(
+      consentModule.verifyListedConsent(ctx, stored)
+    ).resolves.toMatchObject({ kind: 'verified', sequence: 2 });
+    expect(save).toHaveBeenCalledTimes(1);
+  });
+
   describe('across two tabs sharing storage and locks (finding A)', () => {
     /** Two tabs of one browser: their own memory, one storage, one lock manager. */
     function twoTabs() {
@@ -692,9 +736,8 @@ describe('the live agent consent', () => {
             })
         }
       });
-      // Tab A saw no Revoke when it checked, so it answers allowed; its
-      // sessions end on the pending key's storage event.
-      await expect(allowed).resolves.toBe(true);
+      // Tab A finds the Revoke before it answers, and starts nothing.
+      await expect(allowed).resolves.toBe(false);
       expect(localStorage.getItem(pendingKey)).toBe('tab-b');
       // A tab opened later asks again, whatever the account holds.
       const later = createLiveAgentConsentStops({
@@ -740,6 +783,98 @@ describe('the live agent consent', () => {
       expect(b.stopped(USER, PROJECT)).toBe(true);
       await expect(allowing).rejects.toThrow(LIVE_AGENT_STORAGE_UNAVAILABLE);
       expect(agent.rows.size).toBe(0);
+    });
+
+    it('refuses an Allow when storage fills while the allowance is stored', async () => {
+      const { deps } = account();
+      let full = false;
+      const filling: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> = {
+        getItem: (key) => localStorage.getItem(key),
+        setItem: (key, value) => {
+          if (full) throw new DOMException('full', 'QuotaExceededError');
+          localStorage.setItem(key, value);
+        },
+        removeItem: (key) => localStorage.removeItem(key)
+      };
+      const a = createLiveAgentConsentStops({
+        storage: () => filling,
+        locks: () => new FakeLockManager(),
+        dispatch: () => undefined
+      });
+      await expect(
+        allowLiveAgentConsent(USER, PROJECT, 0, {
+          ...deps,
+          stops: {
+            ...a,
+            allow: (userId, projectId, store) =>
+              a.allow(userId, projectId, async () => {
+                const ok = await store();
+                full = true;
+                return ok;
+              })
+          }
+        })
+      ).rejects.toThrow(LIVE_AGENT_STORAGE_UNAVAILABLE);
+    });
+
+    it('admits no connection on an existing allowance while storage refuses writes', async () => {
+      const { deps } = account();
+      const locks = new FakeLockManager();
+      await allowLiveAgentConsent(USER, PROJECT, 0, deps);
+      // Tab B's Revoke could write neither mark, nor reach the account.
+      const full = createLiveAgentConsentStops({
+        storage: () => ({
+          getItem: (key) => localStorage.getItem(key),
+          setItem: () => {
+            throw new DOMException('full', 'QuotaExceededError');
+          },
+          removeItem: (key) => localStorage.removeItem(key)
+        }),
+        locks: () => locks,
+        dispatch: () => undefined
+      });
+      await expect(
+        checkLiveAgentConsent(USER, PROJECT, { ...deps, stops: full })
+      ).resolves.toEqual({
+        kind: 'unavailable',
+        reason: LIVE_AGENT_STORAGE_UNAVAILABLE
+      });
+    });
+
+    it('reseals the agent’s records after a key rotation under the consent lock', async () => {
+      const { deps, agentCtx } = account();
+      await allowLiveAgentConsent(USER, PROJECT, 0, deps);
+      const serialized: string[] = [];
+      await expect(
+        consentModule.resealConsentsAfterRotation({
+          ...agentCtx,
+          serialize: (projectId, work) => {
+            serialized.push(projectId);
+            return work();
+          }
+        })
+      ).resolves.toBe(true);
+      expect(serialized).toEqual([PROJECT]);
+    });
+
+    it('the page’s live agent context reseals under the project’s consent lock', async () => {
+      const locks = withLockManager();
+      resetLiveAgentConsentStopsForTests();
+      rememberUnlockedAccount(USER, {
+        generation: 1,
+        commitment: '00',
+        accountKey: ACCOUNT_KEY.slice(),
+        encryptionPrivateKey: {} as CryptoKey
+      });
+      try {
+        const ctx = consentModule.liveAgentConsentContext(USER)!;
+        const name = `openzcad:live-agent-consent:v1:${USER}:${PROJECT}`;
+        await expect(
+          ctx.serialize!(PROJECT, async () => locks.isHeld(name))
+        ).resolves.toBe(true);
+      } finally {
+        lockAccount(USER);
+      }
     });
 
     it('fails closed without Web Locks: nothing is allowed, and it says why', async () => {
