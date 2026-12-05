@@ -106,8 +106,22 @@ test('a new tool supersedes Finish while a drawn line settles', async ({
   await page.evaluate(() => {
     const post = Worker.prototype.postMessage;
     Worker.prototype.postMessage = function (this: Worker, ...args: unknown[]) {
-      const message = args[0] as { type?: string; background?: boolean };
-      if (message.type !== 'solve-sketch' || message.background) {
+      const message = args[0] as {
+        type?: string;
+        sketchId?: string;
+        document?: ProjectDocument;
+      };
+      // Classification also solves the committed sketch. Hold only the
+      // inference probe whose candidate already contains the second line.
+      const isSecondLineProbe =
+        message.type === 'solve-sketch' &&
+        Object.values(message.document?.nodes ?? {}).some(
+          (node) =>
+            node.kind === 'sketch' &&
+            node.sketchId === message.sketchId &&
+            node.objectIds.length === 2
+        );
+      if (!isSecondLineProbe) {
         Reflect.apply(post, this, args);
         return;
       }
