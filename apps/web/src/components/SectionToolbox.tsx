@@ -157,7 +157,7 @@ interface SectionToolboxProps {
   onFlip?(): void;
   onExport(): void;
   /**
-   * Arms (or, armed, cancels) a pick of a flat face to cut on. Absent, the
+   * Arms (or, armed, cancels) a pick of a face or plane to cut on. Absent, the
    * panel offers no Pick button.
    */
   onPick?(): void;
@@ -590,13 +590,13 @@ export function SectionToolbox({
               description={
                 picking
                   ? 'Esc also cancels'
-                  : 'Click a flat face of the model to cut on'
+                  : 'Click a flat face, a datum or origin plane, or a sketch to cut on'
               }
             >
               <button
                 type="button"
                 className="rail-section-pick"
-                aria-label="Pick a face to cut on"
+                aria-label="Pick a face or plane to cut on"
                 aria-pressed={picking}
                 onClick={onPick}
               >
@@ -607,7 +607,7 @@ export function SectionToolbox({
           ) : null}
           {picking ? (
             <p className="rail-section-source is-picking" role="status">
-              Click a flat face · Esc cancels
+              Click a face or a plane · Esc cancels
             </p>
           ) : pickedLabel !== null ? (
             <p className="rail-section-source">
@@ -615,7 +615,7 @@ export function SectionToolbox({
               <strong>{pickedLabel}</strong>
             </p>
           ) : (
-            <p className="rail-section-source">a flat face to cut on</p>
+            <p className="rail-section-source">a face or a plane to cut on</p>
           )}
         </div>
       ) : null}

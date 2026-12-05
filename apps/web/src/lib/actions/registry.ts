@@ -381,6 +381,13 @@ const MENU_ITEMS: readonly (readonly [
     'sketch-export-dxf',
     'Export sketch DXF'
   ],
+  // A sketch's or a datum plane's row: cut the section on its plane.
+  [
+    'history-row',
+    'section-on-plane',
+    'view-section-on-plane',
+    'Section on this plane'
+  ],
   ['history-row', 'suppression', 'feature-suppress', 'Suppress or resume'],
   [
     'history-row',

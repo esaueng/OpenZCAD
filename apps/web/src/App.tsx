@@ -1405,6 +1405,13 @@ import {
   sectionRangeForBodies
 } from './lib/sectionAxisRange';
 import { SECTION_PICK_PROMPT, sectionCutOnFace } from './lib/sectionFacePick';
+import {
+  SECTION_ON_PLANE_LABEL,
+  sectionAxisOfOriginPlane,
+  sectionCutOnDatum,
+  sectionCutOnSketch,
+  sectionOnPlaneItemState
+} from './lib/sectionPlanePick';
 
 /**
  * Space activates focused buttons and belongs in free-text fields. Numeric and
@@ -17163,12 +17170,7 @@ export function App() {
       setStatus(SECTION_PICK_PROMPT);
       return;
     }
-    if (currentGeometrySnapshot !== null) {
-      setStatus(
-        'The model is still updating. Pick the face again when it finishes.'
-      );
-      return;
-    }
+    if (sectionPickWhileUpdating()) return;
     // The face as drawn: its topology and lengths are the geometry on
     // screen's, and the cut goes back to the project's unit below.
     const pick = sectionCutOnFace(
@@ -17180,9 +17182,80 @@ export function App() {
       setStatus(pick.reason, { refusal: true });
       return;
     }
+    applyPickedSection(pick.section);
+  }
+
+  /**
+   * True, having said so, while the model is still updating: what is on
+   * screen is about to change, so a plane read off it now would not last.
+   */
+  function sectionPickWhileUpdating(): boolean {
+    if (currentGeometrySnapshot === null) return false;
+    setStatus(
+      'The model is still updating. Pick the plane again when it finishes.'
+    );
+    return true;
+  }
+
+  /**
+   * An armed pick's click on a datum plane, or a sketch's profile: cut on
+   * that plane. A plane that does not resolve is refused, and the pick
+   * stays armed.
+   */
+  function handleSectionPickPlane(
+    target:
+      | { kind: 'datum'; featureId: FeatureId }
+      | { kind: 'sketch'; sketchId: SketchId }
+  ) {
+    if (sectionPickWhileUpdating()) return;
+    const pick = sectionCutOnPlaneTarget(target);
+    if (!pick.ok) {
+      setStatus(pick.reason, { refusal: true });
+      return;
+    }
+    applyPickedSection(pick.section);
+  }
+
+  /**
+   * The cut on a datum's or a sketch's plane, read off the document drawn
+   * (#2422: over a previewed version, that version's, in its own unit, as
+   * the datums and sketches on screen are), with the slider's span on the
+   * geometry on screen.
+   */
+  function sectionCutOnPlaneTarget(
+    target:
+      | { kind: 'datum'; featureId: FeatureId }
+      | { kind: 'sketch'; sketchId: SketchId }
+  ): ReturnType<typeof sectionCutOnDatum> {
+    if (!overlayDocument) {
+      return { ok: false, reason: 'Open a project to cut it.' };
+    }
+    return target.kind === 'datum'
+      ? sectionCutOnDatum(overlayDocument, target.featureId, sectionRange)
+      : sectionCutOnSketch(overlayDocument, target.sketchId, sectionRange);
+  }
+
+  /** An armed pick's click on an origin plane: the cut its axis button makes. */
+  function handleSectionPickOrigin(plane: PlaneId) {
+    setSectionPick(false);
+    setPanelState((current) =>
+      current.sectionPanelOpen
+        ? current
+        : { ...current, sectionPanelOpen: true }
+    );
+    setSectionPlane(sectionAxisOfOriginPlane(plane));
+  }
+
+  /**
+   * Puts a picked cut on screen: a face's, a datum's or a sketch's plane,
+   * given in the unit of the geometry on screen and kept in the project's.
+   * Ends an armed pick, and turns the cut on, with its panel, when it was
+   * off.
+   */
+  function applyPickedSection(picked: SectionViewSettings) {
     setSectionPick(false);
     pendingSectionRestoreRef.current = null;
-    const section = sectionToProject(pick.section);
+    const section = sectionToProject(picked);
     // Whatever was cut before, its exact section is of another plane.
     clearSectionOutline();
     setSectionMoving(false);
@@ -25099,6 +25172,14 @@ export function App() {
   }
 
   function handleSelectSketchProfile(sketchId: string) {
+    // An armed section pick takes the sketch's plane, never a selection.
+    if (sectionPick) {
+      handleSectionPickPlane({
+        kind: 'sketch',
+        sketchId: sketchId as SketchId
+      });
+      return;
+    }
     if (interactionRef.current.mode !== 'sketch') {
       const pick: MoveSelectionPick = {
         kind: 'sketch-profile',
@@ -33946,6 +34027,14 @@ export function App() {
     region: RegionPickData,
     modifiers: { additive: boolean; toggle: boolean }
   ) {
+    // An armed section pick takes the profile's sketch plane.
+    if (sectionPick) {
+      handleSectionPickPlane({
+        kind: 'sketch',
+        sketchId: region.sketchId as SketchId
+      });
+      return;
+    }
     if (inPlaceRef.current.active) {
       const editing = inPlaceRef.current.editing;
       if (
@@ -39511,6 +39600,11 @@ export function App() {
     const repair = staleDirectEditFaceRepair(feature, warnings);
     const sketchId =
       feature.data.featureKind === 'sketch' ? feature.data.sketchId : null;
+    const sectionTarget = sketchId
+      ? ({ kind: 'sketch', sketchId } as const)
+      : feature.data.featureKind === 'datum-plane'
+        ? ({ kind: 'datum', featureId: feature.featureId } as const)
+        : null;
     const entries: Parameters<typeof openContextMenu>[2] = [
       {
         item: { id: 'edit', label: 'Edit properties' },
@@ -39785,6 +39879,31 @@ export function App() {
                 icon: <Download size={13} aria-hidden="true" />
               },
               run: () => openImageExport({ sketchId, kind: 'dxf' })
+            }
+          ]
+        : []),
+      // A sketch's or a datum's plane as the section, turning the cut on.
+      // Read again when chosen: the menu may have stood open over a rebuild.
+      ...(sectionTarget
+        ? [
+            {
+              item: {
+                id: 'section-on-plane',
+                label: SECTION_ON_PLANE_LABEL,
+                icon: <SquareSplitVertical size={13} aria-hidden="true" />,
+                ...sectionOnPlaneItemState(
+                  sectionCutOnPlaneTarget(sectionTarget)
+                )
+              },
+              run: () => {
+                if (sectionPickWhileUpdating()) return;
+                const pick = sectionCutOnPlaneTarget(sectionTarget);
+                if (!pick.ok) {
+                  setStatus(pick.reason, { refusal: true });
+                  return;
+                }
+                applyPickedSection(pick.section);
+              }
             }
           ]
         : []),
@@ -44812,24 +44931,26 @@ export function App() {
             }
             onHoverRegion={handleHoverRegion}
             planePickerArmed={
-              !modelingLocked &&
-              (tool === 'sketch' ||
-                Boolean(
-                  inPlaceSpec?.wantsPlane &&
-                  (inPlace.slots.bodies.length > 0 ||
-                    // M02: a mirror pattern's features, picked first.
-                    inPlace.slots.faces.some((face) => face.feature))
-                ) ||
-                // Not while edges are filtered for: a ghost plane in front
-                // of an edge would take the click meant for its end.
-                Boolean(
-                  inPlaceSpec?.refKinds?.includes('plane') &&
-                  selectionFilter !== 'edge'
-                ) ||
-                Boolean(
-                  inPlace.slots.image &&
-                  imageNeedsPlane(inPlace.slots.image, inPlace.options)
-                ))
+              // An armed section pick offers the origin planes to cut on.
+              sectionPick ||
+              (!modelingLocked &&
+                (tool === 'sketch' ||
+                  Boolean(
+                    inPlaceSpec?.wantsPlane &&
+                    (inPlace.slots.bodies.length > 0 ||
+                      // M02: a mirror pattern's features, picked first.
+                      inPlace.slots.faces.some((face) => face.feature))
+                  ) ||
+                  // Not while edges are filtered for: a ghost plane in front
+                  // of an edge would take the click meant for its end.
+                  Boolean(
+                    inPlaceSpec?.refKinds?.includes('plane') &&
+                    selectionFilter !== 'edge'
+                  ) ||
+                  Boolean(
+                    inPlace.slots.image &&
+                    imageNeedsPlane(inPlace.slots.image, inPlace.options)
+                  )))
             }
             // A Plane or Axis in progress shows the datum it would add.
             datumDocument={
@@ -44925,6 +45046,10 @@ export function App() {
               });
             }}
             onPickPlane={(plane, point) => {
+              if (sectionPick) {
+                handleSectionPickOrigin(plane);
+                return;
+              }
               // A Plane or Axis takes it as a source, and a picture lies on
               // it where it was clicked.
               if (inPlace.active && inPlaceSpec?.refKinds?.includes('plane')) {
@@ -44965,36 +45090,43 @@ export function App() {
             // tool or card (Hole, Shell, a Plane draft…), a sketch, a
             // re-pick or Measure owns the click and keeps its draft.
             onPickDatum={
-              inPlace.active && inPlaceSpec?.refKinds?.includes('plane')
-                ? (featureId) => {
-                    pickDatumRef((picks, document) =>
-                      picks.datumPlaneRef(document, featureId as FeatureId)
-                    );
-                  }
-                : inPlace.active && inPlace.slots.image
-                  ? (featureId, point) =>
-                      inPlace.placeImage({
-                        plane: {
-                          type: 'datum',
-                          datumFeatureId: featureId as FeatureId
-                        },
-                        ...(point ? { point } : {})
-                      })
-                  : inPlace.active && inPlaceSpec?.wantsPlane
-                    ? (featureId) =>
-                        pickInPlaceDatumPlane(featureId as FeatureId)
-                    : faceRepair ||
-                        datumRepair ||
-                        toFacePick ||
-                        measuring ||
-                        tool !== null ||
-                        interaction.mode === 'sketch'
-                      ? undefined
-                      : (featureId) => {
-                          const node =
-                            doc && findFeature(doc, featureId as FeatureId);
-                          if (node) handleSelectFeatureFromTree(node.id, false);
-                        }
+              sectionPick
+                ? (featureId) =>
+                    handleSectionPickPlane({
+                      kind: 'datum',
+                      featureId: featureId as FeatureId
+                    })
+                : inPlace.active && inPlaceSpec?.refKinds?.includes('plane')
+                  ? (featureId) => {
+                      pickDatumRef((picks, document) =>
+                        picks.datumPlaneRef(document, featureId as FeatureId)
+                      );
+                    }
+                  : inPlace.active && inPlace.slots.image
+                    ? (featureId, point) =>
+                        inPlace.placeImage({
+                          plane: {
+                            type: 'datum',
+                            datumFeatureId: featureId as FeatureId
+                          },
+                          ...(point ? { point } : {})
+                        })
+                    : inPlace.active && inPlaceSpec?.wantsPlane
+                      ? (featureId) =>
+                          pickInPlaceDatumPlane(featureId as FeatureId)
+                      : faceRepair ||
+                          datumRepair ||
+                          toFacePick ||
+                          measuring ||
+                          tool !== null ||
+                          interaction.mode === 'sketch'
+                        ? undefined
+                        : (featureId) => {
+                            const node =
+                              doc && findFeature(doc, featureId as FeatureId);
+                            if (node)
+                              handleSelectFeatureFromTree(node.id, false);
+                          }
             }
             // A selected datum opens its Plane card; the handle feeds the
             // card's Offset field, and the card's own Apply commits it. Only
@@ -45083,6 +45215,7 @@ export function App() {
                 }
               : {})}
             facePickOnly={toFacePick !== null || sectionPick}
+            sectionPlanePick={sectionPick}
             facePickSurfaces={
               inPlace.active && !sectionPick
                 ? inPlaceFacePickSurfaces(inPlaceSpec, inPlace.options)

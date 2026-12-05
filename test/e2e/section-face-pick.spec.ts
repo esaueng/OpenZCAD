@@ -75,7 +75,9 @@ test('cuts one step inside a picked top face and exports its exact section', asy
   const sectionButton = page.getByRole('button', { name: /^Section view/ });
   await sectionButton.click();
   await expect(sectionButton).toHaveAttribute('aria-pressed', 'true');
-  const pick = page.getByRole('button', { name: 'Pick a face to cut on' });
+  const pick = page.getByRole('button', {
+    name: 'Pick a face or plane to cut on'
+  });
   await expect(pick).toHaveAttribute('aria-pressed', 'false');
   const status = page.getByRole('contentinfo');
 
@@ -83,7 +85,7 @@ test('cuts one step inside a picked top face and exports its exact section', asy
   await pick.click();
   await expect(pick).toHaveAttribute('aria-pressed', 'true');
   await expect(status).toContainText(
-    'Section: click a flat face · Esc cancels'
+    'Section: click a flat face or a plane · Esc cancels'
   );
   await page.keyboard.press('Escape');
   await expect(pick).toHaveAttribute('aria-pressed', 'false');
@@ -169,7 +171,9 @@ test('refuses a curved face and stays armed', async ({ page }) => {
   await createPrimitiveInPlace(page, 'cylinder');
   const sectionButton = page.getByRole('button', { name: /^Section view/ });
   await sectionButton.click();
-  const pick = page.getByRole('button', { name: 'Pick a face to cut on' });
+  const pick = page.getByRole('button', {
+    name: 'Pick a face or plane to cut on'
+  });
   await pick.click();
   await expect(pick).toHaveAttribute('aria-pressed', 'true');
   const canvas = page.locator('.viewer-host canvas');
@@ -233,7 +237,9 @@ test('an armed pick neither resizes on a drag nor outlives a saved view', async 
   const sectionButton = page.getByRole('button', { name: /^Section view/ });
   await sectionButton.click();
   await expect(sectionButton).toHaveAttribute('aria-pressed', 'true');
-  const pick = page.getByRole('button', { name: 'Pick a face to cut on' });
+  const pick = page.getByRole('button', {
+    name: 'Pick a face or plane to cut on'
+  });
   await pick.click();
   await expect(pick).toHaveAttribute('aria-pressed', 'true');
 
@@ -318,7 +324,9 @@ test('Assemble refuses a section pick and ends one armed in Build', async ({
   const sectionButton = page.getByRole('button', { name: /^Section view/ });
   await sectionButton.click();
   await expect(sectionButton).toHaveAttribute('aria-pressed', 'true');
-  const pick = page.getByRole('button', { name: 'Pick a face to cut on' });
+  const pick = page.getByRole('button', {
+    name: 'Pick a face or plane to cut on'
+  });
   await pick.click();
   await expect(pick).toHaveAttribute('aria-pressed', 'true');
 

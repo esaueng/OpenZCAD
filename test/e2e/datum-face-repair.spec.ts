@@ -181,7 +181,9 @@ test('re-picks a lost datum face, and Measure takes the click over while armed',
   const sectionButton = page.getByRole('button', { name: /^Section view/ });
   await sectionButton.click();
   await expect(sectionButton).toHaveAttribute('aria-pressed', 'true');
-  const pick = page.getByRole('button', { name: 'Pick a face to cut on' });
+  const pick = page.getByRole('button', {
+    name: 'Pick a face or plane to cut on'
+  });
   await pick.click();
   await expect(pick).toHaveAttribute('aria-pressed', 'true');
   await arm();

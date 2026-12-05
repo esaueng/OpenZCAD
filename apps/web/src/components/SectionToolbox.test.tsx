@@ -539,7 +539,9 @@ describe('a cut on a picked face', () => {
   it('offers Pick after the planes, pressed while armed', () => {
     const { onPick, rerender } = panel({ plane: 'XZ', offset: 0 });
     const planes = screen.getByRole('group', { name: 'Section plane' });
-    const pick = screen.getByRole('button', { name: 'Pick a face to cut on' });
+    const pick = screen.getByRole('button', {
+      name: 'Pick a face or plane to cut on'
+    });
     expect(pick.textContent).toBe('Pick');
     // After Side, outside the plane choice.
     expect(planes.contains(pick)).toBe(false);
@@ -567,16 +569,18 @@ describe('a cut on a picked face', () => {
     );
     expect(
       screen
-        .getByRole('button', { name: 'Pick a face to cut on' })
+        .getByRole('button', { name: 'Pick a face or plane to cut on' })
         .getAttribute('aria-pressed')
     ).toBe('true');
-    expect(screen.getByText('Click a flat face · Esc cancels')).toBeTruthy();
+    expect(
+      screen.getByText('Click a face or a plane · Esc cancels')
+    ).toBeTruthy();
   });
 
   it('offers no Pick without a handler', () => {
     setup();
     expect(
-      screen.queryByRole('button', { name: 'Pick a face to cut on' })
+      screen.queryByRole('button', { name: 'Pick a face or plane to cut on' })
     ).toBeNull();
   });
 
