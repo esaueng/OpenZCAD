@@ -2611,6 +2611,7 @@ import {
 } from './lib/appSettings';
 import { refreshSettingsAfterRouteMismatch } from './lib/cloudSettingsAutosave';
 import { useCommandFold } from './hooks/useCommandFold';
+import { sketchEnterAction } from './lib/interaction/sketchEnter';
 import { sketchExitEscape } from './lib/interaction/sketchExitConfirm';
 import {
   sketchObjectLabels,
@@ -29559,18 +29560,46 @@ export function App() {
     [selectedSketchEntity, interaction.mode]
   );
 
-  /**
-   * A constraint tool chosen from the entity editor: the selection is pick 1,
-   * so single-pick tools finish here and two-pick tools arm with one pick
-   * left. Choosing the armed tool again disarms it, as on the rail.
-   */
-  /** Finish Sketch: every edit is already committed, so nothing is lost. */
-  function finishSketchSession() {
+  async function finishSketchSession() {
+    const starting = interactionRef.current;
+    if (starting.mode !== 'sketch') return;
+    const generation = sketchSessionGenerationRef.current;
+    const manager = managerRef.current;
+    const valueEntry = keypadRef.current;
+    // A placed entity may still be settling its inferred relations. Leave
+    // the sketch open until that work lands so an immediate Finish keeps it.
+    const queued = sketchDrawQueueRef.current;
+    await queued;
+    const current = interactionRef.current;
+    if (
+      current.mode !== 'sketch' ||
+      current.session.plane !== starting.session.plane ||
+      sketchSessionGenerationRef.current !== generation ||
+      managerRef.current !== manager ||
+      // New work supersedes the pending exit.
+      sketchDrawQueueRef.current !== queued ||
+      current.session.tool !== starting.session.tool ||
+      current.session.drawing !== starting.session.drawing ||
+      current.session.pendingConstraint !== starting.session.pendingConstraint ||
+      current.session.pendingEdit !== starting.session.pendingEdit ||
+      keypadRef.current !== valueEntry
+    ) {
+      return;
+    }
+    const sketchId =
+      current.session.sketchId ??
+      (startedSketchRef.current?.plane === current.session.plane
+        ? startedSketchRef.current.sketchId
+        : null);
+    const sketch =
+      manager && sketchId
+        ? findSketch(manager.document, sketchId as SketchId)
+        : null;
     dispatchInteraction({ type: 'exit-sketch' });
     setTool(null);
     setSketchEditError(null);
     setSketchDiagnosticPoints([]);
-    setStatus(`${editingSketchName} finished.`);
+    setStatus(sketch ? `${sketch.name} finished.` : 'Sketch closed.');
   }
 
   /**
@@ -29654,6 +29683,11 @@ export function App() {
     void applySketchRelation(built.data, [], 'Diameter');
   }
 
+  /**
+   * A constraint tool chosen from the entity editor: the selection is pick 1,
+   * so single-pick tools finish here and two-pick tools arm with one pick
+   * left. Choosing the armed tool again disarms it, as on the rail.
+   */
   function handleSelectionConstraintTool(kind: SketchConstraintToolKind) {
     if (
       interaction.mode !== 'sketch' ||
@@ -40828,6 +40862,20 @@ export function App() {
       }
 
       if (interaction.mode === 'sketch' && event.key !== 'Escape') {
+        const enter = sketchEnterAction(
+          interaction,
+          event,
+          keypad !== null || sketchSlotEntry !== null
+        );
+        if (enter) {
+          event.preventDefault();
+          if (enter === 'end-chain') {
+            dispatchInteraction({ type: 'sketch-drawing', drawing: false });
+          } else {
+            void finishSketchSession();
+          }
+          return;
+        }
         // While text is being composed, no single key acts on the sketch: a
         // tool letter would switch tools and E would start an extrude, and
         // either drops the unplaced draft. Escape and the rail are the exits.
@@ -40877,7 +40925,7 @@ export function App() {
         }
         if (sketchCommand === 'sketch-finish') {
           event.preventDefault();
-          finishSketchSession();
+          void finishSketchSession();
           return;
         }
         // Select all takes every entity, never the page's text (I46). Copy
@@ -43697,7 +43745,7 @@ export function App() {
       className="workspace-column-finish"
       title="Finish Sketch"
       aria-label="Finish Sketch"
-      onClick={finishSketchSession}
+      onClick={() => void finishSketchSession()}
     >
       <Check size={16} aria-hidden="true" />
       <span className="workspace-column-finish-label">Finish Sketch</span>
@@ -44391,7 +44439,7 @@ export function App() {
                             label: sketchRailSolveStatus.label
                           }
                         : null,
-                      onFinish: finishSketchSession
+                      onFinish: () => void finishSketchSession()
                     }
                   : null,
               onClearSelection: clearSelection,
