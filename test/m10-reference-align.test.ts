@@ -612,15 +612,104 @@ describe('Align by references (M10, schema v168)', { timeout: 180_000 }, () => {
     expectUnmoved(derived, cube);
   });
 
+  it('lands against the face as it faces now after an upstream turn', async () => {
+    const { manager, target, cube } = await faceOnTop();
+    // Turn the block half a turn about X through its top's centre, ahead of
+    // the Align: the picked top still sits at z = 2 but faces down, with the
+    // block above it in z ∈ [2, 4].
+    manager.execute(
+      commandFactories.transformBody({
+        name: 'Flip the block',
+        targetBodyId: target.bodyId,
+        translation: { x: 0, y: 0, z: 0 },
+        rotationDeg: { x: 180, y: 0, z: 0 },
+        pivot: { x: 2, y: 1.5, z: 2 }
+      })
+    );
+    const flip = listFeaturesInOrder(manager.document).at(-1)!.featureId;
+    const blockAt = listFeaturesInOrder(manager.document).findIndex(
+      (feature) => feature.featureId === target.extrudeId
+    );
+    manager.execute(
+      commandFactories.moveFeature({ featureId: flip, toIndex: blockAt + 1 })
+    );
+    const derived = await build(manager.document);
+    expect(cornerBox(derived, target.bodyId)).toEqual(
+      box([0, 0, 2], [4, 3, 4])
+    );
+    // Face to face with the face's outward side: the cube's +X face turns
+    // up to +Z and lands under the block at z = 2, not inside it.
+    expect(cornerBox(derived, cube.bodyId)).toEqual(
+      box([10.5, 0, 1], [11.5, 1, 2])
+    );
+    const aligned = faceFacing(derived, cube.bodyId, PLUS_Z).geometry!;
+    expect(aligned.centroid?.z ?? aligned.center.z).toBeCloseTo(2, 9);
+  });
+
+  it('refuses by name when a step between the moving datum and the Align moves the body', async () => {
+    const { manager, cube } = await faceOnTop();
+    manager.execute(
+      commandFactories.transformBody({
+        name: 'Nudge',
+        targetBodyId: cube.bodyId,
+        translation: { x: 1, y: 0, z: 0 },
+        rotationDeg: { x: 0, y: 0, z: 0 }
+      })
+    );
+    const ordered = listFeaturesInOrder(manager.document);
+    const nudge = ordered.at(-1)!.featureId;
+    const alignAt = ordered.findIndex((feature) => feature.name === 'Align');
+    // Between "Align from 1" and the Align: every reference still comes
+    // first, so the reorder is allowed, but the datum read the cube where it
+    // stood before the nudge.
+    manager.execute(
+      commandFactories.moveFeature({ featureId: nudge, toIndex: alignAt })
+    );
+    expect(
+      listFeaturesInOrder(manager.document)
+        .slice(-4)
+        .map((feature) => feature.name)
+    ).toEqual(['Align from 1', 'Align to 1', 'Nudge', 'Align']);
+    const derived = await adapter.syncDocument(manager.document);
+    expect(derived.warnings.join('\n')).toMatch(
+      /Move "Align" cannot align by "Align from 1": "Nudge" changes the body after that datum reads it/
+    );
+    // Not placed by the stale datum: only the nudge applies.
+    expect(cornerBox(derived, cube.bodyId)).toEqual(
+      box([11, 0, 0], [12, 1, 1])
+    );
+  });
+
+  it('takes a click near a target edge’s end as the edge', async () => {
+    const { manager, target } = scene();
+    const derived = await build(manager.document);
+    const pick = edgePick(
+      manager.document,
+      derived,
+      target.bodyId,
+      ...BLOCK_EDGE,
+      { x: 3.95, y: 3, z: 2 },
+      ['edge', 'datum-axis']
+    );
+    expect(pick.kind).toBe('edge');
+  });
+
   describe('stored form', () => {
     async function aligned() {
-      const { manager, cube } = await faceOnTop();
+      const { manager, cube, target } = await faceOnTop();
       const move = listFeaturesInOrder(manager.document).at(-1)!;
       if (move.data.featureKind !== 'transform') throw new Error('No Move.');
       const [from, to] = listFeaturesInOrder(manager.document)
         .slice(-3, -1)
         .map((feature) => feature.featureId);
-      return { manager, cube, move, from: from!, to: to! };
+      return {
+        manager,
+        cube,
+        blockId: target.bodyId,
+        move,
+        from: from!,
+        to: to!
+      };
     }
 
     // The schema before Align by references.
@@ -680,7 +769,22 @@ describe('Align by references (M10, schema v168)', { timeout: 180_000 }, () => {
     });
 
     it('names two different earlier datums of its own kind, nothing else', async () => {
-      const { manager, cube, move, from, to } = await aligned();
+      const { manager, cube, blockId, move, from, to } = await aligned();
+      // A second datum on the cube's own +X face.
+      const fromFeature = listFeaturesInOrder(manager.document).find(
+        (feature) => feature.featureId === from
+      )!;
+      if (fromFeature.data.featureKind !== 'datum-plane')
+        throw new Error('No moving datum.');
+      const again = createFeatureOnlyIds();
+      manager.execute(
+        commandFactories.addDatumPlane({
+          name: 'Again',
+          definition: fromFeature.data.definition,
+          ids: again
+        })
+      );
+      const from2 = again.featureId;
       const attempt = (referenceAlign: unknown, featureId?: FeatureId) => () =>
         manager.execute(
           featureId
@@ -744,6 +848,20 @@ describe('Align by references (M10, schema v168)', { timeout: 180_000 }, () => {
           move.featureId
         )
       ).toThrow(/comes later in history/);
+      // Retargeted to another body, the Align would carry it by datums on
+      // the cube: refused.
+      expect(() =>
+        manager.execute(
+          commandFactories.updateFeature({
+            featureId: move.featureId,
+            data: { featureKind: 'transform', targetBodyId: blockId }
+          })
+        )
+      ).toThrow(/first datum is built on/);
+      // Nor may the target lie on the moved body.
+      expect(
+        attempt({ kind: 'plane', moving: plane(from), target: plane(from2) })
+      ).toThrow(/cannot be on the body it moves/);
       // Deleting a datum the Align reads is refused by name.
       expect(() =>
         manager.execute(commandFactories.deleteFeature({ featureId: to }))

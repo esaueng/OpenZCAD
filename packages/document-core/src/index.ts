@@ -213,6 +213,9 @@ import {
   featureDatumCsysRefs,
   featureDatumPointRefs,
   featureDatumPlaneRefs,
+  datumSourceBodyIds,
+  datumAxisSourceBodyIds,
+  datumPointSourceBodyIds,
   transformStampBodyIds,
   type DatumAxisEdgeSource,
   type DatumCsysDefinition,
@@ -4832,7 +4835,8 @@ export function validateCsysAlign(
 export function validateReferenceAlign(
   document: ProjectDocument,
   align: TransformReferenceAlign | undefined,
-  ownFeatureId: FeatureId | null
+  ownFeatureId: FeatureId | null,
+  targetBodyId?: BodyId
 ): void {
   if (align === undefined) return;
   if (typeof align !== 'object' || align === null)
@@ -4891,6 +4895,33 @@ export function validateReferenceAlign(
   }
   if (align.moving.datumFeatureId === align.target.datumFeatureId)
     throw new Error('An Align brings together two different datums.');
+  if (targetBodyId === undefined) return;
+  // The moving datum is read from the body the Align moves, and the target
+  // from anything else: an Align retargeted to another body would carry
+  // that body by datums on the first.
+  const bodiesOf = (datumFeatureId: FeatureId): BodyId[] => {
+    const data = listFeaturesInOrder(document).find(
+      (feature) => feature.featureId === datumFeatureId
+    )?.data;
+    switch (data?.featureKind) {
+      case 'datum-plane':
+        return datumSourceBodyIds(data.definition);
+      case 'datum-axis':
+        return datumAxisSourceBodyIds(data.definition);
+      case 'datum-point':
+        return datumPointSourceBodyIds(data.definition);
+      default:
+        return [];
+    }
+  };
+  if (!bodiesOf(align.moving.datumFeatureId).includes(targetBodyId))
+    throw new Error(
+      'An Align moves the body its first datum is built on; pick that datum on the body to move.'
+    );
+  if (bodiesOf(align.target.datumFeatureId).includes(targetBodyId))
+    throw new Error(
+      "An Align's target cannot be on the body it moves; pick it on another body or a datum."
+    );
 }
 
 /** The names of everything built on datum point `datumFeatureId`. */
@@ -5061,7 +5092,14 @@ export function transformBody(
     ...(input.pivot !== undefined ? { pivot: deepClone(input.pivot) } : {})
   };
   validateCsysAlign(document, input.csysAlign, null);
-  validateReferenceAlign(document, input.referenceAlign, null);
+  // An older document cannot hold the field at all: say so first.
+  assertReferenceAlignSchema(input, document.schemaVersion);
+  validateReferenceAlign(
+    document,
+    input.referenceAlign,
+    null,
+    input.targetBodyId
+  );
   const stampsProblem = transformStampsProblem(input.stamps, input.copy);
   if (stampsProblem) throw new Error(stampsProblem);
   if (input.referenceAlign && (input.stamps ?? 1) > 1)
@@ -7716,7 +7754,8 @@ export function updateFeature(
     validateReferenceAlign(
       next,
       feature.data.referenceAlign,
-      feature.featureId
+      feature.featureId,
+      feature.data.targetBodyId
     );
     assertReferenceAlignSchema(feature.data, next.schemaVersion);
     if (

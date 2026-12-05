@@ -258,10 +258,14 @@ export function edgeRef(
       straight
     };
   }
+  // M10: a command that takes no points (an Align's edge target) reads any
+  // click on a straight edge as the edge, however near its end.
   const asEnd =
     !kinds.includes('edge') ||
     pointsPicked > 0 ||
-    (ends !== null && edgeClickIsEnd(ends, click, straight));
+    (kinds.includes('point') &&
+      ends !== null &&
+      edgeClickIsEnd(ends, click, straight));
   if (!asEnd) {
     const source = datumAxisEdgeFromPick(document, selection);
     if ('reason' in source) return source;

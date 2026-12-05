@@ -42,6 +42,7 @@ import { type FaceEvolutionPayloadV1, type RemusKernel } from './remus-runtime';
 import {
   booleanConsumedBodyIds,
   documentPrintClearance,
+  featureWrittenBodyIds,
   featureReadsPrintClearance,
   findSketch,
   listFeaturesInOrder,
@@ -117,7 +118,8 @@ import {
   type FeatureNode,
   type ModelingPlaneReference,
   type ParamValue,
-  type TransformReferenceAlign
+  type TransformReferenceAlign,
+  type Vector3
 } from '@openzcad/shared';
 import type {
   ExactBuildResult,
@@ -190,6 +192,7 @@ import {
   targetBodyUnavailable
 } from './adapter-refusal';
 import type { BlendRefusal } from './exact-blend-refusal';
+import { resolveTopologyReference } from './topology-lineage';
 import {
   resolveEdgeModifierEdges,
   resolveFeatureFaces
@@ -197,6 +200,7 @@ import {
 import {
   bodyName,
   copyShapeWithVerifiedLineage,
+  faceAttachmentCandidatesForShape,
   formatMeasuredVolume,
   importMeshSolid,
   inheritMeshOrigin,
@@ -1729,24 +1733,83 @@ function buildHelicalSweepFeature(
 function resolveReferenceAlign(
   ctx: FeatureBuildContext,
   feature: FeatureNode,
+  data: FeatureDataOf<'transform'>,
   align: TransformReferenceAlign
 ): ReferenceAlignGeometry {
   const { document, scope, result } = ctx;
   const owner = `Move "${feature.name}"`;
-  const unavailable = (kind: string, id: FeatureId): Error => {
-    const datum = listFeaturesInOrder(document).find(
-      (candidate) => candidate.featureId === id
+  const order = listFeaturesInOrder(document);
+  const nameOf = (id: FeatureId) =>
+    order.find((candidate) => candidate.featureId === id)?.name ?? id;
+  const unavailable = (kind: string, id: FeatureId): Error =>
+    new Error(
+      `${owner} cannot align by ${kind} "${nameOf(id)}" because it is unavailable at this point in history.`
     );
-    return new Error(
-      `${owner} cannot align by ${kind} "${datum?.name ?? id}" because it is unavailable at this point in history.`
+  // The moving datum read the body where it stood at the datum's own
+  // position; a feature between the two that changes the body would leave
+  // the datum somewhere the body no longer is, so the Align refuses rather
+  // than place the body by a stale datum.
+  const datumAt = order.findIndex(
+    (candidate) => candidate.featureId === align.moving.datumFeatureId
+  );
+  const moveAt = order.findIndex(
+    (candidate) => candidate.featureId === feature.featureId
+  );
+  if (datumAt >= 0 && moveAt > datumAt) {
+    const between = order
+      .slice(datumAt + 1, moveAt)
+      .find((candidate) =>
+        featureWrittenBodyIds(candidate).includes(data.targetBodyId)
+      );
+    if (between) {
+      throw new Error(
+        `${owner} cannot align by "${nameOf(align.moving.datumFeatureId)}": "${between.name}" changes the body after that datum reads it. Move "${between.name}" after the Align, or align again.`
+      );
+    }
+  }
+  /**
+   * A datum plane on a face keeps the sense it was picked with as the face
+   * turns, so it can point into the body after an upstream turn. Face to face
+   * means the faces' outward sides, so a face datum is read with its face's
+   * outward normal where it stands now.
+   */
+  const outward = (id: FeatureId, normal: Vector3): Vector3 => {
+    const datum = order.find((candidate) => candidate.featureId === id);
+    const definition =
+      datum?.data.featureKind === 'datum-plane' ? datum.data.definition : null;
+    if (
+      definition?.kind !== 'offset' ||
+      definition.source.type !== 'face' ||
+      !definition.source.faceReference
+    )
+      return normal;
+    const shape = result.shapes.get(definition.source.bodyId);
+    if (!shape) throw unavailable('datum plane', id);
+    const resolution = resolveTopologyReference(
+      definition.source.faceReference,
+      faceAttachmentCandidatesForShape(ctx.kernel, shape)
     );
+    const plane =
+      resolution.status === 'resolved' && resolution.via === 'lineage'
+        ? (resolution.candidate as { plane?: { normal: Vector3 } | null }).plane
+        : null;
+    if (!plane) {
+      throw new Error(
+        `${owner} cannot align by datum plane "${nameOf(id)}": the face it stands on is no longer a flat face of its body here.`
+      );
+    }
+    const along =
+      normal.x * plane.normal.x +
+      normal.y * plane.normal.y +
+      normal.z * plane.normal.z;
+    return along < 0 ? { x: -normal.x, y: -normal.y, z: -normal.z } : normal;
   };
   switch (align.kind) {
     case 'plane': {
       const plane = (id: FeatureId) => {
         const frame = result.datumFrames.get(id);
         if (!frame) throw unavailable('datum plane', id);
-        return { origin: frame.origin, normal: frame.normal };
+        return { origin: frame.origin, normal: outward(id, frame.normal) };
       };
       return {
         kind: 'plane',
@@ -1889,7 +1952,7 @@ function resolveTransformFeature(
     data.referenceAlign &&
     affineMatrix(
       referenceAlignMatrix(
-        resolveReferenceAlign(ctx, feature, data.referenceAlign)
+        resolveReferenceAlign(ctx, feature, data, data.referenceAlign)
       )
     );
   const turned = axisTurn ? composeAffine(authored, axisTurn) : authored;
