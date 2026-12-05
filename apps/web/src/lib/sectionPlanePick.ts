@@ -6,6 +6,7 @@ import {
 } from '@openzcad/document-core';
 import type {
   FeatureId,
+  ParamValue,
   PlaneId,
   ProjectDocument,
   SketchId,
@@ -20,10 +21,14 @@ import type {
   SectionPlaneSource,
   SectionViewSettings
 } from '@openzcad/viewport/types';
-import { snapSectionOffset } from './sectionAxisRange';
+import {
+  sectionRangeForBodies,
+  snapSectionOffset,
+  type SectionRangeBody
+} from './sectionAxisRange';
 import type { SectionFacePick } from './sectionFacePick';
 import { resolvedSketchPlaneBasis } from './sketch/planeBasis';
-import { sketchValueResolver } from './sketch/valueResolver';
+import { requiredValueResolver } from './sketch/valueResolver';
 
 /** The History menu item that cuts on a sketch's or a datum's plane. */
 export const SECTION_ON_PLANE_LABEL = 'Section on this plane';
@@ -32,9 +37,8 @@ export const SECTION_ON_PLANE_LABEL = 'Section on this plane';
 export const SECTION_NOTHING_TO_CUT =
   'Nothing to cut yet · add or show a body first.';
 
-type SectionRange = (
-  section: SectionViewSettings
-) => { min: number; max: number } | null;
+/** The bodies on screen, in the unit of the geometry drawn. */
+type DisplayedBodies = readonly SectionRangeBody[];
 
 /**
  * The axis a click on an origin (ghost) plane cuts on: the same cut its
@@ -51,13 +55,13 @@ export function sectionAxisOfOriginPlane(plane: PlaneId): SectionPlaneId {
  * resolved (failed, suppressed or still building): there is no plane to
  * stand on, and a guess would cut somewhere the model does not say.
  *
- * Lengths are those of `document`; `range` is the slider's span along the
- * normal for a cut there, in the same unit (null when it cuts nothing).
+ * Lengths are those of `document`, and `bodies` are the bodies on screen,
+ * in the same unit.
  */
 export function sectionCutOnDatum(
   document: ProjectDocument,
   featureId: FeatureId,
-  range: SectionRange
+  bodies: DisplayedBodies
 ): SectionFacePick {
   const feature = findFeature(document, featureId);
   if (!feature || feature.data.featureKind !== 'datum-plane') {
@@ -77,7 +81,7 @@ export function sectionCutOnDatum(
       label: feature.name
     },
     frame,
-    range
+    bodies
   );
 }
 
@@ -90,7 +94,7 @@ export function sectionCutOnDatum(
 export function sectionCutOnSketch(
   document: ProjectDocument,
   sketchId: SketchId,
-  range: SectionRange
+  bodies: DisplayedBodies
 ): SectionFacePick {
   const sketch = findSketch(document, sketchId);
   if (!sketch) {
@@ -108,7 +112,7 @@ export function sectionCutOnSketch(
     basis = resolvedSketchPlaneBasis(
       document,
       sketch.planeRef,
-      sketchValueResolver(getParameterScope(document).scope, document.units),
+      strictPlaneOffset(document),
       name
     );
   } catch {
@@ -120,21 +124,66 @@ export function sectionCutOnSketch(
   return sectionCutOnPlane(
     { kind: 'sketch', sketchId, label: name },
     basis,
-    range
+    bodies
   );
+}
+
+/** A plane an armed pick or a History row offers to cut on. */
+export type SectionPlaneTarget =
+  | { kind: 'datum'; featureId: FeatureId }
+  | { kind: 'sketch'; sketchId: SketchId };
+
+/**
+ * The cut on a datum's or a sketch's plane, each read from the document the
+ * viewport draws that kind from: View showing another configuration
+ * outlines that row's sketches, where its own values put them, so a sketch
+ * is cut where it is seen, never where the active row has it. Null while
+ * no project is open.
+ */
+export function sectionCutOnPlaneTarget(
+  target: SectionPlaneTarget,
+  drawn: {
+    datums: ProjectDocument | null;
+    sketches: ProjectDocument | null;
+  },
+  bodies: DisplayedBodies
+): SectionFacePick {
+  const document = target.kind === 'datum' ? drawn.datums : drawn.sketches;
+  if (!document) return { ok: false, reason: 'Open a project to cut it.' };
+  return target.kind === 'datum'
+    ? sectionCutOnDatum(document, target.featureId, bodies)
+    : sectionCutOnSketch(document, target.sketchId, bodies);
+}
+
+/**
+ * A sketch plane's offset, refused rather than read as 0 when its expression
+ * does not evaluate (a parameter it names is gone): the sketch would be cut
+ * on a plane it does not stand on.
+ */
+function strictPlaneOffset(document: ProjectDocument) {
+  const resolve = requiredValueResolver(
+    getParameterScope(document).scope,
+    document.units
+  );
+  return (value: ParamValue): number => {
+    const offset = resolve(value);
+    if (!Number.isFinite(offset)) throw new Error('offset is not finite.');
+    return offset;
+  };
 }
 
 /**
  * A cut on a resolved plane, at the plane itself: a datum or a sketch
  * usually sits inside the model, where the plane is the section wanted. One
- * that misses every body on screen (a datum above the part) starts at the
- * middle of the model along its normal instead, on the slider's grid, so the
- * first cut shows something rather than everything or nothing.
+ * that cuts no body on screen (a datum above the part, or in the gap between
+ * two) starts at the middle of the model along its normal instead, on the
+ * slider's grid, so the first cut shows something rather than everything or
+ * nothing.
  */
 function sectionCutOnPlane(
   source: Exclude<SectionPlaneSource, { kind: 'axis' }>,
   plane: { origin: Vector3; normal: Vector3 },
-  range: SectionRange
+  bodies: DisplayedBodies
 ): SectionFacePick {
   const { origin, normal } = plane;
   const atPlane: SectionViewSettings = {
@@ -152,12 +201,16 @@ function sectionCutOnPlane(
       reason: `"${source.label}" has no plane to cut on.`
     };
   }
-  const span = range(atPlane);
+  const span = sectionRangeForBodies(atPlane, bodies);
   if (!span) return { ok: false, reason: SECTION_NOTHING_TO_CUT };
-  const offset =
-    span.min < 0 && span.max > 0
-      ? 0
-      : snapSectionOffset((span.min + span.max) / 2, span);
+  // Each body on its own: the span of them all runs across any gap.
+  const cutsABody = bodies.some((body) => {
+    const own = sectionRangeForBodies(atPlane, [body]);
+    return own !== null && own.min < 0 && own.max > 0;
+  });
+  const offset = cutsABody
+    ? 0
+    : snapSectionOffset((span.min + span.max) / 2, span);
   return { ok: true, section: { ...atPlane, offset } };
 }
 

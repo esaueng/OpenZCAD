@@ -1,9 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import {
+  addConfigurationColumn,
+  addConfigurationRow,
   addDatumPlane,
   addSketchFeature,
+  createConfigurations,
   createProjectDocument,
-  renameNode
+  documentForConfiguration,
+  listParameters,
+  renameNode,
+  setConfigurationCell,
+  setParameter
 } from '@openzcad/document-core';
 import {
   toUserId,
@@ -13,12 +20,12 @@ import {
 } from '@openzcad/shared';
 import { sectionPlaneGeometry } from '@openzcad/viewport/section-plane';
 import type { SectionViewSettings } from '@openzcad/viewport/types';
-import { sectionRangeForBodies } from './sectionAxisRange';
 import { sectionLabel } from './sectionPlaneLabels';
 import {
   SECTION_NOTHING_TO_CUT,
   sectionAxisOfOriginPlane,
   sectionCutOnDatum,
+  sectionCutOnPlaneTarget,
   sectionCutOnSketch,
   sectionOnPlaneItemState
 } from './sectionPlanePick';
@@ -30,8 +37,6 @@ const cube = [
     consumed: false
   }
 ];
-const rangeOverCube = (section: SectionViewSettings) =>
-  sectionRangeForBodies(section, cube);
 
 const lidFrame = {
   origin: { x: 0, y: 0, z: 10 },
@@ -73,11 +78,7 @@ describe('sectionAxisOfOriginPlane', () => {
 describe('sectionCutOnDatum', () => {
   it('cuts on the resolved datum, named by it and by the ref a sketch stores', () => {
     const { featureId, resolved } = withDatum(10);
-    const pick = sectionCutOnDatum(
-      resolved(lidFrame),
-      featureId,
-      rangeOverCube
-    );
+    const pick = sectionCutOnDatum(resolved(lidFrame), featureId, cube);
     expect(pick).toEqual({
       ok: true,
       section: {
@@ -98,7 +99,7 @@ describe('sectionCutOnDatum', () => {
   it('starts in the middle of the model when the datum misses it', () => {
     const { featureId, resolved } = withDatum(60);
     const above = { ...lidFrame, origin: { x: 0, y: 0, z: 60 } };
-    const pick = sectionCutOnDatum(resolved(above), featureId, rangeOverCube);
+    const pick = sectionCutOnDatum(resolved(above), featureId, cube);
     // The cube spans 60 to 20 below the plane: its middle is 40 below.
     expect(pick.ok && pick.section.offset).toBe(-40);
   });
@@ -106,33 +107,61 @@ describe('sectionCutOnDatum', () => {
   it('cuts at the datum itself when it only touches the model', () => {
     const { featureId, resolved } = withDatum(40);
     const onTop = { ...lidFrame, origin: { x: 0, y: 0, z: 40 } };
-    const pick = sectionCutOnDatum(resolved(onTop), featureId, rangeOverCube);
+    const pick = sectionCutOnDatum(resolved(onTop), featureId, cube);
     // At the top face it would cut nothing.
     expect(pick.ok && pick.section.offset).toBe(-20);
   });
 
+  it('moves into a body when the datum falls in a gap between two', () => {
+    // Two boxes, Z 0–2 and Z 6–20: a datum at Z 4 lies inside their joint
+    // span yet cuts neither.
+    const { featureId, resolved } = withDatum(4);
+    const gapFrame = { ...lidFrame, origin: { x: 0, y: 0, z: 4 } };
+    const stacked = [
+      {
+        bbox: { min: { x: 0, y: 0, z: 0 }, max: { x: 40, y: 40, z: 2 } },
+        consumed: false
+      },
+      {
+        bbox: { min: { x: 0, y: 0, z: 6 }, max: { x: 40, y: 40, z: 20 } },
+        consumed: false
+      }
+    ];
+    const pick = sectionCutOnDatum(resolved(gapFrame), featureId, stacked);
+    // The middle of the model, Z 10, is 6 above the plane, in the upper box.
+    expect(pick.ok && pick.section.offset).toBe(6);
+  });
+
+  it('stays at a datum that cuts one body of several', () => {
+    const { featureId, resolved } = withDatum(10);
+    const stacked = [
+      cube[0]!,
+      {
+        bbox: { min: { x: 0, y: 0, z: 60 }, max: { x: 40, y: 40, z: 80 } },
+        consumed: false
+      }
+    ];
+    const pick = sectionCutOnDatum(resolved(lidFrame), featureId, stacked);
+    expect(pick.ok && pick.section.offset).toBe(0);
+  });
+
   it('refuses a datum that has not resolved', () => {
     const { featureId, resolved } = withDatum(10);
-    expect(sectionCutOnDatum(resolved(null), featureId, rangeOverCube)).toEqual(
-      {
-        ok: false,
-        reason: '"Lid plane" has not resolved, so there is no plane to cut on.'
-      }
-    );
+    expect(sectionCutOnDatum(resolved(null), featureId, cube)).toEqual({
+      ok: false,
+      reason: '"Lid plane" has not resolved, so there is no plane to cut on.'
+    });
   });
 
   it('refuses a datum gone from History, and a cut with nothing on screen', () => {
     const { resolved, featureId } = withDatum(10);
     expect(
-      sectionCutOnDatum(
-        resolved(lidFrame),
-        'feat_gone' as FeatureId,
-        rangeOverCube
-      ).ok
+      sectionCutOnDatum(resolved(lidFrame), 'feat_gone' as FeatureId, cube).ok
     ).toBe(false);
-    expect(
-      sectionCutOnDatum(resolved(lidFrame), featureId, () => null)
-    ).toEqual({ ok: false, reason: SECTION_NOTHING_TO_CUT });
+    expect(sectionCutOnDatum(resolved(lidFrame), featureId, [])).toEqual({
+      ok: false,
+      reason: SECTION_NOTHING_TO_CUT
+    });
   });
 });
 
@@ -153,7 +182,7 @@ describe('sectionCutOnSketch', () => {
       plane: 'YZ',
       offset: 15
     });
-    const pick = sectionCutOnSketch(document, sketchId, rangeOverCube);
+    const pick = sectionCutOnSketch(document, sketchId, cube);
     expect(pick).toEqual({
       ok: true,
       section: {
@@ -181,7 +210,7 @@ describe('sectionCutOnSketch', () => {
       nodeId: feature!.id,
       name: 'Mid rib'
     });
-    const pick = sectionCutOnSketch(renamed, sketchId, rangeOverCube);
+    const pick = sectionCutOnSketch(renamed, sketchId, cube);
     expect(pick.ok && pick.section.source).toEqual({
       kind: 'sketch',
       sketchId,
@@ -198,10 +227,39 @@ describe('sectionCutOnSketch', () => {
     const pick = sectionCutOnSketch(
       { ...document, derived: resolved(lidFrame).derived },
       sketchId,
-      rangeOverCube
+      cube
     );
     expect(pick.ok && pick.section.basis).toEqual({
       origin: [0, 0, 10],
+      normal: [0, 0, 1]
+    });
+  });
+
+  it('refuses a sketch whose offset names a missing parameter', () => {
+    const { document, sketchId } = sketched({
+      type: 'canonical',
+      plane: 'XY',
+      offset: 'lid_height'
+    });
+    expect(sectionCutOnSketch(document, sketchId, cube)).toEqual({
+      ok: false,
+      reason:
+        'The plane of "Rib sketch" did not resolve, so there is nothing to cut on.'
+    });
+  });
+
+  it('cuts at a sketch offset its parameters resolve', () => {
+    const named = setParameter(
+      createProjectDocument('Section sketch', toUserId('user_section_pick')),
+      { name: 'lid_height', expression: '12' }
+    );
+    const { document, sketchId } = addSketchFeature(named, {
+      name: 'Rib sketch',
+      planeRef: { type: 'canonical', plane: 'XY', offset: 'lid_height' }
+    });
+    const pick = sectionCutOnSketch(document, sketchId, cube);
+    expect(pick.ok && pick.section.basis).toEqual({
+      origin: [0, 0, 12],
       normal: [0, 0, 1]
     });
   });
@@ -213,31 +271,87 @@ describe('sectionCutOnSketch', () => {
       planeRef: { type: 'datum', datumFeatureId: featureId }
     });
     const unresolved = { ...document, derived: resolved(null).derived };
-    expect(sectionCutOnSketch(unresolved, sketchId, rangeOverCube)).toEqual({
+    expect(sectionCutOnSketch(unresolved, sketchId, cube)).toEqual({
       ok: false,
       reason:
         'The plane of "Lid sketch" did not resolve, so there is nothing to cut on.'
     });
     expect(
-      sectionCutOnSketch(document, 'sketch_gone' as SketchId, rangeOverCube).ok
+      sectionCutOnSketch(document, 'sketch_gone' as SketchId, cube).ok
     ).toBe(false);
+  });
+});
+
+describe('sectionCutOnPlaneTarget', () => {
+  it('cuts a sketch where the configuration on screen has it', () => {
+    // The active row, Low, has the lid at 10; View shows High, at 30.
+    let document = setParameter(
+      createProjectDocument('Section rows', toUserId('user_section_pick')),
+      { name: 'lid_height', expression: '10' }
+    );
+    const sketched = addSketchFeature(document, {
+      name: 'Lid sketch',
+      planeRef: { type: 'canonical', plane: 'XY', offset: 'lid_height' }
+    });
+    document = createConfigurations(sketched.document, {
+      rowId: 'low',
+      name: 'Low'
+    });
+    const height = {
+      kind: 'parameter',
+      parameterId: listParameters(document)[0]!.parameterId
+    } as const;
+    document = addConfigurationColumn(document, { column: height });
+    document = addConfigurationRow(document, { rowId: 'high', name: 'High' });
+    document = setConfigurationCell(document, {
+      rowId: 'high',
+      column: height,
+      value: '30'
+    });
+    const target = { kind: 'sketch', sketchId: sketched.sketchId } as const;
+    const shown = sectionCutOnPlaneTarget(
+      target,
+      {
+        datums: document,
+        sketches: documentForConfiguration(document, 'high')
+      },
+      cube
+    );
+    expect(shown.ok && shown.section.basis).toEqual({
+      origin: [0, 0, 30],
+      normal: [0, 0, 1]
+    });
+    const active = sectionCutOnPlaneTarget(
+      target,
+      { datums: document, sketches: document },
+      cube
+    );
+    expect(active.ok && active.section.basis).toEqual({
+      origin: [0, 0, 10],
+      normal: [0, 0, 1]
+    });
+  });
+
+  it('refuses a plane with no project open', () => {
+    const { featureId } = withDatum(10);
+    expect(
+      sectionCutOnPlaneTarget(
+        { kind: 'datum', featureId },
+        { datums: null, sketches: null },
+        cube
+      )
+    ).toEqual({ ok: false, reason: 'Open a project to cut it.' });
   });
 });
 
 describe('a cut whose datum or sketch stops resolving', () => {
   it('stays on the basis it was picked on, under its label', () => {
     const { featureId, resolved } = withDatum(10);
-    const pick = sectionCutOnDatum(
-      resolved(lidFrame),
-      featureId,
-      rangeOverCube
-    );
+    const pick = sectionCutOnDatum(resolved(lidFrame), featureId, cube);
     if (!pick.ok) throw new Error(pick.reason);
     // The datum later fails to resolve: nothing re-reads it, so the stored
     // snapshot is the plane cut on, never the source's fallback axis.
-    expect(sectionCutOnDatum(resolved(null), featureId, rangeOverCube).ok).toBe(
-      false
-    );
+    expect(sectionCutOnDatum(resolved(null), featureId, cube).ok).toBe(false);
     expect(sectionPlaneGeometry(pick.section)).toEqual({
       origin: [0, 0, 10],
       normal: [0, 0, 1]

@@ -6,8 +6,6 @@ import {
   createProjectDocument
 } from '@openzcad/document-core';
 import { toUserId, type ProjectDocument } from '@openzcad/shared';
-import type { SectionViewSettings } from '@openzcad/viewport/types';
-import { sectionRangeForBodies } from '../lib/sectionAxisRange';
 import type { SectionFacePick } from '../lib/sectionFacePick';
 import {
   SECTION_NOTHING_TO_CUT,
@@ -30,8 +28,6 @@ const cube = [
     consumed: false
   }
 ];
-const overCube = (section: SectionViewSettings) =>
-  sectionRangeForBodies(section, cube);
 
 function renderItem(pick: SectionFacePick, onSelect = vi.fn()) {
   render(
@@ -72,7 +68,7 @@ describe('Section on this plane', () => {
   it('runs on a sketch row whose plane cuts the model', () => {
     const { document, sketchId } = sketchDocument();
     const { item, onSelect } = renderItem(
-      sectionCutOnSketch(document, sketchId, overCube)
+      sectionCutOnSketch(document, sketchId, cube)
     );
     expect(item).toBeEnabled();
     fireEvent.click(item);
@@ -82,7 +78,7 @@ describe('Section on this plane', () => {
   it('is disabled, saying why, with nothing on screen to cut', () => {
     const { document, sketchId } = sketchDocument();
     const { item, onSelect } = renderItem(
-      sectionCutOnSketch(document, sketchId, () => null)
+      sectionCutOnSketch(document, sketchId, [])
     );
     expect(item).toBeDisabled();
     expect(item).toHaveTextContent(SECTION_NOTHING_TO_CUT);
@@ -107,7 +103,7 @@ describe('Section on this plane', () => {
       derived: { ...planed.document.derived, datumFrames: {} }
     };
     const { item } = renderItem(
-      sectionCutOnDatum(unresolved, planed.featureId, overCube)
+      sectionCutOnDatum(unresolved, planed.featureId, cube)
     );
     expect(item).toBeDisabled();
     expect(item).toHaveTextContent(

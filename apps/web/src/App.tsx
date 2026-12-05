@@ -1408,9 +1408,9 @@ import { SECTION_PICK_PROMPT, sectionCutOnFace } from './lib/sectionFacePick';
 import {
   SECTION_ON_PLANE_LABEL,
   sectionAxisOfOriginPlane,
-  sectionCutOnDatum,
-  sectionCutOnSketch,
-  sectionOnPlaneItemState
+  sectionCutOnPlaneTarget,
+  sectionOnPlaneItemState,
+  type SectionPlaneTarget
 } from './lib/sectionPlanePick';
 
 /**
@@ -17202,13 +17202,9 @@ export function App() {
    * that plane. A plane that does not resolve is refused, and the pick
    * stays armed.
    */
-  function handleSectionPickPlane(
-    target:
-      | { kind: 'datum'; featureId: FeatureId }
-      | { kind: 'sketch'; sketchId: SketchId }
-  ) {
+  function handleSectionPickPlane(target: SectionPlaneTarget) {
     if (sectionPickWhileUpdating()) return;
-    const pick = sectionCutOnPlaneTarget(target);
+    const pick = sectionCutOnDrawnPlane(target);
     if (!pick.ok) {
       setStatus(pick.reason, { refusal: true });
       return;
@@ -17217,22 +17213,17 @@ export function App() {
   }
 
   /**
-   * The cut on a datum's or a sketch's plane, read off the document drawn
-   * (#2422: over a previewed version, that version's, in its own unit, as
-   * the datums and sketches on screen are), with the slider's span on the
-   * geometry on screen.
+   * The cut on a datum's or a sketch's plane, read off the document each is
+   * drawn from (#2422: over a previewed version, that version's, in its own
+   * unit; F06: in View showing another configuration, that row's sketches),
+   * with the slider's span on the geometry on screen.
    */
-  function sectionCutOnPlaneTarget(
-    target:
-      | { kind: 'datum'; featureId: FeatureId }
-      | { kind: 'sketch'; sketchId: SketchId }
-  ): ReturnType<typeof sectionCutOnDatum> {
-    if (!overlayDocument) {
-      return { ok: false, reason: 'Open a project to cut it.' };
-    }
-    return target.kind === 'datum'
-      ? sectionCutOnDatum(overlayDocument, target.featureId, sectionRange)
-      : sectionCutOnSketch(overlayDocument, target.sketchId, sectionRange);
+  function sectionCutOnDrawnPlane(target: SectionPlaneTarget) {
+    return sectionCutOnPlaneTarget(
+      target,
+      { datums: overlayDocument, sketches: sketchDisplay?.document ?? null },
+      viewerBodies
+    );
   }
 
   /** An armed pick's click on an origin plane: the cut its axis button makes. */
@@ -39892,12 +39883,12 @@ export function App() {
                 label: SECTION_ON_PLANE_LABEL,
                 icon: <SquareSplitVertical size={13} aria-hidden="true" />,
                 ...sectionOnPlaneItemState(
-                  sectionCutOnPlaneTarget(sectionTarget)
+                  sectionCutOnDrawnPlane(sectionTarget)
                 )
               },
               run: () => {
                 if (sectionPickWhileUpdating()) return;
-                const pick = sectionCutOnPlaneTarget(sectionTarget);
+                const pick = sectionCutOnDrawnPlane(sectionTarget);
                 if (!pick.ok) {
                   setStatus(pick.reason, { refusal: true });
                   return;
