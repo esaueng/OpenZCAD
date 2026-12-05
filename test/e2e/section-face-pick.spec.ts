@@ -418,4 +418,33 @@ test('a held face resize refuses a section pick from the palette', async ({
       timeout: 30_000
     })
     .toBeGreaterThan(before!.center.z + 1);
+  const raised = (await selectTopFace(page))!;
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  await waitForStillViewport(page);
+
+  // A resize Escape cancels mid-drag lets Pick arm once the hand lets go.
+  const [again] = await canvas.evaluate(
+    (element, points) =>
+      new Promise<{ x: number; y: number }[]>((resolve) => {
+        element.dispatchEvent(
+          new CustomEvent('openzcad:e2e-project-points', {
+            detail: {
+              points,
+              resolve: (state: { points: { x: number; y: number }[] }) =>
+                resolve(state.points)
+            }
+          })
+        );
+      }),
+    [[raised.center.x, raised.center.y - 7.5, raised.center.z]]
+  );
+  await page.mouse.move(again!.x, again!.y);
+  await page.mouse.down();
+  await page.mouse.move(again!.x, again!.y - 40, { steps: 6 });
+  await page.keyboard.press('Escape');
+  await page.mouse.up();
+  await field.fill('/section pick');
+  await expect(row).not.toHaveAttribute('aria-disabled', 'true');
+  await page.keyboard.press('Escape');
 });

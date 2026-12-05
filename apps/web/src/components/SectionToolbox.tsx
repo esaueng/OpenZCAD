@@ -535,8 +535,33 @@ export function SectionToolbox({
 
   function releaseSliderPointer() {
     sliderPointer.current = null;
+    stopWatchingSliderRelease.current?.();
     commitSlider();
   }
+
+  // The holding pointer's release off the slider (dragged out and let go
+  // over the page) never reaches the slider's own handlers: watch the
+  // window for it, so a missed release cannot leave the span held.
+  const stopWatchingSliderRelease = useRef<(() => void) | null>(null);
+  function watchSliderRelease(pointerId: number) {
+    stopWatchingSliderRelease.current?.();
+    const end = (event: PointerEvent) => {
+      if (event.pointerId !== pointerId) return;
+      stop();
+      if (sliderPointer.current === pointerId) releaseSliderPointer();
+    };
+    const stop = () => {
+      window.removeEventListener('pointerup', end);
+      window.removeEventListener('pointercancel', end);
+      if (stopWatchingSliderRelease.current === stop) {
+        stopWatchingSliderRelease.current = null;
+      }
+    };
+    window.addEventListener('pointerup', end);
+    window.addEventListener('pointercancel', end);
+    stopWatchingSliderRelease.current = stop;
+  }
+  useEffect(() => () => stopWatchingSliderRelease.current?.(), []);
 
   /** A pointer let go: the one that holds the slider ends its gesture. */
   function endSliderPointer(event: { pointerId: number }) {
@@ -741,7 +766,13 @@ export function SectionToolbox({
           value={shownOffset}
           style={{ '--section-fill': `${fill}%` } as CSSProperties}
           onPointerDown={(event) => {
-            sliderPointer.current ??= event.pointerId;
+            // Only a primary press drags the thumb; another button's press
+            // starts no gesture to hold a span for.
+            if (event.button !== 0) return;
+            if (sliderPointer.current === null) {
+              sliderPointer.current = event.pointerId;
+              watchSliderRelease(event.pointerId);
+            }
             holdGesture();
           }}
           onChange={(event) => {

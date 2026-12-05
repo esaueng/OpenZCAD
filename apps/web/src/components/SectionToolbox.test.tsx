@@ -808,6 +808,50 @@ describe('a cut on a picked face', () => {
     expect(slider.getAttribute('max')).toBe('-0.225');
   });
 
+  it('lets go of a held span on a release off the slider, not on a middle press', () => {
+    function Live() {
+      const [offset, setOffset] = useState(-0.2);
+      return (
+        <SectionToolbox
+          section={{ ...onFace, offset }}
+          range={{ min: -35, max: -30 }}
+          outline={{ kind: 'clipping' }}
+          units="mm"
+          onSwitch={vi.fn()}
+          onPlane={vi.fn()}
+          onOffset={setOffset}
+          onCommit={vi.fn()}
+          onExport={vi.fn()}
+          onPick={vi.fn()}
+          sourceLost="Face 12 · Body 1 is gone · the cut stays where it was."
+        />
+      );
+    }
+    render(<Live />);
+    const slider = screen.getByRole('slider', { name: 'Section plane offset' });
+    // A middle press holds nothing: a key's release lets the span go.
+    fireEvent.pointerDown(slider, { pointerId: 1, button: 1 });
+    fireEvent.keyDown(slider, { key: 'ArrowLeft' });
+    fireEvent.keyUp(slider, { key: 'ArrowLeft' });
+    expect(slider.getAttribute('max')).toBe('-0.225');
+    // A drag let go over the page, off the slider, ends there too.
+    fireEvent.pointerDown(slider, { pointerId: 1 });
+    fireEvent.keyDown(slider, { key: 'ArrowLeft' });
+    fireEvent.keyUp(slider, { key: 'ArrowLeft' });
+    expect(slider.getAttribute('max')).toBe('-0.225');
+    act(() => {
+      window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 1 }));
+    });
+    expect(slider.getAttribute('max')).toBe('-0.25');
+    // And a later finger's drag lets go of its own span.
+    fireEvent.pointerDown(slider, { pointerId: 7 });
+    fireEvent.keyDown(slider, { key: 'ArrowLeft' });
+    fireEvent.keyUp(slider, { key: 'ArrowLeft' });
+    expect(slider.getAttribute('max')).toBe('-0.25');
+    fireEvent.pointerUp(slider, { pointerId: 7 });
+    expect(slider.getAttribute('max')).toBe('-0.275');
+  });
+
   it('lets go of a held span on blur and on a canceled pointer', () => {
     function Live() {
       const [offset, setOffset] = useState(-0.2);

@@ -5543,13 +5543,19 @@ export function ModelViewer({
         onEdgeCancelRef.current();
         cancelled = true;
       }
+      let faceCancelled = false;
       if (faceDrag) {
         restoreFaceDrag();
         faceDrag = null;
-        cancelled = true;
+        faceCancelled = true;
       }
       if (cancelled) {
         onDirectManipulationChangeRef.current(false);
+      }
+      // A face's resize reports its own end: App holds Pick on it alone.
+      if (faceCancelled) {
+        onDirectManipulationChangeRef.current(false, 'face');
+        cancelled = true;
       }
       dragHud.hidden = true;
       renderer.domElement.style.cursor = 'default';
