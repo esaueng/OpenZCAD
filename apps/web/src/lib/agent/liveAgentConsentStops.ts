@@ -24,9 +24,9 @@
  *   a Revoke settled is a new choice and replaces it.
  * - The consent check runs under the lock and reads both keys.
  *
- * - Before an Allow or a check admits anything, it reserves the pending
- *   key's space; a Revoke writes it in place, so it never loses that space
- *   to an Allow's writes.
+ * - Before an Allow or a check admits anything, it keeps room for a pending
+ *   key (a key of its own); a Revoke frees it and writes its pending key
+ *   there, so it never loses that space to an Allow's writes.
  *
  * Without Web Locks, or while storage refuses the reservation, nothing is
  * allowed (fail closed); a Revoke still runs.
@@ -34,15 +34,21 @@
  */
 
 export const LIVE_AGENT_STOP_PREFIX = 'openzcad:e2ee-live-agent-stop:v1:';
-/**
- * A Revoke under way: written at once, before it waits for the lock. Its
- * key is reserved first, by the Allow or check that admits anything, with
- * `RESERVED`: a value as long as a Revoke's mark, which a Revoke replaces in
- * place, so it never needs space an Allow could have taken (re-check 11).
- */
+/** A Revoke under way: written at once, before it waits for the lock. */
 const PENDING_PREFIX = `${LIVE_AGENT_STOP_PREFIX}revoking:`;
-/** No Revoke under way; as long as `newMark()`, and never one. */
-const RESERVED = '-'.repeat(24);
+/**
+ * Room for that pending key, kept by the Allow or check that admits
+ * anything, before it writes anything else: a Revoke removes it and writes
+ * its pending key in the space it freed, so it never needs space an Allow
+ * could have taken (re-check 11). A key of its own, which only an Allow or
+ * check (under the lock) creates and only a Revoke removes, so making room
+ * never overwrites a Revoke; and no stop key, so it ends no session.
+ */
+export const LIVE_AGENT_ROOM_PREFIX = 'openzcad:e2ee-live-agent-room:v1:';
+/** At least as long, with its key, as a pending key with its mark. */
+export const LIVE_AGENT_ROOM = '-'.repeat(
+  PENDING_PREFIX.length + 24 - LIVE_AGENT_ROOM_PREFIX.length + 8
+);
 /** Dispatched on `window` with `{userId, projectId}`. */
 export const LIVE_AGENT_CONSENT_STOPPED_EVENT =
   'openzcad:live-agent-consent-stopped';
@@ -99,8 +105,8 @@ export interface LiveAgentConsentStops {
     store: () => Promise<boolean>
   ): Promise<boolean>;
   /**
-   * Reserves the project's pending key (see `RESERVED`); false while
-   * storage refuses it, when a Revoke in another tab may be held only
+   * Keeps room for the project's pending key (`LIVE_AGENT_ROOM`); false
+   * while storage refuses it, when a Revoke in another tab may be held only
    * there, so nothing is admitted.
    */
   shared(userId: string, projectId: string): boolean;
@@ -164,21 +170,23 @@ export function createLiveAgentConsentStops(
     return store;
   };
   /** A Revoke under way, from any tab: its mark, or null. */
-  const revoking = (key: string): string | null => {
-    const value = read(PENDING_PREFIX + key);
-    return value === RESERVED ? null : value;
-  };
+  const revoking = (key: string): string | null => read(PENDING_PREFIX + key);
   /**
-   * Reserves the project's pending key, so a Revoke from any tab writes it
-   * in place and never needs space this tab's writes took. False when
-   * storage refuses (full or blocked): nothing may be admitted then, since
-   * a Revoke may be held only in its own tab.
+   * Keeps room for the project's pending key, so a Revoke from any tab has
+   * space this tab's writes never took. Never writes the pending key. False
+   * when storage refuses (full or blocked): nothing may be admitted then,
+   * since a Revoke may be held only in its own tab.
    */
   const reserve = (key: string): boolean => {
     try {
-      if (read(PENDING_PREFIX + key) === null)
-        writable().setItem(PENDING_PREFIX + key, RESERVED);
-      return read(PENDING_PREFIX + key) !== null;
+      // A Revoke's pending key sits in the room it took: the room is used,
+      // not missing, and that Revoke wins on its own.
+      if (revoking(key) !== null) return true;
+      if (read(LIVE_AGENT_ROOM_PREFIX + key) === null)
+        writable().setItem(LIVE_AGENT_ROOM_PREFIX + key, LIVE_AGENT_ROOM);
+      return (
+        read(LIVE_AGENT_ROOM_PREFIX + key) !== null || revoking(key) !== null
+      );
     } catch {
       return false;
     }
@@ -216,8 +224,20 @@ export function createLiveAgentConsentStops(
       const key = scope(userId, projectId);
       const pending = newMark();
       generations.set(key, (generations.get(key) ?? 0) + 1);
+      // Into the room kept for it: its removal frees at least the space the
+      // pending key takes. Tried twice, should an Allow elsewhere make room
+      // again between the two steps.
+      const markRevoking = () => {
+        const shared = writable();
+        shared.removeItem(LIVE_AGENT_ROOM_PREFIX + key);
+        shared.setItem(PENDING_PREFIX + key, pending);
+      };
       try {
-        writable().setItem(PENDING_PREFIX + key, pending);
+        try {
+          markRevoking();
+        } catch {
+          markRevoking();
+        }
       } catch {
         stoppedHere.add(key);
       }
@@ -236,11 +256,11 @@ export function createLiveAgentConsentStops(
           return await send();
         } finally {
           // Revoking until the account answered, so an Allow begun meanwhile
-          // in any tab finds the stop state changed and is refused. Then the
-          // reservation is back, in place; never without the mark.
+          // in any tab finds the stop state changed and is refused; never
+          // cleared without the mark.
           try {
             if (marked && read(PENDING_PREFIX + key) === pending)
-              storage()?.setItem(PENDING_PREFIX + key, RESERVED);
+              storage()?.removeItem(PENDING_PREFIX + key);
           } catch {
             // The stop mark holds it either way.
           }
@@ -261,15 +281,15 @@ export function createLiveAgentConsentStops(
           // asked for after this one is a choice made after that Revoke.
           try {
             writable().setItem(LIVE_AGENT_STOP_PREFIX + key, newMark());
-            storage()?.setItem(PENDING_PREFIX + key, RESERVED);
+            storage()?.removeItem(PENDING_PREFIX + key);
           } catch {
             // The pending key still holds it.
           }
           return false;
         }
         if (state(userId, projectId) !== before) return false;
-        // The pending key's space first, before this Allow writes anything:
-        // a Revoke from any tab then writes in place and cannot lose to it.
+        // Room for a pending key first, before this Allow writes anything: a
+        // Revoke from any tab then has space this Allow never took.
         // Storage that refuses even that (full, or blocked) may hold a
         // Revoke only in its own tab: refused, closed. Again after storing,
         // in case storage was cleared meanwhile.
@@ -312,8 +332,8 @@ export function liveAgentConsentStops(): LiveAgentConsentStops {
 
 /**
  * Whether a `storage` event is another tab's Revoke of `projectId`: a
- * revoking or stop mark written there (an Allow's removal has no new value,
- * and a reservation is no mark: neither is one).
+ * revoking or stop mark written there (an Allow's removal has no new value
+ * and is not one; the room key is no stop key).
  */
 export function isLiveAgentStopFor(
   key: string | null,
@@ -323,7 +343,6 @@ export function isLiveAgentStopFor(
   return (
     key !== null &&
     newValue !== null &&
-    newValue !== RESERVED &&
     key.startsWith(LIVE_AGENT_STOP_PREFIX) &&
     key.endsWith(`:${projectId}`)
   );
