@@ -1004,6 +1004,8 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
           if (body && prepared) preparedBodies.set(body, prepared.data);
         }
         if (message.type === 'projection-delta') {
+          // Even a result we will not show can be the next packet's base.
+          const projection = projectionReceiver.apply(message.packet);
           let retainedDocument: ProjectDocument | null = null;
           if (message.analysisCompletion) {
             const current = hostRef.current.manager()?.document;
@@ -1038,7 +1040,6 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
               message.packet
             ).reduce((sum, buffer) => sum + buffer.byteLength, 0)
           });
-          const projection = projectionReceiver.apply(message.packet);
           if (!projection) {
             const document = hostRef.current.manager()?.document;
             if (

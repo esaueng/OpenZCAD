@@ -2336,6 +2336,55 @@ it('applies an analysis completion already on the wire when drawing metadata adv
   });
 });
 
+it('keeps the delta base of an off-version analysis completion without adopting it', () => {
+  installWorker();
+  const initial = createProjectDocument('Analysis stream', toUserId('user'));
+  const manager = new CommandManager(initial);
+  const onDerived = vi.fn();
+  const { result } = renderHook(() =>
+    useGeometryWorker({ manager: () => manager, onDerived, onError: vi.fn() })
+  );
+  const worker = FakeWorker.instances[0]!;
+  const sender = new ProjectionSender('analysis-worker');
+  const emit = (
+    version: number,
+    packet: ReturnType<ProjectionSender['encode']>,
+    analysisCompletion?: true
+  ) =>
+    worker.emit({
+      type: 'projection-delta',
+      projectId: initial.projectId,
+      version,
+      packet,
+      analysisCompletion
+    });
+  act(() => {
+    result.current.sync(initial);
+    emit(initial.version, sender.encode(initial.projectId, initial.derived));
+  });
+  const oldAnalysis = { ...initial.derived, warnings: ['Old analysis'] };
+  const onTheWire = sender.encode(initial.projectId, oldAnalysis);
+  const edited = addPrimitiveFeature(initial, {
+    name: 'Box',
+    primitiveKind: 'box',
+    dimensions: { width: 1, height: 2, depth: 3 }
+  });
+  const editedProjection = { ...edited.derived, warnings: ['Edited geometry'] };
+  const next = sender.encode(edited.projectId, editedProjection);
+  expect(next.base).toBe(onTheWire.publication);
+  act(() => {
+    manager.document = edited;
+    result.current.sync(edited);
+    emit(initial.version, onTheWire, true);
+    emit(edited.version, next);
+  });
+  expect(worker.postMessage).not.toHaveBeenCalledWith(
+    expect.objectContaining({ type: 'sync', forceFull: true })
+  );
+  expect(onDerived).toHaveBeenCalledTimes(2);
+  expect(onDerived).toHaveBeenLastCalledWith(editedProjection);
+});
+
 it('requalifies live solved neighbors only after no-rebuild geometry equality and keeps old derived immutable', () => {
   installWorker();
   const initial = createProjectDocument('Solved neighbors', toUserId('user'));

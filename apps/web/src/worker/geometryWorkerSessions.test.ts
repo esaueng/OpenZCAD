@@ -210,6 +210,59 @@ describe('geometry worker persisted sessions', { timeout: 15_000 }, () => {
     );
   });
 
+  it('reopens a parked analysis on a renewed demand for the same body', async () => {
+    const exact = derived();
+    const body = Object.values(exact.bodyRepresentations)[0]!;
+    if (body.analysis === 'pending') throw new Error('Expected an exact body');
+    const { volume, ...geometry } = body;
+    const provisional: ProjectDocument['derived'] = {
+      ...exact,
+      bodyRepresentations: {
+        [body.bodyId]: {
+          ...geometry,
+          analysis: 'pending',
+          volumeEstimate: volume
+        }
+      }
+    };
+    let attempts = 0;
+    const { scope, adapter } = await installWorker(async (...args) => {
+      if (!(args[4] as { analysisBudgetMs?: number }).analysisBudgetMs)
+        return provisional;
+      if (++attempts <= 2) throw new Error('Temporary analysis failure');
+      return exact;
+    });
+    vi.useFakeTimers();
+    try {
+      const demand = {
+        type: 'analysis-demand' as const,
+        projectId: document.projectId,
+        version: document.version,
+        bodyIds: [body.bodyId]
+      };
+      post(scope, { type: 'sync', document });
+      await vi.waitFor(() =>
+        expect(published(scope, document.version)).toBe(true)
+      );
+      post(scope, demand);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(attempts).toBe(2);
+      post(scope, demand);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(attempts).toBe(3);
+      expect(adapter.syncDocument.mock.calls.at(-1)?.[4]).toMatchObject({
+        analyzeFirst: [body.bodyId]
+      });
+      expect(messages(scope).at(-1)).toMatchObject({
+        type: 'projection-delta',
+        analysisCompletion: true
+      });
+    } finally {
+      post(scope, { type: 'cancel' });
+      vi.useRealTimers();
+    }
+  });
+
   it('coalesces undemanded analysis publications when meshes exceed the stream budget', async () => {
     const exact = derived();
     const body = Object.values(exact.bodyRepresentations)[0]!;
@@ -469,12 +522,19 @@ describe('geometry worker persisted sessions', { timeout: 15_000 }, () => {
 
   it.each([
     { policy: true, requestId: 'checked', correctKey: true, saved: true },
+    {
+      policy: true,
+      requestId: 'checked',
+      correctKey: true,
+      saved: true,
+      retain: true
+    },
     { policy: false, requestId: 'checked', correctKey: true, saved: false },
     { policy: true, requestId: 'another', correctKey: true, saved: false },
     { policy: true, requestId: 'checked', correctKey: false, saved: false }
   ])(
-    'captures an adopted check under its live policy ($policy, $requestId, $correctKey)',
-    async ({ policy, requestId, correctKey, saved }) => {
+    'captures an adopted check under its live policy ($policy, $requestId, $correctKey, retain=$retain)',
+    async ({ policy, requestId, correctKey, saved, retain }) => {
       const { scope, adapter } = await installWorker();
       adapter.needsHistoryWarmup.mockReturnValue(false);
       post(scope, {
@@ -497,6 +557,14 @@ describe('geometry worker persisted sessions', { timeout: 15_000 }, () => {
           })
         )
       );
+      if (retain) {
+        post(scope, {
+          type: 'live-content',
+          projectId: document.projectId,
+          version: document.version + 1,
+          contentKey: geometryContentKey(document)
+        });
+      }
       post(scope, {
         type: 'live-content',
         projectId: document.projectId,

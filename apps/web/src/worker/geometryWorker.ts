@@ -3092,12 +3092,13 @@ interface PendingAnalysisCompletion {
    * next, and a run now would rewind the history kernel away from it.
    */
   heldUntilMs: number;
-  /** Runs that failed other than by cancellation; one retry. */
+  /** Non-cancellation failures since the current round of attempts began. */
   failures: number;
 }
 let pendingAnalysisCompletion: PendingAnalysisCompletion | null = null;
 /** Analysis per idle run before its progress is published. */
 const ANALYSIS_COMPLETION_BUDGET_MS = 1_500;
+const MAX_IDLE_ANALYSIS_FAILURES = 2;
 /** Counts demands, so a run without the newest demand stops for it. */
 let analysisDemandSerial = 0;
 
@@ -3145,13 +3146,20 @@ function holdAnalysisCompletion(document: ProjectDocument): void {
       performance.now() + DISPLAY_REFINEMENT_ADOPTION_HOLD_MS;
 }
 
-function nextAnalysisCompletion(): PendingAnalysisCompletion | null {
+function analysisForLiveBroadcast(): PendingAnalysisCompletion | null {
   const pending = pendingAnalysisCompletion;
   if (pending && !broadcastGate.isCurrent(pending.broadcastToken)) {
     pendingAnalysisCompletion = null;
     return null;
   }
   return pending;
+}
+
+function nextAnalysisCompletion(): PendingAnalysisCompletion | null {
+  const pending = analysisForLiveBroadcast();
+  return pending && pending.failures < MAX_IDLE_ANALYSIS_FAILURES
+    ? pending
+    : null;
 }
 
 function enqueueAnalysisCompletion(): void {
@@ -3176,18 +3184,20 @@ function enqueueAnalysisCompletion(): void {
 function noteAnalysisDemand(
   demand: Extract<GeometryWorkerRequest, { type: 'analysis-demand' }>
 ): void {
-  const pending = nextAnalysisCompletion();
+  const pending = analysisForLiveBroadcast();
   if (
     !pending ||
     pending.sync.document.projectId !== demand.projectId ||
     pending.liveVersion !== demand.version
   )
     return;
-  const fresh = demand.bodyIds.filter(
-    (bodyId) => !pending.demanded.includes(bodyId)
-  );
-  if (fresh.length === 0) return;
-  pending.demanded = [...fresh, ...pending.demanded];
+  const retry = pending.failures >= MAX_IDLE_ANALYSIS_FAILURES;
+  const prioritized = retry
+    ? demand.bodyIds
+    : demand.bodyIds.filter((bodyId) => !pending.demanded.includes(bodyId));
+  if (prioritized.length === 0) return;
+  pending.demanded = [...new Set([...prioritized, ...pending.demanded])];
+  if (retry) pending.failures = 0;
   // A run under way stops at its next analysis job and the next one starts
   // with these bodies.
   analysisDemandSerial += 1;
@@ -3305,13 +3315,10 @@ async function completePendingAnalysis(
       return (
         serial !== workRequestSerial || demandSerial !== analysisDemandSerial
       );
-    // Never a modelling refusal. Retried once, which after a dropped
-    // history cache is a full rebuild; then left to the next broadcast or
-    // checked rebuild, which analyse whatever they need.
+    // A failure here is outside edit validation. Allow one automatic retry,
+    // then park this broadcast's analysis until another explicit demand.
     pending.failures += 1;
-    if (pending.failures > 1 && pendingAnalysisCompletion === pending)
-      pendingAnalysisCompletion = null;
-    return true;
+    return pending.failures < MAX_IDLE_ANALYSIS_FAILURES;
   }
 }
 
@@ -3361,15 +3368,17 @@ self.onmessage = (event: MessageEvent<GeometryWorkerRequest>) => {
         pendingAnalysisCompletion = null;
       else if (live.version !== undefined) pending.liveVersion = live.version;
     }
-    const checked = checkedCapturable;
-    checkedCapturable = null;
-    if (
-      checked &&
-      checked.requestId === event.data.requestId &&
-      checked.target.document.projectId === event.data.projectId &&
-      checked.target.contentKey === event.data.contentKey
-    )
-      noteLiveCapturable(checked.target);
+    if (live.requestId !== undefined) {
+      const checked = checkedCapturable;
+      checkedCapturable = null;
+      if (
+        checked &&
+        checked.requestId === live.requestId &&
+        checked.target.document.projectId === live.projectId &&
+        checked.target.contentKey === live.contentKey
+      )
+        noteLiveCapturable(checked.target);
+    }
     armDisplayRefinement();
     return;
   }
