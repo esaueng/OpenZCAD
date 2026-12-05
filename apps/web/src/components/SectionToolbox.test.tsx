@@ -808,6 +808,37 @@ describe('a cut on a picked face', () => {
     expect(slider.getAttribute('max')).toBe('-0.225');
   });
 
+  it('commits a release off the slider through the latest commit', () => {
+    const first = vi.fn();
+    const latest = vi.fn();
+    const view = (onCommit: (offset: number) => void) => (
+      <SectionToolbox
+        section={{ ...onFace, offset: -0.2 }}
+        range={{ min: -35, max: -30 }}
+        outline={{ kind: 'clipping' }}
+        units="mm"
+        onSwitch={vi.fn()}
+        onPlane={vi.fn()}
+        onOffset={vi.fn()}
+        onCommit={onCommit}
+        onExport={vi.fn()}
+        onPick={vi.fn()}
+        sourceLost="Face 12 · Body 1 is gone · the cut stays where it was."
+      />
+    );
+    const { rerender } = render(view(first));
+    const slider = screen.getByRole('slider', { name: 'Section plane offset' });
+    fireEvent.pointerDown(slider, { pointerId: 1 });
+    fireEvent.change(slider, { target: { value: '-3.68' } });
+    // A rebuild lands mid-drag and hands the panel a new commit.
+    rerender(view(latest));
+    act(() => {
+      window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 1 }));
+    });
+    expect(first).not.toHaveBeenCalled();
+    expect(latest).toHaveBeenCalledWith(-3.675);
+  });
+
   it('lets go of a held span on a release off the slider, not on a middle press', () => {
     function Live() {
       const [offset, setOffset] = useState(-0.2);

@@ -442,7 +442,11 @@ test('a held face resize refuses a section pick from the palette', async ({
   await page.mouse.move(again!.x, again!.y);
   await page.mouse.down();
   await page.mouse.move(again!.x, again!.y - 40, { steps: 6 });
+  // Held: the resize's readout shows, so Escape has a drag to cancel.
+  const readout = page.locator('.viewer-host .direct-edit-hud');
+  await expect(readout).toBeVisible();
   await page.keyboard.press('Escape');
+  await expect(readout).toBeHidden();
   await page.mouse.up();
   await field.fill('/section pick');
   await expect(row).not.toHaveAttribute('aria-disabled', 'true');

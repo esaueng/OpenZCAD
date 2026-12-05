@@ -543,12 +543,18 @@ export function SectionToolbox({
   // over the page) never reaches the slider's own handlers: watch the
   // window for it, so a missed release cannot leave the span held.
   const stopWatchingSliderRelease = useRef<(() => void) | null>(null);
+  // The latest release, not the press's: a rebuild finishing mid-drag
+  // hands the panel a new commit, which the release must call.
+  const releaseSliderPointerRef = useRef(releaseSliderPointer);
+  releaseSliderPointerRef.current = releaseSliderPointer;
   function watchSliderRelease(pointerId: number) {
     stopWatchingSliderRelease.current?.();
     const end = (event: PointerEvent) => {
       if (event.pointerId !== pointerId) return;
       stop();
-      if (sliderPointer.current === pointerId) releaseSliderPointer();
+      if (sliderPointer.current === pointerId) {
+        releaseSliderPointerRef.current();
+      }
     };
     const stop = () => {
       window.removeEventListener('pointerup', end);
