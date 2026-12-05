@@ -254,15 +254,20 @@ export function selectorSpecificity(selector: string): Specificity | null {
 }
 
 /**
+ * A character `\s` and `trim()` read as whitespace but CSS does not (a
+ * no-break space, for one): to CSS it is part of an identifier or an error.
+ * Every reader here splits on `\s`, so a selector holding one is left as
+ * written rather than cut where a browser would not cut it.
+ */
+const NON_CSS_SPACE = /[^\S \t\n\r\f]/;
+
+/**
  * Whether `argument` uses only selectors every supported browser parses, so
  * that taking it out of a forgiving `:is()` cannot invalidate its rule.
  */
 function wellSupported(argument: string): boolean {
   if (/::|&|\||\\/.test(argument)) return false;
-  // The grammar below reads `\s`, which also matches characters CSS does not
-  // treat as whitespace (a no-break space, for one). A browser rejects such
-  // an argument, so it must stay where `:is()` forgives it.
-  if (/[^\S \t\n\r\f]/.test(argument)) return false;
+  if (NON_CSS_SPACE.test(argument)) return false;
   try {
     return validComplex(argument, false, true);
   } catch (error) {
@@ -474,6 +479,7 @@ function leadingIs(
 
 /** Expansions of one complex selector, each with the original's weight. */
 export function expandComplexSelector(selector: string): string[] | null {
+  if (NON_CSS_SPACE.test(selector)) return null;
   try {
     return expandComplex(selector);
   } catch (error) {
@@ -537,7 +543,7 @@ function expandComplex(selector: string, leading = true): string[] {
  * expanded, or null when nothing changes (or this cannot vouch for it).
  */
 export function expandIsSelectorList(selector: string): string | null {
-  if (!/:is\(/i.test(selector)) return null;
+  if (!/:is\(/i.test(selector) || NON_CSS_SPACE.test(selector)) return null;
   try {
     const expanded = splitTopLevel(selector).flatMap((complex) => {
       const out = expandComplex(complex);

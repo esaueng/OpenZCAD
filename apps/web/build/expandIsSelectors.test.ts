@@ -99,6 +99,10 @@ describe('expandIsSelectorList', () => {
     );
     // A no-break space is whitespace to `\s` but not to CSS.
     expect(expandIsSelectorList(':is(.a, [data-x="x" I\u00A0])')).toBeNull();
+    expect(expandIsSelectorList(':is(.a, [x]\u00A0)')).toBeNull();
+    expect(expandIsSelectorList('.host\u00A0:is(*, .b)')).toBeNull();
+    expect(expandIsSelectorList(':is(.a, .b).tail\u00A0:is(*, .c)')).toBeNull();
+    expect(expandComplexSelector('.host\u00A0:is(*, .b)')).toBeNull();
     expect(expandIsSelectorList(':is(.a,\t.b\n.c)')).not.toBeNull();
     // Well-formed functional arguments still expand.
     expect(
