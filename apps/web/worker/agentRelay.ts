@@ -342,10 +342,10 @@ export class AgentRelay extends DurableObject {
   private forwarding: Promise<void> = Promise.resolve();
   private queuedBytes = 0;
   /**
-   * The end that closed, while what it sent before closing still crosses
-   * (`webSocketClose`). It may be gone from the live socket list already.
+   * Ends that closed while what they sent before closing still crosses
+   * (`webSocketClose`). They may be gone from the live socket list already.
    */
-  private closing: WebSocket | null = null;
+  private readonly closing = new Set<WebSocket>();
   /** The account whose claim is between admission and pairing. */
   private claiming: string | null = null;
 
@@ -372,6 +372,13 @@ export class AgentRelay extends DurableObject {
     return this.relayContext.getWebSockets(role)[0] ?? null;
   }
 
+  /** The end of `role` that closed and is still draining, if any. */
+  private closingEnd(role: Role): WebSocket | null {
+    for (const socket of this.closing)
+      if (this.roleOf(socket) === role) return socket;
+    return null;
+  }
+
   private roleOf(socket: WebSocket): Role | null {
     const attachment = relaySocket(socket).deserializeAttachment() as {
       role?: unknown;
@@ -388,7 +395,8 @@ export class AgentRelay extends DurableObject {
     // still holds the session's unspent allowance.
     const socket =
       this.socket('tab') ??
-      (closing && this.roleOf(closing) === 'tab' ? closing : null);
+      (closing && this.roleOf(closing) === 'tab' ? closing : null) ??
+      this.closingEnd('tab');
     if (!socket) return null;
     const session = relaySocket(
       socket
@@ -622,9 +630,12 @@ export class AgentRelay extends DurableObject {
     }
     // The sender may have closed after sending (its frames still cross);
     // only the session and the receiving end must still be there.
-    const tab = this.tabSession(this.closing ?? undefined);
-    const receiver = from === 'shim' ? this.socket('tab') : this.socket('shim');
-    if (!tab || !receiver) {
+    const tab = this.tabSession();
+    const to: Role = from === 'shim' ? 'tab' : 'shim';
+    if (!tab || !this.socket(to)) {
+      // A frame for an end that is closing goes nowhere; that end's close
+      // ends the session once what it sent itself has crossed.
+      if (tab && this.closingEnd(to)) return;
       await this.end('peer-gone', AGENT_RELAY_CLOSE.peerClosed);
       return;
     }
@@ -654,7 +665,7 @@ export class AgentRelay extends DurableObject {
         session.limits.monthlyBytes
       );
       // The session may have ended while the reservation ran.
-      const after = this.tabSession(this.closing ?? undefined);
+      const after = this.tabSession();
       if (this.record?.state !== 'paired' || !after) {
         if (grant.granted > 0) {
           await this.accounts(session.accountId)
@@ -681,13 +692,14 @@ export class AgentRelay extends DurableObject {
       // returns the grant to its month.
       relaySocket(after.socket).serializeAttachment(session);
     }
-    const target = from === 'shim' ? this.socket('tab') : this.socket('shim');
+    const target = this.socket(to);
     if (!target) {
+      if (this.closingEnd(to)) return;
       await this.end('peer-gone', AGENT_RELAY_CLOSE.peerClosed);
       return;
     }
     relaySocket(target).send(frame);
-    const tabSocket = this.tabSession(this.closing ?? undefined)?.socket;
+    const tabSocket = this.tabSession()?.socket;
     if (tabSocket) {
       relaySocket(tabSocket).serializeAttachment({
         ...session,
@@ -703,7 +715,7 @@ export class AgentRelay extends DurableObject {
     // the session ends: its last frame is usually the channel's
     // authenticated close, which tells the other end the session ended on
     // purpose rather than being cut. Forwarding never rejects.
-    this.closing = socket;
+    this.closing.add(socket);
     await this.forwarding;
     await this.end('peer-closed', AGENT_RELAY_CLOSE.peerClosed, socket);
   }
@@ -734,6 +746,8 @@ export class AgentRelay extends DurableObject {
       }
       return;
     }
+    // A close is draining what its end sent; that close ends the session.
+    if (this.closing.size > 0) return;
     const tab = this.tabSession();
     if (!tab || !this.socket('shim')) {
       await this.end('peer-gone', AGENT_RELAY_CLOSE.peerClosed);
@@ -798,7 +812,7 @@ export class AgentRelay extends DurableObject {
     // overlapping ends only the first releases the account's allowance.
     const record = this.record;
     // A tab that closed may be waiting on its last frames (`closing`).
-    const tab = this.tabSession(closing ?? this.closing ?? undefined);
+    const tab = this.tabSession(closing);
     const sockets = this.relayContext.getWebSockets();
     if (record && record.state !== 'ended') {
       const now = Date.now();

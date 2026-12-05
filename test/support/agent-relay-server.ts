@@ -222,15 +222,19 @@ export async function startAgentRelayServer(options: {
     let fragmentOpcode = 0;
     let delivering: Promise<unknown> = Promise.resolve();
     let closed = false;
+    // The object sees this end as closed (gone from its live sockets) only
+    // when `webSocketClose` is dispatched, after every earlier message, as
+    // in Workers; frames read after the close are not parsed.
     const finish = () => {
       if (closed) return;
       closed = true;
-      const wasOpen = end.readyState === RelayTestSocket.OPEN;
-      end.markClosed();
-      if (wasOpen)
-        delivering = delivering.then(() =>
-          relay().webSocketClose(end as unknown as WebSocket)
-        );
+      delivering = delivering.then(() => {
+        const wasOpen = end.readyState === RelayTestSocket.OPEN;
+        end.markClosed();
+        return wasOpen
+          ? relay().webSocketClose(end as unknown as WebSocket)
+          : undefined;
+      });
     };
     const onData = (chunk: Buffer) => {
       for (const frame of reader.push(chunk)) {

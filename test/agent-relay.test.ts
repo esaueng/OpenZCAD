@@ -464,6 +464,69 @@ describe('agent relay session end', () => {
     });
   });
 
+  it('drops a frame for a closing end without cutting what that end sent', async () => {
+    const relays = new RelayNamespaces();
+    const slot = slotId(28);
+    const { shim, tab } = await pair(relays, slot, 'user_a', PREMIUM);
+    const toShim = frame(300, 7);
+    const lastFromShim = frame(100, 8);
+    // Queued in this order: the tab's frame, then the shim's last frame,
+    // then the shim closes (and is gone from the live list at once).
+    await Promise.all([
+      deliver(relays, slot, tab, toShim),
+      deliver(relays, slot, shim, lastFromShim),
+      clientCloses(relays, slot, shim)
+    ]);
+    expect(tab.frames()).toEqual([lastFromShim]);
+    expect(shim.frames()).toEqual([]);
+    expect(tab.closed).toEqual({
+      code: AGENT_RELAY_CLOSE.peerClosed,
+      reason: 'peer-closed'
+    });
+    expect(await relays.account('user_a').usageNow()).toEqual({
+      sessions: 0,
+      bytes: AGENT_RELAY_MIN_FRAME_CHARGE_BYTES
+    });
+  });
+
+  it('returns the allowance when both ends close while frames drain', async () => {
+    const relays = new RelayNamespaces();
+    const slot = slotId(29);
+    const { shim, tab } = await pair(relays, slot, 'user_a', PREMIUM);
+    await Promise.all([
+      deliver(relays, slot, tab, frame(AGENT_RELAY_MAX_FRAME_BYTES, 9)),
+      deliver(relays, slot, tab, frame(AGENT_RELAY_MAX_FRAME_BYTES, 10)),
+      clientCloses(relays, slot, tab),
+      clientCloses(relays, slot, shim)
+    ]);
+    // Nothing crossed (its receiver had closed), so nothing is charged.
+    expect(shim.frames()).toEqual([]);
+    expect(await relays.account('user_a').usageNow()).toEqual({
+      sessions: 0,
+      bytes: 0
+    });
+  });
+
+  it('lets an alarm during a close drain leave the close to end it', async () => {
+    const relays = new RelayNamespaces();
+    const slot = slotId(30);
+    const { shim, tab } = await pair(relays, slot, 'user_a', PREMIUM);
+    const frames = [
+      frame(AGENT_RELAY_MAX_FRAME_BYTES, 11),
+      frame(AGENT_RELAY_MAX_FRAME_BYTES, 12),
+      frame(100, 13)
+    ];
+    const sent = frames.map((entry) => deliver(relays, slot, shim, entry));
+    const closing = clientCloses(relays, slot, shim);
+    await relays.relay(slot).alarm();
+    await Promise.all([...sent, closing]);
+    expect(tab.frames()).toEqual(frames);
+    expect(tab.closed).toEqual({
+      code: AGENT_RELAY_CLOSE.peerClosed,
+      reason: 'peer-closed'
+    });
+  });
+
   it('releases the allowance once when two ends overlap', async () => {
     const relays = new RelayNamespaces();
     const first = await pair(relays, slotId(24), 'user_a', PREMIUM);
