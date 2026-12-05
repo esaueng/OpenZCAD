@@ -14,7 +14,7 @@ import {
   preparationProgressDeadline,
   type PreparationChunkMessage
 } from './bodyPreparationChannel';
-import { usePreparedBodies } from './usePreparedBodies';
+import { RecentPreparations, usePreparedBodies } from './usePreparedBodies';
 
 let geometryRevision = 0;
 function body(id = 'part', triangles = 20_001): GeometryBodyRepresentation {
@@ -442,23 +442,113 @@ describe('dense body preparation', () => {
     view.rerender({ source: [] });
     expect(view.result.current.bodies).toHaveLength(0); // An actually empty document.
   });
-  it('caches an obsolete reply without showing its body set after a structural change', () => {
+  it('sends a structural change at once, and shows the reply it superseded on the way', () => {
     const { view, source, next, worker } = start();
     const replacement = [body('new')];
     view.rerender({ source: replacement });
-    worker.complete();
-    expect(preparedBodies.get(next[0]!)).toBe(preparation);
-    // The replaced projection never reaches the screen.
+    // The replacement does not wait behind the projection it replaced.
+    expect(worker.posted().at(-1)).toEqual(firstVertex(replacement));
     expect(view.result.current).toMatchObject({
       bodies: source,
       preparing: true
     });
-    expect(worker.posted().at(-1)).toEqual(firstVertex(replacement));
+    worker.complete();
+    expect(preparedBodies.get(next[0]!)).toBe(preparation);
+    // A newer complete frame than the one held, as each step was before.
+    expect(view.result.current).toMatchObject({
+      bodies: next,
+      preparing: true
+    });
     worker.complete();
     expect(view.result.current).toMatchObject({
       bodies: replacement,
       preparing: false
     });
+    expect(worker.postMessage).toHaveBeenCalledTimes(3);
+  });
+  it('keeps a drag moving when every preview brings a new body id', () => {
+    // A fillet preview allocates a fresh result body for each step, so no two
+    // previews share a body set. Each reply still reaches the screen, even
+    // once a newer preview is waiting, as a step of the drag.
+    const { view, worker } = start();
+    worker.complete();
+    const previews = Array.from({ length: 4 }, (_, step) => [
+      body(`fillet-${step}`)
+    ]);
+    view.rerender({ source: previews[0]! });
+    for (let step = 1; step < previews.length; step += 1) {
+      view.rerender({ source: previews[step]! });
+      expect(worker.posted().at(-1)).toEqual(firstVertex(previews[step]!));
+      worker.complete();
+      expect(view.result.current.bodies).toBe(previews[step - 1]);
+    }
+    worker.complete();
+    expect(view.result.current).toMatchObject({
+      bodies: previews.at(-1),
+      preparing: false
+    });
+  });
+  it("sends a replacement for a removed body at once, with the removed chunk's time on top of its own", () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('Worker', FakeWorker);
+    const small = body('small', 10);
+    const view = renderHook(({ source }) => usePreparedBodies(source), {
+      initialProps: { source: [small] }
+    });
+    const removed = [small, body('A', 100_000), body('C', 100_000)];
+    view.rerender({ source: removed });
+    const worker = FakeWorker.instances[0]!;
+    expect(worker.postMessage).toHaveBeenCalledTimes(2);
+    const replaced = [small, body('B')];
+    view.rerender({ source: replaced });
+    // B is sent now, not after A and C have drained.
+    expect(worker.posted()).toEqual([
+      firstVertex([removed[1]!]),
+      firstVertex([removed[2]!]),
+      firstVertex([replaced[1]!])
+    ]);
+    const fallback = vi.spyOn(performance, 'mark');
+    // The worker is still finishing A's chunk: B's deadline allows for it.
+    act(() => {
+      vi.advanceTimersByTime(
+        preparationProgressDeadline([removed[1]!]) +
+          preparationProgressDeadline([replaced[1]!]) -
+          1
+      );
+    });
+    expect(fallback).not.toHaveBeenCalledWith(
+      'oz:viewer.preparation-fallback',
+      expect.anything()
+    );
+    // A's chunk returns; the worker dropped C's, superseded while queued.
+    worker.complete();
+    const { id, chunk } = worker.postMessage.mock.calls[2]![0];
+    act(() => worker.reply({ id, chunk, prepared: [preparation] }));
+    expect(view.result.current).toMatchObject({
+      bodies: replaced,
+      preparing: false
+    });
+    expect(worker.terminate).not.toHaveBeenCalled();
+    expect(fallback).not.toHaveBeenCalledWith(
+      'oz:viewer.preparation-fallback',
+      expect.anything()
+    );
+  });
+  it('keeps no superseded preview alive once its body id is gone', () => {
+    const recorded = vi.spyOn(RecentPreparations.prototype, 'record');
+    const { view, worker } = start();
+    worker.complete();
+    for (let step = 0; step < 5; step += 1) {
+      view.rerender({ source: [body(`preview-${step}`)] });
+      view.rerender({ source: [body(`preview-${step + 1}`)] });
+      worker.complete();
+      worker.complete();
+    }
+    const recent = recorded.mock.contexts[0] as RecentPreparations;
+    expect(recorded.mock.contexts.every((value) => value === recent)).toBe(
+      true
+    );
+    expect(recent.size).toBe(1);
   });
   it('shares a preparation in flight with a newer projection of the same mesh', () => {
     vi.stubGlobal('Worker', FakeWorker);

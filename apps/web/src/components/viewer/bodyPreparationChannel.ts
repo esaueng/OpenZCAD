@@ -158,9 +158,17 @@ interface Run {
  * prepared arrays back. A chunk that does not return within its progress
  * deadline, an error event, a malformed reply or a failed post reports one
  * failure and ends the channel: the caller decides what replaces it.
+ *
+ * Starting a request while one runs supersedes it at once. The worker drops
+ * the superseded request's queued chunks when the new one arrives, but
+ * finishes the chunk it is preparing; that reply still reaches the
+ * superseded request's handlers, and the new request's first deadline
+ * allows for it.
  */
 export class BodyPreparationChannel {
   private run: Run | null = null;
+  /** Superseded requests with posted chunks that may still return. */
+  private superseded: Run[] = [];
   private ended = false;
 
   constructor(
@@ -177,13 +185,23 @@ export class BodyPreparationChannel {
     return this.run !== null;
   }
 
-  /** Starts preparing `bodies`; false when the channel has already failed. */
+  /**
+   * Starts preparing `bodies`, superseding any request still running; `id`
+   * must be greater than every earlier request's. False when the channel has
+   * already failed.
+   */
   start(
     id: number,
     bodies: readonly GeometryBodyRepresentation[],
     handlers: PreparationRunHandlers
   ): boolean {
-    if (this.ended || this.run) return false;
+    if (this.ended) return false;
+    const previous = this.run;
+    if (previous) {
+      if (previous.timeout) clearTimeout(previous.timeout);
+      previous.timeout = null;
+      if (previous.received < previous.posted) this.superseded.push(previous);
+    }
     const run: Run = {
       id,
       chunks: preparationChunks(bodies),
@@ -193,7 +211,7 @@ export class BodyPreparationChannel {
       timeout: null
     };
     this.run = run;
-    this.arm(run);
+    this.arm(run, this.supersededAllowance());
     while (
       this.run === run &&
       run.posted < run.chunks.length &&
@@ -214,6 +232,7 @@ export class BodyPreparationChannel {
   private clear() {
     if (this.run?.timeout) clearTimeout(this.run.timeout);
     this.run = null;
+    this.superseded = [];
   }
 
   private fail(reason: PreparationFailure) {
@@ -222,14 +241,27 @@ export class BodyPreparationChannel {
     this.onFailure(reason);
   }
 
+  /**
+   * Extra time for a superseded chunk the worker may finish first: it reads a
+   * newer request only between chunks, so it finishes at most one.
+   */
+  private supersededAllowance() {
+    return Math.max(
+      0,
+      ...this.superseded.map((older) =>
+        preparationProgressDeadline(older.chunks[older.received]!)
+      )
+    );
+  }
+
   /** The deadline for the chunk the worker is preparing now. */
-  private arm(run: Run) {
+  private arm(run: Run, allowance = 0) {
     if (run.timeout) clearTimeout(run.timeout);
     const chunk = run.chunks[run.received];
     run.timeout = chunk
       ? setTimeout(
           () => this.fail('timeout'),
-          preparationProgressDeadline(chunk)
+          preparationProgressDeadline(chunk) + allowance
         )
       : null;
   }
@@ -264,14 +296,18 @@ export class BodyPreparationChannel {
   }
 
   private receive(data: PreparationChunkReply | undefined) {
-    const run = this.run;
-    if (!run) return;
+    const current = this.run;
+    if (!current && this.superseded.length === 0) return;
     if (!data || typeof data.id !== 'number') {
       this.fail('bad-reply');
       return;
     }
-    // A reply to an abandoned request is harmless.
-    if (data.id !== run.id) return;
+    const run =
+      current?.id === data.id
+        ? current
+        : this.superseded.find((older) => older.id === data.id);
+    // A reply to a request with nothing left in flight is harmless.
+    if (!run) return;
     const chunk = run.chunks[run.received];
     if (
       !chunk ||
@@ -283,8 +319,17 @@ export class BodyPreparationChannel {
       return;
     }
     run.received += 1;
+    // The worker answers in order, so nothing older than this reply's
+    // request can still return.
+    this.superseded = this.superseded.filter(
+      (older) =>
+        older.id > run.id || (older === run && run.received < run.posted)
+    );
     const done = run.received === run.chunks.length;
-    if (done) this.clear();
+    if (run !== current) {
+      // Progress: the current request's deadline restarts now.
+      if (current) this.arm(current, this.supersededAllowance());
+    } else if (done) this.clear();
     else {
       this.arm(run);
       if (run.posted < run.chunks.length) this.post(run);

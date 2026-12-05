@@ -288,6 +288,37 @@ describe('BodyPreparationChannel', () => {
     expect(worker.terminate).toHaveBeenCalledOnce();
   });
 
+  it('supersedes a running request at once, still handing back the chunk the worker was preparing', () => {
+    vi.useFakeTimers();
+    const { worker, failure, channel, bodies, chunk, complete } = setup(3);
+    const newer = [dense('n', BODY_PREPARATION_CHUNK_TRIANGLES)];
+    const handlers = { chunk: vi.fn(), complete: vi.fn() };
+    expect(channel.start(8, newer, handlers)).toBe(true);
+    expect(worker.postMessage.mock.calls.map(([m]) => [m.id, m.chunk])).toEqual(
+      [
+        [7, 0],
+        [7, 1],
+        [8, 0]
+      ]
+    );
+    // The worker finishes chunk 0 of request 7 before it reads request 8.
+    const deadline = preparationProgressDeadline([bodies[0]!]);
+    vi.advanceTimersByTime(deadline * 2 - 1);
+    expect(failure).not.toHaveBeenCalled();
+    worker.reply({ id: 7, chunk: 0, prepared: [prepared] });
+    expect(chunk).toHaveBeenCalledWith([bodies[0]], [prepared], undefined);
+    // Its queued chunk 1 was dropped; chunk 2 was never sent.
+    worker.reply({ id: 8, chunk: 0, prepared: [prepared] });
+    expect(handlers.chunk).toHaveBeenCalledWith(newer, [prepared], undefined);
+    expect(handlers.complete).toHaveBeenCalledOnce();
+    worker.reply({ id: 7, chunk: 1, prepared: [prepared] });
+    expect(chunk).toHaveBeenCalledOnce();
+    expect(complete).not.toHaveBeenCalled();
+    expect(worker.postMessage).toHaveBeenCalledTimes(3);
+    vi.advanceTimersByTime(deadline * 4);
+    expect(failure).not.toHaveBeenCalled();
+  });
+
   it('restarts the progress deadline with every chunk and fails a stall', () => {
     vi.useFakeTimers();
     const { worker, failure, bodies, complete } = setup(3);

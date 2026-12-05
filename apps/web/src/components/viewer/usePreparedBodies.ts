@@ -23,12 +23,51 @@ interface Snapshot<T> {
 }
 interface Request<T> extends Snapshot<T> {
   bodies: Body[];
+  /** Ids of the request's bodies whose chunk has not returned. */
+  pending: Set<Body['bodyId']>;
 }
 const NOTHING_SHOWN: Bodies = Object.freeze([]);
 
-function sameBodySet(a: Bodies, b: Bodies) {
-  const ids = new Set(a.map((body) => body.bodyId));
-  return a.length === b.length && b.every((body) => ids.has(body.bodyId));
+/**
+ * The newest projection a preparation was recorded for, by body id, so a
+ * later projection with the same mesh and topology can carry it. Holds only
+ * ids the source still has: a drag whose previews each bring a new body id
+ * must not keep every superseded mesh and its prepared arrays alive.
+ */
+export class RecentPreparations {
+  private readonly byId = new Map<Body['bodyId'], Body>();
+  get size() {
+    return this.byId.size;
+  }
+  get(id: Body['bodyId']) {
+    return this.byId.get(id);
+  }
+  record(body: Body) {
+    this.byId.set(body.bodyId, body);
+  }
+  /** Forgets every body id `source` no longer has. */
+  retain(source: Bodies) {
+    const ids = new Set(source.map((body) => body.bodyId));
+    for (const id of this.byId.keys()) if (!ids.has(id)) this.byId.delete(id);
+  }
+}
+
+/**
+ * Whether `request` should give way to a newer source at once rather than
+ * finish first: it is still preparing a body the source no longer has, or
+ * the source waits for a body it is not preparing. Otherwise (a drag of the
+ * same bodies) it finishes, so a fast drag still shows its steps.
+ */
+function supersedes(
+  request: Request<unknown>,
+  source: Bodies,
+  waiting: Body[]
+) {
+  const ids = new Set(source.map((body) => body.bodyId));
+  return (
+    [...request.pending].some((id) => !ids.has(id)) ||
+    waiting.some((body) => !request.pending.has(body.bodyId))
+  );
 }
 const waitsForPreparation = (body: Body) =>
   denseBodyNeedsPreparation(body) && !preparedBodies.has(body);
@@ -41,9 +80,12 @@ const waitsForPreparation = (body: Body) =>
  * whose bodies were all removed), bodies appear as their preparation chunks
  * return. After that, a change that needs preparation keeps the last complete
  * frame, with the props it was shown with, until the whole change is ready, so
- * an edit, merge or undo never blanks a body. Only a failed worker (an error,
- * a malformed reply, or no progress within the chunk's deadline) falls back
- * to the renderer's own main-thread preparation, for the rest of the session.
+ * an edit, merge or undo never blanks a body. A request that completes after
+ * a newer source superseded it is still shown if it is newer than the frame
+ * on screen: a step of a drag, as each preview was before. Only a failed
+ * worker (an error, a malformed reply, or no progress within the chunk's
+ * deadline) falls back to the renderer's own main-thread preparation, for
+ * the rest of the session.
  */
 export function usePreparedBodies<T = undefined>(
   source: Bodies,
@@ -60,8 +102,7 @@ export function usePreparedBodies<T = undefined>(
   const [progress, setProgress] = useState(0);
   const latestSource = useRef(source);
   const displayed = useRef({ source: ready.source, presentation });
-  /** The newest body each preparation was recorded for, by body id. */
-  const lastPrepared = useRef(new Map<Body['bodyId'], Body>());
+  const [recent] = useState(() => new RecentPreparations());
   const channelRef = useRef<BodyPreparationChannel | null>(null);
   const warmWorker = useRef<Worker | null>(null);
   const active = useRef<Request<T | undefined> | null>(null);
@@ -85,10 +126,12 @@ export function usePreparedBodies<T = undefined>(
       // released entry still certifies readiness. Any other predecessor must
       // still hold its arrays, or the renderer would build them itself.
       const shown = displayedById.get(body.bodyId);
-      const recent = lastPrepared.current.get(body.bodyId);
+      const previous = recent.get(body.bodyId);
       const carried = [
         shown,
-        recent && preparedBodies.get(recent)?.geometry ? recent : undefined
+        previous && preparedBodies.get(previous)?.geometry
+          ? previous
+          : undefined
       ].find(
         (previous) =>
           previous &&
@@ -105,7 +148,7 @@ export function usePreparedBodies<T = undefined>(
     }
     // `progress` marks newly recorded preparations that can now be carried.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [source, restored, progress]);
+  }, [source, restored, recent, progress]);
   const preparing = !unavailable && source.some(waitsForPreparation);
   // Nothing complete has been shown yet: show each body once it is ready.
   const progressive = preparing && ready.source.length === 0;
@@ -161,7 +204,9 @@ export function usePreparedBodies<T = undefined>(
     }
     // One request in flight, then the latest source. This bounds memory, avoids
     // copying an unchanged dense body again, and lets fast drags make progress.
-    if (active.current) return;
+    // A request for other bodies gives way at once (see `supersedes`); the
+    // chunk the worker is preparing for it still lands and is shown.
+    if (active.current && !supersedes(active.current, source, bodies)) return;
     const fail = (reason: PreparationFailure | 'construction') => {
       active.current = null;
       channelRef.current?.terminate();
@@ -188,7 +233,8 @@ export function usePreparedBodies<T = undefined>(
       id: ++serial.current,
       source,
       presentation,
-      bodies
+      bodies,
+      pending: new Set(bodies.map((body) => body.bodyId))
     };
     active.current = request;
     let workerMs = 0;
@@ -202,10 +248,11 @@ export function usePreparedBodies<T = undefined>(
         );
         chunk.forEach((body, index) => {
           const result = prepared[index]!;
+          request.pending.delete(body.bodyId);
           if (latestSource.current === request.source)
             restored.remember(body, result);
           preparedBodies.set(body, result);
-          lastPrepared.current.set(body.bodyId, body);
+          recent.record(body);
           const newer = latest.get(body.bodyId);
           if (
             newer &&
@@ -215,9 +262,10 @@ export function usePreparedBodies<T = undefined>(
             sameBodyPickingTopology(body, newer)
           ) {
             preparedBodies.set(newer, result);
-            lastPrepared.current.set(body.bodyId, newer);
+            recent.record(newer);
           }
         });
+        recent.retain(latestSource.current);
         setProgress((value) => value + 1);
       },
       complete() {
@@ -225,11 +273,10 @@ export function usePreparedBodies<T = undefined>(
         performance.mark?.('oz:viewer.prepared', {
           detail: { workerMs, bodies: bodies.length }
         });
-        // A structural change since this request leaves it nothing to show:
-        // its bodies are cached for the next request, which shows them.
+        // Newer than what is shown, it is shown, even when a newer source
+        // has superseded it: a step of a drag, with the props it had then.
         setReady((previous) =>
-          request.id > previous.id &&
-          sameBodySet(request.source, latestSource.current)
+          request.id > previous.id
             ? {
                 id: request.id,
                 source: request.source,
@@ -239,7 +286,7 @@ export function usePreparedBodies<T = undefined>(
         );
       }
     });
-  }, [source, ready, presentation, restored, progress, unavailable]);
+  }, [source, ready, presentation, restored, recent, progress, unavailable]);
 
   const bodies = !preparing ? source : progressive ? partial! : ready.source;
   const shownPresentation =
@@ -250,8 +297,9 @@ export function usePreparedBodies<T = undefined>(
         : ready.presentation;
   useLayoutEffect(() => {
     latestSource.current = source;
+    recent.retain(source);
     displayed.current = { source: bodies, presentation: shownPresentation };
-  }, [bodies, shownPresentation, source]);
+  }, [bodies, shownPresentation, source, recent]);
   return {
     bodies,
     presentation: shownPresentation,
