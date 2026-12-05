@@ -139,8 +139,29 @@ describe('the agent preview path in App.tsx', () => {
       'function hydrateDocumentInner(',
       'setSelectedFeatureNode(null);'
     );
+    // A preview still being checked (its module loading, its check under
+    // way) was checked on the replaced document too: the epoch withdraws it.
     expect(hydrate).toMatch(
-      /setDoc\(normalized\);\s*setPreviewDoc\(null\);[\s\S]*setDrawingPreview\(null\);\s*$/
+      /setDoc\(normalized\);\s*setPreviewDoc\(null\);[\s\S]*setDrawingPreview\(null\);\s*aiPreviewEpochRef\.current \+= 1;\s*$/
     );
+    const handler = blockFrom(
+      'async function handlePreviewPatch(',
+      'function handleApplyPatch('
+    );
+    const branch = handler.slice(
+      handler.indexOf('if (isDrawingProposal(proposal)) {'),
+      handler.indexOf('setDrawingPreview({')
+    );
+    // The sheet branch rechecks the epoch after each await, before it
+    // publishes anything.
+    const imported = branch.indexOf(
+      "await import('./lib/drawing/assistantPreflight')"
+    );
+    const checked = branch.indexOf('await agentCheck()');
+    expect(imported).toBeGreaterThan(-1);
+    for (const awaited of [imported, checked])
+      expect(
+        branch.slice(awaited).search(/epoch !== aiPreviewEpochRef\.current/)
+      ).toBeGreaterThan(-1);
   });
 });

@@ -13389,8 +13389,10 @@ export function App() {
     setSaveState('saving');
     setDoc(normalized);
     setPreviewDoc(null);
-    // A sheet preview was checked on the document this one replaces.
+    // A sheet preview was checked on the document this one replaces, and so
+    // was any preview still being checked: the epoch withdraws it.
     setDrawingPreview(null);
+    aiPreviewEpochRef.current += 1;
     setSelectedFeatureNode(null);
     setSelectedTopology(null);
     setSelectedEdges([]);
