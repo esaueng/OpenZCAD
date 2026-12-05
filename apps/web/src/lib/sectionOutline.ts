@@ -60,8 +60,13 @@ export type SectionOutlineState =
        * `approximate` when any holds straight chords across a curve: the
        * outline is then a polygon and `area` a polygon's area. How far off
        * is not known: the adapter certifies no bound, so none is carried.
+       * `checking` while the outline is on screen and its curved edges are
+       * still being checked ({@link resolveSectionBoundary}): not exact yet,
+       * and never shown as exact.
        */
-      boundary: 'exact' | 'approximate';
+      boundary: 'exact' | 'approximate' | 'checking';
+      /** With `checking`: the adapter's token that settles the check. */
+      boundaryToken?: string;
       /**
        * Bodies on screen the plane passed by without cutting — counted as
        * BODIES. The kernel reports per solid, and one body can hold several
@@ -293,7 +298,7 @@ export function sectionOutlineFor(
  * never reported as `exact`.
  */
 export interface SectionOutlineStatus {
-  kind: SectionOutlineState['kind'] | 'approximate';
+  kind: SectionOutlineState['kind'] | 'approximate' | 'checking';
   detail: string;
 }
 
@@ -467,10 +472,22 @@ export function sectionOutlineFromReport(
       .map((refusal) => refusal.bodyId)
   );
   // Anything but a region that says `exact` is approximate — a report from
-  // an adapter that does not say is not taken for one that checked.
-  const everyBoundaryExact = report.regions.every(
-    (region) => region.boundary === 'exact'
+  // an adapter that does not say is not taken for one that checked. A region
+  // whose check was deferred is not exact YET: the section is `checking`
+  // until the check comes back, unless a settled region already makes it
+  // approximate, which no check can undo.
+  const settledApproximate = report.regions.some(
+    (region) => region.boundary !== 'exact' && !region.boundaryPending
   );
+  const pending =
+    !settledApproximate &&
+    report.boundaryCheck !== undefined &&
+    report.regions.some((region) => region.boundaryPending);
+  const boundary: 'exact' | 'approximate' | 'checking' = pending
+    ? 'checking'
+    : report.regions.every((region) => region.boundary === 'exact')
+      ? 'exact'
+      : 'approximate';
   return {
     kind: 'exact',
     regions: report.regions.map((region) => ({
@@ -480,7 +497,8 @@ export function sectionOutlineFromReport(
       loops: region.loops
     })),
     area: report.regions.reduce((total, region) => total + region.area, 0),
-    boundary: everyBoundaryExact ? 'exact' : 'approximate',
+    boundary,
+    ...(pending ? { boundaryToken: report.boundaryCheck.token } : {}),
     missed: missedBodies.size,
     unsectioned: unsectionedBodies.size
   };
@@ -541,6 +559,14 @@ export function describeSectionOutline(
       );
     }
     const area = sectionAreaText(outline, units);
+    if (outline.boundary === 'checking') {
+      // Not exact until the check says so: quoted as "about", like an
+      // approximate one, and never labelled exact meanwhile.
+      return {
+        kind: 'checking',
+        detail: `${[`About ${area}`, ...notes].join(', ')}. Checking the curved edges…`
+      };
+    }
     if (outline.boundary !== 'exact') {
       // The number is a polygon's area, so it is never quoted bare: it is
       // "about", and the sentence after it says why. No tolerance follows —
@@ -600,7 +626,9 @@ export async function resolveSectionOutline(
         source.document,
         sectionPlaneSpec(section),
         [...source.bodyIds],
-        ...(signal ? ([{ signal }] as const) : ([] as const))
+        // The outline first; its curved edges are checked after it is on
+        // screen (`resolveSectionBoundary`).
+        { ...(signal ? { signal } : {}), deferBoundaryCheck: true }
       ),
       { onPickedFace: sectionOnPickedFace(section) }
     );
@@ -610,6 +638,62 @@ export async function resolveSectionOutline(
       detail:
         error instanceof Error ? error.message : 'The exact section failed.'
     };
+  }
+}
+
+/**
+ * The section with its deferred boundary check settled: `exact` only when
+ * the adapter checked every region and found each one exact. A check that
+ * could not be run (a newer section, a changed model) or did not answer for
+ * every region leaves it `approximate` — an unchecked boundary is never
+ * reported exact. Any state but a `checking` one is returned as it is.
+ */
+export function sectionOutlineWithBoundary(
+  outline: SectionOutlineState,
+  boundaries: readonly ('exact' | 'approximate')[] | null
+): SectionOutlineState {
+  if (outline.kind !== 'exact' || outline.boundary !== 'checking') {
+    return outline;
+  }
+  const { boundaryToken: _settled, ...rest } = outline;
+  const exact =
+    boundaries !== null &&
+    boundaries.length === outline.regions.length &&
+    boundaries.every((boundary) => boundary === 'exact');
+  return { ...rest, boundary: exact ? 'exact' : 'approximate' };
+}
+
+/**
+ * Settle a `checking` section's curved edges on the document it was cut
+ * from, once its outline is on screen. Staleness is the caller's, exactly as
+ * for {@link resolveSectionOutline}: it holds its token across the await and
+ * aborts `signal` when the cut moves on. A failed check answers
+ * `approximate`, never `exact`.
+ */
+export async function resolveSectionBoundary(
+  geometry: Pick<GeometryWorkerApi, 'sectionBoundary'>,
+  view: ViewportGeometry,
+  outline: SectionOutlineState,
+  signal?: AbortSignal
+): Promise<SectionOutlineState> {
+  if (outline.kind !== 'exact' || outline.boundary !== 'checking') {
+    return outline;
+  }
+  const source = sectionSourceOf(view);
+  if (!source.document || outline.boundaryToken === undefined) {
+    return sectionOutlineWithBoundary(outline, null);
+  }
+  try {
+    return sectionOutlineWithBoundary(
+      outline,
+      await geometry.sectionBoundary(
+        source.document,
+        outline.boundaryToken,
+        signal ? { signal } : undefined
+      )
+    );
+  } catch {
+    return sectionOutlineWithBoundary(outline, null);
   }
 }
 
@@ -664,9 +748,11 @@ export async function writeSectionDxf(
     }
     const saved = await save(fileName, 'dxf', result.text);
     const curves =
-      outline.kind === 'exact' && outline.boundary !== 'exact'
-        ? ' Curved edges are written as straight segments.'
-        : '';
+      outline.kind !== 'exact' || outline.boundary === 'exact'
+        ? ''
+        : outline.boundary === 'checking'
+          ? ' Curved edges may be written as straight segments.'
+          : ' Curved edges are written as straight segments.';
     announce(
       saved
         ? `Exported the ${sectionName(section)} section to ${fileName}.${curves}`

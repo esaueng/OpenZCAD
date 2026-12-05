@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import {
   addPrimitiveFeature,
   booleanBodies,
@@ -20,6 +20,8 @@ import {
   sectionPlaneSpecFor
 } from '../apps/web/src/lib/sectionOutline';
 import { sectionPlaneFrame } from '../packages/kernel-adapter/src/exact-section';
+import { kernelRefusalCategoryOf } from '../packages/kernel-adapter/src/kernel-refusal';
+import { RemusKernel } from '../packages/kernel-adapter/src/remus-runtime';
 import { sectionPlaneThrough } from '../packages/viewport/src/sectionPlane';
 
 /**
@@ -502,4 +504,177 @@ describe('a section plane at 45 degrees', () => {
     expect(Math.min(...ys)).toBeCloseTo(-1.5 * Math.SQRT2, 6);
     expect(Math.max(...ys)).toBeCloseTo(4.5 * Math.SQRT2, 6);
   }, 120_000);
+});
+
+/**
+ * A release of the section slider on a large model: the witness meshes are
+ * kept for the build, the boundary check can follow the outline, and a
+ * newer release stops an older one.
+ */
+describe('sectionOutline on release', () => {
+  /** {@link boredBar} with its bore at `x`: moving it rebuilds the body. */
+  function barBoredAt(x: number): ProjectDocument {
+    let doc = createProjectDocument('Release', toUserId('user_section'));
+    doc = addPrimitiveFeature(doc, {
+      name: 'bar',
+      primitiveKind: 'box',
+      dimensions: { width: 20, height: 10, depth: 6 }
+    });
+    doc = addPrimitiveFeature(doc, {
+      name: 'bore',
+      primitiveKind: 'cylinder',
+      dimensions: { radius: 2, height: 20 }
+    });
+    const barId = doc.bodyOrder[0]!;
+    const boreId = doc.bodyOrder.at(-1)!;
+    doc = transformBody(doc, {
+      name: 'Place bore',
+      targetBodyId: boreId,
+      translation: { x, y: 5, z: -5 }
+    }).document;
+    return booleanBodies(doc, {
+      name: 'Bore',
+      operation: 'subtract',
+      targetBodyIds: [barId, boreId]
+    }).document;
+  }
+
+  const at = (z: number) => ({ origin: [0, 0, z], normal: [0, 0, 1] }) as const;
+
+  it('meshes the witness once per build, and again after a rebuild', async () => {
+    const exact = await createExactKernelAdapter();
+    const tessellate = vi.spyOn(RemusKernel.prototype, 'tessellateSolid');
+    try {
+      const document = barBoredAt(10);
+      await exact.syncDocument(document);
+      tessellate.mockClear();
+      const first = await exact.sectionOutline(document, at(3));
+      expect(tessellate).toHaveBeenCalledTimes(1);
+      // Released again, elsewhere and off the body: no new mesh.
+      const second = await exact.sectionOutline(document, at(2));
+      const missed = await exact.sectionOutline(document, at(40));
+      expect(tessellate).toHaveBeenCalledTimes(1);
+      expect(second.regions[0]!.area).toBeCloseTo(first.regions[0]!.area, 9);
+      expect(missed.refusals.map((refusal) => refusal.reason)).toEqual([
+        'plane-misses-body'
+      ]);
+      // The bore moved: a new body, meshed afresh, and cut where it is now.
+      const moved = barBoredAt(6);
+      await exact.syncDocument(moved);
+      tessellate.mockClear();
+      const after = await exact.sectionOutline(moved, at(3));
+      expect(tessellate).toHaveBeenCalledTimes(1);
+      const hole = after.regions[0]!.loops.find(
+        (loop) => loop.kind === 'inner'
+      )!;
+      const centre =
+        hole.points.reduce((sum, point) => sum + point[0], 0) /
+        hole.points.length;
+      expect(centre).toBeCloseTo(6, 3);
+    } finally {
+      tessellate.mockRestore();
+      exact.dispose();
+    }
+  }, 180_000);
+
+  it('defers the boundary check and settles it to the immediate verdict', async () => {
+    const exact = await kernel();
+    const document = barBoredAt(10);
+    const immediate = await exact.sectionOutline(document, at(3));
+    const distance = vi.spyOn(RemusKernel.prototype, 'pointToSolidDistance');
+    let deferred: Awaited<ReturnType<typeof exact.sectionOutline>>;
+    try {
+      deferred = await exact.sectionOutline(document, at(3), undefined, {
+        deferBoundaryCheck: true
+      });
+      expect(distance).not.toHaveBeenCalled();
+    } finally {
+      distance.mockRestore();
+    }
+    expect(deferred.regions[0]).toMatchObject({
+      boundary: 'approximate',
+      boundaryPending: true
+    });
+    expect(deferred.regions[0]!.area).toBe(immediate.regions[0]!.area);
+    const token = deferred.boundaryCheck!.token;
+    expect(await exact.checkSectionBoundary(document, token)).toEqual(
+      immediate.regions.map((region) => region.boundary)
+    );
+    // Settled once: the same token answers nothing the second time.
+    expect(await exact.checkSectionBoundary(document, token)).toBeNull();
+    // A body with no curved face needs no check at all.
+    const box = addPrimitiveFeature(
+      createProjectDocument('Plain', toUserId('user_section')),
+      {
+        name: 'bar',
+        primitiveKind: 'box',
+        dimensions: { width: 20, height: 10, depth: 6 }
+      }
+    );
+    const plain = await exact.sectionOutline(box, at(3), undefined, {
+      deferBoundaryCheck: true
+    });
+    expect(plain.regions[0]!.boundary).toBe('exact');
+    expect(plain.regions[0]!.boundaryPending).toBeUndefined();
+    expect(plain.boundaryCheck).toBeUndefined();
+  }, 180_000);
+
+  it('never settles a check for a superseded section or a changed model', async () => {
+    const exact = await kernel();
+    const document = barBoredAt(10);
+    const older = await exact.sectionOutline(document, at(3), undefined, {
+      deferBoundaryCheck: true
+    });
+    const newer = await exact.sectionOutline(document, at(2), undefined, {
+      deferBoundaryCheck: true
+    });
+    expect(
+      await exact.checkSectionBoundary(document, older.boundaryCheck!.token)
+    ).toBeNull();
+    // The model changed under the newer one: its solids are gone.
+    expect(
+      await exact.checkSectionBoundary(
+        barBoredAt(6),
+        newer.boundaryCheck!.token
+      )
+    ).toBeNull();
+  }, 180_000);
+
+  it('stops between solids once cancelled, and leaves the next release whole', async () => {
+    const exact = await kernel();
+    const { document } = twoBars();
+    const before = await exact.sectionOutline(document, XY_AT_3);
+    expect(before.regions).toHaveLength(2);
+    // Already withdrawn: nothing is built.
+    await expect(
+      exact.sectionOutline(document, XY_AT_3, undefined, {
+        cancellation: { isCancelled: () => true }
+      })
+    ).rejects.toSatisfy(
+      (error: unknown) => kernelRefusalCategoryOf(error) === 'cancelled'
+    );
+    // Withdrawn while it runs: the newer release arrives at the first
+    // yield, and the second solid is never cut.
+    let cancelled = false;
+    const section = vi.spyOn(RemusKernel.prototype, 'section');
+    try {
+      await expect(
+        exact.sectionOutline(document, XY_AT_3, undefined, {
+          cancellation: { isCancelled: () => cancelled },
+          yieldControl: () => {
+            if (section.mock.calls.length > 0) cancelled = true;
+          }
+        })
+      ).rejects.toSatisfy(
+        (error: unknown) => kernelRefusalCategoryOf(error) === 'cancelled'
+      );
+      expect(section).toHaveBeenCalledTimes(1);
+    } finally {
+      section.mockRestore();
+    }
+    const after = await exact.sectionOutline(document, XY_AT_3);
+    expect(after.regions.map((region) => region.area)).toEqual(
+      before.regions.map((region) => region.area)
+    );
+  }, 180_000);
 });

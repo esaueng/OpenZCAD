@@ -192,22 +192,61 @@ export type {
   SketchDxfRefusalReason,
   SketchDxfSuccess
 } from './exact-sketch-dxf';
-import {
-  exactSolidSection,
-  sectionDxfEntities,
-  type ExactSectionPlane,
-  type SectionOutlineRefusal,
-  type SectionOutlineRegion,
-  type SectionOutlineReport
+// The exact section is loaded when a section is first asked for, outside
+// the adapter's own chunk (`loadSectionModule`): only its types are here.
+import type {
+  ExactSectionPlane,
+  SectionBoundaryFidelity,
+  SectionBoundaryProbes,
+  SectionBoundaryReport,
+  SectionOutlineRefusal,
+  SectionOutlineRegion,
+  SectionOutlineReport,
+  SectionWitnessMeshCache
 } from './exact-section';
+
+type SectionModule = typeof import('./exact-section');
+let sectionModule: Promise<SectionModule> | null = null;
+/** The exact section's code, loaded once on first use. */
+function loadSectionModule(): Promise<SectionModule> {
+  sectionModule ??= import('./exact-section').catch((error: unknown) => {
+    // A failed load is retried by the next section, not cached.
+    sectionModule = null;
+    throw error;
+  });
+  return sectionModule;
+}
 export type {
   ExactSectionLoop,
   ExactSectionPlane,
   ExactSectionRefusalReason,
+  SectionBoundaryFidelity,
+  SectionBoundaryReport,
   SectionOutlineRefusal,
   SectionOutlineRegion,
   SectionOutlineReport
 } from './exact-section';
+
+/** How `sectionOutline` runs; every field is optional. */
+export interface SectionOutlineOptions {
+  /**
+   * Stops the section between solids: it rejects typed as a cancelled
+   * build (`isBuildCancelled`), and reports nothing.
+   */
+  cancellation?: BuildCancellationSignal;
+  /**
+   * Called between solids, so a caller can read its messages — a newer
+   * section that supersedes this one — while a large model is cut.
+   */
+  yieldControl?: () => Promise<void> | void;
+  /**
+   * Report the outline before checking its boundary: regions whose solid
+   * has curved faces come back `approximate` with `boundaryPending`, and
+   * the report's `boundaryCheck` token settles them with
+   * `checkSectionBoundary`. Never reports an unchecked boundary as exact.
+   */
+  deferBoundaryCheck?: boolean;
+}
 import {
   BODY_OPACITY_METADATA_KEY,
   MAX_MESH_SOLID_CONVERSION_TRIANGLES,
@@ -1426,8 +1465,21 @@ export interface ExactKernelAdapter {
   sectionOutline(
     document: ProjectDocument,
     plane: ExactSectionPlane,
-    bodyIds?: BodyId[]
+    bodyIds?: BodyId[],
+    options?: SectionOutlineOptions
   ): Promise<SectionOutlineReport>;
+  /**
+   * Settles the boundary check a `deferBoundaryCheck` section left pending,
+   * on `document`'s build: each region's verdict in the report's order, as
+   * the immediate check would have given it. `null` when the token is not
+   * the latest deferred section's, or the build no longer holds the solids
+   * it was cut from — the boundary then stays unverified, never exact.
+   */
+  checkSectionBoundary(
+    document: ProjectDocument,
+    token: string,
+    options?: { cancellation?: BuildCancellationSignal }
+  ): Promise<SectionBoundaryReport>;
   /**
    * The same section written as a DXF R12 drawing in millimetres (or
    * `options.units`, which the header then declares). Edges are written as
@@ -4532,6 +4584,32 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
    * before use (see `exact-sync-memo.ts`).
    */
   private readonly topologyWitnessStore = new TopologyWitnessStore();
+  /**
+   * The exact section's witness tessellations, per solid handle in the
+   * history kernel and chord tolerance: a slider released again on an
+   * unchanged model does not mesh its solids again. Same lifetime and
+   * handle-identity argument as {@link measuredShapeCache}, and each hit is
+   * checked against the solid's live face handles.
+   */
+  private sectionWitnessMeshes: SectionWitnessMeshCache | null = null;
+  /**
+   * The latest `deferBoundaryCheck` section's pending boundary probes, by
+   * the solid each region was cut from. One slot: a newer deferred section
+   * replaces it, so a check that arrives late finds nothing to settle.
+   */
+  private pendingSectionBoundary: {
+    token: string;
+    kernel: RemusKernel;
+    regions: Array<{
+      bodyId: BodyId;
+      solid: number;
+      /** The solid's face handles when it was cut, as a recount witness. */
+      faces: string;
+      /** What is left to check, or the verdict settled when it was cut. */
+      boundary: SectionBoundaryProbes | SectionBoundaryFidelity;
+    }>;
+  } | null = null;
+  private sectionBoundarySerial = 0;
 
   private get maxHistoryCheckpoints(): number {
     return this.options.historyCheckpointLimit ?? MAX_HISTORY_CHECKPOINTS;
@@ -4589,6 +4667,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     this.previewDisplayCache.clear();
     this.previewDisplayCacheBytes = 0;
     this.topologyWitnessStore.clear();
+    this.sectionWitnessMeshes?.clear();
+    this.pendingSectionBoundary = null;
     if (this.historyKernel) {
       releasePatternMesh(this.historyKernel);
       this.historyKernel.free();
@@ -8680,7 +8760,9 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       lineageDemand
     );
     try {
-      return operate(kernel, build, {
+      // Awaited, so that an operation which yields between kernel calls (a
+      // large section) keeps its build until it is done with it.
+      return await operate(kernel, build, {
         clean: !transient && buildRecordIsClean(build.featureWarnings),
         waiting: transient
       });
@@ -10264,16 +10346,36 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
    * would change the geometry being measured, and the kernel refuses a
    * cross-section that falls into disjoint regions anyway.
    */
-  private sectionBuild(
+  private async sectionBuild(
+    section: SectionModule,
     kernel: RemusKernel,
     build: ExactBuildResult,
     document: ProjectDocument,
     plane: ExactSectionPlane,
-    bodyIds: BodyId[] | undefined
-  ): { regions: SectionOutlineRegion[]; refusals: SectionOutlineRefusal[] } {
+    bodyIds: BodyId[] | undefined,
+    options: SectionOutlineOptions = {}
+  ): Promise<{
+    regions: SectionOutlineRegion[];
+    refusals: SectionOutlineRefusal[];
+    pending: NonNullable<
+      RemusKernelAdapter['pendingSectionBoundary']
+    >['regions'];
+  }> {
     const hidden = getParameterHiddenBodyIds(document);
     const regions: SectionOutlineRegion[] = [];
     const refusals: SectionOutlineRefusal[] = [];
+    const pending: NonNullable<
+      RemusKernelAdapter['pendingSectionBoundary']
+    >['regions'] = [];
+    const cancellation = this.historySignal(options.cancellation);
+    // Tessellations of solids this build no longer holds are of geometry
+    // that is gone: a rebuilt body has new handles.
+    const witnessMeshes = (this.sectionWitnessMeshes ??=
+      new section.SectionWitnessMeshCache());
+    witnessMeshes.retain(
+      kernel,
+      new Set([...build.shapes.values()].flatMap((shape) => shape.solids))
+    );
     const requested = bodyIds ?? this.sectionableBodyIds(build, hidden);
     for (const bodyId of requested) {
       if (hidden.has(bodyId) || build.consumed.has(bodyId)) {
@@ -10294,7 +10396,15 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         continue;
       }
       for (const solid of shape.solids) {
-        const outcome = exactSolidSection(kernel, solid, plane);
+        // Between solids, never inside one: a superseded section stops
+        // here and reports nothing.
+        const yielded = options.yieldControl?.();
+        if (yielded) await yielded;
+        throwIfBuildCancelled(cancellation);
+        const outcome = section.exactSolidSection(kernel, solid, plane, {
+          witnessMeshes,
+          ...(options.deferBoundaryCheck ? { deferBoundaryCheck: true } : {})
+        });
         if (outcome.status === 'refused') {
           refusals.push({
             bodyId,
@@ -10303,33 +10413,98 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           });
           continue;
         }
+        const deferred = outcome.boundaryProbes !== undefined;
         regions.push({
           bodyId,
           area: outcome.area,
           boundary: outcome.boundary,
           loops: outcome.loops,
           positions: outcome.positions,
-          indices: outcome.indices
+          indices: outcome.indices,
+          ...(deferred ? { boundaryPending: true as const } : {})
+        });
+        pending.push({
+          bodyId,
+          solid,
+          faces: Array.from(kernel.getSolidFaces(solid)).join(','),
+          boundary: outcome.boundaryProbes ?? outcome.boundary
         });
       }
     }
-    return { regions, refusals };
+    throwIfBuildCancelled(cancellation);
+    return { regions, refusals, pending };
   }
 
   async sectionOutline(
     document: ProjectDocument,
     plane: ExactSectionPlane,
-    bodyIds?: BodyId[]
+    bodyIds?: BodyId[],
+    options: SectionOutlineOptions = {}
   ): Promise<SectionOutlineReport> {
-    return this.withExportBuild(document, (kernel, build) => {
-      const { regions, refusals } = this.sectionBuild(
+    throwIfBuildCancelled(options.cancellation);
+    const section = await loadSectionModule();
+    throwIfBuildCancelled(options.cancellation);
+    return this.withExportBuild(document, async (kernel, build) => {
+      const { regions, refusals, pending } = await this.sectionBuild(
+        section,
         kernel,
         build,
         document,
         plane,
-        bodyIds
+        bodyIds,
+        options
       );
-      return { plane, regions, refusals };
+      if (!options.deferBoundaryCheck) {
+        return { plane, regions, refusals };
+      }
+      // A newer deferred section replaces the older one's pending check.
+      this.pendingSectionBoundary = null;
+      if (!regions.some((region) => region.boundaryPending)) {
+        return { plane, regions, refusals };
+      }
+      this.sectionBoundarySerial += 1;
+      const token = `section-boundary:${this.sectionBoundarySerial}`;
+      this.pendingSectionBoundary = { token, kernel, regions: pending };
+      return { plane, regions, refusals, boundaryCheck: { token } };
+    });
+  }
+
+  async checkSectionBoundary(
+    document: ProjectDocument,
+    token: string,
+    options: { cancellation?: BuildCancellationSignal } = {}
+  ): Promise<SectionBoundaryReport> {
+    throwIfBuildCancelled(options.cancellation);
+    if (this.pendingSectionBoundary?.token !== token) return null;
+    const { sectionBoundaryVerdict } = await loadSectionModule();
+    return this.withExportBuild(document, (kernel, build) => {
+      const pending = this.pendingSectionBoundary;
+      if (pending?.token !== token) return null;
+      this.pendingSectionBoundary = null;
+      // The probes are points of THESE solids' sections: the verdict holds
+      // only while the build still holds the very same solids, in the same
+      // kernel, with the same faces.
+      if (pending.kernel !== kernel) return null;
+      for (const region of pending.regions) {
+        const shape = build.shapes.get(region.bodyId);
+        if (
+          !shape?.solids.includes(region.solid) ||
+          Array.from(kernel.getSolidFaces(region.solid)).join(',') !==
+            region.faces
+        )
+          return null;
+      }
+      const cancellation = this.historySignal(options.cancellation);
+      const boundaries: SectionBoundaryFidelity[] = [];
+      for (const region of pending.regions) {
+        throwIfBuildCancelled(cancellation);
+        boundaries.push(
+          typeof region.boundary === 'string'
+            ? region.boundary
+            : sectionBoundaryVerdict(kernel, region.solid, region.boundary)
+        );
+      }
+      return boundaries;
     });
   }
 
@@ -10340,10 +10515,13 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     options: ExportUnitOptions = {}
   ): Promise<string> {
     const units = options.units ?? 'mm';
+    const section = await loadSectionModule();
     return this.withExportBuild(document, (kernel, build) => {
       const hidden = getParameterHiddenBodyIds(document);
       const requested = bodyIds ?? this.sectionableBodyIds(build, hidden);
       const faces: number[] = [];
+      const witnessMeshes = (this.sectionWitnessMeshes ??=
+        new section.SectionWitnessMeshCache());
       let cut = 0;
       for (const bodyId of requested) {
         if (hidden.has(bodyId) || build.consumed.has(bodyId)) {
@@ -10363,8 +10541,9 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         for (const solid of shape.solids) {
           // Only the faces are wanted: each edge is written as the kernel
           // holds it, whatever a check of the boundary would say.
-          const outcome = exactSolidSection(kernel, solid, plane, {
-            skipBoundaryCheck: true
+          const outcome = section.exactSolidSection(kernel, solid, plane, {
+            skipBoundaryCheck: true,
+            witnessMeshes
           });
           if (outcome.status === 'ok') {
             faces.push(...outcome.faces);
@@ -10384,7 +10563,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       // The section reads the UNSCALED build solids; uniform unit scaling
       // commutes with plane projection, so the 2D output is scaled instead.
       return writeDxf(
-        sectionDxfEntities(
+        section.sectionDxfEntities(
           kernel,
           faces,
           plane,

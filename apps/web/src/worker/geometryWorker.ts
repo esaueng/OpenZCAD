@@ -50,6 +50,7 @@ import type {
   ExactExportTarget,
   PersistedHistorySession,
   RebuildProgress,
+  SectionBoundaryReport,
   SectionOutlineReport,
   SheetMetalFlatPattern,
   SketchPlanarOperation,
@@ -342,6 +343,23 @@ export type GeometryWorkerRequest =
        * and would section a body the viewport is not showing.
        */
       bodyIds?: BodyId[];
+      /**
+       * Answer with the outline before its boundary is checked: regions
+       * with curved faces come back `approximate` and `boundaryPending`,
+       * and a `section-boundary` request with the report's token settles
+       * them.
+       */
+      deferBoundaryCheck?: boolean;
+    }
+  | {
+      /**
+       * Settles the boundary check a `deferBoundaryCheck` section left
+       * pending, on the same document.
+       */
+      type: 'section-boundary';
+      requestId: string;
+      document: ProjectDocument;
+      token: string;
     }
   | {
       type: 'mesh-quality';
@@ -756,7 +774,14 @@ export type GeometrySectionResult =
       requestId: string;
       report: SectionOutlineReport;
     }
-  | { type: 'section'; ok: false; requestId: string; error: string };
+  | { type: 'section'; ok: false; requestId: string; error: string }
+  | {
+      type: 'section-boundary';
+      ok: true;
+      requestId: string;
+      boundaries: SectionBoundaryReport;
+    }
+  | { type: 'section-boundary'; ok: false; requestId: string; error: string };
 
 export type GeometryAssemblyInterferenceResult =
   | {
@@ -1800,6 +1825,7 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
       request.type === 'mesh-quality' ||
       request.type === 'drawing-tessellation' ||
       request.type === 'section' ||
+      request.type === 'section-boundary' ||
       request.type === 'solve-sketch' ||
       request.type === 'sketch-entity-freedom' ||
       request.type === 'assembly-interference' ||
@@ -1976,16 +2002,44 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
         return;
       }
       if (request.type === 'section') {
+        // A newer release withdraws this one (`cancel`): it stops between
+        // solids rather than holding the worker for the whole model.
         const report = await exact.sectionOutline(
           document,
           request.plane,
-          request.bodyIds
+          request.bodyIds,
+          {
+            cancellation: {
+              isCancelled: () => cancelledRequests.has(request.requestId)
+            },
+            yieldControl: geometryYield(),
+            ...(request.deferBoundaryCheck ? { deferBoundaryCheck: true } : {})
+          }
         );
         post({
           type: 'section',
           ok: true,
           requestId: request.requestId,
           report
+        });
+        post(stateFor('ready', request, { stale: false }));
+        return;
+      }
+      if (request.type === 'section-boundary') {
+        const boundaries = await exact.checkSectionBoundary(
+          document,
+          request.token,
+          {
+            cancellation: {
+              isCancelled: () => cancelledRequests.has(request.requestId)
+            }
+          }
+        );
+        post({
+          type: 'section-boundary',
+          ok: true,
+          requestId: request.requestId,
+          boundaries
         });
         post(stateFor('ready', request, { stale: false }));
         return;
@@ -2654,6 +2708,13 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
     } else if (request.type === 'section') {
       post({
         type: 'section',
+        ok: false,
+        requestId: request.requestId,
+        error: message
+      });
+    } else if (request.type === 'section-boundary') {
+      post({
+        type: 'section-boundary',
         ok: false,
         requestId: request.requestId,
         error: message

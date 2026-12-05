@@ -16869,7 +16869,7 @@ export function App() {
     sectionRequestAbortRef.current?.abort();
     const request = new AbortController();
     sectionRequestAbortRef.current = request;
-    const { resolveSectionOutline, sectionSourceOf } =
+    const { resolveSectionBoundary, resolveSectionOutline, sectionSourceOf } =
       await import('./lib/sectionOutline');
     if (request.signal.aborted) return;
     if (!sectionSourceOf(view).document) {
@@ -16879,16 +16879,16 @@ export function App() {
       return;
     }
     setSectionOutline({ kind: 'computing' });
-    const next = await resolveSectionOutline(
-      geometry,
-      view,
-      section,
-      request.signal
-    );
-    if (sectionRequestAbortRef.current === request) {
-      sectionRequestAbortRef.current = null;
-    }
-    if (token === sectionTokenRef.current && !request.signal.aborted) {
+    const current = () =>
+      token === sectionTokenRef.current && !request.signal.aborted;
+    try {
+      const next = await resolveSectionOutline(
+        geometry,
+        view,
+        section,
+        request.signal
+      );
+      if (!current()) return;
       if (
         restoredSectionRequestTokenRef.current === token &&
         pendingSectionRestoreRef.current === view.document.projectId
@@ -16896,6 +16896,19 @@ export function App() {
         pendingSectionRestoreRef.current = null;
       }
       setSectionOutline(next);
+      // The outline is on screen; its curved edges are checked after it,
+      // under the same token and signal, and it reads "Checking" until then.
+      const settled = await resolveSectionBoundary(
+        geometry,
+        view,
+        next,
+        request.signal
+      );
+      if (settled !== next && current()) setSectionOutline(settled);
+    } finally {
+      if (sectionRequestAbortRef.current === request) {
+        sectionRequestAbortRef.current = null;
+      }
     }
   }
 

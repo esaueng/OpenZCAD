@@ -2565,11 +2565,138 @@ describe('geometry worker rebuild coordination', () => {
     // The caller's body list reaches the adapter: hiding and isolating are
     // device-local view state the document does not carry, so a section
     // taken without it draws bodies the viewport is not showing.
-    expect(sectionOutline).toHaveBeenCalledWith(
+    expect(sectionOutline.mock.calls[0]!.slice(0, 3)).toEqual([
       document,
       plane,
       document.bodyOrder
+    ]);
+    // A newer release can stop it: it yields, and reads its cancellation.
+    const options = (
+      sectionOutline.mock.calls[0] as unknown as [
+        unknown,
+        unknown,
+        unknown,
+        { cancellation: { isCancelled(): boolean }; yieldControl: unknown }
+      ]
+    )[3];
+    expect(options.cancellation.isCancelled()).toBe(false);
+    expect(typeof options.yieldControl).toBe('function');
+  });
+
+  it('stops a running section that a newer release withdrew, and runs the newer one', async () => {
+    const report = {
+      plane: { origin: [0, 0, 2], normal: [0, 0, 1] },
+      regions: [],
+      refusals: []
+    };
+    const sectionOutline = vi.fn(
+      async (
+        _document: ProjectDocument,
+        _plane: unknown,
+        _bodyIds: unknown,
+        options: { cancellation: { isCancelled(): boolean } }
+      ) => {
+        if (sectionOutline.mock.calls.length > 1) return report;
+        // The first release: still cutting when the second one arrives. It
+        // stops only once its own cancellation says so.
+        await vi.waitFor(
+          () => expect(options.cancellation.isCancelled()).toBe(true),
+          { timeout: 2_000 }
+        );
+        throw Object.assign(new Error('Section cancelled.'), {
+          category: 'cancelled'
+        });
+      }
     );
+    const { scope } = await installWorker(async () => derived('unused'), {
+      sectionOutline
+    });
+    const document = addPrimitiveFeature(
+      createProjectDocument('Section', toUserId('user')),
+      {
+        name: 'Box',
+        primitiveKind: 'box',
+        dimensions: { width: 10, height: 20, depth: 30 }
+      }
+    );
+    post(scope, {
+      type: 'section',
+      requestId: 'older',
+      document,
+      plane: { origin: [0, 0, 3], normal: [0, 0, 1] },
+      bodyIds: document.bodyOrder,
+      deferBoundaryCheck: true
+    });
+    await vi.waitFor(() => expect(sectionOutline).toHaveBeenCalledOnce());
+    expect(sectionOutline.mock.calls[0]![3]).toMatchObject({
+      deferBoundaryCheck: true
+    });
+    // The newer release: the main thread withdraws the older one first.
+    post(scope, { type: 'cancel', requestId: 'older' });
+    post(scope, {
+      type: 'section',
+      requestId: 'newer',
+      document,
+      plane: { origin: [0, 0, 2], normal: [0, 0, 1] },
+      bodyIds: document.bodyOrder
+    });
+    await vi.waitFor(() =>
+      expect(scope.postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'section',
+          ok: true,
+          requestId: 'newer'
+        })
+      )
+    );
+    const older = scope.postMessage.mock.calls
+      .map(([message]) => message as Record<string, unknown>)
+      .filter(
+        (message) =>
+          message.requestId === 'older' &&
+          (message.type === 'section' || message.phase === 'failed')
+      );
+    expect(older).toEqual([]);
+  });
+
+  it('settles a deferred boundary check on the same document', async () => {
+    const checkSectionBoundary = vi.fn(async () => ['exact', 'approximate']);
+    const { scope } = await installWorker(async () => derived('unused'), {
+      checkSectionBoundary
+    });
+    const document = addPrimitiveFeature(
+      createProjectDocument('Section', toUserId('user')),
+      {
+        name: 'Box',
+        primitiveKind: 'box',
+        dimensions: { width: 10, height: 20, depth: 30 }
+      }
+    );
+    post(scope, {
+      type: 'section-boundary',
+      requestId: 'check-1',
+      document,
+      token: 'section-boundary:7'
+    });
+    await vi.waitFor(() =>
+      expect(scope.postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'section-boundary',
+          ok: true,
+          requestId: 'check-1',
+          boundaries: ['exact', 'approximate']
+        })
+      )
+    );
+    const [checked, token, options] = checkSectionBoundary.mock
+      .calls[0] as unknown as [
+      ProjectDocument,
+      string,
+      { cancellation: { isCancelled(): boolean } }
+    ];
+    expect(checked).toEqual(document);
+    expect(token).toBe('section-boundary:7');
+    expect(options.cancellation.isCancelled()).toBe(false);
   });
 
   it('reports a refused section as a failure the caller can show', async () => {

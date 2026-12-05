@@ -70,6 +70,7 @@ import type {
   ExportBodySummary,
   ExactExportPlan,
   ExactExportTarget,
+  SectionBoundaryReport,
   SectionOutlineReport,
   SheetMetalFlatPattern,
   SketchPlanarOperation,
@@ -513,14 +514,29 @@ export interface GeometryWorkerApi {
    * leaving it out sections bodies that are not on screen.
    *
    * `signal` withdraws the request: one still queued in the worker is
-   * skipped, one already running finishes unread, and the promise rejects.
+   * skipped, one already running stops at its next solid, and the promise
+   * rejects.
+   *
+   * `deferBoundaryCheck` answers before the boundary is checked: regions
+   * with curved faces come back `approximate` and `boundaryPending`, and
+   * {@link sectionBoundary} settles them with the report's token.
    */
   sectionOutline(
     document: ProjectDocument,
     plane: ExactSectionPlane,
     bodyIds: BodyId[],
-    options?: { signal?: AbortSignal }
+    options?: { signal?: AbortSignal; deferBoundaryCheck?: boolean }
   ): Promise<SectionOutlineReport>;
+  /**
+   * The boundary verdicts a `deferBoundaryCheck` section left pending, in
+   * its regions' order; `null` when they can no longer be settled (a newer
+   * section, a changed model). `signal` withdraws it as above.
+   */
+  sectionBoundary(
+    document: ProjectDocument,
+    token: string,
+    options?: { signal?: AbortSignal }
+  ): Promise<SectionBoundaryReport>;
   /**
    * Solves one sketch's persisted constraints via the kernel's GCS and
    * returns solved geometry plus classification and DOF diagnostics.
@@ -697,6 +713,9 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
   const sectionRequests = useRef(
     new Map<string, PendingRequest<SectionOutlineReport>>()
   );
+  const sectionBoundaryRequests = useRef(
+    new Map<string, PendingRequest<SectionBoundaryReport>>()
+  );
   const sketchPlanarRequests = useRef(
     new Map<string, PendingRequest<SketchPlanarResult>>()
   );
@@ -826,6 +845,7 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
       sweepRequests.current,
       surfaceAnalysisRequests.current,
       sectionRequests.current,
+      sectionBoundaryRequests.current,
       sketchPlanarRequests.current,
       recognizeImportedFaceRequests.current,
       flatPatternRequests.current,
@@ -1471,6 +1491,16 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
           } else {
             pending.reject(new Error(message.error));
           }
+          return;
+        }
+        if (message.type === 'section-boundary') {
+          const pending = sectionBoundaryRequests.current.get(
+            message.requestId
+          );
+          if (!pending) return;
+          sectionBoundaryRequests.current.delete(message.requestId);
+          if (message.ok) pending.resolve(message.boundaries);
+          else pending.reject(new Error(message.error));
           return;
         }
         if (message.type === 'surface-analysis') {
@@ -2234,9 +2264,29 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
           requestId,
           document: documentForWorker(document),
           plane,
-          bodyIds
+          bodyIds,
+          ...(options?.deferBoundaryCheck ? { deferBoundaryCheck: true } : {})
         });
       });
+    },
+    sectionBoundary(document, token, options) {
+      if (options?.signal?.aborted) {
+        return Promise.reject(abortError('Section check cancelled.'));
+      }
+      const posted = postRequest(sectionBoundaryRequests.current, {
+        type: 'section-boundary',
+        document: documentForWorker(document),
+        token
+      });
+      if (!posted.ok) {
+        return Promise.reject(new Error('Geometry worker is unavailable.'));
+      }
+      return dropOnAbort(
+        sectionBoundaryRequests.current,
+        posted,
+        options?.signal,
+        'Section check cancelled.'
+      );
     },
     solveSketch(document, sketchId, options) {
       const signal = options?.signal;

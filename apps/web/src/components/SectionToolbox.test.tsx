@@ -495,6 +495,42 @@ describe('the state label during a quick exact section', () => {
       vi.useRealTimers();
     }
   });
+
+  it('reads "Checking…" over a drawn cut whose curves are not checked yet, never "Exact"', () => {
+    vi.useFakeTimers();
+    try {
+      const cut = (boundary: 'exact' | 'approximate' | 'checking') =>
+        ({
+          kind: 'exact',
+          regions: [],
+          area: 12,
+          boundary,
+          missed: 0,
+          unsectioned: 0
+        }) as SectionOutlineState;
+      const label = () =>
+        document.querySelector('.rail-section-state-kind')?.textContent;
+      // The previous cut was exact; the new one is drawn and still checking.
+      const view = render(toolbox(cut('exact')));
+      expect(label()).toBe('Exact');
+      view.rerender(toolbox({ kind: 'computing' }));
+      view.rerender(toolbox(cut('checking')));
+      // At once, not after the computing delay: "Exact" here would be the
+      // old cut's verdict over the new one.
+      expect(label()).toBe('Checking…');
+      act(() => {
+        vi.advanceTimersByTime(SECTION_COMPUTING_LABEL_DELAY_MS * 2);
+      });
+      expect(label()).toBe('Checking…');
+      view.rerender(toolbox(cut('exact')));
+      expect(label()).toBe('Exact');
+      view.rerender(toolbox(cut('checking')));
+      view.rerender(toolbox(cut('approximate')));
+      expect(label()).toBe('Approximate');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('a cut on a picked face', () => {
