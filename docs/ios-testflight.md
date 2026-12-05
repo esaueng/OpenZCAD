@@ -44,8 +44,11 @@ cache, install dependencies or run the Web build.
 The workflow uploads only stable's current tip and stops otherwise: `main`,
 another branch, or a re-run of an older run would ship a web app zcad.app does
 not serve, or a lower version than one already uploaded. `stable` only
-fast-forwards along `main`, so each promotion's version is higher than the
-last.
+fast-forwards along `main`, so a promotion never lowers the version; one that
+adds no `feat`/`fix`/`perf`/`revert` merge keeps it, and the build number
+still increases. Just before uploading, it also checks that
+`zcad.app/build-meta.json` reports the same commit, so wait for the stable
+deploy a promotion starts to finish before running it.
 
 Apple processes an upload in about 10–30 minutes. Testers in an internal
 TestFlight group with automatic distribution get it without further steps.

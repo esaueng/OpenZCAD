@@ -1,11 +1,12 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
 // TestFlight builds sign in to zcad.app, which serves `stable`, so the
-// workflow ships only stable's current tip. These tests run its guard step,
+// workflow ships only stable's current tip, and the release script exports
+// only once zcad.app serves that commit. These tests run both guards,
 // verbatim, against scratch repositories.
 
 const WORKFLOW = readFileSync('.github/workflows/testflight.yml', 'utf8');
@@ -90,6 +91,32 @@ function guard(cwd: string, ref: string) {
   });
 }
 
+/** The release script's pre-export guard, from its `if` to the closing `fi`. */
+function exportGuard(): string {
+  const lines = readFileSync('scripts/testflight-ios.sh', 'utf8').split('\n');
+  const start = lines.indexOf('if [ "${REQUIRE_STABLE_TIP:-0}" = 1 ]; then');
+  expect(start, 'export guard').toBeGreaterThan(-1);
+  const end = lines.indexOf('fi', start);
+  expect(end).toBeGreaterThan(start);
+  return lines.slice(start, end + 1).join('\n');
+}
+
+/** Runs the export guard with zcad.app reporting `served` (or nothing). */
+function exportCheck(cwd: string, served: string | null) {
+  const meta = join(cwd, '..', 'build-meta.json');
+  if (served === null) rmSync(meta, { force: true });
+  else writeFileSync(meta, JSON.stringify({ commit: served }));
+  return spawnSync('bash', ['-c', `set -euo pipefail\n${exportGuard()}`], {
+    cwd,
+    env: {
+      ...gitEnv,
+      REQUIRE_STABLE_TIP: '1',
+      PRODUCTION_BUILD_META_URL: `file://${meta}`
+    },
+    encoding: 'utf8'
+  });
+}
+
 describe('TestFlight workflow', () => {
   it('guards both jobs with the same stable-tip check, and never main', () => {
     const scripts = stepScripts(GUARD);
@@ -154,5 +181,41 @@ describe('TestFlight workflow', () => {
     const result = guard(repo.work, 'refs/heads/stable');
     expect(result.status).not.toBe(0);
     expect(result.stdout).toContain("not stable's current tip (unknown)");
+  });
+  it('exports only when stable still points at HEAD and zcad.app serves it', () => {
+    const repo = scratch();
+    repo.git(repo.work, 'checkout', '--quiet', repo.stable);
+    const ok = exportCheck(repo.work, repo.stable);
+    expect(ok.stderr).toBe('');
+    expect(ok.status).toBe(0);
+
+    // The stable deploy is still running (or failed): production is behind.
+    const behind = exportCheck(repo.work, repo.main);
+    expect(behind.status).not.toBe(0);
+    expect(behind.stderr).toContain(
+      `zcad.app serves ${repo.main}, not ${repo.stable}`
+    );
+
+    // Production unreachable or reporting no commit.
+    const unknown = exportCheck(repo.work, null);
+    expect(unknown.status).not.toBe(0);
+    expect(unknown.stderr).toContain('zcad.app serves an unknown commit');
+  });
+
+  it('refuses to export after stable is promoted during the build', () => {
+    const repo = scratch();
+    repo.git(repo.work, 'checkout', '--quiet', repo.stable);
+    repo.git(
+      repo.work,
+      'push',
+      '--quiet',
+      'origin',
+      `${repo.main}:refs/heads/stable`
+    );
+    const result = exportCheck(repo.work, repo.stable);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain(
+      `stable moved to ${repo.main} during the build`
+    );
   });
 });
