@@ -3,9 +3,9 @@ import {
   agentConnectState,
   captureAgentConnectLink,
   clearAgentConnectRequest,
-  handOffAgentConnect,
   listenForAgentConnect
 } from './agentConnectLink';
+import { handOffAgentConnect } from './agentConnectHandoff';
 
 const SLOT = 'A'.repeat(22);
 const SECRET = 'B'.repeat(42) + 'A';

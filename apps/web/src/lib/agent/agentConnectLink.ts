@@ -8,7 +8,8 @@
  * The fragment carries the pairing secret. It is taken off the address bar
  * and out of history before anything else runs, kept in this page's memory
  * only (never storage), and handed to at most one other app tab over a
- * same-origin `BroadcastChannel` when that tab has a project open.
+ * same-origin `BroadcastChannel` when that tab has a project open (the
+ * offer itself loads lazily, from `agentConnectHandoff.ts`).
  */
 
 export const AGENT_CONNECT_PATH = '/agent-connect';
@@ -106,13 +107,13 @@ export function captureAgentConnectLink(
   return AGENT_CONNECT_FRAGMENT.test(fragment) ? fragment : null;
 }
 
-type HandoffMessage =
+export type HandoffMessage =
   | { t: 'offer'; id: string; from: string }
   | { t: 'can'; id: string; tab: string }
   | { t: 'take'; id: string; tab: string; fragment: string }
   | { t: 'taken'; id: string; tab: string };
 
-function randomId(): string {
+export function randomId(): string {
   const bytes = new Uint8Array(12);
   globalThis.crypto.getRandomValues(bytes);
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join(
@@ -121,9 +122,9 @@ function randomId(): string {
 }
 
 /** This page's id on the handoff channel. */
-const TAB_ID = typeof crypto === 'undefined' ? 'tab' : randomId();
+export const TAB_ID = typeof crypto === 'undefined' ? 'tab' : randomId();
 
-function openChannel(): BroadcastChannel | null {
+export function openChannel(): BroadcastChannel | null {
   try {
     return typeof BroadcastChannel === 'undefined'
       ? null
@@ -131,50 +132,6 @@ function openChannel(): BroadcastChannel | null {
   } catch {
     return null;
   }
-}
-
-/**
- * Offers the link to the app's other tabs. The first that has a project
- * open and answers gets the fragment, and only that one. Resolves whether
- * a tab took it; false after `timeoutMs` without one.
- */
-export function handOffAgentConnect(
-  fragment: string,
-  timeoutMs = AGENT_CONNECT_HANDOFF_MS,
-  tabId = TAB_ID
-): Promise<boolean> {
-  const channel = openChannel();
-  if (!channel) return Promise.resolve(false);
-  const id = randomId();
-  return new Promise((resolve) => {
-    let chosen: string | null = null;
-    const finish = (taken: boolean) => {
-      clearTimeout(timer);
-      channel.close();
-      resolve(taken);
-    };
-    const timer = setTimeout(() => finish(false), timeoutMs);
-    channel.onmessage = (event: MessageEvent<HandoffMessage>) => {
-      const message = event.data;
-      if (!message || message.id !== id) return;
-      if (message.t === 'can' && chosen === null) {
-        chosen = message.tab;
-        channel.postMessage({
-          t: 'take',
-          id,
-          tab: chosen,
-          fragment
-        } satisfies HandoffMessage);
-      } else if (message.t === 'taken' && message.tab === chosen) {
-        finish(true);
-      }
-    };
-    channel.postMessage({
-      t: 'offer',
-      id,
-      from: tabId
-    } satisfies HandoffMessage);
-  });
 }
 
 /**
@@ -247,8 +204,12 @@ export function listenForAgentConnect(
 export function startAgentConnectLink(): void {
   const fragment = captureAgentConnectLink();
   if (!fragment) return;
-  void handOffAgentConnect(fragment).then((taken) => {
-    if (taken) update({ handedOff: true });
-    else requestAgentConnectLink(fragment);
-  });
+  // The offer loads only for a link: it stays out of the entry chunk.
+  void import('./agentConnectHandoff')
+    .then((module) => module.handOffAgentConnect(fragment))
+    .catch(() => false)
+    .then((taken) => {
+      if (taken) update({ handedOff: true });
+      else requestAgentConnectLink(fragment);
+    });
 }
