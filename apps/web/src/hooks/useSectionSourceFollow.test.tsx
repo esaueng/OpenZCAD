@@ -1,5 +1,5 @@
 import { renderHook, waitFor } from '@testing-library/react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import type { BodyId, GeometryBodyRepresentation } from '@openzcad/shared';
 import type { SectionViewSettings } from '@openzcad/viewport/types';
@@ -37,6 +37,8 @@ function renderFollow(
       const [section, setSection] = useState<SectionViewSettings>(() =>
         pickedTop(10)
       );
+      const shown = useRef(section);
+      shown.current = section;
       // A new object every render, as a sync re-mints the document at the
       // same version: only the version and the settling say anything.
       const geometry = { version: model.version, settled: model.settled };
@@ -51,8 +53,10 @@ function renderFollow(
         ...(lazy ? {} : { follower: followSectionSource }),
         lineageDemand,
         demandLineage,
+        shown: () => shown.current,
         move(kept, next) {
           move(next);
+          shown.current = next;
           setSection((current) => (current === kept ? next : current));
         }
       });
@@ -142,5 +146,52 @@ describe('useSectionSourceFollow', () => {
     rerender({ model: { version: 2, bodies: [bare], settled: true } });
     expect(demandLineage).toHaveBeenCalledWith([bodyId]);
     expect(result.current.note).toBeNull();
+  });
+
+  it('never moves a cut a closing revision preview is putting away', () => {
+    // A revision is previewed over a project with Section off, and cut on
+    // the box's top there (10 tall in the revision, 16 in the project).
+    const persist = vi.fn();
+    const { result, rerender } = renderHook(
+      ({ previewing }: { previewing: boolean }) => {
+        const [section, setSection] = useState<SectionViewSettings | undefined>(
+          () => pickedTop(10)
+        );
+        const shown = useRef(section);
+        shown.current = section;
+        const bodies = previewing ? [box(10)] : [box(16)];
+        const note = useSectionSourceFollow({
+          projectId: 'project_follow',
+          section,
+          geometry: { previewing },
+          follow: (kept, follower) =>
+            follower(kept, onFaces(built(bodies)), bodies),
+          follower: followSectionSource,
+          lineageDemand: demanded,
+          demandLineage: vi.fn(),
+          shown: () => shown.current,
+          move(kept, next) {
+            // Stands for the remembered cut and the exact section asked for.
+            persist(next);
+            shown.current = next;
+            setSection((current) => (current === kept ? next : current));
+          }
+        });
+        // Closing the preview puts the project's own view back (here,
+        // Section off): on screen at once, in state on the next render.
+        useEffect(() => {
+          if (!previewing) return;
+          return () => {
+            shown.current = undefined;
+            setSection(undefined);
+          };
+        }, [previewing]);
+        return { note, section };
+      },
+      { initialProps: { previewing: true } }
+    );
+    rerender({ previewing: false });
+    expect(persist).not.toHaveBeenCalled();
+    expect(result.current.section).toBeUndefined();
   });
 });

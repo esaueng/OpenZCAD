@@ -57,6 +57,13 @@ interface SectionSourceFollowInput {
   /** Bodies whose boolean lineage the next rebuild already probes. */
   lineageDemand: readonly BodyId[];
   demandLineage(bodyIds: BodyId[]): void;
+  /**
+   * The cut on screen now, which can be ahead of `section`: a revision
+   * preview closing puts the project's own cut back before the next render
+   * carries it. A cut no longer on screen is never followed, so the
+   * preview's cut is never moved into the project's view.
+   */
+  shown(): SectionViewSettings | undefined;
   /** Puts the cut on its source's new plane, and cuts it exactly there. */
   move(kept: SectionViewSettings, next: SectionViewSettings): void;
 }
@@ -100,9 +107,9 @@ export function useSectionSourceFollow(
     };
   }, [wantsFollower]);
   useEffect(() => {
-    const { follow, demandLineage, move } = latest.current;
+    const { follow, demandLineage, move, shown } = latest.current;
     const kept = section;
-    if (!projectId || !kept?.source || !follower) return;
+    if (!projectId || !kept?.source || !follower || shown() !== kept) return;
     const result = follow(kept, follower);
     if (!result) return;
     if (result.kind === 'lost') {

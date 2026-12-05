@@ -17027,6 +17027,7 @@ export function App() {
     follow: settledSectionFollow,
     lineageDemand,
     demandLineage: addLineageDemand,
+    shown: () => viewerSettingsRef.current.sectionView,
     move(kept, followed) {
       const section = sectionToProject(followed);
       // A restore still waiting would ask for the cut where it was.
@@ -17058,6 +17059,12 @@ export function App() {
     return () => {
       const restored = resumeProjectView();
       if (!restored) return;
+      // The project's cut is the one on screen from here, though state
+      // carries it only on the next render: the version's is not followed.
+      const { sectionView: _previewed, ...shown } = viewerSettingsRef.current;
+      viewerSettingsRef.current = restored.sectionView
+        ? { ...shown, sectionView: restored.sectionView }
+        : shown;
       // After this commit's effects: the remembered cut follows the section
       // on screen, which is still the one set over the version.
       queueMicrotask(() => {
