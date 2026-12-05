@@ -2254,9 +2254,19 @@
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 2px;
+    gap: 3px;
     padding: 4px;
-    border-radius: var(--radius-md);
+    border-radius: var(--radius-lg);
+    transition:
+      background-color var(--dur-fast) var(--ease-out),
+      transform var(--dur-fast) var(--ease-out);
+  }
+
+  /* A press sinks the chip a little, as a native button does. */
+  .compact-tray .compact-tray-button:has(> .compact-tray-caption):active:not(
+      [aria-disabled='true']
+    ) {
+    transform: scale(0.96);
   }
 
   .compact-tray-caption {
@@ -2268,6 +2278,20 @@
     font-size: 11px;
     font-weight: var(--fw-semibold);
     line-height: 13px;
+  }
+
+  /* At rest the word sits back behind its icon; on, open or disabled it
+     takes the button's colour with the icon. */
+  .compact-tray-button:not(
+      .active,
+      [aria-pressed='true'],
+      [aria-checked='true'],
+      [aria-expanded='true'],
+      [aria-disabled='true'],
+      .is-confirm
+    )
+    > .compact-tray-caption {
+    color: var(--color-text-muted);
   }
 
   /* Build's row: its chips set its height, as a mode's do. */
@@ -2282,8 +2306,12 @@
     justify-content: flex-start;
   }
 
+  /* The verbs share the row evenly (each still at least its word's width)
+     rather than each sizing to its word, so a row reads as a set and a
+     wider phone's spare room goes to the chips, not a gap before
+     Comments. Where the words need more than the row, they scroll. */
   .compact-tray.is-mode:has(.compact-tray-caption) > .compact-tray-tools {
-    flex: 0 1 auto;
+    flex: 1 1 auto;
     min-width: 0;
     display: flex;
     align-items: center;
@@ -2293,8 +2321,28 @@
     scrollbar-width: none;
   }
 
+  .compact-tray.is-mode
+    > .compact-tray-tools
+    > .compact-tray-button:has(> .compact-tray-caption) {
+    flex: 1 0 0;
+    min-width: max-content;
+  }
+
+  /* …and a short word still keeps the 44pt target (6px of padding at
+     the narrowest). */
+  .compact-tray.is-mode > .compact-tray-tools .compact-tray-caption {
+    min-width: calc(var(--compact-target) - 6px);
+    text-align: center;
+  }
+
   .compact-tray-tools::-webkit-scrollbar {
     display: none;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .compact-tray .compact-tray-button:has(> .compact-tray-caption):active {
+      transform: none;
+    }
   }
 
   .compact-tray.is-mode
