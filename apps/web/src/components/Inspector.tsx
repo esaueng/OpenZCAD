@@ -453,8 +453,7 @@ export function BodyStats({
     if (!analysisPending || !document) return;
     workerRef.current?.demandAnalysis?.(document, [body.bodyId]);
   }, [analysisPending, document, body.bodyId]);
-  const publishedMass =
-    body.analysis === 'pending' ? undefined : body.massProperties;
+  const publishedMass = body.analysis === 'pending' ? undefined : body.massProperties;
   useEffect(() => {
     if (!massOpen || publishedMass) return;
     let active = true;

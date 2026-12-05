@@ -1977,7 +1977,10 @@ function failedPinError(
   const parts = failedPinParts(document, build, rows, scope).filter(
     ({ component, rowId, bodies }) => {
       const row = rows.failed.get(rowId)!;
-      if (isTransientRowFailure(row) || override.get(component.id) !== rowId)
+      if (
+        isTransientRowFailure(row) ||
+        override.get(component.id) !== rowId
+      )
         return true;
       substituted.push({
         part: rowSubstitution(document, component, rowId, row.failure),
@@ -2008,7 +2011,9 @@ function failedPinError(
         const row = rows.failed.get(rowId)!;
         return isTransientRowFailure(row)
           ? []
-          : [rowSubstitution(document, component, rowId, row.failure)];
+          : [
+              rowSubstitution(document, component, rowId, row.failure)
+            ];
       }),
       { cause: rows.failed.get(parts[0]!.rowId)!.failure.error }
     ),
@@ -2722,11 +2727,7 @@ function assemblyExportBodyIds(
   override: RowOverrideSet = NO_ROW_OVERRIDE
 ): ExportBodies {
   if (!rows)
-    return {
-      bodyIds: [...bodyIds],
-      rowSolids: NO_ROW_SOLIDS,
-      substitutions: []
-    };
+    return { bodyIds: [...bodyIds], rowSolids: NO_ROW_SOLIDS, substitutions: [] };
   const { draw, substituted, standInSubstitutable } = pinnedRowGate(
     document,
     build,
@@ -2815,7 +2816,9 @@ function assemblyExportDraw(
               : null;
           }
         : undefined
-    ).filter((part) => !part.pending && !substituted?.has(part.componentId))
+    ).filter(
+      (part) => !part.pending && !substituted?.has(part.componentId)
+    )
   );
 }
 
@@ -3711,7 +3714,9 @@ function writeStepBodies(
     ...(options.protocol ? { protocol: options.protocol } : {}),
     // #2463: each part written using the active configuration, named in
     // the header's file description.
-    ...(options.description?.length ? { description: options.description } : {})
+    ...(options.description?.length
+      ? { description: options.description }
+      : {})
   };
   const assembly = exportAssembly(
     document,
@@ -4687,7 +4692,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       entry.key.analysisKey !== key.analysisKey ||
       entry.key.solidKey !== key.solidKey ||
       entry.key.strict !== key.strict ||
-      entry.key.recognizedImportedFeatures !== key.recognizedImportedFeatures ||
+      entry.key.recognizedImportedFeatures !==
+        key.recognizedImportedFeatures ||
       entry.key.measuredOpening !== key.measuredOpening ||
       !sameMeasurementProvenance(entry.key.provenanceKey, key.provenanceKey)
     ) {
@@ -4697,10 +4703,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     try {
       const witness = measurementWitness(kernel, shape, key.strict);
       if (
-        witness.solids.reduce(
-          (count, solid) => count + solid.faces.length,
-          0
-        ) !== entry.key.faceHandleCount ||
+        witness.solids.reduce((count, solid) => count + solid.faces.length, 0) !==
+          entry.key.faceHandleCount ||
         JSON.stringify(witness) !== JSON.stringify(entry.key.witness)
       )
         throw new HistoryCacheIntegrityError('Measurement witness disagrees.');
@@ -7232,7 +7236,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         ])
       );
       const importedBodyIds = importedExactBodyIds(document);
-      const bodyRepresentations: Record<BodyId, DerivedBodyRepresentation> = {};
+      const bodyRepresentations: Record<BodyId, DerivedBodyRepresentation> =
+        {};
       const geometryRepresentations: Record<
         BodyId,
         GeometryBodyRepresentation

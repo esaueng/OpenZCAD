@@ -3,11 +3,7 @@ import {
   splitOtherBodyIds,
   transformStampBodyIds
 } from '@openzcad/shared';
-import type {
-  BodyId,
-  DerivedBodyRepresentation,
-  FeatureNode
-} from '@openzcad/shared';
+import type { BodyId, DerivedBodyRepresentation, FeatureNode } from '@openzcad/shared';
 
 /**
  * One committed change to frame for: the body projections from before the
