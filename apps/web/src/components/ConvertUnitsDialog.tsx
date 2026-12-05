@@ -14,7 +14,7 @@ import {
   CONVERT_UNIT_WORDS,
   unitsConversionCollaborationRefusal,
   type UnitsConversionCollaborationState
-} from '../lib/unitsConversion';
+} from '../lib/unitsConversionRefusal';
 import {
   conversionPlaceLabels,
   type ConversionPlace
