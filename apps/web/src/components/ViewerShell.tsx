@@ -194,13 +194,19 @@ interface ViewerShellProps {
   onCloseFrameRateOverlay?: () => void;
   settings: ViewerSettings;
   fitSignal: number;
+  /** When the user last asked for Fit (ModelViewer). */
+  fitRequestedAt?: number;
   /** Increment to finish a spline through the points placed so far. */
   finishSketchCurveSignal?: number;
   autoFrame?: AutoFrameRequest | null;
   creationFrame?: AutoFrameRequest | null;
   /** Asks to keep the model in the clear stage (ModelViewer). */
   clearStageRequests?: readonly ClearStageRequest[];
-  viewRequest: { view: ViewRequestTarget; nonce: number } | null;
+  viewRequest: {
+    view: ViewRequestTarget;
+    nonce: number;
+    requestedAt?: number;
+  } | null;
   normalToFaceRequest: NormalToFaceRequest | null;
   units: string;
   editableBodyIds: string[];
@@ -562,6 +568,7 @@ export function ViewerShell({
   onCloseFrameRateOverlay,
   settings,
   fitSignal,
+  fitRequestedAt,
   finishSketchCurveSignal = 0,
   autoFrame = null,
   creationFrame = null,
@@ -1067,6 +1074,7 @@ export function ViewerShell({
         sectionMoving={sectionMoving}
         analysisOverlay={analysis.overlay}
         fitSignal={fitSignal}
+        fitRequestedAt={fitRequestedAt}
         finishSketchCurveSignal={finishSketchCurveSignal}
         autoFrame={autoFrame}
         creationFrame={creationFrame}

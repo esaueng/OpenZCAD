@@ -1264,6 +1264,12 @@ export interface NormalToFaceRequest {
   topologyId: string;
   /** Makes pressing Space again replay the camera action for the same face. */
   nonce: number;
+  /**
+   * When the user asked for it (`performance.now()` as they acted); the
+   * moment the viewer saw it when absent. An automatic camera move wanted at
+   * or before it yields to it, though its glide waits for the face.
+   */
+  requestedAt?: number;
 }
 
 /**
@@ -1392,6 +1398,12 @@ export interface ModelViewerProps {
   /** Increment to re-fit the camera to the current geometry. */
   fitSignal: number;
   /**
+   * When the user asked for the latest Fit (`performance.now()` as they
+   * acted); the moment the viewer saw it when absent. An automatic camera
+   * move wanted at or before it yields to it (`autoCameraMove`).
+   */
+  fitRequestedAt?: number;
+  /**
    * Increment to finish the spline being placed, open, through its points
    * so far: Enter's job, for a hand with no keyboard (U12 slice 6).
    */
@@ -1417,7 +1429,12 @@ export interface ModelViewerProps {
    */
   clearStageRequests?: readonly ClearStageRequest[];
   /** Set to move the camera to a view target; nonce forces re-runs. */
-  viewRequest: { view: ViewRequestTarget; nonce: number } | null;
+  viewRequest: {
+    view: ViewRequestTarget;
+    nonce: number;
+    /** When the user asked for it, as for `fitRequestedAt`. */
+    requestedAt?: number;
+  } | null;
   /** Set to centre and frame an exact planar face; nonce forces re-runs. */
   normalToFaceRequest: NormalToFaceRequest | null;
   units: string;
@@ -2820,6 +2837,18 @@ function spaceMousePivot(
   return box.isEmpty() ? null : box.getCenter(new THREE.Vector3());
 }
 
+/**
+ * Records the user's own request for a camera move, made at `requestedAt`
+ * (`performance.now()` as they acted; now when not given), for
+ * `autoCameraMove`. Never moves the stamp back.
+ */
+function noteCameraRequest(
+  context: Pick<SceneContext, 'cameraRequestedAt'>,
+  requestedAt = performance.now()
+) {
+  context.cameraRequestedAt = Math.max(context.cameraRequestedAt, requestedAt);
+}
+
 export function startRequestedView(
   context: Pick<
     SceneContext,
@@ -2846,7 +2875,7 @@ export function startRequestedView(
   // first body. Otherwise that body's automatic fit can cancel this glide.
   context.hasFitCamera = true;
   // Nor may a clearance asked for before it replace it (`autoCameraMove`).
-  context.cameraRequestedAt = performance.now();
+  noteCameraRequest(context, request.requestedAt);
   const { camera, controls } = context;
   const target = request.view;
   if (typeof target === 'object' && 'pose' in target && target.instant) {
@@ -2916,6 +2945,7 @@ export function ModelViewer({
   settings,
   exactSection,
   fitSignal,
+  fitRequestedAt,
   finishSketchCurveSignal = 0,
   autoFrame = null,
   creationFrame = null,
@@ -4069,7 +4099,7 @@ export function ModelViewer({
       const action = spaceMouseAction(event);
       if (action?.kind !== 'roll') return;
       // The user's own camera move (`autoCameraMove`).
-      context.cameraRequestedAt = performance.now();
+      noteCameraRequest(context);
       cameraRig.rollView(action.direction);
     });
 
@@ -14533,7 +14563,7 @@ export function ModelViewer({
       }
       // Like F, the user's own camera move (`autoCameraMove`), asked for
       // even with nothing yet to frame.
-      context.cameraRequestedAt = performance.now();
+      noteCameraRequest(context);
       if (bodyGroup.children.length === 0) {
         return;
       }
@@ -19082,7 +19112,7 @@ export function ModelViewer({
         camera.position.distanceTo(target)
       );
       const finishEntry = finishSketchEntryRef.current;
-      context.cameraRequestedAt = performance.now();
+      noteCameraRequest(context);
       context.startCameraTween(
         {
           position: new THREE.Vector3(position.x, position.y, position.z),
@@ -19956,6 +19986,8 @@ export function ModelViewer({
   // drawn, and the camera that move took ended its opening fit (the preview
   // check on #2451), so the Mounting Bracket opened behind History.
   const fitSignalAtMount = useRef(fitSignal);
+  const fitRequestedAtRef = useRef(fitRequestedAt);
+  fitRequestedAtRef.current = fitRequestedAt;
   useEffect(() => {
     const context = contextRef.current;
     // Fit has to include the sketch layer, not just the solids. While a
@@ -19966,9 +19998,9 @@ export function ModelViewer({
     if (!context || fitSignal === fitSignalAtMount.current) {
       return;
     }
-    // Asked for now, even with nothing to frame: a clearance wanted before
-    // it is dropped (`autoCameraMove`).
-    context.cameraRequestedAt = performance.now();
+    // Asked for as the user acted, even with nothing to frame: a clearance
+    // wanted at or before then is dropped (`autoCameraMove`).
+    noteCameraRequest(context, fitRequestedAtRef.current);
     const fitTargets = [
       ...context.bodyGroup.children,
       ...(parameterPreviewController.current?.group.children ?? []),
@@ -20277,7 +20309,7 @@ export function ModelViewer({
         context,
         nonce: normalToFaceRequest.nonce
       };
-      context.cameraRequestedAt = performance.now();
+      noteCameraRequest(context, normalToFaceRequest.requestedAt);
     }
     const body = bodies.find(
       (candidate) => candidate.bodyId === normalToFaceRequest.bodyId

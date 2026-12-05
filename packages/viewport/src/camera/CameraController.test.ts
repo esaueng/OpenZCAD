@@ -639,6 +639,42 @@ describe('CameraController external orbit lifecycle', () => {
     }
   });
 
+  it('notes a held gesture moving the camera, without counting it again', () => {
+    // Re-check of #2712: a View Cube drag begun before a sheet opened and
+    // carried on while it rose read as input from before it, so the sheet's
+    // clearance ran over the view the drag chose once it let go.
+    const { controller } = createController(false);
+    const now = vi.spyOn(performance, 'now');
+    try {
+      now.mockReturnValue(1000);
+      controller.beginOrbitDrag();
+      const serial = controller.inputSerial;
+      expect(controller.inputAt).toBe(1000);
+      now.mockReturnValue(1500);
+      controller.orbitByPixels(30, -12);
+      expect(controller.inputAt).toBe(1500);
+      expect(controller.inputSerial).toBe(serial);
+      // Let go: the release itself moves nothing of the user's.
+      now.mockReturnValue(1600);
+      controller.endOrbitDrag();
+      expect(controller.inputAt).toBe(1500);
+      // A pinch carried on pans and zooms the same way.
+      now.mockReturnValue(2000);
+      controller.beginPinchDrag();
+      now.mockReturnValue(2400);
+      controller.panByPixels(20, 8);
+      expect(controller.inputAt).toBe(2400);
+      // Held still, nothing more is noted.
+      now.mockReturnValue(2800);
+      controller.endOrbitDrag();
+      expect(controller.inputAt).toBe(2400);
+      expect(controller.inputSerial).toBe(serial + 1);
+    } finally {
+      now.mockRestore();
+      controller.dispose();
+    }
+  });
+
   it('starts an orbit from a view straight down without snapping its roll', () => {
     const { controller } = createController(false);
     // Exactly on the pole, world Z is the view axis and fixes no roll, so
@@ -2354,6 +2390,26 @@ describe('CameraController 3D mouse motion', () => {
     expect(controller.perspective.up.toArray()).toEqual(heldUp.toArray());
     expect(controller.controls.target.length()).toBeGreaterThan(1);
     controller.dispose();
+  });
+
+  it('notes a held cap moving the camera, without counting it again', () => {
+    // Re-check of #2712: input carried on through a held gesture is input
+    // made then.
+    const { controller } = createController(false);
+    const now = vi.spyOn(performance, 'now');
+    try {
+      now.mockReturnValue(1000);
+      controller.setSixDofInput({ ...IDLE, tx: 1 });
+      controller.stepSixDof(1_000);
+      const serial = controller.inputSerial;
+      now.mockReturnValue(1500);
+      controller.stepSixDof(1_000 + FRAME_MS);
+      expect(controller.inputAt).toBe(1500);
+      expect(controller.inputSerial).toBe(serial);
+    } finally {
+      now.mockRestore();
+      controller.dispose();
+    }
   });
 
   it('lets a view glide land before a held cap takes over', () => {

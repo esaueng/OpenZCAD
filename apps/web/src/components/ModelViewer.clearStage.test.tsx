@@ -79,6 +79,8 @@ vi.mock('../lib/fitFrame', async (importOriginal) => {
 });
 
 const { CameraController } = await import('@openzcad/viewport');
+const { SPACE_MOUSE_BUTTON } = await import('@openzcad/viewport/space-mouse');
+const { spaceMouse } = await import('../lib/spaceMouse');
 const { ModelViewer } = await import('./ModelViewer');
 const { useClearStageRequests } =
   await import('../hooks/useClearStageRequests');
@@ -285,12 +287,28 @@ function settle() {
 function mount(props = viewerProps()) {
   const ask: { current: RequestClearStage | null } = { current: null };
   const glides = vi.spyOn(CameraController.prototype, 'startTween');
+  // The 3D mouse's keys, as the viewer hears them.
+  const buttons = vi.spyOn(spaceMouse, 'subscribeButtons');
   const view = render(createElement(Stage, { props, ask }));
   settle();
   glides.mockClear();
   const rerender = (next: ModelViewerProps) =>
     view.rerender(createElement(Stage, { props: next, ask }));
-  return { view, ask, glides, rerender };
+  /** Presses the 3D mouse's roll key. */
+  const roll = () => {
+    const listener = buttons.mock.calls.at(-1)?.[0];
+    expect(listener).toBeDefined();
+    act(() =>
+      listener!({
+        button: SPACE_MOUSE_BUTTON.rollClockwise,
+        pressed: true,
+        shift: false,
+        control: false,
+        alt: false
+      })
+    );
+  };
+  return { view, ask, glides, rerender, roll };
 }
 
 /**
@@ -387,6 +405,142 @@ describe('ModelViewer clear-stage request', () => {
     }
   });
 
+  // Re-check of #2712: Fit is stamped as the user asked for it, not as the
+  // viewer's effect saw it: one asked for before the sheet opened, its
+  // effect run after, leaves the clearance to follow its glide.
+  it('keeps it for Fit asked for before the sheet opened', () => {
+    const props = viewerProps();
+    const { view, ask, glides, rerender } = mount(props);
+    try {
+      const requestedAt = clock;
+      clock += 5;
+      const since = clock;
+      clock += 5;
+      rerender({ ...props, fitSignal: 1, fitRequestedAt: requestedAt });
+      act(() => {
+        ask.current!({ since });
+      });
+      settle();
+      // Fit's glide, then the clearance after it.
+      expect(glides).toHaveBeenCalledTimes(2);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  // Re-check of #2712: Fit with nothing yet to frame is still the view the
+  // user asked for, and drops a clearance owed until the model arrives.
+  it('drops it for Fit asked for with nothing to frame', () => {
+    const props = viewerProps();
+    const { view, ask, glides, rerender } = mount({ ...props, bodies: [] });
+    try {
+      const since = clock;
+      act(() => {
+        ask.current!({ since });
+      });
+      settle();
+      clock += 5;
+      rerender({ ...props, bodies: [], fitSignal: 1 });
+      settle();
+      expect(glides).not.toHaveBeenCalled();
+      // The model arrives: the clearance owed for it is the user's no longer.
+      rerender({ ...props, fitSignal: 1 });
+      settle();
+      expect(glides).not.toHaveBeenCalled();
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it('drops it for a normal-to asked for while the sheet rose', () => {
+    const props = viewerProps();
+    const { view, ask, glides, rerender } = mount(props);
+    try {
+      const since = clock;
+      clock += 5;
+      rerender({
+        ...props,
+        normalToFaceRequest: { bodyId: 'plate', topologyId: 'top', nonce: 1 }
+      });
+      act(() => {
+        ask.current!({ since });
+      });
+      settle();
+      // The normal-to glide alone.
+      expect(glides).toHaveBeenCalledTimes(1);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it('drops it for the 3D mouse roll key pressed while the sheet rose', () => {
+    const { view, ask, glides, roll } = mount();
+    try {
+      const since = clock;
+      clock += 5;
+      roll();
+      expect(glides).toHaveBeenCalledTimes(1);
+      act(() => {
+        ask.current!({ since });
+      });
+      settle();
+      // The roll's glide alone.
+      expect(glides).toHaveBeenCalledTimes(1);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  // Re-check of #2712: a View Cube drag begun before the sheet opened and
+  // carried on while it rose read as input from before it, so the clearance
+  // ran over the view the drag chose once it let go.
+  it('drops it for a drag carried on while the sheet rose', () => {
+    const props = viewerProps();
+    const { view, ask, glides } = mount(props);
+    try {
+      const drag = props.orientationDragRef.current!;
+      drag.begin();
+      clock += 5;
+      const since = clock;
+      clock += 5;
+      drag.move(40, -16);
+      act(() => {
+        ask.current!({ since });
+      });
+      settle();
+      drag.move(30, 10);
+      settle();
+      drag.end();
+      settle();
+      expect(glides).not.toHaveBeenCalled();
+    } finally {
+      view.unmount();
+    }
+  });
+
+  // A hand resting on the camera while the guide or sheet opens, moving
+  // nothing, has chosen no view: the clearance follows its release
+  // (preview check on #1969).
+  it('reframes once a drag held still across the sheet lets go', () => {
+    const props = viewerProps();
+    const { view, ask, glides } = mount(props);
+    try {
+      const drag = props.orientationDragRef.current!;
+      drag.begin();
+      clock += 5;
+      act(() => {
+        ask.current!({ since: clock });
+      });
+      settle();
+      expect(glides).not.toHaveBeenCalled();
+      drag.end();
+      settle();
+      expect(glides).toHaveBeenCalledTimes(1);
+    } finally {
+      view.unmount();
+    }
+  });
+
   it('drops it for a projection switched while the sheet rose', () => {
     const props = viewerProps();
     const { view, ask, glides, rerender } = mount(props);
@@ -408,6 +562,49 @@ describe('ModelViewer clear-stage request', () => {
   // Review of #2712: a normal-to asked for before the sheet opened, waiting
   // for its face, was stamped as its glide started, after the sheet opened,
   // and so dropped the clearance.
+  // Re-check of #2712: stamped as the user asked, so one asked for before
+  // the sheet opened whose effect runs after it leaves the clearance.
+  it('keeps it for a normal-to or a view asked for before the sheet opened', () => {
+    const props = viewerProps();
+    const { view, ask, glides, rerender } = mount(props);
+    try {
+      const requestedAt = clock;
+      clock += 5;
+      const since = clock;
+      clock += 5;
+      rerender({
+        ...props,
+        normalToFaceRequest: {
+          bodyId: 'plate',
+          topologyId: 'top',
+          nonce: 1,
+          requestedAt
+        }
+      });
+      act(() => {
+        ask.current!({ since });
+      });
+      settle();
+      expect(glides).toHaveBeenCalledTimes(2);
+      glides.mockClear();
+      const viewAt = clock;
+      clock += 5;
+      const again = clock;
+      clock += 5;
+      rerender({
+        ...props,
+        viewRequest: { view: 'top', nonce: 2, requestedAt: viewAt }
+      });
+      act(() => {
+        ask.current!({ since: again });
+      });
+      settle();
+      expect(glides).toHaveBeenCalledTimes(2);
+    } finally {
+      view.unmount();
+    }
+  });
+
   it('keeps it for a normal-to asked for before the sheet opened', () => {
     const props = viewerProps();
     const { view, ask, glides, rerender } = mount({ ...props, bodies: [] });

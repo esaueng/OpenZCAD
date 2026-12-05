@@ -618,13 +618,22 @@ export class CameraController {
   }
 
   /**
-   * When `inputSerial` last moved (`performance.now()`), or `-Infinity`. A
-   * move wanted at some moment, and acted on later, compares this with that
-   * moment: input made since it, even input that never held the camera and
-   * came before the move was handed over, says the user chose the view.
+   * When the user last moved the camera (`performance.now()`), or
+   * `-Infinity`: when `inputSerial` last counted, or later, as a gesture
+   * held since moves it. A move wanted at some moment, and acted on later,
+   * compares this with that moment: input made since it, even input that
+   * never held the camera, came before the move was handed over, or carried
+   * on a gesture begun before it, says the user chose the view. A gesture
+   * held still since then is not counted again, so releasing it lets the
+   * move run (review of #2712).
    */
   get inputAt(): number {
     return this.lastInputAt;
+  }
+
+  /** A held gesture moved the camera: time only, not another count. */
+  private noteHeldInput() {
+    if (this.gestureActive) this.lastInputAt = performance.now();
   }
 
   /** Each count also notes when it was made, for `inputAt`. */
@@ -659,6 +668,9 @@ export class CameraController {
 
   /** Keeps the live pose current while parking durability on the settle path. */
   private handleOrbitChange = () => {
+    // Pointer, touch, View Cube and 3D mouse motion all move the camera
+    // through the controls' update, which reports each change here.
+    this.noteHeldInput();
     this.followOrthographic();
     this.emitViewChange();
     if (!this.flushingSettle) {
