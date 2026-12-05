@@ -471,6 +471,27 @@ describe('agent channel frames', () => {
     await expect(ended).resolves.toBeUndefined();
   });
 
+  it('stops sending as soon as the transport ends', async () => {
+    const { shim, tab } = await pair();
+    const frame = await shim.seal(text('pending request'));
+    const closeFrame = await shim.close();
+    // A tool response is being sealed when the socket closes, while the
+    // peer's frames are still being opened.
+    const sealing = tab.seal(text('in flight'));
+    const opening = [tab.open(frame), tab.open(closeFrame)];
+    const ended = tab.transportEnded();
+    await refusedWith(sealing, 'closed');
+    await refusedWith(tab.seal(text('after the end')), 'closed');
+    await refusedWith(tab.close(), 'closed');
+    // The receive side still drains and judges the end orderly.
+    await expect(Promise.all(opening)).resolves.toEqual([
+      { kind: 'data', payload: text('pending request') },
+      { kind: 'close' }
+    ]);
+    await expect(ended).resolves.toBeUndefined();
+    expect(tab.ended).toBe(true);
+  });
+
   it('never releases a frame sealed while a refusal ended the session', async () => {
     const { shim } = await pair();
     const own = await shim.seal(text('reflected'));

@@ -182,7 +182,9 @@ frame  = header ‖ AES-256-GCM(K_dir, IV, AAD, payload)
   received message, ends both directions. The session has ended once both
   directions have closed.
 - **Truncation.** When the transport ends, the endpoint calls
-  `transportEnded()`. It is queued behind every `open` already called, so a
+  `transportEnded()`. Sending stops at once: a later `seal` or `close`, and
+  a `seal` whose encryption is still in flight, is refused as `closed`.
+  The truncation check is queued behind every `open` already called, so a
   close frame still being authenticated when the socket closes counts.
   Unless one of those frames was the peer's close, it is refused as
   `truncated`. An attacker who cuts the stream can therefore stop the

@@ -777,9 +777,10 @@ export interface AgentChannelSession {
   /** Authenticates and decrypts the next frame from the peer. */
   open(frame: Uint8Array): Promise<AgentChannelMessage>;
   /**
-   * Call when the transport closes. It runs after every `open` already
-   * called, and is refused as `truncated` (ending the session) unless one
-   * of them was the peer's authenticated close.
+   * Call when the transport closes. Sending stops at once (a seal in
+   * flight is refused as `closed`). The check runs after every `open`
+   * already called, and is refused as `truncated` (ending the session)
+   * unless one of them was the peer's authenticated close.
    */
   transportEnded(): Promise<void>;
 }
@@ -804,6 +805,7 @@ class Session implements AgentChannelSession {
   #receiveSequence = 0;
   #sendClosed = false;
   #receiveClosed = false;
+  #transportGone = false;
   #failure: AgentChannelError | null = null;
   #sendQueue: Promise<unknown> = Promise.resolve();
   #receiveQueue: Promise<unknown> = Promise.resolve();
@@ -869,6 +871,9 @@ class Session implements AgentChannelSession {
   }
 
   transportEnded(): Promise<void> {
+    // Nothing more can be sent from now on, and a seal in flight is not
+    // released.
+    this.#transportGone = true;
     // Queued behind the frames already handed to `open`: a close frame
     // still being authenticated when the socket closes is not a cut.
     return this.#queueReceive(async () => {
@@ -902,6 +907,9 @@ class Session implements AgentChannelSession {
     if (this.#failure) {
       refuse('closed', 'The channel ended after a refusal', this.#failure);
     }
+    if (direction === 'send' && this.#transportGone) {
+      refuse('closed', 'The transport already ended');
+    }
     if (direction === 'send' ? this.#sendClosed : this.#receiveClosed) {
       refuse(
         'closed',
@@ -928,10 +936,13 @@ class Session implements AgentChannelSession {
         concatBytes(LABEL_FRAME, header),
         plaintext
       );
-      // A refusal while this encrypted ends the session: its frame must
+      // A refusal or a transport end while this encrypted: its frame must
       // not reach the caller to be sent.
       if (this.#failure) {
         refuse('closed', 'The channel ended after a refusal', this.#failure);
+      }
+      if (this.#transportGone) {
+        refuse('closed', 'The transport ended while this frame was sealed');
       }
       return concatBytes(header, sealed);
     } finally {
