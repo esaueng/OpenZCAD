@@ -1649,11 +1649,19 @@ export function DisplayUnitsRow({
   onChange,
   disabledReason,
   onConvertStored,
-  convertDisabledReason
-}: NonNullable<TopBarProps['displayUnits']>) {
+  convertDisabledReason,
+  omitPlainNote = false
+}: NonNullable<TopBarProps['displayUnits']> & {
+  /**
+   * Leaves out the note while shown and stored units agree (the phone's
+   * project sheet: the chosen unit already says what lengths read in).
+   */
+  omitPlainNote?: boolean;
+}) {
   const labelId = useId();
   const noteId = useId();
   const disabled = Boolean(disabledReason);
+  const showNote = !omitPlainNote || shown !== stored;
   return (
     <>
       <div className="topbar-menu-sep" />
@@ -1664,7 +1672,7 @@ export function DisplayUnitsRow({
         className="topbar-units"
         role="radiogroup"
         aria-labelledby={labelId}
-        aria-describedby={noteId}
+        aria-describedby={showNote ? noteId : undefined}
         // A native radio group's keys: Tab reaches the chosen unit only,
         // and the arrows move to the next one and choose it.
         onKeyDown={(event) => {
@@ -1705,11 +1713,13 @@ export function DisplayUnitsRow({
           </button>
         ))}
       </div>
-      <small className="topbar-units-note" id={noteId}>
-        {shown === stored
-          ? `Lengths are shown and typed in ${displayLengthName(shown)}.`
-          : `Shown in ${displayLengthName(shown)}, stored in ${displayLengthName(stored)}. Sizes stay exact.`}
-      </small>
+      {showNote ? (
+        <small className="topbar-units-note" id={noteId}>
+          {shown === stored
+            ? `Lengths are shown and typed in ${displayLengthName(shown)}.`
+            : `Shown in ${displayLengthName(shown)}, stored in ${displayLengthName(stored)}. Sizes stay exact.`}
+        </small>
+      ) : null}
       {onConvertStored ? (
         <button
           type="button"

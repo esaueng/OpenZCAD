@@ -15,6 +15,7 @@ import {
   objectCount
 } from './ObjectsPanel';
 import { useObjectsView } from './panelViews';
+import { CompactCommandRowContext } from '../compact/compactSlots';
 
 function feature(
   index: number,
@@ -47,6 +48,23 @@ type PanelProps = Omit<ComponentProps<typeof ObjectsPanel>, 'view'>;
 
 function Harness(props: PanelProps) {
   return <ObjectsPanel {...props} view={useObjectsView()} />;
+}
+
+function emptyPanelProps(): PanelProps {
+  return {
+    features: [],
+    representations: {},
+    parameterValues: {},
+    selectedFeatureNodeId: null,
+    selectedSketchProfileId: null,
+    selectedBodyIds: [],
+    hiddenBodyIds: new Set(),
+    hiddenSketchIds: new Set(),
+    onSelectFeature: vi.fn(),
+    onSelectBody: vi.fn(),
+    onToggleBodyVisibility: vi.fn(),
+    onToggleSketchVisibility: vi.fn()
+  };
 }
 
 function renderPanel(overrides: Partial<PanelProps> = {}) {
@@ -334,6 +352,33 @@ describe('ObjectsPanel', () => {
     expect(
       objectCount({ features: [], representations: {}, parameterValues: {} })
     ).toBe(0);
+  });
+
+  it('keeps an empty list to its first sentence on the phone', () => {
+    const { rerender } = render(
+      <CompactCommandRowContext.Provider value={{ host: null, report() {} }}>
+        <Harness {...emptyPanelProps()} />
+      </CompactCommandRowContext.Provider>
+    );
+    expect(screen.getByText('No objects yet.')).toHaveAttribute(
+      'role',
+      'listitem'
+    );
+    expect(screen.queryByText(/to get started/)).toBeNull();
+    // A search that finds nothing says so in full.
+    rerender(
+      <CompactCommandRowContext.Provider value={{ host: null, report() {} }}>
+        <Harness
+          {...emptyPanelProps()}
+          incoming={{ verb: 'Importing', fileName: 'Fixture.step' }}
+        />
+      </CompactCommandRowContext.Provider>
+    );
+    expect(
+      screen.getByText(
+        'Importing Fixture.step. Its objects appear here once it’s built.'
+      )
+    ).toBeVisible();
   });
 
   it('filters by type and name without touching selection', async () => {

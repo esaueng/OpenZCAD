@@ -4681,7 +4681,10 @@ export function StartScreen({
                   // tab is about sharing, whatever else is on the shelves.
                   <>
                     <strong>Nothing shared yet</strong>
-                    <span>Shared projects show up here.</span>
+                    {/* The phone's title says it all (4 Dec 2026 review). */}
+                    {compact ? null : (
+                      <span>Shared projects show up here.</span>
+                    )}
                   </>
                 ) : shelf === 'active' && partsElsewhere ? (
                   <>
@@ -4691,7 +4694,9 @@ export function StartScreen({
                 ) : firstProjectPrompt ? (
                   <>
                     <strong>No projects yet</strong>
-                    <span>Start fresh, or try a demo below.</span>
+                    {compact ? null : (
+                      <span>Start fresh, or try a demo below.</span>
+                    )}
                     <div className="start-empty-actions">
                       <button
                         type="button"
@@ -4707,14 +4712,19 @@ export function StartScreen({
                 ) : shelf === 'archived' ? (
                   <>
                     <strong>Nothing archived.</strong>
-                    <span>Archive projects to keep them out of the grid.</span>
+                    {compact ? null : (
+                      <span>
+                        Archive projects to keep them out of the grid.
+                      </span>
+                    )}
                   </>
                 ) : (
                   <>
                     <strong>Nothing in the trash.</strong>
                     <span>
-                      Deleted projects wait here for {TRASH_RETENTION_DAYS} days
-                      before they are destroyed.
+                      {compact
+                        ? `Deleted projects stay ${TRASH_RETENTION_DAYS} days, then are destroyed.`
+                        : `Deleted projects wait here for ${TRASH_RETENTION_DAYS} days before they are destroyed.`}
                     </span>
                   </>
                 )}

@@ -258,7 +258,7 @@ export function ImageExportDialog({
 
         {kind === 'png' ? (
           <>
-            <p className="export-dialog-scope">
+            <p className="export-dialog-scope is-render-scope">
               Renders {viewScopeLabel} from the current camera, without gizmos
               or selection highlights.
             </p>

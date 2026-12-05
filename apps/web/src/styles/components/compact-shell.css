@@ -2949,6 +2949,23 @@
   box-shadow: none;
 }
 
+/* The sheet's own title and close already say Comments: the panel's head
+   would repeat both (4 Dec 2026 review). */
+.compact-panel-body > .comments-panel > .comments-panel-head {
+  display: none;
+}
+
+/* Lines a phone's dialog can do without (4 Dec 2026 review): the image
+   export's render scope, and the mesh export's note that its check is
+   optional, which its button already shows. */
+[data-shell='compact']
+  :is(
+    .export-dialog-scope.is-render-scope,
+    .export-dialog-hint.is-optional-check
+  ) {
+  display: none;
+}
+
 .compact-panel-list {
   display: flex;
   flex-direction: column;
