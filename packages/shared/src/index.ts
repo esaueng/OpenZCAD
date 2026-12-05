@@ -662,12 +662,16 @@ export type SketchCompositeId = Brand<string, 'SketchCompositeId'>;
 // An older client would cut by the first plane only and lose the rest, so it
 // must refuse the document. Additive: earlier documents open unchanged.
 // Builds on v169 (#2732).
+// v171 adds D01 custom drawing views (`customFrame` on a drawing view): a
+// view looking along any stored direction, made from the 3D camera or typed
+// angles. An older client would draw it as the isometric, so it must refuse
+// the document. Additive: earlier documents open unchanged. Builds on v170.
 // v172 adds the F01 extrude start plane (`startPlane` on an extrude): the
 // extrusion starts at a datum plane or planar face parallel to the sketch,
 // re-found at every rebuild, instead of at the sketch plane. An older client
 // would build it from the sketch plane, so it must refuse the document.
 // Additive: absent starts on the sketch plane, and earlier documents open
-// unchanged. Builds on v170; v171 is claimed by #2751.
+// unchanged. Builds on v171 (#2751).
 export const PROJECT_DOCUMENT_SCHEMA_VERSION = 172 as const;
 /** M04 (v133): a section vertex a loft connection starts from. */
 export type LoftConnectionVertex =

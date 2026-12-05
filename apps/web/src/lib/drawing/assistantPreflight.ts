@@ -10,10 +10,10 @@ import type {
 } from '@openzcad/ai-contracts';
 import { findDrawingSheet } from '@openzcad/document-core';
 import {
-  DRAWING_VIEW_LABELS,
   type DrawingAnnotation,
   type DrawingSheet,
-  type ProjectDocument
+  type ProjectDocument,
+  drawingViewOrientationLabel
 } from '@openzcad/shared';
 import {
   drawingProposalProblems,
@@ -176,7 +176,7 @@ export function preflightDrawingPatch(
     const names = new Map(
       (current?.views ?? []).map((view) => [
         view.viewId as string,
-        `the ${DRAWING_VIEW_LABELS[view.orientation]} view`
+        `the ${drawingViewOrientationLabel(view)} view`
       ])
     );
     const scoped = scopedAutoDimensions(

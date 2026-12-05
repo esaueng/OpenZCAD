@@ -28337,7 +28337,9 @@ export function App() {
   async function handleUpdateSketchEntity(
     data: SketchObjectData,
     verb: 'Edit' | 'Move' | 'Rotate' = 'Edit',
-    capturedObjectId?: string
+    capturedObjectId?: string,
+    /** S07: the relation a viewport drag was released onto. */
+    relation?: SketchConstraintData
   ): Promise<boolean> {
     const base = managerRef.current?.document;
     // A viewport drag names the object it captured at release; an editor
@@ -28360,15 +28362,17 @@ export function App() {
     setSketchEditError(null);
     setSketchDiagnosticPoints([]);
     try {
-      const { sketchEntityEditCommands } = await import('./lib/sketch/editing');
-      const commands = await sketchEntityEditCommands(
+      const { sketchDragMoveCommands } = await import('./lib/sketch/editing');
+      const dragged = await sketchDragMoveCommands(
         base,
         sketchId,
         objectId,
         nextData,
+        relation,
         (document, id, anchor) =>
           geometry.solveSketch(document, id, anchor ? { anchor } : undefined)
       );
+      const { commands } = dragged;
       if (
         await commitSketchEdit(
           base,
@@ -28378,10 +28382,13 @@ export function App() {
           target.raceObjectId
         )
       ) {
+        if (dragged.constraintIds.length)
+          setRecentInferredConstraintIds(dragged.constraintIds);
         setStatus(
-          verb === 'Edit'
-            ? `Updated ${data.objectKind} geometry.`
-            : `${verb === 'Move' ? 'Moved' : 'Rotated'} ${data.objectKind}.`
+          dragged.status ??
+            (verb === 'Edit'
+              ? `Updated ${data.objectKind} geometry.`
+              : `${verb === 'Move' ? 'Moved' : 'Rotated'} ${data.objectKind}.`)
         );
         setSketchSolveStatus(null);
         return true;
@@ -33311,8 +33318,15 @@ export function App() {
         inPlace.handles.find((handle) => handle.valueId === valueId)?.label ??
         valueSpec.label,
       // A parametric value opens as its expression, and comes back as one
-      // if entry is canceled.
-      initial: entry.typed ?? raw ?? keypadText(value),
+      // if entry is canceled. U01: a chip that reads text for a number Done
+      // does not commit (an untouched tapped through-hole's whole bore)
+      // opens empty, so Enter cannot store the arrow's estimate.
+      initial:
+        entry.typed ??
+        raw ??
+        (inPlace.handles.find((handle) => handle.valueId === valueId)?.reading
+          ? ''
+          : keypadText(value)),
       selectInitial: entry.typed === undefined,
       unitKind: valueSpec.unit,
       baseline: value,
@@ -33720,8 +33734,12 @@ export function App() {
         // A handle that names its own direction ("Y count") reads it first,
         // as a length's chip reads its label.
         const label = handle.label ?? valueSpec?.label ?? '';
-        const format =
-          valueSpec?.unit === 'angle'
+        // U01: a value Done does not commit as shown (an untouched tapped
+        // through-hole's whole-bore thread) reads what it commits instead.
+        const reading = handle.reading;
+        const format = reading
+          ? () => `${label} ${reading}`.trim()
+          : valueSpec?.unit === 'angle'
             ? (value: number) => `${round(value)}°`
             : valueSpec?.label === '×'
               ? (value: number) => `× ${round(value)}`
@@ -33744,13 +33762,15 @@ export function App() {
             ? {}
             : { max: handle.max ?? valueSpec!.max! }),
           format,
-          describe: (value: number) =>
-            commandChipName(
-              label,
-              round(value),
-              valueSpec?.unit,
-              inPlaceShownName
-            )
+          describe: reading
+            ? () => `${label} ${reading}`.trim()
+            : (value: number) =>
+                commandChipName(
+                  label,
+                  round(value),
+                  valueSpec?.unit,
+                  inPlaceShownName
+                )
         };
       }),
     // The viewer keys its rigs on `key`, so a value change here only moves
@@ -45709,8 +45729,8 @@ export function App() {
               !geometryBusy
             }
             onSketchMoveChange={dispatchInteraction}
-            onSketchMoveCommit={(objectId, data, verb) =>
-              handleUpdateSketchEntity(data, verb, objectId)
+            onSketchMoveCommit={(objectId, data, verb, relation) =>
+              handleUpdateSketchEntity(data, verb, objectId, relation)
             }
             onSketchSelectionMoveCommit={handleMoveSketchSelection}
             onSketchSelectObject={(
@@ -47235,6 +47255,7 @@ export function App() {
                 onActiveSheetChange={setDrawingActiveSheetId}
                 previewAnnotations={shownDrawingPreview}
                 onToolBridge={setDrawingTools}
+                readCameraPose={() => projectViewSnapshot()?.camera ?? null}
               />
             </Suspense>
           </ErrorBoundary>

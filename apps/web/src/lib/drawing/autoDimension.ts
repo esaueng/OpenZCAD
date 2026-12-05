@@ -1,7 +1,6 @@
 import {
   drawingViewFrame,
   isDrawingDimension,
-  DRAWING_VIEW_LABELS,
   MAX_DRAWING_ANNOTATIONS,
   createDrawingAnnotationId,
   drawingPaperMm,
@@ -20,7 +19,8 @@ import {
   type FaceTopology,
   type UnitSystem,
   type Vector3,
-  drawingViewHasOwnFrame
+  drawingViewHasOwnFrame,
+  drawingViewOrientationLabel
 } from '@openzcad/shared';
 import {
   annotationAnchor,
@@ -1742,7 +1742,7 @@ const VIEW_LABEL_GAP_MM = 3;
 const VIEW_LABEL_SIZE_MM = 4;
 function viewLabelRect(view: DrawingView, box: AnnotationBox): Rect | null {
   if (view.section) return null;
-  const name = DRAWING_VIEW_LABELS[view.orientation];
+  const name = drawingViewOrientationLabel(view);
   return {
     minX: box.x - 0.5,
     maxX: box.x + 0.62 * VIEW_LABEL_SIZE_MM * name.length + 0.5,

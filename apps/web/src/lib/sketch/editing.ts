@@ -14,6 +14,7 @@ import type {
   EntityId,
   ParamValue,
   ProjectDocument,
+  SketchConstraintData,
   SketchId,
   SketchObjectData
 } from '@openzcad/shared';
@@ -28,6 +29,11 @@ import {
   solvedSketchUpdates,
   solveStatusLabel
 } from './applySolve';
+import {
+  SKETCH_DRAG_RELATION_NAMES,
+  sketchRelationStated,
+  type SketchDragRelationKind
+} from './dragRelations';
 
 function apply(document: ProjectDocument, commands: AnyCommand[]) {
   return commands.reduce((current, command) => {
@@ -140,6 +146,104 @@ export async function sketchEntityEditCommands(
     [{ objectId, data }],
     solve
   );
+}
+
+/** What a single entity's drag commits, and how the status line names it. */
+export interface SketchDragMovePlan {
+  commands: AnyCommand[];
+  /** The relation the drag added, for showing its glyph (S08 visibility). */
+  constraintIds: string[];
+  /** The status line when a relation was asked for; null otherwise. */
+  status: string | null;
+}
+
+const DRAG_RELATION_KINDS: Partial<
+  Record<SketchConstraintData['constraintKind'], SketchDragRelationKind>
+> = {
+  coincident: 'coincident',
+  midpoint: 'midpoint',
+  'point-on-object': 'on-curve'
+};
+
+/**
+ * S07: a single entity dragged and released onto a snap, with the relation
+ * that snap means (`sketchDragRelation`), as one edit and one undo step. The
+ * relation is not added when the sketch already states it, or when the
+ * solver finds it redundant with what the sketch already holds (the same
+ * settling a drawing commit's inferred relations get). A relation the solve
+ * cannot keep is left out and named, and the move lands as a plain move:
+ * the drag is never lost to the relation it suggested. With no relation
+ * this is `sketchEntityEditCommands`.
+ */
+export async function sketchDragMoveCommands(
+  base: ProjectDocument,
+  sketchId: SketchId,
+  objectId: EntityId,
+  data: SketchObjectData,
+  relation: SketchConstraintData | undefined,
+  solve: (
+    document: ProjectDocument,
+    sketchId: SketchId,
+    anchor?: SketchSolveAnchor
+  ) => Promise<SketchSolveOutcome>
+): Promise<SketchDragMovePlan> {
+  const plain = () =>
+    sketchEntityEditCommands(base, sketchId, objectId, data, solve);
+  const kind = relation && DRAG_RELATION_KINDS[relation.constraintKind];
+  if (!relation || !kind) {
+    return { commands: await plain(), constraintIds: [], status: null };
+  }
+  const name = SKETCH_DRAG_RELATION_NAMES[kind];
+  const moved = `Moved ${data.objectKind}`;
+  const holds = async () => ({
+    commands: await plain(),
+    constraintIds: [],
+    status: `${moved}. The sketch already holds it there, so no ${name} relation was added.`
+  });
+  if (
+    sketchRelationStated(
+      findSketch(base, sketchId)?.constraints ?? [],
+      relation
+    )
+  )
+    return holds();
+  const label = `Move ${data.objectKind}`;
+  const add = commandFactories.addSketchConstraint(
+    { sketchId, constraint: relation },
+    label
+  );
+  const { settleOptionalRelations } = await import('./modify');
+  const settled = await settleOptionalRelations(
+    base,
+    sketchId,
+    [commandFactories.updateSketchObject({ sketchId, objectId, data }, label)],
+    [add],
+    solve
+  );
+  if (!settled.includes(add)) return holds();
+  try {
+    const commands = await sketchEntitiesEditCommands(
+      base,
+      sketchId,
+      [{ objectId, data }],
+      solve,
+      label,
+      [add]
+    );
+    return {
+      commands,
+      constraintIds: [String(add.payload.ids!.constraintId)],
+      status: `${moved}. Added ${name}: select its glyph and press Delete to remove it.`
+    };
+  } catch (error) {
+    const commands = await plain();
+    const reason = error instanceof Error ? ` ${error.message}` : '';
+    return {
+      commands,
+      constraintIds: [],
+      status: `${moved}. The ${name} relation could not be kept, so none was added.${reason}`
+    };
+  }
 }
 
 /**

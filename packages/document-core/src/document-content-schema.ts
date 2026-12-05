@@ -461,6 +461,35 @@ function hasDrawingViewScale(drawings: unknown): boolean {
   );
 }
 
+/**
+ * D01 custom drawing views: an earlier reader would draw a custom view as
+ * the isometric.
+ */
+export const DRAWING_CUSTOM_VIEW_SCHEMA_VERSION = 171;
+
+export function assertDrawingCustomViewSchema(version: unknown): void {
+  assertMinimumProjectSchema(
+    version,
+    DRAWING_CUSTOM_VIEW_SCHEMA_VERSION,
+    'Custom drawing views'
+  );
+}
+
+function hasDrawingCustomView(drawings: unknown): boolean {
+  return (
+    record(drawings) &&
+    Array.isArray(drawings.sheets) &&
+    drawings.sheets.some(
+      (sheet) =>
+        record(sheet) &&
+        Array.isArray(sheet.views) &&
+        sheet.views.some(
+          (view) => record(view) && view.customFrame !== undefined
+        )
+    )
+  );
+}
+
 /** AS03: any view of a drawing section is drawn exploded. */
 function hasDrawingExplodedView(drawings: unknown): boolean {
   return (
@@ -1472,6 +1501,17 @@ export function assertDocumentContentCommandSchema(
     )
       assertDrawingViewScaleSchema(document.schemaVersion);
     if (
+      record(command.payload) &&
+      ((command.kind === 'drawing.view.update' &&
+        command.payload.customFrame !== undefined) ||
+        (command.kind === 'drawing.view.add' &&
+          record(command.payload.view) &&
+          command.payload.view.customFrame !== undefined) ||
+        (command.kind === 'drawing.sheet.add' &&
+          hasDrawingCustomView({ sheets: [command.payload.sheet] })))
+    )
+      assertDrawingCustomViewSchema(document.schemaVersion);
+    if (
       (command.kind === 'drawing.view.update' &&
         record(command.payload) &&
         command.payload.exploded !== undefined) ||
@@ -1923,6 +1963,16 @@ export function assertDocumentContentSchema(document: ProjectDocument): void {
           hasDrawingViewScale(change.after))
       )
         assertDrawingViewScaleSchema(document.schemaVersion);
+  if (hasDrawingCustomView(document.drawings))
+    assertDrawingCustomViewSchema(document.schemaVersion);
+  for (const entry of document.editHistory?.entries ?? [])
+    for (const change of entry.changes)
+      if (
+        change.field === 'drawings' &&
+        (hasDrawingCustomView(change.before) ||
+          hasDrawingCustomView(change.after))
+      )
+        assertDrawingCustomViewSchema(document.schemaVersion);
   if (hasDrawingExplodedView(document.drawings))
     assertDrawingExplodedViewSchema(document.schemaVersion);
   for (const entry of document.editHistory?.entries ?? [])
