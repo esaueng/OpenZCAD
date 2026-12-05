@@ -881,7 +881,16 @@ export function isSilhouetteSurfaceType(
 export function silhouetteFaceFromTopology(
   face: Pick<FaceTopology, 'geometry' | 'triangleStart' | 'triangleCount'>,
   edges: readonly EdgeTopology[],
-  mesh: Pick<DerivedBodyRepresentation, 'mesh'>['mesh'] | undefined
+  mesh: Pick<DerivedBodyRepresentation, 'mesh'>['mesh'] | undefined,
+  /**
+   * For a sphere: every patch of the same sphere in the body, the face
+   * included (`sphereSiblingFaces`), whose region the outline traces, since
+   * the seams joining them bound nothing. `edges` are then all of theirs.
+   */
+  patches: readonly Pick<
+    FaceTopology,
+    'geometry' | 'triangleStart' | 'triangleCount'
+  >[] = [face]
 ): SilhouetteFace {
   const geometry = face.geometry;
   const type = geometry?.surfaceType.toLowerCase() ?? 'unknown';
@@ -928,11 +937,47 @@ export function silhouetteFaceFromTopology(
     boundary: edges
       .filter((edge) => edge.displayRole !== 'seam')
       .map((edge) => projectableCurveFromTopology(edge)),
-    interior: surface.kind === 'sphere' ? meshCentroids(face, mesh) : [],
-    ...(surface.kind === 'sphere' && geometry?.area !== undefined
-      ? { area: geometry.area }
+    interior:
+      surface.kind === 'sphere'
+        ? patches.flatMap((patch) => meshCentroids(patch, mesh))
+        : [],
+    ...(surface.kind === 'sphere' &&
+    patches.every((patch) => patch.geometry?.area !== undefined)
+      ? {
+          area: patches.reduce((sum, patch) => sum + patch.geometry!.area, 0)
+        }
       : {})
   };
+}
+
+/**
+ * The patches of one sphere in a body (the face included): faces whose
+ * exact sphere has the same centre and radius. A seam joins them and bounds
+ * nothing, so a sphere outline is traced over their region together.
+ */
+export function sphereSiblingFaces<T extends Pick<FaceTopology, 'geometry'>>(
+  face: T,
+  faces: readonly T[]
+): T[] {
+  const center = face.geometry?.sphereCenter;
+  const radius = face.geometry?.radius;
+  if (
+    face.geometry?.surfaceType.toLowerCase() !== 'sphere' ||
+    !center ||
+    radius === undefined
+  ) {
+    return [face];
+  }
+  const tolerance = radius * ON_SURFACE_RELATIVE;
+  return faces.filter(
+    (candidate) =>
+      candidate === face ||
+      (candidate.geometry?.surfaceType.toLowerCase() === 'sphere' &&
+        candidate.geometry.sphereCenter !== undefined &&
+        candidate.geometry.radius !== undefined &&
+        Math.abs(candidate.geometry.radius - radius) <= tolerance &&
+        length(sub(candidate.geometry.sphereCenter, center)) <= tolerance)
+  );
 }
 
 function meshCentroids(

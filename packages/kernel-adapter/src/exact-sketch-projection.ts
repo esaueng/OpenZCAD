@@ -535,46 +535,71 @@ export function silhouetteFaceOf(
     Array.from(kernel.getSolidFaces(candidate)).includes(face)
   );
   const edgeToFaces = solid === undefined ? {} : edgeToFaceMapOf(kernel, solid);
-  const boundary = [...new Set(kernel.getFaceEdges(face))]
+  // A sphere is traced over all its patches in the solid, as the browser
+  // reads the published faces (`sphereSiblingFaces`): the seams joining them
+  // bound nothing. Any other face alone.
+  const patches =
+    surface.kind === 'sphere' && solid !== undefined
+      ? Array.from(kernel.getSolidFaces(solid)).filter((candidate) => {
+          if (candidate === face) return true;
+          if (kernel.getSurfaceType(candidate) !== 'sphere') return false;
+          let other: Record<string, unknown>;
+          try {
+            other = (JSON.parse(kernel.getAnalyticSurfaceParams(candidate)) ??
+              {}) as Record<string, unknown>;
+          } catch {
+            return false;
+          }
+          const otherCenter = finitePoint(other.center);
+          const otherRadius = number(other.radius);
+          const tolerance = surface.radius * 1e-6;
+          return (
+            otherCenter !== null &&
+            otherRadius !== null &&
+            Math.abs(otherRadius - surface.radius) <= tolerance &&
+            Math.hypot(
+              otherCenter.x - surface.center.x,
+              otherCenter.y - surface.center.y,
+              otherCenter.z - surface.center.z
+            ) <= tolerance
+          );
+        })
+      : [face];
+  const boundary = [
+    ...new Set(
+      patches.flatMap((patch) => Array.from(kernel.getFaceEdges(patch)))
+    )
+  ]
     .filter((edge) => brepEdgeDisplayRole(kernel, edge, edgeToFaces) !== 'seam')
     .map((edge) => projectableEdgeCurve(kernel, edge));
   const interior: Vec3[] = [];
+  let area = 0;
   if (surface.kind === 'sphere') {
-    const mesh = kernel.tessellateFace(face, MEASUREMENT_DEFLECTION);
-    try {
-      const { positions, indices } = mesh;
-      for (let index = 0; index + 2 < indices.length; index += 3) {
-        const corner = (k: number) => indices[index + k]! * 3;
-        interior.push({
-          x:
-            (positions[corner(0)]! +
-              positions[corner(1)]! +
-              positions[corner(2)]!) /
-            3,
-          y:
-            (positions[corner(0) + 1]! +
-              positions[corner(1) + 1]! +
-              positions[corner(2) + 1]!) /
-            3,
-          z:
-            (positions[corner(0) + 2]! +
-              positions[corner(1) + 2]! +
-              positions[corner(2) + 2]!) /
-            3
-        });
+    for (const patch of patches) {
+      // The published face area, from the same measurement (I01 cap side).
+      area += kernel.faceArea(patch, MEASUREMENT_DEFLECTION);
+      const mesh = kernel.tessellateFace(patch, MEASUREMENT_DEFLECTION);
+      try {
+        const { positions, indices } = mesh;
+        for (let index = 0; index + 2 < indices.length; index += 3) {
+          const corner = (k: number) => indices[index + k]! * 3;
+          const mean = (axis: number) =>
+            (positions[corner(0) + axis]! +
+              positions[corner(1) + axis]! +
+              positions[corner(2) + axis]!) /
+            3;
+          interior.push({ x: mean(0), y: mean(1), z: mean(2) });
+        }
+      } finally {
+        mesh.free();
       }
-    } finally {
-      mesh.free();
     }
   }
-  // The published face area, from the same measurement (I01 cap side).
   return {
     surface,
     boundary,
     interior,
-    ...(surface.kind === 'sphere'
-      ? { area: kernel.faceArea(face, MEASUREMENT_DEFLECTION) }
-      : {})
+    ...(surface.kind === 'sphere' ? { area } : {})
   };
 }
 

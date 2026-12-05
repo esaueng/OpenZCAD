@@ -607,6 +607,80 @@ describe('linked ellipse, spline and outline projection in the exact build', () 
     }
   }, 120_000);
 
+  it('traces a sphere sliced by a slab as its zone, over both patches', async () => {
+    // Fourth re-check regression: a radius-20 sphere intersected with the
+    // slab −4 ≤ z ≤ 4 keeps two patches joined at the equator seam. Each
+    // patch alone sees one rim; together they are the zone between both,
+    // whose outline from the side is two arcs of 2·asin(4/20) each.
+    let document = addPrimitiveFeature(blank(), {
+      name: 'Ball',
+      primitiveKind: 'sphere',
+      dimensions: { radius: 20 }
+    });
+    const ball = document.bodyOrder.at(-1)!;
+    document = addPrimitiveFeature(document, {
+      name: 'Slab',
+      primitiveKind: 'box',
+      dimensions: { width: 60, height: 60, depth: 8 }
+    });
+    const slab = document.bodyOrder.at(-1)!;
+    const moved = transformBody(document, {
+      name: 'Centre slab',
+      targetBodyId: slab,
+      translation: { x: -30, y: -30, z: -4 }
+    });
+    const cut = booleanBodies(moved.document, {
+      name: 'Band',
+      operation: 'intersect',
+      targetBodyIds: [ball, slab]
+    });
+    const derived = await withLineage(cut.document, cut.bodyId);
+    const patches = derived.bodyRepresentations[
+      cut.bodyId
+    ]!.topology!.faces.filter(
+      (face: FaceTopology) => face.geometry?.surfaceType === 'sphere'
+    );
+    expect(patches.length).toBeGreaterThanOrEqual(1);
+    const side: SketchPlaneRef = {
+      type: 'canonical',
+      plane: 'XZ',
+      offset: -40
+    };
+    for (const patch of patches) {
+      const linked = patch.reference !== undefined;
+      const projected = await projectInto(
+        cut.document,
+        derived,
+        side,
+        {
+          bodyId: cut.bodyId,
+          kind: 'face',
+          topologyId: patch.topologyId,
+          hash: patch.hash,
+          ...(linked ? { reference: patch.reference } : {})
+        },
+        linked ? 'linked' : 'unlinked'
+      );
+      expect(projected.objects).toHaveLength(2);
+      for (const object of projected.objects) {
+        if (object.objectKind !== 'arc') throw new Error(object.objectKind);
+        close(object.radius, 20);
+        const sweep =
+          (((Number(object.endAngleDeg) - Number(object.startAngleDeg)) % 360) +
+            360) %
+          360;
+        close(sweep, (2 * Math.asin(4 / 20)) / DEG, 6);
+      }
+      if (linked) {
+        for (const objectId of projected.objectIds) {
+          expect(projected.derived.sketchProjections?.[objectId]).toEqual({
+            status: 'current'
+          });
+        }
+      }
+    }
+  }, 180_000);
+
   it('stores the v168 records, round-trips them and refuses them on an older version', async () => {
     const { document, bodyId } = extrudedProfile([
       {

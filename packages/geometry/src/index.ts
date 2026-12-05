@@ -111,6 +111,7 @@ export {
   isSilhouetteSurfaceType,
   projectFaceSilhouette,
   silhouetteFaceFromTopology,
+  sphereSiblingFaces,
   type SilhouetteFace,
   type SilhouetteOutcome,
   type SilhouettePart,
