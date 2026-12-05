@@ -4,6 +4,7 @@ import {
   datumAxisPointSources,
   datumPlaneSources,
   datumPointSources,
+  projectionSourceReference,
   type BodyId,
   type FaceWitnessV1,
   type FeatureId,
@@ -759,7 +760,8 @@ function persistedReferenceNamesProducer(
     if (
       node.kind === 'sketch-object' &&
       node.data.projection?.mode === 'linked' &&
-      node.data.projection.source.edgeReference.producingFeatureId === producer
+      projectionSourceReference(node.data.projection.source)
+        .producingFeatureId === producer
     ) {
       return true;
     }

@@ -68,6 +68,7 @@ import { useClearStageRequests } from './hooks/useClearStageRequests';
 import {
   checkpointLabel,
   ownEntry,
+  projectionSourceReference,
   PROJECT_MIGRATING_CODE,
   type DrawingAnnotation,
   type DrawingSheetId,
@@ -476,7 +477,7 @@ import {
 import { resolveBoundaryRegionReference } from './lib/profileProvenance';
 import { sketchDimensionAnnotations } from './lib/sketch/dimensionAnnotations';
 import {
-  documentPickEdges,
+  pickMissingIdentity,
   projectionPickAccepted
 } from './lib/sketch/projectionPickEdges';
 import {
@@ -27658,7 +27659,9 @@ export function App() {
   const selectedEntityProjection = useMemo(() => {
     const projection = selectedSketchEntity?.data.projection;
     if (!selectedSketchEntity || !projection || !doc) return null;
-    const producer = projection.source?.edgeReference.producingFeatureId;
+    const producer = projection.source
+      ? projectionSourceReference(projection.source).producingFeatureId
+      : undefined;
     const state =
       projection.mode === 'linked'
         ? doc.derived.sketchProjections?.[selectedSketchEntity.id]
@@ -27929,7 +27932,9 @@ export function App() {
     const base = manager?.document;
     if (!session || !manager || !base || !sketchBasis) return;
     if (!selection) {
-      setStatus('Click a model edge, or a face for its whole boundary.');
+      setStatus(
+        'Click a model edge, a face for its whole boundary, or a curved face for its outline.'
+      );
       return;
     }
     if (!exactGeometryReady || geometryBusy || sketchSolving) {
@@ -27947,6 +27952,7 @@ export function App() {
         assertProjectionsResolve,
         projectionAddCommand,
         projectionFromPickWithLineage,
+        projectionPickSummary,
         repickedProjectionData
       } = await import('./lib/sketch/projection');
       const pick = await projectionFromPickWithLineage(
@@ -28049,7 +28055,7 @@ export function App() {
         if (requestCommand(commit.command)) {
           done();
           setStatus(
-            `Copied ${pick.objects.length} projected ${pick.objects.length === 1 ? 'edge' : 'edges'} into the sketch.${left}`,
+            `${projectionPickSummary(pick.objects, mode)}${left}`,
             { tone: left === '' ? 'ready' : 'warning' }
           );
         }
@@ -28060,7 +28066,7 @@ export function App() {
         targets,
         validateDerived: (derived) =>
           assertProjectionsResolve(derived, commit.objectIds),
-        successMessage: `Projected ${pick.objects.length} linked ${pick.objects.length === 1 ? 'edge' : 'edges'}.${left}`,
+        successMessage: `${projectionPickSummary(pick.objects, mode)}${left}`,
         successTone: left === '' ? 'ready' : 'warning',
         onSuccess: done,
         // The run has said its refusal, marked (re-check of #2546).
@@ -29214,7 +29220,7 @@ export function App() {
         ? (selection: TopologySelection) => {
             if (
               !lineageDemand.includes(selection.bodyId) &&
-              documentPickEdges(doc, selection).some((edge) => !edge.reference)
+              pickMissingIdentity(doc, selection)
             ) {
               addLineageDemand([selection.bodyId]);
             }

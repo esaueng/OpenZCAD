@@ -8,7 +8,10 @@ import type { RemusKernel } from './remus-runtime';
 import { canonicalDirection } from './topology-fingerprint';
 import { surfaceTypeOf, syncReadMemoFor } from './exact-sync-memo';
 import type { Vec3 } from '@openzcad/geometry';
-import type { EdgeCurve } from '@openzcad/shared';
+import {
+  MAX_PUBLISHED_BSPLINE_CONTROL_POINTS,
+  type EdgeCurve
+} from '@openzcad/shared';
 import {
   GEOMETRY_EPSILON,
   add,
@@ -247,6 +250,129 @@ export function brepEdgeCircle(
     : undefined;
 }
 
+/** Largest relative misfit at which an edge's samples lie on its ellipse. */
+const EDGE_ELLIPSE_MISFIT_TOLERANCE = 1e-6;
+
+/**
+ * I01: the ellipse an `ELLIPSE` edge lies on, by its principal axes, or
+ * `undefined` when it cannot be proven.
+ *
+ * Read from the underlying curve's own points rather than its curvature
+ * (which is wrong for ellipses, see `brepEdgeCurve`): the curve at 0 and π/2
+ * gives two conjugate semi-diameters about the centre midway between 0 and
+ * π, whatever axis the kernel started its parameter on, and their principal
+ * axes come in closed form. The result is accepted only once the edge's own
+ * samples lie on it.
+ */
+export function brepEdgeEllipse(
+  kernel: RemusKernel,
+  edge: number,
+  points: readonly number[]
+): NonNullable<EdgeCurve['ellipse']> | undefined {
+  let at: Vec3[];
+  try {
+    at = [0, Math.PI / 2, Math.PI, (3 * Math.PI) / 2].map((t) => {
+      const [x, y, z] = kernel.evaluateEdgeCurve(edge, t);
+      return { x: x!, y: y!, z: z! };
+    });
+  } catch {
+    return undefined;
+  }
+  if (!at.every((p) => [p.x, p.y, p.z].every(Number.isFinite))) {
+    return undefined;
+  }
+  const center = scale(add(at[0]!, at[2]!), 0.5);
+  const a = subtract(at[0]!, center);
+  const b = subtract(at[1]!, center);
+  const aa = dot(a, a);
+  const bb = dot(b, b);
+  const t0 = 0.5 * Math.atan2(2 * dot(a, b), aa - bb);
+  const p = add(scale(a, Math.cos(t0)), scale(b, Math.sin(t0)));
+  const q = add(scale(a, -Math.sin(t0)), scale(b, Math.cos(t0)));
+  const [major, minor] = length(p) >= length(q) ? [p, q] : [q, p];
+  const majorRadius = length(major);
+  const minorRadius = length(minor);
+  if (!(minorRadius > GEOMETRY_EPSILON) || !(majorRadius > 0)) {
+    return undefined;
+  }
+  const majorAxis = scale(major, 1 / majorRadius);
+  const minorAxis = scale(minor, 1 / minorRadius);
+  const normal = cross(majorAxis, minorAxis);
+  const samples: Vec3[] = [];
+  for (let index = 0; index + 2 < points.length; index += 3) {
+    samples.push({ x: points[index]!, y: points[index + 1]!, z: points[index + 2]! });
+  }
+  if (samples.length < 2) return undefined;
+  for (const sample of [...samples, at[3]!]) {
+    const offset = subtract(sample, center);
+    const u = dot(offset, majorAxis) / majorRadius;
+    const v = dot(offset, minorAxis) / minorRadius;
+    if (
+      Math.abs(Math.hypot(u, v) - 1) > EDGE_ELLIPSE_MISFIT_TOLERANCE ||
+      Math.abs(dot(offset, normal)) > EDGE_ELLIPSE_MISFIT_TOLERANCE * majorRadius
+    ) {
+      return undefined;
+    }
+  }
+  return {
+    center,
+    majorAxis: canonicalDirection(majorAxis),
+    minorAxis: canonicalDirection(minorAxis),
+    majorRadius,
+    minorRadius
+  };
+}
+
+/**
+ * I01: the exact NURBS of a `BSPLINE_CURVE` edge and the span the edge
+ * covers, or `undefined` when the kernel will not describe it or it has more
+ * than {@link MAX_PUBLISHED_BSPLINE_CONTROL_POINTS} control points.
+ */
+export function brepEdgeBSpline(
+  kernel: RemusKernel,
+  edge: number
+): NonNullable<EdgeCurve['bspline']> | undefined {
+  let record: unknown;
+  let span: number[];
+  try {
+    const raw: unknown = kernel.getEdgeNurbsData(edge);
+    record = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    span = Array.from(kernel.getEdgeParamSpan(edge));
+  } catch {
+    return undefined;
+  }
+  if (typeof record !== 'object' || record === null) return undefined;
+  const { degree, knots, controlPoints, weights } = record as Record<
+    string,
+    unknown
+  >;
+  const numbers = (value: unknown): value is number[] =>
+    Array.isArray(value) && value.every((item) => Number.isFinite(item));
+  if (
+    !Number.isInteger(degree) ||
+    !numbers(knots) ||
+    !numbers(controlPoints) ||
+    controlPoints.length % 3 !== 0 ||
+    controlPoints.length / 3 > MAX_PUBLISHED_BSPLINE_CONTROL_POINTS ||
+    knots.length !== controlPoints.length / 3 + (degree as number) + 1 ||
+    (weights !== undefined &&
+      (!numbers(weights) || weights.length !== controlPoints.length / 3)) ||
+    span.length !== 2 ||
+    !span.every(Number.isFinite)
+  ) {
+    return undefined;
+  }
+  const rational =
+    weights !== undefined && (weights).some((w) => w !== 1);
+  return {
+    degree: degree as number,
+    knots,
+    controlPoints,
+    ...(rational ? { weights: weights } : {}),
+    span: [span[0]!, span[1]!]
+  };
+}
+
 /**
  * Describe the exact curve under an edge: always its type, plus analytic data
  * for circles.
@@ -273,6 +399,14 @@ export function brepEdgeCurve(
   }
   if (typeof type !== 'string' || type.length === 0) {
     return undefined;
+  }
+  if (type === 'ELLIPSE') {
+    const ellipse = brepEdgeEllipse(kernel, edge, points);
+    return ellipse ? { type, ellipse } : { type };
+  }
+  if (type === 'BSPLINE_CURVE') {
+    const bspline = brepEdgeBSpline(kernel, edge);
+    return bspline ? { type, bspline } : { type };
   }
   if (type !== 'CIRCLE') {
     return { type };
