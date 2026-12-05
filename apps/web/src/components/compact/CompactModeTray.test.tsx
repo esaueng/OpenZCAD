@@ -487,6 +487,38 @@ describe('the compact tray', () => {
     );
   });
 
+  it('moves a kept cut back by the model’s step, not the run-out span’s', async () => {
+    // An eighth of a millimetre of model 100 under its lost face: the run-out
+    // span's 1 mm grid rounded the 0.01 tap back to where the cut was.
+    const onOffset = vi.fn();
+    const onCommit = vi.fn();
+    render(
+      shell(
+        'view',
+        <CompactModeTray
+          mode="view"
+          {...viewProps({
+            section: {
+              ...viewProps().section,
+              current: { plane: 'XY', offset: 0 },
+              rangeFor: () => ({ min: -100.125, max: -100 }),
+              sourceLost:
+                'Face 2 · Plate is gone · the cut stays where it was.',
+              onOffset,
+              onCommit
+            }
+          })}
+        />
+      )
+    );
+    fireEvent.click(await trayButton('View tools', 'Section view'));
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Move the cut back' })
+    );
+    expect(onOffset).toHaveBeenCalledExactlyOnceWith(-0.01);
+    expect(onCommit).toHaveBeenCalledExactlyOnceWith(-0.01);
+  });
+
   it('keeps an analysis left on in reach, with Off, away from Display', async () => {
     try {
       const { rerender } = render(

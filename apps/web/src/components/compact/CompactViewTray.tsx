@@ -210,13 +210,17 @@ function SectionPage({ section }: Pick<CompactViewTrayProps, 'section'>) {
     current !== null && Boolean(section.sourceLost)
   );
   // Five per cent of the model a tap: the slider's own step is two hundred
-  // to the model, too fine for a thumb.
-  const nudgeStep = sectionSliderStep(modelRange) * 10;
+  // to the model, too fine for a thumb. A tap lands on the slider's grid,
+  // the model's: a run-out span's coarser one rounded a tap on a thin model
+  // back to where the cut was.
+  const step = sectionSliderStep(modelRange);
+  const nudgeStep = step * 10;
   const nudge = (direction: 1 | -1) => {
     if (!current) return;
     const next = snapSectionOffset(
       current.offset + direction * nudgeStep,
-      range
+      range,
+      step
     );
     if (next === current.offset) return;
     section.onOffset(next);
