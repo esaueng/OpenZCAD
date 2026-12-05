@@ -10,7 +10,15 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Duplex } from 'node:stream';
 import { constants, deflateRawSync } from 'node:zlib';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  afterEach,
+  describe,
+  expect,
+  it,
+  onTestFailed,
+  onTestFinished,
+  vi
+} from 'vitest';
 import {
   AGENT_API_LIVE_INSTRUCTIONS,
   McpSession,
@@ -303,7 +311,8 @@ describe('relay close codes and slot ids', () => {
   });
 });
 
-describe('live network guard', () => {
+// Real sockets and the channel's crypto: sized for a loaded CI shard.
+describe('live network guard', { timeout: 60_000 }, () => {
   const scope = globalThis as Record<string, unknown>;
   const saved = {
     fetch: scope.fetch,
@@ -428,12 +437,14 @@ describe('live network guard', () => {
           `ws://127.0.0.1:${port}/api/agent-relay/slots/${'A'.repeat(22)}/shim`
         )
       );
+      let timer: ReturnType<typeof setTimeout> | undefined;
       const ended = await Promise.race([
         link.ended,
-        new Promise<'still open'>((resolve) =>
-          setTimeout(() => resolve('still open'), 3_000)
-        )
+        new Promise<'still open'>((resolve) => {
+          timer = setTimeout(() => resolve('still open'), 30_000);
+        })
       ]);
+      clearTimeout(timer);
       expect(ended).not.toBe('still open');
     } finally {
       for (const socket of sockets) socket.destroy();
@@ -578,12 +589,29 @@ function liveHarness(
   });
   let nextId = 1;
   const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+  // Waits have no deadline of their own: the test's timeout (sized for a
+  // loaded CI shard) is the deadline, and a failed test names what it was
+  // still waiting for. A wait left over when its test ends never settles,
+  // so nothing can reject after the test.
+  const waiting = new Set<{ what: string }>();
+  let finished = false;
+  onTestFinished(() => {
+    finished = true;
+  });
+  onTestFailed(() => {
+    if (waiting.size > 0)
+      console.error(
+        `Still waiting for ${[...waiting].map((wait) => wait.what).join(', ')}.`
+      );
+  });
   const until = async (check: () => boolean, what: string) => {
-    for (let round = 0; round < 500; round += 1) {
-      if (check()) return;
+    const wait = { what };
+    waiting.add(wait);
+    while (!check()) {
+      if (finished) return new Promise<never>(() => {});
       await settle();
     }
-    throw new Error(`Timed out waiting for ${what}.`);
+    waiting.delete(wait);
   };
   const request = async (method: string, params?: unknown) => {
     const id = nextId++;
@@ -629,8 +657,7 @@ function liveHarness(
       slotId: slot,
       secret: pairingSecret ?? null,
       signal: new AbortController().signal,
-      openSocket: (url) => relay.open(url),
-      handshakeTimeoutMs: 2_000
+      openSocket: (url) => relay.open(url)
     });
     return pipe;
   };
@@ -670,7 +697,7 @@ function liveHarness(
   };
 }
 
-describe('live bridge', () => {
+describe('live bridge', { timeout: 60_000 }, () => {
   it('offers only connect_workspace before pairing and answers tools with not_connected', async () => {
     const live = liveHarness();
     const init = await live.initialize();
@@ -745,21 +772,26 @@ describe('live bridge', () => {
     await live.initialize();
     await live.call(CONNECT_TOOL_NAME);
     const pipe = await live.tab();
-    let hold = false;
+    // The tab holds the agent's tool call, so it is in flight when the tab
+    // goes. Only the call: the shim's `notifications/initialized` may still
+    // be crossing when list_changed is seen, and must not stand in for it.
     const held: string[] = [];
     const server = live.serve(pipe);
     pipe.serve({
       closed: false,
       close() {},
       receive: async (message) => {
-        if (hold) held.push(message);
+        if (
+          (JSON.parse(message) as { method?: unknown }).method === 'tools/call'
+        )
+          held.push(message);
         else await server.receive(message);
       }
     });
     await live.until(() => live.listChanges() === 1, 'list_changed');
-    hold = true;
     const pending = live.call('list_projects');
-    await live.until(() => held.length === 1, 'the forwarded call');
+    await live.until(() => held.length > 0, 'the forwarded call');
+    expect(held).toHaveLength(1);
     live.relay.tab!.close(1000);
     const answer = await pending;
     expect(answer.isError).toBe(true);
@@ -1007,7 +1039,7 @@ describe('live bridge', () => {
   });
 });
 
-describe('relay link bounds', () => {
+describe('relay link bounds', { timeout: 60_000 }, () => {
   /** A socket the test drives by hand; records how it was closed. */
   function handSocket() {
     const listeners = new Map<string, ((event: unknown) => void)[]>();

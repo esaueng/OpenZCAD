@@ -138,6 +138,24 @@ async function clientCloses(
   await relays.relay(slot).webSocketClose(socket as unknown as WebSocket);
 }
 
+/**
+ * The time the slot's object next schedules its alarm, as it does so: an
+ * event to wait on rather than a deadline.
+ */
+function nextAlarm(relays: RelayNamespaces, slot: string): Promise<number> {
+  const { storage } = relays.relayContexts.get(slot)!.context as {
+    storage: { setAlarm(time: number): Promise<void> };
+  };
+  const setAlarm = storage.setAlarm.bind(storage);
+  return new Promise((resolve) => {
+    storage.setAlarm = async (time: number) => {
+      storage.setAlarm = setAlarm;
+      await setAlarm(time);
+      resolve(time);
+    };
+  });
+}
+
 function deliver(
   relays: RelayNamespaces,
   slot: string,
@@ -546,15 +564,12 @@ describe('agent relay session end', () => {
     try {
       void deliver(relays, slot, shim, frame(AGENT_RELAY_MAX_FRAME_BYTES, 17));
       void deliver(relays, slot, shim, frame(AGENT_RELAY_MAX_FRAME_BYTES, 18));
+      const scheduled = nextAlarm(relays, slot);
       const closedAt = Date.now();
       void clientCloses(relays, slot, shim);
       // The close itself schedules the deadline; nothing else wakes the
       // object sooner than the session's own two-minute check.
-      await vi.waitFor(() =>
-        expect(relays.relayContexts.get(slot)!.alarm()).toBe(
-          closedAt + AGENT_RELAY_CLOSE_DRAIN_MS
-        )
-      );
+      expect(await scheduled).toBe(closedAt + AGENT_RELAY_CLOSE_DRAIN_MS);
       await relays.relay(slot).alarm();
       expect(tab.closed).toBeNull();
       vi.setSystemTime(closedAt + AGENT_RELAY_CLOSE_DRAIN_MS);
@@ -584,13 +599,10 @@ describe('agent relay session end', () => {
       // then the tab closes; the shim stays open and the session is fresh.
       void deliver(relays, slot, tab, frame(AGENT_RELAY_MAX_FRAME_BYTES, 19));
       void deliver(relays, slot, tab, frame(AGENT_RELAY_MAX_FRAME_BYTES, 20));
+      const scheduled = nextAlarm(relays, slot);
       const closedAt = Date.now();
       void clientCloses(relays, slot, tab);
-      await vi.waitFor(() =>
-        expect(relays.relayContexts.get(slot)!.alarm()).toBe(
-          closedAt + AGENT_RELAY_CLOSE_DRAIN_MS
-        )
-      );
+      expect(await scheduled).toBe(closedAt + AGENT_RELAY_CLOSE_DRAIN_MS);
       vi.setSystemTime(closedAt + AGENT_RELAY_CLOSE_DRAIN_MS);
       await relays.relay(slot).alarm();
       expect(shim.closed).toEqual({
@@ -818,13 +830,10 @@ describe('agent relay session end', () => {
       // stalls and closes, which sets the drain deadline.
       void deliver(relays, slot, tab, frame(AGENT_RELAY_MAX_FRAME_BYTES, 24));
       void deliver(relays, slot, tab, frame(AGENT_RELAY_MAX_FRAME_BYTES, 25));
+      const scheduled = nextAlarm(relays, slot);
       const closedAt = Date.now();
       void clientCloses(relays, slot, tab);
-      await vi.waitFor(() =>
-        expect(relays.relayContexts.get(slot)!.alarm()).toBe(
-          closedAt + AGENT_RELAY_CLOSE_DRAIN_MS
-        )
-      );
+      expect(await scheduled).toBe(closedAt + AGENT_RELAY_CLOSE_DRAIN_MS);
       answer();
       await alarm;
       expect(relays.relayContexts.get(slot)!.alarm()).toBe(

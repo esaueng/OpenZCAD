@@ -113,7 +113,9 @@ class LiveClient {
   }
 
   /** Resolves once `check` holds, re-checked on every output. */
-  async until(check: () => boolean, what: string, ms = 15_000) {
+  // The deadline only decides how a failure reads; it is sized for a loaded
+  // CI shard and stays inside the suite's 120 s test timeout.
+  async until(check: () => boolean, what: string, ms = 60_000) {
     const deadline = Date.now() + ms;
     while (!check()) {
       if (Date.now() > deadline)

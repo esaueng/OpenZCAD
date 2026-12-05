@@ -103,7 +103,8 @@ export async function connectTab(options: {
     secret: options.secret,
     signal: options.signal ?? new AbortController().signal,
     openSocket: (url) => new WebSocket(url) as unknown as RelaySocketLike,
-    handshakeTimeoutMs: 10_000
+    // Sized for a loaded CI shard, inside the e2e suite's test timeout.
+    handshakeTimeoutMs: 60_000
   });
   const received: string[] = [];
   return {
