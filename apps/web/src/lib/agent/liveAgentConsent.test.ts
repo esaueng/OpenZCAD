@@ -82,7 +82,7 @@ function account() {
     userId: USER,
     accountKey: ACCOUNT_KEY,
     api: agent.api,
-    pins: consentModule.memoryConsentPins(),
+    pins: consentModule.memoryConsentPins('live-agent'),
     kind: 'live-agent'
   };
   const deps: LiveAgentConsentDeps = { context: () => agentCtx };
@@ -374,6 +374,93 @@ describe('the live agent consent', () => {
     await expect(
       checkLiveAgentConsent(USER, PROJECT, deps)
     ).resolves.toMatchObject({ kind: 'ask' });
+  });
+
+  it('refuses an allowance once this device remembers a newer record, even mid-read', async () => {
+    const { deps, agent, agentCtx } = account();
+    await allowLiveAgentConsent(USER, PROJECT, 0, deps);
+    const allowance = agent.rows.get(PROJECT)!;
+    // Another tab verified a revocation at sequence 2 after this read took
+    // its pin (1): the pin lags, the remembered record does not.
+    agentCtx.pins.read = async () => 1;
+    agentCtx.pins.seen = async () => ({ sequence: 2, record: 'revocation' });
+    await expect(
+      checkLiveAgentConsent(USER, PROJECT, deps)
+    ).resolves.toMatchObject({ kind: 'ask', floor: 2 });
+    // And one remembered only after the first look, before the answer.
+    let looks = 0;
+    agentCtx.pins.seen = async () =>
+      ++looks === 1
+        ? { sequence: 1, record: allowance.record }
+        : { sequence: 1, record: 'revocation' };
+    await expect(
+      checkLiveAgentConsent(USER, PROJECT, deps)
+    ).resolves.toMatchObject({ kind: 'ask' });
+  });
+
+  it('keeps the first record remembered at a sequence', async () => {
+    const pins = consentModule.memoryConsentPins('live-agent');
+    await pins.remember!(USER, PROJECT, 2, 'revocation');
+    await pins.remember!(USER, PROJECT, 2, 'rival allowance');
+    await expect(pins.seen!(USER, PROJECT)).resolves.toEqual({
+      sequence: 2,
+      record: 'revocation'
+    });
+    // The assistant's pins are unchanged: the later one at a sequence wins.
+    const assistantPins = consentModule.memoryConsentPins();
+    await assistantPins.remember!(USER, PROJECT, 2, 'a');
+    await assistantPins.remember!(USER, PROJECT, 2, 'b');
+    await expect(assistantPins.seen!(USER, PROJECT)).resolves.toMatchObject({
+      record: 'b'
+    });
+  });
+
+  it('does not answer with an allowance under a replaced key once a newer pin lands', async () => {
+    const { agent, agentCtx } = account();
+    const oldKey = new Uint8Array(32).fill(4);
+    const record = encodeLiveAgentConsent({
+      userId: USER,
+      projectId: PROJECT,
+      allowed: true,
+      copyVersion: LIVE_AGENT_CONSENT_COPY_VERSION,
+      route: LIVE_AGENT_CONSENT_ROUTE,
+      sequence: 1
+    });
+    const stored = toBase64Url(record);
+    agent.rows.set(PROJECT, {
+      projectId: PROJECT,
+      record: stored,
+      recordMac: toBase64Url(await macLiveAgentConsent(oldKey, record)),
+      allowed: true,
+      copyVersion: LIVE_AGENT_CONSENT_COPY_VERSION,
+      route: LIVE_AGENT_CONSENT_ROUTE,
+      sequence: 1,
+      updatedAt: 'x',
+      revokedAt: null
+    });
+    let pin: number | null = null;
+    const ctx: consentModule.AssistantConsentContext = {
+      ...agentCtx,
+      previousKey: oldKey,
+      pins: {
+        read: async () => pin,
+        write: async (_u, _p, sequence) => {
+          pin = Math.max(pin ?? 0, sequence);
+        },
+        seen: async () => ({ sequence: 1, record: stored })
+      },
+      api: {
+        ...agent.api,
+        // The re-MAC loses: another tab pinned a revocation meanwhile.
+        save: async () => {
+          pin = 3;
+          throw new Error('stale');
+        }
+      }
+    };
+    await expect(
+      consentModule.loadAssistantConsent(ctx, PROJECT)
+    ).resolves.toMatchObject({ kind: 'refused', reason: 'rollback' });
   });
 
   it('cannot connect while encryption is locked on this device', async () => {

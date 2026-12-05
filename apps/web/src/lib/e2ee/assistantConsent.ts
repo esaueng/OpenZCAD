@@ -266,7 +266,14 @@ export function localStorageConsentPins(
         const current = parseSeen(
           storage?.getItem(SEEN_KEY(userId, projectId))
         );
-        if (current === null || sequence >= current.sequence) {
+        // A live agent's record: the first one remembered at a sequence
+        // stays, so a rival record signed from the same floor never
+        // replaces it (`strictPins`).
+        if (
+          current === null ||
+          sequence > current.sequence ||
+          (sequence === current.sequence && !RECORDS[kind].strictPins)
+        ) {
           storage?.setItem(
             SEEN_KEY(userId, projectId),
             JSON.stringify({ sequence, record })
@@ -279,7 +286,9 @@ export function localStorageConsentPins(
   };
 }
 
-export function memoryConsentPins(): ConsentPinStore {
+export function memoryConsentPins(
+  kind: ConsentRecordKind = 'assistant'
+): ConsentPinStore {
   const SEEN_KEY = (userId: string, projectId: string) =>
     `${RECORDS.assistant.seen}${userId}:${projectId}`;
   const pins = new Map<string, number>();
@@ -295,7 +304,12 @@ export function memoryConsentPins(): ConsentPinStore {
       seen.get(SEEN_KEY(userId, projectId)) ?? null,
     remember: async (userId, projectId, sequence, record) => {
       const key = SEEN_KEY(userId, projectId);
-      if (sequence >= (seen.get(key)?.sequence ?? 0))
+      const current = seen.get(key);
+      if (
+        !current ||
+        sequence > current.sequence ||
+        (sequence === current.sequence && !RECORDS[kind].strictPins)
+      )
         seen.set(key, { sequence, record });
     }
   };
@@ -460,21 +474,31 @@ async function verify(
       floor
     };
   }
-  if (recordsOf(ctx).strictPins) {
+  const strict = recordsOf(ctx).strictPins;
+  /**
+   * A live agent's record against what this device holds now: no pin above
+   * it, and no other record remembered at or above its sequence. Asked
+   * before it is pinned and again before it is answered, since another tab
+   * may pin or remember a newer one at any await in between.
+   */
+  const overtaken = async (): Promise<AssistantConsentState | null> => {
+    if (!strict) return null;
     const now = await ctx.pins.read(ctx.userId, projectId);
     const seen = await ctx.pins.seen?.(ctx.userId, projectId);
-    if (
-      (now !== null && opened.sequence < now) ||
-      (seen?.sequence === opened.sequence && seen.record !== stored.record)
-    ) {
-      return {
-        kind: 'refused',
-        reason: 'rollback',
-        message: recordsOf(ctx).rollback,
-        floor: Math.max(floor, now ?? 0)
-      };
-    }
-  }
+    return (now !== null && opened.sequence < now) ||
+      (seen &&
+        (seen.sequence > opened.sequence ||
+          (seen.sequence === opened.sequence && seen.record !== stored.record)))
+      ? {
+          kind: 'refused',
+          reason: 'rollback',
+          message: recordsOf(ctx).rollback,
+          floor: Math.max(floor, now ?? 0, seen?.sequence ?? 0)
+        }
+      : null;
+  };
+  const before = await overtaken();
+  if (before) return before;
   await ctx.pins.write(ctx.userId, projectId, opened.sequence);
   const verified: AssistantConsentState = {
     kind: 'verified',
@@ -491,7 +515,7 @@ async function verify(
       opened.sequence,
       stored.record
     );
-    return verified;
+    return (await overtaken()) ?? verified;
   }
   // Verified under a replaced key: MAC the same choice under the current
   // one now. A write that fails (offline, the project gone) keeps the
@@ -505,10 +529,10 @@ async function verify(
     });
     if (remaced.kind === 'verified') return remaced;
     if (requireCurrentKey) throw new Error('The consent was not MAC’d again.');
-    return verified;
+    return (await overtaken()) ?? verified;
   } catch (error) {
     if (requireCurrentKey) throw error;
-    return verified;
+    return (await overtaken()) ?? verified;
   }
 }
 
