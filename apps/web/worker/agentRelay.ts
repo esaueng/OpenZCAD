@@ -1,0 +1,1001 @@
+/**
+ * The live agent bridge relay (roadmap L21, slice B3): two Durable Objects
+ * and the Worker routes in front of them. The relay carries the end-to-end
+ * encrypted channel (`docs/plans/l21-agent-channel-protocol.md`) between the
+ * local MCP shim (`openzcad-mcp --live`) and the signed-in app tab. It never
+ * holds a key and never reads, stores or logs a frame: every binary message
+ * goes to the other end unchanged, in order.
+ *
+ * - {@link AgentRelay}, one per slot. The shim opens the slot without an
+ *   account (rate-limited per client address) and is bound to it: a second
+ *   shim is refused, and so is any slot id used before. The slot waits at
+ *   most {@link AGENT_RELAY_UNPAIRED_MS} for one signed-in tab to claim it.
+ *   The paired session ends when either end closes, after
+ *   {@link AGENT_RELAY_IDLE_MS} without a frame, when the claiming session
+ *   signs out or is revoked, or when the account's byte budget runs out.
+ * - {@link AgentRelayAccount}, one per account: its concurrent sessions and
+ *   its monthly relay bytes (owner decision D5 under L10), kept in Durable
+ *   Object storage rather than D1.
+ *
+ * What the server sees: the slot id (not the pairing secret, which stays in
+ * the connect link's fragment), the client address that opened the slot, the
+ * account that claimed it, connection times, and each frame's size and time.
+ */
+import { DurableObject } from 'cloudflare:workers';
+import type { CloudflareEnv } from '@openzcad/cloudflare-adapters';
+import { accountTier } from '@openzcad/cloudflare-adapters';
+import type { AccountTier, AuthSession } from '@openzcad/shared';
+import { enforceApiRateLimit, publicRequestBucket } from './apiRateLimit';
+import { credentialIsLive } from './e2eeWriteAuthorization';
+import {
+  iosAppAttestPolicy,
+  sessionWriteCredential
+} from './sessionCredentials';
+
+// --- Limits ------------------------------------------------------------------
+
+/**
+ * The largest channel payload (`AGENT_CHANNEL_MAX_PAYLOAD_BYTES`, 4 MiB) plus
+ * a frame's 11-byte header and 16-byte GCM tag: the protocol's
+ * `AGENT_CHANNEL_MAX_FRAME_BYTES`. A handshake message (1252, 1188 or 35
+ * bytes) is far below it. A larger message ends the session unforwarded.
+ */
+export const AGENT_RELAY_MAX_FRAME_BYTES = 4 * 1024 * 1024 + 11 + 16;
+/** How long an opened slot waits for a tab's claim. */
+export const AGENT_RELAY_UNPAIRED_MS = 5 * 60_000;
+/** A paired session ends after this long without a frame either way. */
+export const AGENT_RELAY_IDLE_MS = 30 * 60_000;
+/**
+ * How often a paired session re-checks that the claiming session is still
+ * signed in (and the account not being erased). Sign-out ends the relay
+ * session within this interval.
+ */
+export const AGENT_RELAY_SESSION_RECHECK_MS = 2 * 60_000;
+/**
+ * How long an ended slot's id stays refused, so a connect link cannot be
+ * replayed against a new shim on the same slot. Shims draw a fresh random
+ * slot for every pairing, so only a reused (leaked) id meets this.
+ */
+export const AGENT_RELAY_SLOT_TOMBSTONE_MS = 24 * 60 * 60_000;
+/** Slots one client address may open per minute (the API limiter). */
+export const AGENT_RELAY_SLOT_OPENS_PER_MINUTE = 10;
+/**
+ * Relay bytes a session reserves from its account at a time. The unspent
+ * part goes back when the session ends.
+ */
+export const AGENT_RELAY_RESERVATION_BYTES = 8 * 1024 * 1024;
+/**
+ * Frames that may wait behind a reservation before the relay gives up on a
+ * sender that outruns it (four full frames).
+ */
+export const AGENT_RELAY_MAX_QUEUED_BYTES = 4 * AGENT_RELAY_MAX_FRAME_BYTES;
+
+export interface AgentRelayLimits {
+  /** Paired sessions the account may hold at once. */
+  sessions: number;
+  /** Bytes relayed per UTC calendar month, both directions counted. */
+  monthlyBytes: number;
+}
+
+const GIB = 1024 ** 3;
+
+/**
+ * D5: one concurrent session on Free and three on Premium. Byte budgets
+ * (judgment, owner to approve): Free 1 GiB and Premium 10 GiB a month,
+ * about 250 and 2,500 full 4 MiB `get_document` replies. Ordinary tool
+ * traffic is kilobytes per call.
+ */
+export const AGENT_RELAY_TIER_LIMITS: Readonly<
+  Record<AccountTier, AgentRelayLimits>
+> = Object.freeze({
+  free: Object.freeze({ sessions: 1, monthlyBytes: GIB }),
+  premium: Object.freeze({ sessions: 3, monthlyBytes: 10 * GIB })
+});
+
+/** Close codes the relay sends either end. */
+export const AGENT_RELAY_CLOSE = Object.freeze({
+  /** The other end closed or went away. */
+  peerClosed: 1000,
+  /** A text message, or a frame before the tab claimed the slot. */
+  protocol: 4400,
+  /** The claiming session signed out, expired or was revoked. */
+  sessionEnded: 4401,
+  /** The slot was not claimed within five minutes, or the session idled. */
+  expired: 4408,
+  /** A frame over {@link AGENT_RELAY_MAX_FRAME_BYTES}. */
+  frameTooLarge: 4413,
+  /** The account's relay byte budget ran out. */
+  budgetExhausted: 4429,
+  /** The sender outran the relay's reservation queue. */
+  overloaded: 4503
+});
+
+/** A 128-bit slot id as canonical unpadded base64url (22 characters). */
+export const AGENT_RELAY_ROUTE =
+  /^\/api\/agent-relay\/slots\/([A-Za-z0-9_-]{21}[AQgw])\/(shim|tab)$/;
+
+// --- Worker routes ---------------------------------------------------------
+
+export interface AgentRelayEnv extends CloudflareEnv {
+  AGENT_RELAY?: DurableObjectNamespace<AgentRelay>;
+  AGENT_RELAY_ACCOUNTS?: DurableObjectNamespace<AgentRelayAccount>;
+}
+
+const SLOT_HEADER = 'x-openzcad-agent-relay-slot';
+const ACCOUNT_HEADER = 'x-openzcad-agent-relay-account';
+const LIMITS_HEADER = 'x-openzcad-agent-relay-limits';
+const CREDENTIAL_HEADER = 'x-openzcad-agent-relay-credential';
+
+function refusal(status: number, code: string, error: string): Response {
+  return new Response(JSON.stringify({ error, code }), {
+    status,
+    headers: { 'content-type': 'application/json' }
+  });
+}
+
+function isUpgrade(request: Request): boolean {
+  return request.headers.get('upgrade')?.toLowerCase() === 'websocket';
+}
+
+function relayDisabled(env: AgentRelayEnv): Response | null {
+  return env.AGENT_RELAY && env.AGENT_RELAY_ACCOUNTS
+    ? null
+    : refusal(
+        501,
+        'FEATURE_DISABLED',
+        'The agent relay is disabled for this deployment.'
+      );
+}
+
+/** Only the headers the slot needs: never the caller's cookies or tokens. */
+function slotRequest(
+  path: 'shim' | 'tab',
+  slot: string,
+  extra: Record<string, string> = {}
+): Request {
+  return new Request(`https://agent-relay.internal/${path}`, {
+    method: 'GET',
+    headers: { upgrade: 'websocket', [SLOT_HEADER]: slot, ...extra }
+  });
+}
+
+/**
+ * `GET /api/agent-relay/slots/<slot>/shim`: the shim opens its slot. No
+ * account. A browser always sends `Origin` on a WebSocket and the Node shim
+ * does not, so a web page cannot open a slot (and then lure the user into
+ * claiming it).
+ */
+export async function openAgentRelaySlot(
+  request: Request,
+  env: AgentRelayEnv,
+  slot: string
+): Promise<Response> {
+  const disabled = relayDisabled(env);
+  if (disabled) return disabled;
+  if (!isUpgrade(request)) {
+    return refusal(426, 'UPGRADE_REQUIRED', 'Open the slot as a WebSocket.');
+  }
+  if (request.headers.has('origin')) {
+    return refusal(
+      403,
+      'AGENT_RELAY_BROWSER_REFUSED',
+      'Only the local agent bridge opens a slot.'
+    );
+  }
+  await enforceApiRateLimit(
+    env,
+    await publicRequestBucket(request, env, 'agent-relay-slot'),
+    AGENT_RELAY_SLOT_OPENS_PER_MINUTE
+  );
+  return env.AGENT_RELAY!.getByName(slot).fetch(slotRequest('shim', slot));
+}
+
+/**
+ * `GET /api/agent-relay/slots/<slot>/tab`: the signed-in tab claims a slot.
+ * The caller has authenticated `session` and checked the same origin; this
+ * attaches the account, its tier's limits and the session credential the
+ * slot re-checks.
+ */
+export async function claimAgentRelaySlot(
+  request: Request,
+  env: AgentRelayEnv,
+  slot: string,
+  session: AuthSession
+): Promise<Response> {
+  const disabled = relayDisabled(env);
+  if (disabled) return disabled;
+  if (!isUpgrade(request)) {
+    return refusal(426, 'UPGRADE_REQUIRED', 'Claim the slot as a WebSocket.');
+  }
+  const credential =
+    session.mode === 'development'
+      ? null
+      : await sessionWriteCredential(request);
+  const limits = AGENT_RELAY_TIER_LIMITS[accountTier(env, session.email)];
+  return env.AGENT_RELAY!.getByName(slot).fetch(
+    slotRequest('tab', slot, {
+      [ACCOUNT_HEADER]: session.userId,
+      [LIMITS_HEADER]: JSON.stringify(limits),
+      ...(credential ? { [CREDENTIAL_HEADER]: JSON.stringify(credential) } : {})
+    })
+  );
+}
+
+// --- Durable Object plumbing -------------------------------------------------
+
+interface RelayStorage {
+  get<T>(key: string): Promise<T | undefined>;
+  put(key: string, value: unknown): Promise<void>;
+  deleteAll(): Promise<void>;
+  setAlarm(time: number): Promise<void>;
+  deleteAlarm(): Promise<void>;
+}
+
+interface RelayContext {
+  storage: RelayStorage;
+  acceptWebSocket(socket: WebSocket, tags?: string[]): void;
+  getWebSockets(tag?: string): WebSocket[];
+}
+
+interface RelaySocket {
+  send(data: ArrayBuffer | string): void;
+  close(code?: number, reason?: string): void;
+  serializeAttachment(value: unknown): void;
+  deserializeAttachment(): unknown;
+}
+
+function relaySocket(socket: WebSocket): RelaySocket {
+  return socket as unknown as RelaySocket;
+}
+
+type Role = 'shim' | 'tab';
+
+interface Credential {
+  table: 'auth_sessions' | 'desktop_access_tokens';
+  tokenHash: string;
+}
+
+/** The only thing the slot stores: its lifecycle, never a frame. */
+interface SlotRecord {
+  v: 1;
+  slot: string;
+  state: 'open' | 'paired' | 'ended';
+  openedAt: number;
+  /** While open: when an unclaimed slot ends. */
+  expiresAt: number;
+  /** While paired: the claiming account. */
+  accountId?: string;
+  /** Once ended: when the tombstone is deleted. */
+  deleteAt?: number;
+}
+
+/** The tab socket's attachment: the session's counters survive hibernation. */
+interface TabSession {
+  role: 'tab';
+  accountId: string;
+  limits: AgentRelayLimits;
+  credential: Credential | null;
+  /** Bytes reserved from the account and not yet forwarded. */
+  allowance: number;
+  /** The month (`YYYY-MM`, UTC) `allowance` was charged to. */
+  allowancePeriod: string;
+  lastFrameAt: number;
+  checkedAt: number;
+}
+
+function utcPeriod(now: number): string {
+  return new Date(now).toISOString().slice(0, 7);
+}
+
+function parseLimits(raw: string | null): AgentRelayLimits | null {
+  try {
+    const value = JSON.parse(raw ?? '') as Partial<AgentRelayLimits>;
+    return Number.isSafeInteger(value.sessions) &&
+      value.sessions! > 0 &&
+      Number.isSafeInteger(value.monthlyBytes) &&
+      value.monthlyBytes! >= 0
+      ? { sessions: value.sessions!, monthlyBytes: value.monthlyBytes! }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function parseCredential(raw: string | null): Credential | null {
+  if (!raw) return null;
+  try {
+    const value = JSON.parse(raw) as Partial<Credential>;
+    return (value.table === 'auth_sessions' ||
+      value.table === 'desktop_access_tokens') &&
+      typeof value.tokenHash === 'string'
+      ? { table: value.table, tokenHash: value.tokenHash }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+// --- AgentRelay: one slot ----------------------------------------------------
+
+/**
+ * One relay slot. Its storage holds {@link SlotRecord} and nothing else;
+ * frames pass through memory only, one direction at a time in arrival order.
+ */
+export class AgentRelay extends DurableObject {
+  private readonly relayContext: RelayContext;
+  private readonly relayEnv: AgentRelayEnv;
+  private record: SlotRecord | null | undefined;
+  /** Serializes forwarding so a reservation round trip cannot reorder. */
+  private forwarding: Promise<void> = Promise.resolve();
+  private queuedBytes = 0;
+  /** The account whose claim is between admission and pairing. */
+  private claiming: string | null = null;
+
+  constructor(ctx: unknown, env: unknown) {
+    super(ctx, env);
+    this.relayContext = ctx as RelayContext;
+    this.relayEnv = env as AgentRelayEnv;
+  }
+
+  private async load(): Promise<SlotRecord | null> {
+    if (this.record === undefined) {
+      this.record =
+        (await this.relayContext.storage.get<SlotRecord>('slot')) ?? null;
+    }
+    return this.record;
+  }
+
+  private async save(record: SlotRecord): Promise<void> {
+    this.record = record;
+    await this.relayContext.storage.put('slot', record);
+  }
+
+  private socket(role: Role): WebSocket | null {
+    return this.relayContext.getWebSockets(role)[0] ?? null;
+  }
+
+  private roleOf(socket: WebSocket): Role | null {
+    const attachment = relaySocket(socket).deserializeAttachment() as {
+      role?: unknown;
+    } | null;
+    return attachment?.role === 'shim' || attachment?.role === 'tab'
+      ? attachment.role
+      : null;
+  }
+
+  private tabSession(
+    closing?: WebSocket
+  ): { socket: WebSocket; session: TabSession } | null {
+    // A closing tab may already be gone from the live list; its attachment
+    // still holds the session's unspent allowance.
+    const socket =
+      this.socket('tab') ??
+      (closing && this.roleOf(closing) === 'tab' ? closing : null);
+    if (!socket) return null;
+    const session = relaySocket(
+      socket
+    ).deserializeAttachment() as TabSession | null;
+    return session?.role === 'tab' ? { socket, session } : null;
+  }
+
+  private accounts(accountId: string): AgentRelayAccount {
+    return this.relayEnv.AGENT_RELAY_ACCOUNTS!.getByName(accountId);
+  }
+
+  async fetch(request: Request): Promise<Response> {
+    const path = new URL(request.url).pathname;
+    const slot = request.headers.get(SLOT_HEADER) ?? '';
+    if (!isUpgrade(request) || !slot) {
+      return refusal(426, 'UPGRADE_REQUIRED', 'Expected a WebSocket.');
+    }
+    if (path === '/shim') return this.openShim(slot);
+    if (path === '/tab') return this.claimTab(request);
+    return refusal(404, 'NOT_FOUND', 'Not found.');
+  }
+
+  private async openShim(slot: string): Promise<Response> {
+    if (await this.load()) {
+      // Bound to its first shim, and never reopened after it ended.
+      return refusal(
+        409,
+        'AGENT_RELAY_SLOT_TAKEN',
+        'This slot is already in use. Start a new pairing.'
+      );
+    }
+    const now = Date.now();
+    const record: SlotRecord = {
+      v: 1,
+      slot,
+      state: 'open',
+      openedAt: now,
+      expiresAt: now + AGENT_RELAY_UNPAIRED_MS
+    };
+    await this.save(record);
+    await this.relayContext.storage.setAlarm(record.expiresAt);
+    const pair = new WebSocketPair();
+    const server = pair[1];
+    this.relayContext.acceptWebSocket(server, ['shim']);
+    relaySocket(server).serializeAttachment({ role: 'shim' });
+    return new Response(null, { status: 101, webSocket: pair[0] });
+  }
+
+  private async claimTab(request: Request): Promise<Response> {
+    const accountId = request.headers.get(ACCOUNT_HEADER);
+    const limits = parseLimits(request.headers.get(LIMITS_HEADER));
+    if (!accountId || !limits) {
+      return refusal(401, 'AUTH_REQUIRED', 'Sign in to connect an agent.');
+    }
+    const credential = parseCredential(request.headers.get(CREDENTIAL_HEADER));
+    const unavailable = () =>
+      refusal(
+        404,
+        'AGENT_RELAY_SLOT_UNAVAILABLE',
+        'This connect link has expired or ended. Start a new pairing.'
+      );
+    const record = await this.load();
+    const now = Date.now();
+    if (!record || record.state === 'ended') return unavailable();
+    if (record.state === 'paired' || this.claiming !== null) {
+      return refusal(
+        409,
+        'AGENT_RELAY_SLOT_CLAIMED',
+        'Another tab already claimed this connect link.'
+      );
+    }
+    if (now >= record.expiresAt || !this.socket('shim')) {
+      await this.end('slot-expired', AGENT_RELAY_CLOSE.expired);
+      return unavailable();
+    }
+
+    this.claiming = accountId;
+    let reserved = 0;
+    let period = utcPeriod(now);
+    const accounts = this.accounts(accountId);
+    try {
+      if (!(await accounts.admit(accountId, record.slot, limits.sessions))) {
+        return refusal(
+          429,
+          'AGENT_RELAY_SESSION_LIMIT',
+          `Your plan allows ${limits.sessions} live agent session${limits.sessions === 1 ? '' : 's'} at a time. Disconnect one first.`
+        );
+      }
+      const grant = await accounts.reserve(
+        accountId,
+        record.slot,
+        1,
+        AGENT_RELAY_RESERVATION_BYTES,
+        limits.monthlyBytes
+      );
+      reserved = grant.granted;
+      period = grant.period;
+      if (reserved <= 0) {
+        await accounts.finish(accountId, record.slot);
+        return refusal(
+          429,
+          'AGENT_RELAY_BUDGET_EXHAUSTED',
+          'Your plan’s agent relay allowance for this month is used up.'
+        );
+      }
+      // The shim may have gone, or the slot expired, while admission ran.
+      const current = await this.load();
+      if (
+        current?.state !== 'open' ||
+        Date.now() >= current.expiresAt ||
+        !this.socket('shim')
+      ) {
+        await accounts.refund(accountId, period, reserved);
+        await accounts.finish(accountId, record.slot);
+        if (current?.state === 'open') {
+          await this.end('slot-expired', AGENT_RELAY_CLOSE.expired);
+        }
+        return unavailable();
+      }
+      const pairedAt = Date.now();
+      await this.save({
+        v: 1,
+        slot: current.slot,
+        state: 'paired',
+        openedAt: current.openedAt,
+        expiresAt: current.expiresAt,
+        accountId
+      });
+      const pair = new WebSocketPair();
+      const server = pair[1];
+      this.relayContext.acceptWebSocket(server, ['tab']);
+      relaySocket(server).serializeAttachment({
+        role: 'tab',
+        accountId,
+        limits,
+        credential,
+        allowance: reserved,
+        allowancePeriod: period,
+        lastFrameAt: pairedAt,
+        checkedAt: pairedAt
+      } satisfies TabSession);
+      await this.relayContext.storage.setAlarm(
+        Math.min(
+          pairedAt + AGENT_RELAY_IDLE_MS,
+          pairedAt + AGENT_RELAY_SESSION_RECHECK_MS
+        )
+      );
+      // The shim waits for this before it sends its handshake `hello`.
+      relaySocket(this.socket('shim')!).send(
+        JSON.stringify({ type: 'paired' })
+      );
+      return new Response(null, { status: 101, webSocket: pair[0] });
+    } catch (error) {
+      console.error('Agent relay claim failed.', errorName(error));
+      if (reserved > 0) {
+        await accounts.refund(accountId, period, reserved).catch(() => {});
+        await accounts.finish(accountId, record.slot).catch(() => {});
+      }
+      return refusal(503, 'AGENT_RELAY_UNAVAILABLE', 'Try connecting again.');
+    } finally {
+      this.claiming = null;
+    }
+  }
+
+  /**
+   * For {@link AgentRelayAccount}: whether this slot holds (or is admitting)
+   * a session for `accountId`.
+   */
+  async holdsSessionFor(accountId: string): Promise<boolean> {
+    if (this.claiming === accountId) return true;
+    const record = await this.load();
+    return (
+      record?.state === 'paired' &&
+      record.accountId === accountId &&
+      this.socket('shim') !== null &&
+      this.socket('tab') !== null
+    );
+  }
+
+  async webSocketMessage(
+    socket: WebSocket,
+    message: string | ArrayBuffer
+  ): Promise<void> {
+    const role = this.roleOf(socket);
+    if (!role) {
+      relaySocket(socket).close(AGENT_RELAY_CLOSE.protocol, 'unknown-socket');
+      return;
+    }
+    if (typeof message === 'string') {
+      await this.end('text-message', AGENT_RELAY_CLOSE.protocol);
+      return;
+    }
+    const size = message.byteLength;
+    if (size > AGENT_RELAY_MAX_FRAME_BYTES) {
+      await this.end('frame-too-large', AGENT_RELAY_CLOSE.frameTooLarge);
+      return;
+    }
+    if (this.queuedBytes + size > AGENT_RELAY_MAX_QUEUED_BYTES) {
+      await this.end('overloaded', AGENT_RELAY_CLOSE.overloaded);
+      return;
+    }
+    this.queuedBytes += size;
+    const run = this.forwarding.then(() => this.forward(role, message));
+    this.forwarding = run.then(
+      () => {
+        this.queuedBytes -= size;
+      },
+      () => {
+        this.queuedBytes -= size;
+      }
+    );
+    try {
+      await run;
+    } catch (error) {
+      console.error('Agent relay forwarding failed.', errorName(error));
+      await this.end('relay-error', AGENT_RELAY_CLOSE.overloaded);
+    }
+  }
+
+  /** Sends `frame` to the other end unchanged, charging the account. */
+  private async forward(from: Role, frame: ArrayBuffer): Promise<void> {
+    const record = await this.load();
+    if (record?.state !== 'paired' || !record.accountId) {
+      // Nothing crosses before a tab has claimed the slot.
+      await this.end('not-paired', AGENT_RELAY_CLOSE.protocol);
+      return;
+    }
+    const tab = this.tabSession();
+    const shim = this.socket('shim');
+    if (!tab || !shim) {
+      await this.end('peer-gone', AGENT_RELAY_CLOSE.peerClosed);
+      return;
+    }
+    const size = frame.byteLength;
+    let { session } = tab;
+    if (session.allowance < size) {
+      // A whole frame's worth, so a month that closed meanwhile (whose
+      // remainder no longer counts) cannot leave the frame short.
+      const need = size;
+      const grant = await this.accounts(session.accountId).reserve(
+        session.accountId,
+        record.slot,
+        need,
+        Math.max(need, AGENT_RELAY_RESERVATION_BYTES),
+        session.limits.monthlyBytes
+      );
+      // The session may have ended while the reservation ran.
+      const after = this.tabSession();
+      if (this.record?.state !== 'paired' || !after) {
+        if (grant.granted > 0) {
+          await this.accounts(session.accountId)
+            .refund(session.accountId, grant.period, grant.granted)
+            .catch(() => {});
+        }
+        return;
+      }
+      session = after.session;
+      if (grant.granted < need) {
+        if (grant.granted > 0) {
+          await this.accounts(session.accountId)
+            .refund(session.accountId, grant.period, grant.granted)
+            .catch(() => {});
+        }
+        await this.end('budget-exhausted', AGENT_RELAY_CLOSE.budgetExhausted);
+        return;
+      }
+      // A remainder charged to a month that has closed stays charged there
+      // (a closed month takes no refund); only this month's grant counts.
+      session = {
+        ...session,
+        allowance:
+          (grant.period === session.allowancePeriod ? session.allowance : 0) +
+          grant.granted,
+        allowancePeriod: grant.period
+      };
+      if (session.allowance < size) {
+        await this.end('budget-exhausted', AGENT_RELAY_CLOSE.budgetExhausted);
+        return;
+      }
+    }
+    const target = from === 'shim' ? this.socket('tab') : this.socket('shim');
+    if (!target) {
+      await this.end('peer-gone', AGENT_RELAY_CLOSE.peerClosed);
+      return;
+    }
+    relaySocket(target).send(frame);
+    const tabSocket = this.socket('tab');
+    if (tabSocket) {
+      relaySocket(tabSocket).serializeAttachment({
+        ...session,
+        allowance: session.allowance - size,
+        lastFrameAt: Date.now()
+      } satisfies TabSession);
+    }
+  }
+
+  async webSocketClose(socket: WebSocket): Promise<void> {
+    if (this.roleOf(socket)) {
+      await this.end('peer-closed', AGENT_RELAY_CLOSE.peerClosed, socket);
+    }
+  }
+
+  async webSocketError(socket: WebSocket): Promise<void> {
+    await this.webSocketClose(socket);
+  }
+
+  async alarm(): Promise<void> {
+    const record = await this.load();
+    if (!record) return;
+    const now = Date.now();
+    if (record.state === 'ended') {
+      if (now >= (record.deleteAt ?? 0)) {
+        this.record = null;
+        await this.relayContext.storage.deleteAll();
+        await this.relayContext.storage.deleteAlarm();
+      } else {
+        await this.relayContext.storage.setAlarm(record.deleteAt!);
+      }
+      return;
+    }
+    if (record.state === 'open') {
+      if (now >= record.expiresAt) {
+        await this.end('slot-expired', AGENT_RELAY_CLOSE.expired);
+      } else {
+        await this.relayContext.storage.setAlarm(record.expiresAt);
+      }
+      return;
+    }
+    const tab = this.tabSession();
+    if (!tab || !this.socket('shim')) {
+      await this.end('peer-gone', AGENT_RELAY_CLOSE.peerClosed);
+      return;
+    }
+    const { session } = tab;
+    if (now - session.lastFrameAt >= AGENT_RELAY_IDLE_MS) {
+      await this.end('idle', AGENT_RELAY_CLOSE.expired);
+      return;
+    }
+    if (
+      session.credential &&
+      now - session.checkedAt >= AGENT_RELAY_SESSION_RECHECK_MS
+    ) {
+      let live = true;
+      try {
+        live = this.relayEnv.DB
+          ? await credentialIsLive(
+              this.relayEnv.DB,
+              session.credential,
+              session.accountId,
+              iosAppAttestPolicy(this.relayEnv)
+            )
+          : false;
+      } catch (error) {
+        // A failed read is not a sign-out; the next check decides.
+        console.error('Agent relay session check failed.', errorName(error));
+      }
+      if (!live) {
+        await this.end('session-ended', AGENT_RELAY_CLOSE.sessionEnded);
+        return;
+      }
+      const current = this.tabSession();
+      if (current) {
+        relaySocket(current.socket).serializeAttachment({
+          ...current.session,
+          checkedAt: now
+        } satisfies TabSession);
+      }
+    }
+    const latest = this.tabSession()?.session ?? session;
+    await this.relayContext.storage.setAlarm(
+      Math.min(
+        latest.lastFrameAt + AGENT_RELAY_IDLE_MS,
+        now + AGENT_RELAY_SESSION_RECHECK_MS
+      )
+    );
+  }
+
+  /**
+   * Ends the slot for good: both sockets close with `code`, the account gets
+   * its unspent allowance and session back, and a tombstone keeps the slot
+   * id refused for {@link AGENT_RELAY_SLOT_TOMBSTONE_MS}.
+   */
+  private async end(
+    reason: string,
+    code: number,
+    closing?: WebSocket
+  ): Promise<void> {
+    await this.load();
+    // Read, checked and replaced with no await in between, so of two
+    // overlapping ends only the first releases the account's allowance.
+    const record = this.record;
+    const tab = this.tabSession(closing);
+    const sockets = this.relayContext.getWebSockets();
+    if (record && record.state !== 'ended') {
+      const now = Date.now();
+      if (tab) {
+        relaySocket(tab.socket).serializeAttachment({
+          ...tab.session,
+          allowance: 0
+        } satisfies TabSession);
+      }
+      await this.save({
+        v: 1,
+        slot: record.slot,
+        state: 'ended',
+        openedAt: record.openedAt,
+        expiresAt: record.expiresAt,
+        deleteAt: now + AGENT_RELAY_SLOT_TOMBSTONE_MS
+      });
+      await this.relayContext.storage.setAlarm(
+        now + AGENT_RELAY_SLOT_TOMBSTONE_MS
+      );
+    }
+    for (const socket of sockets) {
+      try {
+        relaySocket(socket).close(code, reason);
+      } catch {
+        // Already closed.
+      }
+    }
+    if (record?.state === 'paired' && record.accountId) {
+      const accounts = this.accounts(record.accountId);
+      try {
+        if (tab && tab.session.allowance > 0) {
+          await accounts.refund(
+            record.accountId,
+            tab.session.allowancePeriod,
+            tab.session.allowance
+          );
+        }
+        await accounts.finish(record.accountId, record.slot);
+      } catch (error) {
+        // The account re-checks its sessions against their slots when it
+        // is full, so a lost release only delays the next admission.
+        console.error('Agent relay release failed.', errorName(error));
+      }
+    }
+  }
+}
+
+// --- AgentRelayAccount: one account's budgets --------------------------------
+
+interface AccountUsage {
+  period: string;
+  bytes: number;
+}
+
+/**
+ * One account's live agent sessions and monthly relay bytes. Storage holds
+ * the account id, the slot ids of its live sessions and one month's byte
+ * count; an account with no session clears it at the next month's start.
+ */
+export class AgentRelayAccount extends DurableObject {
+  private readonly accountContext: RelayContext;
+  private readonly accountEnv: AgentRelayEnv;
+  private queue: Promise<unknown> = Promise.resolve();
+
+  constructor(ctx: unknown, env: unknown) {
+    super(ctx, env);
+    this.accountContext = ctx as RelayContext;
+    this.accountEnv = env as AgentRelayEnv;
+  }
+
+  /** One operation at a time, even across the slot round trips in admit. */
+  private serial<T>(operation: () => Promise<T>): Promise<T> {
+    const run = this.queue.then(operation);
+    this.queue = run.catch(() => {});
+    return run;
+  }
+
+  private async bind(accountId: string): Promise<void> {
+    const stored = await this.accountContext.storage.get<string>('account');
+    if (stored === undefined) {
+      await this.accountContext.storage.put('account', accountId);
+    } else if (stored !== accountId) {
+      throw new Error('Agent relay account mismatch.');
+    }
+  }
+
+  private async sessions(): Promise<string[]> {
+    return (await this.accountContext.storage.get<string[]>('sessions')) ?? [];
+  }
+
+  private async usage(now: number): Promise<AccountUsage> {
+    const period = utcPeriod(now);
+    const stored = await this.accountContext.storage.get<AccountUsage>('usage');
+    return stored?.period === period ? stored : { period, bytes: 0 };
+  }
+
+  private async scheduleCleanup(now: number): Promise<void> {
+    const next = new Date(now);
+    await this.accountContext.storage.setAlarm(
+      Date.UTC(next.getUTCFullYear(), next.getUTCMonth() + 1, 1)
+    );
+  }
+
+  /**
+   * Admits `slot` as one of the account's sessions if fewer than
+   * `maxSessions` are live. A listed slot that no longer holds a session
+   * (its release was lost) is dropped first.
+   */
+  async admit(
+    accountId: string,
+    slot: string,
+    maxSessions: number
+  ): Promise<boolean> {
+    return this.serial(async () => {
+      await this.bind(accountId);
+      const listed = await this.sessions();
+      if (listed.includes(slot)) return true;
+      let live = listed;
+      if (listed.length >= maxSessions) {
+        live = [];
+        for (const other of listed) {
+          let holds = true;
+          try {
+            holds = await this.accountEnv
+              .AGENT_RELAY!.getByName(other)
+              .holdsSessionFor(accountId);
+          } catch {
+            // Unknown counts as live: refusing beats exceeding the plan.
+          }
+          if (holds) live.push(other);
+        }
+      }
+      if (live.length >= maxSessions) {
+        if (live.length !== listed.length) {
+          await this.accountContext.storage.put('sessions', live);
+        }
+        return false;
+      }
+      await this.accountContext.storage.put('sessions', [...live, slot]);
+      return true;
+    });
+  }
+
+  /**
+   * Charges up to `want` bytes (at least `min`, or nothing) of this month's
+   * `monthlyBytes` to a session of the account.
+   */
+  async reserve(
+    accountId: string,
+    slot: string,
+    min: number,
+    want: number,
+    monthlyBytes: number
+  ): Promise<{ granted: number; period: string }> {
+    return this.serial(async () => {
+      await this.bind(accountId);
+      const now = Date.now();
+      const usage = await this.usage(now);
+      if (!(await this.sessions()).includes(slot)) {
+        return { granted: 0, period: usage.period };
+      }
+      const remaining = Math.max(0, monthlyBytes - usage.bytes);
+      if (remaining < min) return { granted: 0, period: usage.period };
+      const granted = Math.min(want, remaining);
+      await this.accountContext.storage.put('usage', {
+        period: usage.period,
+        bytes: usage.bytes + granted
+      } satisfies AccountUsage);
+      return { granted, period: usage.period };
+    });
+  }
+
+  /** Returns unspent bytes charged to `period`; a past month is closed. */
+  async refund(
+    accountId: string,
+    period: string,
+    bytes: number
+  ): Promise<void> {
+    await this.serial(async () => {
+      await this.bind(accountId);
+      const usage = await this.usage(Date.now());
+      if (usage.period !== period || bytes <= 0) return;
+      await this.accountContext.storage.put('usage', {
+        period,
+        bytes: Math.max(0, usage.bytes - bytes)
+      } satisfies AccountUsage);
+    });
+  }
+
+  /** Ends `slot`'s session. */
+  async finish(accountId: string, slot: string): Promise<void> {
+    await this.serial(async () => {
+      await this.bind(accountId);
+      const listed = await this.sessions();
+      if (listed.includes(slot)) {
+        await this.accountContext.storage.put(
+          'sessions',
+          listed.filter((entry) => entry !== slot)
+        );
+      }
+      await this.scheduleCleanup(Date.now());
+    });
+  }
+
+  /** What the account has used this month, for tests and the app later. */
+  async usageNow(): Promise<{ sessions: number; bytes: number }> {
+    return this.serial(async () => ({
+      sessions: (await this.sessions()).length,
+      bytes: (await this.usage(Date.now())).bytes
+    }));
+  }
+
+  async alarm(): Promise<void> {
+    await this.serial(async () => {
+      const now = Date.now();
+      if ((await this.sessions()).length > 0) {
+        await this.scheduleCleanup(now);
+        return;
+      }
+      const stored =
+        await this.accountContext.storage.get<AccountUsage>('usage');
+      if (stored && stored.period === utcPeriod(now)) {
+        await this.scheduleCleanup(now);
+        return;
+      }
+      await this.accountContext.storage.deleteAll();
+      await this.accountContext.storage.deleteAlarm();
+    });
+  }
+}
+
+/** An error's class name only: never its message, which might quote data. */
+function errorName(error: unknown): string {
+  return error instanceof Error ? error.name : typeof error;
+}

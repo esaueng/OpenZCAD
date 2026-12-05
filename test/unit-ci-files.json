@@ -258,7 +258,9 @@
     "test/unit-suites.test.ts",
     "test/kernel-session-snapshot.test.ts",
     "test/glimpse-census.test.ts",
-    "test/worker-public-request-limits.test.ts"
+    "test/worker-public-request-limits.test.ts",
+    "test/agent-relay-routes.test.ts",
+    "test/agent-relay.test.ts"
   ],
   "web": [
     "src/components/ConfigurationTable.test.tsx",
