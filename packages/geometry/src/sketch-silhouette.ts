@@ -951,6 +951,46 @@ export function silhouetteFaceFromTopology(
 }
 
 /**
+ * The patches of one sphere joined to `face` through seams, the face
+ * included: `sphereSiblingFaces` narrowed to those a chain of seam edges
+ * reaches. Patches of one sphere that no seam joins (two caps left by
+ * cutting a band away) are separate faces, each with its own outline.
+ */
+export function seamConnectedPatches<
+  T extends Pick<FaceTopology, 'geometry' | 'hash'>
+>(
+  face: T,
+  faces: readonly T[],
+  edges: readonly Pick<EdgeTopology, 'displayRole' | 'adjacentFaceHashes'>[]
+): T[] {
+  const siblings = sphereSiblingFaces(face, faces);
+  if (siblings.length <= 1) return siblings;
+  const siblingHashes = new Set(siblings.map((sibling) => sibling.hash));
+  const reached = new Set([face.hash]);
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const edge of edges) {
+      const owners = edge.adjacentFaceHashes ?? [];
+      if (
+        edge.displayRole !== 'seam' ||
+        !owners.some((owner) => reached.has(owner))
+      ) {
+        continue;
+      }
+      for (const owner of owners) {
+        if (siblingHashes.has(owner) && !reached.has(owner)) {
+          reached.add(owner);
+          grew = true;
+        }
+      }
+    }
+  }
+  return siblings.filter(
+    (sibling) => sibling === face || reached.has(sibling.hash)
+  );
+}
+
+/**
  * The patches of one sphere in a body (the face included): faces whose
  * exact sphere has the same centre and radius. A seam joins them and bounds
  * nothing, so a sphere outline is traced over their region together.

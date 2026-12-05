@@ -538,33 +538,48 @@ export function silhouetteFaceOf(
   // A sphere is traced over all its patches in the solid, as the browser
   // reads the published faces (`sphereSiblingFaces`): the seams joining them
   // bound nothing. Any other face alone.
-  const patches =
+  const siblings =
     surface.kind === 'sphere' && solid !== undefined
-      ? Array.from(kernel.getSolidFaces(solid)).filter((candidate) => {
-          if (candidate === face) return true;
-          if (kernel.getSurfaceType(candidate) !== 'sphere') return false;
-          let other: Record<string, unknown>;
-          try {
-            other = (JSON.parse(kernel.getAnalyticSurfaceParams(candidate)) ??
-              {}) as Record<string, unknown>;
-          } catch {
-            return false;
-          }
-          const otherCenter = finitePoint(other.center);
-          const otherRadius = number(other.radius);
-          const tolerance = surface.radius * 1e-6;
-          return (
-            otherCenter !== null &&
-            otherRadius !== null &&
-            Math.abs(otherRadius - surface.radius) <= tolerance &&
-            Math.hypot(
-              otherCenter.x - surface.center.x,
-              otherCenter.y - surface.center.y,
-              otherCenter.z - surface.center.z
-            ) <= tolerance
-          );
-        })
-      : [face];
+      ? new Set(
+          Array.from(kernel.getSolidFaces(solid)).filter((candidate) => {
+            if (candidate === face) return true;
+            if (kernel.getSurfaceType(candidate) !== 'sphere') return false;
+            let other: Record<string, unknown>;
+            try {
+              other = (JSON.parse(kernel.getAnalyticSurfaceParams(candidate)) ??
+                {}) as Record<string, unknown>;
+            } catch {
+              return false;
+            }
+            const otherCenter = finitePoint(other.center);
+            const otherRadius = number(other.radius);
+            const tolerance = surface.radius * 1e-6;
+            return (
+              otherCenter !== null &&
+              otherRadius !== null &&
+              Math.abs(otherRadius - surface.radius) <= tolerance &&
+              Math.hypot(
+                otherCenter.x - surface.center.x,
+                otherCenter.y - surface.center.y,
+                otherCenter.z - surface.center.z
+              ) <= tolerance
+            );
+          })
+        )
+      : new Set([face]);
+  // Only the patches a chain of seams joins to the face, as the browser's
+  // `seamConnectedPatches` reads the published topology: two caps left by
+  // cutting a band away are separate faces.
+  const patches = [face];
+  for (let index = 0; index < patches.length; index += 1) {
+    for (const edge of kernel.getFaceEdges(patches[index]!)) {
+      if (brepEdgeDisplayRole(kernel, edge, edgeToFaces) !== 'seam') continue;
+      for (const owner of edgeToFaces[String(edge)] ?? []) {
+        if (siblings.has(owner) && !patches.includes(owner))
+          patches.push(owner);
+      }
+    }
+  }
   const boundary = [
     ...new Set(
       patches.flatMap((patch) => Array.from(kernel.getFaceEdges(patch)))

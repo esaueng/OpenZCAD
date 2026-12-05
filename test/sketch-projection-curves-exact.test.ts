@@ -681,6 +681,73 @@ describe('linked ellipse, spline and outline projection in the exact build', () 
     }
   }, 180_000);
 
+  it('keeps two caps no seam joins apart: each traces its own arc', async () => {
+    // Fifth re-check regression: the slab −4 ≤ z ≤ 4 subtracted from a
+    // radius-20 sphere leaves two caps of one sphere that no seam joins.
+    // Each traces its own outline, one arc of 2·acos(4/20), not the band.
+    let document = addPrimitiveFeature(blank(), {
+      name: 'Ball',
+      primitiveKind: 'sphere',
+      dimensions: { radius: 20 }
+    });
+    const ball = document.bodyOrder.at(-1)!;
+    document = addPrimitiveFeature(document, {
+      name: 'Slab',
+      primitiveKind: 'box',
+      dimensions: { width: 60, height: 60, depth: 8 }
+    });
+    const slab = document.bodyOrder.at(-1)!;
+    const moved = transformBody(document, {
+      name: 'Centre slab',
+      targetBodyId: slab,
+      translation: { x: -30, y: -30, z: -4 }
+    });
+    const cut = booleanBodies(moved.document, {
+      name: 'Caps',
+      operation: 'subtract',
+      targetBodyIds: [ball, slab]
+    });
+    const derived = await withLineage(cut.document, cut.bodyId);
+    const caps = derived.bodyRepresentations[
+      cut.bodyId
+    ]!.topology!.faces.filter(
+      (face: FaceTopology) => face.geometry?.surfaceType === 'sphere'
+    );
+    expect(caps.length).toBeGreaterThanOrEqual(2);
+    const side: SketchPlaneRef = {
+      type: 'canonical',
+      plane: 'XZ',
+      offset: -40
+    };
+    for (const cap of caps) {
+      const projected = await projectInto(
+        cut.document,
+        derived,
+        side,
+        {
+          bodyId: cut.bodyId,
+          kind: 'face',
+          topologyId: cap.topologyId,
+          hash: cap.hash,
+          ...(cap.reference ? { reference: cap.reference } : {})
+        },
+        cap.reference ? 'linked' : 'unlinked'
+      );
+      expect(projected.objects).toHaveLength(1);
+      const arc = projected.objects[0]!;
+      if (arc.objectKind !== 'arc') throw new Error(arc.objectKind);
+      const sweep =
+        (((Number(arc.endAngleDeg) - Number(arc.startAngleDeg)) % 360) + 360) %
+        360;
+      close(sweep, (2 * Math.acos(4 / 20)) / DEG, 6);
+      if (cap.reference) {
+        expect(
+          projected.derived.sketchProjections?.[projected.objectIds[0]!]
+        ).toEqual({ status: 'current' });
+      }
+    }
+  }, 180_000);
+
   it('stores the v168 records, round-trips them and refuses them on an older version', async () => {
     const { document, bodyId } = extrudedProfile([
       {

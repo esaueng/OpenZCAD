@@ -4,7 +4,7 @@ import {
   projectFaceSilhouette,
   projectableCurveFromTopology,
   silhouetteFaceFromTopology,
-  sphereSiblingFaces,
+  seamConnectedPatches,
   type PlaneBasis,
   type SketchProjectionGeometry
 } from '@openzcad/geometry';
@@ -226,10 +226,14 @@ export function projectionPickOutcome(
       document.derived.bodyRepresentations,
       selection.bodyId
     );
-    // A sphere is traced over all its patches in the body: the seams that
-    // join them bound nothing. Any other face is traced alone.
+    // A sphere is traced over the patches seams join it to: the seams bound
+    // nothing. Any other face is traced alone.
     const faces = body?.topology?.faces ?? [];
-    const patches = sphereSiblingFaces(face, faces);
+    const patches = seamConnectedPatches(
+      face,
+      faces,
+      body?.topology?.edges ?? []
+    );
     const hashes = new Set(patches.map((patch) => patch.hash));
     const boundary =
       patches.length > 1

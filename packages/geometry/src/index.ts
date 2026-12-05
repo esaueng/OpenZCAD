@@ -110,6 +110,7 @@ export {
 export {
   isSilhouetteSurfaceType,
   projectFaceSilhouette,
+  seamConnectedPatches,
   silhouetteFaceFromTopology,
   sphereSiblingFaces,
   type SilhouetteFace,

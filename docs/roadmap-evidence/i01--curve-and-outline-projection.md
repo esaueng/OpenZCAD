@@ -31,8 +31,8 @@ hemisphere or a patch of a split sphere) or a zone between two
 parallel full circles; a cone closing at its apex reads its one rim and
 the apex. Seams, including the
 join between a sphere's patches, do not bound an outline: a sphere is traced
-over all its patches in the body together (a sphere sliced by a slab is its
-zone). A face bounded
+over the patches seams join it to (a sphere sliced by a slab is its zone;
+the two caps left by cutting a band away each trace their own arc). A face bounded
 by anything other than its rims and straight sides (split sides must
 together run its whole height, rims at two heights must cover the same
 angles), any other sphere patch, and torus and B-spline faces are refused
