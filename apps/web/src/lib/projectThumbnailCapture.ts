@@ -47,7 +47,7 @@ export interface ThumbnailCaptureHost {
   /**
    * Optional work off the main thread before an idle capture draws, such as
    * preparing dense meshes in a worker. A leave-time flush skips it and draws
-   * at once. Must not reject.
+   * at once, and stops an idle capture's wait for it. Must not reject.
    */
   prepare?(bodies: DerivedBodyRepresentation[]): Promise<void>;
   load(projectId: string): Promise<ProjectThumbnailRecord | null>;
@@ -116,6 +116,8 @@ export function createThumbnailCapture(
   let lastActivityAt = -Infinity;
   let busy = false;
   let forceCapture = false;
+  /** Ends an idle capture's wait for `host.prepare`, for a leave. */
+  let stopPreparing: (() => void) | null = null;
   const written = new Map<string, number>();
   const listeners = new Set<(captured: CapturedThumbnail) => void>();
 
@@ -178,7 +180,14 @@ export function createThumbnailCapture(
       return;
     }
     if (!forceCapture && host.prepare) {
-      await host.prepare(entry.bodies).catch(() => undefined);
+      // A leave never waits on a worker: flush() ends the wait and the card
+      // is drawn at once from whatever is prepared by then.
+      const prepare = host.prepare;
+      await new Promise<void>((resolve) => {
+        stopPreparing = resolve;
+        prepare(entry.bodies).then(resolve, resolve);
+      });
+      stopPreparing = null;
       if (staged?.entry !== entry) return;
     }
     let source: string | null;
@@ -278,6 +287,7 @@ export function createThumbnailCapture(
       clearTimer();
       if (flushing) return flushing;
       forceCapture = true;
+      stopPreparing?.();
       const pending = inflight;
       flushing = (async () => {
         // An idle attempt may already have decided to skip its render before

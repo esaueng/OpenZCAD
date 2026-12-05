@@ -126,6 +126,33 @@ describe('createThumbnailCapture', () => {
     );
   });
 
+  it('never makes a leave wait on idle preparation already under way', async () => {
+    vi.useFakeTimers();
+    // A stalled worker: the idle capture's preparation never settles.
+    const prepare = vi.fn<NonNullable<ThumbnailCaptureHost['prepare']>>(
+      () => new Promise<void>(() => undefined)
+    );
+    const capture = createThumbnailCapture();
+    const h = host({ prepare });
+    capture.stage(staged(3), h);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(prepare).toHaveBeenCalledOnce();
+    expect(h.render).not.toHaveBeenCalled();
+    let left = false;
+    void capture.flush().then(() => {
+      left = true;
+    });
+    // Only microtasks: no worker deadline is allowed to pass.
+    await vi.advanceTimersByTimeAsync(0);
+    expect(left).toBe(true);
+    expect(h.render).toHaveBeenCalledOnce();
+    expect(h.save).toHaveBeenCalledWith(
+      PROJECT,
+      expect.objectContaining({ version: 3 })
+    );
+    expect(prepare).toHaveBeenCalledOnce();
+  });
+
   it('drops an idle capture whose version moved on while it prepared', async () => {
     vi.useFakeTimers();
     let release!: () => void;
