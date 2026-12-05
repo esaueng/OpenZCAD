@@ -6335,6 +6335,8 @@ export function ModelViewer({
           value: number;
           /** A linear arrow's way on screen, a unit step in page pixels. */
           axis?: { x: number; y: number };
+          /** What its chip reads. */
+          text?: string;
         }
       > = {};
       // Reads before the writes below, as `updateOffsetChip` does: the chips
@@ -6611,7 +6613,8 @@ export function ModelViewer({
             ...at,
             // Where the rig stands, which a refused value is not.
             value: entry.rig ? entry.rig.value() : value,
-            ...(axis ? { axis } : {})
+            ...(axis ? { axis } : {}),
+            text: entry.chip.textContent ?? ''
           };
         }
       }
