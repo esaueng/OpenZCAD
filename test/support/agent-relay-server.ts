@@ -263,8 +263,12 @@ export async function startAgentRelayServer(options: {
                 payload.byteOffset,
                 payload.byteOffset + payload.byteLength
               );
+        // Every message that arrived before this end's close reaches the
+        // object before `webSocketClose`, as in Workers, even when the close
+        // frame came in the same read; only an end the relay itself closed
+        // stops delivering.
         delivering = delivering.then(() =>
-          end.readyState === RelayTestSocket.OPEN
+          end.closed === null
             ? relay().webSocketMessage(end as unknown as WebSocket, message)
             : undefined
         );

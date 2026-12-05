@@ -414,6 +414,56 @@ describe('agent relay session end', () => {
     expect(reclaimed.status).toBe(404);
   });
 
+  it('forwards what a closing shim sent before ending the session', async () => {
+    // The channel's authenticated close is the last frame before a
+    // socket close: the peer must get it even when forwarding it waits on
+    // a reservation round trip while the close event arrives.
+    const relays = new RelayNamespaces();
+    const slot = slotId(26);
+    const { shim, tab } = await pair(relays, slot, 'user_a', PREMIUM);
+    const frames = [
+      frame(AGENT_RELAY_MAX_FRAME_BYTES, 1),
+      frame(AGENT_RELAY_MAX_FRAME_BYTES, 2),
+      frame(100, 3)
+    ];
+    const sent = frames.map((entry) => deliver(relays, slot, shim, entry));
+    await Promise.all([...sent, clientCloses(relays, slot, shim)]);
+    expect(tab.frames()).toEqual(frames);
+    expect(tab.closed).toEqual({
+      code: AGENT_RELAY_CLOSE.peerClosed,
+      reason: 'peer-closed'
+    });
+    expect(await relays.account('user_a').usageNow()).toEqual({
+      sessions: 0,
+      bytes:
+        2 * AGENT_RELAY_MAX_FRAME_BYTES + AGENT_RELAY_MIN_FRAME_CHARGE_BYTES
+    });
+  });
+
+  it('forwards and charges what a closing tab sent before ending the session', async () => {
+    const relays = new RelayNamespaces();
+    const slot = slotId(27);
+    const { shim, tab } = await pair(relays, slot, 'user_a', PREMIUM);
+    const frames = [
+      frame(AGENT_RELAY_MAX_FRAME_BYTES, 4),
+      frame(AGENT_RELAY_MAX_FRAME_BYTES, 5),
+      frame(100, 6)
+    ];
+    const sent = frames.map((entry) => deliver(relays, slot, tab, entry));
+    await Promise.all([...sent, clientCloses(relays, slot, tab)]);
+    expect(shim.frames()).toEqual(frames);
+    expect(shim.closed).toEqual({
+      code: AGENT_RELAY_CLOSE.peerClosed,
+      reason: 'peer-closed'
+    });
+    // Charged for what crossed, the unspent rest returned.
+    expect(await relays.account('user_a').usageNow()).toEqual({
+      sessions: 0,
+      bytes:
+        2 * AGENT_RELAY_MAX_FRAME_BYTES + AGENT_RELAY_MIN_FRAME_CHARGE_BYTES
+    });
+  });
+
   it('releases the allowance once when two ends overlap', async () => {
     const relays = new RelayNamespaces();
     const first = await pair(relays, slotId(24), 'user_a', PREMIUM);

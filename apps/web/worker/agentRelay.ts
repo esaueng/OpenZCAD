@@ -341,6 +341,11 @@ export class AgentRelay extends DurableObject {
   /** Serializes forwarding so a reservation round trip cannot reorder. */
   private forwarding: Promise<void> = Promise.resolve();
   private queuedBytes = 0;
+  /**
+   * The end that closed, while what it sent before closing still crosses
+   * (`webSocketClose`). It may be gone from the live socket list already.
+   */
+  private closing: WebSocket | null = null;
   /** The account whose claim is between admission and pairing. */
   private claiming: string | null = null;
 
@@ -615,9 +620,11 @@ export class AgentRelay extends DurableObject {
       await this.end('not-paired', AGENT_RELAY_CLOSE.protocol);
       return;
     }
-    const tab = this.tabSession();
-    const shim = this.socket('shim');
-    if (!tab || !shim) {
+    // The sender may have closed after sending (its frames still cross);
+    // only the session and the receiving end must still be there.
+    const tab = this.tabSession(this.closing ?? undefined);
+    const receiver = from === 'shim' ? this.socket('tab') : this.socket('shim');
+    if (!tab || !receiver) {
       await this.end('peer-gone', AGENT_RELAY_CLOSE.peerClosed);
       return;
     }
@@ -647,7 +654,7 @@ export class AgentRelay extends DurableObject {
         session.limits.monthlyBytes
       );
       // The session may have ended while the reservation ran.
-      const after = this.tabSession();
+      const after = this.tabSession(this.closing ?? undefined);
       if (this.record?.state !== 'paired' || !after) {
         if (grant.granted > 0) {
           await this.accounts(session.accountId)
@@ -680,7 +687,7 @@ export class AgentRelay extends DurableObject {
       return;
     }
     relaySocket(target).send(frame);
-    const tabSocket = this.socket('tab');
+    const tabSocket = this.tabSession(this.closing ?? undefined)?.socket;
     if (tabSocket) {
       relaySocket(tabSocket).serializeAttachment({
         ...session,
@@ -691,9 +698,14 @@ export class AgentRelay extends DurableObject {
   }
 
   async webSocketClose(socket: WebSocket): Promise<void> {
-    if (this.roleOf(socket)) {
-      await this.end('peer-closed', AGENT_RELAY_CLOSE.peerClosed, socket);
-    }
+    if (!this.roleOf(socket)) return;
+    // What this end sent before it closed still crosses, in order, before
+    // the session ends: its last frame is usually the channel's
+    // authenticated close, which tells the other end the session ended on
+    // purpose rather than being cut. Forwarding never rejects.
+    this.closing = socket;
+    await this.forwarding;
+    await this.end('peer-closed', AGENT_RELAY_CLOSE.peerClosed, socket);
   }
 
   async webSocketError(socket: WebSocket): Promise<void> {
@@ -785,7 +797,8 @@ export class AgentRelay extends DurableObject {
     // Read, checked and replaced with no await in between, so of two
     // overlapping ends only the first releases the account's allowance.
     const record = this.record;
-    const tab = this.tabSession(closing);
+    // A tab that closed may be waiting on its last frames (`closing`).
+    const tab = this.tabSession(closing ?? this.closing ?? undefined);
     const sockets = this.relayContext.getWebSockets();
     if (record && record.state !== 'ended') {
       const now = Date.now();
