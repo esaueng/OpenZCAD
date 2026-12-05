@@ -180,9 +180,12 @@ describe('Split by several tools: document contract', () => {
       tools: [plane('y', 5)],
       pieceSides: allSplitSides(2)
     }).document;
-    expect(() => normalizeDocument({ ...split, schemaVersion: 166 })).toThrow(
-      'Splits by several tools require project schema v167 or newer.'
-    );
+    expect(() =>
+      normalizeDocument({
+        ...split,
+        schemaVersion: 166
+      } as unknown as ProjectDocument)
+    ).toThrow('Splits by several tools require project schema v167 or newer.');
     expect(() => normalizeDocument(split)).not.toThrow();
   });
 
@@ -330,7 +333,9 @@ describe('Split by several tools: exact build', () => {
 
   function pieceVolumes(
     document: ProjectDocument,
-    derived: Awaited<ReturnType<ExactKernelAdapter['syncDocument']>>
+    derived: {
+      bodyRepresentations: Partial<Record<string, { volume?: number }>>;
+    }
   ): number[] {
     return splitData(document).data.pieces!.map(
       (piece): number =>
