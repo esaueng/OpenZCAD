@@ -153,7 +153,10 @@ function untouched(
     plane: armed.seed.slots.plane,
     edges: armed.seed.slots.edges,
     refs: [],
-    image: null
+    image: null,
+    ...(armed.seed.slots.splitTools
+      ? { splitTools: armed.seed.slots.splitTools }
+      : {})
   };
   const ctx: InPlaceContext = {
     sketchViews: [],
@@ -817,6 +820,58 @@ describe('an untouched edit writes the feature back as stored', () => {
         value: {
           origin: { x: 'wall', y: '0', z: '0' },
           normal: { x: '1', y: '0', z: '0' }
+        }
+      }
+    });
+  });
+
+  // M11 (schema v170): every tool but the last is held; the last is the
+  // plane, and an untouched edit asks for the Split exactly as stored.
+  it('split: a Split by several tools reopens with its tools held, in order', () => {
+    const data: FeatureData = {
+      featureKind: 'split',
+      targetBodyId: BODY,
+      plane: {
+        origin: { x: 5, y: 0, z: 0 },
+        normal: { x: 1, y: 0, z: 0 }
+      },
+      secondBodyId: 'body_back' as BodyId,
+      tools: [
+        { type: 'datum', datumFeatureId: 'plane_1' as FeatureId },
+        {
+          origin: { x: 0, y: 0, z: 'depth / 2' },
+          normal: { x: 0, y: 0, z: 1 }
+        }
+      ],
+      pieces: []
+    };
+    const armed = inPlaceEditSeed(feature(data), {
+      ...EDIT_CTX,
+      datumPlaneUsable: () => true
+    })!;
+    expect(armed.seed.slots.splitTools?.map((tool) => tool.label)).toEqual([
+      'X = 5',
+      'Datum plane'
+    ]);
+    expect(armed.seed.options.planeMode).toBe('typed');
+    expect(
+      untouched(
+        feature(data),
+        {},
+        { ...EDIT_CTX, datumPlaneUsable: () => true }
+      )
+    ).toMatchObject({
+      state: {
+        operation: 'split',
+        value: {
+          origin: { x: '5', y: '0', z: '0' },
+          tools: [
+            { datumFeatureId: 'plane_1' },
+            {
+              origin: { x: '0', y: '0', z: 'depth / 2' },
+              normal: { x: '0', y: '0', z: '1' }
+            }
+          ]
         }
       }
     });

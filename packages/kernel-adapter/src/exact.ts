@@ -36,6 +36,7 @@ import {
   buildRecordIsClean,
   modelPmiName,
   solveAssembly,
+  splitOtherBodyIds,
   STEP_STRUCTURE_IMPORT_ID_KEY,
   STEP_STRUCTURE_REFUSAL_KEY,
   transformStampBodyIds,
@@ -2365,8 +2366,8 @@ function importedExactBodyIds(document: ProjectDocument): Set<BodyId> {
     if ((targetIsImported || booleanUsesImported) && feature.bodyId) {
       imported.add(feature.bodyId);
     }
-    if (targetIsImported && data.featureKind === 'split') {
-      imported.add(data.secondBodyId);
+    if (targetIsImported) {
+      for (const bodyId of splitOtherBodyIds(data)) imported.add(bodyId);
     }
     if (targetIsImported)
       for (const bodyId of transformStampBodyIds(data)) imported.add(bodyId);

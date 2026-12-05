@@ -8,6 +8,7 @@ import {
   patternOrientationProblem,
   patternSpacingModeProblem,
   patternThirdAxisProblem,
+  splitPiecesProblem,
   type AxisId,
   type FeatureData,
   type PatternKind,
@@ -88,6 +89,21 @@ export function assertTransformStampsSchema(
     (Array.isArray(data.stampIds) && data.stampIds.length > 0)
   )
     assertMinimumProjectSchema(version, 137, 'Repeated copy stamps');
+}
+
+/**
+ * M11 multi-tool Split (schema v170): a split, its command, or a patch of one
+ * that cuts by further tools or lists its pieces. An older reader would cut
+ * by the first plane only and lose every other piece.
+ */
+export function assertSplitToolsSchema(data: unknown, version: unknown): void {
+  if (!record(data)) return;
+  if (
+    data.tools !== undefined ||
+    data.pieces !== undefined ||
+    data.pieceSides !== undefined
+  )
+    assertMinimumProjectSchema(version, 170, 'Splits by several tools');
 }
 
 /** M10: the schema that first holds a Move's reference Align. */
@@ -1571,6 +1587,16 @@ export function assertDocumentContentCommandSchema(
       assertTransformStampsSchema(command.payload, document.schemaVersion);
       assertReferenceAlignSchema(command.payload, document.schemaVersion);
     }
+    if (command.kind === 'feature.split')
+      assertSplitToolsSchema(command.payload, document.schemaVersion);
+    // A Split patch, however it names its kind: `tools` and `pieces` are
+    // the Split's alone.
+    if (
+      record(command.payload.data) &&
+      (command.payload.data.featureKind === undefined ||
+        command.payload.data.featureKind === 'split')
+    )
+      assertSplitToolsSchema(command.payload.data, document.schemaVersion);
     if (command.kind === 'feature.hole')
       assertHoleContentSchema(command.payload, document.schemaVersion);
     if (
@@ -2117,6 +2143,17 @@ export function assertDocumentContentSchema(document: ProjectDocument): void {
     if (node.kind === 'feature' && node.data.featureKind === 'transform') {
       assertTransformStampsSchema(node.data, document.schemaVersion);
       assertReferenceAlignSchema(node.data, document.schemaVersion);
+    }
+    if (node.kind === 'feature' && node.data.featureKind === 'split') {
+      assertSplitToolsSchema(node.data, document.schemaVersion);
+      // M11 (v170): the stored pieces name the feature's own two bodies
+      // first, once each, in side order.
+      const problem =
+        splitPiecesProblem(node.data) ??
+        (node.data.pieces && node.data.pieces[0]?.bodyId !== node.bodyId
+          ? "A Split's first piece must be its own body."
+          : null);
+      if (problem) throw new Error(problem);
     }
     if (node.kind === 'feature' && node.data.featureKind === 'hole')
       assertHoleContentSchema(node.data, document.schemaVersion);

@@ -2642,6 +2642,117 @@ describe('useInPlaceCommand: editing a stored feature', () => {
     });
   });
 
+  // M11 (schema v170): a Split's held tools follow the feature too, so an
+  // edit that never touched them does not write a replaced tool back.
+  it("takes a Split's held tools changed by someone else unless the user changed them", () => {
+    const tool = (x: string) => ({
+      fields: {
+        origin: { x, y: '0', z: '0' },
+        normal: { x: '1', y: '0', z: '0' }
+      },
+      label: `X = ${x}`
+    });
+    let held = [tool('5')];
+    const options: UseInPlaceCommandOptions = {
+      ...setupOptions([], vi.fn()),
+      baseVersion: 1,
+      reseed: (edit) => ({
+        tool: 'split',
+        seed: { ...edit, slots: { ...edit.slots, splitTools: held } }
+      })
+    };
+    const hook = renderHook(
+      (props: UseInPlaceCommandOptions) => useInPlaceCommand(props),
+      { initialProps: options }
+    );
+    act(() =>
+      hook.result.current.edit('split', {
+        ...SEED,
+        values: {},
+        options: { planeMode: 'typed', keepOriginal: 'no' },
+        slots: { ...SEED.slots, splitTools: [tool('5')] }
+      })
+    );
+    // A collaborator moves the held tool to x = 7: the untouched edit follows.
+    held = [tool('7')];
+    hook.rerender({ ...options, baseVersion: 2 });
+    expect(hook.result.current.slots.splitTools?.map((t) => t.label)).toEqual([
+      'X = 7'
+    ]);
+    // Once the user lets it go, a later change does not bring it back.
+    act(() => {
+      hook.result.current.removeSplitTool(0);
+    });
+    held = [tool('8')];
+    hook.rerender({ ...options, baseVersion: 3 });
+    expect(hook.result.current.slots.splitTools).toBeUndefined();
+  });
+
+  // Re-check finding: two held tools with the same label ("Plane") are told
+  // apart by their planes, both for a collaborator's move and the user's own.
+  it("tells a Split's held tools apart by their planes, not their labels", () => {
+    const slanted = (at: string) => ({
+      fields: {
+        origin: { x: at, y: '0', z: '0' },
+        normal: { x: '1', y: '1', z: '0' }
+      },
+      label: 'Plane'
+    });
+    let held = [slanted('8')];
+    const options: UseInPlaceCommandOptions = {
+      ...setupOptions([], vi.fn()),
+      baseVersion: 1,
+      reseed: (edit) => ({
+        tool: 'split',
+        seed: { ...edit, slots: { ...edit.slots, splitTools: held } }
+      })
+    };
+    const hook = renderHook(
+      (props: UseInPlaceCommandOptions) => useInPlaceCommand(props),
+      { initialProps: options }
+    );
+    act(() =>
+      hook.result.current.edit('split', {
+        ...SEED,
+        values: {},
+        options: { planeMode: 'typed', keepOriginal: 'no' },
+        slots: { ...SEED.slots, splitTools: [slanted('8')] }
+      })
+    );
+    const origin = () =>
+      hook.result.current.slots.splitTools?.map((t) => t.fields.origin.x);
+    // A collaborator moves the untouched plane: the edit follows it.
+    held = [slanted('12')];
+    hook.rerender({ ...options, baseVersion: 2 });
+    expect(origin()).toEqual(['12']);
+    // The user's own replacement, also labelled "Plane", is theirs: a later
+    // change by someone else does not take it back.
+    act(() => {
+      hook.result.current.removeSplitTool(0);
+    });
+    act(() => {
+      hook.result.current.pickPlane({
+        kind: 'saved',
+        origin: { x: 10, y: 0, z: 0 },
+        normal: { x: 1, y: 1, z: 0 },
+        fields: {
+          origin: { x: '10', y: '0', z: '0' },
+          normal: { x: '1', y: '1', z: '0' }
+        }
+      });
+    });
+    act(() => {
+      hook.result.current.setOption('planeMode', 'picked');
+    });
+    act(() => {
+      hook.result.current.holdSplitTool();
+    });
+    expect(origin()).toEqual(['10']);
+    held = [slanted('4')];
+    hook.rerender({ ...options, baseVersion: 3 });
+    expect(origin()).toEqual(['10']);
+  });
+
   it('takes picks re-pointed by someone else unless the user repicked them', () => {
     const body = (bodyId: string, size = 1) => ({
       bodyId: bodyId as BodyId,
@@ -5179,5 +5290,91 @@ describe('useInPlaceCommand: M11 Mirror of several bodies', () => {
     expect(hook.result.current.slots.bodies.map((body) => body.bodyId)).toEqual(
       [RIGHT.bodyId]
     );
+  });
+});
+
+/**
+ * M11 (schema v170): the Split command holds its plane, slid as it stands,
+ * as a tool and takes another; each held tool can be let go of again.
+ */
+describe('useInPlaceCommand: a Split by several tools', () => {
+  const CUBE = {
+    bodyId: 'body_cube' as BodyId,
+    min: { x: 0, y: 0, z: 0 },
+    max: { x: 10, y: 10, z: 10 }
+  };
+  const YZ = {
+    kind: 'principal' as const,
+    plane: 'YZ',
+    origin: { x: 0, y: 0, z: 0 },
+    normal: { x: 1, y: 0, z: 0 }
+  };
+  const XZ = {
+    kind: 'principal' as const,
+    plane: 'XZ',
+    origin: { x: 0, y: 0, z: 0 },
+    normal: { x: 0, y: 1, z: 0 }
+  };
+  const valueOf = (request: InPlaceRequest | undefined) =>
+    (request as unknown as { state: { value: Record<string, unknown> } })?.state
+      .value;
+
+  it('holds the slid plane, asks for the next, and lets a tool go again', async () => {
+    const { hook, built } = setup();
+    act(() => hook.result.current.start('split', [], [], [CUBE]));
+    act(() => {
+      hook.result.current.pickPlane(YZ);
+    });
+    act(() => {
+      hook.result.current.setValue('offset', 5);
+    });
+    await waitFor(() =>
+      expect(valueOf(built.at(-1))?.origin).toEqual({ x: '5', y: '0', z: '0' })
+    );
+    let held = false;
+    act(() => {
+      held = hook.result.current.holdSplitTool();
+    });
+    expect(held).toBe(true);
+    expect(hook.result.current.slots.plane).toBeNull();
+    expect(
+      hook.result.current.slots.splitTools?.map((tool) => tool.label)
+    ).toEqual(['X = 5']);
+    // The held tool alone is the one-plane Split; the slide starts over.
+    expect(hook.result.current.values.offset ?? 0).toBe(0);
+    act(() => {
+      hook.result.current.pickPlane(XZ);
+    });
+    act(() => {
+      hook.result.current.setValue('offset', 5);
+    });
+    await waitFor(() =>
+      expect(valueOf(built.at(-1))?.tools).toEqual([
+        {
+          origin: { x: '0', y: '5', z: '0' },
+          normal: { x: '0', y: '1', z: '0' }
+        }
+      ])
+    );
+    expect(valueOf(built.at(-1))?.origin).toEqual({ x: '5', y: '0', z: '0' });
+    act(() => {
+      hook.result.current.removeSplitTool(0);
+    });
+    expect(hook.result.current.slots.splitTools).toBeUndefined();
+    await waitFor(() =>
+      expect(valueOf(built.at(-1))?.origin).toEqual({ x: '0', y: '5', z: '0' })
+    );
+    expect(valueOf(built.at(-1))).not.toHaveProperty('tools');
+  });
+
+  it('holds nothing before a plane is picked', () => {
+    const { hook } = setup();
+    act(() => hook.result.current.start('split', [], [], [CUBE]));
+    let held = true;
+    act(() => {
+      held = hook.result.current.holdSplitTool();
+    });
+    expect(held).toBe(false);
+    expect(hook.result.current.slots.splitTools).toBeUndefined();
   });
 });
