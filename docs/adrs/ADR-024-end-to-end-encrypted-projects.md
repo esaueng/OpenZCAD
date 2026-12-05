@@ -986,6 +986,23 @@ asks every account once, before its first request on any project, whether to
 use it at all; the Worker enforces that answer (`ASSISTANT_DATA_CONSENT_REQUIRED`),
 and an encrypted project still needs its own per-project consent as well.
 
+Live local agents (2026-12-05, L21 slice B5, owner decision D3). A local MCP
+agent connected to the open tab through the live bridge receives plaintext
+tool results on the user's own machine, over the end-to-end encrypted relay
+channel, and passes them to whatever model it uses. On an encrypted project
+the tab asks before the agent's session exists, with the assistant's
+per-project record: the same MAC under the account key and the same
+per-device sequence pin, naming the route `local-agent|v1` and the agent's
+own copy series (`LIVE_AGENT_CONSENT_COPY_VERSION` = 1). Its copy names the
+local agent instead of a provider route, lists what the tools return
+(including `get_view_image`'s picture of the view) and says that what the
+agent's model has received cannot be recalled. The assistant's checks are
+unchanged and never accept this record: the browser's `consentPermits` and
+the Worker's gate both compare the route. A project holds one record per
+account, so allowing the agent replaces an assistant allowance for that
+project (the assistant then asks again), and the reverse. The plaintext
+reaches only the user's machine; the Worker relays ciphertext.
+
 ### Settled product decisions
 
 | Question                           | Decision                                                                                                                                                               |

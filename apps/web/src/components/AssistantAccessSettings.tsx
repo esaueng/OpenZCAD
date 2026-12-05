@@ -15,6 +15,7 @@ import {
   type AssistantConsentState,
   type ConsentPinStore
 } from '../lib/e2ee/assistantConsent';
+import { LIVE_AGENT_CONSENT_ROUTE } from '@openzcad/shared';
 import { stopAssistantGrant } from '../lib/e2ee/assistantConsentGrants';
 import { E2eeApiError } from '../lib/e2ee/e2eeApi';
 import { verifyShelfEntries } from '../lib/e2ee/progressiveShelf';
@@ -32,6 +33,7 @@ interface Listed {
  * model". The readable parts may be cut short; the digest is not shown.
  */
 export function routeWords(route: string): string {
+  if (route === LIVE_AGENT_CONSENT_ROUTE) return 'A local agent you connect';
   const [version, source, provider, model] = route.split('|');
   if (version !== 'v2' || !provider) return 'Unknown provider';
   return `${source === 'personal' ? 'Your key' : 'OpenZCAD’s key'} · ${provider} · ${model ?? ''}`;

@@ -2,7 +2,7 @@
 
 An optional console assistant turns plain-language requests into reviewable document patches. It is experimental and entirely optional — the workspace is fully functional without it. Provider-backed requests stay dormant until a provider key is configured; verified local recipes remain available without one.
 
-For agents you run yourself, see the local [agent API](../apps/agent-bridge/README.md) (`openzcad-mcp`) and [history text and scripts](scripting.md). Both submit the same validated patch operations and exact preflight the assistant uses. The agent API's [live mode](../apps/agent-bridge/README.md#live-mode-in-progress) (in progress, roadmap L21) runs those tools in the app tab against the open project, beside the user: an agent's preflight shows as a preview the way the assistant's does, an applied change is one "Apply agent patch" step, and the agent can also read the selection (`get_selection`), get the view as an image (`get_view_image`), undo its own newest change while nothing has happened since (`undo_agent_change`), and propose drawing-sheet edits while the sheet is open in Draw.
+For agents you run yourself, see the local [agent API](../apps/agent-bridge/README.md) (`openzcad-mcp`) and [history text and scripts](scripting.md). Both submit the same validated patch operations and exact preflight the assistant uses. The agent API's [live mode](../apps/agent-bridge/README.md#live-mode) (roadmap L21; see [Live local agents](#live-local-agents)) runs those tools in the app tab against the open project, beside the user: an agent's preflight shows as a preview the way the assistant's does, an applied change is one "Apply agent patch" step, and the agent can also read the selection (`get_selection`), get the view as an image (`get_view_image`), undo its own newest change while nothing has happened since (`undo_agent_change`), and propose drawing-sheet edits while the sheet is open in Draw.
 
 ## Using it
 
@@ -98,6 +98,17 @@ Settings → AI Assistant explains that prompts, conversation, compact model con
 - **With a personal key**, the selected provider’s retention, training policies and charges apply; the notice does not claim that a personal key prevents training.
 
 Raw STEP files and meshes are not sent.
+
+### Live local agents
+
+A local MCP agent can also work on the project open in a tab, through `openzcad-mcp` [live mode](../apps/agent-bridge/README.md#live-mode). It is not the assistant: the app runs the agent's tools on the open project, and the agent's own model, not OpenZCAD's, reads what they return. The user connects it from the app:
+
+1. With the project open and signed in as its owner or an editor, ask the agent to connect. It opens a link (`/agent-connect#…`) in the browser. The app takes the link's pairing secret off the address bar at once. An OpenZCAD tab that already has a project open takes the request; otherwise the new tab shows it once a project opens. Viewers, share-link visitors and signed-out users see why they cannot connect.
+2. The connect card names the project and the agent's self-reported name, marked as not verified. Pick what the agent may do: **Read**, **Preflight** (the default: it can also check changes, shown as a preview) or **Edit** (it can also apply changes, each one undo step). **Approve** or **Decline**. The agent never picks its scope, and nothing it sends is answered before Approve.
+3. On an end-to-end encrypted project, a consent dialog asks first, per project, with the assistant's MAC'd record (see [ADR-024](adrs/ADR-024-end-to-end-encrypted-projects.md)). It lists what the tools return, including a picture of the view, and says that what the agent's model receives cannot be recalled. **Don’t allow** closes the connection with nothing sent. A project keeps one such allowance per account, for either the assistant or a local agent, so allowing one asks again before the other.
+4. While connected, a pill shows the agent's name and scope with **Disconnect**; Settings › AI Assistant › Live agents lists the sessions. The pill says when the agent waits while you work, when the session is paused because another project opened (connect again from the project), and why the relay ended it (the agent disconnected, 30 minutes idle, the plan's monthly relay allowance, sign-out).
+
+When the agent cannot open a browser, choose **Connect an agent with a code** from the command palette and enter the connect code the agent gives you. That code passed through the agent's model, so the app then shows a 40-digit comparison code: continue only when the agent shows exactly the same code outside its model (its terminal or host window). No tool is listed until you confirm the codes match and approve.
 
 ### Asking first
 

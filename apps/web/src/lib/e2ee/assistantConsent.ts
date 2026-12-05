@@ -30,6 +30,8 @@ import {
 import { attachSendCheck } from '../sendChecks';
 import {
   ASSISTANT_CONSENT_COPY_VERSION,
+  LIVE_AGENT_CONSENT_COPY_VERSION,
+  LIVE_AGENT_CONSENT_ROUTE,
   type E2eeAssistantConsentListResponse,
   type E2eeAssistantConsentRecord,
   type E2eeAssistantConsentResponse,
@@ -521,14 +523,19 @@ export async function verifyListedConsent(
 export async function saveAssistantConsent(
   ctx: AssistantConsentContext,
   projectId: string,
-  choice: { allowed: boolean; route: string },
+  choice: {
+    allowed: boolean;
+    route: string;
+    /** The live agent's copy series (L21 B5); the assistant's by default. */
+    copyVersion?: number;
+  },
   floor: number
 ): Promise<AssistantConsentState> {
   return withOwnedKey(ctx, async (ctx) => {
     const pinned = await ctx.pins.read(ctx.userId, projectId);
     return writeConsent(ctx, projectId, {
       allowed: choice.allowed,
-      copyVersion: ASSISTANT_CONSENT_COPY_VERSION,
+      copyVersion: choice.copyVersion ?? ASSISTANT_CONSENT_COPY_VERSION,
       route: choice.allowed ? choice.route : '',
       sequence: Math.max(pinned ?? 0, floor) + 1
     });
@@ -639,6 +646,22 @@ export function consentPermits(
     state.allowed &&
     state.copyVersion === ASSISTANT_CONSENT_COPY_VERSION &&
     state.route === route
+  );
+}
+
+/**
+ * The live agent's test (L21 B5, decision D3): a verified record that
+ * allows this project for the agent's current copy and its route. Never
+ * true for an assistant record, and `consentPermits` never for this one.
+ */
+export function liveAgentConsentPermits(
+  state: AssistantConsentState | null | undefined
+): boolean {
+  return (
+    state?.kind === 'verified' &&
+    state.allowed &&
+    state.copyVersion === LIVE_AGENT_CONSENT_COPY_VERSION &&
+    state.route === LIVE_AGENT_CONSENT_ROUTE
   );
 }
 

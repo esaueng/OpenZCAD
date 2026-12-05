@@ -1,0 +1,96 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  agentConnectState,
+  captureAgentConnectLink,
+  clearAgentConnectRequest,
+  handOffAgentConnect,
+  listenForAgentConnect
+} from './agentConnectLink';
+
+const SLOT = 'A'.repeat(22);
+const SECRET = 'B'.repeat(42) + 'A';
+const FRAGMENT = `${SLOT}.${SECRET}`;
+
+function history() {
+  return { state: { kept: true }, replaceState: vi.fn() };
+}
+
+afterEach(() => {
+  const request = agentConnectState().request;
+  if (request) clearAgentConnectRequest(request.id);
+});
+
+describe('captureAgentConnectLink', () => {
+  it('takes the secret off the address bar and out of history at once', () => {
+    const h = history();
+    const fragment = captureAgentConnectLink(
+      { pathname: '/agent-connect', hash: `#${FRAGMENT}` },
+      h
+    );
+    expect(fragment).toBe(FRAGMENT);
+    // Replaced, not pushed: Back cannot return to the secret.
+    expect(h.replaceState).toHaveBeenCalledTimes(1);
+    expect(h.replaceState).toHaveBeenCalledWith({ kept: true }, '', '/');
+  });
+
+  it('scrubs a malformed link too, and keeps nothing from it', () => {
+    const h = history();
+    expect(
+      captureAgentConnectLink(
+        { pathname: '/agent-connect/', hash: '#short.secret' },
+        h
+      )
+    ).toBeNull();
+    expect(h.replaceState).toHaveBeenCalledWith({ kept: true }, '', '/');
+  });
+
+  it('leaves every other URL alone', () => {
+    const h = history();
+    expect(
+      captureAgentConnectLink({ pathname: '/', hash: `#${FRAGMENT}` }, h)
+    ).toBeNull();
+    expect(h.replaceState).not.toHaveBeenCalled();
+  });
+});
+
+describe('the BroadcastChannel handoff', () => {
+  it('hands the link to one open tab with a project, which queues it', async () => {
+    const stopOpen = listenForAgentConnect(() => true, 'open-tab');
+    const stopBusy = listenForAgentConnect(() => false, 'busy-tab');
+    try {
+      await expect(
+        handOffAgentConnect(FRAGMENT, 1_000, 'new-tab')
+      ).resolves.toBe(true);
+      expect(agentConnectState().request).toMatchObject({
+        kind: 'link',
+        fragment: FRAGMENT
+      });
+    } finally {
+      stopOpen();
+      stopBusy();
+    }
+  });
+
+  it('keeps the link when no tab takes it', async () => {
+    const stop = listenForAgentConnect(() => false, 'empty-tab');
+    try {
+      await expect(handOffAgentConnect(FRAGMENT, 50, 'new-tab')).resolves.toBe(
+        false
+      );
+      expect(agentConnectState().request).toBeNull();
+    } finally {
+      stop();
+    }
+  });
+
+  it('does not answer its own offer', async () => {
+    const stop = listenForAgentConnect(() => true, 'same-tab');
+    try {
+      await expect(handOffAgentConnect(FRAGMENT, 50, 'same-tab')).resolves.toBe(
+        false
+      );
+    } finally {
+      stop();
+    }
+  });
+});

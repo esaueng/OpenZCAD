@@ -1,0 +1,5 @@
+---
+row: L21
+---
+
+B5 connect UI: the `/agent-connect#<slot>.<secret>` route scrubs the fragment from the URL and history at startup and hands the request over `BroadcastChannel` to an open tab with a project; the connect card names the project and the unverified client name, with Read, Preflight (default) or Edit, Approve and Decline, and tells viewers and signed-out users why they cannot connect; the command palette's "Connect an agent with a code" shows the comparison code and requires its confirmation before any tool is listed; a pill with scope, client and Disconnect, Settings › AI Assistant › Live agents, and paused, busy and relay-end messages. Encrypted projects ask the assistant's MAC'd, pinned per-project consent first, with route `local-agent|v1` and its own copy version 1 naming the local agent and the view image; nothing reaches the session before it (`liveAgentConnections.test.ts`, `LiveAgentConnect.test.tsx`, `liveAgentConsent.test.ts`, `agentConnectLink.test.ts`, `@ci-smoke` `test/e2e/live-agent-connect.spec.ts`).

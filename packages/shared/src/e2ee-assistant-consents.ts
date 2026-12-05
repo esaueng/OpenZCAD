@@ -22,6 +22,23 @@ import { sha256HexSync } from './sha256-sync';
 export const ASSISTANT_CONSENT_COPY_VERSION = 4;
 
 /**
+ * A live local agent's consent on an encrypted project (L21 slice B5,
+ * owner decision D3). It is the assistant's per-project record, MAC'd and
+ * pinned the same way, naming this route instead of a provider route, under
+ * its own copy series: the agent's copy lists what its tools return. The
+ * Worker's assistant gate never honours it (it compares the route), and
+ * the assistant's own check (`consentPermits`) never matches it. A project holds one record per
+ * account, so allowing one recipient asks again before the other.
+ */
+export const LIVE_AGENT_CONSENT_ROUTE = 'local-agent|v1';
+/**
+ * The live agent consent copy's version, its own series beside the
+ * assistant's. Bump it whenever the list of what the agent's tools return
+ * changes (`apps/web/src/lib/agent/liveAgentConsentCopy.ts`).
+ */
+export const LIVE_AGENT_CONSENT_COPY_VERSION = 1;
+
+/**
  * The Worker refuses an encrypted project's assistant request with this
  * code (409) when consent storage is installed but this account has no
  * live consent for the project, for this copy and provider route.

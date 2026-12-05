@@ -115,14 +115,32 @@ from your agent to its model provider under that provider's terms. OpenZCAD
 does not choose or reach that provider. The in-app assistant's consent dialog
 does not apply here: granting a file to an agent is that consent.
 
-## Live mode (in progress)
+## Live mode
 
 The live bridge ([roadmap L21](../../ROADMAP.md#l21)) lets an agent work on
 the project open in an OpenZCAD tab instead of a file. The tab runs the same
 tools against its open project, through the app's own preview, apply and
-undo. The tab side is built; connecting an agent to it (`openzcad-mcp --live`
-and the app's connect card) comes in later slices, so live mode cannot be
-used yet.
+undo. `openzcad-mcp --live` relays them over an end-to-end encrypted channel;
+it ships with slice B4 of the roadmap row.
+
+To connect:
+
+1. Open the project in OpenZCAD, signed in as its owner or an editor.
+2. Ask the agent to connect to OpenZCAD. It opens an `/agent-connect#…` link
+   in your browser; an OpenZCAD tab with the project open takes it.
+3. The tab's card names the project and the agent's name as the agent reports
+   it (not verified). Choose **Read**, **Preflight** (default) or **Edit**,
+   then **Approve**. The agent cannot choose or widen its scope.
+4. An end-to-end encrypted project asks for consent first, per project. It
+   lists what the tools return, including a picture of the view; what the
+   agent's model receives cannot be recalled.
+5. A pill in the tab shows the connected agent with **Disconnect**, and
+   Settings › AI Assistant › Live agents lists it.
+
+If the agent cannot open a browser, choose **Connect an agent with a code**
+from the app's command palette and enter the agent's connect code. Compare
+the 40-digit code the app shows with the one the agent shows outside its
+model, and continue only if they match.
 
 A live session serves one project, under the alias `open`, with the scope the
 user chose in the app. It also lists tools that need the open workspace; the
@@ -150,4 +168,4 @@ The rate limits above apply unchanged.
 - Text features need the app's fonts, which the server does not load; a
   project with text features may not derive.
 - It edits a file, not the open workspace; live mode (above) is how an agent
-  will reach the open project.
+  reaches the open project.
