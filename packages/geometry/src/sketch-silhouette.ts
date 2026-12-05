@@ -255,10 +255,27 @@ function pointAt(
   );
 }
 
+/** Whether two range sets cover the same angles, to `tolerance` radians. */
+function sameRanges(a: Ranges, b: Ranges, tolerance: number): boolean {
+  const left = pieces(a);
+  const right = pieces(b);
+  return (
+    left.length === right.length &&
+    left.every(
+      ([from, to], index) =>
+        Math.abs(from - right[index]![0]) <= tolerance &&
+        Math.abs(to - right[index]![1]) <= tolerance
+    )
+  );
+}
+
 /**
- * The heights and angular coverage of a face of revolution bounded only by
- * rims (circles about the axis, radius from `radiusAt`) and straight sides
- * (lines on the surface along a generator), or the reason it is not one.
+ * The heights and angular coverage of a face of revolution trimmed square:
+ * rims (circles about the axis, radius from `radiusAt`) at no more than two
+ * heights, covering the same angles at both, and straight sides (lines on
+ * the surface along a generator) running the whole height between them; or
+ * one rim height and the apex. Anything else — a stepped or oblique trim —
+ * is refused, since the outline's extent could not be read off the rims.
  */
 function revolutionExtent(
   frame: AxisFrame,
@@ -277,8 +294,8 @@ function revolutionExtent(
   };
   let low = Infinity;
   let high = -Infinity;
-  let coverage: Ranges = [];
-  let rims = 0;
+  const levels: { height: number; coverage: Ranges }[] = [];
+  const sides: [number, number][] = [];
   for (const curve of boundary) {
     if (curve.kind === 'line') {
       if (!onSurface(curve.start) || !onSurface(curve.end)) return refuse;
@@ -294,11 +311,13 @@ function revolutionExtent(
       ) {
         return refuse;
       }
-      for (const point of [curve.start, curve.end]) {
-        const height = heightOf(frame, point);
-        low = Math.min(low, height);
-        high = Math.max(high, height);
-      }
+      const heights = [
+        heightOf(frame, curve.start),
+        heightOf(frame, curve.end)
+      ];
+      sides.push([Math.min(...heights), Math.max(...heights)]);
+      low = Math.min(low, ...heights);
+      high = Math.max(high, ...heights);
       continue;
     }
     if (curve.kind !== 'circle') return refuse;
@@ -312,21 +331,47 @@ function revolutionExtent(
     ) {
       return refuse;
     }
-    rims += 1;
     low = Math.min(low, height);
     high = Math.max(high, height);
-    coverage = curve.arc
-      ? union(coverage, [
+    const covered: Ranges = curve.arc
+      ? [
           rangeThrough(
             angleOf(frame, curve.arc.start),
             angleOf(frame, curve.arc.end),
             angleOf(frame, curve.arc.inside)
           )
-        ])
+        ]
       : 'all';
+    const level = levels.find(
+      (candidate) => Math.abs(candidate.height - height) <= tolerance
+    );
+    if (level) level.coverage = union(level.coverage, covered);
+    else levels.push({ height, coverage: covered });
   }
-  if (rims === 0 || !(high - low > tolerance)) return refuse;
-  return { heights: [low, high], coverage };
+  if (levels.length === 0 || levels.length > 2 || !(high - low > tolerance)) {
+    return refuse;
+  }
+  const atExtreme = (height: number) =>
+    Math.abs(height - low) <= tolerance || Math.abs(height - high) <= tolerance;
+  if (
+    !levels.every((level) => atExtreme(level.height)) ||
+    !sides.every(
+      ([from, to]) =>
+        Math.abs(from - low) <= tolerance && Math.abs(to - high) <= tolerance
+    )
+  ) {
+    return refuse;
+  }
+  if (levels.length === 2) {
+    if (!sameRanges(levels[0]!.coverage, levels[1]!.coverage, 1e-7)) {
+      return refuse;
+    }
+  } else {
+    // One rim: the other end must be the apex, where the face closes.
+    const other = Math.abs(levels[0]!.height - low) <= tolerance ? high : low;
+    if (radiusAt(other) > tolerance) return refuse;
+  }
+  return { heights: [low, high], coverage: levels[0]!.coverage };
 }
 
 /**
@@ -617,6 +662,22 @@ function sphereOutline(
       };
     }
     const normal = side > 0 ? plane.normal : scale(plane.normal, -1);
+    // The clip below keeps the outline inside every boundary plane's face
+    // side, which is the face only when the face lies wholly on that side
+    // (a cap, a zone, a corner patch). A face reaching around a plane — a
+    // sphere with a quadrant cut away — has interior points on both sides;
+    // its outline is refused rather than clipped to too little.
+    if (
+      face.interior.some(
+        (point) => dot(sub(point, plane.point), normal) < -tolerance
+      )
+    ) {
+      return {
+        status: 'refused',
+        reason:
+          'the sphere face reaches around one of its boundary circles, so its outline is not traced.'
+      };
+    }
     // On the outline p(θ) = C + R(cos θ u + sin θ v), the face side is
     // k + m cos(θ − β) ≥ 0.
     const k = dot(sub(center, plane.point), normal);

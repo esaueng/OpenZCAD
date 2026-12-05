@@ -225,10 +225,25 @@ export function projectionPickOutcome(
       document.derived.bodyRepresentations,
       selection.bodyId
     );
-    const outline = projectFaceSilhouette(
-      silhouetteFaceFromTopology(face, edges, body?.mesh),
-      basis
-    );
+    // Boundary edges name their faces only by hash. When another face
+    // shares this one's hash (two halves of one cylinder can), the edges
+    // gathered here may bound either, so the outline is refused rather than
+    // clipped to a boundary the exact build would not read. Seams are left
+    // out already, so the two patches of one sphere still trace.
+    const twins =
+      body?.topology?.faces.filter((candidate) => candidate.hash === face.hash)
+        .length ?? 0;
+    const outline =
+      twins > 1 && edges.length > 0
+        ? {
+            status: 'refused' as const,
+            reason:
+              'the face shares its identity hash with another face, so its own boundary cannot be told apart; project its edges instead.'
+          }
+        : projectFaceSilhouette(
+            silhouetteFaceFromTopology(face, edges, body?.mesh),
+            basis
+          );
     if (outline.status === 'refused') {
       return {
         edges,

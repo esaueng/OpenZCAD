@@ -173,6 +173,38 @@ describe('outline projection from a picked curved face', () => {
     });
   });
 
+  it('refuses the outline when another face shares the picked face’s hash', () => {
+    // Review regression: two half walls of one cylinder can publish one
+    // hash; their rims would be gathered together and clipped to a circle
+    // the exact build, reading only the picked wall, never traces.
+    const document = postDocument();
+    const body = document.derived.bodyRepresentations[bodyId]!;
+    const wall = body.topology!.faces[0]!;
+    const twin = { ...wall, topologyId: 'face:41b', reference: undefined };
+    const twinned = {
+      ...document,
+      derived: {
+        ...document.derived,
+        bodyRepresentations: {
+          [bodyId]: {
+            ...body,
+            topology: { ...body.topology!, faces: [wall, twin] }
+          }
+        }
+      }
+    } as ProjectDocument;
+    expect(() =>
+      projectionFromPick({
+        document: twinned,
+        sketch: null,
+        selection: { ...facePick, reference: faceReference },
+        basis,
+        mode: 'unlinked',
+        construction: false
+      })
+    ).toThrow(/shares its identity hash with another face/);
+  });
+
   it('names one outline piece as one source', () => {
     const part = (silhouettePart: number): SketchProjectionSource => ({
       bodyId,

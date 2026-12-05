@@ -361,6 +361,61 @@ describe('B-spline edge projection', () => {
     }
   });
 
+  it('sees a feature narrower than the fit spacing and refuses rather than under-report it', () => {
+    // Review regression: a bump confined to knot spans inside
+    // [0.1001, 0.1004] fell between every deviation sample, so a straight
+    // fit was labelled with deviation 0 while the curve stood 0.75 away.
+    const knots = [0, 0, 0, 0.1001, 0.1002, 0.1003, 0.1004, 1, 1, 1];
+    const controls = [
+      v(0, 0, 0),
+      v(1, 0, 0),
+      v(1.001, 0, 0),
+      v(1.0015, 3, 0),
+      v(1.002, 0, 0),
+      v(1.003, 0, 0),
+      v(10, 0, 0)
+    ];
+    const curve = {
+      degree: 2,
+      knots,
+      controls: controls.map((point) => ({ x: point.x, y: point.y })),
+      weights: controls.map(() => 1)
+    };
+    // The bump is really there.
+    expect(evaluateProjectedBSpline(curve, 0.10025).y).toBeGreaterThan(0.5);
+    const outcome = projectEdgeToSketch(
+      {
+        kind: 'bspline',
+        degree: 2,
+        knots,
+        controlPoints: controls,
+        weights: controls.map(() => 1),
+        span: [0, 1],
+        closed: false
+      },
+      xy
+    );
+    if (outcome.status === 'projected') {
+      // Any fit it accepts must really be within its label.
+      const fit = sampleSpline(
+        resolveSplineGeometry(
+          outcome.data as Extract<SketchObjectData, { objectKind: 'spline' }>,
+          Number
+        ),
+        400
+      );
+      const point = evaluateProjectedBSpline(curve, 0.10025);
+      const nearest = Math.min(
+        ...fit.map((other) => Math.hypot(point.x - other.x, point.y - other.y))
+      );
+      expect(nearest).toBeLessThanOrEqual(
+        SKETCH_PROJECTION_APPROXIMATION_TOLERANCE * 2
+      );
+    } else {
+      expect(outcome.reason).toMatch(/cannot be approximated within/);
+    }
+  });
+
   it('refuses a planar B-spline seen edge-on, and compares stored splines point by point', () => {
     expect(
       projectEdgeToSketch(
@@ -608,6 +663,62 @@ describe('curved-face outlines', () => {
     const top = projectPointToSketch(xz, v(1, 2, 8));
     close(midpoint.x, top.x, 9);
     close(midpoint.y, top.y, 9);
+  });
+
+  it('refuses a stepped cylinder trim and a sphere that reaches around a boundary circle', () => {
+    // Review regressions. A wall spanning −45°..225° to z = 1 and only
+    // −45°..135° on to z = 2: its far tangent stops at z = 1, which the
+    // global height range would overshoot.
+    const angle = (deg: number, z: number) =>
+      v(r * Math.cos(deg * DEG), r * Math.sin(deg * DEG), z);
+    const arcRim = (z: number, from: number, to: number) => ({
+      ...rim(z, r),
+      arc: {
+        start: angle(from, z),
+        end: angle(to, z),
+        inside: angle((from + to) / 2, z)
+      }
+    });
+    const stepped: SilhouetteFace = {
+      ...cylinder,
+      boundary: [
+        arcRim(0, -45, 225),
+        arcRim(1, 135, 225),
+        arcRim(2, -45, 135),
+        { kind: 'line', start: angle(-45, 0), end: angle(-45, 2) },
+        { kind: 'line', start: angle(225, 0), end: angle(225, 1) },
+        { kind: 'line', start: angle(135, 1), end: angle(135, 2) }
+      ]
+    };
+    expect(projectFaceSilhouette(stepped, xz)).toMatchObject({
+      status: 'refused'
+    });
+    // Rims at two heights covering different angles: refused too.
+    expect(
+      projectFaceSilhouette(
+        {
+          ...cylinder,
+          boundary: [arcRim(0, -45, 225), arcRim(10, -45, 135)]
+        },
+        xz
+      )
+    ).toMatchObject({ status: 'refused' });
+    // A sphere with the quadrant x > 0, y > 0 cut away: its two half-circle
+    // boundaries lie in x = 0 and y = 0, and the face reaches both sides of
+    // each, so no half-space clip is its outline.
+    const R = 5;
+    const notched: SilhouetteFace = {
+      surface: { kind: 'sphere', center: v(0, 0, 0), radius: R },
+      boundary: [
+        { kind: 'circle', center: v(0, 0, 0), axis: v(1, 0, 0), radius: R },
+        { kind: 'circle', center: v(0, 0, 0), axis: v(0, 1, 0), radius: R }
+      ],
+      interior: [v(-3, 3, 1), v(-3, -3, 1), v(3, -3, 1), v(-2, -2, -4)]
+    };
+    expect(projectFaceSilhouette(notched, xy)).toEqual({
+      status: 'refused',
+      reason: expect.stringMatching(/reaches around/) as unknown
+    });
   });
 
   it('refuses faces whose outline it cannot clip exactly, by name', () => {

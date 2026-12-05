@@ -259,38 +259,67 @@ function distanceToPolyline(
 }
 
 /**
+ * Parameters across `[t0, t1]`: `perPiece` intervals in each polynomial
+ * piece the source's knots cut it into, so no knot span — however narrow —
+ * falls between two samples.
+ */
+function pieceSamples(
+  knots: readonly number[],
+  t0: number,
+  t1: number,
+  perPiece: number
+): number[] {
+  const breaks = [
+    t0,
+    ...[...new Set(knots)].filter((knot) => knot > t0 && knot < t1),
+    t1
+  ];
+  const samples: number[] = [t0];
+  for (let index = 0; index + 1 < breaks.length; index += 1) {
+    const a = breaks[index]!;
+    const b = breaks[index + 1]!;
+    for (let step = 1; step <= perPiece; step += 1) {
+      samples.push(a + ((b - a) * step) / perPiece);
+    }
+  }
+  return samples;
+}
+
+/**
  * The sampled two-way deviation between the exact curve and a fit through
  * its points at `params`, span by span: both pass through every fit point,
- * so each span of one is measured against the same span of the other. A
- * point is measured against a fine polyline of the other curve, which can
- * only overstate the true distance.
+ * so each span of one is measured against the same span of the other. The
+ * exact curve is sampled in every piece its knots cut the span into, so a
+ * feature narrower than the fit's spacing is still seen. A point is
+ * measured against a fine polyline of the other curve, which can only
+ * overstate the true distance.
  */
 function fitDeviation(
   exact: (t: number) => CurvePoint,
+  knots: readonly number[],
   params: readonly number[],
   fit: SplineGeometry,
   closed: boolean
 ): number {
-  const nodes = closed ? [...params] : params;
-  const points = nodes.map(exact);
+  const points = params.map(exact);
   const chord = chordParameters(closed ? points.slice(0, -1) : points, closed);
   let worst = 0;
-  for (let index = 0; index + 1 < nodes.length; index += 1) {
-    const t0 = nodes[index]!;
-    const t1 = nodes[index + 1]!;
+  for (let index = 0; index + 1 < params.length; index += 1) {
+    const t0 = params[index]!;
+    const t1 = params[index + 1]!;
     const u0 = chord[index]!;
     const u1 = chord[index + 1]!;
-    const exactLine = Array.from({ length: SEGMENTS_PER_SPAN + 1 }, (_, k) =>
-      exact(t0 + ((t1 - t0) * k) / SEGMENTS_PER_SPAN)
-    );
+    const exactLine = pieceSamples(knots, t0, t1, SEGMENTS_PER_SPAN).map(exact);
     const fitLine = Array.from({ length: SEGMENTS_PER_SPAN + 1 }, (_, k) =>
       splinePoint(fit, u0 + ((u1 - u0) * k) / SEGMENTS_PER_SPAN)
     );
+    for (const t of pieceSamples(knots, t0, t1, SAMPLES_PER_SPAN)) {
+      worst = Math.max(worst, distanceToPolyline(exact(t), fitLine));
+    }
     for (let k = 1; k < SAMPLES_PER_SPAN; k += 1) {
       const s = k / SAMPLES_PER_SPAN;
       worst = Math.max(
         worst,
-        distanceToPolyline(exact(t0 + (t1 - t0) * s), fitLine),
         distanceToPolyline(splinePoint(fit, u0 + (u1 - u0) * s), exactLine)
       );
     }
@@ -350,7 +379,13 @@ export function projectedBSplineToSketch(
     } catch {
       continue;
     }
-    const deviation = fitDeviation(exact, params, fit, curve.closed);
+    const deviation = fitDeviation(
+      exact,
+      curve.knots,
+      params,
+      fit,
+      curve.closed
+    );
     if (deviation <= SKETCH_PROJECTION_APPROXIMATION_TOLERANCE) {
       return {
         status: 'projected',

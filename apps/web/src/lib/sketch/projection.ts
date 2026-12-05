@@ -199,7 +199,12 @@ export function projectionWriteBackCommand(
           data: {
             ...state.data,
             ...(current.construction ? { construction: true } : {}),
-            projection: current.projection
+            // The link stays as stored; the approximation label is the
+            // fresh projection's, which describes the fresh geometry.
+            projection: withApproximation(
+              current.projection,
+              moved.approximation
+            )
           }
         },
         'Follow projected edge'
@@ -218,10 +223,26 @@ export function unlinkedProjectionData(
 ): SketchObjectData {
   const projection = data.projection;
   if (!projection || projection.mode === 'unlinked') return data;
+  // The copy keeps its approximation label: the geometry is still the fit.
   return {
     ...data,
-    projection: { mode: 'unlinked', source: projection.source }
+    projection: {
+      mode: 'unlinked',
+      source: projection.source,
+      ...(projection.approximation
+        ? { approximation: projection.approximation }
+        : {})
+    }
   };
+}
+
+/** A projection record carrying `approximation`, or none when absent. */
+function withApproximation(
+  projection: SketchProjection,
+  approximation: SketchProjection['approximation']
+): SketchProjection {
+  const { approximation: _stale, ...rest } = projection;
+  return approximation ? { ...rest, approximation } : rest;
 }
 
 /**
