@@ -360,6 +360,23 @@ describe('M11 re-pick from the card: references read through a slot', () => {
     ) as FeatureNode;
     node.metadata = { ...node.metadata, suppressed: true };
     expect(broken(suppressed, swapped)).toEqual([fixture.block]);
+    // Suppressed only in another configuration row (re-check finding): the
+    // active row builds it, but the other row passes its Base through.
+    const configured = structuredClone(passedName);
+    configured.configurations = {
+      columns: [{ kind: 'suppression', featureId: fixture.boolean.featureId }],
+      rows: [
+        { id: 'row_built', name: 'Built', parameters: {}, suppressed: {} },
+        {
+          id: 'row_off',
+          name: 'Off',
+          parameters: {},
+          suppressed: { [fixture.boolean.featureId]: true }
+        }
+      ],
+      activeRowId: 'row_built'
+    } as unknown as ProjectDocument['configurations'];
+    expect(broken(configured, swapped)).toEqual([fixture.block]);
     // A name with no slot (held by hash alone elsewhere) breaks nothing.
     expect(broken(renamed('direct-edit.face.offset'), swapped)).toEqual([]);
     // Neither does a name of a feature that does not build on the result.

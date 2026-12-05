@@ -34,8 +34,9 @@ import { findBodyNode, findFeature } from './node-queries';
  *   with the same index may refuse a re-pick that would in fact be safe. It
  *   never misses one.
  * - a Boolean that may pass its Base through unchanged (one with
- *   `activeWhen`, which a configuration or parameter can turn off, or one
- *   that is suppressed) adds no prefix of its own there, so the names a
+ *   `activeWhen`, which a configuration or parameter can turn off, one that
+ *   is suppressed, or one a configuration row's suppression column can
+ *   suppress) adds no prefix of its own there, so the names a
  *   later feature publishes from it carry the Base's own names alone. Every
  *   such reference is then taken to read the Base as well.
  *
@@ -176,7 +177,13 @@ export function booleanRepickBreaks(
   if (!before.some((_, index) => changed(index))) return [];
   const chain = featuresOnResult(document, feature);
   const passesBase =
-    feature.data.activeWhen !== undefined || isFeatureSuppressed(feature);
+    feature.data.activeWhen !== undefined ||
+    isFeatureSuppressed(feature) ||
+    // A configuration row may suppress it, whichever row is active now.
+    (document.configurations?.columns ?? []).some(
+      (column) =>
+        column.kind === 'suppression' && column.featureId === featureId
+    );
   const breaks = new Map<string, { name: string; indices: Set<number> }>();
   const record = (holder: string, name: string, indices: number[]) => {
     if (indices.length === 0) return;
