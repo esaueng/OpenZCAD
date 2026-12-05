@@ -406,102 +406,114 @@ test('keeps every word whole where the words need more room than the row has', a
   ).toBeInViewport({ ratio: 1 });
 });
 
-test('keeps a chip’s focus ring whole and its press still under reduced motion', async ({
-  page
-}) => {
-  await stubApi(page);
-  await preferCompact(page);
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto('/');
-  await page.getByRole('button', { name: /^Open demo: Scissors/ }).tap();
-  await expect(page.locator('.app-shell[data-shell="compact"]')).toBeVisible({
-    timeout: 60_000
-  });
-  await chooseCompactMode(page, 'View', { tap: true });
-  const root = tray(page, 'View tools');
-  const measure = root.getByRole('button', { name: 'Measure', exact: true });
-  await expect(measure).toBeVisible({ timeout: 60_000 });
-  await waitForSheetToSettle(page);
+test(
+  'keeps a chip’s focus ring whole and its press still under reduced motion',
+  {
+    tag: '@ci-smoke'
+  },
+  async ({ page }) => {
+    await stubApi(page);
+    await preferCompact(page);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/');
+    await page.getByRole('button', { name: /^Open demo: Scissors/ }).tap();
+    await expect(page.locator('.app-shell[data-shell="compact"]')).toBeVisible({
+      timeout: 60_000
+    });
+    await chooseCompactMode(page, 'View', { tap: true });
+    const root = tray(page, 'View tools');
+    const measure = root.getByRole('button', { name: 'Measure', exact: true });
+    await expect(measure).toBeVisible({ timeout: 60_000 });
+    await waitForSheetToSettle(page);
 
-  // Every container that clips (the verbs' scroller, the sheet's body,
-  // the sheet) must hold each chip's whole focus ring, as the keyboard
-  // draws it (review of #2737: the scroller cut it on three sides, then
-  // the body, flush with the row at peek, cut its top).
-  await page.keyboard.press('Shift');
-  const chips = root.locator('.compact-tray-button');
-  const cut: string[] = [];
-  for (let i = 0; i < (await chips.count()); i += 1) {
-    const chip = chips.nth(i);
-    await chip.focus();
-    cut.push(
-      ...(await chip.evaluate((element) => {
-        if (!element.matches(':focus-visible')) return ['no :focus-visible'];
-        const style = getComputedStyle(element);
-        const reach = Math.max(
-          0,
-          parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset)
-        );
-        const own = element.getBoundingClientRect();
-        const ring = {
-          left: own.left - reach,
-          right: own.right + reach,
-          top: own.top - reach,
-          bottom: own.bottom + reach
-        };
-        const name = element.getAttribute('aria-label');
-        const sides: string[] = [];
-        for (
-          let parent = element.parentElement;
-          parent && parent !== document.body;
-          parent = parent.parentElement
-        ) {
-          const clip = getComputedStyle(parent);
-          const box = parent.getBoundingClientRect();
-          const where = parent.className || parent.tagName;
-          if (clip.overflowX !== 'visible') {
-            if (ring.left < box.left - 0.5)
-              sides.push(`${name}: leading, ${where}`);
-            if (ring.right > box.right + 0.5)
-              sides.push(`${name}: trailing, ${where}`);
+    // Every container that clips (the verbs' scroller, the sheet's body,
+    // the sheet) must hold each chip's whole focus ring, as the keyboard
+    // draws it (review of #2737: the scroller cut it on three sides, then
+    // the body, flush with the row at peek, cut its top).
+    await page.keyboard.press('Shift');
+    const chips = root.locator('.compact-tray-button');
+    const cut: string[] = [];
+    for (let i = 0; i < (await chips.count()); i += 1) {
+      const chip = chips.nth(i);
+      await chip.focus();
+      cut.push(
+        ...(await chip.evaluate((element) => {
+          const name = element.getAttribute('aria-label');
+          if (!element.matches(':focus-visible'))
+            return [`${name}: no :focus-visible`];
+          const style = getComputedStyle(element);
+          // A ring to see at all: an outline of no width passes any clip.
+          if (
+            style.outlineStyle === 'none' ||
+            parseFloat(style.outlineWidth) < 2
+          )
+            return [`${name}: no ring`];
+          const reach = Math.max(
+            0,
+            parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset)
+          );
+          const own = element.getBoundingClientRect();
+          const ring = {
+            left: own.left - reach,
+            right: own.right + reach,
+            top: own.top - reach,
+            bottom: own.bottom + reach
+          };
+          const sides: string[] = [];
+          for (
+            let parent = element.parentElement;
+            parent && parent !== document.body;
+            parent = parent.parentElement
+          ) {
+            const clip = getComputedStyle(parent);
+            const box = parent.getBoundingClientRect();
+            const where = parent.className || parent.tagName;
+            if (clip.overflowX !== 'visible') {
+              if (ring.left < box.left - 0.5)
+                sides.push(`${name}: leading, ${where}`);
+              if (ring.right > box.right + 0.5)
+                sides.push(`${name}: trailing, ${where}`);
+            }
+            if (clip.overflowY !== 'visible') {
+              if (ring.top < box.top - 0.5)
+                sides.push(`${name}: top, ${where}`);
+              if (ring.bottom > box.bottom + 0.5)
+                sides.push(`${name}: bottom, ${where}`);
+            }
           }
-          if (clip.overflowY !== 'visible') {
-            if (ring.top < box.top - 0.5) sides.push(`${name}: top, ${where}`);
-            if (ring.bottom > box.bottom + 0.5)
-              sides.push(`${name}: bottom, ${where}`);
-          }
-        }
-        return sides;
-      }))
-    );
+          return sides;
+        }))
+      );
+    }
+    expect(cut, 'focus ring sides a container cuts').toEqual([]);
+
+    // A held press sinks the chip, except under reduced motion: the
+    // system's preference or the app's own setting. Transitions off, so the
+    // pressed value reads at once rather than partway.
+    await page.addStyleTag({
+      content: '.compact-tray-button { transition: none !important; }'
+    });
+    const held = async () => {
+      const box = (await measure.boundingBox())!;
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.down();
+      const transform = await measure.evaluate(
+        (chip) => getComputedStyle(chip).transform
+      );
+      await page.mouse.up();
+      // The press opened Measure's page; shut it for the next press.
+      await page.keyboard.press('Escape');
+      await expect(measure).toBeVisible();
+      return transform;
+    };
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    expect(await held(), 'a press, motion allowed').toMatch(/^matrix\(0\.96/);
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    expect(await held(), 'a press, system reduced motion').toBe('none');
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await page.evaluate(() => {
+      document.documentElement.dataset.reducedMotion = 'true';
+    });
+    expect(await held(), 'a press, the app’s reduced motion').toBe('none');
   }
-  expect(cut, 'focus ring sides a container cuts').toEqual([]);
-
-  // A held press sinks the chip, except under reduced motion: the
-  // system's preference or the app's own setting. Transitions off, so the
-  // pressed value reads at once rather than partway.
-  await page.addStyleTag({
-    content: '.compact-tray-button { transition: none !important; }'
-  });
-  const held = async () => {
-    const box = (await measure.boundingBox())!;
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-    await page.mouse.down();
-    const transform = await measure.evaluate(
-      (chip) => getComputedStyle(chip).transform
-    );
-    await page.mouse.up();
-    // The press opened Measure's page; shut it for the next press.
-    await page.keyboard.press('Escape');
-    await expect(measure).toBeVisible();
-    return transform;
-  };
-  await page.emulateMedia({ reducedMotion: 'no-preference' });
-  expect(await held(), 'a press, motion allowed').toMatch(/^matrix\(0\.96/);
-  await page.emulateMedia({ reducedMotion: 'reduce' });
-  expect(await held(), 'a press, system reduced motion').toBe('none');
-  await page.emulateMedia({ reducedMotion: 'no-preference' });
-  await page.evaluate(() => {
-    document.documentElement.dataset.reducedMotion = 'true';
-  });
-  expect(await held(), 'a press, the app’s reduced motion').toBe('none');
-});
+);
