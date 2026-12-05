@@ -204,12 +204,7 @@ export class KernelSessionPersistence {
           );
         })
       ]);
-      if (!loaded || !this.deps.isSession(loaded.session)) {
-        // A miss: whatever this worker last knew it stored is gone (another
-        // tab evicted or replaced it), so a replay is captured again.
-        this.stored.delete(document.projectId);
-        return undefined;
-      }
+      if (!loaded || !this.deps.isSession(loaded.session)) return undefined;
       this.stored.set(document.projectId, contentKey);
       this.offered.set(document.projectId, {
         contentKey,
@@ -218,7 +213,6 @@ export class KernelSessionPersistence {
       });
       return loaded.session;
     } catch {
-      this.stored.delete(document.projectId);
       return undefined;
     } finally {
       this.deps.clearTimer(timer);
@@ -441,8 +435,7 @@ export class KernelSessionPersistence {
     if (identity === null) return;
     const { adapter, document, contentKey } = pending;
     // Stored since it was scheduled (an earlier capture of the same content
-    // landed, or a refused replacement left another tab's row standing):
-    // nothing to write, and nothing to write over.
+    // landed): nothing to write.
     const alreadyStored = () =>
       this.stored.get(document.projectId) === contentKey;
     if (alreadyStored()) return;
@@ -487,17 +480,20 @@ export class KernelSessionPersistence {
         bytes,
         ms: Math.round(this.deps.now() - started)
       });
-      if (saved) {
-        this.stored.set(document.projectId, contentKey);
-        // The store's record is this capture now, whatever it replaced.
+      // Done with the row it replaced: stored over it, or refused because
+      // another tab restored, replaced, rejected or evicted that row, or
+      // saved a newer revision, meanwhile. A newer failure's replacement
+      // (another token) still stands.
+      if (
+        replaces !== undefined &&
+        this.replacing.get(document.projectId)?.token === replaces
+      )
         this.replacing.delete(document.projectId);
-      } else if (replaces !== undefined) {
-        // The failed row changed meanwhile: another tab restored, replaced
-        // or rejected it, or saved a newer revision. Its record stands; this
-        // content is not written over it.
-        this.replacing.delete(document.projectId);
-        this.stored.set(document.projectId, contentKey);
-      } else this.stored.delete(document.projectId);
+      // Refused, this content is not stored: a later capture of it is an
+      // ordinary one, as for any project two tabs hold (the last write
+      // stands).
+      if (saved) this.stored.set(document.projectId, contentKey);
+      else this.stored.delete(document.projectId);
     } catch {
       // Storage is best effort; a reopen without a session replays.
     } finally {
