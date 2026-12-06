@@ -23,6 +23,10 @@ import {
   repairedAnnotation,
   startAnnotationTool
 } from '../apps/web/src/lib/drawing/annotationPicking';
+import {
+  counterboredPlateDocument,
+  countersunkPlate
+} from './helpers/drawing-dimension-fixtures';
 
 /**
  * #2163: re-picking a dimension's reference keeps every format field the
@@ -243,4 +247,106 @@ describe('#2163 a re-pick keeps the format the person set', () => {
     expect(kept).toMatchObject({ extent: 'max' });
     expect(repairNotice(previous, kept)).toBeNull();
   });
+});
+
+describe('#2510 a re-pick keeps a hole callout’s counterbore or countersink rim', () => {
+  type Model = {
+    document: ProjectDocument;
+    bodies: Awaited<ReturnType<Adapter['syncDocument']>>['bodyRepresentations'];
+    bodyId: BodyId;
+  };
+  /** The circle of `radius` about (x, y) highest up the body, as a ref. */
+  function rim(model: Model, x: number, y: number, radius: number) {
+    const edge = model.bodies[model.bodyId]!.topology!.edges.filter(
+      (candidate) => {
+        const circle = candidate.curve?.circle;
+        return (
+          circle !== undefined &&
+          Math.abs(circle.radius - radius) < 1e-6 &&
+          Math.hypot(circle.center.x - x, circle.center.y - y) < 1e-6
+        );
+      }
+    ).sort((a, b) => b.curve!.circle!.center.z - a.curve!.circle!.center.z)[0]!;
+    return {
+      bodyId: model.bodyId,
+      hash: edge.hash,
+      ...(edge.reference ? { reference: edge.reference } : {})
+    };
+  }
+  const read = (annotation: DrawingAnnotation, model: Model) => {
+    const resolved = resolveDrawingAnnotation(
+      annotation,
+      topView(model.bodyId),
+      model.bodies,
+      'mm'
+    );
+    return resolved.ok ? resolved.resolved.label : resolved.message;
+  };
+  const refusal = (annotation: DrawingAnnotation, model: Model) =>
+    repairRefusal(annotation, topView(model.bodyId), model.bodies, 'mm');
+
+  async function counterbored(): Promise<Model> {
+    const { document, bodyId } = counterboredPlateDocument();
+    const synced = await adapter.syncDocument(document);
+    expect(synced.warnings).toEqual([]);
+    return { document, bodies: synced.bodyRepresentations, bodyId };
+  }
+
+  it('keeps the counterbore rim on its own bore, and refuses naming it where the rim is not the new bore’s', async () => {
+    const model = await counterbored();
+    // Ø6 bores through an 8 plate at (10, 15) and (30, 15), counterbored
+    // Ø11 × 3 deep: the callout names the hole's rim and the counterbore's.
+    const counterbore = rim(model, 10, 15, 5.5);
+    const previous = diameter(rim(model, 10, 15, 3), {
+      counterbore,
+      count: 2,
+      decimals: 1
+    });
+    expect(read(previous, model)).toBe('2× Ø6 THRU, CBORE Ø11 × 3 DEEP');
+
+    const same = repairedAnnotation(
+      previous,
+      repick(previous, rim(model, 10, 15, 3))
+    )!;
+    expect(same).toEqual(previous);
+    expect(refusal(same, model)).toBeNull();
+    expect(repairNotice(previous, same)).toBeNull();
+    expect(read(same, model)).toBe('2× Ø6 THRU, CBORE Ø11 × 3 DEEP');
+
+    // Onto the other hole's bore, the kept rim is no counterbore of it:
+    // refused with the field named, never re-picked without it.
+    const other = repairedAnnotation(
+      previous,
+      repick(previous, rim(model, 30, 15, 3))
+    )!;
+    expect(other).toMatchObject({ counterbore });
+    expect(refusal(other, model)).toBe(
+      'These circles no longer make a counterbored hole: a larger bore on the same axis, opening onto the hole. The re-pick keeps its counterbore: re-pick the bore it opens onto, or delete this callout and call the hole out again.'
+    );
+  }, 180_000);
+
+  it('keeps the countersink rim on its own bore, and refuses naming it where the rim is not the new bore’s', async () => {
+    const model = await countersunkPlate(adapter);
+    // Ø6 through at (20, 7.5) and (20, 22.5), countersunk Ø12 × 90°.
+    const countersink = rim(model, 20, 7.5, 6);
+    const previous = diameter(rim(model, 20, 7.5, 3), { countersink });
+    expect(read(previous, model)).toBe('Ø6 THRU, CSK Ø12 × 90°');
+
+    const same = repairedAnnotation(
+      previous,
+      repick(previous, rim(model, 20, 7.5, 3))
+    )!;
+    expect(same).toEqual(previous);
+    expect(refusal(same, model)).toBeNull();
+    expect(read(same, model)).toBe('Ø6 THRU, CSK Ø12 × 90°');
+
+    const other = repairedAnnotation(
+      previous,
+      repick(previous, rim(model, 20, 22.5, 3))
+    )!;
+    expect(other).toMatchObject({ countersink });
+    expect(refusal(other, model)).toBe(
+      'These circles no longer make a countersunk hole: a cone on the same axis, opening onto the hole. The re-pick keeps its countersink: re-pick the bore it opens onto, or delete this callout and call the hole out again.'
+    );
+  }, 180_000);
 });

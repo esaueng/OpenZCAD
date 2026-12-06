@@ -1610,7 +1610,12 @@ const REPAIR_KEPT_FIELDS = [
   'suffix',
   'extent',
   'fit',
-  'threadClass'
+  'threadClass',
+  // #2510: a hole callout's counterbore or countersink rim, which the
+  // callout reads its depth or angle from; kept only where it still makes
+  // that hole with the re-picked rim, else `repairRefusal` names it.
+  'counterbore',
+  'countersink'
 ] as const;
 
 /**
@@ -1657,7 +1662,7 @@ export function repairedAnnotation(
   }
   // A re-pick keeps the format (decimals, count, Ø, reference, v68's
   // tolerance, prefix and suffix, and v105's fit and thread class, #2163)
-  // but makes the dimension the person's own: it no longer carries
+  // and a hole callout's counterbore or countersink rim (#2510), but makes the dimension the person's own: it no longer carries
   // generated provenance.
   const format = previous as unknown as Record<string, unknown>;
   const kept: Record<string, unknown> = {};
@@ -1715,6 +1720,21 @@ export function repairRefusal(
     holes
   );
   if (resolution.ok) return null;
+  // #2510: a kept rim that is not the re-picked bore's is what refuses it
+  // when the bore alone would resolve.
+  if (
+    repaired.kind === 'diameter' &&
+    'edge' in repaired &&
+    (repaired.counterbore || repaired.countersink)
+  ) {
+    const {
+      counterbore: _counterbore,
+      countersink: _countersink,
+      ...bore
+    } = repaired;
+    if (placedResolution(bore, view, bodies, units, marks, bom, holes).ok)
+      return `${resolution.message} The re-pick keeps its ${repaired.counterbore ? 'counterbore' : 'countersink'}: re-pick the bore it opens onto, or delete this callout and call the hole out again.`;
+  }
   const field =
     repaired.kind !== 'diameter'
       ? null
