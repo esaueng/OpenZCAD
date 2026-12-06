@@ -270,16 +270,32 @@ describe('fragileAdvisoryDelivery', () => {
     ).toBe('log');
   });
 
-  it('keys each reported step by its name and the body it edits', () => {
+  it('toasts a repeated edit on one body once and the same edit on another body again', () => {
+    // Re-check of #2780: the keys come from the steps themselves, so a key
+    // per feature would toast every repeat and a key per sentence would
+    // silence the second body.
+    const told = new Set<string>();
+    const deliver = (before: ProjectDocument, after: ProjectDocument) => {
+      const notice = fragileSelectionNotice(before, after);
+      expect(notice).not.toBeNull();
+      return fragileAdvisoryDelivery(told, after.projectId, notice!.keys);
+    };
     const { document, boxId } = box();
-    const notice = fragileSelectionNotice(
-      document,
-      drilled(document, boxId, 11, false)
+    const first = drilled(document, boxId, 11, false);
+    expect(deliver(document, first)).toBe('toast');
+    const second = drilled(first, boxId, 12, false);
+    expect(deliver(first, second)).toBe('log');
+    const withOther = addPrimitiveFeature(second, {
+      name: 'Box 2',
+      primitiveKind: 'box',
+      dimensions: { width: 10, height: 10, depth: 10 }
+    });
+    const otherId = withOther.bodyOrder.find((id) => id !== boxId)!;
+    expect(otherId).toBeDefined();
+    const third = drilled(withOther, otherId, 13, false);
+    expect(fragileSelectionNotice(withOther, third)?.message).toBe(
+      fragileSelectionNotice(first, second)?.message
     );
-    expect(notice?.message).toBe(
-      fragileSelectionAdvisory(document, drilled(document, boxId, 11, false))
-    );
-    expect(notice?.keys).toHaveLength(1);
-    expect(notice?.keys[0]?.startsWith('Hole\u0000')).toBe(true);
+    expect(deliver(withOther, third)).toBe('toast');
   });
 });
