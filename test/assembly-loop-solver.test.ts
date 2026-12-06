@@ -757,6 +757,146 @@ describe('review regressions', () => {
     });
     expect(result.ok).toBe(false);
   });
+
+  it('drives a two-degree-of-freedom loop of sliders whose angular row is empty', () => {
+    // Re-check finding: four sliders X, Y, X, Y close through a revolute
+    // pinned at 0° by a zero-width limit. No coordinate moves the angular
+    // closure row, so the three passive slides face two effective rows and
+    // keep one free direction: a regular two-degree-of-freedom loop, not a
+    // singular seed.
+    const along = (z: Vector3) => (origin: Vector3) =>
+      frame(origin, z, z.x === 1 ? v(0, 1, 0) : v(1, 0, 0));
+    const x = along(v(1, 0, 0));
+    const y = along(v(0, 1, 0));
+    const set: AssemblySet = {
+      components: [
+        component('ground', true),
+        component('a'),
+        component('b'),
+        component('c'),
+        component('d')
+      ],
+      joints: [
+        joint('x1', 'slider', ['ground', x(v(0, 0))], ['a', x(v(0, 0))], [10]),
+        joint('y1', 'slider', ['a', y(v(0, 0))], ['b', y(v(0, 0))], [20]),
+        joint('x2', 'slider', ['b', x(v(0, 0))], ['c', x(v(0, 0))], [-10]),
+        joint('y2', 'slider', ['c', y(v(0, 0))], ['d', y(v(0, 0))], [-20]),
+        {
+          ...joint(
+            'pin',
+            'revolute',
+            ['d', frame(v(0, 0))],
+            ['ground', frame(v(0, 0))],
+            [0]
+          ),
+          limits: [{ min: 0, max: 0 }]
+        }
+      ],
+      positions: [],
+      studies: []
+    };
+    const result = solveAssemblyLoops(set, {
+      driver: { jointId: 'x1', dof: 0, value: 10.1 }
+    });
+    if (!result.ok) throw new Error(result.diagnostic.message);
+    expect(result.blocks[0]?.mobility).toBe(2);
+    expectClosed(set, result.values, ['pin']);
+    const value = (id: string) => result.values.get(id)?.[0] ?? NaN;
+    expect(Math.abs(value('x1') - 10.1)).toBeLessThanOrEqual(1e-12);
+    // The opposite slide follows exactly; the free pair stays balanced.
+    expect(Math.abs(value('x2') + 10.1)).toBeLessThanOrEqual(ORACLE_MM);
+    expect(Math.abs(value('y1') + value('y2'))).toBeLessThanOrEqual(ORACLE_MM);
+  });
+
+  it('calls a stop that runs out of steps on the way to a fold a budget stop', () => {
+    // Re-check finding: on this four-bar the crank's four default steps end
+    // at about 9.8° on the way to 13.4°, conditioning worse with every step.
+    // The steps ran out; nothing refused one. The typed budget reaches it.
+    const { set } = fourBar(60, 8.4, 5.6, 58, 4.3, -1);
+    const result = solveAssemblyLoops(set, {
+      driver: { jointId: 'crank', dof: 0, value: 13.4 }
+    });
+    if (result.ok) throw new Error('expected a stop');
+    expect(result.diagnostic.code).toBe('loop:budget');
+    const reached = result.reached;
+    if (!reached) throw new Error('expected movement');
+    const theta = reached.get('crank')?.[0] ?? NaN;
+    expect(theta).toBeGreaterThan(4.3);
+    expect(theta).toBeLessThan(13.4);
+    expectClosed(set, reached, ['tie']);
+    const oracle = fourBarOracle(60, 8.4, 5.6, 58, theta, -1);
+    if (!oracle) throw new Error('reached past reach');
+    expectNear(
+      worldPoint(set, reached, 'coupler', v(8.4, 0)),
+      oracle.P,
+      ORACLE_MM
+    );
+    const typed = solveAssemblyLoops(set, {
+      driver: { jointId: 'crank', dof: 0, value: 13.4 },
+      maxSteps: 64
+    });
+    if (!typed.ok) throw new Error(typed.diagnostic.message);
+    expect(typed.values.get('crank')?.[0]).toBeCloseTo(13.4, 12);
+  });
+
+  it('names the fold, not a limit the motion only touches', () => {
+    // Re-check finding: an auxiliary link pinned at the crank's ground
+    // pivot and joined to the crank by an in-plane slider at that pivot.
+    // Closure holds the slider at 0 mm all the way, so a [−1, 0] mm limit
+    // on it removes no travel; the stop is still the four-bar's fold.
+    const reach =
+      Math.acos((40 ** 2 + 60 ** 2 - (30 + 45) ** 2) / (2 * 40 * 60)) / DEG;
+    const run = (limited: boolean) => {
+      const { set: base } = fourBar(40, 30, 45, 60, 10, 1);
+      const slide = (origin: Vector3) => frame(origin, v(1, 0, 0), v(0, 1, 0));
+      const set: AssemblySet = {
+        ...base,
+        components: [...base.components, component('aux')],
+        joints: [
+          ...base.joints,
+          joint(
+            'auxPin',
+            'revolute',
+            ['ground', frame(v(0, 0))],
+            ['aux', frame(v(0, 0))],
+            [10]
+          ),
+          {
+            ...joint(
+              'auxSlide',
+              'slider',
+              ['aux', slide(v(0, 0))],
+              ['crank', slide(v(0, 0))],
+              [0]
+            ),
+            limits: [limited ? { min: -1, max: 0 } : null]
+          }
+        ]
+      };
+      const result = solveAssemblyLoops(set, {
+        driver: { jointId: 'crank', dof: 0, value: 120 },
+        maxSteps: 64
+      });
+      if (result.ok) throw new Error('expected a stop');
+      const reached = result.reached;
+      if (!reached) throw new Error('expected movement');
+      expect(Math.abs(reached.get('auxSlide')?.[0] ?? NaN)).toBeLessThanOrEqual(
+        ORACLE_MM
+      );
+      return {
+        code: result.diagnostic.code,
+        held: reached.get('crank')?.[0] ?? NaN
+      };
+    };
+    const free = run(false);
+    const limited = run(true);
+    expect(free.code).toBe('loop:singular');
+    expect(limited.code).toBe('loop:singular');
+    for (const { held } of [free, limited]) {
+      expect(held).toBeGreaterThan(reach - 0.05);
+      expect(held).toBeLessThanOrEqual(reach);
+    }
+  });
 });
 
 describe('in-line slider-crank against r cos θ ± √(l² − r² sin² θ)', () => {

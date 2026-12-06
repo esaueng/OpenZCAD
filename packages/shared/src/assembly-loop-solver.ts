@@ -115,6 +115,13 @@ const PREDICT_RADIUS = 0.25;
 const SINGULAR_NEAR = 0.05;
 /** A passive coordinate this close to its bound (scaled units) rests on it. */
 const LIMIT_CONTACT = 1e-9;
+/**
+ * A passive coordinate moving this fast (scaled units per scaled unit of
+ * driver) towards its bound is pushed into it; slower is taken as still.
+ */
+const LIMIT_PUSH = 1e-6;
+/** How far (scaled units) the row probe moves every coordinate. */
+const LOOP_ROW_PROBE = 0.01;
 const DEG = Math.PI / 180;
 
 export type AssemblyLoopDiagnosticCode =
@@ -920,6 +927,52 @@ interface PoseQuality {
   jacobian: Matrix;
 }
 
+/** Euclidean norm of each Jacobian row. */
+function rowNorms(m: Matrix): number[] {
+  return Array.from({ length: m.rows }, (_, i) => {
+    let sum = 0;
+    for (let j = 0; j < m.cols; j += 1) sum += at(m, i, j) ** 2;
+    return Math.sqrt(sum);
+  });
+}
+
+/**
+ * Closure rows the block's coordinates act on anywhere: a row with a norm
+ * above the rank cutoff (relative to the largest row) at this pose or at a
+ * fixed nearby one, LOOP_ROW_PROBE away in every coordinate (scaled units).
+ * The second pose keeps a row that only vanishes at this pose (one of a
+ * scissor lift's rows at zero span); a row no coordinate moves anywhere
+ * (the angular row of a loop of sliders) stays out.
+ */
+function effectiveRowCount(
+  ctx: Context,
+  base: Values,
+  x: readonly number[],
+  rows: number,
+  here: Matrix
+): number {
+  const probe = x.map((xi, col) => {
+    const c = ctx.model.coordinates[col] as Coordinate;
+    const lo = toScaled(c, c.min, ctx.model.length);
+    const hi = toScaled(c, c.max, ctx.model.length);
+    // Alternate the sense and vary the size so no symmetry survives.
+    const offset = LOOP_ROW_PROBE * (col % 2 === 0 ? 1 : -1) * (1 + col / 7);
+    return Math.min(Math.max(xi + offset, lo), hi);
+  });
+  const a = rowNorms(here);
+  const b = rowNorms(jacobian(ctx, base, probe, rows));
+  const topA = Math.max(0, ...a);
+  const topB = Math.max(0, ...b);
+  let count = 0;
+  for (let row = 0; row < rows; row += 1)
+    if (
+      (a[row] as number) > LOOP_RANK_TOLERANCE * topA ||
+      (b[row] as number) > LOOP_RANK_TOLERANCE * topB
+    )
+      count += 1;
+  return count;
+}
+
 function quality(
   ctx: Context,
   base: Values,
@@ -1321,12 +1374,25 @@ function solveBlock(input: {
       current,
       startQuality
     );
+  // Closure rows the coordinates act on at all. A row no coordinate moves
+  // (the angular row of a loop of sliders) fixes nothing, so it does not
+  // count towards fixing the passive coordinates below.
+  const effectiveRows = effectiveRowCount(
+    ctx,
+    base,
+    x,
+    rows,
+    startQuality.jacobian
+  );
   if (
     startQuality.passiveRank < startQuality.rank ||
     // The closure rows should fix every passive coordinate, but they do not
     // here: a singular seed (a scissor lift saved at zero span) where the
-    // driver would leave a second branch to chance.
-    (rows >= passive.length && startQuality.passiveRank < passive.length) ||
+    // driver would leave a second branch to chance. Rows that depend on one
+    // another everywhere without being zero (not met in a planar loop of
+    // joints on principal axes) would also land here: refused, not guessed.
+    (effectiveRows >= passive.length &&
+      startQuality.passiveRank < passive.length) ||
     startQuality.singularity < LOOP_SINGULAR_BAND
   )
     return refuse(
@@ -1350,9 +1416,12 @@ function solveBlock(input: {
   // ran into a fold from one that ran out of steps leaving it.
   let peak = startQuality.singularity;
   let moved = false;
+  // The accepted pose before the last one, for extrapolating a fold ahead.
+  let previous: { position: number; singularity: number } | null = null;
   let lastBound: AssemblyLoopBound | null = null;
   let taken = 0;
   let rejected = 0;
+  let stalled = false;
   while (taken < input.maxSteps && rejected < input.maxRejectedSteps) {
     const position = accepted.x[driverIndex] as number;
     const remaining = target - position;
@@ -1374,7 +1443,10 @@ function solveBlock(input: {
       Math.sign(remaining) * Math.min(step, reachable, Math.abs(remaining));
     // No representable progress (a value so large the step rounds away):
     // stop rather than accept the same pose forever.
-    if (position + delta === position) break;
+    if (position + delta === position) {
+      stalled = true;
+      break;
+    }
     const predicted = [...accepted.x];
     predicted[driverIndex] = position + delta;
     passive.forEach((index, k) => {
@@ -1408,6 +1480,10 @@ function solveBlock(input: {
       ok = accepts(values).ok;
     }
     if (ok && q && values) {
+      previous = {
+        position: accepted.x[driverIndex] as number,
+        singularity: accepted.quality.singularity
+      };
       accepted = { x: corrected.x, values, quality: q };
       peak = Math.max(peak, q.singularity);
       moved = true;
@@ -1443,29 +1519,63 @@ function solveBlock(input: {
       accepted.values,
       accepted.quality
     );
-  // A passive coordinate resting on its limit at the stop names the stop,
-  // even where the pose is also close to a fold.
-  if (lastBound) {
-    const bound = lastBound;
+  const pushesInto = (bound: AssemblyLoopBound, direction: number) => {
     const index = model.coordinates.findIndex(
       (c) => c.jointId === bound.jointId && c.dof === bound.dof
     );
-    if (index >= 0 && index !== driverIndex) {
-      const [lo, hi] = bounds(ctx, index);
-      const xi = accepted.x[index] as number;
-      if (Math.abs(xi - (bound.side === 'min' ? lo : hi)) <= LIMIT_CONTACT)
-        return limitStop(bound);
-    }
-  }
-  // A singular stop is one the motion ran into: near the band and either
-  // past the best-conditioned pose the request reached, or unable to move at
-  // all. A request that leaves a fold (a stop driven back in reverse) and
-  // runs out of steps while still conditioning better stopped on its
-  // budget, however small the ratio still is: its scale differs between
-  // mechanisms (a scissor lift's sits near 0.04 at a regular pose).
+    if (index < 0 || index === driverIndex) return false;
+    const k = passive.indexOf(index);
+    if (k < 0) return false;
+    const [lo, hi] = bounds(ctx, index);
+    const xi = accepted.x[index] as number;
+    if (Math.abs(xi - (bound.side === 'min' ? lo : hi)) > LIMIT_CONTACT)
+      return false;
+    // The passive velocity per unit of driver at the stop: −Jp⁺ Jd, as the
+    // predictor uses it.
+    const jd = Array.from({ length: rows }, (_, row) =>
+      at(accepted.quality.jacobian, row, driverIndex)
+    );
+    const tangent = dampedStep(
+      svd(columns(accepted.quality.jacobian, passive)),
+      jd,
+      0
+    );
+    const outward = bound.side === 'max' ? 1 : -1;
+    return outward * (tangent[k] as number) * direction > LIMIT_PUSH;
+  };
+  // A passive coordinate resting on its limit at the stop, with the motion
+  // pushing it further, names the stop, even where the pose is also close
+  // to a fold. One that only touches its limit, or moves off it, does not.
+  if (lastBound && pushesInto(lastBound, Math.sign(target - reachedValue)))
+    return limitStop(lastBound);
+  // Every step the request allowed was accepted. Steps shrink as a fold
+  // nears, so a request past one usually ends this way too; it is a
+  // singular stop only when the fold lies before the requested value.
+  // Approximation: at a simple fold the squared ratio falls linearly with
+  // the driver, so the fold is extrapolated from the last two accepted
+  // poses. A request that still conditions better, or whose extrapolated
+  // fold lies beyond the request, stopped on its budget.
+  const outOfSteps = !stalled && taken >= input.maxSteps;
+  const foldBeforeTarget = (() => {
+    if (!previous) return false;
+    const s0 = previous.singularity ** 2;
+    const s1 = accepted.quality.singularity ** 2;
+    const travel = reachedValue - previous.position;
+    if (!(s1 < s0) || travel === 0) return false;
+    const toFold = Math.abs((s1 * travel) / (s0 - s1));
+    return Math.abs(target - reachedValue) >= toFold;
+  })();
+  // Otherwise a singular stop is one the motion ran into: steps refused near
+  // the band, either past the best-conditioned pose the request reached or
+  // unable to move at all. A request that leaves a fold (a stop driven back
+  // in reverse) while still conditioning better did not run into one,
+  // however small the ratio still is: its scale differs between mechanisms
+  // (a scissor lift's sits near 0.04 at a regular pose).
   if (
     accepted.quality.singularity < SINGULAR_NEAR &&
-    (accepted.quality.singularity < peak || !moved)
+    (outOfSteps
+      ? foldBeforeTarget
+      : accepted.quality.singularity < peak || !moved)
   )
     return refuse(
       describe(
@@ -1476,7 +1586,7 @@ function solveBlock(input: {
       accepted.values,
       accepted.quality
     );
-  if (lastBound) return limitStop(lastBound);
+  if (lastBound && !outOfSteps) return limitStop(lastBound);
   return refuse(
     describe(
       'loop:budget',
