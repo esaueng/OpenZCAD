@@ -155,16 +155,18 @@ Finish useful workflows before adding a second way to do the same action.
 The owner's priorities keep kernel correctness and edit speed first and
 end-to-end encryption second. Part modeling, sketching, assembly and iPad
 evidence follow in that order. Split large outcomes into bounded slices
-under their existing master IDs.
+under their existing master IDs and close a row once its full contract is met.
+Other kernel work runs alongside only where dependencies and touched files
+are disjoint.
 
 | Order | Lane or milestone | Exit signal |
 | --- | --- | --- |
-| Active 1 | Kernel correctness and edit speed ([K10](#k10) with [K01](#k01), [K07](#k07), [K08](#k08), [M03](#m03); [H02](#h02), [W01](#w01)) | Keep the K10 matrix free of wrong results and untyped refusals on paired pin bumps. Convert validated upstream fixes into exact-build regressions, including the P1 pocket-floor and through-blend split cases. Meet the 100 ms isolated-edit budget on the RX 6600 and measure H02/W01 on integrated graphics. Report STEP warm reopen through input ready. K11 remains paused and W03 Deferred. |
+| Active 1 | Kernel correctness and edit speed ([K10](#k10) with [K01](#k01), [K07](#k07), [K08](#k08), [M03](#m03); [H02](#h02), [W01](#w01)) | Keep the K10 matrix free of wrong results and untyped refusals on paired pin bumps. Convert validated upstream fixes into exact-build regressions, including the P1 pocket-floor and through-blend split cases. Meet the 100 ms isolated-edit budget on the RX 6600 and measure H02/W01 on integrated graphics. Report STEP warm reopen through input ready. K11 remains paused. Revisit W03 threading only if the edit and reopen budgets require it. |
 | Active 2 | End-to-end encryption ([L11](#l11), with [L01](#l01) and [L10](#l10)) | Clear the Worker issues and [L20](#l20) switch blockers. Record L11 outside-review clearance with no open P0/P1 and qualify migration and legacy reads, then obtain the required authorizations for default-on, the plaintext freeze and deletion under [ADR-024](docs/adrs/ADR-024-end-to-end-encrypted-projects.md). Record L01 live cross-device acceptance and publish L10 free-tier terms. |
 | Active 3 | Part-modeling close-out ([M02](#m02), [M01](#m01), [F01](#f01), [M10](#m10), [M11](#m11)) | Qualify more patterned feature kinds and total-length grid spacing (M02), modeled tapped counterbores and through-thread measurement (M01), and the remaining exact to-face families (F01). Finish M10 scale and alignment behind their kernel prerequisites, and M11 sketch-profile and coplanar-edge split tools plus kept-body lineage. Coordinate per-tool interaction with U11. |
 | Active 4 | Sketch completeness ([S05](#s05), [S07](#s07), [S06](#s06), [I01](#i01)) | Close S05 selection rotate/scale and the ellipse residual, S07 multi-selection, intersection, origin and tangent drops, and S06 entry, hint and snap behavior plus its two prototypes. Finish I01 body-edge chain offset and the remaining curve editing families as the kernel qualifies them. |
-| Active 5 | Assembly depth ([AS08](#as08), [AS09](#as09); [AS01](#as01) and [AS02](#as02) close-out) | Implement AS09 using the merged closed-loop solver design. Qualify four-bar and scissor-lift mechanisms, continuity, coupling and persistence. AS01, AS02 and AS08 provide the instance, joint and motion-study baseline. |
-| Active 6 | iPad, touch and Apple Pencil ([L02](#l02)) | Record real-iPad evidence for the eight merged slices, covering Apple Pencil, Safari and Home Screen behavior and measured rendering budgets. |
+| Active 5 | Assembly depth ([AS09](#as09) and [AS01](#as01) close-out, building on [AS02](#as02) and [AS08](#as08)) | Implement AS09 using the merged closed-loop solver design. Qualify four-bar and scissor-lift mechanisms, continuity, coupling and persistence. Finish creating and switching between editable parts in one project (AS01). Shared-source instances, typed joints and motion-study export are already available. |
+| Active 6 | iPad, touch and Apple Pencil ([L02](#l02)) | Close the existing eight slices with real-iPad evidence for Apple Pencil, Safari and Home Screen behavior and measured rendering budgets. Preserve mouse and trackpad behavior. |
 | Alongside | Workspace, drawings and gears ([U05](#u05)–[U07](#u07), [U10](#u10), [U11](#u11), [U13](#u13), [D01](#d01), [M16](#m16), [M14](#m14), [I07](#i07)) | Close remaining keyboard and workspace conventions (U05–U07), real-iPad lookdev timing (U10), per-tool interaction (U11), unified platform design (U13), exact drawing silhouettes and custom-view follow-ons (D01), and the open sheet-metal, gear and SVG slices (M16, M14, I07). |
 | Next | Platform and exchange | Qualify the I10 offline translator path and TEST-4 SQLite fixture checks before I11–I14. Licence and hosting decisions remain with the owner. L21 B5 ([#2740](https://github.com/esaueng/OpenZCAD/pull/2740)) waits on [#2746](https://github.com/esaueng/OpenZCAD/issues/2746). Continue the existing L16, M04, M08, M05/M07, F03, F05, F02, I05 and L13 remainders as their prerequisites clear. |
 | 0 | Close the shipped workflow gaps | Run H01’s walkthrough with the owner’s source, close reproduced U01/U02 command and feedback issues, and record L01 live acceptance. H02 edit performance runs in Active 1. |
@@ -197,10 +199,13 @@ and D07 were Complete.
    [The P1 regression suite](test/qa-2026-11-14-p1.test.ts) pins a typed refusal
    for the 3 mm pocket floor at R3 and for one split through a blended shell.
    Update each expectation when the installed pin builds it and passes its oracle.
-3. [W01](#w01). Close the 21 ms gap to the 100 ms isolated-edit budget with a
-   matched 100-feature probe. The [December probe](docs/performance/2026-12-04-isolated-edit-has-invalidation.md)
-   reached 121 ms on its own host. Profile the V6 reopen and blind-hole preview,
-   manifold subtract and filleted-body face offset
+3. [W01](#w01). Recheck the 100 ms isolated-edit budget on the RX 6600 with
+   `node scripts/measure-active1-baselines.mjs --only w01-history --check`.
+   The November RX 6600 result was 121 ms. The
+   [December optimization](docs/performance/2026-12-04-isolated-edit-has-invalidation.md)
+   brought the laptop probe from 198 ms to 121 ms. Profile the isolated edit
+   further if the RX 6600 rerun exceeds the budget. Measure the V6 reopen and
+   blind-hole preview, manifold subtract and filleted-body face offset
    ([#2036](https://github.com/esaueng/OpenZCAD/issues/2036),
    [#2037](https://github.com/esaueng/OpenZCAD/issues/2037),
    [#2076](https://github.com/esaueng/OpenZCAD/issues/2076),
@@ -234,8 +239,9 @@ and D07 were Complete.
 
 **Waiting on the owner and outside verification**
 
-- H02/W01 integrated-GPU runs, L02 real-iPad/Pencil and rendering checks,
-  U10 real-iPad frame timings, L13 SpaceMouse Pro and the H01 source walkthrough.
+- W01 RX 6600 confirmation and H02/W01 integrated-GPU runs, L02 real-iPad/Pencil
+  and rendering checks, U10 real-iPad frame timings, L13 SpaceMouse Pro and the
+  H01 source walkthrough.
 - L11 outside review, including the L20 amendment, and separate authorization
   for the L11 rollout gates. [#2667](https://github.com/esaueng/OpenZCAD/issues/2667)
   records the owner's decisions and their implementation follow-ups, including
