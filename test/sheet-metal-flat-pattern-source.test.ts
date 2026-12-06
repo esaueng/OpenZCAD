@@ -19,7 +19,9 @@ import {
   type SheetMetalFlatPattern
 } from '@openzcad/kernel-adapter/sheet-metal-flat-pattern';
 import {
+  computeSketchRegions,
   frameForPlaneRef,
+  profileContainsPoint,
   projectEdgeToSketch,
   projectableCurveFromTopology
 } from '@openzcad/geometry';
@@ -30,9 +32,11 @@ import {
   type EdgeTopology,
   type EntityId,
   type FeatureId,
+  type ParamValue,
   type ProjectDocument,
   type SketchObjectData,
-  type SketchPlaneRef
+  type SketchPlaneRef,
+  type SketchProfileReference
 } from '@openzcad/shared';
 import { exportFailureReader } from '../apps/web/src/lib/rowExportScope';
 
@@ -86,11 +90,18 @@ function linked(
   };
 }
 
-/** The extent of a set of projected lines, in sketch coordinates. */
+/** The extent of a set of lines and rectangles, in sketch coordinates. */
 function extent(objects: readonly SketchObjectData[]) {
   const xs: number[] = [];
   const ys: number[] = [];
   for (const object of objects) {
+    if (object.objectKind === 'rectangle') {
+      const [x, y] = [Number(object.centerX), Number(object.centerY)];
+      const [w, h] = [Number(object.width) / 2, Number(object.height) / 2];
+      xs.push(x - w, x + w);
+      ys.push(y - h, y + h);
+      continue;
+    }
     if (object.objectKind !== 'line') throw new Error('Expected lines.');
     xs.push(Number(object.x1), Number(object.x2));
     ys.push(Number(object.y1), Number(object.y2));
@@ -100,6 +111,33 @@ function extent(objects: readonly SketchObjectData[]) {
     x1: Math.max(...xs),
     y0: Math.min(...ys),
     y1: Math.max(...ys)
+  };
+}
+
+/**
+ * The saved region reference of the cell at the middle of `box`, without
+ * entity or boundary provenance (a profile saved before it existed): the
+ * kernel finds the cell by area and sample point alone.
+ */
+function regionOnly(
+  document: ProjectDocument,
+  ids: readonly string[],
+  box: ReturnType<typeof extent>
+): SketchProfileReference {
+  const objects = ids.flatMap((id) => {
+    const node = document.nodes[id];
+    return node?.kind === 'sketch-object' ? [{ id, data: node.data }] : [];
+  });
+  const point = { x: (box.x0 + box.x1) / 2 + 1, y: (box.y0 + box.y1) / 2 };
+  const profile = computeSketchRegions(objects, (value: ParamValue) =>
+    Number(value)
+  ).find((candidate) => profileContainsPoint(candidate, point));
+  if (!profile) throw new Error('No cell at the middle of the blank.');
+  return {
+    profileId: profile.profileId,
+    regionFingerprint: profile.regionFingerprint,
+    samplePoint: profile.samplePoint,
+    sourceArea: profile.area
   };
 }
 
@@ -151,21 +189,30 @@ describe('flat-pattern source validity (#2458)', { timeout: 240_000 }, () => {
 
   /**
    * A sheet "Bracket" folded once from a blank in sketch "Blank" at
-   * `offset`: `blank` are the blank's outline objects, and a construction
-   * bend line crosses the middle of `box`; `extra` objects are drawn beside
-   * them.
+   * `offset`: `blank` are the blank's outline objects, bent on `line` (a
+   * construction line across the blank's middle unless given); `extra`
+   * objects are drawn beside them. The saved profile names the blank's
+   * objects unless `provenance` is false (a profile saved before entity
+   * provenance).
    */
   function sheet(
     document: ProjectDocument,
     offset: number,
     blank: SketchObjectData[],
-    extra: SketchObjectData[] = [],
-    box = extent(blank)
+    {
+      extra = [],
+      line = bendLine(extent(blank)),
+      provenance = true
+    }: {
+      extra?: SketchObjectData[];
+      line?: SketchObjectData;
+      provenance?: boolean;
+    } = {}
   ) {
     const sketched = addSketchFeature(document, {
       name: 'Blank',
       planeRef: planeAt(offset),
-      objects: [...blank, bendLine(box), ...extra]
+      objects: [...blank, line, ...extra]
     });
     const ids = [
       ...findSketch(sketched.document, sketched.sketchId)!.objectIds
@@ -174,7 +221,11 @@ describe('flat-pattern source validity (#2458)', { timeout: 240_000 }, () => {
     const folded = sheetMetalBody(sketched.document, {
       name: 'Bracket',
       sketchId: sketched.sketchId,
-      profiles: [{ all: true, sourceEntityIds: ids.slice(0, blank.length) }],
+      profiles: [
+        provenance
+          ? { all: true, sourceEntityIds: ids.slice(0, blank.length) }
+          : regionOnly(sketched.document, ids, extent(blank))
+      ],
       thickness: 1,
       bendRadius: 1,
       kFactor: 0.44,
@@ -324,7 +375,17 @@ describe('flat-pattern source validity (#2458)', { timeout: 240_000 }, () => {
     );
   });
 
-  it('still exports a sheet beside a broken construction projection it does not read', async () => {
+  /** A drawn 40 × 20 blank in Blank, clear of the Block's projected edges. */
+  const drawnBlank: SketchObjectData = {
+    objectKind: 'rectangle',
+    width: 40,
+    height: 20,
+    centerX: 100,
+    centerY: 0
+  };
+
+  /** One of the Block's top edges, projected into Blank beside the blank. */
+  async function besideBlank(construction: boolean) {
     const made = await block(
       createProjectDocument('Flat pattern beside a broken link', user)
     );
@@ -333,31 +394,101 @@ describe('flat-pattern source validity (#2458)', { timeout: 240_000 }, () => {
       made.bodyId,
       5
     );
-    // A drawn blank; a construction projection of a Block edge beside it.
-    const { document, featureId } = sheet(
-      made.document,
-      8,
-      [
-        {
-          objectKind: 'rectangle',
-          width: 40,
-          height: 20,
-          centerX: 0,
-          centerY: 0
-        }
-      ],
-      [linked(edge!, made.bodyId, planeAt(8), true)],
-      { x0: -20, x1: 20, y0: -10, y1: 10 }
-    );
+    const { document, featureId } = sheet(made.document, 8, [drawnBlank], {
+      extra: [linked(edge!, made.bodyId, planeAt(8), construction)],
+      line: bendLine({ x0: 80, x1: 120, y0: -10, y1: 10 })
+    });
+    await expect(
+      flatPattern(await rebuild(document), featureId)
+    ).resolves.toMatchObject({ featureId });
     const stale = await rebuild(
-      deleteFeature(await rebuild(document), { featureId: made.featureId })
+      deleteFeature(document, { featureId: made.featureId })
     );
     expect(
       Object.values(stale.derived.sketchProjections ?? {}).map(
         (state) => state.status
       )
     ).toEqual(['broken']);
+    return { stale, featureId };
+  }
+
+  it('still exports a sheet beside a broken construction projection it does not read', async () => {
+    const { stale, featureId } = await besideBlank(true);
     const pattern = await flatPattern(stale, featureId);
     expect(pattern.bends).toHaveLength(1);
+  });
+
+  it('refuses a sheet whose sketch holds a broken profile curve its saved profile does not name', async () => {
+    // The kernel finds the blank's cell by area and sample point among every
+    // profile curve of the sketch, so a stale curve can bound or split it
+    // whether or not the saved profile names it.
+    const { stale, featureId } = await besideBlank(false);
+    await expect(flatPattern(stale, featureId)).rejects.toThrow(
+      '“Bracket” is folded from the last valid geometry of “Blank”'
+    );
+  });
+
+  it('refuses a sheet bent on a broken construction projection, its profile saved without provenance', async () => {
+    // A narrow Rib whose top edge, projected as a construction line, is the
+    // bend line across a drawn blank. The profile names no entity, so the
+    // shared read provenance reads the whole sketch and leaves construction
+    // geometry out; the bend still reads the line by its id.
+    let document = addPrimitiveFeature(
+      createProjectDocument('Flat pattern on a linked bend line', user),
+      {
+        name: 'Rib',
+        primitiveKind: 'box',
+        dimensions: { width: 2, height: 20, depth: 5 }
+      }
+    );
+    const ribId = document.bodyOrder.at(-1)!;
+    const rib = listFeaturesInOrder(document).find(
+      (entry) => entry.bodyId === ribId
+    )!;
+    const across = edgesAt(await adapter.syncDocument(document), ribId, 5)
+      .map((edge) => linked(edge, ribId, planeAt(8), true))
+      .filter(
+        (object) =>
+          object.objectKind === 'line' &&
+          Math.abs(Number(object.x1) - Number(object.x2)) < 1e-9
+      );
+    expect(across).toHaveLength(2);
+    const line = across[0]!;
+    const box = extent([line]);
+    const sheetDoc = sheet(
+      document,
+      8,
+      [
+        {
+          objectKind: 'rectangle',
+          width: 40,
+          height: box.y1 - box.y0,
+          centerX: box.x0,
+          centerY: (box.y0 + box.y1) / 2
+        }
+      ],
+      { line, provenance: false }
+    );
+    document = await rebuild(sheetDoc.document);
+    await expect(
+      flatPattern(document, sheetDoc.featureId)
+    ).resolves.toMatchObject({ featureId: sheetDoc.featureId });
+
+    const stale = await rebuild(
+      deleteFeature(document, { featureId: rib.featureId })
+    );
+    expect(
+      Object.values(stale.derived.sketchProjections ?? {}).map(
+        (state) => state.status
+      )
+    ).toEqual(['broken']);
+    expect(
+      (stale.derived.featureWarnings ?? []).filter(
+        (warning) => warning.featureId === sheetDoc.featureId
+      )
+    ).toEqual([]);
+    await expect(flatPattern(stale, sheetDoc.featureId)).rejects.toThrow(
+      '“Bracket” is folded from the last valid geometry of “Blank”, whose linked projection is broken'
+    );
   });
 });
