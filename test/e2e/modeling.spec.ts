@@ -36,307 +36,326 @@ import {
   switchFaceOffsetToTotal
 } from './openzcad-fixtures';
 
-test('suppresses features and rolls the timeline back as one undoable edit', { tag: '@ci-smoke' }, async ({
-  page
-}) => {
-  await stubApi(page);
-  const consoleErrors: string[] = [];
-  page.on('console', (message) => {
-    if (message.type() === 'error') {
-      consoleErrors.push(message.text());
-    }
-  });
-  await page.goto('/');
-  await page.getByLabel('Project name').fill('Suppression Timeline');
-  await page.getByRole('button', { name: 'New project' }).click();
+test(
+  'suppresses features and rolls the timeline back as one undoable edit',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    await stubApi(page);
+    const consoleErrors: string[] = [];
+    page.on('console', (message) => {
+      if (message.type() === 'error') {
+        consoleErrors.push(message.text());
+      }
+    });
+    await page.goto('/');
+    await page.getByLabel('Project name').fill('Suppression Timeline');
+    await page.getByRole('button', { name: 'New project' }).click();
 
-  for (const kind of ['box', 'cylinder'] as const) {
-    await createPrimitiveInPlace(page, kind);
+    for (const kind of ['box', 'cylinder'] as const) {
+      await createPrimitiveInPlace(page, kind);
+    }
+    await expectBodyCount(page, 2);
+
+    const box = page.locator('.feature-row', { hasText: /^Box/ });
+    const cylinder = page.locator('.feature-row', { hasText: /^Cylinder/ });
+    await box.getByRole('button', { name: 'Suppress Box' }).click();
+    await expect(box).toContainText('suppressed');
+    await expectBodyCount(page, 1);
+    // The state is said beside the name; the value keeps its place.
+    await expect(box.locator('.history-row-value')).toHaveText(/\d/);
+
+    await box.getByRole('button', { name: 'Resume Box' }).click();
+    await expect(box).not.toContainText('suppressed');
+    await expectBodyCount(page, 2);
+
+    const rollback = box.getByRole('button', {
+      name: 'Roll back history after Box'
+    });
+    await rollback.click();
+    await expect(rollback).toHaveAttribute('aria-pressed', 'true');
+    // Rolled back reads as paused; suppressed is kept for a manual toggle.
+    await expect(cylinder).toContainText('paused');
+    await expect(cylinder.locator('.history-row-value')).toHaveText(/\d/);
+    await expectBodyCount(page, 1);
+
+    // The viewer bar's Undo: the suppress toast carries an Undo of its own.
+    await page
+      .getByRole('toolbar', { name: 'Viewer bar' })
+      .getByRole('button', { name: 'Undo' })
+      .click();
+    await expect(cylinder).not.toContainText('paused');
+    await expectBodyCount(page, 2);
+    await page.getByRole('button', { name: 'Redo' }).click();
+    await expect(cylinder).toContainText('paused');
+    await expectBodyCount(page, 1);
+    expect(consoleErrors).toEqual([]);
   }
-  await expectBodyCount(page, 2);
+);
 
-  const box = page.locator('.feature-row', { hasText: /^Box/ });
-  const cylinder = page.locator('.feature-row', { hasText: /^Cylinder/ });
-  await box.getByRole('button', { name: 'Suppress Box' }).click();
-  await expect(box).toContainText('suppressed');
-  await expectBodyCount(page, 1);
-  // The state is said beside the name; the value keeps its place.
-  await expect(box.locator('.history-row-value')).toHaveText(/\d/);
+test(
+  'resizes a cylinder wall concentrically with one undoable radius edit',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    // Five gestures on one body: create, drag the wall out, undo/redo, drag and
+    // cancel, then offset the cap. The wall drag uses a disposable viewport
+    // projection and performs one exact kernel validation on release.
+    test.setTimeout(90_000);
+    await stubApi(page);
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    const consoleErrors: string[] = [];
+    page.on('console', (message) => {
+      if (message.type() === 'error') {
+        consoleErrors.push(message.text());
+      }
+    });
+    await page.goto('/');
+    await page.getByLabel('Project name').fill('Cylinder Radius Drag');
+    await page.getByRole('button', { name: 'New project' }).click();
+    const inspector = page.getByRole('region', { name: 'Feature inspector' });
+    await createPrimitiveInPlace(page, 'cylinder', {
+      sizes: { radius: '14', height: '28' }
+    });
+    await expect(
+      page.getByRole('heading', { name: 'Objects 1' })
+    ).toBeVisible();
 
-  await box.getByRole('button', { name: 'Resume Box' }).click();
-  await expect(box).not.toContainText('suppressed');
-  await expectBodyCount(page, 2);
-
-  const rollback = box.getByRole('button', {
-    name: 'Roll back history after Box'
-  });
-  await rollback.click();
-  await expect(rollback).toHaveAttribute('aria-pressed', 'true');
-  // Rolled back reads as paused; suppressed is kept for a manual toggle.
-  await expect(cylinder).toContainText('paused');
-  await expect(cylinder.locator('.history-row-value')).toHaveText(/\d/);
-  await expectBodyCount(page, 1);
-
-  // The viewer bar's Undo: the suppress toast carries an Undo of its own.
-  await page
-    .getByRole('toolbar', { name: 'Viewer bar' })
-    .getByRole('button', { name: 'Undo' })
-    .click();
-  await expect(cylinder).not.toContainText('paused');
-  await expectBodyCount(page, 2);
-  await page.getByRole('button', { name: 'Redo' }).click();
-  await expect(cylinder).toContainText('paused');
-  await expectBodyCount(page, 1);
-  expect(consoleErrors).toEqual([]);
-});
-
-test('resizes a cylinder wall concentrically with one undoable radius edit', { tag: '@ci-smoke' }, async ({
-  page
-}) => {
-  // Five gestures on one body: create, drag the wall out, undo/redo, drag and
-  // cancel, then offset the cap. The wall drag uses a disposable viewport
-  // projection and performs one exact kernel validation on release.
-  test.setTimeout(90_000);
-  await stubApi(page);
-  await page.setViewportSize({ width: 1440, height: 1000 });
-  const consoleErrors: string[] = [];
-  page.on('console', (message) => {
-    if (message.type() === 'error') {
-      consoleErrors.push(message.text());
-    }
-  });
-  await page.goto('/');
-  await page.getByLabel('Project name').fill('Cylinder Radius Drag');
-  await page.getByRole('button', { name: 'New project' }).click();
-  const inspector = page.getByRole('region', { name: 'Feature inspector' });
-  await createPrimitiveInPlace(page, 'cylinder', {
-    sizes: { radius: '14', height: '28' }
-  });
-  await expect(page.getByRole('heading', { name: 'Objects 1' })).toBeVisible();
-
-  const canvas = page.locator('.viewer-host canvas');
-  await expect(canvas).toBeVisible({ timeout: 120_000 });
-  const selectCylinderSurface = async (surface: 'wall' | 'cap') => {
-    await canvas.evaluate((element, requestedSurface) => {
-      element.dispatchEvent(
-        new CustomEvent('openzcad:e2e-select-cylinder', {
-          detail: { surface: requestedSurface }
-        })
-      );
-    }, surface);
-  };
-  await selectCylinderSurface('wall');
-
-  const radiusOperation = page.getByRole('region', {
-    name: 'Resize Cylinder operation'
-  });
-  await expect(radiusOperation).toBeVisible();
-  await expect(page.getByTestId('direct-manipulation-value')).toHaveText(
-    'Ø 28 mm'
-  );
-  // The bar names the pick, live diameter included.
-  await expect(page.locator('.selection-readout')).toContainText(
-    'Cylindrical face Ø28'
-  );
-  await expect(canvas).toHaveAttribute('data-e2e-handle-x', /.+/);
-
-  const handle = await canvas.evaluate((element) => {
-    const values = [
-      element.dataset.e2eHandleX,
-      element.dataset.e2eHandleY,
-      element.dataset.e2eHandleDx,
-      element.dataset.e2eHandleDy,
-      element.dataset.e2eHandlePixelsPerUnit
-    ].map((value) => Number(value));
-    if (values.some((value) => !Number.isFinite(value))) {
-      return null;
-    }
-    return {
-      x: values[0]!,
-      y: values[1]!,
-      dx: values[2]!,
-      dy: values[3]!,
-      pixelsPerUnit: values[4]!
+    const canvas = page.locator('.viewer-host canvas');
+    await expect(canvas).toBeVisible({ timeout: 120_000 });
+    const selectCylinderSurface = async (surface: 'wall' | 'cap') => {
+      await canvas.evaluate((element, requestedSurface) => {
+        element.dispatchEvent(
+          new CustomEvent('openzcad:e2e-select-cylinder', {
+            detail: { surface: requestedSurface }
+          })
+        );
+      }, surface);
     };
-  });
-  const bounds = await canvas.boundingBox();
-  expect(handle).not.toBeNull();
-  expect(bounds).not.toBeNull();
-  const start = {
-    x: bounds!.x + handle!.x,
-    y: bounds!.y + handle!.y
-  };
-  const end = {
-    x: start.x + handle!.dx * handle!.pixelsPerUnit * 4,
-    y: start.y + handle!.dy * handle!.pixelsPerUnit * 4
-  };
+    await selectCylinderSurface('wall');
 
-  await page.mouse.move(start.x, start.y);
-  await page.mouse.down();
-  await page.mouse.move(end.x, end.y, { steps: 8 });
-  await expect(page.getByTestId('direct-manipulation-value')).toHaveText(
-    'Ø 36 mm'
-  );
-  // The bar names the pick; mid-drag its size is the value's alone.
-  await expect(
-    page.locator('.selection-readout .selection-callout-name')
-  ).toHaveText(/Cylindrical face$/);
-  await expect(canvas).toHaveAttribute('data-e2e-cylinder-proxy-radius', '18');
-  await page.mouse.up();
+    const radiusOperation = page.getByRole('region', {
+      name: 'Resize Cylinder operation'
+    });
+    await expect(radiusOperation).toBeVisible();
+    await expect(page.getByTestId('direct-manipulation-value')).toHaveText(
+      'Ø 28 mm'
+    );
+    // The bar names the pick, live diameter included.
+    await expect(page.locator('.selection-readout')).toContainText(
+      'Cylindrical face Ø28'
+    );
+    await expect(canvas).toHaveAttribute('data-e2e-handle-x', /.+/);
 
-  await expect(page.getByRole('contentinfo')).toContainText(
-    'Adjusted cylinder diameter to Ø 36 mm.'
-  );
-  await expect(page.getByRole('button', { name: 'Undo' })).toBeEnabled();
-  await expect(page.getByRole('heading', { name: 'History 1' })).toBeVisible();
-  // A direct pick opens no card; the cylinder's form opens from History.
-  await expect(
-    page.getByRole('region', { name: 'Feature inspector' })
-  ).toHaveCount(0);
-  await page
-    .locator('.feature-row-main', { hasText: 'Cylinder' })
-    .evaluate((element) => (element as HTMLButtonElement).click());
-  await expect(page.getByLabel('Radius', { exact: true })).toHaveValue('18');
-  await expect(page.getByLabel('Height', { exact: true })).toHaveValue('28');
-  await expect(page.locator('.panel-body')).toContainText('36 × 36 × 28 mm');
-  await expect(canvas).not.toHaveAttribute(
-    'data-e2e-cylinder-proxy-radius',
-    /.+/
-  );
-
-  await page
-    .getByRole('button', { name: 'Undo' })
-    .evaluate((element) => (element as HTMLButtonElement).click());
-  await page
-    .locator('.feature-row-main', { hasText: 'Cylinder' })
-    .evaluate((element) => (element as HTMLButtonElement).click());
-  await expect(page.getByLabel('Radius', { exact: true })).toHaveValue('14');
-  await page
-    .getByRole('button', { name: 'Redo' })
-    .evaluate((element) => (element as HTMLButtonElement).click());
-  await page
-    .locator('.feature-row-main', { hasText: 'Cylinder' })
-    .evaluate((element) => (element as HTMLButtonElement).click());
-  await expect(page.getByLabel('Radius', { exact: true })).toHaveValue('18');
-
-  await selectCylinderSurface('wall');
-  await expect(canvas).toHaveAttribute('data-e2e-handle-x', /.+/);
-  const cancelHandle = await canvas.evaluate((element) => ({
-    x: Number(element.dataset.e2eHandleX),
-    y: Number(element.dataset.e2eHandleY),
-    dx: Number(element.dataset.e2eHandleDx),
-    dy: Number(element.dataset.e2eHandleDy),
-    pixelsPerUnit: Number(element.dataset.e2eHandlePixelsPerUnit)
-  }));
-  const cancelBounds = await canvas.boundingBox();
-  const cancelStart = {
-    x: cancelBounds!.x + cancelHandle.x,
-    y: cancelBounds!.y + cancelHandle.y
-  };
-  await page.mouse.move(cancelStart.x, cancelStart.y);
-  await page.mouse.down();
-  await page.mouse.move(
-    cancelStart.x + cancelHandle.dx * cancelHandle.pixelsPerUnit * 2,
-    cancelStart.y + cancelHandle.dy * cancelHandle.pixelsPerUnit * 2,
-    { steps: 6 }
-  );
-  await expect(page.getByTestId('direct-manipulation-value')).toHaveText(
-    'Ø 40 mm'
-  );
-  // Dragging collapses the card to its accessible status marker (778d539e).
-  await expect(
-    radiusOperation.locator('.selection-callout-phase-dot')
-  ).toHaveAttribute('aria-label', 'Dragging');
-  await page.keyboard.press('Escape');
-  await expect(page.getByTestId('direct-manipulation-value')).toHaveText(
-    'Ø 36 mm'
-  );
-  await expect(canvas).not.toHaveAttribute(
-    'data-e2e-cylinder-proxy-radius',
-    /.+/
-  );
-  await page.mouse.up();
-  await expect(inspector).toHaveCount(0);
-  await page
-    .locator('.feature-row-main', { hasText: 'Cylinder' })
-    .evaluate((element) => (element as HTMLButtonElement).click());
-  await expect(inspector.getByLabel('Radius', { exact: true })).toHaveValue(
-    '18'
-  );
-
-  await selectCylinderSurface('cap');
-  await expect(
-    page.getByRole('region', { name: 'Offset Face operation' })
-  ).toBeVisible();
-  await expect(radiusOperation).toHaveCount(0);
-  // A face starts on Offset; this sets the cap's Total height.
-  await switchFaceOffsetToTotal(page);
-  await page.getByTestId('direct-manipulation-value').click();
-  const offsetKeypad = page.getByRole('dialog', { name: 'Total value' });
-  await offsetKeypad.getByRole('textbox').fill('23.5');
-  await offsetKeypad.getByRole('button', { name: 'Apply total' }).click();
-  await expect(page.getByRole('contentinfo')).toContainText(
-    'Cylinder height set to 23.5 mm.'
-  );
-  await expect(
-    page.locator('.feature-row-main', { hasText: 'Move Cylinder Base' })
-  ).toBeVisible();
-  // The body's size reads from the History row that last built it.
-  await expect(await bodyCardFromHistory(page)).toContainText(
-    '36 × 36 × 23.5 mm'
-  );
-  expect(consoleErrors).toEqual([]);
-});
-
-test('resizes a literal box by dragging an exact face', { tag: '@ci-smoke' }, async ({ page }) => {
-  await stubApi(page);
-  await page.goto('/');
-  await page.getByLabel('Project name').fill('Direct Edit Part');
-  await page.getByRole('button', { name: 'New project' }).click();
-
-  await createPrimitiveInPlace(page, 'box');
-  await expect(page.getByRole('button', { name: /^Fillet/ })).toBeEnabled();
-
-  const canvas = page.locator('.viewer-host canvas');
-  const bounds = await canvas.boundingBox();
-  expect(bounds).not.toBeNull();
-  let facePoint: { x: number; y: number } | null = null;
-  for (const yRatio of [0.4, 0.46, 0.52, 0.58, 0.64]) {
-    for (const xRatio of [0.36, 0.43, 0.5, 0.57, 0.64]) {
-      const candidate = {
-        x: bounds!.x + bounds!.width * xRatio,
-        y: bounds!.y + bounds!.height * yRatio
+    const handle = await canvas.evaluate((element) => {
+      const values = [
+        element.dataset.e2eHandleX,
+        element.dataset.e2eHandleY,
+        element.dataset.e2eHandleDx,
+        element.dataset.e2eHandleDy,
+        element.dataset.e2eHandlePixelsPerUnit
+      ].map((value) => Number(value));
+      if (values.some((value) => !Number.isFinite(value))) {
+        return null;
+      }
+      return {
+        x: values[0]!,
+        y: values[1]!,
+        dx: values[2]!,
+        dy: values[3]!,
+        pixelsPerUnit: values[4]!
       };
-      await page.mouse.move(candidate.x, candidate.y);
-      if (
-        (await canvas.evaluate((element) => element.style.cursor)) === 'grab'
-      ) {
-        facePoint = candidate;
+    });
+    const bounds = await canvas.boundingBox();
+    expect(handle).not.toBeNull();
+    expect(bounds).not.toBeNull();
+    const start = {
+      x: bounds!.x + handle!.x,
+      y: bounds!.y + handle!.y
+    };
+    const end = {
+      x: start.x + handle!.dx * handle!.pixelsPerUnit * 4,
+      y: start.y + handle!.dy * handle!.pixelsPerUnit * 4
+    };
+
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    await page.mouse.move(end.x, end.y, { steps: 8 });
+    await expect(page.getByTestId('direct-manipulation-value')).toHaveText(
+      'Ø 36 mm'
+    );
+    // The bar names the pick; mid-drag its size is the line's alone, and the
+    // line reads the live size (review of #2780).
+    await expect(
+      page.locator('.selection-readout .selection-callout-name')
+    ).toHaveText(/Cylindrical face$/);
+    await expect(
+      page.locator('.selection-readout .selection-callout-detail')
+    ).toHaveText('Ø 36 mm');
+    await expect(canvas).toHaveAttribute(
+      'data-e2e-cylinder-proxy-radius',
+      '18'
+    );
+    await page.mouse.up();
+
+    await expect(page.getByRole('contentinfo')).toContainText(
+      'Adjusted cylinder diameter to Ø 36 mm.'
+    );
+    await expect(page.getByRole('button', { name: 'Undo' })).toBeEnabled();
+    await expect(
+      page.getByRole('heading', { name: 'History 1' })
+    ).toBeVisible();
+    // A direct pick opens no card; the cylinder's form opens from History.
+    await expect(
+      page.getByRole('region', { name: 'Feature inspector' })
+    ).toHaveCount(0);
+    await page
+      .locator('.feature-row-main', { hasText: 'Cylinder' })
+      .evaluate((element) => (element as HTMLButtonElement).click());
+    await expect(page.getByLabel('Radius', { exact: true })).toHaveValue('18');
+    await expect(page.getByLabel('Height', { exact: true })).toHaveValue('28');
+    await expect(page.locator('.panel-body')).toContainText('36 × 36 × 28 mm');
+    await expect(canvas).not.toHaveAttribute(
+      'data-e2e-cylinder-proxy-radius',
+      /.+/
+    );
+
+    await page
+      .getByRole('button', { name: 'Undo' })
+      .evaluate((element) => (element as HTMLButtonElement).click());
+    await page
+      .locator('.feature-row-main', { hasText: 'Cylinder' })
+      .evaluate((element) => (element as HTMLButtonElement).click());
+    await expect(page.getByLabel('Radius', { exact: true })).toHaveValue('14');
+    await page
+      .getByRole('button', { name: 'Redo' })
+      .evaluate((element) => (element as HTMLButtonElement).click());
+    await page
+      .locator('.feature-row-main', { hasText: 'Cylinder' })
+      .evaluate((element) => (element as HTMLButtonElement).click());
+    await expect(page.getByLabel('Radius', { exact: true })).toHaveValue('18');
+
+    await selectCylinderSurface('wall');
+    await expect(canvas).toHaveAttribute('data-e2e-handle-x', /.+/);
+    const cancelHandle = await canvas.evaluate((element) => ({
+      x: Number(element.dataset.e2eHandleX),
+      y: Number(element.dataset.e2eHandleY),
+      dx: Number(element.dataset.e2eHandleDx),
+      dy: Number(element.dataset.e2eHandleDy),
+      pixelsPerUnit: Number(element.dataset.e2eHandlePixelsPerUnit)
+    }));
+    const cancelBounds = await canvas.boundingBox();
+    const cancelStart = {
+      x: cancelBounds!.x + cancelHandle.x,
+      y: cancelBounds!.y + cancelHandle.y
+    };
+    await page.mouse.move(cancelStart.x, cancelStart.y);
+    await page.mouse.down();
+    await page.mouse.move(
+      cancelStart.x + cancelHandle.dx * cancelHandle.pixelsPerUnit * 2,
+      cancelStart.y + cancelHandle.dy * cancelHandle.pixelsPerUnit * 2,
+      { steps: 6 }
+    );
+    await expect(page.getByTestId('direct-manipulation-value')).toHaveText(
+      'Ø 40 mm'
+    );
+    // Dragging collapses the card to its accessible status marker (778d539e).
+    await expect(
+      radiusOperation.locator('.selection-callout-phase-dot')
+    ).toHaveAttribute('aria-label', 'Dragging');
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('direct-manipulation-value')).toHaveText(
+      'Ø 36 mm'
+    );
+    await expect(canvas).not.toHaveAttribute(
+      'data-e2e-cylinder-proxy-radius',
+      /.+/
+    );
+    await page.mouse.up();
+    await expect(inspector).toHaveCount(0);
+    await page
+      .locator('.feature-row-main', { hasText: 'Cylinder' })
+      .evaluate((element) => (element as HTMLButtonElement).click());
+    await expect(inspector.getByLabel('Radius', { exact: true })).toHaveValue(
+      '18'
+    );
+
+    await selectCylinderSurface('cap');
+    await expect(
+      page.getByRole('region', { name: 'Offset Face operation' })
+    ).toBeVisible();
+    await expect(radiusOperation).toHaveCount(0);
+    // A face starts on Offset; this sets the cap's Total height.
+    await switchFaceOffsetToTotal(page);
+    await page.getByTestId('direct-manipulation-value').click();
+    const offsetKeypad = page.getByRole('dialog', { name: 'Total value' });
+    await offsetKeypad.getByRole('textbox').fill('23.5');
+    await offsetKeypad.getByRole('button', { name: 'Apply total' }).click();
+    await expect(page.getByRole('contentinfo')).toContainText(
+      'Cylinder height set to 23.5 mm.'
+    );
+    await expect(
+      page.locator('.feature-row-main', { hasText: 'Move Cylinder Base' })
+    ).toBeVisible();
+    // The body's size reads from the History row that last built it.
+    await expect(await bodyCardFromHistory(page)).toContainText(
+      '36 × 36 × 23.5 mm'
+    );
+    expect(consoleErrors).toEqual([]);
+  }
+);
+
+test(
+  'resizes a literal box by dragging an exact face',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    await stubApi(page);
+    await page.goto('/');
+    await page.getByLabel('Project name').fill('Direct Edit Part');
+    await page.getByRole('button', { name: 'New project' }).click();
+
+    await createPrimitiveInPlace(page, 'box');
+    await expect(page.getByRole('button', { name: /^Fillet/ })).toBeEnabled();
+
+    const canvas = page.locator('.viewer-host canvas');
+    const bounds = await canvas.boundingBox();
+    expect(bounds).not.toBeNull();
+    let facePoint: { x: number; y: number } | null = null;
+    for (const yRatio of [0.4, 0.46, 0.52, 0.58, 0.64]) {
+      for (const xRatio of [0.36, 0.43, 0.5, 0.57, 0.64]) {
+        const candidate = {
+          x: bounds!.x + bounds!.width * xRatio,
+          y: bounds!.y + bounds!.height * yRatio
+        };
+        await page.mouse.move(candidate.x, candidate.y);
+        if (
+          (await canvas.evaluate((element) => element.style.cursor)) === 'grab'
+        ) {
+          facePoint = candidate;
+          break;
+        }
+      }
+      if (facePoint) {
         break;
       }
     }
-    if (facePoint) {
-      break;
-    }
-  }
-  expect(facePoint).not.toBeNull();
-  await page.mouse.down();
-  await page.mouse.move(facePoint!.x + 72, facePoint!.y - 54, { steps: 6 });
-  await page.mouse.up();
+    expect(facePoint).not.toBeNull();
+    await page.mouse.down();
+    await page.mouse.move(facePoint!.x + 72, facePoint!.y - 54, { steps: 6 });
+    await page.mouse.up();
 
-  await expect(page.getByRole('contentinfo')).toContainText('Resize Box');
-  // A direct pick opens no card; the box's dimensions open from History.
-  const inspector = page.getByRole('region', { name: 'Feature inspector' });
-  await expect(inspector).toHaveCount(0);
-  await revealModelPanel(page);
-  await page.locator('.feature-row-main', { hasText: 'Box' }).first().click();
-  const dimensions = await Promise.all([
-    inspector.getByLabel('Width (X)').inputValue(),
-    inspector.getByLabel('Depth (Y)').inputValue(),
-    inspector.getByLabel('Height (Z)').inputValue()
-  ]);
-  expect(dimensions).not.toEqual(['40', '18', '24']);
-});
+    await expect(page.getByRole('contentinfo')).toContainText('Resize Box');
+    // A direct pick opens no card; the box's dimensions open from History.
+    const inspector = page.getByRole('region', { name: 'Feature inspector' });
+    await expect(inspector).toHaveCount(0);
+    await revealModelPanel(page);
+    await page.locator('.feature-row-main', { hasText: 'Box' }).first().click();
+    const dimensions = await Promise.all([
+      inspector.getByLabel('Width (X)').inputValue(),
+      inspector.getByLabel('Depth (Y)').inputValue(),
+      inspector.getByLabel('Height (Z)').inputValue()
+    ]);
+    expect(dimensions).not.toEqual(['40', '18', '24']);
+  }
+);
 
 test('a press-and-drag with the Line tool draws a segment instead of orbiting', async ({
   page
@@ -881,149 +900,151 @@ test('keeps a source circle stable over its coincident extrude edge', async ({
   expect(idleRegionBoundaries.every((line) => !line.visible)).toBe(true);
 });
 
-test('extrudes and edits one of multiple closed sketch regions', { tag: '@ci-smoke' }, async ({
-  page
-}) => {
-  test.setTimeout(90_000);
-  await stubApi(page);
-  await page.setViewportSize({ width: 1280, height: 720 });
-  const consoleErrors: string[] = [];
-  page.on('console', (message) => {
-    if (message.type() === 'error') {
-      consoleErrors.push(message.text());
+test(
+  'extrudes and edits one of multiple closed sketch regions',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    test.setTimeout(90_000);
+    await stubApi(page);
+    await page.setViewportSize({ width: 1280, height: 720 });
+    const consoleErrors: string[] = [];
+    page.on('console', (message) => {
+      if (message.type() === 'error') {
+        consoleErrors.push(message.text());
+      }
+    });
+    await page.goto('/');
+    await page.getByLabel('Project name').fill('Multi Region Extrude');
+    await page.getByRole('button', { name: 'New project' }).click();
+
+    const canvas = page.locator('.viewer-host canvas');
+    await page.getByRole('button', { name: /^Sketch \(S\)/ }).click();
+    await page.getByRole('button', { name: 'Top (XY)' }).click();
+    const sketchTools = page.getByRole('toolbar', { name: 'Sketch tools' });
+    // Both circles have to be drawn on bare canvas, and sketch mode floats the
+    // palette over the right of it. Wait for that palette, then measure around
+    // it: a fraction of the canvas box is not an anchor, and the fractions this
+    // test used put the second circle's row 0.96px below the palette's lower
+    // edge, with both of its drag points inside the palette's column.
+    await expect(page.locator('.sketch-rail')).toBeVisible();
+    const centers = await bareCanvasDrags(page, { count: 2, dragX: 38 });
+    // Closed regions the sketch has actually detected. The status bar cannot
+    // stand in for this: every circle after the first reports the same "Add
+    // circle", so a dropped gesture leaves the previous iteration's message in
+    // place and reads as success. The count only advances when a gesture really
+    // committed.
+    const detectedRegions = () =>
+      canvas.evaluate(
+        (element) =>
+          new Promise<number>((resolve) => {
+            element.dispatchEvent(
+              new CustomEvent('openzcad:e2e-render-policy', {
+                detail: {
+                  resolve: (policy: { sketchLines: { name: string }[] }) =>
+                    resolve(
+                      policy.sketchLines.filter(
+                        (line) => line.name === 'sketch-region-boundary'
+                      ).length
+                    )
+                }
+              })
+            );
+          })
+      );
+    const circleTool = sketchTools.getByRole('button', { name: /^Circle/ });
+    // The dock's grid segment; the floating HUD label only stands in when no
+    // dock is up. Both are written from the same render pass.
+    const gridReadout = page.locator('.viewport-dock-grid');
+    for (const [index, center] of centers.entries()) {
+      await circleTool.click();
+      // The rail button is React state and flips first; the viewport only owns
+      // the tool once its render loop has the sketch rig, and the adaptive grid
+      // readout is written from that same pass. A user draws once they can see
+      // the plane. Dragging before it, the pointerdown reaches a viewport with
+      // no sketch plane to project onto and the whole gesture is discarded.
+      await expect(circleTool).toHaveAttribute('aria-pressed', 'true');
+      await expect(gridReadout).toBeVisible();
+      await expect(gridReadout).not.toHaveText('');
+      await page.mouse.move(center.x, center.y);
+      await page.mouse.down();
+      await page.mouse.move(center.x + 38, center.y, { steps: 6 });
+      await page.mouse.up();
+      await expect(page.getByRole('contentinfo')).toContainText(
+        index === 0 ? 'Sketch 01 started.' : 'Added circle.'
+      );
+      await expect.poll(detectedRegions).toBe(index + 1);
     }
-  });
-  await page.goto('/');
-  await page.getByLabel('Project name').fill('Multi Region Extrude');
-  await page.getByRole('button', { name: 'New project' }).click();
 
-  const canvas = page.locator('.viewer-host canvas');
-  await page.getByRole('button', { name: /^Sketch \(S\)/ }).click();
-  await page.getByRole('button', { name: 'Top (XY)' }).click();
-  const sketchTools = page.getByRole('toolbar', { name: 'Sketch tools' });
-  // Both circles have to be drawn on bare canvas, and sketch mode floats the
-  // palette over the right of it. Wait for that palette, then measure around
-  // it: a fraction of the canvas box is not an anchor, and the fractions this
-  // test used put the second circle's row 0.96px below the palette's lower
-  // edge, with both of its drag points inside the palette's column.
-  await expect(page.locator('.sketch-rail')).toBeVisible();
-  const centers = await bareCanvasDrags(page, { count: 2, dragX: 38 });
-  // Closed regions the sketch has actually detected. The status bar cannot
-  // stand in for this: every circle after the first reports the same "Add
-  // circle", so a dropped gesture leaves the previous iteration's message in
-  // place and reads as success. The count only advances when a gesture really
-  // committed.
-  const detectedRegions = () =>
-    canvas.evaluate(
-      (element) =>
-        new Promise<number>((resolve) => {
-          element.dispatchEvent(
-            new CustomEvent('openzcad:e2e-render-policy', {
-              detail: {
-                resolve: (policy: { sketchLines: { name: string }[] }) =>
-                  resolve(
-                    policy.sketchLines.filter(
-                      (line) => line.name === 'sketch-region-boundary'
-                    ).length
-                  )
-              }
-            })
-          );
-        })
-    );
-  const circleTool = sketchTools.getByRole('button', { name: /^Circle/ });
-  // The dock's grid segment; the floating HUD label only stands in when no
-  // dock is up. Both are written from the same render pass.
-  const gridReadout = page.locator('.viewport-dock-grid');
-  for (const [index, center] of centers.entries()) {
-    await circleTool.click();
-    // The rail button is React state and flips first; the viewport only owns
-    // the tool once its render loop has the sketch rig, and the adaptive grid
-    // readout is written from that same pass. A user draws once they can see
-    // the plane. Dragging before it, the pointerdown reaches a viewport with
-    // no sketch plane to project onto and the whole gesture is discarded.
-    await expect(circleTool).toHaveAttribute('aria-pressed', 'true');
-    await expect(gridReadout).toBeVisible();
-    await expect(gridReadout).not.toHaveText('');
-    await page.mouse.move(center.x, center.y);
-    await page.mouse.down();
-    await page.mouse.move(center.x + 38, center.y, { steps: 6 });
-    await page.mouse.up();
+    await sketchTools.getByRole('button', { name: 'Extrude' }).click();
+    // Extrude stays in place: every valid profile is selected and armed on the
+    // drag-arrow rig alongside the shared editor. The e2e-only canvas hook then
+    // narrows the selection the way a click on a region would, so this
+    // lifecycle test cannot race the camera glide on slower machines, and the
+    // value chip's keypad commits an exact height.
     await expect(page.getByRole('contentinfo')).toContainText(
-      index === 0 ? 'Sketch 01 started.' : 'Added circle.'
+      '2 profiles selected · drag the arrow to extrude them together.'
     );
-    await expect.poll(detectedRegions).toBe(index + 1);
+    await canvas.dispatchEvent('openzcad:e2e-select-profile', {
+      detail: { index: 0 }
+    });
+    await expect(page.getByRole('contentinfo')).toContainText(
+      'Closed sketch profile selected'
+    );
+    // The chip remains reachable when an off-centre profile projects beneath
+    // the taller Extrude editor.
+    await expect
+      .poll(async () => {
+        const chip = await page
+          .getByTestId('direct-manipulation-value')
+          .boundingBox();
+        const card = await page
+          .getByRole('region', { name: 'Extrude operation', exact: true })
+          .boundingBox();
+        return chip && card ? chip.x + chip.width - card.x : Infinity;
+      })
+      .toBeLessThan(0);
+    await page.getByTestId('direct-manipulation-value').click();
+    const heightKeypad = page.getByRole('dialog', { name: 'Distance value' });
+    await heightKeypad.getByRole('textbox').fill('24');
+    await heightKeypad.getByRole('button', { name: 'Apply distance' }).click();
+    await finishInPlaceCommand(page, 'Extrude');
+    await expectBodyCount(page, 1);
+    await expect(
+      page.locator('.feature-row-main', { hasText: 'Extrude' })
+    ).toBeVisible();
+
+    // The rig commit leaves nothing selected; editing goes through the history
+    // row, same as any committed feature.
+    const edit = await editExtrudeFromHistory(
+      page,
+      page.locator('.feature-row-main', { hasText: 'Extrude' })
+    );
+    // A healthy extrude, freshly clicked. Its source sketch is consumed and so
+    // not rendered, which used to read as every profile reference failing to
+    // resolve — and the footer accused the feature of a broken reference.
+    await expect(page.getByRole('contentinfo')).not.toContainText(
+      'Broken profile reference'
+    );
+    await setBarValues(page, edit, { Distance: '32' });
+    await edit.getByRole('button', { name: 'Done' }).click();
+    await expect(page.getByRole('contentinfo')).toContainText('Edit Extrude');
+    await expect(page.getByRole('button', { name: 'Undo' })).toBeEnabled();
+    // The feature inspector intentionally floats over the rail at this viewport.
+    // Exercise the same history commands through their supported shortcuts.
+    await page.keyboard.press('Control+z');
+    await page.keyboard.press('Control+Shift+z');
+    await expect(page.getByRole('contentinfo')).toContainText('Redid');
+    const reopened = await editExtrudeFromHistory(
+      page,
+      page.locator('.feature-row-main', { hasText: 'Extrude' })
+    );
+    await reopened.locator('details.in-place-command-options summary').click();
+    await expect(
+      reopened.getByRole('button', { name: 'Distance', exact: true })
+    ).toHaveText('32 mm');
+    expect(consoleErrors).toEqual([]);
   }
-
-  await sketchTools.getByRole('button', { name: 'Extrude' }).click();
-  // Extrude stays in place: every valid profile is selected and armed on the
-  // drag-arrow rig alongside the shared editor. The e2e-only canvas hook then
-  // narrows the selection the way a click on a region would, so this
-  // lifecycle test cannot race the camera glide on slower machines, and the
-  // value chip's keypad commits an exact height.
-  await expect(page.getByRole('contentinfo')).toContainText(
-    '2 profiles selected · drag the arrow to extrude them together.'
-  );
-  await canvas.dispatchEvent('openzcad:e2e-select-profile', {
-    detail: { index: 0 }
-  });
-  await expect(page.getByRole('contentinfo')).toContainText(
-    'Closed sketch profile selected'
-  );
-  // The chip remains reachable when an off-centre profile projects beneath
-  // the taller Extrude editor.
-  await expect
-    .poll(async () => {
-      const chip = await page
-        .getByTestId('direct-manipulation-value')
-        .boundingBox();
-      const card = await page
-        .getByRole('region', { name: 'Extrude operation', exact: true })
-        .boundingBox();
-      return chip && card ? chip.x + chip.width - card.x : Infinity;
-    })
-    .toBeLessThan(0);
-  await page.getByTestId('direct-manipulation-value').click();
-  const heightKeypad = page.getByRole('dialog', { name: 'Distance value' });
-  await heightKeypad.getByRole('textbox').fill('24');
-  await heightKeypad.getByRole('button', { name: 'Apply distance' }).click();
-  await finishInPlaceCommand(page, 'Extrude');
-  await expectBodyCount(page, 1);
-  await expect(
-    page.locator('.feature-row-main', { hasText: 'Extrude' })
-  ).toBeVisible();
-
-  // The rig commit leaves nothing selected; editing goes through the history
-  // row, same as any committed feature.
-  const edit = await editExtrudeFromHistory(
-    page,
-    page.locator('.feature-row-main', { hasText: 'Extrude' })
-  );
-  // A healthy extrude, freshly clicked. Its source sketch is consumed and so
-  // not rendered, which used to read as every profile reference failing to
-  // resolve — and the footer accused the feature of a broken reference.
-  await expect(page.getByRole('contentinfo')).not.toContainText(
-    'Broken profile reference'
-  );
-  await setBarValues(page, edit, { Distance: '32' });
-  await edit.getByRole('button', { name: 'Done' }).click();
-  await expect(page.getByRole('contentinfo')).toContainText('Edit Extrude');
-  await expect(page.getByRole('button', { name: 'Undo' })).toBeEnabled();
-  // The feature inspector intentionally floats over the rail at this viewport.
-  // Exercise the same history commands through their supported shortcuts.
-  await page.keyboard.press('Control+z');
-  await page.keyboard.press('Control+Shift+z');
-  await expect(page.getByRole('contentinfo')).toContainText('Redid');
-  const reopened = await editExtrudeFromHistory(
-    page,
-    page.locator('.feature-row-main', { hasText: 'Extrude' })
-  );
-  await reopened.locator('details.in-place-command-options summary').click();
-  await expect(
-    reopened.getByRole('button', { name: 'Distance', exact: true })
-  ).toHaveText('32 mm');
-  expect(consoleErrors).toEqual([]);
-});
+);
 
 test('resolves a negative free-plane extrude preview', async ({ page }) => {
   test.setTimeout(60_000);
@@ -1215,9 +1236,7 @@ test('the Edit Sketch offer does not outlive the mode it was made in', async ({
 
 // F011: the offer rode along into the next project, so a new, empty project
 // offered to edit a sketch it does not have.
-test('the Edit Sketch offer does not outlive its project', async ({
-  page
-}) => {
+test('the Edit Sketch offer does not outlive its project', async ({ page }) => {
   test.setTimeout(90_000);
   await stubApi(page);
   await page.setViewportSize({ width: 1280, height: 720 });
@@ -1259,44 +1278,48 @@ test('the Edit Sketch offer does not outlive its project', async ({
   await expect(offer).toHaveCount(0);
 });
 
-test('fillets all twelve edges of a box in one exact feature', { tag: '@ci-smoke' }, async ({
-  page
-}) => {
-  await stubApi(page);
-  const consoleErrors: string[] = [];
-  page.on('console', (message) => {
-    if (message.type() === 'error') {
-      consoleErrors.push(message.text());
-    }
-  });
-  await page.goto('/');
-  await page.getByLabel('Project name').fill('All-edge Fillet');
-  await page.getByRole('button', { name: 'New project' }).click();
+test(
+  'fillets all twelve edges of a box in one exact feature',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    await stubApi(page);
+    const consoleErrors: string[] = [];
+    page.on('console', (message) => {
+      if (message.type() === 'error') {
+        consoleErrors.push(message.text());
+      }
+    });
+    await page.goto('/');
+    await page.getByLabel('Project name').fill('All-edge Fillet');
+    await page.getByRole('button', { name: 'New project' }).click();
 
-  await createPrimitiveInPlace(page, 'box');
+    await createPrimitiveInPlace(page, 'box');
 
-  // U09 phase 7: in place, all twelve edges from Options, the default
-  // radius.
-  await page.getByRole('button', { name: /^Fillet/ }).click();
-  const filletBar = page.getByRole('group', { name: 'Fillet command' });
-  await filletBar.locator('summary').click();
-  await filletBar.getByRole('button', { name: 'Select all 12 edges' }).click();
-  await filletBar.locator('summary').click();
-  await expect(filletBar).toContainText('12 edges');
-  await finishInPlaceCommand(page, 'Fillet');
+    // U09 phase 7: in place, all twelve edges from Options, the default
+    // radius.
+    await page.getByRole('button', { name: /^Fillet/ }).click();
+    const filletBar = page.getByRole('group', { name: 'Fillet command' });
+    await filletBar.locator('summary').click();
+    await filletBar
+      .getByRole('button', { name: 'Select all 12 edges' })
+      .click();
+    await filletBar.locator('summary').click();
+    await expect(filletBar).toContainText('12 edges');
+    await finishInPlaceCommand(page, 'Fillet');
 
-  const fillet = page.locator('.feature-row', { hasText: 'Fillet' });
-  await expect(fillet).toBeVisible();
-  await expect(fillet.getByTitle('Feature failed to build')).toHaveCount(0);
-  await expect(page.locator('.diagnostic-row')).toHaveCount(0);
-  await expect(page.getByRole('contentinfo')).toContainText('warnings0');
-  await featureCardFromHistory(page, fillet);
-  await expect(page.locator('.panel-body')).toContainText('volume', {
-    ignoreCase: true
-  });
-  await expect(page.locator('.panel-body')).toContainText('faces');
-  expect(consoleErrors).toEqual([]);
-});
+    const fillet = page.locator('.feature-row', { hasText: 'Fillet' });
+    await expect(fillet).toBeVisible();
+    await expect(fillet.getByTitle('Feature failed to build')).toHaveCount(0);
+    await expect(page.locator('.diagnostic-row')).toHaveCount(0);
+    await expect(page.getByRole('contentinfo')).toContainText('warnings0');
+    await featureCardFromHistory(page, fillet);
+    await expect(page.locator('.panel-body')).toContainText('volume', {
+      ignoreCase: true
+    });
+    await expect(page.locator('.panel-body')).toContainText('faces');
+    expect(consoleErrors).toEqual([]);
+  }
+);
 
 test('radius drag resizes a cylinder after bottom adjustment and filleting', async ({
   page
@@ -1706,150 +1729,156 @@ test('preflights and splits a box into two live half bodies', async ({
   expect(consoleErrors).toEqual([]);
 });
 
-test('preflights and drills a through hole into the top face', { tag: '@ci-smoke' }, async ({
-  page
-}) => {
-  await stubApi(page);
-  const consoleErrors: string[] = [];
-  page.on('console', (message) => {
-    if (message.type() === 'error') {
-      consoleErrors.push(message.text());
-    }
-  });
-  await page.goto('/');
-  await page.getByLabel('Project name').fill('Drilled Block');
-  await page.getByRole('button', { name: 'New project' }).click();
+test(
+  'preflights and drills a through hole into the top face',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    await stubApi(page);
+    const consoleErrors: string[] = [];
+    page.on('console', (message) => {
+      if (message.type() === 'error') {
+        consoleErrors.push(message.text());
+      }
+    });
+    await page.goto('/');
+    await page.getByLabel('Project name').fill('Drilled Block');
+    await page.getByRole('button', { name: 'New project' }).click();
 
-  await createPrimitiveInPlace(page, 'box');
+    await createPrimitiveInPlace(page, 'box');
 
-  // U09: Hole runs in place. A face click fills its face (it does not open
-  // the face's Offset card), the diameter goes on its chip's keypad, and
-  // Done commits the checked result.
-  await page.getByRole('button', { name: /^Hole/ }).click();
-  const holeBar = page.getByRole('group', { name: 'Hole command' });
-  await expect(holeBar).toContainText('Click a flat face');
-  await expect
-    .poll(() => pickPlanarFace(page, { x: 0, y: 0, z: 1 }))
-    .toMatchObject({ lineageName: 'primitive.box.face.z-max' });
-  await expect(holeBar).toContainText('drag the diameter');
-  await expect(
-    page.getByRole('region', { name: 'Offset Face operation' })
-  ).toHaveCount(0);
-  await enterCommandValue(page, 'diameter', '5');
-  await finishInPlaceCommand(page, 'Hole');
+    // U09: Hole runs in place. A face click fills its face (it does not open
+    // the face's Offset card), the diameter goes on its chip's keypad, and
+    // Done commits the checked result.
+    await page.getByRole('button', { name: /^Hole/ }).click();
+    const holeBar = page.getByRole('group', { name: 'Hole command' });
+    await expect(holeBar).toContainText('Click a flat face');
+    await expect
+      .poll(() => pickPlanarFace(page, { x: 0, y: 0, z: 1 }))
+      .toMatchObject({ lineageName: 'primitive.box.face.z-max' });
+    await expect(holeBar).toContainText('drag the diameter');
+    await expect(
+      page.getByRole('region', { name: 'Offset Face operation' })
+    ).toHaveCount(0);
+    await enterCommandValue(page, 'diameter', '5');
+    await finishInPlaceCommand(page, 'Hole');
 
-  await expect(
-    page.locator('.feature-row-main', { hasText: 'Hole' })
-  ).toBeVisible();
-  // The drilled box is the same body a step on, not a new body made from
-  // it: no source body, and the undrilled box is reached by its own History
-  // step.
-  await expectConsumedBodyCount(page, 0);
-  await expect(
-    page.locator('.feature-row-main', { hasText: /^Box/ })
-  ).toBeVisible();
-  await expectBodyCount(page, 1);
-  await expect(page.getByRole('contentinfo')).toContainText('warnings0');
+    await expect(
+      page.locator('.feature-row-main', { hasText: 'Hole' })
+    ).toBeVisible();
+    // The drilled box is the same body a step on, not a new body made from
+    // it: no source body, and the undrilled box is reached by its own History
+    // step.
+    await expectConsumedBodyCount(page, 0);
+    await expect(
+      page.locator('.feature-row-main', { hasText: /^Box/ })
+    ).toBeVisible();
+    await expectBodyCount(page, 1);
+    await expect(page.getByRole('contentinfo')).toContainText('warnings0');
 
-  // A hole is editable after creation: its row re-arms the Hole command in
-  // place (U09 phase 7), its chips holding the stored values, and Done
-  // patches the feature instead of adding another.
-  const inspector = page.getByRole('region', { name: 'Feature inspector' });
-  const liveVolume = async () => {
-    await bodyCardFromHistory(page);
-    const volume = await inspector.getByText(/mm³/).first().textContent();
-    await page.keyboard.press('Escape');
+    // A hole is editable after creation: its row re-arms the Hole command in
+    // place (U09 phase 7), its chips holding the stored values, and Done
+    // patches the feature instead of adding another.
+    const inspector = page.getByRole('region', { name: 'Feature inspector' });
+    const liveVolume = async () => {
+      await bodyCardFromHistory(page);
+      const volume = await inspector.getByText(/mm³/).first().textContent();
+      await page.keyboard.press('Escape');
+      await expect(inspector).toHaveCount(0);
+      return volume;
+    };
+    const volumeBefore = await liveVolume();
+    await page.locator('.feature-row-main', { hasText: 'Hole' }).click();
+    await expect(page.getByTestId('command-handle-diameter')).toHaveText(
+      '⌀ 5 mm'
+    );
+    await enterCommandValue(page, 'diameter', '8');
+    // Done waits for the checked result of exactly what it commits.
+    await finishInPlaceCommand(page, 'Edit Hole');
+    await expect(page.getByRole('contentinfo')).toContainText('Edited Hole.', {
+      timeout: 20_000
+    });
+    await expect(
+      page.locator('.feature-row', { hasText: /^Hole/ })
+    ).toHaveCount(1);
+    await expectBodyCount(page, 1);
     await expect(inspector).toHaveCount(0);
-    return volume;
-  };
-  const volumeBefore = await liveVolume();
-  await page.locator('.feature-row-main', { hasText: 'Hole' }).click();
-  await expect(page.getByTestId('command-handle-diameter')).toHaveText(
-    '⌀ 5 mm'
-  );
-  await enterCommandValue(page, 'diameter', '8');
-  // Done waits for the checked result of exactly what it commits.
-  await finishInPlaceCommand(page, 'Edit Hole');
-  await expect(page.getByRole('contentinfo')).toContainText('Edited Hole.', {
-    timeout: 20_000
-  });
-  await expect(page.locator('.feature-row', { hasText: /^Hole/ })).toHaveCount(
-    1
-  );
-  await expectBodyCount(page, 1);
-  await expect(inspector).toHaveCount(0);
-  const volumeAfter = await liveVolume();
-  expect(volumeAfter).not.toEqual(volumeBefore);
-  await expect(page.getByRole('contentinfo')).toContainText('warnings0');
-  expect(consoleErrors).toEqual([]);
-});
+    const volumeAfter = await liveVolume();
+    expect(volumeAfter).not.toEqual(volumeBefore);
+    await expect(page.getByRole('contentinfo')).toContainText('warnings0');
+    expect(consoleErrors).toEqual([]);
+  }
+);
 
-test('preflights and creates an exact open-top shell', { tag: '@ci-smoke' }, async ({ page }) => {
-  await stubApi(page);
-  const consoleErrors: string[] = [];
-  page.on('console', (message) => {
-    if (message.type() === 'error') {
-      consoleErrors.push(message.text());
-    }
-  });
-  await page.goto('/');
-  await page.getByLabel('Project name').fill('Open Top Shell');
-  await page.getByRole('button', { name: 'New project' }).click();
+test(
+  'preflights and creates an exact open-top shell',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    await stubApi(page);
+    const consoleErrors: string[] = [];
+    page.on('console', (message) => {
+      if (message.type() === 'error') {
+        consoleErrors.push(message.text());
+      }
+    });
+    await page.goto('/');
+    await page.getByLabel('Project name').fill('Open Top Shell');
+    await page.getByRole('button', { name: 'New project' }).click();
 
-  await createPrimitiveInPlace(page, 'box');
+    await createPrimitiveInPlace(page, 'box');
 
-  // U09: Shell runs in place: click the opening, Done commits the checked
-  // result.
-  await createShellInPlace(page, {
-    normals: [{ x: 0, y: 0, z: 1 }],
-    thickness: '2'
-  });
+    // U09: Shell runs in place: click the opening, Done commits the checked
+    // result.
+    await createShellInPlace(page, {
+      normals: [{ x: 0, y: 0, z: 1 }],
+      thickness: '2'
+    });
 
-  await expect(
-    page.locator('.feature-row-main', { hasText: 'Shell' })
-  ).toBeVisible();
-  // The shelled box is the same body a step on, not a new body made from
-  // it: no source body, and the solid box is reached by its own History
-  // step.
-  await expectConsumedBodyCount(page, 0);
-  await expect(
-    page.locator('.feature-row-main', { hasText: /^Box/ })
-  ).toBeVisible();
-  await expectBodyCount(page, 1);
-  await expect(page.getByRole('contentinfo')).toContainText('warnings0');
+    await expect(
+      page.locator('.feature-row-main', { hasText: 'Shell' })
+    ).toBeVisible();
+    // The shelled box is the same body a step on, not a new body made from
+    // it: no source body, and the solid box is reached by its own History
+    // step.
+    await expectConsumedBodyCount(page, 0);
+    await expect(
+      page.locator('.feature-row-main', { hasText: /^Box/ })
+    ).toBeVisible();
+    await expectBodyCount(page, 1);
+    await expect(page.getByRole('contentinfo')).toContainText('warnings0');
 
-  // The shell is editable afterwards: its row re-arms the Shell command in
-  // place (U09 phase 7), the wall chip holding the stored thickness.
-  const inspector = page.getByRole('region', { name: 'Feature inspector' });
-  const liveVolume = async () => {
-    await bodyCardFromHistory(page);
-    const volume = await inspector.getByText(/mm³/).first().textContent();
-    await page.keyboard.press('Escape');
+    // The shell is editable afterwards: its row re-arms the Shell command in
+    // place (U09 phase 7), the wall chip holding the stored thickness.
+    const inspector = page.getByRole('region', { name: 'Feature inspector' });
+    const liveVolume = async () => {
+      await bodyCardFromHistory(page);
+      const volume = await inspector.getByText(/mm³/).first().textContent();
+      await page.keyboard.press('Escape');
+      await expect(inspector).toHaveCount(0);
+      return volume;
+    };
+    const volumeBefore = await liveVolume();
+    await page.locator('.feature-row-main', { hasText: 'Shell' }).click();
+    await expect(
+      page.getByRole('group', { name: 'Edit Shell command' })
+    ).toContainText('1 open');
+    await expect(page.getByTestId('command-handle-thickness')).toHaveText(
+      'Wall 2 mm'
+    );
+    await enterCommandValue(page, 'thickness', '3');
+    await finishInPlaceCommand(page, 'Edit Shell');
+    await expect(page.getByRole('contentinfo')).toContainText('Edited Shell.', {
+      timeout: 20_000
+    });
+    await expect(
+      page.locator('.feature-row', { hasText: /^Shell/ })
+    ).toHaveCount(1);
     await expect(inspector).toHaveCount(0);
-    return volume;
-  };
-  const volumeBefore = await liveVolume();
-  await page.locator('.feature-row-main', { hasText: 'Shell' }).click();
-  await expect(
-    page.getByRole('group', { name: 'Edit Shell command' })
-  ).toContainText('1 open');
-  await expect(page.getByTestId('command-handle-thickness')).toHaveText(
-    'Wall 2 mm'
-  );
-  await enterCommandValue(page, 'thickness', '3');
-  await finishInPlaceCommand(page, 'Edit Shell');
-  await expect(page.getByRole('contentinfo')).toContainText('Edited Shell.', {
-    timeout: 20_000
-  });
-  await expect(page.locator('.feature-row', { hasText: /^Shell/ })).toHaveCount(
-    1
-  );
-  await expect(inspector).toHaveCount(0);
-  const volumeAfter = await liveVolume();
-  expect(volumeAfter).not.toEqual(volumeBefore);
-  await expect(page.getByRole('contentinfo')).toContainText('warnings0');
-  expect(consoleErrors).toEqual([]);
-});
+    const volumeAfter = await liveVolume();
+    expect(volumeAfter).not.toEqual(volumeBefore);
+    await expect(page.getByRole('contentinfo')).toContainText('warnings0');
+    expect(consoleErrors).toEqual([]);
+  }
+);
 
 for (const modifier of [
   {
@@ -1990,102 +2019,104 @@ test('the armed fillet handle rounds every shift-selected edge, not just the las
   );
 });
 
-test('applies an assistant-created sketch and same-proposal extrude', { tag: '@ci-smoke' }, async ({
-  page
-}) => {
-  await stubApi(page, { assistantEnabled: true });
-  const consoleErrors: string[] = [];
-  page.on('console', (message) => {
-    if (message.type() === 'error') {
-      consoleErrors.push(message.text());
-    }
-  });
-  await page.route('**/api/assistant/status', (route) =>
-    route.fulfill({
-      json: {
-        configured: true,
-        provider: 'test',
-        model: 'sketch-alias-test',
-        reasoningEffort: 'high'
+test(
+  'applies an assistant-created sketch and same-proposal extrude',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    await stubApi(page, { assistantEnabled: true });
+    const consoleErrors: string[] = [];
+    page.on('console', (message) => {
+      if (message.type() === 'error') {
+        consoleErrors.push(message.text());
       }
-    })
-  );
-  await page.route('**/api/assistant/proposals*', (route) => {
-    const proposal = {
-      proposalId: 'proposal_ai_sketch_e2e',
-      summary: 'Create a closed rectangular sketch and extrude it.',
-      assumptions: [],
-      operations: [
-        {
-          kind: 'add_sketch',
-          name: 'AI profile',
-          localId: '$profile',
-          plane: 'XY',
-          offset: 0,
-          objects: [
-            {
-              objectKind: 'rectangle',
-              width: 36,
-              height: 24,
-              centerX: 18,
-              centerY: 12
-            }
-          ]
-        },
-        {
-          kind: 'add_extrude',
-          name: 'AI plate',
-          localId: '$plate',
-          sketchId: '$profile',
-          distance: 6,
-          samplePoint: null
-        }
-      ]
-    };
-    return route.fulfill({
-      status: 200,
-      contentType: 'text/event-stream',
-      body: `data: ${JSON.stringify({
-        type: 'response.output_text.done',
-        text: JSON.stringify({
-          replyKind: 'patch',
-          proposal,
-          questions: null,
-          message: null,
-          readings: null
-        })
-      })}\n\ndata: ${JSON.stringify({ type: 'response.completed' })}\n\n`
     });
-  });
+    await page.route('**/api/assistant/status', (route) =>
+      route.fulfill({
+        json: {
+          configured: true,
+          provider: 'test',
+          model: 'sketch-alias-test',
+          reasoningEffort: 'high'
+        }
+      })
+    );
+    await page.route('**/api/assistant/proposals*', (route) => {
+      const proposal = {
+        proposalId: 'proposal_ai_sketch_e2e',
+        summary: 'Create a closed rectangular sketch and extrude it.',
+        assumptions: [],
+        operations: [
+          {
+            kind: 'add_sketch',
+            name: 'AI profile',
+            localId: '$profile',
+            plane: 'XY',
+            offset: 0,
+            objects: [
+              {
+                objectKind: 'rectangle',
+                width: 36,
+                height: 24,
+                centerX: 18,
+                centerY: 12
+              }
+            ]
+          },
+          {
+            kind: 'add_extrude',
+            name: 'AI plate',
+            localId: '$plate',
+            sketchId: '$profile',
+            distance: 6,
+            samplePoint: null
+          }
+        ]
+      };
+      return route.fulfill({
+        status: 200,
+        contentType: 'text/event-stream',
+        body: `data: ${JSON.stringify({
+          type: 'response.output_text.done',
+          text: JSON.stringify({
+            replyKind: 'patch',
+            proposal,
+            questions: null,
+            message: null,
+            readings: null
+          })
+        })}\n\ndata: ${JSON.stringify({ type: 'response.completed' })}\n\n`
+      });
+    });
 
-  await page.goto('/');
-  await page.getByLabel('Project name').fill('AI Sketch Part');
-  await page.getByRole('button', { name: 'New project' }).click();
-  await openAssistant(page);
-  await askAssistant(
-    page,
-    'Create a 36 by 24 by 6 millimetre plate from a sketch'
-  );
+    await page.goto('/');
+    await page.getByLabel('Project name').fill('AI Sketch Part');
+    await page.getByRole('button', { name: 'New project' }).click();
+    await openAssistant(page);
+    await askAssistant(
+      page,
+      'Create a 36 by 24 by 6 millimetre plate from a sketch'
+    );
 
-  const proposal = page.locator('.assistant-card.proposal.open');
-  await expect(proposal).toContainText(
-    'Create a closed rectangular sketch and extrude it.'
-  );
-  await proposal.getByRole('button', { name: 'Apply', exact: true }).click();
+    const proposal = page.locator('.assistant-card.proposal.open');
+    await expect(proposal).toContainText(
+      'Create a closed rectangular sketch and extrude it.'
+    );
+    await proposal.getByRole('button', { name: 'Apply', exact: true }).click();
 
-  await expect(
-    page.locator('.feature-row-main', { hasText: 'AI profile' })
-  ).toBeVisible();
-  await expect(
-    page.locator('.feature-row-main', { hasText: 'AI plate' })
-  ).toBeVisible();
-  await expect(page.locator('.assistant-card.proposal.applied')).toContainText(
-    'Applied'
-  );
-  await expectBodyCount(page, 1);
-  await expect(page.getByRole('contentinfo')).toContainText('warnings0');
-  expect(consoleErrors).toEqual([]);
-});
+    await expect(
+      page.locator('.feature-row-main', { hasText: 'AI profile' })
+    ).toBeVisible();
+    await expect(
+      page.locator('.feature-row-main', { hasText: 'AI plate' })
+    ).toBeVisible();
+    await expect(
+      page.locator('.assistant-card.proposal.applied')
+    ).toContainText('Applied');
+    await expectBodyCount(page, 1);
+    await expect(page.getByRole('contentinfo')).toContainText('warnings0');
+    expect(consoleErrors).toEqual([]);
+  }
+);
 
 test('resumes a clarified request from an OpenRouter Responses stream', async ({
   page
@@ -2742,116 +2773,122 @@ test('drops a STEP file on the viewport to import it', async ({ page }) => {
   await expectBodyCount(page, 1);
 });
 
-test('imports a STEP solid, fillets it, and re-exports it', { tag: '@ci-smoke' }, async ({
-  page
-}) => {
-  // Z3: imported STEP documents build on Remus like everything else. This
-  // is the only e2e that drives a real imported B-rep through the product --
-  // import, exact measurement, a blend on IMPORTED topology, and re-export --
-  // so it is what says the routing flip works in the app rather than only in
-  // the adapter suite.
-  test.setTimeout(90_000);
-  await stubApi(page);
-  const consoleErrors: string[] = [];
-  page.on('console', (message) => {
-    if (message.type() === 'error') {
-      consoleErrors.push(message.text());
-    }
-  });
-  await page.goto('/');
-  await page.getByLabel('Project name').fill('Imported Solid');
-  await page.getByRole('button', { name: 'New project' }).click();
-  await expect(page.getByRole('region', { name: '3D viewport' })).toBeVisible();
+test(
+  'imports a STEP solid, fillets it, and re-exports it',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    // Z3: imported STEP documents build on Remus like everything else. This
+    // is the only e2e that drives a real imported B-rep through the product --
+    // import, exact measurement, a blend on IMPORTED topology, and re-export --
+    // so it is what says the routing flip works in the app rather than only in
+    // the adapter suite.
+    test.setTimeout(90_000);
+    await stubApi(page);
+    const consoleErrors: string[] = [];
+    page.on('console', (message) => {
+      if (message.type() === 'error') {
+        consoleErrors.push(message.text());
+      }
+    });
+    await page.goto('/');
+    await page.getByLabel('Project name').fill('Imported Solid');
+    await page.getByRole('button', { name: 'New project' }).click();
+    await expect(
+      page.getByRole('region', { name: '3D viewport' })
+    ).toBeVisible();
 
-  // The import affordance is a hidden <input type=file> the File menu clicks.
-  // a-export-box is the corpus's 10x20x30 box: 6000 mm3, twelve edges.
-  await page
-    .getByLabel(/^Import STEP or /)
-    .setInputFiles(
-      fileURLToPath(
-        new URL('../parity/corpus/a-export-box.step', import.meta.url)
-      )
+    // The import affordance is a hidden <input type=file> the File menu clicks.
+    // a-export-box is the corpus's 10x20x30 box: 6000 mm3, twelve edges.
+    await page
+      .getByLabel(/^Import STEP or /)
+      .setInputFiles(
+        fileURLToPath(
+          new URL('../parity/corpus/a-export-box.step', import.meta.url)
+        )
+      );
+
+    // The app names the import from the file's own PRODUCT entity, so the row
+    // title is evidence the STEP header was parsed, not just the geometry.
+    const importedRow = page.locator('.feature-row', {
+      hasText: 'brepkit_solid'
+    });
+    await expect(importedRow).toBeVisible();
+    // The static preview serves no Worker API, so the artifact archive is
+    // unreachable and the app must keep the STEP source in the document rather
+    // than lose the import. It says so, with the account's reason (the stub
+    // API refuses with `{ error: 'stub' }`).
+    await expect(page.getByRole('contentinfo')).toContainText(
+      'source saved locally only (cloud archive failed: stub)'
     );
+    await expect(importedRow.getByTitle('Feature failed to build')).toHaveCount(
+      0
+    );
+    await expect(page.getByRole('contentinfo')).toContainText('warnings0');
+    await expectBodyCount(page, 1);
 
-  // The app names the import from the file's own PRODUCT entity, so the row
-  // title is evidence the STEP header was parsed, not just the geometry.
-  const importedRow = page.locator('.feature-row', {
-    hasText: 'brepkit_solid'
-  });
-  await expect(importedRow).toBeVisible();
-  // The static preview serves no Worker API, so the artifact archive is
-  // unreachable and the app must keep the STEP source in the document rather
-  // than lose the import. It says so, with the account's reason (the stub
-  // API refuses with `{ error: 'stub' }`).
-  await expect(page.getByRole('contentinfo')).toContainText(
-    'source saved locally only (cloud archive failed: stub)'
-  );
-  await expect(importedRow.getByTitle('Feature failed to build')).toHaveCount(
-    0
-  );
-  await expect(page.getByRole('contentinfo')).toContainText('warnings0');
-  await expectBodyCount(page, 1);
+    // The kernel measured the imported solid, not a mesh approximation of it.
+    await importedRow.locator('.feature-row-main').click();
+    await expect(page.locator('.panel-body')).toContainText('6000');
 
-  // The kernel measured the imported solid, not a mesh approximation of it.
-  await importedRow.locator('.feature-row-main').click();
-  await expect(page.locator('.panel-body')).toContainText('6000');
+    // Blend imported topology: the twelve edges have to be pickable, which
+    // means the import published exact edges with resolvable identities.
+    // U09 phase 7: in place, all twelve edges from Options, the default
+    // radius.
+    await page.getByRole('button', { name: /^Fillet/ }).click();
+    const filletBar = page.getByRole('group', { name: 'Fillet command' });
+    await filletBar.locator('summary').click();
+    await filletBar
+      .getByRole('button', { name: 'Select all 12 edges' })
+      .click();
+    await filletBar.locator('summary').click();
+    await expect(filletBar).toContainText('12 edges');
+    await finishInPlaceCommand(page, 'Fillet');
 
-  // Blend imported topology: the twelve edges have to be pickable, which
-  // means the import published exact edges with resolvable identities.
-  // U09 phase 7: in place, all twelve edges from Options, the default
-  // radius.
-  await page.getByRole('button', { name: /^Fillet/ }).click();
-  const filletBar = page.getByRole('group', { name: 'Fillet command' });
-  await filletBar.locator('summary').click();
-  await filletBar.getByRole('button', { name: 'Select all 12 edges' }).click();
-  await filletBar.locator('summary').click();
-  await expect(filletBar).toContainText('12 edges');
-  await finishInPlaceCommand(page, 'Fillet');
+    const fillet = page.locator('.feature-row', { hasText: 'Fillet' });
+    await expect(fillet).toBeVisible();
+    await expect(fillet.getByTitle('Feature failed to build')).toHaveCount(0);
+    await expect(page.getByRole('contentinfo')).toContainText('warnings0');
 
-  const fillet = page.locator('.feature-row', { hasText: 'Fillet' });
-  await expect(fillet).toBeVisible();
-  await expect(fillet.getByTitle('Feature failed to build')).toHaveCount(0);
-  await expect(page.getByRole('contentinfo')).toContainText('warnings0');
-
-  // Re-export the edited import as STEP and check it is a real B-rep file.
-  const fileMenu = page.locator('details.file-menu');
-  await fileMenu.locator('summary').click();
-  const downloadPromise = page.waitForEvent('download');
-  await fileMenu.getByRole('button', { name: /STEP/ }).click();
-  const download = await downloadPromise;
-  await expect(fileMenu).not.toHaveAttribute('open');
-  const stream = await download.createReadStream();
-  const chunks: Buffer[] = [];
-  for await (const chunk of stream) {
-    chunks.push(chunk as Buffer);
+    // Re-export the edited import as STEP and check it is a real B-rep file.
+    const fileMenu = page.locator('details.file-menu');
+    await fileMenu.locator('summary').click();
+    const downloadPromise = page.waitForEvent('download');
+    await fileMenu.getByRole('button', { name: /STEP/ }).click();
+    const download = await downloadPromise;
+    await expect(fileMenu).not.toHaveAttribute('open');
+    const stream = await download.createReadStream();
+    const chunks: Buffer[] = [];
+    for await (const chunk of stream) {
+      chunks.push(chunk as Buffer);
+    }
+    const text = Buffer.concat(chunks).toString('utf8');
+    expect(text.startsWith('ISO-10303-21;')).toBe(true);
+    expect(text).toContain('MANIFOLD_SOLID_BREP');
+    expect(text).toContain('CLOSED_SHELL');
+    // The twelve blend bands and eight corner patches are in the file, and they
+    // are exact. This used to assert B_SPLINE_SURFACE and say "the day K0.4
+    // lands this fails and gets corrected to CYLINDRICAL_SURFACE". K0.4's blend
+    // phases landed, the `fillet-on-import` / surfaceTypes pin is retired from
+    // corpus-pins.ts, and the file now carries no spline at all. Measured on
+    // this exact construction: 12 CYLINDRICAL_SURFACE, 8 SPHERICAL_SURFACE, 6
+    // planes, 5804.3375 mm3 against the Minkowski closed form 5804.6961.
+    expect(text).toContain('CYLINDRICAL_SURFACE');
+    expect(text).toContain('SPHERICAL_SURFACE');
+    expect(text).not.toContain('B_SPLINE_SURFACE');
+    expect(text.trimEnd().endsWith('END-ISO-10303-21;')).toBe(true);
+    // Only the import's artifact-archive upload may fail, and only because the
+    // preview host has no /api/uploads. An export is a download only and
+    // uploads nothing. Anything else is a real console error and this stays an
+    // equality assertion so it shows up.
+    await expect
+      .poll(() => consoleErrors.filter((message) => message.includes('404')))
+      .toHaveLength(1);
+    expect(consoleErrors.filter((message) => !message.includes('404'))).toEqual(
+      []
+    );
+    expect(consoleErrors).toHaveLength(1);
   }
-  const text = Buffer.concat(chunks).toString('utf8');
-  expect(text.startsWith('ISO-10303-21;')).toBe(true);
-  expect(text).toContain('MANIFOLD_SOLID_BREP');
-  expect(text).toContain('CLOSED_SHELL');
-  // The twelve blend bands and eight corner patches are in the file, and they
-  // are exact. This used to assert B_SPLINE_SURFACE and say "the day K0.4
-  // lands this fails and gets corrected to CYLINDRICAL_SURFACE". K0.4's blend
-  // phases landed, the `fillet-on-import` / surfaceTypes pin is retired from
-  // corpus-pins.ts, and the file now carries no spline at all. Measured on
-  // this exact construction: 12 CYLINDRICAL_SURFACE, 8 SPHERICAL_SURFACE, 6
-  // planes, 5804.3375 mm3 against the Minkowski closed form 5804.6961.
-  expect(text).toContain('CYLINDRICAL_SURFACE');
-  expect(text).toContain('SPHERICAL_SURFACE');
-  expect(text).not.toContain('B_SPLINE_SURFACE');
-  expect(text.trimEnd().endsWith('END-ISO-10303-21;')).toBe(true);
-  // Only the import's artifact-archive upload may fail, and only because the
-  // preview host has no /api/uploads. An export is a download only and
-  // uploads nothing. Anything else is a real console error and this stays an
-  // equality assertion so it shows up.
-  await expect
-    .poll(() => consoleErrors.filter((message) => message.includes('404')))
-    .toHaveLength(1);
-  expect(consoleErrors.filter((message) => !message.includes('404'))).toEqual(
-    []
-  );
-  expect(consoleErrors).toHaveLength(1);
-});
+);
 
 test('refuses an unparseable STEP file without leaving a feature behind', async ({
   page
@@ -2943,219 +2980,223 @@ test(
   }
 );
 
-test('models a parametric part and exports a true STEP file', { tag: '@ci-smoke' }, async ({
-  page
-}) => {
-  await stubApi(page);
-  await page.goto('/');
+test(
+  'models a parametric part and exports a true STEP file',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    await stubApi(page);
+    await page.goto('/');
 
-  // Create a project.
-  await page.getByLabel('Project name').fill('E2E Part');
-  await page.getByRole('button', { name: 'New project' }).click();
-  await expect(page.getByRole('region', { name: '3D viewport' })).toBeVisible();
+    // Create a project.
+    await page.getByLabel('Project name').fill('E2E Part');
+    await page.getByRole('button', { name: 'New project' }).click();
+    await expect(
+      page.getByRole('region', { name: '3D viewport' })
+    ).toBeVisible();
 
-  // Define a parameter the box will use.
-  await page.getByLabel('New parameter name').fill('w');
-  await page.getByLabel('New parameter expression').fill('30');
-  await page.getByRole('button', { name: 'Add parameter' }).click();
-  await expect(page.locator('.param-row')).toContainText('w');
+    // Define a parameter the box will use.
+    await page.getByLabel('New parameter name').fill('w');
+    await page.getByLabel('New parameter expression').fill('30');
+    await page.getByRole('button', { name: 'Add parameter' }).click();
+    await expect(page.locator('.param-row')).toContainText('w');
 
-  // Box driven by the parameter: 60 x 18 x 24 = 25920.
-  await createPrimitiveInPlace(page, 'box', { sizes: { width: 'w * 2' } });
-  await expect(
-    page.locator('.feature-row-main', { hasText: 'Box' })
-  ).toBeVisible();
+    // Box driven by the parameter: 60 x 18 x 24 = 25920.
+    await createPrimitiveInPlace(page, 'box', { sizes: { width: 'w * 2' } });
+    await expect(
+      page.locator('.feature-row-main', { hasText: 'Box' })
+    ).toBeVisible();
 
-  // The kernel worker rebuilds and reports real measurements.
-  await page.locator('.feature-row-main', { hasText: 'Box' }).click();
-  await expect(page.locator('.panel-body')).toContainText('volume', {
-    ignoreCase: true
-  });
-  await expect(page.locator('.panel-body')).toContainText('25920');
+    // The kernel worker rebuilds and reports real measurements.
+    await page.locator('.feature-row-main', { hasText: 'Box' }).click();
+    await expect(page.locator('.panel-body')).toContainText('volume', {
+      ignoreCase: true
+    });
+    await expect(page.locator('.panel-body')).toContainText('25920');
 
-  // Tool-first finishing stays active while the user chooses an exact edge.
-  const filletTool = page.getByRole('button', { name: /^Fillet/ });
-  await expect(filletTool).toBeEnabled();
-  await filletTool.click();
-  await expect(
-    page.getByRole('group', { name: 'Fillet command' })
-  ).toContainText('Click the edges to fillet');
-  await page.keyboard.press('Escape'); // back to the tool launcher
+    // Tool-first finishing stays active while the user chooses an exact edge.
+    const filletTool = page.getByRole('button', { name: /^Fillet/ });
+    await expect(filletTool).toBeEnabled();
+    await filletTool.click();
+    await expect(
+      page.getByRole('group', { name: 'Fillet command' })
+    ).toContainText('Click the edges to fillet');
+    await page.keyboard.press('Escape'); // back to the tool launcher
 
-  // Second body and a subtract that consumes both inputs. The shipped default
-  // radius 6 is kept: it cuts cleanly inside the 18-deep box. Remus B21
-  // refused severing cuts instead of silently approximating them, so the old
-  // r=14 setup (28-diameter cylinder centred at y=9 spans y −5..23 and severs
-  // the box) failed the build rather than warning about facets; from Remus
-  // 2b99337 it builds exactly, in two pieces.
-  await createPrimitiveInPlace(page, 'cylinder', { sizes: { radius: '6' } });
-  await expect(
-    page.locator('.feature-row-main', { hasText: 'Cylinder' })
-  ).toBeVisible();
+    // Second body and a subtract that consumes both inputs. The shipped default
+    // radius 6 is kept: it cuts cleanly inside the 18-deep box. Remus B21
+    // refused severing cuts instead of silently approximating them, so the old
+    // r=14 setup (28-diameter cylinder centred at y=9 spans y −5..23 and severs
+    // the box) failed the build rather than warning about facets; from Remus
+    // 2b99337 it builds exactly, in two pieces.
+    await createPrimitiveInPlace(page, 'cylinder', { sizes: { radius: '6' } });
+    await expect(
+      page.locator('.feature-row-main', { hasText: 'Cylinder' })
+    ).toBeVisible();
 
-  // Move the cutter into the box instead of leaving it tangent to the box's
-  // origin corner, which is a deliberately degenerate boolean setup.
-  await page.getByRole('button', { name: /^Move \(M\)/ }).click();
-  const moveOverlay = page.getByRole('form', { name: 'Move controls' });
-  await openMoveOptions(moveOverlay);
-  await moveOverlay.getByLabel('Move X in mm').fill('30');
-  await moveOverlay.getByLabel('Move Y in mm').fill('9');
-  await moveOverlay.getByRole('button', { name: 'Done' }).click();
-  await expect(
-    page.locator('.feature-row-main', { hasText: 'Move' })
-  ).toBeVisible();
+    // Move the cutter into the box instead of leaving it tangent to the box's
+    // origin corner, which is a deliberately degenerate boolean setup.
+    await page.getByRole('button', { name: /^Move \(M\)/ }).click();
+    const moveOverlay = page.getByRole('form', { name: 'Move controls' });
+    await openMoveOptions(moveOverlay);
+    await moveOverlay.getByLabel('Move X in mm').fill('30');
+    await moveOverlay.getByLabel('Move Y in mm').fill('9');
+    await moveOverlay.getByRole('button', { name: 'Done' }).click();
+    await expect(
+      page.locator('.feature-row-main', { hasText: 'Move' })
+    ).toBeVisible();
 
-  // U09: Subtract runs in place: the base, then the tool, then Done.
-  await pressTool(page, /^Subtract \(X\)/);
-  await pickObjectsBody(page, 'Box 1');
-  await pickObjectsBody(page, 'Cylinder 1');
-  await finishInPlaceCommand(page, 'Subtract');
-  await expect(
-    page.locator('.feature-row', { hasText: 'Subtract' })
-  ).toBeVisible();
-  await expect(
-    page
-      .locator('.feature-row', { hasText: 'Subtract' })
-      .getByTitle('Feature failed to build')
-  ).toHaveCount(0);
-  // Clean exact cut: the r=6 tool stays inside the box depth, so no
-  // faceted-fallback warning is expected. Severing-cut refusal under Remus
-  // B21 is covered by kernel unit tests, not by this happy-path export test.
-  await expect(page.getByRole('contentinfo')).toContainText('warnings0');
+    // U09: Subtract runs in place: the base, then the tool, then Done.
+    await pressTool(page, /^Subtract \(X\)/);
+    await pickObjectsBody(page, 'Box 1');
+    await pickObjectsBody(page, 'Cylinder 1');
+    await finishInPlaceCommand(page, 'Subtract');
+    await expect(
+      page.locator('.feature-row', { hasText: 'Subtract' })
+    ).toBeVisible();
+    await expect(
+      page
+        .locator('.feature-row', { hasText: 'Subtract' })
+        .getByTitle('Feature failed to build')
+    ).toHaveCount(0);
+    // Clean exact cut: the r=6 tool stays inside the box depth, so no
+    // faceted-fallback warning is expected. Severing-cut refusal under Remus
+    // B21 is covered by kernel unit tests, not by this happy-path export test.
+    await expect(page.getByRole('contentinfo')).toContainText('warnings0');
 
-  // Export STEP and verify the download is a real ISO 10303-21 file. Import
-  // and export live inside the collapsed File menu, so open it first: a
-  // hidden button never becomes actionable and the click waits forever. The
-  // summary is a <summary>, which is exposed as a generic rather than a
-  // button, and the item's accessible name tracks the export scope
-  // ("all bodies" vs "selected body") — so scope the match to the menu.
-  const fileMenu = page.locator('details.file-menu');
-  await fileMenu.locator('summary').click();
-  const downloadPromise = page.waitForEvent('download');
-  await fileMenu.getByRole('button', { name: /STEP/ }).click();
-  const download = await downloadPromise;
-  // Export STEP closes the menu, which otherwise overlays the sidebar.
-  await expect(fileMenu).not.toHaveAttribute('open');
-  expect(download.suggestedFilename()).toBe('E2E-Part.step');
-  const stream = await download.createReadStream();
-  const chunks: Buffer[] = [];
-  for await (const chunk of stream) {
-    chunks.push(chunk as Buffer);
-  }
-  const text = Buffer.concat(chunks).toString('utf8');
-  expect(text.startsWith('ISO-10303-21;')).toBe(true);
-  expect(text).toMatch(
-    /FILE_SCHEMA\(\('(AUTOMOTIVE_DESIGN|CONFIG_CONTROL_DESIGN)/
-  );
-  // The header names the file it was saved as, not the writer's placeholder.
-  expect(text).toContain("FILE_NAME('E2E-Part.step', ");
-  expect(text).not.toContain('remus_solid');
-  expect(text).toContain('MANIFOLD_SOLID_BREP');
-  expect(text).toContain('CLOSED_SHELL');
-  expect(text.trimEnd().endsWith('END-ISO-10303-21;')).toBe(true);
+    // Export STEP and verify the download is a real ISO 10303-21 file. Import
+    // and export live inside the collapsed File menu, so open it first: a
+    // hidden button never becomes actionable and the click waits forever. The
+    // summary is a <summary>, which is exposed as a generic rather than a
+    // button, and the item's accessible name tracks the export scope
+    // ("all bodies" vs "selected body") — so scope the match to the menu.
+    const fileMenu = page.locator('details.file-menu');
+    await fileMenu.locator('summary').click();
+    const downloadPromise = page.waitForEvent('download');
+    await fileMenu.getByRole('button', { name: /STEP/ }).click();
+    const download = await downloadPromise;
+    // Export STEP closes the menu, which otherwise overlays the sidebar.
+    await expect(fileMenu).not.toHaveAttribute('open');
+    expect(download.suggestedFilename()).toBe('E2E-Part.step');
+    const stream = await download.createReadStream();
+    const chunks: Buffer[] = [];
+    for await (const chunk of stream) {
+      chunks.push(chunk as Buffer);
+    }
+    const text = Buffer.concat(chunks).toString('utf8');
+    expect(text.startsWith('ISO-10303-21;')).toBe(true);
+    expect(text).toMatch(
+      /FILE_SCHEMA\(\('(AUTOMOTIVE_DESIGN|CONFIG_CONTROL_DESIGN)/
+    );
+    // The header names the file it was saved as, not the writer's placeholder.
+    expect(text).toContain("FILE_NAME('E2E-Part.step', ");
+    expect(text).not.toContain('remus_solid');
+    expect(text).toContain('MANIFOLD_SOLID_BREP');
+    expect(text).toContain('CLOSED_SHELL');
+    expect(text.trimEnd().endsWith('END-ISO-10303-21;')).toBe(true);
 
-  // Export the sanitized support bundle and verify that it preserves native
-  // modeling inputs without leaking account identity or cloud history. It is
-  // a support tool, so it is not in the File menu: the command palette runs
-  // it (Settings › Advanced is its other home).
-  await fileMenu.locator('summary').click();
-  await expect(
-    fileMenu.getByRole('button', { name: /Export diagnostics/ })
-  ).toHaveCount(0);
-  await fileMenu.locator('summary').click();
-  const diagnosticDownloadPromise = page.waitForEvent('download');
-  await page.keyboard.press('ControlOrMeta+k');
-  await page
-    .getByRole('combobox', { name: 'Search commands', exact: true })
-    .fill('export diagnostics');
-  await page.getByRole('option', { name: /^Export diagnostics/ }).click();
-  const diagnosticDownload = await diagnosticDownloadPromise;
-  expect(diagnosticDownload.suggestedFilename()).toBe(
-    'E2E-Part.openzcad-diagnostic.json'
-  );
-  const diagnosticStream = await diagnosticDownload.createReadStream();
-  const diagnosticChunks: Buffer[] = [];
-  for await (const chunk of diagnosticStream) {
-    diagnosticChunks.push(chunk as Buffer);
-  }
-  const diagnosticText = Buffer.concat(diagnosticChunks).toString('utf8');
-  const diagnostic = JSON.parse(diagnosticText) as {
-    format: string;
-    formatVersion: number;
-    kernel: {
-      packageVersion: string;
-      sourceCommit: string;
-    };
-    app?: {
-      version: string;
-      sourceCommit: string;
-    };
-    document: {
-      projectId: string;
-      ownerUserId: string;
-      revisions: unknown[];
-      checkpoints: unknown[];
-      assets: Record<string, unknown>;
-      derived: {
-        bodyRepresentations: Record<string, unknown>;
+    // Export the sanitized support bundle and verify that it preserves native
+    // modeling inputs without leaking account identity or cloud history. It is
+    // a support tool, so it is not in the File menu: the command palette runs
+    // it (Settings › Advanced is its other home).
+    await fileMenu.locator('summary').click();
+    await expect(
+      fileMenu.getByRole('button', { name: /Export diagnostics/ })
+    ).toHaveCount(0);
+    await fileMenu.locator('summary').click();
+    const diagnosticDownloadPromise = page.waitForEvent('download');
+    await page.keyboard.press('ControlOrMeta+k');
+    await page
+      .getByRole('combobox', { name: 'Search commands', exact: true })
+      .fill('export diagnostics');
+    await page.getByRole('option', { name: /^Export diagnostics/ }).click();
+    const diagnosticDownload = await diagnosticDownloadPromise;
+    expect(diagnosticDownload.suggestedFilename()).toBe(
+      'E2E-Part.openzcad-diagnostic.json'
+    );
+    const diagnosticStream = await diagnosticDownload.createReadStream();
+    const diagnosticChunks: Buffer[] = [];
+    for await (const chunk of diagnosticStream) {
+      diagnosticChunks.push(chunk as Buffer);
+    }
+    const diagnosticText = Buffer.concat(diagnosticChunks).toString('utf8');
+    const diagnostic = JSON.parse(diagnosticText) as {
+      format: string;
+      formatVersion: number;
+      kernel: {
+        packageVersion: string;
+        sourceCommit: string;
+      };
+      app?: {
+        version: string;
+        sourceCommit: string;
+      };
+      document: {
+        projectId: string;
+        ownerUserId: string;
+        revisions: unknown[];
+        checkpoints: unknown[];
+        assets: Record<string, unknown>;
+        derived: {
+          bodyRepresentations: Record<string, unknown>;
+        };
       };
     };
-  };
-  expect(diagnostic).toMatchObject({
-    format: 'openzcad-project-diagnostic',
-    formatVersion: 2,
-    document: {
-      projectId: 'project_diagnostic',
-      ownerUserId: 'user_diagnostic',
-      revisions: [],
-      checkpoints: [],
-      assets: {},
-      derived: {
-        bodyRepresentations: {}
+    expect(diagnostic).toMatchObject({
+      format: 'openzcad-project-diagnostic',
+      formatVersion: 2,
+      document: {
+        projectId: 'project_diagnostic',
+        ownerUserId: 'user_diagnostic',
+        revisions: [],
+        checkpoints: [],
+        assets: {},
+        derived: {
+          bodyRepresentations: {}
+        }
       }
-    }
-  });
-  expect(diagnostic.kernel.packageVersion).toMatch(/^\d+\.\d+\.\d+$/);
-  expect(diagnostic.kernel.sourceCommit).toMatch(/^[0-9a-f]{40}$/);
-  // The app build beside the kernel: Settings no longer has to be read off.
-  expect(diagnostic.app?.version).toMatch(/^\d{4}\.\d+\.\d+/);
-  expect(diagnostic.app?.sourceCommit).toEqual(expect.any(String));
-  expect(diagnosticText).not.toContain('user_e2e');
+    });
+    expect(diagnostic.kernel.packageVersion).toMatch(/^\d+\.\d+\.\d+$/);
+    expect(diagnostic.kernel.sourceCommit).toMatch(/^[0-9a-f]{40}$/);
+    // The app build beside the kernel: Settings no longer has to be read off.
+    expect(diagnostic.app?.version).toMatch(/^\d{4}\.\d+\.\d+/);
+    expect(diagnostic.app?.sourceCommit).toEqual(expect.any(String));
+    expect(diagnosticText).not.toContain('user_e2e');
 
-  // Parametric regen: change w and confirm the box volume follows (60->80 => 80*18*24).
-  const paramInput = page.getByLabel('Expression for w');
-  await paramInput.fill('40');
-  await paramInput.press('Enter');
-  // A parameter edit can leave this feature's inspector pinned. Its row
-  // toggles that card; Measurements opens it explicitly in either state.
-  const boxMeasurements = await featureCardFromHistory(
-    page,
-    // Matched by its name, not its value: a boolean row now names its
-    // operands ("Box 1 − Cylinder"), which also contain "Box".
-    page.locator('.feature-row', {
-      has: page.locator('.feature-row-main', { hasText: 'Box' })
-    })
-  );
-  await expect(boxMeasurements).toContainText('34560');
-
-  // Undo while the untouched input is focused must not let the stale visible
-  // draft recommit over the newer canonical expression on blur. Dispatching on
-  // window keeps focus in the field while exercising the app shortcut.
-  await revealModelPanel(page, 'Parameters');
-  await paramInput.focus();
-  await page.evaluate(() => {
-    window.dispatchEvent(
-      new KeyboardEvent('keydown', {
-        key: 'z',
-        ctrlKey: true,
-        bubbles: true
+    // Parametric regen: change w and confirm the box volume follows (60->80 => 80*18*24).
+    const paramInput = page.getByLabel('Expression for w');
+    await paramInput.fill('40');
+    await paramInput.press('Enter');
+    // A parameter edit can leave this feature's inspector pinned. Its row
+    // toggles that card; Measurements opens it explicitly in either state.
+    const boxMeasurements = await featureCardFromHistory(
+      page,
+      // Matched by its name, not its value: a boolean row now names its
+      // operands ("Box 1 − Cylinder"), which also contain "Box".
+      page.locator('.feature-row', {
+        has: page.locator('.feature-row-main', { hasText: 'Box' })
       })
     );
-  });
-  await expect(page.locator('.param-row')).toHaveAttribute('title', 'w = 30');
-  await paramInput.blur();
-  await expect(paramInput).toHaveValue('30');
-});
+    await expect(boxMeasurements).toContainText('34560');
+
+    // Undo while the untouched input is focused must not let the stale visible
+    // draft recommit over the newer canonical expression on blur. Dispatching on
+    // window keeps focus in the field while exercising the app shortcut.
+    await revealModelPanel(page, 'Parameters');
+    await paramInput.focus();
+    await page.evaluate(() => {
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'z',
+          ctrlKey: true,
+          bubbles: true
+        })
+      );
+    });
+    await expect(page.locator('.param-row')).toHaveAttribute('title', 'w = 30');
+    await paramInput.blur();
+    await expect(paramInput).toHaveValue('30');
+  }
+);
 
 test('renames a parameter without stranding dependent expressions', async ({
   page
@@ -3231,62 +3272,66 @@ test('keeps parameter names visible in the 252px Build sidebar', async ({
     .toBe(true);
 });
 
-test('exports a 3MF package through the mesh export dialog', { tag: '@ci-smoke' }, async ({
-  page
-}) => {
-  await stubApi(page);
-  await page.goto('/');
+test(
+  'exports a 3MF package through the mesh export dialog',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    await stubApi(page);
+    await page.goto('/');
 
-  await page.getByLabel('Project name').fill('Print Part');
-  await page.getByRole('button', { name: 'New project' }).click();
-  await expect(page.getByRole('region', { name: '3D viewport' })).toBeVisible();
+    await page.getByLabel('Project name').fill('Print Part');
+    await page.getByRole('button', { name: 'New project' }).click();
+    await expect(
+      page.getByRole('region', { name: '3D viewport' })
+    ).toBeVisible();
 
-  await createPrimitiveInPlace(page, 'box');
-  await expect(
-    page.locator('.feature-row-main', { hasText: 'Box' })
-  ).toBeVisible();
-  // Wait for the rebuild so the export scope is populated.
-  await page.locator('.feature-row-main', { hasText: 'Box' }).click();
-  await expect(page.locator('.panel-body')).toContainText('volume', {
-    ignoreCase: true
-  });
+    await createPrimitiveInPlace(page, 'box');
+    await expect(
+      page.locator('.feature-row-main', { hasText: 'Box' })
+    ).toBeVisible();
+    // Wait for the rebuild so the export scope is populated.
+    await page.locator('.feature-row-main', { hasText: 'Box' }).click();
+    await expect(page.locator('.panel-body')).toContainText('volume', {
+      ignoreCase: true
+    });
 
-  const fileMenu = page.locator('details.file-menu');
-  // Escape closes the File menu like any other menu.
-  await fileMenu.locator('summary').click();
-  await expect(fileMenu).toHaveAttribute('open', '');
-  await page.keyboard.press('Escape');
-  await expect(fileMenu).not.toHaveAttribute('open', '');
-  await fileMenu.locator('summary').click();
-  await fileMenu.getByRole('button', { name: /Export mesh/ }).click();
+    const fileMenu = page.locator('details.file-menu');
+    // Escape closes the File menu like any other menu.
+    await fileMenu.locator('summary').click();
+    await expect(fileMenu).toHaveAttribute('open', '');
+    await page.keyboard.press('Escape');
+    await expect(fileMenu).not.toHaveAttribute('open', '');
+    await fileMenu.locator('summary').click();
+    await fileMenu.getByRole('button', { name: /Export mesh/ }).click();
 
-  const dialog = page.getByRole('dialog', { name: /Export mesh/ });
-  await expect(dialog).toBeVisible();
-  // Choosing an item closes the menu: it stayed open under the dialog.
-  await expect(fileMenu).not.toHaveAttribute('open', '');
+    const dialog = page.getByRole('dialog', { name: /Export mesh/ });
+    await expect(dialog).toBeVisible();
+    // Choosing an item closes the menu: it stayed open under the dialog.
+    await expect(fileMenu).not.toHaveAttribute('open', '');
 
-  // The printability check runs the real kernel and names the body.
-  await dialog.getByRole('button', { name: /Check watertightness/ }).click();
-  await expect(dialog.locator('.export-dialog-report')).toContainText(
-    'watertight'
-  );
+    // The printability check runs the real kernel and names the body.
+    await dialog.getByRole('button', { name: /Check watertightness/ }).click();
+    await expect(dialog.locator('.export-dialog-report')).toContainText(
+      'watertight'
+    );
 
-  const downloadPromise = page.waitForEvent('download');
-  await dialog.getByRole('button', { name: /Export 3MF/ }).click();
-  const download = await downloadPromise;
-  expect(download.suggestedFilename()).toBe('Print-Part.3mf');
-  const stream = await download.createReadStream();
-  const chunks: Buffer[] = [];
-  for await (const chunk of stream) {
-    chunks.push(chunk as Buffer);
+    const downloadPromise = page.waitForEvent('download');
+    await dialog.getByRole('button', { name: /Export 3MF/ }).click();
+    const download = await downloadPromise;
+    expect(download.suggestedFilename()).toBe('Print-Part.3mf');
+    const stream = await download.createReadStream();
+    const chunks: Buffer[] = [];
+    for await (const chunk of stream) {
+      chunks.push(chunk as Buffer);
+    }
+    const bytes = Buffer.concat(chunks);
+    // A 3MF file is a zip package: PK local-file-header magic.
+    expect(Array.from(bytes.subarray(0, 4))).toEqual([0x50, 0x4b, 0x03, 0x04]);
+    // The export closes the dialog and reports success.
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByRole('contentinfo')).toContainText('Print-Part.3mf');
   }
-  const bytes = Buffer.concat(chunks);
-  // A 3MF file is a zip package: PK local-file-header magic.
-  expect(Array.from(bytes.subarray(0, 4))).toEqual([0x50, 0x4b, 0x03, 0x04]);
-  // The export closes the dialog and reports success.
-  await expect(dialog).toHaveCount(0);
-  await expect(page.getByRole('contentinfo')).toContainText('Print-Part.3mf');
-});
+);
 
 /**
  * Production QA UI-13: the check button disabled itself while focused, focus
@@ -3363,104 +3408,112 @@ test('mesh export keeps the keyboard, its scope and its verdict together', async
   await expect(featureRows).toHaveCount(1);
 });
 
-test('rejects a disconnected Union and succeeds after the gap is closed', { tag: '@ci-smoke' }, async ({
-  page
-}) => {
-  await stubApi(page);
-  await page.goto('/');
-  await page.getByLabel('Project name').fill('Connected Union');
-  await page.getByRole('button', { name: 'New project' }).click();
-  const inspector = page.getByRole('region', { name: 'Feature inspector' });
+test(
+  'rejects a disconnected Union and succeeds after the gap is closed',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    await stubApi(page);
+    await page.goto('/');
+    await page.getByLabel('Project name').fill('Connected Union');
+    await page.getByRole('button', { name: 'New project' }).click();
+    const inspector = page.getByRole('region', { name: 'Feature inspector' });
 
-  await createPrimitiveInPlace(page, 'box', {
-    sizes: { width: '10', depth: '10', height: '10' },
-    name: 'Lower'
-  });
+    await createPrimitiveInPlace(page, 'box', {
+      sizes: { width: '10', depth: '10', height: '10' },
+      name: 'Lower'
+    });
 
-  await createPrimitiveInPlace(page, 'box', {
-    sizes: { width: '10', depth: '10', height: '10' },
-    name: 'Upper'
-  });
+    await createPrimitiveInPlace(page, 'box', {
+      sizes: { width: '10', depth: '10', height: '10' },
+      name: 'Upper'
+    });
 
-  await page.getByRole('button', { name: /^Move \(M\)/ }).click();
-  const liftMove = page.getByRole('form', { name: 'Move controls' });
-  await openMoveOptions(liftMove);
-  await liftMove.getByLabel('Name').fill('Lift upper');
-  await liftMove.getByLabel('Move Z in mm').fill('12');
-  await liftMove.getByRole('button', { name: 'Done' }).click();
+    await page.getByRole('button', { name: /^Move \(M\)/ }).click();
+    const liftMove = page.getByRole('form', { name: 'Move controls' });
+    await openMoveOptions(liftMove);
+    await liftMove.getByLabel('Name').fill('Lift upper');
+    await liftMove.getByLabel('Move Z in mm').fill('12');
+    await liftMove.getByRole('button', { name: 'Done' }).click();
 
-  // U09: Union runs in place. Two bodies with a gap between them: the
-  // preview is refused, in the bar, and Done stays off.
-  await page.getByRole('button', { name: /^Union \(U\)/ }).click();
-  const unionBar = page.getByRole('group', { name: 'Union command' });
-  await pickObjectsBody(page, 'Lower 1');
-  await pickObjectsBody(page, 'Upper 1');
-  await expect(unionBar).toContainText(/empty space|does not fill|touch/i, {
-    timeout: 30_000
-  });
-  await expect(unionBar.getByRole('button', { name: /Done/ })).toBeDisabled();
-  await expect(page.locator('.feature-row', { hasText: 'Union' })).toHaveCount(
-    0
-  );
-  await expectConsumedBodyCount(page, 0);
-  await unionBar.getByRole('button', { name: /Cancel/ }).click();
-  await page.locator('.feature-row-main', { hasText: 'Lift upper' }).click();
-  await inspector.getByLabel('Move Z').fill('10');
-  await inspector.getByRole('button', { name: /^Apply/ }).click();
+    // U09: Union runs in place. Two bodies with a gap between them: the
+    // preview is refused, in the bar, and Done stays off.
+    await page.getByRole('button', { name: /^Union \(U\)/ }).click();
+    const unionBar = page.getByRole('group', { name: 'Union command' });
+    await pickObjectsBody(page, 'Lower 1');
+    await pickObjectsBody(page, 'Upper 1');
+    await expect(unionBar).toContainText(/empty space|does not fill|touch/i, {
+      timeout: 30_000
+    });
+    await expect(unionBar.getByRole('button', { name: /Done/ })).toBeDisabled();
+    await expect(
+      page.locator('.feature-row', { hasText: 'Union' })
+    ).toHaveCount(0);
+    await expectConsumedBodyCount(page, 0);
+    await unionBar.getByRole('button', { name: /Cancel/ }).click();
+    await page.locator('.feature-row-main', { hasText: 'Lift upper' }).click();
+    await inspector.getByLabel('Move Z').fill('10');
+    await inspector.getByRole('button', { name: /^Apply/ }).click();
 
-  await page.getByRole('button', { name: /^Union \(U\)/ }).click();
-  // A history-selected in-place edit retains its result body as the next
-  // command's selection: Union starts with it, then takes the other body.
-  await expect(
-    page.getByRole('group', { name: 'Union command' })
-  ).toContainText('Click the next body');
-  await pickObjectsBody(page, 'Lower 1');
-  await finishInPlaceCommand(page, 'Union');
+    await page.getByRole('button', { name: /^Union \(U\)/ }).click();
+    // A history-selected in-place edit retains its result body as the next
+    // command's selection: Union starts with it, then takes the other body.
+    await expect(
+      page.getByRole('group', { name: 'Union command' })
+    ).toContainText('Click the next body');
+    await pickObjectsBody(page, 'Lower 1');
+    await finishInPlaceCommand(page, 'Union');
 
-  const union = page.locator('.feature-row', { hasText: 'Union' });
-  await expect(union).toBeVisible();
-  await expect(union.getByTitle('Feature failed to build')).toHaveCount(0);
-  await expectConsumedBodyCount(page, 2);
-  await expect(page.getByRole('contentinfo')).toContainText('warnings0');
-});
+    const union = page.locator('.feature-row', { hasText: 'Union' });
+    await expect(union).toBeVisible();
+    await expect(union.getByTitle('Feature failed to build')).toHaveCount(0);
+    await expectConsumedBodyCount(page, 2);
+    await expect(page.getByRole('contentinfo')).toContainText('warnings0');
+  }
+);
 
-test('M opens the move gizmo overlay and applies an exact move', { tag: '@ci-smoke' }, async ({
-  page
-}) => {
-  await stubApi(page);
-  await page.goto('/');
-  await page.getByLabel('Project name').fill('Move Part');
-  await page.getByRole('button', { name: 'New project' }).click();
+test(
+  'M opens the move gizmo overlay and applies an exact move',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    await stubApi(page);
+    await page.goto('/');
+    await page.getByLabel('Project name').fill('Move Part');
+    await page.getByRole('button', { name: 'New project' }).click();
 
-  await createPrimitiveInPlace(page, 'box');
-  await expect(page.getByRole('button', { name: /^Fillet/ })).toBeEnabled();
+    await createPrimitiveInPlace(page, 'box');
+    await expect(page.getByRole('button', { name: /^Fillet/ })).toBeEnabled();
 
-  // Single body: pressing M arms the gizmo flow directly.
-  await page.keyboard.press('m');
-  const overlay = page.getByRole('form', { name: 'Move controls' });
-  await expect(overlay).toBeVisible();
-  await expect(page.getByText(/Drag an arrow to move/)).toBeVisible();
+    // Single body: pressing M arms the gizmo flow directly.
+    await page.keyboard.press('m');
+    const overlay = page.getByRole('form', { name: 'Move controls' });
+    await expect(overlay).toBeVisible();
+    await expect(page.getByText(/Drag an arrow to move/)).toBeVisible();
 
-  // Exact values through the overlay commit one undoable Move feature.
-  await openMoveOptions(overlay);
-  await overlay.getByLabel('Move X in mm').fill('12');
-  await overlay.getByLabel('Rotate Z in degrees').fill('45');
-  await overlay.getByRole('button', { name: 'Done' }).click();
+    // Exact values through the overlay commit one undoable Move feature.
+    await openMoveOptions(overlay);
+    await overlay.getByLabel('Move X in mm').fill('12');
+    await overlay.getByLabel('Rotate Z in degrees').fill('45');
+    await overlay.getByRole('button', { name: 'Done' }).click();
 
-  const moveRow = page.locator('.feature-row', { hasText: 'Move' });
-  await expect(moveRow).toBeVisible();
-  await expect(page.getByRole('contentinfo')).toContainText('warnings0');
-  await expect(overlay).toBeHidden();
+    const moveRow = page.locator('.feature-row', { hasText: 'Move' });
+    await expect(moveRow).toBeVisible();
+    await expect(page.getByRole('contentinfo')).toContainText('warnings0');
+    await expect(overlay).toBeHidden();
 
-  // Esc cancels a fresh session without touching the model.
-  await page.keyboard.press('m');
-  await expect(page.getByRole('form', { name: 'Move controls' })).toBeVisible();
-  await page.keyboard.press('Escape');
-  await expect(page.getByRole('form', { name: 'Move controls' })).toBeHidden();
-  await expect(page.locator('.feature-row', { hasText: 'Move' })).toHaveCount(
-    1
-  );
-});
+    // Esc cancels a fresh session without touching the model.
+    await page.keyboard.press('m');
+    await expect(
+      page.getByRole('form', { name: 'Move controls' })
+    ).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(
+      page.getByRole('form', { name: 'Move controls' })
+    ).toBeHidden();
+    await expect(page.locator('.feature-row', { hasText: 'Move' })).toHaveCount(
+      1
+    );
+  }
+);
 
 /**
  * F15: opening Union over a Move card holding dX 60 left both cards open and
@@ -4257,77 +4310,81 @@ test('dragging the move gizmo streams live values and commits what was dragged',
     .poll(
       async () => {
         const after = await locateEdge();
-        return after
-          ? Math.hypot(after.x - before!.x, after.y - before!.y)
-          : 0;
+        return after ? Math.hypot(after.x - before!.x, after.y - before!.y) : 0;
       },
       { message: 'the committed move should displace the body on screen' }
     )
     .toBeGreaterThan(5);
 });
 
-test('imports an STL mesh and measures the body the worker rebuilt', { tag: '@ci-smoke' }, async ({
-  page
-}) => {
-  // The only e2e that drives an `imported-mesh` feature at all, which is why
-  // it exists: the mesh payload crosses `postMessage` packed into typed arrays
-  // and is unpacked in the worker, and nothing else in this suite touches that
-  // path.
-  //
-  // What it catches, verified by sabotage rather than assumed: corrupted
-  // VALUES. Halving the packed vertices makes the size read 10 x 10 and this
-  // fails. What it does NOT catch is the payload arriving still typed —
-  // `importedMeshStl` reads it through `.length`, `.slice` and `.some`, all of
-  // which a `Float64Array` answers correctly, so the geometry comes out right
-  // anyway. That failure shows up in the rebuild cache key instead, where
-  // `Array.isArray` is false, and `meshTransport.test.ts` is what pins it.
-  test.setTimeout(90_000);
-  const meshPayloadRequests: string[] = [];
-  page.on('request', (request) => {
-    if (/\/assets\/exact-mesh-payload-.*\.js$/.test(request.url())) {
-      meshPayloadRequests.push(request.url());
-    }
-  });
-  await stubApi(page);
-  await seedUnitlessImportUnits(page);
-  await page.goto('/');
-  await expect(page.getByLabel('Project name')).toBeVisible();
-  expect(meshPayloadRequests).toEqual([]);
-  await page.getByLabel('Project name').fill('Imported Mesh');
-  await page.getByRole('button', { name: 'New project' }).click();
-  await expect(page.getByRole('region', { name: '3D viewport' })).toBeVisible();
-  await expectBodyCount(page, 0);
-  // The zero count comes from the document. The ready tone requires a
-  // completed geometry sync for this project and version.
-  await expect(page.getByRole('contentinfo')).toHaveClass(/\bready\b/, {
-    timeout: 30_000
-  });
-  await page.waitForLoadState('networkidle');
-  const beforeImportRequests = meshPayloadRequests.length;
-  expect(beforeImportRequests).toBe(0);
+test(
+  'imports an STL mesh and measures the body the worker rebuilt',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    // The only e2e that drives an `imported-mesh` feature at all, which is why
+    // it exists: the mesh payload crosses `postMessage` packed into typed arrays
+    // and is unpacked in the worker, and nothing else in this suite touches that
+    // path.
+    //
+    // What it catches, verified by sabotage rather than assumed: corrupted
+    // VALUES. Halving the packed vertices makes the size read 10 x 10 and this
+    // fails. What it does NOT catch is the payload arriving still typed —
+    // `importedMeshStl` reads it through `.length`, `.slice` and `.some`, all of
+    // which a `Float64Array` answers correctly, so the geometry comes out right
+    // anyway. That failure shows up in the rebuild cache key instead, where
+    // `Array.isArray` is false, and `meshTransport.test.ts` is what pins it.
+    test.setTimeout(90_000);
+    const meshPayloadRequests: string[] = [];
+    page.on('request', (request) => {
+      if (/\/assets\/exact-mesh-payload-.*\.js$/.test(request.url())) {
+        meshPayloadRequests.push(request.url());
+      }
+    });
+    await stubApi(page);
+    await seedUnitlessImportUnits(page);
+    await page.goto('/');
+    await expect(page.getByLabel('Project name')).toBeVisible();
+    expect(meshPayloadRequests).toEqual([]);
+    await page.getByLabel('Project name').fill('Imported Mesh');
+    await page.getByRole('button', { name: 'New project' }).click();
+    await expect(
+      page.getByRole('region', { name: '3D viewport' })
+    ).toBeVisible();
+    await expectBodyCount(page, 0);
+    // The zero count comes from the document. The ready tone requires a
+    // completed geometry sync for this project and version.
+    await expect(page.getByRole('contentinfo')).toHaveClass(/\bready\b/, {
+      timeout: 30_000
+    });
+    await page.waitForLoadState('networkidle');
+    const beforeImportRequests = meshPayloadRequests.length;
+    expect(beforeImportRequests).toBe(0);
 
-  await page
-    .getByLabel(/^Import STEP or /)
-    .setInputFiles(
-      fileURLToPath(new URL('../../samples/simple-block.stl', import.meta.url))
+    await page
+      .getByLabel(/^Import STEP or /)
+      .setInputFiles(
+        fileURLToPath(
+          new URL('../../samples/simple-block.stl', import.meta.url)
+        )
+      );
+
+    const importedRow = page.locator('.feature-row', {
+      hasText: 'simple-block.stl'
+    });
+    await expect(importedRow).toBeVisible();
+    await expect(importedRow.getByTitle('Feature failed to build')).toHaveCount(
+      0
     );
+    await expectBodyCount(page, 1);
+    expect(meshPayloadRequests.length).toBeGreaterThan(beforeImportRequests);
 
-  const importedRow = page.locator('.feature-row', {
-    hasText: 'simple-block.stl'
-  });
-  await expect(importedRow).toBeVisible();
-  await expect(importedRow.getByTitle('Feature failed to build')).toHaveCount(
-    0
-  );
-  await expectBodyCount(page, 1);
-  expect(meshPayloadRequests.length).toBeGreaterThan(beforeImportRequests);
-
-  // Two triangles spanning 20x20 in the XY plane. The size is what proves the
-  // vertices survived the round trip with their values intact — a corrupted
-  // unpack still yields a body, just the wrong one.
-  await importedRow.locator('.feature-row-main').click();
-  await expect(page.locator('.panel-body')).toContainText('20 × 20 × 0');
-});
+    // Two triangles spanning 20x20 in the XY plane. The size is what proves the
+    // vertices survived the round trip with their values intact — a corrupted
+    // unpack still yields a body, just the wrong one.
+    await importedRow.locator('.feature-row-main').click();
+    await expect(page.locator('.panel-body')).toContainText('20 × 20 × 0');
+  }
+);
 
 /**
  * An STL import commits into whatever project is open when it finishes.
@@ -4669,61 +4726,65 @@ test('sketches on the wall of a drag-style extrusion and on a hash-only face', a
   ).toBeVisible();
 });
 
-test('a refused boolean never lands in history and says why in the form', { tag: '@ci-smoke' }, async ({
-  page
-}, testInfo) => {
-  await stubApi(page);
-  await page.goto('/');
-  await page.getByLabel('Project name').fill('Refused Boolean');
-  await page.getByRole('button', { name: 'New project' }).click();
+test(
+  'a refused boolean never lands in history and says why in the form',
+  { tag: '@ci-smoke' },
+  async ({ page }, testInfo) => {
+    await stubApi(page);
+    await page.goto('/');
+    await page.getByLabel('Project name').fill('Refused Boolean');
+    await page.getByRole('button', { name: 'New project' }).click();
 
-  await createPrimitiveInPlace(page, 'box');
-  await expect(page.getByRole('button', { name: /^Fillet/ })).toBeEnabled();
-  await createPrimitiveInPlace(page, 'cylinder');
-  await expectBodyCount(page, 2);
+    await createPrimitiveInPlace(page, 'box');
+    await expect(page.getByRole('button', { name: /^Fillet/ })).toBeEnabled();
+    await createPrimitiveInPlace(page, 'cylinder');
+    await expectBodyCount(page, 2);
 
-  // Move the cylinder clear of the box: intersecting disjoint solids is an
-  // empty result the kernel refuses. Only Union used to be validated before
-  // commit; a refused Subtract or Intersect landed in history as "added"
-  // with the model unchanged.
-  await page
-    .locator('.body-row', { hasText: 'Cylinder 1' })
-    .getByRole('button')
-    .first()
-    .click();
-  await page.keyboard.press('m');
-  const overlay = page.getByRole('form', { name: 'Move controls' });
-  await openMoveOptions(overlay);
-  await overlay.getByLabel('Move X in mm').fill('300');
-  await overlay.getByRole('button', { name: 'Done' }).click();
-  await expect(overlay).toBeHidden();
+    // Move the cylinder clear of the box: intersecting disjoint solids is an
+    // empty result the kernel refuses. Only Union used to be validated before
+    // commit; a refused Subtract or Intersect landed in history as "added"
+    // with the model unchanged.
+    await page
+      .locator('.body-row', { hasText: 'Cylinder 1' })
+      .getByRole('button')
+      .first()
+      .click();
+    await page.keyboard.press('m');
+    const overlay = page.getByRole('form', { name: 'Move controls' });
+    await openMoveOptions(overlay);
+    await overlay.getByLabel('Move X in mm').fill('300');
+    await overlay.getByRole('button', { name: 'Done' }).click();
+    await expect(overlay).toBeHidden();
 
-  await page.keyboard.press('Escape');
-  // U09: Intersect runs in place. Bodies that share nothing are refused in
-  // the bar's own line, Done stays off, and nothing is committed.
-  await page.keyboard.press('i');
-  const intersectBar = page.getByRole('group', { name: 'Intersect command' });
-  await expect(intersectBar).toBeVisible();
-  await revealModelPanel(page, 'History');
-  const featureRows = page.locator('.feature-row');
-  const before = await featureRows.count();
-  await pickObjectsBody(page, 'Box 1');
-  await pickObjectsBody(page, 'Cylinder 1');
-  await expect(page.locator('.in-place-command.refused')).toBeVisible({
-    timeout: 30_000
-  });
-  await expect(
-    intersectBar.getByRole('button', { name: /Done/ })
-  ).toBeDisabled();
-  await expect(intersectBar.getByRole('status')).toContainText('Intersect would leave no solid.');
-  await expect(featureRows).toHaveCount(before);
-  await expect(
-    page.locator('.feature-row', { hasText: 'Intersect' })
-  ).toHaveCount(0);
-  await expect(page.getByRole('contentinfo')).toContainText('warnings0');
-  await expectBodyCount(page, 2);
-  await page.screenshot({ path: testInfo.outputPath('boolean-refused.png') });
-});
+    await page.keyboard.press('Escape');
+    // U09: Intersect runs in place. Bodies that share nothing are refused in
+    // the bar's own line, Done stays off, and nothing is committed.
+    await page.keyboard.press('i');
+    const intersectBar = page.getByRole('group', { name: 'Intersect command' });
+    await expect(intersectBar).toBeVisible();
+    await revealModelPanel(page, 'History');
+    const featureRows = page.locator('.feature-row');
+    const before = await featureRows.count();
+    await pickObjectsBody(page, 'Box 1');
+    await pickObjectsBody(page, 'Cylinder 1');
+    await expect(page.locator('.in-place-command.refused')).toBeVisible({
+      timeout: 30_000
+    });
+    await expect(
+      intersectBar.getByRole('button', { name: /Done/ })
+    ).toBeDisabled();
+    await expect(intersectBar.getByRole('status')).toContainText(
+      'Intersect would leave no solid.'
+    );
+    await expect(featureRows).toHaveCount(before);
+    await expect(
+      page.locator('.feature-row', { hasText: 'Intersect' })
+    ).toHaveCount(0);
+    await expect(page.getByRole('contentinfo')).toContainText('warnings0');
+    await expectBodyCount(page, 2);
+    await page.screenshot({ path: testInfo.outputPath('boolean-refused.png') });
+  }
+);
 
 test('an open sketch chain does not light the profile tools', async ({
   page

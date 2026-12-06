@@ -605,8 +605,7 @@ import {
 } from './lib/inPlace/faceAlign';
 import {
   presentedDiagnostics,
-  shownFeatureWarnings,
-  warningNoteCount
+  shownFeatureWarnings
 } from './lib/diagnosticsRows';
 import { sweepFacetingAdvisories } from './lib/sweepFaceting';
 import { loftFacetingAdvisories } from './lib/loftFaceting';
@@ -13898,12 +13897,14 @@ export function App() {
       // Advice only: the commit has already landed.
     }
     if (advisory) {
-      // Once per project per session (`fragileAdvisoryDelivery`); after
-      // that the log alone, and Diagnostics lists the steps.
+      // Each distinct advisory once per project per session
+      // (`fragileAdvisoryDelivery`); a repeat goes to the log alone, and
+      // Diagnostics lists the steps.
       if (
         fragileAdvisoryDelivery(
           fragileAdvisoryToldRef.current,
-          after.projectId
+          after.projectId,
+          advisory
         ) === 'toast'
       )
         announce(advisory);
@@ -44736,7 +44737,6 @@ export function App() {
         <TopBar
           // The model panels (Diagnostics among them) exist while modeling.
           warningCount={modelingLocked ? 0 : diagnostics.length}
-          warningNoteCount={modelingLocked ? 0 : warningNoteCount(diagnostics)}
           onShowWarnings={() => showModelPanel('diagnostics')}
           reloadPrompt={reloadPrompt}
           editPending={

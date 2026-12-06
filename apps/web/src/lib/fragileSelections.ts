@@ -148,20 +148,23 @@ export function fragileSelectionAdvisory(
 
 /**
  * Whether a commit's {@link fragileSelectionAdvisory} is raised as a toast or
- * only logged, and records the project as told.
+ * only logged, and records it as told.
  *
  * Every direct edit on a face with no lineage name stores a hash-only pick,
- * so the toast fired after each one, the same sentence with a new step name,
- * and stood over the next drag (beta recording, 2026-12). The fact is a
- * standing property of the project that Diagnostics already lists step by
- * step, so it is said once per project per session; later advisories go to
- * the activity log alone.
+ * so repeating one edit (a step named "Offset face" again and again) raised
+ * the same sentence after each commit, standing over the next drag (beta
+ * recording, 2026-12). Each distinct advisory is said once per project per
+ * session; a repeat goes to the activity log alone, and Diagnostics lists the
+ * steps. A different advisory (another step's name, a different operation)
+ * still toasts: it is news about another pick (review of #2780).
  */
 export function fragileAdvisoryDelivery(
   told: Set<string>,
-  projectId: string
+  projectId: string,
+  advisory: string
 ): 'toast' | 'log' {
-  if (told.has(projectId)) return 'log';
-  told.add(projectId);
+  const key = `${projectId}\n${advisory}`;
+  if (told.has(key)) return 'log';
+  told.add(key);
   return 'toast';
 }

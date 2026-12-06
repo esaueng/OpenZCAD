@@ -224,11 +224,27 @@ describe('the advisory a commit earns', () => {
 // Beta recording, 2026-12: every direct edit raised the same notice again,
 // "Offset face" and then "Resize Cylinder", over the next drag.
 describe('fragileAdvisoryDelivery', () => {
-  it('raises the toast once per project, then only logs', () => {
+  const offset =
+    '“Offset face”: this selection has no stable name, so it may need re-picking if earlier steps change.';
+  const resize =
+    '“Resize Cylinder”: this selection has no stable name, so it may need re-picking if earlier steps change.';
+  const fillet =
+    '“Fillet 2”: this selection has no stable name, so it may need re-picking if earlier steps change.';
+
+  it('raises a repeated advisory once per project, then only logs it', () => {
     const told = new Set<string>();
-    expect(fragileAdvisoryDelivery(told, 'project-a')).toBe('toast');
-    expect(fragileAdvisoryDelivery(told, 'project-a')).toBe('log');
-    expect(fragileAdvisoryDelivery(told, 'project-a')).toBe('log');
-    expect(fragileAdvisoryDelivery(told, 'project-b')).toBe('toast');
+    expect(fragileAdvisoryDelivery(told, 'project-a', offset)).toBe('toast');
+    expect(fragileAdvisoryDelivery(told, 'project-a', offset)).toBe('log');
+    expect(fragileAdvisoryDelivery(told, 'project-a', offset)).toBe('log');
+    expect(fragileAdvisoryDelivery(told, 'project-b', offset)).toBe('toast');
+  });
+
+  it('still raises a different pick’s advisory in the same project', () => {
+    // Review of #2780: a project-wide slot let a cylinder resize silence a
+    // later fillet's unnamed edge on another body.
+    const told = new Set<string>();
+    expect(fragileAdvisoryDelivery(told, 'project-a', resize)).toBe('toast');
+    expect(fragileAdvisoryDelivery(told, 'project-a', fillet)).toBe('toast');
+    expect(fragileAdvisoryDelivery(told, 'project-a', resize)).toBe('log');
   });
 });

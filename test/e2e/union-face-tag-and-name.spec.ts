@@ -289,6 +289,9 @@ test(
     // Back to Ø30, which builds, and released there.
     await moveTo(3);
     await expect(value).toHaveText('Ø 30 mm');
+    // The line follows the hand back to a size that builds before release,
+    // not only once the commit lands (review of #2780).
+    await expect(detail).toHaveText('Ø 30 mm');
     await expect(name).toHaveText(/Cylindrical face$/);
     await page.mouse.up();
     await expect(page.getByRole('contentinfo')).toContainText(
