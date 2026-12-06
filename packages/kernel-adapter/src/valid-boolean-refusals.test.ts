@@ -327,16 +327,13 @@ describe('exact Subtracts of valid geometry the pinned kernel refuses', () => {
       expect(volume(moved)).toBeGreaterThan(NOTCHED);
     }, 60_000);
 
-    it('refuses 1 µm larger, with no cause it cannot prove (esaueng/remus#2158)', () => {
+    it('builds 1 µm larger (esaueng/remus#2158)', () => {
       // Not coincident: the cutter clears the boss wall by 1 µm and notches
-      // the block. The kernel refused it with no established cause until
-      // esaueng/remus#2055's face-splitter fix, built it from then until
-      // Remus 83f47a4, and refuses it again from a69a37a, whose cylinder
-      // wall partition check (esaueng/remus#2151) declines the split.
-      // Tracked in esaueng/remus#2158; when it builds again, restore
-      // 'builds'. The expected body has eight faces: the block's x = 20
-      // face in two pieces either side of the notch, the notch wall, and
-      // the other five sides.
+      // the block. The kernel refused it from a69a37a, whose cylinder wall
+      // partition check (esaueng/remus#2151) declined the split, and builds
+      // it again from Remus f9cdc51 (esaueng/remus#2187). The expected body
+      // has eight faces: the block's x = 20 face in two pieces either side
+      // of the notch, the notch wall, and the other five sides.
       const r = 5.001;
       expect(
         settle(
@@ -349,7 +346,7 @@ describe('exact Subtracts of valid geometry the pinned kernel refuses', () => {
           },
           undefined
         )
-      ).toBe('refuses');
+      ).toBe('builds');
     }, 60_000);
 
     it('does not name coincidence for faces on one cylinder that share no area', () => {
