@@ -2697,33 +2697,51 @@ export function reachableFromHistorical(
  * Opens an account key reachable from K₁, by walking the account-key
  * history down from K₁. Keys of the current identity are checked against
  * the commitments the verified list certifies. Returns a copy.
+ *
+ * Runs under the session as it starts (#2646 final re-check): a lock, a
+ * sign-out, closing the view that asked or forgetting the historical
+ * unlock stops it before the next primitive, and K₁ is copied only once
+ * the history is read, so no copy outlives the unlock.
  */
 export async function openHistoricalAccountKey(
-  ctx: Pick<E2eeContext, 'userId' | 'api'>,
+  ctx: Pick<E2eeContext, 'userId' | 'api'> &
+    Partial<Pick<E2eeContext, 'readScope'>>,
   historical: HistoricalAccount,
   target: AccountKeyId
 ): Promise<Bytes> {
-  const held = heldHistoricalKey(ctx.userId);
-  if (!held || held.access !== historical) {
-    throw new EncryptionFlowError(
-      'not-unlocked',
-      'Unlock with the passkey again to read older projects.'
-    );
-  }
+  const session = keyOperationGuard(ctx.userId, ctx.readScope);
+  const held = (): Uint8Array => {
+    const current = heldHistoricalKey(ctx.userId);
+    if (!current || current.access !== historical) {
+      throw new EncryptionFlowError(
+        'not-unlocked',
+        'Unlock with the passkey again to read older projects.'
+      );
+    }
+    return current.key;
+  };
+  held();
   if (!reachableFromHistorical(historical, target)) {
     throw new PqSwitchError(
       'historical-only',
       'That key was made after the post-quantum upgrade: this passkey cannot open it.'
     );
   }
-  let key: Bytes = new Uint8Array(held.key);
-  if (compareKeyIds(target, historical) === 0) return key;
+  const requireHeld = () => {
+    session();
+    held();
+  };
+  const guard: GuardOptions = { assertActive: requireHeld };
+  requireHeld();
+  if (compareKeyIds(target, historical) === 0) return held().slice();
   const list = historical.list;
   const sequences = accountKeySequences(list).filter(
     (s) => s <= historical.keySequence
   );
+  const { history } = await ctx.api.accountKeyHistory();
+  requireHeld();
+  let key: Bytes = held().slice();
   try {
-    const { history } = await ctx.api.accountKeyHistory();
     const rows = new Map<string, E2eeAccountKeyHistoryRecord>();
     for (const row of history) {
       if (compareKeyIds(row, historical) < 0) {
@@ -2749,12 +2767,17 @@ export async function openHistoricalAccountKey(
           'The server has no account-key history for that key.'
         );
       }
-      const opened = await unwrapKey(key, fromBase64Url(row.wrapped), {
-        purpose: 'previous-account-key',
-        userId: ctx.userId,
-        generation: previous.generation,
-        keySequence: previous.keySequence
-      });
+      const opened = await unwrapKey(
+        key,
+        fromBase64Url(row.wrapped),
+        {
+          purpose: 'previous-account-key',
+          userId: ctx.userId,
+          generation: previous.generation,
+          keySequence: previous.keySequence
+        },
+        guard
+      );
       key.fill(0);
       key = opened;
       if (previous.generation === historical.generation) {
@@ -2762,7 +2785,7 @@ export async function openHistoricalAccountKey(
           list.entries[previous.keySequence]?.entry.accountKeyCommitment;
         if (
           !certified ||
-          !sameBytes(await accountKeyCommitment(key), certified)
+          !sameBytes(await accountKeyCommitment(key, guard), certified)
         ) {
           throw new EncryptionFlowError(
             'key-mismatch',
@@ -2770,7 +2793,10 @@ export async function openHistoricalAccountKey(
           );
         }
       }
-      if (compareKeyIds(previous, target) === 0) return key;
+      if (compareKeyIds(previous, target) === 0) {
+        requireHeld();
+        return key;
+      }
       step = previous;
     }
   } catch (error) {

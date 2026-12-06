@@ -1882,6 +1882,69 @@ describe('a lock inside a post-floor key open or signature (#2618)', () => {
     expect((error as Error | null)?.message).toMatch(/session ended/);
   });
 
+  it('reads nothing more once the account locks while the uncached account key’s commitment is hashed (#2646 final re-check)', async () => {
+    const f = await switched();
+    // No cached account key: the replacement opens K from its Seal 2 wrap.
+    clearCachedAccountKeys(USER);
+    const subtle = crypto.subtle;
+    const decrypt = subtle.decrypt.bind(subtle);
+    const digest = subtle.digest.bind(subtle);
+    let opened = false;
+    let locked = false;
+    // K's Seal 2 open decrypts 48 bytes (32 and the tag); the next hash is
+    // K's commitment. The account locks while it runs.
+    const decrypts = vi
+      .spyOn(subtle, 'decrypt')
+      .mockImplementation(async (algorithm, key, data) => {
+        const out = await decrypt(algorithm, key, data);
+        if ((data as ArrayBufferView).byteLength === 48) opened = true;
+        return out;
+      });
+    const digests = vi
+      .spyOn(subtle, 'digest')
+      .mockImplementation((algorithm, data) => {
+        if (opened && !locked) {
+          locked = true;
+          lockAccount(USER);
+        }
+        return digest(algorithm, data);
+      });
+    let readsAfterLock = 0;
+    const laptop: E2eeContext = {
+      ...f.laptop,
+      api: Object.create(f.laptop.api, {
+        account: {
+          value: () => {
+            if (locked) readsAfterLock++;
+            return f.laptop.api.account();
+          }
+        }
+      }) as E2eeApi
+    };
+    const fresh = await generateRecoveryKey();
+    let error: unknown;
+    try {
+      error = await replaceRecoveryKey(
+        laptop,
+        f.account,
+        fresh.secret,
+        null
+      ).then(
+        () => null,
+        (e: unknown) => e
+      );
+    } finally {
+      decrypts.mockRestore();
+      digests.mockRestore();
+    }
+    expect(locked).toBe(true);
+    // K went no further: the replacement did not read the account record
+    // its signature checks against.
+    expect(readsAfterLock).toBe(0);
+    expect(f.srv.replacements).toHaveLength(0);
+    expect((error as Error | null)?.message).toMatch(/session ended/);
+  });
+
   it('opens neither identity half once the account locks while the old recovery key’s account-key wrap opens', async () => {
     const f = await switched();
     const probe = primitivesAfterLock();

@@ -4720,7 +4720,16 @@ describe('key work that continues after a lock (#2646 final re-check)', () => {
       (error instanceof Error && error.cause instanceof type);
 
   it('1. the switch stages no key after a lock: locked at each primitive before the append', async () => {
-    const f = await fixture();
+    // No device announced, and none served: the device announcements'
+    // signatures (public data, verified without the guard) are not read,
+    // so every primitive counted opens, makes or uses a key.
+    const f = await fixture({ announce: false });
+    f.srv.rewrite = (response) => {
+      const { pq: _, ...current } = response.current! as NonNullable<
+        E2eeAccountResponse['current']
+      > & { pq?: unknown };
+      return { ...response, current };
+    };
     let locked = false;
     const api = Object.create(f.laptop.api, {
       appendDeviceList: {
@@ -4751,5 +4760,91 @@ describe('key work that continues after a lock (#2646 final re-check)', () => {
     });
     expect(report.primitives.length).toBeGreaterThan(0);
     expect(f.srv.appends).toHaveLength(0);
+  });
+
+  it('2. copies no K₁ and opens no older key once the account locks during the history read', async () => {
+    const f = await switched();
+    const historical = await openHistoricalAccount(f.laptop, f.account, {
+      kind: 'passkey',
+      targetId: OLD,
+      secret: passkeySecret(OLD)
+    });
+    // An older account key, wrapped under K₁ in the identity generation
+    // before this one: the history walk opens it with a copy of K₁.
+    const k1 = await openHistoricalAccountKey(f.laptop, historical, historical);
+    const older = generateSymmetricKey();
+    const id = { generation: historical.generation - 1, keySequence: 0 };
+    const row = {
+      ...id,
+      wrapped: toBase64Url(
+        await wrapKey(k1, older, {
+          purpose: 'previous-account-key',
+          userId: USER,
+          ...id
+        })
+      )
+    };
+    k1.fill(0);
+    let lockOnRead = false;
+    const ctx: E2eeContext = {
+      ...f.laptop,
+      api: Object.create(f.laptop.api, {
+        accountKeyHistory: {
+          value: async () => {
+            if (lockOnRead) lockAccount(USER);
+            return { history: [row] };
+          }
+        }
+      }) as E2eeApi
+    };
+    // Unlocked, the walk reaches it.
+    expect(toHex(await openHistoricalAccountKey(ctx, historical, id))).toBe(
+      toHex(older)
+    );
+    // The account locks while the history is read.
+    lockOnRead = true;
+    const decrypts = vi.spyOn(crypto.subtle, 'decrypt');
+    const imports = vi.spyOn(crypto.subtle, 'importKey');
+    try {
+      await expect(
+        openHistoricalAccountKey(ctx, historical, id)
+      ).rejects.toThrow(/session ended/);
+      expect(decrypts).not.toHaveBeenCalled();
+      expect(imports).not.toHaveBeenCalled();
+    } finally {
+      decrypts.mockRestore();
+      imports.mockRestore();
+    }
+    expect(heldHistoricalKey(USER)).toBeUndefined();
+  });
+
+  it('3. a desktop requester asks its host for no post-quantum keys after a sign-out', async () => {
+    const keychain = fakeKeychainHost({ pq: true });
+    const f = await fixture({ announce: false, keychain: keychain.host });
+    await commit(f);
+    lockAccount(USER);
+    // A second Mac of the account, which has seen the floor.
+    const pqKeys = memoryPqKeyStore();
+    const mac: E2eeContext = {
+      ...f.laptop,
+      store: keychainDeviceStore(memoryDeviceStore(), keychain.host),
+      contactPins: memoryContactPins(),
+      pqKeys: {
+        ...pqKeys,
+        loadKeys: async (userId) => {
+          const record = await pqKeys.loadKeys(userId);
+          // Sign-out starts while the PQ key cache is read.
+          beginKeySessionTeardown();
+          return record;
+        }
+      }
+    };
+    const created = keychain.calls.createPq;
+    await expect(requestApproval(mac, null, 'Mac')).rejects.toThrow(
+      /session ended/
+    );
+    expect(keychain.calls.createPq).toBe(created);
+    expect(await pqKeys.loadKeys(USER)).toBeNull();
+    expect((await f.laptop.api.listApprovals()).approvals).toHaveLength(0);
   });
 });

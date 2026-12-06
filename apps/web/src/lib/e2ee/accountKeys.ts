@@ -3523,6 +3523,10 @@ export async function requestApproval(
   };
   let pqKeys: PqRequestKeys | null =
     pq && pq !== 'auto' ? requestKeys(pq) : null;
+  // The session as the request starts, before its first await (#2646
+  // final re-check): a sign-out, a lock or closing the view that asked
+  // stops it before the next key it makes, the native host's included.
+  const session = keyOperationGuard(ctx.userId, ctx.readScope);
   return ctx.store.withDeviceLock(ctx.userId, async () => {
     const requireCurrent = () => {
       if (ctx.isCurrent && !ctx.isCurrent())
@@ -3530,6 +3534,7 @@ export async function requestApproval(
           'invalid-request',
           'The account session ended.'
         );
+      session();
     };
     requireCurrent();
     const floorSeen = pqFloorMarkers().load(ctx.userId) !== null;
@@ -3617,19 +3622,20 @@ export async function requestApproval(
       // under its id with new ones (#2618): the approver refuses that, and
       // it would bind other keys to a listed id. It is replaced instead.
       const list = shown?.list ?? account?.list;
-      if (
-        list &&
-        (await certifiedPqKeysLost(ctx, list, device, {
-          assertActive: () => requireActiveKeyContext(ctx)
-        }))
-      )
+      const guard = {
+        assertActive: () => {
+          requireCurrent();
+          requireActiveKeyContext(ctx);
+        }
+      };
+      if (list && (await certifiedPqKeysLost(ctx, list, device, guard)))
         throw new EncryptionFlowError(
           'key-mismatch',
           'This device lost its post-quantum keys, so it can’t be approved under its old name. Replace this device to ask as a new one.'
         );
       requireCurrent();
       pqKeys = requestKeys(
-        devicePqPublicKeys(await getOrCreatePqDeviceKeys(ctx, device))
+        devicePqPublicKeys(await getOrCreatePqDeviceKeys(ctx, device, guard))
       );
       requireCurrent();
     };
