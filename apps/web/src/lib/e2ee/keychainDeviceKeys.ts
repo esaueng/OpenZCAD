@@ -1,10 +1,12 @@
 import {
   importEncryptionPublicKey,
   importSigningPublicKey,
+  primitivesFor,
   type ExternalAgreementKey,
   type ExternalDecapsulationKey,
   type ExternalMlDsaSigningKey,
   type ExternalSigningKey,
+  type GuardOptions,
   type HostGuard
 } from '@openzcad/crypto';
 import {
@@ -41,7 +43,8 @@ import {
  * the host calls it immediately before it dispatches the command.
  */
 export interface KeychainHost {
-  create(): Promise<NativeDeviceKeys>;
+  /** `guard` runs immediately before the host is asked (`HostGuard`). */
+  create(guard?: HostGuard): Promise<NativeDeviceKeys>;
   sign(
     keyId: string,
     message: Uint8Array,
@@ -237,12 +240,14 @@ async function removeLeftoverKeys(host: KeychainHost): Promise<void> {
 /** The `createDeviceKeys` the desktop app uses in place of WebCrypto. */
 export function createKeychainDeviceKeys(
   host: KeychainHost = tauriKeychainHost
-): () => Promise<DeviceKeyPairs> {
-  return async () => {
+): (guard?: GuardOptions) => Promise<DeviceKeyPairs> {
+  return async (guard) => {
+    const p = primitivesFor(guard);
     await removeLeftoverKeys(host);
+    p.check();
     let created: NativeDeviceKeys;
     try {
-      created = await host.create();
+      created = await host.create(p.hostGuard);
     } catch (error) {
       if (error instanceof NativeDeviceKeysError && error.keyId !== null) {
         const keyIds = leftoverKeys.get(host) ?? new Set<string>();
@@ -252,6 +257,8 @@ export function createKeychainDeviceKeys(
       throw error;
     }
     try {
+      // Keys the host made after the operation ended go again at once.
+      p.check();
       return await keyPairs(
         host,
         created.keyId,
@@ -417,6 +424,7 @@ export function deviceKeyStore(): DeviceKeyStore {
 
 /** This app's key factory: native on desktop, WebCrypto's default otherwise. */
 export function deviceKeyFactory():
-  (() => Promise<DeviceKeyPairs>) | undefined {
+  | ((guard?: GuardOptions) => Promise<DeviceKeyPairs>)
+  | undefined {
   return isDesktopApp() ? createKeychainDeviceKeys() : undefined;
 }

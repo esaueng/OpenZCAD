@@ -4847,4 +4847,92 @@ describe('key work that continues after a lock (#2646 final re-check)', () => {
     expect(await pqKeys.loadKeys(USER)).toBeNull();
     expect((await f.laptop.api.listApprovals()).approvals).toHaveLength(0);
   });
+
+  it('3. a requester makes no second device key, and keeps no Keychain keys, once the session ends (#2776 review 1)', async () => {
+    const f = await switched();
+    lockAccount(USER);
+    // A browser: the session ends while its ECDSA pair is generated.
+    const browser: E2eeContext = {
+      ...f.laptop,
+      store: memoryDeviceStore(),
+      pqKeys: memoryPqKeyStore(),
+      contactPins: memoryContactPins()
+    };
+    const subtle = crypto.subtle;
+    const generateKey = subtle.generateKey.bind(subtle) as (
+      ...args: unknown[]
+    ) => Promise<unknown>;
+    const generated = vi
+      .spyOn(subtle, 'generateKey')
+      .mockImplementation(((...args: unknown[]) => {
+        beginKeySessionTeardown();
+        return generateKey(...args);
+      }) as typeof subtle.generateKey);
+    try {
+      await expect(requestApproval(browser, null, 'Phone')).rejects.toThrow(
+        /session ended/
+      );
+      // The unlock pair was never started.
+      expect(generated).toHaveBeenCalledTimes(1);
+    } finally {
+      generated.mockRestore();
+    }
+    expect(await browser.store.loadDevice(USER)).toBeNull();
+
+    // A Mac: no command is dispatched once the guard fails, and keys the
+    // host made as the session ended are removed again.
+    allowKeySession(getKeySessionRevision());
+    const keychain = fakeKeychainHost();
+    const create = vi.spyOn(keychain.host, 'create');
+    const remove = vi.spyOn(keychain.host, 'remove');
+    const make = createKeychainDeviceKeys(keychain.host);
+    await expect(
+      make({
+        assertActive: () => {
+          throw new Error('The encryption session ended.');
+        }
+      })
+    ).rejects.toThrow('session ended');
+    expect(create).not.toHaveBeenCalled();
+    let ended = false;
+    create.mockImplementation(async (guard) => {
+      guard?.();
+      const made = await fakeKeychainHost().host.create();
+      ended = true;
+      return made;
+    });
+    await expect(
+      make({
+        assertActive: () => {
+          if (ended) throw new Error('The encryption session ended.');
+        }
+      })
+    ).rejects.toThrow('session ended');
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(remove).toHaveBeenCalledTimes(1);
+  });
+
+  it('3. a requester stores no post-quantum key record once the session ends as it writes (#2776 review 2)', async () => {
+    const f = await switched();
+    lockAccount(USER);
+    const pqKeys = memoryPqKeyStore();
+    const phone: E2eeContext = {
+      ...f.laptop,
+      store: memoryDeviceStore(),
+      contactPins: memoryContactPins(),
+      pqKeys: {
+        ...pqKeys,
+        replaceKeysIfCurrent: (expected, next, assertActive) => {
+          // Sign-out starts while the write waits for its read.
+          beginKeySessionTeardown();
+          return pqKeys.replaceKeysIfCurrent(expected, next, assertActive);
+        }
+      }
+    };
+    await expect(requestApproval(phone, null, 'Phone')).rejects.toThrow(
+      /session ended/
+    );
+    expect(await pqKeys.loadKeys(USER)).toBeNull();
+    expect((await f.laptop.api.listApprovals()).approvals).toHaveLength(0);
+  });
 });
