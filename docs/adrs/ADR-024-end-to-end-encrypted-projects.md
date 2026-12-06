@@ -5715,9 +5715,9 @@ is safe whatever the server serves.
     and accepted by every browser. Its successor would be C + 1, which the
     client refuses to sign and the Worker refuses to store, so no record
     exists that one side admits and the other refuses. While the stored
-    row is below C and a device's own pin is below C, that device can
-    always write a successor to the stored row. Honest writes rise by one
-    per choice and never reach C.
+    sequence its latest read reports is below C and its own pin is below
+    C, a device can always write a successor to the stored row. Honest
+    writes rise by one per choice and never reach C.
   - **The write floor comes from the latest read.** A write signs one past
     the higher of the pin and the stored sequence of the device's latest
     read. It never uses a sequence an earlier read left in an open view's
@@ -5775,7 +5775,11 @@ The failure cases it still has:
    and to revoke on any device within reach. Asking again after a set time
    (say 30 days) would bound this window. That is an owner option, not
    part of the recommendation. A rotation does not end the window either,
-   when the server refuses the re-MAC (above).
+   when the server refuses the re-MAC (above). A genuine revocation above
+   the ceiling (signed by a tab still running a version from before the
+   ceiling, and stored by a server that ignores the bound) is refused as
+   unverified, which leaves the grant exactly as a withheld revocation
+   would: this case, not a new one.
 2. **The user is the anchor.** A user who clicks Allow on a new device
    after revoking elsewhere has allowed again. The dialog must say nothing
    the server supplies about an earlier choice, and Settings must not show
@@ -5828,11 +5832,14 @@ The failure cases it still has:
      when a floor cannot be stored, the assistant keeps it in that tab's
      memory and checks it at send time, and an open tab can still finish
      verifying an answer it read before the row was deleted and write the
-     pin at C again. So the order is: delete the row, close every tab of
-     the app on that device, clear the stored state, then open the app
-     again. No in-app control clears this state today. Clearing the site's stored
-     data does, but it also removes the device's key, so the device must
-     unlock again.
+     pin at C again. So the order is: close every tab of the app on each
+     affected device, so no verification or write is still in flight;
+     delete the row; clear the stored state; then open the app again. A
+     write at C that still arrives after the deletion recreates the row,
+     which is this failure case again, and the incident repeats. No in-app
+     control clears this state today. Clearing the site's stored data
+     does, but it also removes the device's key, so the device must unlock
+     again.
 
 ### Acceptance criteria
 
@@ -6064,3 +6071,19 @@ text, and all were fixed:
 4. "As today" overstated the current signing input: `verify` reports a
    mismatched record's own sequence as the write floor. The text now says
    what the stored sequence is.
+
+A re-check of those fixes (`gpt-6.2-sol`, high effort, default tier)
+found the refresh and tab-closing fixes correct and reported two blocking
+and one non-blocking finding. Both blocking findings fall within what the
+owner accepted, so they are recorded as accepted residuals, not fixed:
+
+1. A tab still running the version before the ceiling can sign a genuine
+   revocation above C for a server that ignores the bound; an updated
+   browser refuses it and keeps its grant. To that browser this is a
+   withheld revocation: failure case 1 (freshness). Failure case 1 now
+   says so.
+2. A write at C delayed past the operator's deletion recreates the row at
+   C: failure case 6 again. The recovery order now closes every affected
+   device's tabs before the deletion, which narrows it.
+3. (Non-blocking) The boundary guarantee now uses the stored sequence the
+   read reports, which can include a mismatched record's own sequence.
