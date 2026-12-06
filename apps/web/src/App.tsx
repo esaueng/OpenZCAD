@@ -118,7 +118,10 @@ import {
   topologyReferenceRepairCommand,
   withCarriedSelections
 } from './lib/topologyReferenceRepairs';
-import { fragileSelectionAdvisory } from './lib/fragileSelections';
+import {
+  fragileAdvisoryDelivery,
+  fragileSelectionNotice
+} from './lib/fragileSelections';
 import {
   parameterMinimums,
   parameterInputError,
@@ -1268,6 +1271,7 @@ import {
   edgeLengthMeasurement,
   labelWithDiameter,
   resizedFaceNameDiameter,
+  sizingFaceName,
   textLabelSegments,
   topologySelectionLabel,
   topologySelectionLabelSegments,
@@ -2590,6 +2594,7 @@ import {
   deleteFeatureToastMessage,
   deleteFeaturesToastMessage,
   statusRepeatedByToast,
+  toastOnDragStart,
   UNDO_FLOOR_TRIMMED_NOTICE,
   UNDO_FLOOR_TRIMMED_REASON,
   type ToastAction,
@@ -5613,6 +5618,16 @@ export function App() {
   // `idle` render it was constructed during.
   const interactionRef = useRef(interaction);
   interactionRef.current = interaction;
+  // A viewport drag clears a text-only notice about the last edit: it is
+  // not about this drag, and it stood over the drag's value bar
+  // (`toastOnDragStart`). The activity log keeps it.
+  const operationDragging =
+    isOperationState(interaction) && interaction.phase === 'dragging';
+  useEffect(() => {
+    if (operationDragging) setToast(toastOnDragStart);
+  }, [operationDragging]);
+  /** Projects told this session that a pick has no stable name. */
+  const fragileAdvisoryToldRef = useRef(new Set<string>());
   // S08: which sketch session this is. Leaving sketch mode starts a new
   // generation, so work planned in one session never lands in the next one,
   // even on the same plane. Counted here, with `interactionRef`, so async
@@ -12391,6 +12406,11 @@ export function App() {
     interaction.mode === 'face' && interaction.op === 'offset-face';
   const resizingCylinder =
     interaction.mode === 'face' && interaction.op === 'resize-cylinder-radius';
+  // The size is the hand's, not the model's: mid-drag, or held at a size
+  // the kernel refused (the drag's own failed phase). A boolean, as above.
+  const cylinderSizeLive =
+    resizingCylinder &&
+    (interaction.phase === 'dragging' || interaction.phase === 'failed');
   // A rim the boolean split into arcs is one closed edge to the user, in
   // the readout, the prompt and the assistant's placeholder alike.
   const edgeSelectionNaming = useMemo(() => {
@@ -12538,23 +12558,30 @@ export function App() {
       );
       // Named from the committed face, measured from the preview: the name's
       // diameter is the measured one, as the line beside it reads, never
-      // the committed size the drag is replacing.
-      // While a drag holds a size the preview has not built (refused, or
-      // still on its way), the name drops its number instead.
+      // the committed size the edit is replacing. While the hand drags a
+      // cylinder's handle the name carries no number at all
+      // (`sizingFaceName`): the value beside it is the one live figure, and
+      // a name that followed the hand rewrote itself on every frame and lost
+      // its number whenever the hand outran the preview.
       const measuredDiameter =
         geometry?.surfaceType === 'cylinder' ? geometry.diameter : undefined;
-      const label = fromSource
-        ? labelWithDiameter(
-            namedLabel,
-            resizingCylinder
-              ? resizedFaceNameDiameter(
-                  measuredDiameter,
-                  currentFaceGeometryPreview?.radius,
-                  cylinderRadiusHandValue.current
-                )
-              : measuredDiameter
-          )
-        : namedLabel;
+      const label =
+        resizingCylinder && cylinderSizeLive
+          ? sizingFaceName(namedLabel)
+          : fromSource
+            ? labelWithDiameter(
+                namedLabel,
+                // Released, until the preview answers for the size the hand
+                // left it at (`resizedFaceNameDiameter`).
+                resizingCylinder
+                  ? resizedFaceNameDiameter(
+                      measuredDiameter,
+                      currentFaceGeometryPreview?.radius,
+                      cylinderRadiusHandValue.current
+                    )
+                  : measuredDiameter
+              )
+            : namedLabel;
       if (
         geometry?.featureType === 'blend' &&
         geometry.blendRadius !== undefined
@@ -12617,6 +12644,7 @@ export function App() {
     representations,
     offsettingFace,
     resizingCylinder,
+    cylinderSizeLive,
     edgeSelectionNaming
   ]);
 
@@ -13872,9 +13900,9 @@ export function App() {
     after: ProjectDocument,
     derived: ProjectDocument['derived'] | undefined
   ): void {
-    let advisory: string | null = null;
+    let notice: { message: string; keys: string[] } | null = null;
     try {
-      advisory = fragileSelectionAdvisory(before, after, {
+      notice = fragileSelectionNotice(before, after, {
         ...(derived ? { derived } : {}),
         carried: new Set(
           derived?.edgeHashRepairs?.map((repair) => repair.featureId) ?? []
@@ -13883,7 +13911,25 @@ export function App() {
     } catch {
       // Advice only: the commit has already landed.
     }
-    if (advisory) announce(advisory);
+    if (notice) {
+      // A pick (step and body) toasts once per project per session
+      // (`fragileAdvisoryDelivery`); a repeat goes to the log alone, and
+      // Diagnostics lists the steps.
+      if (
+        fragileAdvisoryDelivery(
+          fragileAdvisoryToldRef.current,
+          after.projectId,
+          notice.keys
+        ) === 'toast'
+      )
+        announce(notice.message);
+      else
+        recordActivity({
+          level: 'ready',
+          source: 'notice',
+          message: notice.message
+        });
+    }
     const manager = managerRef.current;
     if (!derived || !manager) return;
     // The check lands a moment later. It speaks only about this commit, so

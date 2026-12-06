@@ -166,6 +166,33 @@ export function resizedFaceNameDiameter(
 }
 
 /**
+ * The name of a face the hand is resizing: its diameter dropped.
+ *
+ * The name once followed the drag (a "Cylindrical face Ø85" chip read Ø95,
+ * Ø100, … beside the "Ø 95 mm" value), so the chip rewrote its own name on
+ * every frame and, whenever the hand held a size the preview had not built
+ * yet, lost the number for a frame and put it back (beta recording,
+ * 2026-12). Before that it kept the committed size, which contradicted the
+ * value beside it ("Cylindrical face Ø12 · Ø 23 mm"). The value beside the
+ * name is the one live figure, so for as long as the hand holds the handle
+ * the name says only what the face is; released, it is measured again
+ * ({@link labelWithDiameter}).
+ */
+export function sizingFaceName(
+  segments: readonly LabelSegment[]
+): readonly LabelSegment[] {
+  if (!segments.some((segment) => segment.kind === 'diameter')) {
+    return segments;
+  }
+  const kept = segments.filter((segment) => segment.kind === 'text');
+  const last = kept.at(-1);
+  // The space that stood before the number goes with it.
+  return last?.kind === 'text'
+    ? [...kept.slice(0, -1), { kind: 'text', text: last.text.trimEnd() }]
+    : kept;
+}
+
+/**
  * Names a picked face from its exact surface measurements: directional names
  * for axis-aligned planes, feature names for holes/cylinders, and a stable
  * ordinal as the last resort. Never leaks the raw fingerprint.
