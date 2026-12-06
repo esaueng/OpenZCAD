@@ -5,8 +5,10 @@ import {
   coupledJointLimits,
   createId,
   jointAddError,
+  millimetresPerUnit,
   solveAssembly,
   type AssemblyJoint,
+  type BodyId,
   type AssemblySet,
   type ProjectDocument
 } from '@openzcad/shared';
@@ -15,10 +17,16 @@ import {
   assemblyRuntime,
   getAssemblyRuntime,
   registerAssemblyCommitHandlers,
+  registerAssemblyLoopDriver,
   useAssemblyRuntime,
   type AssemblyJointToolState
 } from './assemblyRuntime';
-import { jointFromTool, nextJointName } from './assemblyView';
+import {
+  assemblyViewParts,
+  jointFromTool,
+  nextJointName
+} from './assemblyView';
+import { driveLoop } from './loopDrive';
 import {
   getAnimatePrefs,
   setAnimatePrefs,
@@ -435,7 +443,28 @@ export function useAssembleWorkspace(
         );
       }
     });
-    return () => registerAssemblyCommitHandlers(null);
+    // AS09: a value set on a closed loop moves the whole loop.
+    registerAssemblyLoopDriver((overrides, driver, mode) => {
+      const document = latest.current.document;
+      const set = document?.assembly;
+      if (!document || !set) return null;
+      const representations = document.derived.bodyRepresentations;
+      const { staleComponents } = assemblyViewParts(
+        document,
+        (bodyId: BodyId) => {
+          const representation = representations[bodyId];
+          return !!representation && !representation.consumed;
+        }
+      );
+      return driveLoop(set, overrides, driver, mode, {
+        millimetresPerUnit: millimetresPerUnit(document.units),
+        staleComponents
+      });
+    });
+    return () => {
+      registerAssemblyCommitHandlers(null);
+      registerAssemblyLoopDriver(null);
+    };
   }, []);
   const shown = useAssemblyRuntime((s) => s.active);
   useAssemblyPlaybackDriver(shown ? app.document?.assembly : undefined);

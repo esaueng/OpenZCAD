@@ -35,6 +35,7 @@ import {
   type FramePickResult
 } from '../../lib/assembly/framePick';
 import { assemblyLengthScale } from '../../lib/assembly/assemblyUi';
+import { loopDragAnchored } from '../../lib/assembly/loopDrive';
 import {
   beginExplodeDrag,
   formatExplodeDragValue,
@@ -544,6 +545,24 @@ export class AssemblyViewport {
       press.blocked = true;
       return;
     }
+    // AS09: in a closed loop only a joint on a fixed axis drags (the axis
+    // the drag reads stays still while the loop moves); a follower's value
+    // is set by name in its details.
+    const below = [...solution.links].find(
+      ([, link]) => link.jointId === joint.id
+    );
+    const upstreamId = below
+      ? below[1].forward
+        ? joint.parent.componentId
+        : joint.child.componentId
+      : null;
+    if (
+      upstreamId &&
+      !loopDragAnchored(view.set, joint.id, upstreamId, view.staleComponents)
+    ) {
+      press.blocked = true;
+      return;
+    }
     const session = beginAssemblyDrag(
       spec,
       {
@@ -592,17 +611,24 @@ export class AssemblyViewport {
         );
     }
     const shown = drag.last;
-    if (shown)
+    if (shown) {
+      // AS09: a closed loop may hold short of the pointer; show where it is.
+      const runtime = getAssemblyRuntime();
+      const held = runtime.loopNotice
+        ? (runtime.editOverrides.get(drag.jointId)?.[drag.session.spec.dof] ??
+          drag.startValue)
+        : undefined;
       this.showChip(
         event,
         formatAssemblyDragValue(
-          shown.value,
+          held ?? shown.value,
           drag.unit,
-          shown.atLimit,
+          held !== undefined ? null : shown.atLimit,
           this.view?.lengthUnit
-        ),
-        shown.atLimit !== null
+        ) + (held !== undefined ? ' · stopped' : ''),
+        shown.atLimit !== null || held !== undefined
       );
+    }
   }
 
   /**

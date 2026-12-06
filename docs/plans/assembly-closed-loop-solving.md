@@ -288,3 +288,35 @@ follows the formulation above, with these choices recorded for review:
   result then says `closed: false` and lists that loop's closing joints in
   `open`. Export, interference and other callers that treat poses as
   authoritative must require `closed`.
+
+## Slice 3 record, first part: driving a loop from Assemble
+
+[`driveLoop`](../../apps/web/src/lib/assembly/loopDrive.ts) connects the
+slice-2 solver to the edit layer. When a drag, a slider or a typed value
+moves a joint motion that belongs to a qualified loop, the solved values of
+every joint in that loop go into the edit layer together. The next sample
+therefore seeds from the last accepted pose. Commit saves the whole loop as
+one undo step through the existing `setAssemblyPose`, and Escape or a
+document change discards it. Rollback works as follows:
+
+- A drag or slider is a gesture. It holds the farthest closed pose the solver
+  reached and explains the stop. Driving it back recovers without starting a
+  new drag.
+- A typed value is atomic: a refusal leaves the edit layer and the document
+  unchanged. A typed request may take 64 continuation steps.
+- `loopNotice` in the runtime carries the diagnostic, which the joint's details
+  show. The drag chip shows the held value marked "stopped".
+
+The view model calls a loop **solved** when its shown values already close it.
+That check runs no corrector iterations, so opening a file never rewrites it.
+A solved closing joint leaves `solution.unsolved` and is shown as following its
+loop. `graphUnsolved` keeps the joint graph's report, which coupling checks
+still read: `coupling:joint-not-solved` stays until coupled loops are solved
+(slice 4). In the viewport, only joints on a fixed axis drag: their upstream
+part is carried by no moving joint of the loop. A follower is set by name in
+its details. Driving the closing joint itself, and Animate sweeps, studies,
+positions and export of loops, remain for slice 4.
+
+The rest of slice 3 is still open. It covers the one-stage scissor lift
+(several closures in one block), a proven redundant constraint, conflicting
+constraints, and a locked but valid pose shown in the panel.

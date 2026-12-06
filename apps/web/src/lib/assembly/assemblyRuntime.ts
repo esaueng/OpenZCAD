@@ -8,10 +8,12 @@ import type {
   AssemblyJointKind,
   AssemblyPlacement,
   AssemblyPlayback,
+  AssemblyLoopDiagnostic,
   BodyId,
   Vector3
 } from '@openzcad/shared';
 import type { GearMeshDraft } from './gearMesh';
+import type { LoopDriveMode, LoopDriveOutcome } from './loopDrive';
 import type { MotionSetupDraft } from './motionSetup';
 
 /**
@@ -155,6 +157,12 @@ export interface AssemblyRuntimeState {
   preview: AssemblyPreviewLayer | null;
   /** `preview`'s id, or null: the one `startPreview` handed out. */
   previewId: number | null;
+  /**
+   * AS09: why the last value set on a closed loop stopped short or was
+   * refused; null after one that moved as asked, and when the edit values
+   * are cleared. The edit layer then holds the last closed pose.
+   */
+  loopNotice: AssemblyLoopDiagnostic | null;
 }
 
 export interface AssemblyPreviewLayer {
@@ -208,7 +216,8 @@ const INITIAL: AssemblyRuntimeState = {
   exploded: false,
   explodeOverrides: new Map(),
   preview: null,
-  previewId: null
+  previewId: null,
+  loopNotice: null
 };
 
 let state: AssemblyRuntimeState = INITIAL;
@@ -226,6 +235,18 @@ export type StudyPoseSink = (
   moved: readonly AssemblyCouplingEnd[]
 ) => boolean;
 let studyPoseSink: StudyPoseSink | null = null;
+
+/**
+ * AS09: moves a closed loop with one of its joint motions (registered by
+ * the workspace, which knows the document). Null when the motion is in no
+ * loop it solves: the value is then set on its own.
+ */
+export type AssemblyLoopDriver = (
+  editOverrides: ReadonlyMap<string, readonly number[]>,
+  driver: AssemblyCouplingEnd & { value: number },
+  mode: LoopDriveMode
+) => LoopDriveOutcome | null;
+let loopDriver: AssemblyLoopDriver | null = null;
 let lastPreviewId = 0;
 
 function emit(next: AssemblyRuntimeState): void {
@@ -285,6 +306,12 @@ export function registerAssemblyCommitHandlers(
   next: AssemblyCommitHandlers | null
 ): void {
   handlers = next;
+}
+
+export function registerAssemblyLoopDriver(
+  next: AssemblyLoopDriver | null
+): void {
+  loopDriver = next;
 }
 
 /** The open motion study timeline registers itself while it can edit. */
@@ -358,19 +385,37 @@ export const assemblyRuntime = {
   setOverride(
     jointId: string,
     values: readonly number[] | null,
-    dof?: number
+    dof?: number,
+    mode: LoopDriveMode = 'gesture'
   ): void {
     // An edit during a preview starts from the saved pose: it drops the
     // preview, and the transient values under it, rather than build on them.
     const previewing = state.preview !== null;
-    const overrides = previewing ? new Map() : new Map(state.editOverrides);
-    if (values) overrides.set(jointId, [...values]);
+    let overrides = previewing
+      ? new Map<string, readonly number[]>()
+      : new Map(state.editOverrides);
+    let loopNotice: AssemblyLoopDiagnostic | null = null;
+    // AS09: a motion in a closed loop moves the whole loop, or stops at
+    // the last closed pose (a gesture), or changes nothing (a typed value).
+    const looped =
+      values && dof !== undefined && loopDriver
+        ? loopDriver(overrides, { jointId, dof, value: values[dof] ?? 0 }, mode)
+        : null;
+    if (looped) {
+      overrides = looped.overrides;
+      loopNotice = looped.notice;
+    } else if (values) overrides.set(jointId, [...values]);
     else overrides.delete(jointId);
     if (!values || dof === undefined) {
       patch(
         previewing
-          ? { editOverrides: overrides, editDrivers: [], moved: [] }
-          : { editOverrides: overrides }
+          ? {
+              editOverrides: overrides,
+              editDrivers: [],
+              moved: [],
+              loopNotice
+            }
+          : { editOverrides: overrides, loopNotice }
       );
       return;
     }
@@ -383,10 +428,16 @@ export const assemblyRuntime = {
             { jointId, dof },
             ...list.filter((d) => d.jointId !== jointId || d.dof !== dof)
           ];
+    // A refused typed value leaves the edit layer as it was.
+    if (looped?.notice && mode === 'typed') {
+      patch({ editOverrides: overrides, loopNotice });
+      return;
+    }
     patch({
       editOverrides: overrides,
       editDrivers: toFront(previewing ? [] : state.editDrivers),
-      moved: toFront(previewing ? [] : state.moved)
+      moved: toFront(previewing ? [] : state.moved),
+      loopNotice
     });
   },
   /**
@@ -455,13 +506,15 @@ export const assemblyRuntime = {
     if (
       state.editOverrides.size === 0 &&
       state.placementOverrides.size === 0 &&
-      state.preview === null
+      state.preview === null &&
+      state.loopNotice === null
     )
       return;
     patch({
       editOverrides: new Map(),
       placementOverrides: new Map(),
-      preview: null
+      preview: null,
+      loopNotice: null
     });
   },
   /**

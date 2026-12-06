@@ -76,12 +76,14 @@ function NumberField({
   label,
   unit,
   lengthUnit,
+  disabled = false,
   onCommit
 }: {
   value: number;
   label: string;
   unit?: AssemblyDofUnit;
   lengthUnit?: UnitSystem;
+  disabled?: boolean;
   onCommit(value: number): void;
 }) {
   const shown = Number((Math.round(value * 1000) / 1000).toString());
@@ -91,7 +93,9 @@ function NumberField({
     const parsed = Number(draft.trim());
     if (draft.trim() !== '' && Number.isFinite(parsed) && parsed !== shown)
       onCommit(parsed);
-    else setDraft(String(shown));
+    // A refused value (AS09: a loop that cannot reach it) leaves the shown
+    // value unchanged, so put it back; an accepted one re-renders over it.
+    setDraft(String(shown));
   };
   return (
     <span className="assembly-number">
@@ -100,6 +104,7 @@ function NumberField({
         inputMode="decimal"
         aria-label={label}
         value={draft}
+        disabled={disabled}
         onChange={(event) => setDraft(event.target.value)}
         onBlur={commit}
         onKeyDown={(event) => {
@@ -195,6 +200,20 @@ export function JointDetails({
   const units = ASSEMBLY_JOINT_DOFS[joint.kind];
   const values = model.solution.values.get(joint.id) ?? joint.values;
   const unsolved = model.solution.unsolved.get(joint.id) ?? null;
+  // AS09: a solved loop's closing joint follows the loop; it is set by
+  // driving another joint of the loop (a closing-joint driver comes later).
+  const followsLoop = model.loops.solved.has(joint.id);
+  const loopNotice = useAssemblyRuntime((s) => s.loopNotice);
+  const notice =
+    loopNotice && loopNotice.joints.includes(joint.id) ? loopNotice : null;
+  const fixed = unsolved !== null || followsLoop;
+  // A joint of a loop this slice solves: playback would skip the loop, so
+  // it is driven by hand only (studies and sweeps of loops come later).
+  const inSolvedLoop = model.loops.blocks.some(
+    (block) =>
+      block.joints.includes(joint.id) &&
+      block.diagnostic?.code !== 'loop:unsupported'
+  );
   const playing = playback?.kind === 'joint' && playback.jointId === joint.id;
   const couplings = couplingsOfJoint(model.set, joint.id);
   // AS08: the inline form that couples this joint, or edits one coupling.
@@ -209,7 +228,7 @@ export function JointDetails({
     joint.kind !== 'ball' &&
     units.length > 0 &&
     unsolved === null &&
-    couplingTargets(model.set, joint, model.solution.unsolved).length > 0;
+    couplingTargets(model.set, joint, model.graphUnsolved).length > 0;
   // Read the gears only for a joint that is coupled.
   const coupled = couplings.length > 0;
   const gears = useMemo(
@@ -222,11 +241,15 @@ export function JointDetails({
     limits: coupledJointLimits(model.set, joint)
   });
 
-  const preview = (dof: number, value: number) => {
+  const preview = (
+    dof: number,
+    value: number,
+    mode: 'gesture' | 'typed' = 'gesture'
+  ) => {
     if (playback) assemblyRuntime.stop();
     const next = [...values];
     next[dof] = value;
-    assemblyRuntime.setOverride(joint.id, next, dof);
+    assemblyRuntime.setOverride(joint.id, next, dof, mode);
   };
   const commit = () => assemblyRuntime.commitOverrides();
 
@@ -253,6 +276,20 @@ export function JointDetails({
         <p className="assembly-banner" role="status">
           <TriangleAlert size={14} aria-hidden="true" />
           <span>Can’t move: {unsolvedReasonText(unsolved)}.</span>
+        </p>
+      ) : null}
+      {followsLoop ? (
+        <p className="assembly-recording" role="note">
+          <span>
+            Closes a loop and follows it: drive another joint of the loop to
+            move it.
+          </span>
+        </p>
+      ) : null}
+      {notice ? (
+        <p className="assembly-banner" role="status">
+          <TriangleAlert size={14} aria-hidden="true" />
+          <span>{notice.message}</span>
         </p>
       ) : null}
       {study ? (
@@ -289,7 +326,7 @@ export function JointDetails({
                 max={range.max}
                 step={unit === 'deg' ? 0.5 : lengthScale.step}
                 value={value}
-                disabled={unsolved !== null}
+                disabled={fixed}
                 onChange={(event) =>
                   preview(dof, Number(event.currentTarget.value))
                 }
@@ -302,8 +339,9 @@ export function JointDetails({
                 unit={unit}
                 lengthUnit={lengthUnit}
                 label={label}
+                disabled={followsLoop}
                 onCommit={(next) => {
-                  preview(dof, next);
+                  preview(dof, next, 'typed');
                   commit();
                 }}
               />
@@ -418,7 +456,7 @@ export function JointDetails({
         <JointCouplingEditor
           key={couplingForm.mode === 'edit' ? couplingForm.couplingId : 'new'}
           set={model.set}
-          unsolved={model.solution.unsolved}
+          unsolved={model.graphUnsolved}
           joint={joint}
           {...(editedCoupling ? { coupling: editedCoupling } : {})}
           lengthUnit={lengthUnit}
@@ -447,8 +485,15 @@ export function JointDetails({
           <button
             type="button"
             className="primary assembly-play"
-            disabled={!playing && (sweepReason !== null || unsolved !== null)}
-            title={sweepReason ?? undefined}
+            disabled={
+              !playing &&
+              (sweepReason !== null || unsolved !== null || inSolvedLoop)
+            }
+            title={
+              inSolvedLoop
+                ? 'A joint of a closed loop is moved by hand for now.'
+                : (sweepReason ?? undefined)
+            }
             onClick={() =>
               playing
                 ? assemblyRuntime.stop()

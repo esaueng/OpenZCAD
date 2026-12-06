@@ -1,0 +1,396 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import { CommandManager, commandFactories } from '@openzcad/command-system';
+import { createProjectDocument } from '@openzcad/document-core';
+import {
+  LOOP_CLOSURE_ANGULAR_TOLERANCE_RAD,
+  LOOP_CLOSURE_LINEAR_TOLERANCE_MM,
+  assemblyLoopClosureGaps,
+  solveAssembly,
+  toUserId,
+  transformPoint,
+  type AssemblyFrame,
+  type AssemblyJoint,
+  type BodyId,
+  type ProjectDocument,
+  type Vector3
+} from '@openzcad/shared';
+import {
+  assemblyRuntime,
+  getAssemblyRuntime,
+  registerAssemblyCommitHandlers,
+  registerAssemblyLoopDriver
+} from './assemblyRuntime';
+import { buildAssemblyView } from './assemblyView';
+import { driveLoop, loopDragAnchored, loopStatus } from './loopDrive';
+import { withLiveBodies } from '../../test/assemblyFixture';
+
+/**
+ * AS09 slice 3: a planar four-bar driven from Assemble. The loop moves as
+ * one through the edit layer, holds its last closed pose at a stop, refuses
+ * an unreachable typed value without changing anything, commits every loop
+ * joint as one undo step, and reopens in the mode it was saved in. Oracle:
+ * the coupler tip is an intersection of circles about the crank tip and
+ * the rocker pivot (docs/plans/assembly-closed-loop-solving.md, slice 2).
+ * Lengths mm, angles degrees. Oracle points within 1e-4 mm (the solver
+ * polishes to 1e-3 of its 0.001 mm acceptance target).
+ */
+const DEG = Math.PI / 180;
+const ORACLE_MM = 1e-4;
+const v = (x: number, y: number, z = 0): Vector3 => ({ x, y, z });
+const frame = (origin: Vector3): AssemblyFrame => ({
+  origin,
+  zAxis: v(0, 0, 1),
+  xAxis: v(1, 0, 0)
+});
+
+function oracle(
+  links: readonly [number, number, number, number],
+  thetaDeg: number,
+  branch: 1 | -1
+): Vector3 | null {
+  const [a, b, c, d] = links;
+  const A = v(a * Math.cos(thetaDeg * DEG), a * Math.sin(thetaDeg * DEG));
+  const e = Math.hypot(d - A.x, -A.y);
+  const along = (b * b - c * c + e * e) / (2 * e);
+  const h2 = b * b - along * along;
+  if (h2 < 0) return null;
+  const ux = (d - A.x) / e;
+  const uy = -A.y / e;
+  const h = branch * Math.sqrt(h2);
+  return v(A.x + along * ux - h * uy, A.y + along * uy + h * ux);
+}
+
+const angle = (p: Vector3) => Math.atan2(p.y, p.x) / DEG;
+
+/** A grounded four-bar document built through the commands. */
+function fourBarDocument(
+  links: readonly [number, number, number, number],
+  thetaDeg: number,
+  branch: 1 | -1,
+  options: { rockerLimit?: number; tieOffset?: number } = {}
+) {
+  const [a, b, c, d] = links;
+  const manager = new CommandManager(
+    createProjectDocument('Four-bar', toUserId('user_loop'))
+  );
+  const names = ['Ground', 'Crank', 'Coupler', 'Rocker'];
+  for (const name of names)
+    manager.execute(
+      commandFactories.addPrimitive({
+        name,
+        primitiveKind: 'box',
+        dimensions: { width: 2, height: 2, depth: 2 }
+      })
+    );
+  const bodies = manager.document.bodyOrder;
+  manager.execute(
+    commandFactories.addAssemblyComponents({
+      components: ['ground', 'crank', 'coupler', 'rocker'].map((id, i) => ({
+        componentId: id,
+        name: names[i] as string,
+        bodyId: bodies[i] as BodyId,
+        grounded: id === 'ground'
+      }))
+    })
+  );
+  const P = oracle(links, thetaDeg, branch) as Vector3;
+  const A = v(a * Math.cos(thetaDeg * DEG), a * Math.sin(thetaDeg * DEG));
+  const coupler = angle(v(P.x - A.x, P.y - A.y));
+  const rocker = angle(v(P.x - d, P.y));
+  const joint = (
+    id: string,
+    parent: [string, Vector3],
+    child: [string, Vector3],
+    value: number,
+    limit: { min: number; max: number } | null = null
+  ): AssemblyJoint => ({
+    id,
+    name: id,
+    kind: 'revolute',
+    parent: { componentId: parent[0], frame: frame(parent[1]) },
+    child: { componentId: child[0], frame: frame(child[1]) },
+    values: [value],
+    limits: [limit]
+  });
+  const limit = options.rockerLimit;
+  for (const j of [
+    joint('crank', ['ground', v(0, 0)], ['crank', v(0, 0)], thetaDeg),
+    joint(
+      'coupler',
+      ['crank', v(a, 0)],
+      ['coupler', v(0, 0)],
+      coupler - thetaDeg
+    ),
+    joint(
+      'rocker',
+      ['ground', v(d, 0)],
+      ['rocker', v(0, 0)],
+      rocker,
+      limit === undefined ? null : { min: rocker - limit, max: rocker + limit }
+    ),
+    joint(
+      'tie',
+      ['coupler', v(b, 0)],
+      ['rocker', v(c, 0)],
+      rocker - coupler + (options.tieOffset ?? 0)
+    )
+  ])
+    manager.execute(commandFactories.addAssemblyJoint({ joint: j }));
+  const live = () =>
+    withLiveBodies(
+      manager.document,
+      Object.fromEntries(bodies.map((id, i) => [id, names[i] as string]))
+    );
+  return { manager, live, links };
+}
+
+/** Registers the loop driver and commit handler the workspace would. */
+function attach(doc: () => ProjectDocument, manager?: CommandManager) {
+  registerAssemblyLoopDriver((overrides, driver, mode) => {
+    const set = doc().assembly;
+    return set
+      ? driveLoop(set, overrides, driver, mode, { millimetresPerUnit: 1 })
+      : null;
+  });
+  const commits: Record<string, number[]>[] = [];
+  registerAssemblyCommitHandlers({
+    commitPose(values) {
+      commits.push(values);
+      manager?.execute(commandFactories.setAssemblyPose({ values }));
+    },
+    createJoint() {}
+  });
+  return commits;
+}
+
+function view(document: ProjectDocument) {
+  const runtime = getAssemblyRuntime();
+  const model = buildAssemblyView(document, {
+    overrides: runtime.overrides,
+    drivers: runtime.drivers,
+    placementOverrides: runtime.placementOverrides,
+    selectedJointId: null,
+    jointTool: null
+  });
+  if (!model) throw new Error('no assembly');
+  return model;
+}
+
+function couplerTip(model: ReturnType<typeof view>, b: number): Vector3 {
+  return transformPoint(
+    model.solution.poses.get('coupler') as NonNullable<
+      ReturnType<typeof model.solution.poses.get>
+    >,
+    v(b, 0)
+  );
+}
+
+function expectNear(
+  actual: Vector3,
+  expected: Vector3 | null,
+  tol = ORACLE_MM
+) {
+  expect(expected).not.toBeNull();
+  const e = expected as Vector3;
+  expect(
+    Math.hypot(actual.x - e.x, actual.y - e.y, actual.z - e.z)
+  ).toBeLessThanOrEqual(tol);
+}
+
+function expectClosedView(model: ReturnType<typeof view>) {
+  expect(model.loops.solved.has('tie')).toBe(true);
+  expect(model.solution.unsolved.has('tie')).toBe(false);
+  expect(model.graphUnsolved.get('tie')).toBe('loop');
+  expect(model.glyphs.find((g) => g.jointId === 'tie')?.unsolved).toBeNull();
+  for (const gap of assemblyLoopClosureGaps(model.set, model.solution.values, [
+    'tie'
+  ]).values()) {
+    expect(gap.linear).toBeLessThanOrEqual(LOOP_CLOSURE_LINEAR_TOLERANCE_MM);
+    expect(gap.angular).toBeLessThanOrEqual(LOOP_CLOSURE_ANGULAR_TOLERANCE_RAD);
+  }
+}
+
+const crankShown = () => getAssemblyRuntime().editOverrides.get('crank')?.[0];
+
+afterEach(() => {
+  registerAssemblyLoopDriver(null);
+  registerAssemblyCommitHandlers(null);
+  assemblyRuntime.reset();
+});
+
+describe('driving a closed four-bar from Assemble (AS09 slice 3)', () => {
+  const grashof = [20, 70, 50, 60] as const;
+  const triple = [40, 30, 45, 60] as const;
+  const reach =
+    Math.acos((40 ** 2 + 60 ** 2 - (30 + 45) ** 2) / (2 * 40 * 60)) / DEG;
+
+  it('shows a saved closed loop as solved and turns it continuously both ways', () => {
+    const { live } = fourBarDocument(grashof, 0, 1);
+    const document = live();
+    attach(() => document);
+    expectClosedView(view(document));
+    // Two turns forward, then back past the start: the axis reverses and
+    // the crank stays unwrapped.
+    const path = [
+      ...Array.from({ length: 144 }, (_, i) => (i + 1) * 5),
+      ...Array.from({ length: 216 }, (_, i) => 720 - (i + 1) * 5)
+    ];
+    for (const theta of path) {
+      assemblyRuntime.setOverride('crank', [theta], 0);
+      expect(getAssemblyRuntime().loopNotice).toBeNull();
+      expect(crankShown()).toBeCloseTo(theta, 9);
+      const model = view(document);
+      expectNear(couplerTip(model, grashof[1]), oracle(grashof, theta, 1));
+    }
+    expectClosedView(view(document));
+  });
+
+  it('holds the last closed pose at a reach bound, oscillates near it, and recovers', () => {
+    const { live } = fourBarDocument(triple, 80, 1);
+    const document = live();
+    attach(() => document);
+    for (let theta = 82; theta <= 110; theta += 2)
+      assemblyRuntime.setOverride('crank', [theta], 0);
+    const notice = getAssemblyRuntime().loopNotice;
+    expect(notice?.code).toBe('loop:singular');
+    expect(notice?.joints).toContain('crank');
+    const held = crankShown() as number;
+    expect(held).toBeLessThanOrEqual(reach);
+    expect(held).toBeGreaterThan(reach - 0.05);
+    expectNear(
+      couplerTip(view(document), triple[1]),
+      oracle(triple, held, 1),
+      ORACLE_MM * 10
+    );
+    // Oscillating across the stop never leaves the branch.
+    for (const theta of [
+      reach - 1,
+      reach + 1,
+      reach - 0.5,
+      reach + 3,
+      reach - 2
+    ]) {
+      assemblyRuntime.setOverride('crank', [theta], 0);
+      const shown = crankShown() as number;
+      expect(shown).toBeLessThanOrEqual(reach);
+      expectNear(
+        couplerTip(view(document), triple[1]),
+        oracle(triple, shown, 1),
+        ORACLE_MM * 10
+      );
+    }
+    expect(crankShown()).toBeCloseTo(reach - 2, 9);
+    expect(getAssemblyRuntime().loopNotice).toBeNull();
+  });
+
+  it('stops at a limit on a following joint and releases when reversed', () => {
+    const { live } = fourBarDocument(grashof, 0, 1, { rockerLimit: 2 });
+    const document = live();
+    attach(() => document);
+    for (let theta = 2; theta <= 90; theta += 2)
+      assemblyRuntime.setOverride('crank', [theta], 0);
+    const notice = getAssemblyRuntime().loopNotice;
+    expect(notice?.code).toBe('loop:over-constrained');
+    expect(notice?.bound?.jointId).toBe('rocker');
+    const held = crankShown() as number;
+    expectClosedView(view(document));
+    assemblyRuntime.setOverride('crank', [held - 4], 0);
+    expect(getAssemblyRuntime().loopNotice).toBeNull();
+    expect(crankShown()).toBeCloseTo(held - 4, 9);
+  });
+
+  it('cancels back to the saved pose', () => {
+    const { live } = fourBarDocument(triple, 80, 1);
+    const document = live();
+    attach(() => document);
+    assemblyRuntime.setOverride('crank', [120], 0);
+    expect(getAssemblyRuntime().loopNotice).not.toBeNull();
+    assemblyRuntime.clearOverrides();
+    expect(getAssemblyRuntime().editOverrides.size).toBe(0);
+    expect(getAssemblyRuntime().loopNotice).toBeNull();
+    expectNear(couplerTip(view(document), triple[1]), oracle(triple, 80, 1));
+  });
+
+  it('refuses an unreachable typed value without changing anything', () => {
+    const { live } = fourBarDocument(triple, 80, 1);
+    const document = live();
+    const commits = attach(() => document);
+    assemblyRuntime.setOverride('crank', [130], 0, 'typed');
+    expect(getAssemblyRuntime().loopNotice?.code).toBe('loop:singular');
+    expect(getAssemblyRuntime().editOverrides.size).toBe(0);
+    assemblyRuntime.commitOverrides();
+    expect(commits).toEqual([]);
+    // A reachable typed value far away goes through in one request.
+    assemblyRuntime.setOverride('crank', [-60], 0, 'typed');
+    expect(getAssemblyRuntime().loopNotice).toBeNull();
+    expect(crankShown()).toBeCloseTo(-60, 9);
+    expectNear(couplerTip(view(document), triple[1]), oracle(triple, -60, 1));
+  });
+
+  for (const branch of [1, -1] as const) {
+    it(`commits the whole loop as one undo step and reopens on the ${branch > 0 ? 'upper' : 'lower'} branch`, () => {
+      const { manager, live, links } = fourBarDocument(grashof, 10, branch);
+      const before = structuredClone(manager.document.assembly?.joints);
+      attach(() => live(), manager);
+      for (let theta = 15; theta <= 120; theta += 5)
+        assemblyRuntime.setOverride('crank', [theta], 0);
+      assemblyRuntime.commitOverrides();
+      const saved = manager.document.assembly?.joints ?? [];
+      // Every loop joint moved and saved together.
+      for (const id of ['crank', 'coupler', 'rocker', 'tie'])
+        expect(saved.find((j) => j.id === id)?.values).not.toEqual(
+          before?.find((j) => j.id === id)?.values
+        );
+      expect(saved.find((j) => j.id === 'crank')?.values[0]).toBeCloseTo(
+        120,
+        9
+      );
+      // Reopen from the saved file: same mode, closed, nothing rewritten.
+      const reopened = JSON.parse(JSON.stringify(live())) as ProjectDocument;
+      assemblyRuntime.reset();
+      const model = view(reopened);
+      expectClosedView(model);
+      expectNear(couplerTip(model, links[1]), oracle(links, 120, branch));
+      // One undo puts back the whole loop.
+      manager.undo();
+      expect(manager.document.assembly?.joints.map((j) => j.values)).toEqual(
+        before?.map((j) => j.values)
+      );
+    });
+  }
+
+  it('leaves an open saved loop not solved, and never rewrites it on open', () => {
+    const { live } = fourBarDocument(grashof, 30, 1, { tieOffset: 3 });
+    const document = live();
+    const model = view(document);
+    expect(model.loops.solved.size).toBe(0);
+    expect(model.solution.unsolved.get('tie')).toBe('loop');
+    expect(
+      document.assembly?.joints.find((j) => j.id === 'tie')?.values
+    ).toEqual(live().assembly?.joints.find((j) => j.id === 'tie')?.values);
+    // Driving it closes it from its saved values.
+    attach(() => document);
+    assemblyRuntime.setOverride('crank', [32], 0);
+    expect(getAssemblyRuntime().loopNotice).toBeNull();
+    expectClosedView(view(document));
+  });
+
+  it('drags only joints whose axis stays still while the loop moves', () => {
+    const { live } = fourBarDocument(grashof, 30, 1);
+    const set = live().assembly;
+    if (!set) throw new Error('no assembly');
+    expect(loopDragAnchored(set, 'crank', 'ground')).toBe(true);
+    expect(loopDragAnchored(set, 'rocker', 'ground')).toBe(true);
+    // The coupler pivot rides on the crank.
+    expect(loopDragAnchored(set, 'coupler', 'crank')).toBe(false);
+    const status = loopStatus(
+      set,
+      new Map(set.joints.map((j) => [j.id, j.values])),
+      {
+        millimetresPerUnit: 1
+      }
+    );
+    expect([...status.solved]).toEqual(['tie']);
+    expect(solveAssembly(set).unsolved.get('tie')).toBe('loop');
+  });
+});
