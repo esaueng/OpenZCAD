@@ -102,6 +102,11 @@ export function isLiveAssemblyBody(
 interface StandardPartRow {
   designation: string;
   count: number;
+  /**
+   * In a hole, with no build of this part to say how many bores it stands
+   * in or at what length: `count` and `designation` are not known.
+   */
+  uncounted: boolean;
 }
 
 function standardPartRow(
@@ -130,7 +135,8 @@ function standardPartRow(
   return {
     designation:
       distinct.length > 1 ? `${designation} (mixed lengths)` : designation,
-    count: Math.max(1, lengths.length)
+    count: Math.max(1, lengths.length),
+    uncounted: data.hole !== undefined && built === undefined
   };
 }
 
@@ -230,7 +236,13 @@ export function deriveAssemblyBom(
     const built = (pinned && liveBodyId && pinned.document) || document;
     const { identities, standard, bodyNames } = reading(built);
     const bodyId = liveBodyId ?? component.bodyId;
-    const status = liveBodyId === null ? 'missing' : 'ready';
+    // A row build carries no standard-part build of its own (#2807): a
+    // pinned part in a hole that its row's document cannot count stays
+    // Missing rather than be listed as one part at no length.
+    const status =
+      liveBodyId === null || (pinned && standard.get(bodyId)?.uncounted)
+        ? 'missing'
+        : 'ready';
     const identity = identities.get(bodyId) ?? `body:${bodyId}`;
     // M17: a standard part is listed by its designation, once per part.
     const part = status === 'ready' ? standard.get(bodyId) : undefined;

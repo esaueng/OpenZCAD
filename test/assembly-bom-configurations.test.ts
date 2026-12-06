@@ -21,6 +21,7 @@ import {
 import {
   isFeatureSuppressed,
   toUserId,
+  type FeatureId,
   type BodyId,
   type BodyRepresentation,
   type ProjectDocument
@@ -272,6 +273,46 @@ describe('AS03 BOM of parts pinned to another configuration (#2390)', () => {
     const bom = deriveAssemblyBom(document, undefined, rowParts(document));
     expect(bom.rows.map((row) => [row.name, row.quantity, row.status])).toEqual(
       [['ISO 4762 M6×1 × 20 socket head cap screw', 2, 'ready']]
+    );
+  });
+
+  it('never counts a pinned part in a hole that its row has no standard-part build for', () => {
+    const manager = new CommandManager(createProjectDocument('Rig', owner));
+    manager.execute(
+      commandFactories.standardPartBody({
+        name: 'Screws',
+        partKind: 'screw',
+        system: 'iso',
+        size: 'M6',
+        length: 20,
+        origin: { x: 0, y: 0, z: 0 },
+        axis: { x: 0, y: 0, z: -1 }
+      })
+    );
+    const [screws] = manager.document.bodyOrder as [BodyId];
+    // Inserted in a hole: how many bores and at what length only a build
+    // of this part says, and a row's build carries none (#2807).
+    const inHole = structuredClone(manager.document);
+    const feature = listFeaturesInOrder(inHole).find(
+      (node) => node.bodyId === screws
+    )!;
+    if (feature.data.featureKind !== 'standard-part') throw new Error('kind');
+    feature.data.hole = { featureId: 'feat_hole' as FeatureId };
+    let document = createConfigurations(inHole, { rowId: 'a', name: 'A' });
+    document = addConfigurationRow(document, { rowId: 'b', name: 'B' });
+    document = addAssemblyComponents(document, {
+      components: [
+        { componentId: 's', name: 'Screws', bodyId: screws, grounded: true }
+      ]
+    });
+    // Following the model, it is listed as before.
+    expect(
+      deriveAssemblyBom(built(document)).rows.map((row) => row.status)
+    ).toEqual(['ready']);
+    document = built(pin(document, 's', 'b'));
+    const bom = deriveAssemblyBom(document, undefined, rowParts(document));
+    expect(bom.rows.map((row) => [row.name, row.quantity, row.status])).toEqual(
+      [['Screws (B)', 1, 'missing']]
     );
   });
 });
