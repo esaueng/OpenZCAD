@@ -163,7 +163,7 @@ import {
   type FaceSetTicks,
   screenDragAxis,
   screenDragValue,
-  rayAxisTravel,
+  pointerAxisTravel,
   type ScreenDragAxis,
   GestureRouter,
   HudLayer,
@@ -4983,13 +4983,20 @@ export function ModelViewer({
       /** Pressed while its release validated (`onRetakeLockedHandle`). */
       retaken: boolean;
       /**
-       * Where the press's ray met the handle's radial line, less the radial
-       * delta the handle stood at: the pointer's own ray then places the
-       * handle (`rayAxisTravel`). Null where the line is too foreshortened
-       * to read that way, and the screen mapping above answers instead.
+       * Where the press named along the handle's radial line, less the radial
+       * delta the handle stood at: the pointer's own position then places the
+       * handle (`pointerAxisTravel`). Null where the line is too
+       * foreshortened to read that way, and the screen mapping above answers
+       * instead.
        */
       grabTravel: number | null;
-      fallbackPixelsPerUnit: number;
+      readsFromPointer: boolean;
+      /**
+       * The last radial delta the pointer named. Held while the pointer sits
+       * past the line's vanishing point, where it names nothing in front of
+       * the camera, so the handle stays put instead of jumping.
+       */
+      lastPointerDelta: number | null;
     } | null = null;
     /**
      * Disposable visual-only projection for a recognized cylinder profile. Pointer
@@ -13110,23 +13117,27 @@ export function ModelViewer({
           const projected =
             dx * cylinderRadiusDrag.directionX +
             dy * cylinderRadiusDrag.directionY;
-          // The handle sits where the pointer's ray meets its radial line,
+          // The handle sits where the pointer names along its radial line,
           // so it stays under the hand as the wall grows toward the camera.
           // The press-time screen scale left it drifting well off the
           // pointer at large sizes, with its label under the cursor.
-          if (cylinderRadiusDrag.grabTravel !== null) setRayFromEvent(event);
-          const rayDelta =
-            cylinderRadiusDrag.grabTravel === null
-              ? null
-              : rayAxisTravel(
-                  context.raycaster.ray,
-                  rig.origin,
-                  rig.direction,
-                  cylinderRadiusDrag,
-                  cylinderRadiusDrag.grabTravel
-                );
+          let pointerDelta: number | null = null;
+          if (cylinderRadiusDrag.grabTravel !== null) {
+            const rect = renderer.domElement.getBoundingClientRect();
+            pointerDelta =
+              pointerAxisTravel(
+                { x: event.clientX - rect.left, y: event.clientY - rect.top },
+                context.activeCamera,
+                rect,
+                rig.origin,
+                rig.direction,
+                cylinderRadiusDrag,
+                cylinderRadiusDrag.grabTravel
+              ) ?? cylinderRadiusDrag.lastPointerDelta;
+            cylinderRadiusDrag.lastPointerDelta = pointerDelta;
+          }
           const accumulatedDelta =
-            rayDelta ??
+            pointerDelta ??
             cylinderRadiusDrag.initialRadius -
               cylinderRadiusDrag.originalRadius +
               projected / cylinderRadiusDrag.pixelsPerUnit;
@@ -13852,8 +13863,14 @@ export function ModelViewer({
             armedCylinderRig.direction
           );
           const initialRadius = armedCylinderRig.value();
-          const pressTravel = rayAxisTravel(
-            context.raycaster.ray,
+          const pressRect = renderer.domElement.getBoundingClientRect();
+          const pressTravel = pointerAxisTravel(
+            {
+              x: event.clientX - pressRect.left,
+              y: event.clientY - pressRect.top
+            },
+            context.activeCamera,
+            pressRect,
             armedCylinderRig.origin,
             armedCylinderRig.direction,
             screen,
@@ -13895,7 +13912,8 @@ export function ModelViewer({
               pressTravel === null
                 ? null
                 : pressTravel - (initialRadius - cylinderTarget.originalRadius),
-            fallbackPixelsPerUnit: screen.fallbackPixelsPerUnit
+            readsFromPointer: screen.readsFromPointer,
+            lastPointerDelta: null
           };
           beginCylinderRadiusProxy(cylinderTarget);
           cylinderRadiusDragActiveRef.current = true;
