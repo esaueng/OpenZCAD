@@ -10383,8 +10383,12 @@ export function App() {
     libraryShown && sharePage === null && openingProject === null;
   const importQuestionHostedRef = useRef(importQuestionHosted);
   importQuestionHostedRef.current = importQuestionHosted;
+  // Counts departures from the Library: an import that began before one is
+  // abandoned even if the Library is back by the time it resumes.
+  const libraryDeparturesRef = useRef(0);
   useEffect(() => {
     if (importQuestionHosted) return;
+    libraryDeparturesRef.current += 1;
     const settle = importStorageSettleRef.current;
     importStorageSettleRef.current = null;
     setImportStorageName(null);
@@ -23287,6 +23291,11 @@ export function App() {
       marks: importMarks(),
       currentDocument: () => managerRef.current?.document ?? null,
       editDisabledReason: () => editDisabledReasonRef.current,
+      // Checked before the commit hook binds to the open project: a switch
+      // during inspection must not land this file in the project opened.
+      stillCurrent: () =>
+        managerRef.current?.document.projectId ===
+        importManager.document.projectId,
       newId: () => crypto.randomUUID()
     });
     finishImportAbort(abort);
@@ -23498,9 +23507,15 @@ export function App() {
    * and before this the browser opened or downloaded the file instead.
    */
   async function handleStartScreenFiles(files: File[], units: UnitSystem) {
+    const departures = libraryDeparturesRef.current;
     const { planStartScreenImport } = await import('./lib/startScreenImport');
-    // The Library may have been left while the planner loaded.
-    if (!importQuestionHostedRef.current) return;
+    // The Library may have been left, and even come back, while the
+    // planner loaded: the files were dropped on a Library that is gone.
+    if (
+      !importQuestionHostedRef.current ||
+      libraryDeparturesRef.current !== departures
+    )
+      return;
     const plan = planStartScreenImport(files);
     if (plan.kind === 'refuse') {
       setStatus(plan.message, { refusal: true });
@@ -23769,6 +23784,8 @@ export function App() {
       marks: importMarks(),
       currentDocument: () => managerRef.current?.document ?? null,
       editDisabledReason: () => editDisabledReasonRef.current,
+      stillCurrent: () =>
+        managerRef.current?.document.projectId === applyProjectId,
       newId: () => crypto.randomUUID(),
       commandFactory: (step) =>
         commandFactories.importShaprGuided({ step, migration, importId }),
@@ -23781,12 +23798,18 @@ export function App() {
           : '; sanitized STEP source saved locally.')
     });
     finishImportAbort(shaprAbort);
+    // A newer preview (another pair, perhaps in another project) is not this
+    // apply's to close or mark failed.
+    const ownPreview = (current: PendingShaprImport | null) =>
+      current?.shaprFile === pending.shaprFile;
     if (result.outcome === 'committed') {
-      setPendingShaprImport(null);
+      setPendingShaprImport((current) =>
+        ownPreview(current) ? null : current
+      );
       return;
     }
     setPendingShaprImport((current) =>
-      current
+      ownPreview(current) && current
         ? {
             ...current,
             phase: 'preview',

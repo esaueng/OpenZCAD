@@ -15,7 +15,10 @@ const STEP = readFileSync(
   )
 );
 
-/** Holds one lazily loaded chunk until released; `seen` once requested. */
+/**
+ * Holds one lazily loaded chunk until released; `seen` once requested,
+ * `loaded` once its response has reached the page.
+ */
 async function holdChunk(page: Page, pattern: string) {
   let release!: () => void;
   const held = new Promise<void>((resolve) => {
@@ -30,7 +33,15 @@ async function holdChunk(page: Page, pattern: string) {
     await held;
     return route.fallback();
   });
-  return { release, seen };
+  const glob = new RegExp(
+    pattern
+      .replace(/^\*\*/, '')
+      .replace(/[.]/g, '\\.')
+      .replace(/\*/g, '[^/]*') + '$'
+  );
+  const loaded = () =>
+    page.waitForResponse((response) => glob.test(response.url()));
+  return { release, seen, loaded };
 }
 
 async function createProject(page: Page, name: string) {
@@ -106,13 +117,44 @@ test(
     ]);
     await chunk.seen;
     await switchTo(page, 'Other part');
+    const loaded = chunk.loaded();
     chunk.release();
-    // Give the dialog's chunk time to land: nothing of the preview follows.
+    await loaded;
+    // The dialog's code has landed; nothing of the preview follows.
     const dialog = page.getByRole('dialog', {
       name: 'Preview Shapr3D migration'
     });
-    await page.waitForTimeout(2_000);
+    await page.waitForTimeout(1_500);
     await expect(dialog).toHaveCount(0);
+    await expectBodyCount(page, 0);
+  }
+);
+
+test(
+  'a STEP import does not land in a project opened during its inspection',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    test.setTimeout(120_000);
+    const worker = await holdChunk(page, '**/assets/stepImportWorker-*.js');
+    await stubApi(page);
+    await page.goto('/');
+    await createProject(page, 'Other part');
+    await page.getByTitle('Back to projects').click();
+    await createProject(page, 'Step target');
+
+    await page.getByLabel('Import STEP or a mesh file…').setInputFiles({
+      name: 'parametric-bracket.step',
+      mimeType: 'application/step',
+      buffer: STEP
+    });
+    // Past the import's own load: the inspection is starting its worker.
+    await worker.seen;
+    await switchTo(page, 'Other part');
+    worker.release();
+    await expect(page.getByRole('contentinfo')).toContainText(
+      'parametric-bracket.step was not imported',
+      { timeout: 60_000 }
+    );
     await expectBodyCount(page, 0);
   }
 );
