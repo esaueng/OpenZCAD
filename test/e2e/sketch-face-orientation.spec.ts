@@ -99,31 +99,24 @@ function expectRightAndUp(steps: Awaited<ReturnType<typeof screenSteps>>) {
 }
 
 async function interruptSketchEntry(page: Page, action: 'return' | 'wheel') {
-  // Register before opening the sketch so test-driver round-trip time
-  // cannot make the entry glide finish before the interruption.
-  await page.evaluate((entryAction) => {
-    const observer = new MutationObserver(() => {
-      const button = document.querySelector<HTMLButtonElement>(
-        'button[aria-label="Normal to sketch"]'
-      );
-      if (!button) return;
-      observer.disconnect();
-      requestAnimationFrame(() =>
-        requestAnimationFrame(() => {
-          const canvas = document.querySelector('.viewer-host canvas');
-          if (!canvas) return;
-          canvas.dispatchEvent(
-            new CustomEvent('openzcad:e2e-sketch-state', {
-              detail: {
-                resolve: (state: ProjectedSketch | null) => {
-                  document.body.dataset.sketchEntryProjection =
-                    state?.projection ?? '';
-                }
-              }
-            })
-          );
+  // Act after entry sets up its tween, before a slow frame can finish it.
+  await page.locator('.viewer-host canvas').evaluate((canvas, entryAction) => {
+    canvas.addEventListener(
+      'openzcad:e2e-sketch-entry-started',
+      (event) => {
+        const { projection } = (
+          event as CustomEvent<{
+            projection: ProjectedSketch['projection'];
+          }>
+        ).detail;
+        document.body.dataset.sketchEntryProjection = projection;
+        queueMicrotask(() => {
           if (entryAction === 'return') {
-            button.click();
+            document
+              .querySelector<HTMLButtonElement>(
+                'button[aria-label="Normal to sketch"]'
+              )!
+              .click();
             return;
           }
           const bounds = canvas.getBoundingClientRect();
@@ -136,10 +129,10 @@ async function interruptSketchEntry(page: Page, action: 'return' | 'wheel') {
               clientY: bounds.y + bounds.height / 2
             })
           );
-        })
-      );
-    });
-    observer.observe(document.body, { childList: true, subtree: true });
+        });
+      },
+      { once: true }
+    );
   }, action);
 }
 
