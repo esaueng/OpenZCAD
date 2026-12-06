@@ -256,3 +256,35 @@ loop joint never moves, are listed here for the later slices:
 | Export (`kernel-adapter` `exact.ts` placements), `animationExport`, exploded view | Write or draw tree poses as authoritative. | 4 |
 | `movingJointOf` (`gearCoupling.ts`), `motionSetup.ts`, `gearMeshJoint.ts`, `AssemblyPanel`/`AssemblyDetails` `links` | Walk links to the nearest moving joint; refuse a new joint the tree reports unsolved. | 3 |
 | `couplingAddError` / `couplingsError` | A coupling may not name an unsolved joint (`coupling:joint-not-solved`). | 4 |
+
+## Slice 2 record: pure planar solver
+
+[`solveAssemblyLoops`](../../packages/shared/src/assembly-loop-solver.ts)
+solves qualified planar blocks (revolute, slider and rigid joints; parallel
+revolute axes and in-plane slider directions; at most four closing joints and
+16 joint motions; no couplings; no ground-induced closure) from a driver value.
+It is not yet wired to preview, commit or any other caller. The implementation
+follows the formulation above, with these choices recorded for review:
+
+- The mode witness is the sign of the passive Jacobian's determinant when it is
+  square. For the planar four-bar and slider-crank it has the sign of the
+  signed triangle area and connecting-rod projection named above, which the
+  oracle tests check across full sweeps. Every step, square or not, must also
+  keep a positive determinant of the new passive Jacobian projected on the
+  accepted pose's kept singular directions, so a step across a toggle is
+  refused even where no absolute witness exists.
+- The singularity band is the passive Jacobian's smallest kept singular value
+  over its largest, `1e-3` on the scaled Jacobian. The rank cutoff is `1e-8`.
+- Work caps per request: eight corrector iterations per step, four accepted
+  continuation steps and eight rejected (halved) attempts. The design proposed
+  only the first two. The extra cap lets a stop approach within 1/256 of a step
+  of a fold, and the work stays bounded without timing.
+- The tangent predictor limits each step so that no passive coordinate is
+  predicted to move more than 0.25 scaled units (radians or characteristic
+  lengths). Steps therefore shorten toward a fold and lengthen when leaving it.
+- A passive limit that blocks motion reports `loop:over-constrained` and names
+  the bound. `loop:redundant` is not emitted yet.
+- A driver outside a loop still moves while another loop stays open. The
+  result then says `closed: false` and lists that loop's closing joints in
+  `open`. Export, interference and other callers that treat poses as
+  authoritative must require `closed`.
