@@ -73,6 +73,26 @@ export interface PrecomputedDirectEditDerived {
  * for the document it was validating against. Committing it later is one
  * more `run` with these arguments; nothing of it reached the document.
  */
+/**
+ * A second way to build the same edit, tried once when the exact kernel
+ * refuses the first: the same face offset placed before the fillets it could
+ * not carry (`offsetBeforeBlends`). It is never a different edit, and it is
+ * judged like the first, by the same rebuild and the same verdict; when it
+ * is refused too, the first refusal is the one reported.
+ */
+export interface DirectEditFallback {
+  /** Whether the first refusal is one the second route may answer. */
+  applies(rejection: CommandDiagnostic): boolean;
+  /** The second route, built only once it is wanted; null when none exists. */
+  build(): {
+    command: AnyCommand;
+    successMessage: string;
+    validationTargets?: readonly ValidatedFeatureTarget[];
+  } | null;
+  /** The second route committed. */
+  onUsed?(): void;
+}
+
 export interface SupersededDirectEdit {
   command: AnyCommand;
   targetBodyId: BodyId;
@@ -80,6 +100,7 @@ export interface SupersededDirectEdit {
   submittedValue: number;
   onSuccess?: () => void;
   validationTargets?: readonly ValidatedFeatureTarget[];
+  fallback?: DirectEditFallback;
   precomputed: PrecomputedDirectEditDerived & {
     derived: Promise<ProjectDocument['derived']>;
   };
@@ -97,7 +118,8 @@ export interface DirectEditCommit {
     submittedValue?: number,
     onSuccess?: () => void,
     validationTargets?: readonly ValidatedFeatureTarget[],
-    precomputed?: PrecomputedDirectEditDerived
+    precomputed?: PrecomputedDirectEditDerived,
+    fallback?: DirectEditFallback
   ): Promise<boolean>;
   /**
    * Sets aside the edit still validating, so the hand can take its handle
@@ -186,7 +208,8 @@ export function useDirectEditCommit(
       submittedValue = 0,
       onSuccess,
       validationTargets,
-      precomputed
+      precomputed,
+      fallback
     ) {
       const host = optionsRef.current;
       const manager = host.manager();
@@ -242,6 +265,7 @@ export function useDirectEditCommit(
           submittedValue,
           ...(onSuccess ? { onSuccess } : {}),
           ...(validationTargets ? { validationTargets } : {}),
+          ...(fallback ? { fallback } : {}),
           precomputed: {
             baseProjectId: current.projectId,
             baseVersion: current.version,
@@ -255,11 +279,11 @@ export function useDirectEditCommit(
             value: submittedValue,
             ms: performance.now() - startedAt
           });
-        const live = host.manager();
-        const documentMoved =
-          live !== manager ||
+        const moved = () =>
+          host.manager() !== manager ||
           manager.document.projectId !== current.projectId ||
           manager.document.version !== current.version;
+        const documentMoved = moved();
         const rejection = directEditVerdict({
           command,
           targetBodyId,
@@ -268,15 +292,52 @@ export function useDirectEditCommit(
           documentMoved,
           ...(validationTargets ? { validationTargets } : {})
         });
+        let landing = { command, derived, successMessage };
         // Reported rather than thrown: a refusal is an answer, and rebuilding
         // it from an Error's message would drop the feature it names — which
         // is the part the user can act on.
         if (rejection) {
-          host.onValidationFailed(rejection, submittedValue);
-          return false;
+          // The second route answers only a refusal of the first on a
+          // document that stood still. Anything it cannot build, validate or
+          // derive leaves the first refusal standing, as if it did not exist.
+          let second: typeof landing | null = null;
+          if (!documentMoved && fallback?.applies(rejection)) {
+            try {
+              const route = fallback.build();
+              if (route) {
+                route.command.validate(current);
+                const routed = await host.derive(route.command.apply(current));
+                if (!owned()) return false;
+                if (
+                  !directEditVerdict({
+                    command: route.command,
+                    targetBodyId,
+                    derived: routed,
+                    base: current,
+                    documentMoved: moved(),
+                    ...(route.validationTargets
+                      ? { validationTargets: route.validationTargets }
+                      : {})
+                  })
+                )
+                  second = {
+                    command: route.command,
+                    derived: routed,
+                    successMessage: route.successMessage
+                  };
+              }
+            } catch {
+              if (!owned()) return false;
+            }
+          }
+          if (!second) {
+            host.onValidationFailed(rejection, submittedValue);
+            return false;
+          }
+          landing = second;
         }
         committing.current = true;
-        if (!host.commit(command, derived)) {
+        if (!host.commit(landing.command, landing.derived)) {
           throw new Error('The validated edit could not be committed.');
         }
         if (faceDragTraceEnabled())
@@ -284,9 +345,10 @@ export function useDirectEditCommit(
             value: submittedValue,
             ms: performance.now() - startedAt
           });
+        if (landing.command !== command) fallback?.onUsed?.();
         host.onCommitted(targetBodyId);
         onSuccess?.();
-        host.onStatus(successMessage, { tone: 'ready' });
+        host.onStatus(landing.successMessage, { tone: 'ready' });
         return true;
       } catch (error) {
         // Set aside meanwhile: its refusal is no longer anyone's to show.

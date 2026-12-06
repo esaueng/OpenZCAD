@@ -29,6 +29,10 @@ import { extrudeCapAncestor } from './extrudeCapAncestry';
 import type { FaceSweepReading } from '../refusalLanguage';
 import { planarFaceSweepClear, planarFaceTravel } from './planarFaceTravel';
 import { gearCapAncestor } from './gearCapAncestry';
+import {
+  offsetBeforeBlends,
+  type OffsetBeforeBlends
+} from './offsetBeforeBlends';
 
 /**
  * What a planar face offset turns into.
@@ -75,6 +79,13 @@ export type FaceOffsetPlan =
        * exact kernel refuses the move (`withFaceSweepReading`).
        */
       sweepReading?: () => FaceSweepReading | undefined;
+      /**
+       * The same move placed before the fillets and chamfers that end the
+       * picked body's history, for when the kernel refuses to carry them
+       * through the local move (`offsetBeforeBlends`). Absent when the body
+       * does not end in blends or the face cannot be found before them.
+       */
+      beforeBlends?: () => OffsetBeforeBlends | null;
     };
 
 /** What the handle's "Total" readout adds the drag to, and in which sense. */
@@ -482,9 +493,27 @@ export function planFaceOffset(
     return null;
   }
 
+  const storedOffset = exact ?? Math.round(offset * 1000) / 1000;
   return {
     kind: 'direct-edit',
     sweepReading: () => faceSweepReading(document, bodyId, face, offset),
+    // An explicitly local extrusion stays local: its answer is the picked
+    // body's, never a different place in history.
+    ...(input.localOnly
+      ? {}
+      : {
+          beforeBlends: () =>
+            offsetBeforeBlends({
+              document,
+              bodyId,
+              face,
+              offset: storedOffset,
+              name: DIRECT_EDIT_NAME,
+              ...(input.ambiguousRim
+                ? { ambiguousRim: input.ambiguousRim }
+                : {})
+            })
+        }),
     command: commandFactories.directEditBody({
       name: DIRECT_EDIT_NAME,
       targetBodyId: bodyId,
@@ -497,7 +526,7 @@ export function planFaceOffset(
         sourceArea: geometry.area,
         sourceCenter: geometry.center,
         sourceNormal: geometry.normal,
-        offset: exact ?? Math.round(offset * 1000) / 1000
+        offset: storedOffset
       }
     })
   };

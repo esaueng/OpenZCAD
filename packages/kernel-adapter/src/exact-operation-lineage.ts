@@ -20,6 +20,7 @@ import {
   witnessMatcher
 } from './remus-lineage';
 import {
+  boundaryEdgeLineageName,
   faceWitnessName,
   topologyHashOfWitness,
   topologyWitnessesEqual
@@ -238,7 +239,7 @@ export function withBoundaryEdgeLineage(
       continue;
     assignments.push({
       ...candidate,
-      lineageName: `boundary.edge.${JSON.stringify([first, second].sort())}`
+      lineageName: boundaryEdgeLineageName(first, second)
     });
   }
   // The semantic publisher rejects every repeated role, rather than choosing
