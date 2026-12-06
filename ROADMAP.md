@@ -3,7 +3,7 @@
 **Single source of truth for priorities, dependencies and delivery status.**
 Consolidated 2026-09-12 against OpenZCAD `main` at `28d1551f` (PR #315) and
 reconciled 2026-09-17 against `main` at `3d7fdc33` (#316–#356).
-Facts refreshed 2026-12-06 against `main` at `91e6aec08` (#2763). Canonical
+Facts refreshed 2026-12-06 against `main` at `e5ca4262c` (#2766). Canonical
 documents use schema v172 (`PROJECT_DOCUMENT_SCHEMA_VERSION` in
 [packages/shared/src/index.ts](packages/shared/src/index.ts); per-version
 history lives in that file and the evidence of the row that added it). The
@@ -72,6 +72,18 @@ order follows the owner's existing lanes. The active picks now start with
 the remaining exact-kernel cases, measured edit and reopen costs, and the
 encryption rollout blockers. Status corrections use the same evidence
 fragments as the 2026-11-22 review.
+
+The 2026-12-06 triage applied `area:*`, `sev:1`–`sev:4` and
+`upstream:remus` labels. It closed the exact groove subtract case after the
+Remus fix shipped in [#2758](https://github.com/esaueng/OpenZCAD/pull/2758)
+([#2075](https://github.com/esaueng/OpenZCAD/issues/2075)) and the tapped-hole
+handle case after the Through all label fix shipped in
+[#2749](https://github.com/esaueng/OpenZCAD/pull/2749)
+([#2130](https://github.com/esaueng/OpenZCAD/issues/2130)). CI dependency
+updates also merged in [#2612](https://github.com/esaueng/OpenZCAD/pull/2612),
+[#2559](https://github.com/esaueng/OpenZCAD/pull/2559),
+[#2557](https://github.com/esaueng/OpenZCAD/pull/2557) and
+[#2560](https://github.com/esaueng/OpenZCAD/pull/2560).
 
 Start here to choose work. The documents in [Supporting plans](#supporting-plans)
 retain specifications, acceptance details and historical evidence; their old
@@ -182,9 +194,12 @@ and D07 were Complete.
 
 **Next bounded picks (reviewed 2026-12-06)**
 
-1. Restore the daily full qualification ([#2756](https://github.com/esaueng/OpenZCAD/issues/2756)).
-   Verify the fixes on a full run and use the scheduled green result as the
-   close-out signal.
+1. [O01](#o01). Verify the next scheduled full qualification. The two smoke
+   fixes merged in [#2764](https://github.com/esaueng/OpenZCAD/pull/2764) and
+   [#2756](https://github.com/esaueng/OpenZCAD/issues/2756) is closed. The
+   post-fix scheduled result is still pending. Reproduce the separate
+   Vite 8.4.1 viewport drag regression before taking that dependency update
+   ([#2768](https://github.com/esaueng/OpenZCAD/issues/2768)).
 2. [K10](#k10), [K08](#k08), [K01](#k01). Qualify upstream fixes for sealed
    cavities ([#2383](https://github.com/esaueng/OpenZCAD/issues/2383),
    [#2384](https://github.com/esaueng/OpenZCAD/issues/2384),
@@ -214,28 +229,33 @@ and D07 were Complete.
    recorded 11.3 s to input ready on warm reopen. Measure the remaining
    decode and reopen tasks, and track the upstream thread scaling cost
    ([Remus #2140](https://github.com/esaueng/remus/issues/2140)).
-4. [L11](#l11), [L01](#l01). Close the Worker issues for Commit and thumbnail
-   accounting, upload admission, and session checks
-   ([#2649](https://github.com/esaueng/OpenZCAD/issues/2649),
-   [#2681](https://github.com/esaueng/OpenZCAD/issues/2681),
-   [#2682](https://github.com/esaueng/OpenZCAD/issues/2682),
+4. [L11](#l11), [L01](#l01). Verify delivery of the remaining Worker
+   upload-admission and session checks
+   ([#2682](https://github.com/esaueng/OpenZCAD/issues/2682),
    [#2683](https://github.com/esaueng/OpenZCAD/issues/2683),
    [#2684](https://github.com/esaueng/OpenZCAD/issues/2684)).
+   [#2767](https://github.com/esaueng/OpenZCAD/pull/2767) is armed and in CI
+   at this review. Commit and thumbnail accounting
+   ([#2649](https://github.com/esaueng/OpenZCAD/issues/2649),
+   [#2681](https://github.com/esaueng/OpenZCAD/issues/2681)) shipped in
+   [#2765](https://github.com/esaueng/OpenZCAD/pull/2765).
 5. [L20](#l20). Resolve the six implementation entries in the
    [post-quantum release checklist](https://github.com/esaueng/OpenZCAD/issues/2618).
-   The checklist also requires outside-review sign-off before enabling
-   the switch or opening its canary list.
+   Follow the #2661 and #2662 follow-up work already in progress. The
+   checklist also requires outside-review sign-off before enabling the
+   switch or opening its canary list.
 6. Pick one bounded contract from Active 3 or 4, such as M02 grid total-length
    controls or S06 idle world-plane tiles, with history or browser evidence.
-7. [AS09](#as09). Start with the planar mechanism fixtures in the
-   [solver design](docs/plans/assembly-closed-loop-solving.md), then expose
-   a loop solve with explicit diagnostics and undo/replay coverage.
+7. [AS09](#as09). The first runtime slice is in progress. Qualify the planar
+   mechanism fixtures from the [solver design](docs/plans/assembly-closed-loop-solving.md),
+   then expose a loop solve with explicit diagnostics and undo/replay coverage.
 8. [I10](#i10). Build the synthetic TEST-4 fixture checks and prepare the
    offline geometry corpus described in the
    [qualification design](docs/plans/native-cad-translator-qualification.md).
    Licence and hosting decisions still gate commercial evaluation and service
-   work. [L21](#l21) can take B5 through review once the shared consent
-   prerequisite in [#2746](https://github.com/esaueng/OpenZCAD/issues/2746) clears.
+   work. The ADR-024 amendment for the shared consent prerequisite in
+   [#2746](https://github.com/esaueng/OpenZCAD/issues/2746) is in progress.
+   [L21](#l21) can take B5 through review once that prerequisite clears.
 
 **Waiting on the owner and outside verification**
 
