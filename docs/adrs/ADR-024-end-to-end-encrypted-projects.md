@@ -5411,3 +5411,299 @@ This narrows `csf_4113490f`. It does not close it.
   refuses bytes that do not decode exactly; a SelfRemove verifies against
   the GroupInfo it was made in, with its sender leaf and reference, and
   not with a changed byte, another epoch's GroupInfo or a Commit.
+
+## Amendment 2026-12-06: consent replay on a first-seen browser
+
+### Status
+
+- **PROPOSED (2026-12-06), issue #2746.** Not accepted and not
+  implemented. Accepting it is the owner's decision, and it goes to the L11
+  outside reviewer. The owner decided on 2026-12-05 to fix this for both
+  consent kinds together: the built-in assistant's and the local agent's
+  that #2740 adds (roadmap L21).
+- The recommendation changes no record format, route, Worker code or D1
+  schema. If accepted, it changes the settled decision "Assistant on
+  encrypted projects? Ask once per project" to "once per project on each
+  device", and applies that to local agents too. The assistant already
+  behaves that way; see below.
+
+### The threat, exactly
+
+Here "the server" means anyone who controls the Worker's storage or its
+answers: D1 access, an API token, or the Worker itself.
+
+The server can:
+
+- keep every consent record and MAC a browser ever stored, and serve any
+  of them for the same account, project and kind at any time, to any of the
+  account's devices, in any order, showing different devices different
+  views;
+- withhold or delete the newest record;
+- set its own live row (`allowed`, `route`) to anything, so its gate is
+  defence in depth only.
+
+The server cannot:
+
+- MAC a record. The MAC key derives from the account key, which it never
+  holds, so it cannot change a record's account, project, kind, allowance,
+  copy version, route or sequence. The two kinds have separate HKDF labels,
+  so neither opens as the other;
+- make a browser accept a record below that browser's pin for that
+  account, project and kind. The browser refuses it as a rollback;
+- make a record under a replaced account key verify, except on a browser
+  whose last verified record is exactly that record (#2618). So the
+  replayable set is the allowances MAC'd under the current key. That
+  includes re-MACs a stale device makes after a rotation (#2661): a device
+  whose last record was the allowance re-MACs the allowance. An honest
+  Worker refuses that write, because it does not exceed the stored
+  sequence, but a malicious one keeps it.
+
+The attack: the user allows at sequence n, then revokes at m > n on
+device A. Browser B holds no pin for that project and kind. The server
+serves B record n, and B verifies it.
+
+**Exposed browsers.** Any browser profile with no pin for the account,
+project and kind is exposed: a newly approved device, a browser unlocked
+with a passkey or the recovery key, a browser after site data was cleared,
+a private window, Safari after its seven-day storage eviction, a desktop
+app on first run, or a second browser profile. Pins, floors, grants and
+stops all live in that profile's localStorage.
+
+**What the server gains, by kind, as the code stands:**
+
+- **Built-in assistant: nothing without a click on B.** Since #1577 a
+  request leaves only with this device's grant. A grant is made only by an
+  Allow clicked on this device, for the exact verified record (its
+  sequence, route and copy version). It ends when this device verifies a
+  newer record, because every verification raises a floor. The send gate
+  checks it synchronously in `api.ts`, via
+  `assistantConsentGrants.ts`. B shows the full consent dialog, identical
+  to a first ask, and says nothing server-supplied about an earlier choice.
+  If the user clicks Allow there, the click adopts the replayed record and
+  writes nothing, but the decision was made on B with the full copy in
+  front of the user. The first-seen case is therefore already closed for
+  the assistant. This ADR never recorded the rule; what remains is
+  regression coverage of the replay and the freshness limit below.
+- **Local agent (#2740): exposed.** `checkLiveAgentConsent` answers
+  `allowed` for any verified allowance that is at or above the pin and
+  that no Revoke on this device stopped. The connect card then releases
+  the session without showing the consent copy. The user still approves
+  the connection on B, once per connection, but never sees or accepts the
+  consent's copy there. The plaintext tool results reach the local agent
+  on the user's machine over the relay (the Worker relays ciphertext) and
+  then go to the agent's model provider, against the user's revocation.
+- **Local agent, on a device that has seen the revocation** (#2746's
+  follow-up comment, from #2740 re-check 13). In both cases the server
+  must still replay the older allowance:
+  - Settings verifies the revocation while a connection check waits on
+    the consent lock, and the check runs before Settings' queued write
+    raises the pin.
+  - A lock or key rotation drops Settings' queued write.
+  Both arise because the agent's only freshness state is the pin, a
+  read-then-write that Settings queues behind the lock.
+
+**Out of scope here, and not closable by any design below: freshness.** A
+device that verified an allowance, and for the assistant granted it, keeps
+it when the server never shows that device the later revocation. A pin
+stops a rollback below what a device has seen; it cannot stop the server
+from withholding the newest record. Only another channel can tell that
+device: the user at it, or another device. This stays as a residual risk
+of every candidate.
+
+### What can anchor a first-seen browser
+
+A first-seen browser learns everything from three sources: the server, the
+user at that browser, and another device of the account. The server can
+replay server-supplied state as one consistent old snapshot. The device
+list has the same first-sight limit (see
+[Unlock and devices](#unlock-and-devices)), and a passkey or recovery-key
+unlock on a fresh browser involves no other device. A design therefore
+closes the case for every first-seen browser only if its anchor comes from
+the user or from another device, and another device is not always there.
+The candidates are measured against that.
+
+### Candidate 1: a sealed consent ledger anchored at approval
+
+Every consent of both kinds goes into one sealed account record per
+account. It uses the `sealed-records.ts` pattern of the settings and
+library-folder records, with its own HKDF label and sequence, pinned per
+device and fenced by the Worker like the others (`sealedSuccessorAllowed`,
+`currentAccountKey`). A device that has seen any later ledger then refuses
+an older allowance for every project, not only the ones it opened.
+Approval from an unlocked device would carry the approver's ledger pin
+(sequence and digest) beside the device-list head it already transfers.
+
+- **Records and migration:** a new sealed record kind, a column or table
+  for it (a D1 migration), a Worker route, and a one-time fold of each
+  per-project record a device can verify into the ledger. The per-project
+  tables stay for the Worker's live gate.
+- **Round trips:** one ledger read per session, cached. Each consent
+  change is a read-modify-write of the whole ledger with a revision check
+  and a 409 retry, so two devices that change different projects contend.
+- **Size:** at the settings record's 32 KiB cap, roughly 150–250 consents
+  (an estimate). More needs a larger cap or pruning.
+- **Rotation and post-quantum switch:** carried by
+  `accountRecordRotation.ts` like the other sealed records. The Worker
+  restarts the sequence floor at a rotation
+  (`SEALED_SEQUENCE_RESET_CEILING`), so across one the device pin is the
+  only anchor.
+- **User-visible:** nothing changes for approved devices.
+- **Residual:** a browser unlocked with a passkey or the recovery key, or
+  one whose storage was cleared, has no ledger pin and no approver, and
+  the server can serve it an old ledger. Settings offers the passkey first
+  since the
+  [amendment of 2026-11-25](#amendment-2026-11-25-passkey-first-setup-and-unlock),
+  so that is the common new-device path. **This fails #2746's acceptance.**
+  It also widens what one replay can show: every project's consent at
+  once.
+
+### Candidate 2: a fresh attestation from another device
+
+Before it honours an allowance it has not seen, a first-seen browser sends
+a fresh nonce over a relay to the account's other unlocked devices. One of
+them answers with a statement signed by its device signing key over the
+nonce, the account, project and kind, the sequence and digest of the
+newest record it verified, and whether it holds a Revoke. The browser
+checks the signer against the device list. It honours the allowance only
+if the statement names that same record or an older one, and no Revoke.
+The nonce makes the statement fresh, and the signature keeps the server
+from forging it.
+
+- **Records and migration:** no change to the consent format. It needs a
+  relay message type. A D1 table is needed only if requests must wait for
+  an offline device (a mailbox). The live agent's relay or the approval
+  channel's shape could carry it.
+- **Round trips:** one relay exchange per first-seen account, project and
+  kind, with a timeout.
+- **Rotation and post-quantum switch:** device signing keys sign the
+  statement, and past the account's post-quantum floor they use hybrid
+  signatures per stage (b). Account-key rotation does not affect it.
+- **User-visible:** nothing when a peer answers. When no peer is online,
+  the browser must refuse or ask the user, which is candidate 3.
+- **Residual:** the peer is only as fresh as itself and may have missed
+  the revocation too. A fresh browser's device list is first-sight, so a
+  removed device that browser has not seen removed could answer. A user
+  with one device usually has no peer online at all. It meets the
+  acceptance only with candidate 3 as its fallback, so it amounts to
+  candidate 3 plus a way to skip the question, at the cost of a new
+  protocol.
+
+### Candidate 3: a grant made on this device (recommended)
+
+Extend the rule the assistant has followed since #1577 to local agents,
+and state it for both kinds. A browser honours an allowance only under its
+own grant. Only an Allow clicked in that browser makes a grant, and only
+for exactly the verified record it then holds. No account read ever makes
+a grant. Any newer record this browser verifies, for that account, project
+and kind, ends it.
+
+- **Local agent:** `checkLiveAgentConsent` answers `ask` unless this
+  device's grant matches the verified record. The connect card then shows
+  `LiveAgentConsentDialog` even when the account already allows. Its Allow
+  adopts the account's matching record, as the assistant's does, or writes
+  the next one, and makes the grant under the existing lock. Grants get a
+  key prefix of their own beside the agent's stop marks
+  (`liveAgentConsentStops.ts`), which stay as they are.
+- **Floors end a grant, not pins.** Every verification of an agent record
+  writes a floor key of its own for that sequence, the pattern of
+  `raiseAssistantConsentFloor`. Such a key never lowers another tab's
+  value and needs no lock. Settings' read-only verification of the agent's
+  records writes the floor at once instead of queueing it. That closes both
+  follow-up cases: a connection check waiting on the lock reads the floor
+  only after it holds the lock, and a lock or rotation that drops the
+  queued pin write leaves the floor already written.
+- **Assistant:** no code change. Regression tests pin the replay cases.
+- **Records and migration:** none. No format, route, Worker or D1 change.
+- **Round trips:** none added. Adoption writes nothing, and a new Allow
+  writes one record, as today.
+- **User-visible:** the local agent asks once per project on each device,
+  and again after any newer record, as the assistant does. It asks on the
+  connect card the user is already answering. Settings › Encryption shows
+  an account allowance this device has not granted as "Allowed on another
+  device" rather than "Allowed".
+- **Rotation and post-quantum switch:** a rotation re-MACs each consent at
+  the next sequence (#2661). As the code reads, that raises the floor past
+  every device's grant, so each device asks once more after a rotation,
+  and the post-quantum switch is one. That fails closed. Carrying a grant
+  across a re-MAC of exactly its record is an optional later slice and
+  needs its own review.
+
+### Recommendation
+
+**Candidate 3.** It is the only candidate whose anchor exists on every
+first-seen browser: the user at that browser. It adds no record, route or
+migration. It costs one question per project on each device for local
+agents, which the assistant already asks.
+
+The failure cases it still has:
+
+1. **Freshness.** A browser that granted an allowance keeps it while the
+   server withholds a revocation made elsewhere. The grant ends at the
+   first newer record that browser verifies. Until then, only an honest
+   Worker's live row stops the assistant, and nothing stops a local agent,
+   whose plaintext never passes the Worker. Revoke's copy should say a
+   revocation reaches each device when that device next reads the account,
+   and to revoke on any device within reach. Asking again after a set time
+   (say 30 days) would bound this window. That is an owner option, not
+   part of the recommendation.
+2. **The user is the anchor.** A user who clicks Allow on a new device
+   after revoking elsewhere has allowed again. The dialog must say nothing
+   the server supplies about an earlier choice, and Settings must not show
+   an account allowance as this device's.
+3. **Same-origin code can write a grant.** Altered application code is
+   already outside the threat model.
+4. **Storage.** A cleared or evicted grant asks again, and a store that
+   refuses the write cannot grant. Both fail closed, as today.
+5. **#2740's open cross-tab findings** are unchanged by this and remain
+   that PR's: an Allow ordered just before another tab's Revoke flag, and
+   the first-use ordering of the room and settled keys.
+
+### Acceptance criteria
+
+These match #2746's:
+
+- A browser with no pin, floor, grant or stop for an account, project and
+  kind is served an allowance that verifies under the current key and that
+  the account has since revoked. It sends nothing and asks:
+  - the assistant, at both the panel and the send gate;
+  - the local agent, at the connect card, with no session and no tool
+    listed.
+- The same holds when that browser verified the allowance only through
+  Settings' list, and when the server first serves a revocation, then a
+  later allowance this browser never granted.
+- The follow-up cases, for the local agent: a connection check queued on
+  the lock while Settings verifies the revocation refuses, and so does one
+  after a lock or key rotation drops Settings' queued write.
+- A test pins what a re-MAC after a rotation does: it asks again, or, if
+  the optional carry is accepted, it does not.
+- Regression tests cover both kinds:
+  - unit tests with real MAC'd records in `liveAgentConsent.test.ts` and
+    in the assistant's grant and panel suites
+    (`assistantConsentGrants.test.ts`, `AssistantPanel.consent.test.tsx`);
+  - Playwright cases in `live-agent-connect.spec.ts` and
+    `encrypted-assistant-consent.spec.ts` that replay the older record
+    from a mocked route.
+- ADR-024 is updated: this amendment accepted, and the "AI assistant"
+  section and the settled-decision row changed to "once per project on
+  each device".
+
+### Implementation outline
+
+None of these slices needs a D1 migration.
+
+1. **Local agent grant**, after #2740 merges:
+   - grants and per-sequence floor keys in `liveAgentConsentStops.ts`;
+   - `checkLiveAgentConsent` requires the grant;
+   - the card shows the consent dialog when no grant matches;
+   - Allow adopts or writes, and grants under the lock;
+   - Settings writes floors when it verifies;
+   - the unit and Playwright tests above.
+2. **Assistant:** regression tests and the Settings label. No change to
+   the send path.
+3. **Documentation:** this amendment marked accepted, the "AI assistant"
+   section and `docs/ai-assistant.md` updated, and the roadmap evidence
+   fragment.
+4. **Optional:** carry a grant across a re-MAC of exactly its record.
+
+Candidate 1, if chosen instead, needs a D1 migration (a sealed ledger
+column or table), and that needs the owner's approval.
