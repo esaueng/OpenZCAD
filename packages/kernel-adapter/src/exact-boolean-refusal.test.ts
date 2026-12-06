@@ -91,8 +91,37 @@ describe('exact-only severing boolean refusal', () => {
       60 * 18 * 24 - 24 * 2 * (segment(9) - segment(-9)),
       6
     );
-    // Exact cylinder walls, not facets.
+    // Exact cylinder walls, not facets: every curved face is the tool's
+    // r=14 cylinder, and together they are both walls whole, each the arc
+    // across the box's 18 mm (2 asin(9/14) of the circle) times 24 mm. Every
+    // flat face is one of the box's six planes.
     expect(censusOfSolids(kernel, [cut]).curvedFaces).toBeGreaterThan(0);
+    let wall = 0;
+    for (const face of kernel.getSolidFaces(cut)) {
+      const surface = JSON.parse(kernel.getAnalyticSurfaceParams(face)) as {
+        type: string;
+        radius?: number;
+        axis?: number[];
+        origin?: number[];
+        normal?: number[];
+        d?: number;
+      };
+      if (surface.type === 'cylinder') {
+        expect(surface.radius).toBeCloseTo(14, 9);
+        expect(Math.abs(surface.axis![2]!)).toBeCloseTo(1, 9);
+        expect(surface.origin![0]).toBeCloseTo(30, 9);
+        expect(surface.origin![1]).toBeCloseTo(9, 9);
+        wall += kernel.faceArea(face, 0.0005);
+      } else {
+        expect(surface.type).toBe('plane');
+        const axis = surface.normal!.findIndex((n) => Math.abs(n) > 0.999);
+        expect(axis).toBeGreaterThanOrEqual(0);
+        expect([0, [60, 18, 24][axis]]).toContainEqual(
+          Math.round(Math.abs(surface.d!) * 1e9) / 1e9
+        );
+      }
+    }
+    expect(wall).toBeCloseTo(2 * 24 * 14 * 2 * Math.asin(9 / 14), 3);
     // Two separate ends: the tool is wider than the box is deep.
     expect(
       countFaceConnectedComponents(
@@ -110,6 +139,14 @@ describe('exact-only severing boolean refusal', () => {
     expect(material(16.5, 9)).toBe('outside');
     expect(material(19.5, 0.2)).toBe('outside');
     expect(material(40.5, 17.8)).toBe('outside');
+    // Either side of each wall, 0.05 mm off the circle, across the strip.
+    for (const y of [0.5, 4, 9, 14, 17.5]) {
+      const half = Math.sqrt(196 - (y - 9) ** 2);
+      for (const side of [-1, 1]) {
+        expect(material(30 + side * (half + 0.05), y)).toBe('inside');
+        expect(material(30 + side * (half - 0.05), y)).toBe('outside');
+      }
+    }
   });
 });
 

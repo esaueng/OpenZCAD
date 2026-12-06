@@ -471,20 +471,43 @@ describe('exportSectionDxf', () => {
       origin: [0, 5, 0],
       normal: [0, 1, 0]
     });
-    expect(groups(text).filter(([, value]) => value === 'LINE')).toHaveLength(
-      8
-    );
     expect(extent(text, 10)).toBeCloseTo(20, 6);
     expect(extent(text, 20)).toBeCloseTo(6, 6);
-    const across = [...values(text, 10), ...values(text, 11)];
-    const from = Math.min(...across);
-    expect(
-      [
-        ...new Set(
-          across.map((value) => Math.round((value - from) * 1e6) / 1e6)
-        )
-      ].sort((a, b) => a - b)
-    ).toEqual([0, 8, 12, 20]);
+    // Every edge of both rectangles once, as unordered endpoint pairs, read
+    // from the drawing's own corner (its frame may mirror the bar's x).
+    const lines: number[][] = [];
+    let entity: Map<number, number> | null = null;
+    const flush = () => {
+      if (entity)
+        lines.push([10, 20, 11, 21].map((code) => entity!.get(code)!));
+    };
+    for (const [code, value] of groups(text)) {
+      if (code === 0) {
+        flush();
+        entity = value === 'LINE' ? new Map() : null;
+      } else if (entity) {
+        entity.set(code, Number(value));
+      }
+    }
+    flush();
+    expect(lines).toHaveLength(8);
+    const u0 = Math.min(...lines.flatMap(([u1, , u2]) => [u1!, u2!]));
+    const v0 = Math.min(...lines.flatMap(([, v1, , v2]) => [v1!, v2!]));
+    const point = (u: number, v: number) =>
+      `${Math.round(Math.abs(u - u0) * 1e6) / 1e6},${Math.round((v - v0) * 1e6) / 1e6}`;
+    const segment = ([u1, v1, u2, v2]: number[]) =>
+      [point(u1!, v1!), point(u2!, v2!)].sort().join(' ');
+    const rectangle = (a: number, b: number) => [
+      `${a},0 ${b},0`,
+      `${b},0 ${b},6`,
+      `${a},6 ${b},6`,
+      `${a},0 ${a},6`
+    ];
+    expect(lines.map(segment).sort()).toEqual(
+      [...rectangle(0, 8), ...rectangle(12, 20)]
+        .map((pair) => pair.split(' ').sort().join(' '))
+        .sort()
+    );
   }, 120_000);
 });
 
