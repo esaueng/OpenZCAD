@@ -625,12 +625,15 @@ describe('TopBar sharing chip', () => {
     }
   });
   it('says to sign in, and goes to sign-in, when signed out', () => {
-    const { onOpenSharing, onSignIn } = renderTopBar();
+    // #2094: a signed-out local project has no room, so the chip says it is
+    // not shared rather than reporting a connection problem.
+    const { onOpenSharing, onSignIn } = renderTopBar({ knownDeviceOnly: true });
     // Its name starts with the label it shows (WCAG 2.5.3).
     const chip = screen.getByRole('button', {
-      name: 'Offline · Sign in to share'
+      name: 'Not shared · Sign in to share'
     });
-    expect(chip).toHaveTextContent('Offline');
+    expect(chip).toHaveTextContent('Not shared');
+    expect(chip).not.toHaveTextContent('Offline');
     expect(tooltipFor(chip)).toHaveTextContent('Sign in to share');
     // A live control now, not an aria-disabled one that did nothing.
     expect(chip).not.toHaveAttribute('aria-disabled');

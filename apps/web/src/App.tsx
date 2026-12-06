@@ -857,7 +857,10 @@ import { sectionLabel, sectionName } from './lib/sectionPlaneLabels';
 import { StatusActivityLog } from './components/StatusActivityLog';
 import { recordActivity } from './lib/activityLog';
 import { reportProjectListingFailure } from './lib/projectListingFailure';
-import { WORKSPACE_MODE_OPTIONS } from './lib/topBarPresentation';
+import {
+  WORKSPACE_MODE_OPTIONS,
+  knownDeviceOnlyProject
+} from './lib/topBarPresentation';
 import { PanelResizer } from './components/PanelResizer';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { PatternProgressSlot } from './components/PatternProgressSlot';
@@ -44858,12 +44861,12 @@ export function App() {
             !activeProjectIsCloud &&
             accountProjectListReached
           }
-          knownDeviceOnly={
-            cloudFunctionsEnabled &&
-            !!session &&
-            !activeProjectIsCloud &&
-            accountProjectListReached
-          }
+          knownDeviceOnly={knownDeviceOnlyProject({
+            signedIn: !!session,
+            cloudFunctionsEnabled,
+            inAccount: activeProjectIsCloud,
+            accountListReached: accountProjectListReached
+          })}
           localOnlySourceCount={localOnlySources.length}
           artifacts={storedFiles}
           meshCleanup={
