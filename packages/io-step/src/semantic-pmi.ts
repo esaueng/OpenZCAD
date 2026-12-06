@@ -224,9 +224,9 @@ const COMMENT = 4;
  * Each statement of the DATA section that may declare PMI, its comments
  * and ignored octets removed. One pass over the bytes that reads delimiters
  * (`'`, `''`, `"`, `/*`, `*\/`, `;`) across ignored octets. A statement is
- * decoded only when a PMI type name appears in it outside its strings and
- * comments (or when it is short enough to be `DATA` or `ENDSEC`), so a large
- * file is never decoded or copied whole. Statements are decoded a byte per
+ * decoded only when it comes before the DATA section, is short enough to
+ * be `ENDSEC`, or names a PMI type outside its strings and comments, so a
+ * large file is never decoded or copied whole. Statements are decoded a byte per
  * character: type names are ASCII, and what a string or comment says does
  * not matter here.
  */
@@ -244,7 +244,7 @@ function* dataSectionStatements(bytes: Uint8Array): Generator<string> {
   /** The name automaton over the statement's own (unquoted) octets. */
   let state = 0;
   let named = false;
-  /** Its significant octets other than spaces, to spot `DATA`/`ENDSEC`. */
+  /** Its uncommented octets other than spaces, to spot `ENDSEC`. */
   let size = 0;
   for (let at = 0; at < bytes.length; at += 1) {
     const byte = bytes[at]!;
@@ -263,12 +263,14 @@ function* dataSectionStatements(bytes: Uint8Array): Generator<string> {
         else if (byte === 0x22) mode = BINARY;
         else if (byte === 0x2a && last === 0x2f) {
           stretches.push(from, lastAt);
+          // The `/` was counted before it turned out to open a comment.
+          size -= 1;
           mode = COMMENT;
           last = -1;
           continue;
         } else if (byte === 0x3b) {
           stretches.push(from, at);
-          if (named || size <= 6) {
+          if (named || !inData || size <= 6) {
             const text: string[] = [];
             for (let edge = 0; edge < stretches.length; edge += 2) {
               text.push(

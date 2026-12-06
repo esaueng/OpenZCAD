@@ -252,6 +252,18 @@ describe('STEP semantic PMI scan (#2264)', () => {
     expect(stepSemanticPmi(split)?.geometricTolerances).toBe(1);
   });
 
+  it('finds DATA and ENDSEC between comments', () => {
+    const tolerance = "#10=FLATNESS_TOLERANCE('','',#30,#11);";
+    expect(stepSemanticPmi(`/*a*//*b*//*c*/DATA;${tolerance}ENDSEC;`)).toEqual({
+      datumFeatures: 0,
+      geometricTolerances: 1,
+      dimensions: 0
+    });
+    expect(
+      stepSemanticPmi(`DATA;EnDsEc/*a*//*b*//*c*/;${tolerance}`)
+    ).toBeNull();
+  });
+
   it('pre-checks names in any case, like the reader', () => {
     const mixed = file("#10 = Flatness_Tolerance('', '', #30, #11);");
     expect(holds(mixed)).toBe(true);
