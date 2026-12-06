@@ -51,6 +51,13 @@ export default defineConfig((): UserConfig => {
     }
   }
 
+  // Two chunks behind a small entry. Live mode (`--live`) must not load the
+  // exact kernel, whose Node module compiles its WASM as soon as it is
+  // imported, so everything the entry reaches only through file mode's
+  // dynamic import goes to its own chunk and loads only in file mode.
+  const cliEntry = join(repoRoot, 'apps/agent-bridge/src/cli.ts');
+  const liveModules = new Set<string>();
+
   return {
     define: { __OPENZCAD_APP_VERSION__: JSON.stringify(version) },
     ssr: { noExternal: true },
@@ -65,7 +72,16 @@ export default defineConfig((): UserConfig => {
         output: {
           banner: '#!/usr/bin/env node',
           entryFileNames: 'openzcad-mcp.mjs',
-          codeSplitting: false,
+          chunkFileNames: 'openzcad-mcp-[name].mjs',
+          codeSplitting: {
+            groups: [
+              {
+                name: 'live',
+                test: (id) => liveModules.has(id) && id !== cliEntry
+              },
+              { name: 'file-mode', test: (id) => !liveModules.has(id) }
+            ]
+          },
           paths: (id) => entries.get(id) ?? id
         }
       }
@@ -76,6 +92,19 @@ export default defineConfig((): UserConfig => {
         buildStart() {
           for (const asset of assets)
             this.emitFile({ type: 'asset', ...asset });
+        }
+      },
+      {
+        name: 'openzcad-mcp-live-modules',
+        // The modules the entry imports statically, through any depth.
+        buildEnd() {
+          const pending = [cliEntry];
+          while (pending.length > 0) {
+            const id = pending.pop()!;
+            if (liveModules.has(id)) continue;
+            liveModules.add(id);
+            pending.push(...(this.getModuleInfo(id)?.importedIds ?? []));
+          }
         }
       }
     ]

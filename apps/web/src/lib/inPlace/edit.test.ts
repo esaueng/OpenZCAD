@@ -2162,6 +2162,39 @@ describe('an untouched edit writes the feature back as stored', () => {
     ]);
   });
 
+  it('tapped through-hole (M01, U01): an untouched thread reopens as the whole bore', () => {
+    const saved: FeatureData = {
+      featureKind: 'hole',
+      targetBodyId: BODY,
+      faceHash: 11,
+      style: 'simple',
+      diameter: 6.8,
+      depthMode: 'through',
+      depth: 10,
+      position: { u: 0, v: 0 },
+      standard: { system: 'iso', size: 'M8', kind: 'tap-drill' },
+      tapped: {}
+    };
+    const armed = inPlaceEditSeed(
+      feature(saved, 'body_h' as BodyId),
+      EDIT_CTX
+    )!;
+    // No stored length: the thread's value is not the user's, so its arrow
+    // reads the whole bore (not the inactive 10 mm depth) on reopen…
+    expect(armed.seed.touched).not.toContain('tapLength');
+    // …and an untouched Done writes the whole bore back.
+    const back = untouched(feature(saved, 'body_h' as BodyId));
+    expect(back).toMatchObject({ state: { value: { tapped: {} } } });
+    expect(back).not.toHaveProperty('state.value.tapped.length');
+    // A stored length reopens as the user's, read as its number.
+    const stopped = inPlaceEditSeed(
+      feature({ ...saved, tapped: { length: 12 } }, 'body_h' as BodyId),
+      EDIT_CTX
+    )!;
+    expect(stopped.seed.touched).toContain('tapLength');
+    expect(stopped.seed.values.tapLength).toBe(12);
+  });
+
   it('boolean: its bodies, operation and kept inputs', () => {
     const data: FeatureData = {
       featureKind: 'boolean',

@@ -110,6 +110,7 @@ it('keeps Seal 2, hybrid signatures, ML-KEM, ML-DSA and the post-quantum account
     'AGENT_CHANNEL_VERSION',
     'AgentChannelError',
     'acceptAgentChannelTab',
+    'deriveAgentChannelFallbackPairing',
     'formatAgentChannelFragment',
     'generateAgentChannelPairing',
     'isAgentChannelError',

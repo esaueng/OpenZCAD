@@ -14,6 +14,44 @@ import {
 } from '@openzcad/shared';
 import { resolveRegionProfiles } from './region-profile';
 
+/**
+ * Whether `objectId` is a profile text object whose font face this device
+ * has not loaded yet. An unknown family is a property of the document, not
+ * the moment, so it never waits.
+ */
+function textObjectAwaitsFont(
+  document: ProjectDocument,
+  objectId: string,
+  provider: ReturnType<typeof textFontProvider>
+): boolean {
+  const node = document.nodes[objectId];
+  if (
+    node?.kind !== 'sketch-object' ||
+    node.data.objectKind !== 'text' ||
+    node.data.construction === true
+  )
+    return false;
+  const { fontFamily, fontStyle } = node.data;
+  return (
+    findFontFamily(fontFamily) !== undefined &&
+    !provider?.(
+      fontFamily,
+      resolveFontStyle(fontFamily, fontStyle) ?? fontStyle
+    )
+  );
+}
+
+/**
+ * The document's profile text objects whose font face has not loaded yet,
+ * sorted: the fonts a build of it right now would run without.
+ */
+export function textObjectsAwaitingFonts(document: ProjectDocument): string[] {
+  const provider = textFontProvider();
+  return Object.keys(document.nodes)
+    .filter((objectId) => textObjectAwaitsFont(document, objectId, provider))
+    .sort();
+}
+
 /** Only a missing font consumed by this feature can make its result transient. */
 export function featureProfileAwaitsFonts(
   document: ProjectDocument,
@@ -22,24 +60,9 @@ export function featureProfileAwaitsFonts(
 ): boolean {
   const provider = textFontProvider();
   const missing = new Set<string>(
-    sketch.objectIds.filter((objectId) => {
-      const node = document.nodes[objectId];
-      if (
-        node?.kind !== 'sketch-object' ||
-        node.data.objectKind !== 'text' ||
-        node.data.construction === true
-      )
-        return false;
-      const { fontFamily, fontStyle } = node.data;
-      // An unknown family is a property of the document, not the moment.
-      return (
-        findFontFamily(fontFamily) !== undefined &&
-        !provider?.(
-          fontFamily,
-          resolveFontStyle(fontFamily, fontStyle) ?? fontStyle
-        )
-      );
-    })
+    sketch.objectIds.filter((objectId) =>
+      textObjectAwaitsFont(document, objectId, provider)
+    )
   );
   return (
     missing.size > 0 &&

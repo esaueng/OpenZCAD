@@ -1,7 +1,8 @@
+import SafariServices
 import UIKit
 import WebKit
 
-final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKDownloadDelegate,
+final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate,
     UIDocumentPickerDelegate {
     private var webView: WKWebView!
     private var server: BundleServer?
@@ -69,6 +70,7 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKD
         installUserScripts(in: configuration.userContentController)
         webView = WKWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = self
+        webView.uiDelegate = self
         webView.scrollView.bounces = false
         webView.scrollView.contentInsetAdjustmentBehavior = .never
         webView.translatesAutoresizingMaskIntoConstraints = false
@@ -176,12 +178,63 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKD
             decisionHandler(.allow)
             return
         }
+        // A `target="_blank"` link asks here first, before any window: the
+        // policy below cancels every other origin, which dropped it.
+        if navigationAction.targetFrame == nil, let external = externalLink(navigationAction, in: webView) {
+            showExternal(external)
+            decisionHandler(.cancel)
+            return
+        }
         if navigationAction.shouldPerformDownload &&
             (url.scheme == "blob" || Self.isWorkspaceURL(url)) {
             decisionHandler(.download)
         } else {
             // `/api/*` is data for fetch, never a document.
             decisionHandler(Self.isWorkspaceURL(url) && !BundleServer.isApiRequest(url) ? .allow : .cancel)
+        }
+    }
+
+    /// A new-window request that reached WebKit's UI delegate (`window.open`).
+    /// No second web view is ever made, so nil is always the answer; an
+    /// approved page opens as a `target="_blank"` link does.
+    func webView(
+        _ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+        for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures
+    ) -> WKWebView? {
+        if let external = externalLink(navigationAction, in: webView) { showExternal(external) }
+        return nil
+    }
+
+    /// The page a new-window request from the workspace may open: the
+    /// privacy policy, the source code and provider data policies, exactly
+    /// (`ExternalLinks`), asked for by the workspace's own main frame.
+    /// Without this, WKWebView dropped those links and they did nothing.
+    private func externalLink(_ navigationAction: WKNavigationAction, in webView: WKWebView) -> URL? {
+        let source = navigationAction.sourceFrame
+        guard webView === self.webView, source.isMainFrame,
+              source.securityOrigin.protocol == BundleServer.scheme,
+              source.securityOrigin.host == "app", source.securityOrigin.port == 0 else { return nil }
+        return ExternalLinks.approvedURL(navigationAction.request.url)
+    }
+
+    /// Shows an approved page in an in-app Safari view over the workspace.
+    private func showExternal(_ url: URL) {
+        guard presentedViewController == nil else { return }
+        let safari = SFSafariViewController(url: url)
+        safari.dismissButtonStyle = .done
+        present(safari, animated: true)
+    }
+
+    /// Where an export's picker or failure shows: over the workspace, or
+    /// over a policy page left open in Safari, so a finished export is
+    /// never thrown away for it. Nil while anything else is presented, or
+    /// while Safari is closing, which would take the picker with it.
+    private var exportPresenter: UIViewController? {
+        switch presentedViewController {
+        case nil: return self
+        case let safari as SFSafariViewController
+            where safari.presentedViewController == nil && !safari.isBeingDismissed: return safari
+        default: return nil
         }
     }
 
@@ -273,14 +326,14 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKD
 
     func downloadDidFinish(_ download: WKDownload) {
         guard let file = downloads.removeValue(forKey: ObjectIdentifier(download)) else { return }
-        guard presentedViewController == nil else {
+        guard let presenter = exportPresenter else {
             try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
             return
         }
         exportedFile = file
         let picker = UIDocumentPickerViewController(forExporting: [file], asCopy: true)
         picker.delegate = self
-        present(picker, animated: true)
+        presenter.present(picker, animated: true)
     }
 
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
@@ -289,7 +342,7 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKD
         }
         let alert = UIAlertController(title: "Export failed", message: "The file could not be prepared. Try exporting again.", preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "OK", style: .default))
-        if presentedViewController == nil { present(alert, animated: true) }
+        exportPresenter?.present(alert, animated: true)
     }
 
     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { finishExport() }

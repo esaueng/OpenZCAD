@@ -20,8 +20,13 @@ TestFlight builds sign in to `zcad.app` with App Attest (see
 
 ## Shipping a build
 
-Actions → TestFlight → Run workflow, on `main` (needs write access). It uses a
-paid macOS runner, so it is manual only and never runs on pull requests.
+Actions → TestFlight → Run workflow, on the `stable` branch (needs write
+access), or `gh workflow run testflight.yml --ref stable`. It uses a paid macOS
+runner, so it is manual only and never runs on pull requests.
+
+TestFlight builds sign in to `zcad.app`, which serves `stable`
+([Release channels](release-channels.md)), so the app ships the web build of
+the commit stable runs. To ship newer work, promote stable first.
 
 The workflow first builds and verifies the Web resources on a secretless Linux
 runner. A fresh macOS runner accepts only the commit-bound regular-file
@@ -36,9 +41,14 @@ cache, install dependencies or run the Web build.
   (`20261127.91530` for 09:15:30), so it always increases, even when an older
   run is re-run.
 
-The workflow uploads only main's current tip and stops otherwise: another
-branch, or a re-run of an older run, would ship a lower version than one
-already uploaded.
+The workflow uploads only stable's current tip and stops otherwise: `main`,
+another branch, or a re-run of an older run would ship a web app zcad.app does
+not serve, or a lower version than one already uploaded. `stable` only
+fast-forwards along `main`, so a promotion never lowers the version; one that
+adds no `feat`/`fix`/`perf`/`revert` merge keeps it, and the build number
+still increases. Just before uploading, it also checks that
+`zcad.app/build-meta.json` reports the same commit, so wait for the stable
+deploy a promotion starts to finish before running it.
 
 Apple processes an upload in about 10–30 minutes. Testers in an internal
 TestFlight group with automatic distribution get it without further steps.
@@ -64,7 +74,7 @@ TestFlight group with automatic distribution get it without further steps.
    Store Connect refuses that to App Manager keys ("Cloud signing permission
    error").
 4. Create a `testflight` Actions environment, restrict its deployment branches
-   to `main`, and add these environment secrets (Settings → Environments →
+   to `stable`, and add these environment secrets (Settings → Environments →
    testflight):
 
    | Secret                        | Value                                            |

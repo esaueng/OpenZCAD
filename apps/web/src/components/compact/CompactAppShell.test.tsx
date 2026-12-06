@@ -13,6 +13,7 @@ import { commandContextFor } from '../../lib/commandContext';
 import { InPlaceCommandBar } from '../InPlaceCommandBar';
 import { NumericKeypad } from '../NumericKeypad';
 import { CompactPanelSheet } from './CompactPanelSheet';
+import { TrayRow } from './CompactTray';
 import { TRAY_REASON_MS } from './ContextTray';
 import {
   CompactCommandTrayContext,
@@ -72,6 +73,7 @@ function shell(
     inspector?: React.ReactNode;
     command?: React.ReactNode;
     viewer?: React.ReactNode;
+    tray?: React.ReactNode;
   } = {}
 ) {
   return (
@@ -87,6 +89,7 @@ function shell(
       assistantWidth={360}
       readout={<output>readout</output>}
       compact={compact}
+      compactTray={slots.tray ?? null}
     />
   );
 }
@@ -992,6 +995,58 @@ describe('AppShell in the compact workspace', () => {
     // Another panel's switches to it.
     fireEvent.click(within(openBar).getByRole('button', { name: 'Comments' }));
     expect(onOpen).toHaveBeenLastCalledWith('comments');
+  });
+
+  it('ends a mode’s tray with Comments where the bar would hold it alone', async () => {
+    // Outside Build the panel bar held Comments alone: one row, the tray's,
+    // ends with it instead (owner decision, 5 Dec 2026).
+    const onOpen = vi.fn();
+    const tray = (
+      <TrayRow
+        label="View tools"
+        items={[
+          {
+            key: 'parts',
+            label: 'Parts',
+            icon: <span aria-hidden="true">P</span>,
+            onPress: vi.fn()
+          }
+        ]}
+        page={null}
+      />
+    );
+    const viewChrome = (open: 'comments' | null) =>
+      chrome({
+        workspaceMode: 'view',
+        panels: {
+          ...chrome().panels,
+          available: ['comments'],
+          open,
+          content: open ? <p>Comments body</p> : null,
+          onOpen
+        }
+      });
+    const { rerender } = render(shell(viewChrome(null), { tray }));
+    const row = await screen.findByRole('toolbar', { name: 'View tools' });
+    expect(screen.queryByRole('group', { name: 'Panels' })).toBeNull();
+    const chip = within(row).getByRole('button', { name: 'Comments' });
+    expect(chip).toHaveAttribute('aria-pressed', 'false');
+    expect(chip.querySelector('.compact-tray-caption')).toHaveAttribute(
+      'aria-hidden',
+      'true'
+    );
+    fireEvent.click(chip);
+    expect(onOpen).toHaveBeenLastCalledWith('comments');
+
+    rerender(shell(viewChrome('comments'), { tray }));
+    await screen.findByRole('tabpanel', { name: 'Comments' });
+    // The page covers the row: its pressed twin in the head shuts it.
+    const twin = document.querySelector(
+      '.compact-sheet-head [aria-label="Comments"]'
+    );
+    expect(twin).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(twin!);
+    expect(onOpen).toHaveBeenLastCalledWith(null);
   });
 
   it('brings a panel covered by another page back up from the bar', async () => {

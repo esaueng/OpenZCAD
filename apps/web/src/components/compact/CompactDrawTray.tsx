@@ -42,7 +42,7 @@ import { DRAWING_NO_SHEET_REASON } from '../../lib/drawing/toolActions';
 import { ANNOTATION_TOOL_ICONS } from '../drawingToolIcons';
 import { useCompactTray } from './compactSlots';
 import { SwipeActionTaps } from './swipeActionTap';
-import { TrayPage, TrayRow, type TrayItem } from './CompactTray';
+import { TrayPage, TrayRow, TrayTrailing, type TrayItem } from './CompactTray';
 
 /** A view tool (section, detail, auxiliary), as the drawing toolbar has it. */
 export interface CompactDrawToolControl {
@@ -691,6 +691,7 @@ function ExportPage({ sheet }: { sheet: CompactDrawSheet }) {
  */
 function EmptyRow({ control }: { control: CompactDrawSheets }) {
   const [reasonLine, showReason] = useReason();
+  const trailing = useCompactTray()?.trailing ?? null;
   const reason = control.createDisabledReason;
   return (
     <div className="compact-draw-empty">
@@ -711,6 +712,7 @@ function EmptyRow({ control }: { control: CompactDrawSheets }) {
           <Plus size={20} aria-hidden="true" />
           New sheet
         </button>
+        <TrayTrailing>{trailing}</TrayTrailing>
       </div>
       {reasonLine}
     </div>

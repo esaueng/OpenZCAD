@@ -47,12 +47,24 @@ afterEach(() => {
 });
 
 describe("Build's context tray", () => {
-  it('shows the suggested tools as named icons, with one word for All tools', () => {
+  it('shows the suggested tools as named icons, a word under each', () => {
     render(
       <ContextTray build={build()} allToolsOpen={false} onAllTools={vi.fn()} />
     );
     const tray = screen.getByRole('group', { name: 'Build tray' });
-    expect(tray).toHaveTextContent(/^Tools$/);
+    // One short word under each icon (owner decision, 5 Dec 2026), hidden
+    // from assistive tech: the button's name is the tool's full name.
+    const words = [...tray.querySelectorAll('.compact-tray-caption')];
+    expect(words.map((word) => word.textContent)).toEqual([
+      'Sketch',
+      'Box',
+      'Cylinder',
+      'Sphere'
+    ]);
+    for (const word of words) {
+      expect(word).toHaveAttribute('aria-hidden', 'true');
+    }
+    expect(tray).toHaveTextContent(/^SketchBoxCylinderSphereTools$/);
     expect(screen.getByRole('button', { name: 'Sketch' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Box' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'All tools' })).toHaveAttribute(

@@ -183,6 +183,11 @@ export interface ExactSectionSuccess {
   /** Display triangles for the cut surface, in document space. */
   readonly positions: Float32Array;
   readonly indices: Uint32Array;
+  /**
+   * With `deferBoundaryCheck`, what the deferred check needs; `boundary` is
+   * then `approximate` until {@link sectionBoundaryVerdict} says otherwise.
+   */
+  readonly boundaryProbes?: SectionBoundaryProbes;
 }
 
 export type ExactSectionOutcome = ExactSectionSuccess | ExactSectionRefusal;
@@ -207,6 +212,21 @@ export interface ExactSectionOptions {
    * exact one.
    */
   readonly skipBoundaryCheck?: boolean;
+  /**
+   * Leave the boundary check for later, for a caller that wants the outline
+   * on screen first: the result reports `approximate`, as an unchecked
+   * boundary is, and carries the probes the check needs
+   * (`boundaryProbes`), which {@link sectionBoundaryVerdict} settles while
+   * the solid is still the one these were taken from. Ignored with
+   * `skipBoundaryCheck`.
+   */
+  readonly deferBoundaryCheck?: boolean;
+  /**
+   * Witness tessellations kept per solid and chord tolerance, so a solid
+   * sectioned again in the same build is not tessellated again. Without
+   * one, every call tessellates.
+   */
+  readonly witnessMeshes?: SectionWitnessMeshCache;
 }
 
 const DEFAULT_AREA_EPSILON = 1e-6;
@@ -498,41 +518,253 @@ export function sectionBoundaryCheck(
   deflection: number,
   tolerance: number
 ): SectionBoundaryFidelity {
+  // Taken in full, then measured: the same points against the same
+  // tolerance whether the verdict is wanted now or deferred.
+  return sectionBoundaryVerdict(
+    kernel,
+    solid,
+    sectionBoundaryProbes(kernel, solid, faces, deflection, tolerance)
+  );
+}
+
+/**
+ * What {@link sectionBoundaryCheck} reads of a section, taken so that its
+ * verdict can be settled later (see `deferBoundaryCheck`):
+ *
+ * - `planar`: the solid has no curved face, so the boundary is exact and
+ *   there is nothing to check.
+ * - `unverifiable`: a probe could not be taken, so the boundary cannot be
+ *   shown exact — the deferred verdict is `approximate`.
+ * - `probes`: one point per boundary edge, as the immediate check takes
+ *   them, each of which has to lie within `tolerance` of the solid.
+ */
+export type SectionBoundaryProbes =
+  | { readonly kind: 'planar' }
+  | { readonly kind: 'unverifiable' }
+  | {
+      readonly kind: 'probes';
+      /** Flat `[x, y, z, ...]`, in document space. */
+      readonly points: Float64Array;
+      readonly tolerance: number;
+    };
+
+/** The probes of {@link sectionBoundaryCheck}, without measuring them. */
+export function sectionBoundaryProbes(
+  kernel: ExactSectionKernel,
+  solid: number,
+  faces: readonly number[],
+  deflection: number,
+  tolerance: number
+): SectionBoundaryProbes {
   // Planes meet planes in straight lines, so a solid with no curved face has
   // no curve for a chord to stand in for. (Cavity shells are listed too.)
   const curved = Array.from(kernel.getSolidFaces(solid)).some(
     (face) => kernel.getSurfaceType(face) !== 'plane'
   );
   if (!curved) {
-    return 'exact';
+    return { kind: 'planar' };
   }
-  for (const face of faces) {
-    for (const wire of kernel.getFaceWires(face)) {
-      for (const edge of kernel.getWireEdges(wire)) {
-        const point = edgeProbe(kernel, edge, deflection);
-        if (!point) {
-          continue;
-        }
-        let distance: number;
-        try {
-          distance = kernel.pointToSolidDistance(
-            point[0],
-            point[1],
-            point[2],
-            solid
-          )[0]!;
-        } catch {
-          // An edge that cannot be shown to lie on the solid is not exact.
-          return 'approximate';
-        }
-        // Written so that a NaN is a failure to show it, not a pass.
-        if (!(distance <= tolerance)) {
-          return 'approximate';
+  const points: number[] = [];
+  try {
+    for (const face of faces) {
+      for (const wire of kernel.getFaceWires(face)) {
+        for (const edge of kernel.getWireEdges(wire)) {
+          const point = edgeProbe(kernel, edge, deflection);
+          if (point) {
+            points.push(point[0], point[1], point[2]);
+          }
         }
       }
     }
+  } catch {
+    // An edge that cannot even be probed cannot be shown to lie on the
+    // solid; the verdict that follows is never `exact`.
+    return { kind: 'unverifiable' };
+  }
+  return { kind: 'probes', points: new Float64Array(points), tolerance };
+}
+
+/**
+ * The deferred half of {@link sectionBoundaryCheck}: `exact` only when
+ * every probe lies on `solid`, which must be the solid the probes were taken
+ * from — the caller proves that, by handle identity in the same kernel.
+ */
+export function sectionBoundaryVerdict(
+  kernel: Pick<ExactSectionKernel, 'pointToSolidDistance'>,
+  solid: number,
+  probes: SectionBoundaryProbes
+): SectionBoundaryFidelity {
+  const steps = boundaryVerdictSteps(kernel, solid, probes);
+  for (;;) {
+    const step = steps.next();
+    if (step.done) return step.value;
+  }
+}
+
+/**
+ * {@link sectionBoundaryVerdict}, awaiting `between` before each probe, so
+ * that a check of many curved edges can let a caller read its messages
+ * and stop it — `between` throws to stop it. The verdict is the same.
+ */
+export async function sectionBoundaryVerdictCooperatively(
+  kernel: Pick<ExactSectionKernel, 'pointToSolidDistance'>,
+  solid: number,
+  probes: SectionBoundaryProbes,
+  between: () => Promise<void> | void
+): Promise<SectionBoundaryFidelity> {
+  const steps = boundaryVerdictSteps(kernel, solid, probes);
+  for (;;) {
+    const paused = between();
+    if (paused) await paused;
+    const step = steps.next();
+    if (step.done) return step.value;
+  }
+}
+
+/** The verdict, one probe per step. */
+function* boundaryVerdictSteps(
+  kernel: Pick<ExactSectionKernel, 'pointToSolidDistance'>,
+  solid: number,
+  probes: SectionBoundaryProbes
+): Generator<void, SectionBoundaryFidelity, void> {
+  if (probes.kind === 'planar') {
+    return 'exact';
+  }
+  if (probes.kind === 'unverifiable') {
+    return 'approximate';
+  }
+  const { points, tolerance } = probes;
+  for (let i = 0; i + 2 < points.length; i += 3) {
+    if (i > 0) yield;
+    let distance: number;
+    try {
+      distance = kernel.pointToSolidDistance(
+        points[i]!,
+        points[i + 1]!,
+        points[i + 2]!,
+        solid
+      )[0]!;
+    } catch {
+      return 'approximate';
+    }
+    // Written so that a NaN is a failure to show it, not a pass.
+    if (!(distance <= tolerance)) {
+      return 'approximate';
+    }
   }
   return 'exact';
+}
+
+/** A solid's witness tessellation, copied out of the kernel. */
+export interface SectionWitnessMesh {
+  readonly positions: Float64Array;
+  readonly indices: Uint32Array;
+}
+
+/** Default byte budget of a {@link SectionWitnessMeshCache}. */
+export const SECTION_WITNESS_MESH_CACHE_BYTES = 64 * 1024 * 1024;
+
+/**
+ * Witness tessellations by solid handle and chord tolerance, for one
+ * kernel. A solid sectioned again — the slider released somewhere else on
+ * an unchanged model — reuses its tessellation instead of meshing it again.
+ *
+ * Keyed by handle identity, the same proof of unchanged geometry the
+ * adapter's measured-shape cache rests on: within one kernel a handle is
+ * never reused for a different entity. Each hit is still checked against
+ * the solid's live face handles, and an entry from another kernel is never
+ * served. The owner clears it whenever its history kernel is rebuilt or
+ * dropped.
+ */
+export class SectionWitnessMeshCache {
+  private kernel: object | null = null;
+  private readonly entries = new Map<
+    string,
+    { faces: string; mesh: SectionWitnessMesh; bytes: number }
+  >();
+  private bytes = 0;
+  /** Tessellations served from the cache, and taken from the kernel. */
+  hits = 0;
+  misses = 0;
+
+  constructor(private readonly maxBytes = SECTION_WITNESS_MESH_CACHE_BYTES) {}
+
+  mesh(
+    kernel: Pick<ExactSectionKernel, 'tessellateSolid' | 'getSolidFaces'>,
+    solid: number,
+    deflection: number
+  ): SectionWitnessMesh {
+    if (this.kernel !== kernel) {
+      this.clear();
+      this.kernel = kernel;
+    }
+    const key = `${solid}:${deflection}`;
+    const faces = Array.from(kernel.getSolidFaces(solid)).join(',');
+    const held = this.entries.get(key);
+    if (held && held.faces === faces) {
+      // Most recently used last.
+      this.entries.delete(key);
+      this.entries.set(key, held);
+      this.hits += 1;
+      return held.mesh;
+    }
+    if (held) {
+      this.drop(key);
+    }
+    this.misses += 1;
+    const tessellated = kernel.tessellateSolid(solid, deflection);
+    let mesh: SectionWitnessMesh;
+    try {
+      mesh = {
+        positions: Float64Array.from(tessellated.positions),
+        indices: Uint32Array.from(tessellated.indices)
+      };
+    } finally {
+      tessellated.free();
+    }
+    const bytes = mesh.positions.byteLength + mesh.indices.byteLength;
+    if (bytes <= this.maxBytes) {
+      this.entries.set(key, { faces, mesh, bytes });
+      this.bytes += bytes;
+      for (const oldest of this.entries.keys()) {
+        if (this.bytes <= this.maxBytes) break;
+        this.drop(oldest);
+      }
+    }
+    return mesh;
+  }
+
+  /**
+   * Keep only the tessellations of `solids` in `kernel`: the others are of
+   * solids a rebuild has replaced, or of another kernel altogether.
+   */
+  retain(kernel: object, solids: ReadonlySet<number>): void {
+    if (this.kernel !== kernel) {
+      this.clear();
+      return;
+    }
+    for (const key of [...this.entries.keys()]) {
+      if (!solids.has(Number(key.slice(0, key.indexOf(':'))))) this.drop(key);
+    }
+  }
+
+  /** Forget every tessellation: the kernel's solids are not these any more. */
+  clear(): void {
+    this.entries.clear();
+    this.bytes = 0;
+    this.kernel = null;
+  }
+
+  get size(): number {
+    return this.entries.size;
+  }
+
+  private drop(key: string): void {
+    const entry = this.entries.get(key);
+    if (!entry) return;
+    this.entries.delete(key);
+    this.bytes -= entry.bytes;
+  }
 }
 
 /**
@@ -566,16 +798,21 @@ export function exactSolidSection(
     displayTessellationForExtents(...extents).linearDeflection;
   const grazeTolerance = Math.max(...extents.map(Math.abs), 1) * GRAZE_RATIO;
 
-  const solidMesh = kernel.tessellateSolid(solid, deflection);
   let witness: SectionWitness;
-  try {
-    witness = tessellatedSectionWitness(
-      solidMesh.positions,
-      solidMesh.indices,
-      plane
-    );
-  } finally {
-    solidMesh.free();
+  if (options.witnessMeshes) {
+    const mesh = options.witnessMeshes.mesh(kernel, solid, deflection);
+    witness = tessellatedSectionWitness(mesh.positions, mesh.indices, plane);
+  } else {
+    const solidMesh = kernel.tessellateSolid(solid, deflection);
+    try {
+      witness = tessellatedSectionWitness(
+        solidMesh.positions,
+        solidMesh.indices,
+        plane
+      );
+    } finally {
+      solidMesh.free();
+    }
   }
   // A plane flush with a face has material on one side only. The kernel
   // answers that with the face itself — a full outline of an uncut body.
@@ -671,6 +908,19 @@ export function exactSolidSection(
     );
   }
 
+  // The body's own size, in its own units — not `grazeTolerance`, whose
+  // one-unit floor would make this verdict depend on them.
+  const onSolidTolerance = Math.max(...extents.map(Math.abs)) * ON_SOLID_RATIO;
+  const deferred =
+    !options.skipBoundaryCheck && options.deferBoundaryCheck
+      ? sectionBoundaryProbes(
+          kernel,
+          solid,
+          faces,
+          deflection,
+          onSolidTolerance
+        )
+      : undefined;
   return {
     status: 'ok',
     faces,
@@ -679,18 +929,25 @@ export function exactSolidSection(
     areaTolerance,
     boundary: options.skipBoundaryCheck
       ? 'approximate'
-      : sectionBoundaryCheck(
-          kernel,
-          solid,
-          faces,
-          deflection,
-          // The body's own size, in its own units — not `grazeTolerance`,
-          // whose one-unit floor would make this verdict depend on them.
-          Math.max(...extents.map(Math.abs)) * ON_SOLID_RATIO
-        ),
+      : deferred
+        ? // Nothing to check (no curved face) is settled now; anything
+          // else is unchecked, and an unchecked boundary is not exact.
+          deferred.kind === 'planar'
+          ? 'exact'
+          : 'approximate'
+        : sectionBoundaryCheck(
+            kernel,
+            solid,
+            faces,
+            deflection,
+            onSolidTolerance
+          ),
     loops,
     positions: new Float32Array(positions),
-    indices: new Uint32Array(indices)
+    indices: new Uint32Array(indices),
+    ...(deferred && deferred.kind !== 'planar'
+      ? { boundaryProbes: deferred }
+      : {})
   };
 }
 
@@ -739,6 +996,12 @@ export interface SectionOutlineRegion {
   readonly loops: readonly ExactSectionLoop[];
   readonly positions: Float32Array;
   readonly indices: Uint32Array;
+  /**
+   * The boundary check was deferred (`deferBoundaryCheck`): `boundary` says
+   * `approximate` until the check the report's `boundaryCheck` names says
+   * otherwise.
+   */
+  readonly boundaryPending?: true;
 }
 
 /** A body the plane could not be sectioned through, and why. */
@@ -757,4 +1020,17 @@ export interface SectionOutlineReport {
   readonly plane: ExactSectionPlane;
   readonly regions: readonly SectionOutlineRegion[];
   readonly refusals: readonly SectionOutlineRefusal[];
+  /**
+   * Present when a region's boundary check was deferred: the token to settle
+   * it with (`checkSectionBoundary`).
+   */
+  readonly boundaryCheck?: { readonly token: string };
 }
+
+/**
+ * The settled boundary of each region of a report whose check was deferred,
+ * in the report's region order. `null` when the check could not be run on
+ * the solids the report was cut from — a newer section replaced it, or the
+ * model changed — and the boundary stays unverified.
+ */
+export type SectionBoundaryReport = readonly SectionBoundaryFidelity[] | null;

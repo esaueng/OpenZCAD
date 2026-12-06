@@ -18,7 +18,9 @@ import {
   type EdgeTopology,
   type FaceTopology,
   type UnitSystem,
-  type Vector3
+  type Vector3,
+  isIsometricDrawingView,
+  drawingCustomFrameKey
 } from '@openzcad/shared';
 import { resolveEdge, resolveFace } from '../topologyResolution';
 import {
@@ -144,7 +146,7 @@ export function pickableFaces(
   for (const { view, projection } of views) {
     // AS03 (v114): an exploded view offers edges for balloons and notes
     // only; a face is picked for a dimension or a frame.
-    if (!projection.bounds || view.orientation === 'iso' || view.exploded)
+    if (!projection.bounds || isIsometricDrawingView(view) || view.exploded)
       continue;
     const toPage = viewPageTransform(view, projection.bounds, sheet, units);
     const frame = drawingViewFrame(view);
@@ -720,11 +722,15 @@ export interface AnnotationTool {
  * not a pick of what the view draws under another.
  */
 export function drawingViewSignature(
-  view: Pick<DrawingView, 'orientation' | 'hiddenLines' | 'bodyIds' | 'section'>
+  view: Pick<
+    DrawingView,
+    'orientation' | 'hiddenLines' | 'bodyIds' | 'section' | 'customFrame'
+  >
 ): string {
   // A section's cut is what it draws too: moving the plane ends a tool.
   const cut = view.section ? `|section:${view.section.depth}` : '';
-  return `${view.orientation}|${view.hiddenLines}|${[...view.bodyIds].sort().join(',')}${cut}`;
+  // v171: so does a custom view's direction.
+  return `${view.orientation}|${view.hiddenLines}|${[...view.bodyIds].sort().join(',')}${cut}${drawingCustomFrameKey(view)}`;
 }
 
 export function startAnnotationTool(
@@ -1046,7 +1052,7 @@ export function applyAnnotationPick(
     };
   const view = hit.view;
   if (
-    view.orientation === 'iso' &&
+    isIsometricDrawingView(view) &&
     tool.kind !== 'note' &&
     tool.kind !== 'radius' &&
     tool.kind !== 'diameter' &&

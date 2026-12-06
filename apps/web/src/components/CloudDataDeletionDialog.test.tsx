@@ -471,4 +471,14 @@ describe('CloudDataDeletionDialog', () => {
       )
     ).toBe('Type your email address exactly to continue.');
   });
+
+  it('does not say deletion stopped partway when its module never loaded', () => {
+    const message = deletionFailureMessage(
+      new TypeError(
+        'Failed to fetch dynamically imported module: /assets/cloudDataDeletionRun-x.js'
+      )
+    );
+    expect(message).not.toMatch(/stopped partway/);
+    expect(message).not.toMatch(/cloudDataDeletionRun/);
+  });
 });

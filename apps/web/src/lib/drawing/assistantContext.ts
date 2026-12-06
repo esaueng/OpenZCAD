@@ -206,6 +206,7 @@ export function drawingAssistantDigest(input: {
     return {
       viewId: view.viewId,
       orientation: view.orientation,
+      ...(view.customFrame ? { custom: true as const } : {}),
       ...(scale ? { scale } : {}),
       parentViewId: view.parentViewId ?? null,
       centerMm: { x: roundMm(view.centerMm.x), y: roundMm(view.centerMm.y) },

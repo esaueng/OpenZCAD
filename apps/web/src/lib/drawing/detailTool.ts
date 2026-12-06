@@ -41,6 +41,8 @@ export function detailSourceAt(
       view.section ||
       view.detail ||
       view.auxiliary ||
+      // D01 (v171): nor a custom view, which validation refuses too.
+      view.customFrame ||
       view.exploded
     )
       continue;
@@ -55,6 +57,34 @@ export function detailSourceAt(
   }
   return null;
 }
+
+/**
+ * D01 (v171): the custom view under `point`, if any, so a section, detail
+ * or auxiliary tool started there can say why it is refused.
+ */
+export function customViewAt(
+  sheet: Pick<DrawingSheet, 'scale'>,
+  views: readonly ComposedView[],
+  point: XY,
+  units: UnitSystem
+): ComposedView | null {
+  for (const entry of views) {
+    if (!entry.view.customFrame || !entry.projection.bounds) continue;
+    const box = viewPageBox(entry.view, entry.projection.bounds, sheet, units);
+    if (
+      point[0] >= box.x &&
+      point[0] <= box.x + box.width &&
+      point[1] >= box.y &&
+      point[1] <= box.y + box.height
+    )
+      return entry;
+  }
+  return null;
+}
+
+/** Why a section, detail or auxiliary view cannot come from a custom view. */
+export const CUSTOM_VIEW_SOURCE_REFUSAL =
+  'A custom view looks along no model axis, so sections, details and auxiliary views are not taken from it. Use a front, top, side or isometric view.';
 
 /**
  * The region a drag from `start` (the centre) to `end` (the rim) picks on

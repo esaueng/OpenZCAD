@@ -327,7 +327,19 @@ const BACKUP_KEYS = new Set([
   'measurements'
 ]);
 
-export async function parseProjectBackup(text: string): Promise<ProjectBackup> {
+export interface ParseProjectBackupOptions {
+  /**
+   * Receives each source's verified bytes by checksum. The restore worker
+   * keeps them, so the page stores them without decoding the backup's base64
+   * and gzip again on its own thread.
+   */
+  decodedSources?: Map<string, Uint8Array<ArrayBuffer>>;
+}
+
+export async function parseProjectBackup(
+  text: string,
+  options: ParseProjectBackupOptions = {}
+): Promise<ProjectBackup> {
   if (text.length > MAX_PROJECT_BACKUP_BYTES)
     throw new Error('Project backup exceeds the 256 MB limit.');
   backupStructureGuard().consume(text);
@@ -430,6 +442,7 @@ export async function parseProjectBackup(text: string): Promise<ProjectBackup> {
       (await checksum(bytes)) !== source.sha256
     )
       damagedSources.push({ sha256: source.sha256, index });
+    else options.decodedSources?.set(source.sha256, bytes);
     sourceIds.add(source.sha256);
   }
   const documents = [parsed.document];
