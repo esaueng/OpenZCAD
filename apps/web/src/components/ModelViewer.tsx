@@ -163,6 +163,7 @@ import {
   type FaceSetTicks,
   screenDragAxis,
   screenDragValue,
+  pointerAxisTravel,
   type ScreenDragAxis,
   GestureRouter,
   HudLayer,
@@ -413,6 +414,7 @@ import {
 } from './viewer/regionOverlay';
 import {
   boreRimAnchor,
+  cylinderDragRadialDelta,
   snapCylinderRadius,
   radiusFromRadialDelta
 } from '../lib/interaction/cylinderRadius';
@@ -4981,6 +4983,15 @@ export function ModelViewer({
       initialRadius: number;
       /** Pressed while its release validated (`onRetakeLockedHandle`). */
       retaken: boolean;
+      /**
+       * Where the press named along the handle's radial line, less the radial
+       * delta the handle stood at: the pointer's own position then places the
+       * handle (`pointerAxisTravel`). Null where the line is too
+       * foreshortened to read that way, and the screen mapping above answers
+       * instead.
+       */
+      grabTravel: number | null;
+      readsFromPointer: boolean;
     } | null = null;
     /**
      * Disposable visual-only projection for a recognized cylinder profile. Pointer
@@ -9561,6 +9572,18 @@ export function ModelViewer({
         updateMeasurePreview(event);
         return;
       }
+      if (
+        cylinderRadiusHandleRef.current?.locked ||
+        offsetHandleRef.current?.locked
+      ) {
+        // A released radius or face drag is being checked: the body on
+        // screen is its let-go preview, not geometry a click can pick, so
+        // nothing on it lights. Lighting it tinted the waiting preview as
+        // the pointer crossed the part (user recording, 2026-12). The
+        // locked handle above still answers its own hover.
+        applyHover(null);
+        return;
+      }
       // A ghost plane under the cursor owns the hover wherever its click
       // would win (see ghostPlaneTakesPick): the click will start a sketch
       // on it, not select the face.
@@ -13089,10 +13112,37 @@ export function ModelViewer({
           const projected =
             dx * cylinderRadiusDrag.directionX +
             dy * cylinderRadiusDrag.directionY;
-          const accumulatedDelta =
-            cylinderRadiusDrag.initialRadius -
-            cylinderRadiusDrag.originalRadius +
-            projected / cylinderRadiusDrag.pixelsPerUnit;
+          // The handle sits where the pointer names along its radial line,
+          // so it stays under the hand as the wall grows toward the camera.
+          // The press-time screen scale left it drifting well off the
+          // pointer at large sizes, with its label under the cursor.
+          let pointerTravel: number | null = null;
+          if (cylinderRadiusDrag.grabTravel !== null) {
+            const rect = renderer.domElement.getBoundingClientRect();
+            pointerTravel = pointerAxisTravel(
+              { x: event.clientX - rect.left, y: event.clientY - rect.top },
+              context.activeCamera,
+              rect,
+              rig.origin,
+              rig.direction,
+              cylinderRadiusDrag,
+              cylinderRadiusDrag.grabTravel
+            );
+          }
+          const accumulatedDelta = cylinderDragRadialDelta({
+            readsFromPointer: cylinderRadiusDrag.grabTravel !== null,
+            pointerTravel,
+            linearDelta:
+              cylinderRadiusDrag.initialRadius -
+              cylinderRadiusDrag.originalRadius +
+              projected / cylinderRadiusDrag.pixelsPerUnit
+          });
+          if (accumulatedDelta === null) {
+            // Past the radial line's vanishing point: the pointer names no
+            // radius, so the handle and its value hold.
+            renderer.domElement.style.cursor = 'grabbing';
+            return;
+          }
           const raw = radiusFromRadialDelta(
             cylinderRadiusDrag.originalRadius,
             accumulatedDelta
@@ -13814,6 +13864,20 @@ export function ModelViewer({
             armedCylinderRig.group.position,
             armedCylinderRig.direction
           );
+          const initialRadius = armedCylinderRig.value();
+          const pressRect = renderer.domElement.getBoundingClientRect();
+          const pressTravel = pointerAxisTravel(
+            {
+              x: event.clientX - pressRect.left,
+              y: event.clientY - pressRect.top
+            },
+            context.activeCamera,
+            pressRect,
+            armedCylinderRig.origin,
+            armedCylinderRig.direction,
+            screen,
+            0
+          );
           cylinderRadiusDrag = {
             pointerId: event.pointerId,
             startX: event.clientX,
@@ -13844,8 +13908,13 @@ export function ModelViewer({
               cylinderTarget.radialDirection.z
             ),
             originalRadius: cylinderTarget.originalRadius,
-            initialRadius: armedCylinderRig.value(),
-            retaken: cylinderTarget.locked === true
+            initialRadius,
+            retaken: cylinderTarget.locked === true,
+            grabTravel:
+              pressTravel === null
+                ? null
+                : pressTravel - (initialRadius - cylinderTarget.originalRadius),
+            readsFromPointer: screen.readsFromPointer
           };
           beginCylinderRadiusProxy(cylinderTarget);
           cylinderRadiusDragActiveRef.current = true;

@@ -5,6 +5,7 @@ import {
   BOOLEAN_FREEFORM_FACE_CROSSED,
   BOOLEAN_SEALED_CAVITY,
   DRAFT_SEALED_CAVITY,
+  BLENDS_NOT_CARRIED,
   FACE_SWEEP_BLOCKED,
   FACE_SWEEP_UNPROVEN,
   GENERIC_REFUSAL,
@@ -529,6 +530,39 @@ describe('exact-only typed refusals', () => {
     ).toBe(
       'The exact kernel could not build this exactly, and an approximate result was declined.'
     );
+  });
+
+  describe('a face move that cannot carry the blends beside the face', () => {
+    // Captured from Remus on the pin, on the authored part of
+    // test/offset-before-blends.test.ts: a blended union's front face pushed
+    // past the junction, and the same part's top face raised.
+    const partialSupport =
+      'resize blend: exact reconstruction refused: remove/rebuild failed (resize blend: exact reconstruction refused: plane/cylinder support contacts are not full closed loops); exact prismatic blend translation failed (resize blend: exact reconstruction refused: blend face 106 reaches non-invariant cylinder support face 133 across edge 216); blend group route failed (offset: move-face would change topology at face Some(Id(16)), edge Some(Id(44)): moved source vertex 32 does not lie on every rebuilt incident edge)';
+    const collapsedEdge =
+      'resize blend: exact reconstruction refused: remove/rebuild failed (resize blend: exact reconstruction refused: plane/cylinder support contacts are not full closed loops); exact prismatic blend translation failed (resize blend: exact reconstruction refused: blend face 1833 reaches non-invariant cylinder support face 1832 across edge 3398); blend group route failed (offset: move-face would change topology at face Some(Id(15)), edge Some(Id(41)): move collapsed a non-degenerate source edge)';
+    const freeformEnd =
+      'resize blend: exact reconstruction refused: remove/rebuild failed (resize blend: unsupported configuration: blend end face 12 is a nurbs surface; exact removal of a band ending on curved geometry needs a curved-carrier sharp termination (line-surface piercing plus curved wire re-cut), which is not implemented); exact prismatic blend translation failed (resize blend: exact reconstruction refused: boundary edge 40 reaches non-invariant unmoved face 9)';
+
+    it.each([
+      [partialSupport, 'internal'],
+      // "non-degenerate" used to read as a collapse at this value.
+      [collapsedEdge, 'internal'],
+      [freeformEnd, 'unsupported']
+    ])('names the blends, not the last route that failed', (text, category) => {
+      expect(plainRefusal(text, { category })).toEqual({
+        message: BLENDS_NOT_CARRIED,
+        detail: text,
+        category
+      });
+    });
+
+    it('leaves the sentence the adapter wrote for a measured limit', () => {
+      const adapters =
+        'The moving fillet would reach another face before completing this offset. Try a smaller offset.';
+      expect(plainRefusal(`${adapters}\n${freeformEnd}`).message).toBe(
+        adapters
+      );
+    });
   });
 
   describe('a face move that would collapse a neighbouring face', () => {

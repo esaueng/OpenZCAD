@@ -28,8 +28,7 @@ function walk(dir: string, keep: (name: string) => boolean): string[] {
 const stylesheets = walk(root, (name) => name.endsWith('.css'));
 const sources = walk(
   root,
-  (name) =>
-    /\.(ts|tsx)$/.test(name) && !/\.test\.(ts|tsx)$/.test(name)
+  (name) => /\.(ts|tsx)$/.test(name) && !/\.test\.(ts|tsx)$/.test(name)
 );
 
 describe('custom properties', () => {
@@ -61,12 +60,71 @@ describe('custom properties', () => {
   });
 });
 
+/**
+ * Whether a selector can select the compact shell. A rule that only
+ * excludes it, with exactly `:not([data-shell='compact'])` and not inside
+ * another negation, is the regular workspace's own; any other mention of
+ * the attribute (a positive match, another value, a nested negation)
+ * still counts.
+ */
+function selectsCompactShell(selector: string): boolean {
+  const kept = selector.replace(
+    /:not\(\[data-shell=(['"])compact\1\]\)/g,
+    (exclusion, _quote, at: number) => {
+      // Only outside every other parenthesis: inside one (a nested `:not`,
+      // `:is`, `:has`) the exclusion can still select the compact shell.
+      let depth = 0;
+      for (const char of selector.slice(0, at)) {
+        if (char === '(') depth += 1;
+        if (char === ')') depth -= 1;
+      }
+      return depth === 0 ? '' : exclusion;
+    }
+  );
+  return kept.includes('data-shell');
+}
+
+describe('compact shell selectors', () => {
+  it('skips only a plain exclusion of the compact shell', () => {
+    expect(
+      selectsCompactShell(".app-shell:not([data-shell='compact']) .viewer-area")
+    ).toBe(false);
+    expect(selectsCompactShell(".app-shell[data-shell='compact'] .x")).toBe(
+      true
+    );
+    expect(
+      selectsCompactShell(
+        ".app-shell:not([data-shell='compact']) .x,\n.app-shell[data-shell='compact'] .y"
+      )
+    ).toBe(true);
+    expect(
+      selectsCompactShell(".app-shell:not(:not([data-shell='compact'])) .x")
+    ).toBe(true);
+    expect(
+      selectsCompactShell(".app-shell:not([data-shell='desktop']) .x")
+    ).toBe(true);
+    expect(selectsCompactShell('.app-shell:not([data-shell-preview]) .x')).toBe(
+      true
+    );
+    expect(
+      selectsCompactShell(".app-shell:not(.x, :not([data-shell='compact'])) .y")
+    ).toBe(true);
+    expect(
+      selectsCompactShell(
+        ".a:has(.b):not([data-shell='compact']) .viewer-area:has(.c > .d) .e"
+      )
+    ).toBe(false);
+  });
+});
+
 describe('compact workspace tokens', () => {
   // The compact shell (U12) re-declares tokens under [data-shell='compact'].
   // A token it reads or re-declares that the regular :root lacks would work
   // on a phone and silently drop out on the desktop, or the reverse.
-  const tokensCss = readFileSync(join(root, 'theme', 'tokens.css'), 'utf8')
-    .replace(/\/\*[\s\S]*?\*\//g, '');
+  const tokensCss = readFileSync(
+    join(root, 'theme', 'tokens.css'),
+    'utf8'
+  ).replace(/\/\*[\s\S]*?\*\//g, '');
   const rootStart = tokensCss.indexOf(':root {');
   const rootBlock = tokensCss.slice(
     rootStart,
@@ -81,7 +139,7 @@ describe('compact workspace tokens', () => {
         .replace(/\/\*[\s\S]*?\*\//g, '')
         .matchAll(/([^{}]+)\{([^{}]*)\}/g)
     ]
-      .filter((m) => m[1]!.includes('data-shell'))
+      .filter((m) => selectsCompactShell(m[1]!))
       .map((m) => ({ sheet: sheet.slice(root.length + 1), body: m[2]! }))
   );
 
@@ -95,11 +153,11 @@ describe('compact workspace tokens', () => {
     const extra = compactRules
       .filter(({ sheet }) => sheet === join('theme', 'tokens.css'))
       .flatMap(({ sheet, body }) =>
-      [...body.matchAll(/(--[a-z0-9-]+)\s*:/g)]
-        .map((m) => m[1]!)
-        .filter((name) => !regular.has(name))
-        .map((name) => `${name} (${sheet})`)
-    );
+        [...body.matchAll(/(--[a-z0-9-]+)\s*:/g)]
+          .map((m) => m[1]!)
+          .filter((name) => !regular.has(name))
+          .map((name) => `${name} (${sheet})`)
+      );
     expect(extra).toEqual([]);
   });
 

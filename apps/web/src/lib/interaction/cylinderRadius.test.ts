@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  cylinderDragRadialDelta,
   cylinderRadiusSnapStep,
   cylinderRadiusTolerance,
   cylinderRadialFrame,
@@ -173,6 +174,41 @@ describe('cylinder radius drag math', () => {
         axisEnd
       )
     ).toBe(false);
+  });
+});
+
+describe('cylinder radius drag source', () => {
+  it('holds when the pointer names nothing instead of reading the linear mapping', () => {
+    // Review of #2781: a first move past the radial line's vanishing point
+    // named no radius, and the linear fallback then previewed and committed
+    // Ø 477.94 the pointer never named.
+    expect(
+      cylinderDragRadialDelta({
+        readsFromPointer: true,
+        pointerTravel: null,
+        linearDelta: 138.97
+      })
+    ).toBeNull();
+  });
+
+  it('reads the pointer where it names a radius', () => {
+    expect(
+      cylinderDragRadialDelta({
+        readsFromPointer: true,
+        pointerTravel: 12.5,
+        linearDelta: 40
+      })
+    ).toBe(12.5);
+  });
+
+  it('keeps the linear mapping for a line too foreshortened to read', () => {
+    expect(
+      cylinderDragRadialDelta({
+        readsFromPointer: false,
+        pointerTravel: null,
+        linearDelta: 7
+      })
+    ).toBe(7);
   });
 });
 

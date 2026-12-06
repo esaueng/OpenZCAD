@@ -933,6 +933,13 @@ button.save-state:focus-visible,
     gap: 5px;
   }
 
+  /* The reserved width (ROUTINE_SAVE_LABELS) is text only; the glyph and
+     its gap ride beside the visible text, so the reservation counts them
+     too, or "Checking" still widened the chip past "Saved". */
+  .save-state > .stable-label::after {
+    padding-inline-start: 19px;
+  }
+
   /* Room for a one-digit count whether or not anyone is live, so joining
      a room does not widen the chip. */
   .collaboration-state {
@@ -1181,6 +1188,14 @@ button.save-state:focus-visible,
     .stable-label-text {
     gap: 0;
   }
+
+  /* The glyph alone: no text room to reserve (the label rule above). */
+  .topbar[data-save-room='glyph']
+    .topbar-identity
+    > .save-state
+    > .stable-label::after {
+    padding-inline-start: 0;
+  }
 }
 
 @media (max-width: 1199px) {
@@ -1198,6 +1213,10 @@ button.save-state:focus-visible,
 
   .topbar-identity > .save-state.is-readout .stable-label-text {
     gap: 0;
+  }
+
+  .topbar .topbar-identity > .save-state.is-readout > .stable-label::after {
+    padding-inline-start: 0;
   }
 }
 

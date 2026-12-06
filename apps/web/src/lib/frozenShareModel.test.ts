@@ -57,7 +57,12 @@ function ownerProject(): ProjectDocument {
 /** The geometry worker, writing one recognizable STEP per body. */
 function geometry(
   document: ProjectDocument,
-  options: { meshReference?: BodyId; hidden?: BodyId } = {}
+  options: {
+    meshReference?: BodyId;
+    hidden?: BodyId;
+    /** #2206: the colour each body's file is written in. */
+    fileColors?: Record<BodyId, string | null>;
+  } = {}
 ) {
   const bodies = listNodesByKind(document, 'body')
     .filter((node) => node.bodyId !== options.hidden)
@@ -80,7 +85,10 @@ function geometry(
       requestId: 'r',
       format,
       text: `ISO-10303-21; exact solid of ${bodyIds.join(',')}`,
-      warnings: []
+      warnings: [],
+      ...(options.fileColors
+        ? { bodyColors: bodyIds.map((id) => options.fileColors![id] ?? null) }
+        : {})
     })
   );
   return {
@@ -126,6 +134,24 @@ describe('freezeModelForSharing', () => {
     expect(JSON.stringify(frozen)).not.toContain(SECRET);
     // The owner's project is untouched.
     expect(source).toEqual(before);
+  });
+
+  it('colours each body as its own file does (#2206)', async () => {
+    // The pin has no colour in the active configuration, but its part is
+    // pinned to a row where it inherits one: its file is written in that.
+    const source = ownerProject();
+    const [plate, pin] = listNodesByKind(source, 'body');
+    const frozen = await freezeModelForSharing(
+      source,
+      geometry(source, {
+        fileColors: { [plate!.bodyId]: '#ff0000', [pin!.bodyId]: '#75a8c9' }
+      }).api
+    );
+    expect(
+      listNodesByKind(frozen, 'body').map(
+        (node) => node.metadata?.[BODY_COLOR_METADATA_KEY]
+      )
+    ).toEqual(['#ff0000', '#75a8c9']);
   });
 
   it('leaves out a body the model hides and a mesh reference', async () => {

@@ -702,6 +702,46 @@ describe('featureValueSummary', () => {
     expect(featureValueSummary(set('lift'), { lift: 3 }, 'mm')).toBe('+3 mm');
   });
 
+  // Beta recording, 2026-12: a cylinder dragged to "Ø 70 mm" committed a
+  // row that read "r 35 mm". The edit is made as a diameter; it reads as one.
+  it('reads a cylinder resize as the diameter it was made at', () => {
+    const resize = (radius: number | string) =>
+      feature({
+        featureKind: 'direct-edit',
+        targetBodyId: 'body_union',
+        operation: {
+          kind: 'resize-cylindrical-face',
+          faceHash: 1,
+          sourceRadius: 42.5,
+          sourceAxisStart: { x: 0, y: 0, z: 0 },
+          sourceAxisEnd: { x: 0, y: 0, z: 1 },
+          concavity: 'boss',
+          radius
+        }
+      } as unknown as Partial<FeatureData> & Pick<FeatureData, 'featureKind'>);
+    expect(featureValueSummary(resize(35), {}, 'mm')).toBe('Ø 70 mm');
+    expect(featureValueSummary(resize(26.25), {}, 'mm')).toBe('Ø 52.5 mm');
+    expect(featureValueSummary(resize('bore'), { bore: 4 }, 'mm')).toBe(
+      'Ø 8 mm'
+    );
+    // Shown in another unit, the doubled length converts like any other.
+    expect(featureValueSummary(resize(12.7), {}, 'mm', undefined, 'inch')).toBe(
+      'Ø 1 in'
+    );
+    // A blend is still its radius.
+    expect(
+      featureValueSummary(
+        feature({
+          featureKind: 'direct-edit',
+          operation: { kind: 'resize-blend', newRadius: 4 }
+        } as unknown as Partial<FeatureData> &
+          Pick<FeatureData, 'featureKind'>),
+        {},
+        'mm'
+      )
+    ).toBe('r 4 mm');
+  });
+
   it('returns null for kinds without one driving value', () => {
     expect(
       featureValueSummary(feature({ featureKind: 'sketch' }), {}, 'mm')
