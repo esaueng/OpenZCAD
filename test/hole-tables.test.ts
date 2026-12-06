@@ -1604,6 +1604,63 @@ describe('M01 hole tables: every bore the view sees (#2092, #2170, #2081)', () =
     expect(sizes(resolveTop(pointed.document, degenerate))).toEqual([
       'Ø6 × 8 DEEP'
     ]);
+
+    // The same point cut off 1/1000 short of its apex by a second, flatter
+    // cone that closes it 2e-6 further on (re-check): the second runs to its
+    // own apex past that tiny rim, so the point is still closed. Read against
+    // the bore's tolerance (3e-6 for Ø6) instead of the rim's, it was not.
+    const tipRadius = 1e-3;
+    const tipAt = apex.z + tipRadius / Math.tan(cone.geometry!.halfAngle!);
+    const tipHash = 9;
+    const tipped = {
+      ...pointed.derived.bodyRepresentations,
+      [id]: {
+        ...body,
+        topology: {
+          ...body.topology!,
+          faces: [
+            ...body.topology!.faces,
+            {
+              ...cone,
+              hash: tipHash,
+              triangleCount: 0,
+              geometry: {
+                ...cone.geometry!,
+                apex: { ...apex, z: tipAt - 2e-6 },
+                halfAngle: Math.atan(tipRadius / 2e-6)
+              }
+            }
+          ],
+          edges: [
+            ...body.topology!.edges,
+            {
+              topologyId: 'tip',
+              hash: 10,
+              adjacentFaceHashes: [cone.hash, tipHash],
+              curve: {
+                type: 'CIRCLE',
+                circle: {
+                  center: { ...apex, z: tipAt },
+                  axis: { x: 0, y: 0, z: 1 },
+                  radius: tipRadius
+                }
+              },
+              points: [
+                apex.x + tipRadius,
+                apex.y,
+                tipAt,
+                apex.x - tipRadius,
+                apex.y,
+                tipAt
+              ]
+            }
+          ]
+        }
+      }
+    } as AnnotationBodies;
+    expect(sizes(resolveTop(pointed.document, tipped))).toEqual([
+      'Ø6 × 8 DEEP'
+    ]);
   }, 180_000);
 
   it('keeps a modeled tap’s callout in a mirrored or copied plate (round 4)', async () => {
@@ -1894,6 +1951,44 @@ describe('M01 hole tables: every bore the view sees (#2092, #2170, #2081)', () =
         derived.bodyRepresentations,
         'mm',
         stale
+      )
+    ).toMatchObject({ ok: false, reason: 'holes-unread' });
+    // A left-hand tap since filled that entered where the right-hand one
+    // does, its depth the solid's, while the right-hand one's callout no
+    // longer is (re-check): neither is taken alone, so the hands conflict
+    // and the bore is unread, not called left-hand.
+    const filled = 'feat_filled_left_tap' as FeatureId;
+    const real = holes.holeIds!()[0]!;
+    const shared: HoleCalloutLookup = Object.assign(
+      (id: FeatureId) => {
+        const callout = holes(id === filled ? real : id);
+        return callout && id !== filled ? { ...callout, depth: 10 } : callout;
+      },
+      {
+        holeIds: () => [...holes.holeIds!(), filled],
+        holePlacement: (id: FeatureId, bodyId: BodyId) => {
+          const placement = holes.holePlacement!(
+            id === filled ? real : id,
+            bodyId
+          );
+          return id === filled
+            ? {
+                ...placement,
+                bores: placement.bores
+                  .filter((bore) => !bore.mirrored)
+                  .map((bore) => ({ ...bore, mirrored: true }))
+              }
+            : placement;
+        }
+      }
+    );
+    expect(
+      resolveDrawingAnnotation(
+        table(TOP),
+        view(TOP, joined),
+        derived.bodyRepresentations,
+        'mm',
+        shared
       )
     ).toMatchObject({ ok: false, reason: 'holes-unread' });
   }, 180_000);

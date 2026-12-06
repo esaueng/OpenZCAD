@@ -5002,13 +5002,17 @@ function holeTable(
         face: FaceTopology,
         t: number,
         out: Vector3,
-        depth = 0
+        depth = 0,
+        // The radius of the rim it is met at: a cone further on narrows
+        // past it by more than that rim's tolerance, not the bore's
+        // (review), however small the rim.
+        rimRadius = radius
       ): boolean => {
         const g = face.geometry;
         if (g?.normal && g.surfaceType.toLowerCase() === 'plane')
           return dot(g.normal, out) < -1e-6;
         if (g?.apex && g.surfaceType.toLowerCase() === 'cone') {
-          if (!(dot(sub(g.apex, onAxis(t)), out) > tolerance(radius)))
+          if (!(dot(sub(g.apex, onAxis(t)), out) > tolerance(rimRadius)))
             return false;
           // Whether it runs to its apex is the topology's to say (#2496):
           // an edge further on that another face meets, however narrow, is
@@ -5041,7 +5045,11 @@ function holeTable(
             edge.adjacentFaceHashes?.some((hash) => patches.has(hash))
           );
           if (ownEdges.length === 0) return conePoint(face);
-          const further: { edge: (typeof bodyEdges)[number]; t: number }[] = [];
+          const further: {
+            edge: (typeof bodyEdges)[number];
+            t: number;
+            span: number;
+          }[] = [];
           for (const edge of ownEdges) {
             const faces = edge.adjacentFaceHashes ?? [];
             if (
@@ -5080,12 +5088,13 @@ function holeTable(
                 edge,
                 t: circle
                   ? along(circle.center)
-                  : t + reach * dot(frame.direction, out)
+                  : t + reach * dot(frame.direction, out),
+                span
               });
           }
           if (further.length === 0) return true;
           if (depth >= 3) return false;
-          return further.some(({ edge, t: rimT }) => {
+          return further.some(({ edge, t: rimT, span }) => {
             const circle = edge.curve?.circle;
             const faces = edge.adjacentFaceHashes ?? [];
             return (
@@ -5097,7 +5106,7 @@ function holeTable(
                   other !== null &&
                   other !== undefined &&
                   !cylinderHashes.has(hash) &&
-                  facesBack(other, rimT, out, depth + 1)
+                  facesBack(other, rimT, out, depth + 1, span)
                 );
               })
             );
@@ -5284,21 +5293,27 @@ function holeTable(
           return norm(across) <= tolerance(norm(axisPoint));
         });
         // Of those on its axis, the ones that enter where it does, going in
-        // the way it goes, to the depth the solid has (#2496): a tap and its
-        // mirror in the opposite face stand on one axis, each its own bore.
-        // One whose depth the solid no longer has (a later cut deepened
-        // it) is not taken for it (review).
-        const entering = located.filter(({ axis, callout }) => {
+        // the way it goes (#2496): a tap and its mirror in the opposite face
+        // stand on one axis, each its own bore. Taken alone only where every
+        // one of them states the depth the solid has (review): one a later
+        // cut deepened, or a tap since filled that shares its entry, leaves
+        // them all to be told apart as before, never a guess between them.
+        const entering = located.filter(({ axis }) => {
           const direction = scale(axis!.direction, 1 / norm(axis!.direction));
           return (
             dot(direction, frame.direction) * inward > 0 &&
-            Math.abs(along(axis!.point) - entry) <= tolerance(entry) &&
-            (callout.depth === null ||
-              Math.abs(callout.depth - coreEnd) <= tolerance(coreEnd))
+            Math.abs(along(axis!.point) - entry) <= tolerance(entry)
           );
         });
-        const choices =
-          entering.length > 0 ? entering : located.length > 0 ? located : own;
+        const settled =
+          entering.length > 0 &&
+          entering.every(
+            ({ callout }) =>
+              (callout.depth === null) === through &&
+              (callout.depth === null ||
+                Math.abs(callout.depth - coreEnd) <= tolerance(coreEnd))
+          );
+        const choices = settled ? entering : located.length > 0 ? located : own;
         const labels = new Set(
           choices.map((match) =>
             holeCalloutLabel({ ...match.callout, count: 1 }, length)
