@@ -23,6 +23,7 @@ import type {
 } from '../../lib/e2ee/pagePqSwitch';
 import { Group, Meter, Notice, SettingRow, Status } from '../settingsControls';
 import { preSwitchDeletion } from '../../lib/e2ee/pqDeletionGate';
+import { realmStorageName } from '../../lib/deploymentRealm';
 import {
   getKeySessionRevision,
   subscribeKeySession
@@ -136,41 +137,218 @@ export interface PendingSwitch {
   readonly slot: PqFloorSlot | null;
   /** The key session it belongs to: a sign-out or account change ends it. */
   readonly revision: number;
+  /**
+   * This write's own id. A later write that settles what one attempt saw
+   * replaces the entry only while it is still that one (compare-and-set,
+   * #2662 re-check): a stale read-back never overwrites a newer switch.
+   */
+  readonly id: string;
 }
 
+/** What a write gives; the store adds the id. */
+type PendingWrite = Omit<PendingSwitch, 'id'>;
+
 /**
- * Pending switches by account, for the key session's life: every mounted
- * panel subscribes, so one that opened while another's append was in
- * flight shows it and its outcome, and none offers a new switch meanwhile.
+ * Pending switches by account. Every mounted panel subscribes, so one that
+ * opened while another's append was in flight shows it and its outcome,
+ * and none offers a new switch meanwhile.
+ *
+ * Kept in device storage too (#2662 re-check): a reload or another tab
+ * would otherwise start from the same classical head with nothing pending,
+ * and call a refusal of its own attempt "not switched" while the first
+ * append can still land. Storage holds only the slot (an identity
+ * generation and a sequence), never a key. A `sending` entry another page
+ * wrote reads as `unknown` here: that page may be gone, and its answer
+ * with it. A sign-out or account change clears it, as before; a browser
+ * that refuses device storage keeps this page's copy only.
  */
 const pendingSwitches = new Map<string, PendingSwitch>();
 const pendingListeners = new Set<() => void>();
 let unsubscribeKeySession: (() => void) | null = null;
+let storageListening = false;
+
+const PENDING_PREFIX = `${realmStorageName('openzcad.e2ee.pqPendingSwitch.v1')}:`;
+/** This page load, so a reload or another tab knows a `sending` is not its own. */
+let pageId = randomId();
+/** Device storage failed a write: this page keeps its own copy from then on. */
+let storageFailed = false;
+
+function randomId(): string {
+  const bytes = new Uint8Array(16);
+  globalThis.crypto.getRandomValues(bytes);
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join(
+    ''
+  );
+}
+
+interface StoredPending {
+  readonly kind: PendingSwitch['kind'];
+  readonly slot: PqFloorSlot | null;
+  readonly id: string;
+  readonly page: string;
+}
+
+const isCount = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+
+function parseStored(text: string | null): StoredPending | null {
+  if (!text) return null;
+  try {
+    const value = JSON.parse(text) as Partial<StoredPending> | null;
+    if (!value || typeof value !== 'object') return null;
+    const slot = value.slot as Partial<PqFloorSlot> | null | undefined;
+    if (
+      (value.kind !== 'sending' && value.kind !== 'unknown') ||
+      typeof value.id !== 'string' ||
+      typeof value.page !== 'string' ||
+      (slot !== null &&
+        (!slot ||
+          typeof slot !== 'object' ||
+          !isCount(slot.generation) ||
+          !isCount(slot.sequence)))
+    )
+      return null;
+    return {
+      kind: value.kind,
+      slot: slot
+        ? { generation: slot.generation!, sequence: slot.sequence! }
+        : null,
+      id: value.id,
+      page: value.page
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** The stored entry; undefined when device storage cannot be used here. */
+function readStored(userId: string): StoredPending | null | undefined {
+  if (storageFailed) return undefined;
+  try {
+    const storage = globalThis.localStorage;
+    if (!storage) return undefined;
+    return parseStored(storage.getItem(PENDING_PREFIX + userId));
+  } catch {
+    return undefined;
+  }
+}
+
+function writeStored(userId: string, value: PendingSwitch | null): void {
+  if (storageFailed) return;
+  try {
+    const storage = globalThis.localStorage;
+    if (!storage) return;
+    if (value)
+      storage.setItem(
+        PENDING_PREFIX + userId,
+        JSON.stringify({
+          kind: value.kind,
+          slot: value.slot,
+          id: value.id,
+          page: pageId
+        } satisfies StoredPending)
+      );
+    else storage.removeItem(PENDING_PREFIX + userId);
+  } catch {
+    // Quota or a revoked permission: this page's copy from now on, so
+    // what it reads is what it wrote.
+    storageFailed = true;
+  }
+}
+
+function clearStored(): void {
+  try {
+    const storage = globalThis.localStorage;
+    if (!storage) return;
+    const keys: string[] = [];
+    for (let i = 0; i < storage.length; i++) {
+      const key = storage.key(i);
+      if (key?.startsWith(PENDING_PREFIX)) keys.push(key);
+    }
+    for (const key of keys) storage.removeItem(key);
+  } catch {
+    // Nothing stored to clear.
+  }
+}
 
 function notifyPending(): void {
   for (const listener of pendingListeners) listener();
 }
 
-function setPendingSwitch(userId: string, value: PendingSwitch | null): void {
-  if (value) pendingSwitches.set(userId, value);
+/**
+ * Records the account's pending switch, or none. With `expected`, only
+ * while the entry is still that one (or, for null, still none): a write
+ * settling what an older attempt saw leaves a newer one in place. Returns
+ * whether it wrote, and the entry now recorded. A write for a key session
+ * that has ended records nothing.
+ */
+function setPendingSwitch(
+  userId: string,
+  value: PendingWrite | PendingSwitch | null,
+  expected?: PendingSwitch | null
+): { readonly written: boolean; readonly entry: PendingSwitch | null } {
+  const current = pendingSwitchOf(userId);
+  if (
+    expected !== undefined &&
+    (current?.id ?? null) !== (expected?.id ?? null)
+  )
+    return { written: false, entry: current };
+  if (value && value.revision !== getKeySessionRevision())
+    return { written: false, entry: current };
+  const entry: PendingSwitch | null = value
+    ? { ...value, id: 'id' in value ? value.id : randomId() }
+    : null;
+  if (entry) pendingSwitches.set(userId, entry);
   else pendingSwitches.delete(userId);
+  writeStored(userId, entry);
   notifyPending();
+  return { written: true, entry };
 }
 
 /** The account's pending switch in this key session, if any. */
 function pendingSwitchOf(userId: string): PendingSwitch | null {
-  const entry = pendingSwitches.get(userId);
-  return entry && entry.revision === getKeySessionRevision() ? entry : null;
+  const revision = getKeySessionRevision();
+  const stored = readStored(userId);
+  if (stored === undefined) {
+    const entry = pendingSwitches.get(userId);
+    return entry && entry.revision === revision ? entry : null;
+  }
+  if (!stored) {
+    pendingSwitches.delete(userId);
+    return null;
+  }
+  const cached = pendingSwitches.get(userId);
+  // The same object while nothing changed (`useSyncExternalStore`).
+  if (cached && cached.id === stored.id && cached.revision === revision)
+    return cached;
+  const entry: PendingSwitch = {
+    kind: stored.page === pageId ? stored.kind : 'unknown',
+    slot: stored.slot,
+    id: stored.id,
+    revision
+  };
+  pendingSwitches.set(userId, entry);
+  return entry;
 }
 
 function subscribePendingSwitches(listener: () => void): () => void {
   pendingListeners.add(listener);
   // A sign-out, erasure or account change starts a new key session: its
-  // panels show none of the last one's pending switches.
-  unsubscribeKeySession ??= subscribeKeySession(() => {
+  // panels show none of the last one's pending switches. Other key-session
+  // notices only move the revision; the stored switch carries over.
+  unsubscribeKeySession ??= subscribeKeySession((event) => {
     pendingSwitches.clear();
+    if (event.phase === 'ended' || event.phase === 'changed') clearStored();
     notifyPending();
   });
+  // Another tab's switch, as it records it.
+  if (!storageListening && typeof window !== 'undefined') {
+    storageListening = true;
+    window.addEventListener('storage', (event) => {
+      if (event.key === null || event.key.startsWith(PENDING_PREFIX))
+        notifyPending();
+    });
+  }
   return () => {
     pendingListeners.delete(listener);
   };
@@ -182,9 +360,21 @@ function usePendingSwitch(userId: string): PendingSwitch | null {
   );
 }
 
-/** For tests: forget every pending switch. */
+/**
+ * For tests: what a reload (or another tab) starts from, a new page with
+ * only what device storage kept.
+ */
+export function reloadPendingSwitches(): void {
+  pendingSwitches.clear();
+  pageId = randomId();
+  notifyPending();
+}
+
+/** For tests: forget every pending switch, here and in device storage. */
 export function resetPendingSwitches(): void {
   pendingSwitches.clear();
+  clearStored();
+  storageFailed = false;
   notifyPending();
 }
 
@@ -220,11 +410,40 @@ async function readOutcome(
     state.account.generation === slot.generation &&
     state.account.list.head.sequence === slot.sequence - 1;
   if (!open) return { kind: 'not-switched', state };
-  return {
-    kind: 'unknown',
-    message:
-      'No switch is stored yet, but it may still be finishing. Refresh in a moment, or try again.'
-  };
+  return { kind: 'unknown', message: STILL_FINISHING };
+}
+
+const STILL_FINISHING =
+  'No switch is stored yet, but it may still be finishing. Refresh in a moment, or try again.';
+
+/**
+ * Records what a read-back for `expected` (the entry it read with) found.
+ * A floor settles every pending switch. Otherwise only while `expected` is
+ * still the entry (#2662 re-check): a newer switch sent meanwhile may still
+ * land, so its slot stays, and "not switched" for the older one's slot
+ * becomes unknown.
+ */
+function recordOutcome(
+  userId: string,
+  outcome: SwitchOutcome,
+  expected: PendingSwitch | null,
+  pending: Omit<PendingWrite, 'kind'>
+): SwitchOutcome {
+  if (outcome.kind === 'switched') {
+    setPendingSwitch(userId, null);
+    return outcome;
+  }
+  if (outcome.kind === 'unknown') {
+    if (
+      expected?.kind !== 'unknown' ||
+      expected.slot !== pending.slot ||
+      expected.revision !== pending.revision
+    )
+      setPendingSwitch(userId, { ...pending, kind: 'unknown' }, expected);
+    return outcome;
+  }
+  if (setPendingSwitch(userId, null, expected).written) return outcome;
+  return { kind: 'unknown', message: STILL_FINISHING };
 }
 
 type PqDialog =
@@ -301,13 +520,13 @@ export function PostQuantumSettings({
     return null;
   /** Reads back a pending switch, and clears it once that settles it. */
   const refreshOutcome = async (): Promise<SwitchOutcome> => {
-    const outcome = await readOutcome(
-      actions,
-      account,
-      pendingSwitchOf(account.userId)?.slot ?? null
+    const expected = pendingSwitchOf(account.userId);
+    return recordOutcome(
+      account.userId,
+      await readOutcome(actions, account, expected?.slot ?? null),
+      expected,
+      expected ?? { slot: null, revision: getKeySessionRevision() }
     );
-    if (outcome.kind !== 'unknown') setPendingSwitch(account.userId, null);
-    return outcome;
   };
   const passkeys = account.list.unlockTargets.filter(
     (target) => target.kind === 'passkey'
@@ -521,7 +740,6 @@ export function PostQuantumSettings({
           account={account}
           canUsePasskey={canUsePasskey}
           passkeyName={passkeyName}
-          refreshOutcome={refreshOutcome}
           onClose={() => setDialog(null)}
         />
       ) : dialog?.kind === 'migrate' ? (
@@ -645,7 +863,6 @@ function PqSwitchDialog({
   account,
   canUsePasskey,
   passkeyName,
-  refreshOutcome,
   onClose,
   busy,
   run
@@ -654,8 +871,6 @@ function PqSwitchDialog({
   account: AccountView;
   canUsePasskey: boolean;
   passkeyName(targetId: string): string;
-  /** Reads back an unanswered switch, as the panel's Refresh does. */
-  refreshOutcome(): Promise<SwitchOutcome>;
   onClose(): void;
 }) {
   const userId = account.userId;
@@ -733,6 +948,7 @@ function PqSwitchDialog({
             return settle(
               await readOutcome(actions, account, pending.slot),
               caught,
+              pending,
               pending
             );
           },
@@ -788,24 +1004,26 @@ function PqSwitchDialog({
    * Shows what a read-back found: switched or not switched hands the page
    * the reloaded state; unknown keeps the switch pending for every panel
    * (with `pending`'s slot and key session), with Refresh and Try again.
+   * `expected` is the entry the read-back was for: what it found is
+   * recorded only while that is still the entry (`recordOutcome`).
    */
   const settle = (
-    outcome: SwitchOutcome,
+    found: SwitchOutcome,
     original: unknown,
-    pending: Omit<PendingSwitch, 'kind'>
+    pending: Omit<PendingWrite, 'kind'>,
+    expected: PendingSwitch | null
   ): EncryptionState | void => {
+    const outcome = recordOutcome(userId, found, expected, pending);
     if (outcome.kind === 'switched') {
-      setPendingSwitch(userId, null);
       forget();
       setStep({ kind: 'done' });
       return outcome.state;
     }
     if (outcome.kind === 'unknown') {
-      setPendingSwitch(userId, { ...pending, kind: 'unknown' });
       setStep({ kind: 'unknown', message: outcome.message });
-      return;
+      // A newer switch kept its place: the read-back still reloaded.
+      return found.kind === 'not-switched' ? found.state : undefined;
     }
-    setPendingSwitch(userId, null);
     setStep({
       kind: 'failed',
       message:
@@ -823,9 +1041,10 @@ function PqSwitchDialog({
         const pending = pendingSwitchOf(userId);
         setStep({ kind: 'checking' });
         return settle(
-          await refreshOutcome(),
+          await readOutcome(actions, account, pending?.slot ?? null),
           null,
-          pending ?? { slot: null, revision: getKeySessionRevision() }
+          pending ?? { slot: null, revision: getKeySessionRevision() },
+          pending
         );
       },
       { onError: setError }
@@ -851,15 +1070,22 @@ function PqSwitchDialog({
         const prior = pendingSwitchOf(userId);
         const priorSlot = prior?.kind === 'unknown' ? prior.slot : null;
         const sent: { slot: PqFloorSlot | null } = { slot: null };
+        /** The entry this attempt last saw or wrote: its later writes replace only that. */
+        let mine: PendingSwitch | null = prior;
         try {
           const next = await actions.commit(account, prepared, {
             credentials,
             acknowledgedNotCovered: acknowledged,
             onAppend: (slot) => {
-              // Before the request leaves: a panel that opens meanwhile
-              // offers no new switch.
+              // Before the request leaves: a panel that opens meanwhile,
+              // here, after a reload or in another tab, offers no new
+              // switch. This append is now the newest that may land.
               sent.slot = slot;
-              setPendingSwitch(userId, { kind: 'sending', slot, revision });
+              mine = setPendingSwitch(userId, {
+                kind: 'sending',
+                slot,
+                revision
+              }).entry;
             },
             recoveryTest: (staged) =>
               new Promise<PqCredential>((resolve, reject) => {
@@ -879,19 +1105,25 @@ function PqSwitchDialog({
             // last append sent is the one that may still land (any earlier
             // one extends an older head).
             const pending = { slot: sent.slot ?? priorSlot, revision };
-            setPendingSwitch(userId, { ...pending, kind: 'unknown' });
+            const recorded = setPendingSwitch(
+              userId,
+              { ...pending, kind: 'unknown' },
+              mine
+            );
+            if (recorded.written) mine = recorded.entry;
             // A lock after the send: keep no recovery key or passkey here.
             if (isCancelled((caught as { cause?: unknown }).cause)) forget();
             setStep({ kind: 'checking' });
             return settle(
               await readOutcome(actions, account, pending.slot),
               caught,
-              pending
+              pending,
+              mine
             );
           }
           if (isCancelled(caught)) {
             // Stopped before it was sent: nothing changed.
-            setPendingSwitch(userId, prior);
+            if (mine !== prior) setPendingSwitch(userId, prior, mine);
             return;
           }
           // This attempt was refused, by the Worker or before it was sent:
@@ -900,15 +1132,21 @@ function PqSwitchDialog({
           if (prior?.kind === 'unknown' || isListConflict(caught)) {
             const pending = { slot: priorSlot, revision };
             // Out of `sending` now: the answer has come.
-            setPendingSwitch(userId, { ...pending, kind: 'unknown' });
+            const recorded = setPendingSwitch(
+              userId,
+              { ...pending, kind: 'unknown' },
+              mine
+            );
+            if (recorded.written) mine = recorded.entry;
             setStep({ kind: 'checking' });
             return settle(
               await readOutcome(actions, account, pending.slot),
               caught,
-              pending
+              pending,
+              mine
             );
           }
-          setPendingSwitch(userId, null);
+          setPendingSwitch(userId, null, mine);
           setStep({
             kind: 'failed',
             message: pqMessageFor(caught),

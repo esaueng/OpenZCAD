@@ -20,6 +20,7 @@ import {
   FIND_RECOVERY_KEY_TEXT,
   loadPqActions,
   PostQuantumSettings,
+  reloadPendingSwitches,
   resetPendingSwitches,
   SWITCHED_ACCOUNT_TEXT
 } from './PostQuantumSettings';
@@ -810,6 +811,118 @@ describe('Settings › Encryption › Post-quantum protection', () => {
         await screen.findByRole('button', { name: 'Switch…' })
       ).toBeVisible();
       expect(screen.queryByRole('button', { name: 'Refresh' })).toBeNull();
+    });
+
+    it('keeps an unanswered switch pending across a reload, so a refused retry is not "not switched" (#2662 re-check)', async () => {
+      const readBack = vi.fn<PqSwitchActions['readBack']>(async () => noFloor);
+      const commit = vi
+        .fn<PqSwitchActions['commit']>()
+        .mockImplementationOnce(sendsThen(unanswered()))
+        .mockImplementationOnce(
+          sendsThen(
+            Object.assign(new Error('Forbidden'), {
+              name: 'E2eeApiError',
+              status: 403
+            })
+          )
+        );
+      const view = await commitWith(stubActions({ commit, readBack }));
+      expect(await screen.findByText(STILL_FINISHING)).toBeVisible();
+      // The page reloads (or another tab opens Settings): the first
+      // append may still land.
+      view.unmount();
+      reloadPendingSwitches();
+      renderPanel(stubActions({ commit, readBack }));
+      expect(
+        await screen.findByRole('button', { name: 'Refresh' })
+      ).toBeEnabled();
+      expect(screen.queryByRole('button', { name: 'Switch…' })).toBeNull();
+      // A retry from the same classical head is refused: that proves
+      // nothing about the first append.
+      fireEvent.click(screen.getByRole('button', { name: 'Try again…' }));
+      const recovery = await generateRecoveryKey();
+      await typeKey('Your recovery key', recovery.formatted);
+      fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+      fireEvent.click(
+        await screen.findByRole('button', { name: 'Switch to post-quantum' })
+      );
+      expect(await screen.findByText(STILL_FINISHING)).toBeVisible();
+      expect(screen.queryByText('Your account was not switched.')).toBeNull();
+      expect(readBack).toHaveBeenCalledTimes(2);
+    });
+
+    it('shows another page’s send in flight as unknown, never as its own (#2662 re-check)', async () => {
+      const commit = vi.fn<PqSwitchActions['commit']>(
+        (_account, _prepared, options) => {
+          options.onAppend?.(SLOT);
+          return new Promise(() => undefined);
+        }
+      );
+      const actions = stubActions({ commit, readBack: async () => noFloor });
+      const view = await commitWith(actions);
+      await waitFor(() => expect(commit).toHaveBeenCalledOnce());
+      view.unmount();
+      // That page is gone, and its answer with it.
+      reloadPendingSwitches();
+      renderPanel(actions);
+      expect(
+        await screen.findByRole('button', { name: 'Refresh' })
+      ).toBeEnabled();
+      expect(screen.queryByText('Switching…')).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Switch…' })).toBeNull();
+    });
+
+    it('never lets a stale read-back replace a newer switch’s slot (#2662 re-check)', async () => {
+      // Switch A (slot 4) gets no answer and its read-back stalls. The
+      // head moves to 4, and switch B (slot 5) is sent and gets no answer
+      // either. A's read-back then fails: it must not put A's slot back,
+      // or Refresh would find slot 4 closed and say "not switched" while
+      // B can still land.
+      const SLOT_B = { generation: 1, sequence: 5 };
+      let failA!: (error: unknown) => void;
+      const readBack = vi
+        .fn<PqSwitchActions['readBack']>()
+        .mockImplementationOnce(
+          () =>
+            new Promise((_resolve, reject) => {
+              failA = reject;
+            })
+        )
+        .mockResolvedValue(readBackAt(4));
+      const commit = vi
+        .fn<PqSwitchActions['commit']>()
+        .mockImplementationOnce(sendsThen(unanswered()))
+        .mockImplementationOnce(async (_account, _prepared, options) => {
+          options.onAppend?.(SLOT_B);
+          throw unanswered();
+        });
+      const actions = stubActions({ commit, readBack });
+      const view = await commitWith(actions);
+      await waitFor(() => expect(readBack).toHaveBeenCalledOnce());
+      // Settings closes with A's read-back still out, and opens again.
+      view.unmount();
+      renderPanel(actions);
+      fireEvent.click(
+        await screen.findByRole('button', { name: 'Try again…' })
+      );
+      const recovery = await generateRecoveryKey();
+      await typeKey('Your recovery key', recovery.formatted);
+      fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+      fireEvent.click(
+        await screen.findByRole('button', { name: 'Switch to post-quantum' })
+      );
+      expect(await screen.findByText(STILL_FINISHING)).toBeVisible();
+      fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+      // A's read-back fails now, after B was sent.
+      await act(async () => failA(new TypeError('Failed to fetch')));
+      fireEvent.click(await screen.findByRole('button', { name: 'Refresh' }));
+      expect(await screen.findByText(STILL_FINISHING)).toBeVisible();
+      expect(
+        screen.queryByText(
+          'Your account was not switched. You can switch again.'
+        )
+      ).toBeNull();
+      expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled();
     });
 
     it('shows the switch another device stored when the list moved', async () => {
