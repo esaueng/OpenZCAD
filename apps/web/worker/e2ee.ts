@@ -73,8 +73,11 @@ import {
 } from './e2eeProjectPreferences';
 import {
   handleAssistantConsentRequest,
+  handleLiveAgentConsentRequest,
   isAssistantConsentPath,
-  isE2eeAssistantConsentStorageReady
+  isE2eeAssistantConsentStorageReady,
+  isE2eeLiveAgentConsentStorageReady,
+  isLiveAgentConsentPath
 } from './e2eeAssistantConsents';
 import {
   RouteError,
@@ -3707,6 +3710,31 @@ export async function handleE2eeRequest(
         );
       }
       return await handleAssistantConsentRequest(
+        request,
+        rawDb,
+        userId,
+        db.authorization,
+        () => readBody(request)
+      );
+    }
+    if (isLiveAgentConsentPath(pathname)) {
+      // A live local agent's consent (e2eeAssistantConsents.ts, L21 B5):
+      // its own records, never the assistant's.
+      if (!projectsEnabled) {
+        refuse(
+          501,
+          'FEATURE_DISABLED',
+          'Encrypted projects are not available for this account yet.'
+        );
+      }
+      if (!(await isE2eeLiveAgentConsentStorageReady(rawDb))) {
+        refuse(
+          503,
+          'E2EE_UNAVAILABLE',
+          'Local agents on encrypted projects are unavailable until the database is updated.'
+        );
+      }
+      return await handleLiveAgentConsentRequest(
         request,
         rawDb,
         userId,

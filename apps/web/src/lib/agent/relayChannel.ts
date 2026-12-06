@@ -372,6 +372,8 @@ export class EncryptedChannel {
   private receiving: Promise<unknown> = Promise.resolve();
   private finished: RelayEndReason | null = null;
   private peerClosed = false;
+  /** A frame sealed and then dropped: the sequence has a gap from here. */
+  private dropped = false;
   /** Frames received and not yet decrypted, bounded like the link's queue. */
   private pendingFrames = 0;
   private pendingBytes = 0;
@@ -426,6 +428,12 @@ export class EncryptedChannel {
       if (this.finished) return false;
       try {
         const frame = await this.session.seal(payload);
+        // Ended while it sealed (a Disconnect, a consent revoked): it never
+        // leaves, whatever was already under way.
+        if (this.finished) {
+          this.dropped = true;
+          return false;
+        }
         return this.link.send(frame);
       } catch {
         return false;
@@ -441,7 +449,10 @@ export class EncryptedChannel {
     this.finish(reason);
     await this.sending.catch(() => {});
     try {
-      if (!this.session.ended) this.link.send(await this.session.close());
+      // After a dropped frame the peer could not open the close (its
+      // sequence skips one): only the socket closes then.
+      if (!this.session.ended && !this.dropped)
+        this.link.send(await this.session.close());
     } catch {
       // The session already ended; only the socket is left.
     }

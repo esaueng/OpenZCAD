@@ -129,6 +129,8 @@ const INVENTORY: Record<string, typeof PREFIX | readonly Sample[]> = {
   '/api/e2ee/invitations/tombstones': [
     ['/api/e2ee/invitations/tombstones', 'none', ['PUT']]
   ],
+  // A live local agent's consent: a MAC'd record, no project's content.
+  '/api/e2ee/live-agent-consents': [['/api/e2ee/live-agent-consents', 'none']],
   '/api/e2ee/pq-key-announcements': [
     ['/api/e2ee/pq-key-announcements', 'none', ['POST']]
   ],
@@ -149,6 +151,9 @@ const INVENTORY: Record<string, typeof PREFIX | readonly Sample[]> = {
   ],
   [String.raw`/^\/api\/e2ee\/assistant-consents\/([^/]+)\/members$/`]: [
     ['/api/e2ee/assistant-consents/proj_inv/members', 'none']
+  ],
+  [String.raw`/^\/api\/e2ee\/live-agent-consents\/([^/]+)$/`]: [
+    ['/api/e2ee/live-agent-consents/proj_inv', 'none']
   ],
   [String.raw`/^\/api\/e2ee\/projects\/([^/]+)\/(?:document|versions|revisions(?:\/[^/]+)?|info|measurements|view-states(?:\/[^/]+)?|comments|share-comments(?:\/[^/]+)?|blobs(?:\/.*)?)$/`]:
     [

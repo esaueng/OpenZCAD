@@ -423,6 +423,11 @@ function AccountEncryptionSettings({ userId }: { userId: string }) {
           advanced={
             <>
               <AssistantAccessSettings userId={userId} unlocked={unlocked} />
+              <AssistantAccessSettings
+                userId={userId}
+                unlocked={unlocked}
+                kind="live-agent"
+              />
               <StopProjectEncryption userId={userId} unlocked={unlocked} />
             </>
           }

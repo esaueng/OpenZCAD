@@ -21,6 +21,8 @@
 @import './components/viewer.css';
 @import './components/sketch-mode.css';
 @import './components/assistant.css';
+/* L21: the live agent connect card and its pills. */
+@import './components/agent-connect.css';
 @import './components/inspector.css';
 @import './components/color-picker.css';
 @import './components/status-bar.css';

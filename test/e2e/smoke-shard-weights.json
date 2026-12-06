@@ -144,6 +144,7 @@
   "library-plain-failures.spec.ts": 1,
   "library-reload-stability.spec.ts": 9,
   "library-tile-name-fit.spec.ts": 1,
+  "live-agent-connect.spec.ts": 22,
   "live-agent-workspace.spec.ts": 33,
   "measure.spec.ts": 26,
   "mirror-pattern.spec.ts": 14,

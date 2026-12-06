@@ -4,16 +4,29 @@ import {
   ASSISTANT_CONSENT_TRANSIT
 } from '../lib/assistant/consentCopy';
 import {
+  LIVE_AGENT_CONSENT_FINALITY,
+  LIVE_AGENT_CONSENT_TRANSIT
+} from '../lib/agent/liveAgentConsentCopy';
+import type { E2eeAssistantConsentRecord } from '@openzcad/shared';
+import {
+  LiveAgentLocksUnavailableError,
+  liveAgentConsentStops
+} from '../lib/agent/liveAgentConsentStops';
+import {
   assistantConsentContext,
   consentFloor,
   createAssistantConsentApi,
+  createLiveAgentConsentApi,
+  liveAgentConsentContext,
   loadAssistantConsent,
   localStorageConsentPins,
   saveAssistantConsent,
   verifyListedConsent,
   type AssistantConsentApi,
+  type AssistantConsentContext,
   type AssistantConsentState,
-  type ConsentPinStore
+  type ConsentPinStore,
+  type ConsentRecordKind
 } from '../lib/e2ee/assistantConsent';
 import { stopAssistantGrant } from '../lib/e2ee/assistantConsentGrants';
 import { E2eeApiError } from '../lib/e2ee/e2eeApi';
@@ -37,6 +50,77 @@ export function routeWords(route: string): string {
   return `${source === 'personal' ? 'Your key' : 'OpenZCAD’s key'} · ${provider} · ${model ?? ''}`;
 }
 
+/** What differs between the assistant's list and the live agent's. */
+const KINDS = {
+  assistant: {
+    api: () => createAssistantConsentApi(),
+    pins: () => localStorageConsentPins(),
+    context: assistantConsentContext,
+    // This device stops sending first, a panel's Allow in flight included,
+    // then the revocation is sent.
+    revoke: <T,>(userId: string, projectId: string, send: () => Promise<T>) => {
+      stopAssistantGrant(userId, projectId);
+      return send();
+    },
+    // Verifying pins the record, and MACs one under a replaced key again,
+    // as always.
+    verify: (
+      ctx: AssistantConsentContext,
+      stored: E2eeAssistantConsentRecord
+    ) => verifyListedConsent(ctx, stored),
+    staleCode: 'E2EE_ASSISTANT_CONSENT_STALE',
+    group: 'Assistant access',
+    title: 'Encrypted projects the assistant may read',
+    hint: 'It asks first, one project at a time.',
+    transit: ASSISTANT_CONSENT_TRANSIT,
+    finality: ASSISTANT_CONSENT_FINALITY,
+    allowedHint: (route: string) => `Allowed · ${routeWords(route)}.`,
+    revokeLabel: (name: string) => `Revoke assistant access to ${name}`,
+    unavailable: 'Assistant access is unavailable right now.',
+    failed: 'The assistant could not be stopped for this project.'
+  },
+  'live-agent': {
+    api: () => createLiveAgentConsentApi(),
+    pins: () => localStorageConsentPins(undefined, 'live-agent'),
+    context: liveAgentConsentContext,
+    // Ends this device's agent sessions on the project at once, in every
+    // tab, then sends the revocation under the consent lock; it asks again
+    // here until an Allow replaces it.
+    revoke: <T,>(userId: string, projectId: string, send: () => Promise<T>) =>
+      liveAgentConsentStops().revoke(userId, projectId, send),
+    // The list shows what a read-only verification finds, so it (and its
+    // Revoke) never waits on the consent lock or a re-MAC. The writes (the
+    // pin, the remembered record, a re-MAC under a replaced key) follow
+    // under the lock, once it is free, as the consent check makes them.
+    verify: async (
+      ctx: AssistantConsentContext,
+      stored: E2eeAssistantConsentRecord
+    ) => {
+      const shown = await verifyListedConsent(ctx, stored, false);
+      const record = () => verifyListedConsent(ctx, stored);
+      void liveAgentConsentStops()
+        .check(ctx.userId, stored.projectId, record)
+        .catch((caught: unknown) =>
+          // No Web Locks: no Allow or check can run to race it.
+          caught instanceof LiveAgentLocksUnavailableError ? record() : null
+        )
+        // A write that fails is made by the next check or list.
+        .catch(() => null);
+      return shown;
+    },
+    staleCode: 'E2EE_LIVE_AGENT_CONSENT_STALE',
+    group: 'Local agent access',
+    title: 'Encrypted projects a local agent may read',
+    hint: 'Each connection asks first, one project at a time.',
+    transit: LIVE_AGENT_CONSENT_TRANSIT,
+    finality: LIVE_AGENT_CONSENT_FINALITY,
+    allowedHint: () => 'Allowed for a local agent you connect.',
+    revokeLabel: (name: string) => `Revoke local agent access to ${name}`,
+    unavailable: 'Local agent access is unavailable right now.',
+    failed: 'Local agent access could not be revoked for this project.'
+  }
+} as const;
+
 const defaultLoadProjectName = async (projectId: string) =>
   (await import('../lib/e2ee/encryptedProjects')).readEncryptedProjectName(
     projectId
@@ -48,28 +132,33 @@ const defaultLoadProjectName = async (projectId: string) =>
  * verified against the account key and this device's pin, with Revoke.
  * Shown only when the Worker stores consent for this account and this
  * device holds the unlocked account key. Kept apart from EncryptionSettings
- * so it mounts there with one line.
+ * so it mounts there with one line. With `kind="live-agent"` it lists a
+ * live local agent's consents instead (L21 B5): separate records, so
+ * revoking one never touches the other.
  */
 export function AssistantAccessSettings({
   userId,
   unlocked,
+  kind = 'assistant',
   api: injectedApi,
   pins: injectedPins,
   loadProjectName = defaultLoadProjectName
 }: {
   userId: string;
   unlocked: boolean;
+  kind?: ConsentRecordKind;
   api?: AssistantConsentApi;
   pins?: ConsentPinStore;
   loadProjectName?: (projectId: string) => Promise<string | undefined>;
 }) {
+  const copy = KINDS[kind];
   const api = useMemo(
-    () => injectedApi ?? createAssistantConsentApi(),
-    [injectedApi]
+    () => injectedApi ?? KINDS[kind].api(),
+    [injectedApi, kind]
   );
   const pins = useMemo(
-    () => injectedPins ?? localStorageConsentPins(),
-    [injectedPins]
+    () => injectedPins ?? KINDS[kind].pins(),
+    [injectedPins, kind]
   );
   const [available, setAvailable] = useState<boolean | null>(null);
   const [listed, setListed] = useState<Listed[]>([]);
@@ -78,8 +167,8 @@ export function AssistantAccessSettings({
   const [busy, setBusy] = useState<string | null>(null);
 
   const context = useCallback(
-    () => assistantConsentContext(userId, api, pins),
-    [api, pins, userId]
+    () => KINDS[kind].context(userId, api, pins),
+    [api, kind, pins, userId]
   );
 
   const reload = useCallback(async () => {
@@ -102,7 +191,7 @@ export function AssistantAccessSettings({
         consents.map(async (stored) => ({
           projectId: stored.projectId,
           route: stored.route,
-          state: await verifyListedConsent(ctx, stored)
+          state: await KINDS[kind].verify(ctx, stored)
         }))
       );
       setListed(entries);
@@ -130,12 +219,10 @@ export function AssistantAccessSettings({
         return;
       }
       setError(
-        caught instanceof Error
-          ? caught.message
-          : 'Assistant access is unavailable right now.'
+        caught instanceof Error ? caught.message : KINDS[kind].unavailable
       );
     }
-  }, [api, context, loadProjectName]);
+  }, [api, context, kind, loadProjectName]);
 
   useEffect(() => {
     if (unlocked) void reload();
@@ -146,12 +233,6 @@ export function AssistantAccessSettings({
   const revoke = async (entry: Listed) => {
     const ctx = context();
     if (!ctx) return;
-    // This device stops sending first, before anything is awaited, and
-    // stays stopped whatever the account answers (a panel's Allow still in
-    // flight included).
-    stopAssistantGrant(ctx.userId, entry.projectId);
-    setBusy(entry.projectId);
-    setError(null);
     const saveRevocation = (floor: number) =>
       saveAssistantConsent(
         ctx,
@@ -159,22 +240,30 @@ export function AssistantAccessSettings({
         { allowed: false, route: '' },
         floor
       );
-    try {
-      let state: AssistantConsentState;
+    const send = async (): Promise<AssistantConsentState> => {
       try {
-        state = await saveRevocation(consentFloor(entry.state));
+        return await saveRevocation(consentFloor(entry.state));
       } catch (caught) {
         if (
           !(caught instanceof E2eeApiError) ||
-          caught.code !== 'E2EE_ASSISTANT_CONSENT_STALE'
+          caught.code !== copy.staleCode
         ) {
           throw caught;
         }
         const latest = await loadAssistantConsent(ctx, entry.projectId);
-        state = await saveRevocation(
+        return saveRevocation(
           Math.max(consentFloor(entry.state), consentFloor(latest))
         );
       }
+    };
+    // This device stops first, before anything is awaited, and stays
+    // stopped whatever the account answers (an Allow still in flight
+    // included); then the revocation is sent.
+    const revoking = copy.revoke(ctx.userId, entry.projectId, send);
+    setBusy(entry.projectId);
+    setError(null);
+    try {
+      const state = await revoking;
       setListed((entries) =>
         entries.map((candidate) =>
           candidate.projectId === entry.projectId
@@ -184,11 +273,7 @@ export function AssistantAccessSettings({
       );
     } catch (caught) {
       if (!isRateLimitError(caught)) await reload();
-      setError(
-        caught instanceof Error
-          ? caught.message
-          : 'The assistant could not be stopped for this project.'
-      );
+      setError(caught instanceof Error ? caught.message : copy.failed);
     } finally {
       setBusy(null);
     }
@@ -200,18 +285,18 @@ export function AssistantAccessSettings({
   const untrusted = listed.filter((entry) => entry.state.kind === 'refused');
 
   return (
-    <Group title="Assistant access">
+    <Group title={copy.group}>
       {error ? (
         <Notice tone="warning" role="alert">
           {error}
         </Notice>
       ) : null}
       <SettingRow
-        title="Encrypted projects the assistant may read"
-        hint="It asks first, one project at a time."
+        title={copy.title}
+        hint={copy.hint}
         details={{
           summary: 'What the server sees',
-          body: ASSISTANT_CONSENT_TRANSIT
+          body: copy.transit
         }}
       >
         <Status tone={allowed.length ? 'warning' : undefined}>
@@ -222,14 +307,16 @@ export function AssistantAccessSettings({
         <SettingRow
           key={entry.projectId}
           title={names.get(entry.projectId) ?? entry.projectId}
-          hint={`Allowed · ${routeWords(entry.route)}.`}
-          details={{ summary: 'More', body: ASSISTANT_CONSENT_FINALITY }}
+          hint={copy.allowedHint(entry.route)}
+          details={{ summary: 'More', body: copy.finality }}
         >
           <button
             type="button"
             className="secondary"
             disabled={busy !== null}
-            aria-label={`Revoke assistant access to ${names.get(entry.projectId) ?? entry.projectId}`}
+            aria-label={copy.revokeLabel(
+              names.get(entry.projectId) ?? entry.projectId
+            )}
             onClick={() => void revoke(entry)}
           >
             {busy === entry.projectId ? 'Revoking…' : 'Revoke'}
@@ -250,7 +337,9 @@ export function AssistantAccessSettings({
             type="button"
             className="secondary"
             disabled={busy !== null}
-            aria-label={`Revoke assistant access to ${names.get(entry.projectId) ?? entry.projectId}`}
+            aria-label={copy.revokeLabel(
+              names.get(entry.projectId) ?? entry.projectId
+            )}
             onClick={() => void revoke(entry)}
           >
             Revoke

@@ -79,6 +79,7 @@ import { ChannelTag } from './ChannelTag';
 import { ExternalAnchor } from './ExternalAnchor';
 import { MoreText } from './MoreText';
 import { AssistantConnectionSettings } from './AssistantConnectionSettings';
+import { LiveAgentSessionList } from './agent/LiveAgentSessionList';
 import { currentAssistantStatus } from '../lib/assistantSettingsStatus';
 import { api } from '../lib/api';
 import type { CloudSettingsAutosaveStatus } from '../lib/cloudSettingsAutosave';
@@ -2345,6 +2346,8 @@ export function SettingsPage({
                 encryptedProjectOpen={encryptedProjectOpen}
                 onChange={patchAssistant}
               />
+
+              <LiveAgentSessionList />
 
               {assistantPersonalRowsShown(settings.assistant) ? (
                 <>

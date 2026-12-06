@@ -1,0 +1,199 @@
+/* L21 slice B5: the live agent bridge's connect card, connect-code form,
+   notices and connected pills (components/agent/LiveAgentConnect.tsx). The
+   card sits on the confirm layer, above Settings and the start screen. */
+.live-agent-card {
+  width: min(480px, 100%);
+  max-height: calc(100dvh - 12vh - 32px);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  padding: var(--sp-4);
+  color: var(--color-text);
+  background: var(--color-surface);
+  border: var(--border-thin);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-3);
+}
+
+.live-agent-card h2 {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin: 0;
+  font-size: var(--fs-md);
+}
+
+.live-agent-card p {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+}
+
+.live-agent-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.live-agent-form label {
+  font-size: var(--fs-sm);
+  font-weight: 500;
+}
+
+.live-agent-code-input {
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+}
+
+.live-agent-card .live-agent-code {
+  padding: var(--sp-2) var(--sp-3);
+  color: var(--color-text);
+  font-family: var(--font-mono);
+  font-size: var(--fs-md);
+  letter-spacing: 0.04em;
+  word-spacing: 0.4em;
+  overflow-wrap: anywhere;
+  background: var(--color-surface-2);
+  border-radius: var(--radius-md);
+}
+
+.live-agent-card .live-agent-client {
+  color: var(--color-text);
+}
+
+.live-agent-unverified {
+  color: var(--color-text-subtle);
+  font-size: var(--fs-xs);
+}
+
+.live-agent-scopes {
+  display: grid;
+  gap: var(--sp-2);
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.live-agent-scopes legend {
+  margin-bottom: var(--sp-1);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+}
+
+.live-agent-scopes label {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-2);
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+
+.live-agent-scopes small {
+  color: var(--color-text-muted);
+}
+
+.live-agent-error,
+.live-agent-card .live-agent-error {
+  color: var(--color-error-text);
+}
+
+.live-agent-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--sp-2);
+}
+
+.live-agent-notice {
+  position: fixed;
+  top: calc(var(--sp-3) + env(safe-area-inset-top));
+  left: 50%;
+  z-index: var(--z-confirm);
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-2);
+  width: min(440px, calc(100vw - 32px));
+  padding: var(--sp-3);
+  color: var(--color-text);
+  background: var(--color-surface);
+  border: var(--border-thin);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-3);
+  transform: translateX(-50%);
+}
+
+.live-agent-notice > div {
+  flex: 1;
+  min-width: 0;
+}
+
+.live-agent-notice p {
+  margin: var(--sp-1) 0 0;
+  color: var(--color-text-muted);
+  font-size: var(--fs-sm);
+}
+
+.live-agent-pills {
+  position: fixed;
+  right: var(--sp-3);
+  bottom: calc(var(--sp-3) + 36px + env(safe-area-inset-bottom));
+  z-index: var(--z-popover);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--sp-2);
+  max-width: calc(100vw - 32px);
+}
+
+.live-agent-pill {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  max-width: 420px;
+  padding: var(--sp-1) var(--sp-1) var(--sp-1) var(--sp-3);
+  color: var(--color-text);
+  font-size: var(--fs-sm);
+  background: var(--color-surface);
+  border: var(--border-thin);
+  border-radius: 999px;
+  box-shadow: var(--shadow-2);
+}
+
+.live-agent-pill[data-phase='paused'],
+.live-agent-pill[data-phase='ended'] {
+  border-radius: var(--radius-lg);
+}
+
+.live-agent-pill-name {
+  font-weight: 500;
+}
+
+.live-agent-pill-status {
+  flex-basis: 100%;
+  color: var(--color-text-muted);
+  font-size: var(--fs-xs);
+  order: 3;
+}
+
+.live-agent-pill-action {
+  min-height: 28px;
+  padding: 2px var(--sp-2);
+  color: var(--color-text-muted);
+  background: transparent;
+  border: 0;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.live-agent-pill-action:hover,
+.live-agent-pill-action:focus-visible {
+  color: var(--color-text);
+  background: var(--color-surface-hover);
+}
+
+.live-agent-sessions {
+  display: grid;
+  gap: var(--sp-1);
+}

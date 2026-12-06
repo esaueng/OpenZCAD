@@ -95,6 +95,7 @@ import {
   D1R2PersistenceService,
   E2EE_INVITATION_TABLES,
   isE2eeAssistantConsentStorageReady,
+  isE2eeLiveAgentConsentStorageReady,
   isE2eeContentBlobStorageReady,
   isE2eeDeviceRemovalStorageReady,
   isE2eeInvitationStorageReady,
@@ -2264,7 +2265,11 @@ async function requirePlaintextFloorOpen(ctx: Context) {
   return floor.guard;
 }
 
-async function requireDecryptable(ctx: Context, projectId: string, now: number) {
+async function requireDecryptable(
+  ctx: Context,
+  projectId: string,
+  now: number
+) {
   const sharing = await sharingTables(ctx.db);
   const row = await ctx.db
     .prepare(
@@ -3027,6 +3032,10 @@ async function decryptPurgeStep(
     const tables = [
       ...((await isE2eeAssistantConsentStorageReady(db))
         ? ['e2ee_assistant_consents']
+        : []),
+      // A live local agent's consents (L21 B5, migration 0086), likewise.
+      ...((await isE2eeLiveAgentConsentStorageReady(db))
+        ? ['e2ee_live_agent_consents']
         : []),
       ...((await isE2eeMlsProposalStorageReady(db))
         ? ['e2ee_mls_proposals']
