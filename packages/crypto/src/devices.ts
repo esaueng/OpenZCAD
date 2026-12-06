@@ -610,10 +610,15 @@ export async function accountKeyCommitment(
   if (!(accountKey instanceof Uint8Array) || accountKey.byteLength !== 32) {
     throw new E2eeError('invalid-argument', 'An account key is 32 bytes');
   }
-  return sha256(
-    concatBytes(label('v1 account key commitment'), copyBytes(accountKey)),
-    options
-  );
+  const own = copyBytes(accountKey);
+  const input = concatBytes(label('v1 account key commitment'), own);
+  own.fill(0);
+  try {
+    return await sha256(input, options);
+  } finally {
+    // The hashed bytes hold the key: wiped however the hash ends.
+    input.fill(0);
+  }
 }
 
 // --- Statements signed by the identity key or a device key ----------------

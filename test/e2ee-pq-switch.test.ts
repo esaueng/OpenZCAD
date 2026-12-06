@@ -4708,3 +4708,231 @@ describe('a lock at every primitive of a migration or historical unlock (#2618)'
     forgetHistoricalAccount(USER);
   });
 });
+
+describe('key work that continues after a lock (#2646 final re-check)', () => {
+  class Locked extends Error {}
+  class Blocked extends Error {}
+  /** The error, or the one a refused commit reports as its cause. */
+  const is =
+    (type: new (...args: never[]) => Error) =>
+    (error: unknown): boolean =>
+      error instanceof type ||
+      (error instanceof Error && error.cause instanceof type);
+
+  it('1. the switch stages no key after a lock: locked at each primitive before the append', async () => {
+    // No device announced, and none served: the device announcements'
+    // signatures (public data, verified without the guard) are not read,
+    // so every primitive counted opens, makes or uses a key.
+    const f = await fixture({ announce: false });
+    f.srv.rewrite = (response) => {
+      const { pq: _, ...current } = response.current! as NonNullable<
+        E2eeAccountResponse['current']
+      > & { pq?: unknown };
+      return { ...response, current };
+    };
+    let locked = false;
+    const api = Object.create(f.laptop.api, {
+      appendDeviceList: {
+        value: async () => {
+          throw new Blocked('The test blocks the append.');
+        }
+      }
+    }) as E2eeApi;
+    const report = await everyLockPoint({
+      lock: () => {
+        locked = true;
+      },
+      reset: () => {
+        locked = false;
+      },
+      isLockError: is(Locked),
+      isBoundary: is(Blocked),
+      run: () =>
+        commit(f, {
+          ctx: {
+            ...f.laptop,
+            api,
+            assertActive: () => {
+              if (locked) throw new Locked('The encryption session ended.');
+            }
+          }
+        })
+    });
+    expect(report.primitives.length).toBeGreaterThan(0);
+    expect(f.srv.appends).toHaveLength(0);
+  });
+
+  it('2. copies no K₁ and opens no older key once the account locks during the history read', async () => {
+    const f = await switched();
+    const historical = await openHistoricalAccount(f.laptop, f.account, {
+      kind: 'passkey',
+      targetId: OLD,
+      secret: passkeySecret(OLD)
+    });
+    // An older account key, wrapped under K₁ in the identity generation
+    // before this one: the history walk opens it with a copy of K₁.
+    const k1 = await openHistoricalAccountKey(f.laptop, historical, historical);
+    const older = generateSymmetricKey();
+    const id = { generation: historical.generation - 1, keySequence: 0 };
+    const row = {
+      ...id,
+      wrapped: toBase64Url(
+        await wrapKey(k1, older, {
+          purpose: 'previous-account-key',
+          userId: USER,
+          ...id
+        })
+      )
+    };
+    k1.fill(0);
+    let lockOnRead = false;
+    const ctx: E2eeContext = {
+      ...f.laptop,
+      api: Object.create(f.laptop.api, {
+        accountKeyHistory: {
+          value: async () => {
+            if (lockOnRead) lockAccount(USER);
+            return { history: [row] };
+          }
+        }
+      }) as E2eeApi
+    };
+    // Unlocked, the walk reaches it.
+    expect(toHex(await openHistoricalAccountKey(ctx, historical, id))).toBe(
+      toHex(older)
+    );
+    // The account locks while the history is read.
+    lockOnRead = true;
+    const decrypts = vi.spyOn(crypto.subtle, 'decrypt');
+    const imports = vi.spyOn(crypto.subtle, 'importKey');
+    try {
+      await expect(
+        openHistoricalAccountKey(ctx, historical, id)
+      ).rejects.toThrow(/session ended/);
+      expect(decrypts).not.toHaveBeenCalled();
+      expect(imports).not.toHaveBeenCalled();
+    } finally {
+      decrypts.mockRestore();
+      imports.mockRestore();
+    }
+    expect(heldHistoricalKey(USER)).toBeUndefined();
+  });
+
+  it('3. a desktop requester asks its host for no post-quantum keys after a sign-out', async () => {
+    const keychain = fakeKeychainHost({ pq: true });
+    const f = await fixture({ announce: false, keychain: keychain.host });
+    await commit(f);
+    lockAccount(USER);
+    // A second Mac of the account, which has seen the floor.
+    const pqKeys = memoryPqKeyStore();
+    const mac: E2eeContext = {
+      ...f.laptop,
+      store: keychainDeviceStore(memoryDeviceStore(), keychain.host),
+      contactPins: memoryContactPins(),
+      pqKeys: {
+        ...pqKeys,
+        loadKeys: async (userId) => {
+          const record = await pqKeys.loadKeys(userId);
+          // Sign-out starts while the PQ key cache is read.
+          beginKeySessionTeardown();
+          return record;
+        }
+      }
+    };
+    const created = keychain.calls.createPq;
+    await expect(requestApproval(mac, null, 'Mac')).rejects.toThrow(
+      /session ended/
+    );
+    expect(keychain.calls.createPq).toBe(created);
+    expect(await pqKeys.loadKeys(USER)).toBeNull();
+    expect((await f.laptop.api.listApprovals()).approvals).toHaveLength(0);
+  });
+
+  it('3. a requester makes no second device key, and keeps no Keychain keys, once the session ends (#2776 review 1)', async () => {
+    const f = await switched();
+    lockAccount(USER);
+    // A browser: the session ends while its ECDSA pair is generated.
+    const browser: E2eeContext = {
+      ...f.laptop,
+      store: memoryDeviceStore(),
+      pqKeys: memoryPqKeyStore(),
+      contactPins: memoryContactPins()
+    };
+    const subtle = crypto.subtle;
+    const generateKey = subtle.generateKey.bind(subtle) as (
+      ...args: unknown[]
+    ) => Promise<unknown>;
+    const generated = vi.spyOn(subtle, 'generateKey').mockImplementation(((
+      ...args: unknown[]
+    ) => {
+      beginKeySessionTeardown();
+      return generateKey(...args);
+    }) as typeof subtle.generateKey);
+    try {
+      await expect(requestApproval(browser, null, 'Phone')).rejects.toThrow(
+        /session ended/
+      );
+      // The unlock pair was never started.
+      expect(generated).toHaveBeenCalledTimes(1);
+    } finally {
+      generated.mockRestore();
+    }
+    expect(await browser.store.loadDevice(USER)).toBeNull();
+
+    // A Mac: no command is dispatched once the guard fails, and keys the
+    // host made as the session ended are removed again.
+    allowKeySession(getKeySessionRevision());
+    const keychain = fakeKeychainHost();
+    const create = vi.spyOn(keychain.host, 'create');
+    const remove = vi.spyOn(keychain.host, 'remove');
+    const make = createKeychainDeviceKeys(keychain.host);
+    await expect(
+      make({
+        assertActive: () => {
+          throw new Error('The encryption session ended.');
+        }
+      })
+    ).rejects.toThrow('session ended');
+    expect(create).not.toHaveBeenCalled();
+    let ended = false;
+    create.mockImplementation(async (guard) => {
+      guard?.();
+      const made = await fakeKeychainHost().host.create();
+      ended = true;
+      return made;
+    });
+    await expect(
+      make({
+        assertActive: () => {
+          if (ended) throw new Error('The encryption session ended.');
+        }
+      })
+    ).rejects.toThrow('session ended');
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(remove).toHaveBeenCalledTimes(1);
+  });
+
+  it('3. a requester stores no post-quantum key record once the session ends as it writes (#2776 review 2)', async () => {
+    const f = await switched();
+    lockAccount(USER);
+    const pqKeys = memoryPqKeyStore();
+    const phone: E2eeContext = {
+      ...f.laptop,
+      store: memoryDeviceStore(),
+      contactPins: memoryContactPins(),
+      pqKeys: {
+        ...pqKeys,
+        replaceKeysIfCurrent: (expected, next, assertActive) => {
+          // Sign-out starts while the write waits for its read.
+          beginKeySessionTeardown();
+          return pqKeys.replaceKeysIfCurrent(expected, next, assertActive);
+        }
+      }
+    };
+    await expect(requestApproval(phone, null, 'Phone')).rejects.toThrow(
+      /session ended/
+    );
+    expect(await pqKeys.loadKeys(USER)).toBeNull();
+    expect((await f.laptop.api.listApprovals()).approvals).toHaveLength(0);
+  });
+});

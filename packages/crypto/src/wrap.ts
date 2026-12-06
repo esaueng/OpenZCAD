@@ -755,7 +755,22 @@ export async function unwrapKey(
 ): Promise<Bytes> {
   const p = primitivesFor(options);
   p.check();
-  kek = snapshotKek(kek);
+  const own = snapshotKek(kek);
+  try {
+    return await unwrapWithOwnKek(own, wrapped, context, p);
+  } finally {
+    // The raw parent key's copy is this call's own: wiped however it ends,
+    // a stop by the guard included.
+    if (own !== kek && own instanceof Uint8Array) own.fill(0);
+  }
+}
+
+async function unwrapWithOwnKek(
+  kek: KeyMaterial,
+  wrapped: Uint8Array,
+  context: WrapContext,
+  p: Primitives
+): Promise<Bytes> {
   context = snapshotContext(context);
   const encodedContext = encodeWrapContext(context);
   checkWrapContext(context);

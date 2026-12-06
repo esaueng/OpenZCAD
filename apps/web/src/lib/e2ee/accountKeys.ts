@@ -193,7 +193,10 @@ export interface E2eeContext {
    * Makes this device's key pairs; non-extractable by default. Tests and
    * Playwright fixtures inject extractable pairs to seed a browser.
    */
-  readonly createDeviceKeys?: () => Promise<DeviceKeyPairs>;
+  readonly createDeviceKeys?: (
+    /** The operation's guard: nothing is made once it fails. */
+    guard?: GuardOptions
+  ) => Promise<DeviceKeyPairs>;
   /**
    * This browser's contact pins (`contactPins()` by default): setup and
    * device approval write where its contacts-list trust starts.
@@ -561,10 +564,12 @@ function randomId(prefix: string): string {
   return `${prefix}${toHex(bytes)}`;
 }
 
-async function defaultDeviceKeys(): Promise<DeviceKeyPairs> {
+async function defaultDeviceKeys(
+  guard?: GuardOptions
+): Promise<DeviceKeyPairs> {
   return {
-    signing: await generateSigningKeyPair(false),
-    unlock: await generateEncryptionKeyPair(false)
+    signing: await generateSigningKeyPair(false, guard),
+    unlock: await generateEncryptionKeyPair(false, guard)
   };
 }
 
@@ -598,7 +603,10 @@ async function withNewDevice<T>(
   requireCurrent: () => void,
   persist: (candidate: StoredDevice) => Promise<T>
 ): Promise<T> {
-  const keys = await (ctx.createDeviceKeys ?? defaultDeviceKeys)();
+  // Each key, and the host's command on desktop, starts only while the
+  // operation is current (#2646 final re-check).
+  const guard: GuardOptions = { assertActive: requireCurrent };
+  const keys = await (ctx.createDeviceKeys ?? defaultDeviceKeys)(guard);
   let candidate: StoredDevice;
   try {
     candidate = {
@@ -607,8 +615,8 @@ async function withNewDevice<T>(
       label: normalizeDeviceLabel(label),
       signing: keys.signing,
       unlock: keys.unlock,
-      signingPublicKey: await exportPublicKey(keys.signing.publicKey),
-      unlockPublicKey: await exportPublicKey(keys.unlock.publicKey),
+      signingPublicKey: await exportPublicKey(keys.signing.publicKey, guard),
+      unlockPublicKey: await exportPublicKey(keys.unlock.publicKey, guard),
       createdAt: now(ctx),
       approval: null
     };
@@ -3523,6 +3531,10 @@ export async function requestApproval(
   };
   let pqKeys: PqRequestKeys | null =
     pq && pq !== 'auto' ? requestKeys(pq) : null;
+  // The session as the request starts, before its first await (#2646
+  // final re-check): a sign-out, a lock or closing the view that asked
+  // stops it before the next key it makes, the native host's included.
+  const session = keyOperationGuard(ctx.userId, ctx.readScope);
   return ctx.store.withDeviceLock(ctx.userId, async () => {
     const requireCurrent = () => {
       if (ctx.isCurrent && !ctx.isCurrent())
@@ -3530,6 +3542,7 @@ export async function requestApproval(
           'invalid-request',
           'The account session ended.'
         );
+      session();
     };
     requireCurrent();
     const floorSeen = pqFloorMarkers().load(ctx.userId) !== null;
@@ -3617,19 +3630,20 @@ export async function requestApproval(
       // under its id with new ones (#2618): the approver refuses that, and
       // it would bind other keys to a listed id. It is replaced instead.
       const list = shown?.list ?? account?.list;
-      if (
-        list &&
-        (await certifiedPqKeysLost(ctx, list, device, {
-          assertActive: () => requireActiveKeyContext(ctx)
-        }))
-      )
+      const guard = {
+        assertActive: () => {
+          requireCurrent();
+          requireActiveKeyContext(ctx);
+        }
+      };
+      if (list && (await certifiedPqKeysLost(ctx, list, device, guard)))
         throw new EncryptionFlowError(
           'key-mismatch',
           'This device lost its post-quantum keys, so it can’t be approved under its old name. Replace this device to ask as a new one.'
         );
       requireCurrent();
       pqKeys = requestKeys(
-        devicePqPublicKeys(await getOrCreatePqDeviceKeys(ctx, device))
+        devicePqPublicKeys(await getOrCreatePqDeviceKeys(ctx, device, guard))
       );
       requireCurrent();
     };

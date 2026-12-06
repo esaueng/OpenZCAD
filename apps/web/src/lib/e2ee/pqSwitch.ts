@@ -48,6 +48,7 @@ import {
   isE2eeError,
   nextDeviceListEntry,
   openSealedKey,
+  primitivesFor,
   publicKeyHash,
   publicKeyOfPrivateKey,
   toBase64Url,
@@ -1094,18 +1095,25 @@ async function announcedDevices(
   return devices;
 }
 
+/**
+ * The floor append from the staged keys. Every primitive runs under
+ * `guard`, the commit's (#2646 final re-check): nothing is signed, sealed
+ * or wrapped after a lock.
+ */
 async function buildFloor(
   ctx: E2eeContext,
   account: AccountView,
   keys: SwitchKeys,
-  fence: PqContactsFence
+  fence: PqContactsFence,
+  guard: GuardOptions
 ): Promise<StagedFloor> {
+  const p = primitivesFor(guard);
   const userId = ctx.userId;
   const list = account.list;
   const base = nextDeviceListEntry(list, {
     issuedAt: (ctx.now ?? Date.now)(),
     encryptionKey: keys.encryptionKey,
-    accountKeyCommitment: await accountKeyCommitment(keys.accountKey)
+    accountKeyCommitment: await accountKeyCommitment(keys.accountKey, p)
   });
   const historicalWraps = [];
   for (const target of base.unlockTargets) {
@@ -1115,7 +1123,8 @@ async function buildFloor(
     historicalWraps.push({
       targetId: target.targetId,
       recordHash: await historicalWrapHash(
-        wrapBytes(account.wraps, 'account-key', target.targetId)
+        wrapBytes(account.wraps, 'account-key', target.targetId),
+        p
       )
     });
   }
@@ -1134,10 +1143,14 @@ async function buildFloor(
     floor: { contactsHead: fence.head, historicalWraps }
   };
   const signed = await signPqDeviceListEntry(
-    { ecdsaPrivateKey: keys.identity, mlDsaSeed: keys.identityMlDsa.seed },
+    {
+      ecdsaPrivateKey: keys.identity,
+      mlDsaSeed: keys.identityMlDsa.seed,
+      ...(p.assertActive ? { assertActive: p.assertActive } : {})
+    },
     entry
   );
-  const entryHash = await deviceListEntryHash(signed.entry);
+  const entryHash = await deviceListEntryHash(signed.entry, p);
   const wraps: E2eeWrapInput[] = [];
   // K₂ only by Seal 2, only to certified PQ keys; a pending device and an
   // un-migrated credential receive nothing new.
@@ -1154,7 +1167,8 @@ async function buildFloor(
             mlKemPublicKey: pq.mlKemPublicKey
           },
           keys.accountKey,
-          sealContext('account-key', userId, 'device', device.deviceId)
+          sealContext('account-key', userId, 'device', device.deviceId),
+          p
         )
       )
     });
@@ -1180,7 +1194,8 @@ async function buildFloor(
           await sealKeyV2(
             recipient,
             keys.accountKey,
-            sealContext('account-key', userId, method, target.targetId)
+            sealContext('account-key', userId, method, target.targetId),
+            p
           )
         )
       },
@@ -1191,7 +1206,8 @@ async function buildFloor(
           await sealKeyV2(
             recipient,
             keys.identityPkcs8,
-            sealContext('identity-key', userId, method, target.targetId)
+            sealContext('identity-key', userId, method, target.targetId),
+            p
           )
         )
       },
@@ -1202,7 +1218,8 @@ async function buildFloor(
           await sealKeyV2(
             recipient,
             keys.identityMlDsa.seed,
-            sealContext('identity-pq-key', userId, method, target.targetId)
+            sealContext('identity-pq-key', userId, method, target.targetId),
+            p
           )
         )
       },
@@ -1222,23 +1239,29 @@ async function buildFloor(
               target,
               keys.identityMlDsaKeyHash,
               entryHash
-            )
+            ),
+            p
           )
         )
       }
     );
   }
-  const pkcs8 = await exportPrivateKey(keys.encryption.privateKey);
+  const pkcs8 = await exportPrivateKey(keys.encryption.privateKey, p);
   try {
     wraps.push({
       purpose: 'encryption-key',
       targetId: 'current',
       wrapped: b64(
-        await wrapKey(keys.accountKey, pkcs8, {
-          purpose: 'encryption-private-key',
-          userId,
-          keyId: toHex(await publicKeyHash(keys.encryptionKey))
-        })
+        await wrapKey(
+          keys.accountKey,
+          pkcs8,
+          {
+            purpose: 'encryption-private-key',
+            userId,
+            keyId: toHex(await publicKeyHash(keys.encryptionKey, p))
+          },
+          p
+        )
       )
     });
   } finally {
@@ -1250,12 +1273,17 @@ async function buildFloor(
     generation: account.generation,
     keySequence: keys.previousKeySequence,
     wrapped: b64(
-      await wrapKey(keys.accountKey, keys.previousKey, {
-        purpose: 'previous-account-key',
-        userId,
-        generation: account.generation,
-        keySequence: keys.previousKeySequence
-      })
+      await wrapKey(
+        keys.accountKey,
+        keys.previousKey,
+        {
+          purpose: 'previous-account-key',
+          userId,
+          generation: account.generation,
+          keySequence: keys.previousKeySequence
+        },
+        p
+      )
     )
   };
   return {
@@ -1648,11 +1676,21 @@ export async function commitPqSwitch(
   }
   return ctx.store.withDeviceLock(ctx.userId, async () => {
     ctx.assertActive?.();
-    const keys = await stageKeys(ctx, account, options.credentials);
+    // Every primitive that opens, makes or uses a key, up to the append,
+    // runs under the operation's guard (#2646 final re-check): a lock stops
+    // the next one, and a result produced after it is wiped.
+    const guard = guardOf(ctx);
+    const keys = await stageKeys(ctx, account, options.credentials, guard);
     try {
       const readFence =
         options.readContactsFence ?? (() => readPqContactsFence(ctx, account));
-      let staged = await buildFloor(ctx, account, keys, await readFence());
+      let staged = await buildFloor(
+        ctx,
+        account,
+        keys,
+        await readFence(),
+        guard
+      );
       ctx.assertActive?.();
       // Nothing is appended before a credential that survives device loss
       // opens the staged records from scratch.
@@ -1713,7 +1751,13 @@ export async function commitPqSwitch(
           }
           // Restage with the new head: same keys, same ceremony.
           ctx.assertActive?.();
-          staged = await buildFloor(ctx, account, keys, await readFence());
+          staged = await buildFloor(
+            ctx,
+            account,
+            keys,
+            await readFence(),
+            guard
+          );
         }
       }
       // The Worker stored the floor: a failure from here on is this
@@ -1933,12 +1977,19 @@ async function resealPreferenceAtFloor(
   }
 }
 
-/** Opens what the switch needs from the presented credentials. */
+/**
+ * Opens what the switch needs from the presented credentials, and makes
+ * the replacement keys. Every primitive runs under `guard`, the commit's
+ * (#2646 final re-check): nothing is opened or made after a lock, and what
+ * was is zeroed.
+ */
 async function stageKeys(
   ctx: E2eeContext,
   account: AccountView,
-  credentials: readonly PqCredential[]
+  credentials: readonly PqCredential[],
+  guard: GuardOptions
 ): Promise<SwitchKeys> {
+  const p = primitivesFor(guard);
   const userId = ctx.userId;
   const list = account.list;
   const targets = new Map<string, MigratingTarget>();
@@ -1955,13 +2006,14 @@ async function stageKeys(
         list,
         account.wraps,
         target,
-        secret
+        secret,
+        p.assertActive
       );
       cleanup.push(ecdhPkcs8);
       if (target.kind === 'recovery-key') {
         // The identity and K₁ from the recovery key's own records.
         const recipient = {
-          privateKey: await importEncryptionPrivateKey(ecdhPkcs8, false),
+          privateKey: await importEncryptionPrivateKey(ecdhPkcs8, false, p),
           publicKey: target.publicKey
         };
         identityPkcs8 = await openSealedKey(
@@ -1972,12 +2024,13 @@ async function stageKeys(
             userId,
             method: 'recovery-key',
             unlockId: target.targetId
-          }
+          },
+          p
         );
         cleanup.push(identityPkcs8);
         if (
           !sameBytes(
-            await publicKeyOfPrivateKey(identityPkcs8, 'ECDSA'),
+            await publicKeyOfPrivateKey(identityPkcs8, 'ECDSA', p),
             list.identityKey
           )
         ) {
@@ -1994,12 +2047,13 @@ async function stageKeys(
             userId,
             method: 'recovery-key',
             unlockId: target.targetId
-          }
+          },
+          p
         );
         cleanup.push(previousKey);
         if (
           !sameBytes(
-            await accountKeyCommitment(previousKey),
+            await accountKeyCommitment(previousKey, p),
             list.head.accountKeyCommitment
           )
         ) {
@@ -2009,14 +2063,14 @@ async function stageKeys(
           );
         }
       }
-      const mlKem = await generateMlKem768KeyPair();
+      const mlKem = await generateMlKem768KeyPair(p);
       cleanup.push(mlKem.seed);
       targets.set(target.targetId, {
         target,
         secret,
         ecdhPkcs8,
         mlKem,
-        mlKemKeyHash: await pqPublicKeyHash('ML-KEM-768', mlKem.publicKey)
+        mlKemKeyHash: await pqPublicKeyHash('ML-KEM-768', mlKem.publicKey, p)
       });
     }
     if (!identityPkcs8 || !previousKey) {
@@ -2025,28 +2079,32 @@ async function stageKeys(
         'Find your recovery key to turn on post-quantum protection.'
       );
     }
-    const identityMlDsa = await generateMlDsa65KeyPair();
+    const identityMlDsa = await generateMlDsa65KeyPair(p);
     cleanup.push(identityMlDsa.seed);
+    p.check();
     const accountKey = generateSymmetricKey();
     cleanup.push(accountKey);
-    const encryption = await generateEncryptionKeyPair(true);
+    const encryption = await generateEncryptionKeyPair(true, p);
+    // Public data only (the devices' announcements), checked once read.
     const devices = await announcedDevices(
       (await ctx.api.account()).current as PqIdentityRecord,
       list
     );
+    p.check();
     const keys: SwitchKeys = {
       identityPkcs8,
-      identity: await importSigningPrivateKey(identityPkcs8, false),
+      identity: await importSigningPrivateKey(identityPkcs8, false, p),
       identityMlDsa,
       identityMlDsaKeyHash: await pqPublicKeyHash(
         'ML-DSA-65',
-        identityMlDsa.publicKey
+        identityMlDsa.publicKey,
+        p
       ),
       previousKey,
       previousKeySequence: accountKeySequences(list).at(-1)!,
       accountKey,
       encryption,
-      encryptionKey: await exportPublicKey(encryption.publicKey),
+      encryptionKey: await exportPublicKey(encryption.publicKey, p),
       targets,
       devices
     };
@@ -2639,33 +2697,51 @@ export function reachableFromHistorical(
  * Opens an account key reachable from K₁, by walking the account-key
  * history down from K₁. Keys of the current identity are checked against
  * the commitments the verified list certifies. Returns a copy.
+ *
+ * Runs under the session as it starts (#2646 final re-check): a lock, a
+ * sign-out, closing the view that asked or forgetting the historical
+ * unlock stops it before the next primitive, and K₁ is copied only once
+ * the history is read, so no copy outlives the unlock.
  */
 export async function openHistoricalAccountKey(
-  ctx: Pick<E2eeContext, 'userId' | 'api'>,
+  ctx: Pick<E2eeContext, 'userId' | 'api'> &
+    Partial<Pick<E2eeContext, 'readScope'>>,
   historical: HistoricalAccount,
   target: AccountKeyId
 ): Promise<Bytes> {
-  const held = heldHistoricalKey(ctx.userId);
-  if (!held || held.access !== historical) {
-    throw new EncryptionFlowError(
-      'not-unlocked',
-      'Unlock with the passkey again to read older projects.'
-    );
-  }
+  const session = keyOperationGuard(ctx.userId, ctx.readScope);
+  const held = (): Uint8Array => {
+    const current = heldHistoricalKey(ctx.userId);
+    if (!current || current.access !== historical) {
+      throw new EncryptionFlowError(
+        'not-unlocked',
+        'Unlock with the passkey again to read older projects.'
+      );
+    }
+    return current.key;
+  };
+  held();
   if (!reachableFromHistorical(historical, target)) {
     throw new PqSwitchError(
       'historical-only',
       'That key was made after the post-quantum upgrade: this passkey cannot open it.'
     );
   }
-  let key: Bytes = new Uint8Array(held.key);
-  if (compareKeyIds(target, historical) === 0) return key;
+  const requireHeld = () => {
+    session();
+    held();
+  };
+  const guard: GuardOptions = { assertActive: requireHeld };
+  requireHeld();
+  if (compareKeyIds(target, historical) === 0) return held().slice();
   const list = historical.list;
   const sequences = accountKeySequences(list).filter(
     (s) => s <= historical.keySequence
   );
+  const { history } = await ctx.api.accountKeyHistory();
+  requireHeld();
+  let key: Bytes = held().slice();
   try {
-    const { history } = await ctx.api.accountKeyHistory();
     const rows = new Map<string, E2eeAccountKeyHistoryRecord>();
     for (const row of history) {
       if (compareKeyIds(row, historical) < 0) {
@@ -2691,12 +2767,17 @@ export async function openHistoricalAccountKey(
           'The server has no account-key history for that key.'
         );
       }
-      const opened = await unwrapKey(key, fromBase64Url(row.wrapped), {
-        purpose: 'previous-account-key',
-        userId: ctx.userId,
-        generation: previous.generation,
-        keySequence: previous.keySequence
-      });
+      const opened = await unwrapKey(
+        key,
+        fromBase64Url(row.wrapped),
+        {
+          purpose: 'previous-account-key',
+          userId: ctx.userId,
+          generation: previous.generation,
+          keySequence: previous.keySequence
+        },
+        guard
+      );
       key.fill(0);
       key = opened;
       if (previous.generation === historical.generation) {
@@ -2704,7 +2785,7 @@ export async function openHistoricalAccountKey(
           list.entries[previous.keySequence]?.entry.accountKeyCommitment;
         if (
           !certified ||
-          !sameBytes(await accountKeyCommitment(key), certified)
+          !sameBytes(await accountKeyCommitment(key, guard), certified)
         ) {
           throw new EncryptionFlowError(
             'key-mismatch',
@@ -2712,7 +2793,10 @@ export async function openHistoricalAccountKey(
           );
         }
       }
-      if (compareKeyIds(previous, target) === 0) return key;
+      if (compareKeyIds(previous, target) === 0) {
+        requireHeld();
+        return key;
+      }
       step = previous;
     }
   } catch (error) {

@@ -64,10 +64,14 @@ export interface PqKeyStore {
   /**
    * Writes `next` only if the stored record is still `expected` (null: none
    * stored). False when another tab wrote first; the caller reloads.
+   * `assertActive`, the caller's operation guard, runs in the same step as
+   * the write, after the comparison: what it throws writes nothing and
+   * rejects with that error (#2646 final re-check).
    */
   replaceKeysIfCurrent(
     expected: PqDeviceKeyRecord | null,
-    next: PqDeviceKeyRecord
+    next: PqDeviceKeyRecord,
+    assertActive?: () => void
   ): Promise<boolean>;
   /**
    * Deletes the account's record; with `deviceId`, only a record made for
@@ -101,8 +105,9 @@ export function memoryPqKeyStore(): PqKeyStore {
   const keys = new Map<string, PqDeviceKeyRecord>();
   return {
     loadKeys: async (userId) => keys.get(userId) ?? null,
-    replaceKeysIfCurrent: async (expected, next) => {
+    replaceKeysIfCurrent: async (expected, next, assertActive) => {
       if (!sameRecord(keys.get(next.userId) ?? null, expected)) return false;
+      assertActive?.();
       keys.set(next.userId, next);
       return true;
     },
@@ -185,23 +190,38 @@ export function indexedDbPqKeyStore(): PqKeyStore {
           done((read.result as PqDeviceKeyRecord | undefined) ?? null);
       });
     },
-    replaceKeysIfCurrent: async (expected, next) => {
+    replaceKeysIfCurrent: async (expected, next, assertActive) => {
       const value = structuredClone(next);
-      return transact<boolean>(KEYS, 'readwrite', (s, done) => {
-        done(false);
-        const read = s.get(value.userId);
-        read.onsuccess = () => {
-          if (
-            sameRecord(
-              (read.result as PqDeviceKeyRecord | undefined) ?? null,
-              expected
+      let stopped: { readonly error: unknown } | null = null;
+      try {
+        return await transact<boolean>(KEYS, 'readwrite', (s, done) => {
+          done(false);
+          const read = s.get(value.userId);
+          read.onsuccess = () => {
+            if (
+              !sameRecord(
+                (read.result as PqDeviceKeyRecord | undefined) ?? null,
+                expected
+              )
             )
-          ) {
+              return;
+            // In the callback that writes: no await between the check and
+            // the write.
+            try {
+              assertActive?.();
+            } catch (error) {
+              stopped = { error };
+              s.transaction.abort();
+              return;
+            }
             s.put(value);
             done(true);
-          }
-        };
-      });
+          };
+        });
+      } catch (error) {
+        if (stopped) throw (stopped as { readonly error: unknown }).error;
+        throw error;
+      }
     },
     deleteKeys: async (userId, deviceId) => {
       if (!(await databaseExists())) return;

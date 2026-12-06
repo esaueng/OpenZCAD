@@ -1038,13 +1038,17 @@ function nativeCreateError(error: unknown): unknown {
 /**
  * Creates this desktop's device signing and unlock keys in the Keychain
  * (ADR-024, Unlock and devices). The private halves never enter the WebView.
+ * `guard`, the caller's operation guard, runs as the command is dispatched,
+ * after the bridge has loaded: what it throws creates nothing.
  */
-export async function createNativeDeviceKeys(): Promise<NativeDeviceKeys> {
+export async function createNativeDeviceKeys(
+  guard?: () => void
+): Promise<NativeDeviceKeys> {
   const created = await invokeDeviceKeys<{
     keyId: string;
     signingPublicKey: number[];
     unlockPublicKey: number[];
-  }>('create_device_keys').catch((error: unknown) => {
+  }>('create_device_keys', undefined, guard).catch((error: unknown) => {
     throw nativeCreateError(error);
   });
   return {

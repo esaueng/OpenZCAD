@@ -461,6 +461,32 @@ describe('deleting the device record (#2619 review 4)', () => {
     expect(await pq.loadKeys(USER)).toBeNull();
   });
 
+  it('writes no record once the operation guard stops it in the writing step (#2646 final re-check)', async () => {
+    const { pqKeyStore } = await import('./pqKeyStore');
+    const pq = pqKeyStore();
+    const record = {
+      userId: USER,
+      deviceId: 'dev_3',
+      signingKeyHash: 'ef'.repeat(32),
+      mlKemPublicKey: new Uint8Array(1184),
+      mlDsaPublicKey: new Uint8Array(1952),
+      secret: { kind: 'keychain' as const, keychainKeyId: 'dk_3' },
+      announcedFor: null,
+      createdAt: 3
+    };
+    const stop = new Error('The encryption session ended.');
+    await expect(
+      pq.replaceKeysIfCurrent(null, record, () => {
+        throw stop;
+      })
+    ).rejects.toBe(stop);
+    expect(await pq.loadKeys(USER)).toBeNull();
+    // A guard that holds writes it.
+    expect(await pq.replaceKeysIfCurrent(null, record, () => {})).toBe(true);
+    expect((await pq.loadKeys(USER))?.deviceId).toBe('dev_3');
+    await pq.deleteKeys(USER);
+  });
+
   const storedDevice = async (): Promise<StoredDevice> => {
     const signing = await generateSigningKeyPair(false);
     const unlock = await generateEncryptionKeyPair(false);
