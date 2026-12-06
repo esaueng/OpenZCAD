@@ -87,13 +87,13 @@ test(
   async ({ page }) => {
     test.setTimeout(90_000);
     await stubApi(page);
+    // Any write to the account — a project, an artifact, an upload — counts:
+    // device-only must send none.
     const created: string[] = [];
     page.on('request', (request) => {
-      if (
-        request.method() === 'POST' &&
-        new URL(request.url()).pathname === '/api/projects'
-      )
-        created.push(request.url());
+      const { pathname } = new URL(request.url());
+      if (request.method() !== 'GET' && pathname.startsWith('/api/projects'))
+        created.push(`${request.method()} ${pathname}`);
     });
     await page.goto('/');
     await expect(page.locator('.start-screen > .file-drop-target')).toHaveCount(
@@ -130,6 +130,84 @@ test(
       page.getByRole('button', { name: 'Save to my account', exact: true })
     ).toBeVisible();
     expect(created).toEqual([]);
+  }
+);
+
+// Review of #2099: files waiting for the account to create their project
+// were imported into whichever project opened first, so leaving for an
+// existing project while the create was slow put the file there.
+test(
+  'a Library import waits for its own project, not the next one opened',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    test.setTimeout(90_000);
+    await stubApi(page);
+    await page.goto('/');
+    await page.getByLabel('Project name').fill('Existing part');
+    await page.getByRole('button', { name: 'New project' }).click();
+    await expect(
+      page.getByRole('button', { name: 'Rename project Existing part' })
+    ).toBeVisible();
+    await page.getByTitle('Back to projects').click();
+    await expect(page.locator('.start-screen > .file-drop-target')).toHaveCount(
+      1
+    );
+
+    let releaseCreate!: () => void;
+    const createHeld = new Promise<void>((resolve) => {
+      releaseCreate = resolve;
+    });
+    let createRequested!: () => void;
+    const createSeen = new Promise<void>((resolve) => {
+      createRequested = resolve;
+    });
+    await page.route('**/api/projects', async (route) => {
+      if (route.request().method() !== 'POST') return route.fallback();
+      createRequested();
+      await createHeld;
+      return route.fallback();
+    });
+
+    expect(await dropOnStartScreen(page, 'simple-block.stl', STL)).toBe(false);
+    await page
+      .getByRole('dialog', { name: 'Where should simple-block be kept?' })
+      .getByRole('button', { name: 'Save to my account' })
+      .click();
+    await createSeen;
+    // The creating screen offers Back to projects; leave it before the
+    // account answers and open another one.
+    await page
+      .getByRole('status', { name: 'Creating project' })
+      .locator('..')
+      .getByRole('button', { name: 'Back to projects' })
+      .click();
+    await page
+      .locator('.start-tile-project', { hasText: 'Existing part' })
+      .locator('.start-tile-open')
+      .first()
+      .click();
+    await expect(
+      page.getByRole('button', { name: 'Rename project Existing part' })
+    ).toBeVisible();
+    const units = page.getByRole('dialog', {
+      name: 'Units for simple-block.stl'
+    });
+    // Opening another project is not where the file goes.
+    await page.waitForTimeout(1_000);
+    await expect(units).toHaveCount(0);
+    const created = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === '/api/projects' &&
+        response.request().method() === 'POST'
+    );
+    releaseCreate();
+    await created;
+    await page.waitForTimeout(1_000);
+    await expect(units).toHaveCount(0);
+    await expect(
+      page.getByRole('button', { name: 'Rename project Existing part' })
+    ).toBeVisible();
+    await expectBodyCount(page, 0);
   }
 );
 

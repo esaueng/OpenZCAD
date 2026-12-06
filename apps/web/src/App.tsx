@@ -4317,17 +4317,6 @@ export function App() {
   } | null>(null);
   // Named `doc` (not `document`) so the global DOM document is never shadowed.
   const [doc, setDoc] = useState<ProjectDocument | null>(null);
-  // The question belongs to the Library: a project opening under it (another
-  // tab's link, a restore) cancels the import rather than leaving it to
-  // reappear later.
-  const projectOpen = doc !== null;
-  useEffect(() => {
-    if (!projectOpen) return;
-    const settle = importStorageSettleRef.current;
-    importStorageSettleRef.current = null;
-    setImportStorageName(null);
-    settle?.(null);
-  }, [projectOpen]);
   // Counts Undo and Redo steps. A commit replaces `doc` too, so the rail's
   // held pick tells a rewind from a commit settling by this, not by `doc`.
   const [historyStep, setHistoryStep] = useState(0);
@@ -9029,10 +9018,10 @@ export function App() {
   // for its live session, and importing before then would only be refused.
   useEffect(() => {
     const pending = pendingStartImportRef.current;
-    if (!pending || !doc) return;
-    if (pending.projectId === null) {
-      pending.projectId = doc.projectId;
-    } else if (pending.projectId !== doc.projectId) {
+    // Waits for the project made for the files to name itself: another
+    // project opened meanwhile is not where they go.
+    if (!pending || !doc || pending.projectId === null) return;
+    if (pending.projectId !== doc.projectId) {
       pendingStartImportRef.current = null;
       return;
     }
@@ -10378,6 +10367,16 @@ export function App() {
    * over a navigation; the next one picks the change up instead.
    */
   const libraryShown = doc === null && !shareSession;
+  // The import question belongs to the Library: a project or a share link
+  // opening over it cancels the import rather than leaving it to reappear
+  // when the Library comes back.
+  useEffect(() => {
+    if (libraryShown) return;
+    const settle = importStorageSettleRef.current;
+    importStorageSettleRef.current = null;
+    setImportStorageName(null);
+    settle?.(null);
+  }, [libraryShown]);
   /**
    * The shelf's re-list, for the account card's Retry: true when the
    * account answered, false when it still could not be reached, null when
@@ -18838,8 +18837,15 @@ export function App() {
     name: string,
     units: UnitSystem,
     offerRetry = false,
-    /** Signed in, but the user chose to keep this project here (#2099). */
-    onDevice = false
+    {
+      onDevice = false,
+      onCreated
+    }: {
+      /** Signed in, but the user chose to keep this project here (#2099). */
+      onDevice?: boolean;
+      /** Names the new project just before it opens. */
+      onCreated?(projectId: string): void;
+    } = {}
   ): Promise<boolean> {
     let opened = false;
     const isCurrent = beginProjectNavigation();
@@ -18856,6 +18862,7 @@ export function App() {
         const localDocument = createProjectDocument(name, userId, units);
         await saveLocalProject(localDocument);
         if (!isCurrent()) return;
+        onCreated?.(localDocument.projectId);
         hydrateDocument(localDocument, { activeProjectSince });
         opened = true;
         setProjects((current) => [
@@ -18914,6 +18921,7 @@ export function App() {
         setCloudProjectIds((current) =>
           new Set(current).add(response.document.projectId)
         );
+        onCreated?.(response.document.projectId);
         hydrateDocument(response.document, { activeProjectSince });
         opened = true;
         setProjects((current) => [response.project, ...current]);
@@ -23499,8 +23507,20 @@ export function App() {
       }
       onDevice = storage === 'device';
     }
-    pendingStartImportRef.current = { files: plan.files, projectId: null };
-    if (!(await handleCreateProject(plan.name, units, false, onDevice))) {
+    const pending: { files: File[]; projectId: string | null } = {
+      files: plan.files,
+      projectId: null
+    };
+    pendingStartImportRef.current = pending;
+    const created = await handleCreateProject(plan.name, units, false, {
+      onDevice,
+      // Bound to the project made for the files, never to whichever project
+      // happens to open first while the account is still creating it.
+      onCreated: (projectId) => {
+        pending.projectId = projectId;
+      }
+    });
+    if (!created && pendingStartImportRef.current === pending) {
       pendingStartImportRef.current = null;
     }
   }
@@ -48244,7 +48264,7 @@ export function App() {
             <SaveRevisionDialog
               projectName={doc.name}
               destination={
-                sharedAccountProject
+                sharedAccountProject || encryptedMemberProject
                   ? 'shared'
                   : !session || !cloudFunctionsEnabled
                     ? 'device'
