@@ -514,7 +514,11 @@
 @media (pointer: coarse) and (max-width: 520px) and (min-height: 541px) and (max-height: 620px) {
   .workspace.column-layout .workspace-tour {
     /* The band's guide stands over the bar's status row as well. */
-    --tour-notice-room: max(40px, var(--tour-phone-notice-room));
+    --tour-notice-room: max(
+      40px,
+      var(--tour-phone-notice-room),
+      var(--tour-cube-room, 0px)
+    );
     --tour-bottom: max(
       calc(var(--stage-corner-h) + var(--island-gap)),
       calc(var(--lane-base) + var(--tour-notice-room))
@@ -563,7 +567,10 @@
        reaches higher: an import's error card under a Box bar stood 62px
        under the folded guide, its recovery text with it (preview check
        on #2605). */
-    --tour-notice-room: var(--tour-phone-notice-room);
+    --tour-notice-room: max(
+      var(--tour-phone-notice-room),
+      var(--tour-cube-room, 0px)
+    );
     --tour-bottom: max(190px, calc(var(--lane-base) + var(--tour-notice-room)));
     bottom: var(--tour-bottom);
     padding: var(--sp-2) var(--sp-3);

@@ -391,6 +391,25 @@ export function radiusFromRadialDelta(
 }
 
 /**
+ * The radial delta a radius drag reads now, or null to leave the handle and
+ * its value exactly where they stand.
+ *
+ * A drag the pointer's screen position places (`readsFromPointer`) answers
+ * only with what the pointer names: past the radial line's vanishing point it
+ * names nothing in front of the camera, and the drag holds instead of falling
+ * to the press-time linear mapping, which would reach a radius the pointer
+ * never named (review of #2781). Drags too foreshortened to read that way
+ * keep the linear mapping.
+ */
+export function cylinderDragRadialDelta(drag: {
+  readsFromPointer: boolean;
+  pointerTravel: number | null;
+  linearDelta: number;
+}): number | null {
+  return drag.readsFromPointer ? drag.pointerTravel : drag.linearDelta;
+}
+
+/**
  * Unbounded zoom-adaptive radius snapping. The generic move gizmo intentionally
  * uses a finite table, but radius editing must remain usable for cylinders
  * below 0.01 units and above 1,000,000 units.

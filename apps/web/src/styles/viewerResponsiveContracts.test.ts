@@ -298,3 +298,87 @@ describe('the empty stage while a file comes in', () => {
     );
   });
 });
+
+describe('the notice lane beside the cube (#2608)', () => {
+  it('ends the lane before the corner cube past 960px, keeping its centre', () => {
+    // The import card, wider than the search bar, ran over the cube's
+    // top-front-left corner at 1024 × 768. The lane's end takes the cube's
+    // corner as a floor; the start gives way alike through
+    // --notice-centred-left, so the rows stay on the bar's centre.
+    const css = sheet('quiet-stage.css');
+    const at = css.search(
+      /--notice-end:\s*max\(\s*var\(--lane-right\),\s*calc\(var\(--stage-corner-w\) \+ var\(--right-dock-w, 0px\)\)\s*\)/
+    );
+    expect(at).toBeGreaterThan(-1);
+    const query = css.lastIndexOf('@media', at);
+    expect(css.slice(query, css.indexOf('{', query))).toBe(
+      '@media (min-width: 961px) '
+    );
+    expect(css.slice(css.indexOf('{', query) + 1, at).trim()).toBe(
+      '.workspace.column-layout {'
+    );
+    expect(css).toMatch(
+      /--notice-centred-left:\s*max\(\s*var\(--notice-start, 12px\),[\s\S]*?var\(--notice-end, 12px\)/
+    );
+  });
+
+  it('lifts the cube over the notice stack where it stands above the bar', () => {
+    // At 960px and below the lane runs the stage's width and the cube stands
+    // just above the status row; the taller card took the taps at the
+    // Front and Right faces at 390 × 844. The cube rises over its measured
+    // height, the Undo over it and a command's card under it, left of the
+    // rail, never under the top bar, and never in the compact shell, whose
+    // cube keeps the stage's top corner (review of #2624).
+    // Whitespace collapsed, so the formatter's line breaks do not matter.
+    const all = sheet('workspace-column.css').replace(/\s+/g, ' ');
+    const lifted =
+      ".app-shell:not([data-shell='compact']) .workspace.column-layout .viewer-area:has(.activity-lane > .activity-pill)";
+    const at = all.indexOf(`${lifted} .viewer-rail-stack`);
+    expect(at).toBeGreaterThan(-1);
+    const base = blockAfter(all, at);
+    expect(base).toMatch(/right: var\(--lane-end\)/);
+    expect(base).toMatch(
+      /bottom: min\( calc\(var\(--lane-base\) \+ var\(--activity-pill-live-h, 58px\) \+ 10px\), calc\(100% - var\(--stage-top\) - var\(--cube-size\) - 8px\) \)/
+    );
+    const variants = [
+      [
+        ':has(.toast:not(.closing)) .viewer-rail-stack',
+        /var\(--activity-pill-live-h, 58px\) \+ 66px/
+      ],
+      [
+        ':has(.in-place-command) .viewer-rail-stack',
+        /var\(--in-place-command-h, 38px\) \+ var\(--activity-pill-live-h, 58px\) \+ 20px/
+      ],
+      [
+        ':has( .in-place-command ):has(.toast:not(.closing)) .viewer-rail-stack',
+        /var\(--in-place-command-h, 38px\) \+ var\(--activity-pill-live-h, 58px\) \+ 76px/
+      ]
+    ] as const;
+    for (const [suffix, room] of variants) {
+      const index = all.indexOf(`${lifted}${suffix}`);
+      expect(index, suffix).toBeGreaterThan(-1);
+      expect(blockAfter(all, index)).toMatch(room);
+      // Every step stays under the top bar.
+      expect(blockAfter(all, index)).toContain(
+        'calc(100% - var(--stage-top) - var(--cube-size) - 8px)'
+      );
+    }
+    // All inside the 960px range: past it the cube keeps its corner.
+    const query = all.lastIndexOf('@media', at);
+    expect(all.slice(query, all.indexOf('{', query))).toBe(
+      '@media (max-width: 960px) '
+    );
+    expect(at - query).toBeLessThan(40);
+    const range = blockAfter(all, query);
+    expect(range.split('.viewer-rail-stack {').length - 1).toBe(5);
+  });
+
+  it('keeps a refusal short enough for the cube over it in a short window', () => {
+    const short = media(sheet('activity-pill.css'), '(max-height: 500px)');
+    expect(
+      rules(short, '.activity-pill.needs-attention .activity-pill-name').join(
+        '\n'
+      )
+    ).toMatch(/-webkit-line-clamp:\s*2/);
+  });
+});

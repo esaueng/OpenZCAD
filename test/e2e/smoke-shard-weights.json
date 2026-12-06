@@ -261,6 +261,7 @@
   "view-cube-orbit-tooltip.spec.ts": 4,
   "viewer-steadiness.spec.ts": 10,
   "viewport-clear-stage.spec.ts": 6,
+  "viewport-overlay-lanes.spec.ts": 45,
   "viewport-rail-polish.spec.ts": 7,
   "viewport.spec.ts": 28,
   "visual-selection-fillet-edit.spec.ts": 21,

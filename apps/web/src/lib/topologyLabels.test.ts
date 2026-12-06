@@ -7,9 +7,10 @@ import {
   faceLabel,
   faceNameRank,
   labelSegmentsText,
-  labelWithDiameter,
   ownedTopologyName,
+  labelWithDiameter,
   resizedFaceNameDiameter,
+  sizingFaceName,
   textLabelSegments,
   topologySelectionLabel,
   type LabelSegment
@@ -252,9 +253,42 @@ describe('topologySelectionLabel', () => {
   });
 });
 
+// PR #2048 review: a Union's cylinder dragged out to a size the kernel
+// refused read "Cylindrical face Ø24 · Ø 42 mm" — the card rebuilt its name
+// from the last frame that built while the line beside it followed the hand.
+describe('resizedFaceNameDiameter', () => {
+  it("takes the preview's diameter while it answers for the hand", () => {
+    expect(resizedFaceNameDiameter(24, 12, 12)).toBe(24);
+  });
+
+  it('drops the number while the hand holds a refused or pending size', () => {
+    // Refused at R21 (Ø42); the frame on screen is still R12.
+    expect(resizedFaceNameDiameter(24, 12, 21)).toBeUndefined();
+    // No frame built yet for this drag.
+    expect(resizedFaceNameDiameter(24, undefined, 21)).toBeUndefined();
+    const named: readonly LabelSegment[] = [
+      { kind: 'text', text: 'Union 1 · Cylindrical face ' },
+      { kind: 'diameter', diameter: 12 }
+    ];
+    expect(
+      labelSegmentsText(
+        labelWithDiameter(named, resizedFaceNameDiameter(24, 12, 21))
+      )
+    ).toBe('Union 1 · Cylindrical face');
+  });
+
+  it('measures as before when no hand holds the handle', () => {
+    expect(resizedFaceNameDiameter(24, 12, null)).toBe(24);
+    expect(resizedFaceNameDiameter(undefined, 12, null)).toBeUndefined();
+  });
+});
+
 // Beta recording, 2026-11: dragging a union's cylinder Ø12→Ø23 read
 // "Union 1 · Cylindrical face Ø12 · Ø 23 mm" — the name, taken from the
-// committed face, kept the size the drag was replacing.
+// committed face, kept the size the drag was replacing. Beta recording,
+// 2026-12: following the drag instead rewrote the name on every frame
+// ("… Ø85", "… Ø95", "… Ø100") and dropped its number for a frame whenever
+// the hand outran the preview ("Cylindrical face", then "… Ø105").
 describe('labelWithDiameter', () => {
   const named: readonly LabelSegment[] = [
     { kind: 'text', text: 'Union 1 · ' },
@@ -285,32 +319,30 @@ describe('labelWithDiameter', () => {
   });
 });
 
-// PR #2048 review: a Union's cylinder dragged out to a size the kernel
-// refused read "Cylindrical face Ø24 · Ø 42 mm" — the card rebuilt its name
-// from the last frame that built while the line beside it followed the hand.
-describe('resizedFaceNameDiameter', () => {
-  it("takes the preview's diameter while it answers for the hand", () => {
-    expect(resizedFaceNameDiameter(24, 12, 12)).toBe(24);
+describe('sizingFaceName', () => {
+  const named = (diameter: number): readonly LabelSegment[] => [
+    { kind: 'text', text: 'Union 1 · ' },
+    { kind: 'text', text: 'Cylindrical face ' },
+    { kind: 'diameter', diameter }
+  ];
+
+  it('names the face without a size while the hand resizes it', () => {
+    expect(labelSegmentsText(sizingFaceName(named(85)))).toBe(
+      'Union 1 · Cylindrical face'
+    );
   });
 
-  it('drops the number while the hand holds a refused or pending size', () => {
-    // Refused at R21 (Ø42); the frame on screen is still R12.
-    expect(resizedFaceNameDiameter(24, 12, 21)).toBeUndefined();
-    // No frame built yet for this drag.
-    expect(resizedFaceNameDiameter(24, undefined, 21)).toBeUndefined();
-    const named: readonly LabelSegment[] = [
-      { kind: 'text', text: 'Union 1 · Cylindrical face ' },
-      { kind: 'diameter', diameter: 12 }
-    ];
-    expect(
-      labelSegmentsText(
-        labelWithDiameter(named, resizedFaceNameDiameter(24, 12, 21))
+  it('reads the same at every size the drag passes through', () => {
+    const shown = new Set(
+      [85, 95, 100, 105, 120, 55, 70].map((diameter) =>
+        labelSegmentsText(sizingFaceName(named(diameter)))
       )
-    ).toBe('Union 1 · Cylindrical face');
+    );
+    expect([...shown]).toEqual(['Union 1 · Cylindrical face']);
   });
 
-  it('measures as before when no hand holds the handle', () => {
-    expect(resizedFaceNameDiameter(24, 12, null)).toBe(24);
-    expect(resizedFaceNameDiameter(undefined, 12, null)).toBeUndefined();
+  it('leaves a name without a diameter alone', () => {
+    const plain = textLabelSegments('Box 1 · Top face ');
+    expect(sizingFaceName(plain)).toBe(plain);
   });
 });

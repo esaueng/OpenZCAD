@@ -264,6 +264,11 @@ export interface HistoryTimelineProps {
   /** Whether a pending rebuild is announced; defaults to `geometryPending`. */
   geometryPendingShown?: boolean;
   /**
+   * The pending analysis is only a live preview's: rows keep the problem
+   * status they last settled on until it commits (`statuses`).
+   */
+  previewPending?: boolean;
+  /**
    * A file on its way into the project: an empty history says it is coming
    * instead of "pick a tool".
    */
@@ -1069,6 +1074,7 @@ export function HistoryTimeline({
   relatedFeatureIds = null,
   geometryPending = false,
   geometryPendingShown = geometryPending,
+  previewPending = false,
   incoming = null,
   selectedFeatureNodeId,
   hiddenBodyIds,
@@ -1108,6 +1114,10 @@ export function HistoryTimeline({
   // keyboard, before that position is committed to the document.
   const [previewEnd, setPreviewEnd] = useState<number | null>(null);
   const [draggingHandle, setDraggingHandle] = useState(false);
+  /** Each problem row's last settled status (see `statuses`). */
+  const settledStatusRef = useRef<ReadonlyMap<FeatureId, HistoryRowStatus>>(
+    new Map()
+  );
   const listRef = useRef<HTMLDivElement>(null);
   const commitTimer = useRef<number | null>(null);
   const refocusFrame = useRef<number | null>(null);
@@ -1279,6 +1289,16 @@ export function HistoryTimeline({
   );
   // Each row's one status, decided before any filter so the Problems
   // filter keeps exactly the rows that show a problem.
+  //
+  // A pending rebuild has no verdict of its own. One held long enough to
+  // announce says so on every row ("preparing"). A live preview's analysis
+  // never announces, and changes nothing in the history until it commits,
+  // so a row that last settled on a problem keeps it: dropping every warning
+  // glyph and dot for the length of a face drag, then restoring them all at
+  // the commit, read as the model fixing itself and breaking again (beta
+  // recording, 2026-12). Other unannounced gaps (a step just added) show
+  // nothing, as before.
+  const settled = settledStatusRef.current;
   const statuses = features.map((feature, index): HistoryRowStatus => {
     if (isFeatureManuallySuppressed(feature)) return 'suppressed';
     // At rest a row is paused by its own metadata, not its position: a
@@ -1288,7 +1308,12 @@ export function HistoryTimeline({
       previewEnd === null ? isFeatureRollbackSuppressed(feature) : index > end
     )
       return 'paused';
-    if (geometryPending) return geometryPendingShown ? 'preparing' : null;
+    if (geometryPending)
+      return geometryPendingShown
+        ? 'preparing'
+        : previewPending
+          ? (settled.get(feature.featureId) ?? null)
+          : null;
     const tier = historyFailureTier(
       feature.featureId,
       featureNeedsRepair(feature, representations, failedFeatureIds),
@@ -1308,6 +1333,16 @@ export function HistoryTimeline({
     status === 'downstream' ||
     status === 'built-on-failed' ||
     status === 'broken-projection';
+  if (!geometryPending) {
+    // Written during render, but only ever as a function of this render's
+    // settled props, so a repeated render writes the same thing.
+    settledStatusRef.current = new Map(
+      features.flatMap((feature, index) => {
+        const status = statuses[index]!;
+        return isProblem(status) ? [[feature.featureId, status] as const] : [];
+      })
+    );
+  }
   const problemCount = statuses.filter(isProblem).length;
   const problems = findOpen && problemsOnly && problemCount > 0;
   const visible = features

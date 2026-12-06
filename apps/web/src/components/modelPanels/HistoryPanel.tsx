@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, FileCode2, Search } from 'lucide-react';
 import { isFeatureSuppressed } from '@openzcad/shared';
 import type { FeatureId, FeatureNode } from '@openzcad/shared';
@@ -90,6 +90,7 @@ export function useHistoryRepair({
   representations,
   failedFeatureIds,
   geometryPending = false,
+  previewPending = false,
   document
 }: Pick<
   ModelPanelSource,
@@ -97,6 +98,7 @@ export function useHistoryRepair({
   | 'representations'
   | 'failedFeatureIds'
   | 'geometryPending'
+  | 'previewPending'
   | 'document'
 >): HistoryRepair {
   const [reveal, setReveal] = useState<HistoryRevealRequest | null>(null);
@@ -105,18 +107,35 @@ export function useHistoryRepair({
       setReveal((current) => ({ nodeId, seq: (current?.seq ?? 0) + 1 })),
     []
   );
+  // The last settled verdict, for while a live preview is up. Pending
+  // geometry has no verdict of its own, and calling nothing broken then
+  // dropped the chip and every row's warning for the length of a face drag,
+  // only for them all to return at the commit (beta recording, 2026-12). A
+  // preview changes nothing in the history until it commits, so the panel
+  // keeps saying what it last knew, narrowed to the steps still there.
+  // Other pending analysis (a step just added, an import) says nothing is
+  // broken, as before: the render before it can judge a step whose mesh has
+  // not arrived yet, and holding that would show a failure that is not one.
+  const settledRef = useRef<{
+    projectId: string | undefined;
+    needsRepair: ReadonlySet<FeatureId>;
+  } | null>(null);
+  const projectId = document?.projectId;
   const verdict = useMemo(() => {
-    // Pending geometry has no verdict yet: nothing is called broken, as on
-    // the rows.
+    const settled =
+      settledRef.current?.projectId === projectId ? settledRef.current : null;
     const needsRepair = new Set<FeatureId>(
       geometryPending
-        ? []
+        ? (previewPending ? features : [])
+            .filter((feature) => settled?.needsRepair.has(feature.featureId))
+            .map((feature) => feature.featureId)
         : features
             .filter((feature) =>
               featureNeedsRepair(feature, representations, failedFeatureIds)
             )
             .map((feature) => feature.featureId)
     );
+    if (!geometryPending) settledRef.current = { projectId, needsRepair };
     const lineage = document
       ? failureLineage(document, needsRepair)
       : new Map<FeatureId, FeatureNode>();
@@ -130,7 +149,15 @@ export function useHistoryRepair({
           !isFeatureSuppressed(feature)
       ).length
     };
-  }, [features, representations, failedFeatureIds, geometryPending, document]);
+  }, [
+    features,
+    representations,
+    failedFeatureIds,
+    geometryPending,
+    previewPending,
+    document,
+    projectId
+  ]);
   return { ...verdict, reveal, requestReveal };
 }
 
@@ -267,6 +294,7 @@ export function HistoryPanel({
         relatedFeatureIds={relatedFeatureIds}
         geometryPending={geometryPending}
         geometryPendingShown={geometryPendingShown && !previewPending}
+        previewPending={previewPending}
         incoming={incoming}
         selectedFeatureNodeId={selectedFeatureNodeId}
         hiddenBodyIds={hiddenBodyIds}

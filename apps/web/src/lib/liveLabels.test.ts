@@ -132,6 +132,30 @@ describe('live label values', () => {
     );
   });
 
+  // Beta recording, 2026-12: the selection bar's name followed the drag
+  // ("… Ø85", "… Ø95", "… Ø100") beside a measurement line doing the same.
+  it('empties a name that hides its number while dragged, then restores it', () => {
+    const element = document.createElement('div');
+    renderLabelSegments(
+      element,
+      [
+        { kind: 'text', text: 'Union 1 · Cylindrical face ' },
+        { kind: 'diameter', diameter: 85 }
+      ],
+      { hidesWhileLive: true }
+    );
+    expect(element.textContent).toBe('Union 1 · Cylindrical face Ø85');
+    const shown = new Set(
+      [95, 100, 105, 120, 55, 70].map((diameter) => {
+        setLiveDiameter(element, diameter);
+        return element.textContent;
+      })
+    );
+    expect([...shown]).toEqual(['Union 1 · Cylindrical face']);
+    setLiveDiameter(element, null);
+    expect(element.textContent).toBe('Union 1 · Cylindrical face Ø85');
+  });
+
   it('leaves names with no live value alone', () => {
     const body = makeBody(28);
     body.topology!.faces[0]!.geometry = {

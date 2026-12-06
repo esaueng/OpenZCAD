@@ -113,6 +113,23 @@
   overflow-wrap: anywhere;
 }
 
+/* A window 500px tall or less has no room over the card for the cube, which
+   steps above it at 960px and below (workspace-column.css): a long
+   hyphenated file name broke at every hyphen and stood a refusal 228px
+   tall at 844 × 390, over the cube's faces (review of #2624). The name
+   takes at most two lines there, as in a narrow lane (below), its title
+   still whole; the reason still wraps in full. */
+@media (max-height: 500px) {
+  .activity-pill.needs-attention .activity-pill-name {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+
 .activity-pill.ok {
   --activity-pill-tone: var(--color-success);
 }

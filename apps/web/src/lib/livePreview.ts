@@ -268,6 +268,41 @@ export class LivePreview<TDocument, TDerived> {
     if (!this.request(value)) this.clear();
   }
 
+  /**
+   * True while a preview is published for this gesture (and not cleared).
+   */
+  get showing(): boolean {
+    return this.active;
+  }
+
+  /**
+   * Shows a frame the caller already holds for `value` — the committed model
+   * when a drag passes back through its starting size, which the kernel is
+   * never asked to rebuild — without a rebuild and without an empty frame
+   * between. Work for any other value is superseded; the gesture stays
+   * open, so the next `request()` rebuilds as usual and this frame stays on
+   * screen until that result replaces it.
+   *
+   * `clear()` there published null: the viewport fell back to the committed
+   * mesh in its selected style for a whole rebuild every time a drag crossed
+   * its start, while the handle and label had already moved on.
+   */
+  present(value: number, document: TDocument, derived: TDerived): void {
+    this.token += 1;
+    // The frame in flight is for a value the hand has left; its result
+    // could only be dropped (its token is now older than the one shown).
+    this.abort?.abort();
+    this.pending = null;
+    if (this.timer !== null) clearTimeout(this.timer);
+    this.timer = null;
+    this.lastValue = value;
+    this.active = true;
+    this.replacing = false;
+    this.completedPreview = { value, document, derived };
+    this.publishedToken = this.token;
+    this.options.publish({ document, derived });
+  }
+
   private now() {
     return this.options.now?.() ?? performance.now();
   }
