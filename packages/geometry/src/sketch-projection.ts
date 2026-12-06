@@ -573,87 +573,60 @@ function foldDeg(value: number): number {
 }
 
 /**
- * #2249: a fresh conic projection in a form the stored object can follow,
- * or null when the two are different curves.
+ * #2249: a fresh conic projection in the stored object's own kind, or null
+ * when the stored kind cannot hold it.
  *
- * A circle or circular arc seen square-on and an ellipse or elliptical arc
- * seen at a slant are one conic seen from two directions, so a linked
- * projection that turns face-on, or away from it, still follows its source:
+ * A circle seen square-on and an ellipse seen at a slant are one conic seen
+ * from two directions. A stored ellipse whose source now projects round
+ * stays an ellipse, with equal radii: an ellipse at the parallel limit,
+ * exactly the circle. Its rotation is kept, and an elliptical arc's range is
+ * the fresh arc's polar range measured from that rotation (with equal radii
+ * the parameter `t` is the polar angle less the rotation). The object keeps
+ * its kind, so every relation, saved region boundary (whose tokens name the
+ * kind) and profile that names it still reads it.
  *
- * - A stored ellipse whose source now projects round stays an ellipse, with
- *   equal radii (an ellipse at the parallel limit, exactly the circle). Its
- *   rotation is kept, and an elliptical arc's range is the fresh arc's
- *   polar range measured from that rotation: with equal radii the
- *   parameter `t` is the polar angle less the rotation. The object's kind,
- *   and so every relation and profile that names it, is unchanged.
- * - A stored circle or arc whose source now projects to an ellipse becomes
- *   that ellipse (`conicKindChange` says so): a circle cannot be stretched.
- *
- * A closed curve only ever follows a closed one, and a trimmed one a
- * trimmed one. Every other change of kind is null. Same kinds are returned
- * as they are.
+ * A closed ellipse only follows a circle, and an elliptical arc an arc. A
+ * stored circle or arc cannot hold an ellipse, so that change, and every
+ * other change of kind, is null. Same kinds are returned as they are.
  */
 export function followingConic(
   stored: SketchObjectData,
   fresh: SketchProjectionGeometry
 ): SketchProjectionGeometry | null {
   if (stored.objectKind === fresh.objectKind) return fresh;
-  if (stored.objectKind === 'ellipse') {
-    const trimmed = stored.startParamDeg !== undefined;
-    const rotationDeg =
-      typeof stored.rotationDeg === 'number' &&
-      Number.isFinite(stored.rotationDeg)
-        ? stored.rotationDeg
-        : 0;
-    if (fresh.objectKind === 'circle' && !trimmed)
-      return {
-        objectKind: 'ellipse',
-        centerX: fresh.centerX,
-        centerY: fresh.centerY,
-        radiusX: fresh.radius,
-        radiusY: fresh.radius,
-        rotationDeg
-      };
-    if (
-      fresh.objectKind === 'arc' &&
-      trimmed &&
-      typeof fresh.startAngleDeg === 'number' &&
-      typeof fresh.endAngleDeg === 'number'
-    )
-      return {
-        objectKind: 'ellipse',
-        centerX: fresh.centerX,
-        centerY: fresh.centerY,
-        radiusX: fresh.radius,
-        radiusY: fresh.radius,
-        rotationDeg,
-        startParamDeg: foldDeg(fresh.startAngleDeg - rotationDeg),
-        endParamDeg: foldDeg(fresh.endAngleDeg - rotationDeg)
-      };
-    return null;
-  }
-  if (fresh.objectKind === 'ellipse') {
-    const trimmed = fresh.startParamDeg !== undefined;
-    if (stored.objectKind === 'circle' && !trimmed) return fresh;
-    if (stored.objectKind === 'arc' && trimmed) return fresh;
-  }
+  if (stored.objectKind !== 'ellipse') return null;
+  const trimmed = stored.startParamDeg !== undefined;
+  const rotationDeg =
+    typeof stored.rotationDeg === 'number' &&
+    Number.isFinite(stored.rotationDeg)
+      ? stored.rotationDeg
+      : 0;
+  if (fresh.objectKind === 'circle' && !trimmed)
+    return {
+      objectKind: 'ellipse',
+      centerX: fresh.centerX,
+      centerY: fresh.centerY,
+      radiusX: fresh.radius,
+      radiusY: fresh.radius,
+      rotationDeg
+    };
+  if (
+    fresh.objectKind === 'arc' &&
+    trimmed &&
+    typeof fresh.startAngleDeg === 'number' &&
+    typeof fresh.endAngleDeg === 'number'
+  )
+    return {
+      objectKind: 'ellipse',
+      centerX: fresh.centerX,
+      centerY: fresh.centerY,
+      radiusX: fresh.radius,
+      radiusY: fresh.radius,
+      rotationDeg,
+      startParamDeg: foldDeg(fresh.startAngleDeg - rotationDeg),
+      endParamDeg: foldDeg(fresh.endAngleDeg - rotationDeg)
+    };
   return null;
-}
-
-/**
- * Whether `next` replaces `current` with the other form of the same conic
- * ({@link followingConic}): a circle or arc becoming an ellipse of the same
- * closed or trimmed extent. Every other change of kind is not one.
- */
-export function conicKindChange(
-  current: SketchObjectData,
-  next: SketchObjectData
-): boolean {
-  return (
-    next.objectKind === 'ellipse' &&
-    ((current.objectKind === 'circle' && next.startParamDeg === undefined) ||
-      (current.objectKind === 'arc' && next.startParamDeg !== undefined))
-  );
 }
 
 /**

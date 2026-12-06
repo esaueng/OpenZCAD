@@ -7,11 +7,7 @@ import {
   createSketchFeatureIds,
   listFeaturesInOrder
 } from '@openzcad/document-core';
-import {
-  conicKindChange,
-  orientLikeStored,
-  type PlaneBasis
-} from '@openzcad/geometry';
+import { orientLikeStored, type PlaneBasis } from '@openzcad/geometry';
 import {
   isSilhouetteProjectionSource,
   ownEntry,
@@ -191,10 +187,7 @@ export function projectionWriteBackCommand(
       current.projection?.mode !== 'linked' ||
       moved?.mode !== 'linked' ||
       !sameSource(current.projection.source, moved.source) ||
-      // #2249: a circle or arc the build followed onto the ellipse its
-      // source now projects to is the one change of kind written back.
-      (current.objectKind !== state.data.objectKind &&
-        !conicKindChange(current, state.data))
+      current.objectKind !== state.data.objectKind
     ) {
       continue;
     }

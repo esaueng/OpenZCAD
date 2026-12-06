@@ -10,7 +10,7 @@ import {
   transformBody
 } from '@openzcad/document-core';
 import {
-  conicKindChange,
+  computeSketchRegions,
   followingConic,
   frameForPlaneRef
 } from '@openzcad/geometry';
@@ -26,7 +26,8 @@ import {
   type EntityId,
   type ProjectDocument,
   type SketchObjectData,
-  type SketchPlaneRef
+  type SketchPlaneRef,
+  type SketchProfileReference
 } from '@openzcad/shared';
 import {
   projectionFromPick,
@@ -34,10 +35,11 @@ import {
 } from '../apps/web/src/lib/sketch/projection';
 
 /**
- * #2249: a linked projection of a circular rim follows its source whether
- * the rim is seen square-on (a circle or arc) or at a slant (an ellipse or
- * elliptical arc), as the same sketch object, so the solid built from it
- * keeps building. Driven on the exact kernel the way the workspace does:
+ * #2249: a linked ellipse or elliptical arc projected from a circular rim
+ * follows its source when the rim turns face-on, as the same ellipse object
+ * with equal radii (closed stays closed, trimmed keeps its range and ends),
+ * so the solid built from its saved region keeps building, and follows it
+ * back to a slant. Driven on the exact kernel the way the workspace does:
  * the Transform is edited, the build re-projects, and the app writes the
  * moved projection back (`projectionWriteBackCommand`).
  */
@@ -86,14 +88,17 @@ function upperCap(derived: DerivedState, bodyId: BodyId, tilt: number) {
  * An R13 × 16 mm cylinder, or an R13 sector from −35° to 55° extruded
  * 16 mm, tilted `tilt` about world X through the origin, with its upper cap
  * projected linked into a fixed XY sketch at `z` and extruded 8 mm as a new
- * body. `related` adds a relation to the curved object (a fixed radius on
- * the cylinder's rim).
+ * body. The Extrude stores the region reference a pick in the workspace
+ * stores, boundary loops included (`sourceBoundaryLoops`, whose tokens name
+ * each entity's kind). With `ring`, a drawn 40 × 50 mm rectangle around
+ * the rim is added and the region picked is the plate with the rim as its
+ * hole.
  */
 async function linkedCap(
   kind: 'cylinder' | 'sector',
   tilt: number,
   z: number,
-  related = false
+  ring = false
 ) {
   let document: ProjectDocument = createProjectDocument(
     'Conic transition',
@@ -183,7 +188,20 @@ async function linkedCap(
   const linked = addSketchFeature(document, {
     name: 'Linked cap',
     planeRef,
-    objects: pick.objects
+    objects: [
+      ...pick.objects,
+      ...(ring
+        ? [
+            {
+              objectKind: 'rectangle' as const,
+              width: 40,
+              height: 50,
+              centerX: 0,
+              centerY: -5
+            }
+          ]
+        : [])
+    ]
   });
   const objectIds = [
     ...findSketch(linked.document, linked.sketchId)!.objectIds
@@ -193,20 +211,12 @@ async function linkedCap(
     return node?.kind === 'sketch-object' && node.data.objectKind !== 'line';
   })!;
   const manager = new CommandManager(linked.document);
-  if (related) {
-    manager.execute(
-      commandFactories.addSketchConstraint({
-        sketchId: linked.sketchId,
-        constraint: { constraintKind: 'radius', objectId: curveId, value: R }
-      })
-    );
-  }
   manager.execute(
     commandFactories.extrudeSketch({
       name: 'Pad',
       sketchId: linked.sketchId,
       distance: 8,
-      profiles: [{ all: true, sourceEntityIds: objectIds }]
+      profiles: [regionReference(linked.document, objectIds, ring)]
     })
   );
   const padId = manager.document.bodyOrder.at(-1)!;
@@ -221,6 +231,40 @@ async function linkedCap(
     tiltId: listFeaturesInOrder(manager.document).find(
       (feature) => feature.name === 'Tilt'
     )!.featureId
+  };
+}
+
+/** The region reference a workspace pick of the cap (or plate) stores. */
+function regionReference(
+  document: ProjectDocument,
+  objectIds: readonly EntityId[],
+  ring: boolean
+): SketchProfileReference {
+  const objects = objectIds.map((id) => {
+    const node = document.nodes[id];
+    if (node?.kind !== 'sketch-object') throw new Error('Missing object.');
+    return { id, data: node.data };
+  });
+  const regions = computeSketchRegions(objects, Number);
+  const region = ring
+    ? regions.find(
+        (entry) => (entry.sourceBoundaryLoops?.holes.length ?? 0) > 0
+      )
+    : regions[0];
+  expect(regions.length).toBe(ring ? 2 : 1);
+  // A region with a drawn shape stores its boundary loops, whose tokens
+  // name each entity's kind; the rim's is `ellipse` throughout.
+  if (ring)
+    expect(JSON.stringify(region?.sourceBoundaryLoops)).toMatch(/ellipse/);
+  return {
+    profileId: region!.profileId,
+    regionFingerprint: region!.regionFingerprint,
+    samplePoint: region!.samplePoint,
+    sourceArea: region!.area,
+    sourceEntityIds: region!.sourceEntityIds,
+    ...(region!.sourceBoundaryLoops
+      ? { sourceBoundaryLoops: region!.sourceBoundaryLoops }
+      : {})
   };
 }
 
@@ -304,7 +348,7 @@ function expectEllipse(
   expect(data.projection?.mode).toBe('linked');
 }
 
-describe('#2249 a linked conic that turns face-on or away from it', () => {
+describe('#2249 a linked ellipse whose rim turns face-on', () => {
   it('follows a closed rim 30° → 60° → 0° → 45° and keeps the edge-on refusal', async () => {
     const f = await linkedCap('cylinder', 30, 26);
     expectEllipse(curve(f), 30, false);
@@ -368,45 +412,44 @@ describe('#2249 a linked conic that turns face-on or away from it', () => {
     expectPadVolume(at30.settled, f, area(30) * 8);
   }, 300_000);
 
-  it('follows a face-on circle and arc onto the ellipse they turn into, and back', async () => {
-    const post = await linkedCap('cylinder', 0, 34);
-    expect(curve(post).objectKind).toBe('circle');
-    const tilted = await retilt(post, 60);
-    expect(tilted.built.warnings).toEqual([]);
-    // The same object, now the ellipse at (0, −13.856406) with 13 × 6.5.
-    expectEllipse(curve(post), 60, false);
-    expect(tilted.settled.sketchProjections?.[post.curveId]?.status).toBe(
-      'current'
-    );
-    expectPadVolume(tilted.settled, post, Math.PI * R * 6.5 * 8);
-    const back = await retilt(post, 0);
-    expect(back.built.warnings).toEqual([]);
-    expectEllipse(curve(post), 0, false);
-
-    const sector = await linkedCap('sector', 0, 30);
-    expect(curve(sector).objectKind).toBe('arc');
-    const turned = await retilt(sector, 30);
-    expect(turned.built.warnings).toEqual([]);
-    expectEllipse(curve(sector), 30, true);
-    for (const id of sector.lineIds)
-      expect(turned.built.sketchProjections?.[id]?.status).toBe('moved');
+  it('keeps a rectangle with a linked hole building through 30° → 0° → 30°', async () => {
+    const f = await linkedCap('cylinder', 30, 26, true);
+    const plate = (tilt: number) =>
+      (40 * 50 - Math.PI * R * R * Math.cos(tilt * DEG)) * 8;
     expectPadVolume(
-      turned.settled,
-      sector,
-      (90 / 360) * Math.PI * R * R * Math.cos(30 * DEG) * 8
+      await adapter.syncDocument(f.manager.document),
+      f,
+      plate(30)
     );
+    const at0 = await retilt(f, 0);
+    expect(at0.built.warnings).toEqual([]);
+    expectEllipse(curve(f), 0, false);
+    expectPadVolume(at0.settled, f, plate(0));
+    const at30 = await retilt(f, 30);
+    expect(at30.built.warnings).toEqual([]);
+    expectEllipse(curve(f), 30, false);
+    expectPadVolume(at30.settled, f, plate(30));
   }, 300_000);
 
-  it('keeps a circle a relation names, and says why the link broke', async () => {
-    const f = await linkedCap('cylinder', 0, 34, true);
-    const kept = curve(f);
-    const tilted = await retilt(f, 60);
-    const state = tilted.built.sketchProjections?.[f.curveId];
-    expect(state?.status).toBe('broken');
-    expect(state?.status === 'broken' && state.reason).toMatch(
-      /now projects to an ellipse, and sketch relations name this circle/
-    );
-    expect(curve(f)).toEqual(kept);
+  it('still refuses a face-on circle or arc that turns into an ellipse, keeping it', async () => {
+    // A circle or arc cannot hold an ellipse, and a change of kind would
+    // orphan the saved region tokens and relations that name it: the link
+    // breaks by name, as before, and the last valid geometry keeps building.
+    for (const [kind, z, tilt, from] of [
+      ['cylinder', 34, 60, 'circle'],
+      ['sector', 30, 30, 'arc']
+    ] as const) {
+      const f = await linkedCap(kind, 0, z);
+      const kept = curve(f);
+      expect(kept.objectKind).toBe(from);
+      const tilted = await retilt(f, tilt);
+      const state = tilted.built.sketchProjections?.[f.curveId];
+      expect(state?.status).toBe('broken');
+      expect(state?.status === 'broken' && state.reason).toMatch(
+        new RegExp(`now projects to an ellipse, not an? ${from}\\.`)
+      );
+      expect(curve(f)).toEqual(kept);
+    }
   }, 300_000);
 });
 
@@ -470,14 +513,11 @@ describe('followingConic', () => {
     expect(followingConic(ellipse, arc)).toBeNull();
     expect(followingConic(circle, trimmed)).toBeNull();
     expect(followingConic(arc, ellipse)).toBeNull();
-    expect(followingConic(circle, ellipse)).toBe(ellipse);
-    expect(followingConic(arc, trimmed)).toBe(trimmed);
+    expect(followingConic(circle, ellipse)).toBeNull();
+    expect(followingConic(arc, trimmed)).toBeNull();
+    expect(followingConic(ellipse, ellipse)).toBe(ellipse);
     expect(
       followingConic({ objectKind: 'line', x1: 0, y1: 0, x2: 1, y2: 0 }, circle)
     ).toBeNull();
-    expect(conicKindChange(circle, ellipse)).toBe(true);
-    expect(conicKindChange(arc, trimmed)).toBe(true);
-    expect(conicKindChange(circle, trimmed)).toBe(false);
-    expect(conicKindChange(ellipse, circle)).toBe(false);
   });
 });
