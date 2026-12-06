@@ -186,15 +186,15 @@ origins are accepted (plain `http` only for `localhost`).
 
 **Connect with a code.** When no browser can be opened (a headless or remote
 machine), `connect_workspace` answers with a short connect code instead. The
-agent shows it to you, and you enter it in OpenZCAD under **Connect an
-agent with a code** in the command palette. That code passes through the
-agent's model provider, so this path also has you compare a 40-digit check
-code: OpenZCAD shows one and offers **Approve** only after you click
-**Codes match**, and your agent host asks you to confirm the one it received (an MCP elicitation
-prompt, which the model cannot answer for you; the code is also written to
-the server's log). Confirm on both sides only if the two codes match exactly.
-Nothing reaches the project before both sides confirm. A host without
-elicitation support cannot use this path.
+agent shows it to you, and you enter it in OpenZCAD under **Connect an agent
+with a code** in the command palette. That code passes through the agent's
+model provider, so this path also has you compare a 40-digit check code:
+OpenZCAD shows one and offers **Approve** only after you click **Codes
+match**, and your agent host asks you to confirm the one it received (an MCP
+elicitation prompt, which the model cannot answer for you; the code is also
+written to the server's log). Confirm on both sides only if the two codes
+match exactly. Nothing reaches the project before both sides confirm. A host
+without elicitation support cannot use this path.
 
 A session ends when you disconnect in the app, sign out or close the tab,
 lose edit access, or revoke the agent's consent on an encrypted project;
