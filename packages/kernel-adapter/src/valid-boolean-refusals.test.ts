@@ -787,6 +787,24 @@ describe('exact Subtracts of valid geometry the pinned kernel refuses', () => {
       for (const z of [5, 30, 36]) {
         expect(kernel.classifyPoint(solid, 12, y0, z, 1e-7)).toBe('outside');
       }
+      // Either side of the bore's wall, 0.05 mm off it, all the way round,
+      // below, through and above the groove: the lattice alone would miss
+      // the bore a tenth of a millimetre out of place.
+      for (const z of [3, 14, 18, 22, 33]) {
+        for (let step = 0; step < 16; step += 1) {
+          const angle = (step * Math.PI) / 8 + 0.1;
+          for (const r of [3.95, 4.05]) {
+            const [x, y] = [12 + r * Math.cos(angle), y0 + r * Math.sin(angle)];
+            const expected = inside(x, y, z);
+            if (expected === null) continue;
+            const found = kernel.classifyPoint(solid, x, y, z, 1e-7);
+            if ((found === 'inside') !== expected || found === 'on') {
+              wrong.push(`bore wall (${x}, ${y}, ${z}) ${found}`);
+            }
+          }
+        }
+      }
+      expect(wrong).toEqual([]);
     }
 
     /**
