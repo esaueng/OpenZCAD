@@ -47,6 +47,7 @@ import {
   editAffectedFeatureTargets
 } from '../apps/web/src/lib/affectedFeatureTargets';
 import { applyPrimitiveCommand } from '../apps/web/src/lib/primitivePlacement';
+import { omittedFailedHistoryBodies } from '../apps/web/src/lib/exportOmissions';
 import { exportFailureReader } from '../apps/web/src/lib/rowExportScope';
 import { projectionFromPick } from '../apps/web/src/lib/sketch/projection';
 import {
@@ -100,12 +101,23 @@ function featureNamed(document: ProjectDocument, name: string): FeatureNode {
   return feature;
 }
 
-/** The all-bodies STEP of `document`, with the plan it was written from. */
+/**
+ * The all-bodies STEP of `document`, with the plan it was written from. The
+ * request is the File menu's (`exportRequestBodyIds` in App.tsx): the bodies
+ * on screen, then the saved bodies a failed feature built nothing for
+ * (`omittedFailedHistoryBodies`), which the plan names instead of writing.
+ */
 async function allBodiesStep(document: ProjectDocument) {
+  const onScreen = document.bodyOrder.filter(
+    (bodyId) => document.derived.bodyRepresentations[bodyId] !== undefined
+  );
+  const omitted = omittedFailedHistoryBodies(document).map(
+    (entry) => entry.bodyId
+  );
   const written = await adapter.exportExact(
     'step',
     document,
-    { rowId: null, bodyIds: [...document.bodyOrder] },
+    { rowId: null, bodyIds: [...onScreen, ...omitted] },
     reading
   );
   if (written.format !== 'step') throw new Error('Expected a STEP file.');
@@ -547,6 +559,10 @@ describe('#2253 an inspector edit that breaks a linked-projection solid', () => 
       derived: await derive(manager.document)
     };
     expect(broken.derived.bodyRepresentations[plateId]).toBeUndefined();
+    // The File menu's request asks for the Plate that is not on screen.
+    expect(
+      omittedFailedHistoryBodies(broken).map((entry) => entry.bodyId)
+    ).toEqual([plateId]);
     const written = await allBodiesStep(broken);
     expect(written.plan.refusal).toBeNull();
     expect(written.plan.bodyIds).not.toContain(plateId);
