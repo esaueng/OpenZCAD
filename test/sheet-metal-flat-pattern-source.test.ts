@@ -83,7 +83,7 @@ function linked(
       mode: 'linked',
       source: { bodyId, edgeReference: edge.reference! }
     }
-  } as SketchObjectData;
+  };
 }
 
 /** The extent of a set of projected lines, in sketch coordinates. */
