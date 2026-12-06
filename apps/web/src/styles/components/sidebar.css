@@ -665,6 +665,14 @@
   container-type: inline-size;
 }
 
+/* The chip gives way before the title: sharing the shrink, it cut the name
+   to "Hist…" whenever the chip showed, so the title's width followed the
+   chip's coming and going. Narrowed, the chip drops its words (below) and
+   then clips, as the Objects header's status does beside its title. */
+.model-panel-header:has(> .history-repair-chip) > .model-panel-title {
+  flex-shrink: 0;
+}
+
 .history-repair-chip {
   flex: 0 1 auto;
   min-width: 0;

@@ -170,6 +170,7 @@ vi.mock('@openzcad/viewport', async (importOriginal) => {
   };
 });
 const THREE = await import('three');
+const { SettledAmbientOcclusion } = await import('@openzcad/viewport');
 
 const { ModelViewer } = await import('./ModelViewer');
 const { prepareBody } = await import('./viewer/prepareBody');
@@ -573,6 +574,150 @@ describe('ModelViewer lifecycle', () => {
       cancel.mockRestore();
     }
   });
+
+  it.each(['cylinder', 'offset'] as const)(
+    'lights nothing on the part while a released %s drag is checked',
+    (kind) => {
+      // After release the body on screen is the let-go preview, waiting on
+      // its exact check. Hover lit it as the pointer crossed the part, so
+      // the waiting cylinder brightened and dimmed (user recording, 2026-12).
+      const callbacks = new Map<number, FrameRequestCallback>();
+      let next = 0;
+      const request = vi
+        .spyOn(window, 'requestAnimationFrame')
+        .mockImplementation((callback) => {
+          callbacks.set(++next, callback);
+          return next;
+        });
+      const cancel = vi
+        .spyOn(window, 'cancelAnimationFrame')
+        .mockImplementation((id) => {
+          callbacks.delete(id);
+        });
+      // The handle stands off in a corner of the plate, clear of the
+      // pointer at the plate's centre.
+      const cylinder = {
+        bodyId: 'plate',
+        topologyId: 'wall',
+        point: { x: 18, y: 18, z: 0 },
+        radialDirection: { x: 1, y: 0, z: 0 },
+        originalRadius: 10,
+        axisStart: { x: 8, y: 18, z: 0 },
+        axisEnd: { x: 8, y: 18, z: 5 },
+        smoothPreview: false
+      };
+      const offset = {
+        bodyId: 'plate',
+        topologyId: 'top',
+        point: { x: 18, y: 18, z: 0 },
+        normal: { x: 0, y: 0, z: 1 }
+      };
+      const handles = (locked: boolean) =>
+        kind === 'cylinder'
+          ? {
+              cylinderRadiusHandle: {
+                ...cylinder,
+                ...(locked ? { locked: true } : {})
+              }
+            }
+          : {
+              offsetHandle: { ...offset, ...(locked ? { locked: true } : {}) },
+              offsetDragTarget: offset
+            };
+      const props = {
+        ...idleProps(),
+        bodies: [
+          {
+            bodyId: 'plate',
+            name: 'Plate',
+            source: 'primitive',
+            color: '#334455',
+            faceCount: 1,
+            consumed: false,
+            exportableStep: true,
+            bbox: {
+              min: { x: -20, y: -20, z: 0 },
+              max: { x: 20, y: 20, z: 0 }
+            },
+            mesh: {
+              kind: 'mesh',
+              vertices: Float32Array.of(
+                -20,
+                -20,
+                0,
+                20,
+                -20,
+                0,
+                20,
+                20,
+                0,
+                -20,
+                20,
+                0
+              ),
+              indices: Uint32Array.of(0, 1, 2, 0, 2, 3)
+            }
+          }
+        ]
+      } as unknown as ModelViewerProps;
+      const view = render(
+        createElement(ModelViewer, { ...props, ...handles(true) })
+      );
+      const canvas = view.container.querySelector('canvas')!;
+      canvas.getBoundingClientRect = () => new DOMRect(0, 0, 800, 600);
+      let at = performance.now();
+      const clock = vi.spyOn(performance, 'now').mockImplementation(() => at);
+      // The rested view's occlusion pass needs a real render target.
+      const occlusion = vi
+        .spyOn(SettledAmbientOcclusion.prototype, 'beforeRender')
+        .mockReturnValue({ animating: false, computedMs: null, state: 'off' });
+      const settle = () => {
+        let frames = 0;
+        while (callbacks.size > 0) {
+          expect(frames).toBeLessThan(500);
+          const [id, callback] = callbacks.entries().next().value!;
+          callbacks.delete(id);
+          act(() => callback((at += 16)));
+          frames += 1;
+        }
+      };
+      const hover = (clientX: number, clientY: number) =>
+        fireEvent(
+          canvas,
+          new PointerEvent('pointermove', {
+            clientX,
+            clientY,
+            pointerId: 1,
+            pointerType: 'mouse',
+            bubbles: true
+          })
+        );
+      try {
+        // A lit body offers its click: the hover writes `pointer`.
+        settle();
+        hover(400, 300);
+        settle();
+        hover(404, 303);
+        settle();
+        expect(canvas.style.cursor).not.toBe('pointer');
+        // Once the check lands the handle is live again, and the same
+        // point lights the plate: the pointer was on it all along.
+        view.rerender(
+          createElement(ModelViewer, { ...props, ...handles(false) })
+        );
+        settle();
+        hover(400, 300);
+        settle();
+        expect(canvas.style.cursor).toBe('pointer');
+      } finally {
+        view.unmount();
+        request.mockRestore();
+        clock.mockRestore();
+        cancel.mockRestore();
+        occlusion.mockRestore();
+      }
+    }
+  );
 
   it('retires the cylinder handle before building a planar handle in the same commit', () => {
     const props = idleProps();

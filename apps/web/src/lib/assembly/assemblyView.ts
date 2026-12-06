@@ -10,6 +10,7 @@ import {
   frameInWorld,
   framesCoincide,
   jointWorldFrames,
+  millimetresPerUnit,
   placementToTransform,
   quarterTurnFrame,
   solveAssembly,
@@ -31,6 +32,7 @@ import type {
   AssemblyJointToolState,
   AssemblyRuntimeState
 } from './assemblyRuntime';
+import { loopStatus, type LoopStatus } from './loopDrive';
 
 /**
  * Everything the viewport and panels draw for an assembly, derived from the
@@ -53,7 +55,18 @@ export interface AssemblyJointGlyph {
 
 export interface AssemblyViewModel {
   set: AssemblySet;
+  /**
+   * The shown solve. Its `unsolved` leaves out the closing joints of loops
+   * that are solved (AS09): those move with their loop.
+   */
   solution: AssemblySolution;
+  /**
+   * What the joint graph alone cannot move, solved loops included: what
+   * coupling checks read (a coupled loop is not solved yet).
+   */
+  graphUnsolved: ReadonlyMap<string, AssemblyUnsolvedReason>;
+  /** AS09: which loops close at the shown values. */
+  loops: LoopStatus;
   /** Column-major 4×4 per shown component body (three.js `fromArray`). */
   matrices: Map<BodyId, number[]>;
   componentByBody: Map<BodyId, string>;
@@ -279,12 +292,30 @@ export function buildAssemblyView(
       ]
     };
   }
-  const solution = solveAssembly(
+  const solved = solveAssembly(
     set,
     runtime.overrides,
     runtime.drivers,
     staleComponents
   );
+  // AS09: a loop whose shown values close it is solved, not "can't move".
+  // The joint graph still calls its closing joint a loop (`graphUnsolved`),
+  // which couplings keep reading until coupled loops are solved.
+  const loops = loopStatus(set, solved.values, {
+    millimetresPerUnit: millimetresPerUnit(document.units),
+    staleComponents
+  });
+  const solution: AssemblySolution =
+    loops.solved.size === 0
+      ? solved
+      : {
+          ...solved,
+          unsolved: new Map(
+            [...solved.unsolved].filter(
+              ([id, reason]) => reason !== 'loop' || !loops.solved.has(id)
+            )
+          )
+        };
   const matrices = new Map<BodyId, number[]>();
   const exploded = runtime.exploded === true;
   const explodeOffsets = new Map<string, Vector3>();
@@ -336,6 +367,8 @@ export function buildAssemblyView(
   return {
     set,
     solution,
+    graphUnsolved: solved.unsolved,
+    loops,
     matrices,
     ...parts,
     lengthUnit: document.units,

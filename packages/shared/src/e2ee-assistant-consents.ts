@@ -22,6 +22,29 @@ import { sha256HexSync } from './sha256-sync';
 export const ASSISTANT_CONSENT_COPY_VERSION = 4;
 
 /**
+ * A live local agent's consent on an encrypted project (L21 slice B5,
+ * owner decision D3). A record of its own (`@openzcad/crypto`
+ * live-agent-consent: its own kind and MAC label), stored in its own table
+ * and served under `LIVE_AGENT_CONSENTS_ROUTE`, MAC'd and pinned the way
+ * the assistant's is. Allowing or revoking it never touches the assistant's
+ * record, and the reverse. The record names this fixed route.
+ */
+export const LIVE_AGENT_CONSENT_ROUTE = 'local-agent|v1';
+/**
+ * The live agent consent copy's version, its own series beside the
+ * assistant's. Bump it whenever the list of what the agent's tools return
+ * changes (`apps/web/src/lib/agent/liveAgentConsentCopy.ts`).
+ */
+export const LIVE_AGENT_CONSENT_COPY_VERSION = 1;
+
+/**
+ * Where the live agent's records are served, with the assistant's shapes
+ * (`E2eeAssistantConsentRecord` and the rest): `GET` lists them, and
+ * `GET`/`PUT /:projectId` read or store one.
+ */
+export const LIVE_AGENT_CONSENTS_ROUTE = '/api/e2ee/live-agent-consents';
+
+/**
  * The Worker refuses an encrypted project's assistant request with this
  * code (409) when consent storage is installed but this account has no
  * live consent for the project, for this copy and provider route.

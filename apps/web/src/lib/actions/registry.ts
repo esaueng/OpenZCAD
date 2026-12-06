@@ -281,6 +281,8 @@ const COMMAND_BAR_ONLY: readonly (readonly [id: string, label: string])[] = [
   ['workspace-mode-assemble', 'Switch to Assemble mode'],
   ['workspace-mode-drawing', 'Switch to Draw mode'],
   ['app-help', 'Help & keyboard shortcuts'],
+  // The live agent bridge's connect-code fallback (L21 B5).
+  ['agent-connect-code', 'Connect an agent with a code'],
   ['project-rename', 'Rename project'],
   ['project-duplicate', 'Duplicate project'],
   // The model panels and Comments by name (U12 slice 5).

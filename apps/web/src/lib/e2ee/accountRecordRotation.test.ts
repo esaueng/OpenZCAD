@@ -18,6 +18,7 @@ const kinds = vi.hoisted(() => ({
     api?: { tombstones(): Promise<unknown> };
   }[],
   consents: vi.fn(async (..._args: unknown[]) => true),
+  agentConsents: vi.fn(async (..._args: unknown[]) => true),
   config: ((): {
     enabled: boolean;
     projectsEnabled: boolean;
@@ -53,7 +54,12 @@ vi.mock('./sealedSettings', () => ({ accountKeyByCommitment: vi.fn() }));
 vi.mock('../desktopBridge', () => ({ desktopFetch: vi.fn() }));
 vi.mock('./assistantConsent', () => ({
   assistantConsentContext: () => ({}),
-  resealConsentsAfterRotation: kinds.consents
+  liveAgentConsentContext: () => ({ kind: 'live-agent' }),
+  // The assistant's and the live agent's records, each carried on its own.
+  resealConsentsAfterRotation: (ctx: { kind?: string }, ...rest: unknown[]) =>
+    ctx.kind === 'live-agent'
+      ? kinds.agentConsents(ctx, ...rest)
+      : kinds.consents(ctx, ...rest)
 }));
 
 const USER = 'user_rotation';
@@ -76,7 +82,8 @@ const allKinds = () => [
   kinds.settings,
   kinds.names,
   kinds.tombstones,
-  kinds.consents
+  kinds.consents,
+  kinds.agentConsents
 ];
 
 beforeEach(async () => {
@@ -111,6 +118,16 @@ describe('carrying account records over to a new account key', () => {
     expect(kinds.settings).toHaveBeenCalledWith(USER, previous);
     expect(previous.every((byte) => byte === 0)).toBe(true);
     uninstall();
+  });
+
+  it('carries the live agent’s consents apart from the assistant’s (L21 B5)', async () => {
+    const { rotation } = await modules();
+    kinds.agentConsents.mockResolvedValueOnce(false);
+    expect(await rotation.carryOverAccountRecords(USER)).toBe(false);
+    // The assistant's still went; only the agent's stay pending.
+    expect(kinds.consents).toHaveBeenCalledTimes(1);
+    expect(kinds.agentConsents).toHaveBeenCalledTimes(1);
+    expect(await rotation.carryOverAccountRecords(USER)).toBe(true);
   });
 
   it('finishes on a later unlock what a closed page or a failure left undone', async () => {

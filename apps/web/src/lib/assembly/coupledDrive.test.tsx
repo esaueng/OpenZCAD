@@ -121,7 +121,9 @@ describe('the motion being moved drives its coupled mates', () => {
     );
     expect(shown(set)).toEqual([40, -20]);
     // Then B is dragged to −30°: it leads now, A's retained 40° does not.
-    act(() => assemblyRuntime.setOverride('turn_b', [-30], 0));
+    act(() => {
+      assemblyRuntime.setOverride('turn_b', [-30], 0);
+    });
     expect(getAssemblyRuntime().drivers[0]).toEqual({
       jointId: 'turn_b',
       dof: 0
@@ -147,17 +149,27 @@ describe('the motion being moved drives its coupled mates', () => {
   });
 
   it('keeps drivers in step with the values on screen', () => {
-    act(() => assemblyRuntime.setOverride('turn_a', [10], 0));
-    act(() => assemblyRuntime.setOverride('turn_b', [5], 0));
-    act(() => assemblyRuntime.setOverride('turn_a', [12], 0));
+    act(() => {
+      assemblyRuntime.setOverride('turn_a', [10], 0);
+    });
+    act(() => {
+      assemblyRuntime.setOverride('turn_b', [5], 0);
+    });
+    act(() => {
+      assemblyRuntime.setOverride('turn_a', [12], 0);
+    });
     expect(getAssemblyRuntime().drivers.map((d) => d.jointId)).toEqual([
       'turn_a',
       'turn_b'
     ]);
     // A value shown without a moved motion (a preview) names no driver.
-    act(() => assemblyRuntime.setOverride('preview', [1]));
+    act(() => {
+      assemblyRuntime.setOverride('preview', [1]);
+    });
     expect(getAssemblyRuntime().drivers).toHaveLength(2);
-    act(() => assemblyRuntime.setOverride('turn_a', null));
+    act(() => {
+      assemblyRuntime.setOverride('turn_a', null);
+    });
     expect(getAssemblyRuntime().drivers.map((d) => d.jointId)).toEqual([
       'turn_b'
     ]);
@@ -177,7 +189,9 @@ describe('the motion being moved drives its coupled mates', () => {
       'turn_a'
     ]);
     expect(getAssemblyRuntime().moved).toEqual([]);
-    act(() => assemblyRuntime.setOverride('turn_b', [-30], 0));
+    act(() => {
+      assemblyRuntime.setOverride('turn_b', [-30], 0);
+    });
     expect(getAssemblyRuntime().drivers.map((d) => d.jointId)).toEqual([
       'turn_b',
       'turn_a'

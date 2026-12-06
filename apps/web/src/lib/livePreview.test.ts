@@ -1590,3 +1590,88 @@ describe('replace', () => {
     expect(published).toEqual([]);
   });
 });
+
+describe('present', () => {
+  /**
+   * A drag that passes back through its starting size shows the committed
+   * model there, which is never rebuilt. Clearing the gesture for it
+   * published null: the viewport drew the committed mesh in its selected
+   * style until the next value's rebuild landed, a 2–3 frame flash every
+   * time the hand crossed its start (user recording, 2026-12).
+   */
+  function geometryPreview(
+    derive: (document: Doc, signal: AbortSignal) => Promise<string>
+  ) {
+    const published: (Doc | null)[] = [];
+    const preview = new LivePreview<Doc, string>({
+      build: (value) => ({ value }),
+      derive,
+      publish: (result) => published.push(result?.document ?? null),
+      ...GEOMETRY_PREVIEW_SCHEDULING,
+      minIntervalMs: 0
+    });
+    return { preview, published };
+  }
+
+  it('never publishes an empty frame while the hand crosses its start', async () => {
+    const frames = new Map<number, ReturnType<typeof deferred>>();
+    const { preview, published } = geometryPreview((document) => {
+      const frame = deferred();
+      frames.set(document.value, frame);
+      return frame.promise;
+    });
+    preview.request(55);
+    frames.get(55)!.resolve('Ø55');
+    await settle();
+    expect(published).toEqual([{ value: 55 }]);
+    // Ø85 is where the drag began: the committed model, not a rebuild.
+    preview.present(85, { value: 85 }, 'committed');
+    expect(published).toEqual([{ value: 55 }, { value: 85 }]);
+    expect(preview.showing).toBe(true);
+    expect(preview.lagging).toBe(false);
+    preview.request(120);
+    await settle();
+    // The Ø120 rebuild is in flight: the start frame stays on screen.
+    expect(preview.lagging).toBe(true);
+    expect(published).toEqual([{ value: 55 }, { value: 85 }]);
+    frames.get(120)!.resolve('Ø120');
+    await settle();
+    expect(published).toEqual([{ value: 55 }, { value: 85 }, { value: 120 }]);
+    expect(published).not.toContain(null);
+    preview.clear();
+    expect(published.at(-1)).toBeNull();
+  });
+
+  it('drops the frame in flight for a value the hand has left', async () => {
+    const signals: AbortSignal[] = [];
+    const late = deferred();
+    const { preview, published } = geometryPreview((document, signal) => {
+      signals.push(signal);
+      return document.value === 70 ? late.promise : Promise.resolve('next');
+    });
+    preview.request(70);
+    await settle();
+    preview.present(85, { value: 85 }, 'committed');
+    expect(signals[0]!.aborted).toBe(true);
+    // A derive that ignores the abort still never lands over the start.
+    late.resolve('Ø70');
+    await settle();
+    await settle();
+    expect(published).toEqual([{ value: 85 }]);
+    // The next value rebuilds as usual once the dropped frame settles.
+    preview.request(95);
+    await settle();
+    await settle();
+    expect(published).toEqual([{ value: 85 }, { value: 95 }]);
+  });
+
+  it('answers the hand resting on the start again without a rebuild', async () => {
+    const derive = vi.fn(() => Promise.resolve('geometry'));
+    const { preview, published } = geometryPreview(derive);
+    preview.present(85, { value: 85 }, 'committed');
+    expect(preview.request(85)).toBe(true);
+    await settle();
+    expect(derive).not.toHaveBeenCalled();
+    expect(published).toEqual([{ value: 85 }]);
+  });
+});

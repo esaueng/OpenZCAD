@@ -156,7 +156,7 @@ origins are accepted (plain `http` only for `localhost`).
 
 ### Connect
 
-1. Open the project in OpenZCAD and sign in.
+1. Open the project in OpenZCAD, signed in as its owner or an editor.
 2. Ask your agent to connect. Until it does, its only OpenZCAD tool is
    `connect_workspace`.
 3. `connect_workspace` opens a relay slot and opens
@@ -166,25 +166,39 @@ origins are accepted (plain `http` only for `localhost`).
    The link reaches your browser as a program argument, so process auditing
    on your own machine (Windows command-line logging, say) can record it;
    it is good for one connection only and expires unclaimed after 5 minutes.
-4. In OpenZCAD, approve the connection and choose what the agent may do:
-   read, preflight or edit. The agent never chooses its own scope. The link
-   expires after 5 minutes.
-5. The agent's tool list then changes to the tools you allowed
+   An OpenZCAD tab that has a project open and no other connection
+   request waiting takes the link. If none does, the tab the link opened
+   keeps it and shows the card once a project is open there.
+4. The tab's card names the project and the agent's name as the agent
+   reports it (not verified). Choose what the agent may do, **Read**,
+   **Preflight** (the default) or **Edit**, then **Approve**. The agent never
+   chooses or widens its own scope.
+5. An end-to-end encrypted project also needs your consent before the
+   agent's session starts; OpenZCAD asks for it the first time, and again
+   after you revoke it. It is per project and separate from the AI
+   Assistant's consent. It lists what the tools return, including a picture
+   of the view; what the agent's model receives cannot be recalled.
+   Settings › Encryption › Local agent access revokes it.
+6. A pill in the tab shows the connected agent with **Disconnect**, and
+   Settings › AI Assistant › Live agents lists it.
+7. The agent's tool list then changes to the tools you allowed
    (`notifications/tools/list_changed`). `connect_workspace` stays listed so
    the agent can connect again after a session ends.
 
 **Connect with a code.** When no browser can be opened (a headless or remote
 machine), `connect_workspace` answers with a short connect code instead. The
-agent shows it to you, and you enter it in OpenZCAD under **Connect with a
-code**. That code passes through the agent's model provider, so this path
-also has you compare a 40-digit check code: OpenZCAD shows one, and your
-agent host asks you to confirm the one it received (an MCP elicitation
-prompt, which the model cannot answer for you; the code is also written to
-the server's log). Confirm on both sides only if the two codes match exactly.
-Nothing reaches the project before both sides confirm. A host without
-elicitation support cannot use this path.
+agent shows it to you, and you enter it in OpenZCAD under **Connect an agent
+with a code** in the command palette. That code passes through the agent's
+model provider, so this path also has you compare a 40-digit check code:
+OpenZCAD shows one and offers **Approve** only after you click **Codes
+match**, and your agent host asks you to confirm the one it received (an MCP
+elicitation prompt, which the model cannot answer for you; the code is also
+written to the server's log). Confirm on both sides only if the two codes
+match exactly. Nothing reaches the project before both sides confirm. A host
+without elicitation support cannot use this path.
 
-A session ends when you disconnect in the app, sign out or close the tab;
+A session ends when you disconnect in the app, sign out or close the tab,
+lose edit access, or revoke the agent's consent on an encrypted project;
 after 30 minutes without traffic; or when the account's relay allowance runs
 out. Opening another project pauses it (see below). The agent's next call then fails with a message that says
 why, and it can call `connect_workspace` again.
@@ -241,5 +255,3 @@ The rate limits above apply unchanged.
   project with text features may not derive.
 - File mode edits a file, not the open workspace; live mode (above) is how
   an agent reaches the open project.
-- Live mode needs the app's connect card (L21 slice B5) to approve a
-  connection.

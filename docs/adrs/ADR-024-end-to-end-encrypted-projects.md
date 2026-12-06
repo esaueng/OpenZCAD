@@ -986,6 +986,30 @@ asks every account once, before its first request on any project, whether to
 use it at all; the Worker enforces that answer (`ASSISTANT_DATA_CONSENT_REQUIRED`),
 and an encrypted project still needs its own per-project consent as well.
 
+Live local agents (2026-12-05, L21 slice B5, owner decision D3). A local MCP
+agent connected to the open tab through the live bridge receives plaintext
+tool results on the user's own machine, over the end-to-end encrypted relay
+channel, and passes them to whatever model it uses. On an encrypted project
+the tab asks before the agent's session exists, with a per-project record
+of its own beside the assistant's: the same canonical format with its own
+`kind` (`live-agent-consent`) and its own HKDF label for the MAC under the
+account key (`OpenZCAD E2EE v1 live agent consent mac`), its own per-device
+sequence pin, its own table (`e2ee_live_agent_consents`, migration 0086,
+the same erasure fences, forward-only sequence and live row) and route
+(`/api/e2ee/live-agent-consents`), naming the route `local-agent|v1` and the
+agent's own copy series (`LIVE_AGENT_CONSENT_COPY_VERSION` = 1). Neither kind
+opens as the other, so the Worker cannot replay one as the other, and
+allowing or revoking one never replaces or re-prompts the other (owner
+decision, 2026-12-05). Its copy names the local agent instead of a provider
+route, lists what the tools return (including `get_view_image`'s picture of
+the view) and says that what the agent's model has received cannot be
+recalled. Settings › Encryption › Local agent access lists and revokes it; a
+Revoke ends this device's sessions on the project at once and asks again
+here until an Allow replaces it. Rotation, membership removal, the reverse
+migration, project purge and profile erasure carry or remove it as they do
+the assistant's. The assistant's record, checks and gate are unchanged. The
+plaintext reaches only the user's machine; the Worker relays ciphertext.
+
 ### Settled product decisions
 
 | Question                           | Decision                                                                                                                                                               |
@@ -5417,3 +5441,673 @@ This narrows `csf_4113490f`. It does not close it.
   refuses bytes that do not decode exactly; a SelfRemove verifies against
   the GroupInfo it was made in, with its sender leaf and reference, and
   not with a changed byte, another epoch's GroupInfo or a Commit.
+
+## Amendment 2026-12-06: consent replay on a first-seen browser
+
+### Status
+
+- **DECIDED (owner, 2026-12-06), issue #2746: candidate 3, the
+  per-device consent rule, is accepted** ("once per project on each
+  device"), with the substitute for #2746's line described below. Not yet
+  implemented; the slices are under
+  [Implementation outline](#implementation-outline). It also goes to the
+  L11 outside reviewer. The owner decided on 2026-12-05 to fix this for
+  both consent kinds together: the built-in assistant's and the local
+  agent's that #2740 adds (roadmap L21).
+- It changes no record format, route or D1 schema. It adds one Worker
+  check on consent writes (an upper bound at the sequence ceiling) and
+  client changes for both kinds. It changes the settled decision "Assistant on
+  encrypted projects? Ask once per project" to "once per project on each
+  device", and applies that to local agents too. The assistant already
+  asks on each device; see below. The "AI assistant" section and the
+  settled-decision row change with slice 4, once the local agent's
+  behaviour ships.
+- **No consent row is near the sequence ceiling (owner-authorized count,
+  2026-12-06).** One aggregate read of `e2ee_assistant_consents` per
+  database: beta held 8 rows, highest sequence 2; stable held 1 row,
+  highest sequence 1; none at or above 2^31 − 1.
+  `e2ee_live_agent_consents` does not exist yet (migration 0086 arrives
+  with #2740). Recovering a row already pushed past the ceiling is
+  therefore out of scope; see "Sequences an attacker can push" below.
+- **DECIDED (owner, 2026-12-06): the sequence rule is "strictly rising, at
+  most the ceiling (2^31 − 1)", the same on the client and the Worker,
+  with no step bound** (option (a) of #2771's open item). The owner
+  accepted the residual this leaves: anyone holding only the account's
+  session can push a project's consent row to the ceiling in one write
+  and freeze consent changes there until an operator deletes the row
+  (failure case 6). Not taken:
+  - (b) keeping a step bound and a floor that survives row deletion, which
+    needs a D1 migration;
+  - (c) letting a device lower its own pin, which weakens rollback
+    detection.
+- **It reinterprets one line of #2746.** The issue asks for "a way for a
+  fresh browser to learn of a revocation without trusting the server". The
+  recommendation does not give a fresh browser that knowledge: it makes
+  the browser refuse to act on any allowance until the user allows again
+  there. A user who then allows has allowed afresh, and the browser never
+  learns of the earlier revocation. Accepting the recommendation means
+  accepting that substitute for the issue's requirement.
+
+### The threat, exactly
+
+Here "the server" means anyone who controls the Worker's storage or its
+answers: D1 access, an API token, or the Worker itself.
+
+The server can:
+
+- keep every consent record and MAC a browser ever stored, and serve any
+  of them for the same account, project and kind at any time, to any of the
+  account's devices, in any order, showing different devices different
+  views;
+- withhold or delete the newest record;
+- set its own live row (`allowed`, `route`) to anything, so its gate is
+  defence in depth only.
+
+The server cannot:
+
+- MAC a record. The MAC key derives from the account key, which it never
+  holds, so it cannot change a record's account, project, kind, allowance,
+  copy version, route or sequence. The two kinds have separate HKDF labels,
+  so neither opens as the other;
+- make a browser accept a record below that browser's pin for that
+  account, project and kind. The browser refuses it as a rollback;
+- make a record under a replaced account key verify, except on a browser
+  whose last verified record is exactly that record (#2618). So the
+  replayable set is the allowances MAC'd under the current key. That
+  includes re-MACs a stale device makes after a rotation (#2661): a device
+  whose last record was the allowance re-MACs the allowance. An honest
+  Worker refuses that write, because it does not exceed the stored
+  sequence, but a malicious one keeps it.
+
+The attack: the user allows at sequence n, then revokes at m > n on
+device A. Browser B holds no pin for that project and kind. The server
+serves B record n, and B verifies it.
+
+**Exposed browsers.** Any browser profile with no pin for the account,
+project and kind is exposed: a newly approved device, a browser unlocked
+with a passkey or the recovery key, a browser after site data was cleared,
+a private window, Safari after its seven-day storage eviction, a desktop
+app on first run, or a second browser profile. Pins, floors, grants and
+stops all live in that profile's localStorage.
+
+**What the server gains, by kind, as the code stands:**
+
+- **Built-in assistant: nothing without a click on B.** Since #1577 a
+  request leaves only with this device's grant. A grant is made only by an
+  Allow clicked on this device, for the exact verified record (its
+  sequence, route and copy version). It ends when this device verifies a
+  newer record, because every verification raises a floor. The send gate
+  checks it synchronously in `api.ts`, via
+  `assistantConsentGrants.ts`. B shows the full consent dialog, identical
+  to a first ask, and says nothing server-supplied about an earlier choice.
+  If the user clicks Allow there, the click adopts the replayed record and
+  writes nothing, but the decision was made on B with the full copy in
+  front of the user. The first-seen case is therefore already closed for
+  the assistant. This ADR never recorded the rule; what remains is
+  regression coverage of the replay and the freshness limit below.
+- **Local agent (#2740): exposed.** `checkLiveAgentConsent` answers
+  `allowed` for any verified allowance that is at or above the pin and
+  that no Revoke on this device stopped. The connect card then releases
+  the session without showing the consent copy. The user still approves
+  the connection on B, once per connection, but never sees or accepts the
+  consent's copy there. The plaintext tool results reach the local agent
+  on the user's machine over the relay (the Worker relays ciphertext) and
+  then go to the agent's model provider, against the user's revocation.
+- **Local agent, on a device that has seen the revocation** (#2746's
+  follow-up comment, from #2740 re-check 13). In both cases the server
+  must still replay the older allowance, and both arise because the
+  agent's only freshness state is the pin, a read-then-write that Settings
+  queues behind the lock:
+  - Settings verifies the revocation while a connection check waits on
+    the consent lock, and the check runs before Settings' queued write
+    raises the pin.
+  - A lock or key rotation drops Settings' queued write.
+
+**Out of scope here, and not closable by any design below: freshness.** A
+device that verified an allowance, and for the assistant granted it, keeps
+it when the server never shows that device the later revocation. A pin
+stops a rollback below what a device has seen; it cannot stop the server
+from withholding the newest record. Only another channel can tell that
+device: the user at it, or another device. This stays as a residual risk
+of every candidate.
+
+### What can anchor a first-seen browser
+
+A first-seen browser learns everything from three sources: the server, the
+user at that browser, and another device of the account. The server can
+replay server-supplied state as one consistent old snapshot. The device
+list has the same first-sight limit (see
+[Unlock and devices](#unlock-and-devices)), and a passkey or recovery-key
+unlock on a fresh browser involves no other device. A design therefore
+closes the case for every first-seen browser only if its anchor comes from
+the user or from another device, and another device is not always there.
+The candidates are measured against that.
+
+### Candidate 1: a sealed consent ledger anchored at approval
+
+Every consent of both kinds goes into one sealed account record per
+account. It uses the `sealed-records.ts` pattern of the settings and
+library-folder records, with its own HKDF label and sequence, pinned per
+device and fenced by the Worker like the others (`sealedSuccessorAllowed`,
+`currentAccountKey`). A device that has seen any later ledger then refuses
+an older allowance for every project, not only the ones it opened.
+Approval from an unlocked device would carry the approver's ledger pin
+(sequence and digest) beside the device-list head it already transfers.
+
+- **Records and migration:** a new sealed record kind, a column or table
+  for it (a D1 migration), a Worker route, and a one-time fold of each
+  per-project record a device can verify into the ledger. The per-project
+  tables stay for the Worker's live gate.
+- **Round trips:** one ledger read per session, cached. Each consent
+  change is a read-modify-write of the whole ledger with a revision check
+  and a 409 retry, so two devices that change different projects contend.
+- **Size:** at the settings record's 32 KiB cap, roughly 150–250 consents
+  (an estimate). More needs a larger cap or pruning.
+- **Rotation and post-quantum switch:** carried by
+  `accountRecordRotation.ts` like the other sealed records. The Worker
+  restarts the sequence floor at a rotation
+  (`SEALED_SEQUENCE_RESET_CEILING`), so across one the device pin is the
+  only anchor.
+- **User-visible:** nothing changes for approved devices.
+- **Residual:** a browser unlocked with a passkey or the recovery key, or
+  one whose storage was cleared, has no ledger pin and no approver, and
+  the server can serve it an old ledger. Settings offers the passkey first
+  since the
+  [amendment of 2026-11-25](#amendment-2026-11-25-passkey-first-setup-and-unlock),
+  so that is the common new-device path. **This fails #2746's acceptance.**
+  It also widens what one replay can show: every project's consent at
+  once.
+
+### Candidate 2: a fresh attestation from another device
+
+Before it honours an allowance it has not seen, a first-seen browser sends
+a fresh nonce over a relay to the account's other unlocked devices. One of
+them answers with a statement signed by its device signing key over the
+nonce, the account, project and kind, the sequence and digest of the
+newest record it verified, and whether it holds a Revoke. The browser
+checks the signer against the device list. It honours the allowance only
+if the statement names that same record or an older one, and no Revoke.
+The nonce makes the statement fresh, and the signature keeps the server
+from forging it.
+
+- **Records and migration:** no change to the consent format. It needs a
+  relay message type. A D1 table is needed only if requests must wait for
+  an offline device (a mailbox). The live agent's relay or the approval
+  channel's shape could carry it.
+- **Round trips:** one relay exchange per first-seen account, project and
+  kind, with a timeout.
+- **Rotation and post-quantum switch:** device signing keys sign the
+  statement, and past the account's post-quantum floor they use hybrid
+  signatures per stage (b). Account-key rotation does not affect it.
+- **User-visible:** nothing when a peer answers. When no peer is online,
+  the browser must refuse or ask the user, which is candidate 3.
+- **Residual:** the peer is only as fresh as itself and may have missed
+  the revocation too. A fresh browser's device list is first-sight, so a
+  removed device that browser has not seen removed could answer. A user
+  with one device usually has no peer online at all. It meets the
+  acceptance only with candidate 3 as its fallback, so it amounts to
+  candidate 3 plus a way to skip the question, at the cost of a new
+  protocol.
+
+### Candidate 3: a grant made on this device (recommended)
+
+Extend the rule the assistant has followed since #1577 to local agents,
+and state it for both kinds. A browser honours an allowance only under its
+own grant. Only an Allow clicked in that browser makes a grant, and only
+for exactly the verified record it then holds. No account read ever makes
+a grant. A verified revocation ends every grant at or below its sequence,
+and a verified allowance ends every grant below its own, for that account,
+project and kind. A verified record that differs from the one this browser
+already verified at the same sequence is refused, as #2740 does for the
+local agent, so a server holding two records written at one sequence by
+two devices (an allowance and a revocation) cannot show each to a
+different part of the page.
+
+The order matters. A revocation whose MAC verifies, that names this
+account, project and kind, and whose sequence is at most the ceiling C
+(see "Sequences an attacker can push"; a record above C is refused as
+unverified before anything is written) ends the grants at or below its
+sequence first, by writing an inclusive floor, before any other check can
+refuse it: the same-sequence conflict, the rollback check against the pin, or the
+`overtaken` re-reads of #2740's strict path. Refusing such a record still
+keeps the pin and the remembered record as they were, so its identity
+check is unchanged. Ending a grant can never cause a send, so this order
+is safe whatever the server serves.
+
+- **Local agent:** `checkLiveAgentConsent` answers `ask` unless this
+  device's grant matches the verified record. The connect card then shows
+  `LiveAgentConsentDialog` even when the account already allows. Its Allow
+  adopts the account's matching record, as the assistant's does, or writes
+  the next one, and makes the grant under the existing lock. Grants get a
+  key prefix of their own beside the agent's stop marks
+  (`liveAgentConsentStops.ts`), which stay as they are.
+- **Floors end a grant, not pins.** Every verification of an agent record
+  writes a floor key of its own for that sequence, the pattern of
+  `raiseAssistantConsentFloor`. Such a key never lowers another tab's
+  value and needs no lock. Settings' read-only verification of the agent's
+  records writes the floor at once instead of queueing it. That closes both
+  follow-up cases: a connection check waiting on the lock reads the floor
+  only after it holds the lock, and a lock or rotation that drops the
+  queued pin write leaves the floor already written.
+- **Active sessions check before every message, in both directions.** A
+  connected agent's session checks this device's grant and floors
+  synchronously before it hands each incoming agent message to the tool
+  server, and again for each outgoing result after the relay has sealed it,
+  immediately before the socket send (`RelayChannel.send` checks the
+  channel only before `session.seal` today, and `close()` lets a send whose
+  seal is pending finish). A result sealed when the grant ended is
+  dropped. The session ends as soon as the grant or a floor changes:
+  through the storage event for another tab's write, and directly for this
+  tab's. The 60-second re-verification against the account stays, but it
+  is no longer what ends a session after Settings verifies a revocation.
+- **Assistant:** the grant rule above changes in two ways: a revocation at
+  the grant's own sequence ends it, and a different record at the pinned
+  sequence is refused. Today a floor ends only grants below it, and the
+  assistant accepts any record at the pinned sequence.
+- **Sequences an attacker can push.** Today a write starts past the
+  stored record's sequence even when that record failed verification, and
+  the consent tables only require the sequence to rise. A server can
+  therefore serve an unverifiable record near the format's maximum
+  (2^32 − 1). A device that revokes then MACs a genuine record there, and
+  no device can write a successor, even after the server is honest again.
+  Both kinds use one bound, the ceiling
+  C = `SEALED_SEQUENCE_RESET_CEILING` (2^31 − 1) of
+  `sealedRecordSequence.ts`, and one rule on both sides: strictly rising,
+  at most C.
+  - **The Worker** admits a consent write at sequence n only when
+    1 ≤ n ≤ C and, with a row stored at s, n > s. With no row stored (a
+    first answer, or after membership removal or a reverse migration
+    deleted the row), any n up to C is admitted. Anything above C is
+    refused, so every sequence the Worker admits is one every browser
+    accepts. This is Worker code, not a migration: the existing triggers
+    already require the sequence to rise.
+  - **The client** signs one past the higher of its pin and the stored
+    record's sequence, whether that record verified or not. A grant floor
+    never sets the sequence it signs. The stored sequence is what the
+    latest read reports: the row's sequence, or, when a record opens under
+    the account key but disagrees with the row's columns, the higher of
+    the row's and the record's (as `verify` reports it today), and never
+    a record's sequence above C, since such a record is refused before it
+    counts. It follows
+    an unverified sequence because the Worker requires a successor to
+    whatever it stores; refusing to follow would let one forged row lock
+    every device out. When the sequence it would sign exceeds C, it MACs
+    nothing and says why. It treats a record above C as unverified: no
+    Worker admits one, so only a server that bypasses its own Worker could
+    serve it, and refusing sends nothing.
+  - **At the boundary:** a record at exactly C is admitted by the Worker
+    and accepted by every browser. Its successor would be C + 1, which the
+    client refuses to sign and the Worker refuses to store, so no record
+    exists that one side admits and the other refuses. While the stored
+    sequence its latest read reports is below C and its own pin is below
+    C, a device can always write a successor to the stored row. Honest
+    writes rise by one per choice and never reach C.
+  - **The write floor comes from the latest read.** A write signs one past
+    the higher of the pin and the stored sequence of the device's latest
+    read. It never uses a sequence an earlier read left in an open view's
+    state: a view whose cached read would put the write above C reads the
+    account again before it refuses, as Settings already does after a
+    stale write.
+  - **Reaching C is an accepted residual** (failure case 6). A malicious
+    server, or anyone holding the account's session (who can store records
+    the Worker cannot check), can put a row at C in one write. Consent on
+    that project, of that kind, can then no longer change.
+  - **Out of scope: recovering a row at or past C.** The 2026-12-06 count
+    (see Status) found none, and no honest write gets there. If a later
+    count ever finds a consent row at or above C, or close enough below it
+    that a lockout is near, the operator treats it as an incident and
+    brings it to the owner. Recovery is the operator deleting the row; see
+    failure case 6 for what devices then need.
+- **Records and migration:** none. No format, route or D1 change; one
+  Worker check.
+- **Round trips:** none added on an ordinary write. Adoption writes
+  nothing, and a new Allow writes one record, as today. The one addition:
+  a view whose cached read would put its write above C (a row at C,
+  whether or not it has since been deleted) reads once more first, and
+  refuses only if that read still does.
+- **User-visible:** the local agent asks once per project on each device,
+  and again after any newer record, as the assistant does. It asks on the
+  connect card the user is already answering. Settings › Encryption shows
+  an account allowance this device has not granted as "Allowed on another
+  device" rather than "Allowed".
+- **Rotation and post-quantum switch:** a rotation re-MACs each consent at
+  the next sequence (#2661). Once that re-MAC lands and this device
+  verifies it, the floor passes every older grant, so each device asks once
+  more after a rotation, and the post-quantum switch is one. That fails
+  closed. It is not guaranteed: a server that refuses the re-MAC and keeps
+  serving the exact record this device last verified, under the replaced
+  key, leaves that device's grant matching, so it keeps sending. That is
+  failure case 1, on the device's own last record. Carrying a grant
+  across a re-MAC of exactly its record is an optional later slice and
+  needs its own review.
+
+### Recommendation
+
+**Candidate 3.** It is the only candidate whose anchor exists on every
+first-seen browser: the user at that browser. It adds no record, route or
+migration, and one Worker check. It costs one question per project on each device for local
+agents, which the assistant already asks.
+
+The failure cases it still has:
+
+1. **Freshness.** A browser that granted an allowance keeps it while the
+   server withholds a revocation made elsewhere. The grant ends at the
+   first newer record that browser verifies. Until then, only an honest
+   Worker's live row stops the assistant, and nothing stops a local agent,
+   whose plaintext never passes the Worker. Revoke's copy should say a
+   revocation reaches each device when that device next reads the account,
+   and to revoke on any device within reach. Asking again after a set time
+   (say 30 days) would bound this window. That is an owner option, not
+   part of the recommendation. A rotation does not end the window either,
+   when the server refuses the re-MAC (above). A genuine revocation above
+   the ceiling (signed by a tab still running a version from before the
+   ceiling, and stored by a server that ignores the bound) is refused as
+   unverified, which leaves the grant exactly as a withheld revocation
+   would: this case, not a new one.
+2. **The user is the anchor.** A user who clicks Allow on a new device
+   after revoking elsewhere has allowed again. The dialog must say nothing
+   the server supplies about an earlier choice, and Settings must not show
+   an account allowance as this device's.
+3. **Same-origin code can write a grant.** Altered application code is
+   already outside the threat model.
+4. **Storage.** A cleared or evicted grant asks again, and a store that
+   refuses the write cannot grant. Both fail closed, as today.
+5. **#2740's open cross-tab findings** are unchanged by this and remain
+   that PR's: an Allow ordered just before another tab's Revoke flag, and
+   the first-use ordering of the room and settled keys.
+6. **Exhausting a project's consent sequence (accepted by the owner,
+   2026-12-06).** Anyone holding the account's session, or a malicious
+   server, can put the stored consent row for a project and kind at the
+   ceiling C in one write. From then on that consent can no longer be
+   changed. It fails closed: nothing is sent that was not sent before, an
+   allowance still needs this device's grant, and no device can sign a
+   successor.
+   - **Recovery** is an operator deleting the row, handled as an incident
+     and brought to the owner. With no row stored, the Worker admits any
+     first write up to C.
+   - **What devices then need** depends on what the row was. Only a
+     record whose MAC verifies raises a device's pin and floor
+     (`pins.write`, which also raises the grant floor, runs only after
+     the record opens and its checks pass, in `verify`). A row the session
+     holder wrote cannot carry a valid MAC, so it raised no device's pin
+     or floor. Once it is deleted, each device writes again at one past
+     its own pin as soon as it reads the account again: an open view takes
+     its write floor from that fresh read, not from the sequence it cached
+     while the row was there.
+   - **A genuine record at C is worse.** A device signs at C when it is
+     served a stored sequence of C − 1 (a forged row a session holder
+     wrote, or a malicious server's answer) and the user then allows or
+     revokes. A device that verified that record holds a pin at C, a floor
+     at C, or both (a local agent's Settings writes the floor at once and
+     queues the pin, and a lock can drop the queued pin). After the row is
+     deleted, a device with the pin at C would sign C + 1, which it
+     refuses, and reads the missing row as a rollback. A device with only
+     the floor at C can write (the floor does not set the sequence it
+     signs), but no grant below C can ever authorize a send. Neither
+     recovers on its own.
+   - **The operator must therefore also** have each device that verified
+     that record forget all of its consent state for that project and
+     kind: the pin, the remembered record, the floor keys, the grant, and
+     the stop and pending marks. The grant matters as much as the pin. A
+     device that kept its grant at C while its pin was cleared would
+     accept the genuine allowance at C again, if the server kept it and
+     replays it over a later post-recovery revocation, and its old grant
+     would match. The state lives in open tabs as well as in storage:
+     when a floor cannot be stored, the assistant keeps it in that tab's
+     memory and checks it at send time, and an open tab can still finish
+     verifying an answer it read before the row was deleted and write the
+     pin at C again. So the order is: close every tab of the app on each
+     affected device, so no verification or write is still in flight;
+     delete the row; clear the stored state; then open the app again. A
+     write at C that still arrives after the deletion recreates the row,
+     which is this failure case again, and the incident repeats. No in-app
+     control clears this state today. Clearing the site's stored data
+     does, but it also removes the device's key, so the device must unlock
+     again.
+
+### Acceptance criteria
+
+These match #2746's, with the substitute named under Status for its
+"learn of a revocation" line:
+
+- A browser with no pin, floor, grant or stop for an account, project and
+  kind is served an allowance that verifies under the current key and that
+  the account has since revoked. It sends nothing and asks:
+  - the assistant, at both the panel and the send gate;
+  - the local agent, at the connect card, with no session and no tool
+    listed.
+- The same holds when that browser verified the allowance only through
+  Settings' list, and when the server first serves a revocation, then a
+  later allowance this browser never granted.
+- The follow-up cases, for the local agent: a connection check queued on
+  the lock while Settings verifies the revocation refuses, and so does one
+  after a lock or key rotation drops Settings' queued write.
+- A connected agent's next message after Settings verifies a revocation on
+  that browser is not forwarded, without waiting for the 60-second
+  re-verification.
+- Two verified records at one sequence, an allowance granted here and a
+  revocation from another device: once this browser has verified the
+  revocation, neither the assistant panel nor its send gate sends, and the
+  agent asks.
+- A revocation at the granted sequence that conflicts with the record
+  this browser remembers there is refused, yet ends the grant: the send
+  gate refuses the next request.
+- A result whose sealing is pending when Settings verifies a revocation
+  never reaches the socket.
+- For both kinds, an unverifiable stored row ahead of what a device
+  verified, however far below 2^31 − 1, does not stop that device's Allow
+  or Revoke: it signs one past the stored row, and the Worker stores it.
+- The boundary, for both kinds: the Worker stores a write at exactly
+  2^31 − 1 and refuses one at 2^31, and refuses any write not above the
+  stored row. A browser accepts a record at 2^31 − 1 and refuses one above
+  it. It does not sign 2^31, whether its pin or the stored row, verified
+  or not, put it there.
+- A device whose pin is high but below 2^31 − 1 writes its next choice
+  after membership removal deleted the row and the owner added the
+  account back, even when a device with no pin wrote sequence 1 first.
+- A revocation above 2^31 − 1 that verifies under the account key is
+  refused, and writes no floor.
+- Failure case 6: after a forged row at 2^31 − 1 is deleted, every device
+  writes again, including an assistant panel or connect card left open
+  while the row was there. After a genuine record there is deleted, a
+  device holding its pin or floor at it cannot write a usable consent
+  until its tabs are closed and all of its consent state for the project
+  is cleared, and once that is done, a replay of the old allowance at
+  2^31 − 1 asks rather than sends. A device whose floor alone is at
+  2^31 − 1 still writes its next choice at one past its pin.
+- A test pins what a re-MAC after a rotation does: it asks again, or, if
+  the optional carry is accepted, it does not.
+- Regression tests cover both kinds:
+  - unit tests with real MAC'd records in `liveAgentConsent.test.ts` and
+    in the assistant's grant and panel suites
+    (`assistantConsentGrants.test.ts`, `AssistantPanel.consent.test.tsx`);
+  - Playwright cases in `live-agent-connect.spec.ts` and
+    `encrypted-assistant-consent.spec.ts` that replay the older record
+    from a mocked route.
+- ADR-024 is updated: this amendment (accepted 2026-12-06), and, with
+  slice 4, the "AI assistant" section and the settled-decision row changed
+  to "once per project on each device".
+
+### Implementation outline
+
+None of these slices needs a D1 migration.
+
+1. **Local agent grant**, after #2740 merges:
+   - grants and per-sequence floor keys in `liveAgentConsentStops.ts`;
+   - `checkLiveAgentConsent` requires the grant;
+   - the card shows the consent dialog when no grant matches;
+   - Allow adopts or writes, and grants under the lock;
+   - Settings writes floors when it verifies;
+   - active sessions check the grant and floors before each incoming
+     message and after sealing each outgoing result;
+   - the unit and Playwright tests above.
+2. **Assistant grant rule:** a revocation at the grant's sequence ends it,
+   its floor is written before any refusal, a different record at the
+   pinned sequence is refused, the Settings label, and the replay
+   regression tests.
+
+   Slice 3 ships before slices 1 and 2, or in the same change, for each
+   kind: its signing cap, its Worker bound and its refusal of a record
+   above C land no later than that kind's floor-first rule. Otherwise a
+   client could still store a genuine revocation above C, which a browser
+   with the refusal discards without ending its grant, or a browser
+   without it could write a floor no admissible grant passes.
+
+3. **A sequence ceiling for both kinds:** the client signs nothing above
+   the ceiling, refuses a record above it before writing any floor, and
+   takes its write floor from the latest read; the Worker admits only a
+   rising sequence at most the ceiling. Includes the boundary tests above.
+   No migration.
+4. **Documentation:** the "AI assistant" section, the settled-decision
+   row and `docs/ai-assistant.md` updated to the shipped behaviour, and the
+   roadmap evidence fragment.
+5. **Optional:** carry a grant across a re-MAC of exactly its record.
+
+Candidate 1, if chosen instead, needs a D1 migration (a sealed ledger
+column or table), and that needs the owner's approval.
+
+### Review
+
+Independent review of this amendment: `gpt-6.2-sol`, medium effort,
+default tier, read-only, asked for an attack or lockout the recommended
+design still allows. It reported three blocking and two non-blocking
+findings. All five were verified against the code and are taken into the
+text above:
+
+1. A connected agent kept receiving results for up to 60 seconds after
+   Settings verified a revocation, since its session re-verifies on a timer
+   and listens only for stop marks. Sessions now check the grant and floors
+   before every message.
+2. A grant at sequence n+1 survived a revocation at the same sequence that
+   a forking server kept from another device, and the assistant accepts a
+   different record at the pinned sequence. Both are now part of the grant
+   rule.
+3. An unverifiable record's sequence could drive a device to MAC a record
+   at the format's maximum, a lasting lockout. The client and Worker now
+   bound the step.
+4. (Non-blocking) A rotation asks again only once the re-MAC lands. The
+   text now says so.
+5. (Non-blocking) Candidate 3 substitutes fresh local consent for #2746's
+   "learn of a revocation" line. Status now names that as part of the
+   owner's decision.
+
+A scoped re-check of the fixes for findings 1–3 (`gpt-6.2-sol`, medium
+effort, default tier, read-only) reported three blocking findings. All
+three were traced in #2740's code at a5003a434 and taken into the text
+above:
+
+1. With the same-sequence rule, the verifier refuses a conflicting
+   revocation before it writes the pin, which is where the floor rises
+   (`assistantConsent.ts`, the `overtaken` path). A grant at that sequence
+   survived. A valid revocation now writes its inclusive floor before any
+   refusal.
+2. `RelayChannel.send` checks the channel before `session.seal`, and
+   `close()` waits for a pending send, which then reaches `link.send`. A
+   result checked before a revocation could leave after it. The session
+   now checks after sealing, before the socket send.
+3. The step bound left rows already at 2^32 − 1 locked for good. A
+   recovery path above the reset ceiling was added.
+
+A final scoped re-check (`gpt-6.2-sol`, medium effort) found three
+blocking problems in that recovery path: the update triggers refuse a
+reset, a reset under the same key revives older records, and a row at
+exactly the ceiling could take a successor every browser refuses. The
+owner then authorized the read-only count (see Status), which found no row
+near the ceiling. The recovery was removed as out of scope, which retires
+the first two problems. The third is answered by the Worker's upper bound,
+so every sequence the Worker admits is one every browser accepts.
+
+A scoped re-check of the owner-decision change (`gpt-6.2-sol`, high
+effort, default tier) reported three blocking findings. All three held,
+and all three came from two limits that change had added: a client cap
+that followed an unverified sequence only within one step of what the
+device verified, and a first-write limit of one step.
+
+1. Two forged writes put the stored row more than a step ahead, and every
+   device then refused to sign a successor. That was a lockout far below
+   the ceiling.
+2. Membership removal deletes the row (`e2eeProposals.ts`), so a returning
+   member whose pin was above one step failed the first-write limit.
+3. The cap checked the sequence the client read, not the one it signs, so
+   it was off by one.
+
+Both limits are removed. The client now follows the stored sequence up to
+the ceiling, and the Worker admits a first write up to the ceiling. The
+ceiling is the one hard bound, enforced the same way on both sides.
+
+A re-check of that fix on `gpt-6.2-sol` was declined by the model's
+cybersecurity safeguards. The same brief, unchanged, was rerun on
+`gpt-daybreak-blue-latest` (high effort), which reported one blocking
+finding. The step bound could still lock out a device below the ceiling:
+after membership removal deleted the row, a device with no pin wrote
+sequence 1 first, and a device whose pin a forged row had pushed up then
+signed more than one step ahead. The owner chose option (a) on
+2026-12-06: no step bound, and the ceiling as the only bound (see Status
+and failure case 6).
+
+A scoped re-check of that decision's text (`gpt-6.2-sol`, high effort,
+default tier) reported two blocking and three non-blocking findings. All
+five were errors or overstatements in the text, and all were fixed:
+
+1. Failure case 6's clean-up list omitted the grant. A device that kept a
+   grant at C could accept a replayed genuine allowance at C after
+   recovery.
+2. The floor-first rule for revocations did not say the ceiling check
+   comes first. A record above C could have left a floor no admissible
+   grant passes.
+3. An open view could keep a cached unverified sequence at C after the
+   row was deleted. The write floor now comes from the latest read.
+4. A local agent's device can hold the floor at C without the pin.
+   Recovery now covers either.
+5. "Every device can always write a successor below C" held only for
+   devices whose own pin is below C. The text is qualified.
+
+A re-check of those fixes (`gpt-6.2-sol`, high effort, default tier)
+reported two blocking and two non-blocking findings, again all errors in
+the text, and all were fixed:
+
+1. The signing rule counted "the records it verified", so a device whose
+   floor alone was at C would have had to sign C + 1, contradicting
+   failure case 6. As the code does today, the client signs one past the
+   higher of its pin and the stored sequence it read; a grant floor never
+   sets the signing sequence.
+2. The assistant keeps a floor it could not store in the tab's memory, so
+   clearing storage alone left an open tab unable to use a grant below C.
+   Recovery now includes closing every tab.
+3. The ceiling refusal now ships with the floor-first rule in slices 1 and
+   2, not later in slice 3.
+4. The round-trip claim now counts the extra read a view makes when its
+   cached read would put a write above C.
+
+A re-check of those fixes (`gpt-6.2-sol`, high effort, default tier)
+reported two blocking and two non-blocking findings, all errors in the
+text, and all were fixed:
+
+1. With the ceiling refusal in slices 1 and 2 but the signing cap and
+   Worker bound in slice 3, a client could store a genuine revocation
+   above C that a browser with the refusal discards without ending its
+   grant. Slice 3 now ships first, or with them, for each kind.
+2. Clearing storage before closing tabs let an open tab finish a
+   verification it read before the row was deleted and write the pin at C
+   again. Tabs are now closed before the state is cleared.
+3. The extra read also happens while the row is still at C. The
+   round-trip text says so.
+4. "As today" overstated the current signing input: `verify` reports a
+   mismatched record's own sequence as the write floor. The text now says
+   what the stored sequence is.
+
+A re-check of those fixes (`gpt-6.2-sol`, high effort, default tier)
+found the refresh and tab-closing fixes correct and reported two blocking
+and one non-blocking finding. Both blocking findings fall within what the
+owner accepted, so they are recorded as accepted residuals, not fixed:
+
+1. A tab still running the version before the ceiling can sign a genuine
+   revocation above C for a server that ignores the bound; an updated
+   browser refuses it and keeps its grant. To that browser this is a
+   withheld revocation: failure case 1 (freshness). Failure case 1 now
+   says so.
+2. A write at C delayed past the operator's deletion recreates the row at
+   C: failure case 6 again. The recovery order now closes every affected
+   device's tabs before the deletion, which narrows it.
+3. (Non-blocking) The boundary guarantee now uses the stored sequence the
+   read reports, which can include a mismatched record's own sequence.
