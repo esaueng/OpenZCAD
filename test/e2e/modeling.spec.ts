@@ -2984,9 +2984,10 @@ test('models a parametric part and exports a true STEP file', { tag: '@ci-smoke'
 
   // Second body and a subtract that consumes both inputs. The shipped default
   // radius 6 is kept: it cuts cleanly inside the 18-deep box. Remus B21
-  // refuses severing cuts instead of silently approximating them, so the old
+  // refused severing cuts instead of silently approximating them, so the old
   // r=14 setup (28-diameter cylinder centred at y=9 spans y −5..23 and severs
-  // the box) now fails the build rather than warning about facets.
+  // the box) failed the build rather than warning about facets; from Remus
+  // 2b99337 it builds exactly, in two pieces.
   await createPrimitiveInPlace(page, 'cylinder', { sizes: { radius: '6' } });
   await expect(
     page.locator('.feature-row-main', { hasText: 'Cylinder' })
