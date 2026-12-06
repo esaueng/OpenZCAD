@@ -10443,19 +10443,7 @@ export function App() {
   // A session check that could not be answered is asked again on the
   // shelf's own schedule (focus, visibility, the slow timer), so a rate
   // limit or server blip at load clears without the user doing anything.
-  const recheckSessionRef = useRef<
-    (reuseProjectList?: boolean) => Promise<void>
-  >(async () => {});
-  /**
-   * The startup run still deciding the session (0 once none is). Opening
-   * Settings meanwhile asks for its connection check only after startup has
-   * published: a check that confirmed the account while startup's own went
-   * unanswered (#2408's deadline) was overwritten by startup's answer, which
-   * says nothing about the account.
-   */
-  const startupRunningRef = useRef(0);
-  const startupRunsRef = useRef(0);
-  const refreshAfterStartupRef = useRef(false);
+  const recheckSessionRef = useRef<() => Promise<void>>(async () => {});
   useEffect(() => {
     if (
       !libraryShown ||
@@ -10483,8 +10471,6 @@ export function App() {
     let cancelled = false;
     let metadataTimer: ReturnType<typeof setTimeout> | undefined;
     mark('startup.begin', { rememberedProject: Boolean(startupProjectId) });
-    const startupRun = ++startupRunsRef.current;
-    startupRunningRef.current = startupRun;
     const accountResolution = bootCloudFunctionsEnabledRef.current
       ? beginAccountResolution()
       : null;
@@ -10897,14 +10883,6 @@ export function App() {
           measure('startup.total', 'bundle.evaluated', 'startup.ready');
           setStartupState('ready');
           window.dispatchEvent(new Event('openzcad:startup-ready'));
-        }
-        if (startupRunningRef.current === startupRun) {
-          startupRunningRef.current = 0;
-          if (refreshAfterStartupRef.current) {
-            refreshAfterStartupRef.current = false;
-            // As Settings would have asked: a signed-in shelf keeps its rows.
-            void recheckSessionRef.current(true);
-          }
         }
       }
     })();
@@ -18301,11 +18279,6 @@ export function App() {
       return;
     }
     setSettingsMessage('');
-    // Startup publishes the session first; the check follows it.
-    if (startupRunningRef.current !== 0) {
-      refreshAfterStartupRef.current = true;
-      return;
-    }
     // The shelf watcher refreshes when Settings closes.
     void refreshCloudConnection(true);
   }
