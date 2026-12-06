@@ -3,6 +3,7 @@ import { CommandManager, commandFactories } from '@openzcad/command-system';
 import {
   addPrimitiveFeature,
   createProjectDocument,
+  directEditBody,
   holeBody,
   importStepBody
 } from '@openzcad/document-core';
@@ -261,6 +262,61 @@ describe('resizing one wall of a stepped bore keeps its shoulder (#2135)', () =>
     }
   });
 
+  // The pinned Remus declines a cutter whose cap lies on the shoulder plane
+  // when the new wall is close to the old one (#2790). Such a resize must
+  // then refuse by name; it may never fall back to moving the shoulder or
+  // grooving the wall beyond it, which is what the overtravel used to do.
+  it.each([
+    ['widens the recess slightly', RECESS, 11, [OUTLET, 11]],
+    [
+      'widens the outlet just past the recess',
+      OUTLET,
+      10.904,
+      [10.904, RECESS]
+    ],
+    ['widens the outlet a little past the recess', OUTLET, 11, [11, RECESS]]
+  ] as const)(
+    '%s exactly or refuses by name',
+    (_case, from, to, [lower, upper]) => {
+      const kernel = new RemusKernel();
+      try {
+        const solid = steppedBore(kernel);
+        let widened: number;
+        try {
+          widened = resize(kernel, solid, from, to);
+        } catch (error) {
+          expect(String(error)).toContain(
+            `Through-hole diameter ${to} does not fit this body`
+          );
+          return;
+        }
+        expectBores(kernel, widened, [
+          [lower, 0, SHOULDER],
+          [upper, SHOULDER, STOCK.height]
+        ]);
+      } finally {
+        kernel.free();
+      }
+    }
+  );
+
+  it('keeps a shoulder thinner than the old overtravel', () => {
+    const kernel = new RemusKernel();
+    try {
+      // A 0.02 mm outlet lip: every overtravel probe past it was outside.
+      const solid = bored(kernel, [
+        [OUTLET, -1, STOCK.height + 1],
+        [RECESS, 0.02, STOCK.height + 1]
+      ]);
+      expectBores(kernel, resize(kernel, solid, RECESS, 12.5), [
+        [OUTLET, 0, 0.02],
+        [12.5, 0.02, STOCK.height]
+      ]);
+    } finally {
+      kernel.free();
+    }
+  });
+
   it('keeps the shoulder under a countersunk recess mouth', () => {
     const kernel = new RemusKernel();
     try {
@@ -283,6 +339,40 @@ describe('resizing one wall of a stepped bore keeps its shoulder (#2135)', () =>
       ]);
       // The 45° cone reaches the new Ø12.5 wall 1.8 above its Ø8.9 start.
       expect(profile.bores[1]![2]).toBeCloseTo(15.8, 9);
+    } finally {
+      kernel.free();
+    }
+  });
+
+  it('stops the countersunk full-depth cut at a pocket ceiling', () => {
+    const kernel = new RemusKernel();
+    try {
+      // Under the countersunk wall a Ø14 pocket opens wider than the new
+      // bore, so nothing lies just past the wall's lower end; the cut must
+      // still stop on the pocket's ceiling and leave the outlet alone.
+      let solid = bored(kernel, [
+        [OUTLET, -1, STOCK.height + 1],
+        [14, 2, 4.5],
+        [RECESS, 4.5, STOCK.height + 1]
+      ]);
+      solid = kernel.cut(
+        solid,
+        kernel.copyAndTransformSolid(
+          kernel.makeCone(RECESS / 2 - 1, RECESS / 2 + 2, 3),
+          at(STOCK.height - 2)
+        )
+      );
+      const profile = kernelProfile(
+        kernel,
+        resize(kernel, solid, RECESS, 12.5)
+      );
+      expect(profile.planes).toEqual([0, 2, 4.5, STOCK.height]);
+      expect(profile.bores).toEqual([
+        [OUTLET, 0, 2],
+        [14, 2, 4.5],
+        [12.5, 4.5, expect.any(Number)]
+      ]);
+      expect(profile.bores[2]![2]).toBeCloseTo(15.8, 9);
     } finally {
       kernel.free();
     }
@@ -427,15 +517,108 @@ describe(
           roundTrip.bodyRepresentations[imported.bodyId]!
         );
         // STEP carries the geometry in text, so it is held to 1e-6 mm.
-        expect(exported.planes).toHaveLength(3);
-        expect(exported.planes[1]).toBeCloseTo(SHOULDER, 6);
-        expect(exported.bores).toHaveLength(2);
-        expect(exported.bores[0]![2]).toBeCloseTo(SHOULDER, 6);
-        expect(exported.bores[1]![0]).toBeCloseTo(14, 6);
-        expect(exported.bores[1]![1]).toBeCloseTo(SHOULDER, 6);
+        const expected = stepped(14);
+        expect(exported.planes).toHaveLength(expected.planes.length);
+        exported.planes.forEach((z, i) =>
+          expect(z).toBeCloseTo(expected.planes[i]!, 6)
+        );
+        expect(exported.bores).toHaveLength(expected.bores.length);
+        exported.bores.forEach((bore, i) =>
+          bore.forEach((value, j) =>
+            expect(value).toBeCloseTo(expected.bores[i]![j]!, 6)
+          )
+        );
       } finally {
         fresh.dispose();
       }
+    });
+
+    it('names only the real shoulder after widening, so a later edit of it resolves', async () => {
+      const bored = await counterbore();
+      // An unrelated Ø2 pocket 9 mm off axis whose floor lies on Z=3.76, the
+      // plane the old overtravel moved the shoulder to. Lineage used to name
+      // whatever face sat there as the shoulder, alongside the real one.
+      const top = (
+        await adapter.syncDocument(bored.document)
+      ).bodyRepresentations[bored.bodyId]!.topology!.faces.find(
+        (f) =>
+          f.geometry?.surfaceType === 'plane' &&
+          Math.abs(f.geometry.center.z - STOCK.height) < 1e-9
+      )!;
+      const pocketed = holeBody(bored.document, {
+        name: 'Drain pocket',
+        targetBodyId: bored.bodyId,
+        faceHash: top.hash,
+        faceReference: top.reference,
+        style: 'simple',
+        diameter: 2,
+        depthMode: 'blind',
+        depth: STOCK.height - 3.76,
+        position: { u: 9, v: 0 },
+        positionAnchor: 'centroid'
+      });
+      const bodyId = pocketed.bodyId;
+      const before = (await adapter.syncDocument(pocketed.document))
+        .bodyRepresentations[bodyId]!;
+      const shoulderOf = (body: BodyRepresentation) =>
+        body.topology!.faces.filter(
+          (f) =>
+            f.geometry?.surfaceType === 'plane' &&
+            Math.abs(f.geometry.center.z - SHOULDER) < 1e-9 &&
+            Math.abs(f.geometry.center.x) < 1e-6
+        );
+      const shoulder = shoulderOf(before)[0]!;
+      expect(shoulder.reference?.lineageName).toBeDefined();
+      const wall = before.topology!.faces.find(
+        (f) =>
+          f.geometry?.surfaceType === 'cylinder' &&
+          Math.abs(f.geometry.diameter! - RECESS) < 1e-6
+      )!;
+      let document = directEditBody(pocketed.document, {
+        name: 'Resize Through Hole',
+        targetBodyId: bodyId,
+        operation: {
+          kind: 'resize-through-hole',
+          faceHash: wall.hash,
+          ...(wall.reference ? { faceReference: wall.reference } : {}),
+          sourceDiameter: wall.geometry!.diameter!,
+          sourceAxisStart: wall.geometry!.axisStart!,
+          sourceAxisEnd: wall.geometry!.axisEnd!,
+          diameter: 12.5
+        }
+      }).document;
+      const widened = await adapter.syncDocument(document);
+      expect(widened.warnings).toEqual([]);
+      const named = widened.bodyRepresentations[bodyId]!.topology!.faces.filter(
+        (f) =>
+          f.reference?.producingFeatureId ===
+            shoulder.reference!.producingFeatureId &&
+          f.reference?.lineageName === shoulder.reference!.lineageName
+      );
+      expect(named).toHaveLength(1);
+      expect(named[0]!.geometry!.center.z).toBeCloseTo(SHOULDER, 9);
+
+      // A later depth edit of the shoulder, held by that reference.
+      const g = named[0]!.geometry!;
+      document = directEditBody(document, {
+        name: 'Recess depth',
+        targetBodyId: bodyId,
+        operation: {
+          kind: 'offset-face',
+          faceHash: named[0]!.hash,
+          faceReference: named[0]!.reference,
+          sourceSurfaceType: 'plane',
+          sourceArea: g.area,
+          sourceCenter: g.center,
+          sourceNormal: g.normal!,
+          offset: 0.5
+        }
+      }).document;
+      const deepened = await adapter.syncDocument(document);
+      expect(deepened.warnings).toEqual([]);
+      const planes = bodyProfile(deepened.bodyRepresentations[bodyId]!).planes;
+      expect(planes).toContain(3.76);
+      expect(planes).not.toContain(SHOULDER);
     });
   }
 );
