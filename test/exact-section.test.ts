@@ -491,17 +491,50 @@ describe('a through hole in the section', () => {
     }
   });
 
-  it('refuses a bore-parallel section without authoritative cap clipping', () => {
+  it('sections parallel to the bore as two rectangles either side of its slot', () => {
+    // Refused through Remus 8d9ff1a ("cylindrical section parallel to axis
+    // requires authoritative cap clipping"); cut exactly from 2b99337
+    // (esaueng/remus#2176). At y = 5 + d the bore leaves a slot 2 sqrt(4 - d^2)
+    // wide through the bar's 6 mm, so the true section is the 20 x 6
+    // rectangle less that slot: two rectangles, x from 0 to 10 - h and from
+    // 10 + h to 20.
     const bar = boredBar();
-    // Down the bore axis. The true cross-section is 20x6 minus a 4x6 slot;
-    // The kernel refuses this configuration before producing an outline.
-    const outcome = exactSolidSection(kernel, bar, plane([0, 5, 0], [0, 1, 0]));
-    expect(outcome.status).toBe('refused');
-    if (outcome.status !== 'refused') return;
-    expect(outcome.reason).toBe('kernel-refused');
-    expect(outcome.message).toContain(
-      'cylindrical section parallel to axis requires authoritative cap clipping'
-    );
+    for (const y of [5, 4, 6.5]) {
+      const h = Math.sqrt(4 - (y - 5) ** 2);
+      const section = expectOk(
+        exactSolidSection(kernel, bar, plane([0, y, 0], [0, 1, 0]))
+      );
+      expect(section.area).toBeCloseTo(120 - 2 * h * 6, 9);
+      expect(section.boundary).toBe('exact');
+      expect(Math.abs(section.witnessArea - section.area)).toBeLessThan(
+        section.areaTolerance
+      );
+      const rectangles = section.loops
+        .map((loop) => {
+          expect(loop.kind).toBe('outer');
+          for (const point of loop.points) expect(point[1]).toBeCloseTo(y, 9);
+          const xs = loop.points.map((point) => point[0]);
+          const zs = loop.points.map((point) => point[2]);
+          expect(loop.points).toHaveLength(4);
+          return [
+            Math.min(...xs),
+            Math.max(...xs),
+            Math.min(...zs),
+            Math.max(...zs)
+          ];
+        })
+        .sort((a, b) => a[0]! - b[0]!);
+      expect(rectangles).toHaveLength(2);
+      const want = [
+        [0, 10 - h, 0, 6],
+        [10 + h, 20, 0, 6]
+      ];
+      rectangles.forEach((rectangle, index) =>
+        rectangle.forEach((value, at) =>
+          expect(value).toBeCloseTo(want[index]![at]!, 9)
+        )
+      );
+    }
   });
 
   it('independently refuses an outline that omits the bore', () => {
