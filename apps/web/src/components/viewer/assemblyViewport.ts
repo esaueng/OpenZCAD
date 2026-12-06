@@ -558,7 +558,13 @@ export class AssemblyViewport {
       : null;
     if (
       upstreamId &&
-      !loopDragAnchored(view.set, joint.id, upstreamId, view.staleComponents)
+      !loopDragAnchored(
+        view.set,
+        joint.id,
+        upstreamId,
+        view.loops,
+        view.staleComponents
+      )
     ) {
       press.blocked = true;
       return;

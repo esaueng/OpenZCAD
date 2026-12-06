@@ -314,8 +314,14 @@ loop. `graphUnsolved` keeps the joint graph's report, which coupling checks
 still read: `coupling:joint-not-solved` stays until coupled loops are solved
 (slice 4). In the viewport, only joints on a fixed axis drag: their upstream
 part is carried by no moving joint of the loop. A follower is set by name in
-its details. Driving the closing joint itself, and Animate sweeps, studies,
-positions and export of loops, remain for slice 4.
+its details. A loop the solver declines (coupled, spatial, ground-induced)
+keeps the single-joint drag it had. Driving the closing joint itself, and
+Animate sweeps, studies, positions and export of loops, remain for slice 4.
+Until then a sweep never plays a joint of a solved loop on its own: the Play
+button, the row's Play, the shortcut and Set up motion all decline it. A loop
+edit made while a motion study is open is refused, with a notice, and no key
+is written. Study keys interpolate each joint on its own, which would open
+the loop between keys.
 
 The rest of slice 3 is still open. It covers the one-stage scissor lift
 (several closures in one block), a proven redundant constraint, conflicting

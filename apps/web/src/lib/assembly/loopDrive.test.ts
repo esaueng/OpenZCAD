@@ -18,10 +18,17 @@ import {
   assemblyRuntime,
   getAssemblyRuntime,
   registerAssemblyCommitHandlers,
-  registerAssemblyLoopDriver
+  registerAssemblyLoopDriver,
+  registerStudyPoseSink
 } from './assemblyRuntime';
+import { toggleJointPlayback } from './assembleWorkspace';
 import { buildAssemblyView } from './assemblyView';
-import { driveLoop, loopDragAnchored, loopStatus } from './loopDrive';
+import {
+  driveLoop,
+  inDrivenLoop,
+  loopDragAnchored,
+  loopStatus
+} from './loopDrive';
 import { withLiveBodies } from '../../test/assemblyFixture';
 
 /**
@@ -146,10 +153,13 @@ function fourBarDocument(
 
 /** Registers the loop driver and commit handler the workspace would. */
 function attach(doc: () => ProjectDocument, manager?: CommandManager) {
-  registerAssemblyLoopDriver((overrides, driver, mode) => {
+  registerAssemblyLoopDriver((overrides, driver, mode, recording) => {
     const set = doc().assembly;
     return set
-      ? driveLoop(set, overrides, driver, mode, { millimetresPerUnit: 1 })
+      ? driveLoop(set, overrides, driver, mode, {
+          millimetresPerUnit: 1,
+          recording
+        })
       : null;
   });
   const commits: Record<string, number[]>[] = [];
@@ -214,6 +224,7 @@ const crankShown = () => getAssemblyRuntime().editOverrides.get('crank')?.[0];
 
 afterEach(() => {
   registerAssemblyLoopDriver(null);
+  registerStudyPoseSink(null);
   registerAssemblyCommitHandlers(null);
   assemblyRuntime.reset();
 });
@@ -379,10 +390,6 @@ describe('driving a closed four-bar from Assemble (AS09 slice 3)', () => {
     const { live } = fourBarDocument(grashof, 30, 1);
     const set = live().assembly;
     if (!set) throw new Error('no assembly');
-    expect(loopDragAnchored(set, 'crank', 'ground')).toBe(true);
-    expect(loopDragAnchored(set, 'rocker', 'ground')).toBe(true);
-    // The coupler pivot rides on the crank.
-    expect(loopDragAnchored(set, 'coupler', 'crank')).toBe(false);
     const status = loopStatus(
       set,
       new Map(set.joints.map((j) => [j.id, j.values])),
@@ -390,7 +397,97 @@ describe('driving a closed four-bar from Assemble (AS09 slice 3)', () => {
         millimetresPerUnit: 1
       }
     );
+    expect(loopDragAnchored(set, 'crank', 'ground', status)).toBe(true);
+    expect(loopDragAnchored(set, 'rocker', 'ground', status)).toBe(true);
+    // The coupler pivot rides on the crank.
+    expect(loopDragAnchored(set, 'coupler', 'crank', status)).toBe(false);
     expect([...status.solved]).toEqual(['tie']);
     expect(solveAssembly(set).unsolved.get('tie')).toBe('loop');
+  });
+
+  // Review regressions (slice 3 review, gpt-6.2-sol).
+
+  it('keeps the single-joint drag of a loop the solver declines', () => {
+    const { live } = fourBarDocument(grashof, 30, 1);
+    const saved = live().assembly;
+    if (!saved) throw new Error('no assembly');
+    // A coupling inside the loop: coupled loops are refused (slice 4).
+    const set = {
+      ...saved,
+      couplings: [
+        {
+          id: 'gear',
+          name: 'gear',
+          driver: { jointId: 'crank', dof: 0 },
+          driven: { jointId: 'rocker', dof: 0 },
+          ratio: 1,
+          offset: 0
+        }
+      ]
+    };
+    const status = loopStatus(
+      set,
+      new Map(set.joints.map((j) => [j.id, j.values])),
+      { millimetresPerUnit: 1 }
+    );
+    expect(status.blocks[0]?.diagnostic?.code).toBe('loop:unsupported');
+    expect(status.solved.size).toBe(0);
+    expect(loopDragAnchored(set, 'coupler', 'crank', status)).toBe(true);
+    expect(inDrivenLoop(set, 'crank', { millimetresPerUnit: 1 })).toBe(false);
+  });
+
+  it('reports a refused typed value so nothing else is committed with it', () => {
+    const { live } = fourBarDocument(triple, 80, 1);
+    const document = live();
+    const commits = attach(() => document);
+    // A transient pose left in the edit layer (a sweep's last frame).
+    expect(assemblyRuntime.setOverride('crank', [84], 0)).toBe(true);
+    const before = new Map(getAssemblyRuntime().editOverrides);
+    expect(assemblyRuntime.setOverride('crank', [130], 0, 'typed')).toBe(
+      false
+    );
+    expect(getAssemblyRuntime().editOverrides).toEqual(before);
+    expect(getAssemblyRuntime().loopNotice?.code).toBe('loop:singular');
+    expect(commits).toEqual([]);
+  });
+
+  it('refuses a loop edit while a motion study records, without keying it', () => {
+    const { live } = fourBarDocument(grashof, 0, 1);
+    const document = live();
+    const commits = attach(() => document);
+    const keyed: Record<string, number[]>[] = [];
+    registerStudyPoseSink((values) => {
+      keyed.push(values);
+      return true;
+    });
+    assemblyRuntime.selectStudy('study');
+    for (const mode of ['gesture', 'typed'] as const) {
+      expect(assemblyRuntime.setOverride('crank', [120], 0, mode)).toBe(false);
+      expect(getAssemblyRuntime().editOverrides.size).toBe(0);
+      expect(getAssemblyRuntime().loopNotice?.message).toMatch(/motion study/);
+    }
+    assemblyRuntime.commitOverrides();
+    expect(keyed).toEqual([]);
+    expect(commits).toEqual([]);
+    // With the study closed the loop moves again.
+    assemblyRuntime.selectStudy(null);
+    expect(assemblyRuntime.setOverride('crank', [20], 0)).toBe(true);
+    expectNear(couplerTip(view(document), grashof[1]), oracle(grashof, 20, 1));
+  });
+
+  it('does not play a loop joint on its own from the row or the shortcut', () => {
+    const { live } = fourBarDocument(grashof, 30, 1);
+    const document = live();
+    const statuses: string[] = [];
+    const app = {
+      document,
+      execute: () => true,
+      onStatus: (message: string) => statuses.push(message)
+    };
+    expect(toggleJointPlayback(app, 'crank')).toBe(false);
+    expect(getAssemblyRuntime().playback).toBeNull();
+    expect(statuses).toEqual([
+      'A joint of a closed loop is moved by hand for now.'
+    ]);
   });
 });

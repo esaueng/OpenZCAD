@@ -26,7 +26,7 @@ import {
   jointFromTool,
   nextJointName
 } from './assemblyView';
-import { driveLoop } from './loopDrive';
+import { driveLoop, inDrivenLoop, type LoopDriveContext } from './loopDrive';
 import {
   getAnimatePrefs,
   setAnimatePrefs,
@@ -154,9 +154,31 @@ export function createMotionFromSetup(
   assemblyRuntime.closeMotionSetup();
   assemblyRuntime.selectJoint(id);
   setAnimatePrefs({ mode: draft.mode, sweepS: draft.sweepS });
-  if (options.play !== false)
+  // A joint that closes a loop the solver drives is not swept on its own
+  // (AS09). `app.document` is the document from before these two steps.
+  const before = app.document;
+  const closesLoop =
+    !!before?.assembly &&
+    inDrivenLoop(
+      {
+        ...before.assembly,
+        components: before.assembly.components.map((component) =>
+          result.groundBase && component.id === draft.baseId
+            ? { ...component, grounded: true }
+            : component
+        ),
+        joints: [...before.assembly.joints, result.joint]
+      },
+      id,
+      loopContextOf(before)
+    );
+  if (options.play !== false && !closesLoop)
     assemblyRuntime.startJointSweep(id, 0, draft.mode, draft.sweepS);
-  app.onStatus(`${result.joint.name} is ready. Space plays it; Esc stops.`);
+  app.onStatus(
+    closesLoop
+      ? `${result.joint.name} closes a loop: drive another joint of the loop to move it.`
+      : `${result.joint.name} is ready. Space plays it; Esc stops.`
+  );
   return id;
 }
 
@@ -260,6 +282,22 @@ export function removeAssemblyJoint(
   return true;
 }
 
+/** Units and stale parts for the loop solver, as the view reads them. */
+function loopContextOf(document: ProjectDocument): LoopDriveContext {
+  const representations = document.derived.bodyRepresentations;
+  const { staleComponents } = assemblyViewParts(document, (bodyId: BodyId) => {
+    const representation = representations[bodyId];
+    return !!representation && !representation.consumed;
+  });
+  return {
+    millimetresPerUnit: millimetresPerUnit(document.units),
+    staleComponents
+  };
+}
+
+/** AS09: a sweep sets one motion, which would open a closed loop. */
+const LOOP_SWEEP_REASON = 'A joint of a closed loop is moved by hand for now.';
+
 /** Plays the selected joint, or pauses it when it is the one playing. */
 export function toggleJointPlayback(
   app: AssembleWorkspaceApp,
@@ -276,7 +314,11 @@ export function toggleJointPlayback(
   }
   // The range it can really travel: its own limits and its mates'.
   const joint = { kind: saved.kind, limits: coupledJointLimits(set, saved) };
-  const reason = sweepUnavailableReason(joint);
+  const reason =
+    sweepUnavailableReason(joint) ??
+    (app.document && inDrivenLoop(set, jointId, loopContextOf(app.document))
+      ? LOOP_SWEEP_REASON
+      : null);
   const dof = sweepDof(joint);
   if (reason || dof === null) {
     app.onStatus(reason ?? 'This joint has nothing to play.');
@@ -444,21 +486,13 @@ export function useAssembleWorkspace(
       }
     });
     // AS09: a value set on a closed loop moves the whole loop.
-    registerAssemblyLoopDriver((overrides, driver, mode) => {
+    registerAssemblyLoopDriver((overrides, driver, mode, recording) => {
       const document = latest.current.document;
       const set = document?.assembly;
       if (!document || !set) return null;
-      const representations = document.derived.bodyRepresentations;
-      const { staleComponents } = assemblyViewParts(
-        document,
-        (bodyId: BodyId) => {
-          const representation = representations[bodyId];
-          return !!representation && !representation.consumed;
-        }
-      );
       return driveLoop(set, overrides, driver, mode, {
-        millimetresPerUnit: millimetresPerUnit(document.units),
-        staleComponents
+        ...loopContextOf(document),
+        recording
       });
     });
     return () => {

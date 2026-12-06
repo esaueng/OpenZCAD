@@ -45,6 +45,12 @@ export interface LoopDriveOutcome {
 export interface LoopDriveContext {
   millimetresPerUnit: number;
   staleComponents?: ReadonlySet<string>;
+  /**
+   * A motion study is open and would key this edit at its playhead. Its
+   * keys interpolate each joint on its own, which opens the loop between
+   * them, so a loop edit is refused until studies of loops land (slice 4).
+   */
+  recording?: boolean;
 }
 
 /** The loop block a joint's motion belongs to, or null. */
@@ -90,6 +96,18 @@ export function driveLoop(
   const overrides = new Map<string, number[]>(
     [...editOverrides].map(([id, values]) => [id, [...values]])
   );
+  if (context.recording)
+    return {
+      overrides,
+      notice: {
+        code: 'loop:unsupported',
+        message:
+          'A closed loop can’t be keyed in a motion study yet: close the study to move it.',
+        closures: [...block.closures],
+        joints: [...block.joints],
+        driver
+      }
+    };
   const take = (values: ReadonlyMap<string, readonly number[]>) => {
     for (const id of block.joints) {
       const own = values.get(id);
@@ -115,8 +133,12 @@ export function loopDragAnchored(
   set: AssemblySet,
   jointId: string,
   upstreamId: string,
+  loops: LoopStatus,
   staleComponents?: ReadonlySet<string>
 ): boolean {
+  // A loop the solver declines (coupled, spatial, ground-induced) keeps
+  // the single-joint drag it had: the motion is set on its own.
+  if (!drivenBlock(loops, jointId)) return true;
   const forest = assemblyJointForest(set, staleComponents);
   const block = blockOf(forest, jointId);
   if (!block) return true;
@@ -140,6 +162,34 @@ export interface LoopStatus {
   solved: ReadonlySet<string>;
   /** Per loop block, in block order. */
   blocks: readonly AssemblyLoopBlockReport[];
+}
+
+/** The report of the loop a joint is in, when the solver drives that loop. */
+function drivenBlock(
+  loops: LoopStatus,
+  jointId: string
+): AssemblyLoopBlockReport | null {
+  return (
+    loops.blocks.find(
+      (report) =>
+        report.joints.includes(jointId) &&
+        report.diagnostic?.code !== 'loop:unsupported'
+    ) ?? null
+  );
+}
+
+/**
+ * Whether a joint is in a loop the solver drives: playing it alone (a
+ * sweep, which sets that one motion) would open the loop, so it is moved
+ * by hand until sweeps of loops land (slice 4).
+ */
+export function inDrivenLoop(
+  set: AssemblySet,
+  jointId: string,
+  context: LoopDriveContext
+): boolean {
+  const values = new Map(set.joints.map((joint) => [joint.id, joint.values]));
+  return drivenBlock(loopStatus(set, values, context), jointId) !== null;
 }
 
 const NO_LOOPS: LoopStatus = { solved: new Set(), blocks: [] };

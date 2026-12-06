@@ -244,7 +244,8 @@ let studyPoseSink: StudyPoseSink | null = null;
 export type AssemblyLoopDriver = (
   editOverrides: ReadonlyMap<string, readonly number[]>,
   driver: AssemblyCouplingEnd & { value: number },
-  mode: LoopDriveMode
+  mode: LoopDriveMode,
+  recording: boolean
 ) => LoopDriveOutcome | null;
 let loopDriver: AssemblyLoopDriver | null = null;
 let lastPreviewId = 0;
@@ -381,13 +382,16 @@ export const assemblyRuntime = {
    * A transient value for one joint (drag, slider); null drops it. `dof` is
    * the motion being moved: it becomes the first driver, so joints coupled
    * to it follow it rather than a value an earlier scrub left behind.
+   * False when a closed loop refused the value and nothing changed (a typed
+   * value it cannot reach, or a loop edit while a study records): the
+   * caller then commits nothing.
    */
   setOverride(
     jointId: string,
     values: readonly number[] | null,
     dof?: number,
     mode: LoopDriveMode = 'gesture'
-  ): void {
+  ): boolean {
     // An edit during a preview starts from the saved pose: it drops the
     // preview, and the transient values under it, rather than build on them.
     const previewing = state.preview !== null;
@@ -397,10 +401,22 @@ export const assemblyRuntime = {
     let loopNotice: AssemblyLoopDiagnostic | null = null;
     // AS09: a motion in a closed loop moves the whole loop, or stops at
     // the last closed pose (a gesture), or changes nothing (a typed value).
+    const recording = studyPoseSink !== null && state.selectedStudyId !== null;
     const looped =
       values && dof !== undefined && loopDriver
-        ? loopDriver(overrides, { jointId, dof, value: values[dof] ?? 0 }, mode)
+        ? loopDriver(
+            overrides,
+            { jointId, dof, value: values[dof] ?? 0 },
+            mode,
+            recording
+          )
         : null;
+    // A refused typed value, or a loop edit while a study records, changes
+    // nothing: not the edit layer, not a preview over it.
+    if (looped?.notice && (mode === 'typed' || recording)) {
+      patch({ loopNotice: looped.notice });
+      return false;
+    }
     if (looped) {
       overrides = looped.overrides;
       loopNotice = looped.notice;
@@ -417,7 +433,7 @@ export const assemblyRuntime = {
             }
           : { editOverrides: overrides, loopNotice }
       );
-      return;
+      return true;
     }
     const toFront = (
       list: readonly AssemblyCouplingEnd[]
@@ -428,17 +444,13 @@ export const assemblyRuntime = {
             { jointId, dof },
             ...list.filter((d) => d.jointId !== jointId || d.dof !== dof)
           ];
-    // A refused typed value leaves the edit layer as it was.
-    if (looped?.notice && mode === 'typed') {
-      patch({ editOverrides: overrides, loopNotice });
-      return;
-    }
     patch({
       editOverrides: overrides,
       editDrivers: toFront(previewing ? [] : state.editDrivers),
       moved: toFront(previewing ? [] : state.moved),
       loopNotice
     });
+    return true;
   },
   /**
    * Begins a player preview (AS06) and returns its id. It is a layer over

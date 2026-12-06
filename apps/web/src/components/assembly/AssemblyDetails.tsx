@@ -249,7 +249,7 @@ export function JointDetails({
     if (playback) assemblyRuntime.stop();
     const next = [...values];
     next[dof] = value;
-    assemblyRuntime.setOverride(joint.id, next, dof, mode);
+    return assemblyRuntime.setOverride(joint.id, next, dof, mode);
   };
   const commit = () => assemblyRuntime.commitOverrides();
 
@@ -341,8 +341,8 @@ export function JointDetails({
                 label={label}
                 disabled={followsLoop}
                 onCommit={(next) => {
-                  preview(dof, next, 'typed');
-                  commit();
+                  // A value a closed loop refused saves nothing (AS09).
+                  if (preview(dof, next, 'typed')) commit();
                 }}
               />
             </div>
