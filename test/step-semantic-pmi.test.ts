@@ -93,4 +93,83 @@ describe('STEP semantic PMI scan (#2264)', () => {
     );
     expect(stepSemanticPmiNotice(null)).toBe('');
   });
+
+  /** A DATA section holding `records`, each on its own line. */
+  const file = (...records: string[]) =>
+    [
+      'ISO-10303-21;',
+      'HEADER;',
+      'ENDSEC;',
+      'DATA;',
+      ...records,
+      'ENDSEC;'
+    ].join('\n');
+  const holds = (text: string) =>
+    mayHoldStepSemanticPmi(new TextEncoder().encode(text));
+
+  it('ignores line breaks wherever they fall, as Part 21 requires', () => {
+    // A line break inside a keyword still names the tolerance ...
+    const wrapped = file(
+      "#10 = FLATNESS_TOL\r\nERANCE('flatness', '', #30, #11);"
+    );
+    expect(holds(wrapped)).toBe(true);
+    expect(stepSemanticPmi(wrapped)).toEqual({
+      datumFeatures: 0,
+      geometricTolerances: 1,
+      dimensions: 0
+    });
+    // ... and one inside a comment's opening keeps the comment a comment.
+    const commented = file(
+      "#1 = PRODUCT('Bracket', '', '', ());",
+      "/\n* note; #10004 = FLATNESS_TOLERANCE('', '', #30, #11); */"
+    );
+    expect(stepSemanticPmi(commented)).toBeNull();
+  });
+
+  it('reads AP242 short names as the types they stand for', () => {
+    const short = file(
+      "#10 = FLTTLR('flatness', '', #30, #11);",
+      "#11 = DTMFTR('datum feature A', '', #1, .T.);",
+      "#12 = ( GMTTLR('position', '', #30, #11) PSTTLR() );",
+      "#13 = DMNSZ(#11, 'diameter');"
+    );
+    expect(holds(short)).toBe(true);
+    expect(stepSemanticPmi(short)).toEqual({
+      datumFeatures: 1,
+      geometricTolerances: 2,
+      dimensions: 1
+    });
+  });
+
+  it('counts an externally defined dimension and the WITH_ tolerance subtypes', () => {
+    const subtypes = file(
+      "#10 = EXTERNALLY_DEFINED_DIMENSION_DEFINITION(#11, 'size', #40);",
+      '#12 = ( GEOMETRIC_TOLERANCE_WITH_DEFINED_UNIT(#50) UNEQUALLY_DISPOSED_GEOMETRIC_TOLERANCE(#51) );',
+      "#13 = DIMENSIONAL_SIZE_WITH_DATUM_FEATURE('', '', #1, .T., #11, 'diameter');"
+    );
+    expect(holds(file(subtypes.split('\n')[4]!))).toBe(true);
+    expect(stepSemanticPmi(subtypes)).toEqual({
+      datumFeatures: 1,
+      geometricTolerances: 1,
+      dimensions: 1
+    });
+  });
+
+  it('pre-checks overlapping and broken names without missing one', () => {
+    expect(holds('DIMENSIONAL_SIZDIMENSIONAL_LOCATION')).toBe(true);
+    expect(holds('DATUM_FEATUDATUM_TARGET')).toBe(true);
+    expect(holds('FLTTFLTTLR')).toBe(true);
+    expect(holds('pst\nt\r\nlr')).toBe(true);
+    expect(
+      holds(
+        'DIMENSIONAL_EXPONENTS GEOMETRIC_REPRESENTATION_CONTEXT DATUM_SYSTEM'
+      )
+    ).toBe(false);
+  });
+
+  it('pre-checks names in any case, like the reader', () => {
+    const mixed = file("#10 = Flatness_Tolerance('', '', #30, #11);");
+    expect(holds(mixed)).toBe(true);
+    expect(stepSemanticPmi(mixed)?.geometricTolerances).toBe(1);
+  });
 });
