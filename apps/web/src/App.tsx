@@ -44973,6 +44973,7 @@ export function App() {
                 : {}),
               unavailableParts: componentRows.unavailable,
               checkingParts: componentRows.checking,
+              bomRowParts: componentRows.bom,
               ...(componentRows.stalled
                 ? { checkingStalled: componentRows.stalled }
                 : {}),
@@ -47006,6 +47007,7 @@ export function App() {
                   : {})}
                 unavailableParts={componentRows.unavailable}
                 checkingParts={componentRows.checking}
+                bomRowParts={componentRows.bom}
                 {...(componentRows.stalled
                   ? { checkingStalled: componentRows.stalled }
                   : {})}

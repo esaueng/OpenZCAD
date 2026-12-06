@@ -1,8 +1,12 @@
 import {
   assemblyRowDraw,
-  assemblyRowDrawnParts
+  assemblyRowDrawnParts,
+  type AssemblyBomRowPart
 } from '@openzcad/document-core';
-import type { DerivedBodyRepresentation, ProjectDocument } from '@openzcad/shared';
+import type {
+  DerivedBodyRepresentation,
+  ProjectDocument
+} from '@openzcad/shared';
 import type { ConfigurationRowGeometry } from '../configurationRowGeometry';
 import type { ConfigurationRowHealth } from '../configurationRowHealth';
 import {
@@ -75,6 +79,17 @@ export function assemblyComponentRows(
     return { ...part, pending: false, rowBodyId: null };
   });
   if (parts.length === 0) return NO_COMPONENT_ROWS;
+  const bom = new Map<string, AssemblyBomRowPart>();
+  for (const part of parts) {
+    const built =
+      part.rowBodyId !== null ? (current(part.rowId) ?? null) : null;
+    bom.set(part.componentId, {
+      rowId: part.rowId,
+      rowName: part.rowName,
+      bodyId: built ? part.rowBodyId : null,
+      document: built
+    });
+  }
   for (const part of parts) {
     const shown =
       part.rowBodyId !== null
@@ -92,6 +107,7 @@ export function assemblyComponentRows(
     added,
     draw: assemblyRowDraw(parts),
     unavailable,
-    checking
+    checking,
+    bom
   };
 }
