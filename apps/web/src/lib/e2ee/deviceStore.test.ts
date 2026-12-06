@@ -104,7 +104,7 @@ describe.each(['memory', 'indexeddb'] as const)(
   '%s atomic device-list pins',
   (backend) => {
     if (backend === 'indexeddb')
-      it('reads legacy pin records, and no longer refuses an identity an erasure retired', async () => {
+      it('reads legacy pin records, and refuses an identity an erasure retired until the user’s reset (#2660)', async () => {
         const [left, right] = await stores(backend);
         const a = await fixture(),
           b = await fixture();
@@ -135,21 +135,84 @@ describe.each(['memory', 'indexeddb'] as const)(
             db.close();
           }
         };
+        const get = async (key: string) => {
+          const db = await new Promise<IDBDatabase>((resolve, reject) => {
+            const request = indexedDB.open('openzcad-e2ee', 1);
+            request.onsuccess = () => resolve(request.result);
+            request.onerror = () =>
+              reject(new Error('Pin fixture did not open'));
+          });
+          try {
+            return await new Promise<unknown>((resolve, reject) => {
+              const read = db
+                .transaction('pins', 'readonly')
+                .objectStore('pins')
+                .get(key);
+              read.onsuccess = () => resolve(read.result);
+              read.onerror = () => reject(new Error('Pin fixture read failed'));
+            });
+          } finally {
+            db.close();
+          }
+        };
         await put(a.list.pin, USER);
         expect(await left.loadPin(USER)).toEqual(a.list.pin);
-        // Before #2618 an erasure answer retired the identity; a false
-        // answer then kept the live account out of this browser for good.
-        await put(
-          {
-            pin: null,
-            erasedIdentities: [new Uint8Array(b.list.pin.identityKeyHash)]
-          },
-          USER
-        );
+        // Before #2618 an erasure answer retired the identity. Nothing a
+        // server answers clears that now: its list reads as a fork, and
+        // only the user's reset forgets the record (#2660 final re-check).
+        const retired = {
+          pin: null,
+          erasedIdentities: [new Uint8Array(b.list.pin.identityKeyHash)]
+        };
+        await put(retired, USER);
         expect(await right.loadPin(USER)).toBeNull();
+        await expect(right.savePin(USER, b.list)).rejects.toMatchObject({
+          reason: 'chain'
+        });
+        // Another identity is pinned, and the retired one stays retired.
+        await right.savePin(USER, a.list);
+        expect(await left.loadPin(USER)).toEqual(a.list.pin);
+        expect(await left.forgetPinIfCurrent(USER, a.list.pin)).toBe(true);
+        await put(retired, USER);
+        await right.savePin(USER, a.list);
+        const advanced = await a.extend(a.list, a.chain, 2);
+        await left.savePin(USER, advanced.list);
+        expect(await get(USER)).toMatchObject({
+          erasedIdentities: [new Uint8Array(b.list.pin.identityKeyHash)]
+        });
+        // The user's reset forgets the record, retired identities included.
+        expect(await left.forgetPinIfCurrent(USER, advanced.list.pin)).toBe(
+          true
+        );
+        await right.savePin(USER, b.list);
+        expect(await left.loadPin(USER)).toEqual(b.list.pin);
+        await put(retired, USER);
+        expect(await left.forgetPinIfCurrent(USER, null)).toBe(true);
         await right.savePin(USER, b.list);
         expect(await left.loadPin(USER)).toEqual(b.list.pin);
       });
+
+    // #2660 final re-check: a list verified against a pin the user's reset
+    // forgot since is never pinned on first sight.
+    it('refuses a list verified against a pin that is no longer stored', async () => {
+      const [left, right] = await stores(backend);
+      const a = await fixture();
+      await left.savePin(USER, a.list);
+      const verifiedAgainst = await left.loadPin(USER);
+      const advanced = await a.extend(a.list, a.chain, 2);
+      expect(await right.forgetPinIfCurrent(USER, verifiedAgainst)).toBe(true);
+      await expect(
+        left.savePin(USER, advanced.list, { verifiedAgainst })
+      ).rejects.toMatchObject({ reason: 'chain' });
+      expect(await right.loadPin(USER)).toBeNull();
+      // A list verified on first sight is pinned as before, and one verified
+      // against the stored pin advances it.
+      await left.savePin(USER, a.list, { verifiedAgainst: null });
+      await left.savePin(USER, advanced.list, {
+        verifiedAgainst: await left.loadPin(USER)
+      });
+      expect(await right.loadPin(USER)).toEqual(advanced.list.pin);
+    });
 
     // #2618: the user's explicit reset forgets the pin record, but only
     // the pin it judged.

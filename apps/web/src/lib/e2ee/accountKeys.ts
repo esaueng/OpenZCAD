@@ -1043,21 +1043,38 @@ function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/**
+ * Pins `list` and records its floor marker under the account's trust lock
+ * (#2660), so the user's reset never runs between its check and its
+ * deletion while a list is adopted; `andThen` runs under the same lock.
+ * A list verified against a pin (`verifiedAgainst`) or a floor marker
+ * (`verifiedMarker`) the user's reset has forgotten since is refused as a
+ * fork, so the reset is never undone by a verification that predates it.
+ */
 async function persistDeviceList(
   ctx: E2eeContext,
   list: VerifiedDeviceList,
-  options: PinUpdateOptions = {},
-  isCurrent: () => boolean = () => ctx.isCurrent?.() !== false
+  options: PinUpdateOptions & {
+    readonly verifiedMarker?: StoredPqFloorMarker | null;
+  } = {},
+  isCurrent: () => boolean = () => ctx.isCurrent?.() !== false,
+  andThen?: () => void
 ): Promise<void> {
-  try {
-    requireActiveKeyContext(ctx);
-    await ctx.store.savePin(ctx.userId, list, options);
-    // A switched list's floor moves with its pin, never before.
-    recordPqFloorMarker(list);
-  } catch (error) {
-    if (isCurrent()) clearCachedAccountKeys(ctx.userId);
-    throw error;
-  }
+  const { verifiedMarker, ...pinOptions } = options;
+  await ctx.store.withTrustLock(ctx.userId, async () => {
+    try {
+      requireActiveKeyContext(ctx);
+      if (verifiedMarker && pqFloorMarkers().load(ctx.userId) === null)
+        throw new DeviceListPinConflict('chain');
+      await ctx.store.savePin(ctx.userId, list, pinOptions);
+      // A switched list's floor moves with its pin, never before.
+      recordPqFloorMarker(list);
+    } catch (error) {
+      if (isCurrent()) clearCachedAccountKeys(ctx.userId);
+      throw error;
+    }
+    andThen?.();
+  });
 }
 
 /**
@@ -1085,6 +1102,8 @@ export async function loadEncryption(
   const previous = previousKeySets(response);
   const current = response.current;
   const pin = await ctx.store.loadPin(ctx.userId);
+  // What the list is verified against, so a reset since is never undone.
+  const marker = pqFloorMarkers().load(ctx.userId);
   requireCurrent();
   if (!current) {
     clearCachedAccountKeys(ctx.userId);
@@ -1115,7 +1134,12 @@ export async function loadEncryption(
       );
     }
     requireCurrent();
-    await persistDeviceList(ctx, list, {}, isCurrent);
+    await persistDeviceList(
+      ctx,
+      list,
+      { verifiedAgainst: pin, verifiedMarker: marker },
+      isCurrent
+    );
     requireCurrent();
   } catch (error) {
     if (!isCurrent()) throw error;
@@ -1848,7 +1872,8 @@ async function acceptWrite(
   // The write is committed: its pin moves whatever happens to the key
   // session meanwhile (a removal's follow-up depends on it).
   await persistDeviceList(committedWriteContext(ctx), list, {
-    replaceIdentityFrom: expected.replaceIdentityFrom
+    replaceIdentityFrom: expected.replaceIdentityFrom,
+    verifiedAgainst: expected.pin
   });
   return list;
 }
@@ -3268,14 +3293,20 @@ async function forgetReplacedDeviceKeys(
 }
 
 /**
- * What the user's reset offer was made for: the device-list pin and the
- * post-quantum floor marker this browser held when Settings showed it, both
- * read from storage. The reset clears exactly these or nothing.
+ * What the user's reset offer was made for: the device-list pin, the
+ * post-quantum floor marker and this browser's device this browser held
+ * when Settings showed it, all read from storage. The reset clears exactly
+ * these or nothing; a device set up since the offer is never deleted.
  */
 export interface EarlierAccountTrust {
   readonly userId: string;
   readonly pin: DeviceListPin | null;
   readonly marker: StoredPqFloorMarker | null;
+  /** The device record the offer would delete, by id and signing key. */
+  readonly device: {
+    readonly deviceId: string;
+    readonly signingPublicKey: Uint8Array;
+  } | null;
 }
 
 /**
@@ -3291,6 +3322,10 @@ export function canForgetEarlierAccountTrust(
   userId: string,
   state: EncryptionState
 ): boolean {
+  // A marker only this page holds may be stale against another tab's
+  // reset and setup, so the reset is offered only after a reload
+  // (#2660 final re-check).
+  if (pqFloorMarkers().heldOnlyByThisPage(userId)) return false;
   if (state.kind === 'fork') return true;
   return state.kind === 'not-set-up' && pqFloorMarkers().load(userId) !== null;
 }
@@ -3300,10 +3335,17 @@ async function readEarlierAccountTrust(
   ctx: E2eeContext
 ): Promise<EarlierAccountTrust> {
   const pin = await ctx.store.loadPin(ctx.userId);
+  const device = await ctx.store.loadDevice(ctx.userId);
   return {
     userId: ctx.userId,
     pin,
-    marker: pqFloorMarkers().load(ctx.userId)
+    marker: pqFloorMarkers().load(ctx.userId),
+    device: device
+      ? {
+          deviceId: device.deviceId,
+          signingPublicKey: new Uint8Array(device.signingPublicKey)
+        }
+      : null
   };
 }
 
@@ -3333,13 +3375,35 @@ function sameMarker(
   );
 }
 
-function sameTrust(a: EarlierAccountTrust, b: EarlierAccountTrust): boolean {
-  if (a.userId !== b.userId || !sameMarker(a.marker, b.marker)) return false;
-  if (!a.pin || !b.pin) return a.pin === b.pin;
+/**
+ * Whether the device stored `now` is the one `offer` was made for, or none:
+ * a device the reset (or a failed earlier try of it) already deleted.
+ */
+function sameOrNoDevice(
+  offer: EarlierAccountTrust['device'],
+  now: EarlierAccountTrust['device']
+): boolean {
+  if (!now) return true;
   return (
-    a.pin.sequence === b.pin.sequence &&
-    sameBytes(a.pin.identityKeyHash, b.pin.identityKeyHash) &&
-    sameBytes(a.pin.entryHash, b.pin.entryHash)
+    !!offer &&
+    offer.deviceId === now.deviceId &&
+    sameBytes(offer.signingPublicKey, now.signingPublicKey)
+  );
+}
+
+/** Whether the trust stored `now` is still what `offer` was made for. */
+function sameTrust(
+  now: EarlierAccountTrust,
+  offer: EarlierAccountTrust
+): boolean {
+  if (now.userId !== offer.userId || !sameMarker(now.marker, offer.marker))
+    return false;
+  if (!sameOrNoDevice(offer.device, now.device)) return false;
+  if (!now.pin || !offer.pin) return now.pin === offer.pin;
+  return (
+    now.pin.sequence === offer.pin.sequence &&
+    sameBytes(now.pin.identityKeyHash, offer.pin.identityKeyHash) &&
+    sameBytes(now.pin.entryHash, offer.pin.entryHash)
   );
 }
 
@@ -3347,6 +3411,12 @@ const trustMoved = () =>
   new EncryptionFlowError(
     'invalid-request',
     'Your encryption keys changed in another tab, so nothing was forgotten. Reload and check again.'
+  );
+
+const markerOnlyInThisPage = () =>
+  new EncryptionFlowError(
+    'invalid-request',
+    'This tab could not save its encryption state, so nothing was forgotten. Reload and check again.'
   );
 
 /**
@@ -3357,24 +3427,26 @@ const trustMoved = () =>
  * answers does. Afterwards whatever the server shows is trusted on first
  * sight, as in a new browser: the user accepts that by confirming.
  *
- * It clears exactly the trust `offer` was shown for, read from storage then;
- * it re-reads it from storage before checking the account again and under
- * the device lock, and refuses if either changed (another tab adopted a new
- * list, or reset and set the account up again), or if the account's list now
- * verifies against it. Under the lock, in this order, so a failure at any
- * step leaves the offer standing and the reset retryable:
+ * It clears exactly the trust `offer` was shown for, read from storage then
+ * (pin, marker and device); it re-reads it from storage before checking the
+ * account again and under its locks, and refuses if any of it changed
+ * (another tab adopted a new list, or reset and set the account up again),
+ * if the account's list now verifies against it, or while the marker is one
+ * only this page holds (its write failed, so it may be stale against
+ * another tab's reset). It holds the device lock, and inside it the trust
+ * lock every pin and marker writer takes (#2660), so no list is adopted and
+ * no device set up between its check and its deletion. Under both, in this
+ * order, so a failure at any step leaves the offer standing and the reset
+ * retryable:
  *
  * 1. this device's open approval request is canceled, confirmed by the
  *    server (a failure keeps the request and its id on the device record);
  * 2. its post-quantum keys and its device record (and native keys) go;
  * 3. the marker, compared and removed in one step;
- * 4. the pin, compared and removed in one IndexedDB transaction.
- *
- * Every other writer moves the pin before the marker (`persistDeviceList`)
- * or writes the marker first with a floor the pin's list then carries (the
- * switch), so a list another tab adopts between steps 3 and 4 shows as a
- * moved pin at step 4: the reset then puts its marker back unless that tab
- * already recorded one, and refuses.
+ * 4. the pin, compared and removed in one IndexedDB transaction. If that
+ *    transaction refuses or fails, the marker is put back (unless another
+ *    writer recorded one) and the reset fails, so trust is never left half
+ *    cleared.
  */
 export async function forgetEarlierAccountTrust(
   ctx: E2eeContext,
@@ -3386,6 +3458,8 @@ export async function forgetEarlierAccountTrust(
       throw trustMoved();
     requireActiveKeyContext(ctx);
   };
+  if (pqFloorMarkers().heldOnlyByThisPage(ctx.userId))
+    throw markerOnlyInThisPage();
   await unchanged();
   const state = await loadEncryption(ctx);
   requireActiveKeyContext(ctx);
@@ -3397,29 +3471,43 @@ export async function forgetEarlierAccountTrust(
   }
   await unchanged();
   lockAccount(ctx.userId);
-  await ctx.store.withDeviceLock(ctx.userId, async () => {
-    await unchanged();
-    // A request this device left open answers to keys it no longer has.
-    const device = await ctx.store.loadDevice(ctx.userId);
-    requireActiveKeyContext(ctx);
-    if (device?.approval)
-      await confirmApprovalCancellation(ctx.api, device.approval.id, () =>
-        requireActiveKeyContext(ctx)
-      );
-    requireActiveKeyContext(ctx);
-    await (await pqKeyStoreOf(ctx)).deleteKeys(ctx.userId);
-    requireActiveKeyContext(ctx);
-    await ctx.store.deleteDevice(ctx.userId);
-    requireActiveKeyContext(ctx);
-    await unchanged();
-    const markers = pqFloorMarkers();
-    if (offer.marker && !markers.forgetIfCurrent(ctx.userId, offer.marker))
-      throw trustMoved();
-    if (!(await ctx.store.forgetPinIfCurrent(ctx.userId, offer.pin))) {
-      if (offer.marker) markers.restoreIfAbsent(offer.marker);
-      throw trustMoved();
-    }
-  });
+  // The device lock, then the trust lock: never the other way round, and
+  // nothing under the trust lock asks for the device lock.
+  await ctx.store.withDeviceLock(ctx.userId, () =>
+    ctx.store.withTrustLock(ctx.userId, async () => {
+      if (pqFloorMarkers().heldOnlyByThisPage(ctx.userId))
+        throw markerOnlyInThisPage();
+      await unchanged();
+      // A request this device left open answers to keys it no longer has.
+      const device = await ctx.store.loadDevice(ctx.userId);
+      requireActiveKeyContext(ctx);
+      if (device?.approval)
+        await confirmApprovalCancellation(ctx.api, device.approval.id, () =>
+          requireActiveKeyContext(ctx)
+        );
+      requireActiveKeyContext(ctx);
+      await (await pqKeyStoreOf(ctx)).deleteKeys(ctx.userId);
+      requireActiveKeyContext(ctx);
+      await ctx.store.deleteDevice(ctx.userId);
+      requireActiveKeyContext(ctx);
+      await unchanged();
+      const markers = pqFloorMarkers();
+      if (offer.marker && !markers.forgetIfCurrent(ctx.userId, offer.marker))
+        throw trustMoved();
+      let forgotten: boolean;
+      try {
+        forgotten = await ctx.store.forgetPinIfCurrent(ctx.userId, offer.pin);
+      } catch (error) {
+        // An aborted transaction kept the pin: so the marker stays too.
+        if (offer.marker) markers.restoreIfAbsent(offer.marker);
+        throw error;
+      }
+      if (!forgotten) {
+        if (offer.marker) markers.restoreIfAbsent(offer.marker);
+        throw trustMoved();
+      }
+    })
+  );
   requireActiveKeyContext(ctx);
   return loadEncryption(ctx);
 }
@@ -4548,11 +4636,16 @@ async function finishHybridApproval(
     marker: known ? markerBytes(known) : null
   });
   guard();
-  await persistDeviceList(ctx, list, {
-    replaceIdentityFrom: device.approval?.pinAtRequest
-  });
-  guard();
-  markers.save(storedMarker(marker));
+  await persistDeviceList(
+    ctx,
+    list,
+    { replaceIdentityFrom: device.approval?.pinAtRequest },
+    undefined,
+    () => {
+      guard();
+      markers.save(storedMarker(marker));
+    }
+  );
   return completeRequesterApproval(ctx, device, approval, grant, guard);
 }
 
@@ -4840,7 +4933,7 @@ async function currentDeviceList(
     decodeChain(current),
     inDeviceListRealm({ pin: account.list.pin })
   );
-  await persistDeviceList(ctx, list);
+  await persistDeviceList(ctx, list, { verifiedAgainst: account.list.pin });
   return list;
 }
 

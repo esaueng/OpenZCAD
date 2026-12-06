@@ -123,7 +123,7 @@ import {
   type EncryptionState
 } from './accountKeys';
 import type { ContactsApi } from './contacts';
-import type { StoredDevice } from './deviceStore';
+import { DeviceListPinConflict, type StoredDevice } from './deviceStore';
 import {
   forgetHistoricalKey,
   heldHistoricalKey,
@@ -2160,14 +2160,26 @@ async function acceptFloor(
       'The server answered without the post-quantum floor just written.'
     );
   }
-  // The marker first: it must outlive any pin trouble.
-  markers.save(markerText(list.marker));
-  try {
-    await ctx.store.savePin(ctx.userId, list);
-  } catch (error) {
-    dropSupersededKey(ctx.userId, account);
-    throw error;
-  }
+  const marker = list.marker;
+  // Under the trust lock, so the user's reset never runs between them.
+  await ctx.store.withTrustLock(ctx.userId, async () => {
+    // The user's reset forgot the pin this floor was built on: leave
+    // what it cleared cleared (#2660 final re-check).
+    if (!(await ctx.store.loadPin(ctx.userId))) {
+      dropSupersededKey(ctx.userId, account);
+      throw new DeviceListPinConflict('chain');
+    }
+    // The marker first: it must outlive any pin trouble.
+    markers.save(markerText(marker));
+    try {
+      await ctx.store.savePin(ctx.userId, list, {
+        verifiedAgainst: account.list.pin
+      });
+    } catch (error) {
+      dropSupersededKey(ctx.userId, account);
+      throw error;
+    }
+  });
   return list;
 }
 
@@ -2409,8 +2421,12 @@ export async function migratePqCredential(
           'The server answered without the device-list entry just written.'
         );
       }
-      await ctx.store.savePin(ctx.userId, accepted);
-      recordPqFloorMarker(accepted);
+      await ctx.store.withTrustLock(ctx.userId, async () => {
+        await ctx.store.savePin(ctx.userId, accepted, {
+          verifiedAgainst: list.pin
+        });
+        recordPqFloorMarker(accepted);
+      });
       requireSession();
       return await loadEncryption({
         ...ctx,

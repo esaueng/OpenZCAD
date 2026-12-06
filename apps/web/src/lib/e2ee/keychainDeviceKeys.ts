@@ -376,6 +376,7 @@ export function keychainDeviceStore(
         )
       )!,
     withDeviceLock: (userId, run) => inner.withDeviceLock(userId, run),
+    withTrustLock: (userId, run) => inner.withTrustLock(userId, run),
     replaceDeviceIfCurrent: async (expected, candidate, options) => {
       const replaced = await settle(candidate, () =>
         inner.replaceDeviceIfCurrent(
