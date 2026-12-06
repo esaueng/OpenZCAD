@@ -55,6 +55,12 @@ test(
 
     expect(await dropOnStartScreen(page, 'simple-block.stl', STL)).toBe(false);
 
+    // Signed in, the project's home is asked before it is made (#2099).
+    await page
+      .getByRole('dialog', { name: 'Where should simple-block be kept?' })
+      .getByRole('button', { name: 'Save to my account' })
+      .click();
+
     // The import Import CAD files runs, with its own units question, in
     // the project made for it.
     const prompt = page.getByRole('dialog', {
@@ -69,6 +75,61 @@ test(
     await expect(
       page.getByRole('button', { name: 'Rename project simple-block' })
     ).toBeVisible();
+  }
+);
+
+// #2099: signed in, a Library import made an account project without
+// asking. "On this device only" makes it here and sends nothing; Cancel
+// makes nothing at all.
+test(
+  'a signed-in Library import can stay on this device only',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    test.setTimeout(90_000);
+    await stubApi(page);
+    const created: string[] = [];
+    page.on('request', (request) => {
+      if (
+        request.method() === 'POST' &&
+        new URL(request.url()).pathname === '/api/projects'
+      )
+        created.push(request.url());
+    });
+    await page.goto('/');
+    await expect(page.locator('.start-screen > .file-drop-target')).toHaveCount(
+      1
+    );
+
+    expect(await dropOnStartScreen(page, 'simple-block.stl', STL)).toBe(false);
+    const question = page.getByRole('dialog', {
+      name: 'Where should simple-block be kept?'
+    });
+    // A reflex Enter keeps the file here.
+    await expect(
+      question.getByRole('button', { name: 'On this device only' })
+    ).toBeFocused();
+    await question.getByRole('button', { name: 'Cancel' }).click();
+    await expect(question).toHaveCount(0);
+    await expect(page.locator('.start-screen')).toBeVisible();
+    await expect(
+      page.locator('.start-tile-name', { hasText: 'simple-block' })
+    ).toHaveCount(0);
+
+    expect(await dropOnStartScreen(page, 'simple-block.stl', STL)).toBe(false);
+    await question.getByRole('button', { name: 'On this device only' }).click();
+    const prompt = page.getByRole('dialog', {
+      name: 'Units for simple-block.stl'
+    });
+    await prompt.getByRole('button', { name: 'Import in millimeters' }).click();
+    await expectBodyCount(page, 1);
+    await expect(
+      page.getByRole('button', { name: 'Rename project simple-block' })
+    ).toBeVisible();
+    // Kept here, with the account a labelled step away.
+    await expect(
+      page.getByRole('button', { name: 'Save to my account', exact: true })
+    ).toBeVisible();
+    expect(created).toEqual([]);
   }
 );
 

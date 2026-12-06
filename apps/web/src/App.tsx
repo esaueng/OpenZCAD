@@ -33,6 +33,7 @@ import {
   repairLegacyBracketRecipe
 } from '@openzcad/document-core';
 import type { PrintClearanceState } from './components/PrintClearanceRow';
+import type { ImportStorage } from './components/ImportStorageDialog';
 import {
   DisplayUnitsProvider,
   displayEntryText,
@@ -1932,6 +1933,11 @@ const LazySaveStateCompareDialog = lazyWithStaleChunkNotice(() =>
     default: module.SaveStateCompareDialog
   }))
 );
+const LazyImportStorageDialog = lazyWithStaleChunkNotice(() =>
+  import('./components/ImportStorageDialog').then((module) => ({
+    default: module.ImportStorageDialog
+  }))
+);
 const LazySaveRevisionDialog = lazyWithStaleChunkNotice(() =>
   import('./components/SaveRevisionDialog').then((module) => ({
     default: module.SaveRevisionDialog
@@ -2191,6 +2197,7 @@ const ResumeSessionDialog = withSuspense(LazyResumeSessionDialog);
 const SharedLinkCopyDialog = withSuspense(LazySharedLinkCopyDialog);
 
 const SaveRevisionDialog = withSuspense(LazySaveRevisionDialog);
+const ImportStorageDialog = withSuspense(LazyImportStorageDialog);
 
 const CommentsPanel = withSuspense(LazyCommentsPanel);
 function SaveStatePreviewNotice(
@@ -4187,6 +4194,16 @@ export function App() {
   >(new Set());
   /** Open while the user is naming a save point. */
   const [namingSave, setNamingSave] = useState(false);
+  /**
+   * The project a Library CAD import is about to make, while the user picks
+   * where it is kept (#2099); the ref settles the waiting import.
+   */
+  const [importStorageName, setImportStorageName] = useState<string | null>(
+    null
+  );
+  const importStorageSettleRef = useRef<
+    ((storage: ImportStorage | null) => void) | null
+  >(null);
   /** L08: the review comments panel, and what it holds for which project. */
   const [commentsOpen, setCommentsOpen] = useState(false);
   // The open project's Properties, from the compact project sheet.
@@ -4297,6 +4314,17 @@ export function App() {
   } | null>(null);
   // Named `doc` (not `document`) so the global DOM document is never shadowed.
   const [doc, setDoc] = useState<ProjectDocument | null>(null);
+  // The question belongs to the Library: a project opening under it (another
+  // tab's link, a restore) cancels the import rather than leaving it to
+  // reappear later.
+  const libraryShown = doc === null;
+  useEffect(() => {
+    if (libraryShown) return;
+    const settle = importStorageSettleRef.current;
+    importStorageSettleRef.current = null;
+    setImportStorageName(null);
+    settle?.(null);
+  }, [libraryShown]);
   // Counts Undo and Redo steps. A commit replaces `doc` too, so the rail's
   // held pick tells a rewind from a commit settling by this, not by `doc`.
   const [historyStep, setHistoryStep] = useState(0);
@@ -18806,7 +18834,9 @@ export function App() {
   async function handleCreateProject(
     name: string,
     units: UnitSystem,
-    offerRetry = false
+    offerRetry = false,
+    /** Signed in, but the user chose to keep this project here (#2099). */
+    onDevice = false
   ): Promise<boolean> {
     let opened = false;
     const isCurrent = beginProjectNavigation();
@@ -18847,6 +18877,15 @@ export function App() {
           // is done; forcing it here would show "Local only" for a frame and
           // then the spinner the effect reports anyway.
           await createLocal(localUserId);
+          return opened;
+        }
+        if (onDevice) {
+          // Nothing is sent: the project is the account user's, kept here
+          // until they choose Save to my account.
+          await createLocal(
+            session.userId,
+            `Created ${name} on this device only.`
+          );
           return opened;
         }
         // The browser builds the new document and the account stores it as
@@ -23445,10 +23484,40 @@ export function App() {
       await handleImportProject(plan.file);
       return;
     }
+    // Signed in, the project would be made in the account. Ask first, so a
+    // file can be inspected or drafted privately without signing out (#2099).
+    let onDevice = false;
+    if (session) {
+      const storage = await chooseImportStorage(plan.name);
+      if (storage === null) return;
+      if (sessionRef.current?.userId !== session.userId) {
+        setStatus('The account changed before the import began. Import again.');
+        return;
+      }
+      onDevice = storage === 'device';
+    }
     pendingStartImportRef.current = { files: plan.files, projectId: null };
-    if (!(await handleCreateProject(plan.name, units))) {
+    if (!(await handleCreateProject(plan.name, units, false, onDevice))) {
       pendingStartImportRef.current = null;
     }
+  }
+
+  /** Asks where a Library import's project goes; null when canceled. */
+  function chooseImportStorage(
+    projectName: string
+  ): Promise<ImportStorage | null> {
+    importStorageSettleRef.current?.(null);
+    return new Promise((resolve) => {
+      importStorageSettleRef.current = resolve;
+      setImportStorageName(projectName);
+    });
+  }
+
+  function settleImportStorage(storage: ImportStorage | null) {
+    const settle = importStorageSettleRef.current;
+    importStorageSettleRef.current = null;
+    setImportStorageName(null);
+    settle?.(storage);
   }
 
   /**
@@ -41956,6 +42025,13 @@ export function App() {
         />
         {settingsOverlay}
         {confirmDialog}
+        {importStorageName !== null && (
+          <ImportStorageDialog
+            projectName={importStorageName}
+            onChoose={settleImportStorage}
+            onCancel={() => settleImportStorage(null)}
+          />
+        )}
         {pinResetDialog}
         {sharedInvitationDialog}
         <ToastHost toast={toast} onDismiss={dismissToast} />
