@@ -10,13 +10,14 @@
  * Counted per instance, so a complex instance (`( GEOMETRIC_TOLERANCE(...)
  * POSITION_TOLERANCE() ... )`) is one tolerance. Only an instance's own type
  * names count, never a typed value inside its attributes, and text inside
- * strings and comments is never read as an entity. As ISO 10303-21 §5.6
- * requires, line breaks and other control characters are ignored wherever
- * they fall, inside a keyword or a comment delimiter included; type names
- * are read in any case, and an AP's short names (`FLTTLR`) count as the
- * types they stand for.
+ * strings and comments is never read as an entity. As ISO 10303-21 §5.2
+ * and §5.6 require, line breaks and the octets outside the exchange
+ * alphabet (control characters, DEL, 0xF5–0xFF) are ignored wherever they
+ * fall, inside a keyword or a comment delimiter included; type names are
+ * read in any case, and an AP's short names (`FLTTLR`) count as the types
+ * they stand for.
  */
-import { complexComponents, dataStatements } from './flat-product-names';
+import { complexComponents } from './flat-product-names';
 
 /** How much semantic PMI a STEP file declares. */
 export interface StepSemanticPmi {
@@ -50,6 +51,7 @@ const PMI_TYPES: ReadonlyMap<string, PmiKind> = new Map([
     'GEOMETRIC_TOLERANCE_WITH_DEFINED_UNIT',
     'GEOMETRIC_TOLERANCE_WITH_MAXIMUM_TOLERANCE',
     'GEOMETRIC_TOLERANCE_WITH_MODIFIERS',
+    'GROUP_GEOMETRIC_TOLERANCE_WITH_DATUM_SYSTEM_REFERENCE',
     'MODIFIED_GEOMETRIC_TOLERANCE',
     'UNEQUALLY_DISPOSED_GEOMETRIC_TOLERANCE',
     'ANGULARITY_TOLERANCE',
@@ -75,6 +77,7 @@ const PMI_TYPES: ReadonlyMap<string, PmiKind> = new Map([
     'EXTERNALLY_DEFINED_DIMENSION_DEFINITION',
     'DIMENSIONAL_LOCATION',
     'DIMENSIONAL_LOCATION_WITH_PATH',
+    'DIMENSIONAL_LOCATION_WITH_NORMAL_CONSTRAINT',
     'DIRECTED_DIMENSIONAL_LOCATION',
     'ANGULAR_LOCATION'
   ].map((type) => [type, 'dimensions'] as const)
@@ -92,6 +95,8 @@ const SHORT_NAMES: ReadonlyMap<string, string> = new Map([
   ['DTMTRG', 'DATUM_TARGET'],
   ['PDT0', 'PLACED_DATUM_TARGET_FEATURE'],
   ['GMTTLR', 'GEOMETRIC_TOLERANCE'],
+  ['GTWDR', 'GEOMETRIC_TOLERANCE_WITH_DATUM_REFERENCE'],
+  ['GTWDU', 'GEOMETRIC_TOLERANCE_WITH_DEFINED_UNIT'],
   ['MDGMTL', 'MODIFIED_GEOMETRIC_TOLERANCE'],
   ['ANGTLR', 'ANGULARITY_TOLERANCE'],
   ['CRRNTL', 'CIRCULAR_RUNOUT_TOLERANCE'],
@@ -112,6 +117,7 @@ const SHORT_NAMES: ReadonlyMap<string, string> = new Map([
   ['DSWP', 'DIMENSIONAL_SIZE_WITH_PATH'],
   ['ANGSZ', 'ANGULAR_SIZE'],
   ['DMNLCT', 'DIMENSIONAL_LOCATION'],
+  ['DLWP', 'DIMENSIONAL_LOCATION_WITH_PATH'],
   ['DRDMLC', 'DIRECTED_DIMENSIONAL_LOCATION'],
   ['ANGLCT', 'ANGULAR_LOCATION']
 ]);
@@ -124,8 +130,9 @@ function pmiKind(type: string): PmiKind | undefined {
  * A multi-needle byte matcher (Aho–Corasick) over the upper-case spelling
  * of every type and short name above, as a dense automaton over the bytes:
  * `step[state * 256 + byte]` is the next state, with lower-case letters
- * folded and control bytes (which Part 21 ignores) leaving the state as
- * it was; `matched[state]` is set once a name has been seen.
+ * folded and the octets Part 21 ignores (control bytes, DEL and
+ * 0xF5–0xFF) leaving the state as it was; `matched[state]` is set once a
+ * name has been seen.
  */
 function needleAutomaton(needles: readonly string[]) {
   const goto: Map<number, number>[] = [new Map<number, number>()];
@@ -158,7 +165,7 @@ function needleAutomaton(needles: readonly string[]) {
       const code = byte >= 0x61 && byte <= 0x7a ? byte - 0x20 : byte;
       const own = goto[state]!.get(code);
       let to: number;
-      if (byte < 0x20) to = state;
+      if (byte < 0x20 || byte === 0x7f || byte >= 0xf5) to = state;
       else if (own !== undefined) {
         to = own;
         if (byte === code) {
@@ -177,9 +184,10 @@ const AUTOMATON = needleAutomaton([...PMI_TYPES.keys(), ...SHORT_NAMES.keys()]);
 /**
  * False when the file certainly declares no semantic PMI, so a large file
  * without any is never decoded to text for {@link stepSemanticPmi}. One
- * pass that, like a Part 21 reader, ignores control bytes (a line break
- * inside a keyword) and reads names in any case; a name inside a string
- * or comment is a false alarm, which only costs the full scan.
+ * pass that, like a Part 21 reader, ignores the octets outside the exchange
+ * alphabet (a line break inside a keyword) and reads names in any case; a
+ * name inside a string or comment is a false alarm, which only costs the
+ * full scan.
  */
 export function mayHoldStepSemanticPmi(bytes: Uint8Array): boolean {
   const { step, matched } = AUTOMATON;
@@ -192,6 +200,91 @@ export function mayHoldStepSemanticPmi(bytes: Uint8Array): boolean {
 }
 
 /**
+ * A character Part 21 ignores: control characters and DEL (§5.2, §5.6),
+ * and U+FFFD, which a UTF-8 decoder gives for the octets 0xF5–0xFF that
+ * §5.2 also ignores. Outside strings the exchange alphabet is ASCII, so
+ * dropping U+FFFD cannot change what a statement declares.
+ */
+const ignorable = (code: number) =>
+  code < 0x20 || code === 0x7f || code === 0xfffd;
+// eslint-disable-next-line no-control-regex
+const IGNORABLE = /[\u0000-\u001f\u007f\ufffd]+/g;
+
+const NORMAL = 0;
+const STRING = 1;
+/** A quote inside a string: the string's end, unless another follows. */
+const STRING_QUOTE = 2;
+const BINARY = 3;
+const COMMENT = 4;
+
+/**
+ * Each statement of the DATA section, its comments and ignored characters
+ * removed. One pass over `text` that reads delimiters (`'`, `''`, `"`, `/*`,
+ * `*\/`, `;`) across ignored characters, copying only one statement at a
+ * time, so a large file is never duplicated whole.
+ */
+function* dataSectionStatements(text: string): Generator<string> {
+  let mode = NORMAL;
+  let inData = false;
+  /** The last significant character in this mode, and where it was. */
+  let last = -1;
+  let lastAt = -1;
+  /** Where the statement's current uncommented stretch begins. */
+  let from = 0;
+  let pieces: string[] = [];
+  for (let at = 0; at < text.length; at += 1) {
+    const code = text.charCodeAt(at);
+    if (ignorable(code)) continue;
+    if (mode === STRING_QUOTE) {
+      if (code === 0x27) {
+        mode = STRING;
+        continue;
+      }
+      mode = NORMAL;
+      last = 0x27;
+    }
+    switch (mode) {
+      case NORMAL:
+        if (code === 0x27) mode = STRING;
+        else if (code === 0x22) mode = BINARY;
+        else if (code === 0x2a && last === 0x2f) {
+          pieces.push(text.slice(from, lastAt), ' ');
+          mode = COMMENT;
+          last = -1;
+          continue;
+        } else if (code === 0x3b) {
+          pieces.push(text.slice(from, at));
+          const statement = pieces.join('').replace(IGNORABLE, '').trim();
+          pieces = [];
+          from = at + 1;
+          if (!inData) inData = /^DATA$/i.test(statement);
+          else if (/^ENDSEC$/i.test(statement)) return;
+          else if (statement) yield statement;
+        }
+        last = code;
+        lastAt = at;
+        break;
+      case STRING:
+        if (code === 0x27) mode = STRING_QUOTE;
+        break;
+      case BINARY:
+        if (code === 0x22) {
+          mode = NORMAL;
+          last = code;
+        }
+        break;
+      case COMMENT:
+        if (code === 0x2f && last === 0x2a) {
+          mode = NORMAL;
+          from = at + 1;
+          last = -1;
+        } else last = code;
+        break;
+    }
+  }
+}
+
+/**
  * The semantic PMI `text` declares, or null when it declares none. A file
  * that is not valid Part 21 is scanned as far as it reads.
  */
@@ -201,10 +294,7 @@ export function stepSemanticPmi(text: string): StepSemanticPmi | null {
     geometricTolerances: 0,
     dimensions: 0
   };
-  // §5.6: control characters are not part of the exchange structure.
-  // eslint-disable-next-line no-control-regex
-  const structure = text.replace(/[\u0000-\u001f]+/g, '');
-  for (const statement of dataStatements(structure)) {
+  for (const statement of dataSectionStatements(text)) {
     const entity = /^#\d+\s*=\s*(!?[A-Z_][A-Z_0-9]*\s*)?\(([\s\S]*)\)$/i.exec(
       statement
     );

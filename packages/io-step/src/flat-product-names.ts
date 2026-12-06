@@ -14,7 +14,7 @@ function afterString(text: string, start: number): number {
 }
 
 /** Scan Part 21 statements without tokenizing or retaining their geometry. */
-export function* dataStatements(text: string): Generator<string> {
+function* dataStatements(text: string): Generator<string> {
   const markers = /['";/]/g;
   let start = 0;
   let parts: string[] | undefined;

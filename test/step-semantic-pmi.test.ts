@@ -167,6 +167,69 @@ describe('STEP semantic PMI scan (#2264)', () => {
     ).toBe(false);
   });
 
+  it('reads every AP242 short name the reader table gives a PMI type', () => {
+    const short = file(
+      "#10 = GTWDR('position', '', #30, #11);",
+      "#11 = GTWDU('flatness', '', #30, #11);",
+      "#12 = DLWP('', '', #1, #2, #3);"
+    );
+    for (const record of short.split('\n').slice(4, 7)) {
+      expect(holds(file(record))).toBe(true);
+    }
+    expect(stepSemanticPmi(short)).toEqual({
+      datumFeatures: 0,
+      geometricTolerances: 2,
+      dimensions: 1
+    });
+  });
+
+  it('counts the group and normal-constraint subtypes', () => {
+    const tolerance =
+      "#10 = GROUP_GEOMETRIC_TOLERANCE_WITH_DATUM_SYSTEM_REFERENCE('', '', #30, #11, (#40));";
+    const dimension =
+      "#11 = DIMENSIONAL_LOCATION_WITH_NORMAL_CONSTRAINT('', '', #1, #2, .T.);";
+    expect(holds(file(tolerance))).toBe(true);
+    expect(holds(file(dimension))).toBe(true);
+    expect(stepSemanticPmi(file(tolerance, dimension))).toEqual({
+      datumFeatures: 0,
+      geometricTolerances: 1,
+      dimensions: 1
+    });
+  });
+
+  it('ignores DEL and the octets 0xF5-0xFF wherever they fall (§5.2)', () => {
+    const bytes = (text: string, at: number, octet: number) => {
+      const encoded = new TextEncoder().encode(text);
+      return Uint8Array.from([
+        ...encoded.subarray(0, at),
+        octet,
+        ...encoded.subarray(at)
+      ]);
+    };
+    const record = "#10 = FLATNESS_TOLERANCE('flatness', '', #30, #11);";
+    const split = file(record).indexOf('TOL') + 3;
+    for (const octet of [0x7f, 0xf5, 0xff]) {
+      const raw = bytes(file(record), split, octet);
+      expect(mayHoldStepSemanticPmi(raw)).toBe(true);
+      expect(stepSemanticPmi(new TextDecoder().decode(raw))).toEqual({
+        datumFeatures: 0,
+        geometricTolerances: 1,
+        dimensions: 0
+      });
+    }
+    // An ignored octet inside a comment's opening keeps it a comment ...
+    const commented = file(
+      "#1 = PRODUCT('Bracket', '', '', ());",
+      "/\u007f* note; #10004 = FLATNESS_TOLERANCE('', '', #30, #11); */"
+    );
+    expect(stepSemanticPmi(commented)).toBeNull();
+    // ... and one between two quotes keeps an escaped quote in its string.
+    const quoted = file(
+      "#1 = PRODUCT('it'\u007f's; #10004 = FLATNESS_TOLERANCE(', '', '', ());"
+    );
+    expect(stepSemanticPmi(quoted)).toBeNull();
+  });
+
   it('pre-checks names in any case, like the reader', () => {
     const mixed = file("#10 = Flatness_Tolerance('', '', #30, #11);");
     expect(holds(mixed)).toBe(true);
