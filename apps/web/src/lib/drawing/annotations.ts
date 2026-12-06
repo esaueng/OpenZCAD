@@ -3407,23 +3407,58 @@ export function calloutRimMeetsBore(
     );
   };
   const bore = surface(hole.edge, cylinderOf(holeCircle.radius));
-  /** Whether faces `a` and `b` meet at an edge, or through one face. */
-  const meet = (a: Set<number>, b: Set<number>, through?: Set<number>) =>
+  if (bore.size === 0) return false;
+  /** Whether a face of `a` and a face of `b` meet at an edge. */
+  const meet = (a: Set<number>, b: Set<number>) =>
     edges.some((edge) => {
       const joined = edge.adjacentFaceHashes ?? [];
       return (
-        joined.some((hash) => a.has(hash)) &&
-        joined.some((hash) => (through ?? b).has(hash))
+        joined.some((hash) => a.has(hash)) && joined.some((hash) => b.has(hash))
       );
-    }) &&
-    (!through ||
-      edges.some((edge) => {
+    });
+  /** The ends of cylinder faces `set` along their axes. */
+  const ends = (set: Set<number>) =>
+    [...set].flatMap((hash) => {
+      const g = faceByHash.get(hash)!.geometry!;
+      return [g.axisStart!, g.axisEnd!];
+    });
+  /** The faces of the plane `face` lies in, joined to it edge to edge. */
+  const planeOf = (face: FaceTopology) => {
+    const g = face.geometry!;
+    const found = new Set([face.hash]);
+    for (let grew = true; grew;) {
+      grew = false;
+      for (const edge of edges) {
         const joined = edge.adjacentFaceHashes ?? [];
-        return (
-          joined.some((hash) => through.has(hash)) &&
-          joined.some((hash) => b.has(hash))
-        );
-      }));
+        if (!joined.some((hash) => found.has(hash))) continue;
+        for (const hash of joined) {
+          const other = faceByHash.get(hash)?.geometry;
+          if (
+            !found.has(hash) &&
+            other?.normal !== undefined &&
+            other.planeOffset !== undefined &&
+            dot(other.normal, g.normal!) >= 1 - 1e-6 &&
+            Math.abs(other.planeOffset - g.planeOffset!) <= tol
+          ) {
+            found.add(hash);
+            grew = true;
+          }
+        }
+      }
+    }
+    return found;
+  };
+  /** Planes square to the axis among the faces `set` meets. */
+  const squarePlanesMeeting = (set: Set<number>) =>
+    faces.filter((face) => {
+      const g = face.geometry;
+      return (
+        g?.normal !== undefined &&
+        g.planeOffset !== undefined &&
+        Math.abs(Math.abs(dot(g.normal, axis)) - 1) <= 1e-6 &&
+        meet(set, new Set([face.hash]))
+      );
+    });
   if (annotation.countersink) {
     const cone = surface(rim.edge, (face) => {
       const g = face.geometry;
@@ -3434,20 +3469,42 @@ export function calloutRimMeetsBore(
         coaxial(g.axis, g.apex)
       );
     });
-    return bore.size > 0 && cone.size > 0 && meet(bore, cone);
+    if (cone.size === 0 || !meet(bore, cone)) return false;
+    // A countersink narrows from the face it opens in, whose normal points
+    // out of the part, into the bore: the bore lies past it, and a flared
+    // boss's foot, narrowing out of its floor, is none (re-check).
+    const apex = faceByHash.get([...cone][0]!)!.geometry!.apex!;
+    const inward = sub(apex, rimCircle.center);
+    const opensIn = faces.some((face) => {
+      const g = face.geometry;
+      return (
+        g?.normal !== undefined &&
+        (rim.edge.adjacentFaceHashes ?? []).includes(face.hash) &&
+        dot(g.normal, inward) < 0
+      );
+    });
+    return (
+      opensIn &&
+      ends(bore).every(
+        (point) => dot(sub(point, rimCircle.center), inward) >= -tol
+      )
+    );
   }
   const counterbore = surface(rim.edge, cylinderOf(rimCircle.radius));
-  // One floor, square to the axis, that both meet.
-  for (const floor of faces) {
-    const g = floor.geometry;
-    if (
-      g?.normal === undefined ||
-      Math.abs(Math.abs(dot(g.normal, axis)) - 1) > 1e-6
-    )
-      continue;
-    if (meet(bore, counterbore, new Set([floor.hash]))) return true;
-  }
-  return false;
+  if (counterbore.size === 0) return false;
+  // One floor, square to the axis, that both meet: the bore past it, away
+  // from the counterbore it faces (its normal points out of the part), as
+  // a hole is; a boss standing on that floor is none (re-check). A floor a
+  // file splits into faces of one plane is read whole.
+  return squarePlanesMeeting(bore).some((face) => {
+    const g = face.geometry!;
+    const height = (point: Vector3) => dot(g.normal!, point) - g.planeOffset!;
+    return (
+      meet(planeOf(face), counterbore) &&
+      ends(bore).every((point) => height(point) <= tol) &&
+      ends(counterbore).every((point) => height(point) >= -tol)
+    );
+  });
 }
 
 /**

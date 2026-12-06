@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { CommandManager, commandFactories } from '@openzcad/command-system';
 import {
   addPrimitiveFeature,
+  booleanBodies,
   createProjectDocument,
   holeBody,
   transformBody
@@ -456,5 +457,85 @@ describe('#2510 a re-pick keeps a hole callout’s counterbore or countersink ri
     const own = repairedAnnotation(sunk, repick(sunk, rim(model, 20, 15, 3)))!;
     expect(own).toEqual(sunk);
     expect(repairRefusal(own, hidden, model.bodies, 'mm')).toBeNull();
+  }, 180_000);
+
+  it('refuses to keep a counterbore on a boss standing on its floor (re-check)', async () => {
+    // A 40 × 30 × 12 plate with an annular Ø11 recess 6 deep round a Ø6
+    // post 4 tall, and a separate Ø6 hole 3 deep from below on the same axis.
+    let document = addPrimitiveFeature(
+      createProjectDocument('Recess', toUserId('test')),
+      {
+        name: 'Plate',
+        primitiveKind: 'box',
+        dimensions: { width: 40, height: 30, depth: 12 }
+      }
+    );
+    let plate = document.bodyOrder.at(-1)!;
+    const place = async (
+      name: string,
+      radius: number,
+      height: number,
+      z: number,
+      operation: 'subtract' | 'union'
+    ) => {
+      document = addPrimitiveFeature(document, {
+        name,
+        primitiveKind: 'cylinder',
+        dimensions: { radius, height }
+      });
+      const tool = document.bodyOrder.at(-1)!;
+      const box = (await adapter.syncDocument(document)).bodyRepresentations[
+        tool
+      ]!.bbox;
+      document = transformBody(document, {
+        name: `Place ${name}`,
+        targetBodyId: tool,
+        translation: {
+          x: 20 - (box.min.x + box.max.x) / 2,
+          y: 15 - (box.min.y + box.max.y) / 2,
+          z: z - box.min.z
+        }
+      }).document;
+      document = booleanBodies(document, {
+        name,
+        operation,
+        targetBodyIds: [plate, tool]
+      }).document;
+      plate = document.bodyOrder.at(-1)!;
+    };
+    await place('Recess', 5.5, 7, 6, 'subtract');
+    await place('Post', 3, 4.5, 5.5, 'union');
+    await place('Under', 3, 4, -1, 'subtract');
+    const built = await adapter.syncDocument(document);
+    expect(built.warnings).toEqual([]);
+    const model: Model = {
+      document,
+      bodies: built.bodyRepresentations,
+      bodyId: plate
+    };
+    // The exact solid: the post's foot, a Ø6 rim on the recess floor at
+    // z 6, and the recess's Ø11 rim at the top.
+    const foot = model.bodies[plate]!.topology!.edges.find((edge) => {
+      const circle = edge.curve?.circle;
+      return (
+        circle !== undefined &&
+        Math.abs(circle.radius - 3) < 1e-6 &&
+        Math.abs(circle.center.z - 6) < 1e-6
+      );
+    })!;
+    const post: DrawingEdgeRef = {
+      bodyId: plate,
+      hash: foot.hash,
+      ...(foot.reference ? { reference: foot.reference } : {})
+    };
+    const counterbore = rim(model, 20, 15, 5.5);
+    const previous = diameter(rim(model, 20, 15, 3), { counterbore });
+    const onPost = repairedAnnotation(previous, repick(previous, post))!;
+    // It would read as a counterbored hole through the post and the hole
+    // below, which solid material separates.
+    expect(read(onPost, model)).toBe('Ø6 THRU, CBORE Ø11 × 6 DEEP');
+    expect(repairRefusal(onPost, topView(plate), model.bodies, 'mm')).toBe(
+      'This counterbore does not open onto the picked bore. The re-pick keeps its counterbore: re-pick the bore it opens onto, or delete this callout and call the hole out again.'
+    );
   }, 180_000);
 });
