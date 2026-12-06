@@ -237,7 +237,11 @@ function resolveDirectEditFaceInSolids(
   const candidates: TopologyResolutionCandidate[] = solids.flatMap((solid) => {
     registerSolidWitnesses(kernel, solid);
     return Array.from(kernel.getSolidFaces(solid), (handle) =>
-      faceResolutionCandidate(kernel, handle, lineage?.faceReferences.get(handle))
+      faceResolutionCandidate(
+        kernel,
+        handle,
+        lineage?.faceReferences.get(handle)
+      )
     );
   });
   const resolution = resolveTopologyReference(

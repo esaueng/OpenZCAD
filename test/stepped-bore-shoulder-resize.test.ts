@@ -15,6 +15,7 @@ import {
   type BodyId,
   type BodyRepresentation,
   type DirectEditOperation,
+  type FaceGeometry,
   type FeatureId,
   type ProjectDocument
 } from '@openzcad/shared';
@@ -117,14 +118,10 @@ interface Profile {
   bores: [number, number, number][];
 }
 
-function profileOf(
-  faces: { surfaceType?: string; geometry?: unknown }[]
-): Profile {
+function profileOf(faces: (FaceGeometry | undefined)[]): Profile {
   const planes: number[] = [];
   const bores: [number, number, number][] = [];
-  for (const g of faces as NonNullable<
-    BodyRepresentation['topology']
-  >['faces'][number]['geometry'][]) {
+  for (const g of faces) {
     if (!g) continue;
     if (g.surfaceType === 'plane' && Math.abs(Math.abs(g.normal!.z) - 1) < 1e-9)
       planes.push(round(g.center.z));
