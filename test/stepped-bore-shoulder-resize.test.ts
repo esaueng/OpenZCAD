@@ -559,6 +559,72 @@ describe('resizing one wall of a stepped bore keeps its shoulder (#2135)', () =>
       kernel.free();
     }
   });
+
+  it.each([8.02, 8.4, 10])(
+    'widens a bore between two Ø8 counterbores to Ø%s and keeps both shoulders',
+    (diameter) => {
+      const kernel = new RemusKernel();
+      try {
+        // The new wall runs past the counterbores' Ø8 walls. A single cut
+        // that stops on both shoulders is refused, so it is staged through
+        // the counterbores' radius.
+        const solid = bored(kernel, [
+          [4, -1, STOCK.height + 1],
+          [8, -1, 4],
+          [8, 12, STOCK.height + 1]
+        ]);
+        expectBores(kernel, resize(kernel, solid, 4, diameter), [
+          [8, 0, 4],
+          [diameter, 4, 12],
+          [8, 12, STOCK.height]
+        ]);
+      } finally {
+        kernel.free();
+      }
+    }
+  );
+
+  it('cuts away a raised pad beside the mouth as main does', () => {
+    const kernel = new RemusKernel();
+    try {
+      // A 0.1 mm pad, the part of a coaxial Ø10 disk at x ≥ 3, stands on the
+      // top face beside a Ø4 bore. Its arc is no pocket wall, so the mouth is
+      // not a step and the Ø12 cut runs through the pad, as main's does.
+      const pad = kernel.cut(
+        cylinder(kernel, 10, STOCK.height, STOCK.height + 0.1),
+        kernel.copyAndTransformSolid(
+          kernel.makeBox(10, 20, 1),
+          new Float64Array([
+            1,
+            0,
+            0,
+            -7,
+            0,
+            1,
+            0,
+            -10,
+            0,
+            0,
+            1,
+            STOCK.height - 0.5,
+            0,
+            0,
+            0,
+            1
+          ])
+        )
+      );
+      const solid = kernel.fuse(
+        bored(kernel, [[4, -1, STOCK.height + 1]]),
+        pad
+      );
+      expectBores(kernel, resize(kernel, solid, 4, 12), [
+        [12, 0, STOCK.height]
+      ]);
+    } finally {
+      kernel.free();
+    }
+  });
 });
 
 describe(
