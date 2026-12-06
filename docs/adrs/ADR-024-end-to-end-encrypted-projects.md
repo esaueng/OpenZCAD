@@ -5697,14 +5697,16 @@ is safe whatever the server serves.
     refused, so every sequence the Worker admits is one every browser
     accepts. This is Worker code, not a migration: the existing triggers
     already require the sequence to rise.
-  - **The client** signs one past the highest of its pin, the records it
-    verified, and the stored record's sequence, whether that record
-    verified or not. It follows an unverified sequence because the Worker
-    requires a successor to whatever it stores; refusing to follow would
-    let one forged row lock every device out. When the sequence it would
-    sign exceeds C, it MACs nothing and says why. It treats a record above
-    C as unverified: no Worker admits one, so only a server that bypasses
-    its own Worker could serve it, and refusing sends nothing.
+  - **The client** signs one past the higher of its pin and the stored
+    record's sequence, whether that record verified or not. A grant floor
+    never sets the sequence it signs (as today: `saveAssistantConsent`
+    signs one past the pin and the sequence the caller read). It follows
+    an unverified sequence because the Worker requires a successor to
+    whatever it stores; refusing to follow would let one forged row lock
+    every device out. When the sequence it would sign exceeds C, it MACs
+    nothing and says why. It treats a record above C as unverified: no
+    Worker admits one, so only a server that bypasses its own Worker could
+    serve it, and refusing sends nothing.
   - **At the boundary:** a record at exactly C is admitted by the Worker
     and accepted by every browser. Its successor would be C + 1, which the
     client refuses to sign and the Worker refuses to store, so no record
@@ -5713,9 +5715,11 @@ is safe whatever the server serves.
     always write a successor to the stored row. Honest writes rise by one
     per choice and never reach C.
   - **The write floor comes from the latest read.** A write signs one past
-    the highest of the pin, the records verified, and the stored sequence
-    the device has just read. It never uses an unverified sequence an
-    earlier read left in an open view's state.
+    the higher of the pin and the stored sequence of the device's latest
+    read. It never uses a sequence an earlier read left in an open view's
+    state: a view whose cached read would put the write above C reads the
+    account again before it refuses, as Settings already does after a
+    stale write.
   - **Reaching C is an accepted residual** (failure case 6). A malicious
     server, or anyone holding the account's session (who can store records
     the Worker cannot check), can put a row at C in one write. Consent on
@@ -5728,8 +5732,11 @@ is safe whatever the server serves.
     failure case 6 for what devices then need.
 - **Records and migration:** none. No format, route or D1 change; one
   Worker check.
-- **Round trips:** none added. Adoption writes nothing, and a new Allow
-  writes one record, as today.
+- **Round trips:** none added on an ordinary write. Adoption writes
+  nothing, and a new Allow writes one record, as today. The one addition:
+  a view acting on a cached read that would put its write above C (only
+  after a row at C was deleted while it stayed open) reads once more
+  first.
 - **User-visible:** the local agent asks once per project on each device,
   and again after any newer record, as the assistant does. It asks on the
   connect card the user is already answering. Settings › Encryption shows
@@ -5803,8 +5810,9 @@ The failure cases it still has:
      queues the pin, and a lock can drop the queued pin). After the row is
      deleted, a device with the pin at C would sign C + 1, which it
      refuses, and reads the missing row as a rollback. A device with only
-     the floor at C can write, but no grant below C can ever authorize a
-     send. Neither recovers on its own.
+     the floor at C can write (the floor does not set the sequence it
+     signs), but no grant below C can ever authorize a send. Neither
+     recovers on its own.
    - **The operator must therefore also** have each device that verified
      that record forget all of its consent state for that project and
      kind: the pin, the remembered record, the floor keys, the grant, and
@@ -5812,9 +5820,13 @@ The failure cases it still has:
      device that kept its grant at C while its pin was cleared would
      accept the genuine allowance at C again, if the server kept it and
      replays it over a later post-recovery revocation, and its old grant
-     would match. No in-app control clears this state today. Clearing the
-     site's stored data does, but it also removes the device's key, so the
-     device must unlock again.
+     would match. The state lives in open tabs as well as in storage:
+     when a floor cannot be stored, the assistant keeps it in that tab's
+     memory and checks it at send time. So every tab of the app on that
+     device must be closed or reloaded after the stored state is cleared.
+     No in-app control clears this state today. Clearing the site's stored
+     data does, but it also removes the device's key, so the device must
+     unlock again.
 
 ### Acceptance criteria
 
@@ -5851,8 +5863,8 @@ These match #2746's, with the substitute named under Status for its
 - The boundary, for both kinds: the Worker stores a write at exactly
   2^31 − 1 and refuses one at 2^31, and refuses any write not above the
   stored row. A browser accepts a record at 2^31 − 1 and refuses one above
-  it. It does not sign 2^31, whether its pin, a verified record or an
-  unverified stored row put it there.
+  it. It does not sign 2^31, whether its pin or the stored row, verified
+  or not, put it there.
 - A device whose pin is high but below 2^31 − 1 writes its next choice
   after membership removal deleted the row and the owner added the
   account back, even when a device with no pin wrote sequence 1 first.
@@ -5862,9 +5874,10 @@ These match #2746's, with the substitute named under Status for its
   writes again, including an assistant panel or connect card left open
   while the row was there. After a genuine record there is deleted, a
   device holding its pin or floor at it cannot write a usable consent
-  until all of its consent state for the project is cleared, and once it
-  is cleared, a replay of the old allowance at 2^31 − 1 asks rather than
-  sends.
+  until all of its consent state for the project is cleared and its tabs
+  are reloaded, and once that is done, a replay of the old allowance at
+  2^31 − 1 asks rather than sends. A device whose floor alone is at
+  2^31 − 1 still writes its next choice at one past its pin.
 - A test pins what a re-MAC after a rotation does: it asks again, or, if
   the optional carry is accepted, it does not.
 - Regression tests cover both kinds:
@@ -5895,6 +5908,12 @@ None of these slices needs a D1 migration.
    its floor is written before any refusal, a different record at the
    pinned sequence is refused, the Settings label, and the replay
    regression tests.
+
+   Slices 1 and 2 each refuse a record above the ceiling before writing
+   its floor, in the same change as the floor-first rule. Otherwise a
+   genuine revocation above C, served before slice 3 ships, could leave a
+   floor that no admissible grant passes.
+
 3. **A sequence ceiling for both kinds:** the client signs nothing above
    the ceiling, refuses a record above it before writing any floor, and
    takes its write floor from the latest read; the Worker admits only a
@@ -6003,3 +6022,20 @@ five were errors or overstatements in the text, and all were fixed:
    Recovery now covers either.
 5. "Every device can always write a successor below C" held only for
    devices whose own pin is below C. The text is qualified.
+
+A re-check of those fixes (`gpt-6.2-sol`, high effort, default tier)
+reported two blocking and two non-blocking findings, again all errors in
+the text, and all were fixed:
+
+1. The signing rule counted "the records it verified", so a device whose
+   floor alone was at C would have had to sign C + 1, contradicting
+   failure case 6. As the code does today, the client signs one past the
+   higher of its pin and the stored sequence it read; a grant floor never
+   sets the signing sequence.
+2. The assistant keeps a floor it could not store in the tab's memory, so
+   clearing storage alone left an open tab unable to use a grant below C.
+   Recovery now includes closing or reloading every tab.
+3. The ceiling refusal now ships with the floor-first rule in slices 1 and
+   2, not later in slice 3.
+4. The round-trip claim now counts the extra read a view makes when its
+   cached read would put a write above C.
