@@ -150,6 +150,14 @@ async function cameraState(canvas: Locator) {
   });
 }
 
+/** Whether the camera's last orientation holds still for `ms`. */
+async function stillFor(page: Page, canvas: Locator, ms: number) {
+  const first = (await cameraState(canvas)).orientations.at(-1);
+  await page.waitForTimeout(ms);
+  const last = (await cameraState(canvas)).orientations.at(-1);
+  return !!first && !!last && angleBetween(first, last) < 1e-6;
+}
+
 const angleBetween = (a: number[], b: number[]) =>
   2 *
   Math.acos(
@@ -221,12 +229,24 @@ test.describe('3D mouse', () => {
           { timeout: 15_000 }
         )
         .toBe(true);
+      const atRelease = (await cameraState(canvas)).orientations.length;
       await sendReport(page, 2, [0, 0, 0]);
-      await page.waitForTimeout(400);
+      await expect
+        .poll(() => stillFor(page, canvas, 400), { timeout: 15_000 })
+        .toBe(true);
       const turned = await cameraState(canvas);
       const frames = turned.orientations;
       expect(frames.length).toBeGreaterThan(5);
       expect(angleBetween(frames[0]!, frames.at(-1)!)).toBeGreaterThan(0.3);
+      // The camera stops at release: at most the frames already in flight
+      // when the neutral report arrived still turn it, not a run of them.
+      const turnedAfterRelease = frames
+        .slice(atRelease)
+        .filter(
+          (frame, index) =>
+            angleBetween(frames[atRelease + index - 1]!, frame) > 1e-6
+        ).length;
+      expect(turnedAfterRelease).toBeLessThanOrEqual(3);
       // A turn about the orbit target keeps the viewing distance.
       expect(turned.distance).toBeCloseTo(before.distance, 1);
 
@@ -246,9 +266,14 @@ test.describe('3D mouse', () => {
     const canvas = await openBlock(page);
     const before = await cameraState(canvas);
 
-    // Pull toward you (report 1, +Y) for a moment.
+    // Pull toward you (report 1, +Y), held until the view has zoomed in
+    // (a fixed hold zoomed too little on a loaded runner), then let go.
     await sendReport(page, 1, [0, 350, 0]);
-    await page.waitForTimeout(300);
+    await expect
+      .poll(async () => (await cameraState(canvas)).distance, {
+        timeout: 15_000
+      })
+      .toBeLessThan(before.distance * 0.9);
     await sendReport(page, 1, [0, 0, 0]);
     await page.waitForTimeout(400);
     const zoomed = await cameraState(canvas);

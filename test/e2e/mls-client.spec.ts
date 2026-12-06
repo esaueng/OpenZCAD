@@ -46,10 +46,12 @@ async function prepare(page: Page): Promise<string[]> {
     } catch (error) {
       // The reload in smoke() can land while a prefetched chunk of the old
       // page is still in flight; Playwright then disposes its response and
-      // fulfilling it throws. That request has no page left to serve, so
-      // drop it. Any other failure still reaches the page as an aborted
-      // load, which the assertions below catch.
+      // fulfilling it throws. Abort the request rather than leave it
+      // hanging: a cancelled one is gone already, and a live one fails its
+      // load at once, which the assertions below catch. Anything else is
+      // rethrown.
       if (!/disposed|has been closed/i.test(String(error))) throw error;
+      await route.abort().catch(() => undefined);
     }
   });
   return errors;
