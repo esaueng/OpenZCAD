@@ -4,7 +4,10 @@ import {
   type AssemblyBomRowPart,
   type AssemblyRowDraw
 } from '@openzcad/document-core';
-import type { DerivedBodyRepresentation, ProjectDocument } from '@openzcad/shared';
+import type {
+  DerivedBodyRepresentation,
+  ProjectDocument
+} from '@openzcad/shared';
 import type { ConfigurationRowFailure } from '../configurationRowHealth';
 import { NO_ROW_DRAW } from '../modelExportScope';
 

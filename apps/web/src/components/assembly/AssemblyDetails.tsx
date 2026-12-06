@@ -289,8 +289,8 @@ export function JointDetails({
       {studyLocksLoop ? (
         <p className="assembly-recording" role="note">
           <span>
-            A closed loop can’t be keyed in a motion study yet: close the
-            study to move it.
+            A closed loop can’t be keyed in a motion study yet: close the study
+            to move it.
           </span>
         </p>
       ) : null}
@@ -611,12 +611,11 @@ export function ComponentDetails({
     ? model.set.joints.find((j) => j.id === link.jointId)?.name
     : undefined;
   const bodyId = model.bodyByComponent.get(component.id) ?? null;
-  // #2390: named from its body node, which a body only a pinned row
-  // builds still has, never shown as a raw body id.
+  // #2390: a body only a pinned row builds has no representation here; its
+  // body node still names it, never its raw id.
   const bodyName = bodyId
-    ? findBodyNode(document, bodyId)?.name.trim() ||
-      ownEntry(document.derived.bodyRepresentations, bodyId)?.name ||
-      bodyId
+    ? (ownEntry(document.derived.bodyRepresentations, bodyId)?.name ??
+      (findBodyNode(document, bodyId)?.name.trim() || bodyId))
     : null;
   const sameSource = model.set.components.filter(
     (part) => part.bodyId === component.bodyId

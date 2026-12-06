@@ -80,7 +80,10 @@ function fixture(active: 'narrow' | 'wide') {
     (feature) => feature.bodyId === lug
   )!.featureId;
   const column = { kind: 'suppression' as const, featureId: lugFeature };
-  document = createConfigurations(document, { rowId: 'narrow', name: 'Narrow' });
+  document = createConfigurations(document, {
+    rowId: 'narrow',
+    name: 'Narrow'
+  });
   document = addConfigurationColumn(document, { column });
   document = addConfigurationRow(document, { rowId: 'wide', name: 'Wide' });
   document = setConfigurationCell(document, {
@@ -233,9 +236,10 @@ describe('AS03 BOM of parts pinned to another configuration (#2390)', () => {
       ['Base (Narrow)', 2, 'ready'],
       ['Indicator lug', 1, 'missing']
     ]);
-    expect(rows[0]!.instances.map((instance) => instance.componentId)).toEqual(
-      ['c_base', 'c_copy']
-    );
+    expect(rows[0]!.instances.map((instance) => instance.componentId)).toEqual([
+      'c_base',
+      'c_copy'
+    ]);
   });
 
   it('counts a standard part by its designation whichever row shows it', () => {

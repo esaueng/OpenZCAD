@@ -3,7 +3,10 @@ import {
   assemblyRowDrawnParts,
   type AssemblyBomRowPart
 } from '@openzcad/document-core';
-import type { DerivedBodyRepresentation, ProjectDocument } from '@openzcad/shared';
+import type {
+  DerivedBodyRepresentation,
+  ProjectDocument
+} from '@openzcad/shared';
 import type { ConfigurationRowGeometry } from '../configurationRowGeometry';
 import type { ConfigurationRowHealth } from '../configurationRowHealth';
 import {
