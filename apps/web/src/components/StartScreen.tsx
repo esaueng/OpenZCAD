@@ -1455,9 +1455,18 @@ export function StartScreen({
   const projectNames = new Map(
     projects.map((project) => [project.projectId as string, project.name])
   );
-  /** The id a recovery copy was made from; null for an ordinary project. */
-  const recoveryOriginalId = (project: ProjectSummary): string | null =>
-    recoveryCopies.get(project.projectId) ?? null;
+  /**
+   * The id a recovery copy was made from, while that project is listed under
+   * it; null otherwise. A record whose original has gone, or taken another id
+   * (saved to the account), is ignored: the link is lost quietly, never shown
+   * half-made.
+   */
+  const recoveryOriginalId = (project: ProjectSummary): string | null => {
+    const original = recoveryCopies.get(project.projectId);
+    return original !== undefined && projectNames.has(original)
+      ? original
+      : null;
+  };
   // Keyed by the original's project id, as recorded when the copy was made:
   // a title never makes a project a recovery copy (#2148).
   const recoveryCounts = new Map<string, number>();
@@ -1467,13 +1476,10 @@ export function StartScreen({
       recoveryCounts.set(original, (recoveryCounts.get(original) ?? 0) + 1);
     }
   }
-  /**
-   * A recovery copy's original, by its current name ('' when it is no longer
-   * listed); null for an ordinary project.
-   */
+  /** A recovery copy's original, by its current name; null otherwise. */
   const recoveryCopyOf = (project: ProjectSummary): string | null => {
     const original = recoveryOriginalId(project);
-    return original === null ? null : (projectNames.get(original) ?? '');
+    return original === null ? null : (projectNames.get(original) ?? null);
   };
 
   const needsDecision = (project: ProjectSummary) =>
@@ -2734,8 +2740,8 @@ export function StartScreen({
     const conflicted = conflictedProjectIds.has(project.projectId);
     const syncEntry = syncEntryById.get(project.projectId);
     const recoveryOf = recoveryCopyOf(project);
-    const copies =
-      recoveryOf === null ? (recoveryCounts.get(project.projectId) ?? 0) : 0;
+    // A recovery copy can have copies of its own (taken over again).
+    const copies = recoveryCounts.get(project.projectId) ?? 0;
     // Stored in a format this build cannot open (end-to-end encrypted, ADR-024
     // Phase 4): shown locked, never loaded, and offered only shelf actions.
     const locked = projectNeedsUpdate(project);
@@ -2850,11 +2856,7 @@ export function StartScreen({
                   className="start-tile-mark"
                   role="img"
                   aria-label="Recovery copy"
-                  title={
-                    recoveryOf
-                      ? `Recovery copy of ${recoveryOf}`
-                      : 'Recovery copy'
-                  }
+                  title={`Recovery copy of ${recoveryOf}`}
                 >
                   <History size={11} aria-hidden="true" />
                 </span>
@@ -2991,11 +2993,7 @@ export function StartScreen({
           : plaintext
             ? NOT_ENCRYPTED_LABEL.toLowerCase()
             : null,
-      recoveryOf !== null && !trashed
-        ? recoveryOf
-          ? `recovery copy of ${recoveryOf}`
-          : 'recovery copy'
-        : null,
+      recoveryOf !== null && !trashed ? `recovery copy of ${recoveryOf}` : null,
       sharingTag ? sharingTag.spoken : null,
       localOnly && !trashed && !syncEntry && !conflicted
         ? 'on this device only'

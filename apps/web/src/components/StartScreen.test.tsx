@@ -998,10 +998,14 @@ describe('StartScreen cloud project status', () => {
       revisionCount: 1,
       updatedAt: '2026-10-05T05:00:00Z'
     };
-    // Its original is no longer listed.
-    const recoveryCopies = new Map([[project.projectId, 'project_gone']]);
+    const original = {
+      ...localProject,
+      projectId: toProjectId('project_original'),
+      name: 'Bracket'
+    };
+    const recoveryCopies = new Map([[project.projectId, original.projectId]]);
     const { unmount } = renderStartScreen({
-      projects: [project],
+      projects: [project, original],
       recoveryCopies
     });
     expect(
@@ -1009,7 +1013,7 @@ describe('StartScreen cloud project status', () => {
     ).not.toHaveTextContent('save');
     unmount();
     localStorage.setItem('openzcad.start.layout', 'list');
-    renderStartScreen({ projects: [project], recoveryCopies });
+    renderStartScreen({ projects: [project, original], recoveryCopies });
     localStorage.removeItem('openzcad.start.layout');
     const tile = screen.getByText(project.name).closest('button')!;
     expect(tile).toHaveTextContent('1 save');
@@ -1654,6 +1658,61 @@ describe('StartScreen shelf filters, order and layout', () => {
       [toProjectId('account_kept')],
       [toProjectId('account_orig')]
     ]);
+  });
+
+  // Review of #2792: saving only the original moves it to a new id; the copy
+  // left behind loses its mark quietly rather than keep a half link.
+  it('drops the recovery mark when only the original is saved to the account', () => {
+    renderStartScreen({
+      projects: [
+        part('account_orig', 'Saved part', '2026-08-01T00:00:00.000Z'),
+        part('device_kept', 'Saved part (copy)', '2026-08-02T00:00:00.000Z')
+      ],
+      recoveryCopies: new Map([['device_kept', 'device_orig']])
+    });
+    expect(screen.queryByRole('img', { name: 'Recovery copy' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /recovery cop/ })).toBeNull();
+    expect(
+      within(screen.getByRole('group', { name: 'Show projects' })).queryByRole(
+        'button',
+        { name: /Needs attention/ }
+      )
+    ).toBeNull();
+  });
+
+  // Review of #2792: a recovery copy taken over again has a copy of its own,
+  // and says so like any other original.
+  it('counts the recovery copies of a recovery copy', () => {
+    renderStartScreen({
+      projects: [
+        part('project_orig', 'Bracket', '2026-08-01T00:00:00.000Z'),
+        part('project_first', 'Bracket (copy)', '2026-08-02T00:00:00.000Z'),
+        part(
+          'project_second',
+          'Bracket (copy) (copy)',
+          '2026-08-03T00:00:00.000Z'
+        )
+      ],
+      recoveryCopies: new Map([
+        ['project_first', 'project_orig'],
+        ['project_second', 'project_first']
+      ])
+    });
+    expect(
+      screen.getByRole('button', {
+        name: 'Show Bracket with its 1 recovery copy'
+      })
+    ).toBeVisible();
+    expect(
+      screen.getByRole('button', {
+        name: 'Show Bracket (copy) with its 1 recovery copy'
+      })
+    ).toBeVisible();
+    expect(
+      screen
+        .getAllByRole('img', { name: 'Recovery copy' })
+        .map((mark) => mark.getAttribute('title'))
+    ).toEqual(['Recovery copy of Bracket', 'Recovery copy of Bracket (copy)']);
   });
 
   // #2148: a title is not provenance. A project renamed to look like a

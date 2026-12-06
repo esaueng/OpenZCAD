@@ -320,6 +320,7 @@ describe('the compact library', () => {
         {...given}
         projects={[
           pinnedBracket,
+          gear,
           project('project_recovered', 'Gear (Recovery)'),
           old
         ]}
