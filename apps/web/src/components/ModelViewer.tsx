@@ -163,6 +163,7 @@ import {
   type FaceSetTicks,
   screenDragAxis,
   screenDragValue,
+  rayAxisTravel,
   type ScreenDragAxis,
   GestureRouter,
   HudLayer,
@@ -4981,6 +4982,14 @@ export function ModelViewer({
       initialRadius: number;
       /** Pressed while its release validated (`onRetakeLockedHandle`). */
       retaken: boolean;
+      /**
+       * Where the press's ray met the handle's radial line, less the radial
+       * delta the handle stood at: the pointer's own ray then places the
+       * handle (`rayAxisTravel`). Null where the line is too foreshortened
+       * to read that way, and the screen mapping above answers instead.
+       */
+      grabTravel: number | null;
+      fallbackPixelsPerUnit: number;
     } | null = null;
     /**
      * Disposable visual-only projection for a recognized cylinder profile. Pointer
@@ -9561,6 +9570,18 @@ export function ModelViewer({
         updateMeasurePreview(event);
         return;
       }
+      if (
+        cylinderRadiusHandleRef.current?.locked ||
+        offsetHandleRef.current?.locked
+      ) {
+        // A released radius or face drag is being checked: the body on
+        // screen is its let-go preview, not geometry a click can pick, so
+        // nothing on it lights. Lighting it tinted the waiting preview as
+        // the pointer crossed the part (user recording, 2026-12). The
+        // locked handle above still answers its own hover.
+        applyHover(null);
+        return;
+      }
       // A ghost plane under the cursor owns the hover wherever its click
       // would win (see ghostPlaneTakesPick): the click will start a sketch
       // on it, not select the face.
@@ -13089,10 +13110,26 @@ export function ModelViewer({
           const projected =
             dx * cylinderRadiusDrag.directionX +
             dy * cylinderRadiusDrag.directionY;
+          // The handle sits where the pointer's ray meets its radial line,
+          // so it stays under the hand as the wall grows toward the camera.
+          // The press-time screen scale left it drifting well off the
+          // pointer at large sizes, with its label under the cursor.
+          if (cylinderRadiusDrag.grabTravel !== null) setRayFromEvent(event);
+          const rayDelta =
+            cylinderRadiusDrag.grabTravel === null
+              ? null
+              : rayAxisTravel(
+                  context.raycaster.ray,
+                  rig.origin,
+                  rig.direction,
+                  cylinderRadiusDrag,
+                  cylinderRadiusDrag.grabTravel
+                );
           const accumulatedDelta =
+            rayDelta ??
             cylinderRadiusDrag.initialRadius -
-            cylinderRadiusDrag.originalRadius +
-            projected / cylinderRadiusDrag.pixelsPerUnit;
+              cylinderRadiusDrag.originalRadius +
+              projected / cylinderRadiusDrag.pixelsPerUnit;
           const raw = radiusFromRadialDelta(
             cylinderRadiusDrag.originalRadius,
             accumulatedDelta
@@ -13814,6 +13851,14 @@ export function ModelViewer({
             armedCylinderRig.group.position,
             armedCylinderRig.direction
           );
+          const initialRadius = armedCylinderRig.value();
+          const pressTravel = rayAxisTravel(
+            context.raycaster.ray,
+            armedCylinderRig.origin,
+            armedCylinderRig.direction,
+            screen,
+            0
+          );
           cylinderRadiusDrag = {
             pointerId: event.pointerId,
             startX: event.clientX,
@@ -13844,8 +13889,13 @@ export function ModelViewer({
               cylinderTarget.radialDirection.z
             ),
             originalRadius: cylinderTarget.originalRadius,
-            initialRadius: armedCylinderRig.value(),
-            retaken: cylinderTarget.locked === true
+            initialRadius,
+            retaken: cylinderTarget.locked === true,
+            grabTravel:
+              pressTravel === null
+                ? null
+                : pressTravel - (initialRadius - cylinderTarget.originalRadius),
+            fallbackPixelsPerUnit: screen.fallbackPixelsPerUnit
           };
           beginCylinderRadiusProxy(cylinderTarget);
           cylinderRadiusDragActiveRef.current = true;

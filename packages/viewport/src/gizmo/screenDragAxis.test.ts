@@ -1,7 +1,11 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { VIEW_DIRECTIONS } from '../camera/views';
-import { screenDragAxis, screenDragValue } from './screenDragAxis';
+import {
+  rayAxisTravel,
+  screenDragAxis,
+  screenDragValue
+} from './screenDragAxis';
 
 /**
  * The face-offset arrow's drag sign, pinned against real three.js cameras in
@@ -139,5 +143,80 @@ describe('screenDragAxis', () => {
     expect(screenDragValue(axis, 0, -50)).toBeLessThanOrEqual(
       50 / (scale * 0.6) + 1e-9
     );
+  });
+});
+
+describe('rayAxisTravel', () => {
+  // A cylinder wall picked on its camera side, its radial direction leaning
+  // toward the viewer: the case where a grown handle drifted off the hand.
+  const camera = perspectiveFrom(new THREE.Vector3(-1, -1.2, 0.8));
+  const origin = new THREE.Vector3(30, 10, 20);
+  const direction = new THREE.Vector3(-1, -0.25, 0).normalize();
+  const headOn =
+    VIEWPORT.height /
+    (2 *
+      Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) *
+      camera.position.distanceTo(origin));
+  const toClient = (point: THREE.Vector3) => {
+    const ndc = point.clone().project(camera);
+    return {
+      x: ((ndc.x + 1) / 2) * VIEWPORT.width,
+      y: ((1 - ndc.y) / 2) * VIEWPORT.height
+    };
+  };
+  const rayAt = (client: { x: number; y: number }) => {
+    const raycaster = new THREE.Raycaster();
+    raycaster.setFromCamera(
+      new THREE.Vector2(
+        (client.x / VIEWPORT.width) * 2 - 1,
+        1 - (client.y / VIEWPORT.height) * 2
+      ),
+      camera
+    );
+    return raycaster.ray;
+  };
+
+  it('keeps a handle under the pointer where the screen scale drifts', () => {
+    const axis = screenDragAxis(origin, direction, camera, VIEWPORT, headOn);
+    const press = toClient(origin);
+    const grab = rayAxisTravel(rayAt(press), origin, direction, axis, 0)!;
+    expect(grab).toBeCloseTo(0, 6);
+    // The pointer lands where the handle drawn at +40 mm sits on screen.
+    const held = toClient(origin.clone().addScaledVector(direction, 40));
+    const travel = rayAxisTravel(rayAt(held), origin, direction, axis, grab);
+    expect(travel).toBeCloseTo(40, 4);
+    // The press-time linearisation reads the same pointer differently: the
+    // handle it placed stood visibly off the pointer.
+    const linear = screenDragValue(axis, held.x - press.x, held.y - press.y);
+    expect(Math.abs(linear - 40)).toBeGreaterThan(4);
+  });
+
+  it('keeps the offset the hand grabbed the handle at', () => {
+    const axis = screenDragAxis(origin, direction, camera, VIEWPORT, headOn);
+    // Pressed 5 mm along from the handle, which stood at +10 mm.
+    const pressed = rayAxisTravel(
+      rayAt(toClient(origin.clone().addScaledVector(direction, 15))),
+      origin,
+      direction,
+      axis,
+      0
+    )!;
+    const grab = pressed - 10;
+    const travel = rayAxisTravel(
+      rayAt(toClient(origin.clone().addScaledVector(direction, 35))),
+      origin,
+      direction,
+      axis,
+      grab
+    );
+    expect(travel).toBeCloseTo(30, 4);
+  });
+
+  it('leaves a line too foreshortened to read to the floored screen mapping', () => {
+    const towardCamera = camera.position.clone().sub(origin).normalize();
+    const axis = screenDragAxis(origin, towardCamera, camera, VIEWPORT, headOn);
+    expect(
+      rayAxisTravel(rayAt(toClient(origin)), origin, towardCamera, axis, 0)
+    ).toBeNull();
   });
 });
