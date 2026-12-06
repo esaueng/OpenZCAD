@@ -120,7 +120,7 @@ import {
 } from './lib/topologyReferenceRepairs';
 import {
   fragileAdvisoryDelivery,
-  fragileSelectionAdvisory
+  fragileSelectionNotice
 } from './lib/fragileSelections';
 import {
   parameterMinimums,
@@ -13885,9 +13885,9 @@ export function App() {
     after: ProjectDocument,
     derived: ProjectDocument['derived'] | undefined
   ): void {
-    let advisory: string | null = null;
+    let notice: { message: string; keys: string[] } | null = null;
     try {
-      advisory = fragileSelectionAdvisory(before, after, {
+      notice = fragileSelectionNotice(before, after, {
         ...(derived ? { derived } : {}),
         carried: new Set(
           derived?.edgeHashRepairs?.map((repair) => repair.featureId) ?? []
@@ -13896,20 +13896,24 @@ export function App() {
     } catch {
       // Advice only: the commit has already landed.
     }
-    if (advisory) {
-      // Each distinct advisory once per project per session
+    if (notice) {
+      // A pick (step and body) toasts once per project per session
       // (`fragileAdvisoryDelivery`); a repeat goes to the log alone, and
       // Diagnostics lists the steps.
       if (
         fragileAdvisoryDelivery(
           fragileAdvisoryToldRef.current,
           after.projectId,
-          advisory
+          notice.keys
         ) === 'toast'
       )
-        announce(advisory);
+        announce(notice.message);
       else
-        recordActivity({ level: 'ready', source: 'notice', message: advisory });
+        recordActivity({
+          level: 'ready',
+          source: 'notice',
+          message: notice.message
+        });
     }
     const manager = managerRef.current;
     if (!derived || !manager) return;

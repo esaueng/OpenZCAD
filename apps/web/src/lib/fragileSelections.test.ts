@@ -20,6 +20,7 @@ import {
 import {
   fragileAdvisoryDelivery,
   fragileSelectionAdvisory,
+  fragileSelectionNotice,
   fragileSelectionSteps,
   fragileSelectionSummary,
   hashOnlySelections
@@ -224,27 +225,61 @@ describe('the advisory a commit earns', () => {
 // Beta recording, 2026-12: every direct edit raised the same notice again,
 // "Offset face" and then "Resize Cylinder", over the next drag.
 describe('fragileAdvisoryDelivery', () => {
-  const offset =
-    '“Offset face”: this selection has no stable name, so it may need re-picking if earlier steps change.';
-  const resize =
-    '“Resize Cylinder”: this selection has no stable name, so it may need re-picking if earlier steps change.';
-  const fillet =
-    '“Fillet 2”: this selection has no stable name, so it may need re-picking if earlier steps change.';
+  const offsetUnion = 'Offset face\u0000body_union';
+  const offsetBracket = 'Offset face\u0000body_bracket';
+  const resizeUnion = 'Resize Cylinder\u0000body_union';
+  const fillet = 'Fillet 2\u0000feat_fillet';
 
-  it('raises a repeated advisory once per project, then only logs it', () => {
+  it('raises a repeated pick once per project, then only logs it', () => {
     const told = new Set<string>();
-    expect(fragileAdvisoryDelivery(told, 'project-a', offset)).toBe('toast');
-    expect(fragileAdvisoryDelivery(told, 'project-a', offset)).toBe('log');
-    expect(fragileAdvisoryDelivery(told, 'project-a', offset)).toBe('log');
-    expect(fragileAdvisoryDelivery(told, 'project-b', offset)).toBe('toast');
+    expect(fragileAdvisoryDelivery(told, 'project-a', [offsetUnion])).toBe(
+      'toast'
+    );
+    expect(fragileAdvisoryDelivery(told, 'project-a', [offsetUnion])).toBe(
+      'log'
+    );
+    expect(fragileAdvisoryDelivery(told, 'project-b', [offsetUnion])).toBe(
+      'toast'
+    );
   });
 
-  it('still raises a different pick’s advisory in the same project', () => {
+  it('still raises another body, another step, or a new pick among old ones', () => {
     // Review of #2780: a project-wide slot let a cylinder resize silence a
-    // later fillet's unnamed edge on another body.
+    // later fillet's unnamed edge, and keying on the sentence let one
+    // "Offset face" silence another on a different body.
     const told = new Set<string>();
-    expect(fragileAdvisoryDelivery(told, 'project-a', resize)).toBe('toast');
-    expect(fragileAdvisoryDelivery(told, 'project-a', fillet)).toBe('toast');
-    expect(fragileAdvisoryDelivery(told, 'project-a', resize)).toBe('log');
+    expect(fragileAdvisoryDelivery(told, 'project-a', [resizeUnion])).toBe(
+      'toast'
+    );
+    expect(fragileAdvisoryDelivery(told, 'project-a', [fillet])).toBe('toast');
+    expect(fragileAdvisoryDelivery(told, 'project-a', [offsetUnion])).toBe(
+      'toast'
+    );
+    expect(fragileAdvisoryDelivery(told, 'project-a', [offsetBracket])).toBe(
+      'toast'
+    );
+    // Two picks in one commit: one already told, one new.
+    expect(
+      fragileAdvisoryDelivery(told, 'project-a', [
+        offsetUnion,
+        'Offset face\u0000body_third'
+      ])
+    ).toBe('toast');
+    expect(
+      fragileAdvisoryDelivery(told, 'project-a', [resizeUnion, offsetBracket])
+    ).toBe('log');
+  });
+
+  it('keys each reported step by its name and the body it edits', () => {
+    const { document, boxId } = box();
+    const notice = fragileSelectionNotice(
+      document,
+      drilled(document, boxId, 11, false)
+    );
+    expect(notice?.message).toBe(
+      fragileSelectionAdvisory(document, drilled(document, boxId, 11, false))
+    );
+    expect(notice?.keys).toHaveLength(1);
+    expect(notice?.keys[0]?.startsWith('Hole\u0000')).toBe(true);
   });
 });

@@ -109,6 +109,24 @@ export function fragileSelectionAdvisory(
     carried?: ReadonlySet<FeatureId>;
   } = {}
 ): string | null {
+  return fragileSelectionNotice(before, after, options)?.message ?? null;
+}
+
+/**
+ * {@link fragileSelectionAdvisory} with the picks it is about: one key per
+ * reported step, its name and the body it edits (`targetBodyId`, else the
+ * step itself). Repeating one edit on one body (another "Offset face" on
+ * `Union 1`) yields the same key; the same kind of edit on another body, or
+ * another step, yields a new one (`fragileAdvisoryDelivery`).
+ */
+export function fragileSelectionNotice(
+  before: ProjectDocument,
+  after: ProjectDocument,
+  options: {
+    derived?: DerivedState;
+    carried?: ReadonlySet<FeatureId>;
+  } = {}
+): { message: string; keys: string[] } | null {
   let stored = after;
   const repair = options.derived
     ? topologyReferenceRepairCommand(after, options.derived)
@@ -130,41 +148,47 @@ export function fragileSelectionAdvisory(
       key(feature.data)
     ])
   );
-  const names = listFeaturesInOrder(stored)
-    .filter((feature) => {
-      const now = key(feature.data);
-      return (
-        now !== '' &&
-        !options.carried?.has(feature.featureId) &&
-        previous.get(feature.featureId) !== now
-      );
-    })
-    .map((feature) => feature.name);
-  if (names.length === 0) return null;
-  return names.length === 1
-    ? `“${names[0]}”: this selection has no stable name, so it may need re-picking if earlier steps change.`
-    : `${names.length} steps store selections with no stable name, so they may need re-picking if earlier steps change.`;
+  const steps = listFeaturesInOrder(stored).filter((feature) => {
+    const now = key(feature.data);
+    return (
+      now !== '' &&
+      !options.carried?.has(feature.featureId) &&
+      previous.get(feature.featureId) !== now
+    );
+  });
+  if (steps.length === 0) return null;
+  const names = steps.map((feature) => feature.name);
+  const message =
+    names.length === 1
+      ? `“${names[0]}”: this selection has no stable name, so it may need re-picking if earlier steps change.`
+      : `${names.length} steps store selections with no stable name, so they may need re-picking if earlier steps change.`;
+  const keys = steps.map((feature) => {
+    const target = (feature.data as { targetBodyId?: unknown }).targetBodyId;
+    return `${feature.name}\u0000${typeof target === 'string' ? target : feature.featureId}`;
+  });
+  return { message, keys };
 }
 
 /**
- * Whether a commit's {@link fragileSelectionAdvisory} is raised as a toast or
- * only logged, and records it as told.
+ * Whether a commit's {@link fragileSelectionNotice} is raised as a toast or
+ * only logged, and records its picks as told.
  *
  * Every direct edit on a face with no lineage name stores a hash-only pick,
- * so repeating one edit (a step named "Offset face" again and again) raised
- * the same sentence after each commit, standing over the next drag (beta
- * recording, 2026-12). Each distinct advisory is said once per project per
- * session; a repeat goes to the activity log alone, and Diagnostics lists the
- * steps. A different advisory (another step's name, a different operation)
- * still toasts: it is news about another pick (review of #2780).
+ * so repeating one edit (an "Offset face" on the same body again and again)
+ * raised the same sentence after each commit, standing over the next drag
+ * (beta recording, 2026-12). A commit toasts when any pick it reports is new
+ * to this project this session; when every one repeats a step and body
+ * already told, it goes to the activity log alone, and Diagnostics lists the
+ * steps. The same kind of edit on another body, or another step, is news
+ * about another pick and still toasts (review of #2780).
  */
 export function fragileAdvisoryDelivery(
   told: Set<string>,
   projectId: string,
-  advisory: string
+  keys: readonly string[]
 ): 'toast' | 'log' {
-  const key = `${projectId}\n${advisory}`;
-  if (told.has(key)) return 'log';
-  told.add(key);
-  return 'toast';
+  const scoped = keys.map((key) => `${projectId}\n${key}`);
+  const fresh = scoped.length === 0 || scoped.some((key) => !told.has(key));
+  for (const key of scoped) told.add(key);
+  return fresh ? 'toast' : 'log';
 }
