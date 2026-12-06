@@ -150,6 +150,15 @@ const FREEFORM_NEIGHBOR =
   "This face meets a fillet or freeform surface, which resizing and moving faces can't follow yet.";
 const CURVED_NEIGHBOR =
   "This face meets a curved surface that resizing and moving faces can't follow yet. Change the size on the original shape in History instead.";
+/**
+ * A local face move the kernel refused because it could not carry, or cut
+ * away and cut again, a fillet or chamfer beside the face. The app has
+ * already tried the same move placed before those blends
+ * (`offsetBeforeBlends`) by the time this is read, so the route it names is
+ * the one left: take the blends off by hand.
+ */
+export const BLENDS_NOT_CARRIED =
+  "The fillets or chamfers beside this face can't follow this move yet. Try a smaller change, or remove them, move the face, and add them back.";
 const PARTIAL_WALL =
   "This hole's wall doesn't end in full circles, which resizing can't follow yet. Change the size on the original shape in History instead.";
 /**
@@ -951,6 +960,19 @@ const TRANSLATIONS: readonly Translation[] = [
       /(?:scaled|twisted) extrusion does not support nested inner wires/i,
     sentence:
       'Twist and end scale cannot carry a profile with an island inside a hole yet.'
+  },
+  {
+    // A face move carries the blends beside the face, and the kernel tries
+    // three ways in turn: cut the band away and cut it again, translate it
+    // as a prism, move the whole blend group. It reports all three when all
+    // three fail, and the rows below used to read whichever word the last
+    // of them happened to hold ("non-degenerate" read as a collapse; an
+    // unlisted one fell to "failed internally"). The first is the cause
+    // that matters: these blends cannot be carried here. A move the kernel
+    // measured a limit for keeps its own row below, which names the limit.
+    pattern:
+      /^(?!.*would (?:collapse|reverse): a move of )resize blend: [^:]+: remove\/rebuild failed \(/i,
+    sentence: BLENDS_NOT_CARRIED
   },
   {
     pattern: /self-intersect/i,

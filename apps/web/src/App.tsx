@@ -1229,6 +1229,16 @@ import type { SketchEditValidation } from './lib/sketch/editing';
 import { useSketchFilletDraft } from './lib/sketch/useSketchFilletDraft';
 import { planFaceOffset } from './lib/interaction/faceOffsetPlan';
 import {
+  followMovedEdges,
+  previewsOffsetBeforeBlendsFirst,
+  refusalInvitesOffsetBeforeBlends,
+  rememberOffsetBeforeBlends,
+  rememberedOffsetBeforeBlends,
+  type OffsetBeforeBlends,
+  type RebuiltForFollowing,
+  type RememberedOffsetBeforeBlends
+} from './lib/interaction/offsetBeforeBlends';
+import {
   withFaceSweepReading,
   type FaceSweepReading
 } from './lib/refusalLanguage';
@@ -2525,8 +2535,10 @@ import { useProjectView } from './hooks/useProjectView';
 import { useAppSettingsSync } from './hooks/useAppSettingsSync';
 import {
   DIRECT_EDIT_BUSY,
-  useDirectEditCommit
+  useDirectEditCommit,
+  type DirectEditRoute
 } from './hooks/useDirectEditCommit';
+import { introducesBuildFailure } from './lib/directEditVerdict';
 import { useRetakenRelease } from './hooks/useRetakenRelease';
 import { useSettledFlag } from './hooks/useSettledFlag';
 import { useSteadySaveState } from './hooks/useSteadySaveState';
@@ -2984,7 +2996,35 @@ interface OffsetEditPlan {
   validationTargets?: AffectedFeatureTarget[];
   preflightRejection?: string;
   sweepReading?: () => FaceSweepReading | undefined;
+  /**
+   * The same face move placed before the fillets that end the body, for a
+   * local move the kernel refuses to carry them through
+   * (`offsetBeforeBlends`). Built only once it is wanted.
+   */
+  beforeBlends?: () => OffsetEditPlan | null;
+  /**
+   * That second route built at a smaller value of this drag, on this
+   * document: a preview tries it before the local move.
+   */
+  beforeBlendsFirst?: boolean;
+  /**
+   * On a plan that is that second route: the sentence its success message
+   * ends with, naming the fillet the row was placed before.
+   */
+  placementNote?: string;
+  /** On a plan that is that second route: the route. */
+  route?: OffsetBeforeBlends;
+  /**
+   * On a plan that is that second route: the same route with the picks of a
+   * fillet that lost its edge to the move rewritten (`followMovedEdges`).
+   */
+  follow?: (
+    refused: RebuiltForFollowing
+  ) => OffsetEditPlan | 'needs-topology' | null;
 }
+
+/** More rebuilds than any run of fillets needs; a bound, not a budget. */
+const OFFSET_BEFORE_BLENDS_REBUILDS = 8;
 
 interface OffsetPreviewCandidate {
   selectionKey: string;
@@ -3002,6 +3042,12 @@ interface OffsetPreviewCandidate {
   preflightRejection?: string;
   /** The display mesh's view of the path, read only after a collision refusal. */
   sweepReading?: () => FaceSweepReading | undefined;
+  /** The plan's second route (`OffsetEditPlan.beforeBlends`). */
+  beforeBlends?: () => OffsetEditPlan | null;
+  /** `OffsetEditPlan.beforeBlendsFirst`. */
+  beforeBlendsFirst?: boolean;
+  /** Set once the candidate is that route (`OffsetEditPlan.placementNote`). */
+  placementNote?: string;
   /**
    * A face set's leading-plane frame: the faces it moves. The rest of the
    * set stays where it is on the source body. Absent: every face moves.
@@ -5697,6 +5743,14 @@ export function App() {
   /** Latest pointer/entry value stays transient until an exact frame lands. */
   const offsetPreviewValueRef = useRef<number | null>(null);
   /**
+   * What this drag found of the pick whose offset built only before the
+   * fillets that end its body (`RememberedOffsetBeforeBlends`). Dropped when
+   * the pick is put down.
+   */
+  const offsetBeforeBlendsRef = useRef<RememberedOffsetBeforeBlends | null>(
+    null
+  );
+  /**
    * The offset the viewer's own mesh proxy draws the offset face at, as the
    * viewer reports it (`onOffsetProxyShown`); null while it draws the part.
    */
@@ -7262,7 +7316,9 @@ export function App() {
               ...(plan.preflightRejection
                 ? { preflightRejection: plan.preflightRejection }
                 : {}),
-              ...(plan.sweepReading ? { sweepReading: plan.sweepReading } : {})
+              ...(plan.sweepReading ? { sweepReading: plan.sweepReading } : {}),
+              ...(plan.beforeBlends ? { beforeBlends: plan.beforeBlends } : {}),
+              ...(plan.beforeBlendsFirst ? { beforeBlendsFirst: true } : {})
             }
           : null;
       },
@@ -7270,18 +7326,98 @@ export function App() {
         if (candidate.preflightRejection) {
           throw new Error(candidate.preflightRejection);
         }
-        const derived = await geometry.previewGeometry(candidate.document, {
-          signal,
-          deferTopology: true,
-          prepareBodyId: candidate.bodyId,
-          // Built like the release check, so preview and commit agree.
-          proposeCarry: true
-        });
-        const live = managerRef.current;
-        const documentMoved =
-          !live ||
-          live.document.projectId !== candidate.baseProjectId ||
-          live.document.version !== candidate.baseVersion;
+        const preview = (document: ProjectDocument, topology = false) =>
+          geometry.previewGeometry(document, {
+            signal,
+            ...(topology ? {} : { deferTopology: true }),
+            prepareBodyId: candidate.bodyId,
+            // Built like the release check, so preview and commit agree.
+            proposeCarry: true
+          });
+        const moved = () => {
+          const live = managerRef.current;
+          return (
+            !live ||
+            live.document.projectId !== candidate.baseProjectId ||
+            live.document.version !== candidate.baseVersion
+          );
+        };
+        // The same move placed before the fillets beside the face. When it
+        // builds, the candidate becomes that route, so the frame shown is
+        // the edit it names; when it does not, nothing of it is kept.
+        const beforeBlends = async () => {
+          const base = managerRef.current?.document;
+          if (!base || !candidate.beforeBlends || moved()) return null;
+          try {
+            let plan = candidate.beforeBlends();
+            for (
+              let rebuilds = 0;
+              plan && rebuilds < OFFSET_BEFORE_BLENDS_REBUILDS;
+              rebuilds += 1
+            ) {
+              plan.command.validate(base);
+              const document = plan.command.apply(base);
+              const rebuilt = await preview(document);
+              if (
+                !offsetPreviewRejection({
+                  label: plan.command.label,
+                  bodyId: plan.bodyId,
+                  command: plan.command,
+                  ...(plan.validationTargets
+                    ? { validationTargets: plan.validationTargets }
+                    : {}),
+                  derived: rebuilt,
+                  documentMoved: moved()
+                }) &&
+                // Placed earlier in history, the route replays features the
+                // local move never touched: none of them may stop building.
+                !introducesBuildFailure(base.derived, rebuilt)
+              ) {
+                candidate.command = plan.command;
+                candidate.document = document;
+                candidate.label = plan.command.label;
+                candidate.successMessage = plan.successMessage;
+                if (plan.validationTargets)
+                  candidate.validationTargets = plan.validationTargets;
+                if (plan.placementNote)
+                  candidate.placementNote = plan.placementNote;
+                delete candidate.sweepReading;
+                delete candidate.beforeBlends;
+                if (plan.route)
+                  offsetBeforeBlendsRef.current = rememberOffsetBeforeBlends(
+                    offsetBeforeBlendsRef.current,
+                    {
+                      key: candidate.selectionKey,
+                      projectId: candidate.baseProjectId,
+                      version: candidate.baseVersion,
+                      offset: candidate.offset
+                    },
+                    plan.route
+                  );
+                return rebuilt;
+              }
+              if (moved()) return null;
+              // A fillet that lost its edge to the move is told which edge
+              // it is now. A drag frame defers the topology that shows it,
+              // so that one frame is rebuilt with it.
+              let next = plan.follow?.(rebuilt) ?? null;
+              if (next === 'needs-topology') {
+                rebuilds += 1;
+                next = plan.follow?.(await preview(document, true)) ?? null;
+              }
+              plan = next === 'needs-topology' ? null : next;
+            }
+          } catch (error) {
+            if (signal.aborted) throw error;
+          }
+          return null;
+        };
+        if (candidate.beforeBlendsFirst) {
+          const routed = await beforeBlends();
+          if (routed) return routed;
+        }
+        const derived = await preview(candidate.document);
+        const documentMoved = moved();
         const rejection = offsetPreviewRejection({
           label: candidate.label,
           bodyId: candidate.bodyId,
@@ -7292,6 +7428,18 @@ export function App() {
           derived,
           documentMoved
         });
+        // A local move refused for the fillets beside the face is tried once
+        // more before them; when that is refused too, the first refusal
+        // stands.
+        if (
+          rejection &&
+          !documentMoved &&
+          !candidate.beforeBlendsFirst &&
+          refusalInvitesOffsetBeforeBlends(rejection)
+        ) {
+          const routed = await beforeBlends();
+          if (routed) return routed;
+        }
         if (rejection) {
           // The whole diagnostic crosses the async boundary — its category,
           // the kernel's words and any limit — not just its sentence. A
@@ -27283,6 +27431,9 @@ export function App() {
     offsetLeadPreview.clear();
     setPreviewDeferred(false);
     offsetPreviewValueRef.current = null;
+    // Putting the pick down forgets what its last drag found, so a pick
+    // taken up again starts from the local move.
+    offsetBeforeBlendsRef.current = null;
     setLastValidPreview(null);
   }, [offsetInteractionKey, offsetPreview, offsetLeadPreview]);
 
@@ -36841,6 +36992,8 @@ export function App() {
     // canceled gesture left it latched until the next one of those.
     setPreviewDeferred(false);
     offsetPreviewValueRef.current = null;
+    // A canceled drag leaves nothing for the next one to start from.
+    offsetBeforeBlendsRef.current = null;
     const current = interactionRef.current;
     if (current.mode === 'face' && current.op === 'offset-face') {
       // Re-selecting the same semantic target resets the existing lifecycle
@@ -37294,12 +37447,52 @@ export function App() {
           : {})
       };
     }
+    const known = rememberedOffsetBeforeBlends(offsetBeforeBlendsRef.current, {
+      key: faceOffsetPlanKey(current) ?? '',
+      projectId: base.projectId,
+      version: base.version
+    });
+    const routedPlan = (route: OffsetBeforeBlends): OffsetEditPlan => {
+      const placementNote = ` Placed before ${route.before.name}, which rebuilt on the moved face.`;
+      return {
+        command: route.command,
+        bodyId,
+        editedFeatureId: null,
+        successMessage: `${documentOffsetMessage(base, offset)}${placementNote}`,
+        placementNote,
+        // Every feature the earlier row replays under must still build.
+        validationTargets: affectedFeatureTargets(
+          route.command.apply(base),
+          route.featureId
+        ),
+        route,
+        follow: (refused) => {
+          const next = followMovedEdges(route, base, refused);
+          return next === null || next === 'needs-topology'
+            ? next
+            : routedPlan(next);
+        }
+      };
+    };
+    const beforeBlends = plan.beforeBlends
+      ? (): OffsetEditPlan | null => {
+          const route = plan.beforeBlends?.(known?.reuse);
+          return route ? routedPlan(route) : null;
+        }
+      : undefined;
     return {
       command: plan.command,
       bodyId,
       editedFeatureId: null,
       successMessage: documentOffsetMessage(base, offset),
-      ...(plan.sweepReading ? { sweepReading: plan.sweepReading } : {})
+      ...(plan.sweepReading ? { sweepReading: plan.sweepReading } : {}),
+      ...(beforeBlends ? { beforeBlends } : {}),
+      // Once the second route has built for this pick, the rest of the drag
+      // at that value or beyond previews it first: the local move would only
+      // be refused again before the same answer.
+      ...(beforeBlends && previewsOffsetBeforeBlendsFirst(known, offset)
+        ? { beforeBlendsFirst: true }
+        : {})
     };
   }
 
@@ -37498,10 +37691,13 @@ export function App() {
           ? offsetPreview.running.document
           : reusableOffsetPreviewRef.current?.candidate
         : undefined);
+    // A frame that showed the move placed before the fillets is not reused:
+    // every release tries the local move first, whatever the drag found.
     const reuse =
       !rimChoice &&
       candidate &&
       candidate.offset === offset &&
+      candidate.placementNote === undefined &&
       previewSelectionIsCurrent(candidate)
         ? candidate
         : null;
@@ -37519,7 +37715,7 @@ export function App() {
     }
     // A plain face offset released from a Total reading names that Total
     // beside the change its history row records.
-    const successMessage =
+    const totalMessage =
       plan.editedFeatureId === null &&
       options?.total !== undefined &&
       !current.target.offsetFaceSet
@@ -37528,16 +37724,46 @@ export function App() {
             offset,
             options.total
           )
-        : reuse
-          ? reuse.successMessage
-          : plan.successMessage;
+        : null;
+    const successMessage =
+      totalMessage ?? (reuse ? reuse.successMessage : plan.successMessage);
+    // The second route says what the first would have, and where it landed.
+    const asRoute = (route: OffsetEditPlan): DirectEditRoute => ({
+      command: route.command,
+      successMessage:
+        totalMessage !== null
+          ? `${totalMessage}${route.placementNote ?? ''}`
+          : route.successMessage,
+      ...(route.validationTargets
+        ? { validationTargets: route.validationTargets }
+        : {}),
+      retry: (refused) => {
+        const next = route.follow?.(refused);
+        return next && next !== 'needs-topology' ? asRoute(next) : null;
+      }
+    });
+    const secondRoute = plan.beforeBlends;
     void executeValidatedDirectEdit(
       reuse ? reuse.command : plan.command,
       reuse ? reuse.bodyId : plan.bodyId,
       successMessage,
       offset,
       undefined,
-      reuse ? reuse.validationTargets : plan.validationTargets
+      reuse ? reuse.validationTargets : plan.validationTargets,
+      undefined,
+      secondRoute
+        ? {
+            applies: refusalInvitesOffsetBeforeBlends,
+            build: () => {
+              const route = secondRoute();
+              return route ? asRoute(route) : null;
+            },
+            // Its row ids are the document's now.
+            onUsed: () => {
+              offsetBeforeBlendsRef.current = null;
+            }
+          }
+        : undefined
     );
     rewordSweepRefusal(reuse ? reuse.sweepReading : plan.sweepReading, offset);
     const release = pendingDirectEditRef.current;

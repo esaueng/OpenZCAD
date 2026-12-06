@@ -90,3 +90,28 @@ export function directEditVerdict(
     ? splitRefusal(message, warning?.kernelRefusal ?? warning?.category)
     : null;
 }
+
+/**
+ * Whether a rebuild fails a feature that built on the document it started
+ * from. A direct edit appended to history has nothing after it to fail; one
+ * placed earlier does, and not everything it can break is a validation
+ * target (a datum on a moved face carries no body to check).
+ */
+export function introducesBuildFailure(
+  base: Pick<ProjectDocument['derived'], 'warnings' | 'featureWarnings'>,
+  rebuilt: Pick<ProjectDocument['derived'], 'warnings' | 'featureWarnings'>
+): boolean {
+  if (base.featureWarnings && rebuilt.featureWarnings) {
+    const failing = new Set(
+      base.featureWarnings
+        .filter((warning) => warning.kind !== 'advisory')
+        .map((warning) => warning.featureId)
+    );
+    return rebuilt.featureWarnings.some(
+      (warning) =>
+        warning.kind !== 'advisory' && !failing.has(warning.featureId)
+    );
+  }
+  const known = new Set(base.warnings);
+  return rebuilt.warnings.some((warning) => !known.has(warning));
+}

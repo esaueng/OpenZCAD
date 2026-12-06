@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   CommandManager,
   commandFactories,
+  composeCommands,
   type AnyCommand
 } from '@openzcad/command-system';
 import {
@@ -19,10 +20,17 @@ import {
   type BodyRepresentation,
   type ProjectDocument
 } from '@openzcad/shared';
+import { createdFeatureId } from '../lib/directEdit';
 import { newBlendValidationTarget } from '../lib/interaction/blendPreview';
+import { refusalInvitesOffsetBeforeBlends } from '../lib/interaction/offsetBeforeBlends';
 import { LivePreview } from '../lib/livePreview';
 import { PreviewRebuilds, predictedPreviewMs } from '../lib/previewRebuilds';
-import { DIRECT_EDIT_BUSY, useDirectEditCommit } from './useDirectEditCommit';
+import {
+  DIRECT_EDIT_BUSY,
+  useDirectEditCommit,
+  type DirectEditFallback,
+  type DirectEditRoute
+} from './useDirectEditCommit';
 
 function body(bodyId: BodyId, name: string): BodyRepresentation {
   return {
@@ -625,6 +633,369 @@ function radiusDrag(
     published: () => published
   };
 }
+
+/**
+ * A face offset the kernel refuses to carry through a fillet is tried once
+ * more placed before that fillet (`offsetBeforeBlends`). The hook owns the
+ * second attempt: it is judged like the first, and only its success is ever
+ * seen.
+ */
+describe('a second route for a refused direct edit', () => {
+  const REFUSAL =
+    'resize blend: exact reconstruction refused: remove/rebuild failed (resize blend: unsupported configuration: blend end face 12 is a nurbs surface)';
+
+  function offset(targetBodyId: BodyId) {
+    return commandFactories.directEditBody({
+      name: 'Offset face',
+      targetBodyId,
+      operation: {
+        kind: 'offset-face',
+        faceHash: 7,
+        sourceSurfaceType: 'plane',
+        sourceArea: 10,
+        sourceCenter: { x: 0, y: 0, z: 12 },
+        sourceNormal: { x: 0, y: 0, z: 1 },
+        offset: 2
+      }
+    });
+  }
+
+  function setup(options: {
+    /** What the rebuild of the second route reports. */
+    routedWarnings?: string[];
+    /** What each rebuild of the second route reports, in turn, before that. */
+    routedAnswers?: string[][];
+    fallback?: Partial<DirectEditFallback>;
+    /** Runs while the first route is validating. */
+    duringFirst?: (manager: CommandManager) => void;
+  }) {
+    const { sourceBodyId, fillet, filletFeature } = filletedCylinder();
+    const manager = new CommandManager(fillet.document);
+    const local = offset(fillet.bodyId);
+    const add = offset(sourceBodyId);
+    const featureId = createdFeatureId(add)!;
+    const routed = composeCommands('Offset face', [
+      add,
+      commandFactories.moveFeature(
+        { featureId, toIndex: 1 },
+        'Place before Two rim fillet'
+      )
+    ]);
+    const routedAnswers = [...(options.routedAnswers ?? [])];
+    const derive = vi.fn(
+      async (
+        candidate: ProjectDocument
+      ): Promise<ProjectDocument['derived']> => {
+        const features = listFeaturesInOrder(candidate);
+        const first = features.at(-1)!.featureKind === 'direct-edit';
+        if (first) options.duringFirst?.(manager);
+        return {
+          bodyRepresentations: {
+            [sourceBodyId]: body(sourceBodyId, 'Cylinder'),
+            [fillet.bodyId]: body(fillet.bodyId, 'Two rim fillet')
+          },
+          exportableBodyIds: [fillet.bodyId],
+          warnings: first
+            ? [`Feature "Offset face": ${REFUSAL}`]
+            : (routedAnswers.shift() ?? options.routedWarnings ?? []),
+          updatedAt: candidate.derived.updatedAt
+        };
+      }
+    );
+    const host = {
+      commit: vi.fn((command: AnyCommand) => {
+        manager.execute(command);
+        return true;
+      }),
+      onValidationFailed: vi.fn(),
+      onStatus: vi.fn(),
+      onCommitted: vi.fn()
+    };
+    const fallback = {
+      applies: vi.fn(refusalInvitesOffsetBeforeBlends),
+      build: vi.fn((): DirectEditRoute | null => ({
+        command: routed,
+        successMessage: 'Moved face. Placed before Two rim fillet.',
+        validationTargets: [
+          {
+            featureName: 'Offset face',
+            featureId,
+            resultBodyId: sourceBodyId
+          },
+          {
+            featureName: 'Two rim fillet',
+            featureId: filletFeature.featureId,
+            resultBodyId: fillet.bodyId,
+            dependent: true
+          }
+        ]
+      })),
+      onUsed: vi.fn(),
+      ...options.fallback
+    } satisfies DirectEditFallback;
+    const { result } = renderHook(() =>
+      useDirectEditCommit({
+        manager: () => manager,
+        derive,
+        ...host,
+        onValidationStart: vi.fn(),
+        onBusy: vi.fn()
+      })
+    );
+    const run = async () => {
+      let applied = false;
+      await act(async () => {
+        applied = await result.current.run(
+          local,
+          fillet.bodyId,
+          'Moved face.',
+          2,
+          undefined,
+          undefined,
+          undefined,
+          fallback
+        );
+      });
+      return applied;
+    };
+    return {
+      manager,
+      local,
+      routed,
+      derive,
+      host,
+      fallback,
+      run,
+      fillet,
+      filletFeature,
+      result
+    };
+  }
+
+  const names = (manager: CommandManager) =>
+    listFeaturesInOrder(manager.document).map((feature) => feature.name);
+
+  it('commits the second route when the first is refused for its blends', async () => {
+    const asked: Parameters<DirectEditFallback['applies']>[0][] = [];
+    const { manager, routed, derive, host, fallback, run, fillet } = setup({
+      fallback: {
+        applies: (rejection) => {
+          asked.push(rejection);
+          return refusalInvitesOffsetBeforeBlends(rejection);
+        }
+      }
+    });
+    expect(await run()).toBe(true);
+    expect(derive).toHaveBeenCalledTimes(2);
+    // Asked once, with the kernel's own words under the sentence.
+    expect(asked).toHaveLength(1);
+    expect(asked[0]!.detail).toMatch(/^resize blend: /);
+    expect(host.commit).toHaveBeenCalledTimes(1);
+    expect(host.commit.mock.calls[0]![0]).toBe(routed);
+    expect(names(manager)).toEqual([
+      'Cylinder',
+      'Offset face',
+      'Two rim fillet'
+    ]);
+    expect(fallback.onUsed).toHaveBeenCalledTimes(1);
+    expect(host.onValidationFailed).not.toHaveBeenCalled();
+    expect(host.onCommitted).toHaveBeenCalledWith(fillet.bodyId);
+    expect(host.onStatus).toHaveBeenCalledWith(
+      'Moved face. Placed before Two rim fillet.',
+      { tone: 'ready' }
+    );
+    // One history step, whichever route built it.
+    manager.undo();
+    expect(names(manager)).toEqual(['Cylinder', 'Two rim fillet']);
+    expect(manager.canUndo).toBe(false);
+  });
+
+  it('reports the first refusal when the second route is refused too', async () => {
+    const { manager, host, fallback, run } = setup({
+      routedWarnings: [
+        'Feature "Two rim fillet": Fillet could not be created on 2 selected edges with radius 1.'
+      ]
+    });
+    expect(await run()).toBe(false);
+    expect(host.commit).not.toHaveBeenCalled();
+    expect(fallback.onUsed).not.toHaveBeenCalled();
+    expect(names(manager)).toEqual(['Cylinder', 'Two rim fillet']);
+    expect(manager.canUndo).toBe(false);
+    expect(host.onValidationFailed).toHaveBeenCalledTimes(1);
+    const [reported, value] = host.onValidationFailed.mock.calls[0] as [
+      { detail?: string },
+      number
+    ];
+    expect(reported.detail).toMatch(/^resize blend: /);
+    expect(value).toBe(2);
+  });
+
+  describe('amended by what its refused rebuild showed', () => {
+    const STALE =
+      'Feature "Two rim fillet": Edge modifier edge is stale: The selected edge lineage no longer exists.';
+
+    /** The second route, and the route its `retry` hands back. */
+    function amending(model: ReturnType<typeof setup>, rounds = 1) {
+      const amended = composeCommands('Offset face', [
+        ...model.routed.commands!,
+        commandFactories.updateFeature(
+          {
+            featureId: model.filletFeature.featureId,
+            data: { edgeHashes: [41, 42] }
+          },
+          'Follow the moved edges'
+        )
+      ]);
+      const seen: ProjectDocument['derived'][] = [];
+      let left = rounds;
+      const second = model.fallback.build()!;
+      const route = (command: AnyCommand): DirectEditRoute => ({
+        ...second,
+        command,
+        successMessage: 'Moved face. Placed before Two rim fillet.',
+        retry: (refused) => {
+          seen.push(refused);
+          left -= 1;
+          return left >= 0 ? route(amended) : null;
+        }
+      });
+      return { amended, seen, build: () => route(model.routed) };
+    }
+
+    it('rebuilds it once more and commits it', async () => {
+      const model = setup({ routedAnswers: [[STALE]] });
+      const { amended, seen, build } = amending(model);
+      model.fallback.build = vi.fn(build);
+      expect(await model.run()).toBe(true);
+      // The first route, the second, and the second amended.
+      expect(model.derive).toHaveBeenCalledTimes(3);
+      expect(seen).toHaveLength(1);
+      expect(seen[0]!.warnings).toEqual([STALE]);
+      expect(model.host.commit.mock.calls[0]![0]).toBe(amended);
+      expect(model.fallback.onUsed).toHaveBeenCalledTimes(1);
+      const fillet = listFeaturesInOrder(model.manager.document)[2]!;
+      expect(fillet.data).toMatchObject({ edgeHashes: [41, 42] });
+      // Still one history step.
+      model.manager.undo();
+      expect(names(model.manager)).toEqual(['Cylinder', 'Two rim fillet']);
+      expect(model.manager.canUndo).toBe(false);
+    });
+
+    it('reports the first refusal when there is nothing to amend', async () => {
+      const model = setup({ routedWarnings: [STALE] });
+      const { seen, build } = amending(model, 0);
+      model.fallback.build = vi.fn(build);
+      expect(await model.run()).toBe(false);
+      expect(model.derive).toHaveBeenCalledTimes(2);
+      expect(seen).toHaveLength(1);
+      expect(model.host.commit).not.toHaveBeenCalled();
+      const [reported] = model.host.onValidationFailed.mock.calls[0] as [
+        { detail?: string }
+      ];
+      expect(reported.detail).toMatch(/^resize blend: /);
+    });
+
+    it('stops rebuilding a route that never builds', async () => {
+      const model = setup({ routedWarnings: [STALE] });
+      const { build } = amending(model, Number.POSITIVE_INFINITY);
+      model.fallback.build = vi.fn(build);
+      expect(await model.run()).toBe(false);
+      // The first route, then a bounded number of the second.
+      expect(model.derive).toHaveBeenCalledTimes(9);
+      expect(model.host.commit).not.toHaveBeenCalled();
+      expect(model.host.onValidationFailed).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('does not commit a second route that breaks a feature it does not name', async () => {
+    // Placed earlier in history, the row replays features the local move
+    // never touched. A datum on the moved face has no body to validate, so
+    // it is no validation target: it must still not stop building.
+    const { manager, host, fallback, run } = setup({
+      routedWarnings: [
+        'Feature "Datum": The face this plane stands on no longer exists.'
+      ]
+    });
+    expect(await run()).toBe(false);
+    expect(host.commit).not.toHaveBeenCalled();
+    expect(fallback.onUsed).not.toHaveBeenCalled();
+    expect(names(manager)).toEqual(['Cylinder', 'Two rim fillet']);
+    const [reported] = host.onValidationFailed.mock.calls[0] as [
+      { detail?: string }
+    ];
+    expect(reported.detail).toMatch(/^resize blend: /);
+  });
+
+  it('leaves the first refusal standing when no second route can be built', async () => {
+    for (const build of [
+      () => null,
+      () => {
+        throw new Error('No face before the fillets.');
+      }
+    ]) {
+      const { derive, host, run } = setup({
+        fallback: { build: vi.fn(build) }
+      });
+      expect(await run()).toBe(false);
+      expect(derive).toHaveBeenCalledTimes(1);
+      expect(host.commit).not.toHaveBeenCalled();
+      expect(host.onValidationFailed).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('travels with a release that is set aside', async () => {
+    const { result, local, fallback, fillet, host } = setup({});
+    let set: ReturnType<typeof result.current.supersede> = null;
+    await act(async () => {
+      void result.current.run(
+        local,
+        fillet.bodyId,
+        'Moved face.',
+        2,
+        undefined,
+        undefined,
+        undefined,
+        fallback
+      );
+      set = result.current.supersede();
+    });
+    expect(set!.fallback).toBe(fallback);
+    // Set aside: neither route lands or refuses until it is run again.
+    expect(host.commit).not.toHaveBeenCalled();
+    expect(host.onValidationFailed).not.toHaveBeenCalled();
+  });
+
+  it('does not try it for a refusal it does not answer', async () => {
+    const { derive, host, fallback, run } = setup({
+      fallback: { applies: vi.fn(() => false) }
+    });
+    expect(await run()).toBe(false);
+    expect(fallback.build).not.toHaveBeenCalled();
+    expect(derive).toHaveBeenCalledTimes(1);
+    expect(host.onValidationFailed).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not try it on a document that changed while the first validated', async () => {
+    const { derive, host, fallback, run } = setup({
+      duringFirst: (manager) => {
+        const cylinder = listFeaturesInOrder(manager.document)[0]!;
+        manager.execute(
+          commandFactories.updateFeature(
+            {
+              featureId: cylinder.featureId,
+              data: { dimensions: { radius: 5 } }
+            },
+            'Resize Cylinder Radius'
+          )
+        );
+      }
+    });
+    expect(await run()).toBe(false);
+    expect(fallback.build).not.toHaveBeenCalled();
+    expect(derive).toHaveBeenCalledTimes(1);
+    expect(host.commit).not.toHaveBeenCalled();
+  });
+});
 
 describe('releasing a slow live preview', () => {
   afterEach(() => {
