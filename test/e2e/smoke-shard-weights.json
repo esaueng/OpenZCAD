@@ -146,6 +146,7 @@
   "library-tile-name-fit.spec.ts": 1,
   "live-agent-connect.spec.ts": 22,
   "live-agent-workspace.spec.ts": 33,
+  "local-save-departure.spec.ts": 12,
   "measure.spec.ts": 26,
   "mirror-pattern.spec.ts": 14,
   "mirror-several-bodies.spec.ts": 7,
