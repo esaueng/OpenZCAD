@@ -1,4 +1,14 @@
-import { readdirSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import {
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
   allCells,
@@ -16,7 +26,8 @@ import {
 } from './support/combination-oracle';
 import {
   defineLedgerSuite,
-  partCells
+  partCells,
+  writeLedger
 } from './support/combination-matrix-suite';
 import { CAMPAIGN_PARTS } from './support/combination-matrix-campaign';
 import {
@@ -219,6 +230,75 @@ describe('K10 oracles agree with closed forms', () => {
         'Invalid ledger part'
       );
   });
+
+  it('merges a recorded part into the shared ledger by atomic replacement', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'k10-ledger-'));
+    try {
+      const path = join(dir, 'ledger.json');
+      writeFileSync(
+        path,
+        JSON.stringify({
+          summary: {},
+          cells: { a: 'qualified', b: 'qualified', gone: 'qualified' }
+        })
+      );
+      const cells = ['a', 'b', 'c'].map((id) => ({ id }));
+      writeLedger(
+        pathToFileURL(path),
+        cells,
+        { b: 'typed-refusal', c: 'typed-refusal' },
+        true
+      );
+      const ledger = JSON.parse(readFileSync(path, 'utf8')) as {
+        summary: Record<string, number>;
+        cells: Record<string, string>;
+      };
+      // Generated order, this part's states over the rest, retired ids gone.
+      expect(Object.entries(ledger.cells)).toEqual([
+        ['a', 'qualified'],
+        ['b', 'typed-refusal'],
+        ['c', 'typed-refusal']
+      ]);
+      expect(ledger.summary).toMatchObject({
+        qualified: 1,
+        'typed-refusal': 2
+      });
+      // No temporary or lock file is left beside the ledger.
+      expect(readdirSync(dir)).toEqual(['ledger.json']);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('runs a part whose cells a K10_CELL selection excludes without an empty suite', () => {
+    // Regression: parts without their own inventory check registered empty
+    // suites under `K10_CELL`, which Vitest fails.
+    const cell = partCells(campaignCells(), {
+      index: 1,
+      total: CAMPAIGN_PARTS
+    })[0]!.id;
+    const result = spawnSync(
+      process.execPath,
+      [
+        'node_modules/vitest/vitest.mjs',
+        'run',
+        '--config',
+        'vitest.full.config.ts',
+        'test/combination-matrix.full-2.test.ts'
+      ],
+      {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          K10_CELL: cell,
+          OPENZCAD_UNIT_SUITE: 'full',
+          OPENZCAD_UNIT_FILES: undefined
+        }
+      }
+    );
+    expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+    expect(result.stdout).toMatch(/Tests\s+2 passed \(2\)/);
+  }, 120_000);
 });
 
 defineLedgerSuite(

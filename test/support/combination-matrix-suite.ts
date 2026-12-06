@@ -3,6 +3,7 @@ import {
   closeSync,
   openSync,
   readFileSync,
+  renameSync,
   rmSync,
   writeFileSync
 } from 'node:fs';
@@ -47,9 +48,9 @@ export interface LedgerSuiteOptions {
   /**
    * Run every `total`-th cell starting at `index`, so one long campaign
    * spreads over several files that Vitest workers and CI shards can run side
-   * by side. The parts share one ledger: each checks its own cells against
-   * it, part 1 also checks the ledger's cell inventory, and `K10_RECORD=1`
-   * merges each part's cells into the file.
+   * by side. The parts share one ledger: each checks its own cells and the
+   * ledger's cell inventory against it, and `K10_RECORD=1` merges each
+   * part's cells into the file.
    */
   part?: LedgerSuitePart;
 }
@@ -100,9 +101,13 @@ function withFileLock(path: string, write: () => void): void {
 /**
  * Write a recorded ledger. A part merges its cells into the ledger on disk,
  * keeping every cell's position in the generated order and dropping ids the
- * generator no longer produces.
+ * generator no longer produces; a cell another part owns that changed since
+ * keeps no entry, so the inventory check fails until that part records too.
+ * The file is replaced by rename, so a sibling worker reading it while its
+ * suites register never sees a partial ledger, and an interrupted write
+ * leaves the old one.
  */
-function writeLedger<C extends { id: string }>(
+export function writeLedger<C extends { id: string }>(
   ledgerUrl: URL,
   cells: readonly C[],
   recorded: Record<string, CellState>,
@@ -122,10 +127,16 @@ function writeLedger<C extends { id: string }>(
       const state = recorded[id] ?? current[id];
       if (state) next[id] = state;
     }
-    writeFileSync(
-      path,
-      `${JSON.stringify({ summary: summarize(next), cells: next }, null, 2)}\n`
-    );
+    const temporary = `${path}.${process.pid}.tmp`;
+    try {
+      writeFileSync(
+        temporary,
+        `${JSON.stringify({ summary: summarize(next), cells: next }, null, 2)}\n`
+      );
+      renameSync(temporary, path);
+    } finally {
+      rmSync(temporary, { force: true });
+    }
   };
   if (merge) withFileLock(path, write);
   else write();
@@ -188,12 +199,15 @@ export function defineLedgerSuite<C extends { id: string } = Cell>(
         writeLedger(ledgerUrl, cells, recorded, part !== undefined);
     });
 
-    if (!part || part.index === 1)
-      it('keeps every generated cell in the ledger and nothing else', () => {
-        expect(Object.keys(ledger.cells).sort()).toEqual(
-          cells.map((cell) => cell.id).sort()
-        );
-      });
+    // Every part checks the shared inventory: it is cheap, it keeps a
+    // `K10_CELL` or `K10_FILTER` run that selects none of a part's cells from
+    // leaving an empty suite, and a part recorded alone after the generator
+    // changed fails here rather than passing on a ledger missing cells.
+    it('keeps every generated cell in the ledger and nothing else', () => {
+      expect(Object.keys(ledger.cells).sort()).toEqual(
+        cells.map((cell) => cell.id).sort()
+      );
+    });
 
     for (const cell of selected) {
       it(
