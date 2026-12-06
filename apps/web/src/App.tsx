@@ -142,7 +142,7 @@ import {
   toggleBodyIsolation,
   type BodyIsolation
 } from './lib/bodyIsolation';
-import { failedFeatureIds } from './lib/featureRepair';
+import { blockedFailures, failedFeatureIds } from './lib/featureRepair';
 import { featureHistory, relatedFeatureIds } from './lib/featureHistory';
 import {
   emptyExportMessage,
@@ -11491,7 +11491,10 @@ export function App() {
       faceting.length
         ? [...(featureWarnings ?? []), ...faceting]
         : featureWarnings,
-      shown ?? null
+      shown ?? null,
+      shown && featureWarnings
+        ? blockedFailures(shown, featureWarnings)
+        : undefined
     );
   }, [
     warnings,
@@ -12214,6 +12217,15 @@ export function App() {
       doc && featureAttribution?.derived === doc.derived
         ? failedFeatureIds(featureAttribution.featureWarnings)
         : new Set<FeatureId>(),
+    [doc, featureAttribution]
+  );
+  // Failed picks an earlier failure on the same body explains: History and
+  // its details name that step instead of asking for each to be re-picked.
+  const blockedHistoryFailures = useMemo(
+    () =>
+      doc && featureAttribution?.derived === doc.derived
+        ? blockedFailures(doc, featureAttribution.featureWarnings)
+        : undefined,
     [doc, featureAttribution]
   );
   // #2254: saved bodies a failed feature built nothing for. Nothing of them
@@ -43738,6 +43750,7 @@ export function App() {
     objectRepresentations: inPlaceEditObjectRows?.representations,
     pickOnlyBodyIds: inPlaceEditObjectRows?.pickOnly,
     failedFeatureIds: failedHistoryFeatureIds,
+    blockedFailures: blockedHistoryFailures,
     geometryPending: panelGeometryPending,
     geometryPendingShown: panelGeometryPendingShown,
     previewPending: !currentGeometrySnapshot,
@@ -43783,6 +43796,7 @@ export function App() {
         scope={parameterScope.scope}
         selectedId={selectedFeatureNodeId}
         failedFeatureIds={failedHistoryFeatureIds}
+        blockedFailures={blockedHistoryFailures}
         {...(featureAttribution?.derived === doc.derived
           ? { featureWarnings: featureAttribution.featureWarnings }
           : {})}

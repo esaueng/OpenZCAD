@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import type { FeatureWarning } from '@openzcad/shared';
+import type { FeatureNode, FeatureWarning } from '@openzcad/shared';
+import type { BlockedFailure } from './featureRepair';
 import { presentedDiagnostics, shownFeatureWarnings } from './diagnosticsRows';
 
 const featureId = 'feat_1' as FeatureWarning['featureId'];
@@ -263,5 +264,87 @@ describe('a size in a diagnostics row, whatever the feature is called', () => {
       { units: 'mm', displayUnits: 'inch' }
     );
     expect(row?.message).not.toMatch(/\bin\b/);
+  });
+
+  describe('failed picks an earlier failure blocks', () => {
+    const id = (name: string) => name as FeatureWarning['featureId'];
+    const STALE =
+      'A selected face no longer exists. Re-select the face(s) and re-create this feature.';
+    const record = (
+      featureId: string,
+      name: string,
+      reason: string
+    ): FeatureWarning => ({
+      featureId: id(featureId),
+      featureName: name,
+      message: `Feature "${name}": ${reason}`,
+      kind: 'build-failed'
+    });
+    // Five steps share a name, as a run of face offsets does: the same
+    // string stands for the root, two blocked steps and an independent one.
+    const records = [
+      record('fillet', 'Fillet', 'This fillet is approximate.'),
+      record('root', 'Offset face', 'The offset would drag a rounded boss.'),
+      record('a', 'Offset face', STALE),
+      record('own', 'Offset face', STALE),
+      record('b', 'Offset face', STALE),
+      record('c', 'Resize Cylinder', STALE)
+    ];
+    records[0] = { ...records[0]!, kind: 'advisory' };
+    const root = { featureId: id('root'), name: 'Offset face' } as FeatureNode;
+    const blocked = new Map<FeatureWarning['featureId'], BlockedFailure>(
+      ['a', 'b', 'c'].map((key) => [id(key), { root, position: 28 }])
+    );
+
+    it('says them once, after the failure that blocks them', () => {
+      const rows = presentedDiagnostics(
+        records.map((entry) => entry.message),
+        records,
+        null,
+        blocked
+      );
+      expect(rows.map((row) => [row.featureName, row.message])).toEqual([
+        ['Fillet', 'This fillet is approximate.'],
+        ['Offset face', 'The offset would drag a rounded boss.'],
+        [
+          null,
+          '3 later steps are blocked by Offset face (#28): their picks were made on the model it built. Repair Offset face (#28) first.'
+        ],
+        // Not blocked: still a row of its own, in its own words.
+        ['Offset face', STALE]
+      ]);
+      expect(rows[2]).toMatchObject({
+        key: 'blocked:root',
+        blockedCount: 3
+      });
+      expect(rows[2]!.detail).toContain(
+        'because Offset face (#28) did not build'
+      );
+    });
+
+    it('lists every row as before without a blocked map', () => {
+      expect(
+        presentedDiagnostics(
+          records.map((entry) => entry.message),
+          records
+        )
+      ).toHaveLength(6);
+    });
+
+    it('says a lone blocked step in the singular, at the end when its root has no row', () => {
+      const rows = presentedDiagnostics(
+        [records[2]!.message],
+        [records[2]!],
+        null,
+        new Map([[id('a'), { root, position: 28 }]])
+      );
+      expect(rows).toEqual([
+        expect.objectContaining({
+          message:
+            '1 later step is blocked by Offset face (#28): its pick was made on the model it built. Repair Offset face (#28) first.',
+          blockedCount: 1
+        })
+      ]);
+    });
   });
 });
