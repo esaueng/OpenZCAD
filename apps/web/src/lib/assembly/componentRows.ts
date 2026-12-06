@@ -1,6 +1,7 @@
 import {
   assemblyRowDraw,
   assemblyRowDrawnParts,
+  type AssemblyBomRowPart,
   type AssemblyRowDraw
 } from '@openzcad/document-core';
 import type { DerivedBodyRepresentation, ProjectDocument } from '@openzcad/shared';
@@ -37,6 +38,12 @@ export interface AssemblyComponentRows {
   /** Parts left out while their row is still being built, by part id. */
   checking: Set<string>;
   /**
+   * #2390: every part pinned to another row, by part id, as the bill of
+   * materials lists it: the body its row shows, as drawn here (none while
+   * the row is checking or failed).
+   */
+  bom: Map<string, AssemblyBomRowPart>;
+  /**
    * Why no row can be built for now (the configuration rows' own chunk
    * did not load, and is being tried again): the `checking` parts say it
    * rather than wait for ever.
@@ -49,7 +56,8 @@ export const NO_COMPONENT_ROWS: AssemblyComponentRows = {
   added: [],
   draw: NO_ROW_DRAW,
   unavailable: new Map(),
-  checking: new Set()
+  checking: new Set(),
+  bom: new Map()
 };
 
 /**
@@ -75,6 +83,17 @@ export function pendingComponentRows(
     draw: assemblyRowDraw(parts),
     unavailable: new Map(),
     checking: new Set(parts.map((part) => part.componentId)),
+    bom: new Map(
+      parts.map((part) => [
+        part.componentId,
+        {
+          rowId: part.rowId,
+          rowName: part.rowName,
+          bodyId: null,
+          document: null
+        }
+      ])
+    ),
     ...(stalled ? { stalled } : {})
   };
 }

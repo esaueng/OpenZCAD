@@ -28,6 +28,10 @@ import { assemblyComponentBodies } from './assembly';
  * display preference, never document content), so the BOM has no such
  * columns. An unresolved component stays in the table and export as Missing;
  * a broken reference must never silently reduce the quantities.
+ *
+ * F06 (#2390): a part whose own Configuration names another row is listed
+ * as that row shows it (`AssemblyBomRowPart`), never as the active row does,
+ * so the BOM lists the parts Assemble draws.
  */
 export interface AssemblyBomInstance {
   componentId: string;
@@ -45,6 +49,27 @@ export interface AssemblyBomRow {
   bodyId: BodyId;
   /** Components showing this part, in display order. */
   instances: AssemblyBomInstance[];
+}
+
+/**
+ * F06 (#2390): a part whose own Configuration names another row than the
+ * model's active one, as Assemble draws it (`assemblyRowDrawnParts`): the
+ * body its row's own build shows for it, and that build. The BOM reads the
+ * part from its row alone. With no body (the row suppresses, consumes or
+ * hides it, failed to build, or is not built yet) it is listed Missing,
+ * whatever the active row builds; the active row's geometry is not that
+ * row's.
+ */
+export interface AssemblyBomRowPart {
+  rowId: string;
+  rowName: string;
+  /** The body the row's build shows for the part, or null for none. */
+  bodyId: BodyId | null;
+  /**
+   * The row's own build, which names the body and says which copies and
+   * standard parts it holds; null while there is none.
+   */
+  document: ProjectDocument | null;
 }
 
 export interface AssemblyBom {
@@ -171,38 +196,65 @@ function partIdentities(document: ProjectDocument): {
 export function deriveAssemblyBom(
   document: ProjectDocument,
   isLive: (bodyId: BodyId) => boolean = (bodyId) =>
-    isLiveAssemblyBody(document, bodyId)
+    isLiveAssemblyBody(document, bodyId),
+  /**
+   * Each part pinned to another row, by component id, as its row shows it.
+   * Without it every part is read from the active row, as a caller with no
+   * row builds (a drawing sheet) does.
+   */
+  rowParts: ReadonlyMap<string, AssemblyBomRowPart> = new Map()
 ): AssemblyBom {
   const components = document.assembly?.components ?? [];
   if (components.length === 0) return { rows: [], totalQuantity: 0 };
   const resolved = assemblyComponentBodies(document, isLive);
-  const { identities, standard } = partIdentities(document);
-  const bodyNames = new Map<BodyId, string>();
-  for (const node of Object.values(document.nodes))
-    if (node.kind === 'body') bodyNames.set(node.bodyId, node.name);
+  // One reading of each build's history and names: the model's, and each
+  // pinned row's own, since a row may suppress or resize what it copies.
+  const readings = new Map<ProjectDocument, BuildReading>();
+  const reading = (built: ProjectDocument): BuildReading => {
+    let found = readings.get(built);
+    if (!found) {
+      const bodyNames = new Map<BodyId, string>();
+      for (const node of Object.values(built.nodes))
+        if (node.kind === 'body') bodyNames.set(node.bodyId, node.name);
+      found = { ...partIdentities(built), bodyNames };
+      readings.set(built, found);
+    }
+    return found;
+  };
   const rows = new Map<string, AssemblyBomRow>();
   for (const component of components) {
-    const liveBodyId = resolved.get(component.id) ?? null;
+    const pinned = rowParts.get(component.id);
+    const liveBodyId = pinned
+      ? pinned.bodyId
+      : (resolved.get(component.id) ?? null);
+    const built = (pinned && liveBodyId && pinned.document) || document;
+    const { identities, standard, bodyNames } = reading(built);
     const bodyId = liveBodyId ?? component.bodyId;
     const status = liveBodyId === null ? 'missing' : 'ready';
+    const identity = identities.get(bodyId) ?? `body:${bodyId}`;
+    // M17: a standard part is listed by its designation, once per part.
+    const part = status === 'ready' ? standard.get(bodyId) : undefined;
+    // A pinned part's shape is its row's: it shares a row only with parts
+    // of that row, except a standard part, which its designation names.
     const key =
       status === 'missing'
         ? `missing:${bodyId}`
-        : `ready:${identities.get(bodyId) ?? `body:${bodyId}`}`;
-    // M17: a standard part is listed by its designation, once per part.
-    const part = status === 'ready' ? standard.get(bodyId) : undefined;
+        : pinned && !part
+          ? `ready:row:${pinned.rowId}:${identity}`
+          : `ready:${identity}`;
     let row = rows.get(key);
     if (!row) {
       const name =
         part?.designation ||
         bodyNames.get(bodyId)?.trim() ||
-        ownEntry(document.derived.bodyRepresentations, bodyId)?.name.trim() ||
+        ownEntry(built.derived.bodyRepresentations, bodyId)?.name.trim() ||
         component.name;
       row = {
         item: rows.size + 1,
         quantity: 0,
         status,
-        name,
+        // Two rows' parts of one body differ: the row names which it is.
+        name: pinned && !part ? `${name} (${pinned.rowName})` : name,
         bodyId,
         instances: []
       };
@@ -216,6 +268,12 @@ export function deriveAssemblyBom(
     rows: list,
     totalQuantity: list.reduce((sum, row) => sum + row.quantity, 0)
   };
+}
+
+interface BuildReading {
+  identities: Map<BodyId, string>;
+  standard: Map<BodyId, StandardPartRow>;
+  bodyNames: Map<BodyId, string>;
 }
 
 /**

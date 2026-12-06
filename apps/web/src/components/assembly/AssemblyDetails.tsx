@@ -11,7 +11,7 @@ import {
   X
 } from 'lucide-react';
 import { commandFactories } from '@openzcad/command-system';
-import { listNodesByKind } from '@openzcad/document-core';
+import { findBodyNode, listNodesByKind } from '@openzcad/document-core';
 import {
   ownEntry,
   ASSEMBLY_JOINT_DOFS,
@@ -611,8 +611,12 @@ export function ComponentDetails({
     ? model.set.joints.find((j) => j.id === link.jointId)?.name
     : undefined;
   const bodyId = model.bodyByComponent.get(component.id) ?? null;
+  // #2390: named from its body node, which a body only a pinned row
+  // builds still has, never shown as a raw body id.
   const bodyName = bodyId
-    ? (ownEntry(document.derived.bodyRepresentations, bodyId)?.name ?? bodyId)
+    ? findBodyNode(document, bodyId)?.name.trim() ||
+      ownEntry(document.derived.bodyRepresentations, bodyId)?.name ||
+      bodyId
     : null;
   const sameSource = model.set.components.filter(
     (part) => part.bodyId === component.bodyId

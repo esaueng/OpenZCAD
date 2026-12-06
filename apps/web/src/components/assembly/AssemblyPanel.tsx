@@ -22,6 +22,7 @@ import {
   assemblyBomTable,
   assemblyBomToCsv,
   deriveAssemblyBom,
+  type AssemblyBomRowPart,
   type AssemblySweepCheck
 } from '@openzcad/document-core';
 import {
@@ -103,6 +104,12 @@ export interface AssemblyPanelProps {
    * BOM, motion and gear setup) still reads `document`.
    */
   displayDocument?: ProjectDocument | null;
+  /**
+   * F06 (#2390): each part pinned to another configuration row, by part
+   * id, as its row shows it (`AssemblyComponentRows.bom`). The bill of
+   * materials lists those parts from their rows, as the view draws them.
+   */
+  bomRowParts?: ReadonlyMap<string, AssemblyBomRowPart>;
   execute: AssemblyExecute;
   onStatus(message: string): void;
   /**
@@ -277,6 +284,7 @@ function AssemblyLists({
   unavailableParts,
   checkingParts,
   checkingStalled,
+  bomRowParts,
   onInterferenceCheckStart,
   sections,
   touch = false
@@ -316,12 +324,18 @@ function AssemblyLists({
     ...[...bodyByComponent.values()].filter((id): id is BodyId => id !== null)
   ]);
   const addable = candidates.filter((body) => !used.has(body.bodyId));
-  const bom = deriveAssemblyBom(document);
+  // #2390: a pinned part is listed as its own row shows it, as drawn.
+  const bom = deriveAssemblyBom(document, undefined, bomRowParts);
   // The table the CSV and later drawing rows read: one set of item numbers.
   const bomTable = assemblyBomTable(bom);
   const missingQuantity = bom.rows.reduce(
     (count, row) => count + (row.status === 'missing' ? row.quantity : 0),
     0
+  );
+  // A part whose row is still being built is not known to be missing:
+  // the CSV waits for it rather than write a status it may not have.
+  const bomChecking = bomTable.rows.some((row) =>
+    row.componentIds.some((id) => checkingParts?.has(id))
   );
 
   const downloadBom = () => {
@@ -1036,7 +1050,13 @@ function AssemblyLists({
                 type="button"
                 className="assembly-link-button"
                 aria-label="Download bill of materials as CSV"
-                title="Download as CSV"
+                title={
+                  bomChecking
+                    ? (checkingStalled ??
+                      'Available once every configuration a part shows is built')
+                    : 'Download as CSV'
+                }
+                disabled={bomChecking}
                 onClick={downloadBom}
               >
                 <Download size={12} aria-hidden="true" />
@@ -1060,7 +1080,7 @@ function AssemblyLists({
                   selectedComponentIds.length === picked.length;
                 return (
                   <li
-                    key={`${row.status}:${row.cells.source_body}`}
+                    key={row.item}
                     className={`assembly-row${picked.length > 0 ? ' is-selected' : ''}`}
                   >
                     <div
@@ -1086,15 +1106,25 @@ function AssemblyLists({
                         <span className="assembly-row-name">
                           {row.cells.part}
                         </span>
-                        {row.status === 'missing' && (
-                          <span
-                            className="assembly-row-flag"
-                            title="The part's body cannot be found"
-                          >
-                            <TriangleAlert size={12} aria-hidden="true" />
-                            Missing
-                          </span>
-                        )}
+                        {row.status === 'missing' &&
+                          (row.componentIds.every((id) =>
+                            checkingParts?.has(id)
+                          ) ? (
+                            <span
+                              className="assembly-row-value"
+                              title="Its configuration is still being built; the part is listed once it is"
+                            >
+                              Checking
+                            </span>
+                          ) : (
+                            <span
+                              className="assembly-row-flag"
+                              title="The part's body cannot be found"
+                            >
+                              <TriangleAlert size={12} aria-hidden="true" />
+                              Missing
+                            </span>
+                          ))}
                         <span
                           className="assembly-row-value"
                           aria-label={`Quantity ${row.cells.quantity}`}
