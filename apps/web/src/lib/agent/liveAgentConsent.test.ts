@@ -1379,6 +1379,52 @@ describe('the live agent consent', () => {
       expect(localStorage.getItem(stopKey)).not.toMatch(/^allowed/);
     });
 
+    it('a refused Allow keeps a Revoke held only in this tab', async () => {
+      const { deps } = account();
+      await allowLiveAgentConsent(USER, PROJECT, 0, deps);
+      await liveAgentConsentStops().revoke(USER, PROJECT, () =>
+        Promise.resolve()
+      );
+      let blocked = true;
+      let unreadable = false;
+      const tab = createLiveAgentConsentStops({
+        storage: () => ({
+          getItem: (key) => {
+            if (unreadable) throw new DOMException('blocked', 'SecurityError');
+            return localStorage.getItem(key);
+          },
+          setItem: (key, value) => {
+            if (blocked) throw new DOMException('blocked', 'SecurityError');
+            localStorage.setItem(key, value);
+            // Reads fail right after the Allow's last write.
+            if (key === stopKey && value.startsWith('allowed'))
+              unreadable = true;
+          },
+          removeItem: (key) => localStorage.removeItem(key)
+        }),
+        locks: () => new FakeLockManager(),
+        dispatch: () => undefined
+      });
+      // A Revoke while writes are blocked: held only in this tab's memory.
+      await expect(tab.revoke(USER, PROJECT, failing)).rejects.toThrow(
+        'offline'
+      );
+      expect(tab.stopped(USER, PROJECT)).toBe(true);
+      // Writes recover; the account stores the Allow, but its final reads
+      // fail, so it is refused.
+      blocked = false;
+      await expect(
+        allowLiveAgentConsent(USER, PROJECT, 1, { ...deps, stops: tab })
+      ).resolves.toBe(false);
+      expect(unreadable).toBe(true);
+      // Once reads recover, this tab still asks again.
+      unreadable = false;
+      expect(tab.stopped(USER, PROJECT)).toBe(true);
+      await expect(
+        checkLiveAgentConsent(USER, PROJECT, { ...deps, stops: tab })
+      ).resolves.toMatchObject({ kind: 'ask' });
+    });
+
     it('a check refuses once a Revoke took the room while it read', async () => {
       const { deps, agent } = account();
       await allowLiveAgentConsent(USER, PROJECT, 0, deps);

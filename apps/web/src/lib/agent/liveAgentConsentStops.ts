@@ -409,7 +409,6 @@ export function createLiveAgentConsentStops(
         // A Revoke started while the allowance was stored (its pending key
         // is written outside the lock) wins too.
         if (state(userId, projectId) !== before) return false;
-        stoppedHere.delete(key);
         try {
           // Only the mark, replaced in place and keeping what it settled: a
           // pending key or flag is a Revoke written outside the lock after
@@ -423,11 +422,16 @@ export function createLiveAgentConsentStops(
         // A Revoke whose pending key or flag landed since the read above
         // wins here too, before this tab starts anything. Read strictly:
         // storage that cannot be read now may hide a mark, so it refuses.
+        let allowed: boolean;
         try {
-          return !stop(key, strict).stop && revoking(key, strict) === null;
+          allowed = !stop(key, strict).stop && revoking(key, strict) === null;
         } catch {
           return false;
         }
+        // This tab's own stop (held where storage refused its writes) ends
+        // only with an Allow that succeeded.
+        if (allowed) stoppedHere.delete(key);
+        return allowed;
       });
     },
 
