@@ -92,6 +92,8 @@ export {
 export {
   SKETCH_PROJECTION_TOLERANCE,
   bsplineFromPublished,
+  conicKindChange,
+  followingConic,
   orientLikeStored,
   projectAnalyticEdgeToSketch,
   projectPointToSketch,

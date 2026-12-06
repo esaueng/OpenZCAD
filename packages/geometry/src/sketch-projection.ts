@@ -566,6 +566,96 @@ export function orientLikeStored(
     : fresh;
 }
 
+/** An angle in degrees, folded into (-180, 180] as `atan2` reports one. */
+function foldDeg(value: number): number {
+  const folded = ((((value + 180) % 360) + 360) % 360) - 180;
+  return clean(folded === -180 ? 180 : folded);
+}
+
+/**
+ * #2249: a fresh conic projection in a form the stored object can follow,
+ * or null when the two are different curves.
+ *
+ * A circle or circular arc seen square-on and an ellipse or elliptical arc
+ * seen at a slant are one conic seen from two directions, so a linked
+ * projection that turns face-on, or away from it, still follows its source:
+ *
+ * - A stored ellipse whose source now projects round stays an ellipse, with
+ *   equal radii (an ellipse at the parallel limit, exactly the circle). Its
+ *   rotation is kept, and an elliptical arc's range is the fresh arc's
+ *   polar range measured from that rotation: with equal radii the
+ *   parameter `t` is the polar angle less the rotation. The object's kind,
+ *   and so every relation and profile that names it, is unchanged.
+ * - A stored circle or arc whose source now projects to an ellipse becomes
+ *   that ellipse (`conicKindChange` says so): a circle cannot be stretched.
+ *
+ * A closed curve only ever follows a closed one, and a trimmed one a
+ * trimmed one. Every other change of kind is null. Same kinds are returned
+ * as they are.
+ */
+export function followingConic(
+  stored: SketchObjectData,
+  fresh: SketchProjectionGeometry
+): SketchProjectionGeometry | null {
+  if (stored.objectKind === fresh.objectKind) return fresh;
+  if (stored.objectKind === 'ellipse') {
+    const trimmed = stored.startParamDeg !== undefined;
+    const rotationDeg =
+      typeof stored.rotationDeg === 'number' &&
+      Number.isFinite(stored.rotationDeg)
+        ? stored.rotationDeg
+        : 0;
+    if (fresh.objectKind === 'circle' && !trimmed)
+      return {
+        objectKind: 'ellipse',
+        centerX: fresh.centerX,
+        centerY: fresh.centerY,
+        radiusX: fresh.radius,
+        radiusY: fresh.radius,
+        rotationDeg
+      };
+    if (
+      fresh.objectKind === 'arc' &&
+      trimmed &&
+      typeof fresh.startAngleDeg === 'number' &&
+      typeof fresh.endAngleDeg === 'number'
+    )
+      return {
+        objectKind: 'ellipse',
+        centerX: fresh.centerX,
+        centerY: fresh.centerY,
+        radiusX: fresh.radius,
+        radiusY: fresh.radius,
+        rotationDeg,
+        startParamDeg: foldDeg(fresh.startAngleDeg - rotationDeg),
+        endParamDeg: foldDeg(fresh.endAngleDeg - rotationDeg)
+      };
+    return null;
+  }
+  if (fresh.objectKind === 'ellipse') {
+    const trimmed = fresh.startParamDeg !== undefined;
+    if (stored.objectKind === 'circle' && !trimmed) return fresh;
+    if (stored.objectKind === 'arc' && trimmed) return fresh;
+  }
+  return null;
+}
+
+/**
+ * Whether `next` replaces `current` with the other form of the same conic
+ * ({@link followingConic}): a circle or arc becoming an ellipse of the same
+ * closed or trimmed extent. Every other change of kind is not one.
+ */
+export function conicKindChange(
+  current: SketchObjectData,
+  next: SketchObjectData
+): boolean {
+  return (
+    next.objectKind === 'ellipse' &&
+    ((current.objectKind === 'circle' && next.startParamDeg === undefined) ||
+      (current.objectKind === 'arc' && next.startParamDeg !== undefined))
+  );
+}
+
 /**
  * A published topology edge's exact curve, for projecting a pick: the
  * polyline's ends are the edge's vertices, and an arc's middle sample says

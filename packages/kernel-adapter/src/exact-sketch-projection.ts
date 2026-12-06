@@ -10,6 +10,7 @@ import {
 } from './gcs-sketch-document';
 import {
   bsplineFromPublished,
+  followingConic,
   orientLikeStored,
   projectEdgeToSketch,
   projectFaceSilhouette,
@@ -130,8 +131,10 @@ function solveProjectedSketch(
  * accepted, and no edge is chosen by proximity. A resolved edge that now
  * projects elsewhere overrides the stored geometry for every later feature
  * of this build (`result.sketchObjectOverrides`) and is reported `moved`, so
- * the app can write it back. An edge that cannot be re-found, or that no
- * longer projects to the same kind of curve, is reported `broken`: the
+ * the app can write it back. A conic that turns face-on or away from it
+ * follows as the same object (`followingConic`, #2249). An edge that cannot
+ * be re-found, or that no longer projects to a curve the object can follow,
+ * is reported `broken`: the
  * stored geometry — the last valid projection — keeps building, and the
  * sketch carries an advisory naming the object until the user re-picks or
  * unlinks it.
@@ -152,6 +155,7 @@ export function resolveSketchProjectionsAtHistory(
   const states = new Map<string, SketchProjectionState>();
   const overrides = new Map<string, SketchObjectData>();
   const linked = new Set<string>();
+  const related = sketchRelationObjectIds(sketch);
   // Taken before anything here can fail; recorded only once it all held.
   const bodies = sketchProjectionBodies(result);
   try {
@@ -169,7 +173,8 @@ export function resolveSketchProjectionsAtHistory(
         basis,
         result,
         candidatesByBody,
-        faceCandidatesByBody
+        faceCandidatesByBody,
+        related.has(objectId)
       );
       states.set(objectId, state);
       if (state.status === 'moved') {
@@ -253,6 +258,28 @@ export function resolveSketchProjectionsAtHistory(
   }
 }
 
+/**
+ * The objects of `sketch` that one of its relations names: a constraint, a
+ * reference dimension, a drawn shape (composite) or a converted one
+ * (promotion). Its objects' own list is not a relation.
+ */
+function sketchRelationObjectIds(sketch: SketchNode): Set<string> {
+  const objects = new Set<string>(sketch.objectIds);
+  const named = new Set<string>();
+  const visit = (value: unknown) => {
+    if (typeof value === 'string') {
+      if (objects.has(value)) named.add(value);
+    } else if (Array.isArray(value)) value.forEach(visit);
+    else if (value && typeof value === 'object')
+      Object.values(value).forEach(visit);
+  };
+  visit(sketch.constraints ?? []);
+  visit(sketch.referenceDimensions ?? []);
+  visit(sketch.composites ?? []);
+  visit(sketch.promotions ?? []);
+  return named;
+}
+
 function resolveOne(
   kernel: RemusKernel,
   document: ProjectDocument,
@@ -261,7 +288,9 @@ function resolveOne(
   basis: PlaneBasis,
   result: ExactBuildResult,
   candidatesByBody: Map<string, EdgeTopologyResolutionCandidate[]>,
-  faceCandidatesByBody: Map<string, FaceTopologyResolutionCandidate[]>
+  faceCandidatesByBody: Map<string, FaceTopologyResolutionCandidate[]>,
+  /** Whether a relation of the sketch names this object. */
+  related: boolean
 ): SketchProjectionState {
   const reference = projectionSourceReference(source);
   const sourceFeatureName =
@@ -341,12 +370,23 @@ function resolveOne(
       );
     }
   }
-  if (outcome.data.objectKind !== stored.objectKind) {
+  // #2249: the same conic seen square-on or at a slant is followed as one
+  // object: an ellipse stays one at equal radii, and a circle or arc
+  // becomes the ellipse it now projects to.
+  const following = followingConic(stored, outcome.data);
+  if (!following) {
     return broken(
       `its source ${what} from "${sourceFeatureName}" now projects to ${article(outcome.data.objectKind)}, not ${article(stored.objectKind)}.`
     );
   }
-  const fresh = orientLikeStored(stored, outcome.data);
+  // A circle's or arc's relations (a radius, a tangency, an end point) do
+  // not carry over to an ellipse, so a related one is not changed under them.
+  if (following.objectKind !== stored.objectKind && related) {
+    return broken(
+      `its source ${what} from "${sourceFeatureName}" now projects to ${article(outcome.data.objectKind)}, and sketch relations name this ${stored.objectKind}; remove them or unlink the projection to let it follow.`
+    );
+  }
+  const fresh = orientLikeStored(stored, following);
   const approximation = outcome.approximation;
   if (
     sameProjectedGeometry(stored, fresh) &&
