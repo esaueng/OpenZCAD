@@ -5610,6 +5610,15 @@ local agent, so a server holding two records written at one sequence by
 two devices (an allowance and a revocation) cannot show each to a
 different part of the page.
 
+The order matters. A revocation whose MAC verifies and that names this
+account, project and kind ends the grants at or below its sequence
+first, by writing an inclusive floor, before any other check can refuse
+it: the same-sequence conflict, the rollback check against the pin, or the
+`overtaken` re-reads of #2740's strict path. Refusing such a record still
+keeps the pin and the remembered record as they were, so its identity
+check is unchanged. Ending a grant can never cause a send, so this order
+is safe whatever the server serves.
+
 - **Local agent:** `checkLiveAgentConsent` answers `ask` unless this
   device's grant matches the verified record. The connect card then shows
   `LiveAgentConsentDialog` even when the account already allows. Its Allow
@@ -5625,12 +5634,17 @@ different part of the page.
   follow-up cases: a connection check waiting on the lock reads the floor
   only after it holds the lock, and a lock or rotation that drops the
   queued pin write leaves the floor already written.
-- **Active sessions check before every message.** A connected agent's
-  session checks this device's grant and floors synchronously before it
-  forwards each message, and ends as soon as either changes: through the
-  storage event for another tab's write, and directly for this tab's. The
-  60-second re-verification against the account stays, but it is no longer
-  what ends a session after Settings verifies a revocation.
+- **Active sessions check before every message, in both directions.** A
+  connected agent's session checks this device's grant and floors
+  synchronously before it hands each incoming agent message to the tool
+  server, and again for each outgoing result after the relay has sealed it,
+  immediately before the socket send (`RelayChannel.send` checks the
+  channel only before `session.seal` today, and `close()` lets a send whose
+  seal is pending finish). A result sealed when the grant ended is
+  dropped. The session ends as soon as the grant or a floor changes:
+  through the storage event for another tab's write, and directly for this
+  tab's. The 60-second re-verification against the account stays, but it
+  is no longer what ends a session after Settings verifies a revocation.
 - **Assistant:** the grant rule above changes in two ways: a revocation at
   the grant's own sequence ends it, and a different record at the pinned
   sequence is refused. Today a floor ends only grants below it, and the
@@ -5648,6 +5662,23 @@ different part of the page.
   - the Worker refuses a consent write that moves the sequence more than
     `SEALED_SEQUENCE_STEP` past the stored one, as `sealedSuccessorAllowed`
     does for sealed records. That is Worker code, not a migration.
+- **Rows already pushed high.** The bound stops new exhaustion but cannot
+  free a row the old write path already took to 2^32 − 1: no successor
+  fits the format, so neither a re-MAC after a rotation nor a fresh Allow
+  can replace it. Sealed records recover through the key reset, but a
+  consent record names no key the Worker can read, so consents need their
+  own path. Above `SEALED_SEQUENCE_RESET_CEILING` (2^31 − 1), which no
+  honest write reaches once the bound is in place:
+  - the client refuses a record (it is never honoured, so refusing sends
+    nothing), and ignores pins, floors and grants for that account,
+    project and kind, so a floor stuck there cannot end every later grant;
+  - the Worker accepts, for a stored row above the ceiling only, a
+    successor at any sequence from 1 to the ceiling, as
+    `sealedSuccessorAllowed` does when it restarts the floor.
+    A session-only attacker gains nothing from that restart, since honest
+    writes never produce such a row. Before the bound is deployed, a
+    read-only count of rows above the ceiling in both consent tables, run
+    with the owner's authorization, shows whether any account needs it.
 - **Records and migration:** none. No format, route or D1 change; one
   Worker check.
 - **Round trips:** none added. Adoption writes nothing, and a new Allow
@@ -5723,9 +5754,17 @@ These match #2746's, with the substitute named under Status for its
   revocation from another device: once this browser has verified the
   revocation, neither the assistant panel nor its send gate sends, and the
   agent asks.
+- A revocation at the granted sequence that conflicts with the record
+  this browser remembers there is refused, yet ends the grant: the send
+  gate refuses the next request.
+- A result whose sealing is pending when Settings verifies a revocation
+  never reaches the socket.
 - An unverifiable stored record near the sequence maximum does not make a
   device MAC a record past `SEALED_SEQUENCE_STEP` above what it verified,
   and the Worker refuses such a jump, for both kinds.
+- A row stored at 2^32 − 1 is replaced by an honest Allow or revocation
+  below the ceiling, and a device pinned there asks instead of refusing
+  forever.
 - A test pins what a re-MAC after a rotation does: it asks again, or, if
   the optional carry is accepted, it does not.
 - Regression tests cover both kinds:
@@ -5750,12 +5789,16 @@ None of these slices needs a D1 migration.
    - Allow adopts or writes, and grants under the lock;
    - Settings writes floors when it verifies;
    - the unit and Playwright tests above.
-   - active sessions check the grant and floors before each message.
+   - active sessions check the grant and floors before each incoming
+     message and after sealing each outgoing result.
 2. **Assistant grant rule:** a revocation at the grant's sequence ends it,
-   a different record at the pinned sequence is refused, the Settings
-   label, and the replay regression tests.
+   its floor is written before any refusal, a different record at the
+   pinned sequence is refused, the Settings label, and the replay
+   regression tests.
 3. **Sequence bound, both kinds:** the client's cap on an unverified
-   sequence and the Worker's step check, with tests. No migration.
+   sequence, the Worker's step check, and the recovery above the ceiling,
+   with tests. No migration; the read-only count of high rows needs the
+   owner's authorization.
 4. **Documentation:** this amendment marked accepted, the "AI assistant"
    section and `docs/ai-assistant.md` updated, and the roadmap evidence
    fragment.
@@ -5788,3 +5831,21 @@ text above:
 5. (Non-blocking) Candidate 3 substitutes fresh local consent for #2746's
    "learn of a revocation" line. Status now names that as part of the
    owner's decision.
+
+A scoped re-check of the fixes for findings 1–3 (`gpt-6.2-sol`, medium
+effort, default tier, read-only) reported three blocking findings. All
+three were traced in #2740's code at a5003a434 and taken into the text
+above:
+
+1. With the same-sequence rule, the verifier refuses a conflicting
+   revocation before it writes the pin, which is where the floor rises
+   (`assistantConsent.ts`, the `overtaken` path). A grant at that sequence
+   survived. A valid revocation now writes its inclusive floor before any
+   refusal.
+2. `RelayChannel.send` checks the channel before `session.seal`, and
+   `close()` waits for a pending send, which then reaches `link.send`. A
+   result checked before a revocation could leave after it. The session
+   now checks after sealing, before the socket send.
+3. The step bound left rows already at 2^32 − 1 locked for good. Rows
+   above the reset ceiling now restart, with the client ignoring state
+   there, and a read-only count shows whether any exist.
