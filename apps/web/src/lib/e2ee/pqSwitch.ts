@@ -123,7 +123,7 @@ import {
   type EncryptionState
 } from './accountKeys';
 import type { ContactsApi } from './contacts';
-import type { StoredDevice } from './deviceStore';
+import { DeviceListPinConflict, type StoredDevice } from './deviceStore';
 import {
   forgetHistoricalKey,
   heldHistoricalKey,
@@ -2163,10 +2163,18 @@ async function acceptFloor(
   const marker = list.marker;
   // Under the trust lock, so the user's reset never runs between them.
   await ctx.store.withTrustLock(ctx.userId, async () => {
+    // The user's reset forgot the pin this floor was built on: leave
+    // what it cleared cleared (#2660 final re-check).
+    if (!(await ctx.store.loadPin(ctx.userId))) {
+      dropSupersededKey(ctx.userId, account);
+      throw new DeviceListPinConflict('chain');
+    }
     // The marker first: it must outlive any pin trouble.
     markers.save(markerText(marker));
     try {
-      await ctx.store.savePin(ctx.userId, list);
+      await ctx.store.savePin(ctx.userId, list, {
+        verifiedAgainst: account.list.pin
+      });
     } catch (error) {
       dropSupersededKey(ctx.userId, account);
       throw error;
@@ -2414,7 +2422,9 @@ export async function migratePqCredential(
         );
       }
       await ctx.store.withTrustLock(ctx.userId, async () => {
-        await ctx.store.savePin(ctx.userId, accepted);
+        await ctx.store.savePin(ctx.userId, accepted, {
+          verifiedAgainst: list.pin
+        });
         recordPqFloorMarker(accepted);
       });
       requireSession();

@@ -1629,7 +1629,7 @@ describe('the user’s reset against concurrent trust writes (#2660 final re-che
 
   // Sub-item 2: an ordinary refresh in another tab advances the pin while
   // the reset deletes this device's keys.
-  it('never deletes the device and then refuses because a refresh moved the pin', async () => {
+  it('never deletes the device and then refuses because a refresh moved the pin, and the refresh does not undo the reset', async () => {
     const f = await prePinFork();
     const { state, offer } = await offerNow(f.laptop);
     expect(state.kind).toBe('fork');
@@ -1653,11 +1653,66 @@ describe('the user’s reset against concurrent trust writes (#2660 final re-che
     const reset = await forgetEarlierAccountTrust(racing, offer!);
     expect(reset.kind).toBe('ready');
     expect(await f.laptop.store.loadDevice(USER)).toBeNull();
-    // The refresh waited for the reset and then adopted the list it had
-    // verified, with its floor.
-    expect((await refresh!).kind).toBe('ready');
+    // The refresh waited for the reset, and the pin it verified against is
+    // gone: it reads as a fork and pins nothing. Only the reset's own read
+    // afterwards trusts the server on first sight, as the user chose.
+    expect((await refresh!).kind).toBe('fork');
     expect(await f.laptop.store.loadPin(USER)).toEqual(f.switchedPin);
     expect(markers.load(USER)).toEqual(marker);
+  });
+
+  // Review finding: a list verified against the trust the user forgot
+  // must not put it back once the reset releases its lock.
+  it('refuses a list verified before the reset against the pin it forgot', async () => {
+    const f = await preFloorFork();
+    const { offer } = await offerNow(f.laptop);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let reached!: () => void;
+    const atLock = new Promise<void>((resolve) => (reached = resolve));
+    // Another tab verifies the old account's list against the old pin, and
+    // reaches its pin write only after the reset.
+    f.srv.replay = null;
+    const refresh = loadEncryption({
+      ...f.laptop,
+      store: {
+        ...f.laptop.store,
+        withTrustLock: async (userId, run) => {
+          reached();
+          await held;
+          return f.laptop.store.withTrustLock(userId, run);
+        }
+      }
+    });
+    await atLock;
+    f.srv.replay = f.preFloor;
+    // The reset completes; its own read afterwards never reaches the server.
+    let reads = 0;
+    const resetting: E2eeContext = {
+      ...f.laptop,
+      api: {
+        ...f.laptop.api,
+        account: async () => {
+          if (++reads > 1) throw new TypeError('Failed to fetch');
+          return f.laptop.api.account();
+        }
+      }
+    };
+    await expect(forgetEarlierAccountTrust(resetting, offer!)).rejects.toThrow(
+      'Failed to fetch'
+    );
+    expect(await f.laptop.store.loadDevice(USER)).toBeNull();
+    expect(await f.laptop.store.loadPin(USER)).toBeNull();
+    expect(markers.load(USER)).toBeNull();
+    release();
+    // Refused (in this one page the reset's lock also ends the read, so the
+    // refusal is thrown rather than reported as a fork).
+    await expect(refresh).rejects.toHaveProperty(
+      'name',
+      'DeviceListPinConflict'
+    );
+    expect(await f.laptop.store.loadPin(USER)).toBeNull();
+    expect(markers.load(USER)).toBeNull();
   });
 
   // Sub-item 2: the offer remembers the device it would delete.

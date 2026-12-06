@@ -1047,18 +1047,26 @@ function describe(error: unknown): string {
  * Pins `list` and records its floor marker under the account's trust lock
  * (#2660), so the user's reset never runs between its check and its
  * deletion while a list is adopted; `andThen` runs under the same lock.
+ * A list verified against a pin (`verifiedAgainst`) or a floor marker
+ * (`verifiedMarker`) the user's reset has forgotten since is refused as a
+ * fork, so the reset is never undone by a verification that predates it.
  */
 async function persistDeviceList(
   ctx: E2eeContext,
   list: VerifiedDeviceList,
-  options: PinUpdateOptions = {},
+  options: PinUpdateOptions & {
+    readonly verifiedMarker?: StoredPqFloorMarker | null;
+  } = {},
   isCurrent: () => boolean = () => ctx.isCurrent?.() !== false,
   andThen?: () => void
 ): Promise<void> {
+  const { verifiedMarker, ...pinOptions } = options;
   await ctx.store.withTrustLock(ctx.userId, async () => {
     try {
       requireActiveKeyContext(ctx);
-      await ctx.store.savePin(ctx.userId, list, options);
+      if (verifiedMarker && pqFloorMarkers().load(ctx.userId) === null)
+        throw new DeviceListPinConflict('chain');
+      await ctx.store.savePin(ctx.userId, list, pinOptions);
       // A switched list's floor moves with its pin, never before.
       recordPqFloorMarker(list);
     } catch (error) {
@@ -1094,6 +1102,8 @@ export async function loadEncryption(
   const previous = previousKeySets(response);
   const current = response.current;
   const pin = await ctx.store.loadPin(ctx.userId);
+  // What the list is verified against, so a reset since is never undone.
+  const marker = pqFloorMarkers().load(ctx.userId);
   requireCurrent();
   if (!current) {
     clearCachedAccountKeys(ctx.userId);
@@ -1124,7 +1134,12 @@ export async function loadEncryption(
       );
     }
     requireCurrent();
-    await persistDeviceList(ctx, list, {}, isCurrent);
+    await persistDeviceList(
+      ctx,
+      list,
+      { verifiedAgainst: pin, verifiedMarker: marker },
+      isCurrent
+    );
     requireCurrent();
   } catch (error) {
     if (!isCurrent()) throw error;
@@ -1857,7 +1872,8 @@ async function acceptWrite(
   // The write is committed: its pin moves whatever happens to the key
   // session meanwhile (a removal's follow-up depends on it).
   await persistDeviceList(committedWriteContext(ctx), list, {
-    replaceIdentityFrom: expected.replaceIdentityFrom
+    replaceIdentityFrom: expected.replaceIdentityFrom,
+    verifiedAgainst: expected.pin
   });
   return list;
 }
@@ -4917,7 +4933,7 @@ async function currentDeviceList(
     decodeChain(current),
     inDeviceListRealm({ pin: account.list.pin })
   );
-  await persistDeviceList(ctx, list);
+  await persistDeviceList(ctx, list, { verifiedAgainst: account.list.pin });
   return list;
 }
 

@@ -220,6 +220,8 @@ function acceptPin(
     )
   )
     throw new DeviceListPinConflict('chain');
+  if (next.verifiedAgainstPin && !current.pin)
+    throw new DeviceListPinConflict('chain');
   checkPinUpdate(current.pin, next);
   return {
     pin: next.pin,
@@ -236,6 +238,14 @@ export interface PinUpdateOptions {
    * never authorizes replacement; null means the browser had no pin.
    */
   readonly replaceIdentityFrom?: DeviceListPin | null;
+  /**
+   * The pin the list was verified against. While it is set and no pin is
+   * stored, the user's reset forgot that pin after the verification, so
+   * the list is refused as a fork instead of pinned on first sight: a
+   * reset is never undone by a list verified against the trust it forgot
+   * (#2660 final re-check).
+   */
+  readonly verifiedAgainst?: DeviceListPin | null;
 }
 
 export class DeviceListPinConflict extends Error {
@@ -328,6 +338,7 @@ function pinUpdate(
   return {
     pin: copyPin(list.pin),
     hashes: list.entries.map((entry) => new Uint8Array(entry.hash)),
+    verifiedAgainstPin: !!options.verifiedAgainst,
     replaceIdentityFrom:
       options.replaceIdentityFrom === undefined
         ? undefined

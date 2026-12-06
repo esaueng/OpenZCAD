@@ -192,6 +192,28 @@ describe.each(['memory', 'indexeddb'] as const)(
         expect(await left.loadPin(USER)).toEqual(b.list.pin);
       });
 
+    // #2660 final re-check: a list verified against a pin the user's reset
+    // forgot since is never pinned on first sight.
+    it('refuses a list verified against a pin that is no longer stored', async () => {
+      const [left, right] = await stores(backend);
+      const a = await fixture();
+      await left.savePin(USER, a.list);
+      const verifiedAgainst = await left.loadPin(USER);
+      const advanced = await a.extend(a.list, a.chain, 2);
+      expect(await right.forgetPinIfCurrent(USER, verifiedAgainst)).toBe(true);
+      await expect(
+        left.savePin(USER, advanced.list, { verifiedAgainst })
+      ).rejects.toMatchObject({ reason: 'chain' });
+      expect(await right.loadPin(USER)).toBeNull();
+      // A list verified on first sight is pinned as before, and one verified
+      // against the stored pin advances it.
+      await left.savePin(USER, a.list, { verifiedAgainst: null });
+      await left.savePin(USER, advanced.list, {
+        verifiedAgainst: await left.loadPin(USER)
+      });
+      expect(await right.loadPin(USER)).toEqual(advanced.list.pin);
+    });
+
     // #2618: the user's explicit reset forgets the pin record, but only
     // the pin it judged.
     it('forgets only the exact pin the user’s reset judged, then trusts afresh', async () => {
