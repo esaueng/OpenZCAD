@@ -8,12 +8,12 @@
  */
 import {
   BODY_OPACITY_METADATA_KEY,
-  chosenBodyColor,
   type ProjectDocument
 } from '@openzcad/shared';
 import {
   frozenShareDocument,
   listNodesByKind,
+  passThroughChosenBodyColor,
   type FrozenShareBody
 } from '@openzcad/document-core';
 
@@ -44,11 +44,8 @@ export async function freezeModelForSharing(
   const nodes = new Map(
     listNodesByKind(source, 'body').map((node) => [node.bodyId, node])
   );
-  const featureKinds = new Map(
-    listNodesByKind(source, 'feature').map((node) => [
-      node.featureId,
-      node.featureKind
-    ])
+  const features = new Map(
+    listNodesByKind(source, 'feature').map((node) => [node.featureId, node])
   );
   const bodies: FrozenShareBody[] = [];
   for (const { bodyId, name } of shown) {
@@ -64,10 +61,13 @@ export async function freezeModelForSharing(
     bodies.push({
       name,
       stepText: written.text,
-      color: chosenBodyColor(
-        node?.metadata,
-        node ? featureKinds.get(node.featureId) : undefined
-      ),
+      color: node
+        ? passThroughChosenBodyColor(
+            node,
+            (featureId) => features.get(featureId),
+            (bodyId) => nodes.get(bodyId)
+          )
+        : null,
       opacity: typeof opacity === 'number' ? opacity : null,
       ...(hiddenBodyIds.has(bodyId) ? { hidden: true } : {})
     });

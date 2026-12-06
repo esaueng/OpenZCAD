@@ -5,12 +5,12 @@
  * (`projectInsertWorker.ts`); see `projectInsert.ts` for how the result
  * lands in the open project.
  */
+import { BODY_OPACITY_METADATA_KEY, type UserId } from '@openzcad/shared';
 import {
-  BODY_OPACITY_METADATA_KEY,
-  chosenBodyColor,
-  type UserId
-} from '@openzcad/shared';
-import { assemblyExportRowIds, listNodesByKind } from '@openzcad/document-core';
+  assemblyExportRowIds,
+  listNodesByKind,
+  passThroughChosenBodyColor
+} from '@openzcad/document-core';
 import type {
   ExactKernelAdapter,
   StepBodySkipReason
@@ -105,11 +105,8 @@ export async function prepareProjectInsert(
     const bodyNodes = new Map(
       listNodesByKind(document, 'body').map((node) => [node.bodyId, node])
     );
-    const featureKinds = new Map(
-      listNodesByKind(document, 'feature').map((node) => [
-        node.featureId,
-        node.featureKind
-      ])
+    const features = new Map(
+      listNodesByKind(document, 'feature').map((node) => [node.featureId, node])
     );
     return {
       projectName: document.name,
@@ -121,10 +118,13 @@ export async function prepareProjectInsert(
         return {
           name: node?.name ?? 'Body',
           solidCount,
-          color: chosenBodyColor(
-            node?.metadata,
-            node ? featureKinds.get(node.featureId) : undefined
-          ),
+          color: node
+            ? passThroughChosenBodyColor(
+                node,
+                (featureId) => features.get(featureId),
+                (bodyId) => bodyNodes.get(bodyId)
+              )
+            : null,
           opacity: typeof opacity === 'number' ? opacity : null
         };
       }),

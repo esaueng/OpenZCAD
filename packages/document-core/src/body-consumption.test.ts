@@ -21,12 +21,16 @@ import {
   createProjectDocument,
   directEditBody,
   filletEdges,
+  findBodyNode,
+  findFeature,
   historyForkMessage,
   historyForks,
   listFeaturesInOrder,
   mirrorBody,
   moveFeature,
   newHistoryForks,
+  offsetSolidBody,
+  passThroughChosenBodyColor,
   patternBody,
   setNodeMetadata,
   transformBody
@@ -1148,5 +1152,99 @@ describe('bodyPiecesAfter', () => {
     expect(merges(rounded.document, box.featureId)).toEqual([
       [rounded.bodyId, null, null]
     ]);
+  });
+});
+
+/**
+ * #2206: the result body of a suppressed step shows its input's geometry,
+ * so with no colour of its own it shows its input's colour too.
+ */
+describe('passThroughChosenBodyColor', () => {
+  const user = toUserId('user_pass_through_color');
+
+  function chain() {
+    let document = addPrimitiveFeature(createProjectDocument('C', user), {
+      name: 'Fitting',
+      primitiveKind: 'box',
+      dimensions: { width: 10, height: 10, depth: 10 }
+    });
+    const fitting = document.bodyOrder[0] as BodyId;
+    const fittingNode = findBodyNode(document, fitting)!;
+    // Stored before the chosen mark existed: unmarked, not the stamp.
+    document = setNodeMetadata(document, {
+      nodeId: fittingNode.id,
+      metadata: { color: '#75a8c9' }
+    });
+    const first = offsetSolidBody(document, {
+      name: 'Offset 1',
+      targetBodyId: fitting,
+      distance: 1
+    });
+    const second = offsetSolidBody(first.document, {
+      name: 'Offset 2',
+      targetBodyId: first.bodyId,
+      distance: 1
+    });
+    return {
+      document: second.document,
+      first: first.bodyId,
+      second: second.bodyId
+    };
+  }
+
+  function flag(
+    document: ProjectDocument,
+    bodyId: BodyId,
+    key: string
+  ): ProjectDocument {
+    const featureId = findBodyNode(document, bodyId)!.featureId;
+    return setNodeMetadata(document, {
+      nodeId: findFeature(document, featureId)!.id,
+      metadata: { [key]: true }
+    });
+  }
+
+  function colour(document: ProjectDocument, bodyId: BodyId) {
+    return passThroughChosenBodyColor(
+      findBodyNode(document, bodyId)!,
+      (featureId) => findFeature(document, featureId),
+      (id) => findBodyNode(document, id)
+    );
+  }
+
+  it('reads a running step’s own body only', () => {
+    const { document, first, second } = chain();
+    expect(colour(document, first)).toBeNull();
+    expect(colour(document, second)).toBeNull();
+  });
+
+  it('takes the input’s colour through every suppressed step', () => {
+    const { document, first, second } = chain();
+    let suppressed = flag(document, second, FEATURE_SUPPRESSED_METADATA_KEY);
+    // The first offset still runs: its own (stamp-only) body is the input.
+    expect(colour(suppressed, second)).toBeNull();
+    suppressed = flag(suppressed, first, FEATURE_SUPPRESSED_METADATA_KEY);
+    expect(colour(suppressed, first)).toBe('#75a8c9');
+    expect(colour(suppressed, second)).toBe('#75a8c9');
+  });
+
+  it('prefers a colour chosen on the suppressed step’s body', () => {
+    const { document, second } = chain();
+    let edited = setNodeMetadata(document, {
+      nodeId: findBodyNode(document, second)!.id,
+      metadata: { color: '#12abef', colorChosen: true }
+    });
+    edited = flag(edited, second, FEATURE_SUPPRESSED_METADATA_KEY);
+    expect(colour(edited, second)).toBe('#12abef');
+  });
+
+  it('inherits nothing through a rollback pause, which passes nothing', () => {
+    const { document, first } = chain();
+    const paused = flag(
+      flag(document, first, FEATURE_SUPPRESSED_METADATA_KEY),
+      first,
+      FEATURE_ROLLBACK_SUPPRESSED_METADATA_KEY
+    );
+    expect(colour(paused, first)).toBeNull();
   });
 });

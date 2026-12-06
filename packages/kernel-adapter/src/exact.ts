@@ -101,6 +101,7 @@ export type {
 } from './sketch-2d-ops';
 import {
   assemblyComponentBodies,
+  passThroughChosenBodyColor,
   sharedAssemblySourceNames,
   staleAssemblyComponents,
   assemblyExportRowEntries,
@@ -258,13 +259,16 @@ import {
   MAX_MESH_SOLID_CONVERSION_TRIANGLES,
   millimetresPerUnit,
   bodyDisplayColor,
+  DEFAULT_BODY_COLOR,
   importedSourceReferenceOf,
   isFeatureSuppressed,
   isReadOnlyRecognizedImportedFeature,
   nowIso,
   type ArtifactId,
   type BodyId,
+  type BodyNode,
   type FeatureId,
+  type FeatureNode,
   type BodyMassProperties,
   type BodyRepresentation,
   type GeometryBodyRepresentation,
@@ -2099,10 +2103,7 @@ function failedPinError(
   const parts = failedPinParts(document, build, rows, scope).filter(
     ({ component, rowId, bodies }) => {
       const row = rows.failed.get(rowId)!;
-      if (
-        isTransientRowFailure(row) ||
-        override.get(component.id) !== rowId
-      )
+      if (isTransientRowFailure(row) || override.get(component.id) !== rowId)
         return true;
       substituted.push({
         part: rowSubstitution(document, component, rowId, row.failure),
@@ -2133,9 +2134,7 @@ function failedPinError(
         const row = rows.failed.get(rowId)!;
         return isTransientRowFailure(row)
           ? []
-          : [
-              rowSubstitution(document, component, rowId, row.failure)
-            ];
+          : [rowSubstitution(document, component, rowId, row.failure)];
       }),
       { cause: rows.failed.get(parts[0]!.rowId)!.failure.error }
     ),
@@ -2576,23 +2575,43 @@ function exportSolidLabels(
   const bodyNodes = new Map(
     listNodesByKind(document, 'body').map((body) => [body.bodyId, body])
   );
-  const featureKinds = new Map(
+  const features = new Map(
     listNodesByKind(document, 'feature').map((feature) => [
       feature.featureId,
-      feature.featureKind
+      feature
     ])
   );
   return bodies.flatMap(({ bodyId, solids }) => {
     const body = bodyNodes.get(bodyId);
     const label = {
       name: body?.name ?? '',
-      color: bodyDisplayColor(
-        body?.metadata,
-        body ? featureKinds.get(body.featureId) : undefined
-      )
+      // The colour the viewport draws it in (`shownBodyColor`).
+      color: body
+        ? shownBodyColor(body, features, bodyNodes)
+        : DEFAULT_BODY_COLOR
     };
     return solids.map(() => label);
   });
+}
+
+/**
+ * The colour a body is drawn and exported in: its own chosen colour, or for
+ * the result of a suppressed step its input's (#2206,
+ * `passThroughChosenBodyColor`), or the neutral default. The viewport and
+ * every STEP writer read this one rule, so an export is coloured as shown.
+ */
+function shownBodyColor(
+  body: BodyNode,
+  features: ReadonlyMap<FeatureId, FeatureNode>,
+  bodies: ReadonlyMap<BodyId, BodyNode>
+): string {
+  return (
+    passThroughChosenBodyColor(
+      body,
+      (featureId) => features.get(featureId),
+      (bodyId) => bodies.get(bodyId)
+    ) ?? DEFAULT_BODY_COLOR
+  );
 }
 
 /**
@@ -2915,7 +2934,11 @@ function assemblyExportBodyIds(
   override: RowOverrideSet = NO_ROW_OVERRIDE
 ): ExportBodies {
   if (!rows)
-    return { bodyIds: [...bodyIds], rowSolids: NO_ROW_SOLIDS, substitutions: [] };
+    return {
+      bodyIds: [...bodyIds],
+      rowSolids: NO_ROW_SOLIDS,
+      substitutions: []
+    };
   const { draw, substituted, standInSubstitutable } = pinnedRowGate(
     document,
     build,
@@ -3004,9 +3027,7 @@ function assemblyExportDraw(
               : null;
           }
         : undefined
-    ).filter(
-      (part) => !part.pending && !substituted?.has(part.componentId)
-    )
+    ).filter((part) => !part.pending && !substituted?.has(part.componentId))
   );
 }
 
@@ -3912,9 +3933,7 @@ function writeStepBodies(
     ...(options.protocol ? { protocol: options.protocol } : {}),
     // #2463: each part written using the active configuration, named in
     // the header's file description.
-    ...(options.description?.length
-      ? { description: options.description }
-      : {})
+    ...(options.description?.length ? { description: options.description } : {})
   };
   const assembly = exportAssembly(
     document,
@@ -4980,8 +4999,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       entry.key.analysisKey !== key.analysisKey ||
       entry.key.solidKey !== key.solidKey ||
       entry.key.strict !== key.strict ||
-      entry.key.recognizedImportedFeatures !==
-        key.recognizedImportedFeatures ||
+      entry.key.recognizedImportedFeatures !== key.recognizedImportedFeatures ||
       entry.key.measuredOpening !== key.measuredOpening ||
       !sameMeasurementProvenance(entry.key.provenanceKey, key.provenanceKey)
     ) {
@@ -4991,8 +5009,10 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     try {
       const witness = measurementWitness(kernel, shape, key.strict);
       if (
-        witness.solids.reduce((count, solid) => count + solid.faces.length, 0) !==
-          entry.key.faceHandleCount ||
+        witness.solids.reduce(
+          (count, solid) => count + solid.faces.length,
+          0
+        ) !== entry.key.faceHandleCount ||
         JSON.stringify(witness) !== JSON.stringify(entry.key.witness)
       )
         throw new HistoryCacheIntegrityError('Measurement witness disagrees.');
@@ -7610,9 +7630,9 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           feature
         ])
       );
+      const bodyNodes = new Map(bodies.map((body) => [body.bodyId, body]));
       const importedBodyIds = importedExactBodyIds(document);
-      const bodyRepresentations: Record<BodyId, DerivedBodyRepresentation> =
-        {};
+      const bodyRepresentations: Record<BodyId, DerivedBodyRepresentation> = {};
       const geometryRepresentations: Record<
         BodyId,
         GeometryBodyRepresentation
@@ -7740,8 +7760,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         ) {
           const reason = feature.metadata?.[STEP_STRUCTURE_REFUSAL_KEY];
           if (typeof reason === 'string') {
-            const message =
-              `Feature "${feature.name}": The assembly structure could not be read. Imported flat solids. ${reason}`;
+            const message = `Feature "${feature.name}": The assembly structure could not be read. Imported flat solids. ${reason}`;
             build.featureWarnings.push({
               featureId: feature.featureId,
               featureName: feature.name,
@@ -7773,7 +7792,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
             source: feature?.featureKind ?? 'imported-mesh',
             ...display,
             faceCount: 0,
-            color: bodyDisplayColor(body.metadata, feature?.featureKind),
+            color: shownBodyColor(body, features, bodyNodes),
             opacity: bodyOpacityFromMetadata(
               body.metadata?.[BODY_OPACITY_METADATA_KEY]
             ),
@@ -7845,7 +7864,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
                 name: body.name,
                 source: feature?.featureKind ?? 'primitive',
                 faceCount: reused.faceCount,
-                color: bodyDisplayColor(body.metadata, feature?.featureKind),
+                color: shownBodyColor(body, features, bodyNodes),
                 opacity: bodyOpacityFromMetadata(
                   body.metadata?.[BODY_OPACITY_METADATA_KEY]
                 ),
@@ -7883,7 +7902,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
               (count, solid) => count + kernel.getSolidFaces(solid).length,
               0
             ),
-            color: bodyDisplayColor(body.metadata, feature?.featureKind),
+            color: shownBodyColor(body, features, bodyNodes),
             opacity: bodyOpacityFromMetadata(
               body.metadata?.[BODY_OPACITY_METADATA_KEY]
             ),
@@ -8536,7 +8555,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           faceCount: measured.faceCount,
           // G2: one neutral colour unless someone chose one; the stamp the
           // feature wrote is its legend colour, not the body's.
-          color: bodyDisplayColor(body.metadata, feature?.featureKind),
+          color: shownBodyColor(body, features, bodyNodes),
           opacity: bodyOpacityFromMetadata(
             body.metadata?.[BODY_OPACITY_METADATA_KEY]
           ),
