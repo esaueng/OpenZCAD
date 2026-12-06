@@ -261,7 +261,9 @@ function curve(f: Fixture): SketchObjectData {
 }
 
 function padVolume(derived: DerivedState, f: Fixture): number {
-  return requireExactBody(derived.bodyRepresentations[f.padId]).volume;
+  const body = requireExactBody(derived.bodyRepresentations[f.padId]);
+  if (!body) throw new Error('The pad built no exact body.');
+  return body.volume;
 }
 
 /**
