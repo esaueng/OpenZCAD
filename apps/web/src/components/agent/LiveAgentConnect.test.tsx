@@ -11,6 +11,8 @@ import {
 import { liveAgentConnections } from '../../lib/agent/liveAgentConnections';
 import {
   LIVE_AGENT_CONSENT_STOPPED_EVENT,
+  LIVE_AGENT_ROOM_LENGTH,
+  LIVE_AGENT_ROOM_PREFIX,
   LIVE_AGENT_STOP_PREFIX
 } from '../../lib/agent/liveAgentConsentStops';
 import type * as AgentRelayModule from '../../lib/agent/agentRelay';
@@ -364,6 +366,59 @@ describe('LiveAgentConnect', () => {
     act(() => {
       window.dispatchEvent(
         new StorageEvent('storage', { key, oldValue: null, newValue: 'm2' })
+      );
+    });
+    expect((await screen.findByRole('status')).textContent).toContain(
+      'withdrawn'
+    );
+    expect(mocks.sessions[0]?.closed).toBe(true);
+  });
+
+  it('another tab’s Revoke that only flagged the room ends the session (storage full)', async () => {
+    const user = userEvent.setup();
+    mocks.check.mockResolvedValue({ kind: 'allowed' });
+    render(
+      <LiveAgentConnect
+        {...props({ project: { id: 'p1', name: 'Secret', encrypted: true } })}
+      />
+    );
+    const card = await openCard();
+    await user.click(within(card).getByRole('button', { name: 'Approve' }));
+    await vi.waitFor(() => expect(mocks.sessions).toHaveLength(1));
+    const key = `${LIVE_AGENT_ROOM_PREFIX}u1:p1`;
+    const stopKey = `${LIVE_AGENT_STOP_PREFIX}u1:p1`;
+    await act(async () => {
+      // Room kept by a check, and an Allow there replacing a stop mark:
+      // neither is a Revoke.
+      window.dispatchEvent(
+        new StorageEvent('storage', {
+          key,
+          oldValue: null,
+          newValue: 'c'.repeat(24).padEnd(LIVE_AGENT_ROOM_LENGTH, '-')
+        })
+      );
+      window.dispatchEvent(
+        new StorageEvent('storage', {
+          key: stopKey,
+          oldValue: 'm1',
+          newValue: `allowed|${'a'.repeat(24)}.`
+        })
+      );
+      await Promise.resolve();
+    });
+    expect(mocks.sessions[0]?.closed).toBe(false);
+    // A Revoke whose pending key and stop mark found no space writes only
+    // its flag, in place of the room's token.
+    act(() => {
+      window.dispatchEvent(
+        new StorageEvent('storage', {
+          key,
+          oldValue: 'c'.repeat(24).padEnd(LIVE_AGENT_ROOM_LENGTH, '-'),
+          newValue: `revoking:${'d'.repeat(24)}`.padEnd(
+            LIVE_AGENT_ROOM_LENGTH,
+            '-'
+          )
+        })
       );
     });
     expect((await screen.findByRole('status')).textContent).toContain(

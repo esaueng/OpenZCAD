@@ -29,7 +29,7 @@ import type { LiveAgentHost } from '../../lib/agent/liveAgentWorkspace';
 import { latestLiveAgentHost } from '../../lib/agent/inProcessAgentPipe';
 import {
   LIVE_AGENT_CONSENT_STOPPED_EVENT,
-  LIVE_AGENT_STOP_PREFIX
+  isLiveAgentStop
 } from '../../lib/agent/liveAgentConsentStops';
 import { useModalFocus } from '../../lib/useModalFocus';
 import { LiveAgentConsentDialog } from './LiveAgentConsentDialog';
@@ -150,13 +150,10 @@ export function LiveAgentConnect({
       );
     };
     const storage = (event: StorageEvent) => {
-      // Storage cleared (`key` null): verify again. A mark removed is an
-      // Allow there, not a Revoke.
+      // Storage cleared (`key` null): verify again. An Allow's value there
+      // is not a Revoke; a Revoke's flag in the room key is one.
       if (event.key === null) liveAgentConnections.consentStopped(null);
-      else if (
-        event.key.startsWith(LIVE_AGENT_STOP_PREFIX) &&
-        event.newValue !== null
-      )
+      else if (isLiveAgentStop(event.key, event.newValue))
         liveAgentConnections.consentStopped(null, {
           key: event.key,
           newValue: event.newValue
