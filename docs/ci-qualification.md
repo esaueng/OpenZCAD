@@ -33,7 +33,9 @@ inside required `checks / validate`, so activating v8 does not depend on a
 branch-protection setting change. Failed, missing or canceled preflights cannot
 start application jobs or satisfy the completion gates.
 
-Ordinary merge candidates run the unit selection, build/parity and browser
+Merge candidates run the complete root and web unit suites (so a test the
+pull-request selection missed, such as one that reads a source file as text,
+cannot reach main), build/parity and browser
 five tagged history/save canaries against the combined tree. They are a bounded
 selection, not all cases in those two files. Queue reports retain the source
 run and failure context. Explicit full requests and

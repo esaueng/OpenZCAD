@@ -1,8 +1,9 @@
 # Unit test suites
 
-Routine pull-request and merge-queue CI run the critical Vitest manifest
-in `test/unit-ci-files.json` plus the test files a change affects (see
+Routine pull-request CI runs the critical Vitest manifest in
+`test/unit-ci-files.json` plus the test files a change affects (see
 [CI qualification](ci-qualification.md) for when the complete suites run).
+Merge-queue candidates always run the complete root and web suites.
 The manifest covers representative model and command operations,
 exact-kernel validation/refusal, persistence, account authorization, crypto/MLS,
 and the web's editing, saving, sharing and recovery paths. Workflow, privacy,
@@ -18,6 +19,17 @@ their own PR. Discovery failures fall back to the complete project. See
 [CI qualification](ci-qualification.md) for activation and daily full runs.
 Manifest entries must be unique existing test files; a stale selection fails
 before running tests. Worker-owned web suites are all retained.
+
+Affected-file discovery follows imports only. A test that reads a source,
+style or document file as text (`readFileSync`), such as
+`apps/web/src/lib/statusRefusalSources.test.ts` reading `App.tsx`, has no
+import edge to that file, so a pull request that changes the file skips the
+test unless the manifest lists it. Such tests are covered by the merge queue:
+every queue candidate runs the complete root project in its four partitions
+and the complete web project in `validation`, so a test the pull-request
+selection missed fails there and the candidate leaves the queue instead of
+reaching main (#2822). Add a source-reading test to the manifest when its
+failure should surface on the pull request itself.
 
 ## Commands
 
