@@ -25,6 +25,7 @@ import {
 import { resolveEdge, resolveFace } from '../topologyResolution';
 import {
   annotationBody,
+  calloutRimMeetsBore,
   dimensionPointInView,
   drawnCoincidence,
   drawnLines,
@@ -1719,9 +1720,10 @@ export function repairRefusal(
     bom,
     holes
   );
-  if (resolution.ok) return null;
-  // #2510: a kept rim that is not the re-picked bore's is what refuses it
-  // when the bore alone would resolve.
+  // #2510: a kept rim that is not the re-picked bore's own refuses it,
+  // named, where the bore alone would resolve: one that will not resolve
+  // with it, or one that resolves only because it is coaxial (a separate
+  // hole on the same axis, the same hole in another body: review).
   if (
     repaired.kind === 'diameter' &&
     'edge' in repaired &&
@@ -1732,9 +1734,22 @@ export function repairRefusal(
       countersink: _countersink,
       ...bore
     } = repaired;
-    if (placedResolution(bore, view, bodies, units, marks, bom, holes).ok)
-      return `${resolution.message} The re-pick keeps its ${repaired.counterbore ? 'counterbore' : 'countersink'}: re-pick the bore it opens onto, or delete this callout and call the hole out again.`;
+    const meets =
+      resolution.ok &&
+      view !== undefined &&
+      calloutRimMeetsBore(repaired, view, bodies);
+    if (
+      !meets &&
+      placedResolution(bore, view, bodies, units, marks, bom, holes).ok
+    ) {
+      const field = repaired.counterbore ? 'counterbore' : 'countersink';
+      const why = resolution.ok
+        ? `This ${field} does not open onto the picked bore.`
+        : resolution.message;
+      return `${why} The re-pick keeps its ${field}: re-pick the bore it opens onto, or delete this callout and call the hole out again.`;
+    }
   }
+  if (resolution.ok) return null;
   const field =
     repaired.kind !== 'diameter'
       ? null

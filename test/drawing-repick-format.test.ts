@@ -2,7 +2,9 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { CommandManager, commandFactories } from '@openzcad/command-system';
 import {
   addPrimitiveFeature,
-  createProjectDocument
+  createProjectDocument,
+  holeBody,
+  transformBody
 } from '@openzcad/document-core';
 import { createExactKernelAdapter } from '@openzcad/kernel-adapter/exact';
 import {
@@ -348,5 +350,111 @@ describe('#2510 a re-pick keeps a hole callout’s counterbore or countersink ri
     expect(refusal(other, model)).toBe(
       'These circles no longer make a countersunk hole: a cone on the same axis, opening onto the hole. The re-pick keeps its countersink: re-pick the bore it opens onto, or delete this callout and call the hole out again.'
     );
+  }, 180_000);
+
+  it('refuses to keep a counterbore of the same hole in another body (review)', async () => {
+    // Two counterbored plates stacked 20 apart on one axis: the callout of
+    // the lower re-picked onto the upper's bore keeps the lower's rim.
+    const { document: plate, bodyId: lower } = counterboredPlateDocument();
+    const stacked = transformBody(plate, {
+      name: 'Stack',
+      targetBodyId: lower,
+      translation: { x: 0, y: 0, z: 20 },
+      copy: true
+    }).document;
+    const upper = stacked.bodyOrder.at(-1)!;
+    const synced = await adapter.syncDocument(stacked);
+    const both = { ...topView(lower), bodyIds: [lower, upper] };
+    const of = (bodyId: BodyId): Model => ({
+      document: stacked,
+      bodies: synced.bodyRepresentations,
+      bodyId
+    });
+    const counterbore = rim(of(lower), 10, 15, 5.5);
+    const previous = diameter(rim(of(lower), 10, 15, 3), { counterbore });
+    const crossed = repairedAnnotation(
+      previous,
+      repick(previous, rim(of(upper), 10, 15, 3))
+    )!;
+    // It would read, from the upper plate's geometry and the lower's rim.
+    expect(
+      resolveDrawingAnnotation(crossed, both, synced.bodyRepresentations, 'mm')
+    ).toMatchObject({ ok: true });
+    expect(repairRefusal(crossed, both, synced.bodyRepresentations, 'mm')).toBe(
+      'This counterbore does not open onto the picked bore. The re-pick keeps its counterbore: re-pick the bore it opens onto, or delete this callout and call the hole out again.'
+    );
+  }, 180_000);
+
+  it('refuses to keep a countersink on a separate coaxial bore (review)', async () => {
+    // A 20 plate with a Ø6 × 8 countersunk hole from the top and a separate
+    // Ø8 × 4 hole from the bottom on its axis: the top callout re-picked onto
+    // the lower bore's floor rim, seen with hidden lines.
+    let document = addPrimitiveFeature(
+      createProjectDocument('Two holes', toUserId('test')),
+      {
+        name: 'Plate',
+        primitiveKind: 'box',
+        dimensions: { width: 40, height: 30, depth: 20 }
+      }
+    );
+    for (const side of ['bottom', 'top'] as const) {
+      const bodyId = document.bodyOrder.at(-1)!;
+      const built = await adapter.syncDocument(document);
+      const face = built.bodyRepresentations[bodyId]!.topology!.faces.find(
+        (candidate) =>
+          candidate.geometry?.surfaceType === 'plane' &&
+          (side === 'top' ? 1 : -1) * (candidate.geometry.normal?.z ?? 0) >
+            0.999 &&
+          Math.abs(
+            (candidate.geometry.centroid ?? candidate.geometry.center).z -
+              (side === 'top' ? 20 : 0)
+          ) < 1e-6
+      )!;
+      document = holeBody(document, {
+        name: 'Hole',
+        targetBodyId: bodyId,
+        faceHash: face.hash,
+        ...(face.reference ? { faceReference: face.reference } : {}),
+        ...(side === 'top'
+          ? {
+              style: 'countersink' as const,
+              diameter: 6,
+              depthMode: 'blind' as const,
+              depth: 8,
+              countersinkDiameter: 12,
+              countersinkAngleDeg: 90
+            }
+          : {
+              style: 'simple' as const,
+              diameter: 8,
+              depthMode: 'blind' as const,
+              depth: 4
+            }),
+        position: { u: 0, v: 0 },
+        positionAnchor: 'outer-centroid'
+      }).document;
+    }
+    const built = await adapter.syncDocument(document);
+    expect(built.warnings).toEqual([]);
+    const model: Model = {
+      document,
+      bodies: built.bodyRepresentations,
+      bodyId: document.bodyOrder.at(-1)!
+    };
+    const hidden = { ...topView(model.bodyId), hiddenLines: true };
+    const countersink = rim(model, 20, 15, 6);
+    const sunk = diameter(rim(model, 20, 15, 3), { countersink });
+    expect(read(sunk, model)).toBe('Ø6 × 8 DEEP, CSK Ø12 × 90°');
+    const lowerBore = repairedAnnotation(
+      sunk,
+      repick(sunk, rim(model, 20, 15, 4))
+    )!;
+    expect(repairRefusal(lowerBore, hidden, model.bodies, 'mm')).toBe(
+      'This countersink does not open onto the picked bore. The re-pick keeps its countersink: re-pick the bore it opens onto, or delete this callout and call the hole out again.'
+    );
+    // Its own bore, still kept.
+    const own = repairedAnnotation(sunk, repick(sunk, rim(model, 20, 15, 3)))!;
+    expect(own).toEqual(sunk);
+    expect(repairRefusal(own, hidden, model.bodies, 'mm')).toBeNull();
   }, 180_000);
 });

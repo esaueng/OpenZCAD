@@ -3333,6 +3333,124 @@ export function readCountersink(
 }
 
 /**
+ * #2510: whether a diameter callout's counterbore or countersink rim opens
+ * onto the very bore its edge rims, by the body's topology: the two on one
+ * body, the countersink's cone meeting the bore's cylinder at an edge, or
+ * the counterbore's cylinder and the bore's meeting one floor. Coaxial is
+ * not enough (review): a separate hole on the same axis, or the same hole
+ * in another body there, is not this one. False where the topology does not
+ * say (no rim, a rim it cannot find, no edge-to-face adjacency).
+ */
+export function calloutRimMeetsBore(
+  annotation: DrawingAnnotation,
+  view: DrawingView,
+  bodies: AnnotationBodies
+): boolean {
+  if (annotation.kind !== 'diameter' || !('edge' in annotation)) return false;
+  const rimRef = annotation.counterbore ?? annotation.countersink;
+  if (!rimRef || rimRef.bodyId !== annotation.edge.bodyId) return false;
+  const hole = lookupEdge(annotation.edge, view, bodies);
+  const rim = lookupEdge(rimRef, view, bodies);
+  const body = annotationBody(bodies, view, annotation.edge.bodyId);
+  const holeCircle = hole.ok ? hole.edge.curve?.circle : undefined;
+  const rimCircle = rim.ok ? rim.edge.curve?.circle : undefined;
+  if (!hole.ok || !rim.ok || !holeCircle || !rimCircle || !body?.topology)
+    return false;
+  const { edges, faces } = body.topology;
+  const faceByHash = new Map(faces.map((face) => [face.hash, face]));
+  const axis = scale(holeCircle.axis, 1 / norm(holeCircle.axis));
+  const tol = 1e-6 * Math.max(1, norm(holeCircle.center), rimCircle.radius);
+  const coaxial = (direction: Vector3, point: Vector3) => {
+    const between = sub(point, holeCircle.center);
+    const along = dot(between, axis);
+    return (
+      Math.abs(Math.abs(dot(axis, direction) / norm(direction)) - 1) <= 1e-6 &&
+      Math.sqrt(Math.max(0, dot(between, between) - along * along)) <= tol
+    );
+  };
+  /** The faces of one surface `from` touches, joined edge to edge. */
+  const surface = (
+    from: EdgeTopology,
+    same: (face: FaceTopology) => boolean
+  ) => {
+    const found = new Set(
+      (from.adjacentFaceHashes ?? []).filter((hash) => {
+        const face = faceByHash.get(hash);
+        return face !== undefined && same(face);
+      })
+    );
+    for (let grew = found.size > 0; grew;) {
+      grew = false;
+      for (const edge of edges) {
+        const joined = edge.adjacentFaceHashes ?? [];
+        if (!joined.some((hash) => found.has(hash))) continue;
+        for (const hash of joined) {
+          const face = faceByHash.get(hash);
+          if (!found.has(hash) && face && same(face)) {
+            found.add(hash);
+            grew = true;
+          }
+        }
+      }
+    }
+    return found;
+  };
+  const cylinderOf = (radius: number) => (face: FaceTopology) => {
+    const g = face.geometry;
+    return (
+      g?.surfaceType.toLowerCase() === 'cylinder' &&
+      g.radius !== undefined &&
+      Math.abs(g.radius - radius) <= tol &&
+      g.axisStart !== undefined &&
+      g.axisEnd !== undefined &&
+      coaxial(sub(g.axisEnd, g.axisStart), g.axisStart)
+    );
+  };
+  const bore = surface(hole.edge, cylinderOf(holeCircle.radius));
+  /** Whether faces `a` and `b` meet at an edge, or through one face. */
+  const meet = (a: Set<number>, b: Set<number>, through?: Set<number>) =>
+    edges.some((edge) => {
+      const joined = edge.adjacentFaceHashes ?? [];
+      return (
+        joined.some((hash) => a.has(hash)) &&
+        joined.some((hash) => (through ?? b).has(hash))
+      );
+    }) &&
+    (!through ||
+      edges.some((edge) => {
+        const joined = edge.adjacentFaceHashes ?? [];
+        return (
+          joined.some((hash) => through.has(hash)) &&
+          joined.some((hash) => b.has(hash))
+        );
+      }));
+  if (annotation.countersink) {
+    const cone = surface(rim.edge, (face) => {
+      const g = face.geometry;
+      return (
+        g?.surfaceType.toLowerCase() === 'cone' &&
+        g.apex !== undefined &&
+        g.axis !== undefined &&
+        coaxial(g.axis, g.apex)
+      );
+    });
+    return bore.size > 0 && cone.size > 0 && meet(bore, cone);
+  }
+  const counterbore = surface(rim.edge, cylinderOf(rimCircle.radius));
+  // One floor, square to the axis, that both meet.
+  for (const floor of faces) {
+    const g = floor.geometry;
+    if (
+      g?.normal === undefined ||
+      Math.abs(Math.abs(dot(g.normal, axis)) - 1) > 1e-6
+    )
+      continue;
+    if (meet(bore, counterbore, new Set([floor.hash]))) return true;
+  }
+  return false;
+}
+
+/**
  * D06: what a dimension measures, in model space, for checking a sheet's
  * dimension set against the part. The same lookups as
  * {@link resolveDrawingAnnotation}, so it reads only what that would draw;
