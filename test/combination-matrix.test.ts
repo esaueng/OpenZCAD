@@ -4,6 +4,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -243,6 +244,7 @@ describe('K10 oracles agree with closed forms', () => {
         })
       );
       const cells = ['a', 'b', 'c'].map((id) => ({ id }));
+      const before = statSync(path).ino;
       writeLedger(
         pathToFileURL(path),
         cells,
@@ -263,6 +265,9 @@ describe('K10 oracles agree with closed forms', () => {
         qualified: 1,
         'typed-refusal': 2
       });
+      // Replaced by rename, never rewritten in place: a sibling worker
+      // reading the ledger sees the old file or the new one, not a partial.
+      expect(statSync(path).ino).not.toBe(before);
       // No temporary or lock file is left beside the ledger.
       expect(readdirSync(dir)).toEqual(['ledger.json']);
     } finally {
