@@ -414,6 +414,7 @@ import {
 } from './viewer/regionOverlay';
 import {
   boreRimAnchor,
+  cylinderDragRadialDelta,
   snapCylinderRadius,
   radiusFromRadialDelta
 } from '../lib/interaction/cylinderRadius';
@@ -4991,12 +4992,6 @@ export function ModelViewer({
        */
       grabTravel: number | null;
       readsFromPointer: boolean;
-      /**
-       * The last radial delta the pointer named. Held while the pointer sits
-       * past the line's vanishing point, where it names nothing in front of
-       * the camera, so the handle stays put instead of jumping.
-       */
-      lastPointerDelta: number | null;
     } | null = null;
     /**
      * Disposable visual-only projection for a recognized cylinder profile. Pointer
@@ -13121,26 +13116,33 @@ export function ModelViewer({
           // so it stays under the hand as the wall grows toward the camera.
           // The press-time screen scale left it drifting well off the
           // pointer at large sizes, with its label under the cursor.
-          let pointerDelta: number | null = null;
+          let pointerTravel: number | null = null;
           if (cylinderRadiusDrag.grabTravel !== null) {
             const rect = renderer.domElement.getBoundingClientRect();
-            pointerDelta =
-              pointerAxisTravel(
-                { x: event.clientX - rect.left, y: event.clientY - rect.top },
-                context.activeCamera,
-                rect,
-                rig.origin,
-                rig.direction,
-                cylinderRadiusDrag,
-                cylinderRadiusDrag.grabTravel
-              ) ?? cylinderRadiusDrag.lastPointerDelta;
-            cylinderRadiusDrag.lastPointerDelta = pointerDelta;
+            pointerTravel = pointerAxisTravel(
+              { x: event.clientX - rect.left, y: event.clientY - rect.top },
+              context.activeCamera,
+              rect,
+              rig.origin,
+              rig.direction,
+              cylinderRadiusDrag,
+              cylinderRadiusDrag.grabTravel
+            );
           }
-          const accumulatedDelta =
-            pointerDelta ??
-            cylinderRadiusDrag.initialRadius -
+          const accumulatedDelta = cylinderDragRadialDelta({
+            readsFromPointer: cylinderRadiusDrag.grabTravel !== null,
+            pointerTravel,
+            linearDelta:
+              cylinderRadiusDrag.initialRadius -
               cylinderRadiusDrag.originalRadius +
-              projected / cylinderRadiusDrag.pixelsPerUnit;
+              projected / cylinderRadiusDrag.pixelsPerUnit
+          });
+          if (accumulatedDelta === null) {
+            // Past the radial line's vanishing point: the pointer names no
+            // radius, so the handle and its value hold.
+            renderer.domElement.style.cursor = 'grabbing';
+            return;
+          }
           const raw = radiusFromRadialDelta(
             cylinderRadiusDrag.originalRadius,
             accumulatedDelta
@@ -13912,8 +13914,7 @@ export function ModelViewer({
               pressTravel === null
                 ? null
                 : pressTravel - (initialRadius - cylinderTarget.originalRadius),
-            readsFromPointer: screen.readsFromPointer,
-            lastPointerDelta: null
+            readsFromPointer: screen.readsFromPointer
           };
           beginCylinderRadiusProxy(cylinderTarget);
           cylinderRadiusDragActiveRef.current = true;
