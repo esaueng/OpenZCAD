@@ -23,9 +23,10 @@ before running tests. Worker-owned web suites are all retained.
 Affected-file discovery follows imports only. A test that reads a source,
 style or document file as text (`readFileSync`), such as
 `apps/web/src/lib/statusRefusalSources.test.ts` reading `App.tsx`, has no
-import edge to that file, so a pull request that changes the file skips the
-test unless the manifest lists it. Such tests are covered by the merge queue:
-every queue candidate runs the complete root project in its four partitions
+import edge to that file, so a routine pull-request selection (critical plus
+affected) skips the test unless the manifest lists it; a run that selects the
+complete suites, such as one with the `ci:full` label, still runs it. Such
+tests are covered by the merge queue: every queue candidate runs the complete root project in its four partitions
 and the complete web project in `validation`, so a test the pull-request
 selection missed fails there and the candidate leaves the queue instead of
 reaching main (#2822). Add a source-reading test to the manifest when its
