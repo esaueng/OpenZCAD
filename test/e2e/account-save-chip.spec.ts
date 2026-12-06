@@ -148,3 +148,140 @@ test('Save to my account uploads a device project that has no revisions', async 
   await expect(page.getByText(/Cannot create a checkpoint/)).toHaveCount(0);
   expect(errors).toEqual([]);
 });
+
+/**
+ * #2084: a signed-in project kept on this device stays there when it is
+ * saved. Ctrl+S and File › Save revision as… make a save point here and say
+ * so; only the labelled "Save to my account" sends it to the account.
+ */
+test(
+  'saving a device-only project while signed in keeps it on this device',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    await stubApi(page, { collaborationRole: 'owner' });
+    await page.route('**/api/collaboration/config', (route) =>
+      route.fulfill({
+        json: {
+          sharingEnabled: true,
+          editLeasesEnforced: false,
+          personalSyncEnabled: true,
+          canary: false
+        }
+      })
+    );
+    const accountProjectId = toProjectId('proj_account_kept');
+    const posted: ProjectDocument[] = [];
+    let adopted: ProjectDocument | undefined;
+    await page.route('**/api/projects', (route) => {
+      if (route.request().method() !== 'POST') return route.fallback();
+      const payload = route.request().postDataJSON() as {
+        name: string;
+        document?: ProjectDocument;
+      };
+      if (!payload.document) return route.fallback();
+      posted.push(payload.document);
+      adopted = adoptProjectDocument(
+        reidentifyProjectDocument(payload.document, accountProjectId),
+        toUserId('user_e2e'),
+        payload.name
+      );
+      return route.fulfill({
+        status: 201,
+        json: {
+          document: adopted,
+          project: {
+            projectId: accountProjectId,
+            name: adopted.name,
+            revisionCount: adopted.revisions.length,
+            updatedAt: adopted.derived.updatedAt
+          }
+        }
+      });
+    });
+    await page.route(`**/api/projects/${accountProjectId}`, (route) =>
+      route.fulfill({ json: adopted })
+    );
+    await page.route('**/api/projects/proj_kept_e2e', (route) =>
+      route.fulfill({ status: 404, json: { error: 'Project not found.' } })
+    );
+
+    const kept = createProjectDocument('Kept bracket', toUserId('user_e2e'));
+    kept.projectId = toProjectId('proj_kept_e2e');
+    const root = kept.nodes[kept.rootNodeId];
+    if (root?.kind === 'project') root.projectId = kept.projectId;
+
+    await page.goto('/');
+    await expect(page.getByLabel('Project name')).toBeVisible();
+    await expect
+      .poll(() =>
+        page.evaluate(async () =>
+          (await indexedDB.databases()).some(
+            (database) => database.name === 'openzcad-v2'
+          )
+        )
+      )
+      .toBe(true);
+    await page.evaluate(async (document) => {
+      const db = await new Promise<IDBDatabase>((resolve, reject) => {
+        const open = indexedDB.open('openzcad-v2');
+        open.onsuccess = () => resolve(open.result);
+        open.onerror = () => reject(new Error('Local storage open failed'));
+      });
+      await new Promise<void>((resolve, reject) => {
+        const transaction = db.transaction('projects', 'readwrite');
+        transaction.objectStore('projects').put(document);
+        transaction.oncomplete = () => {
+          db.close();
+          resolve();
+        };
+        transaction.onabort = () => {
+          db.close();
+          reject(new Error('Local storage write failed'));
+        };
+      });
+    }, kept);
+    await page.reload();
+    await page.locator('.start-tile-open', { hasText: 'Kept bracket' }).click();
+    const saveToAccount = page.getByRole('button', {
+      name: 'Save to my account',
+      exact: true
+    });
+    await expect(saveToAccount).toBeVisible();
+
+    await page.keyboard.press('ControlOrMeta+s');
+    await expect(
+      page.getByText('Made a save point on this device.', { exact: true })
+    ).toBeVisible();
+
+    await page.keyboard.press('ControlOrMeta+Shift+s');
+    const dialog = page.getByRole('dialog', { name: 'Name this save' });
+    await expect(dialog).toContainText(
+      'Saved on this device only — not to your account.'
+    );
+    await dialog.getByLabel('Save name').fill('Before upload');
+    await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(
+      page.getByText('Made save point “Before upload” on this device.', {
+        exact: true
+      })
+    ).toBeVisible();
+    await expect(saveToAccount).toBeVisible();
+    expect(posted).toEqual([]);
+
+    // The labelled action is still the way to the account, and the named
+    // save point travels with it.
+    await saveToAccount.click();
+    await expect(page.locator('.save-state')).toHaveClass(/is-synced/, {
+      timeout: 20_000
+    });
+    expect(posted).toHaveLength(1);
+    expect(
+      posted[0]?.checkpoints.some(
+        (point) => (point.name ?? point.reason) === 'Before upload'
+      )
+    ).toBe(true);
+    expect(errors).toEqual([]);
+  }
+);

@@ -160,7 +160,10 @@ test(
     ).toBeVisible();
     await example.click();
     await expect(page.locator('.viewer-host canvas')).toBeVisible();
-    await page.keyboard.press('Control+s');
+    // Only the labelled action sends a device copy to the account (#2084).
+    await page
+      .getByRole('button', { name: 'Save to my account', exact: true })
+      .click();
     await expect.poll(() => creations).toBe(1);
     await expect(page.getByRole('contentinfo')).toContainText(
       'Saved project and source files to your account.'
@@ -205,7 +208,10 @@ test('resetting an example preserves the project moved to the account', async ({
       response.request().method() === 'POST' &&
       response.status() === 201
   );
-  await page.keyboard.press('Control+s');
+  // Only the labelled action sends a device copy to the account (#2084).
+  await page
+    .getByRole('button', { name: 'Save to my account', exact: true })
+    .click();
   const { project } = (await (await adoption).json()) as {
     project: { projectId: string };
   };

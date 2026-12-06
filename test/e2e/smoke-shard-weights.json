@@ -1,4 +1,5 @@
 {
+  "account-save-chip.spec.ts": 4,
   "active-project-pointer.spec.ts": 41,
   "analysis-curvature-zebra.spec.ts": 7,
   "analysis-overlays.spec.ts": 6,
@@ -131,6 +132,7 @@
   "hole-table.spec.ts": 7,
   "iges-exchange.spec.ts": 7,
   "import-formats.spec.ts": 3,
+  "import-project-switch.spec.ts": 10,
   "imported-box-shell.spec.ts": 8,
   "in-place-fillet-refused-radius.spec.ts": 11,
   "in-place-primitives.spec.ts": 31,
