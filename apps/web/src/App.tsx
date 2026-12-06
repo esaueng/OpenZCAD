@@ -23791,7 +23791,10 @@ export function App() {
       const storage = await chooseImportStorage(plan.name);
       if (storage === null) return;
       if (sessionRef.current?.userId !== session.userId) {
-        setStatus('The account changed before the import began. Import again.');
+        setStatus(
+          'The account changed before the import began. Import again.',
+          { refusal: true }
+        );
         return;
       }
       onDevice = storage === 'device';
@@ -23867,7 +23870,10 @@ export function App() {
       files.length === 1
         ? files[0]!.name
         : countLabel(files.length, 'file', 'files');
-    setStatus(`${what} was not imported: another project was opened.`);
+    // The user asked for this import and it was not done: a refusal.
+    setStatus(`${what} was not imported: another project was opened.`, {
+      refusal: true
+    });
     return false;
   }
 
