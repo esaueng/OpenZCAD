@@ -10,7 +10,9 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
+import { CI_CHECKS_PATH } from './ci-workflow';
 import {
+  CI_SHARDS,
   DEFAULT_WEIGHT_SECONDS,
   listSpecs,
   mergeWeights,
@@ -33,14 +35,18 @@ import {
  * The CI matrix passes each shard's file list to `playwright test`, so the
  * assignment is a gate: a selected spec left out of every shard never runs,
  * and one assigned twice wastes a runner. Test both the full and smoke plans.
- * The shard count here mirrors
- * `.github/workflows/checks.yml`.
+ * `CI_SHARDS` mirrors `.github/workflows/checks.yml`.
  */
-const CI_SHARDS = 6;
-
 describe('balanced e2e shards', () => {
   const specs = listSpecs();
   const weights = readWeights();
+
+  it('matches the browser shard matrix in the CI checks', () => {
+    // The PR and manual sets share one strategy anchor.
+    expect(readFileSync(CI_CHECKS_PATH, 'utf8')).toContain(
+      `shard: [${Array.from({ length: CI_SHARDS }, (_, i) => i + 1).join(', ')}]\n`
+    );
+  });
 
   it('uses smoke coverage in CI and preserves explicit full runs and probes', () => {
     expect(resolveSuite({})).toBe('full');
@@ -367,7 +373,7 @@ describe('balanced e2e shards', () => {
     expect(() => parseShard('3')).toThrow();
   });
 
-  it('sums every attempt of every test per file from JSON reports', () => {
+  it('sums every attempt per file within a report and takes the median across reports', () => {
     const report = {
       suites: [
         {
@@ -390,9 +396,28 @@ describe('balanced e2e shards', () => {
         }
       ]
     };
+    expect(weightsFromReports([report])).toEqual({
+      'nested/fast.spec.ts': 2,
+      'slow.spec.ts': 122
+    });
+    // The same file in several runs' reports is a sample each, not a sum.
+    const run = (seconds: number) => ({
+      suites: [
+        {
+          file: 'slow.spec.ts',
+          specs: [{ tests: [{ results: [{ duration: seconds * 1000 }] }] }]
+        }
+      ]
+    });
     expect(weightsFromReports([report, report])).toEqual({
-      'nested/fast.spec.ts': 4,
-      'slow.spec.ts': 243
+      'nested/fast.spec.ts': 2,
+      'slow.spec.ts': 122
+    });
+    expect(weightsFromReports([run(10), run(90), run(30)])).toEqual({
+      'slow.spec.ts': 30
+    });
+    expect(weightsFromReports([run(10), run(40)])).toEqual({
+      'slow.spec.ts': 25
     });
   });
 

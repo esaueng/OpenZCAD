@@ -1,3 +1,4 @@
+import { readdirSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
   allCells,
@@ -13,7 +14,11 @@ import {
   place,
   vec
 } from './support/combination-oracle';
-import { defineLedgerSuite } from './support/combination-matrix-suite';
+import {
+  defineLedgerSuite,
+  partCells
+} from './support/combination-matrix-suite';
+import { CAMPAIGN_PARTS } from './support/combination-matrix-campaign';
 import {
   convexCircleChange,
   expectedVolume,
@@ -30,7 +35,7 @@ import {
  * K10 CI slice: the sphere × cylinder first slice plus one representative
  * per family, boolean, modifier and follow-up, against
  * `combination-matrix.ledger.json`. The rest of the campaign runs in
- * `combination-matrix.full.test.ts` (full suite only). See
+ * `combination-matrix.full-<n>.test.ts` (full suite only). See
  * docs/plans/kernel-robustness-plan-2026-11-05.md (WS1).
  */
 describe('K10 oracles agree with closed forms', () => {
@@ -172,6 +177,47 @@ describe('K10 oracles agree with closed forms', () => {
     expect(twinSmokeCells().length + twinCampaignCells().length).toBe(
       twins.length
     );
+  });
+
+  it('spreads the full campaign over its part files, each cell in exactly one', () => {
+    // A part file missing from disk would silently drop its cells from the
+    // full suite; an extra one would run cells twice.
+    const files = readdirSync(new URL('.', import.meta.url)).filter((name) =>
+      /^combination-matrix\.full.*\.test\.ts$/.test(name)
+    );
+    expect(files.sort()).toEqual(
+      Array.from(
+        { length: CAMPAIGN_PARTS },
+        (_, i) => `combination-matrix.full-${i + 1}.test.ts`
+      ).sort()
+    );
+    const campaigns: ReadonlyArray<readonly { id: string }[]> = [
+      campaignCells(),
+      twinCampaignCells()
+    ];
+    for (const cells of campaigns) {
+      const ids = cells.map((cell) => cell.id);
+      const parts = Array.from({ length: CAMPAIGN_PARTS }, (_, i) =>
+        partCells(cells, { index: i + 1, total: CAMPAIGN_PARTS }).map(
+          (cell) => cell.id
+        )
+      );
+      expect(parts.flat().sort()).toEqual([...ids].sort());
+      for (const part of parts)
+        expect(part.length).toBeGreaterThanOrEqual(
+          Math.floor(ids.length / CAMPAIGN_PARTS)
+        );
+    }
+    expect(partCells(['a', 'b'])).toEqual(['a', 'b']);
+    for (const [index, total] of [
+      [0, 4],
+      [5, 4],
+      [1, 0],
+      [1.5, 4]
+    ])
+      expect(() => partCells(['a'], { index: index!, total: total! })).toThrow(
+        'Invalid ledger part'
+      );
   });
 });
 

@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { CI_CHECKS_PATH } from './ci-workflow';
+import { UNIT_ROOT_SHARDS } from '../scripts/run-ci-units.mjs';
 import {
   bashExecutable,
   pythonEnvironment,
@@ -259,9 +260,12 @@ describe('required validation gate', () => {
     // `pnpm test` is the root project followed by the web project; the jobs
     // split them, so each half has to appear or a whole project goes untested.
     expect(jobs.unit).toContain(
-      'run: node scripts/run-ci-units.mjs root --shard=${{ matrix.shard }}/3\n'
+      'run: node scripts/run-ci-units.mjs root --shard=${{ matrix.shard }}/${{ strategy.job-total }}\n'
     );
-    expect(jobs.unit).toContain('shard: [1, 2, 3]\n');
+    // `--update-weights` previews the balance for the same shard count.
+    expect(jobs.unit).toContain(
+      `shard: [${Array.from({ length: UNIT_ROOT_SHARDS }, (_, i) => i + 1).join(', ')}]\n`
+    );
     expect(jobs.validation).toContain(
       'run: node scripts/run-ci-units.mjs web\n'
     );

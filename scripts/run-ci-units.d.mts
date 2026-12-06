@@ -1,5 +1,7 @@
 export const UNIT_ROOT_WEIGHTS_PATH: string;
 export const DEFAULT_UNIT_WEIGHT_SECONDS: number;
+export const UNIT_ROOT_SHARDS: number;
+export function median(samples: number[]): number;
 export function relatedFiles(
   project: 'root' | 'web',
   data: unknown,
