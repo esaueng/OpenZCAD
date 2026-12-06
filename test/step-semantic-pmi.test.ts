@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   mayHoldStepSemanticPmi,
   stepSemanticPmi,
@@ -262,6 +262,32 @@ describe('STEP semantic PMI scan (#2264)', () => {
     expect(
       stepSemanticPmi(`DATA;EnDsEc/*a*//*b*//*c*/;${tolerance}`)
     ).toBeNull();
+  });
+
+  it('decodes only the statements that may declare PMI', () => {
+    const description = `'${'x'.repeat(256)}'`;
+    const header = `FILE_DESCRIPTION((${Array(512).fill(description).join(',')}),'2;1');`;
+    const text = [
+      'ISO-10303-21;',
+      'HEADER;',
+      header,
+      'ENDSEC;',
+      'DATA;',
+      `#1=PRODUCT(${description},'','',());`,
+      "#10=FLATNESS_TOLERANCE('','',#30,#11);",
+      'ENDSEC;'
+    ].join('\n');
+    const decode = vi.spyOn(TextDecoder.prototype, 'decode');
+    try {
+      expect(stepSemanticPmi(text)?.geometricTolerances).toBe(1);
+      const decoded = decode.mock.calls.reduce(
+        (total, [input]) => total + ((input as Uint8Array)?.byteLength ?? 0),
+        0
+      );
+      expect(decoded).toBeLessThan(200);
+    } finally {
+      decode.mockRestore();
+    }
   });
 
   it('pre-checks names in any case, like the reader', () => {
