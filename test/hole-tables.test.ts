@@ -1478,6 +1478,72 @@ describe('M01 hole tables: every bore the view sees (#2092, #2170, #2081)', () =
       }
     } as AnnotationBodies;
     expect(sizes(resolveTop(narrow.document, sloped))).toEqual(['Ø6 THRU']);
+
+    // The same solid, its taper recorded as two patches of the one cone
+    // split round its middle, as some STEP writers record it (review): the
+    // patch the bore meets runs on into the other, not to its apex.
+    const cone = body.topology!.faces.find(
+      (face) => face.geometry?.surfaceType.toLowerCase() === 'cone'
+    )!;
+    const centre = exit!.curve!.circle!.center;
+    const middle = { ...centre, z: 0.3 };
+    const midRadius = ((0.3 + apexBelow) * 3) / (0.6 + apexBelow);
+    const half = Math.floor(cone.triangleCount / 2);
+    const lowerHash = 7;
+    const split = {
+      ...narrow.derived.bodyRepresentations,
+      [id]: {
+        ...body,
+        topology: {
+          ...body.topology!,
+          faces: [
+            ...body.topology!.faces.map((face) =>
+              face === cone ? { ...face, triangleCount: half } : face
+            ),
+            {
+              ...cone,
+              hash: lowerHash,
+              triangleStart: cone.triangleStart + half,
+              triangleCount: cone.triangleCount - half
+            }
+          ],
+          edges: [
+            ...body.topology!.edges.map((edge) =>
+              edge === exit
+                ? {
+                    ...edge,
+                    adjacentFaceHashes: edge.adjacentFaceHashes!.map((hash) =>
+                      hash === cone.hash ? lowerHash : hash
+                    )
+                  }
+                : edge
+            ),
+            {
+              topologyId: 'middle',
+              hash: 8,
+              adjacentFaceHashes: [cone.hash, lowerHash],
+              curve: {
+                type: 'CIRCLE',
+                circle: {
+                  center: middle,
+                  axis: { x: 0, y: 0, z: 1 },
+                  radius: midRadius
+                }
+              },
+              points: [
+                middle.x + midRadius,
+                middle.y,
+                middle.z,
+                middle.x - midRadius,
+                middle.y,
+                middle.z
+              ]
+            }
+          ]
+        }
+      }
+    } as AnnotationBodies;
+    expect(sizes(resolveTop(narrow.document, split))).toEqual(['Ø6 THRU']);
   }, 180_000);
 
   it('reads a drill point with a degenerate edge at its apex as blind (#2496)', async () => {

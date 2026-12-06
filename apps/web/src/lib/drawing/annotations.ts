@@ -4985,16 +4985,34 @@ function holeTable(
           if (!(dot(sub(g.apex, onAxis(t)), out) > tolerance(radius)))
             return false;
           // Whether it runs to its apex is the topology's to say (#2496):
-          // an edge of its own further on that another face meets, however
-          // narrow, is a rim where it was cut off short; a seam, a
-          // degenerate apex edge or the line it shares with another patch
-          // of the same cone is not. Without its edges, from its mesh.
+          // an edge further on that another face meets, however narrow, is
+          // a rim where it was cut off short; a seam or a degenerate apex
+          // edge is not. A cone a file splits into patches (along its
+          // length, or round it) is read whole: its patches, the faces of
+          // the same cone its edges join, and the edges between them left
+          // out (review). Without its edges, from its mesh.
           const sameCone = (other: FaceTopology | undefined) =>
             other?.geometry?.surfaceType.toLowerCase() === 'cone' &&
             other.geometry.apex !== undefined &&
+            other.geometry.halfAngle !== undefined &&
+            g.halfAngle !== undefined &&
+            Math.abs(other.geometry.halfAngle - g.halfAngle) <= 1e-9 &&
             norm(sub(other.geometry.apex, g.apex!)) <= tolerance(radius);
+          const patches = new Set([face.hash]);
+          for (let grew = true; grew; ) {
+            grew = false;
+            for (const edge of bodyEdges) {
+              const faces = edge.adjacentFaceHashes ?? [];
+              if (!faces.some((hash) => patches.has(hash))) continue;
+              for (const hash of faces)
+                if (!patches.has(hash) && sameCone(faceByHash.get(hash))) {
+                  patches.add(hash);
+                  grew = true;
+                }
+            }
+          }
           const ownEdges = bodyEdges.filter((edge) =>
-            edge.adjacentFaceHashes?.includes(face.hash)
+            edge.adjacentFaceHashes?.some((hash) => patches.has(hash))
           );
           if (ownEdges.length === 0) return conePoint(face);
           const further: { edge: (typeof bodyEdges)[number]; t: number }[] = [];
@@ -5002,9 +5020,7 @@ function holeTable(
             const faces = edge.adjacentFaceHashes ?? [];
             if (
               edge.displayRole === 'seam' ||
-              faces.every(
-                (hash) => hash === face.hash || sameCone(faceByHash.get(hash))
-              )
+              faces.every((hash) => patches.has(hash))
             )
               continue;
             const circle = edge.curve?.circle;
@@ -5050,7 +5066,7 @@ function holeTable(
               (circle === undefined ||
                 samePlace(projectToView(frame, circle.center), at)) &&
               faces.some((hash) => {
-                const other = hash === face.hash ? null : faceByHash.get(hash);
+                const other = patches.has(hash) ? null : faceByHash.get(hash);
                 return (
                   other !== null &&
                   other !== undefined &&
