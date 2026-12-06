@@ -263,8 +263,23 @@ describe('AssemblyPanel (one left sidebar)', () => {
    * Assemble draws them (`assemblyComponentRows`), and the viewport's
    * document with the bodies only those rows build.
    */
-  function pinnedToLong(built: boolean) {
+  function pinnedToLong(built: boolean, remade = false) {
     const fixture = scissorsManager({ components: true });
+    // `remade`: Long consumes Blade B into a body made from it, which the
+    // active row never builds, and Short builds Blade B itself.
+    let copy: string | undefined;
+    if (remade) {
+      fixture.manager.execute(
+        commandFactories.transformBody({
+          name: 'Remake',
+          targetBodyId: fixture.b,
+          translation: { x: 0, y: 0, z: 0 },
+          copy: true,
+          bodyName: 'Blade B remade'
+        })
+      );
+      copy = fixture.manager.document.bodyOrder.at(-1)!;
+    }
     const featureId = listFeaturesInOrder(fixture.manager.document).find(
       (feature) => feature.bodyId === fixture.b
     )!.featureId;
@@ -276,7 +291,7 @@ describe('AssemblyPanel (one left sidebar)', () => {
       commandFactories.setConfigurationCell({
         rowId: 'short',
         column,
-        value: true
+        value: !remade
       }),
       commandFactories.updateAssemblyComponent({
         componentId: 'comp_b',
@@ -285,11 +300,12 @@ describe('AssemblyPanel (one left sidebar)', () => {
     ])
       fixture.manager.execute(command);
     const document = withLiveBodies(fixture.manager.document, {
-      [fixture.a]: 'Blade A'
+      [fixture.a]: 'Blade A',
+      ...(remade ? { [fixture.b]: 'Blade B' } : {})
     });
     const long = withLiveBodies(documentForConfiguration(document, 'long'), {
       [fixture.a]: 'Blade A',
-      [fixture.b]: 'Blade B'
+      ...(copy ? { [copy]: 'Blade B remade' } : { [fixture.b]: 'Blade B' })
     });
     const rows = assemblyComponentRows(document, {
       builds: built
@@ -334,7 +350,7 @@ describe('AssemblyPanel (one left sidebar)', () => {
         bomRowParts={rows.bom}
       />
     );
-    return { fixture, saveBomCsv, onStatus };
+    return { fixture, saveBomCsv, onStatus, copy };
   }
 
   it('lists a part shown in its own configuration as ready, on screen and in the CSV (#2390)', () => {
@@ -364,10 +380,27 @@ describe('AssemblyPanel (one left sidebar)', () => {
     expect(onStatus).toHaveBeenCalledWith(
       'Exported the bill of materials (2 parts) to Scissors.bom.csv.'
     );
-    // The part's details name its body, never its raw id.
+    // The part's details name its body from its row's build, never its
+    // raw id.
     const details = screen.getByLabelText('Blade B details');
-    expect(details).toHaveTextContent('Source body: Blade B Body');
+    expect(details).toHaveTextContent('Source body: Blade B');
     expect(details).not.toHaveTextContent(fixture.b);
+  });
+
+  it('names a pinned part’s body as its own configuration shows it, in the BOM and its details (#2390)', () => {
+    select(() => assemblyRuntime.selectComponent('comp_b'));
+    const { fixture, copy } = pinnedToLong(true, true);
+    const section = screen.getByRole('region', { name: 'Bill of materials' });
+    expect(
+      within(section)
+        .getAllByRole('listitem')
+        .map((row) => row.textContent)
+    ).toEqual(['1Blade A Body×1', '2Blade B remade (Long)×1']);
+    const details = screen.getByLabelText('Blade B details');
+    // Long shows the body made from Blade B, not the active row's Blade B.
+    expect(details).toHaveTextContent('Source body: Blade B remade');
+    expect(details).not.toHaveTextContent(fixture.b);
+    expect(details).not.toHaveTextContent(copy!);
   });
 
   it('waits for a part’s own configuration before it lists or exports it (#2390)', () => {
@@ -375,6 +408,9 @@ describe('AssemblyPanel (one left sidebar)', () => {
     const section = screen.getByRole('region', { name: 'Bill of materials' });
     const rows = within(section).getAllByRole('listitem');
     expect(rows[1]).toHaveTextContent('2Blade B Body (Long)Checking×1');
+    expect(
+      within(section).getByRole('button', { name: /^Item 2:/ })
+    ).toHaveAccessibleName('Item 2: Blade B Body (Long), quantity 1, checking');
     expect(within(section).queryByText('Missing')).toBeNull();
     expect(
       within(section).getByRole('button', {

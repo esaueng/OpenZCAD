@@ -694,6 +694,9 @@ function AssemblyLists({
                         assemblyRuntime.selectComponent(id);
                       }}
                       {...(unavailable ? { unavailable } : {})}
+                      {...(bomRowParts?.has(component.id)
+                        ? { rowPart: bomRowParts.get(component.id)! }
+                        : {})}
                       {...(touch
                         ? {
                             onRename: () =>
@@ -1078,6 +1081,10 @@ function AssemblyLists({
                 const all =
                   picked.length === row.componentIds.length &&
                   selectedComponentIds.length === picked.length;
+                // Every part it counts waits for its own row's build.
+                const checking =
+                  row.status === 'missing' &&
+                  row.componentIds.every((id) => checkingParts?.has(id));
                 return (
                   <li
                     key={row.item}
@@ -1092,7 +1099,11 @@ function AssemblyLists({
                         className="assembly-row-main"
                         aria-pressed={all}
                         aria-label={`Item ${row.cells.item}: ${row.cells.part}, quantity ${row.cells.quantity}${
-                          row.status === 'missing' ? ', missing' : ''
+                          checking
+                            ? ', checking'
+                            : row.status === 'missing'
+                              ? ', missing'
+                              : ''
                         }`}
                         onClick={() =>
                           assemblyRuntime.selectComponents(
@@ -1107,9 +1118,7 @@ function AssemblyLists({
                           {row.cells.part}
                         </span>
                         {row.status === 'missing' &&
-                          (row.componentIds.every((id) =>
-                            checkingParts?.has(id)
-                          ) ? (
+                          (checking ? (
                             <span
                               className="assembly-row-value"
                               title="Its configuration is still being built; the part is listed once it is"
