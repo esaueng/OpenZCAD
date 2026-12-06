@@ -166,14 +166,18 @@ origins are accepted (plain `http` only for `localhost`).
    The link reaches your browser as a program argument, so process auditing
    on your own machine (Windows command-line logging, say) can record it;
    it is good for one connection only and expires unclaimed after 5 minutes.
-   An OpenZCAD tab with the project open takes the link.
+   One OpenZCAD tab that has a project open takes the link. If none does,
+   the tab the link opened keeps it and shows the card once you open the
+   project.
 4. The tab's card names the project and the agent's name as the agent
    reports it (not verified). Choose what the agent may do, **Read**,
    **Preflight** (the default) or **Edit**, then **Approve**. The agent never
    chooses or widens its own scope. The link expires after 5 minutes.
-5. An end-to-end encrypted project asks for consent first, per project. It
-   lists what the tools return, including a picture of the view; what the
-   agent's model receives cannot be recalled.
+5. On an end-to-end encrypted project, OpenZCAD also asks for your consent
+   before the agent's session starts. It is per project and separate from
+   the AI Assistant's consent. It lists what the tools return, including a
+   picture of the view; what the agent's model receives cannot be recalled.
+   Settings › Encryption › Local agent access revokes it.
 6. A pill in the tab shows the connected agent with **Disconnect**, and
    Settings › AI Assistant › Live agents lists it.
 7. The agent's tool list then changes to the tools you allowed
@@ -182,16 +186,18 @@ origins are accepted (plain `http` only for `localhost`).
 
 **Connect with a code.** When no browser can be opened (a headless or remote
 machine), `connect_workspace` answers with a short connect code instead. The
-agent shows it to you, and you enter it in OpenZCAD under **Connect an agent with a code** in the
-command palette. That code passes through the agent's model provider, so this path
-also has you compare a 40-digit check code: OpenZCAD shows one, and your
-agent host asks you to confirm the one it received (an MCP elicitation
+agent shows it to you, and you enter it in OpenZCAD under **Connect an
+agent with a code** in the command palette. That code passes through the
+agent's model provider, so this path also has you compare a 40-digit check
+code: OpenZCAD shows one and offers **Approve** only after you click
+**Codes match**, and your agent host asks you to confirm the one it received (an MCP elicitation
 prompt, which the model cannot answer for you; the code is also written to
 the server's log). Confirm on both sides only if the two codes match exactly.
 Nothing reaches the project before both sides confirm. A host without
 elicitation support cannot use this path.
 
-A session ends when you disconnect in the app, sign out or close the tab;
+A session ends when you disconnect in the app, sign out or close the tab,
+lose edit access, or revoke the agent's consent on an encrypted project;
 after 30 minutes without traffic; or when the account's relay allowance runs
 out. Opening another project pauses it (see below). The agent's next call then fails with a message that says
 why, and it can call `connect_workspace` again.
