@@ -9726,8 +9726,8 @@ export function App() {
           : result === 'save-failed'
             ? PROJECT_EDITING_SAVE_FAILED_NOTICE
             : result === 'timeout'
-            ? PROJECT_EDITING_UNANSWERED_NOTICE
-            : PROJECT_OPEN_ELSEWHERE_NOTICE,
+              ? PROJECT_EDITING_UNANSWERED_NOTICE
+              : PROJECT_OPEN_ELSEWHERE_NOTICE,
         { sticky: true }
       );
     });
