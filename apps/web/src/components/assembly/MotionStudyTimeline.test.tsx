@@ -145,7 +145,9 @@ describe('MotionStudyTimeline', () => {
     fireEvent.pointerDown(ruler, { clientX: 50, pointerId: 1, button: 0 });
     fireEvent.pointerUp(ruler, { pointerId: 1 });
     // A pose dragged in the viewport is what gets keyed.
-    act(() => assemblyRuntime.setOverride('j_pivot', [30]));
+    act(() => {
+      assemblyRuntime.setOverride('j_pivot', [30]);
+    });
     fireEvent.click(screen.getByRole('button', { name: 'Key at playhead' }));
     expect(executed).toHaveLength(1);
     expect(lastStudy(executed).tracks[0]?.keys).toEqual([
@@ -157,7 +159,9 @@ describe('MotionStudyTimeline', () => {
       3
     );
     // K again at the same time replaces that key instead of adding one.
-    act(() => assemblyRuntime.setOverride('j_pivot', [35]));
+    act(() => {
+      assemblyRuntime.setOverride('j_pivot', [35]);
+    });
     fireEvent.keyDown(screen.getByRole('region'), { key: 'k' });
     expect(executed).toHaveLength(2);
     expect(lastStudy(executed).tracks[0]?.keys.map((k) => k.value)).toEqual([
