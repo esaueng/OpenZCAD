@@ -360,19 +360,15 @@ slide in Assemble and commits all seven joints as one undo step.
 The scissor lift led to these solver changes:
 
 - **Singular stops.** A stop is `loop:singular` only when the motion ran into
-  the fold, and the singular-value ratio is below 0.05. A stop on refused
-  steps is singular when the ratio fell from the best-conditioned pose the
-  request reached or nothing could move. Steps shrink near a fold, so a
-  request past one usually spends its whole step budget instead; that stop
-  is singular only when the fold lies before the requested value. The fold
-  is extrapolated from the last two accepted poses, taking the squared ratio
-  as linear in the driver (exact to first order at a simple fold; an
-  approximation elsewhere). Otherwise it is `loop:budget`. The scissor's
-  ratio sits near 0.04 even at regular poses, so a short step back from its
-  flat stop was misreported as "cannot pass without flipping". It is now a
-  budget stop, and the next sample continues. A four-bar whose default
-  steps run out on the way to a reachable crank angle is a budget stop too.
-  A fold reached after leaving the opposite fold stays singular.
+  the fold: the singular-value ratio is below 0.05, and it either fell from
+  the best-conditioned pose the request reached or nothing could move. The
+  scissor's ratio sits near 0.04 even at regular poses, so a short step back
+  from its flat stop was misreported as "cannot pass without flipping". It
+  is now a budget stop, and the next sample continues. A fold reached after
+  leaving the opposite fold stays singular. Steps shrink as a fold nears, so
+  a request that spends its step budget while conditioning worse is called
+  singular even when the value lies short of any fold, as on main. Telling
+  the two apart needs a look further ahead and is left to a follow-up.
 - **Mode check.** Each kept singular direction of the passive Jacobian must
   keep its sign across a step, not only their determinant. Driven from the
   pin, a scissor lift's zero span (both links in line) loses two directions

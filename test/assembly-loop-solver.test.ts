@@ -808,21 +808,22 @@ describe('review regressions', () => {
     expect(Math.abs(value('y1') + value('y2'))).toBeLessThanOrEqual(ORACLE_MM);
   });
 
-  it('calls a stop that runs out of steps on the way to a fold a budget stop', () => {
-    // Re-check finding: on this four-bar the crank's four default steps end
-    // at about 9.8° on the way to 13.4°, conditioning worse with every step.
-    // The steps ran out; nothing refused one. The typed budget reaches it.
+  it('calls a fold ahead of the request singular when the steps run out first', () => {
+    // Second re-check finding: on this four-bar the crank folds at about
+    // 13.489°. Typed to 13.59°, the default four steps end short of it,
+    // conditioning worse with every step; that stop names the fold. With
+    // the typed budget the crank stops at the fold itself.
     const { set } = fourBar(60, 8.4, 5.6, 58, 4.3, -1);
-    const result = solveAssemblyLoops(set, {
-      driver: { jointId: 'crank', dof: 0, value: 13.4 }
+    const short = solveAssemblyLoops(set, {
+      driver: { jointId: 'crank', dof: 0, value: 13.59 }
     });
-    if (result.ok) throw new Error('expected a stop');
-    expect(result.diagnostic.code).toBe('loop:budget');
-    const reached = result.reached;
+    if (short.ok) throw new Error('expected a stop');
+    expect(short.diagnostic.code).toBe('loop:singular');
+    const reached = short.reached;
     if (!reached) throw new Error('expected movement');
     const theta = reached.get('crank')?.[0] ?? NaN;
     expect(theta).toBeGreaterThan(4.3);
-    expect(theta).toBeLessThan(13.4);
+    expect(theta).toBeLessThan(13.489);
     expectClosed(set, reached, ['tie']);
     const oracle = fourBarOracle(60, 8.4, 5.6, 58, theta, -1);
     if (!oracle) throw new Error('reached past reach');
@@ -832,11 +833,14 @@ describe('review regressions', () => {
       ORACLE_MM
     );
     const typed = solveAssemblyLoops(set, {
-      driver: { jointId: 'crank', dof: 0, value: 13.4 },
+      driver: { jointId: 'crank', dof: 0, value: 13.59 },
       maxSteps: 64
     });
-    if (!typed.ok) throw new Error(typed.diagnostic.message);
-    expect(typed.values.get('crank')?.[0]).toBeCloseTo(13.4, 12);
+    if (typed.ok) throw new Error('expected a stop at the fold');
+    expect(typed.diagnostic.code).toBe('loop:singular');
+    const held = typed.reached?.get('crank')?.[0] ?? NaN;
+    expect(held).toBeGreaterThan(13.489 - 0.05);
+    expect(held).toBeLessThan(13.4893);
   });
 
   it('names the fold, not a limit the motion only touches', () => {

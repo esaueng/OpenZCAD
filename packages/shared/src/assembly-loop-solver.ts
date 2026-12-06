@@ -1416,12 +1416,9 @@ function solveBlock(input: {
   // ran into a fold from one that ran out of steps leaving it.
   let peak = startQuality.singularity;
   let moved = false;
-  // The accepted pose before the last one, for extrapolating a fold ahead.
-  let previous: { position: number; singularity: number } | null = null;
   let lastBound: AssemblyLoopBound | null = null;
   let taken = 0;
   let rejected = 0;
-  let stalled = false;
   while (taken < input.maxSteps && rejected < input.maxRejectedSteps) {
     const position = accepted.x[driverIndex] as number;
     const remaining = target - position;
@@ -1443,10 +1440,7 @@ function solveBlock(input: {
       Math.sign(remaining) * Math.min(step, reachable, Math.abs(remaining));
     // No representable progress (a value so large the step rounds away):
     // stop rather than accept the same pose forever.
-    if (position + delta === position) {
-      stalled = true;
-      break;
-    }
+    if (position + delta === position) break;
     const predicted = [...accepted.x];
     predicted[driverIndex] = position + delta;
     passive.forEach((index, k) => {
@@ -1480,10 +1474,6 @@ function solveBlock(input: {
       ok = accepts(values).ok;
     }
     if (ok && q && values) {
-      previous = {
-        position: accepted.x[driverIndex] as number,
-        singularity: accepted.quality.singularity
-      };
       accepted = { x: corrected.x, values, quality: q };
       peak = Math.max(peak, q.singularity);
       moved = true;
@@ -1548,34 +1538,18 @@ function solveBlock(input: {
   // to a fold. One that only touches its limit, or moves off it, does not.
   if (lastBound && pushesInto(lastBound, Math.sign(target - reachedValue)))
     return limitStop(lastBound);
-  // Every step the request allowed was accepted. Steps shrink as a fold
-  // nears, so a request past one usually ends this way too; it is a
-  // singular stop only when the fold lies before the requested value.
-  // Approximation: at a simple fold the squared ratio falls linearly with
-  // the driver, so the fold is extrapolated from the last two accepted
-  // poses. A request that still conditions better, or whose extrapolated
-  // fold lies beyond the request, stopped on its budget.
-  const outOfSteps = !stalled && taken >= input.maxSteps;
-  const foldBeforeTarget = (() => {
-    if (!previous) return false;
-    const s0 = previous.singularity ** 2;
-    const s1 = accepted.quality.singularity ** 2;
-    const travel = reachedValue - previous.position;
-    if (!(s1 < s0) || travel === 0) return false;
-    const toFold = Math.abs((s1 * travel) / (s0 - s1));
-    return Math.abs(target - reachedValue) >= toFold;
-  })();
-  // Otherwise a singular stop is one the motion ran into: steps refused near
-  // the band, either past the best-conditioned pose the request reached or
-  // unable to move at all. A request that leaves a fold (a stop driven back
-  // in reverse) while still conditioning better did not run into one,
-  // however small the ratio still is: its scale differs between mechanisms
-  // (a scissor lift's sits near 0.04 at a regular pose).
+  // A singular stop is one the motion ran into: near the band and either
+  // past the best-conditioned pose the request reached, or unable to move at
+  // all. A request that leaves a fold (a stop driven back in reverse) while
+  // still conditioning better did not run into one, however small the ratio
+  // still is: its scale differs between mechanisms (a scissor lift's sits
+  // near 0.04 at a regular pose). Steps shrink as a fold nears, so a request
+  // that spends its step budget conditioning worse is called singular too,
+  // even where the value lies short of the fold: whether a fold lies ahead
+  // is not known without going further.
   if (
     accepted.quality.singularity < SINGULAR_NEAR &&
-    (outOfSteps
-      ? foldBeforeTarget
-      : accepted.quality.singularity < peak || !moved)
+    (accepted.quality.singularity < peak || !moved)
   )
     return refuse(
       describe(
@@ -1586,7 +1560,7 @@ function solveBlock(input: {
       accepted.values,
       accepted.quality
     );
-  if (lastBound && !outOfSteps) return limitStop(lastBound);
+  if (lastBound) return limitStop(lastBound);
   return refuse(
     describe(
       'loop:budget',
