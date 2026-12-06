@@ -1,3 +1,5 @@
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   CLOUD_FUNCTIONS_STORAGE_KEY,
@@ -115,6 +117,23 @@ describe('cloud request signal without AbortSignal.any', () => {
     expect(lifetimes[0]!.aborted).toBe(false);
     caller.abort();
     expect(lifetimes[0]!.aborted).toBe(true);
+  });
+
+  // Review of #2784: the combined signal outlives its controller only if the
+  // controller is kept for it; collected, switching cloud off no longer
+  // aborted a request still in flight.
+  it('still aborts after a collection while the signal is in use', async () => {
+    withoutAny();
+    setFlagsFromString('--expose-gc');
+    const gc = runInNewContext('gc') as () => void;
+    const lasting = new AbortController();
+    const inFlight = anySignal([new AbortController().signal, lasting.signal]);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    gc();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    gc();
+    lasting.abort(new Error('offline'));
+    expect(inFlight.aborted).toBe(true);
   });
 
   // A request whose caller never aborts (analytics) leaves nothing on the
