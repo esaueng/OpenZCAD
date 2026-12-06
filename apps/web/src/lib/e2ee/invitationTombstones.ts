@@ -190,6 +190,11 @@ export function sealedInvitationTombstones(
   async function read(): Promise<
     ReadRecord & { union: Record<string, number> }
   > {
+    // The answer stands only while the key it was read under is still
+    // current, through the local copy's awaits too, and with no record
+    // (#2661 re-check): a newer key may come with a cancellation sealed
+    // under it.
+    const epoch = deps.keyEpoch();
     const record = await readRecord();
     const union: Record<string, number> = {};
     for (const { invitationId, cancelledAt } of await deps.local.cancelledHere(
@@ -205,6 +210,8 @@ export function sealedInvitationTombstones(
           .catch(() => undefined);
       } else union[id] = Math.min(union[id], at);
     }
+    if (deps.keyEpoch() !== epoch)
+      unavailable('your account key changed while it was read.');
     return { ...record, union };
   }
 

@@ -108,6 +108,8 @@ function deps(
     knowsNewer?: () => boolean;
     /** Told of every pin and digest write. */
     onAccept?: () => void;
+    /** Runs as this device's own copy is read. */
+    duringLocal?: () => void;
   } = {}
 ) {
   let pinned = options.pin ?? 0;
@@ -136,7 +138,14 @@ function deps(
   const tombstones = sealedInvitationTombstones({
     userId: USER,
     api,
-    local,
+    local: {
+      rememberCancelled: (userId, entry) =>
+        local.rememberCancelled(userId, entry),
+      cancelledHere: (userId) => {
+        options.duringLocal?.();
+        return local.cancelledHere(userId);
+      }
+    },
     pins: {
       read: () => pinned,
       write: (sequence: number) => {
@@ -400,35 +409,79 @@ describe('cancelled invitations across an account-key rotation', () => {
     // The production reader once checked by copying the current key and
     // hashing it again: K₂ could arrive during that last await, and the
     // record was accepted under K₁ with K₂ already current. Here K₂
-    // arrives right after this read's last look at which key is current:
-    // whatever the read writes, it writes while K₁ still is.
+    // arrives right after the read's second look at which key is current
+    // (the old check's own copy), so it lands during an await.
     const record = await sealedBook(REPLACED, 3, { inv_a: 500 });
-    const api = memoryApi({
-      revision: 2,
-      sequence: 3,
-      record,
-      updatedAt: null
-    });
-    let current = REPLACED;
-    let looks = 0;
-    const atAccept: Uint8Array[] = [];
-    const rotateAfterSecondLook = () => {
-      const key = current;
-      if (++looks === 2)
-        queueMicrotask(() => {
+    for (const rotates of [false, true]) {
+      const api = memoryApi({
+        revision: 2,
+        sequence: 3,
+        record,
+        updatedAt: null
+      });
+      let current = REPLACED;
+      let looks = 0;
+      const atAccept: Uint8Array[] = [];
+      const look = () => {
+        const key = current;
+        if (rotates && ++looks === 2)
+          queueMicrotask(() => {
+            current = CURRENT;
+          });
+        return key;
+      };
+      const device = deps(api, {
+        current: look,
+        epoch: () => toHex(look()),
+        onAccept: () => atAccept.push(current)
+      });
+      if (!rotates) {
+        // No rotation: the record is accepted, pin and digest under K₁.
+        await device.tombstones.carryOver();
+        expect(device.pin()).toBe(3);
+        expect(device.accepted()).toBe(await recordDigest(record));
+        expect(atAccept).toEqual([REPLACED, REPLACED]);
+        continue;
+      }
+      await expect(device.tombstones.carryOver()).rejects.toBeInstanceOf(
+        InvitationTombstonesUnavailable
+      );
+      // Nothing written once K₂ was current, and nothing kept here.
+      for (const key of atAccept) expect(key).toBe(REPLACED);
+      expect(device.pin()).toBe(0);
+      expect(device.accepted()).toBeNull();
+    }
+  });
+
+  it('answers nothing when the key changes while it reads its own copy, record or none (#2661 re-check)', async () => {
+    // The record (or no record) was read under K₁; the cache moves to K₂
+    // while this device's own copy is read, and another device may have
+    // sealed a cancellation under K₂ meanwhile. A renewal must not go on
+    // with the K₁ answer.
+    for (const stored of [
+      null,
+      await sealedBook(REPLACED, 3, { inv_a: 500 })
+    ]) {
+      const api = memoryApi({
+        revision: stored ? 2 : 0,
+        sequence: stored ? 3 : 0,
+        record: stored,
+        updatedAt: null
+      });
+      let current = REPLACED;
+      const device = deps(api, {
+        current: () => current,
+        duringLocal: () => {
           current = CURRENT;
-        });
-      return key;
-    };
-    const device = deps(api, {
-      current: rotateAfterSecondLook,
-      epoch: () => toHex(rotateAfterSecondLook()),
-      onAccept: () => atAccept.push(current)
-    });
-    await device.tombstones.carryOver().catch((error: unknown) => {
-      expect(error).toBeInstanceOf(InvitationTombstonesUnavailable);
-    });
-    for (const key of atAccept) expect(key).toBe(REPLACED);
+        }
+      });
+      await expect(device.tombstones.cancelled()).rejects.toBeInstanceOf(
+        InvitationTombstonesUnavailable
+      );
+      // Unchanged keys: the same read answers.
+      const steady = deps(api);
+      expect([...(await steady.tombstones.cancelled())]).toEqual([]);
+    }
   });
 
   it('answers nothing for a record it took as replaced once the key changed during the lookup (#2661 re-check)', async () => {

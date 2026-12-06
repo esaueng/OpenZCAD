@@ -181,10 +181,20 @@ export async function carryOverAccountRecords(
         import('./invitationStore'),
         import('./sealedSettings')
       ]);
+      const api = createE2eeInvitationsApi(desktopFetch);
+      /** The route answered here: a later 404 is a failure, whatever the config. */
+      let reached = false;
       try {
         await sealedInvitationTombstones({
           userId,
-          api: createE2eeInvitationsApi(desktopFetch),
+          api: {
+            tombstones: async () => {
+              const snapshot = await api.tombstones();
+              reached = true;
+              return snapshot;
+            },
+            saveTombstones: (request) => api.saveTombstones(request)
+          },
           local: invitationStore(),
           currentKey: () => current()?.accountKey.slice() ?? null,
           keyEpoch: () => current()?.commitment ?? null,
@@ -193,8 +203,10 @@ export async function carryOverAccountRecords(
         }).carryOver();
       } catch (error) {
         // No such route on this deployment: no record to carry. Its config
-        // decides that, never the 404 alone.
-        if (notFound(error) && tombstoneRouteAbsent(await config)) return;
+        // decides that, never the 404 alone, and never once the route has
+        // answered (a Worker from before the config field still serves it).
+        if (notFound(error) && !reached && tombstoneRouteAbsent(await config))
+          return;
         // A write while sharing is closed: pending until it opens.
         if (closedRoute(error)) {
           complete = false;

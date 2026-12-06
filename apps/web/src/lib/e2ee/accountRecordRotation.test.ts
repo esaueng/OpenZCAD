@@ -15,6 +15,7 @@ const kinds = vi.hoisted(() => ({
     previousKey?: Uint8Array | null;
     currentKey(): Uint8Array | null;
     keyEpoch?(): string | null;
+    api?: { tombstones(): Promise<unknown> };
   }[],
   consents: vi.fn(async (..._args: unknown[]) => true),
   config: ((): {
@@ -220,10 +221,29 @@ describe('carrying account records over to a new account key', () => {
     };
     notFound();
     expect(await rotation.carryOverAccountRecords(USER)).toBe(false);
-    // A config that cannot be read says nothing either way: pending.
-    kinds.configFails = true;
-    notFound();
+    // A Worker from before the config field, whose route answered the
+    // read: a 404 on the write is a failure, not a missing route.
+    kinds.config = { enabled: true, projectsEnabled: true };
+    const { desktopFetch } = await import('../desktopBridge');
+    vi.mocked(desktopFetch).mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          revision: 1,
+          sequence: 1,
+          record: null,
+          updatedAt: null
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      )
+    );
+    kinds.tombstones.mockImplementationOnce(async () => {
+      await kinds.tombstoneDeps.at(-1)!.api!.tombstones();
+      throw Object.assign(new Error('not found'), { status: 404 });
+    });
     expect(await rotation.carryOverAccountRecords(USER)).toBe(false);
+    // The same Worker without the route: no record to carry.
+    notFound();
+    expect(await rotation.carryOverAccountRecords(USER)).toBe(true);
   });
 
   it('reads cancelled invitations before a rotation while the config hangs (#2661 re-check)', async () => {
