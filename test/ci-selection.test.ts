@@ -369,6 +369,18 @@ describe('critical and affected CI selection', () => {
         }
       ])
     ).toEqual({ 'test/auth.test.ts': 2.6 });
+    // Several runs' reports give one sample each; the median is the weight.
+    const timed = (seconds: number) => ({
+      testResults: [
+        { name: 'test/auth.test.ts', startTime: 0, endTime: seconds * 1000 }
+      ]
+    });
+    expect(weightsFromVitestReports([timed(4), timed(40), timed(5)])).toEqual({
+      'test/auth.test.ts': 5
+    });
+    expect(weightsFromVitestReports([timed(4), timed(5)])).toEqual({
+      'test/auth.test.ts': 4.5
+    });
 
     expect(
       mergeUnitWeights(

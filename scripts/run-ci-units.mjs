@@ -18,6 +18,8 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const selfPath = fileURLToPath(import.meta.url);
 
 export const UNIT_ROOT_WEIGHTS_PATH = 'test/unit-root-weights.json';
+/** Root shards in `.github/workflows/checks.yml`; `test/ci-checks.test.ts` keeps them equal. */
+export const UNIT_ROOT_SHARDS = 4;
 /** Conservative fallback seconds for an unmeasured root unit file. */
 export const DEFAULT_UNIT_WEIGHT_SECONDS = 2;
 
@@ -136,9 +138,22 @@ export function partitionUnitFiles(files, weights, total) {
 const ROOT_TEST_SUFFIX =
   /(?:^|\/)((?:test|packages\/[^/]+\/src)\/.+\.test\.ts)$/;
 
-/** Extract per-file durations (in seconds, rounded to 0.1s) from Vitest JSON reports. */
+/** The middle sample, or the mean of the middle two. */
+export function median(samples) {
+  const sorted = [...samples].sort((a, b) => a - b);
+  const middle = sorted.length >> 1;
+  return sorted.length % 2
+    ? sorted[middle]
+    : (sorted[middle - 1] + sorted[middle]) / 2;
+}
+
+/**
+ * Per-file durations (in seconds, rounded to 0.1s) from Vitest JSON reports.
+ * A file measured by several reports — the shards of several CI runs — takes
+ * its median, so one slow or contended run does not decide the balance.
+ */
 export function weightsFromVitestReports(reports, rootDir = root) {
-  const totals = {};
+  const samples = {};
   for (const report of reports) {
     for (const entry of report?.testResults ?? []) {
       const raw =
@@ -158,13 +173,13 @@ export function weightsFromVitestReports(reports, rootDir = root) {
       const end = Number(entry.endTime);
       if (!Number.isFinite(start) || !Number.isFinite(end) || end < start)
         continue;
-      totals[file] = Math.round(((end - start) / 1000) * 10) / 10;
+      (samples[file] ??= []).push((end - start) / 1000);
     }
   }
   return Object.fromEntries(
-    Object.keys(totals)
+    Object.keys(samples)
       .sort((a, b) => a.localeCompare(b))
-      .map((file) => [file, totals[file]])
+      .map((file) => [file, Math.round(median(samples[file]) * 10) / 10])
   );
 }
 
@@ -456,9 +471,9 @@ if (
       ['smoke', smokeRoot],
       ['full', allRoot]
     ]) {
-      const balanced = partitionUnitFiles(list, next, 3);
+      const balanced = partitionUnitFiles(list, next, UNIT_ROOT_SHARDS);
       console.error(
-        `${label} (3 shards): ${balanced.map((s) => `${Math.round(s.seconds)}s (${s.files.length} files)`).join(' | ')}`
+        `${label} (${UNIT_ROOT_SHARDS} shards): ${balanced.map((s) => `${Math.round(s.seconds)}s (${s.files.length} files)`).join(' | ')}`
       );
     }
   } else {
