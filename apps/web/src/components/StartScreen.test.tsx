@@ -814,7 +814,7 @@ describe('StartScreen library discovery', () => {
       ];
       const { unmount } = renderStartScreen({
         projects,
-        recoveryCopies: new Map([['recovery', [pinned.projectId]]])
+        recoveryCopies: new Map([['recovery', pinned.projectId]])
       });
       unmount();
       const { container } = renderStartScreen({
@@ -999,7 +999,7 @@ describe('StartScreen cloud project status', () => {
       updatedAt: '2026-10-05T05:00:00Z'
     };
     // Its original is no longer listed.
-    const recoveryCopies = new Map([[project.projectId, ['project_gone']]]);
+    const recoveryCopies = new Map([[project.projectId, 'project_gone']]);
     const { unmount } = renderStartScreen({
       projects: [project],
       recoveryCopies
@@ -1033,7 +1033,7 @@ describe('StartScreen cloud project status', () => {
         'button',
         { name: /^Needs attention/ }
       );
-    const recoveryCopies = new Map([['copy', [localProject.projectId]]]);
+    const recoveryCopies = new Map([['copy', localProject.projectId]]);
     const { unmount } = renderStartScreen({
       projects: [localProject, copy],
       recoveryCopies
