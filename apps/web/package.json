@@ -40,10 +40,10 @@
     "@openzcad/scripting": "workspace:*",
     "@openzcad/shared": "workspace:*",
     "@openzcad/viewport": "workspace:*",
-    "@tauri-apps/api": "^2.12.4",
+    "@tauri-apps/api": "^2.13.0",
     "fflate": "0.8.3",
-    "lucide-react": "^1.64.0",
-    "pdfjs-dist": "^6.4.299",
+    "lucide-react": "^1.85.0",
+    "pdfjs-dist": "^6.5.438",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "three": "^0.186.1"
