@@ -413,11 +413,13 @@ export function createLiveAgentConsentStops(
           // the check above, and it stays to win.
           if (stop(key).stop) writeStop(key, ALLOWED);
         } catch {
-          // A mark left behind only asks again.
+          // A mark left behind only asks again (below).
         }
-        // A Revoke whose pending key landed since the read above wins here
-        // too, before this tab starts anything.
-        return revoking(key) === null;
+        // A mark still standing means this device still stops the project:
+        // nothing starts, and the user is asked again. A Revoke whose
+        // pending key landed since the read above wins here too, before
+        // this tab starts anything.
+        return !stop(key).stop && revoking(key) === null;
       });
     },
 

@@ -1280,6 +1280,33 @@ describe('the live agent consent', () => {
       expect(later.stopped(USER, PROJECT)).toBe(false);
     });
 
+    it('an Allow whose stop mark could not be replaced starts nothing', async () => {
+      const { deps } = account();
+      await allowLiveAgentConsent(USER, PROJECT, 0, deps);
+      await liveAgentConsentStops().revoke(USER, PROJECT, () =>
+        Promise.resolve()
+      );
+      // Storage refuses the Allow's last write, the one that replaces the
+      // stop mark (blocked, say, after the allowance was stored).
+      const tab = createLiveAgentConsentStops({
+        storage: () => ({
+          getItem: (key) => localStorage.getItem(key),
+          setItem: (key, value) => {
+            if (key === stopKey && value.startsWith('allowed'))
+              throw new DOMException('blocked', 'SecurityError');
+            localStorage.setItem(key, value);
+          },
+          removeItem: (key) => localStorage.removeItem(key)
+        }),
+        locks: () => new FakeLockManager(),
+        dispatch: () => undefined
+      });
+      await expect(
+        allowLiveAgentConsent(USER, PROJECT, 1, { ...deps, stops: tab })
+      ).resolves.toBe(false);
+      expect(tab.stopped(USER, PROJECT)).toBe(true);
+    });
+
     it('a check refuses once a Revoke took the room while it read', async () => {
       const { deps, agent } = account();
       await allowLiveAgentConsent(USER, PROJECT, 0, deps);

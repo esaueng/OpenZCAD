@@ -166,17 +166,18 @@ origins are accepted (plain `http` only for `localhost`).
    The link reaches your browser as a program argument, so process auditing
    on your own machine (Windows command-line logging, say) can record it;
    it is good for one connection only and expires unclaimed after 5 minutes.
-   One OpenZCAD tab that has a project open takes the link. If none does,
-   the tab the link opened keeps it and shows the card once you open the
-   project.
+   An OpenZCAD tab that has a project open and no other connection
+   request waiting takes the link. If none does, the tab the link opened
+   keeps it and shows the card once a project is open there.
 4. The tab's card names the project and the agent's name as the agent
    reports it (not verified). Choose what the agent may do, **Read**,
    **Preflight** (the default) or **Edit**, then **Approve**. The agent never
-   chooses or widens its own scope. The link expires after 5 minutes.
-5. On an end-to-end encrypted project, OpenZCAD also asks for your consent
-   before the agent's session starts. It is per project and separate from
-   the AI Assistant's consent. It lists what the tools return, including a
-   picture of the view; what the agent's model receives cannot be recalled.
+   chooses or widens its own scope.
+5. An end-to-end encrypted project also needs your consent before the
+   agent's session starts; OpenZCAD asks for it the first time, and again
+   after you revoke it. It is per project and separate from the AI
+   Assistant's consent. It lists what the tools return, including a picture
+   of the view; what the agent's model receives cannot be recalled.
    Settings › Encryption › Local agent access revokes it.
 6. A pill in the tab shows the connected agent with **Disconnect**, and
    Settings › AI Assistant › Live agents lists it.
