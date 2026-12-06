@@ -34,6 +34,7 @@ import {
 } from '@openzcad/document-core';
 import type { PrintClearanceState } from './components/PrintClearanceRow';
 import type { ImportStorage } from './components/ImportStorageDialog';
+import { settleOwnShaprPreview } from './lib/shaprPreviewSettle';
 import {
   DisplayUnitsProvider,
   displayEntryText,
@@ -23800,24 +23801,20 @@ export function App() {
     finishImportAbort(shaprAbort);
     // A newer preview (another pair, perhaps in another project) is not this
     // apply's to close or mark failed.
-    const ownPreview = (current: PendingShaprImport | null) =>
-      current?.shaprFile === pending.shaprFile;
     if (result.outcome === 'committed') {
       setPendingShaprImport((current) =>
-        ownPreview(current) ? null : current
+        settleOwnShaprPreview(current, pending.shaprFile, () => null)
       );
       return;
     }
     setPendingShaprImport((current) =>
-      ownPreview(current) && current
-        ? {
-            ...current,
-            phase: 'preview',
-            progress: 'Preview ready.',
-            error:
-              'The exact STEP body was not committed. Review the status message, then retry or cancel.'
-          }
-        : null
+      settleOwnShaprPreview(current, pending.shaprFile, (own) => ({
+        ...own,
+        phase: 'preview',
+        progress: 'Preview ready.',
+        error:
+          'The exact STEP body was not committed. Review the status message, then retry or cancel.'
+      }))
     );
   }
 
