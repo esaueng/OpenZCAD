@@ -73,20 +73,60 @@ export function cloudRequestSignal(signal?: AbortSignal | null): AbortSignal {
 /**
  * `AbortSignal.any`, which Safari has only from 17.4: the build targets
  * Safari 17, where calling it threw before the request was ever sent.
+ *
+ * Like the native one, the fallback holds what it returns only weakly: an
+ * input that outlives it (the page-wide offline switch) keeps no listener
+ * once the combined signal has aborted or been collected, so requests whose
+ * callers never abort them leave nothing behind.
  */
 export function anySignal(signals: readonly AbortSignal[]): AbortSignal {
   if (typeof AbortSignal.any === 'function')
     return AbortSignal.any([...signals]);
   const controller = new AbortController();
-  for (const signal of signals) {
-    if (signal.aborted) {
-      controller.abort(signal.reason);
-      break;
-    }
-    signal.addEventListener('abort', () => controller.abort(signal.reason), {
-      once: true,
-      signal: controller.signal
-    });
+  const aborted = signals.find((signal) => signal.aborted);
+  if (aborted) {
+    controller.abort(aborted.reason);
+    return controller.signal;
   }
+  // Aborted once the combined signal is done with, removing every listener.
+  const release = new AbortController();
+  const target = new WeakRef(controller);
+  for (const signal of signals) {
+    forwardAbort(signal, target, release);
+  }
+  controller.signal.addEventListener('abort', () => release.abort(), {
+    once: true
+  });
+  releaseWhenCollected()?.register(controller.signal, release);
   return controller.signal;
+}
+
+/** Kept apart so the listener captures only the weak reference. */
+function forwardAbort(
+  signal: AbortSignal,
+  target: WeakRef<AbortController>,
+  release: AbortController
+) {
+  signal.addEventListener(
+    'abort',
+    () => {
+      target.deref()?.abort(signal.reason);
+      release.abort();
+    },
+    { once: true, signal: release.signal }
+  );
+}
+
+let collectedSignals: FinalizationRegistry<AbortController> | null | undefined;
+
+function releaseWhenCollected() {
+  if (collectedSignals === undefined) {
+    collectedSignals =
+      typeof FinalizationRegistry === 'function'
+        ? new FinalizationRegistry<AbortController>((release) =>
+            release.abort()
+          )
+        : null;
+  }
+  return collectedSignals;
 }

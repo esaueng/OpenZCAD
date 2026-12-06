@@ -88,4 +88,64 @@ describe('cloud request signal without AbortSignal.any', () => {
     caller.abort();
     expect(anySignal([caller.signal]).aborted).toBe(true);
   });
+
+  /** The `signal` option each listener on `source` was added with. */
+  function listenerLifetimes(source: AbortController) {
+    const lifetimes: AbortSignal[] = [];
+    const add = source.signal.addEventListener.bind(source.signal);
+    vi.spyOn(source.signal, 'addEventListener').mockImplementation(
+      (type, listener, options) => {
+        if (typeof options === 'object' && options.signal)
+          lifetimes.push(options.signal);
+        add(type, listener, options);
+      }
+    );
+    return lifetimes;
+  }
+
+  // A long-lived input (the page-wide offline switch) must not keep a
+  // listener for every request that has finished.
+  it('removes its listener from the other inputs once one aborts', () => {
+    withoutAny();
+    const lasting = new AbortController();
+    const lifetimes = listenerLifetimes(lasting);
+    const caller = new AbortController();
+    anySignal([caller.signal, lasting.signal]);
+    expect(lifetimes).toHaveLength(1);
+    expect(lifetimes[0]!.aborted).toBe(false);
+    caller.abort();
+    expect(lifetimes[0]!.aborted).toBe(true);
+  });
+
+  // A request whose caller never aborts (analytics) leaves nothing on the
+  // switch once its signal is collected.
+  it('removes its listeners once the combined signal is collected', async () => {
+    withoutAny();
+    const collected: Array<{ target: object; release: AbortController }> = [];
+    let finalize: ((release: AbortController) => void) | undefined;
+    vi.stubGlobal(
+      'FinalizationRegistry',
+      class {
+        constructor(callback: (release: AbortController) => void) {
+          finalize = callback;
+        }
+        register(target: object, release: AbortController) {
+          collected.push({ target, release });
+        }
+      }
+    );
+    vi.resetModules();
+    const fresh = await import('./cloudMode');
+    const lasting = new AbortController();
+    const lifetimes = listenerLifetimes(lasting);
+    const combined = fresh.anySignal([
+      new AbortController().signal,
+      lasting.signal
+    ]);
+    expect(collected).toHaveLength(1);
+    expect(collected[0]!.target).toBe(combined);
+    expect(lifetimes[0]!.aborted).toBe(false);
+    finalize!(collected[0]!.release);
+    expect(lifetimes[0]!.aborted).toBe(true);
+  });
 });
