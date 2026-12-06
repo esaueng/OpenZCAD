@@ -4997,15 +4997,13 @@ function holeTable(
             edge.adjacentFaceHashes?.includes(face.hash)
           );
           if (ownEdges.length === 0) return conePoint(face);
-          const further: { edge: (typeof bodyEdges)[number]; t: number }[] =
-            [];
+          const further: { edge: (typeof bodyEdges)[number]; t: number }[] = [];
           for (const edge of ownEdges) {
             const faces = edge.adjacentFaceHashes ?? [];
             if (
               edge.displayRole === 'seam' ||
               faces.every(
-                (hash) =>
-                  hash === face.hash || sameCone(faceByHash.get(hash))
+                (hash) => hash === face.hash || sameCone(faceByHash.get(hash))
               )
             )
               continue;
@@ -5235,7 +5233,18 @@ function holeTable(
           const across = sub(off, scale(direction, dot(off, direction)));
           return norm(across) <= tolerance(norm(axisPoint));
         });
-        const choices = located.length > 0 ? located : own;
+        // Of those on its axis, the ones that enter where it does, going in
+        // the way it goes (#2496): a tap and its mirror in the opposite
+        // face stand on one axis, each its own bore.
+        const entering = located.filter(({ axis }) => {
+          const direction = scale(axis!.direction, 1 / norm(axis!.direction));
+          return (
+            dot(direction, frame.direction) * inward > 0 &&
+            Math.abs(along(axis!.point) - entry) <= tolerance(entry)
+          );
+        });
+        const choices =
+          entering.length > 0 ? entering : located.length > 0 ? located : own;
         const labels = new Set(
           choices.map((match) =>
             holeCalloutLabel({ ...match.callout, count: 1 }, length)

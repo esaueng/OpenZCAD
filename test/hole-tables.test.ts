@@ -1540,7 +1540,6 @@ describe('M01 hole tables: every bore the view sees (#2092, #2170, #2081)', () =
     ]);
   }, 180_000);
 
-
   it('keeps a modeled tap’s callout in a mirrored or copied plate (round 4)', async () => {
     let document = await drill(plateOf(12), 15, 22, {
       standard: { system: 'ansi', size: '1/4', kind: 'tap-drill' },
@@ -1703,6 +1702,48 @@ describe('M01 hole tables: every bore the view sees (#2092, #2170, #2081)', () =
     ).toMatchObject({ ok: false, reason: 'holes-unread' });
   }, 180_000);
 
+  it('tells a tap from its mirror on one axis by the face each enters (#2496)', async () => {
+    // An 8 deep 1/4-20 tap threaded 5 into the top of a 12 plate; the plate
+    // mirrored in its bottom face and joined to its mirror: one axis, a
+    // right-hand tap in from the top and a left-hand one in from the bottom.
+    let document = await drill(plateOf(12), 15, 22, {
+      standard: { system: 'ansi', size: '1/4', kind: 'tap-drill' },
+      depthMode: 'blind',
+      depth: 8,
+      tapped: { length: 5 }
+    });
+    const plate = last(document);
+    document = mirrorBody(document, {
+      name: 'Mirror',
+      targetBodyId: plate,
+      plane: {
+        origin: { x: 0, y: 0, z: 0 },
+        normal: { x: 0, y: 0, z: 1 }
+      }
+    }).document;
+    document = booleanBodies(document, {
+      name: 'Join',
+      operation: 'union',
+      targetBodyIds: [plate, last(document)]
+    }).document;
+    const joined = last(document);
+    const derived = await adapter.syncDocument(document);
+    expect(derived.bodyRepresentations[joined]?.consumed).toBe(false);
+    const holes = calloutsOf(document, derived);
+    const read = (orientation: 'top' | 'bottom') =>
+      resolveDrawingAnnotation(
+        table(TOP),
+        { ...view(TOP, joined), orientation },
+        derived.bodyRepresentations,
+        'mm',
+        holes
+      );
+    expect(sizes(read('top'))).toEqual(['1/4-20 UNC × 5 DEEP, Ø5.11 × 8 DEEP']);
+    expect(sizes(read('bottom'))).toEqual([
+      '1/4-20 UNC LH × 5 DEEP, Ø5.11 × 8 DEEP'
+    ]);
+  }, 180_000);
+
   it('tells equal taps of a plate joined to its mirror apart by hand alone (#2496)', async () => {
     // One 1/4-20 tap threaded 5 deep at x 15 through a 12 plate, the plate
     // mirrored in x = 55 and joined to its mirror: two bores of one hole,
@@ -1730,8 +1771,7 @@ describe('M01 hole tables: every bore the view sees (#2092, #2170, #2081)', () =
     expect(derived.bodyRepresentations[joined]?.consumed).toBe(false);
     const holes = calloutsOf(document, derived);
     expect(
-      holes
-        .holePlacement!(holes.holeIds!()[0]!, joined)
+      holes.holePlacement!(holes.holeIds!()[0]!, joined)
         .bores.map((bore) => bore.mirrored)
         .sort()
     ).toEqual([false, true]);
