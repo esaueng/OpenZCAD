@@ -229,3 +229,30 @@ current accepted result. Keep the existing fast forest path for open chains.
    follower values do not become motion keys. Exercise positions, assembly
    export and the interference sweep with both successful and refused solves.
    Qualify further joint kinds and spatial loops in subsequent slices.
+
+## Slice 1 record: shared forest and caller audit
+
+[`assemblyJointForest`](../../packages/shared/src/assembly-forest.ts) now
+owns the ordered forest. `unsolvedAssemblyJoints` and `solveAssembly` read
+it, so the saved and unsolved behavior is unchanged: the same joints close
+loops, the same links place each component and poses come out in the same
+order. Each `loop` joint carries its fundamental cycle (the forest path from
+its parent end to its child end, each step in its joint's sense), the
+anchor where the cycle hangs from the rest of the forest, and whether it is
+`physical` or `ground-induced` (the path hops between two grounded
+components). `grounded-both` and `stale-source` joints are not closures.
+Closures are grouped into blocks that share a moving joint or a coupling
+group, including a coupling chain through an open-chain joint.
+
+Callers that assume every component's pose is the tree solve's, and that a
+loop joint never moves, are listed here for the later slices:
+
+| Call site | Tree assumption | Slice |
+| --- | --- | --- |
+| `freezePlacements`, `settleJointValues`, `setAssemblyPose` (`packages/document-core/src/assembly.ts`) | Values settle through limits and couplings only; freezing reads tree poses. | 3, 4 |
+| `keyPoseAt` (`apps/web/src/lib/assembly/motionStudy.ts`), `MotionStudyTimeline` | A key is any pose's driver value; followers are not distinguished. | 4 |
+| `assemblyViewModel` (`apps/web/src/lib/assembly/assemblyView.ts`), viewport drag (`dragSpecFor`) | Preview poses from the tree solve; drag axis from the upstream tree link. | 3 |
+| `chainOf` in `assembly-interference-sweep.ts`, `assemblySweepPoses`, `assemblyInterference` | Rigid carriers found by walking tree links; poses from the tree solve. | 4 |
+| Export (`kernel-adapter` `exact.ts` placements), `animationExport`, exploded view | Write or draw tree poses as authoritative. | 4 |
+| `movingJointOf` (`gearCoupling.ts`), `motionSetup.ts`, `gearMeshJoint.ts`, `AssemblyPanel`/`AssemblyDetails` `links` | Walk links to the nearest moving joint; refuse a new joint the tree reports unsolved. | 3 |
+| `couplingAddError` / `couplingsError` | A coupling may not name an unsolved joint (`coupling:joint-not-solved`). | 4 |
