@@ -1,11 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import {
+  addAssemblyComponents,
+  addConfigurationColumn,
+  addConfigurationRow,
   addPrimitiveFeature,
+  createConfigurations,
   createProjectDocument,
   findBodyNode,
   findFeature,
   offsetSolidBody,
-  setNodeMetadata
+  setConfigurationCell,
+  setNodeMetadata,
+  updateAssemblyComponent
 } from '@openzcad/document-core';
 import {
   BODY_COLOR_CHOSEN_METADATA_KEY,
@@ -17,7 +23,8 @@ import {
   type ProjectDocument
 } from '@openzcad/shared';
 
-import { createExactKernelAdapter } from './exact';
+import { createExactKernelAdapter } from '@openzcad/kernel-adapter/exact';
+import { solvedConfigurationRow } from '../apps/web/src/lib/sketch/parameterResolve';
 
 const user = toUserId('user_pass_through_color');
 
@@ -135,6 +142,63 @@ describe(
         expect(derived.bodyRepresentations[offset]!.color).toBe(
           DEFAULT_BODY_COLOR
         );
+      } finally {
+        adapter.dispose();
+      }
+    });
+
+    it('colours a part pinned to another row as that row resolves it', async () => {
+      const adapter = await createExactKernelAdapter({
+        solveConfigurationRowSketches: solvedConfigurationRow
+      });
+      try {
+        const { document: base, offset } = fittingWithOffset();
+        const offsetFeature = findBodyNode(base, offset)!.featureId;
+        const suppression = {
+          kind: 'suppression' as const,
+          featureId: offsetFeature
+        };
+        // Plain (active) runs the offset; Recovered suppresses it, and the
+        // fitting's part is pinned to Recovered.
+        let document = createConfigurations(base, {
+          rowId: 'plain',
+          name: 'Plain'
+        });
+        document = addConfigurationColumn(document, { column: suppression });
+        document = addConfigurationRow(document, {
+          rowId: 'recovered',
+          name: 'Recovered'
+        });
+        document = setConfigurationCell(document, {
+          rowId: 'recovered',
+          column: suppression,
+          value: true
+        });
+        document = addAssemblyComponents(document, {
+          components: [
+            {
+              componentId: 'c_fitting',
+              name: 'Fitting',
+              bodyId: offset,
+              grounded: true
+            }
+          ]
+        });
+        document = updateAssemblyComponent(document, {
+          componentId: 'c_fitting',
+          configurationId: 'recovered'
+        });
+        const step = await adapter.exportStep(document, [offset]);
+        expect(stepColours(step)).toEqual(['#75a8c9']);
+        const bodies = await adapter.exportStepBodies(document);
+        expect(bodies.bodies.map((body) => body.bodyId)).toEqual([offset]);
+        expect(bodies.colors).toEqual(['#75a8c9']);
+        expect(stepColours(bodies.text)).toEqual(['#75a8c9']);
+
+        // Unpinned, the active row's running offset has no colour of its own.
+        const unpinned = await adapter.exportStepBodies(base);
+        expect(unpinned.colors).toEqual([null]);
+        expect(stepColours(unpinned.text)).toEqual([DEFAULT_BODY_COLOR]);
       } finally {
         adapter.dispose();
       }

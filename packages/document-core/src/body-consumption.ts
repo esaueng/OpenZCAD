@@ -1,5 +1,8 @@
 import {
+  BODY_COLOR_CHOSEN_METADATA_KEY,
+  BODY_COLOR_METADATA_KEY,
   chosenBodyColor,
+  DEFAULT_BODY_COLOR,
   splitOtherBodyIds,
   transformStampBodyIds,
   isFeatureManuallySuppressed,
@@ -13,7 +16,7 @@ import {
   type ProjectDocument
 } from '@openzcad/shared';
 import { listFeaturesInOrder } from './feature-order';
-import { booleanConsumedBodyIds, findBodyNode } from './index';
+import { booleanConsumedBodyIds, findBodyNode, findFeature } from './index';
 
 /**
  * The separate input body a feature REPLACES — consumes, and leaves its own
@@ -153,6 +156,45 @@ export function passThroughChosenBodyColor(
     current = source === null ? undefined : bodyOf(source);
   }
   return null;
+}
+
+/**
+ * The body metadata that sets `bodyId`'s colour to `color`, marked as
+ * chosen, or for null returns it to the default. #2206: a body that would
+ * inherit its input's colour once its own is cleared
+ * ({@link passThroughChosenBodyColor}) records the default as its chosen
+ * colour instead, so "Reset to default" still shows the default.
+ */
+export function bodyColorMetadata(
+  document: ProjectDocument,
+  bodyId: BodyId,
+  color: string | null
+): Record<string, string | boolean | null> {
+  if (color !== null)
+    return {
+      [BODY_COLOR_METADATA_KEY]: color,
+      [BODY_COLOR_CHOSEN_METADATA_KEY]: true
+    };
+  const body = findBodyNode(document, bodyId);
+  const metadata = { ...body?.metadata };
+  delete metadata[BODY_COLOR_METADATA_KEY];
+  delete metadata[BODY_COLOR_CHOSEN_METADATA_KEY];
+  const inherits =
+    body !== undefined &&
+    passThroughChosenBodyColor(
+      { ...body, metadata },
+      (featureId) => findFeature(document, featureId),
+      (id) => findBodyNode(document, id)
+    ) !== null;
+  return inherits
+    ? {
+        [BODY_COLOR_METADATA_KEY]: DEFAULT_BODY_COLOR,
+        [BODY_COLOR_CHOSEN_METADATA_KEY]: true
+      }
+    : {
+        [BODY_COLOR_METADATA_KEY]: null,
+        [BODY_COLOR_CHOSEN_METADATA_KEY]: null
+      };
 }
 
 /**

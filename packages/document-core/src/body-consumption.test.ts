@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  DEFAULT_BODY_COLOR,
   FEATURE_ROLLBACK_SUPPRESSED_METADATA_KEY,
   FEATURE_SUPPRESSED_METADATA_KEY,
   toUserId,
@@ -14,6 +15,7 @@ import {
   addSplitFeature,
   assertNoNewHistoryFork,
   bodyPiecesAfter,
+  bodyColorMetadata,
   booleanBodies,
   chamferEdges,
   createBodyFeatureIds,
@@ -1236,6 +1238,33 @@ describe('passThroughChosenBodyColor', () => {
     });
     edited = flag(edited, second, FEATURE_SUPPRESSED_METADATA_KEY);
     expect(colour(edited, second)).toBe('#12abef');
+  });
+
+  it('keeps Reset to default at the default on a body that would inherit', () => {
+    const { document, first, second } = chain();
+    const suppressed = flag(
+      flag(document, second, FEATURE_SUPPRESSED_METADATA_KEY),
+      first,
+      FEATURE_SUPPRESSED_METADATA_KEY
+    );
+    // A pick is a chosen colour, as it always was.
+    expect(bodyColorMetadata(suppressed, second, '#ff0000')).toEqual({
+      color: '#ff0000',
+      colorChosen: true
+    });
+    // Clearing would inherit the fitting's colour: the default is recorded.
+    const reset = bodyColorMetadata(suppressed, second, null);
+    expect(reset).toEqual({ color: DEFAULT_BODY_COLOR, colorChosen: true });
+    const after = setNodeMetadata(suppressed, {
+      nodeId: findBodyNode(suppressed, second)!.id,
+      metadata: reset
+    });
+    expect(colour(after, second)).toBe(DEFAULT_BODY_COLOR);
+    // Where nothing would be inherited, reset clears both keys as before.
+    expect(bodyColorMetadata(document, second, null)).toEqual({
+      color: null,
+      colorChosen: null
+    });
   });
 
   it('inherits nothing through a rollback pause, which passes nothing', () => {

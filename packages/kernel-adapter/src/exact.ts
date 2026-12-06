@@ -2566,12 +2566,48 @@ function carryProposalSalt(
 
 /**
  * Each export solid's body name and display colour, in writer order: every
- * solid of a body carries that body's label.
+ * solid of a body carries that body's label. A body written from its part's
+ * own row (F06) takes the colour resolved in that row, as Assemble draws it.
  */
 function exportSolidLabels(
   document: ProjectDocument,
-  bodies: readonly { bodyId: BodyId; solids: number[] }[]
+  bodies: readonly { bodyId: BodyId; solids: number[] }[],
+  rowSolids: ReadonlyMap<BodyId, RowWrittenBody> = NO_ROW_SOLIDS
 ): { name: string; color: string }[] {
+  const names = new Map(
+    listNodesByKind(document, 'body').map((body) => [body.bodyId, body.name])
+  );
+  const colors = exportChosenColors(document, bodies, rowSolids);
+  return bodies.flatMap(({ bodyId, solids }, index) => {
+    const label = {
+      name: names.get(bodyId) ?? '',
+      color: colors[index] ?? DEFAULT_BODY_COLOR
+    };
+    return solids.map(() => label);
+  });
+}
+
+/**
+ * Each written body's chosen colour (`passThroughChosenBodyColor`), or null
+ * for the default: resolved in the document, or for a body written from its
+ * part's own row, in that row (`RowWrittenBody.chosenColor`).
+ */
+function exportChosenColors(
+  document: ProjectDocument,
+  bodies: readonly { bodyId: BodyId }[],
+  rowSolids: ReadonlyMap<BodyId, RowWrittenBody> = NO_ROW_SOLIDS
+): (string | null)[] {
+  const resolve = chosenColorResolver(document);
+  return bodies.map(({ bodyId }) => {
+    const row = rowSolids.get(bodyId);
+    return row ? row.chosenColor : resolve(bodyId);
+  });
+}
+
+/** `passThroughChosenBodyColor` by body id, over one document's nodes. */
+function chosenColorResolver(
+  document: ProjectDocument
+): (bodyId: BodyId) => string | null {
   const bodyNodes = new Map(
     listNodesByKind(document, 'body').map((body) => [body.bodyId, body])
   );
@@ -2581,17 +2617,16 @@ function exportSolidLabels(
       feature
     ])
   );
-  return bodies.flatMap(({ bodyId, solids }) => {
+  return (bodyId) => {
     const body = bodyNodes.get(bodyId);
-    const label = {
-      name: body?.name ?? '',
-      // The colour the viewport draws it in (`shownBodyColor`).
-      color: body
-        ? shownBodyColor(body, features, bodyNodes)
-        : DEFAULT_BODY_COLOR
-    };
-    return solids.map(() => label);
-  });
+    return body
+      ? passThroughChosenBodyColor(
+          body,
+          (featureId) => features.get(featureId),
+          (id) => bodyNodes.get(id)
+        )
+      : null;
+  };
 }
 
 /**
@@ -2819,6 +2854,11 @@ interface AssemblyExportRows {
 interface RowWrittenBody {
   solids: Uint8Array;
   componentId: string;
+  /**
+   * #2206: the body's chosen colour as its row resolves it (that row's
+   * suppressions included), or null for the default.
+   */
+  chosenColor: string | null;
 }
 
 interface RowWrittenParts {
@@ -2845,6 +2885,7 @@ function rowWrittenParts(
   const meshes = new Map<BodyId, AssemblyRowDrawnPart>();
   const unwritable: AssemblyRowDrawnPart[] = [];
   const unfinished: AssemblyRowDrawnPart[] = [];
+  const colorIn = new Map<string, (bodyId: BodyId) => string | null>();
   for (const [bodyId, part] of assemblyExportRowEntries(draw, scope)) {
     const row = rows.built.get(part.rowId);
     const ids = [bodyId, part.componentBodyId, part.liveBodyId].filter(
@@ -2865,9 +2906,15 @@ function rowWrittenParts(
       unfinished.push(part);
       continue;
     }
+    let resolve = colorIn.get(part.rowId);
+    if (!resolve) {
+      resolve = chosenColorResolver(row.document);
+      colorIn.set(part.rowId, resolve);
+    }
     solids.set(part.liveBodyId, {
       solids: bytes,
-      componentId: part.componentId
+      componentId: part.componentId,
+      chosenColor: resolve(part.rowBodyId!)
     });
     for (const id of ids) writtenAs.set(id, part.liveBodyId);
   }
@@ -3929,7 +3976,7 @@ function writeStepBodies(
     productName: document.name,
     fileName: options.fileName ?? `${document.name}.step`,
     timestamp: options.timestamp ?? stepTimestamp(new Date()),
-    solids: exportSolidLabels(document, bodies),
+    solids: exportSolidLabels(document, bodies, rowSolids),
     ...(options.protocol ? { protocol: options.protocol } : {}),
     // #2463: each part written using the active configuration, named in
     // the header's file description.
@@ -10237,6 +10284,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           bodyId,
           solidCount: solids.length
         })),
+        colors: exportChosenColors(document, bodies, written.rowSolids),
         skipped,
         shellWarnings: report.shellWarnings
       };
@@ -10292,6 +10340,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
             bodyId,
             solidCount: solids.length
           })),
+          colors: exportChosenColors(written, bodies, selection.rowSolids),
           skipped: plannedSkips(
             shownExportBodies(written, build).skipped,
             selection,
@@ -11324,7 +11373,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       if (format === 'glb' || format === 'obj') {
         const labels = exportSolidLabels(
           document,
-          grouped.map(({ bodyId }) => ({ bodyId, solids: [0] }))
+          grouped.map(({ bodyId }) => ({ bodyId, solids: [0] })),
+          rowSolids
         );
         const parts = grouped.map(({ solids }, index) => {
           const document = kernel.serializeSolids(new Uint32Array(solids));
@@ -11375,13 +11425,13 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
               ? records.recordThreeMfRowSubstitution(
                   labelThreeMfObjects(
                     declareThreeMfUnit(sanitizeThreeMfModel(model), units),
-                    exportSolidLabels(document, grouped)
+                    exportSolidLabels(document, grouped, rowSolids)
                   ),
                   records.rowSubstitutionLines(substitutions)
                 )
               : labelThreeMfObjects(
                   declareThreeMfUnit(sanitizeThreeMfModel(model), units),
-                  exportSolidLabels(document, grouped)
+                  exportSolidLabels(document, grouped, rowSolids)
                 )
           )
         : format === 'stl-binary'
