@@ -20,6 +20,7 @@ import {
   FIND_RECOVERY_KEY_TEXT,
   loadPqActions,
   PostQuantumSettings,
+  reloadPendingSwitches,
   resetPendingSwitches,
   SWITCHED_ACCOUNT_TEXT
 } from './PostQuantumSettings';
@@ -129,16 +130,26 @@ function stubActions(
   };
 }
 
+/** `account` once its list moved past the head the switch extended. */
+const movedAccount = {
+  ...account,
+  list: { ...account.list, head: { sequence: 4 } }
+} as unknown as AccountView;
+
 function renderPanel(
   actions: PqSwitchActions | null,
-  props: { certified?: boolean; canSwitch?: boolean } = {}
+  props: {
+    certified?: boolean;
+    canSwitch?: boolean;
+    account?: AccountView;
+  } = {}
 ) {
   return render(
     <PostQuantumSettings
       ctx={{} as E2eeContext}
       busy={false}
       run={testRun()}
-      account={account}
+      account={props.account ?? account}
       certified={props.certified ?? true}
       canUsePasskey
       load={async () =>
@@ -517,6 +528,14 @@ describe('Settings › Encryption › Post-quantum protection', () => {
     const SLOT = { generation: 1, sequence: 4 };
     const STILL_FINISHING =
       'No switch is stored yet, but it may still be finishing. Refresh in a moment, or try again.';
+    /** Where device storage keeps an attempt (`PostQuantumSettings.tsx`). */
+    const storedAttemptKey = (id: string) =>
+      `openzcad.e2ee.pqPendingSwitch.v2:${encodeURIComponent(account.userId)}:${id}`;
+    /** Every attempt device storage holds, by key. */
+    const storedAttempts = () =>
+      Object.keys(localStorage).filter((key) =>
+        key.startsWith('openzcad.e2ee.pqPendingSwitch.v2:')
+      );
     /** A commit that sends its append, then fails with `error`. */
     const sendsThen =
       (error: unknown): PqSwitchActions['commit'] =>
@@ -793,22 +812,223 @@ describe('Settings › Encryption › Post-quantum protection', () => {
       expect(screen.queryByText('Switching…')).toBeNull();
     });
 
-    it('forgets a pending switch when the key session changes (a sign-out)', async () => {
-      await commitWith(
-        stubActions({
-          commit: sendsThen(unanswered()),
-          readBack: async () => noFloor
-        })
-      );
+    it('keeps a pending switch through a sign-out, until a verified list settles it (#2662 re-check)', async () => {
+      const actions = stubActions({
+        commit: sendsThen(unanswered()),
+        readBack: async () => noFloor
+      });
+      const view = await commitWith(actions);
       expect(await screen.findByText(STILL_FINISHING)).toBeVisible();
       fireEvent.click(screen.getByRole('button', { name: 'Close' }));
       expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled();
+      // A sign-out does not stop an append already sent.
       act(() => {
         announceKeySessionChange();
       });
+      expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled();
+      expect(screen.queryByRole('button', { name: 'Switch…' })).toBeNull();
+      // A verified list past its head, with no floor: it can never land.
+      view.unmount();
+      reloadPendingSwitches();
+      renderPanel(actions, { account: movedAccount });
       expect(
         await screen.findByRole('button', { name: 'Switch…' })
       ).toBeVisible();
+      expect(screen.queryByRole('button', { name: 'Refresh' })).toBeNull();
+    });
+
+    it('keeps an unanswered switch pending across a reload, so a refused retry is not "not switched" (#2662 re-check)', async () => {
+      const readBack = vi.fn<PqSwitchActions['readBack']>(async () => noFloor);
+      const commit = vi
+        .fn<PqSwitchActions['commit']>()
+        .mockImplementationOnce(sendsThen(unanswered()))
+        .mockImplementationOnce(
+          sendsThen(
+            Object.assign(new Error('Forbidden'), {
+              name: 'E2eeApiError',
+              status: 403
+            })
+          )
+        );
+      const view = await commitWith(stubActions({ commit, readBack }));
+      expect(await screen.findByText(STILL_FINISHING)).toBeVisible();
+      // The page reloads (or another tab opens Settings): the first
+      // append may still land.
+      view.unmount();
+      reloadPendingSwitches();
+      renderPanel(stubActions({ commit, readBack }));
+      expect(
+        await screen.findByRole('button', { name: 'Refresh' })
+      ).toBeEnabled();
+      expect(screen.queryByRole('button', { name: 'Switch…' })).toBeNull();
+      // A retry from the same classical head is refused: that proves
+      // nothing about the first append.
+      fireEvent.click(screen.getByRole('button', { name: 'Try again…' }));
+      const recovery = await generateRecoveryKey();
+      await typeKey('Your recovery key', recovery.formatted);
+      fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+      fireEvent.click(
+        await screen.findByRole('button', { name: 'Switch to post-quantum' })
+      );
+      expect(await screen.findByText(STILL_FINISHING)).toBeVisible();
+      expect(screen.queryByText('Your account was not switched.')).toBeNull();
+      expect(readBack).toHaveBeenCalledTimes(2);
+    });
+
+    it('shows another page’s send in flight as unknown, never as its own (#2662 re-check)', async () => {
+      const commit = vi.fn<PqSwitchActions['commit']>(
+        (_account, _prepared, options) => {
+          options.onAppend?.(SLOT);
+          return new Promise(() => undefined);
+        }
+      );
+      const actions = stubActions({ commit, readBack: async () => noFloor });
+      const view = await commitWith(actions);
+      await waitFor(() => expect(commit).toHaveBeenCalledOnce());
+      view.unmount();
+      // That page is gone, and its answer with it.
+      reloadPendingSwitches();
+      renderPanel(actions);
+      expect(
+        await screen.findByRole('button', { name: 'Refresh' })
+      ).toBeEnabled();
+      expect(screen.queryByText('Switching…')).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Switch…' })).toBeNull();
+    });
+
+    it('never lets a stale read-back replace a newer switch’s slot (#2662 re-check)', async () => {
+      // Switch A (slot 4) gets no answer and its read-back stalls. The
+      // head moves to 4, and switch B (slot 5) is sent and gets no answer
+      // either. A's read-back then fails: it must not put A's slot back,
+      // or Refresh would find slot 4 closed and say "not switched" while
+      // B can still land.
+      const SLOT_B = { generation: 1, sequence: 5 };
+      let failA!: (error: unknown) => void;
+      const readBack = vi
+        .fn<PqSwitchActions['readBack']>()
+        .mockImplementationOnce(
+          () =>
+            new Promise((_resolve, reject) => {
+              failA = reject;
+            })
+        )
+        .mockResolvedValue(readBackAt(4));
+      const commit = vi
+        .fn<PqSwitchActions['commit']>()
+        .mockImplementationOnce(sendsThen(unanswered()))
+        .mockImplementationOnce(async (_account, _prepared, options) => {
+          options.onAppend?.(SLOT_B);
+          throw unanswered();
+        });
+      const actions = stubActions({ commit, readBack });
+      const view = await commitWith(actions);
+      await waitFor(() => expect(readBack).toHaveBeenCalledOnce());
+      // Settings closes with A's read-back still out, and opens again.
+      view.unmount();
+      renderPanel(actions);
+      fireEvent.click(
+        await screen.findByRole('button', { name: 'Try again…' })
+      );
+      const recovery = await generateRecoveryKey();
+      await typeKey('Your recovery key', recovery.formatted);
+      fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+      fireEvent.click(
+        await screen.findByRole('button', { name: 'Switch to post-quantum' })
+      );
+      expect(await screen.findByText(STILL_FINISHING)).toBeVisible();
+      fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+      // A's read-back fails now, after B was sent.
+      await act(async () => failA(new TypeError('Failed to fetch')));
+      fireEvent.click(await screen.findByRole('button', { name: 'Refresh' }));
+      expect(await screen.findByText(STILL_FINISHING)).toBeVisible();
+      expect(
+        screen.queryByText(
+          'Your account was not switched. You can switch again.'
+        )
+      ).toBeNull();
+      expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled();
+    });
+
+    it('reads back when a retry is refused after another attempt was sent while it waited (#2662 re-check)', async () => {
+      // B was started with nothing pending and waited for the device lock;
+      // A sent meanwhile (another tab) and got no answer. B's append is
+      // refused: A's may still land.
+      const readBack = vi.fn<PqSwitchActions['readBack']>(async () => noFloor);
+      let tabA!: () => void;
+      const commit = vi.fn<PqSwitchActions['commit']>(
+        async (_account, _prepared, options) => {
+          await new Promise<void>((resolve) => {
+            tabA = resolve;
+          });
+          options.onAppend?.(SLOT);
+          throw Object.assign(new Error('Forbidden'), {
+            name: 'E2eeApiError',
+            status: 403
+          });
+        }
+      );
+      await commitWith(stubActions({ commit, readBack }));
+      await waitFor(() => expect(commit).toHaveBeenCalledOnce());
+      // Tab A's attempt, as device storage holds it.
+      localStorage.setItem(
+        storedAttemptKey('tab-a'),
+        JSON.stringify({ kind: 'unknown', slot: SLOT, page: 'tab-a' })
+      );
+      await act(async () => tabA());
+      expect(await screen.findByText(STILL_FINISHING)).toBeVisible();
+      expect(screen.queryByText('Your account was not switched.')).toBeNull();
+      expect(readBack).toHaveBeenCalledOnce();
+    });
+
+    it('settles only the attempts a read-back found closed (#2662 re-check)', async () => {
+      // A's read-back finds A's head gone; B (another tab) extends the new
+      // head and may still land.
+      const SLOT_B = { generation: 1, sequence: 5 };
+      let answerA!: (state: never) => void;
+      const readBack = vi
+        .fn<PqSwitchActions['readBack']>()
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              answerA = resolve;
+            })
+        )
+        .mockResolvedValue(readBackAt(4));
+      await commitWith(
+        stubActions({ commit: sendsThen(unanswered()), readBack })
+      );
+      await waitFor(() => expect(readBack).toHaveBeenCalledOnce());
+      localStorage.setItem(
+        storedAttemptKey('tab-b'),
+        JSON.stringify({ kind: 'unknown', slot: SLOT_B, page: 'tab-b' })
+      );
+      await act(async () => answerA(readBackAt(4)));
+      expect(await screen.findByText(STILL_FINISHING)).toBeVisible();
+      // A's closed slot is gone; B's is still recorded.
+      expect(storedAttempts()).toEqual([storedAttemptKey('tab-b')]);
+      fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+      // Only B is left: Refresh reads it as still open.
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+      expect(await screen.findByText(STILL_FINISHING)).toBeVisible();
+      expect(
+        screen.queryByText(
+          'Your account was not switched. You can switch again.'
+        )
+      ).toBeNull();
+    });
+
+    it('keeps nothing pending for a switch stopped before its request left (#2662 re-check)', async () => {
+      // `onAppend` runs before the transport's dispatch check; a session
+      // that ends there stops the request before it is sent.
+      const readBack = vi.fn<PqSwitchActions['readBack']>();
+      await commitWith(
+        stubActions({
+          commit: sendsThen(new DOMException('Locked', 'AbortError')),
+          readBack
+        })
+      );
+      await waitFor(() => expect(storedAttempts()).toEqual([]));
+      expect(readBack).not.toHaveBeenCalled();
       expect(screen.queryByRole('button', { name: 'Refresh' })).toBeNull();
     });
 
