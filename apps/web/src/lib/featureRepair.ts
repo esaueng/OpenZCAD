@@ -247,7 +247,8 @@ const TARGET_BODY_PICK_KINDS: ReadonlySet<string> = new Set([
   'chamfer',
   'shell',
   'draft',
-  'hole'
+  'hole',
+  'thicken'
 ]);
 
 export function isStalePickWarning(warning: FeatureWarning): boolean {
@@ -260,9 +261,15 @@ export function isStalePickWarning(warning: FeatureWarning): boolean {
   ) {
     return true;
   }
+  // The reason only: a step named "Resize split boss" must not read as an
+  // ambiguous pick (re-check of #2803).
+  const lead = `Feature "${warning.featureName}": `;
+  const reason = warning.message.startsWith(lead)
+    ? warning.message.slice(lead.length)
+    : warning.message;
   return (
-    STALE_PICK_WARNINGS.some((pattern) => pattern.test(warning.message)) &&
-    !AMBIGUOUS_PICK.test(warning.message)
+    STALE_PICK_WARNINGS.some((pattern) => pattern.test(reason)) &&
+    !AMBIGUOUS_PICK.test(reason)
   );
 }
 

@@ -386,6 +386,22 @@ describe('blockedFailures', () => {
     ).toBe(0);
   });
 
+  it('reads ambiguity from the reason, not the step name', () => {
+    // Re-check of #2803: "split" in a step's name dropped its attribution.
+    const { warn } = history();
+    expect(
+      isStalePickWarning({
+        ...warn(
+          'Stale',
+          'Direct-edit face is stale: The selected face lineage no longer exists.'
+        ),
+        featureName: 'Resize split boss',
+        message:
+          'Feature "Resize split boss": Direct-edit face is stale: The selected face lineage no longer exists.'
+      })
+    ).toBe(true);
+  });
+
   it('leaves a kind that may pick on another body on its own', () => {
     // Review of #2803: an extrude cutting the block from a start plane on a
     // second body reports that plane missing with the typed code; blaming
@@ -410,6 +426,30 @@ describe('blockedFailures', () => {
         } as FeatureWarning['kernelRefusal'])
       ]).size
     ).toBe(0);
+  });
+
+  it('attributes a Thicken whose face went missing on its own body', () => {
+    // Re-check of #2803: Thicken resolves its face on its target body only.
+    const { document, id, warn } = history();
+    const stale = listFeaturesInOrder(document).find(
+      (node) => node.featureId === id('Stale')
+    )!;
+    const thicken = {
+      ...document,
+      nodes: {
+        ...document.nodes,
+        [stale.id]: { ...stale, featureKind: 'thicken' as const }
+      }
+    } as ProjectDocument;
+    expect(
+      names(
+        thicken,
+        blockedFailures(thicken, [
+          warn('Root', REFUSED, 'refusal'),
+          warn('Stale', STALE)
+        ])
+      )
+    ).toEqual([['Stale', 'Root', 3]]);
   });
 
   it('does not reach across to another body', () => {
